@@ -20,6 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -181,24 +183,97 @@ func AttachTenantHomes(n *Node, services TenantHomeServices, served ...tenant.St
 // gate admits every home-store operation (tenant.WithHomeAdmission): it is
 // the node's tenant-host registry, whose encryption migration fences and
 // drains the home store it re-encrypts. A nil gate admits every operation,
-// for a node that runs no migration.
+// for a node that runs no migration. Each home opens with the node's
+// storage section (cache size, open files, the objstore provider), which the
+// daemon and the embedded node record on n before attaching
+// (internal/homestorage); a node without one opens its homes with the
+// default section.
 func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant.HomeAdmission, served ...tenant.StoreResolver) bool {
-	var opts []tenant.LocalHomesOption
+	if n == nil || registry == nil {
+		return false
+	}
+	backendType := n.homeBackend
+	if backendType == "" {
+		backendType = database.BackendPebble
+	}
+	if n.homeDataDir == "" && backendType != database.BackendMemory {
+		return false
+	}
+	opener, err := NewLocalTenantHomes(LocalTenantHomesConfig{
+		Backend:    backendType,
+		DataDir:    n.homeDataDir,
+		Storage:    n.homeStorage,
+		MaxIndexes: n.homeMaxIndexes,
+		Registry:   registry,
+	})
+	if err != nil {
+		return false
+	}
+	opts := []tenant.LocalHomesOption{tenant.WithHomeIndexCheck(opener.checkHomeIndexes)}
 	if gate != nil {
 		opts = append(opts, tenant.WithHomeAdmission(gate))
 	}
-	homes, err := tenant.NewLocalHomes(registry, opts...)
+	homes, err := tenant.NewLocalHomes(registry, generationalHomes{opener}, opts...)
 	if err != nil {
 		return false
 	}
 	if !attachHomeSource(n, homes, served) {
 		return false
 	}
+	n.addCloser(opener.Close)
+	n.localHomes = opener
+	registry.OnTenantUnsealed(opener.openOnUnseal)
+	// A tenant the boot restore unsealed before this observer was set gets
+	// its home, and so its lease sweeper, now.
+	for _, id := range registry.ListTenants() {
+		if tb, gerr := registry.GetTenant(id); gerr == nil && !tb.IsSealed() {
+			opener.openOnUnseal(context.Background(), id)
+		}
+	}
+	// An encryption migration holds a tenant's home closed while it
+	// re-encrypts the home's files.
+	if c, ok := gate.(localHomeHolderSetter); ok {
+		c.SetLocalHomeHolder(opener)
+	}
+	// DELETE TENANT reclaims the standalone home -- its local directory and,
+	// on an objstore node, its bucket prefix -- before the database
+	// service retires any home-group placement.
+	if w, ok := n.Tenant.(tenant.TeardownWiring); ok {
+		var next tenant.HomeRetirer
+		if r, ok := n.Database.(tenant.HomeRetirer); ok {
+			next = r
+		}
+		w.SetHomeRetirer(localHomeRetirer{homes: opener, next: next})
+	}
 	// The same barriers serve each isolated tenant's verifiable logs, in
 	// their own keyspace (service.BarrierLogKeyspace).
 	n.logGroups.attachLocal(registry, gate)
 	return true
 }
+
+// localHomeHolderSetter is the gate of AttachLocalTenantHomes that also
+// runs an encryption migration (server.TenantHostRegistry): it is told how
+// to hold a tenant's home closed.
+type localHomeHolderSetter interface {
+	SetLocalHomeHolder(h server.LocalHomeHolder)
+}
+
+func init() {
+	homestorage.Register(func(node any, storage qrdbconfig.StorageConfig) bool {
+		n, ok := node.(*Node)
+		if !ok || n == nil {
+			return false
+		}
+		n.homeStorage = storage
+		return true
+	})
+}
+
+// Compile-time interface checks.
+var (
+	_ localHomeHolderSetter  = (*server.TenantHostRegistry)(nil)
+	_ server.LocalHomeHolder = (*LocalTenantHomes)(nil)
+)
 
 // attachHomeSource attaches source to n's store resolver and to every served
 // resolver -- one a composer built beside n's to back the services it serves

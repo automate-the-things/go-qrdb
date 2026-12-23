@@ -51,88 +51,32 @@ func IndexCreateTextEncoding(opts protocol.IndexCreateOptions) int {
 	return 0
 }
 
-// indexDefinition is an index that reports the definition it was built
-// from.
+// indexDefinition is an index that reports the definition it was built from
+// (index.StoragePebbleIndex).
 type indexDefinition interface {
 	Config() index.IndexConfig
 }
 
-// IndexTextEncodingUpgrade reports whether a same-owner re-create that would
-// otherwise leave existing as it is must rebuild it to move its text entries
-// to index.TextEncodingVersion: the command carries the key-order flag, it
-// names a text index, and existing stores its entries at an older encoding.
-//
-// The comparison is one-way. A command without the flag never moves an index
-// off the encoding it records: the proposer sets the flag from its own view
-// of featuregate.IndexKeyOrder, so an unflagged create prepared before
-// activation, or on a member yet to observe it, can commit after a flagged
-// re-create of the same index, and must not rebuild it back to the raw
-// encoding (go-qrdb#2601). A numeric index has no text entries, and an index
-// that does not report its definition is never rebuilt by this path.
-func IndexTextEncodingUpgrade(existing index.Index, opts protocol.IndexCreateOptions) bool {
-	if !opts.KeyOrder || IndexCreateValueType(opts) == index.IndexValueTypeNumeric {
-		return false
-	}
-	if _, ok := existing.(indexDefinition); !ok {
-		return false
-	}
-	return index.TextEncodingOf(existing) != index.TextEncodingVersion
+// hasDefinition reports whether existing reports the definition it was built
+// from; an encoding-only rebuild keeps that definition, so an index that does
+// not report one is never rebuilt by that path
+// (indexdef.TextEncodingUpgrade).
+func hasDefinition(existing index.Index) bool {
+	_, ok := existing.(indexDefinition)
+	return ok
 }
 
-// IndexEncodingRebuildOptions returns the options an encoding-only rebuild of
-// existing applies (see IndexTextEncodingUpgrade): existing's own definition
-// -- uniqueness, sparseness, value type, case folding and key prefix -- at
-// index.TextEncodingVersion, with the command's owner, cap and flags.
-//
-// A same-owner re-create diverging in field or uniqueness is a no-op and the
-// original definition wins; an encoding upgrade only rebuilds the entries the
-// original definition holds. Rebuilding from the incoming command instead
-// would let a re-create with the API default Unique=false drop a unique
-// constraint, or move the index to another field or case folding
-// (go-qrdb#2601). The caller keeps the existing field name too.
-func IndexEncodingRebuildOptions(existing index.Index, opts protocol.IndexCreateOptions) protocol.IndexCreateOptions {
-	def, ok := existing.(indexDefinition)
-	if !ok {
-		return opts
+// definitionOf returns the definition existing was built from, the zero
+// config when it does not report one (hasDefinition).
+func definitionOf(existing index.Index) index.IndexConfig {
+	if def, ok := existing.(indexDefinition); ok {
+		return def.Config()
 	}
-	cfg := def.Config()
-	return protocol.IndexCreateOptions{
-		Unique:          cfg.Unique || cfg.Type == index.IndexTypeUnique,
-		Sparse:          cfg.Sparse,
-		Numeric:         cfg.ValueType == index.IndexValueTypeNumeric,
-		CaseInsensitive: !cfg.CaseSensitive,
-		KeyPrefix:       cfg.KeyPrefix,
-		Owner:           opts.Owner,
-		MaxIndexes:      opts.MaxIndexes,
-		Rescope:         opts.Rescope,
-		Catalog:         opts.Catalog,
-		KeyOrder:        true,
-	}
+	return index.IndexConfig{}
 }
 
-// IndexCreateRecord returns the index-catalog record of a create of name
-// over fieldName with opts: the payload an index create handler decodes
-// (protocol.DecodeIndexCreateOpts), which is the encoded command after its
-// opcode byte. A create that applies another definition than its command
-// carries (IndexEncodingRebuildOptions, IndexKeepTextEncoding) records this
-// one, so a fresh engine restores the definition the create applied.
-func IndexCreateRecord(name, fieldName string, opts protocol.IndexCreateOptions) ([]byte, error) {
-	cmd, err := protocol.EncodeIndexCreateOpts(name, fieldName, opts)
-	if err != nil {
-		return nil, err
-	}
-	return cmd[1:], nil
-}
-
-// IndexKeepTextEncoding returns opts with the key-order flag set when
-// existing already stores its text entries at index.TextEncodingVersion, so
-// a create that rebuilds an existing index for another reason (a value type
-// or key scope change) never moves it back to the raw encoding, whether or
-// not the command carries the flag (go-qrdb#2601). A create of a new index
-// takes the encoding the command asks for.
-func IndexKeepTextEncoding(existing index.Index, exists bool, opts protocol.IndexCreateOptions) protocol.IndexCreateOptions {
-	if exists && index.TextEncodingOf(existing) == index.TextEncodingVersion {
-		opts.KeyOrder = true
-	}
-	return opts
+// definitionUnique reports whether cfg defines a unique index, as
+// indexdef.RebuildOptions reads it: a rebuild keeping cfg is unique.
+func definitionUnique(cfg index.IndexConfig) bool {
+	return cfg.Unique || cfg.Type == index.IndexTypeUnique
 }

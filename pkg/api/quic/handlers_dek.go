@@ -108,6 +108,30 @@ func (s *Server) handleDEKRewrap(ctx context.Context, payload []byte) ([]byte, e
 	})
 }
 
+func (s *Server) handleDEKCreateKey(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.TenantDEKKeyRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	st, err := s.dekSvc.CreateKey(ctx, req.GetTenantId(), req.GetKeyName())
+	if err != nil {
+		return nil, err
+	}
+	return marshalDEK(dekwire.KeyProto(dekwire.KeyInfoOf(st)))
+}
+
+func (s *Server) handleDEKListKeys(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.TenantDEKRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	keys, err := s.dekSvc.ListKeys(ctx, req.GetTenantId())
+	if err != nil {
+		return nil, err
+	}
+	return marshalDEK(dekwire.ListKeysProto(keys))
+}
+
 // marshalDEK encodes a keyring response frame.
 func marshalDEK(m proto.Message) ([]byte, error) {
 	resp, err := proto.Marshal(m)

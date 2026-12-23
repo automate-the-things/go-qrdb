@@ -14,6 +14,7 @@
 package credtest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -208,7 +209,34 @@ func testVersions(t *testing.T, want credentials.BackendDescriptor, nodes []*cre
 			}
 		}
 	}
-	_, err = nodes[0].ReadCredential(ctx, name, 3)
+	// A plain store raises the version and keeps no copy of the value it
+	// replaces, so version 2 never names two values; the version a rotation
+	// kept stays readable.
+	mustStore(t, nodes[0], name, "v3")
+	for i, n := range nodes {
+		expectRead(t, n, name, 0, "v3", 3, want)
+		expectRead(t, n, name, 3, "v3", 3, want)
+		expectRead(t, n, name, 1, "v1", 1, want)
+		if _, err := n.ReadCredential(ctx, name, 2); !errors.Is(err, credentials.ErrVersionNotFound) {
+			t.Errorf("node %d read of the version a store replaced: %v, want ErrVersionNotFound", i, err)
+		}
+		versions, err := n.ListCredentialVersions(ctx, name)
+		if err != nil {
+			t.Fatalf("node %d list versions after the store: %v", i, err)
+		}
+		got := make([]uint64, 0, len(versions))
+		for _, v := range versions {
+			got = append(got, v.Version)
+			if v.IsCurrent != (v.Version == 3) {
+				t.Errorf("node %d version %d current=%v after the store", i, v.Version, v.IsCurrent)
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, []uint64{1, 3}) {
+			t.Fatalf("node %d lists versions %v after the store, want [1 3]", i, got)
+		}
+	}
+	_, err = nodes[0].ReadCredential(ctx, name, 4)
 	if !errors.Is(err, credentials.ErrVersionNotFound) {
 		t.Errorf("read of a version never written: %v, want ErrVersionNotFound", err)
 	}
@@ -369,15 +397,21 @@ func expectRead(t *testing.T, svc *credentials.CredentialService, name string, v
 		t.Fatalf("read %q version %d: %v", name, version, err)
 	}
 	defer read.Value.Destroy()
-	var got string
+	// The protected bytes stay bytes: compare them in place, inside
+	// WithBytes, and never copy them out into a string, which cannot be
+	// wiped. The test fixture value is not secret, so the failure message
+	// names it and the length read, never the bytes themselves.
+	var match bool
+	var gotLen int
 	if err := read.Value.WithBytes(func(b []byte) error {
-		got = string(b)
+		gotLen = len(b)
+		match = bytes.Equal(b, []byte(value))
 		return nil
 	}); err != nil {
 		t.Fatalf("open read %q version %d: %v", name, version, err)
 	}
-	if got != value {
-		t.Errorf("read %q version %d = %q, want %q", name, version, got, value)
+	if !match {
+		t.Errorf("read %q version %d = %d bytes not equal to the stored value, want %q", name, version, gotLen, value)
 	}
 	if read.Version != wantVersion {
 		t.Errorf("read %q version %d reports version %d, want %d", name, version, read.Version, wantVersion)

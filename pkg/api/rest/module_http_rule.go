@@ -13,6 +13,7 @@ package rest
 // applied.
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -458,10 +459,23 @@ func (b moduleRESTBinding) decodeBody(m protoreflect.Message, body []byte) error
 // moduleJSONSupplies reports whether the JSON object body names the field at
 // the end of fields, by its JSON or its proto name, at any nesting, whatever
 // its value: an explicit zero or null is a supplied value all the same, which
-// proto3 presence alone cannot tell from an absent field.
+// proto3 presence alone cannot tell from an absent field. A body that gives a
+// message on the way whose JSON form is not an object of its fields
+// (moduleJSONNotObject) supplies every field inside it.
 func moduleJSONSupplies(body []byte, fields []protoreflect.FieldDescriptor) bool {
 	raw := json.RawMessage(body)
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return false
+	}
 	for _, fd := range fields {
+		// A message whose JSON form is not an object of its fields (a
+		// wrapper is its value, a Timestamp a string, an Any carries its
+		// fields under @type) takes them all from whatever form it is given
+		// in: a body that gives the message at all, even as null, supplies
+		// the field inside it.
+		if moduleJSONNotObject(fd.ContainingMessage()) {
+			return true
+		}
 		var obj map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
 			return false

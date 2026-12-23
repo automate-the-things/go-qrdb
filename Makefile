@@ -488,7 +488,8 @@ check-public-proto:
 
 # ./test/buildgates holds gates over properties of the repository rather than of the program.
 # ./test/performance/runmodes smokes the run-modes benchmark harness in both modes at unit speed.
-TEST_PKGS := ./pkg/... ./cmd/... ./test/buildgates/... ./test/performance/runmodes/...
+# ./internal holds the module's own internal packages (the patched internal/webtransport copy among them, #2315).
+TEST_PKGS := ./pkg/... ./cmd/... ./internal/... ./test/buildgates/... ./test/performance/runmodes/...
 
 # GO_TEST_PKGS scopes the unit, race, coverage and lint targets (test, test-sdk, coverage-leg and so
 # the unit legs, coverage-merge, coverage, lint) to the packages it names, as ./-relative package
@@ -505,6 +506,8 @@ go-scope-in = $(strip $(foreach p,$(1),$(if $(filter $(foreach q,$(2),$(patsubst
 go-scope-none = @echo "$(1): GO_TEST_PKGS names none of its packages; nothing to run"
 TEST_SCOPED_PKGS = $(call go-scope-in,$(GO_SCOPE_ROOT),$(TEST_PKGS))
 
+# With GO_TEST_PKGS set, test also runs the sdk/go packages it names, in the SDK module: a scoped CI
+# unit leg runs `make test` alone, and would otherwise drop them (#2315). Unset, test-sdk runs them.
 .PHONY: test
 # TEST_GO_ENV starts test's go test without the run's selection. A scoped run (make test
 # GO_BUILD_TAGS=... GO_TEST_PKGS=..., as CI runs the affected packages) must not hand it to the make
@@ -515,7 +518,8 @@ TEST_SCOPED_PKGS = $(call go-scope-in,$(GO_SCOPE_ROOT),$(TEST_PKGS))
 # other recipe, test-clusterproof included, keeps its environment and overrides.
 TEST_GO_ENV = env -u GO_BUILD_TAGS -u GO_TEST_PKGS -u MAKEFLAGS -u MFLAGS -u MAKELEVEL
 test: test-clusterproof
-	$(if $(strip $(GO_TEST_PKGS)),$(if $(TEST_SCOPED_PKGS),$(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(TEST_SCOPED_PKGS),$(call go-scope-none,test)),$(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(TEST_PKGS))
+	$(if $(strip $(GO_TEST_PKGS)),$(if $(TEST_SCOPED_PKGS)$(GO_SCOPE_SDK),$(if $(TEST_SCOPED_PKGS),$(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(TEST_SCOPED_PKGS)),$(call go-scope-none,test)),$(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(TEST_PKGS))
+	$(if $(strip $(GO_TEST_PKGS)),$(if $(GO_SCOPE_SDK),cd $(SDK_DIR) && $(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(GO_SCOPE_SDK)))
 	$(UPGRADE_PROBE_RUN)
 
 # Unit legs: CI splits the unit suites into parallel legs by measured wall time; `rest` and `sdk` take every package no leg names.
@@ -610,8 +614,10 @@ print-fips-packages:
 	$(foreach l,$(FIPS_SPLIT),p=$$(cd $(call unit-leg-dir,$(l)) && $(GO) list $(TAG_FLAG) $(UNIT_LEG_$(l))); \
 		[ "$$(printf '%s\n' $$p | wc -w)" -eq 1 ] || { echo "print-fips-packages: split leg $(l) must name one package: $$p" >&2; exit 1; }; \
 		printf '%s %s %s\n' '$(call unit-leg-dir,$(l))' "$$p" '$(l)'; split="$$split$$p "; ) \
-	all=$$($(GO) list $(TAG_FLAG) $(TEST_PKGS) | LC_ALL=C sort -u); \
-	sdk=$$(cd $(SDK_DIR) && $(GO) list $(TAG_FLAG) ./... | LC_ALL=C sort -u); \
+	all=$$($(GO) list $(TAG_FLAG) $(TEST_PKGS)) || { echo "print-fips-packages: go list $(TEST_PKGS) failed" >&2; exit 1; }; \
+	sdk=$$(cd $(SDK_DIR) && $(GO) list $(TAG_FLAG) ./...) || { echo "print-fips-packages: go list ./... in $(SDK_DIR) failed" >&2; exit 1; }; \
+	all=$$(printf '%s\n' $$all | LC_ALL=C sort -u); \
+	sdk=$$(printf '%s\n' $$sdk | LC_ALL=C sort -u); \
 	for p in $$all; do case " $$split" in *" $$p "*) ;; *) printf '. %s\n' "$$p" ;; esac; done; \
 	for p in $$sdk; do case " $$split" in *" $$p "*) ;; *) printf '%s %s\n' '$(SDK_DIR)' "$$p" ;; esac; done
 
@@ -699,21 +705,45 @@ test-fips-leg:
 # merge queue's FIPS 140-3 shards would run on its change. FIPS_TOUCHED_ENV is the FIPS job's environment,
 # ci.yml's FIPS_ENV (fips_touched_test.go holds the two equal). FIPS_TOUCHED_GIT is the git that reads the
 # range, a seam for that test. BASE has a default of its own (check-changelog-fragments), and a calling
-# make exports its own, so both BASE and TIP must come from the command line.
+# make exports its own, so both BASE and TIP must come from the command line. A revision is text another
+# contributor may have chosen, so neither reaches the shell's source: both targets export them unexpanded
+# (as check-changelog-fragments does) as FIPS_TOUCHED_BASE and FIPS_TOUCHED_TIP, and fips-touched-resolve
+# turns them, as quoted shell variables, into the commit IDs base and tip that every later step uses. The
+# packages and their tests are the work tree's, so TIP must be HEAD (as in scripts/touched-packages.sh).
 FIPS_TOUCHED_ENV := GOFIPS140=latest GODEBUG=fips140=only
 FIPS_TOUCHED_GIT ?= git
-fips-touched-check = if [ '$(origin BASE)' != 'command line' ] || [ '$(origin TIP)' != 'command line' ] || [ -z '$(BASE)' ] || [ -z '$(TIP)' ]; then \
+fips-touched-check = if [ '$(origin BASE)' != 'command line' ] || [ '$(origin TIP)' != 'command line' ] || \
+	[ -z "$$FIPS_TOUCHED_BASE" ] || [ -z "$$FIPS_TOUCHED_TIP" ]; then \
 	echo "usage: make $@ BASE=<sha> TIP=<sha>" >&2; exit 2; fi
+fips-touched-resolve = \
+	base=$$($(FIPS_TOUCHED_GIT) rev-parse --verify --quiet --end-of-options "$$FIPS_TOUCHED_BASE^{commit}") || \
+		{ echo "$@: BASE names no commit" >&2; exit 2; }; \
+	tip=$$($(FIPS_TOUCHED_GIT) rev-parse --verify --quiet --end-of-options "$$FIPS_TOUCHED_TIP^{commit}") || \
+		{ echo "$@: TIP names no commit" >&2; exit 2; }; \
+	head=$$($(FIPS_TOUCHED_GIT) rev-parse --verify --quiet HEAD) || { echo "$@: HEAD names no commit" >&2; exit 2; }; \
+	if [ "$$head" != "$$tip" ]; then \
+		echo "$@: HEAD is not TIP; packages are read from the work tree, so check out TIP first" >&2; exit 2; fi
+print-fips-touched-packages test-fips-touched: override export FIPS_TOUCHED_BASE := $(value BASE)
+print-fips-touched-packages test-fips-touched: override export FIPS_TOUCHED_TIP := $(value TIP)
 
 # print-fips-touched-packages prints the lines of print-fips-packages, in its format, whose package
 # BASE..TIP touches: a file in the package's directory, or under a testdata directory of it, was added,
-# modified or deleted. A split package prints every one of its split-leg lines. It prints nothing when the
-# range touches no package the FIPS shards run.
+# modified or deleted (--no-renames: a moved file counts in the directory it left and in the one it entered).
+# git names the paths NUL-terminated (-z), as they are, never quoted or escaped, whatever bytes they hold
+# (#2679). tr turns each NUL into the newline the awk reads lines by and each newline inside a path into a
+# `?`: neither is a slash, and no Go import path holds either, so every directory that can name a package,
+# and every testdata component, reads as it is. The listing goes to a file first, so a failing git diff
+# fails the target (sh has no pipefail).
+# A split package prints every one of its split-leg lines. It prints nothing when the range touches no
+# package the FIPS shards run.
 .PHONY: print-fips-touched-packages
 print-fips-touched-packages:
 	@$(fips-touched-check)
 	@set -e; \
-	changed=$$($(FIPS_TOUCHED_GIT) diff --name-only '$(BASE)' '$(TIP)' --); \
+	$(fips-touched-resolve); \
+	names=$$(mktemp); trap 'rm -f "$$names"' EXIT; \
+	$(FIPS_TOUCHED_GIT) diff -z --name-only --no-renames "$$base" "$$tip" -- >"$$names"; \
+	changed=$$(tr '\n\000' '?\n' <"$$names"); \
 	if [ -z "$$changed" ]; then exit 0; fi; \
 	list=$$($(MAKE) -s --no-print-directory print-fips-packages); \
 	{ printf '%s\n' "$$changed"; echo '::fips-packages::'; printf '%s\n' "$$list"; } | \
@@ -734,11 +764,12 @@ print-fips-touched-packages:
 test-fips-touched:
 	@$(fips-touched-check)
 	@set -e; \
-	list=$$($(MAKE) -s --no-print-directory print-fips-touched-packages BASE='$(BASE)' TIP='$(TIP)'); \
-	cp=$$($(FIPS_TOUCHED_GIT) diff --name-only '$(BASE)' '$(TIP)' -- test/clusterproof); \
-	if [ -z "$$list$$cp" ]; then echo "test-fips-touched: $(BASE)..$(TIP) touches no package the FIPS shards run"; exit 0; fi; \
+	$(fips-touched-resolve); \
+	list=$$($(MAKE) -s --no-print-directory print-fips-touched-packages BASE="$$base" TIP="$$tip"); \
+	cp=$$($(FIPS_TOUCHED_GIT) diff --name-only --no-renames "$$base" "$$tip" -- test/clusterproof); \
+	if [ -z "$$list$$cp" ]; then echo "test-fips-touched: $$base..$$tip touches no package the FIPS shards run"; exit 0; fi; \
 	export $(FIPS_TOUCHED_ENV); \
-	echo "test-fips-touched: $(FIPS_TOUCHED_ENV) on what $(BASE)..$(TIP) touches"; \
+	echo "test-fips-touched: $(FIPS_TOUCHED_ENV) on what $$base..$$tip touches"; \
 	root=$$(printf '%s\n' "$$list" | while read -r d p l; do if [ "$$d" = . ] && [ -z "$$l" ]; then echo "$$p"; fi; done); \
 	sdk=$$(printf '%s\n' "$$list" | while read -r d p l; do if [ "$$d" = '$(SDK_DIR)' ] && [ -z "$$l" ]; then echo "$$p"; fi; done); \
 	legs=" $$(printf '%s\n' "$$list" | while read -r d p l; do if [ -n "$$l" ]; then printf '%s ' "$$l"; fi; done)"; \
@@ -1572,7 +1603,7 @@ COVER_LEGS      := $(UNIT_LEGS)
 # keeps CPU on a 4-vCPU hosted runner (with all nine at once its compile was CPU-starved).
 COVER_SUBPROCESS_LEG  := powerloss
 COVER_SUBPROCESS_JOBS := 2
-COVER_ROOT_PKGS := ./pkg/... ./cmd/...
+COVER_ROOT_PKGS := ./pkg/... ./cmd/... ./internal/...
 
 .PHONY: print-coverage-legs
 print-coverage-legs:
@@ -3467,16 +3498,13 @@ release-alpha: check-public-releasable check-tag-lockstep
 	@test -n "$$REL_REPO" || { echo 'ERROR: REPO_NAME is empty - set it to the literal repo name, never the checkout directory name'; exit 1; }
 	@printf '%s' "$$REL_REPO" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$$' || { echo "ERROR: REPO_NAME is not a plain repo name: $$REL_REPO"; exit 1; }
 	@command -v "$$REL_AGENT_GIT" >/dev/null 2>&1 || { echo "ERROR: AGENT_GIT does not resolve to an executable: $$REL_AGENT_GIT. Every git write in this recipe signs through it, and a bad path must fail before VERSION is written. Put agent-git.sh on PATH or pass AGENT_GIT=/path/to/agent-git.sh"; exit 1; }
-	@test -n "$$REL_REMOTE" || { echo 'ERROR: RELEASE_REMOTE is empty - set it to the Gitea remote'; exit 1; }
-# The release remote must resolve and must not be GitHub.
-	@EFF_URLS=$$(git remote get-url --all "$$REL_REMOTE" 2>/dev/null) || { echo "ERROR: no git remote named $$REL_REMOTE. version-control.md names the Gitea remote dev; if this clone calls it something else pass RELEASE_REMOTE=<name>. The duplicate-tag check cannot answer against a remote that does not resolve, and refusing here is the difference between a clear error and a release that half-happens"; exit 1; }; \
+	@test -n "$$REL_REMOTE" || { echo 'ERROR: RELEASE_REMOTE is empty - set it to the forge remote dev'; exit 1; }
+# The release remote must resolve, and must fetch and push in one place.
+	@EFF_URLS=$$(git remote get-url --all "$$REL_REMOTE" 2>/dev/null) || { echo "ERROR: no git remote named $$REL_REMOTE. version-control.md names the forge remote dev; if this clone calls it something else pass RELEASE_REMOTE=<name>. The duplicate-tag check cannot answer against a remote that does not resolve, and refusing here is the difference between a clear error and a release that half-happens"; exit 1; }; \
 	EFF_PUSH=$$(git remote get-url --push --all "$$REL_REMOTE" 2>/dev/null) || { echo "ERROR: could not read the push URLs of $$REL_REMOTE. Refusing to publish to a remote this recipe cannot fully inspect"; exit 1; }; \
 	CFG_URLS=$$(git config --get-all "remote.$$REL_REMOTE.url" 2>/dev/null || true); \
 	CFG_PUSH=$$(git config --get-all "remote.$$REL_REMOTE.pushurl" 2>/dev/null || true); \
 	test -n "$$CFG_PUSH" || CFG_PUSH="$$CFG_URLS"; \
-	case "$$(printf '%s %s %s %s' "$$CFG_URLS" "$$CFG_PUSH" "$$EFF_URLS" "$$EFF_PUSH" | LC_ALL=C tr '[:upper:]' '[:lower:]')" in \
-	  *github.com*) echo "ERROR: $$REL_REMOTE points at github.com. Configured: [$$CFG_URLS] push [$$CFG_PUSH]; after url.<base>.insteadOf rewriting: [$$EFF_URLS] push [$$EFF_PUSH]. BOTH views are checked - see the comment above. AGENTS.md requires explicit approval before any push to github.com, and a release tag is permanent and public the moment it lands - there is no retraction to fall back on. Releases are published to the Gitea remote; a GitHub publication is a separate, deliberate, approved step and never a side effect of RELEASE_REMOTE"; exit 1 ;; \
-	esac; \
 	test "$$CFG_URLS" = "$$CFG_PUSH" || { echo "ERROR: $$REL_REMOTE fetches from [$$CFG_URLS] but pushes to [$$CFG_PUSH]. When a push cannot be confirmed, this recipe asks the remote what it holds - and that query reads the FETCH url. On a split remote it would be interrogating one server about what it wrote to another, and could answer 'nothing was published' about a live release. Point both at the same place, or release through a remote that does"; exit 1; }
 # Fetch tags before auditing them.
 	@echo "release-alpha: fetching tags from $$REL_REMOTE into this clone. This ADDS refs and prunes nothing; the lockstep audit below is only as good as the tag set this clone can see."

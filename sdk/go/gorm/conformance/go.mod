@@ -28,7 +28,7 @@ go 1.27.5
 
 require (
 	github.com/go-sql-driver/mysql v1.11.0
-	github.com/jeremyhahn/go-qrdb/sdk/go v0.58.5-alpha
+	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.1-alpha
 	gorm.io/driver/mysql v1.6.0
 	gorm.io/driver/postgres v1.6.3
 	gorm.io/gorm v1.31.2
@@ -119,11 +119,11 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0 // indirect
 	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	github.com/jeremyhahn/go-codec v1.5.1-alpha // indirect
-	github.com/jeremyhahn/go-enclave v0.12.0-alpha // indirect
+	github.com/jeremyhahn/go-enclave v0.13.1-alpha // indirect
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha // indirect
-	github.com/jeremyhahn/go-qrdb v0.58.0-alpha // indirect
-	// go-quicraft: the newest tag, in lockstep with the root module (#944).
-	github.com/jeremyhahn/go-quicraft v0.24.3-alpha // indirect
+	github.com/jeremyhahn/go-qrdb v0.59.1-alpha // indirect
+	// go-quicraft: the newest tag, in lockstep with the root module (owner ruling 1978, #2299).
+	github.com/jeremyhahn/go-quicraft v1.0.0-rc.2 // indirect
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha // indirect
 	github.com/jeroenrinzema/psql-wire v0.20.0 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect

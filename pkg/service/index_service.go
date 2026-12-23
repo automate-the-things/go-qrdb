@@ -76,6 +76,8 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 	// flag marks the positive claim so an absent bit means case-sensitive,
 	// which is what every command written before the flag existed meant
 	// (go-qrdb#34).
+	keyOrder := s.catalogEnabled() && s.featureEnabled(featuregate.IndexKeyOrder)
+	keyOrderRecord := keyOrder && s.featureEnabled(featuregate.IndexKeyOrderRecord)
 	cmd, err := protocol.EncodeIndexCreateOpts(name, fieldName, protocol.IndexCreateOptions{
 		Unique:          config.Unique,
 		Sparse:          config.Sparse,
@@ -107,7 +109,36 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 		// ordered entries only through the recorded definition, so the
 		// engines build at the raw encoding a key-order create without it
 		// (go-qrdb#2601).
-		KeyOrder: s.catalogEnabled() && s.featureEnabled(featuregate.IndexKeyOrder),
+		KeyOrder: keyOrder,
+		// The revised key-order form (one-way rebuild that keeps the
+		// definition, entries staged with their catalog record) is proposed
+		// only once every member applies it alike
+		// (featuregate.IndexKeyOrderRecord); until then a key-order create
+		// applies the earlier rules on every member.
+		KeyOrderRecord: keyOrderRecord,
+		// A unique revised create over records holding a value twice is
+		// refused only once every member refuses it alike
+		// (featuregate.IndexKeyOrderUnique); until then every member skips
+		// the duplicate, as the release that introduced KeyOrderRecord does.
+		KeyOrderUnique: keyOrderRecord && s.featureEnabled(featuregate.IndexKeyOrderUnique),
+		// The strict unique form (a create over duplicate values refused,
+		// no entry skipped) is proposed only with the revised form and once
+		// every member applies it alike (featuregate.IndexUniqueStrict);
+		// until then a revised create applies the rules of the release
+		// before it on every member. Every text create carries
+		// it, unique or not: a same-owner re-create keeps the existing
+		// definition's uniqueness, so one asking for none -- the default --
+		// re-creates a unique index as unique, and the apply handler, which
+		// knows the retained definition, decides whether there is
+		// uniqueness to check. A numeric create has no value-ordered
+		// uniqueness, so it keeps the KeyOrderRecord form alone.
+		UniqueStrict: keyOrderRecord && config.ValueType != index.IndexValueTypeNumeric &&
+			s.featureEnabled(featuregate.IndexUniqueStrict),
+		// A new index whose entries would share a key range with an index
+		// the shard holds ("a" beside "a:b") is refused only once every
+		// member refuses it alike (featuregate.IndexNameRanges); until then
+		// every member creates it, as the release before does (go-qrdb#2753).
+		NameRanges: s.featureEnabled(featuregate.IndexNameRanges),
 	})
 	if err != nil {
 		return &EncodeRequestError{Err: err}

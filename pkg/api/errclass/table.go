@@ -17,6 +17,7 @@ package errclass
 import (
 	"context"
 	"errors"
+	"reflect"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
@@ -50,6 +51,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
@@ -74,6 +76,15 @@ import (
 
 // dominantRules win however deeply their condition is wrapped.
 var dominantRules = []rule{
+	// A node none of whose volume pools resolves refuses a barrier: its
+	// configuration cannot hold one (seal.ErrPoolNotConfigured). First of
+	// all, because it keeps each pool's own failure for the caller, and that
+	// diagnostic cause can match any row below -- a locked volume's
+	// *volume.PoolUnavailableError, or one wrapping seal.ErrSealed,
+	// seal.ErrUnsealFailed or a closed store -- while the refusal, not its
+	// cause, is the answer (go-qrdb#2108).
+	as(&seal.PoolsUnresolvedError{}, Unprocessable),
+
 	// A transport's own refusal declares its class beside its type.
 	classedRule,
 
@@ -198,6 +209,17 @@ var dominantRules = []rule{
 	as(&barrierinit.EpochConflictError{}, Aborted),
 	as(&barrierinit.CorruptRecordError{}, Internal),
 	as(&barrierinit.GuardedWritesUnavailableError{}, Unavailable),
+
+	// Placement policies. A policy its tenant's signer did not sign, or that
+	// is malformed, is refused outright; one whose epoch does not follow the
+	// recorded one is a conflict the caller re-reads; one that admits too
+	// few nodes, or names another tenant, is an invalid argument.
+	as(&placementpolicy.PolicyError{}, PermissionDenied),
+	as(&placementpolicy.EpochConflictError{}, Aborted),
+	as(&placementpolicy.PolicyExistsError{}, AlreadyExists),
+	as(&placementpolicy.TooFewNodesError{}, InvalidArgument),
+	as(&placementpolicy.TenantMismatchError{}, InvalidArgument),
+	as(&placementpolicy.CorruptRecordError{}, Internal),
 
 	// A system-scope encryption migration is rebuilding the data plane; the
 	// service is back once it finishes. It can arrive wrapped in whatever
@@ -1261,6 +1283,12 @@ var tenantRules = []rule{
 	is(tenant.ErrNotPlatformCustody, FailedPrecondition),
 	is(tenant.ErrBarrierIsolationUnavailable, Unprocessable),
 	is(tenant.ErrBarrierNotEnabled, Unprocessable),
+	// A node with the seal subsystem on but no storage.volume_pools cannot
+	// register a tenant barrier: like ErrBarrierIsolationUnavailable, this is
+	// the node's configuration refusing the feature, whatever the caller
+	// retries with. It reaches create wrapped in the provisioning error, and
+	// an isolation change to barrier bare (go-qrdb#2108).
+	is(seal.ErrPoolNotConfigured, Unprocessable),
 	is(tenant.ErrTenantAlreadyExists, AlreadyExists),
 	// A deleted tenant's id is retired permanently: taken, in exactly the
 	// sense an existing tenant's id is.
@@ -1296,6 +1324,9 @@ var credentialRules = []rule{
 	is(credentials.ErrVersionDestroyed, NotFound),
 	is(credentials.ErrInvalidMetadata, InvalidArgument),
 	is(credentials.ErrStrategyNotSupported, Unimplemented),
+	// A lifecycle mutation waits for the credential-sealed-values gate; it
+	// succeeds once every cluster member reads lifecycle records.
+	is(credentials.ErrLifecycleInactive, FailedPrecondition),
 	// The configured key-wrap strategy does not match the stored data key.
 	is(credentials.ErrKeyWrapStrategyMismatch, FailedPrecondition),
 	is(credentials.ErrDataKeyMissing, DataLoss),
@@ -1354,6 +1385,16 @@ var dekRules = []rule{
 	// discipline ErrAuthenticationFailed holds one layer up, and
 	// *service.BackupDecryptionFailedError holds for backup.
 	is(dek.ErrKeyWrapFailed, InvalidArgument),
+	// Named keys (row dek-named-lifecycle). An unknown name is NotFound and
+	// a taken one AlreadyExists; a disabled or destroyed key refuses the call
+	// in its current state (disable and destroy are one-way), so both are
+	// FailedPrecondition. A composer's DEK device without named keys is a
+	// server-side capability gap, as ErrKeyDirNotConfigured is.
+	is(dek.ErrUnknownKey, NotFound),
+	is(dek.ErrKeyExists, AlreadyExists),
+	is(dek.ErrKeyDisabled, FailedPrecondition),
+	is(dek.ErrKeyDestroyed, FailedPrecondition),
+	is(dek.ErrUnsupported, Unimplemented),
 }
 
 // policyRules classify the ABAC policy service's errors (pkg/service,
@@ -1563,6 +1604,22 @@ var ceremonyRules = []rule{
 	is(seal.ErrStrategyNotFound, FailedPrecondition),
 	is(seal.ErrPassphraseStrategyNotSoftware, FailedPrecondition),
 	is(seal.ErrGuardedSwapUnsupported, FailedPrecondition),
+	// The barrier's key provider decided not to release this node's key (a
+	// tenant BarrierError carries it): the caller is not entitled to the key
+	// as things stand, and retrying the same request will not change that.
+	// Or the key provider could not answer; nothing was decided and a later
+	// request may succeed. The outermost outcome in the chain is the answer,
+	// as seal.BarrierKeyOutcomeOf reads it: an outage wrapping a refusal is
+	// an outage. A cause the outcome wraps never answers for it, whatever
+	// row the cause matches first (Classify passes over such a row): an
+	// outage wrapping seal.ErrInvalidCredentials is an outage, not
+	// PermissionDenied, and an index compensation failure whose cause is an
+	// outage wrapping seal.ErrSealed is DataLoss.
+	keyOutcome(),
+	// A key reference nothing on this node can honor (a built-in strategy,
+	// the default provider, a strategy that takes a credential): the request
+	// names a configuration this node refuses (plan 2574 slice 1).
+	is(seal.ErrKeyRefNotHonored, InvalidArgument),
 	is(ceremony.ErrCertThumbprintMismatch, PermissionDenied),
 	// An anonymous officer registration after enrollment closed: retrying
 	// will not help; register through an authenticated listener.
@@ -1955,4 +2012,138 @@ var authSamples = []error{
 	&rbac.ResolveError{Err: seal.ErrSealed},
 	&rbac.ResolveError{Err: seal.ErrBarrierSealed},
 	&rbac.ResolveError{Err: &tenant.StoreError{Op: "get", Err: context.DeadlineExceeded}},
+}
+
+// keyOutcomeRow names the key provider outcome row; Classify never passes
+// over it for matching inside the outcome.
+const keyOutcomeRow = "key provider outcome"
+
+// keyOutcome is the row for a key provider's outcome: the outermost
+// outcome in err's chain decides, so an outage wrapping a refusal is
+// Unavailable and a refusal wrapping an outage PermissionDenied.
+func keyOutcome() rule {
+	return rule{
+		name: keyOutcomeRow,
+		classify: func(err error) (Class, bool) {
+			var none Class
+			switch outcome, _ := seal.BarrierKeyOutcomeOf(err); outcome {
+			case seal.BarrierKeyRefused:
+				return PermissionDenied, true
+			case seal.BarrierKeyUnavailable:
+				return Unavailable, true
+			}
+			return none, false
+		},
+		samples: []error{seal.ErrBarrierKeyRefused, seal.ErrBarrierKeyUnavailable},
+	}
+}
+
+// outermostKeyError is the error in err's chain that seal.BarrierKeyOutcomeOf
+// reads the outcome from, or nil when the chain carries none.
+func outermostKeyError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if keyErrorAt(err) {
+		return err
+	}
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range u.Unwrap() {
+			if k := outermostKeyError(e); k != nil {
+				return k
+			}
+		}
+		return nil
+	}
+	return outermostKeyError(errors.Unwrap(err))
+}
+
+// keyErrorAt reports whether err carries a key provider outcome at its own
+// level of a chain, as seal.BarrierKeyOutcomeOf reads it: a typed outcome, a
+// sentinel, or an error whose own Is method reports a sentinel that nothing it
+// wraps carries. A wrapper whose Is delegates to its cause (a
+// *errors.QRDBError around an outage that wraps a refusal) matches only
+// through the cause, so the walk goes on to the cause.
+func keyErrorAt(err error) bool {
+	if isLeafOf[*seal.BarrierKeyRefusedError](err) || isLeafOf[*seal.BarrierKeyUnavailableError](err) {
+		return true
+	}
+	for _, sentinel := range []error{seal.ErrBarrierKeyUnavailable, seal.ErrBarrierKeyRefused} {
+		if errors.Is(err, sentinel) && !wrapsKeySentinel(err, sentinel) {
+			return true
+		}
+	}
+	return false
+}
+
+// wrapsKeySentinel reports whether something err wraps carries sentinel (any
+// target errors.Is can match).
+func wrapsKeySentinel(err, sentinel error) bool {
+	if u, ok := err.(interface{ Unwrap() error }); ok {
+		return errors.Is(u.Unwrap(), sentinel)
+	}
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range u.Unwrap() {
+			if errors.Is(e, sentinel) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isLeafOf reports whether err is itself a T, not merely something that wraps
+// one: errors.As returns the first T in err's chain, which is err only when
+// err is a T.
+func isLeafOf[T error](err error) bool {
+	var leaf T
+	return errors.As(err, &leaf) && any(leaf) == any(err)
+}
+
+// classifyOutsideKey is the class rule r gives err's chain with every key
+// provider outcome in it a leaf: r is tried on each error outside an outcome
+// at that error's own level (ownLevel), outermost first, and never on what an
+// outcome wraps, its diagnostic cause. ok is false when r matches no error
+// outside an outcome.
+func classifyOutsideKey(r rule, err error) (Class, bool) {
+	var none Class
+	if err == nil || keyErrorAt(err) {
+		return none, false
+	}
+	if c, ok := r.classify(ownLevelError{err: err}); ok {
+		return c, true
+	}
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range u.Unwrap() {
+			if c, ok := classifyOutsideKey(r, e); ok {
+				return c, true
+			}
+		}
+		return none, false
+	}
+	return classifyOutsideKey(r, errors.Unwrap(err))
+}
+
+// ownLevelError is err at its own level of a chain: errors.Is and errors.As find
+// err itself, never what it wraps. An Is method of err's own counts only for
+// a target nothing err wraps carries (as keyErrorAt reads one), so a wrapper
+// whose Is delegates to its cause matches nothing through it.
+type ownLevelError struct{ err error }
+
+func (l ownLevelError) Error() string { return l.err.Error() }
+
+func (l ownLevelError) Is(target error) bool {
+	return errors.Is(l.err, target) && !wrapsKeySentinel(l.err, target)
+}
+
+func (l ownLevelError) As(target any) bool {
+	v := reflect.ValueOf(target)
+	if v.Kind() != reflect.Pointer || v.IsNil() {
+		return false
+	}
+	if !reflect.TypeOf(l.err).AssignableTo(v.Elem().Type()) {
+		return false
+	}
+	v.Elem().Set(reflect.ValueOf(l.err))
+	return true
 }
