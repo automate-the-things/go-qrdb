@@ -18,7 +18,7 @@ gRPC methods.
 | Verify | `POST /v1/backups/{id}/verify` | `BackupVerify` | `backup.Verify` | `qrdb_backup_verify` | `VerifyBackup` | `backup:verify` |
 
 The MCP create tool has no `metadata` argument. MCP results are JSON with the
-Go field names, and durations in nanoseconds.
+Go field names, and durations as integer `ns` counts.
 
 Each REST backup request has a 60-second limit. Use another transport for a
 backup or restore that takes longer.
