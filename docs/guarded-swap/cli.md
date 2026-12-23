@@ -1,10 +1,9 @@
 # Guarded Swap — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-**There is no CLI surface for guarded swap, and there is deliberately no plan
-to add one.**
+**There is no CLI surface for guarded swap.** No `qrdb` verb or flag runs one.
 
 The operation is defined by its `Decide` callback — a program's decision about
 what a record should become, given what it currently is. A command line can
@@ -21,9 +20,7 @@ feature ships as an SDK helper.
 The transaction plane it composes does have a verb, `qrdb tx execute`
 ([../transactions/cli.md](../transactions/cli.md)), which submits one
 caller-written compare-and-swap transaction from a JSON file. That is a single
-attempt with the guard spelled out by hand, not a guarded swap. The locked CLI
-surface is defined in the handbook's `docs/11-cli-surface.md`, not in this
-repository; new verbs are added there, not per-feature.
+attempt with the guard spelled out by hand, not a guarded swap.
 
 Integration coverage: the feature-gate activation of guarded writes is driven
 over every remote transport by `make integration-test-guarded-swap`
