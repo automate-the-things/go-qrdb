@@ -48,7 +48,6 @@ func isCompletionCmd(cmd *cobra.Command) bool {
 	return parent.Parent() == root && parent.Name() == "completion"
 }
 
-
 // offlineAnnotation marks a command that reads and writes local files only:
 // the root builds no client for it.
 const offlineAnnotation = "qrdb.offline"

@@ -96,7 +96,6 @@ func TestPlacementPolicyWireError_other(t *testing.T) {
 	}
 }
 
-
 // TestRefusal_placementPolicyCorruptRecord: a stored record that does not
 // verify wraps the *PolicyError its verification met; it is the server's
 // corruption -- Internal, with no placement refusal on the wire -- never the
