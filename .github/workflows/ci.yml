@@ -2631,6 +2631,10 @@ jobs:
   #     ID are this job's outputs, and every consumer loads the artifact and
   #     refuses an image whose ID is not this one. The artifact path needs no
   #     registry credential, so a fork's pull request runs it the same way;
+  #     #2375: `it-image` is uploaded after the push to the LAN CI registry
+  #     (CI_REGISTRY, self-hosted), and skipped only when that push landed
+  #     and no GitHub-hosted integration job (#2228) will run: the
+  #     self-hosted consumers pull it from the registry by its tag first;
   #   - on a push to main (CI_PUBLISH) both are also pushed to GHCR under the
   #     repository owner with the run's own GITHUB_TOKEN, by the image ID the
   #     save recorded, tagged <content-hash>-main-<run id>-<attempt>
@@ -3051,7 +3055,7 @@ jobs:
             export BASE_CACHE_REF="$base_ref" BASE_CACHE_CONFIG="$base_cfg"
             echo "base cache: $base_ref"
           else
-            echo "::notice title=base-cache::no ghcr.io base cache read; this job builds the modules and base stages"
+            echo "::notice title=base-cache::no ghcr.io base cache read; this job builds the modules, base and integration dependency stages"
           fi
           unset GHCR_TOKEN
           record() { [ -n "$CI_IMAGE_DIGEST_DIR" ] && [ -n "$1" ] && cat "$CI_IMAGE_DIGEST_DIR/$1" 2>/dev/null || true; }
@@ -3097,15 +3101,6 @@ jobs:
           id=$(scripts/ci-image.sh save "$IT_IMAGE" "$RUNNER_TEMP/it-image")
           echo "it_id=$id" >> "$GITHUB_OUTPUT"
 
-      - name: Upload the integration image
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: it-image
-          path: ${{ runner.temp }}/it-image/image.tar
-          retention-days: 1
-          compression-level: 1
-          if-no-files-found: error
-
       # #1593: see the toolchain job.
       - name: Push the integration image to the LAN CI registry
         id: registry
@@ -3127,6 +3122,32 @@ jobs:
             docker rmi "$ref" >/dev/null 2>&1 || true
           }
           lan_push "$IT_IMAGE" it-image it_tag
+
+      # #2375: the artifact after the bounded push above, and only when a
+      # consumer needs it. A merge-group run on the self-hosted pool uploaded
+      # about 1.5 GB to the Actions artifact store, which stalled (`Upload
+      # progress stalled.`) and failed the job, evicting the group. The
+      # self-hosted consumers (image, soak, publish) pull from the LAN CI
+      # registry first and check the image ID, so a run whose push set a tag
+      # uploads nothing for them. The integration jobs, though, run on
+      # GitHub-hosted runners on every event (#2228) and cannot reach the LAN
+      # registry, so the artifact is their only copy: the upload still runs
+      # whenever one of them will run (integration-cluster off a pr-proven
+      # verdict; integration-features and integration-standalone under their
+      # own event, ci:full and INTEGRATION_PATTERN conditions, mirrored here).
+      # Keep this condition in step with theirs (test/buildgates
+      # ci_it_image_upload_test.go): a hosted consumer that finds no artifact
+      # fails. A hosted run, a run with no CI_REGISTRY or a failed push sets
+      # no tag and uploads as before.
+      - name: Upload the integration image
+        if: ${{ steps.registry.outputs.it_tag == '' || needs.preflight.outputs.verdict != 'pr-proven' || ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.integration_paths != 'false') }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: it-image
+          path: ${{ runner.temp }}/it-image/image.tar
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
 
       - name: Tear down
         if: always()
@@ -3641,13 +3662,9 @@ jobs:
       # comments on the `security` issue. The Makefile keeps the targets, and
       # .golangci.yml no longer enables gosec.
 
-      # ci-template v1.30: vet-tags and the secure analyzer, on the nightly
-      # schedule alone.
-      - name: make lint-sweeps (nightly schedule)
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'schedule' }}
-        env:
-          IN_IMAGE_NETWORK: bridge
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k lint-sweeps GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+      # ci-template v1.30 ran vet-tags and the secure analyzer here, on the
+      # nightly schedule alone. #2694: they are the lint-sweeps job now, on
+      # every event.
 
       # v1.81 (Tenant Agent order 2026-12-04 12:40Z): the v1.74 step is back.
       # govulncheck runs on a pull request only when its diff changes a go.mod
@@ -3907,6 +3924,170 @@ jobs:
       # v1.85.0: lint-gates restores the `lint` class and never saves. #2182:
       # the class is golangci-lint's analysis cache alone (ci-cache/golangci),
       # not a copy of the Go build cache (the whole tree held 6.35 GB).
+
+      # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
+      # remove any cache an older run left there. Its files belong to the
+      # stages' uid, so the helper deletes them as root in the toolchain
+      # image; a failure is a ::warning::, never a failed job.
+      - name: Remove the temp Go caches
+        if: ${{ always() && runner.environment != 'github-hosted' }}
+        run: bash scripts/ci-cache-clean.sh "$RUNNER_TEMP/ci-cache"
+
+      - name: Prune old CI images
+        if: ${{ always() && runner.environment != 'github-hosted' }}
+        run: make ci-image-prune
+
+      # A runner killed mid-job never ran its teardown or its EXIT traps:
+      # drop the dangling CI volumes of runs that ended over 3 h ago.
+      - name: Sweep stale CI volumes
+        if: ${{ always() && runner.environment != 'github-hosted' }}
+        run: make docker-sweep-stale
+
+  # #2694 (Tenant Agent 15:21Z 12-18): the whole-tree sweeps release.yml's
+  # gate-sweeps job runs, `make vet-tags` and `make secure-analyzer` (every
+  # module, every tag set in the Makefile's SUPPORTED_TAG_SETS), on every
+  # event: pull_request, merge_group, push and the nightly schedule. Before,
+  # they ran on the nightly schedule alone (ci-template v1.30, a step of the
+  # lint job), so a finding first failed a release tag (v0.59.0-alpha, run
+  # 50318108508, credtest.go:374). One leg per target, side by side, with
+  # the same make commands as release.yml; a `code` job: a docs-only or a
+  # web-only pull request skips it, and the merge queue runs it.
+  lint-sweeps:
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false' && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI; v1.80 pr-proven
+    name: Vet every tag set and run the secure analyzer (${{ matrix.sweep }})
+    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
+    needs: [preflight, toolchain]
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        # The Makefile's LINT_SWEEPS, one make target per leg.
+        sweep:
+          - vet-tags
+          - secure-analyzer
+    env:
+      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887: the LAN addresses this runner's environment names, masked
+      # before any step that builds can print one.
+      - name: Mask the LAN addresses
+        # v1.53: a registry a later step takes from `vars` is masked here.
+        # CUSTOMIZE: one VARS_<NAME> line per vars.<NAME> ending in _REGISTRY
+        # that this job reads (testdata/ci-mask-lan-tests.py M1 to M3). None
+        # here: CI_REGISTRY comes from secrets.CI_IMAGE_REGISTRY, which the
+        # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
+        run: scripts/ci-mask-lan.sh
+
+      # #2131 (see the toolchain job's step): the toolchain image, its tar beside
+      # it while it loads (7 GiB), and the Go caches: 10 GiB.
+      - name: Free the runner's disk
+        if: runner.environment == 'github-hosted'
+        env:
+          NEED_GIB: "10"
+          MARGIN_GIB: "4"
+        run: |
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
+          df -h /
+
+      # #1593: the LAN CI registry first, the artifact when the pull fails.
+      - name: Pull the toolchain image from the LAN CI registry
+        id: pull_toolchain
+        if: ${{ needs.toolchain.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
+        env:
+          TAG: ${{ needs.toolchain.outputs.registry_toolchain_tag }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
+        run: |
+          . scripts/image-registry.sh
+          REF="$CI_REGISTRY/go-qrdb/toolchain-image:$TAG"
+          if ! ci_registry_skip "$CI_REGISTRY" "${REF#"$CI_REGISTRY"/}" &&
+             timeout -k 10 "${CI_IMAGE_REGISTRY_TIMEOUT:-300}" docker pull -q "$REF" >/dev/null 2>&1 &&
+             [ "$(docker image inspect -f '{{.Id}}' "$REF" 2>/dev/null)" = "$ID" ] &&
+             docker tag "$ID" "$IMAGE" >/dev/null 2>&1; then
+            echo "pulled=true" >> "$GITHUB_OUTPUT"
+          else
+            ci_registry_outage "$CI_REGISTRY" "$?"
+            echo "::warning::the pull of $IMAGE from the LAN CI registry failed; loading it from the artifact"
+          fi
+          docker rmi "$REF" >/dev/null 2>&1 || true
+
+      - name: Download the toolchain image
+        id: download_toolchain
+        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
+        continue-on-error: true
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        with:
+          name: toolchain-image
+          path: ${{ runner.temp }}/toolchain-image
+
+      - name: Download the toolchain image (retry)
+        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' && steps.download_toolchain.outcome == 'failure' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        with:
+          name: toolchain-image
+          path: ${{ runner.temp }}/toolchain-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
+        env:
+          WHAT: "Download the toolchain image"
+          FIRST: ${{ steps.download_toolchain.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Load the toolchain image
+        env:
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
+          PULLED: ${{ steps.pull_toolchain.outputs.pulled }}
+        run: |
+          [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
+          echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
+
+      # No hosted Go cache class: the `lint` class holds golangci-lint's
+      # cache alone, which go vet never reads, and a class of its own would
+      # take this job's Go build cache past GitHub's 10 GB (#2182). A pool
+      # runner keeps its event class's caches (scripts/ci-cache-dir.sh).
+      - name: Point the stages at the Go caches
+        run: bash scripts/ci-cache-dir.sh >> "$GITHUB_ENV"
+
+      # The same make targets as release.yml's gate-sweeps steps, which name
+      # no tag set: each target sweeps SUPPORTED_TAG_SETS itself.
+      - name: make ${{ matrix.sweep }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          IN_IMAGE_NETWORK: bridge
+          SWEEP: ${{ matrix.sweep }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make $SWEEP"
 
       # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
       # remove any cache an older run left there. Its files belong to the
@@ -4232,6 +4413,7 @@ jobs:
           - api-keys
           - vector
           - storage
+          - powerloss
           - rest
           - sdk-transport
           - sdk-cluster
@@ -4840,6 +5022,8 @@ jobs:
           - "1"
           - "2"
           - "3"
+          - "4"
+          - "5"
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -5109,7 +5293,7 @@ jobs:
           - group: features-3            # 10.1 min
             features: key-value audit tenant-dek api-server auth-factors
           - group: features-4            # 9.8 min
-            features: databases replica-forwarding distributed-locks trust-bootstrap etcd-compatibility
+            features: databases replica-forwarding distributed-locks trust-bootstrap etcd-compatibility etcd-range-delete
           - group: features-5            # 8.7 min
             features: watch certificate-authority firstboot vectors
           - group: features-6            # 10.1 min
@@ -6302,6 +6486,15 @@ jobs:
       # Owner ruling 1993: the blocking set is the repository variable REVIEW_BLOCKING (code-review v5.20.6).
       - name: Code review workflow tests (v5.20.6)
         run: python3 -I .github/workflows/testdata/code-review-v5206-tests.py .github/workflows/code-review.yml
+      # Continuation passes repeat while each reads some of its files (code-review v5.21.1).
+      - name: Code review workflow tests (v5.21.1)
+        run: python3 -I .github/workflows/testdata/code-review-v5211-tests.py .github/workflows/code-review.yml
+      # A failed continuation pass keeps the findings of the passes before it (code-review v5.21.2).
+      - name: Code review workflow tests (v5.21.2)
+        run: python3 -I .github/workflows/testdata/code-review-v5212-tests.py .github/workflows/code-review.yml
+      # A second review round checks the earlier findings and the fix diff only (code-review v5.22.0, owner ruling 2105).
+      - name: Code review workflow tests (v5.22.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
       # A task:ready removal starts no review (code-review v5.15.2).
       - name: Code review label-removal tests (v5.15.2)
         run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
@@ -6740,7 +6933,7 @@ jobs:
     # (RESULT_*: ${{ needs.<job>.result }}), tagged to match its tier: pr,
     # code (every event but a docs-only PR, DS-3160), full or nightly. A matrix
     # job is ONE entry: needs.<job>.result is the aggregate over its legs.
-    needs: [preflight, row, toolchain, integration-image, publish, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, code-review-tests, gitleaks]
+    needs: [preflight, row, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, code-review-tests, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -6775,6 +6968,7 @@ jobs:
           RESULT_PUBLISH: ${{ needs.publish.result }}
           RESULT_LINT: ${{ needs.lint.result }}
           RESULT_LINT_GATES: ${{ needs.lint-gates.result }}
+          RESULT_LINT_SWEEPS: ${{ needs.lint-sweeps.result }}   # #2694
           RESULT_IMAGE: ${{ needs.image.result }}
           RESULT_COVERAGE: ${{ needs.coverage.result }}
           RESULT_COVERAGE_MERGE: ${{ needs.coverage-merge.result }}
@@ -6831,7 +7025,7 @@ jobs:
           # the queued PR recorded as tested (verdict `pr-proven`), these jobs skip and
           # their skip passes on the proving PR run. The full tier, the build
           # and every nightly or clusterproof rule are unchanged.
-          PR_PROVEN_JOBS: lint lint-gates image coverage coverage-merge test-clusterproof coverage-fts test-tags test-typescript integration-cluster template-harness
+          PR_PROVEN_JOBS: lint lint-gates lint-sweeps image coverage coverage-merge test-clusterproof coverage-fts test-tags test-typescript integration-cluster template-harness
           PROOF: ${{ needs.preflight.outputs.proof }}   # v1.72
         run: |
           # v1.70: a held pull request run is `Report a held run (v1.70)`'s,
@@ -6920,6 +7114,7 @@ jobs:
           check publish "$RESULT_PUBLISH" publish
           check lint "$RESULT_LINT" pr
           check lint-gates "$RESULT_LINT_GATES" pr
+          check lint-sweeps "$RESULT_LINT_SWEEPS" code   # #2694: every event but a docs-only or web-only PR
           check image "$RESULT_IMAGE" code
           # A matrix job's result is success only when every leg succeeded.
           check coverage "$RESULT_COVERAGE" code
@@ -7078,7 +7273,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, integration-standalone-arm64, fips, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #2155: integration-standalone-arm64
+    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, integration-standalone-arm64, fips, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #2155: integration-standalone-arm64; #2694: lint-sweeps
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write

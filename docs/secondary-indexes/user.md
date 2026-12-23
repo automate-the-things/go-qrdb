@@ -135,7 +135,18 @@ add an index on `(A, C)` or accept the post-filter.
 
 **Creating a unique index failed.** The existing data already violates
 uniqueness. Find and fix the duplicates first — the index refuses to be created
-over data it could not enforce.
+over data it could not enforce. A refused create leaves an index of the same
+name, its entries and its definition as they were. In a Pebble-backed cluster
+mid-upgrade, until every member has the cluster feature `index-unique-strict`,
+the create instead succeeds and leaves the later duplicate out of the index,
+as the release before does. Such an index is not checked against the record it
+left out: a write that repeats that record's value is not refused because of
+it, and a lookup of the value does not return that record. To repair it, once
+every member runs a release with `index-unique-strict` enabled, fix the
+duplicates and issue the same create again: the first create carrying the
+strict flag over an index built without it re-reads the records and rebuilds
+the index with every record in it, or is refused, leaving the index as it was,
+if duplicates remain.
 
 **A write was rejected with a uniqueness error.** That is the unique index doing
 its job. It refuses the write rather than overwriting the other record.
@@ -154,6 +165,12 @@ without `--numeric`, so it compares text. Run `index create` for it again with
 `--numeric`: asked for a different value type, the existing index is rebuilt
 from the stored records. An index the DAO
 registers from a tag switches to numeric terms by itself.
+
+**A lookup of `a` also returns records holding `a:b`, or a text range is off
+at its edges.** The text index was built before entries were stored in value
+order. Run `index create` for it again once every node in the group runs a
+release with the `index-key-order` cluster feature: the index is rebuilt from
+its records in value order. No record changes.
 
 **A numeric scan fails with an invalid bound.** A bound on a numeric index must
 be a number. `NaN` has no place in the order, so it is refused rather than

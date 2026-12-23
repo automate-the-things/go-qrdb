@@ -283,8 +283,11 @@ func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded) *fwd
 	// once the cluster has activated per-node-barrier-keys: until then the
 	// create is refused, before any side effect, as not active yet (503).
 	// The activation commits once every node's advertisement announces it,
-	// which on a loaded host can trail the warmup write, so only that
-	// refusal is retried; any other answer is the test's verdict.
+	// which on a loaded host can trail the warmup write. guarded-writes
+	// activates the same way, and until a node has observed it that node
+	// refuses the tenant's barrier init claim (503, "guarded writes are not
+	// active", go-qrdb#2524) before writing it. Only those two refusals are
+	// retried; any other answer is the test's verdict.
 	var (
 		tenantBody []byte
 		st         int
@@ -295,7 +298,7 @@ func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded) *fwd
 			"isolation_type": "raft", "barrier_auto_unseal": true,
 			"admin_username": fwdTenantID + "-admin", "admin_csr_pem": string(adminCSRPEM),
 		})
-		return st != http.StatusServiceUnavailable || !strings.Contains(string(tenantBody), "is not active yet")
+		return !fwdActivationPending(st, tenantBody)
 	})
 	if st != http.StatusCreated && st != http.StatusOK {
 		t.Fatalf("create tenant through node %d: status %d, body %s", c.creator+1, st, tenantBody)
@@ -354,6 +357,19 @@ func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded) *fwd
 		c.waitForTenantOn(t, i)
 	}
 	return c
+}
+
+// fwdActivationPending reports whether a tenant create was refused only
+// because a cluster feature the create needs has not activated on the node
+// yet: per-node-barrier-keys ("is not active yet") or guarded-writes
+// ("guarded writes are not active"). Both are 503 refusals made before any
+// side effect, so the create may be sent again.
+func fwdActivationPending(status int, body []byte) bool {
+	if status != http.StatusServiceUnavailable {
+		return false
+	}
+	b := string(body)
+	return strings.Contains(b, "is not active yet") || strings.Contains(b, "guarded writes are not active")
 }
 
 // createRole creates a tenant role with perms and returns its ID.

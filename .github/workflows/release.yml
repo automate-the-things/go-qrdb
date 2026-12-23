@@ -1,11 +1,15 @@
 # Release: validates a release tag after it is published, then publishes the
 # GitHub release (a pre-release for an -alpha tag), its assets and the image.
+# A tag push starts it; release-on-push.yml dispatches it for the -alpha tag it
+# cuts on each green push to main (#2815), since a tag pushed with the
+# workflow token starts no workflow by itself.
 
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 # No concurrency block.
 
@@ -33,6 +37,11 @@ jobs:
       - name: The tag is a well-formed release version
         run: |
           set -eu
+          # A dispatch names its ref; only a tag is a release.
+          [ "${GITHUB_REF_TYPE}" = tag ] || {
+            echo "::error::${GITHUB_REF_NAME} is a ${GITHUB_REF_TYPE}, not a release tag"
+            exit 1
+          }
           TAG="${GITHUB_REF_NAME}"
           printf '%s' "${TAG}" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-alpha)?$' || {
             echo "::error::${TAG} does not name a vX.Y.Z or vX.Y.Z-alpha release"
@@ -106,7 +115,8 @@ jobs:
       - name: Build qrdbd with the default feature set
         run: make build-server
 
-  # The two whole-tree sweeps ci.yml runs on its nightly schedule.
+  # The two whole-tree sweeps ci.yml's lint-sweeps job runs on every event
+  # (#2694; on the nightly schedule alone before).
   gate-sweeps:
     name: Vet every tag set and run the secure analyzer
     runs-on: ubuntu-latest
@@ -147,7 +157,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [tenant-lifecycle, tenant, seal-barrier, seal, server-raft, server, auth, service, api-keys, vector, storage, rest, sdk-transport, sdk-cluster, sdk-node, sdk]
+        leg: [tenant-lifecycle, tenant, seal-barrier, seal, server-raft, server, auth, service, api-keys, vector, storage, powerloss, rest, sdk-transport, sdk-cluster, sdk-node, sdk]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -205,7 +215,7 @@ jobs:
       contents: read
       packages: write
     env:
-      IMAGE: ghcr.io/automate-the-things/go-qrdb
+      IMAGE: ghcr.io/${{ github.repository_owner }}/go-qrdb
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -228,6 +238,8 @@ jobs:
         run: |
           set -eu
           VER="${GITHUB_REF_NAME#v}"
+          # A registry path is lower case; an owner name may not be.
+          IMAGE="${IMAGE,,}"
           DOCKER_CONFIG=$(mktemp -d "${RUNNER_TEMP}/docker-config.XXXXXX")
           export DOCKER_CONFIG
           trap 'rm -rf "${DOCKER_CONFIG}"' EXIT
@@ -247,7 +259,7 @@ jobs:
     permissions:
       contents: write
     env:
-      IMAGE: ghcr.io/automate-the-things/go-qrdb
+      IMAGE: ghcr.io/${{ github.repository_owner }}/go-qrdb
     steps:
       # No persisted credentials: this job's token can write releases. The
       # whole history, for the notes since the previous release tag.
@@ -303,7 +315,7 @@ jobs:
             echo "## Assets"
             echo
             echo "- Server for a GUI's e2e tests: \`go-qrdb-server-${VER}-linux-amd64.tar.gz\`, \`go-qrdb-server-${VER}-linux-arm64.tar.gz\`"
-            echo "- Container image: \`${IMAGE}:${VER}\`"
+            echo "- Container image: \`${IMAGE,,}:${VER}\`"
             echo "- TypeScript SDK: \`go-qrdb-sdk-${VER}.tgz\`, npm integrity \`$(./scripts/release-assets.sh integrity "${SDK}")\`"
             echo "- Every asset has a \`.sha256\` beside it; SHA256SUMS lists the qrdbd and qrdb binaries."
           } >> "${NOTES}"

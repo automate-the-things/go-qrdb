@@ -85,17 +85,11 @@ func (m *credentialMeta) refuseRead(version uint64) error {
 }
 
 // reviveForStore applies a StoreCredential to the record: the credential is
-// live again, and a value stored over a destroyed current version takes the
-// next number, so the destroyed one stays destroyed. It reports whether the
-// record changed.
-func (m *credentialMeta) reviveForStore() bool {
-	changed := !m.DeletedAt.IsZero()
+// live again. The store numbers its value itself (storeBarrierWith): a value
+// stored over a destroyed current version takes the next number once, so the
+// destroyed one stays destroyed.
+func (m *credentialMeta) reviveForStore() {
 	m.DeletedAt = time.Time{}
-	if m.CurrentVersion != 0 && m.destroyed(m.CurrentVersion) {
-		m.CurrentVersion++
-		changed = true
-	}
-	return changed
 }
 
 // refuseCurrentRead returns the error a plain read of name gets, nil when
@@ -136,6 +130,32 @@ func (s *CredentialService) barrierOnly(ctx context.Context, name string) (func(
 		return nil, ErrStrategyNotSupported
 	}
 	return release, nil
+}
+
+// lifecycleOnly runs the preamble of a lifecycle mutation (op names it in
+// a *LifecycleInactiveError): the strategy check, the activation gate, name
+// validation and validate, when given, and only then the migration, so a
+// call any check refuses writes nothing and returns that check's error, in
+// the order the credentials row of docs/SPEC.md states: a non-barrier store
+// answers ErrStrategyNotSupported, an inactive gate ErrLifecycleInactive.
+func (s *CredentialService) lifecycleOnly(ctx context.Context, name, op string, validate func() error) (func(), error) {
+	if s.strategy != StrategyBarrier {
+		return nil, ErrStrategyNotSupported
+	}
+	if !s.sealedFormatActive() {
+		return nil, &LifecycleInactiveError{Op: op}
+	}
+	if err := validateName(name); err != nil {
+		return nil, err
+	}
+	if validate != nil {
+		if err := validate(); err != nil {
+			return nil, err
+		}
+	}
+	// The checks above write nothing; barrierOnly then admits and migrates
+	// exactly as DescribeCredential does, so both paths share its guards.
+	return s.barrierOnly(ctx, name)
 }
 
 // mutateMeta applies fn to name's metadata record and writes it, with the
@@ -200,7 +220,7 @@ func (s *CredentialService) tryMutateMeta(ctx context.Context, name string, meta
 // StoreCredential. Deleting a deleted credential keeps its first deletion
 // time. DeleteCredential is the hard purge.
 func (s *CredentialService) SoftDeleteCredential(ctx context.Context, name string) error {
-	release, err := s.barrierOnly(ctx, name)
+	release, err := s.lifecycleOnly(ctx, name, "soft delete credential", nil)
 	if err != nil {
 		return err
 	}
@@ -223,7 +243,7 @@ func (s *CredentialService) SoftDeleteCredential(ctx context.Context, name strin
 // UndeleteCredential clears name's soft-delete mark. A live credential is
 // left as it is.
 func (s *CredentialService) UndeleteCredential(ctx context.Context, name string) error {
-	release, err := s.barrierOnly(ctx, name)
+	release, err := s.lifecycleOnly(ctx, name, "undelete credential", nil)
 	if err != nil {
 		return err
 	}
@@ -244,7 +264,7 @@ func (s *CredentialService) UndeleteCredential(ctx context.Context, name string)
 // current nor retained is ErrVersionNotFound; an already destroyed one is
 // skipped. It works on a soft-deleted credential too.
 func (s *CredentialService) DestroyCredentialVersions(ctx context.Context, name string, versions ...uint64) error {
-	release, err := s.barrierOnly(ctx, name)
+	release, err := s.lifecycleOnly(ctx, name, "destroy credential versions", nil)
 	if err != nil {
 		return err
 	}
@@ -325,10 +345,7 @@ func destroyTargets(meta *credentialMeta, hasValue bool, versions []uint64) ([]u
 // SetCredentialMetadata replaces name's metadata with md; an empty md
 // clears it. The map is copied. Metadata is stored in the clear.
 func (s *CredentialService) SetCredentialMetadata(ctx context.Context, name string, md map[string]string) error {
-	if err := validateMetadata(md); err != nil {
-		return err
-	}
-	release, err := s.barrierOnly(ctx, name)
+	release, err := s.lifecycleOnly(ctx, name, "set credential metadata", func() error { return validateMetadata(md) })
 	if err != nil {
 		return err
 	}

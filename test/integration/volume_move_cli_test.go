@@ -5,6 +5,7 @@ package integration_test
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -968,8 +969,10 @@ func TestVolumePool_CLI_MoveTenant_ThreeNode_RestartWhileSettling(t *testing.T) 
 			}
 			hit = true
 
+			restartedAt := time.Now()
 			nodes[stepIdx].stop(t)
 			nodes[stepIdx].startAgain(t, fmt.Sprintf("[vmove-settle-node%d-%s] ", stepIdx+1, strings.ToLower(proto.name)))
+			volumeMoveClusterAwaitRejoined(t, nodes, proto, restartedAt)
 
 			volumeMoveClusterWaitGone(t, nodes[(stepIdx+1)%len(nodes)], proto, mt.tenantID)
 			for i, node := range nodes {
@@ -1407,6 +1410,59 @@ func volumeMoveClusterWaitGone(t *testing.T, node *multiProtoNode, proto multiPr
 	}
 	dumpClusterStacks(t, append([]*multiProtoNode{node}, node.clusterPeers...)...)
 	t.Fatalf("[%s] move of %s did not end within %s; last get-move (err=%v): %s", proto.name, tenantID, volumeMoveDeadline, err, out)
+}
+
+// volumeMoveClusterAwaitRejoined waits, after a node of the cluster restarted
+// at since, until every node's view of each pool the tests use shows all the
+// cluster's nodes ready by a report made after since (go-qrdb#2754).
+// startAgain returns once the restarted node serves, but raft placement
+// admits a node only on its latest report showing the tenant's pool ready
+// (pkg/server/lifecycle/volume_pool_replica_filter.go), and before the
+// restarted node's first report after its unseal that row reads no_report,
+// or ready from its last report before the stop; a tenant created in that
+// window is refused "insufficient healthy nodes: have 2, need 3". Reading the
+// pools on every node also waits for each node to apply those reports, the
+// restarted node's catch-up on the system shard included.
+func volumeMoveClusterAwaitRejoined(t *testing.T, nodes [3]*multiProtoNode, proto multiProtocol, since time.Time) {
+	t.Helper()
+	for i, node := range nodes {
+		client := mtlsHTTPClient(t, node.ca, 15*time.Second)
+		for _, pool := range []string{"default", "second"} {
+			url := fmt.Sprintf("https://127.0.0.1:%d/v1/volume-pools/%s", node.restPort, pool)
+			var body []byte
+			var status int
+			if !pollUntil(volumeMoveDeadline, 200*time.Millisecond, func() bool {
+				body, status = iraftAPIGet(t, client, url)
+				return status == http.StatusOK && volumeMovePoolReadySince(t, body, len(nodes), since)
+			}) {
+				t.Fatalf("[%s] node %d: pool %s does not show %d nodes ready by a report after the restart at %s within %s; last status %d, body: %s",
+					proto.name, i+1, pool, len(nodes), since.Format(time.RFC3339Nano), volumeMoveDeadline, status, body)
+			}
+		}
+	}
+}
+
+// volumeMovePoolReadySince reports whether the pool detail body shows want
+// distinct nodes "ready", each by a report made after since.
+func volumeMovePoolReadySince(t *testing.T, body []byte, want int, since time.Time) bool {
+	t.Helper()
+	var detail struct {
+		NodeReports []struct {
+			NodeID     string    `json:"nodeId"`
+			State      string    `json:"state"`
+			ReportedAt time.Time `json:"reportedAt"`
+		} `json:"nodeReports"`
+	}
+	if err := json.Unmarshal(body, &detail); err != nil {
+		t.Fatalf("decode volume pool detail: %v, body: %s", err, body)
+	}
+	ready := map[string]bool{}
+	for _, row := range detail.NodeReports {
+		if row.State == "ready" && row.ReportedAt.After(since) {
+			ready[row.NodeID] = true
+		}
+	}
+	return len(ready) >= want
 }
 
 // volumeMoveClusterPut writes key through conn on node, retrying until the

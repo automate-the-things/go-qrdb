@@ -61,17 +61,35 @@ var soPINCarriers = map[string]protoreflect.MessageDescriptor{
 // passphrases, and proto.Unmarshal would copy them into slices this gate
 // never wipes. Only so_pin's bytes are copied; every other field is stepped
 // over in place. The scan reads the payload as proto.Unmarshal does: the
-// last so_pin occurrence wins, and a malformed field anywhere or a PIN that
+// last so_pin occurrence wins, a later member of so_pin's oneof clears it, and a malformed field anywhere or a PIN that
 // is not UTF-8 yields nil, so the gate fails closed.
 func soPINFromPayload(method string, payload []byte) []byte {
 	desc, ok := soPINCarriers[method]
 	if !ok {
 		return nil
 	}
-	fd := desc.Fields().ByName(soPINField)
+	return soPINFromMessage(desc, payload)
+}
+
+// soPINCarrier returns the PIN-carrying request descriptor of a gated
+// method: a built-in's from soPINCarriers, a derived module method's from the
+// table moduleGRPCRegistrar filled at construction.
+func (s *Server) soPINCarrier(method string) (protoreflect.MessageDescriptor, bool) {
+	if desc, ok := soPINCarriers[method]; ok {
+		return desc, true
+	}
+	desc, ok := s.moduleSOPINCarriers[method]
+	return desc, ok
+}
+
+// soPINFromMessage is soPINFromPayload for a known carrier descriptor.
+func soPINFromMessage(desc protoreflect.MessageDescriptor, payload []byte) []byte {
+	fields := desc.Fields()
+	fd := fields.ByName(soPINField)
 	if fd == nil || fd.Kind() != protoreflect.StringKind {
 		return nil
 	}
+	oneof := fd.ContainingOneof()
 	var pin []byte
 	for b := payload; len(b) > 0; {
 		num, typ, n := protowire.ConsumeTag(b)
@@ -86,6 +104,9 @@ func soPINFromPayload(method string, payload []byte) []byte {
 				return nil
 			}
 			b = b[n:]
+			if oneof != nil && num != fd.Number() && clearsSOPIN(fields.ByNumber(num), oneof, typ) {
+				pin = nil
+			}
 			continue
 		}
 		v, m := protowire.ConsumeBytes(b)
@@ -103,6 +124,36 @@ func soPINFromPayload(method string, payload []byte) []byte {
 	return append([]byte(nil), pin...)
 }
 
+// clearsSOPIN reports whether field f, read from the wire with type typ,
+// clears so_pin, a member of oneof: a later member of so_pin's oneof clears
+// so_pin in the decoded request, so the PIN is gone from the scan too
+// (#2528). A member read with another wire type is an unknown field to
+// proto.Unmarshal, which keeps the PIN, and so does the scan. A proto3
+// optional so_pin sits alone in a synthetic oneof, so no field clears it.
+// The scan looks f up by number in the descriptor's own index, so a request
+// builds no table of so_pin's siblings.
+func clearsSOPIN(f protoreflect.FieldDescriptor, oneof protoreflect.OneofDescriptor, typ protowire.Type) bool {
+	return f != nil && f.ContainingOneof() == oneof && wireTypeOf(f.Kind()) == typ
+}
+
+// wireTypeOf returns the wire type a singular field of kind k is encoded
+// with. A oneof member is never repeated, so packed encoding cannot apply.
+func wireTypeOf(k protoreflect.Kind) protowire.Type {
+	switch k {
+	case protoreflect.Fixed32Kind, protoreflect.Sfixed32Kind, protoreflect.FloatKind:
+		return protowire.Fixed32Type
+	case protoreflect.Fixed64Kind, protoreflect.Sfixed64Kind, protoreflect.DoubleKind:
+		return protowire.Fixed64Type
+	case protoreflect.StringKind, protoreflect.BytesKind, protoreflect.MessageKind:
+		return protowire.BytesType
+	case protoreflect.GroupKind:
+		return protowire.StartGroupType
+	default:
+		// Bool, enum and the varint integer kinds.
+		return protowire.VarintType
+	}
+}
+
 // enforceSOGate applies the SO dual-factor gate to one request, after
 // authorization. QUIC is TLS-only, so the factor always arrives over TLS.
 func (s *Server) enforceSOGate(ctx context.Context, conn *quicgo.Conn, method string, payload []byte) error {
@@ -113,7 +164,11 @@ func (s *Server) enforceSOGate(ctx context.Context, conn *quicgo.Conn, method st
 	if _, gated := authmw.SOPermissions[perm]; !gated {
 		return nil
 	}
-	factor := authmw.NewSOFactor(ctx, soPINFromPayload(method, payload), true, conn.RemoteAddr().String())
+	var pin []byte
+	if desc, carried := s.soPINCarrier(method); carried {
+		pin = soPINFromMessage(desc, payload)
+	}
+	factor := authmw.NewSOFactor(ctx, pin, true, conn.RemoteAddr().String())
 	defer factor.Destroy()
 	return s.soGate.Enforce(authmw.WithSOFactor(ctx, factor), perm, method, "call")
 }

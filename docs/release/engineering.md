@@ -24,7 +24,8 @@ limitations under the License.
 | File | Holds |
 |---|---|
 | `Makefile` — `release-alpha` | the release recipe, run by hand: explicit version, lockstep audit, CHANGELOG reconciliation, standalone resolution of each nested module, duplicate-tag check, signed annotated tags, one atomic push, and a probe that asks the remote what it holds when a push reports failure |
-| `.github/workflows/release.yml` | the Release workflow: `push: tags: ["v*"]` only, `validate`, the gate jobs (`gate`, `gate-sweeps`, `gate-tags`, the `coverage` legs and `coverage-merge`) and `publish`, no bot secret of any kind |
+| `.github/workflows/release.yml` | the Release workflow: `push: tags: ["v*"]` and `workflow_dispatch:` (no inputs; a tag ref only), `validate`, the gate jobs (`gate`, `gate-sweeps`, `gate-tags`, the `coverage` legs and `coverage-merge`), `image` (`ghcr.io/${{ github.repository_owner }}/go-qrdb`) and `publish`, no bot secret of any kind |
+| `.github/workflows/release-on-push.yml` | one `-alpha` tag per green push to `main` (#2815): `workflow_run` of CI on `main`, success and push only; stops on a commit a `v*` tag already names; next version from the highest `v*` tag, VERSION the floor; root and lockstep module tags in one atomic push, no force; then `gh workflow run release.yml --ref <tag>` |
 | `scripts/check-tag-lockstep.sh`, `scripts/lockstep-modules.sh`, `lockstep-baseline` | the lockstep audit and the module-set derivation both the publisher and the auditor read |
 | `scripts/check-version-reconciled.sh` | VERSION/CHANGELOG/tag reconciliation, run by `release-alpha`, by the Release Lockstep workflow, and by `validate` above |
 | `.github/workflows/release-lockstep.yml` | the defence-in-depth audit on every tag push |
@@ -32,13 +33,32 @@ limitations under the License.
 
 ## Invariants
 
-- **No workflow creates a tag or runs `make release-alpha`.** `test/buildgates`
-  scans every workflow file, `release.yml` included, for a hand-written
-  `git tag`/`git push --tags`/`refs/tags/` write or a `make release-alpha`
-  invocation, and fails if it finds either anywhere.
-- **`release.yml`'s only trigger is `push: tags: ["v*"]`.** Not the lockstep
-  modules' own tags (`sdk/go/v*` does not match the glob `v*`), and nothing
-  else — `test/buildgates` fails on an added trigger.
+- **Only release-on-push.yml's two tag steps write tags, and no workflow runs
+  `make release-alpha`.** `test/buildgates` scans every workflow file,
+  `release.yml` included, for a `git tag`/`git push --tags`/`refs/tags/`
+  write (a `-C` or `-c` option before the subcommand included) or a
+  `make release-alpha` invocation, and fails if it finds either anywhere but
+  the steps `Choose the next alpha tag` and `Push the alpha tags` of
+  `release-on-push.yml`.
+- **`release.yml`'s triggers are `push: tags: ["v*"]` and
+  `workflow_dispatch:` with no inputs.** Not the lockstep modules' own tags
+  (`sdk/go/v*` does not match the glob `v*`), not a push to `main` (that is
+  released through release-on-push.yml's tag), and nothing else —
+  `test/buildgates` fails on an added trigger, and `validate` fails a
+  dispatch on a ref that is not a tag.
+- **release-on-push.yml is the 17:05Z form of #2815.** `test/buildgates`
+  (`releaseOnPushDefects`) holds it to: `workflow_run` of `CI`,
+  `types: [completed]`, `branches: [main]`; the job's
+  `if: conclusion == 'success' && event == 'push'`; checkout of
+  `head_sha` with `fetch-depth: 0`; the stop on an existing `v*` tag; the
+  version-sort command; the lockstep module tags and
+  `check-tag-lockstep.sh`; `git push --atomic` with no force or delete;
+  `gh workflow run release.yml --ref "${TAG}"`; job permissions exactly
+  `contents: write, actions: write`; and
+  `concurrency: {group: release-on-push, cancel-in-progress: false}`.
+  `TestReleaseOnPushChoosesTheNextAlphaTag` runs the version step on fixture
+  histories and `TestReleaseOnPushPushesLockstepTagsAndNeverMovesOne` runs
+  the push step against a bare origin.
 - **`release-alpha` never writes VERSION and never commits.** It tags `HEAD`
   and refuses, before anything is fetched or written, unless three things
   hold: `VERSION` on `HEAD` already names the requested release (otherwise:
@@ -122,6 +142,7 @@ other whole-tree test/buildgates gates this file already tracks.
 | `Makefile` — `test-pkg` | `make test-pkg PKG=./pkg/foo/...`: one package's unit tests under the same tags `make test` uses |
 | `scripts/touched-features.sh` (`make test-touched-features`) | `touched-features.sh <base> <tip>` (HEAD must be `<tip>`, else exit 2) or `--files` (paths on stdin) prints, sorted, the features whose `make integration-test-<feature>` the diff needs, read from `features.mk` only through `make -s print-integration-feature-map`; a mapped file also selects the features of every other mapped file that names one of its top-level identifiers (a helper it declares), and an unmapped file naming one prints `ALL`; a path outside every feature's file list (a Go package, `Makefile`, `features.mk`, `.github`, `scripts`, `go.mod`) prints `ALL`, and a docs-only diff (ci.yml's `DOCS_ONLY_PATTERN`) prints nothing. It selects targets only: the section 4 gate that every feature has a target is `make check-integration-feature-coverage`, below |
 | `scripts/touched-packages.sh` (`make test-touched-packages`) | same arguments; prints, as `./<dir>` for `make test-pkg PKG=`, the root-module packages the diff changed and their direct importers (`Imports`, `TestImports`, `XTestImports` read under `make -s print-build-tags` and under each `make -s print-optional-test-tags` tag, today `qrdb_fts`); a selected package with files behind such a tag also prints `./<dir> WITH_<FLAG>=1` (e.g. `./pkg/fts WITH_QRDB_FTS=1`), which `make test-pkg PKG=` compiles with the tag added to `BUILD_TAGS` (also when `GO_BUILD_TAGS` overrides the composed set); a renamed file counts at both ends (`git diff --no-renames`); a `.go` path whose directory holds no `.go` file (a deleted package), `go.mod`, `go.sum` or `Makefile` prints `ALL`, nested modules (`sdk/go` and the rest with their own `go.mod`; a `go.mod` under `testdata/` is a fixture and counts for its owning package) and docs-only paths print nothing; a `go list` that fails under any of those tag sets exits 2 and prints nothing |
+| `scripts/lint-scope.sh` (`make test-lint-scope`) | the scope of lane-verify's touched gates, `make lint LINT_BASE=<base> LINT_TIP=<tip>` and `make vet-tags VET_BASE=<base> VET_TIP=<tip>` (#2540); CI runs both without a base, the full gate. `lint-scope.sh <base> <tip>` (or `--files`) prints `touched-packages.sh`'s `./<dir>` lines (without their `WITH_` flag), the root packages that import a changed package of a nested module, and `./<module>/...` for each nested module (`sdk/go` alone for lint) that changed or, resolving this tree through a local `replace`, imports a selected package; nothing on a docs-only diff; `ALL` on `go.mod`, `go.sum`, `go.work`, a `.golangci*` file, `Makefile` or a scoping script (`lint-scope.sh`, `touched-packages.sh`, `vet-modules.sh`), on a tip that is not `HEAD`, and when any listing fails. `--lint` runs `golangci-lint` under `LINT_TAGS` on the scoped root packages that build under it and on `sdk/go` whole; `--vet` hands the scope to `scripts/vet-modules.sh --vet <sets> <GORM_TAGS> <packages>`, which vets the listed packages of each module under every declared set of that module (a set building none of them is skipped) and skips the modules it does not name; `ALL` runs the full gate |
 | `test/buildgates/feature_integration_coverage_test.go` (`make check-integration-feature-coverage`) | every `docs/*/architecture.md` folder has a `features.mk` entry, and every non-Docker integration `Test` function is named by some feature's file list |
 | `Makefile` — `INT_FEATURES`, `print-integration-features` | every feature whose `features.mk` entry maps at least one file, sorted: the features CI's `integration-features` legs run, one leg each, but for `integration-cluster`'s. `make -s print-integration-features` prints them |
 | `Makefile` — `print-integration-feature-map` | one line per feature in `INT_FEATURES`: the feature, then the `test/integration` files its `integration-test-<feature>` selects; `scripts/touched-features.sh` reads the table through it, never a copy |
@@ -410,7 +431,7 @@ named volumes on the developer's daemon, `<prefix>cache-{gobuild,golangci,gomod}
 cache: `make coverage-leg` leaves out `make test`'s `-count=1`, so a package
 unchanged since a passing `main` run replays that result and its coverage
 profile, and the packages `scripts/coverage-merge-subprocess.sh` covers run
-in the Makefile's `COVER_SUBPROCESS_LEG` (`storage`), beside that leg's bulk
+in the Makefile's `COVER_SUBPROCESS_LEG` (`powerloss`), beside that leg's bulk
 run rather than after it, at most `COVER_SUBPROCESS_JOBS` (2) at a time.
 
 Last, in the full tier only,

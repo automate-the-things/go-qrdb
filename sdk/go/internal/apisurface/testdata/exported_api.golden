@@ -207,6 +207,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.AtomicKVStore.RegisterEntityIndexes	method(
 github.com/jeremyhahn/go-qrdb/sdk/go.AtomicKVStore.Scan	method(ctx context.Context, prefix string, fn func(key string, value []byte) error) error
 github.com/jeremyhahn/go-qrdb/sdk/go.AtomicKVStore.ScanCompoundIndex	method(ctx context.Context, indexName string, prefixValues [][]byte, rangeStart []byte, rangeEnd []byte) (map[string][][]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.AtomicKVStore.ScanIndex	method(ctx context.Context, indexName string, start []byte, end []byte) (map[string][][]byte, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.AttachPlacementPolicySignature	var func(p github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, signature []byte) (github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.AttestationLevel	type = github.com/jeremyhahn/go-qrdb/pkg/auth.AttestationLevel
 github.com/jeremyhahn/go-qrdb/sdk/go.AttestationLevel.String	method (T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.AttestationLevel.Valid	method (T)() bool
@@ -427,8 +428,17 @@ github.com/jeremyhahn/go-qrdb/sdk/go.BarrierEncryptor	type = github.com/jeremyha
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierEncryptor.Decrypt	method(dst []byte, ciphertext []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierEncryptor.Encrypt	method(dst []byte, plaintext []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierEncryptor.IsSealed	method() bool
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyOutcome	type = github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyOutcome
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyOutcomeOf	var func(err error) (outcome github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyOutcome, ok bool)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyProvider	type = github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyProvider
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyProvider.BarrierStrategy	method(ctx context.Context, req github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyRequest) (github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyStrategy, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRefused	const github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyOutcome = "refused"
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyRefusedError
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRefusedError.Barrier	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRefusedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRefusedError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRefusedError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyReleased	const github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyOutcome = "released"
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRequest	type = github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyRequest
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRequest.Barrier	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRequest.Epoch	field uint64
@@ -436,9 +446,17 @@ github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRequest.KeyRef	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRequest.NodeID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyRequest.StrategyID	field github.com/jeremyhahn/go-qrdb/pkg/seal.StrategyID
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyStrategy	type = github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyStrategy
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyStrategy.CheckProtected	method (T)(req github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyStrategy.Credential	field github.com/jeremyhahn/go-qrdb/pkg/seal.CredentialKind
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyStrategy.Custody	field github.com/jeremyhahn/go-qrdb/pkg/seal.Custody
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyStrategy.Strategy	field github.com/jeremyhahn/go-qrdb/pkg/seal.SealingStrategy
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyUnavailable	const github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyOutcome = "unavailable"
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyUnavailableError	type = github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyUnavailableError
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyUnavailableError.Barrier	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyUnavailableError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyUnavailableError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyUnavailableError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierKeyUnavailableError.Unwrap	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierOfficerRegisterRequest	type = github.com/jeremyhahn/go-qrdb/pkg/service.BarrierOfficerRegisterRequest
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierOfficerRegisterRequest.CSRPEM	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierOfficerRegisterRequest.Designated	field string
@@ -1334,6 +1352,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DAOFactoryConfig.DefaultPartition	field str
 github.com/jeremyhahn/go-qrdb/sdk/go.DAOFactoryConfig.EntityPartitions	field github.com/jeremyhahn/go-qrdb/pkg/dao.EntityPartitionMapping
 github.com/jeremyhahn/go-qrdb/sdk/go.DAOFactoryConfig.KVStoreProvider	field github.com/jeremyhahn/go-qrdb/pkg/dao.KVStoreProvider
 github.com/jeremyhahn/go-qrdb/sdk/go.DAOFactoryConfig.PartitionedProvider	field github.com/jeremyhahn/go-qrdb/pkg/dao.PartitionedKVStoreProvider
+github.com/jeremyhahn/go-qrdb/sdk/go.DAOGuardRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/dao.GuardRefusedError
+github.com/jeremyhahn/go-qrdb/sdk/go.DAOGuardRefusedError.Condition	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DAOGuardRefusedError.EntityType	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DAOGuardRefusedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.DAOGuardRefusedError.ID	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.DAOGuardRefusedError.Is	method (*T)(target error) bool
 github.com/jeremyhahn/go-qrdb/sdk/go.DAOIDCollisionError	type = github.com/jeremyhahn/go-qrdb/pkg/dao.IDCollisionError
 github.com/jeremyhahn/go-qrdb/sdk/go.DAOIDCollisionError.EntityType	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.DAOIDCollisionError.Error	method (*T)() string
@@ -2092,6 +2116,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DefaultOllamaEmbeddingBaseURL	const untyped
 github.com/jeremyhahn/go-qrdb/sdk/go.DefaultOllamaEmbeddingConfig	var func() github.com/jeremyhahn/go-qrdb/pkg/embedding.OllamaConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.DefaultOllamaEmbeddingModel	const untyped string = "nomic-embed-text"
 github.com/jeremyhahn/go-qrdb/sdk/go.DefaultOllamaEmbeddingTimeout	var time.Duration
+github.com/jeremyhahn/go-qrdb/sdk/go.DefaultPlacementPolicyAlgorithms	var func() []github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm
 github.com/jeremyhahn/go-qrdb/sdk/go.DefaultQuorumTTL	const time.Duration = 300000000000
 github.com/jeremyhahn/go-qrdb/sdk/go.DefaultRetryConfig	var func() *github.com/jeremyhahn/go-qrdb/pkg/retry.Config
 github.com/jeremyhahn/go-qrdb/sdk/go.DefaultRevocationCacheTTL	const time.Duration = 30000000000
@@ -2404,6 +2429,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrAlreadyExists	const github.com/jeremyhah
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrAlreadyInitialized	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrAlreadyUnsealed	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrAuthFactorHardwareUnavailable	var error
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrBarrierKeyRefused	var error
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrBarrierKeyUnavailable	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrCanceled	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 15
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrCeremonyAlreadyInitialized	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrCeremonyCANotInitialized	var error
@@ -2471,6 +2498,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrEncryptorNotAvailable	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrEnumerationNotSupported	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorAlreadyExists	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorConditionFailed	var error
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorListChanging	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorNotFound	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorRevoked	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorTypeUnsupported	var error
@@ -2503,6 +2531,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrInviteSuperseded	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrInviteUserActive	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrInviteUserNotFound	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrInvocationLimitExceeded	var error
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrJoinAttestationRefused	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrKVAtomicWriteUnsupported	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrKVIndexUnsupported	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrKVNotApplied	var error
@@ -2528,6 +2557,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrNoClientCertificateTenantOU	var *github.
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrNoPeerCertificate	var *github.com/jeremyhahn/go-qrdb/pkg/auth.AuthError
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrNoRotationValueSource	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrNoStrategy	var error
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrNodeRefused	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrNonceReuse	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrNotAllowed	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 32
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrNotFound	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 1
@@ -2677,6 +2707,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.FactorEnrolment	type = github.com/jeremyhah
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorEnrolment.Name	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorEnrolment.Params	field map[string]any
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorFIDO2	const github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactorType = "fido2"
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorListChangingError	type = github.com/jeremyhahn/go-qrdb/pkg/service.FactorListChangingError
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorListChangingError.Attempts	field int
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorListChangingError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorListChangingError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorListChangingError.UserID	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorMTLS	const github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactorType = "mtls"
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorPIV	const github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactorType = "piv"
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorRevokedError	type = github.com/jeremyhahn/go-qrdb/pkg/auth.FactorRevokedError
@@ -3194,6 +3229,26 @@ github.com/jeremyhahn/go-qrdb/sdk/go.IssuerVerifier	type = github.com/jeremyhahn
 github.com/jeremyhahn/go-qrdb/sdk/go.IssuerVerifier.IsClusterCA	method(ctx context.Context, issuer *crypto/x509.Certificate) bool
 github.com/jeremyhahn/go-qrdb/sdk/go.IssuerVerifier.VerifyIssuer	method(ctx context.Context, tenantID string, chain []*crypto/x509.Certificate) error
 github.com/jeremyhahn/go-qrdb/sdk/go.IssuerVerifier.VerifyPeerChain	method(ctx context.Context, leaf *crypto/x509.Certificate, intermediates []*crypto/x509.Certificate) ([]*crypto/x509.Certificate, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestation	type = github.com/jeremyhahn/go-qrdb/pkg/joinattest.Evidence
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestation.CollectedAt	field time.Time
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestation.Passed	field bool
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestation.RaftAddr	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestation.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationGate	type = github.com/jeremyhahn/go-qrdb/pkg/joinattest.Gate
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationGate.Admit	method (*T)(ctx context.Context, c github.com/jeremyhahn/go-qrdb/pkg/joinattest.Candidate) error
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationOption	type = github.com/jeremyhahn/go-qrdb/pkg/joinattest.Option
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/joinattest.RefusedError
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationRefusedError.Candidate	field github.com/jeremyhahn/go-qrdb/pkg/joinattest.Candidate
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationRefusedError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationRefusedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationRefusedError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationRefusedError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationRefusedError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationVerifier	type = github.com/jeremyhahn/go-qrdb/pkg/joinattest.Verifier
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinAttestationVerifier.VerifyJoin	method(ctx context.Context, c github.com/jeremyhahn/go-qrdb/pkg/joinattest.Candidate) (*github.com/jeremyhahn/go-qrdb/pkg/joinattest.Evidence, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinCandidate	type = github.com/jeremyhahn/go-qrdb/pkg/joinattest.Candidate
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinCandidate.RaftAddr	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.JoinCandidate.ShardID	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go.KDFArgon2id	const github.com/jeremyhahn/go-quicraft/pkg/seal.KDFVersion = 1
 github.com/jeremyhahn/go-qrdb/sdk/go.KDFDescriber	type = github.com/jeremyhahn/go-qrdb/pkg/seal.KDFDescriber
 github.com/jeremyhahn/go-qrdb/sdk/go.KDFDescriber.KDFParams	method() github.com/jeremyhahn/go-qrdb/pkg/seal.KDFParams
@@ -3803,6 +3858,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.NewHealthChecker	var func() *github.com/jer
 github.com/jeremyhahn/go-qrdb/sdk/go.NewInitChallengeBook	var func(clk github.com/jeremyhahn/go-qrdb/pkg/clock.Clock, limit int) *github.com/jeremyhahn/go-qrdb/pkg/initproof.Book
 github.com/jeremyhahn/go-qrdb/sdk/go.NewInviteStore	func(store github.com/jeremyhahn/go-qrdb/pkg/kvstore.KVStore) (*github.com/jeremyhahn/go-qrdb/sdk/go.InviteDAOStore, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewInvocationCounter	var func(enabled bool, limit int64, rotationThreshold float64) *github.com/jeremyhahn/go-quicraft/pkg/seal.InMemoryInvocationCounter
+github.com/jeremyhahn/go-qrdb/sdk/go.NewJoinAttestationGate	var func(v github.com/jeremyhahn/go-qrdb/pkg/joinattest.Verifier, maxAge time.Duration, opts ...github.com/jeremyhahn/go-qrdb/pkg/joinattest.Option) (*github.com/jeremyhahn/go-qrdb/pkg/joinattest.Gate, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewKVService	var func(host github.com/jeremyhahn/go-qrdb/pkg/service.Host, shardID uint64, opts ...github.com/jeremyhahn/go-qrdb/pkg/service.KVServiceOption) github.com/jeremyhahn/go-qrdb/pkg/service.KVServicer
 github.com/jeremyhahn/go-qrdb/sdk/go.NewKVStoreAdapter	func(kv github.com/jeremyhahn/go-qrdb/sdk/go/transport.KVClient, index github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexClient) (github.com/jeremyhahn/go-qrdb/sdk/go.KVStore, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewLMStudioEmbeddingProvider	var func(config github.com/jeremyhahn/go-qrdb/pkg/embedding.LMStudioConfig) (*github.com/jeremyhahn/go-qrdb/pkg/embedding.LMStudioProvider, error)
@@ -3873,6 +3929,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go.NilTransportError.Error	method (*T)() strin
 github.com/jeremyhahn/go-qrdb/sdk/go.NoLeaderError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go.NoLeaderError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.NoLeaderError.ShardID	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdmission	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.NodeAdmission
+github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdmission.AdmitNode	method(ctx context.Context, tenantID string, identity string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser	type = github.com/jeremyhahn/go-qrdb/pkg/cluster.Advertiser
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser.Close	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser.CloseContext	method (*T)(ctx context.Context) error
@@ -3881,6 +3939,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser.KeepAlive	method (*T)(ctx co
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser.Register	method (*T)(ctx context.Context) error
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser.Self	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/cluster.Member
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser.Start	method (*T)(ctx context.Context) error
+github.com/jeremyhahn/go-qrdb/sdk/go.NodeAttributeSource	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.NodeAttributeSource
+github.com/jeremyhahn/go-qrdb/sdk/go.NodeAttributeSource.NodeAttributes	method(ctx context.Context, identity string) (map[string]string, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAuditEvent	type = github.com/jeremyhahn/go-qrdb/pkg/audit.AuditEvent
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAuditEvent.Action	field string `json:"action"`
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAuditEvent.Actor	field string `json:"actor"`
@@ -3917,6 +3977,16 @@ github.com/jeremyhahn/go-qrdb/sdk/go.NodeAuditWriteError.Backend	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAuditWriteError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAuditWriteError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAuditWriteError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.NodeRefusalReason	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.RefusalReason
+github.com/jeremyhahn/go-qrdb/sdk/go.NodeRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.NodeRefusedError
+github.com/jeremyhahn/go-qrdb/sdk/go.NodeRefusedError.Detail	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.NodeRefusedError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.NodeRefusedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.NodeRefusedError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.NodeRefusedError.Node	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.NodeRefusedError.Reason	field github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.RefusalReason
+github.com/jeremyhahn/go-qrdb/sdk/go.NodeRefusedError.Tenant	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.NodeRefusedError.Unwrap	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.NonceTrackerProvider	type = github.com/jeremyhahn/go-quicraft/pkg/seal.NonceTrackerProvider
 github.com/jeremyhahn/go-qrdb/sdk/go.NonceTrackerProvider.CheckAndRecordNonce	method(nonce []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.NonceTrackerProvider.Clear	method() error
@@ -4086,6 +4156,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ParseEnrollmentSpecs	func(args []string) ([
 github.com/jeremyhahn/go-qrdb/sdk/go.ParseHolderSignerPEM	var func(keyPEM []byte) (crypto.Signer, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.ParseMTLSBindingPolicy	var func(s string) (github.com/jeremyhahn/go-qrdb/pkg/auth.MTLSBindingPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.ParsePermission	var func(s string) (github.com/jeremyhahn/go-qrdb/pkg/permission.Permission, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.ParsePlacementPolicy	var func(raw []byte) (github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.ParseShareEnvelope	var func(raw []byte) (*github.com/jeremyhahn/go-qrdb/pkg/ceremony.ShareEnvelope, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.PartitionedKVStoreProvider	type = github.com/jeremyhahn/go-qrdb/pkg/dao.PartitionedKVStoreProvider
 github.com/jeremyhahn/go-qrdb/sdk/go.PeerAttestation	type = github.com/jeremyhahn/go-qrdb/pkg/auth.PeerAttestation
@@ -4333,6 +4404,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsListCross	const github.com
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsListDeleted	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:list_deleted"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsReadCross	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:read:cross"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsReconcileDeleted	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:reconcile_deleted"
+github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsSetEnrollmentCross	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:set_enrollment:cross"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsSetEntitlements	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:set_entitlements"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsSetIsolation	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:set_isolation"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsSetQuotas	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:set_quotas"
@@ -4371,6 +4443,59 @@ github.com/jeremyhahn/go-qrdb/sdk/go.PermissionWildcardGrantError.Permission	fie
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionWildcardGrantError.Role	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionsByResource	var func(resource string) []github.com/jeremyhahn/go-qrdb/pkg/permission.Permission
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionsForRole	var func(role string) []github.com/jeremyhahn/go-qrdb/pkg/permission.Permission
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Algorithm	field github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm `json:"algorithm"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Epoch	field uint64 `json:"epoch"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.IssuedAt	field int64 `json:"issued_at"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Marshal	method (T)() ([]byte, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Message	method (T)() []byte
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Nodes	field []string `json:"nodes,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.RequireAttestation	field bool `json:"require_attestation,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Selector	field map[string]string `json:"selector,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Signature	field []byte `json:"signature"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.SignerCertificate	field []byte `json:"signer_certificate,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.SignerSPKI	field []byte `json:"signer_spki"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Spread	field []string `json:"spread,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicy.Tenant	field string `json:"tenant"`
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyAlgorithm	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyAlgorithmFor	var func(pub crypto.PublicKey) (github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm, bool)
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyAnchors	type = github.com/jeremyhahn/go-qrdb/pkg/barrierinit.Anchors
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyAnchors.At	field time.Time
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyAnchors.CA	field *crypto/x509.CertPool
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyAnchors.FirstAdmin	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyAnchors.Platform	field *crypto/x509.CertPool
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyCorruptRecordError	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.CorruptRecordError
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyCorruptRecordError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyCorruptRecordError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyCorruptRecordError.Key	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyCorruptRecordError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyCorruptRecordError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyECDSASHA256	const github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm = "ecdsa-sha256"
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyEd25519	const github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm = "ed25519"
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyEpochConflictError	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.EpochConflictError
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyEpochConflictError.Current	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyEpochConflictError.Epoch	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyEpochConflictError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyEpochConflictError.Tenant	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyError	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.PolicyError
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyError.Epoch	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyError.Reason	field github.com/jeremyhahn/go-qrdb/pkg/barrierinit.Reason
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyError.Tenant	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyExistsError	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.PolicyExistsError
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyExistsError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyExistsError.Tenant	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyForSigner	var func(p github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, pub crypto.PublicKey) (github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyRSAPKCS1v15SHA256	const github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm = "rsa-pkcs1v15-sha256"
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyReason	type = github.com/jeremyhahn/go-qrdb/pkg/barrierinit.Reason
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyReasonAlgorithmMismatch	const github.com/jeremyhahn/go-qrdb/pkg/barrierinit.Reason = "signature algorithm does not match the signer key"
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyReasonAlgorithmRefused	const github.com/jeremyhahn/go-qrdb/pkg/barrierinit.Reason = "signature algorithm outside the cluster's policy"
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyReasonCertificateNotValidNow	const github.com/jeremyhahn/go-qrdb/pkg/barrierinit.Reason = "signer certificate not valid at acceptance"
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyTrust	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Trust
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyTrust.Algorithms	field []github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm
+github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyTrust.Anchors	embedded github.com/jeremyhahn/go-qrdb/pkg/barrierinit.Anchors
 github.com/jeremyhahn/go-qrdb/sdk/go.Principal	type = github.com/jeremyhahn/go-qrdb/pkg/auth.Principal
 github.com/jeremyhahn/go-qrdb/sdk/go.Principal.Active	field bool `json:"active"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Principal.Email	field string `json:"email,omitempty"`
@@ -4537,8 +4662,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitPolicy.Burst	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitPolicy.RatePerSecond	field float64
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Registry
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.Entries	method (*T)() map[github.com/jeremyhahn/go-qrdb/pkg/permission.Permission]github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy
+github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.FreezeMethods	method (*T)() map[string]github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.Lookup	method (*T)(perm github.com/jeremyhahn/go-qrdb/pkg/permission.Permission) (policy github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy, ok bool)
+github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.LookupMethod	method (*T)(fullMethod string) (policy github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy, ok bool)
+github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.MethodEntries	method (*T)() map[string]github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.Register	method (*T)(perm github.com/jeremyhahn/go-qrdb/pkg/permission.Permission, policy github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy)
+github.com/jeremyhahn/go-qrdb/sdk/go.RateLimitRegistry.RegisterMethod	method (*T)(fullMethod string, policy github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy)
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimiter	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Limiter
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimiter.Allow	method(key string, policy github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Policy) (allowed bool, retryAfter time.Duration)
 github.com/jeremyhahn/go-qrdb/sdk/go.RateLimiter.Close	method() error
@@ -4554,6 +4683,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ReconcileReport.Roles	field []github.com/je
 github.com/jeremyhahn/go-qrdb/sdk/go.ReconcileReport.TenantID	field string `json:"tenantID"`
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryClaimLabel	const untyped string = "recovery"
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeyResult	type = github.com/jeremyhahn/go-qrdb/pkg/seal.RecoveryKeyResult
+github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeyResult.NoEncryption	field bool `json:"no_encryption,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeyResult.ShareCount	field int `json:"share_count"`
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeyResult.Threshold	field int `json:"threshold"`
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeyResult.TotalShares	field int `json:"total_shares"`
@@ -4562,8 +4692,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeysInfo.ShareCount	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeysInfo.Threshold	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeysInfo.Total	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterCredentialBackend	var func(name string, factory github.com/jeremyhahn/go-qrdb/pkg/credentials.BackendFactory) error
+github.com/jeremyhahn/go-qrdb/sdk/go.RegisterDAOCompareAndSwap	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](uow *github.com/jeremyhahn/go-qrdb/sdk/go.DAOUnitOfWork, d github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], expected E, next E) error
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterDAODelete	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](uow *github.com/jeremyhahn/go-qrdb/sdk/go.DAOUnitOfWork, d github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], entity E) error
+github.com/jeremyhahn/go-qrdb/sdk/go.RegisterDAODeleteIfMatch	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](uow *github.com/jeremyhahn/go-qrdb/sdk/go.DAOUnitOfWork, d github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], entity E) error
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterDAOSave	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](uow *github.com/jeremyhahn/go-qrdb/sdk/go.DAOUnitOfWork, d github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], entity E) error
+github.com/jeremyhahn/go-qrdb/sdk/go.RegisterDAOSaveIfAbsent	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](uow *github.com/jeremyhahn/go-qrdb/sdk/go.DAOUnitOfWork, d github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], entity E) error
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterOfficerRequest	type = github.com/jeremyhahn/go-qrdb/pkg/ceremony.RegisterOfficerRequest
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterOfficerRequest.CSRPEM	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterOfficerRequest.Designated	field string
@@ -4916,6 +5049,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantBarrierStatus.ClusterSeal	fiel
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantBarrierStatus.HardwareBacked	field bool `json:"hardware_backed"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantBarrierStatus.Initialized	field bool `json:"initialized"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantBarrierStatus.KeyFingerprint	field string `json:"key_fingerprint,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantBarrierStatus.KeyProvider	field *github.com/jeremyhahn/go-qrdb/pkg/tenant.BarrierKeyProviderStatus `json:"key_provider,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantBarrierStatus.Nodes	field []github.com/jeremyhahn/go-qrdb/pkg/tenant.BarrierNode `json:"nodes,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantBarrierStatus.Sealed	field bool `json:"sealed"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantBarrierStatus.ShamirThreshold	field int `json:"shamir_threshold,omitempty"`
@@ -5086,6 +5220,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.SignCSROptions.TrustDomain	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.SignCSROptions.URIs	method (*T)() ([]*net/url.URL, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.SignCSROptions.Username	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.SignCSROptions.ValidityDays	field int
+github.com/jeremyhahn/go-qrdb/sdk/go.SignPlacementPolicy	var func(signer crypto.Signer, p github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy) (github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.SignQuorumChallenge	var func(signer crypto.Signer, challengeID string, purpose string, nonce []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.SignShareClaim	var func(signer crypto.Signer, scopeLabel string, username string, nonce []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend	type = github.com/jeremyhahn/go-qrdb/pkg/pin.SoftwareBackend
@@ -5306,6 +5441,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StrategyRegistry.Register	method(name githu
 github.com/jeremyhahn/go-qrdb/sdk/go.StrategyRegistry.Unregister	method(name github.com/jeremyhahn/go-qrdb/pkg/seal.StrategyID)
 github.com/jeremyhahn/go-qrdb/sdk/go.StrategyShamir	const github.com/jeremyhahn/go-qrdb/pkg/seal.StrategyID = "shamir"
 github.com/jeremyhahn/go-qrdb/sdk/go.StrategySystemBarrier	const github.com/jeremyhahn/go-qrdb/pkg/seal.StrategyID = "system-barrier"
+github.com/jeremyhahn/go-qrdb/sdk/go.StrictUserAuthFactorLister	type = github.com/jeremyhahn/go-qrdb/pkg/service.StrictUserAuthFactorLister
+github.com/jeremyhahn/go-qrdb/sdk/go.StrictUserAuthFactorLister.ListStrict	method(ctx context.Context, userID uint64) ([]*github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactor, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.SupportedCodecs	var func() []github.com/jeremyhahn/go-qrdb/pkg/dao.CodecType
 github.com/jeremyhahn/go-qrdb/sdk/go.SwapConfigError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go.SwapConfigError.Error	method (*T)() string
@@ -5690,6 +5827,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.VerifiedAttestation.Validate	method (T)() e
 github.com/jeremyhahn/go-qrdb/sdk/go.VerifyAdminCertBinding	var func(ctx context.Context, users github.com/jeremyhahn/go-qrdb/pkg/firstboot.AdminLookup, now time.Time) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VerifyAdminCertBindingWithin	var func(ctx context.Context, users github.com/jeremyhahn/go-qrdb/pkg/firstboot.AdminLookup, timeout time.Duration) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VerifyNaturalKey	var func(entity github.com/jeremyhahn/go-qrdb/pkg/dao.Entity, entityType string, fieldName string, expected string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.VerifyPlacementPolicy	var func(p github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, t github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Trust) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialService
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.AutoUnsealAvailable	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.Backend	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/credentials.BackendDescriptor
@@ -5797,6 +5935,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.WithDAOUnitOfWorkTimeout	func(d time.Durati
 github.com/jeremyhahn/go-qrdb/sdk/go.WithFirstAdmin	func(b github.com/jeremyhahn/go-qrdb/sdk/go.FirstAdminBinder) github.com/jeremyhahn/go-qrdb/sdk/go.CreateTenantOption
 github.com/jeremyhahn/go-qrdb/sdk/go.WithIDGenerator	var func(gen github.com/jeremyhahn/go-qrdb/pkg/dao.IDGenerator) github.com/jeremyhahn/go-qrdb/pkg/dao.Option
 github.com/jeremyhahn/go-qrdb/sdk/go.WithIdentity	var func(ctx context.Context, id *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity) context.Context
+github.com/jeremyhahn/go-qrdb/sdk/go.WithJoinAttestationTimeout	var func(d time.Duration) github.com/jeremyhahn/go-qrdb/pkg/joinattest.Option
 github.com/jeremyhahn/go-qrdb/sdk/go.WithKeyWrapper	var func(w github.com/jeremyhahn/go-qrdb/pkg/credentials.KeyWrapper) github.com/jeremyhahn/go-qrdb/pkg/credentials.Option
 github.com/jeremyhahn/go-qrdb/sdk/go.WithPeerCredential	var func(ctx context.Context, cred github.com/jeremyhahn/go-qrdb/pkg/auth.PeerCredential) context.Context
 github.com/jeremyhahn/go-qrdb/sdk/go.WithPerTenantRegistry	var func(reg github.com/jeremyhahn/go-qrdb/pkg/storage/pebble.PerTenantRegistry) github.com/jeremyhahn/go-qrdb/pkg/seal.Option
@@ -5930,8 +6069,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.NodeIdentity	method (*
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.ProposeWithMode	method (*T)(ctx context.Context, shardID uint64, cmd []byte, _ github.com/jeremyhahn/go-qrdb/pkg/writemode.Mode) (github.com/jeremyhahn/go-quicraft/pkg/sm.Result, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RaftAddress	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.ReadWithConsistency	method (*T)(ctx context.Context, shardID uint64, query interface{}, _ github.com/jeremyhahn/go-qrdb/pkg/consistency.ReadOptions) (interface{}, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestAddNodeWithIdentity	method (*T)(_ context.Context, _ uint64, _ uint64, _ string, _ string, _ uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestAddObserverWithIdentity	method (*T)(_ context.Context, _ uint64, _ uint64, _ string, _ string, _ uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestAddNodeWithIdentity	method (*T)(_ context.Context, _ uint64, _ uint64, _ string, _ string, _ uint64, _ ...github.com/jeremyhahn/go-quicraft/pkg.ConfigChangeOption) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestAddObserverWithIdentity	method (*T)(_ context.Context, _ uint64, _ uint64, _ string, _ string, _ uint64, _ ...github.com/jeremyhahn/go-quicraft/pkg.ConfigChangeOption) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestLeaderTransfer	method (*T)(_ context.Context, _ uint64, _ uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestRemoveNode	method (*T)(_ context.Context, _ uint64, _ uint64, _ uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestSnapshot	method (*T)(_ context.Context, _ uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
@@ -6403,6 +6542,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.BackupDestinationConflictError	type st
 github.com/jeremyhahn/go-qrdb/sdk/go/node.BackupDestinationConflictError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltInRoleSeeder	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltInRoleSeeder.ReconcileBuiltInRoles	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/pkg/role.ReconcileReport, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.BuiltinMethodRuleError
+github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.Method	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.Permission	field github.com/jeremyhahn/go-qrdb/pkg/permission.Permission
+github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.ServiceThrottled	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/auth.CeremonyOperationRefusedError
 github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError.Method	field string
@@ -6535,6 +6679,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Error	method
 github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Reason	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.TenantID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.UnenforcedMethodRuleError
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError.Method	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError.Transport	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnknownMethodError	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.UnknownMethodError
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnknownMethodError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.UnknownMethodError.Method	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.UnsealError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/node.UnsealError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.UnsealError.Error	method (*T)() string
@@ -6553,7 +6704,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.WithClusterCAMaterial	func(caCertPEM [
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithContextBinder	func(b github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ContextBinder) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithCredentialKeyWrapper	func(w github.com/jeremyhahn/go-qrdb/pkg/credentials.KeyWrapper) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithCredentialRotationValueSource	func(src github.com/jeremyhahn/go-qrdb/pkg/credentials.RotationValueSource) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithDEKKeyRef	func(fn func(tenantID string) string) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithDEKProvider	func(p github.com/jeremyhahn/go-qrdb/pkg/dek.Provider) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithDEKProviderID	func(id string) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithDefaultTenantEntitlements	func(ent *github.com/jeremyhahn/go-qrdb/pkg/quota.Entitlements) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithEmbeddedCaller	func(cert crypto/tls.Certificate) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithHTTP3	func(enabled bool) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
@@ -6561,10 +6714,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.WithHeadSignerProvider	func(p github.c
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithHolderActLimiter	func(l github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Limiter) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithIdentityHydrator	func(h github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.IdentityHydrator) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithInvitationRedeemLimiter	func(l github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Limiter) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithJoinAttestation	func(gate *github.com/jeremyhahn/go-qrdb/pkg/joinattest.Gate) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithKeyDeliveryDecrypter	func(dec github.com/jeremyhahn/go-qrdb/pkg/keydelivery.Decrypter) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithLogger	func(log *log/slog.Logger) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithLoginFactorVerifier	func(v github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorVerifier) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithNoSyncWrites	func() github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithNodeAdmission	func(a github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.NodeAdmission) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithNodeAttributeSource	func(src github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.NodeAttributeSource) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithObjectStorage	func(open github.com/jeremyhahn/go-qrdb/pkg/database.ObjectStorageOpener) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithObjectStorageMarkerCheck	func(check github.com/jeremyhahn/go-qrdb/pkg/database.ObjectStorageMarkerCheck) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithObjectStorageNamespace	func(ns github.com/jeremyhahn/go-qrdb/pkg/database.ObjectStorageNamespacer) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
@@ -6609,6 +6765,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/secret.NewSecretValue	var func(ctx context.
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.NewTenantScopedCredentialRetrieve	var func(registry *github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierRegistry, homes github.com/jeremyhahn/go-qrdb/pkg/tenant.HomeStoreSource, system *github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialService, tenantIDFromCtx func(context.Context) (string, bool)) github.com/jeremyhahn/go-qrdb/pkg/secret.CredentialRetrieveFunc
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessResult	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ProcessResult
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessResult.Errors	field []error
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessResult.Outcomes	field []github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceOutcome
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessResult.PlaintextSkipped	field []string
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessResult.ProtectedUnresolved	field []string
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessResult.Resolved	field int
@@ -6617,6 +6774,14 @@ github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessorInputError	type = github.co
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessorInputError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessorInputError.Msg	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ProcessorOption	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ProcessorOption
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceFailed	const github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState = 2
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceOutcome
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.Path	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceOutcome.State	field github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceResolved	const github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState = 1
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceSkipped	const github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState = 3
+github.com/jeremyhahn/go-qrdb/sdk/go/secret.ReferenceState	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ReferenceState
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ResolutionFailedError	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ResolutionFailedError
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ResolutionFailedError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ResolutionFailedError.Error	method (*T)() string
@@ -6814,6 +6979,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/secure.TerminalProvider.Passphrase	method (
 github.com/jeremyhahn/go-qrdb/sdk/go/secure.Wipe	func(b []byte)
 github.com/jeremyhahn/go-qrdb/sdk/go/secure.WipeAll	func(ctx context.Context) (int, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware	type = github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.AuthMiddleware
+github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.Admit	method (*T)(ctx context.Context, call github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.Call) error
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.AdmitIdentity	method (*T)(ctx context.Context, identity *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity) error
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.AdmitStream	method (*T)(ctx context.Context, identity *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity) (time.Duration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.AdmitTenant	method (*T)(ctx context.Context, tenantID string) error
@@ -6856,6 +7022,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.LimitPublicHTTP	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.MCPToolVisible	method (*T)(ctx context.Context, tools *github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.MCPToolRegistry, toolName string) bool
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.MTLSBindingPolicy	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/auth.MTLSBindingPolicy
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RESTMiddleware	method (*T)(routes *github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.RESTRouteRegistry, next net/http.Handler) net/http.Handler
+github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RateLimitPolicies	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Registry
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RegisterPublicGRPCMethods	method (*T)(methods []string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RevocationChecker	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/auth.RevocationChecker
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.SORoleGuard	method (*T)(ctx context.Context) github.com/jeremyhahn/go-qrdb/pkg/user.UpdateGuard
@@ -6928,7 +7095,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.ClusterSealer	field g
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.ClusterTrustDomain	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.CredentialCoreSvc	field *github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialService
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DEKKeyDir	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DEKKeyRef	field func(tenantID string) string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DEKProvider	field github.com/jeremyhahn/go-qrdb/pkg/dek.Provider
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DEKProviderID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DataDir	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DatabaseDefaults	field github.com/jeremyhahn/go-qrdb/pkg/database.Defaults
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DatabaseManager	field *github.com/jeremyhahn/go-qrdb/pkg/database.Manager
@@ -7009,6 +7178,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.MVCC	field github.com/
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.PendingAdmins	field github.com/jeremyhahn/go-qrdb/pkg/tenantadmin.Store
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.PendingSOs	field github.com/jeremyhahn/go-qrdb/pkg/tenantadmin.Store
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.PlacementChanges	field github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle.PlacementChanges
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.PlacementPolicy	field *github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Service
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.PlacementStore	field *github.com/jeremyhahn/go-qrdb/pkg/placement.Store
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Policy	field github.com/jeremyhahn/go-qrdb/pkg/service.PolicyServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.RAG	field github.com/jeremyhahn/go-qrdb/pkg/service.RAGServicer
@@ -7085,8 +7255,6 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.ModuleHTTPRegistrar.Use	method (T)(m
 github.com/jeremyhahn/go-qrdb/sdk/go/server.ModuleHTTPRegistrar.With	method (T)(middlewares ...func(net/http.Handler) net/http.Handler) github.com/go-chi/chi/v5.Router
 github.com/jeremyhahn/go-qrdb/sdk/go/server.ModuleMCPPublicToolLister	type = github.com/jeremyhahn/go-qrdb/pkg/apimodule.MCPPublicToolLister
 github.com/jeremyhahn/go-qrdb/sdk/go/server.ModuleMCPPublicToolLister.PublicMCPTools	method() []string
-github.com/jeremyhahn/go-qrdb/sdk/go/server.ModuleMCPToolPermissioner	type = github.com/jeremyhahn/go-qrdb/pkg/apimodule.MCPToolPermissioner
-github.com/jeremyhahn/go-qrdb/sdk/go/server.ModuleMCPToolPermissioner.MCPToolPermissions	method() map[string]github.com/jeremyhahn/go-qrdb/pkg/permission.Permission
 github.com/jeremyhahn/go-qrdb/sdk/go/server.ModuleRegistrationClosedError	type = github.com/jeremyhahn/go-qrdb/pkg/apimodule.RegistrationClosedError
 github.com/jeremyhahn/go-qrdb/sdk/go/server.ModuleRegistrationClosedError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.ModuleRegistrationClosedError.Method	field string
@@ -7577,6 +7745,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/storage.FileEngine.Get	method (*T)(key []by
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.FileEngine.List	method (*T)(prefix []byte) ([][]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.FileEngine.NewIterator	method (*T)(opts *github.com/jeremyhahn/go-qrdb/pkg/storage.IteratorOptions) github.com/jeremyhahn/go-qrdb/pkg/storage.Iterator
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.FileEngine.Set	method (*T)(key []byte, value []byte) (err error)
+github.com/jeremyhahn/go-qrdb/sdk/go/storage.FileEngine.SettlePending	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.FileEngine.Snapshot	method (*T)() (github.com/jeremyhahn/go-qrdb/pkg/storage.Snapshot, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.FileEngine.Sync	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.GuardedStorage	type = github.com/jeremyhahn/go-qrdb/pkg/storage.GuardedStorage
@@ -7805,8 +7974,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.NodeIdentity	method 
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.ProposeWithMode	method (T)(ctx context.Context, shardID uint64, cmd []byte, mode github.com/jeremyhahn/go-qrdb/pkg/writemode.Mode) (github.com/jeremyhahn/go-quicraft/pkg/sm.Result, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.RaftAddress	method (T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.ReadWithConsistency	method (T)(ctx context.Context, shardID uint64, query interface{}, opts github.com/jeremyhahn/go-qrdb/pkg/consistency.ReadOptions) (interface{}, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.RequestAddNodeWithIdentity	method (T)(ctx context.Context, shardID uint64, replicaID uint64, addr string, identity string, configChangeIndex uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.RequestAddObserverWithIdentity	method (T)(ctx context.Context, shardID uint64, replicaID uint64, addr string, identity string, configChangeIndex uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.RequestAddNodeWithIdentity	method (T)(ctx context.Context, shardID uint64, replicaID uint64, addr string, identity string, configChangeIndex uint64, opts ...github.com/jeremyhahn/go-quicraft/pkg.ConfigChangeOption) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.RequestAddObserverWithIdentity	method (T)(ctx context.Context, shardID uint64, replicaID uint64, addr string, identity string, configChangeIndex uint64, opts ...github.com/jeremyhahn/go-quicraft/pkg.ConfigChangeOption) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.RequestLeaderTransfer	method (T)(ctx context.Context, shardID uint64, targetReplicaID uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.RequestRemoveNode	method (T)(ctx context.Context, shardID uint64, replicaID uint64, configChangeIndex uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/mvcchost.Host.RequestSnapshot	method (T)(ctx context.Context, shardID uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
@@ -8768,6 +8937,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.GetRoleByName	method(ctx c
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.GetShardState	method(ctx context.Context, shardID uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShardStateResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.GetShardStats	method(ctx context.Context, shardID uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShardStatsResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.GetTenant	method(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.GetTenantResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.GetTenantPlacementPolicy	method(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.GetTenantRegistration	method(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRegistration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.GetTopology	method(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TopologyResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.GetUser	method(ctx context.Context, id uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.User, error)
@@ -8864,6 +9034,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.SearchByID	method(ctx cont
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.SearchByMetadata	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByMetadataRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByMetadataResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.SearchSimilar	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.SetNodeCompaction	method(ctx context.Context, policy *github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseCompactionConfig) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseCompactionConfig, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.SetTenantPlacementPolicy	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantPlacementPolicyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.SetTenantRegistration	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantRegistrationRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRegistration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.ShareClaimBegin	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.ShareClaimComplete	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
@@ -9118,6 +9289,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest.BarrierAutoUn
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest.ID	field string `json:"id"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest.IsolationType	field github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantIsolationType `json:"isolation_type,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest.Name	field string `json:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest.PlacementPolicy	field []byte `json:"placement_policy,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest.SOCSRPEM	field string `json:"so_csr_pem,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest.SOCertPEM	field string `json:"so_cert_pem,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest.SOChainPEM	field string `json:"so_chain_pem,omitempty"`
@@ -9545,7 +9717,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrAuthorizationDenied	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrEmbeddedOnly	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse.Code	field string `json:"code,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse.Domain	field string `json:"domain,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse.Error	field string `json:"error"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse.IsRefusal	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse.Metadata	field map[string]string `json:"metadata,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EtcdProtocolConfig	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EtcdProtocolConfig.AdvertiseClientURLs	field []string `json:"advertiseClientUrls,omitempty"`
@@ -10284,6 +10458,37 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.PermissionScopeCross	const github
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.PermissionScopeSelf	const github.com/jeremyhahn/go-qrdb/sdk/go/transport.PermissionScope = "self"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.PermissionScopeSelfStrict	const github.com/jeremyhahn/go-qrdb/sdk/go/transport.PermissionScope = "self-strict"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.PermissionScopeTenantOnly	const github.com/jeremyhahn/go-qrdb/sdk/go/transport.PermissionScope = "tenant-only"
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyEpochConflictError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyEpochConflictError.Current	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyEpochConflictError.Epoch	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyEpochConflictError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyEpochConflictError.Metadata	method (*T)() map[string]string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyEpochConflictError.Tenant	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyEpochConflictFromMetadata	func(md map[string]string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyRefusedError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyRefusedError.Epoch	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyRefusedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyRefusedError.Metadata	method (*T)() map[string]string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyRefusedError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyRefusedError.Tenant	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyRefusedFromMetadata	func(md map[string]string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyRequestError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyRequestError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyRequestError.Field	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyTenantMismatchError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyTenantMismatchError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyTenantMismatchError.Metadata	method (*T)() map[string]string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyTenantMismatchError.Policy	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyTenantMismatchError.Tenant	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyTenantMismatchFromMetadata	func(md map[string]string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyTooFewNodesError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyTooFewNodesError.Admitted	field int
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyTooFewNodesError.Epoch	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyTooFewNodesError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyTooFewNodesError.Metadata	method (*T)() map[string]string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyTooFewNodesError.Needed	field int
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyTooFewNodesError.Tenant	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.PlacementPolicyTooFewNodesFromMetadata	func(md map[string]string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.PolicyAnyEnrolled	const untyped string = "any-enrolled"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.PolicyDesignated	const untyped string = "designated"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.PromoteMemberRequest	type struct
@@ -10421,6 +10626,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonBarrierPassphraseChangeConf
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonBarrierRootKeyWriteInProgress	const untyped string = "BARRIER_ROOT_KEY_WRITE_IN_PROGRESS"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonBarrierUnsealFailed	const untyped string = "BARRIER_UNSEAL_FAILED"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonEmbeddedOnly	const untyped string = "EMBEDDED_ONLY"
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonPlacementPolicyEpochConflict	const untyped string = "PLACEMENT_POLICY_EPOCH_CONFLICT"
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonPlacementPolicyRefused	const untyped string = "PLACEMENT_POLICY_REFUSED"
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonPlacementPolicyTenantMismatch	const untyped string = "PLACEMENT_POLICY_TENANT_MISMATCH"
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonPlacementPolicyTooFewNodes	const untyped string = "PLACEMENT_POLICY_TOO_FEW_NODES"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonUserConcurrentUpdate	const untyped string = "USER_CONCURRENT_UPDATE"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonVectorDimensionMismatch	const untyped string = "VECTOR_DIMENSION_MISMATCH"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonVectorNamespaceNotFound	const untyped string = "VECTOR_NAMESPACE_NOT_FOUND"
@@ -10782,6 +10991,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionClient.ResolveIdentity	met
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionClient.Revoke	method(ctx context.Context, bearer string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionProvider	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionProvider.SessionClient	method() github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionClient
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantPlacementPolicyRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantPlacementPolicyRequest.Policy	field []byte `json:"policy"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantPlacementPolicyRequest.TenantID	field string `json:"tenant_id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantPlacementPolicyRequest.Validate	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantRegistrationRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantRegistrationRequest.Mode	field string `json:"mode"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantRegistrationRequest.TenantID	field string `json:"tenant_id"`
@@ -11012,6 +11225,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierInitResponse.TenantI
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierInitResponse.Threshold	field int `json:"threshold,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierInitResponse.TotalShares	field int `json:"total_shares,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierInitResponse.UnsealKeyCheck	field []byte `json:"unseal_key_check,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierKeyProvider	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierKeyProvider.AttemptedAt	field time.Time `json:"attempted_at,omitzero"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierKeyProvider.Custody	field string `json:"custody,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierKeyProvider.Outcome	field string `json:"outcome"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierNode	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierNode.Endpoints	field map[string]string `json:"endpoints,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierNode.Node	field string `json:"node"`
@@ -11048,6 +11265,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusResponse.Clust
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusResponse.HardwareBacked	field bool `json:"hardware_backed"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusResponse.Initialized	field bool `json:"initialized"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusResponse.KeyFingerprint	field string `json:"key_fingerprint,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusResponse.KeyProvider	field *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierKeyProvider `json:"key_provider,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusResponse.Nodes	field []github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierNode `json:"nodes,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusResponse.Sealed	field bool `json:"sealed"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusResponse.ShamirThreshold	field int `json:"shamir_threshold,omitempty"`
@@ -11062,12 +11280,14 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.AddTrustAnchors	meth
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.CreateTenant	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.DeleteTenant	method(ctx context.Context, tenantID string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.GetTenant	method(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.GetTenantResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.GetTenantPlacementPolicy	method(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.GetTenantRegistration	method(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRegistration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.ListDeletedTenants	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ListDeletedTenantsRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ListDeletedTenantsResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.ListTenants	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ListTenantsRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ListTenantsResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.ListTrustAnchors	method(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TrustAnchorList, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.ReconcileDeletedTenants	method(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReconcileDeletedTenantsResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.RemoveTrustAnchor	method(ctx context.Context, tenantID string, fingerprint string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.SetTenantPlacementPolicy	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantPlacementPolicyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.SetTenantRegistration	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantRegistrationRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRegistration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.TenantBarrierInit	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierInitRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierInitResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.TenantBarrierOfficerList	method(ctx context.Context, tenantID string) ([]*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerStatus, error)
@@ -11100,6 +11320,21 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptRequest.TenantID	
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptResponse.Ciphertext	field []byte `json:"ciphertext"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptResponse.Version	field uint64 `json:"version"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey.Algorithm	field string `json:"algorithm"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey.CreatedAt	field time.Time `json:"created_at"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey.CurrentVersion	field uint64 `json:"current_version"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey.DestroyedAt	field *time.Time `json:"destroyed_at,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey.DisabledAt	field *time.Time `json:"disabled_at,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey.KeyRef	field string `json:"key_ref,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey.Name	field string `json:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey.ProviderID	field string `json:"provider_id,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey.TenantID	field string `json:"tenant_id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKeyRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKeyRequest.KeyName	field string `json:"key_name"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKeyRequest.TenantID	field string `json:"tenant_id,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKListKeysResponse	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKListKeysResponse.Keys	field []github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey `json:"keys"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRequest.TenantID	field string `json:"tenant_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRetireRequest	type struct
@@ -11201,6 +11436,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRevokeRequest	type s
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRevokeRequest.TenantID	field string `json:"tenant_id"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRevokeRequest.Threshold	field int `json:"threshold,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRevokeRequest.Username	field string `json:"username"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy.Found	field bool `json:"found"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy.Policy	field []byte `json:"policy,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy.TenantID	field string `json:"tenant_id"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumBeginRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumBeginRequest.Factor	field string `json:"factor,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumBeginRequest.Op	field string `json:"op"`
@@ -11911,6 +12150,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.GetRoleByName	
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.GetShardState	method (*T)(ctx context.Context, shardID uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShardStateResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.GetShardStats	method (*T)(ctx context.Context, shardID uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShardStatsResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.GetTenant	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.GetTenantResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.GetTenantPlacementPolicy	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.GetTenantRegistration	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRegistration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.GetTopology	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TopologyResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.GetUser	method (*T)(ctx context.Context, id uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.User, error)
@@ -12035,6 +12275,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.SearchByMetada
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.SearchSimilar	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.SessionClient	method (*T)() github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionClient
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.SetNodeCompaction	method (*T)(ctx context.Context, policy *github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseCompactionConfig) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseCompactionConfig, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.SetTenantPlacementPolicy	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantPlacementPolicyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.SetTenantRegistration	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantRegistrationRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRegistration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.ShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.ShareClaimComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
@@ -12067,8 +12308,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierS
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierSignedInitComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierSignedInitCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierInitResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierStatus	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierStatusResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierUnseal	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierUnsealRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKCreateKey	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKeyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKDecrypt	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKDecryptRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKDecryptResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKEncrypt	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKListKeys	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKListKeysResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKRetire	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRetireRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKRewrap	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRewrapRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRewrapResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKRotate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse, error)
@@ -12150,6 +12393,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.WithLogService	func(svc 
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.WithLoginResolver	func(r *github.com/jeremyhahn/go-qrdb/pkg/auth.LoginResolver) github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Option
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.WithMVCCService	func(svc github.com/jeremyhahn/go-qrdb/pkg/service.MVCCKVServicer) github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Option
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.WithPINBackend	func(backend github.com/jeremyhahn/go-qrdb/pkg/pin.PINBackend) github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Option
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.WithPlacementPolicies	func(svc github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Servicer) github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Option
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.WithPolicyService	func(svc github.com/jeremyhahn/go-qrdb/pkg/service.PolicyServicer) github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Option
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.WithRAGService	func(svc github.com/jeremyhahn/go-qrdb/pkg/service.RAGServicer) github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Option
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.WithRBACAuthorizer	func(authz github.com/jeremyhahn/go-qrdb/pkg/auth.Authorizer) github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Option
@@ -12308,6 +12552,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.GetRoleByName	meth
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.GetShardState	method (*T)(ctx context.Context, shardID uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShardStateResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.GetShardStats	method (*T)(ctx context.Context, shardID uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShardStatsResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.GetTenant	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.GetTenantResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.GetTenantPlacementPolicy	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.GetTenantRegistration	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRegistration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.GetTopology	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TopologyResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.GetUser	method (*T)(ctx context.Context, id uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.User, error)
@@ -12429,6 +12674,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.SearchByID	method 
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.SearchByMetadata	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByMetadataRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByMetadataResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.SearchSimilar	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.SetNodeCompaction	method (*T)(ctx context.Context, policy *github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseCompactionConfig) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseCompactionConfig, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.SetTenantPlacementPolicy	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantPlacementPolicyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.SetTenantRegistration	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantRegistrationRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRegistration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.ShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.ShareClaimComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
@@ -12643,6 +12889,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.GetRoleByName	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.GetShardState	method (*T)(ctx context.Context, shardID uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShardStateResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.GetShardStats	method (*T)(ctx context.Context, shardID uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShardStatsResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.GetTenant	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.GetTenantResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.GetTenantPlacementPolicy	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.GetTenantRegistration	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRegistration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.GetTopology	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TopologyResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.GetUser	method (*T)(ctx context.Context, id uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.User, error)
@@ -12764,6 +13011,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.SearchByID	method (
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.SearchByMetadata	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByMetadataRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByMetadataResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.SearchSimilar	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.SetNodeCompaction	method (*T)(ctx context.Context, policy *github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseCompactionConfig) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseCompactionConfig, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.SetTenantPlacementPolicy	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantPlacementPolicyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.SetTenantRegistration	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantRegistrationRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRegistration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.ShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.ShareClaimComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
@@ -13022,6 +13270,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.GetRoleByName	meth
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.GetShardState	method (*T)(ctx context.Context, shardID uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShardStateResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.GetShardStats	method (*T)(ctx context.Context, shardID uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShardStatsResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.GetTenant	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.GetTenantResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.GetTenantPlacementPolicy	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.GetTenantRegistration	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRegistration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.GetTopology	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TopologyResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.GetUser	method (*T)(ctx context.Context, id uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.User, error)
@@ -13143,6 +13392,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.SearchByID	method 
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.SearchByMetadata	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByMetadataRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByMetadataResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.SearchSimilar	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.SetNodeCompaction	method (*T)(ctx context.Context, policy *github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseCompactionConfig) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseCompactionConfig, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.SetTenantPlacementPolicy	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantPlacementPolicyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.SetTenantRegistration	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantRegistrationRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRegistration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.ShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.ShareClaimComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
@@ -13363,6 +13613,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.GetRoleByName	meth
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.GetShardState	method (*T)(ctx context.Context, shardID uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShardStateResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.GetShardStats	method (*T)(ctx context.Context, shardID uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShardStatsResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.GetTenant	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.GetTenantResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.GetTenantPlacementPolicy	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.GetTenantRegistration	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRegistration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.GetTopology	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TopologyResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.GetUser	method (*T)(ctx context.Context, id uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.User, error)
@@ -13485,6 +13736,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.SearchByID	method 
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.SearchByMetadata	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByMetadataRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByMetadataResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.SearchSimilar	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.SetNodeCompaction	method (*T)(ctx context.Context, policy *github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseCompactionConfig) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseCompactionConfig, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.SetTenantPlacementPolicy	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantPlacementPolicyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.SetTenantRegistration	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantRegistrationRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRegistration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.ShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.ShareClaimComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
@@ -13699,6 +13951,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.GetRoleByName	meth
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.GetShardState	method (*T)(ctx context.Context, shardID uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShardStateResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.GetShardStats	method (*T)(ctx context.Context, shardID uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShardStatsResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.GetTenant	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.GetTenantResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.GetTenantPlacementPolicy	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.GetTenantRegistration	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRegistration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.GetTopology	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TopologyResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.GetUser	method (*T)(ctx context.Context, id uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.User, error)
@@ -13820,6 +14073,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.SearchByID	method 
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.SearchByMetadata	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByMetadataRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByMetadataResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.SearchSimilar	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.SetNodeCompaction	method (*T)(ctx context.Context, policy *github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseCompactionConfig) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseCompactionConfig, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.SetTenantPlacementPolicy	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantPlacementPolicyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.SetTenantRegistration	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantRegistrationRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRegistration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.ShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.ShareClaimComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)

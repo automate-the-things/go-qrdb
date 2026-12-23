@@ -51,8 +51,12 @@ This equality is about module tags: which `go-qrdb` and `sdk/go` versions a cons
 ## Who creates a tag
 
 **The project agent, by hand, with `make release-alpha`**, any time CI is
-green on `main` (handbook release-versioning.md §1a, the "Alpha" row). There
-is no release bot, no bot secret and no workflow that creates a tag:
+green on `main` (handbook release-versioning.md §1a, the "Alpha" row), and
+**`.github/workflows/release-on-push.yml`, on every push to `main` whose CI
+run succeeded** (owner ruling 2123, #2815; see
+[Release on push](#release-on-push) below). There is no release bot and no
+bot secret; release-on-push.yml uses the run's own token, and no other
+workflow creates a tag. The hand path:
 
 ```
  release PR (VERSION + CHANGELOG)  ──review──▶  main  ──CI green──▶
@@ -93,9 +97,13 @@ is no release bot, no bot secret and no workflow that creates a tag:
 
 `.github/workflows/release.yml` triggers on `push: tags: ["v*"]` — the root
 tag only, since the lockstep tags (`sdk/go/v*`, `sdk/go/gorm/conformance/v*`)
-do not themselves start with `v`. It does not create anything; it validates
-what the operator just published and, once validated, publishes the release
-notes and the release binaries:
+do not themselves start with `v` — and on `workflow_dispatch:` with no
+inputs, which release-on-push.yml uses for the tag it pushed; a dispatch on
+a ref that is not a tag fails `validate`. It does not create anything; it
+validates what was just published and, once validated, publishes the
+release notes, the release binaries and the image
+(`ghcr.io/<repository owner>/go-qrdb:<version>`, the owner from
+`github.repository_owner`, lower-cased):
 
 1. **`validate`** — re-derives the facts `release-alpha` already checked
    locally, against what the server now holds: the tag is a well-formed
@@ -119,6 +127,42 @@ notes and the release binaries:
    release notes through the forge's own releases API, and attaches every
    artifact to that release through the release's own `upload_url`. The
    artifacts are built first, so a build failure publishes nothing.
+
+## Release on push
+
+`.github/workflows/release-on-push.yml` cuts one `-alpha` tag per green push
+to `main` and hands it to the Release workflow:
+
+1. It runs on `workflow_run` of the `CI` workflow (`types: [completed]`,
+   `branches: [main]`), and its one job proceeds only when that run's
+   `conclusion` is `success` and its `event` is `push`. A failed CI run, or a
+   CI run for a pull request, publishes nothing.
+2. It checks out the run's `head_sha`, the commit CI passed, with full
+   history and every tag. If a `v*` tag already names that commit (a hand
+   `release-alpha` cut), it stops: a commit is not tagged twice.
+3. The version is the highest `v*` tag
+   (`git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -1`,
+   so `v0.60.0` sorts above `v0.60.0-alpha` and `v0.59.10` above `v0.59.9`)
+   with PATCH bumped and `-alpha` appended. `VERSION` at the commit is the
+   floor: when it names a higher X.Y.Z, the tag is that version's `-alpha`,
+   because `validate` refuses a tag below VERSION. A version therefore never
+   goes below the last tag, and an `-alpha` tag above VERSION is what
+   release-versioning.md §1a allows. There is no `+metadata` form: Go module
+   versions carry none.
+4. It creates the root tag and one tag per lockstep module
+   (`scripts/lockstep-modules.sh`: `sdk/go/<tag>`,
+   `sdk/go/gorm/conformance/<tag>`), annotated, by `github-actions[bot]`, on
+   that commit; runs `scripts/check-tag-lockstep.sh`; and pushes them in one
+   `git push --atomic`, without force. A tag the remote already holds fails
+   the whole push; no tag is ever moved.
+5. It runs `gh workflow run release.yml --ref <tag>`: a tag pushed with the
+   workflow token starts no workflow by itself. The job's permissions are
+   `contents: write` (the tags) and `actions: write` (the dispatch).
+
+`concurrency: {group: release-on-push, cancel-in-progress: false}` runs one
+at a time and cancels none in progress, so two pushes never choose one
+version; a run still pending when a newer push's run arrives is replaced by
+it, and the newer commit's tag covers both.
 
 ## Release artifacts
 
@@ -154,8 +198,10 @@ qrdbd and the headless qrdb CLI twice:
   into a second FIPS binary. The enforcement level stays the operator's
   `GODEBUG` ([seal/fips140-mode.md](../seal/fips140-mode.md)).
 - **Integrity is `SHA256SUMS`,** over every binary, attached with them. The
-  release carries no separate signature; the signed tag is the provenance of
-  the tree the binaries were built from.
+  release carries no separate signature; the tag is the provenance of the
+  tree the binaries were built from: signed by the operator for a
+  `release-alpha` cut, annotated by `github-actions[bot]` after a green CI
+  run for a release-on-push cut.
 - **Every artifact is checked before it publishes.** `make
   check-release-artifacts` runs last in both `release-artifacts` and
   `release-cross`: each binary x platform x variant exists, its recorded
@@ -275,7 +321,7 @@ the longest rather than on their sum.
 `make coverage` stays one repo-wide gate, run as legs and a merge. Measured
 at 84.8 minutes on the fleet, it would plan at about 340 on a hosted runner,
 so the `coverage` job is a matrix over the Makefile's `COVER_LEGS`, the same
-sixteen `UNIT_LEGS` the unit suites partition into: each leg runs `make coverage-leg
+seventeen `UNIT_LEGS` the unit suites partition into: each leg runs `make coverage-leg
 COVER_LEG=<leg>` under a 180-minute limit and uploads its profile as the
 artifact `coverage-leg-<leg>`. `coverage-merge` needs every leg, downloads
 the profiles into `coverage/` and runs `make coverage-merge`, which merges

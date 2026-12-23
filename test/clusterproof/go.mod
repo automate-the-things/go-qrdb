@@ -17,8 +17,8 @@ go 1.27.5
 
 require (
 	github.com/anishathalye/porcupine v1.3.1
-	github.com/jeremyhahn/go-qrdb v0.58.0-alpha
-	github.com/jeremyhahn/go-qrdb/sdk/go v0.58.5-alpha
+	github.com/jeremyhahn/go-qrdb v0.59.1-alpha
+	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.1-alpha
 	golang.org/x/sys v0.51.0
 	google.golang.org/grpc v1.85.0
 )
@@ -104,10 +104,10 @@ require (
 	github.com/hashicorp/golang-lru v1.0.2 // indirect
 	github.com/jackc/pgx/v5 v5.13.0 // indirect
 	github.com/jeremyhahn/go-codec v1.5.1-alpha // indirect
-	github.com/jeremyhahn/go-enclave v0.12.0-alpha // indirect
+	github.com/jeremyhahn/go-enclave v0.13.1-alpha // indirect
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha // indirect
-	// go-quicraft: the newest tag, in lockstep with the root module (#944).
-	github.com/jeremyhahn/go-quicraft v0.24.3-alpha // indirect
+	// go-quicraft: the newest tag, in lockstep with the root module (owner ruling 1978, #2299).
+	github.com/jeremyhahn/go-quicraft v1.0.0-rc.2 // indirect
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha // indirect
 	github.com/jeroenrinzema/psql-wire v0.20.0 // indirect
 	github.com/jmespath/go-jmespath v0.4.0 // indirect
