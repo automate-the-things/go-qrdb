@@ -72,7 +72,7 @@ The seed's identity is the hex SHA-256 of the signed payload (`Seed.Digest`). `s
 
 If a step fails, every item the run created is removed, newest first, and the claim is released. The error is `*seed.ApplyError` with `RolledBack` set. A removal that fails leaves the claim held with its journal, and the holder's retry converges. An item that already existed is never removed: the target is probed before an item is journalled, so a pre-existing item is journalled `existing`, and an ensure that fails because the item exists (a conflicting role, a tenant or database another writer created first) is classed `existing` too. A tenant is rolled back with `UndoCreateTenant`, not a delete, so a retry of the same seed can reuse its id.
 
-**A crash inside a tenant's create.** The seed marks each tenant record it creates with its own digest (`TenantInfo.CreateOwner`), in the write that creates the record. Only the claim's holder reads the mark, after a crash:
+**A crash inside a tenant's create.** The seed marks each tenant record it creates with its own digest (`tenant.WithCreateOwner`), inside the record itself, so the mark and the record are written and removed together. `tenant.CreateOwnerReader` reads it back; `TenantInfo` does not carry it. Only the claim's holder reads the mark, after a crash:
 
 - Its own tenant, not yet active: the create is finished. An admin account the crash left is deleted and made again, its certificate is bound, and the tenant becomes active. If that fails, the tenant is removed like any item the run created.
 - Its own tenant, active: it is kept, and the seed goes on with the next item.
