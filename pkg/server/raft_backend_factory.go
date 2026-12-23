@@ -1804,6 +1804,26 @@ func (f *RaftBackendFactory) shardOwner(shardID uint64) (raftShardKey, bool) {
 	return raftShardKey{}, false
 }
 
+// ShardTenant returns the tenant owning the dedicated shard shardID: one this
+// factory runs, is starting, or has stopped for a restore. It satisfies
+// service.ShardTenantResolver.
+func (f *RaftBackendFactory) ShardTenant(shardID uint64) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if key, ok := f.shardOwner(shardID); ok {
+		return key.tenantID, true
+	}
+	for key, start := range f.starting {
+		if start.shardID == shardID {
+			return key.tenantID, true
+		}
+	}
+	if key, ok := f.pendingRestore[shardID]; ok {
+		return key.tenantID, true
+	}
+	return "", false
+}
+
 // StopForRestore stops the dedicated shard identified by shardID, releasing
 // its lease-sweeper goroutine and (for a 4d Option C shard) unregistering and
 // closing its dedicated per-tenant-KEY WAL — exactly what a graceful Close

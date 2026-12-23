@@ -883,6 +883,9 @@ var backupRules = []rule{
 	// A shard snapshot export found no exportable snapshot within its poll
 	// bound behind a concurrent request: retryable, nothing was exported.
 	as(&service.ShardSnapshotTimeoutError{}, Unavailable),
+	// A strict tenant's groups are not the platform's to back up or restore.
+	as(&service.BackupStrictTenantError{}, PermissionDenied),
+	as(&service.BackupShardOwnerUnresolvedError{}, PermissionDenied),
 	as(&service.BackupEmptyDestinationError{}, InvalidArgument),
 	as(&service.BackupEmptyIDError{}, InvalidArgument),
 	as(&service.BackupEncryptionKeyRequiredError{}, InvalidArgument),

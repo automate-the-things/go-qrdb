@@ -435,6 +435,10 @@ type BackupService struct {
 	softwareProviderMu  sync.Mutex
 	softwareProvider    *keywrap.SoftwareProvider
 	softwareProviderErr error
+
+	// platformGuard refuses a strict tenant's groups; mu guards it (see
+	// SetPlatformBackupGuard).
+	platformGuard *platformBackupGuard
 }
 
 // Compile-time interface assertion.
@@ -1041,6 +1045,10 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 		return nil, &BackupEncryptionKeyRequiredError{}
 	}
 
+	if err := s.checkPlatformShards(ctx, opts.ShardIDs); err != nil {
+		return nil, err
+	}
+
 	start := time.Now()
 	id := s.idGen()
 
@@ -1091,6 +1099,9 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 	shardIDs := opts.ShardIDs
 	if len(shardIDs) == 0 {
 		available, err := s.provider.AvailableShards(ctx)
+		if err == nil {
+			available, err = s.platformShards(ctx, available)
+		}
 		if err != nil {
 			info.Status = BackupStatusFailed
 			info.ErrorMessage = err.Error()
@@ -1589,6 +1600,10 @@ func (s *BackupService) RestoreBackup(ctx context.Context, opts RestoreOptions) 
 				targetShards = append(targetShards, shardID)
 			}
 		}
+	}
+
+	if err := s.checkPlatformShards(ctx, targetShards); err != nil {
+		return nil, err
 	}
 
 	// PASS 1: authenticate and decrypt (or, for plaintext, confirm the
