@@ -1,7 +1,7 @@
 # Storage Engines — CLI
 
-> **Status: NORMATIVE for shipped behaviour; ADOPTED, not yet
-> built, for the "Target design" note below.** · Scope: go-qrdb · Last verified: 2026-10-27
+> **Status: NORMATIVE for shipped behaviour.** · Scope: go-qrdb ·
+> Last verified: 2026-12-23
 
 **No dedicated CLI verb group.** Storage engines are a server configuration
 concern.
@@ -11,10 +11,19 @@ concern.
 ```yaml
 storage:
   backend: pebble    # pebble | memory | file | objstore
-  cache_size: 0        # pebble block cache bytes; 0 = pebble default
-  wal_dir: ""          # separate pebble WAL directory; empty = data dir
-  max_open_files: 0    # 0 = pebble default
+  cache_size: 0        # block cache bytes; 0 = 512 MiB
+  wal_dir: ""          # separate WAL directory; empty = data dir
+  max_open_files: 0    # 0 = 2000
 ```
+
+`cache_size`, `wal_dir` and `max_open_files` apply to `pebble` and `objstore`,
+which both run the Pebble engine. The node keeps its store under
+`raft.data_dir`, standalone included, which `qrdbd start --data-dir`
+overrides. With neither a configuration file nor the flag it is
+`./data/<replica-id>`. A data directory
+holds one backend's node store: starting it with another `storage.backend` is
+refused, naming both backends, and so is a `wal_dir` inside another backend's
+store.
 
 An `objstore` backend additionally configures its provider:
 
@@ -70,7 +79,14 @@ raft:
   sm_storage: pebble    # pebble (default) | file | memory
 ```
 
-Objstore is a snapshot and backup tier and is **refused** as a hot apply path.
+`objstore` is **refused** there. These `qrdbd start` flags override the
+configuration file:
+
+| Flag | Overrides | Values | Default |
+|---|---|---|---|
+| `--sm` | `raft.sm_type` | `pebble`, `mvcc`, `memory`, `standard`, `concurrent`, `fast`, `disk`, `highperf`, `regular` | `pebble` |
+| `--sm-backend` | `raft.sm_backend` | `standard`, `concurrent`, `fast`, `disk` | none |
+| `--sm-storage` | `raft.sm_storage` | `pebble`, `file`, `memory` | `pebble` |
 
 `sm_storage` is read by the storage-generic state machines (`sm_type: disk` or
 `fast`), which keep their per-replica storage under
@@ -89,7 +105,7 @@ state machine serves KV, batches, the guarded verbs and transactions; see
 ### At rest under the seal
 
 With `seal.enabled: true`, `pebble` and `file` are encrypted at rest and fail
-record reads and writes with the sealed error while sealed; a standalone
+record reads and writes while sealed; a standalone
 node's `objstore` is encrypted at rest too (its local files and every bucket
 object), and `memory` keeps nothing at rest. What each leaves on disk is in the table in
 [architecture.md](architecture.md#at-rest-encryption-one-mechanism-for-every-on-disk-backend).
@@ -118,8 +134,22 @@ verbs:
 qrdb database create app --backend pebble
 qrdb database create cache --backend memory
 qrdb database create secure --backend raft --data-dir /var/lib/qrdb/secure
-qrdb database info app --output json      # reports backend, dataDir
+qrdb database create blobs --backend objstore
+qrdb database info app
 ```
+
+The storage flags of `qrdb database create`:
+
+| Flag | Values | Default |
+|---|---|---|
+| `--backend` | `pebble`, `memory`, `file`, `raft`, `objstore` | the node's `database_defaults.backend`; else `raft` in raft mode and `pebble` standalone |
+| `--data-dir` | a path on the node | chosen by the node |
+| `--replicas` | a count; `raft` only | `1` |
+| `--cluster-mode` | `local`, `distributed`; `raft` only | `local` |
+| `--state-storage` | `pebble`, `file`, `memory`: the raft group's state storage | the node's `database_defaults.raft.state_storage`; else `pebble` |
+
+`--backend objstore` stores the database in the node's own provider, the one
+`storage.objstore` names; no flag names another provider.
 
 A database `qrdbd` provisions at boot from its `databases:` list declares a
 `backend: objstore` provider in its own `objstore` block, with the same
@@ -166,21 +196,11 @@ make build WITH_AWS_S3=1 WITH_GCP_STORAGE=1 \
            WITH_AZURE_BLOB=1 WITH_GLACIER=1 WITH_AZURE_ARCHIVE=1
 ```
 
+All are off by default. `WITH_AWS=1` sets both AWS flags, `WITH_AZURE=1` both
+Azure flags, and `WITH_GCP=1` the GCP one.
+
 ## Parity
 
-Nothing in this feature has a `CommandDefinition`, because storage engines have
-no `qrdb` verb. The volume pool verbs are covered in
+Storage engines have no `qrdb` verb, so there is nothing to hold in parity. The volume pool verbs are covered in
 [../volume-pools/cli.md](../volume-pools/cli.md); the database verbs that select a backend are covered in
 [../databases/cli.md](../databases/cli.md).
-
-## Target design: no CLI change
-
-See [architecture.md](architecture.md#target-design-object-storage-lsm-segment-layout).
-**Not implemented** — work in progress under the SPEC row `object-storage-lsm`.
-The object-storage LSM segment layout adds no `qrdb` verb and no
-flag. `qrdb database create ... --backend objstore` is unchanged as a
-command; what changes is what the node does when such a database opens. The
-proposed configuration is in [engineering.md](engineering.md)'s target
-design, not here, because none of it exists yet. `glacier` and
-`azurearchive` stay archive destinations reached through `qrdb backup create`
-(see [../backup-restore/cli.md](../backup-restore/cli.md)).

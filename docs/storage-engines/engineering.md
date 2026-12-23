@@ -1,7 +1,7 @@
 # Storage Engines — Engineering Contract
 
-> **Status: NORMATIVE for shipped behaviour; ADOPTED, not yet built, for the object-storage LSM target design (see "Target design" at
-> the end).** · Scope: go-qrdb · Last verified: 2026-10-27
+> **Status: NORMATIVE for shipped behaviour.** · Scope: go-qrdb ·
+> Last verified: 2026-12-23
 
 ## Exported surface
 
@@ -39,10 +39,78 @@ func NewClosedIterator() Iterator  // the Iterator a closed engine hands out
 Re-exported as `sdk.ErrStorageClosed`, `sdk.StorageClosedError` and
 `sdk.IsStorageClosed`.
 
-Implementations: `pkg/storage/file`, `pkg/storage/memory`,
+The handles, and the interfaces an engine may implement beside `Storage`
+(discover them by type assertion):
+
+| Name | What it is | Implemented by |
+|---|---|---|
+| `Batch` | a `Reader` that sees its own writes, committed all or nothing | all |
+| `Iterator`, `IteratorOptions` | an ordered scan; `LowerBound`, `UpperBound`, `Reverse`, `OnlyKeys` | all |
+| `Snapshot` | a `Reader` pinned at one point | all |
+| `GuardedStorage` | `CompareAndSwap` on raw bytes | all |
+| `Syncer` | `Sync`: flush on demand | `file`, `pebble` |
+| `Exclusive`, `ReadWriter` | run a function under the engine's write lock | `file` |
+| `PendingSettler` | `SettlePending`: finish a commit a failure left pending | `file`, `objstore` |
+| `Reclaimer` | `Reclaim`: delete everything the store holds | `objstore` |
+
+Helpers for an engine: `ValidateRange`, `PrefixEnd`, `NewBufferedBatch`,
+`ApplyFunc`, `NewSliceIterator`. Other errors: `ErrKeyNotFound`,
+`ErrEmptyKey`, `ErrInvalidPath`, `ErrInvalidRange`, and the types
+`StorageError`, `OpError`, `KeyNotFoundError`, `BatchError`, `IteratorError`
+and `SnapshotError`.
+
+Implementations: `pkg/storage/file`, `pkg/storage/memory` (`NewStorage`),
 `pkg/storage/pebble`, `pkg/storage/objstore`.
 
-`pkg/storage/objstore`'s typed errors, beside `UnsupportedProviderError`:
+`pkg/storage/pebble`:
+
+```go
+func New(config *Config, opts ...Option) (*PebbleStorage, error)
+func NewFromDB(db *pebble.DB, syncWrites bool, opts ...Option) *PebbleStorage
+func DefaultConfig(dataDir string) *Config
+func WithOpenHook(h OpenHook) Option   // extends the open; remotelsm uses it
+```
+
+Its errors are `ConfigError`, `FormatVersionError` and `SealedError`
+(`ErrBarrierSealed`).
+
+`pkg/storage/pebble/remotelsm` puts the SSTables on a remote store. It is a
+package of its own so that `pkg/storage/pebble`, and a lean embedder with it,
+does not import Pebble's `objstorage/remote`:
+
+```go
+func WithRemote(store remote.Storage, locator remote.Locator,
+	strategy remote.CreateOnSharedStrategy) pebbleStorage.Option
+type CreatorIDError struct{ ... }   // unusable or differing QRDB-CREATORID
+```
+
+`WithRemote` refuses a nil store, an empty locator, `CreateOnSharedNone` and a
+`Config` with `DisableWAL` with a `*ConfigError`, before any file is created.
+It has no effect on `NewFromDB`.
+
+`pkg/storage/objstore`, the parts of the segment layout. Opening the provider
+and building the remote are two steps, and only the first sees a credential:
+
+```go
+func OpenStore(provider string, settings map[string]string, opts ...Option) (Store, error)
+func EnsureLSMFormat(ctx context.Context, store objcommon.Storage) error
+func NewRemote(store objcommon.Storage, prefix string) (*Remote, error)
+func NewCachedRemote(inner remote.Storage, dir string) (*CachedRemote, error)
+func NewEncryptedRemote(inner remote.Storage, barrier ObjectBarrier) (*EncryptedRemote, error)
+```
+
+The caller owns the store `OpenStore` returns and releases it with
+`CloseStore`. `DeletePrefix` deletes every object under a prefix;
+`ClaimNamespace` claims a provider namespace for an owner without opening an
+engine on it.
+
+`pkg/storage/objstore`, the one-object-per-key engine: `New` returns an
+`*Engine`, with the options `WithCredentialFiles`, `WithOwner` and
+`WithOwnerOnlyTree`, and the methods `Provider`, `SettlePending`, `Reclaim`,
+`ReleaseClaim` and `ReleaseOwner` beside `Storage`'s. `CheckProvider`,
+`Providers`, `RegisterProvider`, `RejectCredentialSettings`, `NamespaceKey`
+and `OwnerMarkerHeldBy` open no engine. The refusals are in the table under
+"Error semantics"; the format and record errors are:
 
 ```go
 type FormatMarkerMissingError struct{ Provider string }   // non-empty store, no marker
@@ -50,6 +118,7 @@ type FormatVersionMismatchError struct{ Found, Want string }
 type InTreeJournalError struct{ Provider string }
 type RecordCorruptError struct{ Name, Reason string }     // hashed record unparseable
 type KeyMismatchError struct{ Name string }               // hashed record holds another key
+type LSMFormatMarkerMissingError struct{}                 // non-empty bucket, no marker, segment layout
 ```
 
 `pkg/storage/file` — at-rest encryption is an option of `New`:
@@ -66,13 +135,21 @@ func WithEncryptor(enc Encryptor) Option   // nil or disabled: plaintext
 type FormatMarkerMissingError struct{ Dir string }
 type FormatVersionMismatchError struct{ Found, Want string }
 type AtRestMismatchError struct{ Dir, Found, Want string }   // "plaintext" | "encrypted"
+type SealedError struct{ Err error }                         // a seal has begun
+type RecordCorruptError struct{ Path, Reason string }
+type KeyMismatchError struct{ Path string }
+type NameKeyLengthError struct{ ... }                        // damaged record-name key
 ```
+
+A journal that cannot be read or written is `JournalCorruptError` or
+`JournalWriteError`.
 
 `pkg/atrest` — the one at-rest seam, shared by Pebble and the file engine:
 
 ```go
 func New(barrier *seal.StorageBarrier) *Encryptor   // nil barrier: disabled
 func (e *Encryptor) Enabled() bool
+func (e *Encryptor) Barrier() *seal.StorageBarrier
 func (e *Encryptor) FS() filesys.FS
 func (e *Encryptor) Wrap(base filesys.FS) filesys.FS   // over any store's base FS
 ```
@@ -99,17 +176,33 @@ Windows exactly as one over `vfs.Default` does.
 ```go
 // pkg/server/lifecycle
 func NewLocalStorage(backendType database.BackendType, dataDir string, enc *atrest.Encryptor,
-	storageCfg qrdbconfig.StorageConfig) (storage.Storage, *pebble.DB, error)
+	storageCfg qrdbconfig.StorageConfig) (storage.Storage, error)
 ```
 
-`NewLocalStorage` opens `pebble` and `file` through `enc`; it is the
-constructor every standalone node store goes through — the daemon, the SDK
-node and the embedded server. It opens `pebble` with `storageCfg`'s
-`CacheSize`, `WALDir` and `MaxOpenFiles` (a zero keeps
-`pebbleStorage.DefaultConfig`'s value) and `objstore` with its `Objstore`
-section; the embedded server's `standalone.ServerConfig` carries the three
+`NewLocalStorage` opens `pebble`, `file` and `objstore` through `enc`; it is
+the constructor every standalone node store goes through — the daemon, the SDK
+node and the embedded server. It opens `pebble` and `objstore` with
+`storageCfg`'s `CacheSize`, `WALDir` and `MaxOpenFiles` (a zero keeps
+`pebbleStorage.DefaultConfig`'s value), and `objstore` also with its `Objstore`
+section. Before it opens anything it refuses a backend it does not know, a
+persistent backend with no data directory, a configured path that lies inside
+another backend's store, and a data directory that already holds another
+backend's node store ("Error semantics"). The embedded server's `standalone.ServerConfig` carries the three
 Pebble fields itself. A raft replica's `file` storage takes the same
 encryptor from `statemachine.StorageConfig.Encryptor`.
+
+An isolated tenant's records on a standalone node live in a home store of
+their own (`lifecycle.LocalTenantHomes`), opened under the tenant's barrier: a
+Pebble store on a `pebble` or `file` node, the segment layout under the bucket
+prefix `tenant-homes/<tenant id>` on an `objstore` node, and a memory store on
+a `memory` node.
+
+A database's `backend: objstore` with no `objstore` block opens through
+`lifecycle.DatabaseObjstoreOpener`, built with `NewDatabaseObjstoreOpener`.
+`Open` opens the segment layout in the node's bucket under `db-<instance>`;
+`Destroy` deletes the database's objects, then its local files, and returns the
+provider's error with the local files kept, so a failed drop can be retried.
+`WithObjstoreTenantEncryptor` supplies a tenant's encryptor.
 
 `pkg/database` — re-encrypting a `file` store under a new key, the file
 engine's counterpart of `ReencryptPebbleStore`:
@@ -185,8 +278,8 @@ The volume pool surface is in
 - **The interface satisfies go-quicraft's `seal.StorageBackend` by duck
   typing** — no embedding, no import. Both sides must stay compatible by
   agreement, and there is no compiler check across the repo boundary.
-- **No engine isolates tenants.** Isolation is a database and barrier per
-  tenant, above this layer; a key prefix is not a boundary.
+- **No engine isolates tenants.** Isolation is applied above this layer, by
+  the tenant's isolation mode.
 - **Engines store what they are given.** Encryption is the barrier's layer;
   revisions are the state machine's.
 - **One at-rest mechanism for every on-disk backend.** Under the seal,
@@ -198,10 +291,25 @@ The volume pool surface is in
   `encrypted` or `plaintext`, and `New` refuses the other
   (`AtRestMismatchError`). The marker is the only plaintext file in an
   encrypted store.
-- **A sealed barrier fails every record read and write.** The encrypting file
-  system cannot unwrap a file's key, so the engine returns `seal.ErrSealed`.
-  `Exists` and `Delete` fail the same way, because an encrypted store names
-  its records under a record-name key that is read through the barrier.
+- **A sealed barrier fails every record read and write.** On a `file` store a
+  read, `Exists` included, returns `seal.ErrSealed`: the encrypting file system
+  cannot unwrap a file's key, nor the record-name key. Once a seal has begun,
+  `New` and every mutation are refused with `*file.SealedError`, which wraps
+  `quiesce.ErrSealing`.
+- **On the segment layout, encryption is in the remote.**
+  `atrest.Encryptor.Wrap` covers the WAL and MANIFEST and never sees an object
+  written through `remotelsm.WithRemote`; `EncryptedRemote` seals each whole
+  object with the same barrier. The cache sits below it and holds sealed bytes.
+- **On the segment layout, an object name carries no key.** It is a store
+  prefix that go-qrdb chooses, then Pebble's own name. A key or a database name
+  in one is a defect.
+- **One prefix, one creator id, one store.** A store that lost its local files
+  gets a fresh prefix; it never reopens the old one. Two live Pebble instances
+  under one prefix would corrupt each other.
+- **A provider is released once, after the last call.** Every call on the
+  one-object-per-key engine holds its lifetime lock shared; `Close` waits for
+  the calls already running, then closes each provider it opened once. `New`
+  releases every provider it created when the open fails.
 - **A database's object-storage namespace has one owner.** `objstore.New`
   with `objstore.WithOwner` records the owner in the owner marker object
   (`qrdb-objstore-owner`, beside the format marker, outside every key) on the
@@ -256,11 +364,11 @@ The volume pool surface is in
 ```yaml
 storage:
   backend: pebble        # pebble | memory | file | objstore
-  cache_size: 0          # pebble block cache bytes; 0 = 512 MiB
-  wal_dir: ""            # separate pebble WAL directory; empty = data dir
+  cache_size: 0          # block cache bytes; 0 = 512 MiB
+  wal_dir: ""            # separate WAL directory; empty = data dir
   max_open_files: 0      # 0 = 2000
   objstore:              # used when a backend is objstore
-    provider: local      # local | memory | s3 | gcs | azure
+    provider: local      # local (default) | memory | s3 | gcs | azure
     settings: {}         # passed verbatim to the go-objstore factory; never a credential
     credentials:         # optional; empty = the provider's default chain
       key_file: ""       # owner-only file holding the access key ID
@@ -268,7 +376,7 @@ storage:
 ```
 
 `cache_size`, `wal_dir` and `max_open_files` tune the standalone data plane's
-Pebble store, the one `NewLocalStorage` opens. A raft replica's state machines
+Pebble engine, under `backend: pebble` and `backend: objstore` alike. A raft replica's state machines
 open their own Pebble stores and do not read them.
 
 The provider credential is a **file reference**, never a value. A credential
@@ -370,12 +478,21 @@ Cloud object-storage backends come from go-objstore and are build-tag gated:
 | Closed store reaching gRPC / REST | `Unavailable` / `503`, not `Internal` / `500`, on **every verb** — read, write, lease-write and batch alike | yes |
 | Iterator created before `Close` and advanced after it | serves its pinned version; never panics. `Close` reported the leak | — |
 | Backing directory unwritable | error at open, not at first write | **yes** |
-| Objstore configured as a hot apply path | validation error | **yes** |
-| Objstore provider credential inline in `storage.objstore.settings` or `credentials` | refused by `qrdbd start` at load (`config.ValidationError`, `config.UnknownFieldError`) and by `objstore.New` at open (`common.CredentialSettingError`), naming the key, never the value | **yes** |
+| Objstore configured as a hot apply path (`raft.sm_storage`, a database's raft state storage) | validation error | **yes** |
+| `NewLocalStorage` with a backend it does not know | `lifecycle.UnsupportedLocalBackendError` | **yes** |
+| `NewLocalStorage` with a persistent backend and no data directory, or with a `storage.wal_dir` or `local` provider `path` that is, or lies inside, another backend's store directory | refused before any file is created (`lifecycle.LocalStorageError`) | **yes** |
+| A data directory that already holds another backend's node store | refused at open (`lifecycle.StoreBackendMismatchError`), naming the backend found and the one configured | **yes** |
+| Segment layout opened while its barrier is sealed | refused at open (`lifecycle.ObjstoreBarrierSealedError`) | **yes** |
+| A tenant's objstore database whose tenant key cannot be resolved | refused at open (`lifecycle.ObjstoreTenantKeyError`); never opened under the node key | **yes** |
+| An objstore database's instance marker unreadable, or missing beside local state | refused at open (`lifecycle.ObjstoreInstanceError`) | **yes** |
+| Segment layout opened on a bucket in the one-object-per-key layout, or a non-empty one with no format marker | refused at open (`objstore.FormatVersionMismatchError`, `objstore.LSMFormatMarkerMissingError`) | **yes** |
+| `QRDB-CREATORID` unreadable, or differing from the id the MANIFEST records | refused at open (`remotelsm.CreatorIDError`) | **yes** |
+| An objstore database (no `objstore` block) whose objects cannot be deleted at its drop | the drop fails and can be retried; the local files are kept | **yes** |
+| Objstore provider credential inline in `storage.objstore.settings` or `credentials` | refused by `qrdbd start` at load (`config.ValidationError`, `config.UnknownFieldError`) and by `objstore.New` at open (`objstore.CredentialSettingError`), naming the key, never the value | **yes** |
 | Objstore `key_file` without `secret_file` | refused at load (`config.ValidationError` on `storage.objstore.credentials.secret_file`) and at open (`objstore.ErrCredentialKeyWithoutSecret`) | **yes** |
-| Objstore credential file referenced for a provider that does not read it (`key_file` on `azure`; either file on `gcs`, `local` or `memory`) | refused by `qrdbd start` and the SDK node constructors at load (`config.ValidationError` on `<section>.credentials.key_file` or `.secret_file`) and at open as before, before any file is read (`objstore.CredentialIgnoredError` under both), naming the provider and the file | **yes** |
+| Objstore credential file referenced for a provider that does not read it (`key_file` on `azure`; either file on `gcs`, `local` or `memory`) | refused by `qrdbd start` and the SDK node constructors at load (`config.ValidationError` on `<section>.credentials.key_file` or `.secret_file`) and at open, before any file is read (`objstore.CredentialIgnoredError` under both), naming the provider and the file | **yes** |
 | Objstore provider `glacier` or `azurearchive` (an archive tier) | refused at load (`config.ValidationError` on `<section>.provider`) and by `objstore.New`, `objstore.OpenStore` and `objstore.CheckProvider` alike (`objstore.ArchiveTierUnsupportedError`), before any setting is checked or file read | **yes** |
-| Objstore provider this binary does not open (unknown name, or a cloud backend its build tags leave out) in `backup.destination` or in the `storage.objstore` of a standalone objstore node | refused by `qrdbd start` and the SDK node constructors at load (`config.ValidationError` on `<section>.provider`, `objstore.UnsupportedProviderError` under it), before any listener or store opens; at open as before. A `storage.objstore` section the node never opens is refused only for an inline credential | **yes** |
+| Objstore provider this binary does not open (unknown name, or a cloud backend its build tags leave out) in `backup.destination` or in the `storage.objstore` of a standalone objstore node | refused by `qrdbd start` and the SDK node constructors at load (`config.ValidationError` on `<section>.provider`, `objstore.UnsupportedProviderError` under it), before any listener or store opens, and again at open. A `storage.objstore` section the node never opens is refused only for an inline credential | **yes** |
 | Objstore provider configuration checked before an open (`objstore.CheckProvider`) | the refusals `New` and `OpenStore` make before reading a credential file, in their order (empty provider, archive tier, inline credential, unknown provider, ignored credential reference, key without secret), from the one `preflight` all three call; reads no file and runs no creator; a nil answer does not say the files exist or the backend accepts the settings | **yes** |
 | Objstore credential file missing, not a regular file (a FIFO is refused without blocking), not owner-only, empty or too large | refused at open (`objstore.CredentialFileError` wrapping `secure.FileHandleError` / `FileModeError` / `FileOwnerError`) naming the file, never the value | **yes** |
 | Objstore credential handle unreadable inside go-objstore | refused at open (`objstore.CredentialUnavailableError`) naming the files | **yes** |
@@ -384,7 +501,7 @@ Cloud object-storage backends come from go-objstore and are build-tag gated:
 | Objstore opened onto a namespace whose owner marker names another owner (a second database on one bucket or path) | refused at open (`objstore.NamespaceOwnedError`), naming the recorded and the requesting owner; nothing read or written | **yes** |
 | Objstore opened in a process where another owner, or an unowned engine, holds the namespace open, or onto the node store's namespace (`objstore.NodeStoreOwner`) | refused at open (`objstore.NamespaceInUseError`) | **yes** |
 | Objstore `local` root nested in, or holding, the root of another open engine | refused at open (`objstore.OverlappingRootError`), naming both roots | **yes** |
-| An object-storage database's drop whose namespace release fails | the drop succeeds; one WARN; the `<data-dir>/releasing/` entry is retried at the end of `Manager.OpenAll` and before the next objstore create ([../databases/engineering.md](../databases/engineering.md)) | no |
+| The drop of a database with its own `objstore` block, whose namespace release fails | the drop succeeds; one WARN; the `<data-dir>/releasing/` entry is retried at the end of `Manager.OpenAll` and before the next objstore create ([../databases/engineering.md](../databases/engineering.md)) | no |
 | Objstore `local` store holding a commit journal inside its data tree (the journal belongs in the sibling `<path>.journal` tree, derived from the physical root: absolute, cleaned and with every symlink resolved, so a symlink and its target open one data tree and one journal) | refused at open (`objstore.InTreeJournalError`); not recovered, restore from a backup | **yes** |
 | Objstore hashed record truncated, malformed, or holding a key other than its name's | refused on read and listing (`objstore.RecordCorruptError`, `objstore.KeyMismatchError`) | **yes** |
 | Non-pebble `sm_storage` with a state machine that carries its own storage (anything but `disk`, `fast`) | rejected (`SMStorageNotApplicableError`) | **yes** |
@@ -394,7 +511,8 @@ Cloud object-storage backends come from go-objstore and are build-tag gated:
 | Seal barrier enabled with standalone `storage.backend: pebble` or `file` | opened on the barrier's encfs: every file but the `file` engine's format marker encrypted | — |
 | Seal barrier enabled with standalone `storage.backend: objstore` | the Pebble engine's WAL and MANIFEST opened on the barrier's encfs, every bucket object sealed by the encrypting remote (`objstore.NewEncryptedRemote`); no `unencryptedAtRest` entry | — |
 | `file` store opened in the other at-rest posture (written plaintext, opened under the seal, or the reverse) | refused at open (`file.AtRestMismatchError`), nothing read | **yes** |
-| Read or write on an encrypted store while the barrier is sealed | `seal.ErrSealed` from the encrypting file system | **yes** |
+| Read on an encrypted store while the barrier is sealed | `seal.ErrSealed` from the encrypting file system | **yes** |
+| `file` store opened or written once a seal has begun | `file.SealedError`, wrapping `quiesce.ErrSealing` | **yes** |
 | Node encryption migration whose re-encrypted `file` store differs from its source | `ReencryptVerifyMismatchError`, wrapped in `MigrateStoreDirError` naming the directory; the migration rolls back before any swap and the store stays under the old key | **yes** |
 | Opcode an engine has no handler for | refused in the result payload; the apply loop keeps advancing | **yes** |
 | Engine write fault under a committed entry | returned from `Update`, halting Apply on that replica | **yes** |
@@ -454,7 +572,12 @@ Cloud object-storage backends come from go-objstore and are build-tag gated:
   context is cancelled still has its proposal applied with its group: once
   queued, a write is not withdrawn. There is no setting; a lone proposal is a
   group of one.
-- **Objstore engine**: one object per key, named by the key's encoding,
+- **Segment layout** (`objstore` on Pebble): SSTables in the bucket, WAL,
+  MANIFEST and `QRDB-CREATORID` in the store's `objstore-lsm` directory, and a
+  read cache in `objstore-lsm-cache`. The bucket's `qrdb-objstore-format`
+  marker is version `3`. Prefixes and local directories are in
+  [architecture.md](architecture.md#object-storage-under-pebble-the-segment-layout).
+- **Objstore engine, one object per key**: one object per key, named by the key's encoding,
   never by the key itself. A key whose segmented lowercase hex name fits the
   provider's 1,024-byte limit is stored as `k/<hex…>_`, with its value as the
   body. A longer key is stored as `h/<sha256-hex>`, with a
@@ -526,248 +649,3 @@ win however deeply the condition is wrapped, so the wrapper rows
 (`ReadError`, `ProposeError`, `BatchError`) cannot claim it first. A
 `GET` meeting a dying node and a `PUT` meeting one are the same fact and get
 the same status.
-
-## Target design: `objstore` as Pebble remote storage
-
-> See [architecture.md](architecture.md#target-design-object-storage-lsm-segment-layout)
-> for the shape, the direction it sets, and the decisions (OS-1..OS-7)
-> this contract assumes. It is work in progress under the SPEC row
-> `object-storage-lsm`. Built and wired: a standalone node with
-> `storage.backend: objstore` has `NewLocalStorage` open the Pebble engine
-> through the composed opener in `pkg/server/lifecycle/objstore_lsm.go`: the
-> Pebble `remote.Storage` adapter over go-objstore
-> (`pkg/storage/objstore/remote.go`) under its barrier-AEAD encrypting wrapper
-> (`pkg/storage/objstore/encremote.go`, OS-4 C), the
-> `pkg/storage/pebble/remotelsm` `WithRemote` option with its creator-ID marker
-> file (`pkg/storage/pebble/remotelsm/remotelsm.go`), the store format marker
-> `objstore.EnsureLSMFormat` (`pkg/storage/objstore/lsmformat.go`, OS-5 A,
-> version 3; a store written by the flat layout is refused at open), the store
-> opener `objstore.OpenStore` (`pkg/storage/objstore/open.go`, with
-> `ArchiveTierUnsupportedError`) and the local object cache
-> `objstore.CachedRemote` (`pkg/storage/objstore/cacheremote.go`, OS-6 A
-> interim, with `InvalidObjectNameError`; a write's remote commit and its cache
-> publication run under the object's lock, so a concurrent Delete cannot leave
-> a cache entry for a deleted object). SSTables go to the bucket under prefix
-> "lsm" (locator "qrdb"); the WAL and MANIFEST live under
-> `<dataDir>/objstore-lsm` and the read cache under
-> `<dataDir>/objstore-lsm-cache`, all encrypted under the seal barrier when seal
-> is on; a sealed barrier is refused with `ObjstoreBarrierSealedError`. Not
-> built: deleting the flat engine package (its code still exists), moving a
-> database's own `objstore` block onto this layout, and the Raft hot apply
-> path (OS-7 phase 3); no configuration key named below exists yet.
-> Built since: a database's `backend: objstore` with no `objstore` block opens
-> the same layout through `lifecycle.DatabaseObjstoreOpener`, under the bucket
-> prefix `db-<instance>` (OS-7 A, phase 2; OS-1 A and OS-3 A), sealed under the
-> node barrier for the system tenant and under the tenant's key for any other
-> tenant; a database with its own `objstore` block opens the flat engine
-> through the factory's `objstoredb.Open` opener, and a sealed node refuses it
-> (`database.SealedNodeBackendError`).
-
-### Exported surface (target)
-
-`pkg/storage/objstore` stops exporting `Engine`/`Batch`/`Iterator`/`Snapshot`.
-It exports a `remote.Storage` adapter and nothing else that is KV-shaped. As
-shipped, opening the provider and building the adapter are two steps, and only
-the first sees a credential:
-
-```go
-// OpenStore opens a go-objstore provider: the inline-credential, archive-tier
-// and ignored-reference refusals first, then the credential files (from
-// WithCredentialFiles) read into handles, delivered to the provider's
-// Configure, and destroyed before OpenStore returns. The caller owns the store
-// (CloseStore releases it).
-func OpenStore(provider string, settings map[string]string, opts ...Option) (Store, error)
-
-// NewRemote returns a Pebble remote.Storage over a store OpenStore opened,
-// with its objects under prefix. It takes no provider name, setting or
-// credential.
-func NewRemote(store objcommon.Storage, prefix string) (*Remote, error)
-
-// NewEncryptedRemote seals every object payload with the barrier AEAD (OS-4).
-func NewEncryptedRemote(inner remote.Storage, barrier ObjectBarrier) (*EncryptedRemote, error)
-```
-
-`pkg/storage/pebble/remotelsm` provides one construction option for
-`pkg/storage/pebble`. `pkg/storage/pebble` reaches the binding only through
-its `OpenHook` (installed with `WithOpenHook`), so the lean standalone build
-does not import `objstorage/remote`.
-
-```go
-package remotelsm
-
-// WithRemote configures the Engine to keep its SSTables on remote storage
-// reached through store, under locator, using strategy to decide which
-// levels are remote (CreateOnSharedAll for a local binding — every level
-// remote; CreateOnSharedLower is available but not used by phase 1).
-// The local dir passed to pebble.New still roots the WAL, MANIFEST and
-// block cache (OS-2) — WithRemote narrows what the local dir holds, it does
-// not replace it.
-//
-// WithRemote lives in package pkg/storage/pebble/remotelsm, not in
-// pkg/storage/pebble, so pkg/storage/pebble keeps no objstorage/remote
-// import (lean standalone gate); it installs itself through
-// pebbleStorage.WithOpenHook.
-//
-// New refuses a nil store, an empty locator, CreateOnSharedNone and a
-// Config with DisableWAL with a *pebbleStorage.ConfigError, before it
-// creates any file. The store's CreatorID is generated once and persisted
-// in the file QRDB-CREATORID in Config.DataDir; a marker that differs from
-// the id the MANIFEST records is refused with a *CreatorIDError. WithRemote
-// has no effect on NewFromDB.
-func WithRemote(store remote.Storage, locator remote.Locator, strategy remote.CreateOnSharedStrategy) pebbleStorage.Option
-```
-
-A `*pebble.DB` opened with `remotelsm.WithRemote` is constructed with a
-`CreatorID` (OS-3): one per owning instance, generated once and persisted as a
-small local marker file, `QRDB-CREATORID` in the data directory beside the
-WAL/MANIFEST — never derived from a qrdb key, never shared between instances.
-A marker that cannot be read or parsed, or a `CreatorID` that differs from the
-one the store's MANIFEST records, is refused at open with a
-`*remotelsm.CreatorIDError` naming the marker file (`Path`), rather than a
-panic.
-
-### Invariants (target, additive to the ones above)
-
-- **An `objstore`-backed engine is a `pebble.PebbleStorage`.** It is not a second KV
-  implementation: `storage.Storage`, `Batch`, `Iterator`, `Snapshot`, the
-  closed-store contract (`ErrStorageClosed`, the PebbleDB reader gate) all
-  apply unchanged. Anything this document says about the `pebble` engine
-  elsewhere in this file is true of `objstore` too, because it is the same
-  code with one `Option` added.
-- **Segment object names never derive from a qrdb key.** They are Pebble's own
-  `<hash>-<creator-id>-<file-num>.sst` / `.blob` naming
-  (`objstorageprovider/remote_obj_name.go`). A review that finds a qrdb key,
-  tenant id, or database name embedded in an object name sent to go-objstore
-  on this path is a defect.
-- **Encryption happens in the `remote.Storage` adapter, not in `vfs.FS`.**
-  `pkg/atrest.Encryptor.Wrap` continues to cover the local WAL/MANIFEST/local
-  SSTables exactly as today; it does **not** reach objects written through
-  `remotelsm.WithRemote`. The adapter encrypts the whole object payload with the same
-  `seal.StorageBarrier` AEAD before `CreateObject` and decrypts after
-  `ReadObject`. A barrier-sealed database with `remotelsm.WithRemote` configured and no
-  working encryptor fails closed at open, matching
-  `statemachine.SMStorageUnencryptedError`'s existing precedent for
-  `file`-backed state machines.
-- **One prefix, one `CreatorID`, one owning instance — never shared.** A
-  replacement instance (replacement Raft replica, or a reassigned local-binding
-  owner) never reopens a previous instance's prefix; it gets a fresh one. This
-  is OS-3's answer and is a correctness invariant, not a cost optimization: two
-  live Pebble instances writing under one `CreatorID`/prefix would corrupt each
-  other's manifest.
-- **`glacier` and `azurearchive` are refused at construction.** `OpenStore`
-  (and `New` and `CheckProvider`) returns a typed error
-  (`ArchiveTierUnsupportedError`) for a provider go-objstore registers only as
-  an `Archiver`, before any setting is checked or credential file read, so no
-  `NewRemote` and no Pebble store is ever built over one. These stay backup/archive destinations only (see
-  [../backup-restore/architecture.md](../backup-restore/architecture.md)).
-- **No ranged read yet (OS-6).** Until go-objstore exposes one, `ReadObject`
-  fetches the whole object once per open and serves `ReadAt` from a local
-  cache keyed by object name. The cache is one file per object under the
-  data dir's `objstore-lsm-cache`, below the encrypting wrapper (it holds the
-  stored, sealed bytes), written through on create, removed on delete, and
-  unbounded otherwise. Concurrent first reads of one object fetch it once, a
-  read racing a delete never leaves the object cached, and object names that
-  do not map to one cache file are refused (`InvalidObjectNameError`). This
-  is a documented performance limitation of
-  phase 1, not a silent one: the adapter's doc comment says so, and the real
-  fix is the ranged read requested from go-objstore.
-- **The provider credential crosses as a protected-memory handle.** The
-  adapter reads `storage.objstore.credentials.key_file` and `secret_file`
-  into go-enclave handles (`openCredentials`) and passes them to
-  go-objstore's `Storage.Configure(settings, common.Credentials{Key,
-  Secret})`; the backend copies the bytes out only for the call that builds
-  its SDK credential. Settings never carry a credential: an inline one is
-  refused by name, never by value (`RejectCredentialSettings`, at `qrdbd
-  start` and at every open). The adapter holds no plaintext copy and the
-  `Engine` no handle: `New` destroys both handles before it returns, on
-  success and on every error path, including a key handle already read when
-  the secret read fails (SPEC row `object-storage-credential-handle`).
-  `TestObjstoreCredentials_S3ReceivesBothCredentialsAndNeverEchoesThem`
-  proves the consumption end to end: a qrdbd built with `awss3` talks to an
-  in-test S3 endpoint that admits a request only when its SigV4 signature
-  recomputes with the key and secret generated for the run, and neither
-  value then appears in the node's output, its data or configuration
-  directory, or the bucket. The engine formats the empty bucket at open, so
-  the signed PUT of its format marker is the proof; the test then stops the
-  node. On this layout the handles go through `OpenStore` the same way:
-  `OpenStore` delivers them to the provider and destroys them before it
-  returns, and `NewRemote` receives the opened store and never sees a
-  credential. Every opener takes this route: the node-wide store
-  (`newObjstoreLSMStorage`) and a database without its own `objstore` block
-  (`lifecycle.DatabaseObjstoreOpener`) through `OpenStore` with the node's
-  `storage.objstore.credentials`; the backup destination
-  (`OpenBackupDestination`) and a database's own `objstore` block
-  (`openStorage` → `objstoredb.Open`, with that block's `key_file` and
-  `secret_file`) through `New`, on its create, its reopen at start and the
-  drop's reclaim reopen alike. The per-database proofs drive the production
-  opener with a provider registered through `RegisterProvider`
-  (`pkg/database/manager_objstore_credential_test.go`): each open is given
-  both handles and they are dead after it, including the reclaim reopen and a
-  provider that fails; each refusal in the error table leaves no catalog
-  record and no data directory, and no error carries a credential value.
-  `TestRESTServiceRegistry_ObjstoreDatabaseOpenDeliversCredentialHandles`
-  serves two tenants' same-named databases through the REST registry on a
-  standalone node and on raft and proves each open receives its own tenant's
-  handles only.
-- **The provider is released once, after the last call.** Every engine call
-  holds the engine's lifetime lock shared from its closed check to its
-  return, and checks closed again once it holds it. `Close` marks the engine
-  closed, waits for the calls already running, then closes each provider it
-  opened exactly once (a provider with a `Close` method); later calls are
-  refused with `storage.ClosedError` and a second `Close` releases nothing.
-  `New` releases every provider it created when the open fails.
-
-### Configuration (target)
-
-The keys a node reads today select the backend and its provider, and keep
-their meaning:
-
-```yaml
-storage:
-  backend: objstore      # selects the LSM layout once it ships
-  objstore:
-    provider: s3         # local | memory | s3 | gcs | azure
-    settings:            # passed verbatim to the go-objstore factory
-      bucket: qrdb-data
-    create_on_shared: all  # proposed, not a key today: all | lower
-```
-
-The bucket prefix a store writes under is go-qrdb's to choose, per owning
-instance (OS-3), and never carries a key. The WAL, MANIFEST and block cache
-live in the store's local data directory, resolved as the `pebble` engine's
-is — the node's data directory or a volume pool
-([../volume-pools/](../volume-pools/)) — so this design adds no second
-local-path mechanism and no `local_dir` key. `create_on_shared` is the only
-proposed key; whether it is exposed at all, or fixed at `all` for a
-non-replicated binding, is decided with OS-7.
-
-### Error semantics (target, additive)
-
-| Condition | Behavior | Fails closed? |
-|---|---|---|
-| `provider` is `glacier` or `azurearchive` | `ArchiveTierUnsupportedError` at construction | **yes** |
-| Store written in the encoded-name layout (`qrdb-objstore-format` version `2`) | refused at open with the typed format error; no migration (OS-5) | **yes** |
-| Barrier sealed, no working encryptor, `remotelsm.WithRemote` configured | refused at open, matching `SMStorageUnencryptedError`'s precedent | **yes** |
-| A second instance attempts to open an already-owned `CreatorID`/prefix | refused — Pebble's own manifest/lock detects the conflict | **yes** |
-| go-objstore `ReadObject` for an object this instance did not write (prefix violated) | not expected to occur (OS-3); if it does, a corruption-class error, not silently served | **yes** |
-| `raft.sm_storage`/`state_storage: objstore` before the phase-3 gate accepts it | refused, as today | **yes** |
-
-### Test strategy (target, additive)
-
-- The existing per-engine conformance suite runs over `pebble+remote`
-  (local-provider go-objstore) exactly as it runs over `memory`/`file`/
-  `pebble` today.
-- **Encryption round trip**: barrier on, write, restart, read — object bytes
-  on the local-provider backing directory are not the plaintext; barrier off,
-  same round trip, object bytes equal the plaintext (today's documented
-  behavior for `pebble`'s local files, now asserted for remote objects too).
-- **Provider refusal**: `OpenStore("glacier", ...)` and
-  `OpenStore("azurearchive", ...)` return `ArchiveTierUnsupportedError` before
-  any network call, so no `NewRemote` is built over an archive tier.
-- **Crash safety**: kill `-9` mid-compaction and mid-flush; reopen must
-  succeed with no corruption, matching the existing `pebble` engine's crash
-  test, parametrized onto `pebble+remote`.
-- **Name hygiene (build gate)**: a test asserting no object name
-  `pkg/storage/objstore` sends to go-objstore's `Put`/`CreateObject`
-  round-trips through anything shaped like a qrdb key — a regression guard for
-  the invariant above.

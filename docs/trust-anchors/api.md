@@ -1,6 +1,6 @@
 # Trust Anchors — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Register, list and remove a tenant's trust anchors on every transport.
@@ -17,20 +17,23 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 | Remove | `DELETE /v1/tenants/{id}/trust-anchors/{fingerprint}` | `TrustAnchorRemove` | `tenant.TrustAnchorRemove` | `qrdb_trust_anchor_remove` | `RemoveTrustAnchor` | `trust_anchors:remove` |
 
 The Go SDK methods are the same on all six SDK transports (REST, gRPC, Unix,
-QUIC, MCP, embedded). Anchors can also be registered in the tenant-create
-request itself (`trust_anchors_pem`); see
+QUIC, MCP, embedded). The TypeScript SDK has `addTrustAnchors`,
+`listTrustAnchors` and `removeTrustAnchor` on its tenant client. Anchors can
+also be registered in the tenant-create request itself (`trust_anchors_pem`); see
 [multi-tenancy/api.md](../multi-tenancy/api.md).
 
 A node built without a certificate provider does not serve these verbs: REST
-does not register the routes, and the other transports answer
-`Unimplemented`.
+does not register the routes, MCP does not register the tools, gRPC, Unix and
+QUIC answer unimplemented, and the embedded transport returns
+`*transport.NotImplementedError`.
 
 ## Authorization: your own tenant only
 
 The three permissions are `ScopeSelfStrict`. The tenant named in the request
 must be the caller's own; a system-tenant operator cannot manage another
 tenant's anchors, and a tenant's Admin cannot manage any tenant but its own.
-The refusal is 403 on REST, `PERMISSION_DENIED` on gRPC and Unix, the
+The built-in Admin, SO and Owner roles hold all three. The refusal is 403 on
+REST, `PERMISSION_DENIED` on gRPC and Unix, the
 permission-denied status on QUIC and MCP, and `*tenant.CrossTenantDeniedError`
 on the embedded transport.
 
@@ -75,7 +78,15 @@ shape, `200 OK`. A tenant with no anchors returns an empty list.
 
 `DELETE /v1/tenants/acme/trust-anchors/{fingerprint}` returns `204 No Content`
 (gRPC: `google.protobuf.Empty`). The fingerprint is the lowercase hex SHA-256
-of the certificate's DER encoding, as listed.
+of the certificate's DER encoding, as listed; upper case is accepted.
+
+### MCP tools
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `qrdb_trust_anchor_add` | `tenant_id`, `certs_pem` | the registered anchors |
+| `qrdb_trust_anchor_list` | `tenant_id` | the tenant's anchors |
+| `qrdb_trust_anchor_remove` | `tenant_id`, `fingerprint` | `{"status":"ok"}` |
 
 ## Validation
 
@@ -90,7 +101,8 @@ Every certificate in a bundle must:
 - have a DER encoding of at most 16 KiB.
 
 Duplicates inside a bundle are collapsed, and re-adding an anchor the tenant
-already has is not an error. A tenant holds at most **32** anchors.
+already has is not an error. A tenant holds at most **32** anchors, and a bundle
+is at most 655,360 bytes.
 
 ## Errors
 
@@ -101,6 +113,8 @@ already has is not an error. A tenant holds at most **32** anchors.
 | Over the per-tenant limit | `*trustanchor.TooManyAnchorsError` | 429 | `RESOURCE_EXHAUSTED` |
 | Unknown fingerprint on remove | `*trustanchor.AnchorNotFoundError` | 404 | `NOT_FOUND` |
 | The store is managed outside qrdb | `*trustanchor.ExternallyManagedError` | 409 | `FAILED_PRECONDITION` |
+| Bundle over the size limit | `*trustanchor.BundleTooLargeError` | 500 | `INTERNAL` |
+| Lost to concurrent changes; nothing applied, retry | `*trustanchor.ConcurrentUpdateError` | 500 | `INTERNAL` |
 | Another tenant named | `*tenant.CrossTenantDeniedError` | 403 | `PERMISSION_DENIED` |
 
 The cross-transport mapping is one table (`pkg/api/errclass`), so QUIC, MCP
