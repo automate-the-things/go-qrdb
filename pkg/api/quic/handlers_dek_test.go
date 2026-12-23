@@ -260,3 +260,74 @@ func TestQUICDEKCreateKeyAndListKeys(t *testing.T) {
 		t.Error("Operator holds dek:create")
 	}
 }
+
+// TestQUICDEK_StatusRotateEncryptDecryptByKeyName drives the four existing
+// keyring methods with key_name set: each acts on that named key and leaves
+// the default keyring alone, the status reply names the key, and the
+// refusals keep their statuses.
+func TestQUICDEK_StatusRotateEncryptDecryptByKeyName(t *testing.T) {
+	s := newDEKServer(t)
+	if err := dekFrame(t, s, "dek.CreateKey", &pb.TenantDEKKeyRequest{KeyName: "payments"}, &pb.TenantDEKKey{}); err != nil {
+		t.Fatal(err)
+	}
+
+	var st pb.TenantDEKStatusResponse
+	if err := dekFrame(t, s, "dek.Status", &pb.TenantDEKRequest{KeyName: "payments"}, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.GetKeyName() != "payments" || st.GetTenantId() != "acme" || st.GetCurrentVersion() != 1 ||
+		st.GetDisabledAtUnix() != 0 || st.GetDestroyedAtUnix() != 0 {
+		t.Fatalf("dek.Status(payments) = %v, want acme/payments at version 1", &st)
+	}
+	if err := dekFrame(t, s, "dek.Rotate", &pb.TenantDEKRequest{KeyName: "payments"}, &st); err != nil || st.GetCurrentVersion() != 2 || st.GetKeyName() != "payments" {
+		t.Fatalf("dek.Rotate(payments) = %v, %v; want payments at version 2", &st, err)
+	}
+	var def pb.TenantDEKStatusResponse
+	if err := dekFrame(t, s, "dek.Status", &pb.TenantDEKRequest{}, &def); err != nil || def.GetKeyName() != "" || def.GetCurrentVersion() != 0 {
+		t.Fatalf("default dek.Status after a named rotate = %v, %v; want the unmade default keyring", &def, err)
+	}
+
+	var enc pb.TenantDEKEncryptResponse
+	if err := dekFrame(t, s, "dek.Encrypt", &pb.TenantDEKEncryptRequest{KeyName: "payments", Plaintext: []byte("card"), Aad: []byte("a")}, &enc); err != nil || enc.GetVersion() != 2 {
+		t.Fatalf("named dek.Encrypt = %v, %v; want version 2", &enc, err)
+	}
+	var dec pb.TenantDEKDecryptResponse
+	if err := dekFrame(t, s, "dek.Decrypt", &pb.TenantDEKDecryptRequest{KeyName: "payments", Ciphertext: enc.GetCiphertext(), Aad: []byte("a")}, &dec); err != nil ||
+		!bytes.Equal(dec.GetPlaintext(), []byte("card")) || dec.GetVersion() != 2 {
+		t.Fatalf("named dek.Decrypt = %v, %v; want card at version 2", &dec, err)
+	}
+	if f := noBytesField((&pb.TenantDEKStatusResponse{}).ProtoReflect().Descriptor()); f != "" {
+		t.Errorf("%s is a bytes field: a status reply must not be able to carry key material", f)
+	}
+
+	cases := []struct {
+		name, method string
+		in           proto.Message
+		want         uint16
+	}{
+		{"default decrypt of a named ciphertext", "dek.Decrypt", &pb.TenantDEKDecryptRequest{Ciphertext: enc.GetCiphertext(), Aad: []byte("a")}, wire.StatusInvalidArgument},
+		{"unknown status", "dek.Status", &pb.TenantDEKRequest{KeyName: "nope"}, wire.StatusNotFound},
+		{"unknown rotate", "dek.Rotate", &pb.TenantDEKRequest{KeyName: "nope"}, wire.StatusNotFound},
+		{"unknown encrypt", "dek.Encrypt", &pb.TenantDEKEncryptRequest{KeyName: "nope", Plaintext: []byte("x")}, wire.StatusNotFound},
+		{"unknown decrypt", "dek.Decrypt", &pb.TenantDEKDecryptRequest{KeyName: "nope", Ciphertext: enc.GetCiphertext()}, wire.StatusNotFound},
+		{"invalid name", "dek.Status", &pb.TenantDEKRequest{KeyName: "a/b"}, wire.StatusInvalidArgument},
+		{"cross tenant status", "dek.Status", &pb.TenantDEKRequest{TenantId: "globex", KeyName: "payments"}, wire.StatusPermissionDenied},
+		{"cross tenant decrypt", "dek.Decrypt", &pb.TenantDEKDecryptRequest{TenantId: "globex", KeyName: "payments", Ciphertext: enc.GetCiphertext()}, wire.StatusPermissionDenied},
+	}
+	for _, c := range cases {
+		err := dekFrame(t, s, c.method, c.in, &pb.TenantDEKStatusResponse{})
+		if code, _ := mapServiceError(err); code != c.want {
+			t.Errorf("%s: status %d (%v), want %d", c.name, code, err, c.want)
+		}
+	}
+
+	// A key name does not change which permission a method needs.
+	for method, want := range map[string]permission.Permission{
+		"dek.Status": permission.DEKStatus, "dek.Rotate": permission.DEKRotate,
+		"dek.Encrypt": permission.DEKEncrypt, "dek.Decrypt": permission.DEKDecrypt,
+	} {
+		if got, ok := s.methodPerms.Lookup(method); !ok || got != want {
+			t.Errorf("%s permission = %q (found %v), want %q", method, got, ok, want)
+		}
+	}
+}
