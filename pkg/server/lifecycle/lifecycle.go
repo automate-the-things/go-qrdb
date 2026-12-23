@@ -74,6 +74,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secret"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
@@ -313,6 +314,15 @@ type Infra struct {
 	// forwarded here by the SDK node builders) and a thin
 	// trustanchor.Registry adapter.
 	TrustAnchors trustanchor.Registry
+
+	// NodeAttributeSource and NodeAdmission are the seams a tenant's signed
+	// placement policy is evaluated with, resolved by
+	// server.ResolveCryptoOptions (server.WithNodeAttributeSource,
+	// server.WithNodeAdmission) and forwarded here by the SDK node builders.
+	// Nil is a seam not set: a policy that needs it refuses every node. A
+	// NodeAdmission is asked for every tenant group, one with no policy too.
+	NodeAttributeSource placementpolicy.NodeAttributeSource
+	NodeAdmission       placementpolicy.NodeAdmission
 
 	// MTLSBindingPolicy is the operator's auth.mtls_binding_policy, as
 	// configured. Under "required" the user service refuses every change that
@@ -1295,9 +1305,19 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// volume catalog's transaction, so a scale-up or rebalance that passed
 	// its early MoveFence read before MoveTenant admitted the move either
 	// commits first (and the move's resync reads it) or is refused here.
-	if store, perr := placement.NewStore(authStore, placement.WithReplicaAddFence(volume.MoveKey, moveJournalReplicaRefusal)); perr == nil {
+	// The same batch compares the tenant's signed placement policy with the
+	// record the evaluator was asked under, so no write adds a replica
+	// against a policy that changed since it was read.
+	if store, perr := placement.NewStore(authStore,
+		placement.WithReplicaAddFence(volume.MoveKey, moveJournalReplicaRefusal),
+		placement.WithReplicaAdmission(newReplicaAdmission(n, infra))); perr == nil {
 		n.PlacementStore = store
-		var schedOpts []placement.SchedulerOption
+		// A tenant's replica is only ever placed on a node its placement
+		// policy admits; the filters below are ANDed with it.
+		schedOpts := []placement.SchedulerOption{placement.WithReplicaFilter(
+			func(tenantID string, _ uint64, raftAddr string) error {
+				return store.AdmitReplica(context.Background(), tenantID, raftAddr)
+			})}
 		// A host whose groups gate features never has a group placed on a
 		// node that cannot apply what the group uses.
 		if admitter, ok := infra.Host.(service.ReplicaAdmitter); ok {
@@ -2752,6 +2772,53 @@ func moveJournalReplicaRefusal(tenantID string, journal []byte) error {
 		refusal.FromPool, refusal.ToPool, refusal.State = m.FromPool, m.ToPool, m.State
 	}
 	return refusal
+}
+
+// newReplicaAdmission returns the placement store's admission: the node at a
+// Raft address may hold a tenant's replica only while the evaluator over the
+// tenant's stored policy admits the member identity committed for it. This
+// node is asked about by the identity it presents itself. A node whose
+// identity cannot be settled is asked about without one, which refuses it
+// wherever a policy or the NodeAdmission decides.
+func newReplicaAdmission(n *Node, infra Infra) placement.ReplicaAdmission {
+	policies := placementpolicy.NewBook(server.NewBarrierInitKV(n.KV), nil).Policies()
+	evaluator := server.CryptoOptions{
+		NodeAttributeSource: infra.NodeAttributeSource,
+		NodeAdmission:       infra.NodeAdmission,
+	}.PlacementEvaluator(policies, nodePolicyTrust{n})
+	return placement.ReplicaAdmission{
+		RecordKey: func(tenantID string) string { return placementpolicy.Prefix + tenantID },
+		Admit: func(ctx context.Context, tenantID, raftAddr string) error {
+			member := placementpolicy.Member{Address: raftAddr}
+			if infra.Host != nil {
+				if raftAddr == infra.Host.RaftAddress() {
+					member.Identity = infra.Host.NodeIdentity()
+				} else if identity, err := service.ResolveMemberIdentity(ctx, infra.Host, shard.ShardKV, 0, raftAddr, ""); err == nil {
+					member.Identity = identity
+				}
+			}
+			return evaluator.Admit(ctx, tenantID, member)
+		},
+		AnswersJoins: infra.NodeAdmission != nil,
+	}
+}
+
+// nodePolicyTrust is the placementpolicy.TrustSource over the node's barrier
+// init anchors: what the policy was verified with when it was recorded.
+type nodePolicyTrust struct{ n *Node }
+
+// PolicyTrust implements placementpolicy.TrustSource. A node that holds no
+// barrier init records trusts no policy (placementpolicy.ErrNoTrustSource).
+func (t nodePolicyTrust) PolicyTrust(ctx context.Context, tenantID string) (placementpolicy.Trust, error) {
+	b := t.n.BarrierInit
+	if b == nil {
+		return placementpolicy.Trust{}, placementpolicy.ErrNoTrustSource
+	}
+	anchors, err := b.anchors(ctx, clusterseal.TenantBarrier(tenantID))
+	if err != nil {
+		return placementpolicy.Trust{}, err
+	}
+	return placementpolicy.Trust{Anchors: anchors, Algorithms: placementpolicy.DefaultAlgorithms()}, nil
 }
 
 // buildTenantServiceOpts returns the TenantServiceOptions derived from the

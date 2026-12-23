@@ -16,6 +16,7 @@ package placement
 
 import (
 	"context"
+	"slices"
 	"sort"
 )
 
@@ -145,11 +146,18 @@ func NewScheduler(topo TopologyProvider, opts ...SchedulerOption) (*Scheduler, e
 	return s, nil
 }
 
-// ClusterSize returns the number of known cluster nodes (healthy or not). It is
-// the upper bound a caller uses to clamp a requested replication factor before
-// calling Place.
-func (s *Scheduler) ClusterSize() int {
-	return len(s.topo.Nodes())
+// ClusterSize returns the number of known cluster nodes (healthy or not) that
+// every admit accepts by Raft address, all of them with none. It is the upper
+// bound a caller uses to clamp a requested replication factor before calling
+// Place.
+func (s *Scheduler) ClusterSize(admit ...func(raftAddr string) error) int {
+	size := 0
+	for _, n := range s.topo.Nodes() {
+		if !slices.ContainsFunc(admit, func(accept func(string) error) bool { return accept(n.RaftAddr) != nil }) {
+			size++
+		}
+	}
+	return size
 }
 
 // Place computes a placement for req. It selects RF distinct, healthy,

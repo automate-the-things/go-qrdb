@@ -15,6 +15,7 @@
 package placement
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -148,8 +149,9 @@ type Event struct {
 // under PlacementPrefix. It is stateless beyond its KV reference and therefore
 // safe for concurrent use.
 type Store struct {
-	kv    KV
-	fence *replicaAddFence
+	kv        KV
+	fence     *replicaAddFence
+	admission *ReplicaAdmission
 }
 
 // GuardedBatchKV is the optional multi-guard capability a KV backend may
@@ -201,12 +203,80 @@ func WithReplicaAddFence(fenceKey func(tenantID string) string, refusal func(ten
 	}
 }
 
-// addsReplica reports whether next names a replica current does not have.
-// A nil current (a create) adds every replica next names.
-func addsReplica(current, next *Placement) bool {
-	if current == nil {
-		return true
+// ReplicaAdmission decides which nodes may hold a tenant's replicas
+// (WithReplicaAdmission).
+type ReplicaAdmission struct {
+	// RecordKey is the system-KV key of the record Admit decides by for
+	// tenantID: its signed placement policy.
+	RecordKey func(tenantID string) string
+
+	// Admit returns nil when the node at raftAddr may hold a replica of
+	// tenantID, and the refusal otherwise.
+	Admit func(ctx context.Context, tenantID, raftAddr string) error
+
+	// AnswersJoins reports that Admit appraises the node itself for every
+	// tenant, and so answers for a tenant group where a join attestation
+	// would otherwise be required, which placement never carries.
+	AnswersJoins bool
+}
+
+// WithReplicaAdmission makes every placement write that adds a replica (see
+// WithReplicaAddFence) ask a for each added one, and commit only while the
+// record at a.RecordKey(tenantID) still holds the bytes it held before a was
+// asked: a policy recorded between the check and the write is asked in its
+// turn, never skipped. A refusal is returned unwrapped. It composes with
+// WithReplicaAddFence and, like it, fails closed over a KV without
+// GuardedBatchKV. An admission with no RecordKey or no Admit is ignored.
+func WithReplicaAdmission(a ReplicaAdmission) StoreOption {
+	return func(s *Store) {
+		if a.RecordKey == nil || a.Admit == nil {
+			return
+		}
+		s.admission = &a
 	}
+}
+
+// AdmitReplica returns nil when the node at raftAddr may hold a replica of
+// tenantID, and the WithReplicaAdmission refusal otherwise. A store with no
+// admission, or a nil one, admits every node.
+func (s *Store) AdmitReplica(ctx context.Context, tenantID, raftAddr string) error {
+	if s == nil || s.admission == nil {
+		return nil
+	}
+	return s.admission.Admit(ctx, tenantID, raftAddr)
+}
+
+// AdmissionAnswersJoins reports whether the store's admission answers for a
+// tenant group in place of a join attestation (ReplicaAdmission.AnswersJoins).
+func (s *Store) AdmissionAnswersJoins() bool {
+	return s != nil && s.admission != nil && s.admission.AnswersJoins
+}
+
+// HasAdmissionRecord reports whether tenantID has a record its replicas are
+// admitted by: a signed placement policy.
+func (s *Store) HasAdmissionRecord(ctx context.Context, tenantID string) (bool, error) {
+	if s == nil || s.admission == nil {
+		return false, nil
+	}
+	raw, err := s.kv.Get(ctx, s.admission.RecordKey(tenantID))
+	if err != nil {
+		return false, &StoreError{TenantID: tenantID, Op: "admission", Err: err}
+	}
+	return raw != nil, nil
+}
+
+// guardsAdds reports whether a write that adds a replica commits through
+// guardedAdd.
+func (s *Store) guardsAdds() bool { return s.fence != nil || s.admission != nil }
+
+// addedReplicas returns the replicas next names that current does not have,
+// and whether next adds any. A nil current (a create) adds every replica next
+// names, and is an add even when it names none.
+func addedReplicas(current, next *Placement) ([]Replica, bool) {
+	if current == nil {
+		return next.Replicas, true
+	}
+	var added []Replica
 	for _, r := range next.Replicas {
 		found := false
 		for _, c := range current.Replicas {
@@ -216,41 +286,78 @@ func addsReplica(current, next *Placement) bool {
 			}
 		}
 		if !found {
-			return true
+			added = append(added, r)
 		}
 	}
-	return false
+	return added, len(added) > 0
 }
 
-// fencedWrite commits key=next as one guarded batch: the placement entry
-// must hold expected (absent when expected is nil) and the tenant's fence
-// key must be absent. applied=false with a nil error is a placement change
-// (the caller declines or retries as it would without the fence); a fence
-// key present answers the configured refusal.
-func (s *Store) fencedWrite(ctx context.Context, op, tenantID, database string, expected, next []byte) (bool, error) {
+// guardedAdd commits key=next as one guarded batch: the placement entry
+// must hold expected (absent when expected is nil), the tenant's fence key
+// must be absent, and the record the admission decides by must be the one it
+// held before every added replica was admitted. applied=false with a nil
+// error is a placement change (the caller declines or retries as it would
+// without the guards); a fence key present answers the configured refusal,
+// and a changed admission record is asked again, at most
+// setDroppingMaxAttempts times.
+func (s *Store) guardedAdd(ctx context.Context, op, tenantID, database string, expected, next []byte, added []Replica) (bool, error) {
+	fail := func(err error) (bool, error) {
+		return false, &StoreError{TenantID: tenantID, Database: database, Op: op, Err: err}
+	}
 	guarded, ok := s.kv.(GuardedBatchKV)
 	if !ok {
-		return false, &StoreError{TenantID: tenantID, Database: database, Op: op, Err: &AtomicWriteUnsupportedError{}}
+		return fail(&AtomicWriteUnsupportedError{})
 	}
 	key := placementKey(tenantID, database)
-	fenceKey := s.fence.key(tenantID)
-	applied, err := guarded.PutAllIfAllUnchanged(ctx,
-		[]kvstore.Guard{{Key: key, Value: expected}, {Key: fenceKey, Value: nil}},
-		[]kvstore.KV{{Key: key, Value: next}})
-	if err != nil {
-		return false, &StoreError{TenantID: tenantID, Database: database, Op: op, Err: err}
+	for attempt := 0; attempt < setDroppingMaxAttempts; attempt++ {
+		guards := []kvstore.Guard{{Key: key, Value: expected}}
+		if s.fence != nil {
+			guards = append(guards, kvstore.Guard{Key: s.fence.key(tenantID)})
+		}
+		var record []byte
+		if s.admission != nil {
+			// The record is read before the admission is asked, so one that
+			// changes at any moment after this read fails the guard.
+			var err error
+			recordKey := s.admission.RecordKey(tenantID)
+			if record, err = s.kv.Get(ctx, recordKey); err != nil {
+				return fail(err)
+			}
+			for _, r := range added {
+				if err := s.admission.Admit(ctx, tenantID, r.RaftAddr); err != nil {
+					return false, err
+				}
+			}
+			guards = append(guards, kvstore.Guard{Key: recordKey, Value: record})
+		}
+		applied, err := guarded.PutAllIfAllUnchanged(ctx, guards, []kvstore.KV{{Key: key, Value: next}})
+		if err != nil {
+			return fail(err)
+		}
+		if applied {
+			return true, nil
+		}
+		if s.fence != nil {
+			fence, err := s.kv.Get(ctx, s.fence.key(tenantID))
+			if err != nil {
+				return fail(err)
+			}
+			if fence != nil {
+				return false, s.fence.refusal(tenantID, fence)
+			}
+		}
+		if s.admission == nil {
+			return false, nil
+		}
+		now, err := s.kv.Get(ctx, s.admission.RecordKey(tenantID))
+		if err != nil {
+			return fail(err)
+		}
+		if bytes.Equal(now, record) {
+			return false, nil
+		}
 	}
-	if applied {
-		return true, nil
-	}
-	fence, err := s.kv.Get(ctx, fenceKey)
-	if err != nil {
-		return false, &StoreError{TenantID: tenantID, Database: database, Op: op, Err: err}
-	}
-	if fence != nil {
-		return false, s.fence.refusal(tenantID, fence)
-	}
-	return false, nil
+	return fail(&ConflictError{})
 }
 
 // NewStore constructs a Store over the given KV backend, which must be non-nil.
@@ -270,9 +377,9 @@ func placementKey(tenantID, database string) string {
 	return PlacementPrefix + tenantID + "/" + database
 }
 
-// fencedPut is Put under WithReplicaAddFence: a Put that creates the
-// placement or adds a replica to the stored one commits through
-// fencedWrite against the bytes it read; any other Put stays a plain Put.
+// fencedPut is Put under WithReplicaAddFence or WithReplicaAdmission: a Put
+// that creates the placement or adds a replica to the stored one commits through
+// guardedAdd against the bytes it read; any other Put stays a plain Put.
 // A placement that changes between the read and the guarded write is
 // re-read, at most setDroppingMaxAttempts times.
 func (s *Store) fencedPut(ctx context.Context, p *Placement, data []byte) error {
@@ -290,13 +397,14 @@ func (s *Store) fencedPut(ctx context.Context, p *Placement, data []byte) error 
 			}
 			current = &c
 		}
-		if !addsReplica(current, p) {
+		added, adds := addedReplicas(current, p)
+		if !adds {
 			if err := s.kv.Put(ctx, key, data); err != nil {
 				return &StoreError{TenantID: p.TenantID, Database: p.Database, Op: "put", Err: err}
 			}
 			return nil
 		}
-		applied, err := s.fencedWrite(ctx, "put", p.TenantID, p.Database, raw, data)
+		applied, err := s.guardedAdd(ctx, "put", p.TenantID, p.Database, raw, data, added)
 		if err != nil {
 			return err
 		}
@@ -323,7 +431,7 @@ func (s *Store) Put(ctx context.Context, p *Placement) error {
 	if err != nil {
 		return &StoreError{TenantID: p.TenantID, Database: p.Database, Op: "put", Err: err}
 	}
-	if s.fence != nil {
+	if s.guardsAdds() {
 		return s.fencedPut(ctx, p, data)
 	}
 	if err := s.kv.Put(ctx, placementKey(p.TenantID, p.Database), data); err != nil {
@@ -398,7 +506,7 @@ func (s *Store) CompareAndSwapPlacement(ctx context.Context, expected, next *Pla
 	if next.Database == "" {
 		return false, &StoreError{TenantID: next.TenantID, Op: "compare-and-swap", Err: ErrEmptyDatabase}
 	}
-	if s.fence != nil && addsReplica(expected, next) {
+	if added, adds := addedReplicas(expected, next); adds && s.guardsAdds() {
 		var expectedBytes []byte
 		if expected != nil {
 			b, err := json.Marshal(expected)
@@ -411,7 +519,7 @@ func (s *Store) CompareAndSwapPlacement(ctx context.Context, expected, next *Pla
 		if err != nil {
 			return false, &StoreError{TenantID: next.TenantID, Database: next.Database, Op: "compare-and-swap", Err: err}
 		}
-		return s.fencedWrite(ctx, "compare-and-swap", next.TenantID, next.Database, expectedBytes, nextBytes)
+		return s.guardedAdd(ctx, "compare-and-swap", next.TenantID, next.Database, expectedBytes, nextBytes, added)
 	}
 	atomicKV, ok := s.kv.(AtomicKV)
 	if !ok {
@@ -474,10 +582,11 @@ func (s *Store) ClaimPlacement(ctx context.Context, p *Placement) (claimed bool,
 		return false, nil, &StoreError{TenantID: p.TenantID, Database: p.Database, Op: "claim", Err: err}
 	}
 	var stored bool
-	if s.fence != nil {
-		// A claim creates the placement: absent placement AND absent fence
-		// key, in one guarded batch (WithReplicaAddFence).
-		stored, err = s.fencedWrite(ctx, "claim", p.TenantID, p.Database, nil, data)
+	if s.guardsAdds() {
+		// A claim creates the placement: absent placement, absent fence key
+		// (WithReplicaAddFence) and unchanged admission record
+		// (WithReplicaAdmission), in one guarded batch.
+		stored, err = s.guardedAdd(ctx, "claim", p.TenantID, p.Database, nil, data, p.Replicas)
 		if err != nil {
 			return false, nil, err
 		}
