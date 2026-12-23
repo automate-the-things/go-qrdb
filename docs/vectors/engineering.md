@@ -171,6 +171,20 @@ text.
   operation ID) immediately; progress is polled through the corresponding
   progress call. A caller that does not poll has started an operation it cannot
   observe.
+- **A write during an index build is in the index that build makes live.**
+  Upserts, batch upserts and deletes go on while `RebuildIndex`, or the first
+  search of a namespace without an index, scans storage. The service records
+  the IDs they touch and brings each to its stored state in the new index
+  before that index goes live, under the lock that orders vector writes. Until
+  then searches use the old index, if there is one. This covers the writes the
+  serving node takes. A namespace deleted during the build gets no index: the
+  build ends with not-found.
+- **A failed build changes nothing.** A rebuild that cannot read or insert a
+  vector ends as `failed`, with the error in its progress answer, and the old
+  index stays live. A first build whose scan fails or is cancelled leaves no
+  index: the search returns the error, and the next search builds again. A
+  first build skips, with a warning in the log, a stored vector the index
+  refuses.
 - **An asynchronous job never outlives the node.** An async rebuild or
   compaction runs on the vector service's own background context, not the
   request's. Closing the node closes the service before the vector Pebble DB:
@@ -224,7 +238,8 @@ the search cheaper.
 |---|---|---|
 | Built without `qrdb_vector` | capability absent; verbs and handlers not registered | **yes** |
 | Namespace already exists | `service.NamespaceExistsError` | yes |
-| Unknown namespace | not-found | **yes** — never auto-created |
+| Unknown namespace, similarity and hybrid search included | `service.NamespaceNotFoundError`, not-found; the same answer for a namespace of another tenant | **yes** — never auto-created, never an empty result |
+| Similarity or hybrid search whose namespace record or vectors cannot be read | `service.VectorOperationError` | **yes** — never an empty result |
 | Vector length ≠ namespace dimension | `service.DimensionMismatchError`, invalid-argument; a batch upsert is checked whole before any of it is written, so one wrong-length vector refuses the batch and stores none of it | **yes** |
 | Batch upsert whose namespace metadata cannot be read | that read's error (`service.NamespaceNotFoundError` for a namespace that does not exist); nothing is written, never validated against the batch alone | **yes** |
 | Unknown distance metric at namespace create, on any transport | `service.UnknownDistanceMetricError`, invalid-argument (REST 400, gRPC `INVALID_ARGUMENT`) | **yes** |
