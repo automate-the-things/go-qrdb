@@ -222,12 +222,21 @@ func (n *homeNode) assertSystemStoreClean(t *testing.T) {
 	}
 }
 
-// homeKeys returns the home's keys containing part.
+// homeKeys returns the home's keys containing part. A listing of the whole
+// store leaves the reserved keys out, so the work journal is read by its own
+// prefix, as the sweeper reads it.
 func (n *homeNode) homeKeys(t *testing.T, part string) []string {
 	t.Helper()
 	keys, err := n.home.KV.ListAll(context.Background(), "")
 	if err != nil {
 		t.Fatalf("home ListAll: %v", err)
+	}
+	work, err := n.home.KV.Scan(context.Background(), collectionWorkPrefix)
+	if err != nil {
+		t.Fatalf("home Scan: %v", err)
+	}
+	for key := range work {
+		keys = append(keys, key)
 	}
 	var out []string
 	for _, key := range keys {
