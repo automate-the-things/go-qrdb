@@ -226,6 +226,11 @@ type StorageBarrier struct {
 	// long-lived ciphertext still needs (see epoch_pins.go).
 	epochPins sync.Map
 
+	// retireBelow is one past the epoch the persisted root key named at this
+	// barrier's first unseal, or 0 before it. RetireUnreferencedEpochs considers only
+	// epochs below it.
+	retireBelow atomic.Uint64
+
 	// rootKeyRewrap is held by every read-modify-write of the root-key blob
 	// outside the state persister, from its read through its write to the
 	// live barrier's adoption of what it wrote: ChangePassword,
