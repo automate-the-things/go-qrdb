@@ -82,7 +82,6 @@ func TestService_SetReturnsStoredRecord(t *testing.T) {
 	if err != nil || !bytes.Equal(current.Signature, got.Signature) {
 		t.Fatalf("Get = %v; want the record Set answered with", err)
 	}
-
 }
 
 // TestService_RetryNeedsNoAdmission retries a recorded policy once the
