@@ -155,6 +155,36 @@ backend at an empty bucket or directory, or start empty. Give the engine a
 bucket or prefix of its own: any object it did not write causes the same
 refusal.
 
+**A database refused to open with "namespace is owned by" or "namespace is
+in use by owner".** Each object-storage database owns its bucket, prefix
+or directory: the first database opened there records itself in the
+`qrdb-objstore-owner` marker, and any other database pointed at the same
+place — including through another spelling of the same endpoint, or the
+node's own `storage.backend` bucket — is refused, as is a database whose
+directory lies inside another open database's directory. For the `local`
+provider the place is the database's own directory under the configured
+`path` (`<path>/<name>`, or `<path>/tenants.d/<tenant hash>/<name>` for a
+tenant's database), so databases sharing one `path` do not collide. Give each
+database a bucket, container or prefix of its own. A dropped database's
+location is reusable once the drop has released it; if that release failed
+(the node logs "database dropped; object-storage namespace not released"),
+the node retries it at its next start and before the next object-storage
+database is created, so the place frees up without operator action.
+
+**A database refused to open with "holds N object(s) and no owner
+marker".** The bucket, prefix or directory already holds data that no
+database recorded as its own, so the database is not created on it: qrdb
+never adopts data it did not write, and the refusal writes and deletes
+nothing there. Point the database at an empty place (one holding only the
+`qrdb-objstore-format` marker counts as empty), or empty this one first.
+
+**One process or cluster per bucket or prefix.** The owner marker keeps two
+databases of one node, or of one cluster, apart, but two separate processes
+or clusters opening the same place at the same moment are not told apart:
+the providers offer no conditional write. Give each qrdb deployment buckets
+or prefixes of its own, and never point two nodes' `local` provider `path`
+at one shared directory.
+
 **You want an S3 or GCS backend.** Those come from go-objstore and are
 build-tag gated — rebuild with `WITH_AWS_S3=1`, `WITH_GCP_STORAGE=1` and so on.
 They are a snapshot and archive tier, not a hot path.
@@ -198,6 +228,12 @@ in the object-storage bucket under the prefix `lsm`:
   `qrdb kv range` (SQL data with SQL), then start this release on an empty
   bucket and data directory and write the data back with `qrdb kv put` (SQL
   data with SQL). See [../key-value/user.md](../key-value/user.md).
+
+A database whose node-config entry carries its own `objstore` block opens
+instead on the earlier one-object-per-key engine, from that block's provider
+settings and credential files (see [../databases/user.md](../databases/user.md));
+a node running under the seal refuses such a database. Not built yet: moving a
+database's own `objstore` block to the segment layout.
 
 Shipped: a database created with `backend: objstore` (`qrdb database create
 <name> --backend objstore`) keeps its durable data in the node's object-storage

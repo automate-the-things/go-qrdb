@@ -681,6 +681,11 @@ var requestHandlers = map[string]requestHandler{
 	"CredentialResolveMigrationConflict": handleCredentialResolveMigrationConflict,
 	"CredentialListVersions":             handleCredentialListVersions,
 	"CredentialGCExpired":                handleCredentialGCExpired,
+	"CredentialSoftDelete":               handleCredentialSoftDelete,
+	"CredentialUndelete":                 handleCredentialUndelete,
+	"CredentialDestroyVersions":          handleCredentialDestroyVersions,
+	"CredentialSetMetadata":              handleCredentialSetMetadata,
+	"CredentialDescribe":                 handleCredentialDescribe,
 	"IndexCreate":                        handleIndexCreate,
 	"IndexDrop":                          handleIndexDrop,
 	"IndexQuery":                         handleIndexQuery,
@@ -1312,6 +1317,7 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 		RAG:         caps.RAG,
 
 		UnencryptedAtRest: caps.UnencryptedAtRest,
+		ActiveFeatures:    caps.ActiveFeatures,
 	}, nil
 }
 
