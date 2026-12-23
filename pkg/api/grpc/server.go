@@ -977,7 +977,7 @@ func (s *Server) interceptorChains(p admissionPath) (grpc.UnaryServerInterceptor
 		DatabaseScopeUnaryInterceptor,
 	}
 	if p.authMW != nil {
-		unaryInterceptors = append(unaryInterceptors, p.authMW.UnaryInterceptorOn(authmw.TransportGRPC, PublicMethodPolicy))
+		unaryInterceptors = append(unaryInterceptors, authmw.UnaryInterceptorOn(p.authMW, authmw.TransportGRPC, PublicMethodPolicy))
 	}
 	// The SO gate installs whenever there is one, auth middleware or not:
 	// with nothing to authenticate the caller there is no SO to admit, so it
@@ -1003,7 +1003,7 @@ func (s *Server) interceptorChains(p admissionPath) (grpc.UnaryServerInterceptor
 		DatabaseScopeStreamInterceptor,
 	}
 	if p.authMW != nil {
-		streamInterceptors = append(streamInterceptors, p.authMW.StreamInterceptorOn(authmw.TransportGRPC, PublicMethodPolicy))
+		streamInterceptors = append(streamInterceptors, authmw.StreamInterceptorOn(p.authMW, authmw.TransportGRPC, PublicMethodPolicy))
 	}
 	if p.soGate != nil {
 		streamInterceptors = append(streamInterceptors, authmw.SOGateStreamInterceptor(p.soGate))

@@ -46,13 +46,13 @@ type PublicGRPCPolicy func(fullMethod string) (permission.Permission, bool)
 // UnaryInterceptor is UnaryInterceptorOn for the TCP gRPC listener, with no
 // built-in public policies.
 func (m *AuthMiddleware) UnaryInterceptor() grpc.UnaryServerInterceptor {
-	return m.UnaryInterceptorOn(TransportGRPC, nil)
+	return UnaryInterceptorOn(m, TransportGRPC, nil)
 }
 
 // StreamInterceptor is StreamInterceptorOn for the TCP gRPC listener, with no
 // built-in public policies.
 func (m *AuthMiddleware) StreamInterceptor() grpc.StreamServerInterceptor {
-	return m.StreamInterceptorOn(TransportGRPC, nil)
+	return StreamInterceptorOn(m, TransportGRPC, nil)
 }
 
 // grpcCall describes the RPC fullMethod to Admit. An infrastructure method
@@ -78,14 +78,14 @@ func (m *AuthMiddleware) grpcCall(ctx context.Context, transport Transport, publ
 	return call
 }
 
-// UnaryInterceptorOn returns the grpc.UnaryServerInterceptor that admits each
-// unary RPC of the listener transport names. It authenticates the caller and
-// hands the call to Admit, which holds every admission step. A public method
+// UnaryInterceptorOn returns the grpc.UnaryServerInterceptor through which m
+// admits each unary RPC of the listener transport names. It authenticates the
+// caller and hands the call to Admit, which holds every admission step. A public method
 // (an infrastructure service, or one declared through
 // RegisterPublicGRPCMethods) is not authenticated, so a caller with no
 // credentials at all can reach it; Admit throttles it by the peer's address,
 // under publicPolicy when it knows the method.
-func (m *AuthMiddleware) UnaryInterceptorOn(transport Transport, publicPolicy PublicGRPCPolicy) grpc.UnaryServerInterceptor {
+func UnaryInterceptorOn(m *AuthMiddleware, transport Transport, publicPolicy PublicGRPCPolicy) grpc.UnaryServerInterceptor {
 	return func(
 		ctx context.Context,
 		req any,
@@ -212,7 +212,7 @@ func (m *AuthMiddleware) isRegisteredPublicGRPCMethod(fullMethod string) bool {
 // StreamInterceptorOn is UnaryInterceptorOn for streaming RPCs. A stream is
 // admitted once, when it opens. The enriched context with the caller's
 // identity is propagated to the stream via a wrapped ServerStream.
-func (m *AuthMiddleware) StreamInterceptorOn(transport Transport, publicPolicy PublicGRPCPolicy) grpc.StreamServerInterceptor {
+func StreamInterceptorOn(m *AuthMiddleware, transport Transport, publicPolicy PublicGRPCPolicy) grpc.StreamServerInterceptor {
 	return func(
 		srv any,
 		ss grpc.ServerStream,
