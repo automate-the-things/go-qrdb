@@ -35,7 +35,7 @@ tenant. When the target *is* the system tenant, the set is evaluated once.
 
 The check subject is built from the `auth.Identity`: `Subject` becomes
 the subject's `ID` (`subject.id`), `AccountName()` its `Name`
-(`subject.name`), and `TenantID` and `Roles` map directly; `Authenticated`
+(`subject.name`), and `TenantID`, `Roles` and `Groups` map directly; `Authenticated`
 is true only for a non-nil identity. A nil identity matches no policy and always falls through
 to the inner authorizer. The target tenant is available in conditions as
 `request.tenant`.
@@ -207,7 +207,9 @@ Condition expressions support comparison (`==`, `!=`, `>`, `>=`, `<`,
 `matches`, `like`), set (`in` — including CIDR for IPs — `notin`, `containsall`,
 `containsany`, `notcontains`, `overlaps`, `disjoint`), existence (`exists`, `notexists`),
 and logical (`and`, `or`, `not`) operators over `subject.*`, `request.*`,
-`resource`, and `time.*` fields. Parentheses group a sub-expression.
+`resource`, and `time.*` fields. `subject.owns_resource` is a built-in
+condition that fails closed: it is false when the object's ownership is not
+known. Parentheses group a sub-expression.
 
 ### Quoted condition values
 
