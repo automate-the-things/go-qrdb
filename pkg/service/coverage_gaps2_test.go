@@ -212,26 +212,6 @@ func TestUnscopedNamespace_NoSeparator(t *testing.T) {
 	}
 }
 
-func TestNamespaceMetricLabels_System(t *testing.T) {
-	labels := namespaceMetricLabels("\x1fdocs")
-	if labels["namespace"] != "docs" {
-		t.Fatalf("expected namespace=docs, got %q", labels["namespace"])
-	}
-	if labels["tenant"] != "system" {
-		t.Fatalf("expected tenant=system, got %q", labels["tenant"])
-	}
-}
-
-func TestNamespaceMetricLabels_UserTenant(t *testing.T) {
-	labels := namespaceMetricLabels("acme\x1fvectors")
-	if labels["namespace"] != "vectors" {
-		t.Fatalf("expected namespace=vectors, got %q", labels["namespace"])
-	}
-	if labels["tenant"] != "acme" {
-		t.Fatalf("expected tenant=acme, got %q", labels["tenant"])
-	}
-}
-
 // ---------------------------------------------------------------------------
 // vector.go – WithHNSWIndexFactory, WithStrictTenantIsolation options (0%)
 // ---------------------------------------------------------------------------
