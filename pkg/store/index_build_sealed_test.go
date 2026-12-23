@@ -172,18 +172,18 @@ func TestBackfillEntries_ScanOpenFailure(t *testing.T) {
 		return nil
 	}
 
-	err := s.backfillEntries(src, put, "team", nil, nil, true)
+	err := s.backfillEntries(src, put, "team", nil, nil, true, false)
 	var readErr *ReadError
 	if !errors.As(err, &readErr) || !errors.Is(err, errScan) {
 		t.Errorf("strict backfill = %v; want a *ReadError wrapping the scan's error", err)
 	}
-	if err := s.backfillEntries(src, put, "team", nil, nil, false); err != nil {
+	if err := s.backfillEntries(src, put, "team", nil, nil, false, false); err != nil {
 		t.Errorf("backfill = %v; want nil, the create left without its backfill", err)
 	}
 
 	adm := sealUnderAdmission(t, s, fs)
 	for _, strict := range []bool{true, false} {
-		err := s.backfillEntries(src, put, "team", nil, adm, strict)
+		err := s.backfillEntries(src, put, "team", nil, adm, strict, false)
 		wantSealedErr(t, "backfillEntries", err)
 		if errors.Is(err, errScan) {
 			t.Errorf("strict=%v backfill under a seal = %v; want the seal, not the scan's error", strict, err)
