@@ -128,8 +128,8 @@ func ParseInvitationTTL(s string) (time.Duration, error) {
 // RatePolicyConfig is a token-bucket rate policy: RatePerSecond sustained,
 // Burst at once. Zero fields take the caller's default.
 type RatePolicyConfig struct {
-	RatePerSecond float64 `yaml:"rate_per_second"`
-	Burst         int     `yaml:"burst"`
+	RatePerSecond float64 `yaml:"rate_per_second" scope:"cluster" apply:"restart"`
+	Burst         int     `yaml:"burst" scope:"cluster" apply:"restart"`
 }
 
 // InvitationRedeemLimitConfig is auth.invitation_redeem_limit.
@@ -177,13 +177,19 @@ func (p RatePolicyConfig) resolved(field string, def RatePolicyConfig) (RatePoli
 }
 
 // Config is the top-level QRDB configuration. It is loaded from a YAML
-// file and validated before use.
+// file and validated before use.//
+// Every field is a configuration key and its tags are the key's whole
+// declaration (see buildRegistry): yaml is the name, default the built-in
+// value, scope whether the value is one node's ("node") or the deployment's
+// ("cluster"), and apply when a change takes effect. A key a node needs before
+// its system store opens is "node"; so is one that holds a secret or names a
+// path on the node's disk.
 type Config struct {
 	// Mode selects the run mode: "standalone" (no raft — standard
 	// database operations plus the always-on security core) or "raft"
 	// (single- or multi-node consensus with the full feature set).
 	// Empty means "raft" for full backward compatibility.
-	Mode string `yaml:"mode"`
+	Mode string `yaml:"mode" scope:"node" apply:"restart"`
 
 	Server    ServerConfig    `yaml:"server"`
 	Protocols ProtocolsConfig `yaml:"protocols"`
@@ -218,7 +224,7 @@ type Config struct {
 	Seal        SealConfig        `yaml:"seal"`
 	Bootstrap   BootstrapConfig   `yaml:"bootstrap"`
 	ClusterJoin ClusterJoinConfig `yaml:"cluster_join"`
-	Databases   []DatabaseConfig  `yaml:"databases,omitempty" json:"databases,omitempty"`
+	Databases   []DatabaseConfig  `yaml:"databases,omitempty" json:"databases,omitempty" default:"[{name: system, backend: pebble}]" scope:"node" apply:"restart"`
 	// DatabaseDefaults are filled into a database record at creation when
 	// the caller left the field empty (docs/databases/architecture.md).
 	DatabaseDefaults DatabaseDefaults    `yaml:"database_defaults,omitempty" json:"database_defaults,omitempty"`
@@ -247,7 +253,7 @@ type TransportConfig struct {
 	// bound before the frame's declared length is used to allocate a
 	// buffer), and the MCP JSON-RPC request body. Default:
 	// DefaultTransportMaxMessageBytes.
-	MaxMessageBytes int `yaml:"max_message_bytes"`
+	MaxMessageBytes int `yaml:"max_message_bytes" default:"4194304" scope:"node" apply:"restart"`
 
 	// MaxConnsPerPeer bounds the number of concurrent connections a
 	// single remote IP may hold open against each network listener: the
@@ -256,14 +262,14 @@ type TransportConfig struct {
 	// unaffected. Zero means "unconfigured" and resolves to
 	// DefaultTransportMaxConnsPerPeer; a negative value is an explicit
 	// opt-out and means unlimited.
-	MaxConnsPerPeer int `yaml:"max_conns_per_peer"`
+	MaxConnsPerPeer int `yaml:"max_conns_per_peer" default:"256" scope:"node" apply:"restart"`
 
 	// MaxStreamsPerConn bounds the number of concurrent streams a single
 	// QUIC connection may have open against the native QUIC transport.
 	// Zero means "unconfigured" and resolves to
 	// DefaultTransportMaxStreamsPerConn; a negative value is an explicit
 	// opt-out and means unlimited.
-	MaxStreamsPerConn int `yaml:"max_streams_per_conn"`
+	MaxStreamsPerConn int `yaml:"max_streams_per_conn" default:"128" scope:"node" apply:"restart"`
 
 	// ClientRateLimit is the pre-authentication request-rate limit per
 	// client address, shared by every transport. Unset (the default)
@@ -328,21 +334,21 @@ type ImportSessionConfig struct {
 	// MaxSessionBytes bounds the total staged bytes a single session may
 	// accumulate across all its chunks. Zero or negative resolves to
 	// DefaultImportSessionMaxBytes.
-	MaxSessionBytes int64 `yaml:"max_session_bytes"`
+	MaxSessionBytes int64 `yaml:"max_session_bytes" default:"67108864" scope:"cluster" apply:"restart"`
 
 	// MaxChunksPerSession bounds the chunk count of a single session.
 	// Zero or negative resolves to DefaultImportSessionMaxChunks.
-	MaxChunksPerSession int `yaml:"max_chunks_per_session"`
+	MaxChunksPerSession int `yaml:"max_chunks_per_session" default:"16384" scope:"cluster" apply:"restart"`
 
 	// MaxSessionsPerTenant bounds the number of concurrent (not yet
 	// committed, aborted, or expired) sessions a tenant may hold open at
 	// once. Zero or negative resolves to DefaultImportSessionsPerTenant.
-	MaxSessionsPerTenant int `yaml:"max_sessions_per_tenant"`
+	MaxSessionsPerTenant int `yaml:"max_sessions_per_tenant" default:"16" scope:"cluster" apply:"restart"`
 
 	// SessionTTLSeconds is the session's lease TTL in seconds, renewed on
 	// every ImportAppend so only an abandoned session ever expires. Zero
 	// or negative resolves to DefaultImportSessionTTLSeconds.
-	SessionTTLSeconds int64 `yaml:"session_ttl_seconds"`
+	SessionTTLSeconds int64 `yaml:"session_ttl_seconds" default:"3600" scope:"cluster" apply:"restart"`
 }
 
 // DefaultImportSessionMaxBytes is the per-session total staged-bytes cap
@@ -424,7 +430,7 @@ type TenantConfig struct {
 	// dedicated-volume tenant to correct drift. Accepts a Go duration string
 	// (e.g. "5m", "30s"). Default: "5m". Overridable via
 	// QRDB_TENANT_QUOTA_RECONCILE_INTERVAL.
-	QuotaReconcileInterval string `yaml:"quota_reconcile_interval"`
+	QuotaReconcileInterval string `yaml:"quota_reconcile_interval" default:"5m" scope:"cluster" apply:"restart"`
 
 	// IsolationPolicy is the cluster isolation-policy floor this node
 	// applies at start: "strict" or "operator-access". Empty applies
@@ -432,13 +438,13 @@ type TenantConfig struct {
 	// key can set it or tighten it, never loosen it; a refused change is
 	// logged and the stored floor stands. See docs/multi-tenancy/user.md.
 	// Overridable via QRDB_TENANT_ISOLATION_POLICY.
-	IsolationPolicy string `yaml:"isolation_policy"`
+	IsolationPolicy string `yaml:"isolation_policy" scope:"cluster" apply:"restart"`
 
 	// SignedInitTTL is how long a signed barrier-init reference
 	// (barrier-init-begin) stays redeemable. Accepts a Go duration string,
 	// positive and at most MaxSignedInitTTL. Default: "5m". Overridable via
 	// QRDB_TENANT_SIGNED_INIT_TTL.
-	SignedInitTTL string `yaml:"signed_init_ttl"`
+	SignedInitTTL string `yaml:"signed_init_ttl" default:"5m" scope:"cluster" apply:"restart"`
 }
 
 // DefaultQuotaReconcileIntervalString is the default
@@ -510,21 +516,21 @@ func (c TenantConfig) QuotaReconcileIntervalDuration() (time.Duration, error) {
 // applied to tenants that have not had explicit quotas set. A value of -1 means
 // unlimited; 0 means use the built-in system default.
 type TenantQuotaDefaults struct {
-	MaxDatabases          int64 `yaml:"max_databases"`
-	MaxRaftGroups         int64 `yaml:"max_raft_groups"`
-	MaxReplicasPerGroup   int64 `yaml:"max_replicas_per_group"`
-	MaxTotalReplicas      int64 `yaml:"max_total_replicas"`
-	MaxStorageBytes       int64 `yaml:"max_storage_bytes"`
-	MaxDatabaseSizeBytes  int64 `yaml:"max_database_size_bytes"`
-	MaxDedicatedWALGroups int64 `yaml:"max_dedicated_wal_groups"`
+	MaxDatabases          int64 `yaml:"max_databases" default:"5" scope:"cluster" apply:"restart"`
+	MaxRaftGroups         int64 `yaml:"max_raft_groups" scope:"cluster" apply:"restart"`
+	MaxReplicasPerGroup   int64 `yaml:"max_replicas_per_group" default:"3" scope:"cluster" apply:"restart"`
+	MaxTotalReplicas      int64 `yaml:"max_total_replicas" default:"3" scope:"cluster" apply:"restart"`
+	MaxStorageBytes       int64 `yaml:"max_storage_bytes" default:"1073741824" scope:"cluster" apply:"restart"`
+	MaxDatabaseSizeBytes  int64 `yaml:"max_database_size_bytes" scope:"cluster" apply:"restart"`
+	MaxDedicatedWALGroups int64 `yaml:"max_dedicated_wal_groups" scope:"cluster" apply:"restart"`
 	// MaxSQLiteDatabases caps a tenant's SQLite databases in the sqlite-vfs
 	// page store. 0 (the default) or -1 = unlimited, so no cap appears on
 	// upgrade; the sqlite-vfs entitlement is what gates creation.
-	MaxSQLiteDatabases int64 `yaml:"max_sqlite_databases"`
+	MaxSQLiteDatabases int64 `yaml:"max_sqlite_databases" scope:"cluster" apply:"restart"`
 	// SystemBarrierQuota governs an isolated tenant's use of the shared system
 	// barrier (bytes): 0 (default) makes the option unavailable, -1 unlimited,
 	// >0 a cap accounted against the system tenant's storage.
-	SystemBarrierQuota int64 `yaml:"system_barrier_quota"`
+	SystemBarrierQuota int64 `yaml:"system_barrier_quota" scope:"cluster" apply:"restart"`
 }
 
 // ToQuotas converts the config defaults into a quota.Quotas value.
@@ -545,26 +551,26 @@ func (d TenantQuotaDefaults) ToQuotas() *quota.Quotas {
 // TenantEntitlementDefaults configures the operator-settable default feature
 // entitlements applied to tenants that have not had explicit entitlements set.
 type TenantEntitlementDefaults struct {
-	AllowedIsolationModes     []string `yaml:"allowed_isolation_modes"`
-	AllowDedicatedRaft        bool     `yaml:"allow_dedicated_raft"`
-	AllowVolumeStorage        bool     `yaml:"allow_volume_storage"`
-	AllowSystemManagedBarrier bool     `yaml:"allow_system_managed_barrier"`
-	AllowDedicatedWAL         bool     `yaml:"allow_dedicated_wal"`
+	AllowedIsolationModes     []string `yaml:"allowed_isolation_modes" default:"[prefix]" scope:"cluster" apply:"restart"`
+	AllowDedicatedRaft        bool     `yaml:"allow_dedicated_raft" scope:"cluster" apply:"restart"`
+	AllowVolumeStorage        bool     `yaml:"allow_volume_storage" scope:"cluster" apply:"restart"`
+	AllowSystemManagedBarrier bool     `yaml:"allow_system_managed_barrier" scope:"cluster" apply:"restart"`
+	AllowDedicatedWAL         bool     `yaml:"allow_dedicated_wal" scope:"cluster" apply:"restart"`
 	// AllowSQLiteVFS grants the sqlite-vfs entitlement by default. False (the
 	// default) fails closed: no tenant may create a SQLite database.
-	AllowSQLiteVFS bool `yaml:"allow_sqlite_vfs"`
+	AllowSQLiteVFS bool `yaml:"allow_sqlite_vfs" scope:"cluster" apply:"restart"`
 	// AllowedBarrierModes lists the dedicated-barrier sealing strategies an
 	// isolated tenant may select (e.g. none/passphrase/shamir or an xkms hardware
 	// strategy id). Empty permits the built-in software defaults and fail-closes
 	// hardware modes.
-	AllowedBarrierModes []string `yaml:"allowed_barrier_modes"`
+	AllowedBarrierModes []string `yaml:"allowed_barrier_modes" scope:"cluster" apply:"restart"`
 	// AllowedVolumePools lists the named volume pools (pkg/volume's
 	// catalog) a "volume" or "raft" tenant may be placed on; the first
 	// entry is the tenant's default pool. Fail-closed like
 	// AllowedIsolationModes: empty entitles no pool, so an operator
 	// running storage.volume_pools must also grant this to create any
 	// IsolationVolume/IsolationRaft tenant.
-	AllowedVolumePools []string `yaml:"allowed_volume_pools"`
+	AllowedVolumePools []string `yaml:"allowed_volume_pools" scope:"cluster" apply:"restart"`
 	// AllowReplicatedAudit permits a tenant's audit events to be written to
 	// the cluster-wide replicated hash chain
 	// (docs/audit/architecture.md#cluster-wide-replicated-trail), in
@@ -572,7 +578,7 @@ type TenantEntitlementDefaults struct {
 	// default) unless an operator's hardened compliance configuration sets
 	// this so every tenant is covered without a per-tenant
 	// tenants:set_entitlements grant.
-	AllowReplicatedAudit bool `yaml:"allow_replicated_audit"`
+	AllowReplicatedAudit bool `yaml:"allow_replicated_audit" scope:"cluster" apply:"restart"`
 }
 
 // ToEntitlements converts the config defaults into a quota.Entitlements value.
@@ -598,14 +604,14 @@ func (d TenantEntitlementDefaults) ToEntitlements() *quota.Entitlements {
 type CodecConfig struct {
 	// StorageCodec selects the encoding format for storage operations.
 	// Valid values: "msgpack" (default), "json", "yaml", "protobuf".
-	StorageCodec string `yaml:"storage_codec"`
+	StorageCodec string `yaml:"storage_codec" default:"msgpack" scope:"node" apply:"restart"`
 
 	// WireCodec selects the encoding format for API wire responses.
 	// Valid values: "json" (default), "msgpack", "yaml", "protobuf".
-	WireCodec string `yaml:"wire_codec"`
+	WireCodec string `yaml:"wire_codec" default:"json" scope:"cluster" apply:"restart"`
 
 	// UseOptimized enables sync.Pool buffer reuse for zero-alloc hot paths.
-	UseOptimized bool `yaml:"use_optimized"`
+	UseOptimized bool `yaml:"use_optimized" default:"true" scope:"cluster" apply:"restart"`
 }
 
 // DatabaseConfig defines a single database instance in the configuration.
@@ -693,19 +699,19 @@ var validDatabaseConcurrencies = map[string]struct{}{
 // ServerConfig configures the QRDB server's network listeners.
 type ServerConfig struct {
 	// AdminPort is the HTTP port for admin/REST API endpoints.
-	AdminPort int `yaml:"admin_port"`
+	AdminPort int `yaml:"admin_port" default:"63002" scope:"node" apply:"restart"`
 
 	// GRPCPort is the port for the gRPC data-plane service.
-	GRPCPort int `yaml:"grpc_port"`
+	GRPCPort int `yaml:"grpc_port" default:"63003" scope:"node" apply:"restart"`
 
 	// QUICPort is the port for the native binary QUIC transport.
-	QUICPort int `yaml:"quic_port"`
+	QUICPort int `yaml:"quic_port" default:"63004" scope:"node" apply:"restart"`
 
 	// MySQLPort is the port for the MySQL wire protocol server.
-	MySQLPort int `yaml:"mysql_port"`
+	MySQLPort int `yaml:"mysql_port" default:"3306" scope:"node" apply:"restart"`
 
 	// PgSQLPort is the port for the PostgreSQL wire protocol server.
-	PgSQLPort int `yaml:"pgsql_port"`
+	PgSQLPort int `yaml:"pgsql_port" default:"5432" scope:"node" apply:"restart"`
 
 	// Host is the bind host for every API listener this node opens: the
 	// admin/REST server (and its HTTP/3 sibling on the same port), gRPC,
@@ -716,7 +722,7 @@ type ServerConfig struct {
 	// QRDB_SERVER_HOST and by server.host in the YAML file, and it reaches
 	// every listener through the *Config the daemon hands to server.New.
 	// The default is DefaultServerHost.
-	Host string `yaml:"host"`
+	Host string `yaml:"host" default:"0.0.0.0" scope:"node" apply:"restart"`
 
 	// AdvertiseHost is the host or IP that peers and clients should use to
 	// reach this node's client-facing APIs. It is published into the cluster
@@ -729,7 +735,7 @@ type ServerConfig struct {
 	// definition the address peers already use to reach this node. Deployments
 	// where the API and Raft planes are reached over different addresses (NAT,
 	// split networking) must set it explicitly.
-	AdvertiseHost string `yaml:"advertise_host"`
+	AdvertiseHost string `yaml:"advertise_host" scope:"node" apply:"restart"`
 
 	// SecureMemoryBudgetMiB bounds the process-wide locked-memory (mlock)
 	// budget every secure.Buffer allocation and Secret.Open this node makes —
@@ -746,7 +752,7 @@ type ServerConfig struct {
 	// limit and how to raise it, rather than failing an allocation later under
 	// load. Sourced from --secure-memory-budget-mib,
 	// QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB or server.secure_memory_budget_mib.
-	SecureMemoryBudgetMiB int64 `yaml:"secure_memory_budget_mib"`
+	SecureMemoryBudgetMiB int64 `yaml:"secure_memory_budget_mib" scope:"node" apply:"restart"`
 
 	// GRPCWeb serves the gRPC-Web protocol for every gRPC service the node
 	// hosts from the admin/REST server, under /grpc-web/, through the gRPC
@@ -777,32 +783,32 @@ const DefaultServerHost = "0.0.0.0"
 // ProtocolsConfig controls which API protocols are enabled.
 type ProtocolsConfig struct {
 	// REST enables the HTTP/REST admin and KV API.
-	REST bool `yaml:"rest"`
+	REST bool `yaml:"rest" default:"true" scope:"node" apply:"restart"`
 
 	// GRPC enables the gRPC KV service.
-	GRPC bool `yaml:"grpc"`
+	GRPC bool `yaml:"grpc" default:"true" scope:"node" apply:"restart"`
 
 	// QUIC enables the native binary QUIC transport.
-	QUIC bool `yaml:"quic"`
+	QUIC bool `yaml:"quic" scope:"node" apply:"restart"`
 
 	// HTTP3 enables the REST server's HTTP/3 listener: the UDP socket on the
 	// REST port and the Alt-Svc header that advertises it. It is on unless
 	// set to false; nil (a Config built without DefaultConfig) means on, so
 	// read it through HTTP3Enabled. WebTransport is served over HTTP/3 and
 	// needs it. Overridable via QRDB_PROTOCOLS_HTTP3 and --enable-http3.
-	HTTP3 *bool `yaml:"http3"`
+	HTTP3 *bool `yaml:"http3" default:"true" scope:"node" apply:"restart"`
 
 	// Unix enables the gRPC-over-Unix-socket service.
-	Unix bool `yaml:"unix"`
+	Unix bool `yaml:"unix" scope:"node" apply:"restart"`
 
 	// MCP enables the Model Context Protocol service.
-	MCP bool `yaml:"mcp"`
+	MCP bool `yaml:"mcp" scope:"node" apply:"restart"`
 
 	// MySQL enables the MySQL wire protocol server.
-	MySQL bool `yaml:"mysql"`
+	MySQL bool `yaml:"mysql" scope:"node" apply:"restart"`
 
 	// PostgreSQL enables the PostgreSQL wire protocol server.
-	PostgreSQL bool `yaml:"postgresql"`
+	PostgreSQL bool `yaml:"postgresql" scope:"node" apply:"restart"`
 }
 
 // HTTP3Enabled reports whether the REST server serves HTTP/3: true unless
@@ -814,27 +820,27 @@ func (p ProtocolsConfig) HTTP3Enabled() bool {
 // RaftConfig configures the QuicRaft consensus layer.
 type RaftConfig struct {
 	// DataDir is the base directory for Raft data files.
-	DataDir string `yaml:"data_dir"`
+	DataDir string `yaml:"data_dir" default:"./data" scope:"node" apply:"restart"`
 
 	// DeploymentID isolates Raft clusters on the same network.
-	DeploymentID uint64 `yaml:"deployment_id"`
+	DeploymentID uint64 `yaml:"deployment_id" default:"1" scope:"node" apply:"restart"`
 
 	// ShardID is the Raft shard (group) identifier.
-	ShardID uint64 `yaml:"shard_id"`
+	ShardID uint64 `yaml:"shard_id" default:"1" scope:"node" apply:"restart"`
 
 	// ReplicaID is this node's replica identifier within the shard.
-	ReplicaID uint64 `yaml:"replica_id"`
+	ReplicaID uint64 `yaml:"replica_id" default:"1" scope:"node" apply:"restart"`
 
 	// RaftAddress is the advertised address for Raft peer communication.
-	RaftAddress string `yaml:"raft_address"`
+	RaftAddress string `yaml:"raft_address" default:"127.0.0.1:63001" scope:"node" apply:"restart"`
 
 	// ListenAddress is the bind address for Raft peer communication.
 	// When empty, RaftAddress is used.
-	ListenAddress string `yaml:"listen_address"`
+	ListenAddress string `yaml:"listen_address" scope:"node" apply:"restart"`
 
 	// Peers is a comma-separated list of initial cluster members in
 	// the format "replicaID=address" (e.g., "1=10.0.0.1:63001,2=10.0.0.2:63001").
-	Peers string `yaml:"peers"`
+	Peers string `yaml:"peers" default:"1=127.0.0.1:63001" scope:"node" apply:"restart"`
 
 	// MemberIdentities is a comma-separated list of the Raft member
 	// identities of the OTHER replicas, in the format "replicaID=identity"
@@ -849,36 +855,36 @@ type RaftConfig struct {
 	// The local replica's own entry is derived from its certificate and may
 	// be omitted; if present it must match. Ignored for a single-node
 	// cluster, which has no Raft transport.
-	MemberIdentities string `yaml:"member_identities"`
+	MemberIdentities string `yaml:"member_identities" scope:"node" apply:"restart"`
 
 	// Join indicates this node is joining an existing cluster rather
 	// than forming a new one.
-	Join bool `yaml:"join"`
+	Join bool `yaml:"join" scope:"node" apply:"restart"`
 
 	// SnapshotEntries is the number of applied entries between automatic
 	// snapshots. 0 uses the go-quicraft default of 100000 entries.
-	SnapshotEntries uint64 `yaml:"snapshot_entries"`
+	SnapshotEntries uint64 `yaml:"snapshot_entries" scope:"node" apply:"restart"`
 
 	// CompactionOverhead is the number of log entries to keep after
 	// a snapshot for follower catch-up.
-	CompactionOverhead uint64 `yaml:"compaction_overhead"`
+	CompactionOverhead uint64 `yaml:"compaction_overhead" scope:"node" apply:"restart"`
 
 	// MaxInMemLogSize limits the in-memory Raft log size per shard
 	// in bytes. 0 uses the default.
-	MaxInMemLogSize uint64 `yaml:"max_in_mem_log_size"`
+	MaxInMemLogSize uint64 `yaml:"max_in_mem_log_size" scope:"node" apply:"restart"`
 
 	// MaxTotalInMemLogSize limits the total in-memory Raft log size
 	// across all shards in bytes. 0 uses the default.
-	MaxTotalInMemLogSize uint64 `yaml:"max_total_in_mem_log_size"`
+	MaxTotalInMemLogSize uint64 `yaml:"max_total_in_mem_log_size" scope:"node" apply:"restart"`
 
 	// SMType selects the state machine backend: "pebble" or "memory".
-	SMType string `yaml:"sm_type"`
+	SMType string `yaml:"sm_type" default:"pebble" scope:"node" apply:"restart"`
 
 	// SMBackend selects the state machine backend variant when SMType
 	// identifies a logical engine. Valid values: "standard", "concurrent",
 	// "fast", "disk", or empty (which means use SMType directly for
 	// registry lookup).
-	SMBackend string `yaml:"sm_backend"`
+	SMBackend string `yaml:"sm_backend" scope:"node" apply:"restart"`
 
 	// SMStorage selects the storage backend the storage-generic state
 	// machines (sm_type "disk" or "fast") compose: "pebble" (default),
@@ -896,37 +902,37 @@ type RaftConfig struct {
 	// comparison that happens to diverge because of a backend-specific
 	// defect, the way go-qrdb#592 did before it was fixed). Keep it uniform
 	// across a shard's replicas; there is no operational reason to mix it.
-	SMStorage string `yaml:"sm_storage"`
+	SMStorage string `yaml:"sm_storage" scope:"node" apply:"restart"`
 
 	// LeaseRead enables lease-based linearizable reads. When true, the Raft
 	// leader serves ReadIndex requests immediately when its leadership lease
 	// is still valid, without a heartbeat round-trip. Requires CheckQuorum.
 	// Default: true (nil = true).
-	LeaseRead *bool `yaml:"lease_read"`
+	LeaseRead *bool `yaml:"lease_read" scope:"node" apply:"restart"`
 
 	// CheckQuorum enables the leader to step down if it cannot reach a
 	// quorum within an election timeout. Required when LeaseRead is enabled.
 	// Default: true (nil = true).
-	CheckQuorum *bool `yaml:"check_quorum"`
+	CheckQuorum *bool `yaml:"check_quorum" scope:"node" apply:"restart"`
 }
 
 // StorageConfig configures the storage backend.
 type StorageConfig struct {
 	// Backend selects the storage engine: "pebble", "memory", "file" or
 	// "objstore". Empty means "pebble".
-	Backend string `yaml:"backend"`
+	Backend string `yaml:"backend" default:"pebble" scope:"node" apply:"restart"`
 
 	// CacheSize is the PebbleDB block cache size in bytes.
 	// 0 uses the PebbleDB default.
-	CacheSize int64 `yaml:"cache_size"`
+	CacheSize int64 `yaml:"cache_size" scope:"node" apply:"restart"`
 
 	// WALDir sets a separate directory for the PebbleDB WAL.
 	// Empty uses the default data directory.
-	WALDir string `yaml:"wal_dir"`
+	WALDir string `yaml:"wal_dir" scope:"node" apply:"restart"`
 
 	// MaxOpenFiles limits the number of open files for PebbleDB.
 	// 0 uses the PebbleDB default.
-	MaxOpenFiles int `yaml:"max_open_files"`
+	MaxOpenFiles int `yaml:"max_open_files" scope:"node" apply:"restart"`
 
 	// VolumePools maps this node's local mounts to catalog pool names.
 	// Each entry must name a pool that already exists in the replicated
@@ -934,7 +940,7 @@ type StorageConfig struct {
 	// the name-to-mount mapping, never the catalog itself. An empty list
 	// disables volume-pool placement on this node — keyspace-mode tenants
 	// are unaffected.
-	VolumePools []VolumePoolConfig `yaml:"volume_pools,omitempty"`
+	VolumePools []VolumePoolConfig `yaml:"volume_pools,omitempty" scope:"node" apply:"restart"`
 
 	// AllowDegradedVolumeBoot permits qrdbd start to continue when one or
 	// more entries of VolumePools fails to open. The default (false)
@@ -947,7 +953,7 @@ type StorageConfig struct {
 	// report and exported as qrdb_volume_pool_ready, and a request for a
 	// database on a skipped pool gets a typed, classified "volume
 	// unavailable" error rather than succeeding or 404ing.
-	AllowDegradedVolumeBoot bool `yaml:"allow_degraded_volume_boot,omitempty"`
+	AllowDegradedVolumeBoot bool `yaml:"allow_degraded_volume_boot,omitempty" scope:"node" apply:"restart"`
 
 	// Objstore configures the object-storage key-value backend, used when
 	// Backend (or a database's backend) is "objstore".
@@ -972,14 +978,14 @@ type ObjstoreConfig struct {
 	// Provider selects the go-objstore backend: "local", "memory", "s3",
 	// "gcs", or "azure". Empty defaults to "local", rooted under the
 	// node data directory.
-	Provider string `yaml:"provider,omitempty"`
+	Provider string `yaml:"provider,omitempty" scope:"node" apply:"restart"`
 
 	// Settings carries provider-specific configuration passed verbatim to the
 	// go-objstore factory (for example "bucket", "region", "endpoint",
 	// "path"). For the local provider an empty "path" defaults to the node
 	// data directory. A credential is never a setting: one found here is
 	// refused at validation; reference it under Credentials.
-	Settings map[string]string `yaml:"settings,omitempty"`
+	Settings map[string]string `yaml:"settings,omitempty" scope:"node" apply:"restart"`
 
 	// Credentials references the provider credential by file. Empty means
 	// the provider authenticates through its SDK's default credential chain.
@@ -994,11 +1000,11 @@ type ObjstoreConfig struct {
 type ObjstoreCredentialsConfig struct {
 	// KeyFile is the path to the access key identifier (an S3 access key
 	// ID). It requires SecretFile.
-	KeyFile string `yaml:"key_file,omitempty"`
+	KeyFile string `yaml:"key_file,omitempty" scope:"node" apply:"restart"`
 
 	// SecretFile is the path to the secret access key, or to the one key a
 	// provider authenticates with alone (an Azure storage account key).
-	SecretFile string `yaml:"secret_file,omitempty"`
+	SecretFile string `yaml:"secret_file,omitempty" scope:"node" apply:"restart"`
 }
 
 // validate refuses a key file without a secret file. field is the
@@ -1043,17 +1049,17 @@ type VolumePoolConfig struct {
 // TLSConfig configures TLS for all server protocols.
 type TLSConfig struct {
 	// Enabled controls whether TLS is active.
-	Enabled bool `yaml:"enabled"`
+	Enabled bool `yaml:"enabled" default:"true" scope:"node" apply:"restart"`
 
 	// CAFile is the path to the CA certificate for client verification.
 	// If empty and ClientAuth requires verification, the OS trust store is used.
-	CAFile string `yaml:"ca_file"`
+	CAFile string `yaml:"ca_file" scope:"node" apply:"restart"`
 
 	// CertFile is the path to the server certificate.
-	CertFile string `yaml:"cert_file"`
+	CertFile string `yaml:"cert_file" scope:"node" apply:"restart"`
 
 	// KeyFile is the path to the server private key.
-	KeyFile string `yaml:"key_file"`
+	KeyFile string `yaml:"key_file" scope:"node" apply:"restart"`
 
 	// ClientAuth specifies the client authentication mode.
 	// Valid values: "none", "request", "require", "require_and_verify".
@@ -1062,17 +1068,17 @@ type TLSConfig struct {
 	// like /health remain reachable without a client certificate) and
 	// NoClientCert when auth is disabled. Setting any explicit value
 	// overrides that derivation on every listener, including /health.
-	ClientAuth string `yaml:"client_auth"`
+	ClientAuth string `yaml:"client_auth" scope:"node" apply:"restart"`
 
 	// MinVersion specifies the minimum TLS version. Default is "TLS1.3".
 	// Only "TLS1.2" and "TLS1.3" are valid values.
-	MinVersion string `yaml:"min_version"`
+	MinVersion string `yaml:"min_version" default:"TLS1.3" scope:"node" apply:"restart"`
 
 	// AdditionalCAs is the list of additional CA PEM file paths layered
 	// onto the server-side ClientCAs pool. The union is deduplicated by
 	// canonical filename so the same CA referenced from multiple paths
 	// is loaded once.
-	AdditionalCAs []string `yaml:"additional_cas"`
+	AdditionalCAs []string `yaml:"additional_cas" scope:"node" apply:"restart"`
 }
 
 // MTLSConfig configures dedicated mTLS trust material that is distinct
@@ -1083,7 +1089,7 @@ type MTLSConfig struct {
 	// ClientCAFiles is the list of additional CA PEM file paths used
 	// solely for client certificate verification. The union is
 	// deduplicated by canonical filename.
-	ClientCAFiles []string `yaml:"client_ca_files"`
+	ClientCAFiles []string `yaml:"client_ca_files" scope:"node" apply:"restart"`
 }
 
 // CryptoTLSClientAuth converts the ClientAuth string to tls.ClientAuthType.
@@ -1136,7 +1142,7 @@ var validTLSMinVersions = map[string]struct{}{
 type UnixConfig struct {
 	// SocketPath is the path to the Unix domain socket.
 	// Default: /var/run/qrdbd/qrdbd.sock
-	SocketPath string `yaml:"socket_path"`
+	SocketPath string `yaml:"socket_path" default:"/var/run/qrdbd/qrdbd.sock" scope:"node" apply:"restart"`
 
 	// PeerCredentials maps local Unix accounts to go-qrdb accounts: a
 	// caller on the socket that presents no client certificate is
@@ -1145,7 +1151,7 @@ type UnixConfig struct {
 	// kernel reports it (SO_PEERCRED, Linux only). An entry names an
 	// account, never a role: the account's own roles decide. A peer no
 	// entry maps is refused. Inert when the unix protocol is disabled.
-	PeerCredentials []UnixPeerCredential `yaml:"peer_credentials,omitempty"`
+	PeerCredentials []UnixPeerCredential `yaml:"peer_credentials,omitempty" scope:"node" apply:"restart"`
 }
 
 // UnixPeerCredential is one unix.peer_credentials entry. Exactly one of UID
@@ -1218,20 +1224,20 @@ func (u UnixConfig) validatePeerCredentials() error {
 // MCPConfig configures the Model Context Protocol server.
 type MCPConfig struct {
 	// Port is the TCP port for the MCP HTTP server.
-	Port int `yaml:"port"`
+	Port int `yaml:"port" default:"63005" scope:"node" apply:"restart"`
 
 	// Endpoint is the HTTP path for MCP requests.
 	// Default: /mcp
-	Endpoint string `yaml:"endpoint"`
+	Endpoint string `yaml:"endpoint" default:"/mcp" scope:"node" apply:"restart"`
 }
 
 // LoggingConfig configures structured logging.
 type LoggingConfig struct {
 	// Level is the minimum log level: "debug", "info", "warn", "error".
-	Level string `yaml:"level"`
+	Level string `yaml:"level" default:"info" scope:"node" apply:"restart"`
 
 	// Format is the log output format: "text" or "json".
-	Format string `yaml:"format"`
+	Format string `yaml:"format" default:"text" scope:"node" apply:"restart"`
 }
 
 // DiscoveryConfig configures peer discovery. Initial static members are
@@ -1241,52 +1247,52 @@ type LoggingConfig struct {
 type DiscoveryConfig struct {
 	// Method selects the discovery mechanism: "static", "multicast",
 	// "dns", or "token".
-	Method string `yaml:"method"`
+	Method string `yaml:"method" default:"static" scope:"node" apply:"restart"`
 
 	// MulticastSecret is the shared secret for multicast discovery
 	// authentication.
-	MulticastSecret string `yaml:"multicast_secret"`
+	MulticastSecret string `yaml:"multicast_secret" scope:"node" apply:"restart"`
 
 	// MulticastGroup overrides the multicast address (host:port). Optional;
 	// the discovery default applies when empty.
-	MulticastGroup string `yaml:"multicast_group"`
+	MulticastGroup string `yaml:"multicast_group" scope:"node" apply:"restart"`
 
 	// DNSDomain is the DNS domain used for DNS SRV peer discovery.
-	DNSDomain string `yaml:"dns_domain"`
+	DNSDomain string `yaml:"dns_domain" scope:"node" apply:"restart"`
 
 	// DNSService is the SRV service label for DNS discovery (default "_raft").
-	DNSService string `yaml:"dns_service"`
+	DNSService string `yaml:"dns_service" scope:"node" apply:"restart"`
 
 	// DNSProto is the SRV protocol label for DNS discovery (default "_udp").
-	DNSProto string `yaml:"dns_proto"`
+	DNSProto string `yaml:"dns_proto" scope:"node" apply:"restart"`
 
 	// TokenEndpoint is the URL of the token discovery service. Required for
 	// the "token" method.
-	TokenEndpoint string `yaml:"token_endpoint"`
+	TokenEndpoint string `yaml:"token_endpoint" scope:"node" apply:"restart"`
 
 	// Token is the shared bootstrap token sent as a bearer credential to the
 	// token discovery service. Required for the "token" method.
-	Token string `yaml:"token"`
+	Token string `yaml:"token" scope:"node" apply:"restart"`
 
 	// TokenClusterSize is the expected number of nodes token discovery waits
 	// for before returning. Zero falls back to MinPeers.
-	TokenClusterSize int `yaml:"token_cluster_size"`
+	TokenClusterSize int `yaml:"token_cluster_size" scope:"node" apply:"restart"`
 
 	// AllowInsecureTokenHTTP permits http:// token endpoints for development
 	// and testing. Production endpoints must use https://.
-	AllowInsecureTokenHTTP bool `yaml:"allow_insecure_token_http"`
+	AllowInsecureTokenHTTP bool `yaml:"allow_insecure_token_http" scope:"node" apply:"restart"`
 
 	// MinPeers is the minimum cluster size used for quorum during bootstrap.
 	// Zero uses the cluster package default (3). It also serves as the quorum
 	// floor for the dynamic membership manager's auto-removal guard.
-	MinPeers int `yaml:"min_peers"`
+	MinPeers int `yaml:"min_peers" scope:"node" apply:"restart"`
 
 	// DynamicMembership enables the opt-in lease/watch dynamic Raft membership
 	// manager. OFF by default. When true, the daemon registers itself in the
 	// membership registry and, on the leader, reconciles the Raft group as
 	// nodes join and leave (auto-removal is guarded by MinPeers so a transient
 	// blip cannot drop the group below quorum).
-	DynamicMembership bool `yaml:"dynamic_membership"`
+	DynamicMembership bool `yaml:"dynamic_membership" scope:"node" apply:"restart"`
 }
 
 // MVCCConfig configures the MVCC versioned key-value engine.
@@ -1298,43 +1304,43 @@ type DiscoveryConfig struct {
 type MVCCConfig struct {
 	// Enabled toggles the MVCC service in either mode. Nil means
 	// enabled.
-	Enabled *bool `yaml:"enabled"`
+	Enabled *bool `yaml:"enabled" scope:"cluster" apply:"restart"`
 }
 
 // WatchConfig configures the real-time watch notification system.
 type WatchConfig struct {
 	// Enabled toggles the watch service in either mode. Nil means
 	// enabled; false removes the watch capability.
-	Enabled *bool `yaml:"enabled"`
+	Enabled *bool `yaml:"enabled" scope:"cluster" apply:"restart"`
 
 	// BufferSize is the per-watcher event channel buffer size. Larger
 	// values reduce back-pressure at the cost of memory.
-	BufferSize int `yaml:"buffer_size"`
+	BufferSize int `yaml:"buffer_size" default:"1024" scope:"node" apply:"restart"`
 
 	// MaxWatchers is the maximum number of concurrent watchers allowed.
 	// Zero means unlimited.
-	MaxWatchers int `yaml:"max_watchers"`
+	MaxWatchers int `yaml:"max_watchers" scope:"node" apply:"restart"`
 }
 
 // LeaseConfig configures the distributed lease management system.
 type LeaseConfig struct {
 	// Enabled toggles the lease service in either mode. Nil means
 	// enabled.
-	Enabled *bool `yaml:"enabled"`
+	Enabled *bool `yaml:"enabled" scope:"cluster" apply:"restart"`
 
 	// MinTTL is the minimum lease TTL in seconds that the server
 	// will accept. Requests for shorter TTLs are clamped to this value.
-	MinTTL int64 `yaml:"min_ttl"`
+	MinTTL int64 `yaml:"min_ttl" default:"5" scope:"cluster" apply:"restart"`
 
 	// MaxTTL is the maximum lease TTL in seconds that the server
 	// will accept. Requests for longer TTLs are clamped to this value.
 	// Zero means unlimited.
-	MaxTTL int64 `yaml:"max_ttl"`
+	MaxTTL int64 `yaml:"max_ttl" scope:"cluster" apply:"restart"`
 
 	// CheckInterval is the interval in seconds between lease expiry
 	// checks. Lower values improve expiry accuracy at the cost of
 	// CPU usage.
-	CheckInterval int64 `yaml:"check_interval"`
+	CheckInterval int64 `yaml:"check_interval" default:"1" scope:"cluster" apply:"restart"`
 
 	// CheckpointInterval is how often the Raft leader replicates the remaining
 	// TTL of every lease that outlives the interval, as a Go duration ("5m"),
@@ -1345,7 +1351,7 @@ type LeaseConfig struct {
 	// is no longer renewed, at the cost of a log write per lease per interval.
 	// Empty means DefaultLeaseCheckpointIntervalString. Must be above zero and
 	// at most MaxLeaseCheckpointInterval.
-	CheckpointInterval string `yaml:"checkpoint_interval"`
+	CheckpointInterval string `yaml:"checkpoint_interval" scope:"cluster" apply:"restart"`
 
 	// FailoverGrace is the time added, beyond one full TTL, to every lease's
 	// deadline when a replica becomes leader, as a Go duration ("5s"). It
@@ -1353,7 +1359,7 @@ type LeaseConfig struct {
 	// clients need to find the new leader. Empty means
 	// DefaultLeaseFailoverGraceString; "0s" is valid. Must not be negative and
 	// is at most MaxLeaseFailoverGrace.
-	FailoverGrace string `yaml:"failover_grace"`
+	FailoverGrace string `yaml:"failover_grace" scope:"cluster" apply:"restart"`
 }
 
 // CheckpointIntervalDuration returns CheckpointInterval as a duration, applying
@@ -1380,7 +1386,7 @@ func (c LeaseConfig) FailoverGraceDuration() (time.Duration, error) {
 type IndexConfig struct {
 	// MaxIndexes is the maximum number of secondary indexes allowed.
 	// Zero means unlimited.
-	MaxIndexes int `yaml:"max_indexes"`
+	MaxIndexes int `yaml:"max_indexes" scope:"cluster" apply:"restart"`
 }
 
 // TimeSeriesConfig configures the time-series storage engine.
@@ -1391,14 +1397,14 @@ type TimeSeriesConfig struct {
 	// zero duration means "use the default". Points older than it are
 	// deleted on the scheduler's next sweep. A policy with a non-zero
 	// duration always wins. Zero keeps such metrics' points for good.
-	DefaultRetention int64 `yaml:"default_retention"`
+	DefaultRetention int64 `yaml:"default_retention" scope:"cluster" apply:"restart"`
 
 	// MaxMetrics is the maximum number of distinct metric names a shard's
 	// time-series store holds. A write that would create a metric past it
 	// is refused with service.MetricLimitError (429 REST,
 	// RESOURCE_EXHAUSTED gRPC); a write to an existing metric never is, and
 	// deleting a whole series frees its slot. Zero means unlimited.
-	MaxMetrics int `yaml:"max_metrics"`
+	MaxMetrics int `yaml:"max_metrics" scope:"cluster" apply:"restart"`
 }
 
 // DefaultRetentionDuration is DefaultRetention as a time.Duration: the
@@ -1422,7 +1428,7 @@ func (c TimeSeriesConfig) DefaultRetentionDuration() time.Duration {
 type WriteModeConfig struct {
 	// Default is the default write mode: "sync", "wal_durable", or "batched".
 	// Empty defaults to "sync".
-	Default string `yaml:"default"`
+	Default string `yaml:"default" default:"sync" scope:"cluster" apply:"restart"`
 
 	// Batch configures the batch aggregator used when the write mode
 	// is "batched".
@@ -1433,15 +1439,15 @@ type WriteModeConfig struct {
 type BatchConfig struct {
 	// MaxSize is the maximum number of operations per batch before
 	// a flush is triggered. Default: 1000.
-	MaxSize int `yaml:"max_size"`
+	MaxSize int `yaml:"max_size" default:"1000" scope:"cluster" apply:"restart"`
 
 	// FlushIntervalMS is the maximum time in milliseconds before a
 	// batch is flushed, even if it has not reached MaxSize. Default: 50.
-	FlushIntervalMS int `yaml:"flush_interval_ms"`
+	FlushIntervalMS int `yaml:"flush_interval_ms" default:"50" scope:"cluster" apply:"restart"`
 
 	// QueueSize is the buffered channel size for pending proposals.
 	// Default: 10000.
-	QueueSize int `yaml:"queue_size"`
+	QueueSize int `yaml:"queue_size" default:"10000" scope:"cluster" apply:"restart"`
 }
 
 // AuthConfig configures the passwordless mTLS authentication and
@@ -1454,25 +1460,25 @@ type AuthConfig struct {
 	// block therefore get an authenticated server, not a silently open one
 	// — the exact regression that shipped when this was a plain bool.
 	// Set it explicitly to false to opt out.
-	Enabled *bool `yaml:"enabled"`
+	Enabled *bool `yaml:"enabled" default:"true" scope:"node" apply:"restart"`
 
 	// AdminUsername is the certificate CN for the bootstrap admin user.
 	// Default: "admin".
-	AdminUsername string `yaml:"admin_username"`
+	AdminUsername string `yaml:"admin_username" default:"admin" scope:"node" apply:"restart"`
 
 	// DefaultTenant is the certificate OU for the bootstrap admin's tenant.
 	// Default: "system" (the structurally privileged platform tenant).
-	DefaultTenant string `yaml:"default_tenant"`
+	DefaultTenant string `yaml:"default_tenant" default:"system" scope:"node" apply:"restart"`
 
 	// CertTTL is the default validity duration for generated client
 	// certificates. Parsed as a Go duration string (e.g., "8760h").
 	// Default: "8760h" (1 year).
-	CertTTL string `yaml:"cert_ttl"`
+	CertTTL string `yaml:"cert_ttl" default:"8760h" scope:"cluster" apply:"restart"`
 
 	// InvitationTTL is how long an invitation (users:invite) stays
 	// redeemable. The token is a bearer secret, so it is short-lived: a Go
 	// duration, positive and at most MaxInvitationTTL. Default: "24h".
-	InvitationTTL string `yaml:"invitation_ttl"`
+	InvitationTTL string `yaml:"invitation_ttl" scope:"cluster" apply:"restart"`
 
 	// RegistrationMode is the node default account registration mode:
 	// "invite_only" (no unauthenticated account creation) or "open" (an
@@ -1481,18 +1487,18 @@ type AuthConfig struct {
 	// its own value; one that does not inherits this default. The system
 	// tenant is always invite_only. See ParseRegistrationMode and
 	// docs/identity-rbac/registration.md.
-	RegistrationMode string `yaml:"registration_mode"`
+	RegistrationMode string `yaml:"registration_mode" scope:"cluster" apply:"restart"`
 
 	// PendingUserSweepInterval is how often the leader deletes pending
 	// users whose pending TTL has run out: a positive Go duration, or "off"
 	// to disable the reaper. Default: "1m".
-	PendingUserSweepInterval string `yaml:"pending_user_sweep_interval"`
+	PendingUserSweepInterval string `yaml:"pending_user_sweep_interval" scope:"cluster" apply:"restart"`
 
 	// InvitationRequireKeyPin refuses any invitation that is not pinned to
 	// the invited user's key (users:invite --pin-key-fingerprint). On, a
 	// stolen token is useless without the user's private key; compliance
 	// profiles turn it on. Default: false.
-	InvitationRequireKeyPin bool `yaml:"invitation_require_key_pin"`
+	InvitationRequireKeyPin bool `yaml:"invitation_require_key_pin" scope:"cluster" apply:"restart"`
 
 	// InvitationRedeemLimit throttles invitation redemption -- the one verb
 	// any caller may make with no credential -- per source address and per
@@ -1504,7 +1510,7 @@ type AuthConfig struct {
 	// PermCacheTTL is the permission cache time-to-live in seconds.
 	// Cached permission sets are evicted after this duration.
 	// Default: 30.
-	PermCacheTTL int `yaml:"perm_cache_ttl"`
+	PermCacheTTL int `yaml:"perm_cache_ttl" default:"30" scope:"cluster" apply:"restart"`
 
 	// RevocationCacheTTL is how long the authentication path caches a
 	// NOT-REVOKED answer for a client certificate. Parsed as a Go duration
@@ -1522,7 +1528,7 @@ type AuthConfig struct {
 	// unaffected by this setting, because revocation is a one-way door.
 	//
 	// Empty uses the default, "30s".
-	RevocationCacheTTL string `yaml:"revocation_cache_ttl"`
+	RevocationCacheTTL string `yaml:"revocation_cache_ttl" default:"30s" scope:"cluster" apply:"restart"`
 
 	// SeparationOfDuties selects the RBAC posture. When false (default,
 	// "standard"), the bootstrap admin is granted a full operational
@@ -1540,7 +1546,7 @@ type AuthConfig struct {
 	// the convenience posture.
 	//
 	// Default: false.
-	SeparationOfDuties bool `yaml:"separation_of_duties"`
+	SeparationOfDuties bool `yaml:"separation_of_duties" scope:"cluster" apply:"restart"`
 
 	// SODualFactor enables Security Officer dual-factor enforcement on
 	// the REST transport. When true, routes mapped to SO-gated
@@ -1553,7 +1559,7 @@ type AuthConfig struct {
 	// SO authenticator to be wired (server.WithSOAuthenticator); when
 	// the flag is set without a verifier the middleware is not
 	// installed. Default: false.
-	SODualFactor bool `yaml:"so_dual_factor"`
+	SODualFactor bool `yaml:"so_dual_factor" scope:"cluster" apply:"restart"`
 
 	// ClusterTrustDomain is the operator-pinned trust domain used for
 	// cluster-peer node identities. It is encoded into every auto-generated
@@ -1572,7 +1578,7 @@ type AuthConfig struct {
 	// authority (cert.WithTrustDomain), which refuses to mint for a tenant
 	// named like it, and tenant create refuses such a tenant ID.
 	// Default: "qrdb.cluster" (see EffectiveClusterTrustDomain).
-	ClusterTrustDomain string `yaml:"cluster_trust_domain"`
+	ClusterTrustDomain string `yaml:"cluster_trust_domain" scope:"node" apply:"restart"`
 
 	// PeerAdminURLs is an optional list of peer Raft address → admin HTTPS
 	// base URL mappings (e.g. raft_addr "127.0.0.1:7946", admin_url
@@ -1590,7 +1596,7 @@ type AuthConfig struct {
 	// because Viper's default key delimiter (".") causes dotted IP addresses
 	// used as YAML map keys to be parsed as nested path components, corrupting
 	// the decoded value.
-	PeerAdminURLs []PeerAdminEntry `yaml:"peer_admin_urls"`
+	PeerAdminURLs []PeerAdminEntry `yaml:"peer_admin_urls" scope:"node" apply:"restart"`
 
 	// AuditFailurePolicy selects what the authorization middleware does when
 	// a decision's audit record CANNOT BE WRITTEN (go-qrdb#335).
@@ -1618,7 +1624,7 @@ type AuthConfig struct {
 	//
 	// An unrecognised value FAILS THE BOOT rather than resolving to either
 	// posture. Default: "fail-closed".
-	AuditFailurePolicy string `yaml:"audit_failure_policy"`
+	AuditFailurePolicy string `yaml:"audit_failure_policy" scope:"node" apply:"restart"`
 
 	// MTLSBindingPolicy selects whether a certificate login must present a
 	// certificate enrolled on the account it names (go-qrdb#517).
@@ -1642,7 +1648,7 @@ type AuthConfig struct {
 	//
 	// An unrecognised value FAILS THE BOOT rather than resolving to either
 	// posture. Default: "required".
-	MTLSBindingPolicy string `yaml:"mtls_binding_policy"`
+	MTLSBindingPolicy string `yaml:"mtls_binding_policy" scope:"node" apply:"restart"`
 
 	// ABAC configures the optional attribute-based access control decorator
 	// layered over the RBAC authorizer. When enabled, YAML policies from
@@ -1715,11 +1721,11 @@ func (c AuthConfig) EffectiveClusterTrustDomain() string {
 type AuthABACConfig struct {
 	// Enabled activates ABAC policy evaluation on top of RBAC.
 	// Default: false.
-	Enabled bool `yaml:"enabled"`
+	Enabled bool `yaml:"enabled" scope:"node" apply:"restart"`
 
 	// PolicyDir is the directory containing YAML policy files (*.yaml,
 	// *.yml), loaded once at startup. Required when Enabled is true.
-	PolicyDir string `yaml:"policy_dir"`
+	PolicyDir string `yaml:"policy_dir" scope:"node" apply:"restart"`
 }
 
 // PeerAdminEntry maps a single peer's Raft address to its admin HTTPS base URL.
@@ -1737,22 +1743,22 @@ type CORSConfig struct {
 	// AllowedOrigins is the list of allowed request origins; ["*"] admits
 	// any origin. Default: none, which turns CORS off: the REST server
 	// sends no CORS headers.
-	AllowedOrigins []string `yaml:"allowed_origins"`
+	AllowedOrigins []string `yaml:"allowed_origins" scope:"node" apply:"restart"`
 
 	// AllowedHeaders is the list of allowed request headers.
 	// Default: ["Authorization", "Content-Type"].
-	AllowedHeaders []string `yaml:"allowed_headers"`
+	AllowedHeaders []string `yaml:"allowed_headers" default:"[Authorization, Content-Type]" scope:"node" apply:"restart"`
 
 	// MaxAge is the maximum age (in seconds) for preflight cache.
 	// Default: 3600.
-	MaxAge int `yaml:"max_age"`
+	MaxAge int `yaml:"max_age" default:"3600" scope:"node" apply:"restart"`
 
 	// AllowCredentials lets a cross-origin browser call carry credentials
 	// (cookies, a TLS client certificate, an Authorization header the
 	// browser manages): the REST server answers an allowed origin with
 	// Access-Control-Allow-Credentials: true. It cannot be combined with
 	// the "*" origin. Default: false.
-	AllowCredentials bool `yaml:"allow_credentials"`
+	AllowCredentials bool `yaml:"allow_credentials" scope:"node" apply:"restart"`
 }
 
 // GRPCWebConfig is the server.grpc_web block: gRPC-Web on the REST server.
@@ -1760,17 +1766,17 @@ type CORSConfig struct {
 // Config has the same fields and judges the CORS ones.
 type GRPCWebConfig struct {
 	// Enabled serves gRPC-Web under /grpc-web/.
-	Enabled bool `yaml:"enabled"`
+	Enabled bool `yaml:"enabled" scope:"node" apply:"restart"`
 
 	// AllowedOrigins lists the browser origins CORS admits, each a
 	// serialized origin (https://app.example.com, with a port when it is not
 	// the scheme's default) or "*" for any origin. Empty admits no
 	// cross-origin browser call.
-	AllowedOrigins []string `yaml:"allowed_origins"`
+	AllowedOrigins []string `yaml:"allowed_origins" scope:"node" apply:"restart"`
 
 	// AllowCredentials lets a cross-origin browser call carry credentials.
 	// It cannot be combined with the "*" origin.
-	AllowCredentials bool `yaml:"allow_credentials"`
+	AllowCredentials bool `yaml:"allow_credentials" scope:"node" apply:"restart"`
 }
 
 // SQLConfig configures the SQL wire protocol layer shared by both
@@ -1778,11 +1784,11 @@ type GRPCWebConfig struct {
 type SQLConfig struct {
 	// DefaultDatabase is the database name reported to SQL clients.
 	// Default: "qrdb".
-	DefaultDatabase string `yaml:"default_database"`
+	DefaultDatabase string `yaml:"default_database" default:"qrdb" scope:"cluster" apply:"restart"`
 
 	// MaxConnections is the maximum number of concurrent SQL connections
 	// across all SQL protocol servers. Zero means unlimited.
-	MaxConnections int `yaml:"max_connections"`
+	MaxConnections int `yaml:"max_connections" default:"100" scope:"cluster" apply:"restart"`
 
 	// QueryTimeout is the maximum duration for a single SQL statement on the
 	// MySQL wire, enforced by the server; a statement past it is cancelled
@@ -1790,7 +1796,7 @@ type SQLConfig struct {
 	// statement whose client has disconnected: the server does not watch the
 	// socket while a statement runs. Parsed as a Go duration string; "0"
 	// disables it. Default: "30s".
-	QueryTimeout string `yaml:"query_timeout"`
+	QueryTimeout string `yaml:"query_timeout" default:"30s" scope:"cluster" apply:"restart"`
 
 	// WaitTimeout is MySQL's wait_timeout: the maximum time a MySQL wire
 	// connection may sit idle with no command from the client before the
@@ -1801,14 +1807,14 @@ type SQLConfig struct {
 	// because the cursor is served without ever reaching the query handler
 	// QueryTimeout bounds. Parsed as a Go duration string; "0" disables it.
 	// Default: "8h" (28800s, MySQL's wait_timeout default).
-	WaitTimeout string `yaml:"wait_timeout"`
+	WaitTimeout string `yaml:"wait_timeout" default:"8h" scope:"cluster" apply:"restart"`
 
 	// WriteTimeout is MySQL's net_write_timeout: the maximum time the server
 	// waits for a single write to a stalled client -- one that stopped
 	// reading a result set -- before closing the connection. Parsed as a Go
 	// duration string; "0" disables it. Default: "60s" (MySQL's
 	// net_write_timeout default).
-	WriteTimeout string `yaml:"write_timeout"`
+	WriteTimeout string `yaml:"write_timeout" default:"60s" scope:"cluster" apply:"restart"`
 }
 
 // DefaultSQLQueryTimeout is sql.query_timeout's default.
@@ -1870,7 +1876,7 @@ func (c SQLConfig) WriteTimeoutDuration() (time.Duration, error) {
 type BootstrapConfig struct {
 	// NoiseKey is the hex-encoded Curve25519 public key of the Noise
 	// bootstrap server on the first node. Required for Noise method.
-	NoiseKey string `yaml:"noise_key"`
+	NoiseKey string `yaml:"noise_key" scope:"node" apply:"restart"`
 
 	// P256Key is the hex-encoded uncompressed P-256 public key (65 bytes) of
 	// the same bootstrap server's FIPS-approved suite
@@ -1879,63 +1885,63 @@ type BootstrapConfig struct {
 	// bootstrap wire, and is the only suite a node in FIPS 140-3 mode may use
 	// there. Requires NoiseAddr; may be set alongside NoiseKey, in which case
 	// Noise is used where the process may use it and P-256 otherwise.
-	P256Key string `yaml:"p256_key"`
+	P256Key string `yaml:"p256_key" scope:"node" apply:"restart"`
 
 	// NoiseAddr is the host:port of the Noise bootstrap server.
-	NoiseAddr string `yaml:"noise_addr"`
+	NoiseAddr string `yaml:"noise_addr" scope:"node" apply:"restart"`
 
 	// NoisePort is the TCP port for the Noise bootstrap server
 	// (first node only). Default: 63006.
-	NoisePort int `yaml:"noise_port"`
+	NoisePort int `yaml:"noise_port" default:"63006" scope:"node" apply:"restart"`
 
 	// NoiseHost is the bind host for the Noise NK bootstrap/enrollment
 	// server started on the first node. It is a bind host in the same
 	// sense as Server.Host, and when unset the daemon uses Server.Host so
 	// a node that was contained to one interface does not silently expose
 	// its enrollment listener on every interface (go-qrdb#167).
-	NoiseHost string `yaml:"noise_host"`
+	NoiseHost string `yaml:"noise_host" scope:"node" apply:"restart"`
 
 	// SPKIPin is the hex-encoded SHA-256 SPKI pin of the bootstrap
 	// server's TLS certificate. Required for SPKI method.
-	SPKIPin string `yaml:"spki_pin"`
+	SPKIPin string `yaml:"spki_pin" scope:"node" apply:"restart"`
 
 	// DANEDNS is the DNS server address for DANE TLSA lookup
 	// (e.g., "8.8.8.8:53"). Required for DANE method.
-	DANEDNS string `yaml:"dane_dns"`
+	DANEDNS string `yaml:"dane_dns" scope:"node" apply:"restart"`
 
 	// DANEDoT enables DNS-over-TLS for DANE lookups.
-	DANEDoT bool `yaml:"dane_dot"`
+	DANEDoT bool `yaml:"dane_dot" scope:"node" apply:"restart"`
 
 	// DirectURL is the full HTTPS URL for direct CA bundle download.
 	// Required for Direct method. Example: "https://10.0.0.1:63002/v1/ca/bootstrap".
-	DirectURL string `yaml:"direct_url"`
+	DirectURL string `yaml:"direct_url" scope:"node" apply:"restart"`
 
 	// Addr is the host:port of the first node's admin server. Used
 	// by SPKI and DANE methods to construct the bootstrap server URL.
-	Addr string `yaml:"addr"`
+	Addr string `yaml:"addr" scope:"node" apply:"restart"`
 
 	// JoinAddr is the host:port of an admitted member's member-side
 	// CSR-sign listener (clusterenroll.JoinServer), for the Noise_NK
 	// member-side join transport. Mutually exclusive with JoinHTTPURL in
 	// practice: Noise is preferred when both are set.
-	JoinAddr string `yaml:"join_addr"`
+	JoinAddr string `yaml:"join_addr" scope:"node" apply:"restart"`
 
 	// JoinKey is the hex-encoded Curve25519 public key of that listener.
 	// Required alongside JoinAddr unless JoinP256Key is set.
-	JoinKey string `yaml:"join_key"`
+	JoinKey string `yaml:"join_key" scope:"node" apply:"restart"`
 
 	// JoinP256Key is the hex-encoded uncompressed P-256 public key (65 bytes)
 	// of that listener's FIPS-approved suite. Required alongside JoinAddr
 	// unless JoinKey is set; with both, Noise is used where the process may
 	// use it and P-256 otherwise (FIPS 140-3 mode).
-	JoinP256Key string `yaml:"join_p256_key"`
+	JoinP256Key string `yaml:"join_p256_key" scope:"node" apply:"restart"`
 
 	// JoinHTTPURL is the base admin HTTPS URL of an admitted member (e.g.
 	// "https://10.0.0.2:8443"), for the SPKI/Direct member-side join
 	// transport (clusterenroll.JoinHTTPPath). Trust in the connection is
 	// established the same way SPKIPin/DirectURL already establish it for
 	// the anchor fetch.
-	JoinHTTPURL string `yaml:"join_http_url"`
+	JoinHTTPURL string `yaml:"join_http_url" scope:"node" apply:"restart"`
 
 	// JoinTokenFile is the path to a file holding the single-use,
 	// identity-bound join token an admin minted for this node
@@ -1944,17 +1950,17 @@ type BootstrapConfig struct {
 	// YAML. ResolveJoinToken refuses a group- or world-readable file, one
 	// not owned by this process's own user, or a value shorter than
 	// MinJoinTokenLength.
-	JoinTokenFile string `yaml:"join_token_file"`
+	JoinTokenFile string `yaml:"join_token_file" scope:"node" apply:"restart"`
 
 	// JoinTokenEnv is the name of an environment variable holding the
 	// single-use join token. Mutually exclusive with JoinTokenFile.
-	JoinTokenEnv string `yaml:"join_token_env"`
+	JoinTokenEnv string `yaml:"join_token_env" scope:"node" apply:"restart"`
 
 	// JoinApprovalPollInterval bounds how often a tokenless CSR (neither
 	// JoinTokenFile nor JoinTokenEnv set) is re-presented while it sits in
 	// the signing member's replicated approval queue. Zero uses
 	// clusterenroll.DefaultJoinApprovalPollInterval.
-	JoinApprovalPollInterval time.Duration `yaml:"join_approval_poll_interval"`
+	JoinApprovalPollInterval time.Duration `yaml:"join_approval_poll_interval" scope:"node" apply:"restart"`
 }
 
 // ClusterJoinConfig configures this node's member-side CSR-sign surface:
@@ -1968,11 +1974,11 @@ type ClusterJoinConfig struct {
 	// the SPKI/Direct HTTPS route (POST /v1/enroll/join on the existing
 	// admin listener). Default false: a node does not sign joins for
 	// others unless the operator configures it to.
-	Enabled bool `yaml:"enabled"`
+	Enabled bool `yaml:"enabled" scope:"node" apply:"restart"`
 
 	// ListenHost is the bind host for the Noise_NK join listener. Required
 	// when Enabled, for the same containment reason Bootstrap.NoiseHost is.
-	ListenHost string `yaml:"listen_host"`
+	ListenHost string `yaml:"listen_host" scope:"node" apply:"restart"`
 
 	// ListenPort is the TCP port for the Noise_NK join listener. Zero
 	// defaults to clusterenroll.DefaultJoinPort.
@@ -1982,7 +1988,7 @@ type ClusterJoinConfig struct {
 	// an admin mints into the replicated store
 	// (clusterenroll.MintJoinToken/ConsumeJoinToken), not a static shared
 	// secret this node would otherwise need configured.
-	ListenPort int `yaml:"listen_port"`
+	ListenPort int `yaml:"listen_port" scope:"node" apply:"restart"`
 }
 
 // SealConfig configures the cryptographic barrier that encrypts data at rest.
@@ -1994,65 +2000,65 @@ type SealConfig struct {
 	// all, which does not exist when the seal is off. A deployment that
 	// does not want encryption sets Strategy "none" rather than Enabled
 	// false.
-	Enabled bool `yaml:"enabled"`
+	Enabled bool `yaml:"enabled" default:"true" scope:"node" apply:"restart"`
 
 	// Strategy selects the sealing strategy: "none", "passphrase" or
 	// "shamir". Default: "none" (go-qrdb#548) -- a barrier-present-but-
 	// unencrypted strategy that still satisfies the Enabled-true
 	// requirement above with no secret material.
-	Strategy string `yaml:"strategy"`
+	Strategy string `yaml:"strategy" default:"none" scope:"node" apply:"restart"`
 
 	// RootKeyPath is the storage key under which the sealed root key
 	// blob is persisted. Default: "__sys:seal/root_key".
-	RootKeyPath string `yaml:"root_key_path"`
+	RootKeyPath string `yaml:"root_key_path" default:"__sys:seal/root_key" scope:"node" apply:"restart"`
 
 	// ShamirThreshold is the minimum shares required to unseal when
 	// strategy is "shamir". Must be >= 2 and <= ShamirTotal.
-	ShamirThreshold int `yaml:"shamir_threshold"`
+	ShamirThreshold int `yaml:"shamir_threshold" scope:"node" apply:"restart"`
 
 	// ShamirTotal is the total number of Shamir shares to generate.
-	ShamirTotal int `yaml:"shamir_total"`
+	ShamirTotal int `yaml:"shamir_total" scope:"node" apply:"restart"`
 
 	// ShareTTL is how long a Shamir share-holder quorum round stays open
 	// before submitted shares expire and must be resubmitted. Accepts a Go
 	// duration string (e.g. "15m", "30s"). Default: "15m". Overridable via
 	// QRDB_SEAL_SHARE_TTL.
-	ShareTTL string `yaml:"share_ttl"`
+	ShareTTL string `yaml:"share_ttl" default:"15m" scope:"node" apply:"restart"`
 
 	// CredentialStrategy selects the credential storage strategy:
 	// "manual" or "barrier". Default: "barrier".
-	CredentialStrategy string `yaml:"credential_strategy"`
+	CredentialStrategy string `yaml:"credential_strategy" default:"barrier" scope:"node" apply:"restart"`
 
 	// CredentialRotationCheckPeriod is how often each node runs the named
 	// credentials' due rotation policies. Go duration; default "1m".
-	CredentialRotationCheckPeriod string `yaml:"credential_rotation_check_period"`
+	CredentialRotationCheckPeriod string `yaml:"credential_rotation_check_period" default:"1m" scope:"cluster" apply:"restart"`
 
 	// ClusterLease is how long a successful read of the cluster seal records
 	// lets this node serve; a node that cannot read them for longer stops
 	// serving, keeping its keys. Go duration; default "15s".
-	ClusterLease string `yaml:"cluster_lease"`
+	ClusterLease string `yaml:"cluster_lease" scope:"node" apply:"restart"`
 
 	// ClusterPollInterval is how often this node reads the cluster seal
 	// records. At most a third of ClusterLease. Go duration; default "1s".
-	ClusterPollInterval string `yaml:"cluster_poll_interval"`
+	ClusterPollInterval string `yaml:"cluster_poll_interval" scope:"node" apply:"restart"`
 
 	// ClusterAckTimeout bounds how long a node waits for every node to
 	// acknowledge a node-barrier seal before wiping its own key. Go duration;
 	// default "5s".
-	ClusterAckTimeout string `yaml:"cluster_ack_timeout"`
+	ClusterAckTimeout string `yaml:"cluster_ack_timeout" scope:"node" apply:"restart"`
 
 	// DrainTimeout bounds how long a seal waits for the flushes, writes and
 	// compactions already in flight on the barrier's encrypted stores to end
 	// before it wipes the key; a seal that runs out still seals and names the
 	// stores that did not drain. Go duration; default "10s".
-	DrainTimeout string `yaml:"drain_timeout"`
+	DrainTimeout string `yaml:"drain_timeout" default:"10s" scope:"node" apply:"restart"`
 
 	// MigrationCredentialsDir holds this node's own credentials for a
 	// cluster enable-encryption migration it did not accept the request for:
 	// "system" for the node barrier and "tenant-<id>" for a tenant barrier.
 	// Each file must be mode 0600 or stricter. Empty: the node can only take
 	// part in migrations whose credential it holds by other means.
-	MigrationCredentialsDir string `yaml:"migration_credentials_dir"`
+	MigrationCredentialsDir string `yaml:"migration_credentials_dir" scope:"node" apply:"restart"`
 }
 
 // DefaultShareTTLString is the default seal.share_ttl when unset.
@@ -3047,36 +3053,36 @@ func (c *Config) Validate() error {
 type EmbeddingConfig struct {
 	// DefaultProvider is the name of the provider to use when none is specified
 	// in a request. Must match one of the names in Providers.
-	DefaultProvider string `yaml:"default_provider"`
+	DefaultProvider string `yaml:"default_provider" scope:"node" apply:"restart"`
 
 	// CacheCapacity is the maximum number of embeddings to hold in the
 	// in-memory LRU cache. Set to 0 to disable caching entirely.
-	CacheCapacity int `yaml:"cache_capacity"`
+	CacheCapacity int `yaml:"cache_capacity" scope:"cluster" apply:"restart"`
 
 	// Providers is the list of configured embedding provider endpoints.
-	Providers []EmbeddingProviderConfig `yaml:"providers"`
+	Providers []EmbeddingProviderConfig `yaml:"providers" scope:"node" apply:"restart"`
 }
 
 // RAGConfig configures the Retrieval-Augmented Generation pipeline.
 type RAGConfig struct {
 	// DefaultChunkStrategy selects the default chunking algorithm.
 	// Valid values: "fixed", "sentence", "paragraph".
-	DefaultChunkStrategy string `yaml:"default_chunk_strategy"`
+	DefaultChunkStrategy string `yaml:"default_chunk_strategy" default:"fixed" scope:"cluster" apply:"restart"`
 
 	// DefaultChunkSize is the target chunk size in characters.
-	DefaultChunkSize int `yaml:"default_chunk_size"`
+	DefaultChunkSize int `yaml:"default_chunk_size" default:"512" scope:"cluster" apply:"restart"`
 
 	// DefaultOverlap is the number of overlapping characters between adjacent
 	// chunks when using the fixed chunking strategy.
-	DefaultOverlap int `yaml:"default_overlap"`
+	DefaultOverlap int `yaml:"default_overlap" default:"50" scope:"cluster" apply:"restart"`
 
 	// MaxDocumentSize is the maximum allowed document byte length.
 	// Zero means unlimited.
-	MaxDocumentSize int64 `yaml:"max_document_size"`
+	MaxDocumentSize int64 `yaml:"max_document_size" scope:"cluster" apply:"restart"`
 
 	// DefaultTopK is the maximum number of retrieval results returned when
 	// the caller does not specify a TopK value.
-	DefaultTopK int `yaml:"default_top_k"`
+	DefaultTopK int `yaml:"default_top_k" default:"5" scope:"cluster" apply:"restart"`
 }
 
 // EmbeddingProviderConfig defines a single embedding provider endpoint.

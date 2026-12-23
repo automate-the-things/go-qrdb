@@ -10,10 +10,10 @@ import "fmt"
 type DatabaseDefaults struct {
 	// Backend is the default storage backend of a new database. Empty
 	// selects the run mode's default.
-	Backend string `yaml:"backend,omitempty" json:"backend,omitempty"`
+	Backend string `yaml:"backend,omitempty" json:"backend,omitempty" scope:"cluster" apply:"restart"`
 	// Replicas is the default replication factor of a new raft database.
 	// Zero selects one.
-	Replicas int `yaml:"replicas,omitempty" json:"replicas,omitempty"`
+	Replicas int `yaml:"replicas,omitempty" json:"replicas,omitempty" scope:"cluster" apply:"restart"`
 	// Raft holds the raft defaults of a new raft database.
 	Raft DatabaseRaftDefaults `yaml:"raft,omitempty" json:"raft,omitempty"`
 }
@@ -21,10 +21,10 @@ type DatabaseDefaults struct {
 // DatabaseRaftDefaults is the raft part of DatabaseDefaults.
 type DatabaseRaftDefaults struct {
 	// ClusterMode is the default cluster mode: none, local or distributed.
-	ClusterMode string `yaml:"clusterMode,omitempty" json:"clusterMode,omitempty"`
+	ClusterMode string `yaml:"clusterMode,omitempty" json:"clusterMode,omitempty" scope:"cluster" apply:"restart"`
 	// StateStorage is the default state storage of the database's group:
 	// pebble, file or memory. Empty selects pebble.
-	StateStorage string `yaml:"state_storage,omitempty" json:"state_storage,omitempty"`
+	StateStorage string `yaml:"state_storage,omitempty" json:"state_storage,omitempty" scope:"cluster" apply:"restart"`
 }
 
 // DatabaseDefaultsError reports an invalid database_defaults field.

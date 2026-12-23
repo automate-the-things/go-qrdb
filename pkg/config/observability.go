@@ -29,7 +29,7 @@ type ObservabilityConfig struct {
 	// the stall signal only, not a durability knob: every sync still
 	// happens. Default: "1s"; it must be greater than zero and at most
 	// one minute.
-	SlowSyncThreshold string `yaml:"slow_sync_threshold"`
+	SlowSyncThreshold string `yaml:"slow_sync_threshold" scope:"node" apply:"restart"`
 }
 
 // DefaultSlowSyncThreshold is observability.slow_sync_threshold's default:

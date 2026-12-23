@@ -34,17 +34,17 @@ import (
 type ClientRateLimitConfig struct {
 	// RatePerSecond is the sustained number of requests one client address
 	// may make per second.
-	RatePerSecond float64 `yaml:"rate_per_second"`
+	RatePerSecond float64 `yaml:"rate_per_second" scope:"node" apply:"restart"`
 
 	// Burst is the number of requests one client address may make at once.
-	Burst int `yaml:"burst"`
+	Burst int `yaml:"burst" scope:"node" apply:"restart"`
 
 	// TrustedProxies lists the proxies whose connections may name the
 	// client they forward for, each with the one header field it appends
 	// to. A request from any other peer is keyed by that peer's own
 	// address whatever its headers say. Empty, the default, means no header
 	// is ever read.
-	TrustedProxies []TrustedProxyConfig `yaml:"trusted_proxies"`
+	TrustedProxies []TrustedProxyConfig `yaml:"trusted_proxies" scope:"node" apply:"restart"`
 }
 
 // TrustedProxyConfig is one transport.client_rate_limit.trusted_proxies
