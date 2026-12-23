@@ -68,8 +68,8 @@ expect() {
 	printf '%s\n' "$@" >want
 	if [ "$rc" -ne "$want_rc" ]; then
 		bad "$label" "exited $rc, want $want_rc"
-	elif ! diff -u want out >diff; then
-		cat diff >>out
+	elif ! diff -u want out >delta.txt; then
+		cat delta.txt >>out
 		bad "$label" "output differs (diff -u want got)"
 	else
 		ok "$label"
