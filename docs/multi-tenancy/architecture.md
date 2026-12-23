@@ -1135,8 +1135,9 @@ What the **tenant registry entry** holds:
 - plan (quotas and entitlements);
 - platform usage counters (databases, Raft groups, replicas, storage bytes,
   backups);
-- the tenant's trusted domains: each a normalized name, its kind and the
-  tenant id, and nothing else (see [Trusted domains](#trusted-domains));
+- the tenant's trusted domains: each a normalized name, the tenant id and
+  whether it is suspended, and nothing else (see
+  [Trusted domains](#trusted-domains));
 - for a self-managed tenant not yet initialized only, the **pending first
   admin**: the username and the SPKI thumbprint from the creation CSR. It is
   deleted by initialization (see
@@ -1340,15 +1341,26 @@ any number, and a name belongs to at most one tenant.
 
 | Field | Holds |
 |---|---|
-| name | The normalized DNS name |
-| kind | `domain` (the name and everything under it) or `host` (that name only) |
+| name | The DNS name: lower case, in its ASCII form, no trailing dot. A wildcard is refused. |
 | tenant | The holder's id |
+| suspended | Whether the entry is suspended |
+
+An entry covers its name and every name under it. Nobody designates a name as
+host or subdomain: a tenant may use every name at or under a trusted domain it
+holds. A name under one is registered on its own only for different settings,
+a different DNS provider or a different tenant.
+
+A top-level domain is never a trusted domain, for anyone, the system Admin
+included, in every claim mode and with any proof. A top-level domain is a name
+of one domain component (`com`, `internal`) or a registry suffix (`co.uk`).
+Only the registry part of the public suffix list is refused, so `github.io` is
+a domain its owner can prove and hold.
 
 - **Where it is held.** With the tenant's registry entry, on every node,
   readable before the tenant's barrier opens: sign-in and the relay resolve a
   name to its tenant before anything of the tenant is unsealed. How an entry
-  was established (`admin` or `proof`) and its evidence are kept in the
-  tenant's own store.
+  was established (`admin`, `proof` or `grant`) and its evidence are kept in
+  the tenant's own store.
 - **No default.** No entry is marked or implied as a tenant's default. A
   request that needs a domain and names none is refused with a typed error
   that names the missing field, also for a tenant with exactly one entry.
@@ -1362,12 +1374,50 @@ any number, and a name belongs to at most one tenant.
 
 | Setting | Values | Meaning |
 |---|---|---|
-| `tenant.trusted_domains.claim` | `system-admin` (default), `tenant-admin`, `proof` | Who registers a name: the system Admin; the tenant's Admin, first come; or whoever proves control of the name. The system Admin sets and removes any name in every mode. |
+| `tenant.trusted_domains.claim` | `system-admin` (default), `tenant-admin`, `proof` | Who registers a name: the system Admin; the tenant's Admin, first come; or whoever proves control of the name. What the system Admin may do in every mode is under [The system Admin](#the-system-admin). |
 | `tenant.trusted_domains.on_tenant_delete` | `release` (default), `reserve` | Whether a deleted tenant's names are free, or stay held until the system Admin removes them. |
 | `tenant.trusted_domains.registry_lookup` | `off` (default), `on` | Whether the registry's answer is recorded with a transfer. It never decides one. |
 | `tenant.trusted_domains.recheck` | `off` (default), `suspend`, `release` | Whether an entry held by proof is checked again, and what a lost proof does. Set by the system Admin. |
 | `tenant.trusted_domains.recheck_interval` | a duration, default one day | How often an entry is checked. |
 | `tenant.trusted_domains.recheck_grace` | a duration, default seven days | How long validated negative answers must run before `suspend` or `release` acts. |
+
+A name another tenant holds, and a name under or above one:
+
+| Registering | With nothing | With the holder's grant | With a valid proof |
+|---|---|---|---|
+| A top-level domain | Refused | n/a | Refused |
+| The same name another tenant holds | Refused | n/a | Moves to the prover at once |
+| A name under another tenant's trusted domain | Refused | Allowed | Allowed; the longer name wins |
+| A name above another tenant's trusted domain | Refused | n/a | Allowed; the other tenant keeps its longer name while its own proof holds |
+
+#### Delegation
+
+The Admin of the tenant holding a trusted domain grants one name under it to
+one named tenant, and that tenant's Admin registers it. Neither does it alone,
+and both steps are audited in both tenants.
+
+- From then on sign-in and the one rule answer for the delegated tenant at and
+  under the name and refuse the granting tenant there.
+- The granting tenant may revoke. Revocation, or the granting tenant's own
+  name leaving it, removes the delegated name from the other tenant as any
+  name leaves, and transfers nothing.
+- A grant says whether the name may be delegated further. The default is no.
+- The mechanism is the same in every claim mode: in `proof` mode the DS record
+  of the name's zone in the parent zone is the proof, and in the other two the
+  grant is the authority.
+
+#### The system Admin
+
+The system Admin's reach is the system administrator's reach over tenants;
+trusted domains add no switch of their own.
+
+| The system Admin | When |
+|---|---|
+| Suspends and resumes an entry. A suspended entry routes no sign-in, fails the one rule and loses nothing. | Always |
+| Sets a name nobody holds, in `system-admin` mode or where the name's zone is unsigned and cannot be proven | Always |
+| Removes a name on tenant deletion, as `on_tenant_delete` says | Always |
+| Removes a name a tenant holds. Moving a name between tenants is this, then a set. | Only with the wider reach switched on, shown in the attestation manifest and audited in both tenants |
+| Grants a name under a tenant's domain | Never |
 
 #### Proof
 
@@ -1405,12 +1455,13 @@ for nothing and is reported.
 
 #### When an entry leaves a tenant
 
-By transfer, by unregistering, by `recheck: release`, or by tenant deletion
-under `release`.
+By transfer, by unregistering, by revocation of its grant, by the end of the
+name it was granted from, by removal by the system Admin, by
+`recheck: release`, or by tenant deletion under `release`.
 
 | What | Action |
 |---|---|
-| The entry, the claim and its evidence | Deleted |
+| The entry, the claim, its evidence and the grants made under the name | Deleted |
 | Pending invitations for addresses at the domain | Revoked |
 | The tenant's users | Kept |
 | A kept user's email address at the domain | Marked unverified |
@@ -1418,6 +1469,8 @@ under `release`.
 A watch over the entries replays from a revision and reports added, removed,
 suspended and restored. A layer above removes what it owns for a removed
 name, and a layer that was down catches up from the revision it last saw.
+The catching up is one helper in `sdk/go` that every layer above puts its
+handlers on.
 
 ### Connecting through a node outside the serving set — layer-4 passthrough
 

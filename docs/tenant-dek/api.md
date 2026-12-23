@@ -41,6 +41,20 @@ tenant. Anything else is 403 / `PermissionDenied`, from the system tenant too.
 In process, bind the tenant with `sdk.ContextWithTenant`; an unbound context
 acts on the system tenant.
 
+## Key name
+
+Status, Rotate, Encrypt and Decrypt carry an optional `key_name` (REST status
+takes it as a query parameter, `GET /v1/dek/status?key_name=payments`; MCP
+takes it as an optional argument). Empty means the tenant's default keyring,
+exactly as before. Any other name acts on that named key of the caller's
+tenant, created with Create named key. Permissions do not change with the
+name. A named key's ciphertext does not decrypt under the default keyring or
+another name, and the reverse (400 / `INVALID_ARGUMENT`). Retire and Rewrap act
+on the default keyring only.
+
+The Go SDK request types carry `KeyName`. The embedded transport passes it;
+the remote SDK transports gain it with the rest of the named-key lifecycle.
+
 ## Schemas
 
 Byte fields are base64 (RFC 4648) in JSON and raw `bytes` in protobuf.
@@ -73,7 +87,9 @@ Rewrap:
 ```
 
 Rotate (`{"tenant_id": ""}`), Retire (`{"version": 1}`) and Status all answer
-the status shape:
+the status shape. For a named key it also carries `key_name`, and
+`disabled_at` / `destroyed_at` once the key is disabled or destroyed. The
+default keyring's status never carries those three fields:
 
 ```json
 {"tenant_id": "acme", "algorithm": "AES-256-GCM", "current_version": 2,
@@ -104,7 +120,8 @@ unset). Neither message has a field that can carry a key.
 
 `current_version` 0 with an empty `versions` list means the tenant has no
 keyring yet. In protobuf, times are `created_at_unix` / `retired_at_unix`
-seconds; `retired_at_unix` is 0 for a live version. `provider_id` and
+seconds, and the status response's `disabled_at_unix` / `destroyed_at_unix`
+are 0 when unset; `retired_at_unix` is 0 for a live version. `provider_id` and
 `key_ref` name the key-wrap KEK that wrapped each version's key, for
 audit — never the key itself; both are empty for a retired version (its
 wrapped key, provider ID and key reference are destroyed on retirement).
