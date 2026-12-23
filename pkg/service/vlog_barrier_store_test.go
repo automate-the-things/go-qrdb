@@ -734,9 +734,9 @@ func TestLogService_ReadsABarrierTenantsAuditInstanceWhereItsLoggerWrites(t *tes
 
 // TestLogService_SealedBarrierTenantRefusesItsAuditTrail: a barrier tenant's
 // audit trail is in its home, under its barrier, so while the barrier is
-// sealed an append and a read are refused with tenant.ErrTenantSealed, as the
-// tenant's own logs are, and nothing reaches the system shard; once unsealed
-// the trail is served again.
+// sealed a read is refused with tenant.ErrTenantSealed, as the tenant's own
+// logs are, and an event is recorded on the system shard, once, rather than in
+// the trail; once unsealed the trail is served again.
 func TestLogService_SealedBarrierTenantRefusesItsAuditTrail(t *testing.T) {
 	system, systemCalls := untouchedSystemShard()
 	lookup := &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{
@@ -755,9 +755,12 @@ func TestLogService_SealedBarrierTenantRefusesItsAuditTrail(t *testing.T) {
 		t.Fatalf("NewLogService: %v", err)
 	}
 	ref := LogRef{Database: vlog.AuditDatabase, Log: vlog.AuditLog}
+	if *systemCalls != 0 {
+		t.Fatalf("the system shard saw %d calls while vault was unsealed, want none", *systemCalls)
+	}
 	groups.sealed["vault"] = true
-	if err := logger.Emit(ctx, fixedAuditEvent("vault")); !errors.Is(err, tenant.ErrTenantSealed) {
-		t.Fatalf("Emit while sealed = %v, want tenant.ErrTenantSealed", err)
+	if err := logger.Emit(ctx, fixedAuditEvent("vault")); err != nil {
+		t.Fatalf("Emit while sealed = %v, want the event on the system shard", err)
 	}
 	if _, err := svc.Head(ctx, &HeadRequest{LogRef: ref}); !errors.Is(err, tenant.ErrTenantSealed) {
 		t.Fatalf("Head(audit) while sealed = %v, want tenant.ErrTenantSealed", err)
@@ -767,8 +770,8 @@ func TestLogService_SealedBarrierTenantRefusesItsAuditTrail(t *testing.T) {
 		t.Fatalf("Head(audit) = %+v, %v; want the 1 audited event", head, err)
 	}
 	groups.sealed["vault"] = true
-	if *systemCalls != 0 {
-		t.Fatalf("the system shard saw %d calls, want none", *systemCalls)
+	if *systemCalls != 1 {
+		t.Fatalf("the system shard saw %d calls, want the one sealed event", *systemCalls)
 	}
 	own := LogRef{Database: "orders", Log: "ledger"}
 	if _, err := svc.Head(ctx, &HeadRequest{LogRef: own}); !errors.Is(err, tenant.ErrTenantSealed) {

@@ -1021,8 +1021,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// (system/audit) through the replicated audit logger's own resolver, so
 	// the trail is written and read in one store. A barrier tenant's is its
 	// home (auditGroups: its home group, or its standalone home), under its
-	// barrier: a sealed tenant barrier refuses its audit appends and reads as
-	// it refuses its other writes. The system tenant's and prefix tenants'
+	// barrier: while that is sealed the chain cannot be read, and an event
+	// about the tenant is recorded on the system tenant's chain
+	// (service.ReplicatedLogger.Emit). The system tenant's and prefix tenants'
 	// are on the system shard, and a tenant with no metadata has none.
 	n.logGroups = &logGroups{host: infra.Host}
 	logResolver := service.NewSystemShardLogResolver(infra.Host, shard.ShardKV, &nodeAuditIsolationLookup{node: n}, n.logGroups)

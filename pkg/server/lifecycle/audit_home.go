@@ -99,6 +99,11 @@ func (h *localAuditHost) lease() (service.Host, func(), error) {
 		if errors.Is(err, seal.ErrSealed) {
 			return nil, nil, tenant.ErrTenantSealed
 		}
+		if errors.Is(err, ErrLocalHomeClosing) {
+			// A seal closes the home before the barrier reports sealed, and
+			// the home answers no one from then on.
+			return nil, nil, &tenant.TenantHomeUnavailableError{TenantID: h.tenantID, Err: err}
+		}
 		return nil, nil, err
 	}
 	return home.host, func() {

@@ -43,7 +43,8 @@ type AuditIsolationLookup interface {
 // audit chain. The system tenant's platform events go to one fixed (Host,
 // shardID), the system shard; a barrier tenant's chain goes to the tenant's
 // own home store, under the tenant's key, and a sealed tenant barrier refuses
-// it with the error its other reads return. A logical-prefix tenant has no
+// it with the error its other reads return (ReplicatedLogger.Emit then records
+// the event on the system tenant's chain). A logical-prefix tenant has no
 // home store, so its chain is on the system shard with its other records. A
 // tenant id with no metadata is refused with tenant.ErrTenantNotFound: the
 // system shard never takes a chain for a tenant that does not exist. The
