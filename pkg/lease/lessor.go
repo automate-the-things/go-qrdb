@@ -809,13 +809,6 @@ func (lr *Lessor) Restore(r storage.Reader) error {
 	return nil
 }
 
-// Resync rebuilds the lessor from the lease table r holds, as Restore does,
-// after an apply that did not commit: the leases it staged changes for in
-// memory go back to what storage holds. A lease whose stored record (its
-// TTL, checkpoint and renewal index) still matches its in-memory one keeps
-// its expiry and its pending checkpoint token, so rolling back an unrelated
-// failed batch neither extends a lease's deadline nor forgets a checkpoint
-// the leader still waits on; a lease the failed batch renewed (KeepAlive
 // BeginBatch marks the start of an apply batch whose changes may not
 // commit: the deadlines KeepAlive extends from here on are recorded, as they
 // were before the batch, for Resync to put back if it fails. A batch that
