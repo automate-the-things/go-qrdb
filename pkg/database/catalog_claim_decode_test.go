@@ -22,7 +22,7 @@ func TestScanRootClaims_RejectsUndecodableClaims(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			cat, system := newTestCatalog(t, &isolatedHomes{homes: map[string]kvstore.KVStore{"iso": kvstoretest.NewGuardedMemoryStore()}})
-			key := rootClaimKey("iso", "db-1", "db")
+			key := rootClaimKey("iso", "db-1")
 			if err := system.Put(ctx, key, raw); err != nil {
 				t.Fatalf("Put claim: %v", err)
 			}

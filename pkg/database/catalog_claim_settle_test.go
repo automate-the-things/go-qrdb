@@ -46,7 +46,7 @@ func settleTestCatalog(t *testing.T) (*KVCatalog, DatabaseMeta) {
 // when there is none.
 func readClaim(t *testing.T, cat *KVCatalog, meta DatabaseMeta) rootClaimRecord {
 	t.Helper()
-	key := rootClaimKey(meta.TenantID, meta.Incarnation, meta.Name)
+	key := rootClaimKey(meta.TenantID, meta.Incarnation)
 	data, err := cat.system.Get(context.Background(), key)
 	if err != nil || data == nil {
 		t.Fatalf("Get(%s) = %q, %v; want the claim", key, data, err)
@@ -78,7 +78,7 @@ func TestSettleClaim_CommitsAPendingClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rootClaim: %v", err)
 	}
-	key := rootClaimKey(meta.TenantID, meta.Incarnation, meta.Name)
+	key := rootClaimKey(meta.TenantID, meta.Incarnation)
 	if err := cat.system.Put(ctx, key, pending); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -95,7 +95,7 @@ func TestSettleClaim_CommitsAPendingClaim(t *testing.T) {
 func TestSettleClaim_RefusesAnUndecodableClaim(t *testing.T) {
 	cat, meta := settleTestCatalog(t)
 	ctx := context.Background()
-	key := rootClaimKey(meta.TenantID, meta.Incarnation, meta.Name)
+	key := rootClaimKey(meta.TenantID, meta.Incarnation)
 	garbage := []byte("{not a claim")
 	if err := cat.system.Put(ctx, key, garbage); err != nil {
 		t.Fatalf("Put: %v", err)
@@ -123,7 +123,7 @@ func TestMoveClaim_WithoutAClaimTakesTheOldPlacementAsPrevious(t *testing.T) {
 	if err != nil {
 		t.Fatalf("moveClaim = %v, want nil", err)
 	}
-	if want := rootClaimKey(after.TenantID, after.Incarnation, after.Name); key != want {
+	if want := rootClaimKey(after.TenantID, after.Incarnation); key != want {
 		t.Fatalf("moveClaim key = %q, want %q", key, want)
 	}
 	old, err := decodeRootClaim(key, previous)
@@ -146,7 +146,7 @@ func TestMoveClaim_SamePlacementWritesNothing(t *testing.T) {
 	if err != nil || key != "" || previous != nil {
 		t.Fatalf("moveClaim(same) = %q, %q, %v; want nothing", key, previous, err)
 	}
-	k := rootClaimKey(before.TenantID, before.Incarnation, before.Name)
+	k := rootClaimKey(before.TenantID, before.Incarnation)
 	if got, gerr := cat.system.Get(context.Background(), k); gerr != nil || got != nil {
 		t.Fatalf("a no-op move wrote a claim: %q, %v", got, gerr)
 	}

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -169,23 +171,37 @@ func (e *batchOutcomeUnknownError) Unwrap() error { return e.Err }
 
 // RootClaimKeyPrefix is the system-store key prefix of the root claims of
 // databases whose records live in an isolated tenant's home store. A claim
-// holds only a record's placement (tenant, name, incarnation, backend,
-// protocol, mode, data_dir), never its connection, SQL or barrier
-// settings, so the store roots a database owns stay readable while its
-// tenant's home is sealed: a root-collision check never needs to unseal a
-// tenant to keep another tenant's database off its roots. A claim's key is
-// RootClaimKeyPrefix + <tenant> + "/" + <incarnation> + "/" + <name>.
+// holds only a record's placement (tenant, incarnation, backend, protocol,
+// mode, data_dir), never its connection, SQL or barrier settings, so the
+// store roots a database owns stay readable while its tenant's home is
+// sealed: a root-collision check never needs to unseal a tenant to keep
+// another tenant's database off its roots. A claim's key is
+// RootClaimKeyPrefix + <tenant> + "/" + <incarnation>. Neither the key nor
+// the record holds the database's name: the system store never names an
+// isolated tenant's database, and the incarnation finds its record in the
+// tenant's home. An explicit data_dir is claimed as it is, since the
+// collision check compares it.
 const RootClaimKeyPrefix = "__sys:dbrootclaim/"
 
 // RootClaimIndexedPrefix marks, per tenant, that the tenant's root claims
 // cover every record in its home store: ListAll writes it after it has
 // claimed every record it read there. A sealed tenant without the marker
-// (records created before claims existed, never listed since) cannot be
-// skipped and fails a root listing closed.
+// (records created before claims existed, never listed since, or a record
+// with no incarnation to claim it by) cannot be skipped and fails a root
+// listing closed.
 const RootClaimIndexedPrefix = "__sys:dbrootclaim-indexed/"
 
-func rootClaimKey(tenantID, incarnation, name string) string {
-	return RootClaimKeyPrefix + tenantid.Normalize(tenantID) + "/" + incarnation + "/" + name
+func rootClaimKey(tenantID, incarnation string) string {
+	return RootClaimKeyPrefix + tenantid.Normalize(tenantID) + "/" + incarnation
+}
+
+// rootClaimIncarnationError refuses to claim the root of a record with no
+// incarnation: a claim names its record by incarnation alone, so nothing
+// could tell whose the claim is.
+type rootClaimIncarnationError struct{ TenantID string }
+
+func (e *rootClaimIncarnationError) Error() string {
+	return fmt.Sprintf("database: root claim of tenant %q names no database incarnation", tenantid.Normalize(e.TenantID))
 }
 
 func rootClaimIndexedKey(tenantID string) string {
@@ -335,16 +351,22 @@ func fenceRecordWriter(ctx context.Context, store kvstore.KVStore, tenantID, nam
 		[]kvstore.KV{{Key: revKey, Value: next}})
 }
 
-// claimPlacement is the placement-only projection of meta a claim holds.
+// claimPlacement is the placement-only projection of meta a claim holds. It
+// carries no name (RootClaimKeyPrefix). A default data_dir ends in the
+// database's name, so the claim holds its parent: that covers the default,
+// and refuses every root the default itself would refuse.
 func claimPlacement(meta DatabaseMeta) DatabaseMeta {
+	dataDir := meta.DataDir
+	if meta.DataDirDefault && dataDir != "" {
+		dataDir = filepath.Dir(filepath.Clean(dataDir))
+	}
 	return DatabaseMeta{
 		TenantID:       meta.TenantID,
-		Name:           meta.Name,
 		Incarnation:    meta.Incarnation,
 		Backend:        meta.Backend,
 		Protocol:       meta.Protocol,
 		Mode:           meta.Mode,
-		DataDir:        meta.DataDir,
+		DataDir:        dataDir,
 		DataDirDefault: meta.DataDirDefault,
 	}
 }
@@ -573,21 +595,23 @@ func (c *KVCatalog) releaseClaim(ctx context.Context, claimKey string) error {
 }
 
 // reapStaleClaims deletes each of tenantID's root claims that no record in
-// records backs (same incarnation and name): the claim of a failed create,
+// records backs (same incarnation): the claim of a failed create,
 // or of a delete that crashed between its record delete and its claim
 // delete. records must be the tenant home's records read under the claim
 // lock, which the caller holds. A sealed tenant is never reaped: its home
 // is unreadable.
 func (c *KVCatalog) reapStaleClaims(ctx context.Context, tenantID string, store kvstore.KVStore, records []DatabaseMeta) error {
-	type claimID struct{ incarnation, name string }
-	live := make(map[claimID]DatabaseMeta, len(records))
+	live := make(map[string]DatabaseMeta, len(records))
 	for _, meta := range records {
-		live[claimID{meta.Incarnation, meta.Name}] = meta
+		live[meta.Incarnation] = meta
 	}
+	// name is the name of the record that backs a drifted claim: the claim
+	// itself holds none.
 	type staleClaim struct {
 		key   string
 		value []byte
 		claim rootClaimRecord
+		name  string
 	}
 	var stale, drifted []staleClaim
 	now := time.Now()
@@ -597,7 +621,7 @@ func (c *KVCatalog) reapStaleClaims(ctx context.Context, tenantID string, store 
 		if err != nil {
 			return err
 		}
-		if rec, ok := live[claimID{claim.Incarnation, claim.Name}]; ok {
+		if rec, ok := live[claim.Incarnation]; ok {
 			// A committed claim that names another root than its record,
 			// or a prior root too, is what an update of unknown outcome
 			// left (updateOnce): it is settled to the record's root. A
@@ -611,7 +635,7 @@ func (c *KVCatalog) reapStaleClaims(ctx context.Context, tenantID string, store 
 				return nil
 			}
 			if claim.State == claimCommitted && !claimMatches(claim, rec) {
-				drifted = append(drifted, staleClaim{key: key, value: bytes.Clone(value), claim: claim})
+				drifted = append(drifted, staleClaim{key: key, value: bytes.Clone(value), claim: claim, name: rec.Name})
 			}
 			return nil
 		}
@@ -630,20 +654,14 @@ func (c *KVCatalog) reapStaleClaims(ctx context.Context, tenantID string, store 
 	}
 	for _, s := range stale {
 		// The records snapshot may predate a record another process wrote
-		// since; re-read it before freeing its claim.
-		recordKey := CatalogKey(tenantID, s.claim.Name)
-		data, err := store.Get(ctx, recordKey)
+		// since; re-read the home before freeing its claim. The claim names
+		// no key to read, only the incarnation a record of it carries.
+		backed, err := homeHoldsIncarnation(ctx, store, tenantID, s.claim.Incarnation)
 		if err != nil {
-			return &CatalogWriteError{Key: s.key, Err: &CatalogReadError{Key: recordKey, Err: err}}
+			return &CatalogWriteError{Key: s.key, Err: err}
 		}
-		if data != nil {
-			recorded, err := decodeCatalogRecord(recordKey, data)
-			if err != nil {
-				return &CatalogWriteError{Key: s.key, Err: err}
-			}
-			if recorded.Incarnation == s.claim.Incarnation {
-				continue
-			}
+		if backed {
+			continue
 		}
 		if _, err := c.system.CompareAndDelete(ctx, s.key, s.value); err != nil {
 			return &CatalogWriteError{Key: s.key, Err: err}
@@ -651,7 +669,7 @@ func (c *KVCatalog) reapStaleClaims(ctx context.Context, tenantID string, store 
 	}
 	for _, s := range drifted {
 		// Settled against the record as it is now, not the snapshot.
-		recordKey := CatalogKey(tenantID, s.claim.Name)
+		recordKey := CatalogKey(tenantID, s.name)
 		data, err := store.Get(ctx, recordKey)
 		if err != nil {
 			return &CatalogWriteError{Key: s.key, Err: &CatalogReadError{Key: recordKey, Err: err}}
@@ -674,7 +692,7 @@ func (c *KVCatalog) reapStaleClaims(ctx context.Context, tenantID string, store 
 		// no later fence or update can undo; the reservation is
 		// narrowed only when the fence holds (D3, docs/plans/923.md).
 		if s.claim.Prior != nil {
-			fenced, err := fenceRecordWriter(ctx, store, tenantID, s.claim.Name, recordKey, data)
+			fenced, err := fenceRecordWriter(ctx, store, tenantID, s.name, recordKey, data)
 			if err != nil {
 				return &CatalogWriteError{Key: recordKey, Err: err}
 			}
@@ -691,6 +709,16 @@ func (c *KVCatalog) reapStaleClaims(ctx context.Context, tenantID string, store 
 		}
 	}
 	return nil
+}
+
+// homeHoldsIncarnation reports whether a record of incarnation is in store,
+// tenantID's home, now.
+func homeHoldsIncarnation(ctx context.Context, store kvstore.KVStore, tenantID, incarnation string) (bool, error) {
+	records, err := scanCatalog(ctx, store, CatalogKeyPrefix+tenantid.Normalize(tenantID)+"/")
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(records, func(meta DatabaseMeta) bool { return meta.Incarnation == incarnation }), nil
 }
 
 // reapTenantHome reads tenantID's records from its home store under the
@@ -786,7 +814,7 @@ func (c *KVCatalog) ReleaseCreateClaim(ctx context.Context, meta DatabaseMeta) e
 			return nil
 		}
 	}
-	return c.releaseClaim(ctx, rootClaimKey(meta.TenantID, meta.Incarnation, meta.Name))
+	return c.releaseClaim(ctx, rootClaimKey(meta.TenantID, meta.Incarnation))
 }
 
 func (c *KVCatalog) storeFor(ctx context.Context, tenantID string) (kvstore.AtomicKVStore, bool, error) {
@@ -838,6 +866,9 @@ func (c *KVCatalog) Create(ctx context.Context, meta DatabaseMeta) error {
 	claimKey := ""
 	var claimValue []byte
 	if inHome {
+		if meta.Incarnation == "" {
+			return &CatalogWriteError{Key: key, Err: &rootClaimIncarnationError{TenantID: meta.TenantID}}
+		}
 		// The home is readable now: claim the records it already holds
 		// (once per tenant), so the tenant is indexed when it seals.
 		existing := func() ([]DatabaseMeta, error) {
@@ -854,7 +885,7 @@ func (c *KVCatalog) Create(ctx context.Context, meta DatabaseMeta) error {
 		// pending claim with no record until pendingClaimReapAge passes.
 		unlock := c.lockClaims(meta.TenantID)
 		defer unlock()
-		claimKey = rootClaimKey(meta.TenantID, meta.Incarnation, meta.Name)
+		claimKey = rootClaimKey(meta.TenantID, meta.Incarnation)
 		if err := c.system.Put(ctx, claimKey, pending); err != nil {
 			return &CatalogWriteError{Key: claimKey, Err: err}
 		}
@@ -1059,8 +1090,14 @@ func (c *KVCatalog) updateOnce(ctx context.Context, store kvstore.AtomicKVStore,
 // write that left them as they were does not stop the paused swap, which
 // would commit a root the claim no longer reserves (D3, docs/plans/923.md).
 // There the claim keeps both roots, as a reap leaves it (fenceRecordWriter).
+//
+// A record with no incarnation has no claim to settle: its tenant is never
+// marked indexed (indexRootClaims).
 func (c *KVCatalog) settleClaim(ctx context.Context, meta DatabaseMeta, fenced bool) error {
-	claimKey := rootClaimKey(meta.TenantID, meta.Incarnation, meta.Name)
+	if meta.Incarnation == "" {
+		return nil
+	}
+	claimKey := rootClaimKey(meta.TenantID, meta.Incarnation)
 	current, err := c.system.Get(ctx, claimKey)
 	if err != nil {
 		return &CatalogWriteError{Key: claimKey, Err: &CatalogReadError{Key: claimKey, Err: err}}
@@ -1095,20 +1132,34 @@ func (c *KVCatalog) settleClaim(ctx context.Context, meta DatabaseMeta, fenced b
 
 // moveClaim rewrites the committed root claim of before to name after's
 // root when an update changes a claimed field. It returns the claim's key
-// and its earlier value, or an empty key when nothing changed.
+// and its earlier value, or an empty key when nothing changed. The root of a
+// record with no incarnation moves unclaimed while its tenant is not marked
+// indexed, since a root listing then never serves the tenant from its claims
+// (ListRoots); under a marker the move is refused.
 func (c *KVCatalog) moveClaim(ctx context.Context, before, after DatabaseMeta, fenced bool) (string, []byte, error) {
 	was, err := rootClaim(before, claimCommitted, time.Time{})
 	if err != nil {
-		return "", nil, &CatalogWriteError{Key: rootClaimKey(before.TenantID, before.Incarnation, before.Name), Err: err}
+		return "", nil, &CatalogWriteError{Key: rootClaimKey(before.TenantID, before.Incarnation), Err: err}
 	}
 	now, err := rootClaim(after, claimCommitted, time.Time{})
 	if err != nil {
-		return "", nil, &CatalogWriteError{Key: rootClaimKey(after.TenantID, after.Incarnation, after.Name), Err: err}
+		return "", nil, &CatalogWriteError{Key: rootClaimKey(after.TenantID, after.Incarnation), Err: err}
 	}
 	if bytes.Equal(was, now) {
 		return "", nil, nil
 	}
-	claimKey := rootClaimKey(after.TenantID, after.Incarnation, after.Name)
+	if after.Incarnation == "" {
+		marker := rootClaimIndexedKey(after.TenantID)
+		indexed, err := c.system.Exists(ctx, marker)
+		if err != nil {
+			return "", nil, &CatalogReadError{Key: marker, Err: err}
+		}
+		if indexed {
+			return "", nil, &CatalogWriteError{Key: marker, Err: &rootClaimIncarnationError{TenantID: after.TenantID}}
+		}
+		return "", nil, nil
+	}
+	claimKey := rootClaimKey(after.TenantID, after.Incarnation)
 	if !fenced {
 		// The claim is changed only by a write its record's store fences
 		// by revision (swapRecord): every writer of a record whose root
@@ -1193,7 +1244,7 @@ func (c *KVCatalog) Delete(ctx context.Context, tenantID, name, incarnation, dro
 			}
 			// The record is gone: release its root claim. A crash before
 			// this leaves a claim the next reap of this tenant frees.
-			claimKey := rootClaimKey(tenantID, incarnation, name)
+			claimKey := rootClaimKey(tenantID, incarnation)
 			if err := c.system.Delete(ctx, claimKey); err != nil {
 				return &CatalogWriteError{Key: claimKey, Err: err}
 			}
@@ -1341,7 +1392,11 @@ func (c *KVCatalog) listAll(ctx context.Context) ([]DatabaseMeta, []SkippedTenan
 // home holds (records reads them) and marks the tenant indexed, unless it is
 // already. It only adds claims: a claim
 // without a record is a create in flight or a delete a crash interrupted,
-// and over-reserves a root rather than freeing one a record still holds.
+// and over-reserves a root rather than freeing one a record still holds. A
+// record with no incarnation (written before incarnations existed) cannot be
+// claimed, and leaves the tenant unmarked: its databases are still listed,
+// updated and dropped, and once it seals ListRoots fails closed rather than
+// miss that record's root.
 func (c *KVCatalog) indexRootClaims(ctx context.Context, tenantID string, records func() ([]DatabaseMeta, error)) error {
 	marker := rootClaimIndexedKey(tenantID)
 	indexed, err := c.system.Exists(ctx, marker)
@@ -1356,15 +1411,23 @@ func (c *KVCatalog) indexRootClaims(ctx context.Context, tenantID string, record
 	if err != nil {
 		return err
 	}
+	unclaimed := false
 	for _, meta := range metas {
+		if meta.Incarnation == "" {
+			unclaimed = true
+			continue
+		}
 		claim, err := rootClaim(meta, claimCommitted, time.Now())
 		if err != nil {
 			return &CatalogWriteError{Key: CatalogKey(meta.TenantID, meta.Name), Err: err}
 		}
-		key := rootClaimKey(meta.TenantID, meta.Incarnation, meta.Name)
+		key := rootClaimKey(meta.TenantID, meta.Incarnation)
 		if _, err := c.system.PutIfAbsent(ctx, key, claim); err != nil {
 			return &CatalogWriteError{Key: key, Err: err}
 		}
+	}
+	if unclaimed {
+		return nil
 	}
 	if err := c.system.Put(ctx, marker, []byte("1")); err != nil {
 		return &CatalogWriteError{Key: marker, Err: err}

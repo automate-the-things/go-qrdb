@@ -646,8 +646,8 @@ func TestManager_RootsCheckUnopenedRecords(t *testing.T) {
 		appRoot := recordUnopened(t, m, f, "acme", "app")
 		_, err := m.Create(DatabaseConfig{Name: "evil", Backend: BackendMemory, DataDir: filepath.Join(dir, "tenants", "acme")})
 		var conflict *DataDirConflictError
-		if !errors.As(err, &conflict) || conflict.With != "app" {
-			t.Fatalf("Create evil: err = %v, want *DataDirConflictError with app", err)
+		if !errors.As(err, &conflict) || conflict.With != "tenant acme" {
+			t.Fatalf("Create evil: err = %v, want *DataDirConflictError with tenant acme", err)
 		}
 		if _, err := m.Get("evil"); err == nil {
 			t.Fatal("the refused database is registered")
@@ -666,8 +666,8 @@ func TestManager_RootsCheckUnopenedRecords(t *testing.T) {
 		err := m.Drop(context.Background(), "b")
 		var dropErr *DropError
 		var conflict *DataDirConflictError
-		if !errors.As(err, &dropErr) || !errors.As(err, &conflict) || conflict.With != "app" {
-			t.Fatalf("Drop b: err = %v, want a *DropError with a *DataDirConflictError with app", err)
+		if !errors.As(err, &dropErr) || !errors.As(err, &conflict) || conflict.With != "tenant acme" {
+			t.Fatalf("Drop b: err = %v, want a *DropError with a *DataDirConflictError with tenant acme", err)
 		}
 		if _, err := os.Stat(appRoot); err != nil {
 			t.Fatalf("app's root after the refused drop: %v", err)
@@ -687,8 +687,8 @@ func TestManager_RootsCheckUnopenedRecords(t *testing.T) {
 
 		_, err := m.Create(DatabaseConfig{Name: "c", Backend: BackendMemory, DataDir: filepath.Join(dir, "elsewhere")})
 		var unresolved *RecordRootUnresolvedError
-		if !errors.As(err, &unresolved) || unresolved.With != "app" || unresolved.TenantID != "acme" {
-			t.Fatalf("Create c: err = %v, want *RecordRootUnresolvedError with acme/app", err)
+		if !errors.As(err, &unresolved) || unresolved.With != "tenant acme" || unresolved.TenantID != "acme" {
+			t.Fatalf("Create c: err = %v, want *RecordRootUnresolvedError with tenant acme", err)
 		}
 		if _, err := m.Get("c"); err == nil {
 			t.Fatal("the refused database is registered")
@@ -739,7 +739,7 @@ func (h *isolatedHomes) TenantIDs(context.Context) ([]string, error) {
 // does not read: the root check reads every tenant's records, and refuses
 // any root under another tenant's tenants/<id>/ subtree, so neither a
 // create nor a drop of a system database reaches an unopened isolated
-// tenant's root.
+// tenant's root. The refusal names the other tenant, never its database.
 func TestManager_RootsCheckIsolatedTenantRecords(t *testing.T) {
 	newIsolated := func(t *testing.T) (*Manager, *rootedFactory, string, string) {
 		t.Helper()
@@ -753,7 +753,7 @@ func TestManager_RootsCheckIsolatedTenantRecords(t *testing.T) {
 		if err := os.MkdirAll(isoRoot, 0o700); err != nil {
 			t.Fatalf("MkdirAll: %v", err)
 		}
-		if err := cat.Create(context.Background(), DatabaseMeta{TenantID: "iso", Name: "app", Backend: BackendMemory, DataDir: isoRoot}); err != nil {
+		if err := cat.Create(context.Background(), DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: isoRoot}); err != nil {
 			t.Fatalf("record iso/app: %v", err)
 		}
 		if metas, err := cat.List(context.Background()); err != nil || len(metas) != 0 {
@@ -766,8 +766,8 @@ func TestManager_RootsCheckIsolatedTenantRecords(t *testing.T) {
 		m, _, dir, isoRoot := newIsolated(t)
 		_, err := m.Create(DatabaseConfig{Name: "evil", Backend: BackendMemory, DataDir: filepath.Join(dir, "iso-root")})
 		var conflict *DataDirConflictError
-		if !errors.As(err, &conflict) || conflict.With != "app" {
-			t.Fatalf("Create evil: err = %v, want *DataDirConflictError with app", err)
+		if !errors.As(err, &conflict) || conflict.With != "tenant iso" {
+			t.Fatalf("Create evil: err = %v, want *DataDirConflictError with tenant iso", err)
 		}
 		if _, err := m.Get("evil"); err == nil {
 			t.Fatal("the refused database is registered")
@@ -784,8 +784,8 @@ func TestManager_RootsCheckIsolatedTenantRecords(t *testing.T) {
 		*f.roots["b"] = filepath.Join(dir, "iso-root")
 		err := m.Drop(context.Background(), "b")
 		var conflict *DataDirConflictError
-		if !errors.As(err, &conflict) || conflict.With != "app" {
-			t.Fatalf("Drop b: err = %v, want a *DataDirConflictError with app", err)
+		if !errors.As(err, &conflict) || conflict.With != "tenant iso" {
+			t.Fatalf("Drop b: err = %v, want a *DataDirConflictError with tenant iso", err)
 		}
 		if _, err := os.Stat(isoRoot); err != nil {
 			t.Fatalf("iso/app's root after the refused drop: %v", err)
@@ -865,8 +865,8 @@ func TestManager_SealedTenantNeitherBlocksNorEscapesRoots(t *testing.T) {
 		}
 		_, err := m.Create(DatabaseConfig{Name: "evil", Backend: BackendMemory, DataDir: filepath.Join(dir, "iso-root")})
 		var conflict *DataDirConflictError
-		if !errors.As(err, &conflict) || conflict.With != "app" {
-			t.Fatalf("Create evil over the sealed tenant's root: err = %v, want *DataDirConflictError with app", err)
+		if !errors.As(err, &conflict) || conflict.With != "tenant iso" {
+			t.Fatalf("Create evil over the sealed tenant's root: err = %v, want *DataDirConflictError with tenant iso", err)
 		}
 	})
 
@@ -924,8 +924,8 @@ func TestManager_SealedTenantNeitherBlocksNorEscapesRoots(t *testing.T) {
 		}
 		_, err = m.Create(DatabaseConfig{Name: "evil", Backend: BackendMemory, DataDir: filepath.Join(dir, "iso-root")})
 		var conflict *DataDirConflictError
-		if !errors.As(err, &conflict) || conflict.With != "app" {
-			t.Fatalf("Create evil over the indexed sealed root: err = %v, want *DataDirConflictError with app", err)
+		if !errors.As(err, &conflict) || conflict.With != "tenant iso" {
+			t.Fatalf("Create evil over the indexed sealed root: err = %v, want *DataDirConflictError with tenant iso", err)
 		}
 	})
 
@@ -951,6 +951,7 @@ func TestManager_SealedTenantNeitherBlocksNorEscapesRoots(t *testing.T) {
 func TestManager_RootFreedAfterAFailedMaterializedCreate(t *testing.T) {
 	ctx := context.Background()
 	m, _, dir := newRootedManager(t)
+	m.SetKeyspaceReclaimer(&spyReclaimer{})
 	boom := errors.New("home write failed")
 	home := &recordFailingStore{MemoryKVStore: kvstore.NewMemoryKVStore(), fail: boom}
 	homes := &sealableHomes{

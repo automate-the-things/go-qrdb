@@ -22,7 +22,7 @@ func TestManager_CreateClaimCommitFailureLeavesNoRecord(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}
-	mgr := NewManager(nil, t.TempDir())
+	mgr := NewManager(nil, t.TempDir(), WithKeyspaceReclaimer(&spyReclaimer{}))
 	mgr.SetCatalog(cat)
 	t.Cleanup(func() { _ = mgr.Close() })
 	ctx := tenantContext("iso")
