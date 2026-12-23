@@ -311,7 +311,6 @@ func TestRangePage_SingleKeyAppliesThePageBounds(t *testing.T) {
 	}
 }
 
-
 // TestRangePage_CompactionKeepsTheEntrysOwnMetadata: a compaction keeps the
 // metadata of the entry live at its floor, so a read above the floor answers
 // that entry with its own create revision, version and lease -- not ones
