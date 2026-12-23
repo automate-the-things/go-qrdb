@@ -4404,6 +4404,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsListCross	const github.com
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsListDeleted	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:list_deleted"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsReadCross	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:read:cross"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsReconcileDeleted	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:reconcile_deleted"
+github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsSetEnrollmentCross	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:set_enrollment:cross"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsSetEntitlements	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:set_entitlements"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsSetIsolation	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:set_isolation"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsSetQuotas	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:set_quotas"
