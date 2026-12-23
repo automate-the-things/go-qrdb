@@ -1,6 +1,6 @@
 # Multi-Tenant Barriers
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 <!--
@@ -44,13 +44,11 @@ Per-tenant `shamir` is fully supported and follows the **share-holder model** of
 4. **Unseal.** M holders each submit to `POST /v1/tenants/{id}/barrier/quorum/submit` with `op: unseal`, after a challenge from `.../quorum/begin`; each is counted once, authenticated against the tenant roster. Each tenant barrier owns its own quorum rounds, so quorum state is isolated per tenant. The single-credential `POST /v1/tenants/{id}/barrier/unseal` is for the credential strategies and refuses a Shamir barrier.
 5. **Seal.** Sealing a Shamir tenant barrier also requires a quorum: single-admin `POST /v1/tenants/{id}/barrier/seal` is refused, and M holders submit with `op: seal` instead. `none`/`passphrase` tenant barriers seal directly.
 
-`GET /v1/tenants/{id}/barrier/status` reports `shamir_threshold`/`shamir_total` for shamir barriers. The Tenants admin UI offers all three strategies (default `passphrase`). Tenant holders enrol, claim and submit quorum shares with the CLI (`qrdb tenant barrier-officer …` and `qrdb tenant barrier-quorum …`, both taking `--tenant-id`), the SDKs or the desktop application.
-
-Because a cryptographic barrier requires the volume-pool configuration above, the Tenants admin UI defaults new tenants to `prefix` isolation (which needs no pool).
+`GET /v1/tenants/{id}/barrier/status` reports `shamir_threshold`/`shamir_total` for shamir barriers. Tenant holders enrol, claim and submit quorum shares with the CLI (`qrdb tenant barrier-officer …` and `qrdb tenant barrier-quorum …`, both taking `--tenant-id`), the SDKs or the desktop application.
 
 ## Tenant barrier key management
 
-A dedicated-isolation tenant (`IsolationBarrier` or `IsolationVolume`) chooses **how its barrier's key is managed** at creation time. The choice is recorded on the tenant as `TenantInfo.BarrierAutoUnseal` and does not change the cryptography of the barrier itself — only *who holds the unseal authority*.
+A dedicated-isolation tenant (`IsolationBarrier`, `IsolationVolume` or `IsolationRaft`) chooses **how its barrier's key is managed** at creation time. The choice is recorded on the tenant as `TenantInfo.BarrierAutoUnseal` and does not change the cryptography of the barrier itself — only *who holds the unseal authority*.
 
 | Mode | `barrier_auto_unseal` | Unseal authority | Lifecycle | Use case |
 |------|-----------------------|------------------|-----------|----------|
@@ -102,7 +100,7 @@ The built-in default is `false` (deny) — a tenant must be explicitly entitled 
 
 ### Choosing the mode at tenant creation
 
-The mode is selected on the create call and cannot be changed afterward without recreating the tenant.
+The mode is selected on the create call. A system-managed tenant becomes self-managed only by enabling encryption (above); a self-managed tenant cannot become system-managed.
 
 - **REST** — `POST /v1/tenants` with the `barrier_auto_unseal` boolean. Every create names the first admin (`admin_username`) and carries exactly one of `admin_csr_pem` or `admin_cert_pem`:
 
@@ -188,8 +186,9 @@ Each `TenantBarrier` wraps its own `*StorageBarrier` over a `NamespacedBackend` 
 
 ```go
 type TenantBarrier struct {
-    tenantID string
-    barrier  *StorageBarrier // independent barrier (not shared with system)
+    tenantID    string
+    barrier     *StorageBarrier    // independent barrier (not shared with system)
+    incarnation *tenantIncarnation // the registration of the tenant this barrier serves
 }
 ```
 
@@ -198,7 +197,7 @@ type TenantBarrier struct {
 | Operation | Description |
 |-----------|-------------|
 | `InitializeTenant` | Generate root key, derive tenant DEK, unseal |
-| `UnsealTenant` | Unseal tenant barrier (supports Shamir shares) |
+| `UnsealTenant` | Unseal a credential-strategy tenant barrier; a Shamir barrier unseals through its holder quorum |
 | `SealTenant` | Seal tenant barrier, zero DEK |
 | `TenantStatus` | Report tenant seal state |
 
@@ -312,6 +311,8 @@ Per-tenant barrier ops are exposed across **all six QRDB transports**. Every tra
 | Method | Purpose |
 |--------|---------|
 | `TenantBarrierInit(ctx, *TenantBarrierInitRequest) (*TenantBarrierInitResponse, error)` | Initialize a per-tenant barrier. Share-free response: `{Threshold, TotalShares, ShareCount}` for shamir. |
+| `TenantBarrierSignedInitBegin(ctx, *TenantBarrierSignedInitBeginRequest) (*TenantBarrierSignedInitBeginResponse, error)` | Return the init statement and a single-use reference, for a first admin whose key signs away from the connection. |
+| `TenantBarrierSignedInitComplete(ctx, *TenantBarrierSignedInitCompleteRequest) (*TenantBarrierInitResponse, error)` | Redeem the statement with the detached signature and initialize the barrier. |
 | `TenantBarrierUnseal(ctx, *TenantBarrierUnsealRequest) error` | Unseal with the barrier credential (`Key`); refused for Shamir. |
 | `TenantBarrierSeal(ctx, *TenantBarrierSealRequest) error` | Seal a previously-initialized barrier (`none`/`passphrase`; Shamir seals through the holder quorum). |
 | `TenantBarrierStatus(ctx, *TenantBarrierStatusRequest) (*TenantBarrierStatusResponse, error)` | Report `Sealed`, `Initialized`, `Strategy`, `HardwareBacked`, the Shamir parameters, the cluster seal state, this node's key fingerprint and the replica nodes. |
@@ -356,10 +357,10 @@ REST and QUIC JSON encodings therefore carry it as base64.
 
 | Protocol | Server-side | Wire format | Strategy field |
 |----------|-------------|-------------|----------------|
-| **REST** | `POST /v1/tenants/{id}/barrier/{init/begin,init/complete,unseal,seal}`, `GET /v1/tenants/{id}/barrier/status`, holder routes under `/v1/tenants/{id}/barrier/officers`, `/quorum/{begin,submit}`, `/rekey/start` | JSON | `strategy` in body |
-| **gRPC** | `qrdb.v1.TenantBarrierService/{InitBegin,InitComplete,Unseal,Seal,Status,OfficerRegister,OfficerList,ShareClaimBegin,ShareClaimComplete,QuorumBegin,QuorumSubmit,RekeyStart,OfficerRevoke}` | protobuf | `strategy` field of `TenantBarrierInitRequest` |
-| **QUIC** | `tenant.BarrierInitBegin`, `tenant.BarrierInitComplete`, `tenant.BarrierUnseal`, `tenant.BarrierSeal`, `tenant.BarrierStatus`, `tenant.BarrierOfficerRegister/OfficerList/OfficerRevoke`, `tenant.BarrierShareClaimBegin/ShareClaimComplete`, `tenant.BarrierQuorumBegin/QuorumSubmit`, `tenant.BarrierRekeyStart` | JSON (init, unseal, seal, status); protobuf (holder ops) | `strategy` in JSON frame |
-| **MCP** | `qrdb_tenant_barrier_init_begin`, `..._init_complete`, `..._unseal`, `..._seal`, `..._status`, `..._officer_register/officer_list/officer_revoke`, `..._share_claim_begin/share_claim_complete`, `..._quorum_begin/quorum_submit`, `..._rekey_start` | JSON-RPC 2.0 | `strategy` tool arg |
+| **REST** | `POST /v1/tenants/{id}/barrier/{init/begin,init/complete,signed-init/begin,signed-init/complete,unseal,seal}`, `GET /v1/tenants/{id}/barrier/status`, holder routes under `/v1/tenants/{id}/barrier/officers` (`/officers/revoke` revokes), `/quorum/{begin,submit}`, `/rekey/start` | JSON | `strategy` in body |
+| **gRPC** | `qrdb.v1.TenantBarrierService/{InitBegin,InitComplete,SignedInitBegin,SignedInitComplete,Unseal,Seal,Status,OfficerRegister,OfficerList,ShareClaimBegin,ShareClaimComplete,QuorumBegin,QuorumSubmit,RekeyStart,OfficerRevoke}` | protobuf | `strategy` field of `TenantBarrierInitRequest` |
+| **QUIC** | `tenant.BarrierInitBegin`, `tenant.BarrierInitComplete`, `tenant.BarrierSignedInitBegin/SignedInitComplete`, `tenant.BarrierUnseal`, `tenant.BarrierSeal`, `tenant.BarrierStatus`, `tenant.BarrierOfficerRegister/OfficerList/OfficerRevoke`, `tenant.BarrierShareClaimBegin/ShareClaimComplete`, `tenant.BarrierQuorumBegin/QuorumSubmit`, `tenant.BarrierRekeyStart` | JSON (init, unseal, seal, status); protobuf (holder ops) | `strategy` in JSON frame |
+| **MCP** | `qrdb_tenant_barrier_init_begin`, `..._init_complete`, `..._signed_init_begin/signed_init_complete`, `..._unseal`, `..._seal`, `..._status`, `..._officer_register/officer_list/officer_revoke`, `..._share_claim_begin/share_claim_complete`, `..._quorum_begin/quorum_submit`, `..._rekey_start` | JSON-RPC 2.0 | `strategy` tool arg |
 | **Unix** | gRPC-over-UDS reuses `qrdb.v1.TenantBarrierService` | protobuf | `strategy` field of `TenantBarrierInitRequest` |
 | **Embedded** | Direct `tenant.TenantServicer` call | Go function call | `req.Strategy` field |
 
