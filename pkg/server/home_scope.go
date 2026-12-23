@@ -121,6 +121,53 @@ func (r *restServiceRegistry) homeOf(tenantID, db string, info *tenant.TenantInf
 	return h
 }
 
+// homeDataProbe is the isolation-change probe: service.TenantDataProbe over
+// the tenant's data, and then the locks and sequences in the tenant's home,
+// which that probe does not read.
+type homeDataProbe struct {
+	data *service.TenantDataProbe
+	reg  service.TenantDataResolver
+}
+
+// newHomeDataProbe creates the probe over the transports' registry.
+func newHomeDataProbe(reg service.TenantDataResolver) homeDataProbe {
+	return homeDataProbe{data: service.NewTenantDataProbe(reg), reg: reg}
+}
+
+// TenantHasData reports whether tenantID holds any stored data. A home that
+// cannot be read is an error, so the isolation change is refused.
+func (p homeDataProbe) TenantHasData(ctx context.Context, tenantID string) (bool, error) {
+	has, err := p.data.TenantHasData(ctx, tenantID)
+	reg, ok := p.reg.(*restServiceRegistry)
+	if has || err != nil || !ok {
+		return has, err
+	}
+	svcs, err := reg.resolve(tenantID, "")
+	if err != nil || svcs.home == nil {
+		return false, err
+	}
+	home, release, err := svcs.home.open(ctx)
+	if errors.Is(err, ErrRaftDatabaseUnknown) {
+		return false, nil // no home group was ever placed
+	}
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	keys, err := home.KV.ListAll(ctx, tenantID+"/")
+	if err != nil {
+		return false, err
+	}
+	for _, key := range keys {
+		// "<tenant>/<database>/<key>": every database of the tenant counts.
+		_, rest, _ := strings.Cut(strings.TrimPrefix(key, tenantID+"/"), "/")
+		if strings.HasPrefix(rest, "__sys:lock/") || strings.HasPrefix(rest, "__seq:") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // do runs op over the database's namespaced view of the home. A write refused
 // because the home holds no fence marker for the database -- one created
 // before its locks and sequences lived here -- writes the marker of the

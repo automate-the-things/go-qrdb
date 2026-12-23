@@ -282,6 +282,25 @@ func TestHomeLocksAndSequences_DroppedWithDatabase(t *testing.T) {
 	})
 }
 
+// A tenant whose only content is a named sequence in its home is not empty, so
+// its isolation type cannot change and strand the counter.
+func TestHomeDataProbe_SeesNamedSequence(t *testing.T) {
+	eachHomeScope(t, func(t *testing.T, f *homeScopeFixture) {
+		ctx := context.Background()
+		has, err := f.HasData(ctx, homeTenant)
+		require.NoError(t, err)
+		assert.False(t, has, "an empty tenant")
+
+		seqs, err := f.Sequence(homeTenant, "")
+		require.NoError(t, err)
+		_, _, err = seqs.Allocate(ctx, "shop", service.UserSequenceName("invoice"), 1)
+		require.NoError(t, err)
+		has, err = f.HasData(ctx, homeTenant)
+		require.NoError(t, err)
+		assert.True(t, has, "the sequence counts as data")
+	})
+}
+
 // A sealed tenant's locks are refused, never served from the shared store.
 func TestHomeLocks_SealedHomeIsRefused(t *testing.T) {
 	f := newStandaloneHomeScope(t)
