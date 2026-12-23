@@ -1,6 +1,6 @@
 # Seal Package — StorageBarrier
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion to `docs/barrier-seal/`, which is the contract.
 
 <!--
@@ -154,7 +154,7 @@ Use cases:
 
 > **Operational note**: `initialize` and `unseal` audit events carry a `strategy` detail, so a `none` barrier records `strategy: none` in the trail.
 
-> **Enabling encryption later**: the sealing strategy is fixed at initialization, so moving a `none` deployment to `passphrase`/`shamir` is a deliberate re-encryption migration, `qrdb barrier enable-encryption`, not a configuration change. The Seal Manager GUI shows a `none` (or unconfigured) barrier as an **"Encryption Not Configured"** panel with no Seal/Unseal controls (there is nothing to seal). See [enabling-encryption.md](enabling-encryption.md).
+> **Enabling encryption later**: the sealing strategy is fixed at initialization, so moving a `none` deployment to `passphrase`/`shamir` is a deliberate re-encryption migration, `qrdb barrier enable-encryption`, not a configuration change. See [enabling-encryption.md](enabling-encryption.md).
 
 ## Features
 
@@ -217,7 +217,7 @@ stored record carries no additional barrier encryption of its own; the
 barrier GATES whether this process will touch the key at all
 (`IsSealed()`), not an AEAD wrap of the record. The IN-MEMORY cache is a
 different matter: while unsealed, the key is held as a `*secure.Secret` —
-a go-enclave `SealedEnclave`, AES-256-GCM under the process Sealer — never
+sealed by go-enclave with AES-256-GCM under the process Sealer — never
 as a bare `*ecdsa.PrivateKey`. Signing opens it into an mlocked
 `secure.Buffer` for exactly the duration of one `Sign` call and destroys
 the Buffer before returning. `Seal()` destroys the `Secret` outright. See
@@ -261,8 +261,9 @@ All barrier operations emit audit events when an `AuditLogger` is configured:
 | `seal` | `barrier` | `allow` / `deny` |
 | `quorum-complete` | `barrier` | `allow` / `deny` |
 | `distribute` | `barrier` | `allow` |
-| `change_password` | `barrier` | `allow` |
-| `enable_encryption` | `barrier` | `allow` |
+| `change_password` | `barrier` | `allow` / `deny` |
+| `enable_encryption` | `barrier` | `allow` / `deny` |
+| `recovery_keys_deleted` (the migration replaced the root key) | `barrier` | `allow` |
 | `import-sealed-blob` | `barrier` | `allow` / `deny` |
 | `volume_unlock`, `volume_lock` | `barrier` | `allow` / `deny` |
 
@@ -379,6 +380,24 @@ out, err := barrier.BarrierQuorumSubmit(ctx, &transport.QuorumSubmitRequest{
 `OpSeal` seals, `OpRootToken` mints a root token (`out.RootToken`), and
 `OpRekey` completes an open rekey round. Each holder counts once per round.
 
+#### Change the passphrase
+
+Re-wraps the root key of the unsealed, passphrase-sealed system barrier. The
+call needs the Security Officer PIN, bound to the context:
+
+```go
+soCtx, release, err := transport.WithSOPIN(ctx, soPIN)
+if err != nil {
+    return err
+}
+defer release()
+err = barrier.BarrierChangePassphrase(soCtx, &transport.BarrierChangePassphraseRequest{
+    Current: current, Next: next,
+})
+```
+
+A wrong current passphrase is refused and changes nothing.
+
 #### Check Status
 
 ```go
@@ -437,6 +456,7 @@ All endpoints are under the `/v1/barrier/` prefix. Each route's permission is na
 | `POST` | `/v1/barrier/initialize` | Initialize with a single master key |
 | `POST` | `/v1/barrier/unseal` | Unseal with the master key |
 | `POST` | `/v1/barrier/seal` | Seal the barrier |
+| `POST` | `/v1/barrier/change-passphrase` | Re-wrap the root key under a new passphrase (SO PIN) |
 | `GET` | `/v1/barrier/status` | Return barrier state |
 | `POST` | `/v1/barrier/cluster-unseal` | Clear a cluster-wide seal of the node barrier; unseals nothing |
 | `POST` | `/v1/barrier/shamir/initialize` | Initialize Shamir custody over the enrolled holders |
@@ -456,7 +476,7 @@ All endpoints are under the `/v1/barrier/` prefix. Each route's permission is na
 | `POST` | `/v1/barrier/rekey/start` | Open a quorum-gated rekey round |
 | `POST` | `/v1/barrier/officers/revoke` | Revoke a holder (quorum-gated rekey) |
 
-`initialize`, `unseal`, `seal` and `DELETE /v1/barrier/recovery` return `204 No Content`; every other endpoint returns `200 OK` and a JSON body.
+`initialize`, `unseal`, `seal`, `change-passphrase` and `DELETE /v1/barrier/recovery` return `204 No Content`; every other endpoint returns `200 OK` and a JSON body.
 
 Notes on specific endpoints:
 
@@ -485,19 +505,15 @@ Errors map through the class table every transport shares (`pkg/api/errclass/tab
 
 ## Web UI administration
 
-The browser admin UI ([qrdb-console](https://github.com/automate-the-things/qrdb-console)) drives the barrier entirely over the REST API above:
-
-- **Bootstrap.** When the UI connects to a sealed, *uninitialized* server it routes to the Server Initialization wizard (none / passphrase / Shamir). **No share material is ever displayed.**
-- **Shamir share holders.** The web UI has no share-holder screens. Shamir enrolment, claims and quorum submissions are driven from the CLI (`qrdb barrier officer …`, `qrdb barrier quorum …`), the SDKs or the desktop application.
-- **Sealed connectivity.** A sealed daemon serves only the `/v1/barrier/*` (and ceremony/credential) endpoints via its pre-host sealed-window listener — it does **not** serve the SPA itself (see [sealed-window.md](sealed-window.md)). In production the embedded UI is therefore reachable only once unsealed; for development the Vite dev server serves the SPA and proxies the API to the daemon (`QRDB_PROXY_TARGET`), so the init/unseal screens are reachable against a sealed backend.
+The browser console lives in [qrdb-console](https://github.com/automate-the-things/qrdb-console) and uses the REST API above. `qrdbd` serves it only when built with the `qrdbd_webui` and `qrdb_console` build tags. The sealed-window listener serves API routes only, so a sealed daemon does not serve the console (see [sealed-window.md](sealed-window.md)).
 
 ### Desktop (Wails) seal flow
 
-The desktop GUI's `SealBinding` (`cmd/qrdb/bindings_seal.go`) is a thin delegate over the Go SDK's `BarrierClient` on the active connection — it performs **no local share splitting or barrier simulation**. `InitializeShamir(threshold, total, policy)` returns the same share-free result as the REST endpoint; `Unseal` unseals credential strategies and refuses a Shamir barrier, which its holders unseal. `OfficerBinding` (`cmd/qrdb/bindings_officer.go`) drives the holder operations — `RegisterHolder`, `ListHolders`, `ClaimEnvelope`, `SubmitShare`, `StartRekey`, `RevokeHolder` — for the system, tenant and database barriers; the holder's keys are used in the application process and wiped after each call. For embedded servers, only `none`-mode barriers auto-initialize/auto-unseal at startup.
+The desktop GUI's `SealBinding` (`cmd/qrdb/bindings_seal.go`) is a thin delegate over the Go SDK's `BarrierClient` on the active connection — it performs **no local share splitting or barrier simulation**. `InitializeShamir(threshold, total, policy)` returns the same share-free result as the REST endpoint; `Unseal` unseals credential strategies and refuses a Shamir barrier, which its holders unseal. `OfficerBinding` (`cmd/qrdb/bindings_officer.go`) drives the holder operations — `RegisterHolder`, `ListHolders`, `ClaimEnvelope`, `SubmitShare`, `StartRekey`, `RevokeHolder` — for the system, tenant and database barriers, plus `InitializeDatabaseShamir` and `UnenrolDatabaseHolder` for a database barrier; the holder's keys are used in the application process and wiped after each call. For embedded servers, only `none`-mode barriers auto-initialize/auto-unseal at startup.
 
-### Per-tenant barriers in the UI
+### Per-tenant barriers
 
-The Tenants admin view lets the **tenant admin choose the barrier strategy** — `none` / `passphrase` / `shamir` — defaulting to `passphrase`. A cryptographic barrier requires a storage **volume pool** configured on the daemon (`storage.volume_pools`); without one, `POST /v1/tenants/{id}/barrier/init/begin` + `/init/complete` returns `volume pool not configured`. New tenants default to `prefix` isolation (no pool needed). Per-tenant `shamir` follows the same share-holder model as the system barrier: holders are enrolled per tenant (`POST /v1/tenants/{id}/barrier/officers`), init responses are share-free, each holder claims its envelope once via the tenant claim endpoints, and the tenant barrier is unsealed and sealed only by a holder quorum (`POST /v1/tenants/{id}/barrier/quorum/submit`). See [multi-tenant.md](multi-tenant.md).
+The **tenant admin chooses the barrier strategy** — `none` / `passphrase` / `shamir` — defaulting to `passphrase`. A cryptographic barrier requires a storage **volume pool** configured on the daemon (`storage.volume_pools`); without one, `POST /v1/tenants/{id}/barrier/init/begin` + `/init/complete` returns `volume pool not configured`. New tenants default to `prefix` isolation (no pool needed). Per-tenant `shamir` follows the same share-holder model as the system barrier: holders are enrolled per tenant (`POST /v1/tenants/{id}/barrier/officers`), init responses are share-free, each holder claims its envelope once via the tenant claim endpoints, and the tenant barrier is unsealed and sealed only by a holder quorum (`POST /v1/tenants/{id}/barrier/quorum/submit`). See [multi-tenant.md](multi-tenant.md).
 
 ## Compliance Documentation
 

@@ -32,42 +32,37 @@ their shares in exactly the same way.
 
 ## The shape of it
 
-1. The administrator **enrols** every holder.
-2. The administrator **initializes** custody at M-of-N. Nobody sees a share:
-   each is sealed to its holder.
+1. The administrator names every holder and **initializes** custody at M-of-N.
+2. The node enrols the holders and splits the key. Nobody sees a share: each is
+   sealed to its holder.
 3. Each holder **claims** their sealed envelope, once, and keeps it.
 4. Whenever the node needs its key — to unseal, to seal, to mint a root token,
    to rekey — M holders each **submit** their share, authenticated.
 
 ## Setting it up
 
-**Enrol the holders.** Two officers and three custodians, for a 3-of-5:
+`qrdb init` is the only way to set up the system barrier. It enrols the holders
+and splits the key in one step. A running `qrdbd` refuses
+`qrdb barrier init-shamir`.
+
+**Name the holders and initialize.** Two officers and three custodians, for a
+3-of-5:
 
 ```bash
-qrdb barrier officer register --username alice --role so --csr-file alice.csr
-qrdb barrier officer register --username bob   --role so --csr-file bob.csr
-qrdb barrier officer register --username carol --role custodian --csr-file carol.csr \
-     --encryption-kem mlkem768-x25519 --encryption-key-file carol-kem.pub
-qrdb barrier officer register --username dave  --role custodian --csr-file dave.csr \
-     --factor "fido2=$(cat dave-fido2-enrol.json)" --designated fido2
-qrdb barrier officer register --username erin  --role custodian --csr-file erin.csr
-qrdb barrier officer list
+qrdb init --barrier-strategy shamir --threshold 3 --shares 5 \
+     --admin-csr admin.csr \
+     --officers alice=alice.csr --officers bob=bob.csr \
+     --custodians carol=carol.csr --custodians dave=dave.csr \
+     --custodians erin=erin.csr
 ```
 
-Each command prints the holder's certificate; give it to the holder. You
-cannot enrol yourself, and one person cannot hold two shares.
+`--shares` must equal the number of holders. The answer never contains a share.
+Give each holder their certificate. One person cannot hold two shares.
 
-`qrdb init --barrier-strategy shamir` can do this in one step for a new
-system: `--officers name=csr` and `--custodians name=csr`, repeated.
-
-**Initialize.**
-
-```bash
-qrdb barrier init-shamir --threshold 3 --total 5
-```
-
-`--total` must equal the number of holders you enrolled. The answer contains
-M, N and how many envelopes were sealed — never a share.
+For a holder with a separate envelope key, an extra factor or a designated
+factor, use `--officers-file` instead of `--officers` and `--custodians`. See
+[../ceremony/cli.md](../ceremony/cli.md) for the file and for the other `init`
+flags.
 
 **Choose a factor policy.** By default each holder must authenticate with the
 one factor fixed at enrolment (`designated`): a holder with a hardware key
@@ -93,9 +88,8 @@ and finish with `claim-complete`.
 Claim within the claim window, 24 hours by default; an unclaimed envelope is wiped, and only a rekey
 replaces it.
 
-The web UI does not claim or submit: your keys never enter a browser page. It
-enrols and lists holders, opens rekey and revocation rounds, and shows who has
-claimed. Claim and submit with the CLI, as here, or from the desktop app.
+The web UI does not claim or submit: your keys never enter a browser page.
+Claim and submit with the CLI, as here, or from the desktop app.
 
 ## For holders: take part in a quorum
 
@@ -129,7 +123,8 @@ someone no longer a holder.
 Every change to who holds the key is a **rekey**, and a rekey needs M current
 holders to agree.
 
-- **Add a holder**: enrol them, then `qrdb barrier rekey --threshold M --so-pin-file …`, and M
+- **Add a holder**: enrol them with `qrdb barrier officer register --username
+  frank --role custodian --csr-file frank.csr` (you cannot enrol yourself), then `qrdb barrier rekey --threshold M --so-pin-file …`, and M
   holders submit with `--op rekey`.
 - **Remove a holder**: `qrdb barrier officer revoke --username erin --so-pin-file …`, and M of
   the *remaining* holders submit with `--op rekey`. It is refused if the
@@ -146,7 +141,7 @@ revoked holder's. Every remaining holder claims a new envelope.
 
 A separate group can hold an independent **recovery key**, for when the
 unseal holders are unavailable. Enrol them with `--domain recovery`, generate
-the key with `qrdb barrier recovery generate --threshold M`, have them claim
+the key with `qrdb barrier recovery generate --threshold M --so-pin-file …`, have them claim
 with `--domain recovery`, and they unseal with `quorum submit --domain
 recovery --op recover`. The two groups
 never share keys, and a rekey of one never affects the other.
@@ -165,7 +160,12 @@ ones on the migrated barrier.
 
 A tenant with its own barrier has its own holders: the same commands under
 `qrdb tenant barrier-officer`, `barrier-quorum` and `barrier-rekey`, with
-`--tenant-id`.
+`--tenant-id`. `qrdb tenant barrier-init --strategy shamir` sets custody up and
+takes the holders as `--officers` and `--custodians`. When several nodes serve
+the tenant, holders submit to each node.
+
+A database with its own Shamir barrier has the same commands under
+`qrdb database`, with `--database`.
 
 ## Troubleshooting
 
