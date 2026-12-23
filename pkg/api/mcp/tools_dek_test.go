@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -183,4 +184,85 @@ func TestDEKToolsRejectBadArguments(t *testing.T) {
 			t.Errorf("%s: res=%+v err=%v, want a tool error result", name, res, err)
 		}
 	}
+}
+
+func TestMCPDEKCreateKeyAndListKeys(t *testing.T) {
+	svc := newTestDEKService(t)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	var raw map[string]json.RawMessage
+	if err := dekCall(t, ctx, handleDEKCreateKey(svc), map[string]any{"key_name": "payments"}, &raw); err != nil {
+		t.Fatal(err)
+	}
+	// The result carries names and metadata only: no field can hold a key.
+	allowed := map[string]bool{"tenant_id": true, "name": true, "algorithm": true, "current_version": true,
+		"created_at": true, "disabled_at": true, "destroyed_at": true, "provider_id": true, "key_ref": true}
+	for f := range raw {
+		if !allowed[f] {
+			t.Errorf("qrdb_dek_create_key result field %q is not a name or metadata field", f)
+		}
+	}
+	var key transport.TenantDEKKey
+	if err := dekCall(t, ctx, handleDEKCreateKey(svc), map[string]any{"tenant_id": "acme", "key_name": "audit"}, &key); err != nil {
+		t.Fatal(err)
+	}
+	if key.Name != "audit" || key.TenantID != "acme" || key.CurrentVersion != 1 || key.ProviderID != keywrap.SoftwareProviderID {
+		t.Fatalf("qrdb_dek_create_key = %+v", key)
+	}
+	var list transport.TenantDEKListKeysResponse
+	if err := dekCall(t, ctx, handleDEKListKeys(svc), map[string]any{}, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Keys) != 2 || list.Keys[0].Name != "audit" || list.Keys[1].Name != "payments" {
+		t.Fatalf("qrdb_dek_list_keys = %+v, want [audit payments]", list)
+	}
+
+	keyring, err := dek.NewKeyring(dekTestStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := service.NewDEKService(struct{ dek.Provider }{keyring})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		svc  service.DEKServicer
+		h    func(service.DEKServicer) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error)
+		args map[string]any
+		want wire.Code
+	}{
+		"taken name":          {svc, dekCreateKeyHandler, map[string]any{"key_name": "payments"}, wire.CodeAlreadyExists},
+		"missing name":        {svc, dekCreateKeyHandler, map[string]any{}, wire.CodeInvalidArgument},
+		"invalid name":        {svc, dekCreateKeyHandler, map[string]any{"key_name": "../x"}, wire.CodeInvalidArgument},
+		"cross tenant create": {svc, dekCreateKeyHandler, map[string]any{"tenant_id": "globex", "key_name": "x"}, wire.CodePermissionDenied},
+		"cross tenant list":   {svc, dekListKeysHandler, map[string]any{"tenant_id": "globex"}, wire.CodePermissionDenied},
+		"unsupported create":  {plain, dekCreateKeyHandler, map[string]any{"key_name": "x"}, wire.CodeUnimplemented},
+		"unsupported list":    {plain, dekListKeysHandler, map[string]any{}, wire.CodeUnimplemented},
+	} {
+		var out transport.TenantDEKKey
+		err := dekCall(t, ctx, c.h(c.svc), c.args, &out)
+		if code := ServiceErrorCode(err); code != c.want {
+			t.Errorf("%s: code %v (err %v), want %v", name, code, err, c.want)
+		}
+	}
+
+	// Each tool declares its own permission; Operator lacks dek:create.
+	perms := map[string]permission.Permission{}
+	for _, st := range dekTools(svc) {
+		perms[st.Tool.Name] = st.Perm
+	}
+	if perms["qrdb_dek_create_key"] != permission.DEKCreate || perms["qrdb_dek_list_keys"] != permission.DEKList {
+		t.Errorf("tool permissions = %v, want dek:create and dek:list", perms)
+	}
+	if permission.HasRoleGrant(permission.RoleOperator, permission.DEKCreate) {
+		t.Error("Operator holds dek:create")
+	}
+}
+
+func dekCreateKeyHandler(svc service.DEKServicer) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return handleDEKCreateKey(svc)
+}
+
+func dekListKeysHandler(svc service.DEKServicer) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return handleDEKListKeys(svc)
 }

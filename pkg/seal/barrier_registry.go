@@ -144,6 +144,15 @@ type BarrierRegistry struct {
 	// volumes itself -- the composition layer does, from node configuration
 	// -- so this is injected exactly as MigrationRecoverer is.
 	volumeResolver VolumeResolver
+
+	// configuredPools is how many volume pools this node's configuration
+	// (storage.volume_pools) names, when the composer said so
+	// (WithConfiguredVolumePools); configuredPoolsKnown is false otherwise.
+	// The resolver lists only the pools that opened, so it alone cannot
+	// tell a node configured with no pool (422) from one whose configured
+	// pools were all skipped at boot (503). Guarded by poolMu.
+	configuredPools      int
+	configuredPoolsKnown bool
 }
 
 // VolumeResolver resolves a pool name to this node's own opened volume
@@ -316,6 +325,34 @@ func WithVolumeResolver(resolver VolumeResolver) Option {
 			r.volumeResolver = resolver
 		}
 	}
+}
+
+// WithConfiguredVolumePools records how many volume pools this node's
+// configuration names (len(storage.volume_pools)), opened or not. With
+// zero, a barrier registration or an isolation change to barrier is refused
+// with ErrPoolNotConfigured, the 422 of a node whose configuration cannot
+// hold a barrier, even for a tenant the catalog already placed: the
+// resolver, attached on every node, lists only the pools that opened, so
+// without this a placed tenant on such a node answers its pool's
+// *volume.PoolUnavailableError, the 503 of a pool skipped at boot
+// (go-qrdb#2108). A negative n is ignored.
+func WithConfiguredVolumePools(n int) Option {
+	return func(r *BarrierRegistry) {
+		if n < 0 {
+			return
+		}
+		r.poolMu.Lock()
+		defer r.poolMu.Unlock()
+		r.configuredPools, r.configuredPoolsKnown = n, true
+	}
+}
+
+// noPoolConfigured reports whether the composer recorded that this node's
+// configuration names no volume pool (WithConfiguredVolumePools(0)).
+func (r *BarrierRegistry) noPoolConfigured() bool {
+	r.poolMu.RLock()
+	defer r.poolMu.RUnlock()
+	return r.configuredPoolsKnown && r.configuredPools == 0
 }
 
 // volumeResources returns the configured volume allocator and resolver
@@ -576,22 +613,34 @@ func AdmitRegistration(ctx context.Context, r *BarrierRegistry, tenantID string)
 	if r.perTenantRegistry() == nil {
 		return ErrPerTenantRegistryNotConfigured
 	}
+	// The selected pool's own failure answers (another pool resolves); its
+	// message names only the pool and node, and its cause stays here.
+	var redacted *PlacementPoolUnavailableError
+	if errors.As(placeErr, &redacted) && r.logger != nil {
+		r.logger.Warn("registry: refusing barrier admission, the tenant's volume pool does not resolve",
+			slog.String("tenant", tenantID),
+			slog.String("pool", redacted.Pool),
+			slog.Any("error", redacted.Err))
+	}
 	return placeErr
 }
 
 // requireTenantDirectory refuses, with *TenantPathIsSymlinkError, a tenant
-// path that exists and is not a directory (a regular file, say): the
-// registration it admits could never open it as the tenant's directory. A
-// path that does not exist yet is the directory registration creates. The
-// tenant directory has passed placementRoot, so it is no symlink.
+// path that is a symlink (to a directory or dangling alike), or that exists
+// and is not a directory (a regular file, say): the registration it admits
+// could never open it as the tenant's own directory, and a link would send
+// the store elsewhere. It reads the path with Lstat, never following a link
+// at it. A path that does not exist yet is the directory registration
+// creates. Admission (AdmitRegistration) and the registration's store open
+// (registerVolumeTenant) both check the tenant's barrier path with it.
 func requireTenantDirectory(tenantID, path string) error {
-	fi, err := os.Stat(path)
+	fi, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil
 	case err != nil:
 		return &TenantPathIsSymlinkError{TenantID: tenantID, Path: path, Err: err}
-	case !fi.IsDir():
+	case fi.Mode()&os.ModeSymlink != 0, !fi.IsDir():
 		return &TenantPathIsSymlinkError{TenantID: tenantID, Path: path}
 	}
 	return nil
@@ -628,7 +677,7 @@ type barrierPlacement struct {
 // genericPool's pool, ErrPoolNotConfigured when this node has none open.
 func (r *BarrierRegistry) registrationPool(ctx context.Context, tenantID string) (barrierPlacement, error) {
 	allocator, resolver := r.volumeResources()
-	if allocator == nil || resolver == nil {
+	if allocator == nil || resolver == nil || r.noPoolConfigured() {
 		return barrierPlacement{}, ErrPoolNotConfigured
 	}
 	p := barrierPlacement{allocator: allocator, resolver: resolver}
@@ -727,7 +776,7 @@ func genericPool(resolver VolumeResolver) (string, error) {
 func placementRoot(ctx context.Context, resolver VolumeResolver, tenantID, pool, path string) (string, error) {
 	root, err := resolver.Root(ctx, pool)
 	if err != nil {
-		return "", err
+		return "", redactPoolUnavailable(err)
 	}
 
 	joined := filepath.Join(root, path)
@@ -747,6 +796,20 @@ func placementRoot(ctx context.Context, resolver VolumeResolver, tenantID, pool,
 		return "", err
 	}
 	return joined, nil
+}
+
+// redactPoolUnavailable returns err, a resolver's failure to open a pool,
+// as a caller may see it: a *volume.PoolUnavailableError carrying a cause
+// (which can embed a node-local path) is wrapped in
+// *PlacementPoolUnavailableError, whose message names only the pool and the
+// node while the chain, and so the 503 classification and the cause, stays
+// intact. Any other error is returned as is.
+func redactPoolUnavailable(err error) error {
+	var unavailable *volume.PoolUnavailableError
+	if !errors.As(err, &unavailable) || unavailable.Err == nil {
+		return err
+	}
+	return &PlacementPoolUnavailableError{Pool: unavailable.Pool, NodeID: unavailable.NodeID, Err: err}
 }
 
 // requireNotSymlinked refuses joined (root's assignment.Path child) when it
@@ -1535,6 +1598,12 @@ func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID str
 	}
 
 	barrierPath := filepath.Join(dataRoot, "barrier")
+	// The store opens at barrierPath, so a symlink there (to a directory or
+	// dangling) or a non-directory is refused before anything is opened or
+	// created through it, as admission refuses it (AdmitRegistration).
+	if err := requireTenantDirectory(tenantID, barrierPath); err != nil {
+		return "", nil, err
+	}
 	// Re-attach must not silently mint a fresh barrier when the dedicated mount
 	// is absent: the store was created on a prior run, so it MUST already be
 	// present. Assert BEFORE perTenantReg.Open (which would otherwise create an
