@@ -131,6 +131,11 @@ A write answered `UNAVAILABLE`, `CANCELED` or `DEADLINE_EXCEEDED` may have been
 applied: read the key before sending it again. A write answered
 `RESOURCE_EXHAUSTED` was not applied.
 
+Each call first looks its database up in the database catalog. When the leader
+changes during that lookup the call answers `UNAVAILABLE`, and when the lookup
+times out it answers `DEADLINE_EXCEEDED`. The message then names the catalog
+read instead of etcd's text, and nothing was applied.
+
 The qrdb transports carry no etcd RPC, so this API has no row in the
 transport-parity table and no `MISSING` marks: the etcd listener is its only
 surface by design.
