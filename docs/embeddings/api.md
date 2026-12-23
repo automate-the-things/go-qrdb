@@ -59,7 +59,7 @@ sum. The gRPC and QUIC message names that field `total_usage`.
 `GET /v1/embedding/models` — optional `provider` query parameter. Response:
 
 ```json
-{ "models": [ { "name": "text-embedding-3-large", } ] }
+{ "models": [ { "name": "text-embedding-3-large" } ] }
 ```
 
 The schema also has `dimensions` and `max_tokens`. They are absent for every

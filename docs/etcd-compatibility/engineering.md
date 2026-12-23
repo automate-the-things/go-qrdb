@@ -178,9 +178,10 @@ make coverage-etcd        # etcd coverage; fails below COVER_MIN (91%)
   an unauthenticated one, and refuses the next RPC once the database is sealed.
   `Watch` is also driven through the upstream etcd client.
 - **Integration**: `clientv3` flows for KV, `Txn`, `Watch`, leases, `Compact`,
-  `MemberList` and `Status` in `test/integration/etcd_test.go` and
-  `etcd_range_delete_test.go`, against a self-spawned `qrdbd`
-  (`make integration-test-etcd-compatibility`). The
+  `MemberList` and `Status` in `test/integration/etcd_test.go`
+  (`make integration-test-etcd-compatibility`) and the Range, DeleteRange and
+  Put flows in `test/integration/etcd_range_delete_test.go`
+  (`make integration-test-etcd-range-delete`), against a self-spawned `qrdbd`. The
   per-transport accounting is the `etcd-compatibility` row of
   [test/integration/COVERAGE.md](../../test/integration/COVERAGE.md).
 
