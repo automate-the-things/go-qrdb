@@ -8,6 +8,30 @@ database file as pages under `sqlite/<db>/` in an MVCC keyspace. This page
 covers using it from Go. A runnable example is `ExampleRegister` in
 `pkg/sqlitevfs/moderncvfs/example_test.go`.
 
+## Quick start
+
+From nothing to a first working call, with a running node (see
+[../firstboot/user.md](../firstboot/user.md)):
+
+```bash
+make build                                   # writes bin/qrdbd and bin/qrdb
+bin/qrdb sqlite exec app.db "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"
+bin/qrdb sqlite exec app.db "INSERT INTO t (v) VALUES ('hello')"
+bin/qrdb sqlite query app.db "SELECT id, v FROM t"
+```
+
+`exec` and `query` take `--concurrency lock|optimistic` (default `lock`) and
+`--stage-threshold`. Exit code 5 is `SQLITE_BUSY` and 13 is `SQLITE_FULL`. A
+database name must be a valid name; `:memory:` is refused. Restore a database
+to an earlier revision with
+`qrdb sqlite restore app.db --revision N [--dry-run] [--force]`.
+
+For a first Go program, read `ExampleRegister`: it builds a backend with
+`sqlitevfs.NewMVCCBackend(ms)`, a Store with
+`sqlitevfs.NewStore(backend, "app.db", sqlitevfs.WithOptimistic())`, registers
+it with `moderncvfs.Register`, and opens
+`sql.Open(moderncvfs.DriverName, "file:app.db?vfs=qrdb")`.
+
 ## Setup
 
 1. Build a `sqlitevfs.Backend`:
@@ -66,7 +90,7 @@ The extended code `SQLITE_BUSY_SNAPSHOT` is 517; `code & 0xff` is
 `qrdb sqlite` needs a binary-safe transaction and range wire, because page
 keys and values are raw bytes. It refuses the REST and MCP transports before
 it writes anything: their keys are JSON strings, so they carry only UTF-8
-keys.
+keys. Use the `grpc`, `quic` or `unix` transport.
 
 ## Restore
 
@@ -100,14 +124,24 @@ error instead.
 
 Creating a new database is gated by `sqlitevfs.Admit`: the tenant needs the
 `sqlite-vfs` entitlement and a free slot under its SQLite-database count
-cap; an existing database opens with neither. An operator sets them with
-`qrdb tenant set-entitlement --allow-sqlite-vfs` and
-`qrdb tenant update-quotas --max-sqlite-databases`. A library user calling
+cap; an existing database opens with neither. The system tenant is always
+entitled and has no count cap. An operator sets them with
+`qrdb tenant set-entitlement <tenant-id> --allow-sqlite-vfs` and
+`qrdb tenant update-quotas <tenant-id> --max-sqlite-databases`. A library user calling
 `NewStore` over an embedded Backend is not gated. The server gates the
 write that creates a database on its services of every isolation type: a
 commit or staged publish that puts a database's meta record while none is
 live is refused with the entitlement or quota error and writes nothing, and
 each create and drop moves the tenant's `sqlite_databases` usage by one.
 
-Opening a Store over a remote qrdb server through an SDK client is the next
-step of plan item o1 in [docs/plans/926.md](../plans/926.md).
+## From an SDK client
+
+Package `sdk/go/sqlitevfs` opens a Store over a remote qrdb server.
+`sqlitevfs.NewBackend(mvcc, txn)` takes a `transport.MVCCClient` and a
+`transport.TransactionClient`; `NewWriterLock(lockClient, holderID, ttl)`
+gives the lock-based writer mode, and `NewStore`, `WithOptimistic`,
+`WithWriterLock`, `WithStageThreshold`, `Register`, `VFSName`,
+`ConcurrencyParam` and `DriverName` mirror the library API above. `NewBackend`
+refuses a nil client (`sqlitevfs.ErrNilBackend`) and the REST and MCP
+transports (`*UnsupportedTransportError`), for the same binary-key reason as
+the CLI. `qrdb sqlite` is built on it.

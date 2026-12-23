@@ -1,6 +1,6 @@
 # SQL — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 > **Build-tag gated.** `qrdb_sql` compiles the shared SQL core; `qrdb_mysql`
@@ -17,14 +17,19 @@ doing something else — is worse than not serving it.
 ## Shape chosen
 
 One SQL engine ([go-mysql-server](https://github.com/dolthub/go-mysql-server)),
-two wire protocols, plus an in-process path. Both wire protocols share the
-engine and reuse the store's existing mTLS auth, RBAC, multi-tenancy and audit
-rather than inventing SQL-shaped versions of each.
+two wire protocols, plus an in-process path and a read-only ad-hoc query
+service. Both wire protocols share the engine and reuse the store's existing
+mTLS auth, RBAC, multi-tenancy and audit rather than inventing SQL-shaped
+versions of each.
 
 ```
 SQL client --> Wire protocol layer --> Shared SQL engine --> KV service --> Raft
                 (MySQL or PG)          (go-mysql-server)     (tenant-scoped)
 ```
+
+The ad-hoc query service (`/sql/query` and its transport equivalents) runs the
+same engine in read-only mode: a statement that writes fails during analysis.
+Writes reach the engine through the wire protocols and the in-process driver.
 
 ### PostgreSQL Path
 
@@ -43,7 +48,7 @@ to run *any* simple-protocol query against a server that has not reported it,
 and `gorm.io/driver/postgres` forces simple protocol for `Migrator.GetRows`,
 which backs `ColumnTypes` and therefore every schema-introspecting migration.
 See the literal-escaping note under [PostgreSQL Syntax
-Translation](#postgresql-syntax-translation) for what makes the claim true.
+Translation](engineering.md#postgresql-syntax-translation) for what makes the claim true.
 
 #### Prepared statements and cached plans
 
@@ -95,6 +100,11 @@ and unique constraints. It reports only PRIMARY KEY and UNIQUE constraints:
 PostgreSQL's view lists, for a FOREIGN KEY, the columns of the constraint it
 *references*, which cannot be named from an `sql.ForeignKeyConstraint` alone,
 and a plausible-looking wrong answer would be worse than a true partial one.
+
+Two implementations serve this view: `pkg/sql/pgcatalog` answers PostgreSQL
+clients and `pkg/sql/infoschema` registers it in go-mysql-server's own
+`information_schema`. They must change together, so that both report the same
+constraints.
 
 `information_schema.tables` reports `TABLE_ROWS` and `DATA_LENGTH` for a
 relational table from the planner's cached row-count estimate, not from a
@@ -360,15 +370,20 @@ For in-process SQL, see [gorm.md](gorm.md) — it covers the two in-process DSN 
 
 ## Trust boundaries
 
-- **mTLS only.** No password authentication on either wire protocol. The
-  certificate CN maps to the username and the OU to the tenant ID.
+- **Client-certificate authentication only.** No password authentication on
+  either wire protocol. The certificate CN maps to the username and the OU to
+  the tenant ID.
+- **A listener built without an authentication middleware serves every
+  connection as the system tenant.** The listener applies TLS and the
+  authentication middleware only when the daemon supplies them, so a node that
+  accepts SQL connections from other hosts must have both configured.
 - **Two authorization planes, disjoint by design** (above): service RBAC gates
   the endpoint and the database lifecycle; SQL table privileges govern
   everything inside a database.
 - **Default-deny once armed.** A statement kind the authorization handler does
   not model is denied on an armed database rather than waved through.
-- **TLS and auth must both be enabled** when either wire protocol is active;
-  configuration validation refuses the combination otherwise.
+- **The ad-hoc query service is read-only.** It cannot write, whatever the
+  caller's permissions.
 - **Tenant isolation is enforced at the storage level**, not by the SQL layer
   trusting a session field.
 
@@ -420,16 +435,13 @@ For in-process SQL, see [gorm.md](gorm.md) — it covers the two in-process DSN 
   table is still autocommit-only: a guarded statement holds end to end, a
   multi-statement read-modify-write does not. See
   [engineering.md](engineering.md#collection-table-schema) and
-  [../collections/architecture.md](../collections/architecture.md#replace-into-and-on-duplicate-key-update).
+  [../collections/architecture.md](../collections/architecture.md).
 
 ## Companion documents
 
 - [../row-locking/](../row-locking/) — optimistic vs pessimistic concurrency,
   lock clauses, the replicated lock table and deadlock detection.
-
 - [gorm.md](gorm.md) — GORM over the stock MySQL dialector, DSN forms, migrations, error mapping,
   conformance harness.
 - [upstream-gaps.md](upstream-gaps.md) — go-mysql-server defects and which are
   mitigated here.
-- [constraint-column-usage-duplication.md](constraint-column-usage-duplication.md)
-  — an open duplication with a pending decision.

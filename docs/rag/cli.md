@@ -1,11 +1,15 @@
 # RAG — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb rag` — ingest documents, run semantic queries, and manage
 the document store. All verbs accept the root persistent flags documented in
 [../key-value/cli.md](../key-value/cli.md#global-flags).
+
+The group exists only in a `qrdb` built with the `qrdb_vector` build tag. It
+needs a network transport (`rest`, `grpc`, `quic`, `mcp` or `unix`); the
+default is `unix`.
 
 Requires an embedding provider configured on the daemon. Ingest creates the
 vector namespace on first use; a query on a namespace that does not exist is a
@@ -34,9 +38,11 @@ qrdb rag ingest --namespace docs --id essay-1 --text "$(cat essay.txt)" \
      --chunk-strategy paragraph --chunk-min-size 200
 ```
 
-The response reports `chunk_count`. Re-ingesting the same `--id` replaces the
-document: its chunks are overwritten by index, and any chunk past the new chunk
-count is removed, so nothing of the old version stays searchable.
+The response reports `chunk_count`; the default table output reads
+`ingested document <id> into namespace <ns> as <n> chunk(s)`. Re-ingesting the
+same `--id` replaces the document: its chunks are overwritten by index, and any
+chunk past the new chunk count is removed, so nothing of the old version stays
+searchable.
 
 ## `qrdb rag query <query>`
 
@@ -57,8 +63,11 @@ qrdb rag query "connection timeouts" --namespace docs --output json
 **Use the same provider and model the corpus was ingested with.** Mismatched
 models produce meaningless scores and no error.
 
-Each result carries the chunk text, its similarity score, the source document
-ID, the chunk index within that document, and any metadata.
+Each result carries the chunk text, its score, the source document ID, the
+chunk index within that document, and any metadata. The score is the distance
+the vector search reports, and results come nearest first. The table output
+shows the columns `SCORE`, `DOCUMENT`, `CHUNK` and `TEXT`, with the text cut to
+60 characters; use `--output json` for the full text.
 
 ## `qrdb rag list`
 
@@ -73,6 +82,8 @@ List ingested documents in a namespace.
 ```bash
 qrdb rag list --namespace docs --limit 50 --offset 0 --output json
 ```
+
+The table output ends with a `Total:` line.
 
 ## `qrdb rag delete`
 
@@ -93,8 +104,8 @@ The response reports `chunks_removed`.
 
 - Ingest takes **text**. There is no document format parsing — extract text from
   PDF or HTML before calling.
-- The CLI has no flag for query metadata filters; the `filter` field exists on
-  the API. Use the SDK or REST for filtered retrieval.
+- The CLI has no flag for ingest metadata or query metadata filters; the
+  `metadata` and `filter` fields exist on the API. Use the SDK or REST for them.
 
 ## Parity
 

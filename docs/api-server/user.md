@@ -10,7 +10,33 @@ available on all of them.
 ## Prerequisites
 
 Client certificates. Every transport authenticates with mTLS; there is no
-password path.
+password path. You need a CA file, a client certificate and a client key.
+
+## First steps
+
+Start a node, then check it and store a value. This example uses the REST port
+(63002). Replace the host with your own.
+
+```bash
+# 1. Start the daemon (REST and gRPC are on by default).
+qrdbd start --config /etc/qrdbd/qrdbd.yaml
+
+# 2. Health needs no credentials.
+curl --cacert ca.pem https://db.example.com:63002/health
+
+# 3. Run commands with your certificate.
+qrdb --server https://db.example.com:63002 \
+     --ca-file ca.pem --cert-file client.pem --key-file client-key.pem \
+     admin capabilities
+
+qrdb --server https://db.example.com:63002 \
+     --ca-file ca.pem --cert-file client.pem --key-file client-key.pem \
+     kv put hello world
+
+qrdb --server https://db.example.com:63002 \
+     --ca-file ca.pem --cert-file client.pem --key-file client-key.pem \
+     kv get hello
+```
 
 ## Picking a transport
 
@@ -21,33 +47,41 @@ password path.
 | `grpc` | you want a typed client and streaming |
 | `quic` | you want low-latency over a lossy network |
 | `mcp` | you are wiring the database into an agent toolchain |
-| `embedded` | you are linking qrdb into your own process (desktop/GUI build for the CLI) |
+| `embedded` | you are linking qrdb into your own Go process; the `qrdb` command refuses it |
 
 ```bash
 qrdb kv get hello                                          # unix socket, default
-qrdb --server https://db.example.com kv get hello          # scheme implies REST
+qrdb --server https://db.example.com:63002 kv get hello    # scheme implies REST
 qrdb --transport grpc --server grpcs://db.example.com:63003 kv get hello
 ```
 
+The examples leave out `--ca-file`, `--cert-file` and `--key-file` for space.
+Pass them on every network transport.
+
 A URL scheme on `--server` picks the transport, so you rarely need
-`--transport` as well. Recognised: `https://`, `grpcs://`, `quics://`,
-`unix://`, `http://`, `grpc://`, `quic://`, `mcp://`.
+`--transport` as well; when you give both, `--transport` wins. Recognised: `https://`, `grpcs://`, `quics://`,
+`unix://`, `http://`, `grpc://`, `quic://`, `mcp://`. A `--server` value
+without a scheme is an address for the transport in effect, which is `unix`
+unless you set `--transport`.
 
 ## Default ports
 
 | Transport | Port |
 |---|---|
+| Raft bind (`--listen`) | 63001 |
 | REST | 63002 |
 | gRPC | 63003 |
 | QUIC | 63004 (UDP) |
 | MCP | 63005 |
+| Bootstrap Noise | 63006 |
 | Unix | `/var/run/qrdbd/qrdbd.sock` |
 
-REST and gRPC are on by default; QUIC, MCP and Unix are off until enabled. The
-REST port also serves HTTP/3 on UDP. Plus, when enabled: MySQL 3306, PostgreSQL
-5432, and a per-database etcd listener at the database's `listen_addr` (no
-daemon default; `qrdb database create --etcd` takes it from
-`--etcd-listen-addr`, default `localhost:2379`).
+REST and gRPC are on by default. QUIC (`--enable-quic`), MCP (`--enable-mcp`)
+and Unix (`--enable-unix`) are off until enabled. The REST port also serves
+HTTP/3 on UDP. MySQL (3306) and PostgreSQL (5432) listen only in binaries built
+with the `qrdb_mysql` and `qrdb_pgsql` build tags. A per-database etcd listener
+uses the database's `listen_addr` (no daemon default; `qrdb database create
+--etcd` takes it from `--etcd-listen-addr`, default `localhost:2379`).
 
 ## Calling from a browser — gRPC-Web
 
@@ -69,7 +103,8 @@ server:
 There is no `qrdbd start` flag for it. Point a gRPC-Web client (grpc-web,
 connect-web, or any client speaking the protocol) at
 `https://db.example.com:63002/grpc-web`. Select a database with the
-`x-qrdb-database` header.
+`x-qrdb-database` header. Only POST is accepted; any other method gets 405 with
+`Allow: POST`.
 
 A gRPC-Web call is a gRPC call: it authenticates with your client certificate
 and gets exactly the status code native gRPC would give the same caller. An
@@ -109,9 +144,9 @@ HTTP/1.1 or HTTP/2, or a CONNECT with any `:protocol` other than
 `webtransport-h3`, gets 400. A client that did not send `SETTINGS_WT_ENABLED`=1,
 `SETTINGS_H3_DATAGRAM`=1 or the `reset_stream_at` transport parameter
 (draft-ietf-webtrans-http3-16 section 3.1) has its CONNECT stream reset with
-`H3_MESSAGE_ERROR`, and the session is never opened. A client that sends `SETTINGS_H3_DATAGRAM` without
-`max_datagram_frame_size` has its connection closed with `H3_SETTINGS_ERROR`
-instead.
+`H3_MESSAGE_ERROR`, and the session is never opened. A client that sends
+`SETTINGS_H3_DATAGRAM` without `max_datagram_frame_size` has its connection
+closed with `H3_SETTINGS_ERROR` instead.
 A browser's `Origin` must match the host it connects to.
 
 A client-certificate (mTLS) caller authenticates the `CONNECT` exactly as it
@@ -158,17 +193,22 @@ with configuration, plus the mode itself.
 
 ## Reaching it without credentials
 
-Three things work with none, by design, so a client can get started:
+A few routes work with no credential, by design, so a client can get started:
 
 ```bash
-curl -k https://db.example.com/health
-curl -k https://db.example.com/v1/config/initialized
-curl -k https://db.example.com/v1/ca/bootstrap     # only if configured
+curl --cacert ca.pem https://db.example.com:63002/health
+curl --cacert ca.pem https://db.example.com:63002/v1/config/initialized
+curl --cacert ca.pem https://db.example.com:63002/v1/ca/bootstrap     # only if configured
 ```
 
-Everything else needs a certificate. The cluster key routes
+So do redeeming an invitation (`POST /invitations/redeem`) and registering an
+account (`POST /v1/registrations`, refused unless the tenant's registration mode
+is open); both carry their own proof in the request. Where configured, so do the cluster join routes and the bundled web
+UI's static page. [api.md](api.md#unauthenticated-routes--the-complete-list)
+has the whole list. Everything else needs a certificate. The cluster key routes
 (`/v1/cluster/nodekey`, `/v1/cluster/keydelivery`) take no user credential and
-run their own checks. `/v1/cluster/nodekey` serves joining nodes.
+run their own checks. They exist only when the node can receive cluster keys.
+`/v1/cluster/nodekey` serves joining nodes.
 `/v1/cluster/keydelivery` answers 401 unless the TLS connection carries a node
 certificate issued by the cluster CA, then applies the placement check.
 
@@ -181,8 +221,8 @@ against it per client address before it is served, so a probe loop is refused
 past its budget.
 
 Over MCP, an anonymous caller can `initialize`, list the public tools and call
-them, and nothing else: `qrdb_health`, plus any the deployment's embedder
-declared — typically liveness, readiness and a login ceremony. Once
+them, and nothing else: `qrdb_health` and `qrdb_register`, plus any the deployment's
+embedder declared — typically liveness, readiness and a login ceremony. Once
 authenticated, `tools/list` shows the tools your grants let you call, not the
 whole surface.
 
@@ -227,7 +267,7 @@ to `embedded.New`, with the same behaviour.
 
 ```bash
 curl --cert client.pem --key client-key.pem --cacert ca.pem \
-     https://db.example.com/metrics
+     https://db.example.com:63002/metrics
 ```
 
 Prometheus format. Authenticated, but no specific permission. Every server

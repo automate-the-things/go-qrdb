@@ -1,6 +1,6 @@
 # Tenant DEK Keyring — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -22,8 +22,12 @@ the same protobuf messages.
 
 The first six capabilities are on all six transports. Every handler routes
 through the same `service.DEKServicer`, so tenant scoping and behaviour cannot
-diverge. The named-key verbs are not on `DEKClient` yet; the remote SDK
-transports gain them with the rest of the named-key lifecycle.
+diverge. The named-key verbs are not on `DEKClient`; the remote SDK
+transports do not have them.
+
+The TypeScript SDK's `dek` client has `status`, `rotate`, `retire` and
+`rewrap`, over REST and over the desktop's `TenantBinding` (`DEKStatus`,
+`DEKRotate`, `DEKRetire`, `DEKRewrap`).
 
 `dek:create` is held by Admin only, like `dek:rotate`. `dek:list` is held by
 Admin and Operator, like `dek:status`. Neither uses a key, so neither is a
@@ -129,4 +133,4 @@ See [key-wrapping](../key-wrapping/architecture.md).
 | Invalid key name | 400 | `INVALID_ARGUMENT` |
 | The node's DEK provider has no named keys | 501 | `UNIMPLEMENTED` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
-| Service not configured | 404 (route absent) | `UNIMPLEMENTED` |
+| Service not configured | 404 (route absent) | `UNIMPLEMENTED`; on MCP the tools are absent |

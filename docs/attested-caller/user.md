@@ -1,6 +1,6 @@
 # Attested Caller — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## What it is
@@ -23,7 +23,7 @@ attestation verifier) enable it for the operations that need it.
 | `403` / `PERMISSION_DENIED` naming `no-evidence` or `evidence-stale` | your machine has no recent attestation on record. Let the attestation collector run, then retry. |
 | `403` / `PERMISSION_DENIED` naming `state-rejected` | your latest evidence was checked and refused — for example a measurement does not match the baseline. It is recorded as a security event when the evidence itself failed (a bad signature, an untrusted key, a mismatched measurement), not when something it needed was missing, such as a baseline. |
 | `403` / `PERMISSION_DENIED` naming `peer-mismatch` or `evidence-from-future` | the evidence on record does not belong to the certificate you connected with, or is dated after now. Recorded as a security event. |
-| `403` / `PERMISSION_DENIED` naming `no-peer-certificate` | you did not connect with a client certificate, so there is no peer to attest. |
+| `403` / `PERMISSION_DENIED` naming `no-peer-certificate` | the call carries no client certificate, so there is no peer to attest: you connected without one, called in process, or ran `CREATE DATABASE` or `DROP DATABASE` over the MySQL wire. |
 | `403` / `PERMISSION_DENIED` naming `forwarded` | you sent a gated write to a follower, which forwarded it to the leader under its own certificate. Send gated writes to the leader. |
 | `403` / `PERMISSION_DENIED` naming `no-verdict` or `inconsistent-verdict` | the node's verifier returned no verdict, or a verdict that both passed and named a failure. The node's attestation verifier needs attention. |
 | `503` / `UNAVAILABLE` naming `verifier-error` | the node could not reach a verdict. Retry; if it persists, the node's attestation configuration needs attention. |
@@ -44,11 +44,12 @@ arrives with the follower's certificate, not the original caller's, and is
 refused with reason `forwarded` (not a security event). A gated read a follower
 serves itself is attested at that follower.
 
-**Long-lived gRPC streams are checked when they open.** Evidence that goes stale
+**Long-lived streams and watches are checked when they open.** Evidence that goes stale
 mid-stream does not end the stream; close and reopen it to be re-checked.
 
-**The in-process embedded interface is not gated** — there is no remote peer to
-attest.
+**Do not gate an operation the product itself calls in process.** An embedded
+call has no connection to attest, so a gated one is refused with
+`no-peer-certificate`. Gate only operations that remote peers call.
 
 ## Troubleshooting
 

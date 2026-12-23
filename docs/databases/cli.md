@@ -1,16 +1,20 @@
 # Databases — CLI
 
 > **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
-> Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 >
 > "Target" sections describe the multi-model database program in
 > [architecture.md](architecture.md); they are approved and not
-> implemented. OD-n refers to that document's ruled decisions.
+> implemented.
 
 Command group: `qrdb database` (alias `qrdb db`) — create, inspect, list, drop
 and reconfigure databases. All verbs accept the root persistent flags documented
 in [../key-value/cli.md](../key-value/cli.md#global-flags).
+
+Some verbs and flags exist only in a client built with a tag: `update-sql`,
+`update-protocol` need `qrdb_sql`; `update-etcd` and the `create --etcd*`
+flags need `qrdb_etcd`.
 
 ## `qrdb database create <name>`
 
@@ -28,9 +32,9 @@ There is no `--engine` flag; passing one is an unknown-flag error. Every databas
 | `--barrier-passphrase` | string | — | passphrase, when strategy is `passphrase` |
 | `--barrier-shamir-threshold` | int | — | quorum threshold, when strategy is `shamir` |
 | `--barrier-shamir-total` | int | — | total share count, when strategy is `shamir` |
-| `--etcd` | bool | false | enable the etcd wire protocol |
-| `--etcd-listen-addr` | string | `localhost:2379` | etcd listen address |
-| `--etcd-advertise-urls` | strings | — | advertised etcd client URLs |
+| `--etcd` | bool | false | enable the etcd wire protocol (`qrdb_etcd` build) |
+| `--etcd-listen-addr` | string | `localhost:2379` | etcd listen address (`qrdb_etcd` build) |
+| `--etcd-advertise-urls` | strings | — | advertised etcd client URLs (`qrdb_etcd` build) |
 | `--sql-concurrency` | string | unset (server applies `optimistic`) | `optimistic \| pessimistic` — the database's SQL concurrency mode |
 
 ```bash
@@ -52,41 +56,29 @@ wrap. Both refusals are `422` / `FAILED_PRECONDITION`.
 **Reserved names.** `wal`, `nodehost` and `__home` (in any case) name node
 state and are refused for every database.
 
-`--backend` is recorded and, for most databases, not where the data
-lives; `--backend objstore` is open to a prefix- or barrier-isolated tenant
-(the system tenant included) and refused for a volume- or raft-isolated
-tenant. It keeps its store in the node's bucket, unless its node-config entry
-carries an `objstore` block (`databases[].objstore`, see
+**Where the data lives.** `--backend raft` gives the database its own Raft
+group, and `--backend objstore` its own object store. Any other backend is
+recorded, and the data goes to the node's shared store, unless the database has
+a barrier over its own `--data-dir`. A volume- or raft-isolated tenant's
+databases are always served from the tenant's own store.
+
+`--backend objstore` is refused for a volume- or raft-isolated tenant. It keeps
+its store in the node's bucket, unless its node-config entry carries an
+`objstore` block (`databases[].objstore`, see
 [../storage-engines/cli.md](../storage-engines/cli.md)) naming a provider of
-its own. See
-[architecture.md](architecture.md) "Current state".
+its own. See [architecture.md](architecture.md) "Current state".
 
-### Target: `qrdb database create <name>` (remaining, unshipped)
+`--etcd` is refused on any backend but `raft`
+(`EtcdRequiresRaftBackendError`).
 
-These rows are not yet implemented.
-
-| Flag | Type | Default | Meaning |
-|---|---|---|---|
-| `--backend` | string | node default (`database_defaults.backend`, else the run mode's) | `memory \| file \| pebble \| raft \| objstore` — where **every** engine of the database stores its data |
-| `--data-dir` | string | under the tenant's data root | the database's store directory; for volume and raft tenants it must lie under the tenant's root |
-| `--cluster-mode` | string | node default | `local \| distributed` — **raft backend only**, refused otherwise |
-| `--replicas` | int | node default | replication factor — **raft backend only**, refused otherwise |
-| `--barrier-*`, `--etcd*` | | | as above; a barrier is refused on `memory`, etcd is refused on anything but `raft` |
-
-```bash
-qrdb database create app                                   # node default backend
-qrdb database create cache --backend memory
-qrdb database create archive --backend objstore
-qrdb database create billing --backend raft --replicas 3 --cluster-mode distributed
-```
-
-`qrdb database info <name> --output json` reports the resolved `binding` —
+`qrdb database info <name> --output json` will report the resolved `binding` —
 local or raft, owning or replica nodes, whose key encrypts it, and the
-generation.
+generation. It does not today.
 
 ## `qrdb database info <name>` / `list`
 
 Show details, or list every database. No flags beyond the persistent set.
+`list` prints the columns `NAME`, `BACKEND`, `STATUS` and `PROTOCOLS`.
 
 ```bash
 qrdb database info billing --output json
@@ -167,23 +159,38 @@ qrdb database unseal secure --secret "$SECRET"
 | Flag | Type | Meaning |
 |---|---|---|
 | `--enabled` | bool | enable the encryption barrier |
-| `--disabled` | bool | disable it |
+| `--disabled` | bool | disable it; not allowed together with `--enabled` |
+
+A barrier is chosen at create, and this verb cannot turn one on or off.
+Enabling one where there is none, or disabling an active one, is refused with
+`BarrierMigrationNotSupportedError`; enabling one on a database whose store a
+barrier would not wrap is refused as at create.
+
+The two flags exclude each other.
 
 ## Configuration verbs
 
 ### `qrdb database update-protocol <name>`
+
+Needs a `qrdb_sql` build.
 
 | Flag | Type | Meaning |
 |---|---|---|
 | `--mysql` | bool | enable the MySQL wire protocol |
 | `--postgresql` | bool | enable the PostgreSQL wire protocol |
 
+The verb is in a client built with SQL (`qrdb_sql`); each flag needs its
+protocol compiled in (`qrdb_mysql`, `qrdb_pgsql`).
+
 ### `qrdb database update-sql <name>`
+
+Needs a `qrdb_sql` build.
 
 | Flag | Type | Meaning |
 |---|---|---|
-| `--concurrency` | string | `optimistic \| pessimistic` — the database's default SQL concurrency mode |
+| `--concurrency` | string | required: `optimistic \| pessimistic` — the database's default SQL concurrency mode |
 
+The verb is in a client built with SQL (`qrdb_sql`).
 `qrdb database create` takes the same setting as `--sql-concurrency`. See
 [../row-locking/cli.md](../row-locking/cli.md).
 
@@ -211,9 +218,11 @@ restart and a backup; `qrdb database info` shows it.
 
 ### `qrdb database update-etcd <name>`
 
+Needs a `qrdb_etcd` build.
+
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--enabled` / `--disabled` | bool | — | turn the etcd protocol on or off |
+| `--enabled` / `--disabled` | bool | — | turn the etcd protocol on or off; the two exclude each other |
 | `--listen-addr` | string | — | etcd listen address |
 | `--advertise-urls` | strings | — | advertised client URLs |
 
@@ -229,11 +238,14 @@ qrdb database update-etcd k8s --enabled --listen-addr :2379
 | `--replica-id` | uint64 | raft replica ID |
 | `--raft-address` | string | raft address, `host:port` |
 
+Only a `--backend raft` database takes a Raft configuration; any other is
+refused with `RaftOptionsRequireRaftBackendError`. The shard ID and the state
+storage are fixed at create.
+
 ### `qrdb database update-connection <name>`
 
 For a database backed by a remote node. The connection is recorded and never
-used — no remote proxy is constructed. The target design removes it, with
-remote mode (OD-9).
+used — no remote proxy is constructed.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
@@ -282,9 +294,9 @@ qrdb database barrier-officer revoke --database vault --username bob --threshold
 |---|---|
 | `barrier-officer register\|list\|claim\|claim-begin\|claim-complete\|revoke` | Enrol, list, claim (whole handshake or split), revoke |
 | `barrier-officer unenrol` | Remove a holder before the custody is initialized: it holds no share, so no quorum is needed. Refused once initialized; revoke instead |
-| `barrier-init-shamir` | Split the key at the M-of-N the create fixed (`--barrier-shamir-threshold` of `--barrier-shamir-total`); exactly that many holders must be enrolled |
-| `barrier-quorum begin\|submit` | A holder's factor challenge and share submission |
-| `barrier-rekey` | Open a rekey round |
+| `barrier-init-shamir` | Split the key at the M-of-N the create fixed (`--barrier-shamir-threshold` of `--barrier-shamir-total`); exactly that many holders must be enrolled. `--policy` is `designated` (default) or `any-enrolled` |
+| `barrier-quorum begin\|submit` | A holder's factor challenge and share submission; `--op` is `unseal`, `seal`, `root-token`, `rekey` or `recover` |
+| `barrier-rekey` | Open a rekey round; `--threshold` is required |
 
 `register` prints the CA-issued certificate (`--output json` for
 `cert_pem`). `claim` needs the connection to present the holder's certificate;
@@ -294,6 +306,26 @@ server's nonce instead.
 `qrdb database unseal` with `--secret` and `qrdb database seal` are refused for
 a Shamir database barrier; its holders unseal and seal it with
 `barrier-quorum submit --op unseal|seal`.
+
+## `qrdb vlog`
+
+Verifiable logs of the database `--database` selects, in a client built with
+them (`qrdb_vlog`). Every verb but `list` requires `--log <name>`.
+
+| Verb | Flags |
+|---|---|
+| `create` | `--origin` (the checkpoint's origin line; the server refuses an empty one), `--signing-key-type` (`ed25519 \| ecdsa-p256-sha256`, none when empty), `--verifier-key` (repeatable), `--allow-expire-bodies` (default false) |
+| `list` | — |
+| `append` | `--entry` (required, repeatable, in order) |
+| `get` | `--from` (default 0), `--limit` (default 0, the server's default) |
+| `head` | — |
+| `prove-inclusion` | `--index` (default 0), `--size` (required) |
+| `prove-consistency` | `--size1`, `--size2` (both required) |
+| `sign-head` | — |
+| `rotate-key` | `--signing-key-type` (default `ed25519`) |
+| `expire` | `--cutoff` (required): entries before this index lose their bodies |
+
+See [user.md](user.md#common-tasks) for examples.
 
 ## Integration tests
 

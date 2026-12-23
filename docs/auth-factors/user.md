@@ -18,6 +18,23 @@ lookup key to a user. For real hardware login use `xkmsctl auth login` or
 
 ## First run
 
+Start from nothing: build the binaries, start a node, and initialize it. `make
+build` writes `bin/qrdbd` and `bin/qrdb`. `qrdb init` is the only bootstrap of a
+node and needs exactly one admin credential flag (here `--admin-csr`); the full
+walk-through is in [../firstboot/user.md](../firstboot/user.md).
+
+```bash
+make build
+bin/qrdbd start --mode standalone --data-dir ./data
+bin/qrdb init --barrier-strategy passphrase --passphrase '<passphrase>' \
+     --so-pin-file so.pin --user-pin-file user.pin --admin-csr admin.csr
+```
+
+`qrdb` reaches the server over the default unix transport; pass `--server` to
+point it elsewhere. `--user` is the numeric id of an existing user; create or
+look one up with `qrdb users create` / `qrdb users list` (see
+[../identity-rbac/user.md](../identity-rbac/user.md)).
+
 Enroll your client certificate as an mTLS factor:
 
 ```bash
@@ -112,17 +129,21 @@ PINs are set during initialization and used to authorize privileged barrier
 operations. There is no separate PIN command group.
 
 ```bash
-qrdb init --passphrase '<pp>' --so-pin-file so.pin --user-pin-file user.pin
+qrdb init --passphrase '<pp>' --so-pin-file so.pin --user-pin-file user.pin \
+     --admin-csr admin.csr
 qrdb barrier seal --so-pin-file so.pin -y
 qrdb barrier rekey --threshold 3 --so-pin-file so.pin
 ```
 
 `qrdb init` requires both PINs, each from a no-echo prompt, an owner-only file
 (`--so-pin-file`, `--user-pin-file`) or stdin (`--so-pin-stdin`,
-`--user-pin-stdin`). `qrdb barrier init` takes **both PINs or neither**: an SO
+`--user-pin-stdin`), and exactly one admin credential flag (`--admin-csr`,
+`--admin-cert` or `--admin-generate`). `qrdb barrier init` takes **both PINs or neither**: an SO
 PIN source requires a User PIN source and vice versa. That pair is what satisfies FIPS 140-3 and PCI-DSS v4 dual
 control. `qrdb barrier init` refuses any PIN with `--barrier-strategy=none`,
-because there is nothing to protect.
+because there is nothing to protect. A `qrdbd` node refuses `qrdb barrier init`
+for its system barrier and points you to `qrdb init`; `qrdb barrier init` is
+for a standalone embedded node.
 
 Minimum length is **6 characters**, enforced server side.
 

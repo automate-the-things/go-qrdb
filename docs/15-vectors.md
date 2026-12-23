@@ -14,6 +14,9 @@ build tag. Without it the `qrdb vector` command group and the transport
 handlers are compiled out, `pkg/capabilities` does not register `vector`, and
 the GUI hides vector views based on the `capabilities.vector` flag.
 
+`make build` sets the tag by default (`WITH_QRDB_VECTOR ?= 1` in the
+`Makefile`); build without it using `make build WITH_QRDB_VECTOR=0`.
+
 ## Build Tag Behavior
 
 | Build Tag        | CLI File                          | Behavior                           |
@@ -37,9 +40,9 @@ separator and the name. Two tenants can each create a namespace named
 `embeddings` with no conflict.
 
 Under a `strict` cluster isolation-policy floor (a FIPS 140-3 build where
-`crypto/fips140.Enabled()` is true, or an operator-raised floor — see
+`crypto/fips140.Enabled()` is true, or an operator-raised floor; see
 [multi-tenancy/architecture.md#the-isolation-policy](multi-tenancy/architecture.md#the-isolation-policy)),
-`CreateNamespace` without a tenant context fails with `TenantRequiredError` —
+`CreateNamespace` without a tenant context fails with `TenantRequiredError`:
 no implicit shared or system namespaces. Under `operator-access`, the default
 for any deployment that has not raised the floor, the `system` tenant is the
 implicit owner for un-tenanted requests, suitable for single-tenant
@@ -51,8 +54,8 @@ Vector data is **encrypted at rest under the node's at-rest encryptor**
 (`atrest.Encryptor`, passed to the Pebble vector store with
 `vectorstorage.WithEncryptor`), the same instance the MVCC state machine uses.
 When `lifecycle.Infra.Encryptor` is nil, the lifecycle derives one from the
-seal barrier (`atrest.New(infra.SealBarrier)`). All persisted vector bytes —
-vectors, metadata and index data — go through it:
+seal barrier (`atrest.New(infra.SealBarrier)`). All persisted vector bytes
+(vectors, metadata and index data) go through it:
 
 - **At-rest confidentiality**: vector data is not readable without the node's
   barrier unsealed, as for KV/MVCC data. A sealed node barrier fails vector
@@ -76,13 +79,14 @@ index. An existing namespace is not an error.
 
 Source: `pkg/service/vector_service.go`
 
-The `VectorService` interface (`VectorServicer` is an alias) defines 20 methods organized into five categories:
+The `VectorService` interface (`VectorServicer` is an alias) defines 21 methods organized into five categories:
 
 ### Namespace Management
 
 | Method             | Request Type               | Response Type              |
 |--------------------|----------------------------|----------------------------|
 | `CreateNamespace`  | `*CreateNamespaceRequest`  | `*CreateNamespaceResponse` |
+| `UpdateNamespace`  | `*UpdateNamespaceRequest`  | `*UpdateNamespaceResponse` |
 | `DeleteNamespace`  | `*DeleteNamespaceRequest`  | `*DeleteNamespaceResponse` |
 | `ListNamespaces`   | `*ListNamespacesRequest`   | `*ListNamespacesResponse`  |
 | `GetNamespaceInfo` | `*GetNamespaceInfoRequest` | `*GetNamespaceInfoResponse`|
@@ -95,11 +99,31 @@ dimension.
 type CreateNamespaceRequest struct {
     Namespace      string
     Dimension      uint32
-    DistanceMetric string              // L2, COSINE, DOT_PRODUCT, MANHATTAN
-    IndexType      string              // HNSW (default), FLAT, etc.
-    IndexConfig    map[string]string   // HNSW: M, efConstruction
+    DistanceMetric string              // L2, EUCLIDEAN, COSINE, DOT_PRODUCT, MANHATTAN
+    IndexType      string              // HNSW (default), FLAT, IVF, IVF_FLAT
+    IndexConfig    map[string]string   // HNSW: m, ef_construction, ef_search; IVF: num_centroids
     Metadata       map[string]interface{}
     ShardID        uint64
+}
+```
+
+`UpdateNamespace` changes a namespace in place. Each key of `IndexConfig` and
+`Metadata` is merged over the stored value. A non-zero `Dimension` must equal
+the namespace's dimension; it cannot change it.
+
+```go
+type UpdateNamespaceRequest struct {
+    Namespace   string
+    Dimension   uint32               // 0 = leave; non-zero must match
+    IndexConfig map[string]string
+    Metadata    map[string]interface{}
+}
+
+type UpdateNamespaceResponse struct {
+    Namespace       string
+    RequiresRebuild bool
+    Timestamp       int64
+    Success         bool
 }
 ```
 
@@ -229,11 +253,13 @@ with progress tracking.
 | `COSINE`       | `cosine`       | Cosine similarity (normalized dot product) |
 | `L2`           | `euclidean`    | Euclidean (L2) distance                    |
 | `DOT_PRODUCT`  | `dot-product`  | Raw dot product similarity                 |
-| `MANHATTAN`    | --             | Manhattan (L1) distance                    |
+| `MANHATTAN`    | `manhattan`    | Manhattan (L1) distance                    |
 
-The node-local service's HNSW index ranks `COSINE` and `DOT_PRODUCT` by those
-metrics and every other value, `MANHATTAN` included, by L2
-(`distanceMetricFromString`, `pkg/service/vector.go`).
+The service resolves a metric name case-insensitively (`parseDistanceMetric`,
+`pkg/service/vector.go`). An empty name is L2. The accepted names are `L2`,
+`EUCLIDEAN`, `COSINE`, `DOT_PRODUCT` and `MANHATTAN`; any other name fails
+with `*UnknownDistanceMetricError`. Every index type implements every metric.
+The CLI default is `cosine`.
 
 ## Index Types
 
@@ -243,10 +269,22 @@ metrics and every other value, `MANHATTAN` included, by L2
 | `FLAT`     | `flat`     | Brute-force exact search                            |
 | `IVF`      | `ivf-flat` | Inverted file with flat quantization                |
 
-HNSW is the default index type. It offers sub-linear search time with
-tunable accuracy via the `M` (number of connections) and `efConstruction`
-(build-time search breadth) parameters. The node-local service stores and
-reports the requested index type but builds an HNSW index for every namespace.
+The service resolves an index type case-insensitively (`parseIndexType`,
+`pkg/service/vector_index_kind.go`). An empty name is HNSW. The accepted names
+are `HNSW`, `FLAT`, `IVF` and `IVF_FLAT` (an alias for `IVF`); any other name
+fails with `*UnknownIndexTypeError`. The namespace is searched by the index
+type it was created with: HNSW is built directly, FLAT and IVF through the
+live-index path.
+
+HNSW offers sub-linear search time with tunable accuracy. The `IndexConfig`
+keys it reads are `m`, `ef_construction` and `ef_search`; a value that does not
+parse is left at its default. An IVF namespace reads `num_centroids`. A
+similarity search on an IVF namespace that holds fewer vectors than
+`num_centroids` fails with `*VectorIndexUntrainedError`.
+
+A namespace whose stored distance metric or index type this server does not
+implement serves nothing: each operation on it fails with
+`*UnsupportedNamespaceGeometryError` until it is dropped and recreated.
 
 ## Protocol Integration
 
@@ -308,9 +346,17 @@ qrdb vector namespace list
 # Show namespace metadata
 qrdb vector namespace info --namespace embeddings
 
+# Merge new index parameters or metadata into a namespace
+qrdb vector namespace update --namespace embeddings \
+    --index-param ef_search=100 --metadata '{"owner":"search"}'
+
 # Delete a namespace and all vectors
 qrdb vector namespace delete --namespace embeddings
 ```
+
+`namespace update` takes `--namespace` (required), `--dimension` (must equal the
+namespace's dimension), `--index-param key=value` (repeatable) and `--metadata`
+(JSON).
 
 ### Vector CRUD
 
@@ -358,6 +404,9 @@ qrdb vector search-hybrid --namespace embeddings \
     --vector "0.1,0.2,0.3,0.4" --filters '{"category":"news"}' --k 10
 ```
 
+The search commands also accept `--min-score`; `search-metadata` also accepts
+`--offset`.
+
 ### Index Maintenance
 
 ```bash
@@ -382,9 +431,9 @@ qrdb vector compact-progress --namespace embeddings --operation-id <operation-id
 | Flag                | Default   | Description                              |
 |---------------------|-----------|------------------------------------------|
 | `--namespace`       | required  | Target vector namespace                  |
-| `--shard-id`        | `0`       | Target shard ID                          |
-| `--consistency`     | (empty)   | Read consistency: default, leader, any   |
-| `--output`          | `table`   | Output format: table, json, yaml         |
+| `--shard-id`        | `0`       | Target shard ID; every command except `namespace update` and `rebuild-progress` |
+| `--consistency`     | (empty)   | Read consistency: default, leader, any; only `get`, `search`, `search-metadata`, `search-hybrid` and `search-by-id` |
+| `--output`          | `table`   | Output format: table, json, yaml; a root flag for every `qrdb` command |
 
 ## SDK Integration
 
@@ -418,7 +467,7 @@ under `qrdb_vector && gpu`. Under `qrdb_vector && !gpu` the same types compile
 as stubs whose operations return `ErrGPUNotCompiled`.
 
 The package is not wired into `VectorService`: `CreateNamespaceRequest` has no
-GPU field, and the service builds an HNSW index for every namespace. Outside
+GPU field, and the service builds a HNSW, FLAT or IVF index only. Outside
 the package, only `sdk/go/vector/index.go` (package `sdk/go/vector`) imports it.
 
 ### GPU Index Types
@@ -441,7 +490,7 @@ Compiling with GPU support requires (`pkg/vector/gpu/cuvs_bridge.go`):
 - **NVIDIA cuVS** (`libcuvs`)
 - **Go** with CGO enabled; the bridge links `-lcuvs -lcudart -lraft`
 
-Build command:
+Build command (`WITH_QRDB_GPU` defaults to `0`):
 
 ```bash
 make build WITH_QRDB_VECTOR=1 WITH_QRDB_GPU=1
@@ -489,6 +538,11 @@ Source: `pkg/service/vector_errors.go`
 | `*DimensionMismatchError` | Vector dimension does not match namespace config   |
 | `*InvalidVectorError`     | Vector data is malformed or contains invalid values|
 | `*InvalidNamespaceNameError` | Namespace name is empty, too long, or contains a control character or the 0x1f separator |
+| `*UnknownDistanceMetricError` | Create names a metric the index layer does not implement |
+| `*UnknownIndexTypeError`  | Create names an index type the service does not build |
+| `*VectorMetricNotActiveError` | A create needs a cluster feature not yet active for the shard's group; it succeeds after every replica is upgraded |
+| `*VectorIndexUntrainedError` | Search on an IVF namespace holding fewer vectors than `num_centroids` |
+| `*UnsupportedNamespaceGeometryError` | A stored namespace has a metric or index type this server does not implement |
 | `*TenantRequiredError`    | Strict isolation floor and no tenant in the request context |
 | `*VectorJobNotFoundError` | Named rebuild or compaction job does not exist      |
 | `*VectorOperationError`   | Storage or index fault, not the caller's            |
