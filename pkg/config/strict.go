@@ -222,18 +222,22 @@ func joinField(parent, key string) string {
 // to make non-fatal rather than infinite).
 func structYAMLFields(t reflect.Type) map[string]reflect.StructField {
 	fields := make(map[string]reflect.StructField, t.NumField())
-	addYAMLFields(t, fields, map[reflect.Type]bool{})
+	addYAMLFields(t, func(name string, f reflect.StructField) { fields[name] = f }, map[reflect.Type]bool{})
 	return fields
 }
 
-// addYAMLFields adds t's fields into fields, recursing into any inline or
-// anonymous-embedded struct field so its keys land in the same map as
-// everything else at this level.
-func addYAMLFields(t reflect.Type, fields map[string]reflect.StructField, visited map[reflect.Type]bool) {
+// addYAMLFields calls add with each of t's fields, in declaration order and
+// under its YAML name, recursing into any inline or anonymous-embedded struct
+// field so its keys land at the same level as everything else here. A name
+// declared twice is passed twice: validateKnownFields only needs the set,
+// buildRegistry refuses the second. visited holds the types being inlined
+// around t, not every type seen, so one type inlined twice is passed twice.
+func addYAMLFields(t reflect.Type, add func(name string, f reflect.StructField), visited map[reflect.Type]bool) {
 	if visited[t] {
 		return
 	}
 	visited[t] = true
+	defer delete(visited, t)
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
 		if f.PkgPath != "" {
@@ -251,11 +255,11 @@ func addYAMLFields(t reflect.Type, fields map[string]reflect.StructField, visite
 				ft = ft.Elem()
 			}
 			if ft.Kind() == reflect.Struct {
-				addYAMLFields(ft, fields, visited)
+				addYAMLFields(ft, add, visited)
 			}
 			continue
 		}
-		fields[name] = f
+		add(name, f)
 	}
 }
 

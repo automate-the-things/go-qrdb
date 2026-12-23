@@ -23,11 +23,11 @@ type ReplicaForwardingConfig struct {
 	// Enabled turns forwarding on. Nil means on in raft mode; a node with
 	// it off answers every request for a database it holds no replica of
 	// with the typed refusal and the replica set.
-	Enabled *bool `yaml:"enabled"`
+	Enabled *bool `yaml:"enabled" scope:"cluster" apply:"restart"`
 
 	// Timeout bounds one forward, connection included, as a Go duration
 	// string. Default: "10s".
-	Timeout string `yaml:"timeout"`
+	Timeout string `yaml:"timeout" scope:"cluster" apply:"restart"`
 }
 
 // DefaultReplicaForwardingTimeout is replica_forwarding.timeout's default.
