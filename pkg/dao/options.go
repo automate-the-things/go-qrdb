@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-codec"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
 // CodecType wraps codec.Type for DAO configuration.
@@ -70,7 +72,19 @@ type Config struct {
 	// "{Database}.{entityType}.{fieldName}". Leave empty for the legacy
 	// "{entityType}.{fieldName}" format (backward compatible).
 	Database string
+
+	// IndexRegistrar registers the entity type's tagged and compound indexes
+	// in place of the store's own RegisterEntityIndexes. Nil uses the store.
+	IndexRegistrar IndexRegistrar
 }
+
+// IndexRegistrar registers indexes of entityType with a store. It follows
+// kvstore.KVStore.RegisterEntityIndexes: an error matching
+// kvstore.ErrIndexUnsupported makes the DAO scan instead of using these
+// indexes, and any other error fails the DAO's construction. It is called
+// once for the single-field indexes and once for the compound ones, each
+// only when the entity type declares some.
+type IndexRegistrar func(entityType string, indexes []kvstore.EntityIndex) error
 
 // DefaultConfig returns a Config with default values.
 func DefaultConfig() *Config {
@@ -151,6 +165,15 @@ func WithIDGenerator(gen IDGenerator) Option {
 func WithDatabase(database string) Option {
 	return func(c *Config) {
 		c.Database = database
+	}
+}
+
+// WithIndexRegistrar replaces the store's RegisterEntityIndexes while the DAO
+// is constructed. A caller that opens one entity type many times uses it to
+// register the indexes once (tenant.OpenDAO).
+func WithIndexRegistrar(register IndexRegistrar) Option {
+	return func(c *Config) {
+		c.IndexRegistrar = register
 	}
 }
 

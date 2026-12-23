@@ -152,6 +152,9 @@ func updateTenantRecord(ctx context.Context, u tenantRecordUpdater, swapper tena
 		}
 		if patch.IsolationType != "" {
 			info.IsolationType = patch.IsolationType
+			if info.EffectiveIsolationType() != fromIsolation {
+				info.IsolationRevision++
+			}
 		}
 		if patch.IsolationPolicy != "" {
 			info.IsolationPolicy = patch.IsolationPolicy
