@@ -40,6 +40,9 @@ type logGroups struct {
 	// gate admits each standalone log-store operation (AdmitTenantLog):
 	// the home-store gate, attached with barriers.
 	gate atomic.Pointer[logGate]
+	// homes opens the standalone homes, whose engines hold the barrier
+	// tenants' audit chains (auditGroups); attached with barriers.
+	homes atomic.Pointer[LocalTenantHomes]
 }
 
 // logGate boxes the attached home-store admission gate.
@@ -71,12 +74,16 @@ func (g *logGroups) attach(services TenantHomeServices) {
 // its data root. It is for a standalone node, which attaches no home groups.
 // gate admits each log-store operation as it admits the home store's, so an
 // encryption migration fences and drains both; nil admits every operation.
-func (g *logGroups) attachLocal(registry *seal.BarrierRegistry, gate tenant.HomeAdmission) {
+// homes opens the tenants' standalone homes for their audit chains.
+func (g *logGroups) attachLocal(registry *seal.BarrierRegistry, gate tenant.HomeAdmission, homes *LocalTenantHomes) {
 	if g == nil || registry == nil {
 		return
 	}
 	if gate != nil {
 		g.gate.Store(&logGate{admission: gate})
+	}
+	if homes != nil {
+		g.homes.Store(homes)
 	}
 	g.barriers.Store(registry)
 }

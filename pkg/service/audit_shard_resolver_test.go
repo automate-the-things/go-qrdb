@@ -19,6 +19,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -94,24 +96,53 @@ func TestSystemShardAuditResolver_RoutesPrefixTenantsToTheSystemShard(t *testing
 }
 
 // TestSystemShardAuditResolver_RoutesBarrierTenantsToTheirHomeGroup: a barrier
-// tenant's audit instance and its other logs live in its home group, under the
-// tenant's key, for the audit trail and the log service alike.
-// TestSystemShardAuditResolver_RoutesBarrierTenantsToTheSystemShard pins
-// main's audit routing: the audit logger writes a barrier tenant's events
-// to the system shard, even when a group source is wired, and a sealed
-// barrier tenant is not consulted.
-func TestSystemShardAuditResolver_RoutesBarrierTenantsToTheSystemShard(t *testing.T) {
+// tenant's audit chain lives in its home group, under the tenant's key; a
+// sealed barrier refuses it, and with no group source it fails closed.
+func TestSystemShardAuditResolver_RoutesBarrierTenantsToTheirHomeGroup(t *testing.T) {
 	lookup := &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{
+		"acme":    {ID: "acme", IsolationType: tenant.IsolationPrefix},
 		"widgets": {ID: "widgets", IsolationType: tenant.IsolationBarrier},
 		"vault":   {ID: "vault", IsolationType: tenant.IsolationBarrier},
 	}}
-	system := &mockHost{}
-	r := NewSystemShardAuditResolver(system, 1, lookup)
-	for _, id := range []string{"widgets", "vault"} {
-		host, shardID, err := r.ResolveAuditShard(context.Background(), id)
-		if err != nil || shardID != 1 || host != system {
+	system, home := &mockHost{}, &mockHost{}
+	groups := &fakeLogGroups{host: home, homes: map[string]uint64{"widgets": 9}, sealed: map[string]bool{"vault": true}}
+	r := NewSystemShardAuditResolver(system, 1, lookup, groups)
+	host, shardID, err := r.ResolveAuditShard(context.Background(), "widgets")
+	if err != nil || shardID != 9 || host != home {
+		t.Fatalf("ResolveAuditShard(widgets) = %v, %d, %v; want the home group 9", host, shardID, err)
+	}
+	if _, _, err := r.ResolveAuditShard(context.Background(), "vault"); !errors.Is(err, tenant.ErrTenantSealed) {
+		t.Fatalf("ResolveAuditShard(vault) = %v, want tenant.ErrTenantSealed", err)
+	}
+	for _, id := range []string{tenantid.System, "acme"} {
+		if host, shardID, err := r.ResolveAuditShard(context.Background(), id); err != nil || shardID != 1 || host != system {
 			t.Fatalf("ResolveAuditShard(%q) = %v, %d, %v; want the system shard 1", id, host, shardID, err)
 		}
+	}
+	bare := NewSystemShardAuditResolver(system, 1, lookup, nil)
+	if _, _, err := bare.ResolveAuditShard(context.Background(), "widgets"); !errors.As(err, new(*BarrierStoreUnavailableError)) {
+		t.Fatalf("no groups: ResolveAuditShard(widgets) = %v, want *BarrierStoreUnavailableError", err)
+	}
+}
+
+// TestAuditResolver_UnknownTenantRefused: a tenant id with no metadata has no
+// home, so its audit events, reads and verification are refused and the
+// system store never takes a chain for it.
+func TestAuditResolver_UnknownTenantRefused(t *testing.T) {
+	system, cmds := recordingHost(sm.Result{Value: 1})
+	r := NewSystemShardAuditResolver(system, 1, &fakeIsolationLookup{}, &fakeLogGroups{})
+	if host, _, err := r.ResolveAuditShard(context.Background(), "ghost"); !errors.Is(err, tenant.ErrTenantNotFound) || host != nil {
+		t.Fatalf("ResolveAuditShard(ghost) = %v, %v; want tenant.ErrTenantNotFound", host, err)
+	}
+	logger := NewReplicatedLogger(r)
+	if err := logger.Emit(context.Background(), fixedAuditEvent("ghost")); !errors.Is(err, tenant.ErrTenantNotFound) {
+		t.Fatalf("Emit(ghost) = %v, want tenant.ErrTenantNotFound", err)
+	}
+	if _, err := logger.VerifyTenantChain(context.Background(), "ghost"); !errors.Is(err, tenant.ErrTenantNotFound) {
+		t.Fatalf("VerifyTenantChain(ghost) = %v, want tenant.ErrTenantNotFound", err)
+	}
+	if len(*cmds) != 0 {
+		t.Fatalf("the system store took %d proposals for an unknown tenant, want none", len(*cmds))
 	}
 }
 

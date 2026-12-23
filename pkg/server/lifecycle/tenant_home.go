@@ -246,8 +246,9 @@ func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant
 		w.SetHomeRetirer(localHomeRetirer{homes: opener, next: next})
 	}
 	// The same barriers serve each isolated tenant's verifiable logs, in
-	// their own keyspace (service.BarrierLogKeyspace).
-	n.logGroups.attachLocal(registry, gate)
+	// their own keyspace (service.BarrierLogKeyspace), and the homes hold
+	// each tenant's audit chain.
+	n.logGroups.attachLocal(registry, gate, opener)
 	return true
 }
 

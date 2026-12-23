@@ -29,7 +29,7 @@ import (
 )
 
 // TestLogService_BarrierTenantsSystemDatabaseLogsStayBehindItsBarrier pins
-// that only system/audit goes to the system shard: any other log of the
+// that only system/audit goes where the audit resolver names: any other log of the
 // system database (each transport's default database) is the tenant's own
 // data, written to and read from its barrier store, and refused while the
 // barrier is sealed. Listing the system database shows both.
@@ -38,9 +38,10 @@ func TestLogService_BarrierTenantsSystemDatabaseLogsStayBehindItsBarrier(t *test
 	lookup := &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{
 		"vault": {ID: "vault", IsolationType: tenant.IsolationBarrier},
 	}}
-	auditResolver := NewSystemShardAuditResolver(barrierHomeGroup(t), 1, lookup)
+	groups := &fakeLogGroups{host: barrierHomeGroup(t), sealed: map[string]bool{}}
+	auditResolver := NewSystemShardAuditResolver(&mockHost{}, 1, lookup, groups)
 	if err := NewReplicatedLogger(auditResolver).Emit(f.ctx, fixedAuditEvent("vault")); err != nil {
-		t.Fatalf("Emit = %v, want the event on the system shard", err)
+		t.Fatalf("Emit = %v, want the event in the tenant's home", err)
 	}
 	svc, err := NewLogService(LogServiceConfig{
 		Resolver:      &standaloneBarrierResolver{f: f},
@@ -75,6 +76,7 @@ func TestLogService_BarrierTenantsSystemDatabaseLogsStayBehindItsBarrier(t *test
 	if err := f.reg.SealTenant("vault"); err != nil {
 		t.Fatalf("SealTenant: %v", err)
 	}
+	groups.sealed["vault"] = true
 	if _, err := svc.Head(f.ctx, &HeadRequest{LogRef: releases}); !errors.Is(err, tenant.ErrTenantSealed) {
 		t.Fatalf("Head(system/releases) while sealed = %v, want tenant.ErrTenantSealed", err)
 	}
@@ -82,12 +84,16 @@ func TestLogService_BarrierTenantsSystemDatabaseLogsStayBehindItsBarrier(t *test
 		t.Fatalf("Append(system/releases) while sealed = %v, want tenant.ErrTenantSealed", err)
 	}
 	audit := LogRef{Database: vlog.AuditDatabase, Log: vlog.AuditLog}
-	if head, err := svc.Head(f.ctx, &HeadRequest{LogRef: audit}); err != nil || head.Head.Size != 1 {
-		t.Fatalf("Head(system/audit) while sealed = %+v, %v; want the 1 audited event", head, err)
+	if head, err := svc.Head(f.ctx, &HeadRequest{LogRef: audit}); !errors.Is(err, tenant.ErrTenantSealed) {
+		t.Fatalf("Head(system/audit) while sealed = %+v, %v; want tenant.ErrTenantSealed", head, err)
 	}
 	ctx := context.Background()
 	if err := f.reg.UnsealTenant(ctx, "vault", seal.MustCredentials(ctx, []byte(barrierTenantPass))); err != nil {
 		t.Fatalf("UnsealTenant: %v", err)
+	}
+	groups.sealed["vault"] = false
+	if head, err := svc.Head(f.ctx, &HeadRequest{LogRef: audit}); err != nil || head.Head.Size != 1 {
+		t.Fatalf("Head(system/audit) after unseal = %+v, %v; want the 1 audited event", head, err)
 	}
 	if head, err := svc.Head(f.ctx, &HeadRequest{LogRef: releases}); err != nil || head.Head.Size != 1 {
 		t.Fatalf("Head(system/releases) after unseal = %+v, %v; want 1 entry", head, err)

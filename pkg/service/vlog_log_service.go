@@ -152,7 +152,7 @@ func (r *logRoute) barrierDatabase(id vlog.LogID) bool {
 // auditGroup returns the group the replicated audit logger writes tenantID's
 // audit trail to. The reserved system database, the audit instance's home,
 // is read and written there, so the audit reader and writer always use one
-// group: for a barrier tenant that is the system shard, as on main.
+// store: for a barrier tenant that is the tenant's own home.
 func (r *logRoute) auditGroup(ctx context.Context, tenantID string) (logTarget, error) {
 	host, shardID, err := r.audit.ResolveAuditShard(ctx, tenantID)
 	if err != nil {
@@ -462,7 +462,7 @@ func (s *logService) admit(ctx context.Context, id vlog.LogID, features []featur
 
 // fenced reports whether a write to id is fenced to its database's
 // incarnation: every log of a named database but the audit instance, which
-// lives on the system shard with the reserved system database, and the
+// the audit resolver routes with the reserved system database, and the
 // default database's, which cannot be dropped (database.CheckDroppable).
 func (r *logRoute) fenced(id vlog.LogID) bool {
 	if id.TenantID == "" || id.Database == "" || id.Database == tenant.DefaultDatabase {
@@ -736,8 +736,9 @@ func (s *logService) ListLogs(ctx context.Context, req *ListLogsRequest) (*ListL
 	if req.Database != vlog.AuditDatabase || s.route.audit == nil {
 		return &ListLogsResponse{Logs: logs}, nil
 	}
-	// The audit log lives on the system shard while every other log of the
-	// system database lives where the tenant's data does: merge the two.
+	// The audit log lives where the audit resolver puts the tenant's chain,
+	// which on a standalone node is not the store holding the system
+	// database's other logs: take each from its own store.
 	auditID := vlog.LogID{TenantID: target, Database: vlog.AuditDatabase, Log: vlog.AuditLog}
 	audit, err := logRead[[]vlog.LogID](ctx, s.route, auditID, listReq)
 	if err != nil {
@@ -759,8 +760,8 @@ func (s *logService) ListLogs(ctx context.Context, req *ListLogsRequest) (*ListL
 }
 
 // isAuditLog reports whether id names a tenant's audit log (system/audit),
-// the one log that is served by the system shard whatever the tenant's
-// barrier: every other log of the system database is the tenant's own data.
+// the one log that is routed by the audit resolver (logRoute.auditGroup):
+// every other log of the system database is routed as the tenant's own data.
 func isAuditLog(id vlog.LogID) bool {
 	return id.Database == vlog.AuditDatabase && id.Log == vlog.AuditLog
 }
