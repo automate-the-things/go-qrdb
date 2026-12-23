@@ -1257,6 +1257,7 @@ describe('tenants.updateQuotas round-trips every TenantQuotas field, max_sqlite_
         ['maxTotalReplicas', 'max_total_replicas', 9],
         ['maxDedicatedWalGroups', 'max_dedicated_wal_groups', 2],
         ['maxSqliteDatabases', 'max_sqlite_databases', 7],
+        ['maxAbacPolicies', 'max_abac_policies', 8],
         ['maxCollections', 'max_collections', 10],
         ['maxKeys', 'max_keys', 1000],
         ['maxStorageBytes', 'max_storage_bytes', 500000],

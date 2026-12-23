@@ -314,6 +314,7 @@ func TestUpdateTenantQuotas_Success(t *testing.T) {
 			MaxStorageBytes: 1 << 30,
 
 			MaxSQLiteDatabases: 3,
+			MaxABACPolicies:    6,
 		},
 	})
 	if err != nil {
@@ -324,6 +325,9 @@ func TestUpdateTenantQuotas_Success(t *testing.T) {
 	}
 	if resp.Tenant.Quotas == nil || resp.Tenant.Quotas.MaxSQLiteDatabases != 3 {
 		t.Errorf("MaxSQLiteDatabases: got %+v, want 3", resp.Tenant.Quotas)
+	}
+	if resp.Tenant.Quotas == nil || resp.Tenant.Quotas.MaxABACPolicies != 6 {
+		t.Errorf("MaxABACPolicies: got %+v, want 6", resp.Tenant.Quotas)
 	}
 }
 

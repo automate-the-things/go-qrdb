@@ -724,6 +724,7 @@ func TestGRPC_TenantUpdateQuotas_Success(t *testing.T) {
 			MaxDatabases:       5,
 			MaxKeys:            1000,
 			MaxSqliteDatabases: 3,
+			MaxAbacPolicies:    6,
 		},
 	})
 	if err != nil {
@@ -740,6 +741,9 @@ func TestGRPC_TenantUpdateQuotas_Success(t *testing.T) {
 	}
 	if resp.GetQuotas().GetMaxSqliteDatabases() != 3 {
 		t.Errorf("expected MaxSqliteDatabases 3, got %d", resp.GetQuotas().GetMaxSqliteDatabases())
+	}
+	if resp.GetQuotas().GetMaxAbacPolicies() != 6 {
+		t.Errorf("expected MaxAbacPolicies 6, got %d", resp.GetQuotas().GetMaxAbacPolicies())
 	}
 }
 

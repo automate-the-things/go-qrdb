@@ -320,6 +320,7 @@ use the system default.**
 | `--max-storage-bytes` | total on-disk bytes |
 | `--max-database-size-bytes` | on-disk size of any single database |
 | `--max-collections`, `--max-keys`, `--max-users`, `--max-roles`, `--max-certificates`, `--max-backups`, `--max-vector-dims`, `--max-ts-metrics` | the remaining caps |
+| `--max-abac-policies` | stored ABAC policies (`-1` = unlimited); a `qrdb abac policy create` beyond it is refused and writes nothing |
 | `--system-barrier-quota` | bytes an isolated tenant may consume via the **shared system barrier** (`0` = option unavailable, `-1` = unlimited) |
 
 ```bash

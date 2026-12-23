@@ -57,6 +57,7 @@ func TestQuicProtoToTenantInfo_Full(t *testing.T) {
 			MaxBackups:      5,
 			MaxVectorDims:   512,
 			MaxTsMetrics:    100,
+			MaxAbacPolicies: 6,
 		},
 	}
 	got := quicProtoToTenantInfo(pbResp)
@@ -74,6 +75,9 @@ func TestQuicProtoToTenantInfo_Full(t *testing.T) {
 	}
 	if got.Quotas.MaxTSMetrics != 100 {
 		t.Errorf("MaxTSMetrics = %d, want 100", got.Quotas.MaxTSMetrics)
+	}
+	if got.Quotas.MaxABACPolicies != 6 {
+		t.Errorf("MaxABACPolicies = %d, want 6", got.Quotas.MaxABACPolicies)
 	}
 	if !got.CreatedAt.Equal(now) {
 		t.Errorf("CreatedAt = %v, want %v", got.CreatedAt, now)

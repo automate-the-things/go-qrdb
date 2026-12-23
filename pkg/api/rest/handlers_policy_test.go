@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -46,7 +47,7 @@ func (p restPolicyStores) Resolve(_ context.Context, tenantID string) (kvstore.K
 
 func newPolicyServer(t *testing.T) *Server {
 	t.Helper()
-	svc, err := service.NewPolicyService(restPolicyStores{"acme": kvstore.NewMemoryKVStore()})
+	svc, err := service.NewPolicyService(restPolicyStores{"acme": kvstoretest.NewGuardedMemoryStore()})
 	if err != nil {
 		t.Fatal(err)
 	}
