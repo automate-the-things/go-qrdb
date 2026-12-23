@@ -1,13 +1,11 @@
 # Vector Database — API
 
-> **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
-> Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE for shipped behaviour; "Target" notes are design, not yet implemented** ·
+> Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 >
 > "Target" notes describe the vector half of the multi-model database program
-> ([architecture.md](architecture.md)); they are approved and not
-> implemented. OD-n refers to the ruled decisions in
-> [../databases/architecture.md](../databases/architecture.md).
+> ([architecture.md](architecture.md)).
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
 gRPC wire over a UDS, so its methods match the gRPC column. Every capability
@@ -40,7 +38,7 @@ and `admin capabilities` omits `vector`.
 | Compact namespace | `POST /vector/compact` | `VectorCompactNamespace` | `vector.CompactNamespace` | `qrdb_vector_compact_namespace` | `CompactNamespace` | `vector:compact` |
 | Compaction progress | `GET /vector/compact/progress` | `VectorGetCompactionProgress` | `vector.GetCompactionProgress` | `qrdb_vector_get_compaction_progress` | `GetCompactionProgress` | `vector:get_compaction_progress` |
 
-Twenty capabilities, all present on all six transports. The SDK method names
+Twenty-one capabilities, all present on all six transports. The SDK method names
 drop the `Vector` prefix the gRPC RPCs carry; the mapping above is the
 authority.
 
@@ -78,11 +76,11 @@ Upsert:
 Vector IDs are `uint64` JSON numbers. `vector` length must equal the namespace `dimension`.
 
 **`shard_id` selects nothing today** (see architecture.md "Current state").
-Target: it is removed from all twenty requests on every transport (OD-14 A);
-the database named by the request's database scope decides where the
-namespace lives. Every capability is then served for every database on every
-backend, including volume- and raft-isolated tenants, where it is refused as
-not implemented today.
+Target: it is removed from all twenty-one requests on every transport; the
+database named by the request's database scope decides where the namespace
+lives. Every capability is then served for every database on every backend,
+including volume- and raft-isolated tenants, where it is refused as not
+implemented today.
 
 Similarity search:
 
@@ -104,11 +102,12 @@ progress state.
 ## Pagination
 
 - **`ListVectors`** — cursor-based: `limit` plus an opaque `cursor`; follow the
-  returned cursor until it is empty.
+  returned cursor until it is empty. A `limit` of 0 or less means 100; the
+  largest page is 1000.
 - **`SearchByMetadata`** — offset-based: `limit` and `offset`.
 - **Searches with `k`** are bounded by `k` and are not paginated.
-- **`ListNamespaces`** is not paginated; the namespace count is bounded by an
-  operator action.
+- **`ListNamespaces`** returns every namespace of the caller in one reply; the
+  namespace count is bounded by an operator action.
 
 ## Status and error mapping
 
@@ -125,9 +124,14 @@ embedded transport returns the typed error itself.
 | Vector length ≠ dimension | 400 | `INVALID_ARGUMENT` | `service.DimensionMismatchError` |
 | Missing field, non-positive `k`, zero ID or dimension, storage-refused input | 400 | `INVALID_ARGUMENT` | `service.InvalidVectorError` |
 | Invalid namespace name | 400 | `INVALID_ARGUMENT` | `service.InvalidNamespaceNameError` |
+| Unknown distance metric name | 400 | `INVALID_ARGUMENT` | `service.UnknownDistanceMetricError` |
+| Unknown index type name | 400 | `INVALID_ARGUMENT` | `service.UnknownIndexTypeError` |
 | Unknown vector ID | 404 | `NOT_FOUND` | `service.VectorNotFoundError` |
 | Malformed request body or query parameter (transport decode) | 400 | `INVALID_ARGUMENT` | — |
 | Unknown job/operation ID on a progress call | 404 | `NOT_FOUND` | `service.VectorJobNotFoundError` |
+| Metric not active (`manhattan` before its feature is active) | 409 | `FAILED_PRECONDITION` | `service.VectorMetricNotActiveError` |
+| Index not trained (IVF) | 409 | `FAILED_PRECONDITION` | `service.VectorIndexUntrainedError` |
+| Namespace geometry the service cannot serve | 409 | `FAILED_PRECONDITION` | `service.UnsupportedNamespaceGeometryError` |
 | Strict tenant isolation, no tenant bound | 403 | `PERMISSION_DENIED` | `service.TenantRequiredError` |
 | Missing permission | 403 | `PERMISSION_DENIED` | — |
 | Vector service closed | 503 | `UNAVAILABLE` | `service.VectorServiceClosedError` |
@@ -139,5 +143,5 @@ embedded transport returns the typed error itself.
 
 ## Versioning
 
-Vector REST paths are unversioned (`/vector/...`). Removing `shard_id` (OD-14
-A) is a breaking change carried by a MINOR release.
+Vector REST paths are unversioned (`/vector/...`). Target: removing `shard_id`
+is a breaking change carried by a MINOR release.
