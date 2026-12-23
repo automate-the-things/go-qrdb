@@ -152,6 +152,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **etcd-range-page-memory** — a limited etcd `Range` loads the values of only the keys it answers — [#2452](../../issues/2452) — done
 - **etcd-range-bounds** — a key and `range_end` address the same keys in `Range`, `DeleteRange` and the compares and operations of a `Txn` — [#2452](../../issues/2452), [docs/etcd-compatibility/](docs/etcd-compatibility/) — done
 - **index-paging** — an index page reads no more than its limit — [#2570](../../issues/2570), [docs/secondary-indexes/](docs/secondary-indexes/) — done
+- **tenant-dao-opener** — one go-qrdb call opens a DAO in a tenant's own store, resolved on every open, with its indexes registered once; consumers go-xkms and go-quicbaas — [#2732](../../issues/2732), [docs/secondary-indexes/](docs/secondary-indexes/) — done
 
 ## Now
 
@@ -225,7 +226,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **pq-key-delivery** — node and tenant key delivery over ML-KEM and hybrid HPKE suites from the stack's one suite registry — [#2721](../../issues/2721), [docs/pq-key-delivery/](docs/pq-key-delivery/) — open
 - **pq-cluster-pki** — every cluster key and certificate in the configured class, ML-DSA and hybrid included — [#2722](../../issues/2722), [docs/pq-cluster-pki/](docs/pq-cluster-pki/) — open
 - **at-rest-algorithm-parameters** — every stored-data construction records its algorithm and parameters — [#2723](../../issues/2723), [docs/at-rest-algorithm-parameters/](docs/at-rest-algorithm-parameters/) — open
-- **tenant-dao-opener** — one go-qrdb call opens a DAO in a tenant's own store, resolved on every open, with its indexes registered once; consumers go-xkms and go-quicbaas — [#2732](../../issues/2732), [docs/secondary-indexes/](docs/secondary-indexes/) — open
 - **tenant-login-routing** — a tenant's trusted domains as one tenant attribute: any number per tenant, each name held by one tenant, no default, claimed by the system Admin, the tenant's Admin or proof, resolved before authentication, with the one rule, the re-check and the watch; seam `DomainProofVerifier` filled by go-xkms; consumers go-xkms and go-quicbaas — [#2733](../../issues/2733), [docs/plans/2733.md](docs/plans/2733.md), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **module-runtime-surface** — services added and removed while the node serves, from a descriptor set and a forwarder, each method with a permission; consumer go-quicbaas — [#2775](../../issues/2775), [docs/module-runtime-surface/](docs/module-runtime-surface/) — open
 - **delegation-principals** — delegations accepted for each principal on a stored list; a scope may name a permission set by reference; consumer go-quicbaas — [#2776](../../issues/2776), [docs/delegation-principals/](docs/delegation-principals/) — open
