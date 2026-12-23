@@ -96,6 +96,11 @@ func (s *Store) ScanChangesFrom(r storage.Reader, startRev, endRev int64, match 
 		if err != nil {
 			continue
 		}
+		if rec.EventType == changeRetained {
+			// The metadata of an entry a compaction kept, at or below
+			// its floor: no change to replay.
+			continue
+		}
 
 		ch := Change{
 			Revision:       rev,

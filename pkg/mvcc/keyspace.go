@@ -64,6 +64,10 @@ const (
 const (
 	changePut    = byte(0x00)
 	changeDelete = byte(0x01)
+	// changeRetained marks the change-log entry of a data entry a compaction
+	// kept: the entry's own metadata, which a historical read answers it
+	// with, and no change a change scan replays (supersededEntryDeleter).
+	changeRetained = byte(0x02)
 )
 
 // changeRecordSize is the fixed size of a serialized ChangeRecord in bytes.
@@ -277,7 +281,7 @@ func DecodeRevision(data []byte) (int64, error) {
 // not duplicated here.
 type ChangeRecord struct {
 	Key            []byte
-	EventType      byte // changePut or changeDelete
+	EventType      byte // changePut, changeDelete or changeRetained
 	CreateRevision int64
 	Version        int64
 	LeaseID        int64
@@ -353,7 +357,7 @@ func DecodeChangeRecord(data []byte) (*ChangeRecord, error) {
 		return nil, &EncodingError{Reason: "change record must be 25 bytes"}
 	}
 	et := data[0]
-	if et != changePut && et != changeDelete {
+	if et != changePut && et != changeDelete && et != changeRetained {
 		return nil, &EncodingError{Reason: "unknown change record event type"}
 	}
 	return &ChangeRecord{

@@ -185,11 +185,14 @@ func (s *Store) compactInto(batch storage.Batch, prefix []byte, revision int64) 
 //
 // The change log of the compacted keys at or below revision goes too: every
 // change is recorded as a data entry and a change-log entry at the same (key,
-// revision), so each data entry in (previous, revision] -- kept or deleted --
-// has its change-log entry deleted here, where previous is the floor the
-// keyspace had. Entries at or below previous lost theirs to that compaction.
-// The change log is therefore collected in exactly the work the data scan
-// already does, the entries under the compacted keyspace, and never by
+// revision), so each deleted data entry has its change-log entry deleted
+// with it. The kept entry's change-log entry holds that entry's own create
+// revision, version and lease, which a read above the floor answers it with
+// (entryMetaFrom) and which nothing else records: it stays, marked retained
+// (changeRetained), so a change scan, which replays changes, skips it. An
+// entry kept by an earlier compaction, at or below previous, is already
+// marked. The change log is therefore collected in exactly the work the data
+// scan already does, the entries under the compacted keyspace, and never by
 // walking the revision window, which holds every other database's changes
 // too.
 func supersededEntryDeleter(batch storage.Batch, previous, revision int64) func(raw, value []byte) error {
@@ -211,19 +214,46 @@ func supersededEntryDeleter(batch storage.Batch, previous, revision int64) func(
 		if entryRev > revision {
 			return nil
 		}
-		if entryRev > previous {
-			if err := deleteKey(batch, changeLogKey(raw, entryRev)); err != nil {
-				return err
-			}
-		}
 		if !atLive {
 			atLive = true
 			if !isTombstone(value) {
+				if entryRev > previous {
+					return retainChangeRecord(batch, changeLogKey(raw, entryRev))
+				}
 				return nil
 			}
 		}
+		if err := deleteKey(batch, changeLogKey(raw, entryRev)); err != nil {
+			return err
+		}
 		return deleteKey(batch, append([]byte(nil), raw...))
 	}
+}
+
+// retainChangeRecord marks, in batch, the change-log entry at key as the
+// retained metadata of an entry a compaction kept (changeRetained). An
+// entry with no change-log entry, which a compaction before records were
+// retained left, stays without one.
+func retainChangeRecord(batch storage.Batch, key []byte) error {
+	val, err := batch.Get(key)
+	if err != nil {
+		return &CompactionError{Err: err}
+	}
+	if val == nil {
+		return nil
+	}
+	rec, err := DecodeChangeRecord(val)
+	if err != nil {
+		return &CompactionError{Err: err}
+	}
+	if rec.EventType != changePut {
+		return nil
+	}
+	rec.EventType = changeRetained
+	if err := batch.Set(key, EncodeChangeRecord(rec)); err != nil {
+		return &CompactionError{Err: err}
+	}
+	return nil
 }
 
 // changeLogKey returns the change-log key paired with the data entry raw at

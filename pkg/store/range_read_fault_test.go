@@ -82,6 +82,7 @@ func TestMVCCStateMachine_RangeReportsValueFetchFault(t *testing.T) {
 		{name: "single key", query: service.MVCCRangeQuery{Start: []byte("a")}},
 		{name: "enumeration", query: service.MVCCRangeQuery{Start: []byte("a"), End: []byte("z")}},
 		{name: "count only", query: service.MVCCRangeQuery{Start: []byte("a"), End: []byte("z"), CountOnly: true, Revision: 2}},
+		{name: "single key count only", query: service.MVCCRangeQuery{Start: []byte("a"), CountOnly: true, Revision: 2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, armed := newValueFetchFaultMVCCSM(t)
