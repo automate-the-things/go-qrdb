@@ -233,6 +233,25 @@ func TestEffectiveCapabilities_RaftProfileAndConfigNarrowing(t *testing.T) {
 	}
 }
 
+// TestEffectiveCapabilities_LockNeedsLeaseAndWatch verifies lock is reported
+// only with both of the config-gated features it is built on, in each mode.
+func TestEffectiveCapabilities_LockNeedsLeaseAndWatch(t *testing.T) {
+	for mode, newConfig := range map[string]func() *Config{
+		capabilities.ModeStandalone: standaloneConfig, capabilities.ModeRaft: validConfig,
+	} {
+		for _, lease := range []bool{true, false} {
+			for _, watch := range []bool{true, false} {
+				cfg := newConfig()
+				cfg.Lease.Enabled = boolPtr(lease)
+				cfg.Watch.Enabled = boolPtr(watch)
+				if got, want := cfg.EffectiveCapabilities().Lock, lease && watch; got != want {
+					t.Errorf("%s, lease %v, watch %v: Lock = %v, want %v", mode, lease, watch, got, want)
+				}
+			}
+		}
+	}
+}
+
 // TestEffectiveCapabilities_TagFeaturesTrackRegistration verifies the
 // build-tag gate flows through the profile.
 func TestEffectiveCapabilities_TagFeaturesTrackRegistration(t *testing.T) {
