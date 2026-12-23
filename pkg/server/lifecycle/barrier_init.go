@@ -156,6 +156,81 @@ func (p onboardingPins) UnpinFirstAdmin(ctx context.Context, b clusterseal.Barri
 	return err
 }
 
+// tenantRecordReclaimer deletes a deleted tenant's keyspace and then the two
+// records the cluster keeps about the tenant outside that keyspace: its first
+// admin's pin and its placement policy. The tenant service runs it once the
+// tenant's record is gone and before its id can be created again, for an
+// operator's delete and for the undo of a create alike, so neither record is
+// left to a later tenant of the same id. A record it cannot release fails the
+// reclamation, and the delete is issued again to finish it.
+type tenantRecordReclaimer struct {
+	tenant.KeyspaceReclaimer
+	kv barrierinit.KV
+}
+
+// ReclaimTenantKeyspace implements tenant.KeyspaceReclaimer.
+func (r tenantRecordReclaimer) ReclaimTenantKeyspace(ctx context.Context, tenantID string) error {
+	if err := r.KeyspaceReclaimer.ReclaimTenantKeyspace(ctx, tenantID); err != nil {
+		return err
+	}
+	for _, key := range []string{
+		barrierinit.AnchorPrefix + string(clusterseal.TenantBarrier(tenantID)),
+		placementpolicy.Prefix + tenantID,
+	} {
+		if err := r.release(ctx, key); err != nil {
+			return &tenantRecordReleaseError{key: key, err: err}
+		}
+	}
+	return nil
+}
+
+// release leaves key with an empty value, which its readers take for no
+// record. A record already released, or never written, needs no write.
+func (r tenantRecordReclaimer) release(ctx context.Context, key string) error {
+	raw, found, err := r.kv.Get(ctx, key)
+	if err != nil || !found || len(raw) == 0 {
+		return err
+	}
+	stored, err := r.kv.PutIf(ctx, key, raw, nil)
+	if err != nil || stored {
+		return err
+	}
+	// Another pass of the same delete may have released it first.
+	raw, found, err = r.kv.Get(ctx, key)
+	if err != nil || !found || len(raw) == 0 {
+		return err
+	}
+	return errTenantRecordChanged
+}
+
+// errTenantRecordChanged is the release of a record that was written while it
+// was being released.
+var errTenantRecordChanged = errors.New("the record changed while it was released")
+
+// tenantRecordReleaseError is a deleted tenant's record that could not be
+// released.
+type tenantRecordReleaseError struct {
+	key string
+	err error
+}
+
+// Error implements error.
+func (e *tenantRecordReleaseError) Error() string {
+	return "lifecycle: release deleted tenant's record " + strconv.Quote(e.key) + ": " + e.err.Error()
+}
+
+// Unwrap returns the store's error.
+func (e *tenantRecordReleaseError) Unwrap() error { return e.err }
+
+// tenantReclaimer is what n's tenant service deletes a tenant's data through:
+// keyspace, and the tenant's cluster records when n keeps any.
+func (n *Node) tenantReclaimer(keyspace tenant.KeyspaceReclaimer) tenant.KeyspaceReclaimer {
+	if n.BarrierInit == nil {
+		return keyspace
+	}
+	return tenantRecordReclaimer{KeyspaceReclaimer: keyspace, kv: n.BarrierInit.KV}
+}
+
 // newBarrierInit returns the records over kv, the system store, verifying
 // and signing statements at the time on clk (nil is the real clock).
 func newBarrierInit(kv service.KVServicer, clk clock.Clock) *BarrierInit {
