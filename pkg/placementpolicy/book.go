@@ -66,56 +66,82 @@ func recordKey(tenant string) string { return Prefix + tenant }
 // again and whenever it is retried; only a policy not yet stored must also
 // have its signer certificate valid at t's acceptance time (verifyNew).
 func (b *Book) Claim(ctx context.Context, p Policy, t Trust) error {
+	_, err := b.claimRecord(ctx, p, t)
+	return err
+}
+
+// claimRecord is Claim returning the record it stored or matched: on a
+// retry signed again, the stored policy, with its own signature and issue
+// time, not p.
+func (b *Book) claimRecord(ctx context.Context, p Policy, t Trust) (Policy, error) {
 	if err := b.checkActive(); err != nil {
-		return err
+		return Policy{}, err
 	}
 	if p.Epoch != 1 {
-		return &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch}
+		return Policy{}, &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch}
 	}
 	if err := Verify(p, t); err != nil {
-		return err
+		return Policy{}, err
 	}
-	if handled, err := b.claimed(ctx, p, t); handled {
-		return err
+	if handled, current, err := b.claimed(ctx, p, t); handled {
+		return current, err
 	}
 	if err := verifyNew(p, t); err != nil {
-		return err
+		return Policy{}, err
 	}
 	// Verify has bounded the encoding; Marshal refuses it again, as
 	// *PolicyError, before the guarded write.
 	raw, err := p.Marshal()
 	if err != nil {
-		return err
+		return Policy{}, err
 	}
 	stored, err := b.kv.PutIf(ctx, recordKey(p.Tenant), nil, raw)
 	if err != nil {
-		return &StoreError{Op: "claim policy record", Err: err}
+		return Policy{}, &StoreError{Op: "claim policy record", Err: err}
 	}
 	if stored {
-		return nil
+		return p, nil
 	}
 	// Lost a race: succeed if the winner was this policy.
-	if handled, err := b.claimed(ctx, p, t); handled {
-		return err
+	if handled, current, err := b.claimed(ctx, p, t); handled {
+		return current, err
 	}
-	return &PolicyExistsError{Tenant: p.Tenant}
+	return Policy{}, &PolicyExistsError{Tenant: p.Tenant}
 }
 
 // claimed reports whether p's tenant already has a policy, and Claim's
-// answer when it does: nil when the stored policy is p (storedMatch), else
+// answer when it does: the stored policy when it is p (storedMatch), else
 // *PolicyExistsError or the read's error.
-func (b *Book) claimed(ctx context.Context, p Policy, t Trust) (bool, error) {
+func (b *Book) claimed(ctx context.Context, p Policy, t Trust) (bool, Policy, error) {
 	current, _, found, err := b.load(ctx, p.Tenant)
 	if err != nil {
-		return true, err
+		return true, Policy{}, err
 	}
 	if !found {
-		return false, nil
+		return false, Policy{}, nil
 	}
 	if match, err := storedMatch(current, p, t); err != nil || match {
-		return true, err
+		if err != nil {
+			return true, Policy{}, err
+		}
+		return true, current, nil
 	}
-	return true, &PolicyExistsError{Tenant: p.Tenant}
+	return true, Policy{}, &PolicyExistsError{Tenant: p.Tenant}
+}
+
+// retried returns the stored policy when it is p, signed again
+// (storedMatch), and true: a retry of a write already committed, which
+// needs none of a new write's checks.
+func (b *Book) retried(ctx context.Context, p Policy, t Trust) (Policy, bool, error) {
+	current, _, found, err := b.load(ctx, p.Tenant)
+	if err != nil || !found {
+		return Policy{}, false, err
+	}
+	match, err := storedMatch(current, p, t)
+	if err != nil || !match {
+		return Policy{}, false, err
+	}
+	return current, true, nil
 }
 
 // Advance records p as the policy after its tenant's current one, with a
@@ -126,49 +152,65 @@ func (b *Book) claimed(ctx context.Context, p Policy, t Trust) (bool, error) {
 // again and whenever it is retried; only a policy not yet stored must also
 // have its signer certificate valid at t's acceptance time (verifyNew).
 func (b *Book) Advance(ctx context.Context, p Policy, t Trust) error {
+	_, err := b.advanceRecord(ctx, p, t)
+	return err
+}
+
+// advanceRecord is Advance returning the record it stored or matched: on a
+// retry signed again, the stored policy, not p.
+func (b *Book) advanceRecord(ctx context.Context, p Policy, t Trust) (Policy, error) {
 	if err := b.checkActive(); err != nil {
-		return err
+		return Policy{}, err
 	}
 	if p.Epoch < 2 {
-		return &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch}
+		return Policy{}, &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch}
 	}
 	if err := Verify(p, t); err != nil {
-		return err
+		return Policy{}, err
 	}
 	current, raw, found, err := b.load(ctx, p.Tenant)
 	if err != nil {
-		return err
+		return Policy{}, err
 	}
 	if found {
 		if match, err := storedMatch(current, p, t); err != nil || match {
-			return err
+			return matched(current, err)
 		}
 	}
 	if !found || current.Epoch != p.Epoch-1 {
-		return &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch, Current: current.Epoch}
+		return Policy{}, &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch, Current: current.Epoch}
 	}
 	if err := verifyNew(p, t); err != nil {
-		return err
+		return Policy{}, err
 	}
 	next, err := p.Marshal()
 	if err != nil {
-		return err
+		return Policy{}, err
 	}
 	stored, err := b.kv.PutIf(ctx, recordKey(p.Tenant), raw, next)
 	if err != nil {
-		return &StoreError{Op: "advance policy record", Err: err}
+		return Policy{}, &StoreError{Op: "advance policy record", Err: err}
 	}
 	if stored {
-		return nil
+		return p, nil
 	}
 	// Lost a race: report the epoch that won, or succeed if it was this one.
 	if current, _, _, err = b.load(ctx, p.Tenant); err != nil {
-		return err
+		return Policy{}, err
 	}
 	if match, err := storedMatch(current, p, t); err != nil || match {
-		return err
+		return matched(current, err)
 	}
-	return &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch, Current: current.Epoch}
+	return Policy{}, &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch, Current: current.Epoch}
+}
+
+// matched is storedMatch's answer as a write's: the stored record, or the
+// error.
+func matched(stored Policy, err error) (Policy, error) {
+	if err != nil {
+		return Policy{}, err
+	}
+	return stored, nil
 }
 
 // Current returns tenant's recorded policy, and false when the tenant has

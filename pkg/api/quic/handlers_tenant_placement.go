@@ -43,10 +43,11 @@ func (s *Server) handleTenantSetPlacementPolicy(ctx context.Context, payload []b
 	if err := s.authorizeTenantTarget(ctx, p.Tenant, permission.TenantsUpdate); err != nil {
 		return nil, err
 	}
-	if err := s.placementPolicies.Set(ctx, p); err != nil {
+	stored, err := s.placementPolicies.Set(ctx, p)
+	if err != nil {
 		return nil, err
 	}
-	return marshalPlacementPolicy(p, true)
+	return marshalPlacementPolicy(stored, true)
 }
 
 // handleTenantGetPlacementPolicy handles tenant.GetPlacementPolicy: the

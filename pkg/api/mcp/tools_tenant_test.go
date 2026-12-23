@@ -970,15 +970,24 @@ func TestWithTenantService_ToolsRegistered(t *testing.T) {
 // test sets.
 type fakePlacementPolicies struct {
 	setErr error
+	// stored, when set, is the record Set answers with: a retry's stored
+	// policy, not the one submitted.
+	stored *placementpolicy.Policy
 	set    []placementpolicy.Policy
 	policy placementpolicy.Policy
 	found  bool
 	getErr error
 }
 
-func (f *fakePlacementPolicies) Set(_ context.Context, p placementpolicy.Policy) error {
+func (f *fakePlacementPolicies) Set(_ context.Context, p placementpolicy.Policy) (placementpolicy.Policy, error) {
 	f.set = append(f.set, p)
-	return f.setErr
+	if f.setErr != nil {
+		return placementpolicy.Policy{}, f.setErr
+	}
+	if f.stored != nil {
+		return *f.stored, nil
+	}
+	return p, nil
 }
 
 func (f *fakePlacementPolicies) Get(_ context.Context, _ string) (placementpolicy.Policy, bool, error) {
@@ -1068,6 +1077,17 @@ func TestHandleTenantSetPlacementPolicy(t *testing.T) {
 		var got *placementpolicy.EpochConflictError
 		if !errors.As(err, &got) {
 			t.Fatalf("got %v, want the service's *EpochConflictError", err)
+		}
+	})
+	t.Run("retry answers with the stored record", func(t *testing.T) {
+		stored := placementpolicy.Policy{Tenant: "acme", Epoch: 1, IssuedAt: 7, Nodes: []string{"node-a"}, Signature: []byte("stored")}
+		text, isErr, err := call(&fakePlacementPolicies{stored: &stored}, map[string]any{"policy": placementPolicyJSON(t, "acme")})
+		if err != nil || isErr {
+			t.Fatalf("got isError=%v err=%v", isErr, err)
+		}
+		p, err := placementpolicy.Parse(decodePlacementPolicyResult(t, text).Policy)
+		if err != nil || p.IssuedAt != 7 || string(p.Signature) != "stored" {
+			t.Fatalf("answered %+v, %v; want the stored record", p, err)
 		}
 	})
 	t.Run("recorded", func(t *testing.T) {
