@@ -1,6 +1,6 @@
 # Run Modes — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Run mode is not itself an API capability — it is the property that determines
@@ -14,7 +14,17 @@ profile, and the shape of a refusal.
 | Capabilities (incl. `mode`) | `GET /capabilities` | `Capabilities` | `admin.Capabilities` | `qrdb_capabilities` | `Client.Admin().Capabilities` | `admin:capabilities` |
 
 The response is the **sealed** profile: build tags ∩ run mode ∩ config, plus a
-`mode` field (`standalone` or `raft`).
+`mode` field (`standalone` or `raft`). Its fields:
+
+| Field | Meaning |
+|---|---|
+| `mode` | `standalone` or `raft` |
+| `wireVersion` | wire version number |
+| `kv`, `mvcc`, `transaction`, `batch`, `watch`, `lease`, `lock`, `index` | data plane, true or false |
+| `cluster`, `backup`, `rebalance` | false on a standalone node |
+| `timeSeries`, `vector`, `sql`, `mysql`, `postgresql`, `etcd`, `fts`, `rag` | features behind a build tag; `etcd` also needs raft mode, and `rag` needs an entry in `embedding.providers` |
+| `unencryptedAtRest` | what the node stores unencrypted; absent when there is nothing |
+| `activeFeatures` | the active feature gates |
 
 A capability reported `false` is three-way ambiguous by design — not compiled,
 mode-gated, or config-disabled — and `mode` plus the build is what
@@ -38,7 +48,8 @@ cluster or a separate product surface, not about one database's data.
 
 Every standalone backend (memory, file, pebble, objstore) composes the MVCC
 engine, so the families above are served whatever the backend, and the
-capability report says `mvcc`, `watch`, `lease` and `lock` true on every one.
+capability report says `mvcc`, `watch`, `lease` and `lock` true on every one
+unless the config disables a family.
 
 MCP has no stream, so its SDK client watches by polling with a start revision
 to stay gap-free. On a raft `sm_type` that keeps no revision history, the first
@@ -56,7 +67,14 @@ and, for a mode refusal, the remedy **`requires mode: raft`**.
 A membership or snapshot call on a standalone node fails in `LocalBackend` with
 `backend.ClusterOperationError` (`backend: cluster operation not supported:
 <op>`). No transport's error classifier maps that type, so it does not take the
-shape below.
+shape below. The per-replica state report fails with `service: replica states
+requires mode: raft`.
+
+A standalone daemon does not serve the backup and rebalance services. A call to
+either gets the transport's not-configured answer (REST `501 Not Implemented`).
+A standalone node built with `node.NewStandaloneNode` does serve them: a shard
+backup fails with `*service.BackupUnsupportedError`, and a rebalance has no
+peers to balance.
 
 | Transport | Refusal |
 |---|---|
@@ -75,9 +93,11 @@ transport it holds. The embedded transport translates
 errors (`LockHeldError`, `NotLockHolderError`, `LockNotFoundError`) through
 unchanged while translating the lease or MVCC refusal underneath a lock.
 
-The etcd compatibility listener is refused at start on a standalone node
-(`server.WithStandaloneMode`): `etcd: not implemented on this server: requires
-mode: raft`.
+The etcd compatibility listener is refused when it would start on a standalone
+node (`server.WithStandaloneMode`): `etcd: not implemented on this server:
+requires mode: raft`. The node keeps serving without it. Enabling etcd on a
+database whose backend is not `raft` is refused with
+`*database.EtcdRequiresRaftBackendError`.
 
 ## Conformance
 

@@ -1,6 +1,6 @@
 # Deploying Multi-Node IsolationRaft Clusters
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 <!--
@@ -12,6 +12,97 @@ This guide covers the operational considerations and deployment patterns for
 running tenant databases with `IsolationRaft` isolation across multiple cluster
 nodes. For the design rationale and implementation details, see
 [multi-tenancy/](multi-tenancy/).
+
+---
+
+## Start the cluster
+
+Start a three-node Raft cluster and run `qrdb init` first. The full walkthrough,
+including the CA, is in
+[bootstrap.md](bootstrap.md#first-run-three-node-cluster). The rest of this
+guide assumes that cluster is running.
+
+This example runs three nodes on one host, so each node has its own Raft, REST
+and gRPC port and data directory. It assumes a CA (`ca.pem`, `ca-key.pem`) from
+the one-node steps in [bootstrap.md](bootstrap.md). On separate hosts, keep the
+default ports and give each host its own address.
+
+```bash
+# One certificate per node. The SAN address must equal the node's --raft-address.
+issue() { # <n> <raft-address>
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "node$1-key.pem"
+  openssl req -new -key "node$1-key.pem" -subj "/CN=node-$1" -out "node$1.csr"
+  printf '%s\n' \
+    "subjectAltName=IP:127.0.0.1,URI:spiffe://qrdb.cluster/node/$2" \
+    'keyUsage=critical,digitalSignature' \
+    'extendedKeyUsage=serverAuth,clientAuth' > "node$1.ext"
+  openssl x509 -req -in "node$1.csr" -CA ca.pem -CAkey ca-key.pem -CAcreateserial \
+    -days 30 -sha256 -extfile "node$1.ext" -out "node$1.pem"
+}
+issue 1 127.0.0.1:63001
+issue 2 127.0.0.1:63011
+issue 3 127.0.0.1:63021
+
+# Each node's identity pin.
+ID1=$(qrdbd node-identity --cert node1.pem)
+ID2=$(qrdbd node-identity --cert node2.pem)
+ID3=$(qrdbd node-identity --cert node3.pem)
+PEERS="1=127.0.0.1:63001,2=127.0.0.1:63011,3=127.0.0.1:63021"
+
+# Start the nodes, one terminal each.
+qrdbd start --replica-id 1 --data-dir ./data/node1 \
+  --listen 127.0.0.1:63001 --raft-address 127.0.0.1:63001 \
+  --admin-port 63002 --grpc-port 63003 \
+  --discovery static --peers "$PEERS" \
+  --member-identities "2=$ID2,3=$ID3" \
+  --tls-ca-file ca.pem --tls-cert-file node1.pem --tls-key-file node1-key.pem
+
+qrdbd start --replica-id 2 --data-dir ./data/node2 \
+  --listen 127.0.0.1:63011 --raft-address 127.0.0.1:63011 \
+  --admin-port 63012 --grpc-port 63013 \
+  --discovery static --peers "$PEERS" \
+  --member-identities "1=$ID1,3=$ID3" \
+  --tls-ca-file ca.pem --tls-cert-file node2.pem --tls-key-file node2-key.pem
+
+qrdbd start --replica-id 3 --data-dir ./data/node3 \
+  --listen 127.0.0.1:63021 --raft-address 127.0.0.1:63021 \
+  --admin-port 63022 --grpc-port 63023 \
+  --discovery static --peers "$PEERS" \
+  --member-identities "1=$ID1,2=$ID2" \
+  --tls-ca-file ca.pem --tls-cert-file node3.pem --tls-key-file node3-key.pem
+```
+
+Once the nodes elect a leader, run `qrdb init` once, against any node. `qrdb`
+refuses a PIN file that is not owned by you with mode 0600 or stricter, so set
+the mode when you create each file:
+
+```bash
+umask 077
+printf '%s' 'change-me-so-pin'   > so.pin
+printf '%s' 'change-me-user-pin' > user.pin
+
+qrdb --transport rest --server https://127.0.0.1:63002 --ca-file ca.pem \
+  init --so-pin-file so.pin --user-pin-file user.pin \
+  --barrier-strategy none --admin-generate
+```
+
+`--barrier-strategy none` stores data unencrypted; use
+`--barrier-strategy passphrase --passphrase '<passphrase>'` (the default
+strategy) for encryption at rest. The result is replicated; every node leaves
+"awaiting admin credential" when the admin binding commits.
+
+The flags that make a node part of the cluster:
+
+| Flag | Default | Purpose |
+|------|---------|---------|
+| `--replica-id` | `1` | This node's replica ID; unique in the cluster |
+| `--listen` | `0.0.0.0:63001` | Raft bind address |
+| `--raft-address` | `127.0.0.1:63001` | Address the other nodes dial; must match the SAN in the node certificate |
+| `--discovery` | `static` | `static`, `multicast`, `dns` or `token` |
+| `--peers` | none | Every member as `id=address` |
+| `--member-identities` | none | The other members as `id=spki:<hex>` |
+| `--cluster-trust-domain` | `qrdb.cluster` | SPIFFE trust domain of the node certificates |
+| `--tls-ca-file`, `--tls-cert-file`, `--tls-key-file` | none | Certificates you supply |
 
 ---
 
@@ -28,8 +119,8 @@ nodes. For the design rationale and implementation details, see
   (`qrdb volume-pool create <pool>`) and every node maps that pool name to a
   local path under `storage.volume_pools`. The paths need not be identical:
   each node resolves the pool to its own local mount.
-- The cluster uses **mTLS authentication** (production default). Plaintext mode
-  (no client cert) is supported for development/testing but is not recommended.
+- The cluster uses **mTLS authentication** (production default, `--tls-client-auth
+  require_and_verify`).
 - Node certificates carry a **SPIFFE URI SAN** in the form
   `spiffe://{trustDomain}/node/{raftAddr}`. This is mandatory for the secure
   per-node key delivery.
@@ -49,7 +140,8 @@ nodes. For the design rationale and implementation details, see
 
 ### Cluster trust domain
 
-Set in the daemon YAML config (default: `qrdb.cluster`):
+Set with `--cluster-trust-domain` or in the daemon YAML config (default:
+`qrdb.cluster`):
 
 ```yaml
 auth:
@@ -145,30 +237,6 @@ encrypted under the tenant's own barrier instead of the shared system barrier).
 It is gated by the `allow_dedicated_wal` entitlement and the
 `max_dedicated_wal_groups` quota; when not opted-in or quota-exhausted the group
 uses the shared, system-key-encrypted WAL. Omit the field for the default.
-
-### Web UI
-
-The admin web UI exposes these operations directly:
-
-- **Create database wizard** (raft mode): a **Replication Factor (Replicas)**
-  input and a **Dedicated WAL** toggle (raft-only) — the toggle sends
-  `dedicatedWal` on create.
-- **Tenant detail → Quotas**: `Max Replicas / Group`, `Max Total Replicas`, and
-  `Max Dedicated WAL Groups` fields.
-- **Tenant detail → Entitlements**: `Allow dedicated Raft`, `Allow volume
-  storage`, `Allow system-managed barrier`, and `Allow dedicated WAL` toggles,
-  plus the allowed isolation modes.
-- **Admin → Topology** (raft clusters): the placement/replica-distribution view
-  — per node, its raft address, shard count, and the per-shard replica/leader
-  layout (backed by `GET /admin/topology`).
-
-The cluster surfaces above (the **Cluster** and **Topology** nav entries, and
-the wizard's Replication Factor / Dedicated WAL controls) appear automatically
-when the UI is connected to a multi-node cluster. In browser/web mode the UI has
-no pre-recorded topology, so it probes `GET /admin/topology` on connect and
-treats the server as a Raft cluster when more than one distinct node is reported;
-a single-node server presents the standalone UI. (Desktop profiles record the
-standalone/clustered choice at setup time.)
 
 ### What happens
 
@@ -294,7 +362,8 @@ the node's Raft address. This is mandatory. The key-delivery sender verifies
 that the recipient certificate has this SAN and that it matches the target node
 before sending the key.
 
-See [bootstrap.md](bootstrap.md) for how to generate SPIFFE-SAN node certificates.
+See [bootstrap.md](bootstrap.md#first-run-three-node-cluster) for the
+`openssl` commands that issue SPIFFE-SAN node certificates.
 
 ### At the receiving node
 
@@ -459,10 +528,10 @@ each node (more operational burden, higher security).
 
 ## See Also
 
+- [bootstrap.md](bootstrap.md) — First run: node certificates, SPIFFE URIs,
+  starting a node and a three-node cluster, `qrdb init`
 - [multi-tenancy/architecture.md](multi-tenancy/architecture.md) — Isolation
   modes, quotas, entitlements
-- [bootstrap.md](bootstrap.md) — TLS setup, SPIFFE URIs, initial cluster
-  formation
 - [seal/multi-tenant.md](seal/multi-tenant.md) — Barrier lifecycle, key
   management
 - [clustering/user.md](clustering/user.md) — Membership, drain, rebalancing

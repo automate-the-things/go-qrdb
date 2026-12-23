@@ -1,6 +1,6 @@
 # Watch — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-11-14
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Problem
@@ -20,8 +20,10 @@ replayed from a caller-named revision.
   `MVCCKeyValue`, and optionally the previous one.
 - **Replay from a revision is opt-in** (`StartRevision`) and requires the MVCC
   state machine, because only it retains the history to replay from.
-- **Cancellation is in-band.** A cancelled stream delivers a final response with
-  `Canceled: true` and a reason, rather than closing silently.
+- **A failure is reported on the stream.** A watch the server ends for a
+  reason delivers a final response with `Canceled: true` and that reason. A
+  channel that closes with no such response ended because the caller's context
+  ended or the server closed the stream cleanly as it stopped.
 
 ### Entity watch
 
@@ -29,15 +31,16 @@ The same stream, projected onto entities. `WatchServicer.WatchEntity` and
 `WatchEntityType` watch one entity (`{type}/{id}`) or every entity of a type
 (`{type}/`), and transform raw key-value events into `WatchEntityEvent`s
 carrying the entity's type, ID, payload and revision. It is an in-process
-service-layer surface — no transport exposes it — and the namespacing wrapper
-that scopes a watch to one (tenant, database) pair is its only consumer.
+service-layer surface: no transport exposes it. The wrappers that scope, admit,
+count and seal key-value watches cover it too.
 
 **Cancellation is in-band here too**, for the same reason and in the same
 shape: a `WatchEntityEvent` with `Canceled` set and a `CancelReason` is the
 last thing an entity stream delivers when it ended for a reason, and a stream
 that ended cleanly delivers no such event. The reason is the watcher error's
 message verbatim, so a termination classifies the same way it would on the
-key-value stream.
+key-value stream. An entity stream ended because its database was sealed or
+dropped closes without a terminal event.
 
 The terminal event names no entity, which makes it the one event the
 namespacing wrapper forwards unfiltered: a type-level watch spans the store and
@@ -96,6 +99,7 @@ than dropping changes between polls.
 |---|---|---|
 | Event fan-out (`Hub`) | `pkg/watch` | go-qrdb |
 | Watch service (`WatchServicer`, `WatchService`) | `pkg/service` | go-qrdb |
+| Tenant scoping, and ending a watch on seal or drop | `pkg/server` | go-qrdb |
 | Revision history that replay reads from | `pkg/mvcc` | go-qrdb |
 | Streaming transport (gRPC server-streaming, QUIC stream, SSE-style REST) | `pkg/api/*` | go-qrdb |
 | Raft commit ordering that gives events their order | — | **go-quicraft** |
@@ -105,12 +109,15 @@ than dropping changes between polls.
 
 1. The caller opens a watch on a key or prefix, optionally naming a
    `StartRevision`.
-2. Tenant and database are resolved; `watch:watch` is checked.
+2. Tenant and database are resolved; the watch permission is checked (see
+   Trust boundaries).
 3. If `StartRevision` is set, the server replays committed history from that
    revision forward, then switches to live delivery with no gap.
 4. Every subsequent commit in scope produces a `WatchEvent` on the stream.
-5. If the caller's context ends, or the server must stop, the stream terminates
-   with `Canceled: true` and a `CancelReason`.
+5. The stream ends when the caller's context ends, or when the server ends it.
+   Overflow, a compaction that overtakes a replay, a sealed or dropped
+   database and a suspended tenant end it with `Canceled: true` and a
+   `CancelReason`.
 
 Events are delivered in Raft commit order. Ordering across two separate watches
 is not defined beyond each stream's own revision sequence.
@@ -136,9 +143,9 @@ comes from. A change to any of this is a SPEC row, not a doc edit.
 - **Every write is checked against every prefix watcher.** Prefix watchers are registered in
   the shard of the prefix itself (`pkg/watch/hub.go:Hub.WatchPrefix`), and each
   write scans the prefix watchers of all shards for a range match, after the
-  exact-key watchers of the key's own shard (`pkg/watch/hub.go:Hub.notify`).
+  exact-key watchers of the key's own shard (`pkg/watch/hub.go:Hub.forEachMatch`).
 - **Put/delete filters** (`WatchFilterNoPut`, `WatchFilterNoDelete`) drop the
-  matching event type on both the live path (`pkg/watch/hub.go:Hub.sendEvent`)
+  matching event type on both the live path (`pkg/watch/hub.go:eventResponse`)
   and the replay path (`pkg/watch/hub.go:Hub.startReplay`). The previous value
   is attached only when `prev_kv` was asked for (same two functions).
 
@@ -157,44 +164,52 @@ comes from. A change to any of this is a SPEC row, not a doc edit.
   boundary reaches the watcher live (`pkg/watch/hub.go:Hub.WatchPrefix`,
   `pkg/watch/hub.go:Hub.captureReplayBoundary`).
 - **Replay order.** A replaying watcher first receives a `Created` response
-  whose `Revision` is the boundary, then one response per historical event from
-  the start revision through the boundary, then the live events that arrived
+  whose `Revision` is the boundary, then one response per historical revision,
+  holding every matching event of that revision, from the start revision
+  through the boundary, then the live events that arrived
   meanwhile (`pkg/watch/hub.go:Hub.startReplay`). Live events are held in
-  staging while replay runs (`pkg/watch/watcher.go:watcher.send`) and flushed by
+  staging while replay runs (`pkg/watch/watcher.go:watcher.deliver`) and flushed by
   `finishReplay`; a live event for a revision replay already delivered is
   dropped (`pkg/watch/watcher.go:watcher.dedupDrop`), so the hand-off has no gap
   and no duplicate. A live-only watch gets no `Created` response from the hub.
 - **Start revision beyond the boundary** runs no historical scan; the watcher
   withholds live events below the start revision through its deliver floor
   (`pkg/watch/hub.go:Hub.startReplay`, `pkg/watch/watcher.go:watcher.advanceDeliverFloor`).
-- **Progress after replay.** With `ProgressNotify`, one `Progress` response
-  carrying the boundary follows the flushed replay, a cursor safe to resume
-  from (`pkg/watch/hub.go:Hub.startReplay`).
+- **Progress.** With `WithProgressNotify`, one `Progress` response carrying the
+  boundary follows the flushed replay (`pkg/watch/hub.go:Hub.startReplay`).
+  While the hub has history attached, the live watch then gets a `Progress`
+  response every 10 seconds in which its delivered revision has advanced
+  (`DefaultProgressInterval`). A `Progress` revision is never ahead of an
+  undelivered event, so it is a cursor safe to resume from.
 
 ### Compaction during replay
 
 If a replay that actually scanned history returns an error, or the range's
 compaction floor has reached the start revision by the time it ends, the
 watcher's error becomes `CompactedError{CompactRevision: floor}` and the
-watcher is cancelled; staged live events are flushed first
-(`pkg/watch/hub.go:Hub.startReplay`). A live-only watch is never ended by
+watcher is cancelled; staged live events are dropped, because delivering them
+would hide the gap (`pkg/watch/hub.go:Hub.startReplay`). A live-only watch is never ended by
 compaction: it reads no history.
+
+A snapshot recovery that replaces or detaches the history while a replay runs
+ends that watch with `ErrStartRevisionUnsupported`.
 
 ### Ordering and delivery
 
 - Each watcher receives events in the order the engine publishes them into
-  the hub (`pkg/watch/hub.go:Hub.notify`), one event per response, with the
-  response `Revision` set to the event's `ModRevision`
-  (`pkg/watch/hub.go:Hub.sendEvent`).
+  the hub (`pkg/watch/hub.go:Hub.Publish`). A live response carries one event,
+  with the response `Revision` set to the event's `ModRevision`
+  (`pkg/watch/hub.go:eventResponse`). An etcd listener watch gets one response
+  per revision instead.
 - **A slow consumer is cut off, never waited for.** Each watcher has a bounded
-  event buffer, 4096 responses unless `WithEventBufferSize` says otherwise
-  (`pkg/watch/watcher.go:defaultEventBufferSize`). Delivery never blocks the
+  event buffer: `watch.buffer_size` responses, default 1024. A hub built without
+  `WithEventBufferSize` uses 4096 (`pkg/watch/watcher.go:defaultEventBufferSize`). Delivery never blocks the
   writer: when the buffer is full the watcher's error becomes
   `ErrWatcherOverflow` and the watcher is cancelled
-  (`pkg/watch/watcher.go:watcher.deliver`). The consumer must re-read state
+  (`pkg/watch/watcher.go:watcher.enqueue`). The consumer must re-read state
   and open a new watch.
-- A node-wide watcher cap, when configured, is taken before registration; a
-  refused slot fails `WatchPrefix` (`pkg/watch/hub.go:Hub.WatchPrefix`, via
+- The node-wide cap on client watches (`watch.max_watchers`), when configured,
+  is taken before registration; a refused slot fails `WatchPrefix` (`pkg/watch/hub.go:Hub.WatchPrefix`, via
   `limit.acquireFor`). A closed hub fails it with `HubClosedError`.
 
 ### Cancellation
@@ -203,9 +218,21 @@ Cancelling the caller's context ends the watch: a cleanup goroutine started at
 registration deregisters the watcher and releases its cap slot
 (`pkg/watch/hub.go:Hub.WatchPrefix`, `pkg/watch/hub.go:Hub.cleanupOnCancel`).
 Overflow and compaction end it the same way, with the reason in the watcher's
-`Err()` (`pkg/watch/watcher.go:watcher.deliver`, `pkg/watch/hub.go:Hub.startReplay`);
+`Err()` (`pkg/watch/watcher.go:watcher.enqueue`, `pkg/watch/hub.go:Hub.startReplay`);
 `pkg/watch` itself sends no terminal response; turning `Err()` into the
-in-band terminal response of "Shape chosen" is each transport's job.
+terminal response of "Shape chosen" is each transport's job. `Hub.Close`
+records no reason, so a watch it ends closes with no terminal response.
+
+Two service-layer wrappers end a watch as well, each with its reason in
+`Err()`:
+
+- a watch on a database that is sealed or dropped
+  (`pkg/server/served_watch.go:servedWatchService`,
+  `pkg/server/cluster_seal.go:sealedWatchService`);
+- a watch whose tenant is no longer admitted, asked again before each delivery
+  (`pkg/service/admitted_watch.go:NewAdmittedWatch`). This wrapper holds at most
+  256 undelivered responses; past that the watch ends with "watch consumer fell
+  behind".
 
 ### Scoping
 
@@ -224,21 +251,23 @@ it.
 |---|---|---|
 | REST | query `prefix=true`; `key` is the prefix | `pkg/api/rest/handlers_watch.go:handleWatch` |
 | gRPC / Unix | `range_end` is non-empty; `key` is the prefix | `pkg/api/grpc/service.go:Watch` |
-| etcd v3 API | a create request's `range_end` is non-empty | `pkg/api/etcd/watch.go:watchServer.Watch` |
+| etcd v3 API | a create request's `range_end` is non-empty | `pkg/api/etcd/watch.go:openWatch` |
 | QUIC | the `watch.WatchPrefix` method, or a non-empty `range_end` | `pkg/api/quic/handlers_watch.go:handleWatchStream` |
 | MCP | tool argument `prefix: true` | `pkg/api/mcp/tools_watch.go:watchTools` |
 
-On gRPC, Unix, etcd and QUIC the **value** of `range_end` is not read: any
-non-empty `range_end` makes `key` a prefix and the range is always
-`[key, prefixEnd(key))` (`Hub.WatchPrefix` takes no end). A request for an
-arbitrary range `[key, range_end)` gets the prefix range of `key` instead.
+On gRPC, Unix and QUIC the **value** of `range_end` is not read: any non-empty
+`range_end` makes `key` a prefix and the range is `[key, prefixEnd(key))`. A
+request for an arbitrary range `[key, range_end)` gets the prefix range of `key`
+instead. The etcd listener honours the value: it narrows the watch to
+`[key, range_end)` through `WithRange`. See
+[../etcd-watch/](../etcd-watch/README.md).
 
 ## Trust boundaries
 
 - A watch is scoped to one (tenant, database) pair, resolved from the
   authenticated identity — a prefix watch cannot escape its tenant.
-- Key and prefix watches check the same permission, `watch:watch`, on every
-  transport.
+- Key and prefix watches check the same permission, `watch:watch`, on REST,
+  gRPC, Unix, QUIC and MCP. The etcd listener checks `watch:watch_prefix`.
 - Internal namespaces are not observable through a user watch, on the same
   reasoning as the enumeration guard in
   [../key-value/](../key-value/architecture.md).
@@ -250,7 +279,7 @@ arbitrary range `[key, range_end)` gets the prefix range of `key` instead.
   gets `WatchCompactedError` and must re-read state.
 - **No acknowledgement, redelivery, or dead-lettering.** This is a change
   stream, not a queue.
-- **No filtering beyond key or prefix.** Value-predicate filtering is the
-  consumer's job.
+- **No filtering on values.** A watch selects by key or prefix; value-predicate
+  filtering is the consumer's job.
 - **No replay at all on a non-MVCC state machine.** Live watching works; naming
   a `StartRevision` does not.

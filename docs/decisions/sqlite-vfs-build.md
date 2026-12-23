@@ -1,13 +1,13 @@
 # SQLite VFS backend: answers to the open questions that block a build decision
 
-> **Status: ACCEPTED — Q1-Q5 A adopted (Tenant Agent ruling 1115), 2026-11-22; SQLite engine dependency `modernc.org/sqlite` approved by owner ruling 1234 and in** · Scope: go-qrdb
+> **Status: ACCEPTED — Q1-Q5 A adopted, 2026-11-22; SQLite engine dependency `modernc.org/sqlite` approved and in** · Scope: go-qrdb
 > Last verified: 2026-12-05
 > SPEC row: `sqlite-vfs` (future). This record answers the five open questions
 > of [../sqlite-vfs/architecture.md](../sqlite-vfs/architecture.md)
 > ("Decided questions"). Each question lists its
 > options, the dependency each option needs, a recommendation and the reason.
-> Q1-Q5 were adopted under ruling 1115; owner ruling 1234 approved the SQLite
-> engine dependency, `modernc.org/sqlite`.
+> Q1-Q5 were adopted on 2026-11-22; the SQLite engine dependency,
+> `modernc.org/sqlite`, was approved separately.
 
 ## Problem
 
@@ -24,19 +24,21 @@ pages count against tenant quotas.
 
 ### Dependency baseline
 
-Every option below is assessed against the tagged lower releases already in
-`go.mod`: go-quicraft v0.24.3-alpha (Raft, batch proposals), go-enclave
-v0.11.1-alpha (key custody under the tenant barrier), go-objstore v0.9.1-alpha
-(backup object storage) and go-codec v1.5.1-alpha (wire encoding). "Lower
-project: none" means the option builds on those tags and on go-qrdb's own
-service layer with no new API from a lower project. No option in this record
-needs an API a lower project's main lacks.
+Every option below was assessed against the tagged lower releases in
+`go.mod` when this record was written: go-quicraft v0.24.3-alpha (Raft, batch
+proposals), go-enclave v0.11.1-alpha (key custody under the tenant barrier),
+go-objstore v0.9.1-alpha (backup object storage) and go-codec v1.5.1-alpha
+(wire encoding). `go.mod` has since moved to go-quicraft v1.0.0-rc.2,
+go-enclave v0.13.1-alpha and go-objstore v0.9.2-alpha (go-codec is unchanged).
+"Lower project: none" means the option builds on those tags and on go-qrdb's
+own service layer with no new API from a lower project. No option in this
+record needs an API a lower project's main lacks.
 
 A SQLite engine binding is a third-party dependency, not a lower project:
 `modernc.org/sqlite` (pure Go) for tier 1, or `mattn/go-sqlite3` (CGo) in a
 separate Go module. Adding it is a `go.mod` change made by the build lane,
-not by this record. Owner ruling 1234 approved `modernc.org/sqlite` (owner
-queue 288); it is in `go.mod` at v1.64.0.
+not by this record. `modernc.org/sqlite` was approved and is in `go.mod` at
+v1.64.0.
 
 ## Q1. WAL-mode support
 
@@ -267,17 +269,17 @@ binding per tier; any CGo binding in its own Go module.
 Optimistic mode (Q3) was built in a later slice of the same row;
 export/import (Q4 B) and tiers 2 and 3 are not part of this build.
 
-No lower-project API is needed for this slice: it builds on go-quicraft
-v0.24.3-alpha, go-enclave v0.11.1-alpha, go-objstore v0.9.1-alpha and
-go-codec v1.5.1-alpha as tagged.
+No lower-project API is needed for this slice: it builds on the tags named in
+the dependency baseline above (go-quicraft v0.24.3-alpha, go-enclave
+v0.11.1-alpha, go-objstore v0.9.1-alpha and go-codec v1.5.1-alpha when this
+record was written).
 
-## Ruling
+## Decisions
 
-The Tenant ordered the row ready; Q1-Q5 were then decided by convention under
-ruling 109 and adopted by Tenant Agent ruling 1115 (2026-11-22). Ruling 1115
+Q1-Q5 were decided by convention and adopted on 2026-11-22. The adoption
 states Q2 A as a feature-gated, server-side prefix-move publish op that the
 namespace, confinement and quota wrappers rewrite, and holds the SQLite engine
-dependency for the owner (owner queue 288, approved by owner ruling 1234):
+dependency for separate approval, which was then given:
 
 - **Q1 = A**: batch-atomic only, no WAL, no `xShmMap`; the true journal mode
   is reported.
@@ -314,10 +316,10 @@ Built first, in the page store and the server:
   constructs none, and gates and guards its writes;
 - quota (Q5): a commit or publish past the tenant's storage quota fails with
   `ErrFull`, tested on every isolation type;
-- per-call context (ruling 109, o3): every `Backend` method takes the
+- per-call context: every `Backend` method takes the
   caller's context, and a transaction reads with the context its `Begin`
   was given;
-- drop fence (ruling 109, o4): a staged publish is one `OpGuarded` entry
+- drop fence: a staged publish is one `OpGuarded` entry
   carrying the database's drop-fence guard, so a publish resolved before
   `DROP DATABASE` is refused at apply;
 - the optimistic read-set check on commit and publish (Q3);
@@ -332,22 +334,22 @@ Built first, in the page store and the server:
   --allow-sqlite-vfs`, `qrdb tenant update-quotas --max-sqlite-databases`
   and the config defaults.
 
-Built since: the tier 1 binding on `modernc.org/sqlite` (owner ruling 1234),
+Built since: the tier 1 binding on `modernc.org/sqlite`,
 `moderncvfs.Register`, registering VFS `qrdb` over the page store
 ([usage](../sqlite-vfs/usage.md)); and the Q4 A restore hook: a restore to
 a revision through a scope's MVCC service that changed a key under
 `sqlite/<db>/` restores that database through its page store in one commit
 that carries the generation bump past every earlier one
 (`Store.RestoreToRevision`, wrapped around every scope's MVCC service in
-`pkg/server`), on the prefix, volume and raft isolation types (o9); and the
+`pkg/server`), on the prefix, volume and raft isolation types; and the
 server's creation gate: every scope's transaction service and prefix move
 call `sqlitevfs.Admit` before a write that puts a database's meta record
 while none is live, a refusal writes nothing, and each create and drop
 moves the tenant's `sqlite_databases` usage by one, the counter the
 registry and the lifecycle quota service register for that resource (the
-server half of o1).
+server half of the SDK-backed Store).
 
-Built since, the client half of o1: a Store over a Go SDK client. The
+Built since, the client half: a Store over a Go SDK client. The
 prefix move is a wire op on every transport (gRPC, Unix, QUIC, REST
 `POST /kv/move-prefix`, MCP `qrdb_mvcc_move_prefix`, embedded) under the
 `mvcc:move_prefix` permission, and `transport.MVCCClient.MovePrefix` on every

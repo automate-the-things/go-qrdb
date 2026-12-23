@@ -1,6 +1,6 @@
 # Run Modes — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Problem
@@ -44,7 +44,12 @@ cluster-shaped — membership, rebalance, shard backup/restore, IsolationRaft
 tenancy — and the etcd compatibility listener. The etcd listener is refused
 with a typed error whose text names the remedy, `requires mode: raft`; a
 membership or snapshot call fails in `LocalBackend` with
-`backend.ClusterOperationError`, naming the operation.
+`backend.ClusterOperationError`, naming the operation. The daemon does not
+serve the backup and rebalance services in this mode. Every refusal is listed
+in [engineering.md](engineering.md#standalone-what-is-and-is-not-served).
+
+Tenants with barrier or volume isolation are served in standalone: each has a
+home store of its own, encrypted under the tenant's barrier.
 
 Every backend — memory, file, pebble and objstore — composes the MVCC engine
 (`lifecycle.NewLocalEngine`), so the backend does not narrow the data plane.
@@ -101,11 +106,11 @@ roots share one canonical composition
 
 The QuicRaft consensus layer. A single-node deployment is a one-replica
 group (quorum of one) with the identical write path as a cluster and a
-clean scale-out path. Adds every consensus-dependent feature: MVCC
-revisions and `--at-revision` reads, watch (incl. replay), lease, lock,
+clean scale-out path. Serves MVCC revisions
+and `--at-revision` reads, watch (incl. replay), lease, lock,
 transactions, etcd compatibility (`qrdb_etcd`), cluster
-membership/topology, rebalance, shard backup/restore, IsolationRaft and
-IsolationVolume tenancy. *(MVCC, watch, lease, lock and transactions are
+membership/topology, rebalance, shard backup/restore and IsolationRaft
+tenancy. *(MVCC, watch, lease, lock and transactions are
 served by standalone too; listed here because raft serves them on every
 `sm_type` that carries them, below.)*
 
@@ -133,8 +138,8 @@ A node's capability report names exactly what its `sm_type` serves.
 
 `raft.sm_storage` selects the storage backend the storage-generic state
 machines (`sm_type: disk` or `fast`) compose: `pebble` (default), `file`,
-or `memory`. The file backend is durable: atomic temp-file+rename+fsync writes and an all-or-nothing
-commit journal replayed at open (`pkg/storage/file/journal.go`), plus the
+or `memory`. The file backend is durable: atomic temp-file+rename+fsync writes
+and an all-or-nothing commit journal replayed at open (`pkg/storage/file/journal.go`), plus the
 `storage.Syncer` seam. Its layout maps each key to a record named by a hash
 of the key — see
 [storage-engines/architecture.md](../storage-engines/architecture.md#the-file-engine-a-hashed-flat-content-addressed-layout).
@@ -231,14 +236,24 @@ by which the example still reaches a forbidden package and refuses any new
 edge. An edge that goes away must also leave the table, so the table only
 shrinks. The remaining edges are packaging rather than behaviour:
 
-- The SDK root re-exports every feature.
+- The SDK root's client API names the MCP error-envelope types and the cluster
+  and feature-gate types. The SDK transports carry the gRPC and QUIC wire
+  types.
 - `sdk/go/node` builds both modes and every backend in one package.
 - `pkg/service` compiles every feature service, the admin services among
-  them, and classifies the go-quicraft errors a proposal or read returns.
+  them, with vectors, time series and Prometheus metrics, and classifies the
+  go-quicraft errors a proposal or read returns.
+- The engine, state-machine and store packages compile vectors or time series,
+  and `pkg/database` keeps its per-database barrier log on PebbleDB.
 - The admin services compose `raftadmin.Host`, which is typed by the
   go-quicraft NodeHost.
 
-Reaching zero is a package split, one feature at a time. The splits so far:
+Reaching zero is a package split, one feature at a time. Already separate:
+
+- **The SDK root links no server.** Server, sealed-window and gRPC-registration
+  names are in `sdk/go/server`; storage, engine and discovery names are in
+  their own subpackages. A second gate, over `sdk/go/examples/leanroot`, keeps
+  them out of the root.
 
 - **The flat composer is its own package.** `standalone.NewServer`
   (`sdk/go/standalone`) builds a single-node server — storage backend,
@@ -279,7 +294,8 @@ Reaching zero is a package split, one feature at a time. The splits so far:
   and a later start in the other mode is refused before any store opens, with
   an error naming both modes
   ([`run_mode.go`](../../pkg/server/lifecycle/run_mode.go), called by qrdbd,
-  the SDK node constructors and the qrdb embedded binding). The two modes keep
+  the SDK node constructors, `standalone.NewServer` and the qrdb embedded
+  binding). The two modes keep
   separate stores and no migration exists, so the remedy is to start with the
   recorded mode or use a fresh data directory. A data directory without the
   marker is fresh and records the starting mode.

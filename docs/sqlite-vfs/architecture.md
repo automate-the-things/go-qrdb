@@ -1,8 +1,8 @@
 # SQLite VFS Backend — Architecture
 
 > **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-11-23
-> Conflicts with this document are defects. Fix them here first. This is a
-> future feature: not scheduled, not implemented.
+> Conflicts with this document are defects. Fix them here first. Tier 1 (the
+> Go library) is built; tiers 2 and 3 are not.
 
 <!--
 Copyright 2026 Jeremy Hahn
@@ -125,7 +125,8 @@ the meta record and truncated-page deletes at the same one revision.
 
 ### Concurrency — two selectable modes
 
-1. **Serialized writer** (default, dqlite-style): `xLock(RESERVED)` (not
+1. **Serialized writer** (dqlite-style; the `qrdb sqlite` default, while the
+   library refuses a Store that picks neither mode): `xLock(RESERVED)` (not
    EXCLUSIVE, as decided in Q3 A) acquires a qrdb distributed lock with
    lease without blocking and returns `SQLITE_BUSY` at once when it is held;
    a lost lease fails the commit with `SQLITE_BUSY`. Simple, matches
@@ -201,8 +202,8 @@ Tier 1 is the natural first milestone; tiers 2–3 reuse its core.
   every scope's transaction service and prefix move admit the write that
   puts a database's meta record while none is live, and count each create
   and drop in the tenant's `sqlite_databases` usage. The Store stays in the
-  application; the client half of owner item o1 (a Store over an SDK
-  client, in [../plans/926.md](../plans/926.md)) is not built.
+  application; a Store over an SDK client is package `sdk/go/sqlitevfs`
+  (see [usage.md](usage.md#from-an-sdk-client)).
 - If any tier requires CGo (`mattn`, the loadable extension), that binding
   lives in its **own Go module**: CGo must not enter the root module's
   dependency graph. The pure-Go tier via `modernc.org/sqlite` avoids CGo
@@ -215,9 +216,8 @@ Tier 1 is the natural first milestone; tiers 2–3 reuse its core.
 Each question is answered with options, a recommendation and its reason in
 the decision record
 [../decisions/sqlite-vfs-build.md](../decisions/sqlite-vfs-build.md),
-where the questions are decided by convention under ruling 109, then
-adopted by Tenant Agent ruling 1115 (2026-11-22); owner ruling 1234
-approved the SQLite engine dependency (`modernc.org/sqlite`).
+where the questions are decided by convention; the SQLite engine dependency
+(`modernc.org/sqlite`) is approved.
 
 1. **WAL-mode support** — advertise batch-atomic and force rollback-journal
    semantics (simpler), or replicate WAL frames dqlite-style (harder,
@@ -238,8 +238,8 @@ approved the SQLite engine dependency (`modernc.org/sqlite`).
    [Q4](../decisions/sqlite-vfs-build.md#q4-backup-restore-and-pitr-interplay).
 5. **Quota/entitlement accounting** — pages are opaque to the entity/SQL
    planes; per-tenant quotas need to count the namespace. Creation is gated
-   by `sqlitevfs.Admit` (entitlement and count cap), not yet called by the
-   server. An operator sets both on any transport with
+   by `sqlitevfs.Admit` (entitlement and count cap), which the server calls
+   on its write path. An operator sets both on any transport with
    `qrdb tenant set-entitlement --allow-sqlite-vfs` and
    `qrdb tenant update-quotas --max-sqlite-databases`. See
    [Q5](../decisions/sqlite-vfs-build.md#q5-quota-and-entitlement-accounting).

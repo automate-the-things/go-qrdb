@@ -50,9 +50,11 @@ hardware code**; it calls a registered factory by name.
 | `none`     | `seal.StrategyNone`     | go-quicraft (re-exported) | Barrier disabled; data stored plaintext. Dev/test or OS-level FDE deployments. Valid enable-encryption source (plaintext→keyed migration). |
 | `system-barrier` | `seal.StrategySystemBarrier` | go-qrdb (tenant strategy only) | Auto-unseal with per-tenant root key wrapped under the system barrier; no per-tenant credential required. System-managed convenience mode for dedicated tenants. Valid enable-encryption source (credential-free→keyed migration). |
 
-Hardware strategies (`tpm2`, `pkcs11`, `aws-kms`, `gcp-kms`, `azure-kv`,
+Hardware strategies (`tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`,
 `vault`) live in go-xkms and register themselves through
-`StrategyRegistry.Register` at composition time.
+`StrategyRegistry.Register` at composition time. These are the names
+`qrdb init --barrier-strategy` accepts, together with `none`, `passphrase` and
+`shamir`.
 
 When several strategies are registered the caller must name one at
 initialization (`--barrier-strategy <name>`); qrdb returns
@@ -108,7 +110,7 @@ type StrategyRegistry interface {
 type StrategyFactory func() (SealingStrategy, error)
 ```
 
-Every strategy a factory returns keeps one error contract (ruling 677): `UnsealRootKey` reports a refused credential as an error that `errors.Is` `ErrInvalidCredentials` or `ErrDecryptionFailed`; any other error is an operational failure. `VerifyCredentials` maps the first to `ErrCredentialMismatch` and the second to a typed `*UnsealError` (`errors.Is` `ErrUnsealFailed`) wrapping the cause.
+Every strategy a factory returns keeps one error contract: `UnsealRootKey` reports a refused credential as an error that `errors.Is` `ErrInvalidCredentials` or `ErrDecryptionFailed`; any other error is an operational failure. `VerifyCredentials` maps the first to `ErrCredentialMismatch` and the second to a typed `*UnsealError` (`errors.Is` `ErrUnsealFailed`) wrapping the cause.
 
 ### Defaults — `NewDefaultStrategyRegistry`
 
@@ -124,7 +126,7 @@ Every strategy a factory returns keeps one error contract (ruling 677): `UnsealR
 Higher layers add hardware strategies on top by handing qrdb's server constructor a registry through `WithStrategyRegistry`:
 
 ```go
-// pkg/server/server.go:1168-1170
+// pkg/server/server.go:1398-1400
 func WithStrategyRegistry(reg seal.StrategyRegistry) ServerOption {
     return func(o *serverOptions) { o.strategyRegistry = reg }
 }
@@ -1000,7 +1002,7 @@ records, never the tenant's own admin.
 `cluster-seal`. Until every member advertises it, an isolated tenant is not
 created (nor a tenant changed to an isolated type) and no statement is
 recorded: `*feature.NotActiveError`. See
-[../multi-tenancy/architecture.md](../multi-tenancy/architecture.md#feature-gate-and-upgrade).
+[../multi-tenancy/architecture.md](../multi-tenancy/architecture.md#feature-gates-and-upgrade).
 A single-member cluster activates it at its first check. A standalone node
 holds only its own binary and gates nothing.
 

@@ -20,7 +20,7 @@ the ceremony see a share.
 
 ## Shape chosen
 
-A three-state machine:
+A three-state machine, plus one fail-closed state:
 
 ```
 awaiting_init  --Initialize()-->  enrolling  --every holder claimed-->  operational
@@ -31,6 +31,9 @@ awaiting_init  --Initialize()-->  enrolling  --every holder claimed-->  operatio
   envelopes.
 - **operational** — every initial holder has claimed. In single-admin mode
   (`threshold < 2`) the state goes straight here from `awaiting_init`.
+- **restore_failed** — not on the path above. The node could not restore its
+  persisted ceremony state at startup, so it reports this state and
+  `Initialize` refuses with `ErrRestoreFailed` instead of guessing.
 
 `Initialize`:
 
@@ -71,7 +74,8 @@ Each scope has its own registry (public records behind the barrier), its own
 envelope store and its own pending challenges. The engine:
 
 - **enrols** holders: the CA issues a certificate with a CA-assigned identity
-  (`CN=<username>`, `OU=[<scope tenant>, <profile>]`, no SAN); the CSR
+  (`CN=<username>`, `OU=[<scope tenant>, <profile>]`, and exactly one URI SAN,
+  the holder's tenant SPIFFE ID `spiffe://<tenant>/user/<username>`); the CSR
   contributes only its public key, and a certificate a CA returns that differs
   is refused. Self-enrolment and a second share for the same person
   (same username, certificate key or envelope key) are refused;
@@ -137,8 +141,10 @@ qrdb's `LocalCA` and any CA composed in from outside, such as go-xkms's —
   tenant stays the first OU. Encoding the same `pkix.Name` through
   `x509.Certificate.Subject` packs the OUs into one sorted DER SET, which can
   put the profile first;
-- carry **no** Subject Alternative Name, and take nothing from the CSR but its
-  public key, after checking its proof of possession;
+- carry exactly the Subject Alternative Names `SignCSROptions.URIs()` lists —
+  the one tenant SPIFFE URI `spiffe://<TenantID>/user/<Username>` — and no DNS,
+  IP, email or other URI SAN, and take nothing from the CSR but its public key,
+  after checking its proof of possession;
 - issue a leaf: not a CA, no certificate-signing key usage, key usage
   exactly `SignCSROptions.KeyUsage`, and extended key usages exactly the set
   `SignCSROptions.ExtKeyUsage` names (order aside, no duplicates).
