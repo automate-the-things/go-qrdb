@@ -37,7 +37,7 @@ import (
 // dedicated-raft database created on another node.
 type alwaysAbsentCatalog struct{}
 
-func (alwaysAbsentCatalog) DatabaseExists(string, string) bool { return false }
+func (alwaysAbsentCatalog) DatabaseExists(string, string) (bool, error) { return false, nil }
 
 // TestRaftE2E_ResolveIgnoresLocalCatalog proves that an IsolationRaft database
 // resolves through the replicated placement-backed RaftBackendFactory even when

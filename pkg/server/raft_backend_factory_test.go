@@ -510,8 +510,8 @@ type raftCatalogStub struct {
 	db       string
 }
 
-func (c raftCatalogStub) DatabaseExists(tenantID, name string) bool {
-	return tenantID == c.tenantID && name == c.db
+func (c raftCatalogStub) DatabaseExists(tenantID, name string) (bool, error) {
+	return tenantID == c.tenantID && name == c.db, nil
 }
 
 // TestRaftBackendFactory_AttachIdempotent proves Attach builds the shard once and
