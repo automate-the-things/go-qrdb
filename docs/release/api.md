@@ -1,6 +1,6 @@
 # Release — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -38,16 +38,16 @@ points to.
 
 `release.yml` exposes two indirect side effects a caller can observe: its
 `image` job pushes `ghcr.io/<repository owner>/go-qrdb:<version>` (the owner
-lower-cased), and once its `validate` and `gate` jobs pass, `publish` calls
+lower-cased), and once every other job has passed, `publish` calls
 the forge's own releases API
 (`POST {{ github.api_url }}/repos/{owner}/{repo}/releases`) with the matching
 `CHANGELOG.md` section as the release body (or, for an `-alpha` tag with no
-section, the commits since the previous release tag), then attaches the
-`make release-artifacts` binaries and `SHA256SUMS` to that release
-(`.../releases/{id}/assets`). Those are the workflow's only writes;
-everything before them is read-only re-verification of the tags already
-published.
+section, the commits since the previous release tag) followed by an `## Assets`
+list, marking an `-alpha` release as a pre-release. It then attaches every file
+`make release-assets` built to that release, through the release's
+`upload_url`. The image, the release and its assets are the workflow's only
+published writes; every job before them only re-verifies the tagged tree.
 
 What a consumer sees is the published result: three Go module versions at one
-commit, plus a release object carrying that version's notes, its binaries
-and its image, as described in [architecture.md](architecture.md).
+commit, a release carrying that version's notes and assets, and the container
+image, as described in [architecture.md](architecture.md).

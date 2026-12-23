@@ -92,7 +92,7 @@ When CI passes on a push to `main`, `.github/workflows/release-on-push.yml`
 tags that commit with the next PATCH `-alpha` version after the highest `v*`
 tag (or `VERSION`, if that is higher), tags the lockstep modules with it, and
 dispatches the Release workflow on the tag. The result is a pre-release with
-the binaries, `SHA256SUMS` and the container image
+the [release artifacts](#release-artifacts) and the container image
 `ghcr.io/<repository owner>/go-qrdb:<version>`. A commit that already carries
 a `v*` tag is not tagged again, and no tag is ever moved. These tags are
 annotated by `github-actions[bot]`, not signed by an operator; cut a release
@@ -117,8 +117,8 @@ and signed tags.
    the tag and does nothing.
 3. **Watch the Release workflow.** The tag push just started it. It
    re-validates the tag, VERSION and CHANGELOG, re-runs the build/lint/test
-   gate against the tagged tree, builds the release artifacts, and publishes
-   the release notes with the artifacts attached. If it
+   gate against the tagged tree, pushes the container image, builds the release
+   assets, and publishes the release notes with the assets attached. If it
    fails, the tags are already published and immutable: diagnose from its
    logs, repair the cause, and release the next PATCH version. Never move or
    delete a tag.
@@ -152,7 +152,8 @@ the next PATCH version rather than trying to retarget the tag:
 |---|---|
 | `validate` | the tag, VERSION or CHANGELOG drifted from what `release-alpha` checked locally (should not happen if it ran to completion), or a lockstep tag never arrived in ten attempts, three seconds apart |
 | `gate`, `gate-sweeps`, `gate-tags`, `coverage`, `coverage-merge` | the tagged tree fails a build/lint/test check that passed on `main` moments earlier — investigate the runner and the checkout before assuming the code regressed; a `coverage` leg's failure names its leg, and `coverage-merge` fails on the repo-wide total or a package below its baseline |
-| `publish` | a release artifact failed to build (nothing is published), or the forge's releases API rejected the request (for example, a release for this tag already exists) |
+| `image` | the image failed to build, its history or configuration carries a cache address, or the registry refused the push |
+| `publish` | a release asset failed to build (nothing is published), or the forge's releases API rejected the request (for example, a release for this tag already exists) |
 
 ## Release artifacts
 
@@ -167,6 +168,9 @@ Each release carries these files, `<v>` being `VERSION` (for example
 | `qrdbd-<v>-linux-arm64-fips` | the server, 64-bit Arm, Go FIPS 140-3 module |
 | `qrdb-<v>-linux-amd64`, `-linux-amd64-fips`, `-linux-arm64`, `-linux-arm64-fips` | the headless `qrdb` CLI, the same four ways |
 | `SHA256SUMS` | the SHA-256 of every binary above |
+| `go-qrdb-server-<v>-linux-amd64.tar.gz`, `go-qrdb-server-<v>-linux-arm64.tar.gz` | the plain `qrdbd` and `qrdb` with a standalone in-memory configuration (`qrdb.yaml`), `LICENSE` and a `README`; start it with `./qrdbd start --config qrdb.yaml` |
+| `go-qrdb-sdk-<v>.tgz` | the TypeScript SDK as an npm package |
+| `<file>.sha256` | the SHA-256 of that one binary or tarball |
 
 Every binary is statically linked (no cgo) and built with the default feature
 set (`make -s print-build-tags`) plus `gms_pure_go`. Because of that tag, the
@@ -194,5 +198,6 @@ selects the module at build time; the enforcement level is still the
 operator's, `GODEBUG=fips140=only` at run time, as
 [seal/fips140-mode.md](../seal/fips140-mode.md) explains.
 
-To build the same files locally, run `make release-artifacts`; to build one
+To build the binaries locally, run `make release-artifacts`; to build every
+file above, `make release-assets`; to build one
 platform, `make release-cross PLATFORM=linux/arm64` ([cli.md](cli.md)).
