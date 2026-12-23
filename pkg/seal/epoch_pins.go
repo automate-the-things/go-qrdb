@@ -101,8 +101,9 @@ type EpochSource func(ctx context.Context, needed func(epoch uint64)) error
 // Only the epochs the persisted root key named at this barrier's first unseal
 // are considered. Whatever this instance encrypts is under a later epoch, so a
 // ciphertext produced but not yet stored while the sources are read is never at
-// risk. An epoch rotated out since then waits for the next restart. A barrier that was initialized rather than unsealed, or
-// reopened beside a live one, has no epoch to retire.
+// risk. An epoch rotated out since then waits for the next restart. A barrier
+// that was initialized rather than unsealed, or reopened beside a live one, has
+// no epoch to retire.
 func (b *StorageBarrier) RetireUnreferencedEpochs(ctx context.Context, sources ...EpochSource) (int, error) {
 	below := b.retireBelow.Load()
 	if below == 0 || b.reopenedFrom != 0 || b.barrier.CurrentEpoch() < below {
