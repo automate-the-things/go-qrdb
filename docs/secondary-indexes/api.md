@@ -30,6 +30,21 @@ gives `sdk.NewKVService`:
 `sdk.ServiceIndexServicer` is the interface type, `service.IndexServicer`). Without it, every embedded index
 call returns `embedded.NilServiceError` naming `IndexServicer`.
 
+## Calling REST
+
+REST is served on the admin port, `63002` by default, over TLS with client
+certificates (`qrdbd` requires and verifies client certificates by default).
+
+```bash
+curl --cacert ca.pem --cert client.pem --key client-key.pem \
+  -X POST https://localhost:63002/index/create \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"qrdb.User.Email","field_name":"Email","unique":true}'
+
+curl --cacert ca.pem --cert client.pem --key client-key.pem \
+  'https://localhost:63002/index/query?index_name=qrdb.User.Email&value=alice@example.com'
+```
+
 ## Schemas
 
 `IndexCreate` request: index `name`, `field_name`, the flags `unique`,
@@ -62,28 +77,33 @@ field, the gRPC / Unix `IndexCreateRequest.numeric`, the QUIC and embedded
 `transport.IndexConfig.Numeric`). The order is specified in
 [architecture.md](architecture.md#numeric-order).
 
-`IndexQuery` request: `index_name`, `value`. REST takes both as query
-parameters. REST and MCP refuse an empty `value`; gRPC, Unix and QUIC accept
-one. Response:
+`case_insensitive` has no CLI flag; set it in the request, or with the
+`case_insensitive` struct tag option.
+
+`IndexDrop` request: `{ "name": "qrdb.Order.Status" }`.
+
+`IndexQuery` request: `index_name`, `value`. On REST these are query-string
+parameters, and both are required: a request with an empty `value` is refused
+with 400, and the MCP tool refuses it too ("value is required"). gRPC, Unix and
+QUIC accept an empty `value`. Response:
 
 ```json
 { "keys": ["users/1", "users/7"] }
 ```
 
-`IndexScan` request: `index_name`, `start`, `end` (half-open `[start, end)`).
-Either bound may be omitted for an unbounded side; a bound sent as an empty
-string is a bound, not an open side. REST takes all three as query parameters.
-REST response, a map from index value to keys:
+`IndexScan` request: `index_name`, `start`, `end` (half-open `[start, end)`). On
+REST these are query-string parameters. A bound you leave out is unbounded; a
+bound present in the request, even with an empty value, is a bound. REST
+response, a map from index value to keys:
 
 ```json
 { "entries": { "shipped": ["orders/3", "orders/9"] } }
 ```
 
-gRPC / Unix returns `IndexScanResponse.entries`, a list of `IndexScanEntry { value, keys }`.
-The entries come in no particular order on gRPC, Unix and QUIC. The REST, MCP
-and embedded SDK transports sort them by value as text, on a numeric index too.
-The range decides which entries are returned, not their order; a caller that
-needs numeric order sorts them itself.
+gRPC / Unix returns `IndexScanResponse.entries`, a list of
+`IndexScanEntry { value, keys }`. The entries come in no particular order on
+gRPC, Unix and QUIC, and the REST `entries` object is a JSON map, so sort by
+value on the client if you need the index order.
 
 On a numeric index each bound must be a decimal number (`2`, `-1.5`, `6.02e23`,
 `Inf`); `NaN` or any other text is a malformed request. A bound ending in one
@@ -94,11 +114,17 @@ entry's `value` is the number's canonical decimal text (`1.50` → `1.5`).
 `IndexList` response: `{ "names": ["qrdb.User.Email", "qrdb.Order.Status"] }`.
 
 The MCP query, scan and list tools return the same JSON without the
-`keys`, `entries` or `names` wrapper.
+`keys`, `entries` or `names` wrapper: a bare array for query and list, a bare
+object for scan.
 
-`IndexCreate` and `IndexDrop` return `google.protobuf.Empty` on gRPC and Unix,
-an empty payload on QUIC, `{"status":"ok"}` on REST and the text `ok` from the
-MCP tools.
+`IndexCreate` and `IndexDrop` return `google.protobuf.Empty` on gRPC and Unix, and
+an empty payload on QUIC. On REST they return `{"status":"ok"}`, and the MCP
+tools return the text `ok`.
+
+## Limits
+
+`index.max_indexes` caps the number of indexes a shard holds. `0`, the default,
+means unlimited; a negative value is invalid.
 
 ## Status and error mapping
 
@@ -110,10 +136,10 @@ MCP tools.
 | Unknown or dropped index on query or scan | 404 | `NOT_FOUND` — never a silent full scan; every SDK transport (REST, gRPC, Unix, QUIC, MCP, embedded) returns `transport.IndexNotFoundError` naming the index |
 | Unknown or already-dropped index on drop | 200 | `OK` — idempotent |
 | New index name when the shard already holds `index.max_indexes` indexes | 429 | `RESOURCE_EXHAUSTED` — `service.IndexLimitError`; drop an index to free a slot |
-| Unique text index created over records that already share a value | 409 | `ALREADY_EXISTS`; nothing is created. In a cluster this needs the `index-key-order-unique` feature |
+| Unique text index created over records that already share a value | 409 | `ALREADY_EXISTS`; nothing is created. In a cluster this needs the `index-unique-strict` feature, or `index-key-order-unique` when the store is not Pebble |
 | New index name that extends another index's name by `:`, or the reverse | 409 | `ALREADY_EXISTS`, naming the other index. In a cluster this needs the `index-name-ranges` feature |
 | Unique constraint violated (on the entity write) | 409 | `ALREADY_EXISTS` |
-| Malformed request | 400 | `INVALID_ARGUMENT` |
+| Malformed request, or a non-number bound on a numeric index | 400 | `INVALID_ARGUMENT` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
 | Barrier sealed | 503 | `UNAVAILABLE` |
 | Not leader, no resolver | 503 | `UNAVAILABLE` |

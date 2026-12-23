@@ -54,6 +54,27 @@ query afresh; there is no plan cache.
 | SDK surface | `sdk/go` (`Client.Index()`, `Client.KVStore()`) | go-qrdb |
 | Full-text search | `pkg/fts` — see [../full-text-search/](../full-text-search/) | go-qrdb |
 
+## Storage
+
+An index has no backend of its own: it lives in the store of the database it
+indexes, so it persists exactly as that store does.
+
+| Where | Index implementation | Backing |
+|---|---|---|
+| `KVEngine`, `MVCCEngine` | `index.StoragePebbleIndex`; `KVEngine` builds a compound index as `index.CompoundIndex` | the engine's `storage.Storage`: memory, file, pebble or objstore |
+| Pebble state machine (`pkg/store`) | `pebbleindex.NewWithConfig` | the state machine's `*pebble.DB` |
+| In-process `kvstore.MemoryKVStore` | `index.ExtendedMemoryIndex` | process memory, lost on exit |
+
+`storage.backend` selects the database's store, never a separate index store.
+`StoragePebbleIndex` keeps one entry per (value, entity key), ordered by value,
+which is what serves range scans:
+
+```
+idx:{indexName}:{fieldValue}:{entityKey}{uint32BE(len(entityKey))} → (empty)
+```
+
+`index.MemoryIndex` (`pkg/index/memory_index.go`) is a map under a `sync.RWMutex`; the engines do not use it.
+
 ## Index naming
 
 Index names are **database-scoped and hierarchical**:
@@ -292,25 +313,25 @@ predicate stays in the plan's post-filters and trims the over-read.
 |---|---|---|
 | Non-unique | `index:"true"` | many entities per value |
 | Unique | `index:"unique"` | uniqueness enforced on write |
-| Sparse | `index:"sparse"` or the sparse flag | recorded only: the engines leave out an entity missing the field from every index |
+| Sparse | sparse flag | recorded on the definition; every index already leaves out an entity missing the field, and only `kvstore.MemoryKVStore` also leaves out an empty value |
 | Numeric | numeric flag | exact order-preserving numeric terms — see [Numeric order](#numeric-order) |
 | Case-insensitive | `index:"case_insensitive"` | string normalisation before indexing |
 | Compound | `CompoundIndexRegisterer` | multiple fields, order significant |
 
 ## Compound indexes and prefix matching
 
-A compound index `(A, B, C)` serves a query matching a **contiguous prefix of at
-least two** of its fields. Field order is significant, and a range is allowed
-only on the last matched field.
+A compound index `(A, B, C)` serves any query matching a **contiguous prefix** of
+its fields, provided the prefix covers **two or more** fields. Field order is
+significant: the first field is the leading field used for prefix scans.
 
 | Query pattern | Usable | Plan |
 |---|---|---|
-| `A = ?` | **no** — one field | a single-field index on `A`, or a full scan |
+| `A = ?` | **no** — a compound plan needs 2+ matched fields | falls back to a single-field index |
 | `A = ? AND B = ?` | yes (2-field prefix) | CompoundIndexLookup |
 | `A = ? AND B = ? AND C = ?` | yes (full match) | CompoundIndexLookup |
 | `A = ? AND B > ?` | yes (prefix + range) | CompoundIndexScan |
-| `B = ?` alone | **no** — no leading prefix | a single-field index on `B`, or a full scan |
-| `A = ? AND C = ?` (gap) | **no** — only one leading field matches | single-field indexes on `A` or `C`, or a full scan |
+| `B = ?` alone | **no** — no leading prefix | falls back to a single-field index |
+| `A = ? AND C = ?` (gap) | **no** — only the `A = ?` prefix matches, one field | falls back to a single-field index, `C = ?` post-filtered |
 
 Compound keys use **order-preserving encoding** so lexicographic byte comparison
 matches logical field ordering: strings are byte-stuffed and null-terminated
@@ -384,20 +405,54 @@ create by a different owner is refused before the value type is compared.
 |---|---|---|
 | CompoundIndexLookup, non-unique | 3 | 3 / N |
 | CompoundIndexLookup, unique | 1 | 1 |
-| CompoundIndexScan | 20 | 20 / N |
+| CompoundIndexScan, non-unique | 20 | 20 / N |
+| CompoundIndexScan, unique | 20 | 20 |
 | Single-field IndexLookup, non-unique | 10 | n/a |
 | Single-field IndexLookup, unique | 1 | n/a |
-| Single-field IndexScan | 50 | n/a |
-| Intersection of single-field plans | dearest sub-plan + 15 | n/a |
+| Single-field IndexLookup for `IN`, unique or not | 10 | n/a |
+| Single-field IndexScan (`>`, `>=`, `<`, `<=`, `BETWEEN`, `PREFIX`) | 50 | n/a |
+| Index intersection | highest sub-plan cost, plus 15 | n/a |
 | Full scan | 1000 | n/a |
 
-When it compares compound, single-field and intersection plans, the planner adds
-20 for each predicate a plan leaves to a post-filter. A field tagged with
-anything besides `unique` alone, such as `unique,case_insensitive`, is costed as
-non-unique. A unique compound index costs 1 for a scan too.
+Each predicate left to a post-filter adds a penalty of 20. A plan's effective
+cost is its base cost plus the penalties; the lowest effective cost wins, and
+on a tie the later candidate wins (single-field, then compound, then
+intersection). The planner keeps no plan cache: every query builds the index
+catalog from the entity type and plans again.
+
+A field tagged with anything besides `unique` alone, such as
+`unique,case_insensitive`, is costed as non-unique.
 
 A compound index covering two or more predicates is normally cheaper than any
 single-field index, because it avoids post-filtering.
+
+## Entity-to-SQL bridge
+
+```
+pkg/entity/              ← Standalone registry (stdlib only)
+   ^          ^
+   |          |
+pkg/dao/      pkg/sql/provider/
+(registers)   (reads registry, creates EntityTable)
+```
+
+- `pkg/entity/` imports only the standard library (`reflect`, `sort`, `sync`, `time`).
+- `pkg/dao/` registers the entity type at the end of `dao.New()`, through `entity.Global().Register`. The registration error is discarded: registering the same name with the same struct type is a no-op, and registering it with a different struct type leaves the first registration in place.
+- `pkg/sql/provider/` reads the registry in `Database.GetTableInsensitive` and `Database.GetTableNames` and creates an `EntityTable` on each lookup.
+
+The registry is `entity.Global()`, a variable of the process. An entity becomes a SQL table only for the SQL provider running in the process that called `dao.New()`, such as an embedded node; a DAO built in a client process registers nothing on a remote server. The `qrdbd` daemon registers one entity type itself, `bridge_users` (`cmd/qrdbd/test_entities.go`), for its end-to-end tests.
+
+### Layers
+
+| Layer | Interface | Path |
+|-------|-----------|------|
+| 0 | KV service `Put`/`Get` | Raft-backed KV. No entity layer. |
+| 1 | `dao.Save`/`dao.Get` | Codec + KVStore. |
+| 2 | `dao.Find().Where()` | Query planner + indexes. |
+| 3 | SQL `EntityTable` | Same data through the KV service. Same indexes. |
+| 4 | SQL `kv` / collections | Raw KV and schemaless collections. |
+
+The contract is in [engineering.md](engineering.md#entity-to-sql-bridge).
 
 ## Trust boundaries
 
@@ -467,9 +522,3 @@ plaintext barrier it is stored in plaintext like everything else. See
   [../full-text-search/](../full-text-search/).
 - **No eventual consistency.** Indexes update atomically with the entity, and
   that is a deliberate write-amplification cost.
-
-## Companion documents
-
-- [../08-secondary-indexes.md](../08-secondary-indexes.md) — index types, creation and management in detail.
-- [../16-query-planner.md](../16-query-planner.md) — the query planner and its fluent API.
-- [../17-entity-sql-bridge.md](../17-entity-sql-bridge.md) — the entity-to-SQL bridge.
