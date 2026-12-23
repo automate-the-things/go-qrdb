@@ -8,7 +8,7 @@ Copyright 2026 Jeremy Hahn
 Licensed under the Apache License, Version 2.0
 -->
 
-go-qrdb defines pluggable `Authenticator` and `Authorizer` interfaces in `pkg/auth/`. The default implementation extracts identity from mTLS client certificates. go-xkms can inject richer authenticators (JWT, adaptive) when using go-qrdb as a library.
+go-qrdb defines pluggable `Authenticator` and `Authorizer` interfaces in `pkg/auth/`. The default implementation extracts identity from mTLS client certificates; `auth.PeerCredentialAuthenticator` joins it when the Unix socket maps peer credentials to accounts. An embedding application can add its own authenticators.
 
 ## Interfaces
 
@@ -20,7 +20,7 @@ type Identity struct {
     TenantID  string
     Roles     []string
     Metadata  map[string]string
-    // also RoleBindings, TenantOwner, ScopePermissions, Attributes:
+    // also Groups, RoleBindings, TenantOwner, ScopePermissions, Attributes:
     // see pkg/auth/auth.go
 }
 
@@ -42,7 +42,7 @@ Extracts identity from TLS peer certificates:
 |-------|--------|
 | `Subject` | Certificate Subject CN, until the account is resolved (below) |
 | `TenantID` | the SPIFFE ID URI SAN's trust domain, which must equal Certificate Subject OU[0]; a certificate lacking either, whose two disagree, or whose OU is the pinned cluster trust domain is refused (`*CertificateTenantError`), and the tenant must exist |
-| `Roles` | Not populated (external RBAC) |
+| `Roles` | Not set by the authenticator; the middleware fills them from the bound user record and its groups |
 
 **Those fields SELECT the account; they do not prove it.** The authenticator
 produces a claim, and `AuthMiddleware.finalizeIdentity` (`pkg/auth/middleware`) then decides whether
@@ -122,6 +122,8 @@ resolver.
 - Loads the user's assigned roles through the `role.RoleServicer`
 - Collects all permissions across the assigned roles (built-in roles use concrete `resource:action` grants; whole-segment wildcards like `resource:*` also match)
 - Allows the request only when the requested `resource:action` is present, and denies otherwise (`PermissionDeniedError`). There is no superadmin role that skips the check — an unknown role simply grants nothing
+- Refuses a share-holder certificate every permission and, under strict separation of duties, refuses an identity holding `so` together with `admin`
+- Applies the permission's scope to a grant: a cross-scope permission needs a `system`-tenant identity, and every other scope needs the identity's tenant to be the request's target tenant (`ScopeTenantOnly` also refuses the `system` tenant)
 - **SO deny-list (FIPS 140-3 AS10.03)**: an identity holding the `so` role is denied cryptographic operations regardless of any grant, and this runs before permissions are resolved. It covers the `keys:*` crypto verbs (`sign`, `encrypt`, `decrypt`, `verify`, `wrap`, `unwrap`, `derive`), hardware-token key use (`piv:use`), `dek:rewrap`, `vlog:sign_head`, and any resource whose action names a cryptographic primitive (`attest`, `quote`, `mac`, `kdf`, ...) -- including permissions contributed by a higher layer. Barrier lifecycle (`seal:unseal`, `seal:seal`) and issuance (`ceremony:sign_csr`, `certs:issue`) are the SO's own duties and are not denied
 - **Permission cache**: a `sync.Map` caches resolved permissions per user with a configurable TTL (default 30 seconds) to avoid repeated store lookups on every request
 
@@ -171,12 +173,14 @@ verb of it. Full mapping:
 
 Admin bootstrap is owned by [`pkg/firstboot`](../../pkg/firstboot/firstboot.go). It is the canonical place where the system tenant, built-in roles, and the platform admin user are created. The package is reusable across qrdb, xkms, quicbaas, and any future binary in the stack — dependencies are passed by interface (`TenantCreator`, `RoleCreator`, `UserCreator`, `CertProvider`, `CertSigner`).
 
-`firstboot.Initialize` runs four steps:
+`firstboot.Initialize` checks its dependencies first, then runs these steps:
 
 1. **System tenant**: Create the reserved `system` tenant via an internal-call context that bypasses the public reserved-id rejection.
 2. **Built-in roles**: Register the five built-in roles (SO / Admin / Operator / User / Auditor) returned by `role.BuiltInRoles(tenantID)` under the system tenant. Under the standard posture (`Dependencies.SeparationOfDuties` false) it also registers the `owner` role, `role.OwnerRole(tenantID)`, which holds every permission; under strict separation of duties no such role is stored. Already-exists errors are tolerated so re-runs are idempotent.
 3. **Admin user**: Create user `admin` in the system tenant with the role grant `Admin@system`, plus `Owner@system` under the standard posture; under strict separation of duties `Admin@system` is its only grant. The system-tenant rule in `pkg/auth/rbac` promotes the `Admin@system` grant to cross-tenant authority.
 4. **Admin client certificate**: Issue an mTLS client certificate (the `CertSigner` signs the admin's CSR when `AdminCSRPEM` is supplied; otherwise the `CertProvider` generates the key pair) and bind its SPKI thumbprint to the admin, so the CLI can authenticate immediately after first start.
+5. **System Security Officer** (when `Dependencies.SO` is set; strict separation of duties refuses to start without one): create an account holding the `so` role alone, bind its certificate and commit its PIN.
+6. **Outcome check**: re-read the admin and refuse a required certificate binding that is missing.
 
 Every step is idempotent. In raft mode the writes are replicated, and follower nodes observe the leader's writes and skip duplication on their own runs.
 
@@ -223,15 +227,14 @@ _, err := n.Client().Credentials().CredentialRetrieveBuffer(svcCtx, "ca-state")
 ### Inside one tenant: the ceremony set
 
 A host that runs a tenant's WebAuthn ceremonies (go-xkms) acts inside that
-tenant, not the system tenant, and may make three operations only (owner
-ruling 362): read a user, activate a pending user, record a login. None of
+tenant, not the system tenant, and may make three operations only: read a user, activate a pending user, record a login. None of
 them changes a credential, and every other call made through `n.Client()`
 is refused.
 
 This context is the one exception to the rule that the principal acts in
 a tenant only under a delegation the tenant issues (`Node.DelegatedContext`),
-and it never applies in a strict-isolation tenant (owner ruling 1807 item 1,
-after ruling 363 (a): a strict tenant is never acted in from outside). A
+and it never applies in a strict-isolation tenant: a strict
+tenant is never acted in from outside. A
 tenant whose effective isolation policy is strict, by its own policy or by
 the cluster floor (`tenant.EffectiveIsolationPolicy`), refuses the context
 at mint and on every call, and go-xkms runs that tenant's ceremonies under a

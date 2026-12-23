@@ -27,6 +27,7 @@ refused with `BarrierSecretRequiresTLSError` before anything is sent.
 qrdb database create app
 qrdb database list
 qrdb --database app kv put hello world
+qrdb --database app kv get hello
 ```
 
 The root `--database` flag scopes data-plane commands. Without it you are
@@ -36,6 +37,8 @@ Database names belong to your tenant. Another tenant can have a database
 called `app` too: yours and theirs are separate databases, and neither tenant
 can see, reach or learn of the other's.
 
+The names `wal`, `nodehost` and `__home` (in any case) are reserved and refused.
+
 ## Choosing a backend
 
 **There is no engine to choose.** There is no `--engine` flag; passing one is
@@ -43,14 +46,17 @@ an unknown-flag error. Every database stores keys, SQL tables,
 collections, secondary indexes, vectors, time series, leases and watches, as
 far as your server build includes them.
 
-You pick the backend at creation and cannot change it afterwards.
+You pick the backend at creation and cannot change it afterwards. If you leave
+`--backend` out, the node's default is used: the backend in the node's
+`database_defaults`, else the one for the node's run mode.
 
 | Backend | What you get | Pick it when |
 |---|---|---|
-| `pebble` (default) | local durable store | single-node workloads, development |
+| `pebble` | local durable store | single-node workloads, development |
 | `memory` | nothing survives a restart | tests, caches |
 | `file` | filesystem-mapped store | small metadata sets |
 | `raft` | its own Raft group, replicated | you need replication or etcd |
+| `objstore` | a store in the node's object storage | large, cold data |
 
 **In a cluster, a non-raft database lives on the node that created it.** You
 can still reach it through any node. That node sends the request to the owner
@@ -84,10 +90,7 @@ tenant, whose databases are all served from the tenant's own store.
 | `objstore` | an object store (local directory, S3, GCS, Azure…) | large, cold data where object-store durability is what you want |
 | `memory` | nothing survives a restart | tests and caches |
 
-If you leave `--backend` out, the server's default is used: replicated `raft`
-on a cluster and `pebble` on a standalone node, unless your operator sets a
-different one. `qrdb database info <name>` shows where a
-database actually lives.
+`qrdb database info <name>` shows where a database actually lives.
 
 ## Common tasks
 
@@ -134,7 +137,8 @@ their envelope with the CLI or the desktop app, never in the browser. From
 then on M holders unseal it with `barrier-quorum submit`; rekey and
 revocation work as they do for a tenant barrier. The web UI's and the desktop
 app's database wizard does the create, the enrolment and the initialization;
-the claims and the unseal stay with the holders.
+the claims and the unseal stay with the holders. The verbs are in
+[cli.md](cli.md#share-holder-verbs-shamir-database-barrier).
 
 **Seal and unseal it.**
 
@@ -144,14 +148,16 @@ qrdb database seal secure
 qrdb database unseal secure --secret "$SECRET"
 ```
 
-**Turn on SQL wire protocols for one database.**
+**Turn on SQL wire protocols for one database.** This needs a client built with
+the `qrdb_sql` tag.
 
 ```bash
 qrdb database update-protocol app --postgresql
 ```
 
 **Make a database look like etcd.** The node must run in raft mode; a
-standalone node refuses the etcd protocol.
+standalone node refuses the etcd protocol. This needs a client built with the
+`qrdb_etcd` tag.
 
 ```bash
 qrdb database create k8s --backend raft --etcd --etcd-listen-addr :2379

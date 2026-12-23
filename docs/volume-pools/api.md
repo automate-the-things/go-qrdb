@@ -1,6 +1,6 @@
 # Volume Pools — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 >
 > Names follow the existing tenant and database surfaces.
@@ -38,7 +38,7 @@ has at most one move. `GetMove` answers the move until it ends, then
 `NOT_FOUND`. `CancelMove` aborts a move that has not reached its cut over and
 answers the move in state `aborting`; once cut over it is refused.
 
-**Dropping encryption (Q9, ruling 1234).** A move from an encrypted
+**Dropping encryption.** A move from an encrypted
 (`Lockable`) pool to an unencrypted one is refused unless the request carries
 the operator's explicit flag:
 
@@ -48,7 +48,7 @@ the operator's explicit flag:
 | QUIC | `allow_unencrypted_destination` in the `volumepool.MoveTenant` request |
 | REST | optional JSON body `{"allowUnencryptedDestination": true}` |
 | MCP | argument `allow_unencrypted_destination: true` |
-| Go SDK | `transport.VolumePoolMoveTenantRequest.AllowUnencryptedDestination` |
+| Go SDK | `transport.MoveVolumePoolTenantRequest.AllowUnencryptedDestination` |
 | TypeScript SDK | `moveTenant(tenant, toPool, { allowUnencryptedDestination: true })` |
 
 A move admitted under the flag that drops encryption answers with

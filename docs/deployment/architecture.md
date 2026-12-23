@@ -197,9 +197,9 @@ the read guarantee.
 
 The `dev` stage of `build/docker/devcontainer/Dockerfile`,
 `build/docker/devcontainer/compose.yaml` and
-`.github/workflows/ci.yml` take the fleet's `DEVCACHE_*` variables
-(`../../handbook/software/conventions/devops.md` §2a) and behave as if no cache
-existed when a variable is unset, empty, or its cache does not answer:
+`.github/workflows/ci.yml` take optional `DEVCACHE_*` variables (a package
+cache on the build network) and behave as if no cache existed when a variable
+is unset, empty, or its cache does not answer:
 
 - The Dockerfile takes `DEVCACHE_APT_PROXY` and `DEVCACHE_NPM_REGISTRY` as
   the BuildKit secrets `devcache_apt` and `devcache_npm`, never as build args:
@@ -224,7 +224,7 @@ existed when a variable is unset, empty, or its cache does not answer:
   image whose history or config holds a cache address, an apt proxy setting
   or a `DEVCACHE_` name.
 - The Go module and tool downloads of the Dockerfile's `tools` and `modules`
-  stages take their proxy chain the same way (DS-11899): the Makefile passes
+  stages take their proxy chain the same way: the Makefile passes
   `GO_BUILD_PROXY`, else `GOPROXY`, as `--secret id=goproxy,env=...` when one
   is set, and each `RUN` that fetches mounts the `goproxy` secret and exports
   `GOPROXY` for that `RUN` alone, `https://proxy.golang.org` when the secret
@@ -234,18 +234,14 @@ existed when a variable is unset, empty, or its cache does not answer:
   element of `GO_BUILD_PROXY`, `GOPROXY` or `DEVCACHE_GOPROXY` other than the
   public chain (`proxy.golang.org`, `direct`, `off`), its host[:port], or the
   name `GO_BUILD_PROXY`.
-- In `ci.yml`, `GOPROXY`
-  follows the devops.md §2a formula without its direct entry
-  (`${DEVCACHE_GOPROXY}|https://proxy.golang.org` with the mirror,
-  `https://proxy.golang.org` without it; dependency-resolution.md §7a) beside the
-  `GOPRIVATE` line in `client-build` and `e2e`: `GOPRIVATE` already resolves
+- In `ci.yml`, the Go-running jobs that use the cache set `GOPROXY` to
+  `${DEVCACHE_GOPROXY}|https://proxy.golang.org` when the mirror is set and to
+  `https://proxy.golang.org` when it is not. `GOPRIVATE` already resolves
   every `github.com/jeremyhahn/*` module direct, so the cache can only ever
   accelerate the public modules it was allowed to touch.
-- `ci.yml`'s `test-typescript` job — the one that runs `npm` and Playwright —
-  loads the dev-cache client helper from the dev-cache repo's `v0.1.0` tag over
-  `github.server_url`, and skips the step on github.com, where the route does
-  not exist. The step fails OPEN: a failed fetch or an unreachable cache sets
-  nothing, and the job runs uncached.
+
+The `test-typescript` job of `ci.yml` runs `make test-typescript` on a hosted
+runner and uses no dev-cache.
 
 The `gpu` stage of the same Dockerfile takes none of these variables; it bakes no
 frontend and no apt proxy of its own.

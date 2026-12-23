@@ -163,30 +163,34 @@ nothing needs configuring for that. See [../05-consistency.md](../05-consistency
 
 ## Troubleshooting
 
-- **`cannot derive a secure memory budget ... less than the 1048576-byte
-  minimum`** — the host limit is too small to run. Apply one of the settings
-  above.
-- **`secure memory budget N MiB rejected ... exceeds the process's
-  locked-memory limit`** — you configured a budget larger than the host
-  allows. Raise the limit as above, or lower `server.secure_memory_budget_mib`.
-- **`QRDB_SECURE_ALLOW_PROCESS_INSPECTION="..." is not a boolean`** — the
-  opt-out holds something other than `true`/`false`/`1`/`0`. Unset it, or set
-  it to `true` to debug.
-- **`process inspection hardening ... failed`** — the platform refused the
+- **`qrdbd: cannot derive a secure memory budget from the host's locked-memory
+  limit: RLIMIT_MEMLOCK is N bytes; after the 2097152-byte headroom for locked
+  memory outside the budget, less than the 1048576-byte minimum secure memory
+  budget remains`** — the host limit is too small to run. Apply one of the
+  settings above.
+- **`qrdbd: secure memory budget N MiB rejected (see
+  --secure-memory-budget-mib): ...`** — you configured a budget larger than the
+  host's locked-memory limit allows. Raise the limit as above, or lower
+  `server.secure_memory_budget_mib`.
+- **`secure: QRDB_SECURE_ALLOW_PROCESS_INSPECTION="..." is not a boolean`** — the
+  opt-out holds something other than a value Go's `strconv.ParseBool` accepts
+  (`1`, `t`, `true`, `0`, `f`, `false` and their case variants). Unset it, or
+  set it to `true` to debug.
+- **`secure: process inspection hardening ... failed`** — the platform refused the
   mechanism (a seccomp profile that denies `prctl`, for example). `start`
   refuses to run inspectable; allow the call in the profile.
 - **A monitoring agent lost `qrdbd`'s `/proc` entries** — expected: a
   non-dumpable process's `/proc/<pid>/` belongs to root. Run the agent with
   `CAP_SYS_PTRACE` or read the node's own metrics endpoint instead.
-- **`process is already traced by pid N`** — something attached to `qrdbd`
+- **`secure: process is already traced by pid N`** — something attached to `qrdbd`
   before it hardened itself (a debugger, `strace`, a profiler). Detach it, or
   set the opt-out for a debugging session.
-- **`process inspection hardening tracer check failed: ...`** — on Linux,
+- **`secure: process inspection hardening tracer check failed: ...`** — on Linux,
   `start` could not read `TracerPid` from `/proc/self/status`. This is
   typical of a sandbox or minimal container with no `/proc` mounted. Without
   that line `qrdbd` cannot show that nothing is already attached to it, so it
   refuses to start rather than assume it is untraced. Mount procfs in the container (`/proc` is
   present by default in Docker, Kubernetes and systemd services), or set the
   opt-out for a debugging session.
-- **`QRDB_SECURE_ALLOW_PROCESS_INSPECTION is refused in FIPS 140-3 mode`** — a
+- **`secure: QRDB_SECURE_ALLOW_PROCESS_INSPECTION is refused in FIPS 140-3 mode`** — a
   FIPS build does not run inspectable. Unset the variable.
