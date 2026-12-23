@@ -10,9 +10,10 @@ package seal
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
 	"sync"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/internal/epochheader"
 )
 
 // Epoch pins: why a StorageBarrier never lets an epoch it wrote under be
@@ -98,9 +99,9 @@ type EpochSource func(ctx context.Context, needed func(epoch uint64)) error
 // a source, or from the backend, retires nothing.
 //
 // Only the epochs the persisted root key named at this barrier's first unseal
-// are considered. Whatever this instance encrypts is under a later epoch, so a ciphertext produced but not yet stored while the
-// sources are read is never at risk. An epoch rotated out since then waits for
-// the next restart. A barrier that was initialized rather than unsealed, or
+// are considered. Whatever this instance encrypts is under a later epoch, so a
+// ciphertext produced but not yet stored while the sources are read is never at
+// risk. An epoch rotated out since then waits for the next restart. A barrier that was initialized rather than unsealed, or
 // reopened beside a live one, has no epoch to retire.
 func (b *StorageBarrier) RetireUnreferencedEpochs(ctx context.Context, sources ...EpochSource) (int, error) {
 	below := b.retireBelow.Load()
@@ -159,26 +160,12 @@ func (b *StorageBarrier) RetireUnreferencedEpochs(ctx context.Context, sources .
 // meaningless number, which at worst keeps an epoch longer than needed.
 func (b *StorageBarrier) backendEpochs(ctx context.Context, needed func(uint64)) error {
 	return b.base.Scan(ctx, "", func(_ string, value []byte) error {
-		if epoch, ok := CiphertextEpoch(value); ok {
+		if epoch, ok := epochheader.Epoch(value); ok {
 			needed(epoch)
 		}
 		return nil
 	})
 }
-
-// CiphertextEpoch reads the key epoch a barrier ciphertext was sealed under
-// from its header, without the key. It returns false for a value too short to
-// carry one.
-func CiphertextEpoch(ciphertext []byte) (uint64, bool) {
-	if len(ciphertext) < epochHeaderSize {
-		return 0, false
-	}
-	return binary.BigEndian.Uint64(ciphertext), true
-}
-
-// epochHeaderSize is the big-endian key epoch that opens every ciphertext the
-// EpochBarrier writes.
-const epochHeaderSize = 8
 
 // encrypt seals plaintext under the current epoch and pins that epoch in the
 // same step. It is the only way this type produces ciphertext, so no value it

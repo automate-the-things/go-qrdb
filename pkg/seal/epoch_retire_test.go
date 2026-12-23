@@ -12,6 +12,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/internal/epochheader"
 )
 
 // openRetireTenant opens a tenant barrier with its own root key in backend.
@@ -57,9 +59,9 @@ func TestRetireUnreferencedEpochs_OneTenantOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Encrypt B: %v", err)
 	}
-	epochA, ok := CiphertextEpoch(oldA)
+	epochA, ok := epochheader.Epoch(oldA)
 	if !ok || epochA != a.EpochBarrier().CurrentEpoch() {
-		t.Fatalf("CiphertextEpoch = (%d, %v), want the current epoch %d", epochA, ok, a.EpochBarrier().CurrentEpoch())
+		t.Fatalf("epochheader.Epoch = (%d, %v), want the current epoch %d", epochA, ok, a.EpochBarrier().CurrentEpoch())
 	}
 
 	a = reopenRetireTenant(t, a, storeA, "a")
@@ -174,9 +176,6 @@ func TestRetireUnreferencedEpochs_Refusals(t *testing.T) {
 		t.Fatal("a sealed barrier retired epochs")
 	}
 	b = openRetireTenant(t, store, "a")
-	if _, ok := CiphertextEpoch([]byte("short")); ok {
-		t.Fatal("CiphertextEpoch read an epoch from 5 bytes")
-	}
 	if known := b.EpochBarrier().CurrentEpoch(); known != 3 {
 		t.Fatalf("current epoch = %d, want 3 after two restarts", known)
 	}

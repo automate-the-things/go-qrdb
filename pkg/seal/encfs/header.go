@@ -15,7 +15,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/internal/epochheader"
 )
 
 const (
@@ -231,7 +231,7 @@ func HeaderEpoch(r io.Reader) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	epoch, ok := seal.CiphertextEpoch(h.WrappedDEK)
+	epoch, ok := epochheader.Epoch(h.WrappedDEK)
 	if !ok {
 		return 0, ErrInvalidHeader
 	}
