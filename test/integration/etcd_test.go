@@ -1795,6 +1795,18 @@ func TestEtcd_LeaderChangeAnswersUnavailable(t *testing.T) {
 		"keep-alive":   func() error { return keepAlive(granted.ID) },
 		"time-to-live": func() error { _, err := cli.TimeToLive(ctx, granted.ID); return err },
 	}
+	// A delete is refused until every node reports the etcd-txn feature, and
+	// a leader change delays that report: start from a cluster that serves
+	// every call.
+	for name, call := range calls {
+		deadline := time.Now().Add(30 * time.Second)
+		for err := call(); err != nil; err = call() {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s before any leader change: %v", name, err)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
