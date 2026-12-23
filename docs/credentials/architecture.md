@@ -355,7 +355,7 @@ writes nothing. This holds in every tenant and in the system store.
 ## Protected-memory boundary
 
 A retrieved credential is returned to the caller as a go-enclave-backed
-`*secure.Buffer`, not a `[]byte` (handbook `security-review.md` §6). The
+`*secure.Buffer`, not a `[]byte`. The
 protected-memory handle runs from the store to the last point at which a
 caller must hold bytes:
 

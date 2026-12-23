@@ -35,8 +35,7 @@ the one loader, which reads it with or without a file
 
 ### Infrastructure values are never literals
 
-Per the handbook's `software/conventions/configuration.md` §3, bind
-hosts, ports and advertised/peer addresses come from the config path above. A
+Bind hosts, ports and advertised/peer addresses come from the config path above. A
 literal in non-test code is a defect **unless it is the defaults-layer value
 that path overrides** — `config.DefaultServerHost` is such a value, and it is
 the single source both `DefaultConfig()` and the `--host` flag default read.

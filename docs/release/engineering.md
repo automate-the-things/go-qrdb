@@ -168,7 +168,7 @@ than duplicated.
 ### The CI image
 
 CI's stages run in one image, built from `build/docker/devcontainer/Dockerfile`
-at the commit under test (handbook `ci-standard.md` §2, `devcontainer.md` §1).
+at the commit under test.
 The `dev`, `dev-deps`, `dev-integration` and `gpu` stages of the same
 Dockerfile are the developer's VS Code container, the Docker
 `test/integration/api` stack and the CUDA image, and run no CI stage.
@@ -194,7 +194,7 @@ which would be a second pin. Module credentials reach the build only as the
 `gomodauth` BuildKit secret (`$(stage-gomodauth)`). In CI the `toolchain`
 and `integration-image` jobs, the jobs that build an image, write `GOPRIVATE` and the
 `GIT_CONFIG_*` variables to a file under `$RUNNER_TEMP`, passes
-it as `MODULE_ENV_FILE` (handbook `devcontainer.md` §7) and removes it after
+it as `MODULE_ENV_FILE` and removes it after
 the build; outside CI the recipe reads them from the environment. No layer, no
 command line and no log line holds them: the recipe is silent, printing only
 which source it used.
@@ -415,7 +415,7 @@ so it gives the holder one bridge attachment, which is one veth for the
 stack.
 
 **The stage caches are `actions/cache` entries,** never a stage
-container's layer or its `/tmp` (handbook `ci-standard.md` §6). A job that
+container's layer or its `/tmp`. A job that
 compiles restores `$RUNNER_TEMP/ci-cache` with `actions/cache/restore`, keyed
 `go-<job>[-<leg>]-<go.sum hash>-<commit>` and falling back to the newest
 entry for the job and `go.sum`, then to the newest for the job, and sets
@@ -444,10 +444,10 @@ dispatch, on `main` only) builds the integration image, saves it to
 `it-image.tar` and runs `make trivy-image TRIVY_IMAGE_INPUT=it-image.tar`,
 which fails on a fixable HIGH or CRITICAL
 finding; the step then removes the tarball.
-It takes the two image-only flags of handbook `devops.md` §8:
+It takes two image-only flags:
 `--ignore-unfixed`, because a base image carries advisories with no fixed
-package, and `--skip-dirs` over the image's Go module cache, `/gomodcache`
-(the handbook names the template image's `/opt/go/mod`), whose third-party
+package, and `--skip-dirs` over the image's Go module cache, `/gomodcache`,
+whose third-party
 releases, fixed by `go.sum`, carry their own doc examples and test-fixture
 keys; a secret in the image's own layers still blocks. It keeps
 `--skip-db-update` behind the database-age certification, so a stale database
@@ -597,8 +597,8 @@ and `make integration-down-<feature>` still run a feature without Docker;
 `integration_job_names_test.go` holds those two goals to one set of names.
 
 The union of the legs' features and `integration-cluster`'s legs' features is
-`make -s print-integration-features`, each feature in exactly one leg (a split feature in one leg per part). The handbook's rule is to write matrices
-literally (devops.md §1, "Write matrices literally"), so a reviewer reads the
+`make -s print-integration-features`, each feature in exactly one leg (a split feature in one leg per part). Matrices are written
+literally, so a reviewer reads the
 legs in the diff, and ci.yml spells the features out and `test/buildgates/feature_jobs_gate_test.go` fails on a feature
 no leg runs, a feature two legs run, and a listed name the Makefile does not print,
 naming the feature and the edit that fixes it. A new test needs no matrix
