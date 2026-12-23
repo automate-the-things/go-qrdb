@@ -1,6 +1,6 @@
 # SQL — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 You can talk to the store with `mysql`, `psql`, a `database/sql` program, GORM,
@@ -11,22 +11,41 @@ or the `qrdb sql query` verb. All of them run through the same engine.
 - A daemon built with SQL support. `WITH_QRDB_SQL=1` gives you the engine and
   the ad-hoc endpoint; `WITH_QRDB_MYSQL=1` and `WITH_QRDB_PGSQL=1` add the wire
   servers. Check with `qrdb admin capabilities` — `sql`, `mysql`, `pgsql`.
-- **Client certificates.** Both wire protocols are mTLS-only; there is no
-  password to set. Your certificate's CN becomes your username and its OU
-  becomes your tenant.
-- The server started with TLS and auth enabled. It refuses to start a SQL
-  listener without them.
+- **Client certificates.** Both wire protocols authenticate by client
+  certificate; there is no password to set. Your certificate's CN becomes your
+  username and its OU becomes your tenant.
+- A server started with TLS and authentication configured. A SQL listener
+  started without an authentication middleware serves every connection as the
+  system tenant, so do not expose one to other hosts.
 
 ## First run
 
-The quickest path is the CLI verb, which needs no SQL client installed:
+Start the daemon with both wire protocols on. The flags and their defaults are
+listed in [cli.md](cli.md#server-flags--qrdbd-start).
 
 ```bash
-qrdb sql query "SELECT * FROM kv"
-qrdb sql query --database mydb "SELECT * FROM kv WHERE key = 'foo'"
+qrdbd start \
+  --enable-mysql --mysql-port 3306 \
+  --enable-pgsql --pgsql-port 5432 \
+  --tls-ca-file ca.pem --tls-cert-file server.pem --tls-key-file server-key.pem
 ```
 
-With a real client:
+The quickest client is the CLI verb, which needs no SQL client installed. It is
+read-only: it runs `SELECT`, `SHOW` and similar statements, and a statement that
+writes fails.
+
+```bash
+qrdb --transport grpc --server db.example.com:63003 \
+  --ca-file ca.pem --cert-file client.pem --key-file client-key.pem \
+  sql query "SELECT * FROM kv"
+
+qrdb --transport grpc --server db.example.com:63003 \
+  --ca-file ca.pem --cert-file client.pem --key-file client-key.pem \
+  sql query --database mydb "SELECT * FROM kv WHERE key = 'foo'"
+```
+
+With `--transport embedded` the verb opens the data directory in-process and
+needs no running server. To write, use a real client:
 
 ```bash
 mysql --ssl-ca=ca.pem --ssl-cert=client.pem --ssl-key=client-key.pem \
@@ -46,6 +65,7 @@ SELECT * FROM kv WHERE key = 'config/db';
 INSERT INTO kv (key, value) VALUES ('config/db', x'0102');
 ```
 
+Run the `INSERT` from `mysql`, `psql` or a driver, not from `qrdb sql query`.
 Your tenant prefix is added and stripped for you — you see and write the key
 you asked for.
 
@@ -222,6 +242,10 @@ with libmysqlclient do not set `STMT_ATTR_CURSOR_TYPE` to
 [upstream-gaps.md](upstream-gaps.md#2-server-side-cursors-race-on-connstatusflags).
 
 ## Troubleshooting
+
+**`qrdb sql query` rejects an `INSERT`, `UPDATE`, `DELETE` or DDL statement.**
+The ad-hoc query verb is read-only by design. Run the statement from `mysql`,
+`psql`, a `database/sql` program or GORM.
 
 **A statement fails with "another statement is still in progress on this
 connection".** Within a `sql.Tx` or `sql.Conn` on the embedded driver, you ran

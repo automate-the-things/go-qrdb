@@ -9,11 +9,15 @@ SQL issued over the wire protocols, the in-process driver or `qrdb sql query`.
 All verbs accept the root persistent flags documented in
 [../key-value/cli.md](../key-value/cli.md#global-flags).
 
+Both database flags below exist only in a `qrdb` binary built with the
+`qrdb_sql` build tag. In a build without it, `qrdb database update-sql` and
+`--sql-concurrency` are not present.
+
 ## `qrdb database create <name> --sql-concurrency <mode>`
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--sql-concurrency` | string | `optimistic` | `optimistic \| pessimistic` — the database's default SQL concurrency mode |
+| `--sql-concurrency` | string | empty (treated as `optimistic`) | `optimistic \| pessimistic` — the database's default SQL concurrency mode |
 
 ```bash
 qrdb database create shop --sql-concurrency pessimistic

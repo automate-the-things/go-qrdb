@@ -69,6 +69,16 @@ the newcomers) without changing its storage or apply pipeline. What a
 single node does NOT give you is fault tolerance: three peers are needed
 only to *survive the loss of one node*, not to make Raft function.
 
+Start it:
+
+```bash
+qrdbd start --config configs/qrdb.yaml            # Raft single-node
+qrdbd start --mode standalone --config configs/qrdb.yaml   # no Raft
+```
+
+`--listen` (default `0.0.0.0:63001`) is the Raft bind address. The REST and
+admin HTTP port is `--admin-port` (default `63002`).
+
 ---
 
 ## The storage stack (three distinct layers)

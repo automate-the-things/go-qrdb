@@ -424,9 +424,12 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   width. Their stored key format is independent of the numeric index term.
 - **Every index adds one storage write per entity `Put`/`Delete`.** Read speed
   is bought with write amplification, and that is the whole trade.
-- **Index entries live under the reserved `__idx:` namespace** and are invisible
-  to user KV enumeration — see
-  [../key-value/engineering.md](../key-value/engineering.md).
+- **Where index entries live.** A relational table's
+  index entries live under the reserved `__idx:` namespace, which user KV
+  enumeration does not return — see
+  [../key-value/engineering.md](../key-value/engineering.md). The entries of a
+  named secondary index are keyed `idx:` + name + `:` + value, as described
+  above.
 - **A store that cannot index says so; it never answers empty.**
   `kvstore.KVStore` implementations return `kvstore.ErrIndexUnsupported` from
   `RegisterEntityIndexes` and from every index query method when they maintain
