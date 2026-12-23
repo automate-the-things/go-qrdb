@@ -1,6 +1,6 @@
 # Backup and Restore — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -23,8 +23,7 @@ const (
 	CompressionZstd   CompressionType = "zstd"
 	CompressionSnappy CompressionType = "snappy"
 )
-// Compression is validated and recorded in BackupInfo; shard data is stored
-// uncompressed.
+// Validated and recorded in BackupInfo; shard data is stored uncompressed.
 
 type EncryptionType string
 const (
@@ -34,7 +33,7 @@ const (
 
 type BackupStatus string
 const (
-	BackupStatusPending  BackupStatus = "pending"   // created, not started
+	BackupStatusPending  BackupStatus = "pending"   // declared; the service never reports it
 	BackupStatusRunning  BackupStatus = "running"   // capturing shard snapshots
 	BackupStatusComplete BackupStatus = "complete"
 	BackupStatusFailed   BackupStatus = "failed"    // see ErrorMessage
@@ -47,7 +46,7 @@ type BackupRequest struct {
 	KeyProviderID string            `json:"key_provider_id,omitempty"`   // the keywrap.Provider to wrap this backup's DEK with; defaults to "software" when KeyRef is set
 	KeyRef        string            `json:"key_ref,omitempty"`          // the key reference the named provider resolves; required unless Encryption is explicitly none -- see ../key-wrapping/
 	Metadata      map[string]string `json:"metadata,omitempty"`
-	ShardIDs      []uint64          `json:"shard_ids,omitempty"`         // empty = all shards
+	ShardIDs      []uint64          `json:"shard_ids,omitempty"`         // empty = every shard loaded on the serving node
 }
 
 type BackupInfo struct {
@@ -66,9 +65,13 @@ type BackupInfo struct {
 	ErrorMessage  string            `json:"error_message,omitempty"`
 }
 
+type ListBackupsResponse struct {
+	Backups []BackupInfo `json:"backups"`
+}
+
 type RestoreRequest struct {
 	BackupID         string   `json:"backup_id"`                   // required
-	TargetShards     []uint64 `json:"target_shards,omitempty"`     // empty = all
+	TargetShards     []uint64 `json:"target_shards,omitempty"`     // empty = every shard in the backup
 	ValidateFirst    bool     `json:"validate_first,omitempty"`
 	DecryptionKeyRef string   `json:"decryption_key_ref,omitempty"` // overrides the key reference stored in the backup's own envelope; usually left empty -- see ../key-wrapping/
 	AllowPlaintext   bool     `json:"allow_plaintext,omitempty"`    // explicit opt-in to restore a plaintext-stored backup
@@ -94,53 +97,45 @@ type VerifyResult struct {
 }
 ```
 
+The service behind it is `service.BackupServicer`, implemented by
+`service.BackupService` (`service.NewBackupService`). Its composition options
+are `WithBackupSink`, `WithAuditLogger`, `WithAuditFailurePolicy`,
+`WithKeyWrapRegistry`, `WithKeyWrapProvider`, `WithKeyDir` and `WithIDGenerator`.
+A live restore also needs a `service.ShardRestarter`, set on the snapshot
+provider by `WithShardRestarter` or `SetShardRestarter`; without one every shard
+is refused.
+
 ## Invariants
 
-- **`ListBackups` is sorted by timestamp descending** — newest first.
-- **Empty `ShardIDs` means all shards; empty `TargetShards` means all shards.**
-  There is no separate "everything" flag.
-- **Verification recomputes SHA-256 and compares it to the stored checksum.**
-  `VerifyResult` reports both values, so a mismatch is diagnosable rather than a
-  bare boolean.
-- **`aes256` is the default, not `none`.** `Encryption` left empty defaults to
-  `EncryptionAES256`; it is never silently treated as plaintext. Plaintext is
-  reachable only by setting `Encryption` to `EncryptionNone` explicitly, and
-  that choice is logged at WARN and, where a compliance audit logger is
-  configured, recorded in the audit trail.
-- **Encryption on create is conditional, and the condition is enforced**: a
-  request with `Encryption` empty or `aes256` and no `KeyRef` is refused
-  (`BackupEncryptionRequiredError` when empty, `BackupEncryptionKeyRequiredError`
-  when `aes256` was named explicitly). No path silently writes plaintext.
-  `KeyRef` is a provider-resolved reference (the bare NAME of a key file
-  inside the server's configured key directory for the built-in
-  `"software"` provider, never a path), never raw key bytes — see
-  [../key-wrapping/](../key-wrapping/architecture.md) for the full envelope
-  design.
-- **Restore needs no key material at all, in the common case.** The
-  backup's own envelope records the key reference it was wrapped under, so
-  `RestoreRequest.DecryptionKeyRef` left empty still resolves and decrypts
-  correctly; it exists only to override that stored reference (the key
-  file moved, or restore runs on a different node).
-- **`ValidateFirst` runs verification before touching shard state.** A checksum
-  mismatch aborts the restore rather than half-applying it.
-- **Restore authenticates and decrypts every target shard before importing
-  any of them.** A tampered or missing shard, a tampered manifest (see
-  [../key-wrapping/architecture.md](../key-wrapping/architecture.md#envelope-format)),
-  or a stored-metadata/artifact mismatch all abort the WHOLE restore with
-  one typed `*BackupVerificationFailedError`/`*BackupMetadataMismatchError`
-  and import nothing, so one tampered shard can never leave the shards
-  imported before it in place.
-- **Restore reports per-shard errors only for an OPERATIONAL import
-  failure.** `RestoreResult.Errors` (`[]ShardError`) is populated only once
-  every target shard has already passed verification and the underlying
-  store refuses the import for some of them -- a narrower case than the
-  bullet above, and `ShardsRestored` counts the ones that succeeded.
-- **Restore overwrites shard state.** It is the most destructive operation the
-  API offers.
-- **Backups are full, never incremental.** Each capture is complete for the
-  shards it names.
-- **Shard backup and restore require raft mode.** In standalone they refuse with
-  `requires mode: raft`.
+- **`ListBackups` is newest first.**
+- **Empty `ShardIDs` means every shard loaded on the serving node; empty
+  `TargetShards` means every shard in the backup.**
+- **Create is synchronous.** It returns when the backup is `complete` or
+  `failed`.
+- **`aes256` is the default.** An empty `Encryption` is `EncryptionAES256`.
+  Plaintext needs an explicit `EncryptionNone`, is logged at WARN, and is
+  audited where an audit logger is configured.
+- **No key, no backup.** `Encryption` empty or `aes256` without a `KeyRef` is
+  refused. `KeyRef` is a reference, never key bytes: for the `software`
+  provider, the bare name of a file in the server's key directory. See
+  [../key-wrapping/](../key-wrapping/architecture.md).
+- **Restore finds its own key.** The envelope records the key reference;
+  `DecryptionKeyRef` only overrides it.
+- **A plaintext backup is restored only with `AllowPlaintext`.**
+- **`Valid` means the checksum matches and the backup is `complete`.**
+  Verification needs no key, and a mismatch is a result, not an error.
+- **Every target shard is authenticated and decrypted before any is imported.**
+  A failure there is a typed error and imports nothing.
+- **Imports are per shard.** A refused or failed import is a `ShardError` in
+  `RestoreResult.Errors`, the remaining shards are still attempted, and
+  `RestoreBackup` returns a nil error. `ShardsRestored` counts the rest.
+- **A live restore refuses shard 1, a shard with more than one voting replica,
+  and a shard this node's database shard manager does not run.**
+- **Restore never moves a shard back.** An artifact not newer than the shard's
+  recorded snapshot is treated as already applied and counted as restored.
+- **Backups are full, never incremental.**
+- **Raft mode only.** A standalone server has no backup service; see
+  [api.md](api.md#raft-mode-only).
 
 ## Permission model
 
@@ -153,46 +148,60 @@ type VerifyResult struct {
 | `backup:delete` | deleting a backup |
 | `backup:restore` | **restoring** — separate because it overwrites shard state |
 
-Every `backup:*` permission is **cross-scope** (`ScopeCross`, declared in
-`pkg/permission/cluster_admin_scope.go`): only an identity of the `system`
-tenant may exercise it. A backup is taken of shards by id, not of a tenant --
-the backup service has no tenant model -- so one backup holds every tenant's
-data on those shards, and a restore overwrites every tenant's state. The
-routes name no tenant, so under `ScopeSelf` they would admit a holder in any
-tenant, and a tenant's SO, holding `roles:create` and `roles:assign`, could
-grant `backup:*` to itself.
-`TestClusterAdmin_TenantGrantedPermissionsAreDenied` in `pkg/auth/rbac`
-proves the refusal.
+Every `backup:*` permission is `ScopeCross`
+(`pkg/permission/cluster_admin_scope.go`): only an identity of the `system`
+tenant can exercise it. A backup is taken of shards, not of a tenant, so it can
+hold several tenants' data.
+`TestClusterAdmin_TenantGrantedPermissionsAreDenied` in `pkg/auth/rbac` proves
+the refusal.
 
 ## Error semantics
 
-| Error type | Condition | Fails closed? |
-|---|---|---|
-| `BackupEmptyDestinationError` | `Destination` empty on create | yes |
-| `BackupInvalidCompressionError` | unsupported compression type | yes |
-| `BackupInvalidEncryptionError` | unsupported encryption type | yes |
-| `BackupEncryptionRequiredError` | `Encryption` left empty, no key | **yes** |
-| `BackupEncryptionKeyRequiredError` | `Encryption` named explicitly, no key | **yes** |
-| `BackupCreateError` | snapshot capture failed | yes |
-| `BackupEmptyIDError` | ID empty on get/delete/verify/restore | yes |
-| `BackupNotFoundError` | no backup with that ID, including a delete of an unknown ID on every repository (`--backup-dir`, `backup.destination`, in-memory) | yes |
-| `BackupDecryptionFailedError` | an unregistered `KeyProviderID` (create or restore), or a bad/wrong key reference — see [../key-wrapping/](../key-wrapping/engineering.md) | **yes** |
-| `BackupVerificationFailedError` | a target shard failed verification before import -- wraps `BackupShardIntegrityError` (tampered shard ciphertext, a DIFFERENT error from `BackupDecryptionFailedError` above) or `BackupShardNotFoundError` | **yes** |
-| `BackupPlaintextRestoreNotAllowedError` | restoring a plaintext-stored backup without the caller's explicit `AllowPlaintext`/`allow_plaintext` opt-in | **yes** |
-| `BackupChecksumMismatchError` | `ValidateFirst` verification failed | **yes** — restore aborts |
-| `BackupRestoreError` | context cancelled, or verification failed | **yes** |
+Every one of these fails closed. [api.md](api.md#status-and-error-mapping) has
+the status codes. The types are in `pkg/service` unless noted.
 
-A failed *create* records `Status: failed` with `ErrorMessage` rather than
-disappearing, so a failed backup is visible in `list` instead of being an
-absence somebody has to notice.
+| Error type | Condition |
+|---|---|
+| `BackupEmptyDestinationError` | `Destination` empty on create |
+| `BackupEmptyIDError` | ID empty on get, delete, verify or restore |
+| `BackupInvalidCompressionError`, `BackupInvalidEncryptionError` | unsupported type |
+| `BackupEncryptionRequiredError` | `Encryption` empty, no `KeyRef` |
+| `BackupEncryptionKeyRequiredError` | `Encryption` is `aes256`, no `KeyRef` |
+| `BackupKeyDirNotConfiguredError` | the `software` provider is needed and the server has no key directory |
+| `BackupCreateError` | snapshot capture, sealing or the sink write failed |
+| `BackupNotFoundError` | no backup with that ID, on any repository |
+| `BackupChecksumMismatchError` | the `ValidateFirst` check failed |
+| `BackupDecryptionFailedError` | unregistered key provider, or a key reference that does not resolve or unwrap |
+| `BackupEnvelopeVersionError`, `BackupManifestInvalidError`, `BackupManifestAlgorithmError` | the envelope or its sealed manifest is unknown or tampered |
+| `BackupMetadataMismatchError` | the metadata and the stored backup disagree |
+| `BackupVerificationFailedError` | a target shard failed verification; wraps `BackupShardIntegrityError` or `BackupShardNotFoundError` |
+| `BackupPlaintextRestoreNotAllowedError` | plaintext backup, no `AllowPlaintext` |
+| `BackupRestoreError` | the context was cancelled, or the checksum check could not run |
+| `ShardSnapshotError`, `ShardSnapshotTimeoutError`, `BackupUnsupportedError` | the raft host could not snapshot, export or import the shard |
+
+These reach a caller only as text in `RestoreResult.Errors`:
+
+| Error type | Condition |
+|---|---|
+| `OnlineRestoreSystemShardError` | shard 1 |
+| `OnlineRestoreReplicatedShardError` | more than one voting replica |
+| `OnlineRestoreUnsupportedError` | the server cannot stop and restart shards |
+| `OnlineRestoreRollbackError` | the import failed and the shard did not restart; **the shard may be down** |
+
+The boot-time restore returns, from `cmd/qrdbd`:
+`RestoreBackupSourceRequiredError` (no `--backup-dir` or `backup.destination`),
+`RestoreBackupVerifyError`, `RestoreBackupShardNotInArtifactError` (the backup
+has no system shard) and `RestoreBackupError`, which names the phase that failed.
+
+A create that fails while capturing or storing is recorded as `failed` with
+`ErrorMessage`, in process memory only. With a sink, `ListBackups` reads the sink
+and does not show it; `GetBackup` on the same process does. A create refused
+earlier, by validation or its key, is not recorded.
 
 ## Configuration
 
-`Destination` is a per-request label, recorded with the backup and bound into
-the AAD of its manifest and shards; it does not select storage.
-
-The durable sink an artifact is persisted to is a composition seam,
-`service.BackupSink`, fed from one of two exclusive sources:
+The durable sink is a composition seam, `service.BackupSink`. The per-request
+`Destination` does not select it. It comes from one of two exclusive sources:
 
 - `qrdbd start --backup-dir <dir>` roots a file-backed `backupsink.Sink`.
 - `backup.destination` (`config.ObjstoreConfig`: `provider`, `settings`,
@@ -204,8 +213,7 @@ The durable sink an artifact is persisted to is a composition seam,
   name, or a backend its build tags leave out) is refused while the
   configuration loads, by `qrdbd start` and by `NewStandaloneNode` and
   `NewClusteredNode` alike, with `*config.ValidationError` on
-  `backup.destination.provider` wrapping `*objstore.UnsupportedProviderError`
-  (go-quicbaas: before #1863 this was `*lifecycle.BackupDestinationError`).
+  `backup.destination.provider` wrapping `*objstore.UnsupportedProviderError`.
   A provider that fails to open (including an unreadable credential file) is
   `lifecycle.BackupDestinationError`, which names the provider and wraps the
   cause. A credential pasted under `settings` is refused earlier, at
@@ -223,10 +231,8 @@ embedded node with no destination has no sink unless the embedder passes
 standalone and the clustered boot paths. Without one, backups live in process
 memory only. See [extension-seams](../release/extension-seams.md).
 
-`KeyRef`/`DecryptionKeyRef` name key material by reference (the bare NAME of
-a key file inside the server's configured key directory for the built-in
-`"software"` keywrap provider, never a path); they are never raw key
-bytes — see [../key-wrapping/](../key-wrapping/architecture.md).
+The `software` key provider reads its files from `qrdbd start --backup-key-dir`,
+or `service.WithKeyDir` when embedded.
 
 ## Persistence
 
@@ -238,6 +244,11 @@ and a manifest sealed under the DEK that records the algorithm, backup ID,
 destination and the SHA-256 digest of each shard's stored bytes. `Checksum` is
 SHA-256 over the stored (for an encrypted backup, ciphertext) bytes of every
 shard in shard-ID order.
+
+`pkg/service/backupsink` stores three objects per backup: `meta/<id>` (the
+`BackupInfo`, JSON), `data/<id>` (the shard bytes, gob) and, for an encrypted
+backup, `envelope/<id>` (JSON). `meta/<id>` is written last and deleted first, so
+a listed backup is a whole one.
 
 **Compatibility**: the shard snapshot format is the compatibility surface.
 Restoring onto a materially different topology is not a supported migration
@@ -262,23 +273,23 @@ path.
   explicit `none` writes plaintext and warns/audits) lives in
   `sdk/go/conformance`.
 - **Integration**: `make integration-test-backup-restore` runs
-  `test/integration/backup_cli_test.go` and `backup_restore_test.go`. CI runs
-  them in the `integration-features` shard whose feature list includes
-  `backup-restore` (`.github/workflows/ci.yml`), required by `ci-gate` in CI's full tier: on
-  every push to `main`, every dispatch on `main`, and every non-draft pull
-  request that is not docs-only.
-- **Cloud destinations**: the Azure, GCS and S3 `backup.destination` paths
-  run against in-process stubs in `sdk/go/node` under the build tags
-  `azureblob`, `gcpstorage` and `awss3` via `make test-objstore-cloud`, which CI runs in the `sdk`
-  leg of the `test-sdk` job.
+  `backup_cli_test.go`, `backup_restore_test.go` and
+  `backup_destination_cli_test.go` in `test/integration`. CI runs them in the
+  `integration-features` job (`.github/workflows/ci.yml`), which `ci-gate`
+  requires in the full tier.
+- **Cloud destinations**: the Azure, GCS and S3 `backup.destination` paths run
+  against in-process stubs in `sdk/go/node` under the build tags `azureblob`,
+  `gcpstorage` and `awss3`, via `make test-objstore-cloud`. CI runs it in the
+  `test-tags` job.
 
 ## Observability
 
-- `BackupInfo.Status` (`pending`/`running`/`complete`/`failed`) plus
+- `BackupInfo.Status` (`running`/`complete`/`failed`) plus
   `ErrorMessage` and `Duration` are the operational signals.
 - `VerifyResult` reports expected and actual checksums, not just validity.
 - `RestoreResult.ShardsRestored` and `Errors` give a precise post-restore
   picture.
 - A plaintext create or restore is recorded as a `backup.create` /
   `backup.restore` audit event where a compliance audit logger is configured
-  (`service.WithAuditLogger`; see [../audit/](../audit/architecture.md)).
+  (`service.WithAuditLogger`; see [../audit/](../audit/architecture.md)): one
+  record before the operation and one with its outcome.

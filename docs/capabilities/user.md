@@ -1,6 +1,6 @@
 # Capabilities — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Use capabilities to answer "what can this node do right now?"
@@ -12,9 +12,16 @@ qrdb --server https://db.example.com:63002 admin capabilities --output json
 
 If a feature is `false`, check build tags, run mode and configuration. For
 example, etcd requires the etcd build tag and raft mode; cluster, backup and
-rebalance require raft mode; vector and time-series require their build tags;
-mvcc, watch and lease can be turned off by config; on a raft node, a feature the
-configured state machine does not serve is `false`.
+rebalance require raft mode; vector, time-series, SQL, MySQL, PostgreSQL and
+full-text search require their build tags; mvcc, watch and lease can be turned
+off by config; on a raft node, a feature the configured state machine does not
+serve is `false`.
+
+RAG needs the vector build tag and an entry in `embedding.providers`. The table
+output does not show it; read `rag` from `--output json`.
+
+Each `activeFeature` row names a gated cluster feature the node is using. During
+a rolling upgrade a new feature appears here once the cluster has activated it.
 
 The `wireVersion` row is the wire protocol revision the node speaks. A client
 built against wire version N reads it from `qrdb admin capabilities` (or
@@ -22,7 +29,3 @@ built against wire version N reads it from `qrdb admin capabilities` (or
 means the same schema; a different value means a breaking wire change lies
 between them, so upgrade the older side. It changes only on a breaking schema
 change, not on every release.
-
-The feature target is `make integration-test-capabilities`. Its matrix entry is
-the `[capabilities](../../docs/capabilities/)` row in
-`test/integration/COVERAGE.md`.
