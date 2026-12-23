@@ -285,16 +285,17 @@ The report carries per-node load, an `imbalance_score`, and a `hotspots` list.
 
 ## `qrdb rebalance plan`
 
-Analyze shard distribution across nodes and generate a move plan.
+Analyze shard distribution across nodes and generate a move plan. The verb only
+plans: it never moves a shard, with or without `--dry-run`.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--dry-run` | bool | false | generate the plan without executing it |
+| `--dry-run` | bool | false | accepted and sent; the planner does not read it |
 | `--max-moves` | int | 0 | maximum shard moves in the plan; `0` = no limit |
-| `--target-balance` | float | 0 | target balance percentage 0–100; `0` = perfectly balanced |
+| `--target-balance` | float | 0 | accepted and sent; the planner does not read it and always aims at an equal byte count per node |
 
 ```bash
-qrdb rebalance plan --dry-run --max-moves 10 --output json > plan.json
+qrdb rebalance plan --max-moves 10 --output json > plan.json
 ```
 
 ## `qrdb rebalance execute`
@@ -303,7 +304,7 @@ Read a rebalance plan from **stdin** (JSON) and execute it against the cluster.
 No flags.
 
 ```bash
-qrdb rebalance plan --dry-run --output json | qrdb rebalance execute
+qrdb rebalance plan --output json | qrdb rebalance execute
 qrdb rebalance execute < plan.json
 ```
 
@@ -313,7 +314,8 @@ physically moves shards.
 
 The result reports moves completed, moves failed, duration and the final
 imbalance, then one `Failed:` line per failed move naming the shard, the
-source and destination, the phase that failed and the cause.
+source and destination, the phase that failed and the cause. The command exits
+non-zero when any move failed.
 
 ## Cluster formation
 
@@ -368,7 +370,7 @@ write. See [user.md](user.md#adding-a-node-member-side-csr-join).
 | `--bootstrap-noise-key` with `--bootstrap-noise-addr` | Noise NK — **not available in FIPS 140-3 mode** |
 | `--bootstrap-p256-key` with `--bootstrap-noise-addr` | P-256 suite (`TSBOOT1_P256_AESGCM_SHA256`) — FIPS 140-3 approved |
 | `--bootstrap-spki-pin` with `--bootstrap-addr` | SPKI-pinned TLS |
-| `--bootstrap-dane-dns` | DANE TLSA |
+| `--bootstrap-dane-dns` with `--bootstrap-addr` | DANE TLSA; `--bootstrap-dane-dot` sends the lookup over DNS-over-TLS |
 | `--bootstrap-direct-url` | direct HTTPS |
 
 Both key flags may be given; the Noise suite is preferred where it is usable and
@@ -404,6 +406,7 @@ transport is configured per joining node:
 |---|---|
 | `--bootstrap-join-token-file` | path to a file holding the single-use join token an admin minted for this node's identity (below). Refused with a typed error if group- or world-readable, or shorter than the minimum token length. |
 | `--bootstrap-join-token-env` | name of an environment variable holding it (mutually exclusive with the file flag) |
+| `--bootstrap-join-approval-poll-interval` | how often a tokenless joiner presents its CSR again while it awaits approval; default `15s` |
 
 ### Signing a join: `--cluster-join-enabled`
 
@@ -451,6 +454,8 @@ qrdb admin join-token mint node-7 --ttl 1h
 Token:      <opaque single-use token>
 ExpiresAt:  2026-10-03T18:00:00Z
 ```
+
+`--ttl` is a duration from `1m` to `24h`; unset, the server uses `1h`.
 
 The token is printed exactly once — there is no "list minted tokens" read
 path — and is consumed atomically on first use; a second presentation, or one
@@ -615,6 +620,6 @@ with an error naming the feature; see
 
 ## Parity
 
-The 3-node behaviour these verbs drive is exercised by `make integration-test-clustering`,
-which runs in CI in the `integration-features` shard whose feature list
-includes `clustering` (`.github/workflows/ci.yml`), required by `ci-gate`.
+The 3-node behaviour these verbs drive is exercised by `make integration-test-clustering`.
+CI runs it in the `integration-cluster` job of `.github/workflows/ci.yml`, split
+into four legs by test name.

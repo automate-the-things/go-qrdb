@@ -1,6 +1,6 @@
 # Security Officer dual-factor (SO PIN)
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 The SO dual-factor gate adds an in-band Security Officer PIN as a
@@ -153,12 +153,13 @@ transports' checks for seal, recovery-key generation and initialization, and
 `CeremonySignCSR` -- runs through the PIN backend's SO PIN lockout
 (`pin.NewLockoutBackend`), installed once where the node's backend is chosen,
 so a guess costs the same on every operation and every transport. The
-lockout counts each caller separately -- the anonymous sealed-window caller,
-and each authenticated identity or verified client certificate
-(`auth.CallerPrincipal`) -- so neither anonymous guesses nor a tenant user's
+lockout counts each caller separately -- each authenticated identity, each
+verified client certificate, and, for a caller with neither, its remote address
+(an IPv6 one by its /64) (`auth.CallerPrincipal`) -- so neither anonymous guesses nor a tenant user's
 or share holder's certificate can lock the officer's rekey or revocation out.
-An aggregate cap (64 authenticated failures per 15 minutes) bounds guessing
-by many principals together. Reaching it delays authenticated checks for the
+Two separate aggregate caps, each 64 failures per 15 minutes, bound guessing by
+many callers together: one over authenticated principals, one over remote
+addresses. Reaching the authenticated cap delays authenticated checks for the
 rest of the window, but never those of a known-good principal: one that has
 presented the correct SO PIN before, remembered persistently (as an unkeyed
 digest, so the record does not store principal ids, read and written under
@@ -197,6 +198,9 @@ The gate applies only to routes mapped to the permissions in
 - `seal:rotate_root_key`, `seal:rekey`, `seal:generate_recovery`,
   `seal:initialize_shamir`
 
+`seal:rekey` also covers changing the barrier passphrase, and
+`seal:generate_recovery` also covers deleting the recovery key.
+
 All other routes pass through untouched, including over plain HTTP —
 the TLS requirement below is scoped to the SO surface only.
 
@@ -221,7 +225,7 @@ For a gated route, the caller must:
    `401 SO PIN required`; wrong → `401 SO PIN verification failed`,
    with Argon2id verification against the per-tenant commit).
 
-Every decision — missing PIN, invalid PIN, success — is emitted to the
+Every decision on the PIN — missing, invalid, success — is emitted to the
 compliance audit log with actor, tenant, resource, action, and client
 IP.
 
@@ -266,7 +270,9 @@ after the caller's identity is resolved into the request context. Only replica
 forwarding, when configured, sits between it and the router:
 
 ```
-CORS → scope → sealed-window → auth → SO dual-factor → replica forwarding → router
+canonical path → CORS → client-address limit → scope → sealed-window dispatch →
+awaiting-admin-credential gate → sealed-window gate → forward version gate →
+auth → SO dual-factor → replica forwarding → router
 ```
 
 Interaction with the sealed window: while the node barrier is sealed, every
