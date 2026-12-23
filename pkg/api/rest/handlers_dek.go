@@ -26,7 +26,7 @@ import (
 // Tenant DEK keyring REST handlers
 //
 // Routes:
-//   GET  /v1/dek/status[?tenant_id=]  -> Status
+//   GET  /v1/dek/status[?tenant_id=][&key_name=] -> Status
 //   POST /v1/dek/rotate               -> Rotate
 //   POST /v1/dek/retire               -> Retire
 //   POST /v1/dek/encrypt              -> Encrypt
@@ -34,12 +34,14 @@ import (
 //   POST /v1/dek/rewrap               -> Rewrap
 //
 // Every route acts on the caller's tenant; service.DEKServicer refuses any
-// other with 403. Byte fields travel base64-encoded in JSON.
+// other with 403. Status, rotate, encrypt and decrypt take an optional
+// key_name naming one of the tenant's named keys; without it they act on the
+// tenant's default keyring. Byte fields travel base64-encoded in JSON.
 // ---------------------------------------------------------------------------
 
 // handleDEKStatus handles GET /v1/dek/status.
 func (s *Server) handleDEKStatus(w http.ResponseWriter, r *http.Request) {
-	st, err := s.dekSvc.Status(r.Context(), r.URL.Query().Get("tenant_id"))
+	st, err := s.dekSvc.Status(r.Context(), r.URL.Query().Get("tenant_id"), r.URL.Query().Get("key_name"))
 	if err != nil {
 		writeDEKError(w, err)
 		return
@@ -53,7 +55,7 @@ func (s *Server) handleDEKRotate(w http.ResponseWriter, r *http.Request) {
 	if !decodeDEKBody(w, r, &req) {
 		return
 	}
-	st, err := s.dekSvc.Rotate(r.Context(), req.TenantID)
+	st, err := s.dekSvc.Rotate(r.Context(), req.TenantID, req.KeyName)
 	if err != nil {
 		writeDEKError(w, err)
 		return
@@ -81,7 +83,7 @@ func (s *Server) handleDEKEncrypt(w http.ResponseWriter, r *http.Request) {
 	if !decodeDEKBody(w, r, &req) {
 		return
 	}
-	sealed, err := s.dekSvc.Encrypt(r.Context(), req.TenantID, req.Plaintext, req.AAD)
+	sealed, err := s.dekSvc.Encrypt(r.Context(), req.TenantID, req.KeyName, req.Plaintext, req.AAD)
 	if err != nil {
 		writeDEKError(w, err)
 		return
@@ -95,7 +97,7 @@ func (s *Server) handleDEKDecrypt(w http.ResponseWriter, r *http.Request) {
 	if !decodeDEKBody(w, r, &req) {
 		return
 	}
-	opened, err := s.dekSvc.Decrypt(r.Context(), req.TenantID, req.Ciphertext, req.AAD)
+	opened, err := s.dekSvc.Decrypt(r.Context(), req.TenantID, req.KeyName, req.Ciphertext, req.AAD)
 	if err != nil {
 		writeDEKError(w, err)
 		return

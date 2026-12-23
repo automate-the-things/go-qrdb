@@ -11344,12 +11344,14 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.UpdateTenantQuotas	m
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKDecryptRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKDecryptRequest.AAD	field []byte `json:"aad,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKDecryptRequest.Ciphertext	field []byte `json:"ciphertext"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKDecryptRequest.KeyName	field string `json:"key_name,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKDecryptRequest.TenantID	field string `json:"tenant_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKDecryptResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKDecryptResponse.Plaintext	field []byte `json:"plaintext"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKDecryptResponse.Version	field uint64 `json:"version"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptRequest.AAD	field []byte `json:"aad,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptRequest.KeyName	field string `json:"key_name,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptRequest.Plaintext	field []byte `json:"plaintext"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptRequest.TenantID	field string `json:"tenant_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptResponse	type struct
@@ -11371,6 +11373,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKeyRequest.TenantID	fiel
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKListKeysResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKListKeysResponse.Keys	field []github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey `json:"keys"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRequest.KeyName	field string `json:"key_name,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRequest.TenantID	field string `json:"tenant_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRetireRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRetireRequest.TenantID	field string `json:"tenant_id,omitempty"`
@@ -11386,6 +11389,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRewrapResponse.ToVersion
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse.Algorithm	field string `json:"algorithm"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse.CurrentVersion	field uint64 `json:"current_version"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse.DestroyedAt	field *time.Time `json:"destroyed_at,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse.DisabledAt	field *time.Time `json:"disabled_at,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse.KeyName	field string `json:"key_name,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse.TenantID	field string `json:"tenant_id"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse.Versions	field []github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKVersion `json:"versions"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKVersion	type struct
