@@ -1,6 +1,6 @@
 # Enabling, Rotating & Disabling Encryption at Rest
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 <!--
@@ -11,8 +11,7 @@ Licensed under the Apache License, Version 2.0
 This document explains the encryption-at-rest lifecycle for a qrdb deployment:
 how transparent decryption works, why the sealing strategy is fixed at
 initialization, how to enable encryption on an existing unencrypted deployment,
-and how encrypted backups are restored. It is the canonical reference behind the
-**Seal Manager → "Encryption Not Configured"** panel in the GUI.
+and how encrypted backups are restored.
 
 ## TL;DR
 
@@ -29,7 +28,8 @@ and how encrypted backups are restored. It is the canonical reference behind the
 - **Enable encryption on an existing `none` deployment** in place with
   `qrdb barrier enable-encryption --strategy passphrase|shamir`. The node
   re-encrypts all at-rest data and transitions the live barrier to the keyed
-  strategy with no process restart. Scope is the system barrier, or a single
+  strategy with no process restart. The same command migrates a tenant barrier
+  whose strategy is `system-barrier`. Scope is the system barrier, or a single
   tenant's dedicated barrier with `--tenant`.
 - **Disabling encryption is not offered** as a casual operation. Dropping a
   required control silently is a compliance regression (PCI-DSS, HIPAA,
@@ -56,8 +56,8 @@ silently drop.
 
 `StorageBarrier.Initialize` is a **one-time** operation. A second call returns
 `ErrAlreadyInitialized`. The strategy recorded at initialization
-(`none`/`passphrase`/`shamir`) determines how the root key is protected for the
-life of that barrier.
+(`none`/`passphrase`/`shamir`) determines how the root key is protected until an
+enable-encryption migration replaces it.
 
 | Operation | Changes the unseal credential? | Re-encrypts stored data? | Changes the strategy? |
 |---|---|---|---|
@@ -90,7 +90,7 @@ qrdb barrier enable-encryption --strategy passphrase --passphrase '…'
 qrdb barrier enable-encryption --tenant acme --strategy passphrase --passphrase '…'
 
 # Shamir M-of-N target
-qrdb barrier enable-encryption --strategy shamir --shamir-threshold 2 --shamir-total 3 --passphrase '…'
+qrdb barrier enable-encryption --strategy shamir --shamir-threshold 2 --shamir-total 3
 ```
 
 How it works:
@@ -106,14 +106,18 @@ How it works:
    started; poll `qrdb barrier status` until the strategy changes from `none`
    to the chosen strategy to confirm completion.
 
+`--availability` takes `quiesced` (default) or `online`. Both run the same
+migration, and both pause the stores being converted.
+
 **Post-migration unseal (system scope).** A **system**-scope migration recycles
 the whole node data plane in process and the keyed barrier comes back up
-**sealed** — the daemon does not hold the credential you just set. Unseal once
+**sealed**. Unseal once
 with the new credential (`qrdb barrier unseal …`, or submit the Shamir quorum)
-to resume serving. A **tenant**-scope migration recycles only that tenant's Host
-and reopens its barrier **unsealed** (the migration holds the supplied
-credential), so no unseal step is needed and the rest of the node keeps serving
-throughout.
+to resume serving. A **tenant**-scope migration recycles only that tenant's stores,
+and the rest of the node keeps serving. To `passphrase`, the tenant's barrier
+reopens **unsealed** (the migration holds the supplied credential). To `shamir`,
+it reopens **sealed**, and the tenant's data is unavailable until its holder
+quorum unseals it.
 
 **Scope is never global.** It is either the **system** barrier (admin authority,
 `seal:enable_encryption`) or a single tenant's **dedicated** barrier (`--tenant`,
@@ -121,12 +125,6 @@ throughout.
 A tenant on the **shared system barrier** inherits the system settings and
 cannot change its own encryption — the server rejects such a request. Take a
 verified backup before migrating (see [backup-restore/architecture.md](../backup-restore/architecture.md)).
-
-The GUI surfaces the same operation from the Seal Manager. When a `none`
-barrier is configured it offers the migration; for a barrier subsystem present
-but **never initialized**, it offers a first-time **Configure Encryption**
-action (a plain `Initialize`, safe because there is no committed strategy or
-data yet).
 
 > **Transport support:** the endpoint/tool is available on every SDK
 > transport — REST (`POST /v1/barrier/enable-encryption`), gRPC, Unix (the
@@ -155,8 +153,7 @@ data yet).
 ## Cluster-wide enable-encryption (multi-node)
 
 A multi-node cluster (`RF > 1`) can migrate an unencrypted (`none`) barrier
-cluster-wide with **no shared key, no global coordination beyond the intent
-record, and rolling per-node recycling**. Each node independently recycles its own
+cluster-wide with **no shared key** and with **rolling per-node recycling**. Each node independently recycles its own
 replica while the Raft group stays available; zero data loss is guaranteed by the
 logical snapshot boundary and per-node key derivation (see
 [barrier-seal/architecture.md](../barrier-seal/architecture.md#sealing-in-a-cluster)).
@@ -175,8 +172,8 @@ qrdb barrier enable-encryption --tenant acme --strategy passphrase --passphrase 
 
 **Internally:**
 
-1. **Coordinator (leader only):** Routes the request to a cluster coordinator if
-   the scope has `RF > 1`. The leader resolves the owning nodes (system scope =
+1. **Coordinator (leader only):** Only the system KV shard's leader accepts the
+   request; another node refuses it and names the leader. The leader resolves the owning nodes (system scope =
    all cluster members; tenant scope = the placement Replicas), writes a
    **replicated migration intent** record under `__sys:encmig/{tenant}/{db}` to
    the system KV, and returns `migration_started` immediately.
@@ -196,19 +193,20 @@ qrdb barrier enable-encryption --tenant acme --strategy passphrase --passphrase 
    and writes back a per-node status. The migration is complete when all owners
    ack the current `Generation` with a terminal-success phase.
 
-4. **Rolling execution:** Nodes self-pace. For system-scope, each node's local
-   system recycle is independent (no shared key). For tenant-scope, all replicas
-   hold the same tenant barrier but encrypt independently, so mixed state (some
-   replicas keyed, others not) is safe throughout — the Raft group never blocks
-   on a laggard.
+4. **Rolling execution:** Owners recycle one at a time, the leader last. The
+   intent record keeps each owner's step: `pending`, `recycling`, `serving`. The
+   next owner starts only after the current one has reported completion and its
+   Raft log has caught up. This needs the `rolling-migration` feature gate
+   activated cluster-wide; until then every owner recycles at once. Mixed state
+   (some replicas keyed, others not) is safe throughout.
 
 ### Scope differences
 
 | Aspect | System barrier | Tenant dedicated barrier (IsolationRaft) |
 |---|---|---|
-| **Unseal after migration** | Each node boots sealed; operator unseals each with the new passphrase (system-scope bootstrap unavoidable) | Tenant barrier reopens unsealed; no unseal step needed; rest of node serves throughout |
+| **Unseal after migration** | Each node boots sealed; the operator unseals each with that node's new credential | Passphrase: the tenant barrier reopens unsealed. Shamir: it reopens sealed, and its holder quorum unseals it. The rest of the node serves throughout |
 | **Data-plane impact** | System-scope recycles quiesce the entire node data plane briefly (in-process reboot of all Raft hosts) | Tenant-scope recycles only that tenant's local replicas; no system impact |
-| **Cluster availability** | Can be orchestrated rolling (one node at a time); the system Raft group stays available throughout | All tenant replicas stay available; other tenants unaffected |
+| **Cluster availability** | Rolling, one node at a time; the system Raft group stays available | All tenant replicas stay available; other tenants unaffected |
 | **Single-node vs cluster** | Same endpoint + no `--tenant` flag covers both | Same endpoint + `--tenant` flag covers both |
 
 ### Failure modes and recovery
@@ -223,7 +221,8 @@ qrdb barrier enable-encryption --tenant acme --strategy passphrase --passphrase 
 
 - **Leader change:** The intent and per-node statuses live in replicated state.
   A new leader re-derives outstanding work from the replicated record and
-  continues. The cluster never blocks on a laggard.
+  continues. In a rolling migration an owner that does not finish holds the
+  owners after it; the cluster keeps serving.
 
 - **Mid-migration crash:** Each node's local recycle is crash-safe via the
   `MigrationJournal`, the same journal single-node migrations use.
@@ -259,14 +258,13 @@ have acked, and each owner's phase.
 ### Operator notes
 
 - **Unseal required (system-scope).** After a system-scope cluster migration,
-  each node boots sealed and must be unsealed with the new passphrase before it
-  resumes serving. This is inherent to system-barrier bootstrap and is the same
+  each node boots sealed and must be unsealed with its new credential before it
+  resumes serving. In a rolling migration the next node waits for that. This is inherent to system-barrier bootstrap and is the same
   as initializing the barrier for the first time.
 
-- **Online (tenant-scope).** Tenant-scope migrations are fully online — no unseal
-  step, no maintenance window. The migration command returns once the migration
-  has started, and the nodes
-  self-reconcile in the background.
+- **Tenant-scope.** The rest of the cluster keeps serving. Each node pauses the
+  tenant's local replicas while it converts them. The command returns once the
+  migration has started, and the nodes reconcile in the background.
 
 - **Pre-migration backup recommended.** As with single-node migrations, it is
   prudent to take a verified backup before initiating a cluster migration.
@@ -315,8 +313,9 @@ n, err := node.NewStandaloneNode(ctx, cfg, nil,
 
 - **Standalone (LocalBackend):** System-scope and IsolationVolume tenant-scope
   enable-encryption are supported.
-- **Clustered (real quicraft.Host):** System-scope, IsolationVolume tenant-scope,
-  and IsolationRaft tenant-scope enable-encryption are all supported.
+- **Clustered (real quicraft.Host):** IsolationVolume and IsolationRaft
+  tenant-scope enable-encryption are supported. System scope is refused with
+  `*node.MigrationNotSupportedError`; the `qrdbd` daemon supports it.
 
 In both cases, the embedded node uses the same `scopedEncryptionMigrator` and
 recycle logic as the daemon — there is no duplication of migration code between
@@ -373,7 +372,7 @@ Making encryption easy to turn off is an anti-pattern:
 If a true downgrade is ever required (e.g. migrating off qrdb), the compliant
 shape is a deliberate, audited, **empty-barrier-only** disable (refused if any
 data exists) plus an explicit background re-encrypt for the data case — never a
-Seal Manager toggle. This is not implemented.
+toggle. This is not implemented.
 
 ## See Also
 
