@@ -255,6 +255,8 @@ import type {
     // Volume pool
     VolumePool,
     ABACPolicy,
+    ListABACPoliciesRequest,
+    ListABACPoliciesResponse,
     VolumePoolDetail,
     ListVolumePoolsResponse,
     CreateVolumePoolRequest,
@@ -2653,8 +2655,12 @@ export interface ABACPolicyClient {
     /** Returns one stored policy, or rejects with not found. */
     get(name: string, tenantId?: string): Promise<ABACPolicy>;
 
-    /** Returns every policy the tenant holds, sorted by name. */
-    list(tenantId?: string): Promise<ABACPolicy[]>;
+    /**
+     * Returns one page of the tenant's policies, sorted by name, and the
+     * total it holds. Pass `nextPageToken` back as `pageToken` until it is
+     * absent.
+     */
+    list(req?: ListABACPoliciesRequest): Promise<ListABACPoliciesResponse>;
 
     /**
      * Replaces an existing policy's document, named by

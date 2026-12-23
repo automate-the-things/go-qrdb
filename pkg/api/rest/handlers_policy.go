@@ -17,9 +17,11 @@ package rest
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // ABAC policy routes. The body of a write and of every read is the policy
@@ -30,7 +32,9 @@ import (
 
 // policyListResponse is the body of GET /v1/abac/policies.
 type policyListResponse struct {
-	Policies []*abac.Policy `json:"policies"`
+	Policies      []*abac.Policy `json:"policies"`
+	NextPageToken string         `json:"next_page_token,omitempty"`
+	Total         int64          `json:"total"`
 }
 
 // handleCreatePolicy handles POST /v1/abac/policies.
@@ -49,14 +53,26 @@ func (s *Server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(stored)
 }
 
-// handleListPolicies handles GET /v1/abac/policies.
+// handleListPolicies handles GET /v1/abac/policies -- one page of the
+// tenant's policies. Query parameters: page_size (0 or absent = server
+// default) and page_token (the previous page's next_page_token).
 func (s *Server) handleListPolicies(w http.ResponseWriter, r *http.Request) {
-	policies, err := s.policySvc.ListPolicies(r.Context(), r.URL.Query().Get("tenant_id"))
+	query := r.URL.Query()
+	pageSize := 0
+	if raw := query.Get("page_size"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			writePolicyError(w, &tenant.InvalidPageRequestError{Field: "page_size", Reason: "not an integer"})
+			return
+		}
+		pageSize = n
+	}
+	page, err := s.policySvc.ListPolicies(r.Context(), query.Get("tenant_id"), query.Get("page_token"), pageSize)
 	if err != nil {
 		writePolicyError(w, err)
 		return
 	}
-	writeJSON(w, policyListResponse{Policies: policies})
+	writeJSON(w, policyListResponse{Policies: page.Policies, NextPageToken: page.NextPageToken, Total: page.Total})
 }
 
 // handleGetPolicy handles GET /v1/abac/policies/{name}.

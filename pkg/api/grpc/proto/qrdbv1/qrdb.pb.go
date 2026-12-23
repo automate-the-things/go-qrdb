@@ -28744,9 +28744,15 @@ func (x *ABACPolicyRequest) GetName() string {
 	return ""
 }
 
+// ABACPolicyListRequest pages through a tenant's policies in name order.
+// page_size 0 means the server default; a larger request than the maximum is
+// served at the maximum. page_token is the previous response's
+// next_page_token.
 type ABACPolicyListRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	PageSize      int32                  `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	PageToken     string                 `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -28788,9 +28794,27 @@ func (x *ABACPolicyListRequest) GetTenantId() string {
 	return ""
 }
 
+func (x *ABACPolicyListRequest) GetPageSize() int32 {
+	if x != nil {
+		return x.PageSize
+	}
+	return 0
+}
+
+func (x *ABACPolicyListRequest) GetPageToken() string {
+	if x != nil {
+		return x.PageToken
+	}
+	return ""
+}
+
 type ABACPolicyListResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Policies      []*ABACPolicy          `protobuf:"bytes,1,rep,name=policies,proto3" json:"policies,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Policies []*ABACPolicy          `protobuf:"bytes,1,rep,name=policies,proto3" json:"policies,omitempty"`
+	// next_page_token resumes the listing; empty on the last page.
+	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
+	// total is the number of policies the tenant holds, whatever the page.
+	Total         int64 `protobuf:"varint,3,opt,name=total,proto3" json:"total,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -28830,6 +28854,20 @@ func (x *ABACPolicyListResponse) GetPolicies() []*ABACPolicy {
 		return x.Policies
 	}
 	return nil
+}
+
+func (x *ABACPolicyListResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
+	}
+	return ""
+}
+
+func (x *ABACPolicyListResponse) GetTotal() int64 {
+	if x != nil {
+		return x.Total
+	}
+	return 0
 }
 
 // CredentialSubmitRequest carries the named credential value to store. The
@@ -40356,11 +40394,16 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"expression\"D\n" +
 	"\x11ABACPolicyRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\"4\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"p\n" +
 	"\x15ABACPolicyListRequest\x12\x1b\n" +
-	"\ttenant_id\x18\x01 \x01(\tR\btenantId\"I\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1b\n" +
+	"\tpage_size\x18\x02 \x01(\x05R\bpageSize\x12\x1d\n" +
+	"\n" +
+	"page_token\x18\x03 \x01(\tR\tpageToken\"\x87\x01\n" +
 	"\x16ABACPolicyListResponse\x12/\n" +
-	"\bpolicies\x18\x01 \x03(\v2\x13.qrdb.v1.ABACPolicyR\bpolicies\"C\n" +
+	"\bpolicies\x18\x01 \x03(\v2\x13.qrdb.v1.ABACPolicyR\bpolicies\x12&\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\x12\x14\n" +
+	"\x05total\x18\x03 \x01(\x03R\x05total\"C\n" +
 	"\x17CredentialSubmitRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\fR\x05value\"B\n" +

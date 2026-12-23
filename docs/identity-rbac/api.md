@@ -305,10 +305,23 @@ Request and response bodies:
   document the evaluator would reject is refused with 400 /
   `INVALID_ARGUMENT`. On REST update, the `{name}` in the path must equal
   `metadata.name` (400 otherwise).
-- **Get** returns one document; **List** returns
-  `{"policies": [<document>, ...]}` (gRPC `ABACPolicyListResponse`), sorted by
-  name. Both take an optional tenant: REST and MCP `tenant_id`, gRPC, Unix and
-  QUIC `ABACPolicyRequest.tenant_id` / `ABACPolicyListRequest.tenant_id`.
+- **Get** returns one document; **List** returns one page,
+  `{"policies": [<document>, ...], "next_page_token": "...", "total": N}`
+  (gRPC `ABACPolicyListResponse`), sorted by name. Both take an optional
+  tenant: REST and MCP `tenant_id`, gRPC, Unix and QUIC
+  `ABACPolicyRequest.tenant_id` / `ABACPolicyListRequest.tenant_id`.
+  List also takes, as REST query parameters, MCP arguments and
+  `ABACPolicyListRequest` fields:
+  - `page_size`: `0` or absent uses the default (100); larger than the
+    maximum (1000) is served at the maximum; negative is refused.
+  - `page_token`: the previous page's `next_page_token`, absent for the first
+    page. It is opaque and good for the tenant it was issued to only: any
+    other value, another tenant's token included, is refused.
+
+  `total` is the number of policies the tenant holds, on every page.
+  `next_page_token` is absent on the last page. Following it returns each
+  policy once; a policy created or deleted between two pages shows or not by
+  its place in the name order.
 - **Delete** returns REST 204 and gRPC `google.protobuf.Empty`.
 
 Every read returns the document exactly as it was written. `spec.enabled` is
@@ -326,6 +339,8 @@ starting with a letter or digit.
 | Read, listed or updated | 200 | `OK` |
 | Deleted | 204 | `OK` |
 | Document or name invalid, does not decode, or does not compile; REST path name differs from `metadata.name` | 400 | `INVALID_ARGUMENT` |
+| List with a bad `page_size` or `page_token` | 400 | `INVALID_ARGUMENT` |
+| Create beyond the tenant's `max_abac_policies` quota; nothing is written | 429 | `RESOURCE_EXHAUSTED` |
 | Create of a name the tenant already holds | 409 | `ALREADY_EXISTS` |
 | Get, update or delete of a name the tenant does not hold | 404 | `NOT_FOUND` |
 | Update or delete lost to a concurrent write (re-read and retry) | 409 | `ABORTED` |

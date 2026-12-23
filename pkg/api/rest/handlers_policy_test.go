@@ -150,6 +150,34 @@ func TestHandlePolicy_LifecycleThroughTheRouter(t *testing.T) {
 	}
 }
 
+// TestHandlePolicy_ListPages lists more policies than the page size: one
+// page with the total and a token, and the token returns the rest once.
+func TestHandlePolicy_ListPages(t *testing.T) {
+	s := newPolicyServer(t)
+	for _, name := range []string{"c", "a", "b"} {
+		if rec := policyDo(t, s, http.MethodPost, "/v1/abac/policies", restPolicyJSON(name, "")); rec.Code != http.StatusCreated {
+			t.Fatalf("create %s: %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	list := func(query string) policyListResponse {
+		t.Helper()
+		rec := policyDo(t, s, http.MethodGet, "/v1/abac/policies?"+query, "")
+		var page policyListResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("list %s: %d %s (%v)", query, rec.Code, rec.Body, err)
+		}
+		return page
+	}
+	first := list("page_size=2")
+	if len(first.Policies) != 2 || first.NextPageToken == "" || first.Total != 3 {
+		t.Fatalf("first page = %+v, want two policies, a token and total 3", first)
+	}
+	last := list("page_size=2&page_token=" + first.NextPageToken)
+	if len(last.Policies) != 1 || last.Policies[0].Metadata.Name != "c" || last.NextPageToken != "" || last.Total != 3 {
+		t.Fatalf("last page = %+v, want c, no token and total 3", last)
+	}
+}
+
 // TestHandlePolicy_RefusalsCarryTheirStatus pins the HTTP status of every
 // refusal the routes render.
 func TestHandlePolicy_RefusalsCarryTheirStatus(t *testing.T) {
@@ -167,6 +195,9 @@ func TestHandlePolicy_RefusalsCarryTheirStatus(t *testing.T) {
 		{"create cross tenant", http.MethodPost, "/v1/abac/policies", strings.Replace(restPolicyJSON("q", ""), `"name":"q"`, `"name":"q","tenant":"globex"`, 1), http.StatusForbidden},
 		{"get missing", http.MethodGet, "/v1/abac/policies/missing", "", http.StatusNotFound},
 		{"list cross tenant", http.MethodGet, "/v1/abac/policies?tenant_id=globex", "", http.StatusForbidden},
+		{"list bad size", http.MethodGet, "/v1/abac/policies?page_size=two", "", http.StatusBadRequest},
+		{"list negative size", http.MethodGet, "/v1/abac/policies?page_size=-1", "", http.StatusBadRequest},
+		{"list bad token", http.MethodGet, "/v1/abac/policies?page_token=%25%25", "", http.StatusBadRequest},
 		{"update name mismatch", http.MethodPut, "/v1/abac/policies/p", restPolicyJSON("other", ""), http.StatusBadRequest},
 		{"update bad body", http.MethodPut, "/v1/abac/policies/p", "{", http.StatusBadRequest},
 		{"update missing", http.MethodPut, "/v1/abac/policies/missing", restPolicyJSON("missing", ""), http.StatusNotFound},

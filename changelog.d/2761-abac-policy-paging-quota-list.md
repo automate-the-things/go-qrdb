@@ -1,0 +1,4 @@
+Changed:
+
+- **The ABAC policy list is paged (#2761).** On every transport, in the Go and TypeScript SDKs and in `qrdb abac policy list`, the list takes a page size and a page token and returns one page sorted by name, the next page token and the total number of policies the tenant holds. A list that names no page size now returns at most 100 policies (1000 is the maximum), where it returned all of them: follow the next page token for the rest. A negative page size, and a token that another tenant's list issued, are refused as an invalid request.
+- `qrdb abac policy list --output json` and `--output yaml` print an object with `policies`, `next_page_token` and `total`, where they printed a bare array. The TypeScript SDK's `abacPolicies.list` takes a request object and returns the page, and the Wails binding's `List` takes the page size and page token after the tenant.

@@ -561,8 +561,8 @@ One flag is shared by every verb:
 | `--tenant` | string | the caller's tenant | the tenant addressed. It may only name the caller's own tenant; any other is refused |
 
 Each verb prints a table (`NAME`, `TENANT`, `ENABLED`, `PRIORITY`, `RULES`,
-`UPDATED`) by default, and the stored document with `--output json` or
-`--output yaml`. A refusal exits non-zero with the server's error.
+`UPDATED`) by default, and the stored document (`list`: the page) with
+`--output json` or `--output yaml`. A refusal exits non-zero with the server's error.
 
 A rule's `when:` and `unless:` conditions may use the subject fields
 `subject.id`, `subject.authenticated`, `subject.mfa_verified` and the
@@ -602,11 +602,22 @@ qrdb --output yaml abac policy get deny-after-hours
 
 ### `qrdb abac policy list`
 
-Lists the tenant's policies, sorted by name. An empty tenant prints an empty
-table, or `[]` with `--output json`.
+Lists one page of the tenant's policies, sorted by name.
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--page-size` | int32 | `0` (the server default, 100) | policies per page, at most 1000 |
+| `--page-token` | string | — | the next page token of the previous page |
+
+The table is followed by `Total: <n>`, the number of policies the tenant
+holds, and by `Next page token: <token>` when more pages follow. `--output
+json` and `--output yaml` print the page as `policies`, `next_page_token`
+(absent on the last page) and `total`; an empty tenant has an empty
+`policies` array.
 
 ```bash
 qrdb abac policy list
+qrdb --output json abac policy list --page-size 50 --page-token "$TOKEN"
 ```
 
 ### `qrdb abac policy update`
