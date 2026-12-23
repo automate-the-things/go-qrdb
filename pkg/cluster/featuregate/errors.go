@@ -21,15 +21,21 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 )
 
-// UnsupportedFeatureError refuses to start a binary under a cluster that has
-// activated a feature the binary does not implement. Starting would let it
-// receive commands it cannot apply and diverge from its peers.
+// UnsupportedFeatureError refuses to start a binary under a cluster, or on a
+// data directory, that has activated a feature the binary does not
+// implement. Starting would let it receive commands it cannot apply and
+// diverge from its peers, or, for a data feature, serve a directory whose
+// data it cannot read.
 type UnsupportedFeatureError struct {
 	Feature feature.Feature
 }
 
 // Error implements error.
 func (e *UnsupportedFeatureError) Error() string {
+	if tag, ok := dataFeatureTags[e.Feature]; ok {
+		return "featuregate: this data directory or its cluster has activated feature " + string(e.Feature) +
+			", which this binary was built without; run a binary built with the tag " + tag
+	}
 	return "featuregate: the cluster has activated feature " + string(e.Feature) +
 		", which this binary does not implement; run a release that does"
 }

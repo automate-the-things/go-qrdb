@@ -431,7 +431,8 @@ const CredentialSealedValues feature.Feature = "credential-sealed-values"
 const ServingSetPlacement feature.Feature = "serving-set-placement"
 
 // supported lists the features this binary implements. A new feature is
-// added here, and to nothing else in this package.
+// added here, and to nothing else in this package; the feature of a build
+// tag is appended by a file under that tag (data_features.go).
 var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict}
 
 // Supported returns the features this binary implements.
@@ -453,9 +454,9 @@ func SupportedNames() []string {
 // enabled reports on, in Supported order: the capability report's
 // activeFeatures (docs/rolling-upgrades/engineering.md, Q5). enabled is the
 // host's FeatureEnabled; a nil enabled is a host that gates nothing, a
-// standalone node, which uses every feature of its build at once and
-// commits all of them to its ledger before its shards start, so every
-// supported feature is active.
+// standalone node, which may use every feature of its build at once, so
+// every supported feature is active. It commits them to its ledger before
+// its shards start (StartupFeatures), a data feature at its first write.
 func ActiveNames(enabled func(feature.Feature) bool) []string {
 	names := make([]string, 0, len(supported))
 	for _, f := range supported {

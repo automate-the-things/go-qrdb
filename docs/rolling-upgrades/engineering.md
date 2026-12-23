@@ -172,8 +172,8 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    A standalone node (a single-node configuration, whose Raft host has no
    transport and so no feature gate) has no cluster to decide an
    activation and uses every feature of its build from its first start.
-   Its `qrdbd` start therefore commits every feature it supports to the
-   ledger right after `featuregate.CheckLedger` passes and before any shard
+   Its `qrdbd` start therefore commits every feature it supports, except
+   the data features below, to the ledger right after `featuregate.CheckLedger` passes and before any shard
    starts (`checkFeatureLedger`, `cmd/qrdbd/feature_gate.go`; owner
    decision QR-4c Q6, ruling 1888). An older binary that lacks one of those
    features refuses the data directory with `UnsupportedFeatureError`: a
@@ -182,9 +182,20 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    SDK's embedded standalone node (`node.NewStandaloneNode`, engine-direct,
    no feature gate) does the same: it checks the ledger before it opens or
    claims anything, refusing a feature it lacks or a ledger it cannot read,
-   and once its run mode is claimed commits every feature of its build
+   and once its run mode is claimed commits the same features
    before its store opens. Tested by `TestNewStandaloneNode_*Ledger*` and
    `TestNewStandaloneNode_OlderBinaryRefusesTheDataDir` (`sdk/go/node`).
+
+   Four features say that a data directory holds, or its cluster may write,
+   the data of a build tag, and only a build with the tag supports them
+   (`pkg/cluster/featuregate/data_features.go`, row `feature-data-manifest`,
+   [plans/2781.md](../plans/2781.md)): `timeseries-data` (`qrdb_ts`),
+   `vector-data` (`qrdb_vector`), `vlog-data` (`qrdb_vlog`) and `sql-data`
+   (`qrdb_sql`). The start-up recording leaves them out
+   (`featuregate.StartupFeatures`), because a directory that never held such
+   data must still start on a build without the tag. A build without the tag
+   refuses a ledger that records one, with an `UnsupportedFeatureError`
+   that names the feature and the tag.
 
    Activation is decided once per feature, by a cluster decision record at
    `__sys:cluster/features/decision/<feature>` with the state `activated`

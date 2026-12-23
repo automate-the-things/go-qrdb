@@ -22,7 +22,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
-// TestRefusal_featureWithdraw pins that each withdrawal refusal carries its
+// TestRefusal_featureWithdraw pins that each feature-gate refusal carries its
 // reason and the feature through a wrap, rebuilds from its metadata, and
 // keeps its class (go-qrdb#2124).
 func TestRefusal_featureWithdraw(t *testing.T) {
@@ -47,6 +47,14 @@ func TestRefusal_featureWithdraw(t *testing.T) {
 			class:  InvalidArgument,
 			rebuild: func(md map[string]string) error {
 				return featuregate.UnknownFeatureFromMetadata(md)
+			},
+		},
+		{
+			err:    &featuregate.UnsupportedFeatureError{Feature: f},
+			reason: featuregate.ReasonUnsupportedFeature,
+			class:  FailedPrecondition,
+			rebuild: func(md map[string]string) error {
+				return featuregate.UnsupportedFeatureFromMetadata(md)
 			},
 		},
 	}

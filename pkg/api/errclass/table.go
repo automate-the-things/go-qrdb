@@ -748,6 +748,9 @@ var placementRules = []rule{
 	as(&featuregate.WithdrawActivatedError{}, FailedPrecondition),
 	// A withdrawal naming a feature this node's binary does not gate.
 	as(&featuregate.UnknownFeatureError{}, InvalidArgument),
+	// An activated feature this node's binary lacks: the operator resolves it
+	// by running a binary that has it.
+	as(&featuregate.UnsupportedFeatureError{}, FailedPrecondition),
 	// A peer runs a release that is not adjacent to this node's (SPEC row
 	// rolling-upgrades): the request is well formed and the operator
 	// resolves it by running an adjacent release.
