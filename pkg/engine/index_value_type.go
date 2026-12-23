@@ -74,3 +74,9 @@ func definitionOf(existing index.Index) index.IndexConfig {
 	}
 	return index.IndexConfig{}
 }
+
+// definitionUnique reports whether cfg defines a unique index, as
+// indexdef.RebuildOptions reads it: a rebuild keeping cfg is unique.
+func definitionUnique(cfg index.IndexConfig) bool {
+	return cfg.Unique || cfg.Type == index.IndexTypeUnique
+}
