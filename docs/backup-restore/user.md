@@ -36,15 +36,18 @@ On the server, before the daemon starts:
 ```bash
 mkdir -p /etc/qrdb/keys && chmod 700 /etc/qrdb/keys
 openssl rand -out /etc/qrdb/keys/backup.key 32 && chmod 600 /etc/qrdb/keys/backup.key
-qrdbd start --backup-key-dir /etc/qrdb/keys --backup-dir /var/lib/qrdb/backups ...
+qrdbd start --data-dir /var/lib/qrdb/data --backup-key-dir /etc/qrdb/keys --backup-dir /var/lib/qrdb/backups
 ```
+
+A new node started from flags alone enables the seal barrier: initialize and
+unseal it before the first backup (see [first boot](../firstboot/user.md)).
 
 Or, for backups on object storage, leave `--backup-dir` off and name a
 `backup.destination` in the configuration file instead (see
 [Backups on object storage](#backups-on-object-storage)):
 
 ```bash
-qrdbd start --backup-key-dir /etc/qrdb/keys --config /etc/qrdb/qrdbd.yaml ...
+qrdbd start --backup-key-dir /etc/qrdb/keys --config /etc/qrdb/qrdbd.yaml
 ```
 
 From the CLI, naming the file by NAME, not path:
@@ -92,7 +95,8 @@ backup ID:
 
 ```bash
 qrdbd start --backup-dir /var/lib/qrdb/backups --backup-key-dir /etc/qrdb/keys \
-     --restore-backup-id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 ...
+     --restore-backup-id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 \
+     --config /etc/qrdb/qrdbd.yaml
 ```
 
 With `backup.destination` in the configuration, leave `--backup-dir` off. The

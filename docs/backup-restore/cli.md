@@ -118,7 +118,8 @@ qrdb backup delete a91d04e6-52c3-4f0b-8e7a-6b3c9f1d2e85
 
 ```bash
 qrdbd start --backup-dir /var/lib/qrdb/backups --backup-key-dir /etc/qrdb/keys \
-     --restore-backup-id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 ...
+     --restore-backup-id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 \
+     --config /etc/qrdb/qrdbd.yaml
 ```
 
 The boot-time restore always verifies the checksum first and restores only the

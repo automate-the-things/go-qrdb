@@ -20,8 +20,10 @@ gRPC methods.
 The MCP create tool has no `metadata` argument. MCP results are JSON with the
 Go field names, and durations as integer `ns` counts.
 
-Each REST backup request has a 60-second limit. Use another transport for a
-backup or restore that takes longer.
+A REST backup request is cancelled after 60 seconds, and over HTTP/1.1 and
+HTTP/2 the server's 30-second write timeout means one that runs longer than 30
+seconds gets no answer. Use another transport for a backup or restore that
+takes longer.
 
 ## Raft mode only
 

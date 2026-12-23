@@ -26,7 +26,8 @@ implies it; see the trust boundary in `architecture.md`).
 Example:
 
 ```bash
-qrdb --server https://db.example.com:63002 admin capabilities --output json
+qrdb --server https://db.example.com:63002 --ca-file ca.pem \
+     --cert-file client.pem --key-file client-key.pem admin capabilities --output json
 ```
 
 The command is a client command. It does not change build tags, run mode or
