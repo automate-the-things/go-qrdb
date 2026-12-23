@@ -31,75 +31,97 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 )
 
-// UnaryInterceptor returns a grpc.UnaryServerInterceptor that performs
-// authentication and authorization for each unary RPC. The required
-// permission is declared once on the RPC's proto descriptor via the
-// (qrdb.v1.permission) method option; methods without the option are
-// denied unless they belong to an infrastructure service or were declared
-// public via RegisterPublicGRPCMethods.
+// PublicGRPCPolicy returns the rate-limit policy a public gRPC method draws
+// on, keyed by the caller's source address, and whether it knows the method.
+// An empty policy for a known method means the method throttles itself. The
+// TCP gRPC and Unix servers supply the built-in operations' policies; a
+// method it does not know, a module's own, draws on the permission its proto
+// descriptor declares, if any.
+type PublicGRPCPolicy func(fullMethod string) (permission.Permission, bool)
+
+// UnaryInterceptor is UnaryInterceptorOn for the TCP gRPC listener, with no
+// built-in public policies.
 func (m *AuthMiddleware) UnaryInterceptor() grpc.UnaryServerInterceptor {
+	return m.UnaryInterceptorOn(TransportGRPC, nil)
+}
+
+// StreamInterceptor is StreamInterceptorOn for the TCP gRPC listener, with no
+// built-in public policies.
+func (m *AuthMiddleware) StreamInterceptor() grpc.StreamServerInterceptor {
+	return m.StreamInterceptorOn(TransportGRPC, nil)
+}
+
+// grpcCall describes the RPC fullMethod to Admit. An infrastructure method
+// (isPublicGRPCMethod) or one declared through RegisterPublicGRPCMethods is
+// public: it carries the peer's address and the policy it is throttled under.
+// Any other method carries the permission its proto descriptor's
+// (qrdb.v1.permission) option declares, and none when it declares none:
+// Admit denies such a call, so a newly added RPC cannot silently become
+// unauthorized.
+func (m *AuthMiddleware) grpcCall(ctx context.Context, transport Transport, publicPolicy PublicGRPCPolicy, fullMethod string) Call {
+	call := Call{Method: fullMethod, Transport: transport}
+	call.Permission, _ = LookupGRPCFromDescriptor(fullMethod)
+	if !isPublicGRPCMethod(fullMethod) && !m.isRegisteredPublicGRPCMethod(fullMethod) {
+		return call
+	}
+	call.Public = true
+	call.Source, _ = auth.RemoteAddrFromContext(InjectGRPCRemoteAddr(ctx))
+	if publicPolicy != nil {
+		if policy, ok := publicPolicy(fullMethod); ok {
+			call.Permission = policy
+		}
+	}
+	return call
+}
+
+// UnaryInterceptorOn returns the grpc.UnaryServerInterceptor that admits each
+// unary RPC of the listener transport names. It authenticates the caller and
+// hands the call to Admit, which holds every admission step. A public method
+// (an infrastructure service, or one declared through
+// RegisterPublicGRPCMethods) is not authenticated, so a caller with no
+// credentials at all can reach it; Admit throttles it by the peer's address,
+// under publicPolicy when it knows the method.
+func (m *AuthMiddleware) UnaryInterceptorOn(transport Transport, publicPolicy PublicGRPCPolicy) grpc.UnaryServerInterceptor {
 	return func(
 		ctx context.Context,
 		req any,
 		info *grpc.UnaryServerInfo,
 		handler grpc.UnaryHandler,
 	) (any, error) {
-		// A public method (infrastructure service or module-declared via
-		// RegisterPublicGRPCMethods) bypasses authentication AND
-		// authorization entirely — this is checked first, before
-		// authenticate() runs, so a caller with no credentials at all can
-		// reach it. See isPublicGRPCMethod and isRegisteredPublicGRPCMethod.
-		if isPublicGRPCMethod(info.FullMethod) || m.isRegisteredPublicGRPCMethod(info.FullMethod) {
-			return handler(ctx, req)
+		call := m.grpcCall(ctx, transport, publicPolicy, info.FullMethod)
+		if !call.Public {
+			// Inject TLS state from gRPC peer info so the mTLS
+			// authenticator can extract peer certificate identity, and the
+			// caller's authorization metadata so an embedder's bearer
+			// authenticator sees it exactly as it does on REST and MCP.
+			ctx = InjectGRPCPeerTLS(ctx, m.IssuerVerifier())
+			ctx = injectAuthorization(ctx)
+			ctx = injectDPoP(ctx, info.FullMethod)
+
+			// Authenticate the caller: the ORIGINAL caller of a request a
+			// cluster peer forwarded on its behalf, otherwise whoever
+			// presented credentials here.
+			var authnErr error
+			if assertion, sig, forwarded := GRPCOnBehalfAssertion(ctx); forwarded {
+				ctx, _, authnErr = m.authenticateGRPCOnBehalf(ctx, info.FullMethod, req, assertion, sig)
+			} else {
+				ctx, _, authnErr = m.authenticate(ctx)
+			}
+			if authnErr != nil {
+				return nil, mapGRPCAuthError(authnErr)
+			}
 		}
 
-		// Inject TLS state from gRPC peer info so the mTLS
-		// authenticator can extract peer certificate identity, and the
-		// caller's authorization metadata so an embedder's bearer
-		// authenticator sees it exactly as it does on REST and MCP.
-		ctx = InjectGRPCPeerTLS(ctx, m.IssuerVerifier())
-		ctx = injectAuthorization(ctx)
-		ctx = injectDPoP(ctx, info.FullMethod)
-
-		// Authenticate the caller: the ORIGINAL caller of a request a cluster
-		// peer forwarded on its behalf, otherwise whoever presented
-		// credentials here.
-		var (
-			identity *auth.Identity
-			authnErr error
-		)
-		if assertion, sig, forwarded := GRPCOnBehalfAssertion(ctx); forwarded {
-			ctx, identity, authnErr = m.authenticateGRPCOnBehalf(ctx, info.FullMethod, req, assertion, sig)
-		} else {
-			ctx, identity, authnErr = m.authenticate(ctx)
-		}
-		if authnErr != nil {
-			return nil, mapGRPCAuthError(authnErr)
-		}
-
-		// Look up the required permission for this method from its proto
-		// descriptor's (qrdb.v1.permission) option. DEFAULT-DENY: a method
-		// without the option that reaches a service handler is rejected
-		// rather than treated as public, so a newly-added RPC cannot
-		// silently become unauthorized.
-		perm, ok := LookupGRPCFromDescriptor(info.FullMethod)
-		if !ok {
-			return nil, mapGRPCAuthError(&auth.AuthError{
-				Code:    "unauthorized",
-				Message: "grpc: method not authorized (no permission mapping): " + info.FullMethod,
-			})
-		}
-
-		// Authorize the action in the caller's own tenant. A method that acts
-		// on a tenant its request names re-checks there itself
+		// Admit authorizes the action in the caller's own tenant. A method
+		// that acts on a tenant its request names re-checks there itself
 		// (AuthorizeTenantTarget).
-		if authzErr := m.authorize(ctx, identity, perm); authzErr != nil {
-			return nil, mapGRPCAuthError(authzErr)
+		if err := m.Admit(ctx, call); err != nil {
+			return nil, mapGRPCAuthError(err)
 		}
-
 		return handler(ctx, req)
 	}
 }
@@ -187,24 +209,24 @@ func (m *AuthMiddleware) isRegisteredPublicGRPCMethod(fullMethod string) bool {
 	return ok
 }
 
-// StreamInterceptor returns a grpc.StreamServerInterceptor that performs
-// authentication and authorization for each streaming RPC. The enriched
-// context with the caller's identity is propagated to the stream via a
-// wrapped ServerStream.
-func (m *AuthMiddleware) StreamInterceptor() grpc.StreamServerInterceptor {
+// StreamInterceptorOn is UnaryInterceptorOn for streaming RPCs. A stream is
+// admitted once, when it opens. The enriched context with the caller's
+// identity is propagated to the stream via a wrapped ServerStream.
+func (m *AuthMiddleware) StreamInterceptorOn(transport Transport, publicPolicy PublicGRPCPolicy) grpc.StreamServerInterceptor {
 	return func(
 		srv any,
 		ss grpc.ServerStream,
 		info *grpc.StreamServerInfo,
 		handler grpc.StreamHandler,
 	) error {
-		// See UnaryInterceptor: a public method bypasses authentication AND
-		// authorization entirely, checked before authenticate() runs.
-		if isPublicGRPCMethod(info.FullMethod) || m.isRegisteredPublicGRPCMethod(info.FullMethod) {
+		ctx := ss.Context()
+		call := m.grpcCall(ctx, transport, publicPolicy, info.FullMethod)
+		if call.Public {
+			if err := m.Admit(ctx, call); err != nil {
+				return mapGRPCAuthError(err)
+			}
 			return handler(srv, ss)
 		}
-
-		ctx := ss.Context()
 
 		// Inject TLS state from gRPC peer info so the mTLS
 		// authenticator can extract peer certificate identity, and the
@@ -214,29 +236,13 @@ func (m *AuthMiddleware) StreamInterceptor() grpc.StreamServerInterceptor {
 		ctx = injectAuthorization(ctx)
 		ctx = injectDPoP(ctx, info.FullMethod)
 
-		// Authenticate the caller.
-		ctx, identity, authnErr := m.authenticate(ctx)
+		ctx, _, authnErr := m.authenticate(ctx)
 		if authnErr != nil {
 			return mapGRPCAuthError(authnErr)
 		}
-
-		// Look up the required permission for this stream method from its
-		// proto descriptor's (qrdb.v1.permission) option. DEFAULT-DENY (see
-		// UnaryInterceptor): a non-infrastructure, non-declared-public method
-		// without the option is rejected rather than treated as public.
-		perm, ok := LookupGRPCFromDescriptor(info.FullMethod)
-		if !ok {
-			return mapGRPCAuthError(&auth.AuthError{
-				Code:    "unauthorized",
-				Message: "grpc: method not authorized (no permission mapping): " + info.FullMethod,
-			})
+		if err := m.Admit(ctx, call); err != nil {
+			return mapGRPCAuthError(err)
 		}
-
-		// Authorize the action.
-		if authzErr := m.authorize(ctx, identity, perm); authzErr != nil {
-			return mapGRPCAuthError(authzErr)
-		}
-
 		return handler(srv, &wrappedStream{ServerStream: ss, ctx: ctx})
 	}
 }
