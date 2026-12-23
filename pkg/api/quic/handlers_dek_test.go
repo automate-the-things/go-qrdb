@@ -20,12 +20,14 @@ import (
 	"testing"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -163,5 +165,98 @@ func TestHandleDEK_UndecodableFramesAreInvalidArgument(t *testing.T) {
 		if code, _ := mapServiceError(err); code != wire.StatusInvalidArgument {
 			t.Errorf("%s: status %d, want InvalidArgument", method, code)
 		}
+	}
+}
+
+// noBytesField reports the first bytes field of md or a message it nests:
+// a named-key reply carries names and metadata only.
+func noBytesField(md protoreflect.MessageDescriptor) string {
+	fields := md.Fields()
+	for i := 0; i < fields.Len(); i++ {
+		f := fields.Get(i)
+		switch f.Kind() {
+		case protoreflect.BytesKind:
+			return string(md.FullName()) + "." + string(f.Name())
+		case protoreflect.MessageKind:
+			if got := noBytesField(f.Message()); got != "" {
+				return got
+			}
+		}
+	}
+	return ""
+}
+
+func TestQUICDEKCreateKeyAndListKeys(t *testing.T) {
+	s := newDEKServer(t)
+
+	var key pb.TenantDEKKey
+	if err := dekFrame(t, s, "dek.CreateKey", &pb.TenantDEKKeyRequest{KeyName: "payments"}, &key); err != nil {
+		t.Fatal(err)
+	}
+	if key.GetName() != "payments" || key.GetTenantId() != "acme" || key.GetCurrentVersion() != 1 ||
+		key.GetCreatedAtUnix() == 0 || key.GetProviderId() != keywrap.SoftwareProviderID || key.GetKeyRef() == "" {
+		t.Fatalf("dek.CreateKey = %v, want acme/payments at version 1", &key)
+	}
+	if err := dekFrame(t, s, "dek.CreateKey", &pb.TenantDEKKeyRequest{TenantId: "acme", KeyName: "audit"}, &key); err != nil {
+		t.Fatal(err)
+	}
+	var list pb.TenantDEKListKeysResponse
+	if err := dekFrame(t, s, "dek.ListKeys", &pb.TenantDEKRequest{}, &list); err != nil {
+		t.Fatal(err)
+	}
+	if ks := list.GetKeys(); len(ks) != 2 || ks[0].GetName() != "audit" || ks[1].GetName() != "payments" {
+		t.Fatalf("dek.ListKeys = %v, want [audit payments]", ks)
+	}
+	for _, m := range []proto.Message{&key, &list} {
+		if f := noBytesField(m.ProtoReflect().Descriptor()); f != "" {
+			t.Errorf("%s is a bytes field: a named-key reply must not be able to carry key material", f)
+		}
+	}
+
+	// Refusals carry their class.
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainSvc, err := service.NewDEKService(struct{ dek.Provider }{keyring})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := NewServer(&mockKVService{}, &mockAdminService{}, "127.0.0.1:0", WithDEKService(plainSvc))
+	cases := []struct {
+		name   string
+		srv    *Server
+		method string
+		in     proto.Message
+		want   uint16
+	}{
+		{"taken name", s, "dek.CreateKey", &pb.TenantDEKKeyRequest{KeyName: "payments"}, wire.StatusAlreadyExists},
+		{"invalid name", s, "dek.CreateKey", &pb.TenantDEKKeyRequest{KeyName: "../x"}, wire.StatusInvalidArgument},
+		{"cross tenant create", s, "dek.CreateKey", &pb.TenantDEKKeyRequest{TenantId: "globex", KeyName: "x"}, wire.StatusPermissionDenied},
+		{"cross tenant list", s, "dek.ListKeys", &pb.TenantDEKRequest{TenantId: "globex"}, wire.StatusPermissionDenied},
+		{"unsupported create", plain, "dek.CreateKey", &pb.TenantDEKKeyRequest{KeyName: "x"}, wire.StatusUnimplemented},
+		{"unsupported list", plain, "dek.ListKeys", &pb.TenantDEKRequest{}, wire.StatusUnimplemented},
+	}
+	for _, c := range cases {
+		err := dekFrame(t, c.srv, c.method, c.in, &pb.TenantDEKListKeysResponse{})
+		if code, _ := mapServiceError(err); code != c.want {
+			t.Errorf("%s: status %d (%v), want %d", c.name, code, err, c.want)
+		}
+	}
+	for _, method := range []string{"dek.CreateKey", "dek.ListKeys"} {
+		_, err := s.handlers[method](context.Background(), []byte{0xff, 0xff, 0xff})
+		if code, _ := mapServiceError(err); code != wire.StatusInvalidArgument {
+			t.Errorf("%s undecodable: status %d, want InvalidArgument", method, code)
+		}
+	}
+
+	// Each method declares its own permission; Operator lacks dek:create.
+	for method, want := range map[string]permission.Permission{"dek.CreateKey": permission.DEKCreate, "dek.ListKeys": permission.DEKList} {
+		if got, ok := s.methodPerms.Lookup(method); !ok || got != want {
+			t.Errorf("%s permission = %q (found %v), want %q", method, got, ok, want)
+		}
+	}
+	if permission.HasRoleGrant(permission.RoleOperator, permission.DEKCreate) {
+		t.Error("Operator holds dek:create")
 	}
 }

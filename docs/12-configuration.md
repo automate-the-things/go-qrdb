@@ -1388,7 +1388,8 @@ transport:
 - Zero resolves each field to its default; a negative `max_message_bytes`
   is refused at config validation rather than silently disabling the cap.
 - `client_rate_limit` keys an IPv4 client by its address and an IPv6 client
-  by its `/64` prefix; every Unix-socket caller shares one bucket. A refused
+  by its `/64` prefix (a link-local client by its `/64` on the interface it
+  arrived on); every Unix-socket caller shares one bucket. A refused
   request gets 429 with `Retry-After` (REST, MCP), `ResourceExhausted` with
   RetryInfo (gRPC, Unix) or `RESOURCE_EXHAUSTED` (QUIC). The MySQL and
   PostgreSQL listeners charge a client once at connection and once per

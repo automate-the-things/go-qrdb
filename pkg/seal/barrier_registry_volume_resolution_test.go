@@ -249,6 +249,53 @@ func TestAdmitRegistration_GenericPool(t *testing.T) {
 	}
 }
 
+// TestAdmitRegistration_PlacedTenantNoPoolConfigured proves a tenant the
+// catalog already placed, on a node whose configuration names no volume
+// pool but whose composer still attaches a catalog and a resolver (as qrdbd
+// and the SDK node do), is refused with ErrPoolNotConfigured (422) at
+// admission and at a retried create, not its pool's
+// *volume.PoolUnavailableError; a node whose one configured pool was skipped
+// at boot keeps that 503 (#2469 round 8 finding 1).
+func TestAdmitRegistration_PlacedTenantNoPoolConfigured(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configured int
+		wantNoPool bool
+	}{
+		{name: "configured with no pool", configured: 0, wantNoPool: true},
+		{name: "configured pool skipped at boot", configured: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			allocator := newFakeAllocator()
+			if _, err := allocator.Reserve(ctx, "acme", "fast", "acme", 0); err != nil {
+				t.Fatalf("Reserve: %v", err)
+			}
+			r := newAdmitRegistry(t, allocator, newFakeVolumeResolver())
+			r.Attach(WithConfiguredVolumePools(tc.configured))
+
+			err := AdmitRegistration(ctx, r, "acme")
+			retryErr := r.ensureGenericPoolAssignment(ctx, "acme")
+			var unavailable *volume.PoolUnavailableError
+			if tc.wantNoPool {
+				if !errors.Is(err, ErrPoolNotConfigured) || errors.As(err, &unavailable) {
+					t.Fatalf("AdmitRegistration(placed, no pool configured) = %v, want ErrPoolNotConfigured without *volume.PoolUnavailableError", err)
+				}
+				if !errors.Is(retryErr, ErrPoolNotConfigured) {
+					t.Fatalf("ensureGenericPoolAssignment(placed, no pool configured) = %v, want ErrPoolNotConfigured", retryErr)
+				}
+				return
+			}
+			if !errors.As(err, &unavailable) || unavailable.Pool != "fast" || errors.Is(err, ErrPoolNotConfigured) {
+				t.Fatalf("AdmitRegistration(placed, pool skipped at boot) = %v, want *volume.PoolUnavailableError for fast", err)
+			}
+			if retryErr != nil {
+				t.Fatalf("ensureGenericPoolAssignment(placed, pool skipped at boot) = %v, want nil (the placement answers when opened)", retryErr)
+			}
+		})
+	}
+}
+
 // allLockedResolver lists pools none of which resolves.
 type allLockedResolver struct{ pools []string }
 
@@ -326,6 +373,58 @@ func TestAdmitRegistration_NoPoolResolvesKeepsPathsOffTheWire(t *testing.T) {
 	}
 }
 
+// selectedPoolLeakingResolver lists a first pool that fails with a cause
+// embedding a node-local mount path and a healthy second pool.
+type selectedPoolLeakingResolver struct{ healthy string }
+
+func (s selectedPoolLeakingResolver) Pools() []string { return []string{"a-locked", "b-healthy"} }
+
+func (s selectedPoolLeakingResolver) Root(_ context.Context, pool string) (string, error) {
+	if pool == "b-healthy" {
+		return s.healthy, nil
+	}
+	return "", &volume.PoolUnavailableError{Pool: pool, NodeID: "n1",
+		Err: &fs.PathError{Op: "stat", Path: "/srv/secret-mounts/" + pool, Err: fs.ErrPermission}}
+}
+
+// TestAdmitRegistration_SelectedPoolFailureKeepsPathOffTheWire proves that
+// when the selected pool fails while another resolves, the refusal keeps the
+// pool's *volume.PoolUnavailableError (the 503) and its *fs.PathError cause
+// in the chain, names the pool and node, and carries no node-local path in
+// its message, which the server log keeps (#2469 round 8 finding 3).
+func TestAdmitRegistration_SelectedPoolFailureKeepsPathOffTheWire(t *testing.T) {
+	var logged bytes.Buffer
+	perTenantReg := pebblestore.NewPerTenantRegistry()
+	t.Cleanup(func() { _ = perTenantReg.CloseAll(context.Background()) })
+	r, err := NewBarrierRegistry(slog.New(slog.NewTextHandler(&logged, nil)), newSystemBarrier(t),
+		WithPerTenantRegistry(perTenantReg), WithVolumeAllocator(newFakeAllocator()),
+		WithVolumeResolver(selectedPoolLeakingResolver{healthy: t.TempDir()}))
+	if err != nil {
+		t.Fatalf("NewBarrierRegistry: %v", err)
+	}
+	err = AdmitRegistration(context.Background(), r, "acme")
+	var unavailable *volume.PoolUnavailableError
+	var pathErr *fs.PathError
+	if !errors.As(err, &unavailable) || unavailable.Pool != "a-locked" || !errors.As(err, &pathErr) {
+		t.Fatalf("AdmitRegistration(selected pool locked) = %v, want *volume.PoolUnavailableError for a-locked keeping the *fs.PathError cause", err)
+	}
+	if errors.Is(err, ErrPoolNotConfigured) {
+		t.Fatalf("AdmitRegistration(selected pool locked, another healthy) = %v, want no ErrPoolNotConfigured", err)
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "/srv/secret-mounts") {
+		t.Errorf("refusal %q discloses a node-local path", msg)
+	}
+	for _, want := range []string{`pool "a-locked"`, `node "n1"`} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("refusal %q does not name %s", msg, want)
+		}
+	}
+	if !strings.Contains(logged.String(), "/srv/secret-mounts/a-locked") {
+		t.Errorf("server log does not keep the cause: %q", logged.String())
+	}
+}
+
 // TestAdmitRegistration_NeedsPerTenantRegistry proves a node whose
 // pools resolve but has no per-tenant Pebble registry is refused as
 // RegisterBarrierTenant refuses it (#2469 round 4 finding 5).
@@ -384,6 +483,48 @@ func TestAdmitRegistration_RefusesNonDirectoryBarrierPath(t *testing.T) {
 	}
 	if err := AdmitRegistration(ctx, r, "acme"); err != nil {
 		t.Fatalf("AdmitRegistration(barrier directory) = %v, want nil", err)
+	}
+}
+
+// TestBarrierPathSymlinkRefused proves a symlink at the tenant's barrier
+// path, {tenant directory}/barrier, is refused with *TenantPathIsSymlinkError
+// whether it links to an existing directory or dangles: at admission, before
+// an isolation change commits, and at the registration that would open the
+// store through it (#2469 round 8 finding 2).
+func TestBarrierPathSymlinkRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		target func(t *testing.T) string
+	}{
+		{name: "link to a directory", target: func(t *testing.T) string { return t.TempDir() }},
+		{name: "dangling link", target: func(t *testing.T) string { return filepath.Join(t.TempDir(), "gone") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := newFakeVolumeResolver()
+			resolver.roots["a"] = t.TempDir()
+			r := newAdmitRegistry(t, newFakeAllocator(), resolver)
+			ctx := context.Background()
+			if err := r.SystemBarrier().Initialize(ctx, Credentials{}); err != nil {
+				t.Fatalf("Initialize (system): %v", err)
+			}
+			tenantDir := filepath.Join(resolver.roots["a"], "acme")
+			if err := os.MkdirAll(tenantDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			barrier := filepath.Join(tenantDir, "barrier")
+			if err := os.Symlink(tc.target(t), barrier); err != nil {
+				t.Fatal(err)
+			}
+
+			var refused *TenantPathIsSymlinkError
+			if err := AdmitRegistration(ctx, r, "acme"); !errors.As(err, &refused) || refused.Path != barrier {
+				t.Fatalf("AdmitRegistration(symlink at barrier) = %v, want *TenantPathIsSymlinkError for %q", err, barrier)
+			}
+			refused = nil
+			if _, err := r.RegisterBarrierTenant(ctx, "acme", true); !errors.As(err, &refused) || refused.Path != barrier {
+				t.Fatalf("RegisterBarrierTenant(symlink at barrier) = %v, want *TenantPathIsSymlinkError for %q", err, barrier)
+			}
+		})
 	}
 }
 

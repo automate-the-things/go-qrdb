@@ -112,12 +112,15 @@ func (l *migrationPowerLoss) cutNow(t *testing.T) {
 func TestNodeStoreMigration_PowerLoss_KeyedCopyDurableBeforeJournal(t *testing.T) {
 	l := newMigrationPowerLoss(t)
 	source := treeContents(t, l.dir)
-	keyedDir := l.dir + database.KeyedSuffixForTest
+	var keyedDir string
 	var atCheckpoint map[string]string
 	l.mig.OnJournal(func(j *seal.MigrationJournal) {
 		if atCheckpoint != nil || !j.Stores[l.dir] {
 			return
 		}
+		// The copy is recoded into the store directory of the staging
+		// root the journal records for l.dir (<dir>.keyed-<id>/store).
+		keyedDir = filepath.Join(l.dir+database.KeyedSuffixForTest+"-"+j.Staging[l.dir], "store")
 		atCheckpoint = treeContents(t, keyedDir)
 		l.cutNow(t)
 	})

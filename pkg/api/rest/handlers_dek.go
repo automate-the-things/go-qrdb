@@ -117,6 +117,28 @@ func (s *Server) handleDEKRewrap(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, dekwire.Rewrap(rw))
 }
 
+func (s *Server) handleDEKCreateKey(w http.ResponseWriter, r *http.Request) {
+	var req transport.TenantDEKKeyRequest
+	if !decodeDEKBody(w, r, &req) {
+		return
+	}
+	st, err := s.dekSvc.CreateKey(r.Context(), req.TenantID, req.KeyName)
+	if err != nil {
+		writeDEKError(w, err)
+		return
+	}
+	writeJSON(w, dekwire.Key(dekwire.KeyInfoOf(st)))
+}
+
+func (s *Server) handleDEKListKeys(w http.ResponseWriter, r *http.Request) {
+	keys, err := s.dekSvc.ListKeys(r.Context(), r.URL.Query().Get("tenant_id"))
+	if err != nil {
+		writeDEKError(w, err)
+		return
+	}
+	writeJSON(w, dekwire.ListKeys(keys))
+}
+
 // decodeDEKBody decodes a JSON request body into req, answering 400 and
 // returning false when it cannot.
 func decodeDEKBody(w http.ResponseWriter, r *http.Request, req any) bool {
