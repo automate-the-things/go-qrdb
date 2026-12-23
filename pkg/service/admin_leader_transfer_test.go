@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
@@ -92,6 +93,66 @@ func TestAdminService_TransferLeadership_WaitsThroughElection(t *testing.T) {
 	if got := polls.Load(); got < 3 {
 		t.Fatalf("polled the leader %d times, want at least 3", got)
 	}
+}
+
+// TestAdminService_TransferLeadership_AsksAgainAfterARefusedTransfer has the
+// target ignore the first request, as in its post-restart vote hold-down, and
+// the leader refuse another until its first transfer has lapsed, one tick late.
+func TestAdminService_TransferLeadership_AsksAgainAfterARefusedTransfer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const tick = 200 * time.Millisecond
+		var requests atomic.Int32
+		var leader atomic.Uint64
+		leader.Store(1)
+		start := time.Now()
+		host := &mockHost{
+			getLeaderIDFn: func(uint64) (uint64, bool, error) { return leader.Load(), true, nil },
+			requestLeaderTransferFn: func(_ context.Context, shardID, to uint64) error {
+				if shardID != 1 || to != 2 {
+					t.Errorf("RequestLeaderTransfer(%d, %d), want (1, 2)", shardID, to)
+				}
+				if requests.Add(1) > 1 && time.Since(start) >= 11*tick {
+					leader.Store(to)
+				}
+				return nil
+			},
+		}
+
+		if err := transferLeadership(t, &AdminService{host: host}, 1, 2); err != nil {
+			t.Fatalf("TransferLeadership: %v", err)
+		}
+		if got := requests.Load(); got != 2 {
+			t.Fatalf("RequestLeaderTransfer called %d times, want 2", got)
+		}
+	})
+}
+
+// TestAdminService_TransferLeadership_AsksAgainOnlyOnce has the target never
+// take over and the repeat refused: the wait still ends in the timeout, not in
+// the refusal, and asks no third time.
+func TestAdminService_TransferLeadership_AsksAgainOnlyOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var requests atomic.Int32
+		host := &mockHost{
+			getLeaderIDFn: func(uint64) (uint64, bool, error) { return 1, true, nil },
+			requestLeaderTransferFn: func(context.Context, uint64, uint64) error {
+				if requests.Add(1) > 1 {
+					return quicraft.ErrSystemBusy
+				}
+				return nil
+			},
+		}
+		svc := &AdminService{host: host, leaderTransferTimeout: time.Minute}
+
+		err := svc.TransferLeadership(context.Background(), 1, 2)
+		var lte *LeaderTransferTimeoutError
+		if !errors.As(err, &lte) {
+			t.Fatalf("got %T (%v), want *LeaderTransferTimeoutError", err, err)
+		}
+		if got := requests.Load(); got != 2 {
+			t.Fatalf("RequestLeaderTransfer called %d times, want 2", got)
+		}
+	})
 }
 
 func TestAdminService_TransferLeadership_ToCurrentLeader(t *testing.T) {
@@ -262,6 +323,7 @@ func TestAwaitLeaderTransfer_SettlesOnFirstPoll(t *testing.T) {
 	err := awaitLeaderTransfer(context.Background(),
 		func() (uint64, bool, error) { return 2, true, nil },
 		func(id uint64) bool { return id == 2 },
+		nil,
 		timeoutErr)
 	if err != nil {
 		t.Fatalf("awaitLeaderTransfer: %v", err)
@@ -273,6 +335,7 @@ func TestAwaitLeaderTransfer_ReturnsTheGivenTimeoutError(t *testing.T) {
 	err := awaitLeaderTransfer(context.Background(),
 		func() (uint64, bool, error) { return 1, true, nil },
 		func(id uint64) bool { return id != 1 },
+		nil,
 		timeoutErr)
 	if err != timeoutErr {
 		t.Fatalf("got %v, want the timeout error it was given", err)
@@ -285,6 +348,7 @@ func TestAwaitLeaderTransfer_ContextCanceled(t *testing.T) {
 	err := awaitLeaderTransfer(ctx,
 		func() (uint64, bool, error) { return 0, false, errors.New("no leader") },
 		func(uint64) bool { return true },
+		nil,
 		&LeaderTransferTimeoutError{Timeout: time.Hour})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want context.Canceled", err)
