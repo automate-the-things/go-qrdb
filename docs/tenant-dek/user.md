@@ -80,8 +80,8 @@ is refused (409 / `FAILED_PRECONDITION`) from then on.
   go-xkms-registered hardware/cloud-KMS provider; without either, encrypt
   and rotate are refused. See
   [key-wrapping/user.md](../key-wrapping/user.md). The desktop app's embedded
-  server needs no setup: the first rotate creates the tenant's 32-byte key
-  file (mode 0600) in `dek-keys` under the data directory. It never replaces
+  server needs no setup: the first rotate of the default keyring creates the
+  tenant's 32-byte key file (mode 0600) in `dek-keys` under the data directory. It never replaces
   an existing file, refuses one of the wrong size or one that others may
   access, and creates none when the file is gone while the tenant holds keys.
   Back the file up: without it the keyring cannot be opened.

@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -662,32 +663,39 @@ type embeddedDEKService struct {
 	mu sync.Mutex
 }
 
-// Rotate adds a key version, creating the tenant's key file when this is the
-// first key of a tenant that has none. An existing file is never replaced:
-// one of the wrong size or mode is refused with *DEKKeyFileInvalidError. A
-// file missing while the tenant already holds keys is refused with
-// *DEKKeyFileMissingError, since a new one could not unwrap them.
-func (s *embeddedDEKService) Rotate(ctx context.Context, tenantID string) (*dek.Status, error) {
+// Rotate adds a version to the named key keyName, or to the default keyring
+// when keyName is empty. It creates the tenant's key file when this is the
+// first key of a tenant that has none; a named key is never that, since only
+// CreateKey makes one. An existing file is never replaced: one of the wrong
+// size or mode is refused with *DEKKeyFileInvalidError. A file missing while
+// the tenant already holds keys is refused with *DEKKeyFileMissingError,
+// since a new one could not unwrap them.
+func (s *embeddedDEKService) Rotate(ctx context.Context, tenantID, keyName string) (*dek.Status, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Status resolves the caller's own tenant and refuses any other, and a
-	// sealed one, before anything is written.
-	st, err := s.Status(ctx, tenantID)
+	// sealed one, before anything is written. It is asked for the default
+	// keyring: a named key's status does not say what else the tenant holds.
+	st, err := s.Status(ctx, tenantID, "")
 	if err != nil {
 		return nil, err
 	}
 	hasKeys := len(st.Versions) > 0
-	if !hasKeys {
+	if keyName != "" || !hasKeys {
 		named, err := s.ListKeys(ctx, tenantID)
 		if err != nil {
 			return nil, err
 		}
-		hasKeys = len(named) > 0
+		if keyName != "" && !slices.ContainsFunc(named, func(k dek.KeyInfo) bool { return k.Name == keyName }) {
+			// The service refuses the unknown name; no key file is made for it.
+			return s.DEKServicer.Rotate(ctx, tenantID, keyName)
+		}
+		hasKeys = hasKeys || len(named) > 0
 	}
 	if err := ensureEmbeddedDEKKeyFile(s.dataDir, s.keyDir, st.TenantID, hasKeys); err != nil {
 		return nil, err
 	}
-	return s.DEKServicer.Rotate(ctx, tenantID)
+	return s.DEKServicer.Rotate(ctx, tenantID, keyName)
 }
 
 // ensureEmbeddedDEKKeyFile checks the key file name in keyDir (relative to

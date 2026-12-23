@@ -317,6 +317,89 @@ func TestEmbeddedServerBinding_DEKRotateOtherTenantCreatesNothing(t *testing.T) 
 	}
 }
 
+// rotateNamedDEK rotates the desktop tenant's named key through the client.
+func rotateNamedDEK(t *testing.T, b *TenantBinding, keyName string) (*transport.TenantDEKStatusResponse, error) {
+	t.Helper()
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cl.DEK().TenantDEKRotate(context.Background(), &transport.TenantDEKRequest{KeyName: keyName})
+}
+
+// Rotating a named key adds a version to that key alone and keeps the key
+// file byte for byte; once the file is lost, it is refused and not replaced.
+func TestEmbeddedServerBinding_DEKRotateNamedKey(t *testing.T) {
+	dataDir := t.TempDir()
+	b, esb := startStoppableEmbeddedForDEK(t, &EmbeddedConfig{StorageBackend: "memory", DataDir: dataDir})
+	if _, err := b.DEKRotate(""); err != nil {
+		t.Fatalf("DEKRotate: %v", err)
+	}
+	if _, err := esb.svcNode.DEK.CreateKey(context.Background(), "", "orders"); err != nil {
+		t.Fatalf("CreateKey: %v", err)
+	}
+	want, err := os.ReadFile(systemKeyFile(dataDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := rotateNamedDEK(t, b, "orders")
+	if err != nil {
+		t.Fatalf("rotate the named key: %v", err)
+	}
+	if st.KeyName != "orders" || st.CurrentVersion != 2 || len(st.Versions) != 2 {
+		t.Fatalf("after rotate: key %q, current %d, %d versions; want orders, 2, 2", st.KeyName, st.CurrentVersion, len(st.Versions))
+	}
+	def, err := b.DEKStatus("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.CurrentVersion != 1 {
+		t.Fatalf("default keyring at version %d, want 1", def.CurrentVersion)
+	}
+	got, err := os.ReadFile(systemKeyFile(dataDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("rotating a named key changed the key file")
+	}
+	assertOnlyKeyFile(t, dataDir)
+
+	if err := os.Remove(systemKeyFile(dataDir)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = rotateNamedDEK(t, b, "orders")
+	var missing *DEKKeyFileMissingError
+	if !errors.As(err, &missing) {
+		t.Fatalf("rotate with the key file lost: err = %v, want *DEKKeyFileMissingError", err)
+	}
+	if _, err := os.Stat(systemKeyFile(dataDir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("key file after the refusal: %v, want not exist", err)
+	}
+}
+
+// Rotating a name the tenant does not hold is refused by the service and
+// creates no key file.
+func TestEmbeddedServerBinding_DEKRotateUnknownNameCreatesNothing(t *testing.T) {
+	dataDir := t.TempDir()
+	b := startEmbeddedForDEK(t, &EmbeddedConfig{StorageBackend: "memory", DataDir: dataDir})
+	_, err := rotateNamedDEK(t, b, "orders")
+	var unknown *dek.UnknownKeyError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("err = %v, want *dek.UnknownKeyError", err)
+	}
+	if unknown.KeyName != "orders" {
+		t.Fatalf("refusal names key %q, want orders", unknown.KeyName)
+	}
+	entries, err := os.ReadDir(filepath.Join(dataDir, defaultEmbeddedDEKKeyDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("a refused rotate left %v in the key directory", entries)
+	}
+}
+
 // The key file is never created outside the key directory, through a
 // tenant's name or a link, and a key directory that is gone is an error.
 func TestEnsureEmbeddedDEKKeyFile_Refusals(t *testing.T) {
