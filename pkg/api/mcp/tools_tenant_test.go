@@ -1029,6 +1029,32 @@ func TestPlacementPolicyTools_NoService(t *testing.T) {
 	}
 }
 
+// TestHandleTenantCreate_PlacementPolicyType: a placement policy sent as a
+// JSON object, a number or an empty string is refused before the tenant is
+// onboarded -- never read as an omitted policy, which would create the
+// tenant unrestricted. A string argument of the wrong type is refused alike.
+func TestHandleTenantCreate_PlacementPolicyType(t *testing.T) {
+	ctx := context.Background()
+	for name, args := range map[string]map[string]any{
+		"policy object": {"placement_policy": map[string]any{"tenant": "acme", "epoch": 1}},
+		"policy number": {"placement_policy": 7},
+		"policy empty":  {"placement_policy": ""},
+		"admin object":  {"admin_csr_pem": map[string]any{"pem": "x"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onboarding := &fakeTenantOnboarding{tenants: newMockTenantService()}
+			args["id"], args["name"] = "acme", "Acme"
+			res, err := handleTenantCreate(onboarding)(ctx, buildCallToolRequest(t, "qrdb_tenant_create", args))
+			if err != nil || res == nil || !res.IsError {
+				t.Fatalf("got %v, %v; want an error result", res, err)
+			}
+			if onboarding.gotReq != nil {
+				t.Fatalf("the tenant was onboarded with %+v", onboarding.gotReq)
+			}
+		})
+	}
+}
+
 func TestHandleTenantSetPlacementPolicy(t *testing.T) {
 	ctx := context.Background()
 	call := func(svc placementpolicy.Servicer, args map[string]any) (string, bool, error) {
