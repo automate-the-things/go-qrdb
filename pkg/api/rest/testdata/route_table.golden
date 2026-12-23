@@ -261,6 +261,8 @@ POST /v1/databases/{name}/unseal
 POST /v1/dek/decrypt
 POST /v1/dek/encrypt
 POST /v1/dek/keys/create
+POST /v1/dek/keys/destroy
+POST /v1/dek/keys/disable
 POST /v1/dek/retire
 POST /v1/dek/rewrap
 POST /v1/dek/rotate
