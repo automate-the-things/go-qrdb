@@ -92,6 +92,7 @@ func TestPebbleStateMachine_IndexCreate_NameRangesRefusesAReplacement(t *testing
 			"key order record": {KeyOrder: true, KeyOrderRecord: true, Catalog: true},
 			"numeric":          {Numeric: true, Catalog: true},
 			"rescope":          {KeyPrefix: "u/", Rescope: true, Catalog: true},
+			"unique strict":    {KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true, Catalog: true},
 		} {
 			t.Run(name+" "+label, func(t *testing.T) {
 				s := NewPebbleStateMachine(nil)
@@ -122,8 +123,14 @@ func TestPebbleStateMachine_IndexCreate_NameRangesRefusesAReplacement(t *testing
 
 				apply(kv.EncodePut([]byte("u/1"), []byte(`{"n":"x"}`)))
 				apply(kv.EncodePut([]byte("u/2"), []byte(`{"n":"b:y"}`)))
-				apply(protocol.EncodeIndexCreateOpts("a", "n", protocol.IndexCreateOptions{}))
-				apply(protocol.EncodeIndexCreateOpts("a:b", "n", protocol.IndexCreateOptions{}))
+				// The strict create rebuilds an ordered unique index no strict
+				// create built; the others a raw-encoded text index.
+				held := protocol.IndexCreateOptions{}
+				if opts.UniqueStrict {
+					held = protocol.IndexCreateOptions{Unique: true, KeyOrder: true, KeyOrderRecord: true, Catalog: true}
+				}
+				apply(protocol.EncodeIndexCreateOpts("a", "n", held))
+				apply(protocol.EncodeIndexCreateOpts("a:b", "n", held))
 				// The create of "a:b" cleared the entry of "a" for "b:y".
 				apply(kv.EncodePut([]byte("u/2"), []byte(`{"n":"b:y"}`)))
 				whole("before the rebuild")

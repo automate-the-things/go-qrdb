@@ -347,7 +347,8 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   enabled for the group. Indexes that already share a range keep it, and a
   re-create of one that changes nothing stays a no-op. A re-create that would
   rebuild one — at the ordered encoding, another value type or another key
-  scope — first clears its range, and would delete the other index's entries
+  scope, or as the first `UniqueStrict` create of a unique index — first
+  clears its range, and would delete the other index's entries
   with it, so under the same flag it is refused as a conflict naming that
   index, before anything is cleared (`index.NameRangeReplaceMessage`). A
   create without the flag applies as the release before applies it, so
