@@ -107,7 +107,7 @@ require (
 	github.com/jeremyhahn/go-enclave v0.13.1-alpha // indirect
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha // indirect
 	// go-quicraft: the newest tag, in lockstep with the root module (owner ruling 1978, #2299).
-	github.com/jeremyhahn/go-quicraft v1.0.3-alpha // indirect
+	github.com/jeremyhahn/go-quicraft v1.0.15-alpha // indirect
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha // indirect
 	github.com/jeroenrinzema/psql-wire v0.20.0 // indirect
 	github.com/jmespath/go-jmespath v0.4.0 // indirect
