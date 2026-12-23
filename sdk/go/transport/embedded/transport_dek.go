@@ -144,6 +144,46 @@ func (t *Transport) TenantDEKRewrap(ctx context.Context, req *transport.TenantDE
 	return dekwire.Rewrap(rw), nil
 }
 
+// TenantDEKCreateKey creates a named key at version 1 beside the tenant's
+// default keyring. The result names the key; it carries no key material.
+func (t *Transport) TenantDEKCreateKey(ctx context.Context, req *transport.TenantDEKKeyRequest) (*transport.TenantDEKKey, error) {
+	ctx, err := t.admit(ctx, "TenantDEKCreateKey")
+	if err != nil {
+		return nil, err
+	}
+	if err := t.authorize(ctx, "TenantDEKCreateKey"); err != nil {
+		return nil, err
+	}
+	if err := t.dekReady("TenantDEKCreateKey", req == nil); err != nil {
+		return nil, err
+	}
+	st, err := t.dekSvc.CreateKey(ctx, req.TenantID, req.KeyName)
+	if err != nil {
+		return nil, err
+	}
+	key := dekwire.Key(dekwire.KeyInfoOf(st))
+	return &key, nil
+}
+
+// TenantDEKListKeys lists the tenant's named keys, sorted by name.
+func (t *Transport) TenantDEKListKeys(ctx context.Context, req *transport.TenantDEKRequest) (*transport.TenantDEKListKeysResponse, error) {
+	ctx, err := t.admit(ctx, "TenantDEKListKeys")
+	if err != nil {
+		return nil, err
+	}
+	if err := t.authorize(ctx, "TenantDEKListKeys"); err != nil {
+		return nil, err
+	}
+	if err := t.dekReady("TenantDEKListKeys", req == nil); err != nil {
+		return nil, err
+	}
+	keys, err := t.dekSvc.ListKeys(ctx, req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	return dekwire.ListKeys(keys), nil
+}
+
 // dekReady checks the transport is open, the service is wired and the
 // request is non-nil.
 func (t *Transport) dekReady(method string, nilRequest bool) error {

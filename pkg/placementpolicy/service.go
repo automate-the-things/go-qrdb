@@ -1,0 +1,224 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package placementpolicy
+
+import (
+	"context"
+	"crypto"
+	"errors"
+	"strconv"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
+)
+
+// MinNodes is the fewest admitted nodes a policy may leave a tenant: one
+// group needs at least one replica. The replica count itself stays the
+// system owner's quota, cut to the number of admitted nodes.
+const MinNodes = 1
+
+// AnchorSource returns the signer anchors a tenant's policies verify
+// against: its barrier's, with the time to verify at.
+type AnchorSource func(ctx context.Context, tenant string) (barrierinit.Anchors, error)
+
+// MemberSource returns the member identities of the cluster's nodes.
+type MemberSource func(ctx context.Context) ([]string, error)
+
+// Servicer is the placement policy service every transport serves
+// SetTenantPlacementPolicy and GetTenantPlacementPolicy from. *Service
+// satisfies it.
+type Servicer interface {
+	Set(ctx context.Context, p Policy) error
+	Get(ctx context.Context, tenant string) (Policy, bool, error)
+}
+
+var _ Servicer = (*Service)(nil)
+
+// TooFewNodesError is returned when a policy admits fewer of the cluster's
+// nodes than one group needs.
+type TooFewNodesError struct {
+	Tenant string
+	Epoch  uint64
+	// Admitted is the number of the cluster's nodes the policy admits.
+	Admitted int
+	// Needed is the fewest one group needs.
+	Needed int
+}
+
+func (e *TooFewNodesError) Error() string {
+	return "placementpolicy: policy for tenant " + e.Tenant + " epoch " + strconv.FormatUint(e.Epoch, 10) +
+		" admits " + strconv.Itoa(e.Admitted) + " of the cluster's nodes; a group needs " + strconv.Itoa(e.Needed)
+}
+
+// TenantMismatchError is returned when a policy submitted with a tenant's
+// create names another tenant.
+type TenantMismatchError struct {
+	Tenant string
+	Policy string
+}
+
+func (e *TenantMismatchError) Error() string {
+	return "placementpolicy: policy names tenant " + e.Policy + ", not " + e.Tenant
+}
+
+// Service is what every transport sets and reads a tenant's policy through:
+// a Book, the tenant's signer anchors, the cluster's allowed algorithms and
+// its members.
+type Service struct {
+	book       *Book
+	anchors    AnchorSource
+	algorithms []Algorithm
+	members    MemberSource
+	now        func() time.Time
+}
+
+// NewService returns a Service over book. A nil members admits every node a
+// policy names: the count is then not checked. now is the time a policy
+// submitted with its tenant's create is verified at; nil is the real clock.
+func NewService(book *Book, anchors AnchorSource, algorithms []Algorithm, members MemberSource, now func() time.Time) *Service {
+	if now == nil {
+		now = time.Now
+	}
+	return &Service{book: book, anchors: anchors, algorithms: algorithms, members: members, now: now}
+}
+
+// Set records p as its tenant's policy: epoch 1 when the tenant has none, or
+// the epoch after the current one. A policy for an epoch already recorded,
+// the first among them, is an *EpochConflictError; one the tenant's signer did
+// not sign a *PolicyError; one that admits too few nodes a
+// *TooFewNodesError. Nothing is written for a refused policy.
+func (s *Service) Set(ctx context.Context, p Policy) error {
+	if err := s.book.checkActive(); err != nil {
+		return err
+	}
+	a, err := s.anchors(ctx, p.Tenant)
+	if err != nil {
+		return err
+	}
+	t := Trust{Anchors: a, Algorithms: s.algorithms}
+	if err := s.admissible(ctx, p, t); err != nil {
+		return err
+	}
+	if p.Epoch != 1 {
+		return s.book.Advance(ctx, p, t)
+	}
+	return s.claim(ctx, p, t)
+}
+
+// Get returns tenant's current policy, and false when it has none. The
+// stored policy is verified against the tenant's anchors: one that does not
+// verify is a *CorruptRecordError, never returned as the tenant's policy.
+func (s *Service) Get(ctx context.Context, tenant string) (Policy, bool, error) {
+	a, err := s.anchors(ctx, tenant)
+	if err != nil {
+		return Policy{}, false, err
+	}
+	return s.book.Current(ctx, tenant, Trust{Anchors: a, Algorithms: s.algorithms})
+}
+
+// Created is a policy CheckCreate admitted, for Claim once its tenant is
+// created.
+type Created struct {
+	policy Policy
+	trust  Trust
+}
+
+// CheckCreate checks raw, the policy submitted with tenant's create, before
+// anything is created: it must be tenant's epoch 1, signed by admin, the
+// first admin's key, and admit enough nodes.
+func (s *Service) CheckCreate(ctx context.Context, tenant string, raw []byte, admin crypto.PublicKey) (*Created, error) {
+	if err := s.book.checkActive(); err != nil {
+		return nil, err
+	}
+	p, err := Parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	if p.Tenant != tenant {
+		return nil, &TenantMismatchError{Tenant: tenant, Policy: p.Tenant}
+	}
+	if p.Epoch != 1 {
+		return nil, &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch}
+	}
+	tp, err := user.PublicKeySPKIThumbprint(admin)
+	if err != nil {
+		return nil, p.refuse(barrierinit.ReasonMalformedKey, err)
+	}
+	t := Trust{Anchors: barrierinit.Anchors{FirstAdmin: tp, At: s.now()}, Algorithms: s.algorithms}
+	if err := s.admissible(ctx, p, t); err != nil {
+		return nil, err
+	}
+	return &Created{policy: p, trust: t}, nil
+}
+
+// Claim records the policy CheckCreate admitted, once its tenant exists.
+func (s *Service) Claim(ctx context.Context, c *Created) error {
+	return s.claim(ctx, c.policy, c.trust)
+}
+
+// CheckCreatePolicy is CheckCreate for a caller that keeps no policy type:
+// it returns the claim to run once the tenant is created.
+func (s *Service) CheckCreatePolicy(ctx context.Context, tenant string, raw []byte, admin crypto.PublicKey) (func(context.Context) error, error) {
+	c, err := s.CheckCreate(ctx, tenant, raw, admin)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error { return s.Claim(ctx, c) }, nil
+}
+
+// claim records p at epoch 1, reporting a tenant that already has a policy
+// as the epoch conflict it is.
+func (s *Service) claim(ctx context.Context, p Policy, t Trust) error {
+	err := s.book.Claim(ctx, p, t)
+	if _, ok := errors.AsType[*PolicyExistsError](err); !ok {
+		return err
+	}
+	current, _, cerr := s.book.Current(ctx, p.Tenant, t)
+	if cerr != nil {
+		return cerr
+	}
+	return &EpochConflictError{Tenant: p.Tenant, Epoch: p.Epoch, Current: current.Epoch}
+}
+
+// admissible verifies p against t and counts the cluster's nodes it admits.
+// A selector is evaluated against attested attributes, which the evaluator
+// reads; only a named set is counted here.
+func (s *Service) admissible(ctx context.Context, p Policy, t Trust) error {
+	if err := Verify(p, t); err != nil {
+		return err
+	}
+	if s.members == nil || len(p.Nodes) == 0 {
+		return nil
+	}
+	members, err := s.members(ctx)
+	if err != nil {
+		return err
+	}
+	known := make(map[string]struct{}, len(members))
+	for _, m := range members {
+		known[m] = struct{}{}
+	}
+	admitted := 0
+	for _, n := range p.Nodes {
+		if _, ok := known[n]; ok {
+			admitted++
+		}
+	}
+	if admitted < MinNodes {
+		return &TooFewNodesError{Tenant: p.Tenant, Epoch: p.Epoch, Admitted: admitted, Needed: MinNodes}
+	}
+	return nil
+}

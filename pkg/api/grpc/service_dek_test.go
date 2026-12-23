@@ -22,11 +22,15 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -169,3 +173,146 @@ func TestServiceErrorCodeClassifiesKeyringErrors(t *testing.T) {
 }
 
 func second[T any](_ T, err error) error { return err }
+
+// assertNoKeyBytesField fails when m's message, or a message it nests, has a
+// bytes field: a named-key response carries names and metadata only, so it
+// has no field that could carry a key.
+func assertNoKeyBytesField(t *testing.T, m proto.Message) {
+	t.Helper()
+	var walk func(md protoreflect.MessageDescriptor)
+	walk = func(md protoreflect.MessageDescriptor) {
+		fields := md.Fields()
+		for i := 0; i < fields.Len(); i++ {
+			f := fields.Get(i)
+			switch f.Kind() {
+			case protoreflect.BytesKind:
+				t.Errorf("%s.%s is a bytes field: a named-key response must not be able to carry key material", md.FullName(), f.Name())
+			case protoreflect.MessageKind:
+				walk(f.Message())
+			}
+		}
+	}
+	walk(m.ProtoReflect().Descriptor())
+}
+
+func TestTenantDEKCreateKeyAndListKeys(t *testing.T) {
+	s := newDEKServiceServer(t)
+	acme := tenant.WithTenantID(context.Background(), "acme")
+	globex := tenant.WithTenantID(context.Background(), "globex")
+
+	key, err := s.TenantDEKCreateKey(acme, &pb.TenantDEKKeyRequest{KeyName: "payments"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key.GetName() != "payments" || key.GetTenantId() != "acme" || key.GetCurrentVersion() != 1 ||
+		key.GetCreatedAtUnix() == 0 || key.GetProviderId() != keywrap.SoftwareProviderID || key.GetKeyRef() == "" ||
+		key.GetDisabledAtUnix() != 0 || key.GetDestroyedAtUnix() != 0 {
+		t.Fatalf("TenantDEKCreateKey = %v, want acme/payments at version 1 under the software KEK", key)
+	}
+	if _, err := s.TenantDEKCreateKey(acme, &pb.TenantDEKKeyRequest{TenantId: "acme", KeyName: "audit"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.TenantDEKCreateKey(globex, &pb.TenantDEKKeyRequest{KeyName: "payments"}); err != nil {
+		t.Fatalf("one name in two tenants: %v", err)
+	}
+
+	list, err := s.TenantDEKListKeys(acme, &pb.TenantDEKRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ks := list.GetKeys(); len(ks) != 2 || ks[0].GetName() != "audit" || ks[1].GetName() != "payments" ||
+		ks[0].GetTenantId() != "acme" || ks[1].GetTenantId() != "acme" {
+		t.Fatalf("acme TenantDEKListKeys = %v, want acme's [audit payments]", ks)
+	}
+	list, err = s.TenantDEKListKeys(globex, &pb.TenantDEKRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ks := list.GetKeys(); len(ks) != 1 || ks[0].GetName() != "payments" || ks[0].GetTenantId() != "globex" {
+		t.Fatalf("globex TenantDEKListKeys = %v, want globex's [payments]", ks)
+	}
+	// A tenant with no named key lists none, not the default keyring.
+	if _, err := s.TenantDEKEncrypt(tenant.WithTenantID(context.Background(), "initech"), &pb.TenantDEKEncryptRequest{Plaintext: []byte("x")}); err != nil {
+		t.Fatal(err)
+	}
+	list, err = s.TenantDEKListKeys(tenant.WithTenantID(context.Background(), "initech"), &pb.TenantDEKRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.GetKeys()) != 0 {
+		t.Fatalf("TenantDEKListKeys with only the default keyring = %v, want none", list.GetKeys())
+	}
+
+	assertNoKeyBytesField(t, key)
+	assertNoKeyBytesField(t, list)
+
+	// Each RPC carries its own permission: dek:create is management (Admin
+	// only), dek:list is read (Admin and Operator, like dek:status).
+	for method, want := range map[string]permission.Permission{
+		pb.QRDBService_TenantDEKCreateKey_FullMethodName: permission.DEKCreate,
+		pb.QRDBService_TenantDEKListKeys_FullMethodName:  permission.DEKList,
+	} {
+		if got, ok := middleware.LookupGRPCFromDescriptor(method); !ok || got != want {
+			t.Errorf("%s permission = %q (found %v), want %q", method, got, ok, want)
+		}
+	}
+	if permission.HasRoleGrant(permission.RoleOperator, permission.DEKCreate) {
+		t.Error("Operator holds dek:create: creating a named key is a management verb, Admin only")
+	}
+	if !permission.HasRoleGrant(permission.RoleAdmin, permission.DEKCreate) ||
+		!permission.HasRoleGrant(permission.RoleAdmin, permission.DEKList) ||
+		!permission.HasRoleGrant(permission.RoleOperator, permission.DEKList) {
+		t.Error("Admin must hold dek:create and dek:list, Operator dek:list")
+	}
+}
+
+// dekProviderOnly hides every method of the wrapped value but dek.Provider's:
+// a composer's DEK device without named keys.
+type dekProviderOnly struct{ dek.Provider }
+
+func TestTenantDEKCreateKey_ErrorClasses(t *testing.T) {
+	s := newDEKServiceServer(t)
+	acme := tenant.WithTenantID(context.Background(), "acme")
+	if _, err := s.TenantDEKCreateKey(acme, &pb.TenantDEKKeyRequest{KeyName: "payments"}); err != nil {
+		t.Fatal(err)
+	}
+
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainSvc, err := service.NewDEKService(dekProviderOnly{keyring})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := &qrdbServiceServer{dekSvc: plainSvc}
+	unconfigured := &qrdbServiceServer{}
+
+	cases := map[string]struct {
+		err  error
+		want codes.Code
+	}{
+		"taken name":          {second(s.TenantDEKCreateKey(acme, &pb.TenantDEKKeyRequest{KeyName: "payments"})), codes.AlreadyExists},
+		"empty name":          {second(s.TenantDEKCreateKey(acme, &pb.TenantDEKKeyRequest{})), codes.InvalidArgument},
+		"invalid name":        {second(s.TenantDEKCreateKey(acme, &pb.TenantDEKKeyRequest{KeyName: "../x"})), codes.InvalidArgument},
+		"cross tenant create": {second(s.TenantDEKCreateKey(acme, &pb.TenantDEKKeyRequest{TenantId: "globex", KeyName: "x"})), codes.PermissionDenied},
+		"cross tenant list":   {second(s.TenantDEKListKeys(acme, &pb.TenantDEKRequest{TenantId: "globex"})), codes.PermissionDenied},
+		"unsupported create":  {second(plain.TenantDEKCreateKey(acme, &pb.TenantDEKKeyRequest{KeyName: "x"})), codes.Unimplemented},
+		"unsupported list":    {second(plain.TenantDEKListKeys(acme, &pb.TenantDEKRequest{})), codes.Unimplemented},
+		"unconfigured create": {second(unconfigured.TenantDEKCreateKey(acme, &pb.TenantDEKKeyRequest{KeyName: "x"})), codes.Unimplemented},
+		"unconfigured list":   {second(unconfigured.TenantDEKListKeys(acme, &pb.TenantDEKRequest{})), codes.Unimplemented},
+	}
+	for name, c := range cases {
+		if got := status.Code(c.err); got != c.want {
+			t.Errorf("%s: code %v (%v), want %v", name, got, c.err, c.want)
+		}
+	}
+	// The refused cross-tenant create made nothing in globex.
+	list, err := s.TenantDEKListKeys(tenant.WithTenantID(context.Background(), "globex"), &pb.TenantDEKRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.GetKeys()) != 0 {
+		t.Fatalf("a refused cross-tenant create left keys in globex: %v", list.GetKeys())
+	}
+}

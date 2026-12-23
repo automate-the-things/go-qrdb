@@ -71,6 +71,11 @@ const (
 	// registration mode.
 	PermissionTenantsSetRegistrationCross = permission.TenantsSetRegistrationCross
 
+	// PermissionTenantsSetEnrollmentCross
+	// ("tenants:set_enrollment:cross") sets another tenant's
+	// enrollment.ek_required.
+	PermissionTenantsSetEnrollmentCross = permission.TenantsSetEnrollmentCross
+
 	// PermissionTenantsApprove ("tenants:approve") approves a pending tenant
 	// registration.
 	PermissionTenantsApprove = permission.TenantsApprove

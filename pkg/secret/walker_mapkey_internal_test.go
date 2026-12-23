@@ -211,6 +211,40 @@ func TestCompareMapEntries_SameNameDistinctKeyTypesIgnoreValues(t *testing.T) {
 	}
 }
 
+// TestCompareMapKeys_SameNameDistinctShapesByShape pins that two distinct
+// same-named types of different shapes are ordered by their shape (field A
+// before field B), never by the address of their type descriptors.
+func TestCompareMapKeys_SameNameDistinctShapesByShape(t *testing.T) {
+	b := ifaceValue(func() any { type local struct{ B int }; return local{0} }())
+	a := ifaceValue(func() any { type local struct{ A int }; return local{9} }())
+	if got := compareMapKeys(a, b); got != -1 {
+		t.Fatalf("compareMapKeys(A, B) = %d, want -1", got)
+	}
+	short := ifaceValue(func() any { type local [1]int; return local{9} }())
+	long := ifaceValue(func() any { type local [2]int; return local{0, 0} }())
+	if got := compareMapKeys(long, short); got != 1 {
+		t.Fatalf("compareMapKeys([2]int, [1]int) = %d, want 1", got)
+	}
+}
+
+// TestCompareMapKeys_SameNameSameShapeByContent pins that keys of two distinct
+// same-named types of one shape are ordered by their contents whichever type
+// holds which content, and by type identity only when the contents are equal.
+func TestCompareMapKeys_SameNameSameShapeByContent(t *testing.T) {
+	mkA := func(s string) reflect.Value { type key string; return ifaceValue(key(s)) }
+	mkB := func(s string) reflect.Value { type key string; return ifaceValue(key(s)) }
+	if got := compareMapKeys(mkA("a"), mkB("b")); got != -1 {
+		t.Fatalf("compareMapKeys(A(a), B(b)) = %d, want -1", got)
+	}
+	if got := compareMapKeys(mkB("a"), mkA("b")); got != -1 {
+		t.Fatalf("compareMapKeys(B(a), A(b)) = %d, want -1", got)
+	}
+	ab := compareMapKeys(mkA("x"), mkB("x"))
+	if ab == 0 || compareMapKeys(mkB("x"), mkA("x")) != -ab {
+		t.Fatalf("equal contents of distinct types: order %d, want nonzero and antisymmetric", ab)
+	}
+}
+
 type tiedHolder struct{ S string }
 
 // TestCompareMapEntries_TiedKeysIgnoreWhatResolutionChanges pins that entries

@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/internal/migratefault"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -56,8 +57,16 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 	// set, Services returns ErrTenantMigrationInProgress instead of wrapping a new
 	// host with the stale source barrier. Cleared explicitly before the final
 	// Attach (once the keyed barrier is installed) and via defer on any error path.
-	r.migrating.Store(tenantID, struct{}{})
-	defer r.migrating.Delete(tenantID)
+	//
+	// The claim is exclusive: a second MigrateEncryption of the same tenant
+	// is refused while the first runs, so the journal check below and the
+	// mint that follows it cannot interleave with another run's. The token
+	// is this run's own, so its release never clears a later run's claim.
+	claim := new(byte)
+	if _, running := r.migrating.LoadOrStore(tenantID, claim); running {
+		return &TenantHostError{TenantID: tenantID, Op: "migrate", Err: seal.ErrMigrationInProgress}
+	}
+	defer r.migrating.CompareAndDelete(tenantID, claim)
 	// The tenant's dedicated raft shards -- its home group -- run beside the
 	// Host under the same barrier: hold them stopped until the keyed barrier is
 	// installed. keyedSealed is set once a Shamir target installs a SEALED keyed
@@ -84,6 +93,17 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 		return &TenantHostError{TenantID: tenantID, Op: "migrate-barrier-lookup", Err: ErrTenantHostUnavailable}
 	}
 
+	// A journal that is not terminal belongs to a migration that has not
+	// finished: one past its commit whose store swap failed keeps its
+	// staging root key, the only key some swapped stores are under, until
+	// the journal's recovery adopts it. Refuse here, before the home hold
+	// and before either mint path below clears the staging path.
+	if existing, lerr := source.LoadMigrationJournal(ctx); lerr != nil {
+		return &TenantHostError{TenantID: tenantID, Op: "migrate-journal", Err: lerr}
+	} else if existing != nil && !existing.Terminal() {
+		return &TenantHostError{TenantID: tenantID, Op: "migrate-journal", Err: seal.ErrMigrationInProgress}
+	}
+
 	dataRoot, err := r.tenants.dataRootOf(ctx, tenantID)
 	if err != nil {
 		return &TenantHostError{TenantID: tenantID, Op: "migrate-data-root", Err: err}
@@ -98,6 +118,48 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 	hostRoot := filepath.Join(dataRoot, "databases")
 	walDir := filepath.Join(hostRoot, "wal")
 	smDir := filepath.Join(hostRoot, "nodehost", "snapshots", fmt.Sprintf("shard-%d", shard.ShardKV))
+
+	var j *seal.MigrationJournal
+	adopted := false
+	// installed is set once the keyed barrier replaces the source in the
+	// registry: until then the source barrier is still registered, and a
+	// released hold would let a home open through it over swapped files.
+	installed := false
+	// Quiesce the standalone home before the target is minted -- a Shamir
+	// mint distributes the new key's shares to the Security Officers, which
+	// must not happen for a migration the home then refuses. Drain the home
+	// store's admitted operations (the migrating guard above refuses new
+	// ones until the keyed barrier is installed), then close the home,
+	// flushing it under the tenant's key, and keep it closed -- an unseal of
+	// the source below would otherwise reopen it -- until the keyed barrier
+	// is installed. The home's store directory is read under the hold, so no
+	// open can create the home after it is read: a standalone tenant's home
+	// (lifecycle.LocalTenantHomes) is a Pebble store of its own, every file
+	// encrypted under the tenant's barrier, and is re-encrypted and swapped
+	// with the Host's stores (a raft tenant's home group is one of its
+	// shards, and has none). A home the migration cannot re-encrypt (memory,
+	// objstore) is refused by the hold, before anything is minted or
+	// swapped.
+	if derr := r.drainHomeOps(ctx, tenantID); derr != nil {
+		return derr
+	}
+	homeDir, releaseHome, herr := r.holdLocalHome(tenantID)
+	if herr != nil {
+		return &TenantHostError{TenantID: tenantID, Op: "migrate-quiesce-home", Err: herr}
+	}
+	// The hold is released on return, except after a failure past the point
+	// of no return before the keyed barrier is installed in the registry:
+	// the home's files may already be swapped for copies under a key the
+	// registered barrier does not hold, so the home stays closed until the
+	// journal's recovery completes the migration.
+	defer func() {
+		if j != nil && j.Committed() && !installed {
+			r.retainHomeRelease(tenantID, source, releaseHome)
+			return
+		}
+		releaseHome()
+	}()
+	hasHome := homeDir != ""
 
 	// Mint the keyed target over the tenant barrier's exact backend + config.
 	var target *seal.StorageBarrier
@@ -119,13 +181,22 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 			return &TenantHostError{TenantID: tenantID, Op: "migrate-mint", Err: err}
 		}
 	}
-	// Always remove the staging keyed root-key blob + zero its key enclave on
-	// return (success: redundant after adopt; failure: rollback). Mint is itself
-	// idempotent against a leftover blob; this keeps the backend clean.
-	defer func() { _ = target.DeleteRootKey(ctx) }()
+	// Remove the staging keyed root-key blob + zero its key enclave on return
+	// (success: redundant after adopt; failure: rollback). Mint is itself
+	// idempotent against a leftover blob; this keeps the backend clean. A
+	// failure past the point of no return (a committed journal) before the
+	// root key is adopted keeps the blob: the journal's recovery rolls the
+	// migration forward with it, and some stores are already re-encrypted
+	// under it.
+	defer func() {
+		if j != nil && j.Committed() && !adopted {
+			return
+		}
+		_ = target.DeleteRootKey(ctx)
+	}()
 	defer func() { _ = target.Close() }()
 
-	j, err := source.BeginMigration(ctx, opts)
+	j, err = source.BeginMigration(ctx, opts)
 	if err != nil {
 		return err
 	}
@@ -135,14 +206,17 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 	// ride the smDir swap; the shards' are staged in the shared host tree and
 	// recorded as the copy stages them.
 	j.StoreDirs = append([]string{smDir, walDir}, shards.StoreDirs()...)
-	// A standalone tenant's home store (tenant.LocalHomes) keeps its IAM
-	// records, CA material and DEK keyring in the barrier's own backend, under
-	// the HomeName keyspace, beside the root key and this journal: no store
-	// directory to swap. They are re-encrypted record by record into a staging
-	// keyspace the commit copies over them (a raft tenant's home group is one
-	// of its shards, and this keyspace is then empty). The tenant's verifiable
-	// logs -- entries, tree state and signing keys -- sit beside it in their
-	// own keyspace (service.BarrierLogKeyspace) and are carried the same way.
+	if hasHome {
+		j.StoreDirs = append(j.StoreDirs, homeDir)
+	}
+	// The tenant's verifiable logs -- entries, tree state and signing keys --
+	// sit in the barrier's own backend, in their own keyspace
+	// (service.BarrierLogKeyspace) beside the root key and this journal: they
+	// are re-encrypted record by record into a staging keyspace the commit
+	// copies over them. So are the home records earlier builds kept in the
+	// same backend under the tenant.HomeName keyspace: this build refuses to
+	// open a home over them (lifecycle.ErrLegacyHomeRecords), and a
+	// migration must not leave them under the source key or in plaintext.
 	j.StagedRecords = []seal.StagedRecords{{
 		Prefix:        tenant.HomeName + "/",
 		StagingPrefix: target.RootKeyPath() + "/records/",
@@ -171,16 +245,10 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 	}
 	r.migrationPhase(tenantID, j.Phase)
 
-	// Quiesce: drain the standalone home store's admitted operations (the
-	// migrating guard above refuses new ones until the keyed barrier is
-	// installed), stop the tenant's shards, then close the tenant Host,
-	// releasing its locks on the SM Pebble + WAL. The home store and the
-	// shards stop first: the Host's close below seals the barrier they write
-	// through.
-	if derr := r.drainHomeOps(ctx, tenantID); derr != nil {
-		err = derr
-		return err
-	}
+	// Quiesce: the standalone home is already held closed (above); stop the
+	// tenant's shards, then close the tenant Host, releasing its locks on the
+	// SM Pebble + WAL. The home store and the shards stop first: the Host's
+	// close below seals the barrier they write through.
 	if qerr := shards.Quiesce(); qerr != nil {
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-quiesce-shards", Err: qerr}
 		return err
@@ -225,6 +293,14 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-recode-sm", Err: cerr}
 		return err
 	}
+	if hasHome {
+		homeKeyed := homeDir + database.KeyedDirSuffix
+		_ = os.RemoveAll(homeKeyed)
+		if _, cerr := recode(ctx, homeDir, srcEnc, homeKeyed, dstEnc); cerr != nil {
+			err = &TenantHostError{TenantID: tenantID, Op: "migrate-recode-home", Err: cerr}
+			return err
+		}
+	}
 	walKeyed := walDir + database.KeyedDirSuffix
 	_ = os.RemoveAll(walKeyed)
 	// The volume tenant's snapshot directories sit UNDER smDir (the host's
@@ -266,6 +342,12 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-verify-sm", Err: verr}
 		return err
 	}
+	if hasHome {
+		if verr := database.VerifyReencryptedStore(ctx, homeDir, srcEnc, homeDir+database.KeyedDirSuffix, dstEnc); verr != nil {
+			err = &TenantHostError{TenantID: tenantID, Op: "migrate-verify-home", Err: verr}
+			return err
+		}
+	}
 	if verr := shards.Verify(ctx, source, target); verr != nil {
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-verify-shards", Err: verr}
 		return err
@@ -286,7 +368,7 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 	}
 	r.migrationPhase(tenantID, j.Phase)
 	for _, dir := range j.StoreDirs {
-		if serr := database.SwapStoreDir(dir); serr != nil {
+		if serr := r.swapDir(dir); serr != nil {
 			err = &TenantHostError{TenantID: tenantID, Op: "migrate-swap-store", Err: serr}
 			return err
 		}
@@ -303,6 +385,7 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 		err = aerr
 		return err
 	}
+	adopted = true
 	for _, dir := range j.StoreDirs {
 		database.RemoveStoreBackup(dir)
 	}
@@ -319,20 +402,26 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-reopen-barrier", Err: rerr}
 		return err
 	}
-	if perr := r.barrierReg.ReplaceTenantBarrier(tenantID, seal.WrapTenantBarrier(tenantID, keyed)); perr != nil {
+	replace := r.barrierReg.ReplaceTenantBarrier
+	if r.replaceBarrier != nil {
+		replace = r.replaceBarrier
+	}
+	if perr := replace(tenantID, seal.WrapTenantBarrier(tenantID, keyed)); perr != nil {
+		_ = keyed.Close()
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-replace-barrier", Err: perr}
 		return err
 	}
+	installed = true
 	keyedSealed = keyed.IsSealed()
 
 	j.Phase = seal.PhaseComplete
 	_ = source.CheckpointMigration(ctx, j)
 	_ = source.FinishMigration(ctx)
 
-	// The keyed barrier is now installed; allow Host (re)builds again before the
-	// eager Attach so the rebuild — and any concurrent Services — uses the keyed
-	// barrier. (defer also deletes it; double-delete is harmless.)
-	r.migrating.Delete(tenantID)
+	// The keyed barrier is now installed. The claim is kept until this call
+	// returns (its defer releases it), after the staging cleanup and the
+	// shards' release: a second migration cannot start in between, and the
+	// eager reattach below is this migration's own (attachUnderMigration).
 
 	// A Shamir target reopens SEALED (see ReopenKeyed): by design it never
 	// auto-unseals from disk, migration or not. The migration itself is
@@ -350,13 +439,83 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 
 	// Reopen the tenant Host eagerly under the keyed barrier; this also verifies
 	// the WAL re-encryption by replaying it into the keyed state machine.
-	if aerr := r.Attach(ctx, tenantID); aerr != nil {
+	if aerr := r.attachUnderMigration(ctx, tenantID, claim); aerr != nil {
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-reopen-host", Err: aerr}
 		return err
+	}
+	if r.onMigrationReattached != nil {
+		r.onMigrationReattached(tenantID)
 	}
 	r.logger.Info("tenant encryption migration complete",
 		"tenant", tenantID, "strategy", string(opts.TargetStrategy))
 	return nil
+}
+
+// swapDir swaps dir for its re-encrypted copy (database.SwapStoreDir, or the
+// test hook swapStoreDir when set).
+func (r *TenantHostRegistry) swapDir(dir string) error {
+	if r.swapStoreDir != nil {
+		return r.swapStoreDir(dir)
+	}
+	if fault := migratefault.SwapStoreDir(); fault != nil {
+		return fault(dir)
+	}
+	return database.SwapStoreDir(dir)
+}
+
+// retainedHome is the standalone-home hold of a migration that failed past
+// its commit before its keyed barrier was installed: source is the barrier
+// the migration ran from, release ends the hold.
+type retainedHome struct {
+	source  *seal.StorageBarrier
+	release func()
+}
+
+// retainHomeRelease keeps tenantID's home held after its migration from
+// source failed past the point of no return, until the journal's recovery
+// installs a barrier the home can open under (releaseRetainedHome). A hold
+// already retained for the tenant is released first: only the latest
+// migration's hold can be outstanding.
+func (r *TenantHostRegistry) retainHomeRelease(tenantID string, source *seal.StorageBarrier, release func()) {
+	if prev, loaded := r.retainedHomes.Swap(tenantID, &retainedHome{source: source, release: release}); loaded {
+		if p, ok := prev.(*retainedHome); ok {
+			p.release()
+		}
+	}
+	r.retainedObserve.Do(func() { r.barrierReg.OnTenantUnsealed(r.releaseRetainedHome) })
+	// A recovery may already have installed and unsealed the barrier.
+	r.releaseRetainedHome(context.Background(), tenantID)
+}
+
+// releaseRetainedHome releases tenantID's retained home hold once the
+// registered barrier is not the failed migration's source and carries no
+// unfinished migration journal: the journal's recovery has rolled the
+// migration forward and installed the barrier the home's files are under.
+// A barrier it cannot read, the source itself or an unfinished journal keeps
+// the hold.
+func (r *TenantHostRegistry) releaseRetainedHome(ctx context.Context, tenantID string) {
+	v, ok := r.retainedHomes.Load(tenantID)
+	if !ok {
+		return
+	}
+	held, ok := v.(*retainedHome)
+	if !ok {
+		return
+	}
+	tb, err := r.barrierReg.GetTenant(tenantID)
+	if err != nil || tb == nil {
+		return
+	}
+	b := tb.Barrier()
+	if b == nil || b == held.source || b.IsSealed() {
+		return
+	}
+	if j, jerr := b.LoadMigrationJournal(ctx); jerr != nil || (j != nil && !j.Terminal()) {
+		return
+	}
+	if r.retainedHomes.CompareAndDelete(tenantID, v) {
+		held.release()
+	}
 }
 
 // migrationPhase reports the durable journal checkpoint phase of tenantID's

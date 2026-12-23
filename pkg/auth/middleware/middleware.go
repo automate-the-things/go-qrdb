@@ -1286,6 +1286,7 @@ var tenantAdminCrossFallback = map[permission.Permission]permission.Permission{
 	permission.TenantsDelete:          permission.TenantsDeleteCross,
 	permission.TenantsUpdate:          permission.TenantsUpdateCross,
 	permission.TenantsSetRegistration: permission.TenantsSetRegistrationCross,
+	permission.TenantsSetEnrollment:   permission.TenantsSetEnrollmentCross,
 }
 
 // auditDecision records an authorization decision in the audit log when a

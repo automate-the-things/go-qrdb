@@ -104,6 +104,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -2236,6 +2237,10 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 	// An isolated tenant's records live in its home store, on a standalone
 	// node its own barrier's backend at its data root; until it is attached
 	// they fail closed.
+	//
+	// The node store's storage section: a tenant's standalone home opens on
+	// the same objstore provider as the node store.
+	homestorage.Set(svcNode, pending.cfg.Storage)
 	if barrierRegistry != nil && !lifecycle.AttachLocalTenantHomes(svcNode, barrierRegistry, n.tenantHostsHolder) {
 		n.logger.Warn("isolated tenants' home stores are not available on this node; their requests fail closed")
 	}
@@ -4473,6 +4478,7 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	perTenantReg := pebbleStorage.NewPerTenantRegistry()
 	barrierRegistry.Attach(
 		seal.WithVolumeResolver(openVolumes),
+		seal.WithConfiguredVolumePools(len(cfg.Storage.VolumePools)),
 		seal.WithPerTenantRegistry(perTenantReg),
 	)
 
@@ -5559,6 +5565,9 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 	if svcNode.TenantOnboarding != nil {
 		opts = append(opts, embedded.WithTenantOnboarding(svcNode.TenantOnboarding))
 	}
+	if svcNode.PlacementPolicy != nil {
+		opts = append(opts, embedded.WithPlacementPolicies(svcNode.PlacementPolicy))
+	}
 	if n.auditLogger != nil {
 		opts = append(opts, embedded.WithAuditLogger(n.auditLogger))
 	}
@@ -5853,6 +5862,9 @@ func buildServerOpts(svcNode *lifecycle.Node, ceremonySvc service.CeremonyServic
 			svcNode.TenantOnboarding = soPINOptionOnboarding{inner: svcNode.TenantOnboarding}
 		}
 		opts = append(opts, server.WithTenantOnboarding(svcNode.TenantOnboarding))
+	}
+	if svcNode.PlacementPolicy != nil {
+		opts = append(opts, server.WithPlacementPolicies(svcNode.PlacementPolicy))
 	}
 	if svcNode.Embedding != nil {
 		opts = append(opts, server.WithEmbedding(svcNode.Embedding))

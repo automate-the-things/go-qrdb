@@ -282,8 +282,16 @@ func TestRun_FailsBrokenBackends(t *testing.T) {
 			},
 		},
 		{
-			name:   "rotation cannot stage",
-			target: faultyLocal(faultStore{fail: failOn(opPutAll, credentials.StagedKeyPrefix)}),
+			// A rotation's batch writes or deletes the value staged for
+			// its version, from version 2 on; a first store's batch
+			// deletes the one staged for version 1, and goes through.
+			name: "rotation cannot stage",
+			target: faultyLocal(faultStore{fail: func(op, key string) error {
+				if op == opPutAll && strings.HasPrefix(key, credentials.StagedKeyPrefix) && !strings.HasSuffix(key, "/1") {
+					return errFault
+				}
+				return nil
+			}}),
 			want: []string{
 				": rotate: ",
 				"--- FAIL: Conformance/versions",

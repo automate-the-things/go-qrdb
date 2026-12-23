@@ -281,7 +281,7 @@ start with `database.UnmigratedDatabasesError` rather than start with those
 databases missing from every listing. The error reads:
 
 ```text
-database: <n> database record(s) predate the catalog and are not read by this version (first: "<path>"); recreate those databases and remove their directories
+database: <n> database record(s) predate the catalog and are not read by this version (first: "<path>"); no data is migrated before v1 and the node changed nothing in the data directory: export the data with the build that wrote it, or start this build on an empty data directory
 ```
 
 where `<n>` is how many `meta.json` files were found and `<path>` is the first
@@ -339,9 +339,9 @@ standalone node" above). Nothing was created or changed.
 
 **The node refuses to start with `UnmigratedDatabasesError`.** Its data
 directory holds databases written before the catalog (v0.51 through
-v0.58.1), which this release does not read or migrate. Export their data with
-the old release, remove the directories the error lists and recreate the
-databases (see "Upgrading a node whose databases predate the catalog" above).
+v0.58.1), which this release does not read or migrate, and the node changed
+nothing in it. Export the data with the build that wrote it, or start this
+build on an empty data directory (see "Upgrading a node whose databases predate the catalog" above).
 
 **`--barrier-enabled` was rejected.** The database would be served from a store
 the barrier does not wrap, and the error names it: the shared default store,
