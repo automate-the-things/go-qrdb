@@ -1,6 +1,6 @@
 # Key-Value Store — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Prerequisites
@@ -10,7 +10,8 @@
 - The barrier unsealed, if the server is running encrypted. A sealed server
   refuses reads and writes; see [../barrier-seal/user.md](../barrier-seal/user.md).
 - For history features (as-of reads, restore), the server must run
-  `raft.sm_type: mvcc`. Ask an operator, or check with `qrdb kv revision` —
+  `raft.sm_type: mvcc`. The default state machine is `pebble`, which keeps no
+  revision history. Ask an operator, or check with `qrdb kv revision` —
   a server with no revision history will tell you.
 
 ## First run
@@ -19,9 +20,19 @@ The default transport is the local Unix socket, so on the same host you can
 usually just talk to it:
 
 ```bash
-qrdb kv put hello world
-qrdb kv get hello
+qrdb kv put hello world      # prints OK
+qrdb kv get hello            # prints world
+qrdb kv exists hello         # prints true
+qrdb kv list                 # one key per line
+qrdb kv range hello          # table of key, value and revisions
+qrdb kv del hello            # prints OK
 ```
+
+Without `--server` the CLI uses the socket `/var/run/qrdbd/qrdbd.sock` when it
+exists, and otherwise gRPC on `localhost:63003`.
+
+`qrdb kv range <start>` with no end key returns the keys that begin with
+`start`.
 
 Remotely, name the server and your certificates:
 
@@ -106,7 +117,7 @@ A key's **version** counts its writes since it was created: 1 after the first
 write, 2 after the next, and so on. It is the number a transaction's `version` compare reads, so you can read it, then
 write only if nobody wrote in between.
 
-Three calls report it, and they are the supported ways to get it — the version
+Four calls report it, and they are the supported ways to get it — the version
 they report is the same number for the same key:
 
 | Call | CLI | SDK |
@@ -182,7 +193,7 @@ It is not a fault and not something to retry on the same node. In code, test
 for it rather than reading the message:
 
 ```go
-if err := kv.Put(ctx, key, value); err != nil && qrdb.IsStorageClosed(err) {
+if err := kv.Put(ctx, key, value); err != nil && sdk.IsStorageClosed(err) {
 	return nil // conclude cleanly; a restart resumes from the last record
 }
 ```
