@@ -259,6 +259,111 @@ func TestMCPDEKCreateKeyAndListKeys(t *testing.T) {
 	}
 }
 
+// TestMCPDEKDisableKeyAndDestroyKey disables and destroys a named key through
+// the tools: encrypt and decrypt under it are refused as FailedPrecondition,
+// the destroyed key's status names no provider or key reference, the refusals
+// keep their codes, and each tool carries its own Admin-only permission.
+func TestMCPDEKDisableKeyAndDestroyKey(t *testing.T) {
+	svc := newTestDEKService(t)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	b64 := base64.StdEncoding.EncodeToString
+	name := map[string]any{"key_name": "payments"}
+	if err := dekCall(t, ctx, handleDEKCreateKey(svc), name, &transport.TenantDEKKey{}); err != nil {
+		t.Fatal(err)
+	}
+	var enc transport.TenantDEKEncryptResponse
+	if err := dekCall(t, ctx, handleDEKEncrypt(svc), map[string]any{"key_name": "payments", "plaintext": b64([]byte("card"))}, &enc); err != nil {
+		t.Fatal(err)
+	}
+
+	keyring, err := dek.NewKeyring(dekTestStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := service.NewDEKService(struct{ dek.Provider }{keyring})
+	if err != nil {
+		t.Fatal(err)
+	}
+	perms := map[string]permission.Permission{}
+	for _, st := range dekTools(svc) {
+		perms[st.Tool.Name] = st.Perm
+	}
+	for tool, c := range map[string]struct {
+		h    func(service.DEKServicer) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error)
+		perm permission.Permission
+	}{
+		"qrdb_dek_disable_key": {dekDisableKeyHandler, permission.DEKDisable},
+		"qrdb_dek_destroy_key": {dekDestroyKeyHandler, permission.DEKDestroy},
+	} {
+		for refusal, r := range map[string]struct {
+			svc  service.DEKServicer
+			args map[string]any
+			want wire.Code
+		}{
+			"unknown name": {svc, map[string]any{"key_name": "nope"}, wire.CodeNotFound},
+			"missing name": {svc, map[string]any{}, wire.CodeInvalidArgument},
+			"invalid name": {svc, map[string]any{"key_name": "../x"}, wire.CodeInvalidArgument},
+			"cross tenant": {svc, map[string]any{"tenant_id": "globex", "key_name": "payments"}, wire.CodePermissionDenied},
+			"unsupported":  {plain, map[string]any{"key_name": "x"}, wire.CodeUnimplemented},
+		} {
+			err := dekCall(t, ctx, c.h(r.svc), r.args, &transport.TenantDEKStatusResponse{})
+			if code := ServiceErrorCode(err); code != r.want {
+				t.Errorf("%s %s: code %v (err %v), want %v", tool, refusal, code, err, r.want)
+			}
+		}
+		if perms[tool] != c.perm {
+			t.Errorf("%s permission = %q, want %q", tool, perms[tool], c.perm)
+		}
+		if permission.HasRoleGrant(permission.RoleOperator, c.perm) || !permission.HasRoleGrant(permission.RoleAdmin, c.perm) {
+			t.Errorf("%s must be held by Admin and not Operator", c.perm)
+		}
+	}
+
+	// refused asserts a tool call under the key answers FailedPrecondition.
+	refused := func(what string, h func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error), args map[string]any) {
+		t.Helper()
+		err := dekCall(t, ctx, h, args, &transport.TenantDEKStatusResponse{})
+		if code := ServiceErrorCode(err); code != wire.CodeFailedPrecondition {
+			t.Errorf("%s: code %v (err %v), want FailedPrecondition", what, code, err)
+		}
+	}
+	decrypt := map[string]any{"key_name": "payments", "ciphertext": b64(enc.Ciphertext)}
+
+	// The refused calls above changed nothing: the key is first disabled here.
+	var before, disabled, reply, read transport.TenantDEKStatusResponse
+	if err := dekCall(t, ctx, handleDEKStatus(svc), name, &before); err != nil || before.DisabledAt != nil ||
+		len(before.Versions) != 1 || before.Versions[0].ProviderID == "" || before.Versions[0].KeyRef == "" {
+		t.Fatalf("status before disable = %+v, %v; want an enabled key naming its provider and key ref", before, err)
+	}
+	if err := dekCall(t, ctx, handleDEKDisableKey(svc), name, &disabled); err != nil {
+		t.Fatal(err)
+	}
+	if disabled.TenantID != "acme" || disabled.KeyName != "payments" || disabled.DisabledAt == nil || disabled.DestroyedAt != nil {
+		t.Fatalf("qrdb_dek_disable_key = %+v, want acme/payments disabled and not destroyed", disabled)
+	}
+	refused("encrypt under a disabled key", handleDEKEncrypt(svc), map[string]any{"key_name": "payments", "plaintext": b64([]byte("x"))})
+	refused("decrypt under a disabled key", handleDEKDecrypt(svc), decrypt)
+
+	if err := dekCall(t, ctx, handleDEKDestroyKey(svc), name, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if err := dekCall(t, ctx, handleDEKStatus(svc), name, &read); err != nil {
+		t.Fatal(err)
+	}
+	for from, st := range map[string]transport.TenantDEKStatusResponse{"destroy": reply, "status": read} {
+		if st.KeyName != "payments" || st.DestroyedAt == nil || len(st.Versions) != 1 {
+			t.Fatalf("%s result = %+v, want the payments tombstone", from, st)
+		}
+		for _, v := range st.Versions {
+			if v.ProviderID != "" || v.KeyRef != "" {
+				t.Errorf("%s result: destroyed version %d names provider %q, key ref %q", from, v.Version, v.ProviderID, v.KeyRef)
+			}
+		}
+	}
+	refused("decrypt under a destroyed key", handleDEKDecrypt(svc), decrypt)
+	refused("disable of a destroyed key", handleDEKDisableKey(svc), name)
+}
+
 // TestMCPDEK_StatusRotateEncryptDecryptByKeyName drives the four existing
 // keyring tools with key_name set: each acts on that named key and leaves the
 // default keyring alone, the status result names the key, the refusals keep
@@ -363,6 +468,14 @@ func dekDecryptHandler(svc service.DEKServicer) func(context.Context, mcp.CallTo
 
 func dekCreateKeyHandler(svc service.DEKServicer) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return handleDEKCreateKey(svc)
+}
+
+func dekDisableKeyHandler(svc service.DEKServicer) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return handleDEKDisableKey(svc)
+}
+
+func dekDestroyKeyHandler(svc service.DEKServicer) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return handleDEKDestroyKey(svc)
 }
 
 func dekListKeysHandler(svc service.DEKServicer) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
