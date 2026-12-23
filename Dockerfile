@@ -83,6 +83,7 @@ EXPOSE 63001 63002 63003 63004
 # qrdbd keeps keys, credentials and PINs in mlock'd pages and needs IPC_LOCK.
 LABEL io.qrdb.requires.cap-add="IPC_LOCK" \
       io.qrdb.requires.ulimit="memlock=-1:-1"
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only OR LicenseRef-Commercial"
 
 ENTRYPOINT ["/app/qrdbd"]
 CMD ["start", "--config", "/etc/qrdb/qrdb.yaml"]

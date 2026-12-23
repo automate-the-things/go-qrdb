@@ -408,7 +408,7 @@ release-assets:
 	@$(MAKE) --no-print-directory release-sums
 	@$(MAKE) --no-print-directory release-assets-check
 
-# release-server-tarballs packs each platform's plain qrdbd and qrdb, the standalone memory configuration and LICENSE.
+# release-server-tarballs packs each platform's plain qrdbd and qrdb, the standalone memory configuration and the licence files.
 release-server-tarballs:
 	$(RELEASE_ASSETS_SH) server $(RELEASE_DIR) $(BUILD_VERSION) $(RELEASE_EPOCH) $(RELEASE_PLATFORMS)
 

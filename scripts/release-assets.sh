@@ -29,7 +29,8 @@
 #       v<X.Y.Z>; refuse anything else.
 #   server <dir> <version> <epoch> <goos/goarch>...
 #       Pack <dir>/qrdbd-<version>-<goos>-<goarch> and the CLI beside it,
-#       with the standalone memory configuration and LICENSE, into
+#       with the standalone memory configuration, LICENSE,
+#       LICENSE-COMMERCIAL.md and NOTICE, into
 #       <dir>/go-qrdb-server-<version>-<goos>-<goarch>.tar.gz: one top
 #       directory, sorted entries, owner 0 and mtime <epoch>.
 #   sums <dir> <version> <goos/goarch>...
@@ -37,13 +38,15 @@
 #       tarball and SDK tarball of the release.
 #   sdk <dir> <version> <sdk directory>
 #       npm ci and npm pack the TypeScript SDK (its prepack builds dist/)
-#       with version <version>, into <dir>/go-qrdb-sdk-<version>.tgz. The
-#       package.json is restored afterwards: no version bump is committed.
+#       with version <version> and the three licence files, into
+#       <dir>/go-qrdb-sdk-<version>.tgz. The SDK directory is restored
+#       afterwards: no version bump is committed.
 #   integrity <file>
 #       Print the file's npm integrity value, sha512-<base64>.
 #   check <dir> <version> <goos/goarch>...
 #       The files in <dir> are exactly `names`, every .sha256 verifies, and
-#       each server tarball holds qrdbd under its one top directory.
+#       each server tarball holds qrdbd and the three licence files under
+#       its one top directory.
 #
 # Regression test: test/buildgates/release_assets_test.go.
 
@@ -52,6 +55,7 @@ set -eu
 me=release-assets
 prefix=go-qrdb
 binaries="qrdbd qrdb"
+licences="LICENSE LICENSE-COMMERCIAL.md NOTICE"
 
 die() {
 	echo "$me: $*" >&2
@@ -126,7 +130,10 @@ server() {
 		# service, nothing kept between runs, which is what a GUI's e2e
 		# tests start.
 		cp configs/qrdb-standalone-memory.yaml "$stage/$top/qrdb.yaml"
-		cp LICENSE "$stage/$top/LICENSE"
+		for l in $licences; do
+			cp "$l" "$stage/$top/$l"
+			chmod 0644 "$stage/$top/$l"
+		done
 		printf '%s\n' \
 			"go-qrdb server $ver for $goos/$goarch." \
 			"" \
@@ -137,7 +144,7 @@ server() {
 			"  ./qrdbd start --config qrdb.yaml" \
 			"" \
 			"qrdb is the command-line client." >"$stage/$top/README"
-		chmod 0644 "$stage/$top/qrdb.yaml" "$stage/$top/LICENSE" "$stage/$top/README"
+		chmod 0644 "$stage/$top/qrdb.yaml" "$stage/$top/README"
 		chmod 0755 "$stage/$top"
 		out="$dir/$top.tar.gz"
 		LC_ALL=C tar --sort=name --owner=0 --group=0 --numeric-owner \
@@ -173,8 +180,9 @@ sdk() {
 	saved=$(mktemp)
 	cp "$sdkdir/package.json" "$saved"
 	# Put package.json back however this ends: the version is set for the
-	# pack alone and never committed.
-	trap 'cp "$saved" "$sdkdir/package.json"; rm -f "$saved"' EXIT
+	# pack alone and never committed, and so are the licence files.
+	trap 'cp "$saved" "$sdkdir/package.json"; rm -f "$saved"; for l in $licences; do rm -f "$sdkdir/$l"; done' EXIT
+	for l in $licences; do cp "$l" "$sdkdir/$l"; done
 	(
 		cd "$sdkdir"
 		npm ci --no-audit --no-fund
@@ -187,6 +195,10 @@ sdk() {
 	mv "$absdir/$packed" "$absdir/$prefix-sdk-$ver.tgz"
 	tar -tzf "$absdir/$prefix-sdk-$ver.tgz" | grep -qx 'package/dist/index.js' ||
 		die "sdk: $prefix-sdk-$ver.tgz holds no package/dist/index.js; the SDK was packed unbuilt"
+	for l in $licences; do
+		tar -tzf "$absdir/$prefix-sdk-$ver.tgz" | grep -qxF "package/$l" ||
+			die "sdk: $prefix-sdk-$ver.tgz holds no package/$l"
+	done
 	echo "$me: wrote $absdir/$prefix-sdk-$ver.tgz"
 }
 
@@ -242,10 +254,12 @@ check() {
 				;;
 			esac
 		done
-		printf '%s\n' "$entries" | grep -qx "$top/qrdbd" || {
-			echo "$me: $top.tar.gz: no $top/qrdbd" >&2
-			findings=$((findings + 1))
-		}
+		for e in qrdbd $licences; do
+			printf '%s\n' "$entries" | grep -qxF "$top/$e" || {
+				echo "$me: $top.tar.gz: no $top/$e" >&2
+				findings=$((findings + 1))
+			}
+		done
 	done
 	if [ "$findings" -ne 0 ]; then
 		die "FAILED: $findings findings in $dir"
