@@ -18,6 +18,7 @@ package etcd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -217,22 +218,32 @@ func TestRange_PageSortsAndBoundsFromMetadata(t *testing.T) {
 type valueCountingStorage struct {
 	storage.Storage
 	values *atomic.Int64
+	// revIndexFault, when set and true, fails every Get of a revision-index
+	// record with errRevIndexFault.
+	revIndexFault *atomic.Bool
 }
+
+var errRevIndexFault = errors.New("injected revision-index read fault")
 
 func isDataKey(key []byte) bool {
 	_, _, err := mvcc.DecodeDataKey(key)
 	return err == nil
 }
 
-func countGet(r storage.Reader, values *atomic.Int64, key []byte) ([]byte, error) {
+func countGet(r storage.Reader, values *atomic.Int64, revIndexFault *atomic.Bool, key []byte) ([]byte, error) {
 	if isDataKey(key) {
 		values.Add(1)
+	}
+	if revIndexFault != nil && revIndexFault.Load() {
+		if _, _, err := mvcc.DecodeRevIndexKey(key); err == nil {
+			return nil, errRevIndexFault
+		}
 	}
 	return r.Get(key)
 }
 
 func (s *valueCountingStorage) Get(key []byte) ([]byte, error) {
-	return countGet(s.Storage, s.values, key)
+	return countGet(s.Storage, s.values, s.revIndexFault, key)
 }
 
 func (s *valueCountingStorage) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
@@ -244,16 +255,17 @@ func (s *valueCountingStorage) Snapshot() (storage.Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &valueCountingSnapshot{Snapshot: snap, values: s.values}, nil
+	return &valueCountingSnapshot{Snapshot: snap, values: s.values, revIndexFault: s.revIndexFault}, nil
 }
 
 type valueCountingSnapshot struct {
 	storage.Snapshot
-	values *atomic.Int64
+	values        *atomic.Int64
+	revIndexFault *atomic.Bool
 }
 
 func (s *valueCountingSnapshot) Get(key []byte) ([]byte, error) {
-	return countGet(s.Snapshot, s.values, key)
+	return countGet(s.Snapshot, s.values, s.revIndexFault, key)
 }
 
 func (s *valueCountingSnapshot) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
@@ -277,10 +289,11 @@ func (it *valueCountingIterator) Value() []byte {
 // the listener loads: a page of L keys out of N, in etcd's default
 // ascending key order, at the current and at a past revision, loads the
 // values of its L keys alone; and a limited count-only Range at a past
-// revision loads each counted key's value once and no older entry's (#2620).
+// revision, of a range or of one key, loads no value and fails on a
+// revision-index read fault (#2620, #2786 review).
 func TestRange_PageReadsThePageValuesFromStorage(t *testing.T) {
 	const n, limit = 40, 6
-	stg := &valueCountingStorage{Storage: memory.NewStorage(), values: new(atomic.Int64)}
+	stg := &valueCountingStorage{Storage: memory.NewStorage(), values: new(atomic.Int64), revIndexFault: new(atomic.Bool)}
 	st := newTxnStackOver(t, stg)
 	for i := 0; i < n; i++ {
 		st.put(t, fmt.Sprintf("page/k%03d", i), fmt.Sprintf("value-%03d", i))
@@ -311,14 +324,32 @@ func TestRange_PageReadsThePageValuesFromStorage(t *testing.T) {
 		}
 	}
 
-	before := stg.values.Load()
-	resp, err := st.kv.Range(ctx, &pb.RangeRequest{
-		Key: key, RangeEnd: end, Limit: limit, CountOnly: true, Revision: past,
-	})
-	if err != nil || resp.Count != n {
-		t.Fatalf("count-only at %d: %v, count %d; want %d", past, err, resp.GetCount(), n)
-	}
-	if read := stg.values.Load() - before; read != n {
-		t.Fatalf("limited count-only Range at a past revision read %d values; want one per key, %d", read, n)
+	// A limited count-only Range counts from the keys' metadata: it loads
+	// no value, of a range or of one key, and a fault reading the revision
+	// index, where a past revision's metadata is, fails it.
+	for _, req := range []*pb.RangeRequest{
+		{Key: key, RangeEnd: end, Limit: limit, CountOnly: true, Revision: past},
+		{Key: []byte("page/k001"), Limit: limit, CountOnly: true, Revision: past},
+	} {
+		want := int64(n)
+		if req.RangeEnd == nil {
+			want = 1
+		}
+		before := stg.values.Load()
+		resp, err := st.kv.Range(ctx, req)
+		if err != nil || resp.Count != want {
+			t.Fatalf("limited count-only of %q at %d: %v, count %d; want %d", req.Key, past, err, resp.GetCount(), want)
+		}
+		if read := stg.values.Load() - before; read != 0 {
+			t.Fatalf("limited count-only Range of %q at a past revision read %d values; want none", req.Key, read)
+		}
+
+		stg.revIndexFault.Store(true)
+		resp, err = st.kv.Range(ctx, req)
+		stg.revIndexFault.Store(false)
+		if err == nil {
+			t.Fatalf("limited count-only of %q at %d with the revision index failing = count %d; want the fault",
+				req.Key, past, resp.GetCount())
+		}
 	}
 }

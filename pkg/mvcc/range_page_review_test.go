@@ -15,6 +15,7 @@
 package mvcc
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"testing"
@@ -111,6 +112,26 @@ func TestRangePage_ReadsThePageValuesFromStorage(t *testing.T) {
 	}
 	if r.values != n {
 		t.Fatalf("count-only at a past revision read %d values; want one per key, %d", r.values, n)
+	}
+
+	// A limited count-only range, of a range or of one key, counts from the
+	// keys' metadata and reads no value (#2786 review).
+	for _, tc := range []struct {
+		start, end []byte
+		want       int64
+	}{
+		{start: []byte("k"), end: []byte("l"), want: n},
+		{start: []byte("k00"), want: 1},
+	} {
+		r := &valueReader{Reader: s.Storage()}
+		_, count, _, err := s.RangeFrom(r, current, tc.start, tc.end, service.WithCountOnly(),
+			service.WithRevision(past), service.WithPage(service.RangePage{Limit: limit}))
+		if err != nil || count != tc.want {
+			t.Fatalf("limited count-only of [%q, %q) at %d = %d, %v; want %d", tc.start, tc.end, past, count, err, tc.want)
+		}
+		if r.values != 0 {
+			t.Fatalf("limited count-only of [%q, %q) at a past revision read %d values; want none", tc.start, tc.end, r.values)
+		}
 	}
 }
 
@@ -287,5 +308,258 @@ func TestRangePage_SingleKeyAppliesThePageBounds(t *testing.T) {
 	kvs, count, _, err = s.Range([]byte("k03"), nil, service.WithPage(service.RangePage{Limit: 1, MinModRevision: 25}))
 	if err != nil || count != 1 || len(kvs) != 1 || string(kvs[0].Value) != "v01-1" {
 		t.Fatalf("single key inside the page = %+v, count %d, %v; want k03 = v01-1", kvs, count, err)
+	}
+}
+
+
+// TestRangePage_CompactionKeepsTheEntrysOwnMetadata: a compaction keeps the
+// metadata of the entry live at its floor, so a read above the floor answers
+// that entry with its own create revision, version and lease -- not ones
+// guessed from the key's next change -- and a page's revision bounds select
+// it as the revision stood (#2786 review).
+func TestRangePage_CompactionKeepsTheEntrysOwnMetadata(t *testing.T) {
+	type write struct {
+		key, value string
+		lease      int64
+		del        bool
+	}
+	for _, tc := range []struct {
+		name   string
+		writes []write
+		want   service.KeyValue // ka at revision 3
+	}{
+		{
+			// ka created at 1, rewritten at 2, deleted at 4: at 3 it is live
+			// at version 2, created at 1.
+			name:   "later delete",
+			writes: []write{{key: "ka", value: "v1"}, {key: "ka", value: "v2"}, {key: "kx", value: "x"}, {key: "ka", del: true}},
+			want:   service.KeyValue{CreateRevision: 1, ModRevision: 2, Version: 2},
+		},
+		{
+			// ka written at 1 without a lease, rewritten at 4 with one: at 3
+			// it holds no lease.
+			name:   "lease-changing rewrite",
+			writes: []write{{key: "ka", value: "v1"}, {key: "kx", value: "x2"}, {key: "kx", value: "x3"}, {key: "ka", value: "v4", lease: 7}},
+			want:   service.KeyValue{CreateRevision: 1, ModRevision: 1, Version: 1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestStore(t)
+			for _, w := range tc.writes {
+				var err error
+				if w.del {
+					_, err = s.Delete([]byte(w.key))
+				} else {
+					_, err = s.Put([]byte(w.key), []byte(w.value), w.lease)
+				}
+				if err != nil {
+					t.Fatalf("write %+v: %v", w, err)
+				}
+			}
+			if err := s.CompactPrefix([]byte("k"), 2); err != nil {
+				t.Fatalf("compact: %v", err)
+			}
+			bounds := service.RangePage{
+				Limit:             5,
+				MinCreateRevision: tc.want.CreateRevision, MaxCreateRevision: tc.want.CreateRevision,
+				MinModRevision: tc.want.ModRevision, MaxModRevision: tc.want.ModRevision,
+			}
+			for name, read := range map[string]func() ([]*service.KeyValue, error){
+				"range": func() ([]*service.KeyValue, error) {
+					kvs, _, _, err := s.Range([]byte("ka"), []byte("kb"), service.WithRevision(3))
+					return kvs, err
+				},
+				"keys-only range": func() ([]*service.KeyValue, error) {
+					kvs, _, _, err := s.Range([]byte("ka"), []byte("kb"), service.WithRevision(3), service.WithKeysOnly())
+					return kvs, err
+				},
+				"bounded page": func() ([]*service.KeyValue, error) {
+					kvs, _, _, err := s.Range([]byte("ka"), []byte("kb"), service.WithRevision(3), service.WithPage(bounds))
+					return kvs, err
+				},
+				"bounded single key": func() ([]*service.KeyValue, error) {
+					kvs, _, _, err := s.Range([]byte("ka"), nil, service.WithRevision(3), service.WithPage(bounds))
+					return kvs, err
+				},
+			} {
+				kvs, err := read()
+				if err != nil || len(kvs) != 1 {
+					t.Fatalf("%s at 3 = %d keys, %v; want ka", name, len(kvs), err)
+				}
+				if kv := kvs[0]; kv.CreateRevision != tc.want.CreateRevision || kv.ModRevision != tc.want.ModRevision ||
+					kv.Version != tc.want.Version || kv.LeaseID != tc.want.LeaseID {
+					t.Fatalf("%s: ka at 3 = %+v; want created %d, mod %d, version %d, lease %d", name, kv,
+						tc.want.CreateRevision, tc.want.ModRevision, tc.want.Version, tc.want.LeaseID)
+				}
+			}
+
+			// The kept record is metadata, not a change: a change scan
+			// skips it.
+			if err := s.ScanChanges(1, 2, nil, func(c Change) bool {
+				t.Fatalf("change scan at or below the floor yielded %+v", c)
+				return true
+			}); err != nil {
+				t.Fatalf("ScanChanges: %v", err)
+			}
+		})
+	}
+}
+
+// TestCompaction_SupersededKeptEntryTakesItsRecord: an entry an earlier
+// compaction kept, superseded at a later one, goes with its kept record.
+func TestCompaction_SupersededKeptEntryTakesItsRecord(t *testing.T) {
+	s := newTestStore(t)
+	for _, w := range [][2]string{{"ka", "v1"}, {"kx", "x"}, {"ka", "v3"}, {"kx", "x4"}} {
+		if _, err := s.Put([]byte(w[0]), []byte(w[1]), 0); err != nil {
+			t.Fatalf("put: %v", err)
+		}
+	}
+	if err := s.CompactPrefix([]byte("k"), 2); err != nil {
+		t.Fatalf("compact 2: %v", err)
+	}
+	if v, err := s.Storage().Get(EncodeRevIndexKey(1, []byte("ka"))); err != nil || v == nil {
+		t.Fatalf("ka's record at 1 after compacting to 2 = %v, %v; want it kept", v, err)
+	}
+	if err := s.CompactPrefix([]byte("k"), 3); err != nil {
+		t.Fatalf("compact 3: %v", err)
+	}
+	if v, err := s.Storage().Get(EncodeRevIndexKey(1, []byte("ka"))); err != nil || v != nil {
+		t.Fatalf("ka's record at 1 after compacting to 3 = %v, %v; want it gone with its entry", v, err)
+	}
+	kvs, _, _, err := s.Range([]byte("ka"), []byte("kb"), service.WithRevision(4), service.WithKeysOnly())
+	if err != nil || len(kvs) != 1 || kvs[0].ModRevision != 3 || kvs[0].CreateRevision != 1 || kvs[0].Version != 2 {
+		t.Fatalf("ka at 4 after compacting to 3 = %v, %v; want mod 3, created 1, version 2", kvs, err)
+	}
+}
+
+// metaDeleteReader reads through to its Reader; its first Get of the
+// metadata of key first runs del, a delete committing between a range's
+// enumeration of the key and its read of the key's metadata.
+type metaDeleteReader struct {
+	storage.Reader
+	key []byte
+	del func()
+}
+
+func (r *metaDeleteReader) Get(k []byte) ([]byte, error) {
+	if del := r.del; del != nil && bytes.Equal(k, EncodeMetaKey(r.key)) {
+		r.del = nil
+		del()
+	}
+	return r.Reader.Get(k)
+}
+
+// TestRangePage_ConcurrentDeleteKeepsTheKey: a page read through live
+// storage at a revision answers a key a delete removed after that revision,
+// between the page's enumeration of the key and its read of the key's
+// metadata, as the revision stood (#2786 review).
+func TestRangePage_ConcurrentDeleteKeepsTheKey(t *testing.T) {
+	s := newTestStore(t)
+	for _, k := range []string{"ka", "kb", "kc"} {
+		if _, err := s.Put([]byte(k), []byte("v-"+k), 0); err != nil {
+			t.Fatalf("put: %v", err)
+		}
+	}
+	current := s.CurrentRevision()
+	r := &metaDeleteReader{Reader: s.Storage(), key: []byte("kb"), del: func() {
+		if _, err := s.Delete([]byte("kb")); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+	}}
+	kvs, count, _, err := s.RangeFrom(r, current, []byte("k"), []byte("l"), service.WithPage(service.RangePage{Limit: 10}))
+	if err != nil || count != 3 || len(kvs) != 3 {
+		t.Fatalf("page at %d = %d keys, count %d, %v; want ka, kb, kc", current, len(kvs), count, err)
+	}
+	if kv := kvs[1]; string(kv.Key) != "kb" || string(kv.Value) != "v-kb" || kv.ModRevision != 2 || kv.Version != 1 {
+		t.Fatalf("page key 1 = %+v; want kb as it stood at %d", kv, current)
+	}
+}
+
+// legacyTombstoneFixture writes the on-disk state a v0.10.0-alpha
+// compaction left: it kept a key's newest entry at or below the floor even
+// when that entry was a tombstone, and deleted the change records at or
+// below the floor. At consecutive revisions:
+//
+//	rev 1  ka = v1   (deleted by the compaction)
+//	rev 2  ka deleted (its tombstone kept, its record deleted)
+//	rev 3  kx = x3
+//	rev 4  kx = x4
+//
+// compacted to 2 under prefix "k". The store is reopened over the state, as
+// an upgraded binary opens it.
+func legacyTombstoneFixture(t *testing.T) *Store {
+	t.Helper()
+	s := newTestStore(t)
+	if _, err := s.Put([]byte("ka"), []byte("v1"), 0); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if _, err := s.Delete([]byte("ka")); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	for _, v := range []string{"x3", "x4"} {
+		if _, err := s.Put([]byte("kx"), []byte(v), 0); err != nil {
+			t.Fatalf("put: %v", err)
+		}
+	}
+	b := s.Storage().Batch()
+	defer func() { _ = b.Close() }()
+	for _, k := range [][]byte{
+		EncodeDataKey([]byte("ka"), 1),
+		EncodeRevIndexKey(1, []byte("ka")),
+		EncodeRevIndexKey(2, []byte("ka")),
+	} {
+		if err := b.Delete(k); err != nil {
+			t.Fatalf("fixture delete: %v", err)
+		}
+	}
+	if err := b.Set(CompactionFloorKey([]byte("k")), EncodeRevision(2)); err != nil {
+		t.Fatalf("fixture floor: %v", err)
+	}
+	if err := b.Commit(); err != nil {
+		t.Fatalf("fixture commit: %v", err)
+	}
+	reopened, err := New(s.Storage())
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	return reopened
+}
+
+// TestRange_LegacyKeptTombstoneIsADeletedKey: on a store an older compaction
+// left with a key's newest tombstone and no change record, every read above
+// the floor -- metadata-only ones included -- finds the key deleted (#2786
+// review).
+func TestRange_LegacyKeptTombstoneIsADeletedKey(t *testing.T) {
+	s := legacyTombstoneFixture(t)
+	page := service.WithPage(service.RangePage{Limit: 5})
+	for _, tc := range []struct {
+		name       string
+		start, end string
+		opts       []service.RangeOption
+		want       int64
+	}{
+		{name: "keys-only range", start: "k", end: "l", opts: []service.RangeOption{service.WithKeysOnly()}, want: 1},
+		{name: "range", start: "k", end: "l", want: 1},
+		{name: "page", start: "k", end: "l", opts: []service.RangeOption{page}, want: 1},
+		{name: "limited count", start: "k", end: "l", opts: []service.RangeOption{service.WithCountOnly(), page}, want: 1},
+		{name: "single-key count", start: "ka", opts: []service.RangeOption{service.WithCountOnly()}, want: 0},
+		{name: "limited single-key count", start: "ka", opts: []service.RangeOption{service.WithCountOnly(), page}, want: 0},
+		{name: "keys-only single key", start: "ka", opts: []service.RangeOption{service.WithKeysOnly()}, want: 0},
+		{name: "paged single key", start: "ka", opts: []service.RangeOption{page}, want: 0},
+	} {
+		var end []byte
+		if tc.end != "" {
+			end = []byte(tc.end)
+		}
+		opts := append([]service.RangeOption{service.WithRevision(3)}, tc.opts...)
+		kvs, count, _, err := s.Range([]byte(tc.start), end, opts...)
+		if err != nil || count != tc.want {
+			t.Fatalf("%s at 3 = %v, count %d, %v; want count %d", tc.name, kvs, count, err, tc.want)
+		}
+		for _, kv := range kvs {
+			if string(kv.Key) == "ka" {
+				t.Fatalf("%s at 3 answered ka, deleted at 2: %+v", tc.name, kv)
+			}
+		}
 	}
 }
