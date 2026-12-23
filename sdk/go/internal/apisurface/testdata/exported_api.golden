@@ -5400,6 +5400,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.PutIfAbsent	method (*T)(ctx 
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.PutIfAllAbsent	method (*T)(ctx context.Context, key string, value []byte, fences ...string) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Quiesce	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce.Gate
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ReopenKeyed	method (*T)(ctx context.Context, strategy github.com/jeremyhahn/go-qrdb/pkg/seal.SealingStrategy, creds github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials) (*github.com/jeremyhahn/go-qrdb/pkg/seal.StorageBarrier, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.RetireUnreferencedEpochs	method (*T)(ctx context.Context, sources ...github.com/jeremyhahn/go-qrdb/pkg/seal.EpochSource) (int, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.RollbackStagedRecords	method (*T)(ctx context.Context, recs []github.com/jeremyhahn/go-qrdb/pkg/seal.StagedRecords) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.RootKeyPath	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Scan	method (*T)(ctx context.Context, prefix string, fn func(key string, value []byte) error) error
