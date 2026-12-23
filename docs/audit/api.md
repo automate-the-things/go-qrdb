@@ -1,6 +1,6 @@
 # Audit — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.AuditService` — a dedicated service, separate from
@@ -79,7 +79,8 @@ successful response with `"verified": false` is the TAMPER VERDICT itself.
 
 The walk is bounded two ways. The caller's context governs it end to end:
 cancellation or a deadline is checked per record and per rotation-set file,
-not only once at the start, and a walk that does not finish in time answers
+not only once at the start. REST bounds each audit request at 30 seconds; the
+other transports use the caller's own deadline. A walk that does not finish in time answers
 REST 504 / gRPC `DeadlineExceeded` (a cancelled call: REST 500 / gRPC
 `Canceled`) rather than running to completion regardless. Every one of these
 conditions is classified in the one table every transport renders
@@ -134,7 +135,7 @@ expires bodies below the cutoff and keeps the tree.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `from` / `to` | RFC3339 | time range (gRPC: `from_rfc3339` / `to_rfc3339`) |
+| `from` / `to` | RFC3339 | time range, `from` inclusive and `to` exclusive (gRPC: `from_rfc3339` / `to_rfc3339`) |
 | `actor` | string | actor identity |
 | `action` | string | action |
 | `resource` | string | resource |
@@ -206,7 +207,8 @@ answered by the file and the ring.
 ## Pagination
 
 Cursor-based: pass `limit` (default 100, **hard maximum 1000**) and follow
-`next` until it is empty. A query wider than 1000 events must be paged.
+`next` until it is empty. A query wider than 1000 events must be paged. Events
+are returned oldest first.
 
 ## Status and error mapping
 
