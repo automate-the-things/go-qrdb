@@ -1,6 +1,6 @@
 # Unified API Server — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 One server, six ways to reach it. Which one you pick is a deployment and
@@ -21,16 +21,16 @@ password path.
 | `grpc` | you want a typed client and streaming |
 | `quic` | you want low-latency over a lossy network |
 | `mcp` | you are wiring the database into an agent toolchain |
-| `embedded` | you are linking qrdb into your own process (desktop/GUI build for the CLI) |
+| `embedded` | you are linking qrdb into your own Go process; the `qrdb` command refuses it |
 
 ```bash
 qrdb kv get hello                                          # unix socket, default
-qrdb --server https://db.example.com kv get hello          # scheme implies REST
+qrdb --server https://db.example.com:63002 kv get hello    # scheme implies REST
 qrdb --transport grpc --server grpcs://db.example.com:63003 kv get hello
 ```
 
 A URL scheme on `--server` picks the transport, so you rarely need
-`--transport` as well. Recognised: `https://`, `grpcs://`, `quics://`,
+`--transport` as well; when you give both, `--transport` wins. Recognised: `https://`, `grpcs://`, `quics://`,
 `unix://`, `http://`, `grpc://`, `quic://`, `mcp://`.
 
 ## Default ports
@@ -158,15 +158,19 @@ with configuration, plus the mode itself.
 
 ## Reaching it without credentials
 
-Three things work with none, by design, so a client can get started:
+These work with none, by design, so a client can get started:
 
 ```bash
-curl -k https://db.example.com/health
-curl -k https://db.example.com/v1/config/initialized
-curl -k https://db.example.com/v1/ca/bootstrap     # only if configured
+curl -k https://db.example.com:63002/health
+curl -k https://db.example.com:63002/v1/config/initialized
+curl -k https://db.example.com:63002/v1/ca/bootstrap     # only if configured
 ```
 
-Everything else needs a certificate. The cluster key routes
+So do redeeming an invitation (`POST /invitations/redeem`) and registering an
+account (`POST /v1/registrations`, refused unless the tenant's registration mode
+is open). Where configured, so do the cluster join routes and the bundled web
+UI's static page. [api.md](api.md#unauthenticated-routes--the-complete-list)
+has the whole list. Everything else needs a certificate. The cluster key routes
 (`/v1/cluster/nodekey`, `/v1/cluster/keydelivery`) take no user credential and
 run their own checks. `/v1/cluster/nodekey` serves joining nodes.
 `/v1/cluster/keydelivery` answers 401 unless the TLS connection carries a node
@@ -181,8 +185,8 @@ against it per client address before it is served, so a probe loop is refused
 past its budget.
 
 Over MCP, an anonymous caller can `initialize`, list the public tools and call
-them, and nothing else: `qrdb_health`, plus any the deployment's embedder
-declared — typically liveness, readiness and a login ceremony. Once
+them, and nothing else: `qrdb_health` and `qrdb_register`, plus any the deployment's
+embedder declared — typically liveness, readiness and a login ceremony. Once
 authenticated, `tools/list` shows the tools your grants let you call, not the
 whole surface.
 
@@ -227,7 +231,7 @@ to `embedded.New`, with the same behaviour.
 
 ```bash
 curl --cert client.pem --key client-key.pem --cacert ca.pem \
-     https://db.example.com/metrics
+     https://db.example.com:63002/metrics
 ```
 
 Prometheus format. Authenticated, but no specific permission. Every server

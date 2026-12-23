@@ -11,7 +11,7 @@ each feature's own `api.md`.
 
 | Transport | Wire | Default port / path | Notes |
 |---|---|---|---|
-| embedded | in-process Go calls | — | desktop/GUI build for the CLI; `sdk/go/node` in library use |
+| embedded | in-process Go calls | — | `sdk/go/node` in library use; the `qrdb` command refuses `--transport embedded` |
 | unix | **gRPC over a UDS** | `/var/run/qrdbd/qrdbd.sock` | identical service definitions to gRPC |
 | REST | HTTP/JSON (chi) | 63002 | |
 | gRPC | HTTP/2 | 63003 | `qrdb.v1.QRDBService` and the auxiliary services |
@@ -131,10 +131,16 @@ is checked on the route; what an authenticated caller may do there is the
 handler's decision. A certificate from a CA the node does not trust fails the
 TLS handshake before any route is reached.
 
-**Public Health.** Health is a no-login verb on every transport — REST
-`GET /health`, gRPC and Unix `Health`, QUIC `admin.Health`, MCP `qrdb_health`
-— one row of `pkg/api/publicverbs.Table`. Each draws the `admin:health`
-rate-limit bucket by caller address before it is served. An SDK client with no
+**No-login verbs.** Three verbs are served without a credential on every
+transport, one row each of `pkg/api/publicverbs.Table`:
+
+| Verb | REST | gRPC / Unix | QUIC | MCP | Rate-limit bucket, by caller address |
+|---|---|---|---|---|---|
+| Health | `GET /health` | `Health` | `admin.Health` | `qrdb_health` | `admin:health` |
+| Redeem an invitation | `POST /invitations/redeem` | `RedeemInvitation` | `invitation.Redeem` | `qrdb_invitation_redeem`, on the separate `/mcp/enroll` endpoint | the service's own |
+| Register an account | `POST /v1/registrations` | `Register` | `user.Register` | `qrdb_register` | `users:create` |
+
+`Register` is refused unless the tenant's registration mode is open. An SDK client with no
 credential therefore connects, and is refused with the typed `Unauthenticated`
 error at its first call that needs an identity.
 
@@ -204,9 +210,14 @@ holding the `Node` directly reaches the identical capability through
 |---|---|
 | `GET /health` | registered when admin is enabled |
 | `GET /v1/config/initialized` | always |
+| `POST /v1/registrations` | always; refused unless the tenant's registration mode is open |
+| `POST /invitations/redeem` | only when the invitation service is wired |
 | `GET /v1/ca/bootstrap` | only when exactly one bundle source is configured: the cluster CA (`WithCABootstrap`) or a host bundle (`WithBootstrapCABundle`); both is a startup error |
 | `GET /v1/cluster/nodekey` | only when a cluster key receiver is wired |
 | `POST /v1/cluster/keydelivery` | only when a cluster key receiver is wired |
+| `POST /v1/enroll/join`, `GET /v1/enroll/join/release` | only when member-side joining is configured (`WithClusterJoin`; `cluster_join.enabled` on `qrdbd`) |
+| `GET` and `HEAD` of `/`, `/index.html`, `/favicon.ico`, `/assets/*` | only for the bundled web UI (`WithBundledWebUI`), and only where no module registered the route; `WithWebUI` stays behind authentication |
+| a module's `HandlePublic` routes | whatever the module registers |
 
 `GET /metrics` requires an authenticated caller but no specific permission. It
 is registered by default and absent only when the embedder passed
@@ -309,7 +320,7 @@ unrecognised number and falls through to its generic request error, never a
 misclassification. An older client
 loses status precision and nothing else. A cluster that mixes `qrdbd` releases
 is bounded by the adjacency rule of
-[rolling upgrades](../rolling-upgrades/engineering.md#adjacent-releases);.
+[rolling upgrades](../rolling-upgrades/engineering.md#adjacent-releases).
 
 ### QUIC protocol version and response acknowledgement
 
