@@ -387,7 +387,7 @@ func TestNewRoleRevoker_RefusesAForeignService(t *testing.T) {
 
 func TestRoutingRevokeRole_StripsInTheTenantsOwnStore(t *testing.T) {
 	acme := kvstore.NewMemoryKVStore()
-	resolver := &fakeResolver{shared: kvstore.NewMemoryKVStore(), tenants: map[string]kvstore.KVStore{"acme": acme}}
+	resolver := &fakeResolver{shared: newFakeKVStore(), tenants: map[string]kvstore.KVStore{"acme": acme}}
 	svc, err := NewRoutingService(resolver, newTestIDGen(t))
 	if err != nil {
 		t.Fatalf("NewRoutingService: %v", err)

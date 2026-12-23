@@ -227,6 +227,31 @@ func ReportsLeader(svc any) bool {
 	return ok && r.HasLeader()
 }
 
+// ZeroNamespaceReporter is implemented by an MVCC service that can say
+// whether the store behind it keeps the 0x00 key namespace for its own
+// records, refusing a client key or range that begins there. The etcd API
+// reads it before it proposes a transaction, so the ranges it sends start at
+// the lowest key the store addresses and one transaction is one proposal.
+type ZeroNamespaceReporter interface {
+	ReservesZeroNamespace() bool
+}
+
+var _ ZeroNamespaceReporter = (*MVCCKVService)(nil)
+
+// ReservesZeroNamespace reports true: the MVCC state machine stores a user
+// key raw and keeps the keys that begin with 0x00 for its own records.
+func (s *MVCCKVService) ReservesZeroNamespace() bool {
+	return true
+}
+
+// ReservesZeroNamespace reports whether the store behind svc keeps the 0x00
+// key namespace for its own records. A service that cannot say is taken to
+// keep it, as the state machine a raw service reaches does.
+func ReservesZeroNamespace(svc any) bool {
+	r, ok := svc.(ZeroNamespaceReporter)
+	return !ok || r.ReservesZeroNamespace()
+}
+
 // NewMVCCKVService creates a new MVCCKVServicer that operates on the specified
 // shard. The shard must be running an MVCCStateMachine for MVCC operations
 // to succeed.

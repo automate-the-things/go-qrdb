@@ -282,8 +282,16 @@ func TestRun_FailsBrokenBackends(t *testing.T) {
 			},
 		},
 		{
-			name:   "rotation cannot stage",
-			target: faultyLocal(faultStore{fail: failOn(opPutAll, credentials.StagedKeyPrefix)}),
+			// A rotation's batch writes or deletes the value staged for
+			// its version, from version 2 on; a first store's batch
+			// deletes the one staged for version 1, and goes through.
+			name: "rotation cannot stage",
+			target: faultyLocal(faultStore{fail: func(op, key string) error {
+				if op == opPutAll && strings.HasPrefix(key, credentials.StagedKeyPrefix) && !strings.HasSuffix(key, "/1") {
+					return errFault
+				}
+				return nil
+			}}),
 			want: []string{
 				": rotate: ",
 				"--- FAIL: Conformance/versions",
@@ -298,7 +306,7 @@ func TestRun_FailsBrokenBackends(t *testing.T) {
 				"RotateDue: ",
 				"0 nodes rotated the due credential, want exactly 1",
 				"the rotation value was drawn 0 times, want once",
-				`read "credtest-due" version 0 = "v1", want "credtest-due-rotated"`,
+				`read "credtest-due" version 0 = 2 bytes not equal to the stored value, want "credtest-due-rotated"`,
 				`read "credtest-due" version 0 reports version 1, want 2`,
 				"second RotateDue: ",
 			},
