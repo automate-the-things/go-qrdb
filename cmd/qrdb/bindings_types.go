@@ -34,7 +34,8 @@ type EmbeddedConfig struct {
 	// holds the built-in "software" key-wrap provider's key files for the
 	// tenant DEK keyring (qrdbd's --dek-key-dir): one 32-byte file per
 	// tenant, named by its tenant ID. Empty means "dek-keys". The start
-	// creates it (0700) when missing.
+	// creates it (0700) when missing, and the tenant's first rotate creates
+	// its file (0600) when missing.
 	DEKKeyDir string `json:"dekKeyDir,omitempty"`
 }
 

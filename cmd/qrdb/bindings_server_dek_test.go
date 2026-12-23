@@ -17,16 +17,33 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"crypto/rand"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // startEmbeddedForDEK starts the real embedded server (no fake key-wrap
 // provider) in the given mode and returns its tenant binding.
 func startEmbeddedForDEK(t *testing.T, cfg *EmbeddedConfig) *TenantBinding {
+	t.Helper()
+	b, _ := startStoppableEmbeddedForDEK(t, cfg)
+	return b
+}
+
+// startStoppableEmbeddedForDEK is startEmbeddedForDEK that also returns the
+// server, for a test that stops it and starts another on its data directory.
+func startStoppableEmbeddedForDEK(t *testing.T, cfg *EmbeddedConfig) (*TenantBinding, *EmbeddedServerBinding) {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	log := testLogger(t)
@@ -36,7 +53,322 @@ func startEmbeddedForDEK(t *testing.T, cfg *EmbeddedConfig) *TenantBinding {
 		t.Fatalf("StartEmbedded: %v", err)
 	}
 	t.Cleanup(func() { _ = esb.StopEmbedded() })
-	return NewTenantBinding(log, conn)
+	return NewTenantBinding(log, conn), esb
+}
+
+// embeddedDEKModes are the embedded server's two run modes, each on a store
+// that survives a restart.
+var embeddedDEKModes = []struct {
+	name string
+	cfg  func(dir string) *EmbeddedConfig
+}{
+	{"standalone", func(dir string) *EmbeddedConfig {
+		return &EmbeddedConfig{StorageBackend: "pebble", DataDir: dir}
+	}},
+	{"raft", func(dir string) *EmbeddedConfig {
+		return &EmbeddedConfig{StorageBackend: "pebble", DataDir: dir, RaftEnabled: true}
+	}},
+}
+
+// systemKeyFile is the path of the desktop tenant's key file under dataDir.
+func systemKeyFile(dataDir string) string {
+	return filepath.Join(dataDir, defaultEmbeddedDEKKeyDir, tenantid.System)
+}
+
+// assertOnlyKeyFile fails unless the key directory holds the desktop
+// tenant's file alone: no temporary file is left beside it.
+func assertOnlyKeyFile(t *testing.T, dataDir string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(dataDir, defaultEmbeddedDEKKeyDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != tenantid.System {
+		t.Fatalf("key directory holds %v, want only %q", entries, tenantid.System)
+	}
+}
+
+// The first rotate on a fresh embedded server creates the tenant's key file,
+// and a second start reads the same file: it is unchanged, and a ciphertext
+// of the first run decrypts (#2874).
+func TestEmbeddedServerBinding_DEKRotateCreatesKeyFile(t *testing.T) {
+	for _, mode := range embeddedDEKModes {
+		t.Run(mode.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			b, esb := startStoppableEmbeddedForDEK(t, mode.cfg(dataDir))
+			if _, err := os.Stat(systemKeyFile(dataDir)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("key file before the first rotate: %v, want not exist", err)
+			}
+			st, err := b.DEKRotate("")
+			if err != nil {
+				t.Fatalf("first DEKRotate: %v", err)
+			}
+			if st.CurrentVersion != 1 {
+				t.Fatalf("after rotate: current %d, want 1", st.CurrentVersion)
+			}
+			info, err := os.Stat(systemKeyFile(dataDir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Size() != 32 {
+				t.Fatalf("key file is %d bytes, want 32", info.Size())
+			}
+			if runtime.GOOS != "windows" && info.Mode() != 0o600 {
+				t.Fatalf("key file mode %v, want 0600", info.Mode())
+			}
+			assertOnlyKeyFile(t, dataDir)
+			key, err := os.ReadFile(systemKeyFile(dataDir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Equal(key, make([]byte, 32)) {
+				t.Fatal("key file is all zeros")
+			}
+			cl, err := b.conn.loadClient()
+			if err != nil {
+				t.Fatal(err)
+			}
+			enc, err := cl.DEK().TenantDEKEncrypt(context.Background(), &transport.TenantDEKEncryptRequest{Plaintext: []byte("s3cret")})
+			if err != nil {
+				t.Fatalf("encrypt: %v", err)
+			}
+			if err := esb.StopEmbedded(); err != nil {
+				t.Fatalf("StopEmbedded: %v", err)
+			}
+
+			b = startEmbeddedForDEK(t, mode.cfg(dataDir))
+			if cl, err = b.conn.loadClient(); err != nil {
+				t.Fatal(err)
+			}
+			dec, err := cl.DEK().TenantDEKDecrypt(context.Background(), &transport.TenantDEKDecryptRequest{Ciphertext: enc.Ciphertext})
+			if err != nil {
+				t.Fatalf("decrypt after restart: %v", err)
+			}
+			if string(dec.Plaintext) != "s3cret" {
+				t.Fatalf("decrypt after restart = %q", dec.Plaintext)
+			}
+			if st, err = b.DEKRotate(""); err != nil {
+				t.Fatalf("DEKRotate after restart: %v", err)
+			}
+			if st.CurrentVersion != 2 {
+				t.Fatalf("after restart and rotate: current %d, want 2", st.CurrentVersion)
+			}
+			again, err := os.ReadFile(systemKeyFile(dataDir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(key, again) {
+				t.Fatal("the key file changed across the restart")
+			}
+		})
+	}
+}
+
+// Rotations racing on a fresh server share one key file.
+func TestEmbeddedServerBinding_DEKRotateConcurrentFirst(t *testing.T) {
+	dataDir := t.TempDir()
+	b := startEmbeddedForDEK(t, &EmbeddedConfig{StorageBackend: "memory", DataDir: dataDir})
+	const n = 4
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() { _, errs[i] = b.DEKRotate("") })
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		t.Fatalf("concurrent DEKRotate: %v", err)
+	}
+	st, err := b.DEKStatus("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.CurrentVersion != n {
+		t.Fatalf("current %d, want %d", st.CurrentVersion, n)
+	}
+	assertOnlyKeyFile(t, dataDir)
+}
+
+// An existing key file is kept byte for byte.
+func TestEmbeddedServerBinding_DEKRotateKeepsExistingKeyFile(t *testing.T) {
+	dataDir := t.TempDir()
+	b := startEmbeddedForDEK(t, &EmbeddedConfig{StorageBackend: "memory", DataDir: dataDir})
+	want := bytes.Repeat([]byte{0x5a}, 32)
+	if err := os.WriteFile(systemKeyFile(dataDir), want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.DEKRotate(""); err != nil {
+		t.Fatalf("DEKRotate: %v", err)
+	}
+	got, err := os.ReadFile(systemKeyFile(dataDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("the existing key file was changed")
+	}
+}
+
+// A key file of the wrong size or mode is refused and left as it is, and no
+// version is minted.
+func TestEmbeddedServerBinding_DEKRotateRefusesInvalidKeyFile(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size int
+		mode fs.FileMode
+	}{
+		{"empty", 0, 0o600},
+		{"short", 31, 0o600},
+		{"long", 33, 0o600},
+		{"group readable", 32, 0o640},
+		{"world readable", 32, 0o644},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.mode != 0o600 && runtime.GOOS == "windows" {
+				t.Skip("Windows reports no owner-only mode")
+			}
+			dataDir := t.TempDir()
+			b := startEmbeddedForDEK(t, &EmbeddedConfig{StorageBackend: "memory", DataDir: dataDir})
+			want := bytes.Repeat([]byte{0x5a}, tc.size)
+			if err := os.WriteFile(systemKeyFile(dataDir), want, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(systemKeyFile(dataDir), tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			_, err := b.DEKRotate("")
+			var invalid *DEKKeyFileInvalidError
+			if !errors.As(err, &invalid) {
+				t.Fatalf("err = %v, want *DEKKeyFileInvalidError", err)
+			}
+			if invalid.Size != int64(tc.size) || invalid.Path != systemKeyFile(dataDir) {
+				t.Fatalf("refusal names %q, %d bytes", invalid.Path, invalid.Size)
+			}
+			got, err := os.ReadFile(systemKeyFile(dataDir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatal("the refused key file was changed")
+			}
+			st, err := b.DEKStatus("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.CurrentVersion != 0 {
+				t.Fatalf("a refused rotate minted version %d", st.CurrentVersion)
+			}
+		})
+	}
+}
+
+// A key file lost while the tenant holds keys, in its default keyring or
+// named, is not replaced: a new one could not unwrap them.
+func TestEmbeddedServerBinding_DEKRotateRefusesLostKeyFile(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mint func(b *TenantBinding, esb *EmbeddedServerBinding) error
+	}{
+		{"default keyring", func(b *TenantBinding, _ *EmbeddedServerBinding) error {
+			_, err := b.DEKRotate("")
+			return err
+		}},
+		{"named key", func(_ *TenantBinding, esb *EmbeddedServerBinding) error {
+			_, err := esb.svcNode.DEK.CreateKey(context.Background(), "", "orders")
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			b, esb := startStoppableEmbeddedForDEK(t, &EmbeddedConfig{StorageBackend: "memory", DataDir: dataDir})
+			provisionTenantKEK(t, filepath.Join(dataDir, defaultEmbeddedDEKKeyDir), tenantid.System)
+			if err := tc.mint(b, esb); err != nil {
+				t.Fatalf("mint: %v", err)
+			}
+			if err := os.Remove(systemKeyFile(dataDir)); err != nil {
+				t.Fatal(err)
+			}
+			_, err := b.DEKRotate("")
+			var missing *DEKKeyFileMissingError
+			if !errors.As(err, &missing) {
+				t.Fatalf("err = %v, want *DEKKeyFileMissingError", err)
+			}
+			if _, err := os.Stat(systemKeyFile(dataDir)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("key file after the refusal: %v, want not exist", err)
+			}
+		})
+	}
+}
+
+// A rotate naming another tenant is refused before any key file is created.
+func TestEmbeddedServerBinding_DEKRotateOtherTenantCreatesNothing(t *testing.T) {
+	dataDir := t.TempDir()
+	b := startEmbeddedForDEK(t, &EmbeddedConfig{StorageBackend: "memory", DataDir: dataDir})
+	_, err := b.DEKRotate("someone-else")
+	var cross *dek.CrossTenantError
+	if !errors.As(err, &cross) {
+		t.Fatalf("err = %v, want *dek.CrossTenantError", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(dataDir, defaultEmbeddedDEKKeyDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("a refused rotate left %v in the key directory", entries)
+	}
+}
+
+// The key file is never created outside the key directory, through a
+// tenant's name or a link, and a key directory that is gone is an error.
+func TestEnsureEmbeddedDEKKeyFile_Refusals(t *testing.T) {
+	for _, name := range []string{"", ".", "..", "../escape", "a/b"} {
+		t.Run("name "+name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dataDir, "keys"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			err := ensureEmbeddedDEKKeyFile(dataDir, "keys", name, false)
+			var fe *DEKKeyFileError
+			if !errors.As(err, &fe) || !errors.Is(err, fs.ErrInvalid) {
+				t.Fatalf("err = %v, want *DEKKeyFileError over fs.ErrInvalid", err)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, dataDir, outside string)
+	}{
+		{"key directory missing", func(*testing.T, string, string) {}},
+		{"key directory linked outside", func(t *testing.T, dataDir, outside string) {
+			if err := os.Symlink(outside, filepath.Join(dataDir, "keys")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"key file a dangling link", func(t *testing.T, dataDir, _ string) {
+			if err := os.Mkdir(filepath.Join(dataDir, "keys"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("gone", filepath.Join(dataDir, "keys", "acme")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir, outside := t.TempDir(), t.TempDir()
+			tc.prepare(t, dataDir, outside)
+			err := ensureEmbeddedDEKKeyFile(dataDir, "keys", "acme", false)
+			var fe *DEKKeyFileError
+			if !errors.As(err, &fe) {
+				t.Fatalf("err = %v, want *DEKKeyFileError", err)
+			}
+			entries, err := os.ReadDir(outside)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("%v created outside the data directory", entries)
+			}
+		})
+	}
 }
 
 // provisionTenantKEK writes the 32-byte key file the built-in "software"
