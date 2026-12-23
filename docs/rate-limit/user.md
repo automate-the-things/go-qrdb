@@ -37,7 +37,8 @@ transport:
   Setting either one requires both to be positive; `trusted_proxies` without
   them is refused at startup.
 - An IPv4 client is keyed by its address, an IPv6 client by its `/64`
-  prefix. Every local Unix-socket caller shares one bucket of its own: a
+  prefix. A link-local client is keyed by its `/64` on the interface it
+  reached the node on, so clients on two links never share a bucket. Every local Unix-socket caller shares one bucket of its own: a
   Unix socket carries no client address to tell its callers apart.
 - The bucket belongs to the node, not the listener: a client that spends it
   over REST is refused over gRPC, QUIC, MCP, MySQL and PostgreSQL too.

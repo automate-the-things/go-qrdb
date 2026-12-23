@@ -35,10 +35,25 @@ import (
 // seal store's re-encrypted records under before it commits them.
 var StagingPrefix = strings.TrimSuffix(seal.SealStoreDefaultPrefix, "/") + ".migrating/"
 
-// StagedRecords is the seal store's keyspace as an enable-encryption
-// migration journals, stages and commits it.
-func StagedRecords() seal.StagedRecords {
-	return seal.StagedRecords{Prefix: seal.SealStoreDefaultPrefix, StagingPrefix: StagingPrefix}
+// keyRefMarkerPrefix is the keyspace of the tenant barrier key-reference
+// markers (pkg/tenant's barrierKeyRefMarkerPrefix): node-local records the
+// tenant service keeps in the system barrier, beside the seal store's.
+const keyRefMarkerPrefix = "__sys:tenants-barrier-key-ref/"
+
+// keyRefMarkerStagingPrefix is the key prefix an enable-encryption migration
+// stages the re-encrypted key-reference markers under before it commits them.
+var keyRefMarkerStagingPrefix = strings.TrimSuffix(keyRefMarkerPrefix, "/") + ".migrating/"
+
+// StagedRecords is the system barrier's record keyspaces as an
+// enable-encryption migration journals, stages, verifies and commits them:
+// the seal store's, then the tenant barrier key-reference markers'. A marker
+// left in the none format would be unreadable under the keyed root key, and
+// a marked barrier then stays sealed.
+func StagedRecords() []seal.StagedRecords {
+	return []seal.StagedRecords{
+		{Prefix: seal.SealStoreDefaultPrefix, StagingPrefix: StagingPrefix},
+		{Prefix: keyRefMarkerPrefix, StagingPrefix: keyRefMarkerStagingPrefix},
+	}
 }
 
 // JournalNamesSealStore reports whether a migration journal stages the seal

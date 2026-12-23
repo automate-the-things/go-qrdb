@@ -24,7 +24,7 @@ import (
 // ---------------------------------------------------------------------------
 // Tenant DEK keyring handlers
 //
-// The six handlers are 1:1 wrappers around service.DEKServicer, which owns
+// The handlers are 1:1 wrappers around service.DEKServicer, which owns
 // the tenant scoping. The Unix transport serves the same handlers.
 // ---------------------------------------------------------------------------
 
@@ -108,4 +108,28 @@ func (s *qrdbServiceServer) TenantDEKRewrap(ctx context.Context, req *pb.TenantD
 		FromVersion: rw.FromVersion,
 		ToVersion:   rw.ToVersion,
 	}, nil
+}
+
+// TenantDEKCreateKey creates a named key at version 1.
+func (s *qrdbServiceServer) TenantDEKCreateKey(ctx context.Context, req *pb.TenantDEKKeyRequest) (*pb.TenantDEKKey, error) {
+	if s.dekSvc == nil {
+		return nil, dekUnconfigured()
+	}
+	st, err := s.dekSvc.CreateKey(ctx, req.GetTenantId(), req.GetKeyName())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return dekwire.KeyProto(dekwire.KeyInfoOf(st)), nil
+}
+
+// TenantDEKListKeys lists the caller's named keys.
+func (s *qrdbServiceServer) TenantDEKListKeys(ctx context.Context, req *pb.TenantDEKRequest) (*pb.TenantDEKListKeysResponse, error) {
+	if s.dekSvc == nil {
+		return nil, dekUnconfigured()
+	}
+	keys, err := s.dekSvc.ListKeys(ctx, req.GetTenantId())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return dekwire.ListKeysProto(keys), nil
 }

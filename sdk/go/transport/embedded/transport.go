@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -114,6 +115,7 @@ type Transport struct {
 	// registration mode; nil reports invite_only.
 	registration service.RegistrationServicer
 	onboarding   service.TenantOnboardingServicer
+	placement    placementpolicy.Servicer
 	dbSvc        service.DatabaseServicer
 	barrierSvc   service.BarrierServicer
 	pinBackend   pin.PINBackend
@@ -405,6 +407,14 @@ func WithTenantOnboarding(svc service.TenantOnboardingServicer) Option {
 	}
 }
 
+// WithPlacementPolicies sets the tenants' placement policy service
+// (lifecycle.Node.PlacementPolicy).
+func WithPlacementPolicies(svc placementpolicy.Servicer) Option {
+	return func(t *Transport) {
+		t.placement = svc
+	}
+}
+
 // WithDatabaseService injects a DatabaseServicer into the transport.
 func WithDatabaseService(svc service.DatabaseServicer) Option {
 	return func(t *Transport) {
@@ -658,6 +668,8 @@ var requestHandlers = map[string]requestHandler{
 	"TenantDEKEncrypt":                   dekRequestHandler("TenantDEKEncrypt", (*Transport).TenantDEKEncrypt),
 	"TenantDEKDecrypt":                   dekRequestHandler("TenantDEKDecrypt", (*Transport).TenantDEKDecrypt),
 	"TenantDEKRewrap":                    dekRequestHandler("TenantDEKRewrap", (*Transport).TenantDEKRewrap),
+	"TenantDEKCreateKey":                 dekRequestHandler("TenantDEKCreateKey", (*Transport).TenantDEKCreateKey),
+	"TenantDEKListKeys":                  dekRequestHandler("TenantDEKListKeys", (*Transport).TenantDEKListKeys),
 	"BarrierInitialize":                  handleBarrierInitialize,
 	"BarrierUnseal":                      handleBarrierUnseal,
 	"BarrierSeal":                        handleBarrierSeal,
