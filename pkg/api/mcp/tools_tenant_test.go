@@ -460,6 +460,18 @@ func TestHandleTenantGet_CarriesRefusal(t *testing.T) {
 	}
 }
 
+// TestTenantInfoToJSON_HidesIsolationRevision: the record's internal counter
+// is on no transport, and MCP is the one that marshals the record.
+func TestTenantInfoToJSON_HidesIsolationRevision(t *testing.T) {
+	data, err := json.Marshal(tenantInfoToJSON(&tenant.TenantInfo{ID: "acme", IsolationRevision: 3}))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(data), `"acme"`) || strings.Contains(string(data), "isolation_revision") {
+		t.Errorf("wire output = %s; want the tenant without isolation_revision", data)
+	}
+}
+
 func TestHandleTenantGet_NotFound(t *testing.T) {
 	svc := newMockTenantService()
 	svc.getFn = func(_ context.Context, _ string) (*tenant.TenantInfo, error) {

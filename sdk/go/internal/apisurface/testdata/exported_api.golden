@@ -4068,6 +4068,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.OpenSSLConfig.Locality	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.OpenSSLConfig.Organization	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.OpenSSLConfig.OrganizationalUnit	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.OpenSSLConfig.Province	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.OpenTenantDAO	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](ctx context.Context, resolver github.com/jeremyhahn/go-qrdb/sdk/go.TenantStoreResolver, tenantID string, entityType string, newEntity func() E, opts ...github.com/jeremyhahn/go-qrdb/sdk/go.DAOOption) (github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Operation	var func(err error) string
 github.com/jeremyhahn/go-qrdb/sdk/go.OwnObject	var func(ctx context.Context, owner string, op string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.OwnTenant	var func(ctx context.Context, requested string, op string) (string, error)
@@ -5064,6 +5065,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.EffectiveIsolationType	me
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.Entitlements	field *github.com/jeremyhahn/go-qrdb/pkg/quota.Entitlements `json:"entitlements,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.ID	field string `json:"id"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.IsolationPolicy	field github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantIsolationPolicy `json:"isolation_policy,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.IsolationRevision	field uint64 `json:"isolation_revision,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.IsolationType	field github.com/jeremyhahn/go-qrdb/pkg/tenant.IsolationType `json:"isolation_type,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.Metadata	field map[string]string `json:"metadata,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.Name	field string `json:"name"`
