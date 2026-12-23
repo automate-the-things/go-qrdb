@@ -60,11 +60,12 @@ limitations under the License.
   histories and `TestReleaseOnPushPushesLockstepTagsAndNeverMovesOne` runs
   the push step against a bare origin.
 - **`release-alpha` never writes VERSION and never commits.** It tags `HEAD`
-  and refuses, before anything is fetched or written, unless three things
+  and refuses, before any tag is created, unless three things
   hold: `VERSION` on `HEAD` already names the requested release (otherwise:
   "VERSION on HEAD names X, not Y; merge the VERSION/CHANGELOG bump first"),
   `HEAD` carries an SSH signature, and `HEAD` is exactly what the remote's
-  `main` holds. `VERSION=` is still a required argument, as the operator's
+  `main` holds. The first two are checked before anything is fetched, the
+  third after the tags are fetched. `VERSION=` is still a required argument, as the operator's
   statement of what they expect to publish; it is checked against the file
   and never replaces it.
 - **Every tag `make release-alpha` makes is annotated, SSH-signed and on the
@@ -116,7 +117,7 @@ workflow's `publish` job uses the run's own token, scoped by its
 
 | Test | Proves |
 |---|---|
-| `scripts/check-release-alpha_test.sh` (`make test-release-alpha`) | the recipe against a local bare remote and a throwaway signing key, with the merged bump as the fixture's state: HEAD is tagged, no commit is made, every tag is signed and on HEAD, exactly the two tags are pushed, and three refusals -- a VERSION argument the file does not name, a bump the remote's `main` does not hold, and an unsigned HEAD |
+| `scripts/check-release-alpha_test.sh` (`make test-release-alpha`) | the recipe against a local bare remote and a throwaway signing key, with the merged bump as the fixture's state: HEAD is tagged, no commit is made, every tag is signed and on HEAD, exactly the two tags are pushed, and its refusals, among them a VERSION argument the file does not name, a bump the remote's `main` does not hold, and an unsigned HEAD |
 | `scripts/check-tag-lockstep_test.sh` (`make test-tag-lockstep`) | the audit refuses a skewed set, including one whose deepest module's tag sits on another commit |
 | `test/buildgates/release_workflow_test.go` | `release.yml`'s shape, with a mutation for each property: an added trigger, a widened tag pattern, a hand-written tag push, a call to `make release-alpha`, a lockstep audit with no retry or none at all, a skipped VERSION/CHANGELOG check, a gate job (`gate`, `gate-sweeps`, `gate-tags`, the `coverage` legs and `coverage-merge`) missing one of the matching ci.yml commands, `publish` losing its write permission or its dependency on `gate` or `coverage-merge`, a hardcoded `github.com` instead of `github.api_url`, a `RELEASE_BOT` reference, and a step that tolerates failure. It also scans every OTHER workflow file for the same tag-write and `release-alpha` violations |
 | `test/buildgates/action_pins_test.go` | every `uses:` is pinned to a 40-hex commit |
@@ -176,7 +177,7 @@ content-hash tag, and skips the build when that tag is already on the daemon.
 When the runner's environment sets `CI_IMAGE_REGISTRY` (host:port, plain HTTP, no login), `make docker-build-toolchain`, `make docker-build-it` and `scripts/in-toolchain-image.sh` first pull the image from it, and push a build to it (`scripts/image-registry.sh`); a failed or hung pull or push, each bounded by `CI_IMAGE_REGISTRY_TIMEOUT` seconds (default 900), falls back to the build and never fails the job, and each image logs one line: `pulled <repo>@<digest>`, `miss, built and pushed <repo>@<digest>` or `miss, built, push failed`.
 Digest pinning: the plain-HTTP registry is never trusted by tag. The push records the pushed image's repo digest in `CI_IMAGE_DIGEST_DIR` (one `<name>_<tag>` file per content-hash tag), which the build jobs (`toolchain`, `integration-image`) keep in a GitHub Actions cache entry keyed by that tag, never in the repository; a pull asks for `<repo>@sha256:<digest>` only when that record exists and checks the pulled image carries it, and no record or a mismatch is a miss that builds.
 `make gosec` is the gosec scan
-alone, with no network, which the PR tier's `lint` job runs and
+alone, with no network, which `scans.yml` runs on `main` and
 `make security` calls.
 
 | Stage | Holds | Runs |
@@ -328,15 +329,15 @@ after the job's last save or load, under `always()` on self-hosted runners,
 with a bound of at most 72 hours.
 
 The consumers, each before its first stage: `lint`, in the PR tier
-(`make lint`, `make deps-check`, a lint-class gate on the PR tier from
-ci-template v1.28.0, and, on the PR tier, `make gosec`), `lint-gates`, in the PR tier (`make lint-gates`, its own
+(`make lint`, and `govulncheck` on a pull request that changes a `go.mod` or
+`go.sum`), `lint-gates`, in the PR tier (`make lint-gates`, its own
 job from ci-template v1.27.0), `lint-sweeps`, in the code tier (`make lint-sweeps`: `make vet-tags` and
 `make secure-analyzer`, a matrix of the two), the unit-suite jobs, in the code tier, one
 suite each: the `coverage` legs and their `coverage-merge`,
 `test-clusterproof`, `coverage-fts` and `test-tags`, and
 the `fips` legs, which take the toolchain image; `image`, in the code tier
 (the build-tag assertion, the builds and, in the full tier, the linux/arm64
-release cross-build, security and the trivy image scan), which takes the
+release cross-build), which takes the
 toolchain image and, in the full tier, the integration image; the
 `integration-features` legs and, in the code tier, `integration-cluster`,
 which take the integration image; and the soak. The ci-template runs the stages but lint-gates in one image job; this
@@ -362,7 +363,7 @@ none. `IN_IMAGE_COPY_OUT`, a path inside the checkout, is copied out of the
 stage's container once it exits, which is how a coverage leg hands its
 profile to the upload. The jobs also need the `preflight` job: on a docs-only pull
 request, one whose every changed file matches `DOCS_ONLY_PATTERN` (markdown,
-or under `docs/`), `lint` runs lint and deps-check and `lint-gates` the lint gates, both succeed, and
+or under `docs/`), `lint` runs lint and `lint-gates` the lint gates, both succeed, and
 `image` is skipped with the unit-suite jobs and `test-typescript`, the code
 tier. On such a run, a
 pull request, `toolchain` builds and uploads the toolchain image
@@ -394,7 +395,7 @@ trap removed it, and every job killed first left one running. The script
 traps `INT`, `TERM` and `HUP` as well as `EXIT`, and labels both containers
 `qrdb.ci.job=<GITHUB_RUN_ID>-<GITHUB_JOB>`, so a sweep tells a job's leftover
 from a live one without guessing by age; `make test-in-toolchain-image` proves
-each signal path on a stub `docker`. `make security`, full tier only, and `make deps-check`, every run, run on the bridge network, because
+each signal path on a stub `docker`. `make security`'s parts and `make deps-check`, which `scans.yml` runs on `main`, run on the bridge network, because
 govulncheck reads the vulnerability database and deps-check asks the module
 proxy.
 
@@ -438,12 +439,11 @@ profile, and the packages `scripts/coverage-merge-subprocess.sh` covers run
 in the Makefile's `COVER_SUBPROCESS_LEG` (`powerloss`), beside that leg's bulk
 run rather than after it, at most `COVER_SUBPROCESS_JOBS` (2) at a time.
 
-Last, in the full tier only,
-`make trivy-image TRIVY_IMAGE_INPUT=it-image.tar` scans the
-integration image the job loaded, saved to `it-image.tar` by the
-content-hash tag whose ID `scripts/ci-image.sh load` checked, so the scan
-reads the bytes the integration legs run, and fails on a fixable HIGH or CRITICAL
-finding; the job removes the tarball under `always()`.
+The image scan is not part of `ci.yml`. `scans.yml` (the nightly schedule or a
+dispatch, on `main` only) builds the integration image, saves it to
+`it-image.tar` and runs `make trivy-image TRIVY_IMAGE_INPUT=it-image.tar`,
+which fails on a fixable HIGH or CRITICAL
+finding; the step then removes the tarball.
 It takes the two image-only flags of handbook `devops.md` §8:
 `--ignore-unfixed`, because a base image carries advisories with no fixed
 package, and `--skip-dirs` over the image's Go module cache, `/gomodcache`
@@ -454,22 +454,21 @@ keys; a secret in the image's own layers still blocks. It keeps
 fails. `make trivy` (trivy fs) and `make security` never take
 `--ignore-unfixed`.
 
-`make deps-check` (`scripts/deps-check.sh`) is the latest-version check
+`make deps-check` (`go run ./scripts/depscheck`) is the latest-version check
 (`ci-standard.md` §1, `devops.md` §9): every direct requirement of every
 tracked module is at its latest release, or its `go.mod` require line carries a
 `//` comment saying why it is held. An unheld upgrade published less than seven
-days ago (`MIN_AGE_DAYS`, by the `Update.Time` `go list -m -u` reports) is
-reported with its age and does not fail the check, since no one could yet have
-adopted it; one seven or more days old fails, and one whose time cannot be read
+days ago is
+reported and does not fail the check, since no one could yet have
+adopted it; one seven or more days old fails, and one whose time is unknown
 is treated as old. A module whose lookup fails, offline or without credentials,
-fails the check: the question was not answered.
-CI runs it in the `lint` job after `make lint` on every run, a docs-only pull
-request included: it needs no build
-output, only `go.mod` and the module proxy, so a module behind its floor fails
-the pull request rather than `main` after the merge.
-`scripts/deps-check_test.sh` (`make test-deps-check`, in CI's `lint-gates` job) proves
-each branch with a fake `go`, and the publish time with the real one over a
-`file://` proxy.
+fails the check: the question was not answered. The target also runs
+`govulncheck` (`-vuln`) and fails a required module at a version it reports
+vulnerable.
+`ci.yml` does not run it: `scans.yml` runs it on `main`, from the nightly
+schedule or a dispatch, and the daily `deps-bump.yml` runs it on its bump.
+`go test -count=1 ./scripts/depscheck` (`make test-deps-check`, a lint gate)
+tests the tool.
 
 ### Per-run integration images
 
@@ -668,8 +667,8 @@ time (`FIPS_WEIGHTS`) to the least loaded of the other shards. Every shard's `ti
 120, and go test's per-package budget is that less 5 minutes, so a runaway
 package is named before the shard is killed. docs/seal/fips140-mode.md,
 "Scope", has the split.
-The unit legs still split `pkg/tenant`, `pkg/seal` and `pkg/server` by test
-name over two legs: the first selects tests with `go test -run` (the
+The unit legs still split `pkg/tenant`, `pkg/seal`, `pkg/server` and
+`sdk/go/node` by test name over two legs: the first selects tests with `go test -run` (the
 Makefile's `UNIT_RUN_<leg>`), the second skips what the first selects
 (`UNIT_SKIP_<leg>`, `-skip`), and `test/buildgates/fips_split_test.go` fails
 when a top-level test of a split package runs in no unit leg or in two.
@@ -677,16 +676,17 @@ when a top-level test of a split package runs in no unit leg or in two.
 ### linux/arm64 before the RC
 
 The release publishes linux/arm64 binaries, plain and FIPS (`make
-release-cross PLATFORM=linux/arm64`, CI's full tier), but no CI job runs a
-test on arm64 or runs a shipped binary. Three steps close that gap:
+release-cross PLATFORM=linux/arm64`, CI's full tier). One CI job runs on
+arm64, `integration-standalone-arm64` (full tier, not a required check), which
+runs `make integration-test-standalone`; no CI job runs the unit tests on arm64
+or runs a shipped binary. Three steps close that gap:
 
 - `make test-cross PLATFORM=linux/arm64` compiles and links the unit and
   integration test binaries of the root module, the Go SDK (`sdk/go`) and
   `test/clusterproof` for linux/arm64, plain and FIPS, and runs none. The
   other nested modules (`test/performance/*`, `test/vanguardprobe`,
   `sdk/go/gorm/conformance`) are out: no release test target runs them. It
-  needs no arm64 host. It is not wired into CI on every pull request: the
-  workflows' routing is Software's, so until a job runs it, a
+  needs no arm64 host. No CI job runs it, so a
   change touching arch-specific code runs it by hand. Its own behaviour is
   pinned by `make test-test-cross` (in the lint gates, so CI runs it): a
   recording stub `GO` checks the three modules, both variants, their tags
@@ -718,7 +718,8 @@ test on arm64 or runs a shipped binary. Three steps close that gap:
 ### Cluster stage, locally
 
 `make integration-test-cluster` runs the whole `test/integration` package in
-one compose container, for a local run; CI does not run it. The suite is serial
+one compose container, for a local run; `ci.yml` does not run it (the batch
+workflow's `soak` job, below, loops it). The suite is serial
 (`-p 1`, `-parallel 1`), so its run time is the sum of its tests. The Makefile
 sets its budget:
 
@@ -769,15 +770,16 @@ POST /repos/{owner}/{repo}/actions/workflows/batch.yml/dispatches
 
 | Job | Runs |
 |---|---|
-| `fuzz` | every `Fuzz*` target in the root module under `BUILD_TAGS`, each for `fuzztime`, over four shards |
-| `race-full` | `make test`'s packages under `BUILD_TAGS` with `-race -count=3` |
+| `fuzz` | every `Fuzz*` target in the root module under the workflow's `FUZZ_TAGS`, each for `fuzztime`, over eight shards |
+| `race-full` | `./pkg/...`, `./cmd/...` and `./test/buildgates/...` under the workflow's `RACE_TAGS` with `-race -count=3` |
 | `soak` | `make integration-test-cluster` in a loop for `soak_minutes`, then `make integration-down` under `always()` |
-| `bench` | every benchmark under `./pkg/...` and `./cmd/...` with `BUILD_TAGS`, `-benchmem -count=5` |
+| `bench` | every benchmark under `./pkg/...` and `./cmd/...` with the tags in the workflow's `BENCH_PKGS`, `-benchmem -count=5` |
 
 A defect is reported on a log line that starts with `BATCH-FINDING` — a fuzz
 crasher (with its new corpus file), a data race or a failing test in any of
-the three race runs, or a failed soak iteration — and the logs are uploaded as
-artifacts when a job fails. The bench job always uploads `bench-<sha>.txt`; a
+the three race runs, or a failed soak iteration. The `fuzz` and `soak` jobs
+upload their logs as artifacts when they fail; `race-full` uploads none, so its
+findings are in the job log. The bench job always uploads `bench-<sha>.txt`; a
 regression is found by comparing it with the previous dispatch on `main` using
 `benchstat`, since a run cannot read another run's artifact.
 

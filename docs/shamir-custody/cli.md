@@ -18,11 +18,13 @@ Private keys never leave the machine the CLI runs on. `claim` signs the claim
 nonce locally; `quorum submit` answers the `mtls` factor, opens the envelope
 and sends only the factor response and the opened share.
 
-**Transports.** Every verb runs on every `--transport` (`rest`, `grpc`,
-`quic`, `mcp`, `unix`, `embedded`). A claim over a network transport requires
-the holder's client certificate on the connection; on `embedded`, which has no
-connection, the claim is bound to the holder's enrolled certificate and the
-nonce signature by its key is the proof ([api.md](api.md)).
+**Transports.** Every verb runs on the `rest`, `grpc`, `quic`, `mcp` and
+`unix` transports. The `qrdb` CLI refuses `--transport embedded`, which needs
+the desktop build that links the server in process. A claim over a network
+transport requires the holder's client certificate on the connection; on the
+embedded transport, which has no connection, the claim is bound to the holder's
+enrolled certificate and the nonce signature by its key is the proof
+([api.md](api.md)).
 
 **Exit status.** `0` when the verb succeeded; `1` for any failure — a refused
 or failed call, a bad flag, an unreadable file — with the error on stderr. A

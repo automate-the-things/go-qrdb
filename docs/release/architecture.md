@@ -76,10 +76,11 @@ workflow creates a tag. The hand path:
    as a commit that bumps `VERSION` and adds the matching `CHANGELOG.md`
    section, before anything is published.
 2. **`make release-alpha` never writes VERSION.** It tags the merged bump and
-   creates no commit. It refuses, before fetching or writing anything, when
+   creates no commit. It refuses, before creating any tag, when
    `VERSION` on `HEAD` does not already name the requested release ("merge the
    VERSION/CHANGELOG bump first"), when `HEAD` is unsigned, and when `HEAD` is
-   not exactly the commit the remote's `main` holds.
+   not exactly the commit the remote's `main` holds (that last check follows
+   a fetch of the tags).
 3. **One atomic push of the tags.** The recipe audits the tags it has just
    created for lockstep, then pushes every tag in a single `git push --atomic`.
    The branch is not pushed: the release commit is already on `main`. The server
@@ -212,9 +213,9 @@ qrdbd and the headless qrdb CLI twice:
   `release-artifacts`) `SHA256SUMS` lists exactly the artifacts and verifies.
   It reports every finding and refuses a goarch it has no ELF machine for, so
   CI's full tier and `release.yml` fail on a mislabelled binary.
-- **CI covers arm64 before the tag.** The `image` job runs `make release-cross
-  PLATFORM=linux/arm64`, so a change that breaks the arm64 build, plain or
-  FIPS, fails there. In the full tier `integration-standalone-arm64` runs the
+- **CI covers arm64 before the tag.** In the full tier the `image` job runs
+  `make release-cross PLATFORM=linux/arm64`, so a change that breaks the arm64
+  build, plain or FIPS, fails there, and `integration-standalone-arm64` runs the
   standalone integration suites on a hosted arm64 runner.
 
 The workflow does not build a consumer program against the published tags:

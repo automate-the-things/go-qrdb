@@ -271,7 +271,7 @@ configured.
 
 ```sh
 make cluster-proof \
-  PROOF_NODES=node-1=db1.example.com:7443,node-2=db2.example.com:7443,node-3=db3.example.com:7443 \
+  PROOF_NODES=node-1=db1.example.com:63004,node-2=db2.example.com:63004,node-3=db3.example.com:63004 \
   PROOF_TARGETS=$XDG_CONFIG_HOME/clusterproof/targets.json \
   PROOF_WORKLOAD=$XDG_CONFIG_HOME/clusterproof/workload.json \
   PROOF_SEAL=passphrase \

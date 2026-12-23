@@ -50,11 +50,16 @@ and splits the key in one step. A running `qrdbd` refuses
 
 ```bash
 qrdb init --barrier-strategy shamir --threshold 3 --shares 5 \
+     --so-pin-file so.pin --user-pin-file user.pin \
      --admin-csr admin.csr \
      --officers alice=alice.csr --officers bob=bob.csr \
      --custodians carol=carol.csr --custodians dave=dave.csr \
      --custodians erin=erin.csr
 ```
+
+The SO PIN and the user PIN are both required. Each PIN file must be a regular
+file owned by you, mode 0600 or stricter; on a terminal you may omit the flags
+and be prompted.
 
 `--shares` must equal the number of holders. The answer never contains a share.
 Give each holder their certificate. One person cannot hold two shares.
@@ -146,6 +151,21 @@ with `--domain recovery`, and they unseal with `quorum submit --domain
 recovery --op recover`. The two groups
 never share keys, and a rekey of one never affects the other.
 
+```bash
+# administrator: enrol each recovery holder, then generate the key
+qrdb barrier officer register --domain recovery --username frank \
+     --role custodian --csr-file frank.csr
+qrdb barrier officer register --domain recovery --username grace \
+     --role custodian --csr-file grace.csr
+qrdb barrier recovery generate --threshold 2 --so-pin-file so.pin
+# each recovery holder: claim once
+qrdb --cert-file frank.crt --key-file frank.key \
+     barrier officer claim --domain recovery --username frank --key frank.key --out frank.env
+# to unseal with the recovery key: M recovery holders each submit
+qrdb barrier quorum submit --domain recovery --op recover --username frank \
+     --envelope frank.env --key frank.key
+```
+
 On a barrier with seal strategy `none` there is no root key to protect. The
 recovery key wraps a random key, the generate result says
 `no_encryption: true`, and the `none` strategy accepts any reconstructed key.
@@ -160,9 +180,17 @@ ones on the migrated barrier.
 
 A tenant with its own barrier has its own holders: the same commands under
 `qrdb tenant barrier-officer`, `barrier-quorum` and `barrier-rekey`, with
-`--tenant-id`. `qrdb tenant barrier-init --strategy shamir` sets custody up and
-takes the holders as `--officers` and `--custodians`. When several nodes serve
-the tenant, holders submit to each node.
+`--tenant-id`. `qrdb tenant barrier-init --strategy shamir` sets custody up,
+names the tenant with `--id` and takes the holders as `--officers` and
+`--custodians`. When several nodes serve the tenant, holders submit to each
+node.
+
+```bash
+qrdb --cert-file admin.crt --key-file admin.key \
+     tenant barrier-init --id acme --strategy shamir --threshold 2 --shares 3 \
+     --officers alice=alice.csr \
+     --custodians carol=carol.csr --custodians dave=dave.csr
+```
 
 A database with its own Shamir barrier has the same commands under
 `qrdb database`, with `--database`.
