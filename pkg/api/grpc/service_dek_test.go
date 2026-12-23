@@ -316,3 +316,86 @@ func TestTenantDEKCreateKey_ErrorClasses(t *testing.T) {
 		t.Fatalf("a refused cross-tenant create left keys in globex: %v", list.GetKeys())
 	}
 }
+
+// TestTenantDEK_StatusRotateEncryptDecryptByKeyName drives the four existing
+// keyring RPCs with key_name set: each acts on that named key and leaves the
+// default keyring alone, the status response names the key, and the refusals
+// keep their classes. The four RPCs keep their permissions.
+func TestTenantDEK_StatusRotateEncryptDecryptByKeyName(t *testing.T) {
+	s := newDEKServiceServer(t)
+	acme := tenant.WithTenantID(context.Background(), "acme")
+	if _, err := s.TenantDEKCreateKey(acme, &pb.TenantDEKKeyRequest{KeyName: "payments"}); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := s.TenantDEKStatus(acme, &pb.TenantDEKRequest{KeyName: "payments"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.GetKeyName() != "payments" || st.GetTenantId() != "acme" || st.GetCurrentVersion() != 1 ||
+		len(st.GetVersions()) != 1 || st.GetDisabledAtUnix() != 0 || st.GetDestroyedAtUnix() != 0 {
+		t.Fatalf("TenantDEKStatus(payments) = %v, want acme/payments at version 1", st)
+	}
+	st, err = s.TenantDEKRotate(acme, &pb.TenantDEKRequest{KeyName: "payments"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.GetKeyName() != "payments" || st.GetCurrentVersion() != 2 {
+		t.Fatalf("TenantDEKRotate(payments) = %v, want payments at version 2", st)
+	}
+	def, err := s.TenantDEKStatus(acme, &pb.TenantDEKRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.GetKeyName() != "" || def.GetCurrentVersion() != 0 {
+		t.Fatalf("default TenantDEKStatus after a named rotate = %v, want the unmade default keyring", def)
+	}
+
+	enc, err := s.TenantDEKEncrypt(acme, &pb.TenantDEKEncryptRequest{KeyName: "payments", Plaintext: []byte("card"), Aad: []byte("a")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if enc.GetVersion() != 2 {
+		t.Fatalf("named TenantDEKEncrypt version = %d, want 2", enc.GetVersion())
+	}
+	dec, err := s.TenantDEKDecrypt(acme, &pb.TenantDEKDecryptRequest{KeyName: "payments", Ciphertext: enc.GetCiphertext(), Aad: []byte("a")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(dec.GetPlaintext(), []byte("card")) || dec.GetVersion() != 2 {
+		t.Fatalf("named TenantDEKDecrypt = %v, want card at version 2", dec)
+	}
+	assertNoKeyBytesField(t, st)
+
+	cases := map[string]struct {
+		err  error
+		want codes.Code
+	}{
+		"default decrypt of a named ciphertext": {second(s.TenantDEKDecrypt(acme, &pb.TenantDEKDecryptRequest{Ciphertext: enc.GetCiphertext(), Aad: []byte("a")})), codes.InvalidArgument},
+		"unknown status":                        {second(s.TenantDEKStatus(acme, &pb.TenantDEKRequest{KeyName: "nope"})), codes.NotFound},
+		"unknown rotate":                        {second(s.TenantDEKRotate(acme, &pb.TenantDEKRequest{KeyName: "nope"})), codes.NotFound},
+		"unknown encrypt":                       {second(s.TenantDEKEncrypt(acme, &pb.TenantDEKEncryptRequest{KeyName: "nope", Plaintext: []byte("x")})), codes.NotFound},
+		"unknown decrypt":                       {second(s.TenantDEKDecrypt(acme, &pb.TenantDEKDecryptRequest{KeyName: "nope", Ciphertext: enc.GetCiphertext()})), codes.NotFound},
+		"another tenant's name":                 {second(s.TenantDEKStatus(tenant.WithTenantID(context.Background(), "globex"), &pb.TenantDEKRequest{KeyName: "payments"})), codes.NotFound},
+		"invalid name":                          {second(s.TenantDEKEncrypt(acme, &pb.TenantDEKEncryptRequest{KeyName: "a/b", Plaintext: []byte("x")})), codes.InvalidArgument},
+		"cross tenant status":                   {second(s.TenantDEKStatus(acme, &pb.TenantDEKRequest{TenantId: "globex", KeyName: "payments"})), codes.PermissionDenied},
+		"cross tenant decrypt":                  {second(s.TenantDEKDecrypt(tenant.WithTenantID(context.Background(), "globex"), &pb.TenantDEKDecryptRequest{TenantId: "acme", KeyName: "payments", Ciphertext: enc.GetCiphertext(), Aad: []byte("a")})), codes.PermissionDenied},
+	}
+	for name, c := range cases {
+		if got := status.Code(c.err); got != c.want {
+			t.Errorf("%s: code %v (%v), want %v", name, got, c.err, c.want)
+		}
+	}
+
+	// A key name does not change which permission an RPC needs.
+	for method, want := range map[string]permission.Permission{
+		pb.QRDBService_TenantDEKStatus_FullMethodName:  permission.DEKStatus,
+		pb.QRDBService_TenantDEKRotate_FullMethodName:  permission.DEKRotate,
+		pb.QRDBService_TenantDEKEncrypt_FullMethodName: permission.DEKEncrypt,
+		pb.QRDBService_TenantDEKDecrypt_FullMethodName: permission.DEKDecrypt,
+	} {
+		if got, ok := middleware.LookupGRPCFromDescriptor(method); !ok || got != want {
+			t.Errorf("%s permission = %q (found %v), want %q", method, got, ok, want)
+		}
+	}
+}
