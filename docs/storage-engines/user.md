@@ -1,7 +1,7 @@
 # Storage Engines — User Guide
 
-> **Status: NORMATIVE for shipped behaviour; ADOPTED, not yet
-> built, for the "Target design" note below.** · Scope: go-qrdb · Last verified: 2026-10-27
+> **Status: NORMATIVE for shipped behaviour.** · Scope: go-qrdb ·
+> Last verified: 2026-12-23
 
 Test reference: `make integration-test-storage-engines`; coverage row: `test/integration/COVERAGE.md` `[storage-engines](../../docs/storage-engines/)`.
 
@@ -21,7 +21,7 @@ at database creation. There is no client verb for it.
 | `pebble` (default) | production, anything durable and large | LSM store; the right default |
 | `file` | small metadata sets, or when a real filesystem layout matters | durable: atomic writes plus a replayed commit journal; encrypted at rest under the seal, like `pebble` |
 | `memory` | tests, caches, anything disposable | nothing survives a restart |
-| `objstore` | snapshot/backup/archive tiers | go-objstore backend; not a hot apply path |
+| `objstore` | data that should live in S3, GCS, Azure or an object-store directory, with capacity not bounded by the node's disk | an LSM store whose segments are in the bucket; a standalone node's or one database's backend, not a raft state machine's; see [Storing data in a bucket](#storing-data-in-a-bucket) |
 
 ```yaml
 storage:
@@ -58,6 +58,43 @@ raft:
   sm_storage: pebble    # pebble (default) | file | memory
 ```
 
+A data directory holds one backend's node store. Starting it with another
+`storage.backend` is refused, naming the backend it holds.
+
+### Storing data in a bucket
+
+A standalone node with `storage.backend: objstore` keeps its data in the bucket
+its `storage.objstore` section names (a local directory, `<dataDir>/objstore`,
+when no provider is set). So does a database created with `qrdb database create
+<name> --backend objstore`. On a raft mode node such a database is not
+replicated.
+
+- **The bucket holds the bulk of the data, not every byte.** The write-ahead
+  log and manifest stay in `objstore-lsm`, and a read cache in
+  `objstore-lsm-cache`, under the node's or the database's data directory. Keep
+  that directory on durable storage: without the manifest the objects in the
+  bucket cannot be read.
+- **The cache is not bounded.** The first read of an object copies all of it
+  to the local disk, where it stays until the object is deleted.
+- **Each database has a prefix of its own**, `db-<instance>`; the node's own
+  store uses `lsm`. No database name or key appears in an object name.
+- **With the seal enabled**, the local files and every object are encrypted
+  under the barrier. A store does not open while its barrier is sealed.
+- **Dropping the database** deletes its objects, then its local files. If the
+  provider is unreachable the drop fails; run it again when it is back.
+- **A volume- or raft-isolated tenant** is refused one with
+  `BackendIsolationConflictError`: its databases are served from the tenant's
+  own store, so the bucket would hold none of its data.
+- **If a database's data directory is lost**, the database opens empty under a
+  new prefix. The old objects stay in the bucket until you delete them.
+- **`glacier` and `azurearchive` are refused.** They are backup destinations
+  only; retrieving an object takes hours.
+
+A database whose `databases:` entry carries its own `objstore` block uses that
+block's provider and stores one object per key; see
+[../databases/user.md](../databases/user.md). A node running under the seal
+refuses such a database.
+
 ### Sharing a `file` directory between processes
 
 More than one process may open the same `file` data directory — an application
@@ -77,7 +114,8 @@ Each database chooses its own backend at creation:
 qrdb database create app    --backend pebble
 qrdb database create cache  --backend memory
 qrdb database create secure --backend raft --data-dir /var/lib/qrdb/secure
-qrdb database info app --output json      # shows backend, dataDir
+qrdb database create blobs  --backend objstore
+qrdb database info app                    # shows the backend
 ```
 
 This is fixed at creation. Changing it means a new database and a data
@@ -91,8 +129,8 @@ With the seal enabled, the barrier encrypts what each backend leaves on disk.
 is in the table in
 [architecture.md](architecture.md#at-rest-encryption-one-mechanism-for-every-on-disk-backend).
 
-**While the barrier is sealed** a `pebble` or `file` store opens, but every read
-and write fails with the typed sealed error (`errors.Is(err, sdk.ErrSealed)`
+**While the barrier is sealed** every read and write of a `pebble` or `file`
+store fails with the typed sealed error (`errors.Is(err, sdk.ErrSealed)`
 in Go; `503` / `Unavailable` over the wire) until it is unsealed. No record is
 served from a store whose key is not available.
 
@@ -113,9 +151,8 @@ a node started with the seal on — see
 
 ## Tenant isolation
 
-You do not configure this at the storage layer. Every tenant has its own
-database behind its own barrier, on whichever backend you choose; no key prefix
-is involved. See [../seal/multi-tenant.md](../seal/multi-tenant.md).
+You do not configure this at the storage layer. A tenant's isolation mode
+decides which barrier and which store its data uses. See [../seal/multi-tenant.md](../seal/multi-tenant.md).
 
 ## Volume pools
 
@@ -124,8 +161,8 @@ draw a dedicated store from. See [../volume-pools/user.md](../volume-pools/user.
 
 ## Troubleshooting
 
-**The daemon refused `raft.sm_storage`.** Objstore is a snapshot and backup
-tier and is refused as a hot apply path. Use `pebble`, `file` or `memory`. Note
+**The daemon refused `raft.sm_storage`.** `objstore` cannot hold a raft state
+machine. Use `pebble`, `file` or `memory`. Note
 also that `sm_storage` applies only to `sm_type: disk` and `fast`: every other
 state machine carries its own storage and rejects a non-pebble `sm_storage`.
 
@@ -186,8 +223,8 @@ or prefixes of its own, and never point two nodes' `local` provider `path`
 at one shared directory.
 
 **You want an S3 or GCS backend.** Those come from go-objstore and are
-build-tag gated — rebuild with `WITH_AWS_S3=1`, `WITH_GCP_STORAGE=1` and so on.
-They are a snapshot and archive tier, not a hot path.
+build-tag gated — rebuild with `WITH_AWS_S3=1`, `WITH_GCP_STORAGE=1` or
+`WITH_AZURE_BLOB=1`.
 
 **A write failed while the node was shutting down.** That is a closed store,
 not a fault: the node released its storage while your call was in flight. Match
@@ -204,67 +241,3 @@ the typed value, which means the same thing: retry, or try another node.
 
 **You want to change a database's backend.** Not possible in place. Create a new
 database and migrate — see [../backup-restore/user.md](../backup-restore/user.md).
-
-## Target design: `objstore` as an LSM in a bucket
-
-See [architecture.md](architecture.md#target-design-object-storage-lsm-segment-layout)
-for the full design. Part of it is shipped for a standalone node; the rest is
-not built yet.
-
-Shipped: a standalone node with `storage.backend: objstore` runs the same
-sorted-segment layout the `pebble` engine uses, with the segments (SSTables)
-in the object-storage bucket under the prefix `lsm`:
-
-- The WAL and manifest stay in a small local directory,
-  `<dataDir>/objstore-lsm`, and a read cache in `<dataDir>/objstore-lsm-cache`;
-  object storage holds the *bulk* of the data, not every byte on the node.
-- With the seal enabled, the local files and every bucket object are
-  encrypted under the seal barrier.
-- A store written by the earlier one-object-per-key `objstore` layout is
-  refused at open. Backup and restore does not apply here: it is Raft mode
-  only ([../backup-restore/user.md](../backup-restore/user.md)), and these
-  stores are standalone. Move the data by a logical export with the previous
-  release: run that release over the old bucket and read the data out with
-  `qrdb kv range` (SQL data with SQL), then start this release on an empty
-  bucket and data directory and write the data back with `qrdb kv put` (SQL
-  data with SQL). See [../key-value/user.md](../key-value/user.md).
-
-A database whose node-config entry carries its own `objstore` block opens
-instead on the earlier one-object-per-key engine, from that block's provider
-settings and credential files (see [../databases/user.md](../databases/user.md));
-a node running under the seal refuses such a database. Not built yet: moving a
-database's own `objstore` block to the segment layout.
-
-Shipped: a database created with `backend: objstore` (`qrdb database create
-<name> --backend objstore`) keeps its durable data in the node's object-storage
-bucket, the one the node's `storage.objstore` section names (a local
-directory, `<dataDir>/objstore`, when no provider is set):
-
-- Pick it when you want a database's data in S3, GCS, Azure or a local
-  object-store directory, with capacity not bounded by the node's disk.
-- Each database's objects sit under a prefix of their own, `db-<instance>`.
-  The instance is recorded in `QRDB-OBJSTORE-INSTANCE` in the database's data
-  directory, beside its WAL and manifest (`objstore-lsm`) and read cache
-  (`objstore-lsm-cache`). No tenant, database name or key appears in an object
-  name.
-- With the seal enabled, its objects and local files are encrypted under the
-  seal barrier; a database barrier encrypts values above that, as for
-  `pebble`.
-- Dropping the database deletes its objects, then its local files. If the
-  provider is unreachable the drop fails and can be retried; nothing is
-  orphaned.
-- Any isolated tenant, the system tenant included, may create one: a
-  barrier-isolated tenant's database keeps its objects in the same node
-  bucket, under a prefix of its own. A node has one object-storage provider,
-  the one its `storage.objstore` section names; a tenant cannot name another.
-- A volume- or raft-isolated tenant is refused one with
-  `BackendIsolationConflictError`: every database of such a tenant is served
-  from the tenant's own store, so the bucket would hold none of its data.
-- If the database's data directory is lost, the database opens empty under a
-  new prefix; the old objects stay in the bucket, unreadable without the lost
-  manifest, until you delete them.
-- `glacier` and `azurearchive` remain backup and archive destinations reached
-  through `qrdb backup create`, never a live `objstore` provider: their
-  retrieval delays are measured in hours.
-- A Raft mode still refuses `objstore` as the state machine's hot apply path
-  (`raft.sm_storage`); that is a later, separately gated phase.

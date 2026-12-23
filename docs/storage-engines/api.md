@@ -1,7 +1,7 @@
 # Storage Engines — API
 
-> **Status: NORMATIVE for shipped behaviour; ADOPTED, not yet
-> built, for the "Target design" note below.** · Scope: go-qrdb · Last verified: 2026-10-27
+> **Status: NORMATIVE for shipped behaviour.** · Scope: go-qrdb ·
+> Last verified: 2026-12-23
 
 ## Storage engines
 
@@ -11,9 +11,10 @@ an engine; none of them expose the engine itself.
 
 What is observable over the wire is a database's configured backend, through
 [../databases/api.md](../databases/api.md): `DatabaseInfo.Backend`
-(`pebble | memory | file | raft`) and `DatabaseInfo.DataDir`. A per-database
-`objstore` backend opens a store of its own in the node's configured bucket,
-under a prefix of its own. A prefix- or barrier-isolated tenant, the system
+(`pebble | memory | file | raft | objstore`) and `DatabaseInfo.DataDir`. A per-database
+`objstore` backend with no `objstore` block opens a store of its own in the
+node's configured bucket, under a prefix of its own
+([the segment layout](architecture.md#object-storage-under-pebble-the-segment-layout)). A prefix- or barrier-isolated tenant, the system
 tenant included, may create one. It is refused with
 `database.BackendIsolationConflictError` for a volume- or raft-isolated
 tenant, and with `database.ObjstoreOpenerRequiredError` by an embedder that
@@ -69,8 +70,8 @@ it on drop with `node.WithObjectStorageNamespace(objstoredb.Namespace)` and
 refuses such a database at create (`database.SealedNodeBackendError`),
 opener or not: the barrier never reaches that provider's objects (a
 database with no `objstore` block is served from the node's provider, sealed
-under the node barrier for the system tenant and under the tenant's key for
-any other tenant). `objstore`
+under the node barrier for the system tenant and a prefix-isolated tenant, and
+under the tenant's barrier for a barrier-isolated one). `objstore`
 also serves as the standalone node's `storage.backend`.
 
 ### Optional `GuardedStorage`
@@ -174,7 +175,7 @@ back from the engine (`Provider()`). `sdk/go/storage` imports no go-objstore
 package, so these names are go-qrdb types only.
 
 Two optional in-process seams sit beside `Storage`: `storage.Syncer` (flush on
-demand) and `storage.Exclusive` (`Exclusive(fn func(storage.ReadWriter) error)
+demand, implemented by `file` and `pebble`) and `storage.Exclusive` (`Exclusive(fn func(storage.ReadWriter) error)
 error`), implemented by the `file` engine. `Exclusive` runs `fn` holding the
 engine's cross-process write lock, so a read-check-write cannot be interleaved
 by any writer on the same directory in this process or another; `fn` writes
@@ -229,8 +230,8 @@ Two things reach a caller:
   and a standalone `storage.backend: objstore` are all encrypted at rest, and
   a node under the seal refuses a database's `backend: objstore` with its own
   `objstore` block (`database.SealedNodeBackendError`) and seals a block-less
-  one under the node barrier (the system tenant's) or its tenant's key (any
-  other tenant's), so none is served outside the barrier.
+  one under the node barrier (the system tenant's, or a prefix-isolated
+  tenant's) or its tenant's barrier (a barrier-isolated tenant's), so none is served outside the barrier.
 
 ## Error semantics
 
@@ -242,28 +243,3 @@ Two things reach a caller:
 ## Versioning
 
 Not applicable — there are no versioned routes in this feature.
-
-## Target design: what a caller would see
-
-See [architecture.md](architecture.md#target-design-object-storage-lsm-segment-layout)
-for the full design, work in progress under the SPEC row `object-storage-lsm`.
-The wire surface does not change shape:
-
-- The backend enum stays `objstore` — `DatabaseInfo.Backend` does not gain or
-  rename a value. The LSM segment layout is an internal rebuild of what
-  `backend: objstore` means, not a new caller-visible option.
-- There is still no wire API for storage engines (this feature has none
-  today, per "Storage engines" above), and this design does not add one.
-
-Shipped: the capability report's `unencryptedAtRest` list no longer names a
-standalone `objstore` store under the seal, because every remote object is
-encrypted through the barrier (OS-4). Also shipped: a database's
-`backend: objstore` opens instead of being refused (phase 2 of the design);
-one with its own `objstore` block opens the one-object-per-key objstore engine
-from its own provider, settings and credential files (a sealed node refuses
-it, `database.SealedNodeBackendError`). What stays:
-
-- **`raft.sm_storage`/`state_storage: objstore`** stays refused (see
-  [engineering.md](engineering.md)'s error table). Lifting the Raft
-  hot-apply-path refusal is OS-7, deferred to a gated phase 3, and is called
-  out here so a reader of this API doc is not surprised by it later.
