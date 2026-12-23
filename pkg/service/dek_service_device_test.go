@@ -17,6 +17,7 @@ package service
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
@@ -41,18 +42,18 @@ func TestDEKServiceOverADevice(t *testing.T) {
 	svc, device := newDeviceDEKService(t)
 	ctx := asTenant("acme")
 
-	sealed, err := svc.Encrypt(ctx, "", []byte("v"), []byte("aad"))
+	sealed, err := svc.Encrypt(ctx, "", "", []byte("v"), []byte("aad"))
 	if err != nil {
 		t.Fatalf("Encrypt: %v", err)
 	}
 	if !bytes.HasPrefix(sealed.Ciphertext, []byte("device-handle:")) {
 		t.Fatalf("ciphertext %q is not a device handle", sealed.Ciphertext)
 	}
-	opened, err := svc.Decrypt(ctx, "", sealed.Ciphertext, []byte("aad"))
+	opened, err := svc.Decrypt(ctx, "", "", sealed.Ciphertext, []byte("aad"))
 	if err != nil || !bytes.Equal(opened.Plaintext, []byte("v")) {
 		t.Fatalf("Decrypt = %+v, %v", opened, err)
 	}
-	if _, err := svc.Rotate(ctx, ""); err != nil {
+	if _, err := svc.Rotate(ctx, "", ""); err != nil {
 		t.Fatalf("Rotate: %v", err)
 	}
 	rw, err := svc.Rewrap(ctx, "", sealed.Ciphertext, []byte("aad"))
@@ -66,7 +67,7 @@ func TestDEKServiceOverADevice(t *testing.T) {
 	if err != nil || st.Versions[0].RetiredAt == nil {
 		t.Fatalf("Retire = %+v, %v", st, err)
 	}
-	if _, err := svc.Decrypt(ctx, "", sealed.Ciphertext, []byte("aad")); err == nil {
+	if _, err := svc.Decrypt(ctx, "", "", sealed.Ciphertext, []byte("aad")); err == nil {
 		t.Fatal("a retired version's ciphertext still opens")
 	}
 
@@ -86,12 +87,12 @@ func TestDEKServiceOverADevice(t *testing.T) {
 // enforced above the provider, so a device cannot be asked to cross tenants.
 func TestDEKServiceOverADeviceKeepsTenantIsolation(t *testing.T) {
 	svc, device := newDeviceDEKService(t)
-	if _, err := svc.Encrypt(asTenant("acme"), "", []byte("v"), nil); err != nil {
+	if _, err := svc.Encrypt(asTenant("acme"), "", "", []byte("v"), nil); err != nil {
 		t.Fatal(err)
 	}
 	before := len(device.Ops())
 	for _, caller := range []string{"globex", tenantid.System} {
-		_, err := svc.Status(asTenant(caller), "acme")
+		_, err := svc.Status(asTenant(caller), "acme", "")
 		var ct *dek.CrossTenantError
 		if !errors.As(err, &ct) {
 			t.Fatalf("%s: err = %v, want *dek.CrossTenantError", caller, err)
@@ -118,9 +119,28 @@ func TestDEKService_NamedKeysReachTheDevice(t *testing.T) {
 	if len(keys) != 1 || keys[0].Name != "payments" || keys[0].TenantID != "acme" {
 		t.Fatalf("ListKeys = %+v, want acme/payments", keys)
 	}
+	// A key name routes status, rotate, encrypt and decrypt to the device's
+	// named-key methods; the empty name to its default-keyring methods.
+	sealed, err := svc.Encrypt(asTenant("acme"), "", "payments", []byte("v"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Decrypt(asTenant("acme"), "", "payments", sealed.Ciphertext, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Rotate(asTenant("acme"), "", "payments"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := svc.Status(asTenant("acme"), "", "payments"); err != nil || st.KeyName != "payments" || st.Current != 2 {
+		t.Fatalf("Status(payments) = %+v, %v; want payments at version 2", st, err)
+	}
+	if st, err := svc.Status(asTenant("acme"), "", ""); err != nil || st.KeyName != "" {
+		t.Fatalf("default Status = %+v, %v; want the default keyring", st, err)
+	}
 	ops := device.Ops()
-	if len(ops) != 2 || ops[0] != "create-key:acme" || ops[1] != "list-keys:acme" {
-		t.Fatalf("device ops = %v, want [create-key:acme list-keys:acme]", ops)
+	want := []string{"create-key:acme", "list-keys:acme", "encrypt-key:acme", "decrypt-key:acme", "rotate-key:acme", "key-status:acme", "status:acme"}
+	if strings.Join(ops, " ") != strings.Join(want, " ") {
+		t.Fatalf("device ops = %v, want %v", ops, want)
 	}
 
 	// A refused cross-tenant call never reaches the device.
