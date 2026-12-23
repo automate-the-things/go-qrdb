@@ -142,7 +142,7 @@ func registerGovernanceDuties() {
 		UsersDisable, UsersSuspend, UsersUnsuspend, UsersInvite,
 		// Tenant administration.
 		TenantsCreate, TenantsRead, TenantsUpdate,
-		TenantsDelete, TenantsList, TenantsSetRegistration,
+		TenantsDelete, TenantsList, TenantsSetRegistration, TenantsSetEnrollment,
 		TenantsSetIsolation, TenantsSetEntitlements, TenantsSetStatus,
 		// Key lifecycle — creation, rotation, destruction, inventory, and key
 		// entry/output. Never key use: the crypto verbs of the same family are
