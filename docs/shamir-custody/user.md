@@ -29,6 +29,9 @@ their shares in exactly the same way.
 - Optionally, a separate envelope key per holder — for instance an ML-KEM
   hybrid key for post-quantum protection of the envelope — and any hardware
   factor your deployment provides (FIDO2, PIV, PKCS#11).
+- The cluster CA certificate on each client machine. The node serves TLS, so a
+  `qrdb` command that connects to it needs `--ca-file`. The claim and
+  `tenant barrier-init` examples below show it; the other examples leave it out.
 
 ## The shape of it
 
@@ -80,7 +83,7 @@ a rekey.
 Connect with your certificate and claim, once:
 
 ```bash
-qrdb --cert-file alice.crt --key-file alice.key \
+qrdb --ca-file ca.crt --cert-file alice.crt --key-file alice.key \
      barrier officer claim --username alice --key alice.key --out alice.env
 ```
 
@@ -159,7 +162,7 @@ qrdb barrier officer register --domain recovery --username grace \
      --role custodian --csr-file grace.csr
 qrdb barrier recovery generate --threshold 2 --so-pin-file so.pin
 # each recovery holder: claim once
-qrdb --cert-file frank.crt --key-file frank.key \
+qrdb --ca-file ca.crt --cert-file frank.crt --key-file frank.key \
      barrier officer claim --domain recovery --username frank --key frank.key --out frank.env
 # to unseal with the recovery key: M recovery holders each submit
 qrdb barrier quorum submit --domain recovery --op recover --username frank \
@@ -186,7 +189,7 @@ names the tenant with `--id` and takes the holders as `--officers` and
 node.
 
 ```bash
-qrdb --cert-file admin.crt --key-file admin.key \
+qrdb --ca-file ca.crt --cert-file admin.crt --key-file admin.key \
      tenant barrier-init --id acme --strategy shamir --threshold 2 --shares 3 \
      --officers alice=alice.csr \
      --custodians carol=carol.csr --custodians dave=dave.csr

@@ -674,9 +674,10 @@ No configuration key is added to `qrdbd` for this feature.
 ## Error semantics
 
 - An outcome is classified at the client from the typed error the transport
-  returns: an error that guarantees the operation was not applied (a refused
-  precondition, an authorization failure, a refusal before proposal) is
-  `fail`; a timeout, a cancelled context, or a connection lost after the
+  returns: a write is `fail` only for an error that guarantees it was not
+  applied (an unsupported capability, a call that is not implemented, an
+  invalid write mode, a client configuration error, or one of the gRPC codes
+  below); a timeout, a cancelled context, or a connection lost after the
   request was sent is `indeterminate`. Unknown errors are `indeterminate` —
   the conservative choice, since it can never produce a false loss.
 - Over gRPC the status code decides. `InvalidArgument`, `Unauthenticated`,

@@ -121,7 +121,9 @@ qrdb barrier recovery generate --threshold 2 --policy any-enrolled --so-pin-file
 ### `qrdb barrier officer claim`
 
 Claim the holder's envelope, once. The connection must present the holder's
-certificate (the root `--cert-file`/`--key-file` flags).
+certificate (the root `--cert-file`/`--key-file` flags), and the CLI verifies
+the node against `--ca-file`. The node serves TLS, so every command that
+connects to it needs `--ca-file`; most examples on this page leave it out.
 
 | Flag | Type | Meaning |
 |---|---|---|
@@ -130,7 +132,7 @@ certificate (the root `--cert-file`/`--key-file` flags).
 | `--out` | path | where to write the envelope (mode 0600) |
 
 ```bash
-qrdb --cert-file alice.crt --key-file alice.key \
+qrdb --ca-file ca.crt --cert-file alice.crt --key-file alice.key \
      barrier officer claim --username alice --key alice.key --out alice.env
 ```
 
@@ -141,6 +143,7 @@ HSM). `claim-begin --username` prints the nonce and `SignMessageHex`
 (`sign_message_hex` in JSON). That is the exact share-claim message to sign
 ([api.md](api.md#schemas)): sign those bytes, not the bare nonce.
 `claim-complete --username --nonce-hex --sig-file --out` delivers the envelope.
+Both calls need the holder's certificate on the connection, as `claim` does.
 
 ```bash
 qrdb barrier officer claim-begin --username bob --output json   # -> nonce_hex, sign_message_hex
