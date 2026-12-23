@@ -118,9 +118,9 @@ func TestNodeStoreMigration_PowerLoss_KeyedCopyDurableBeforeJournal(t *testing.T
 		if atCheckpoint != nil || !j.Stores[l.dir] {
 			return
 		}
-		// The copy is recoded into the store directory of the staging
-		// root the journal records for l.dir (<dir>.keyed-<id>/store).
-		keyedDir = filepath.Join(l.dir+database.KeyedSuffixForTest+"-"+j.Staging[l.dir], "store")
+		// The copy is built in the attempt's staging directory, which the
+		// journal names.
+		keyedDir = database.StagingDirForTest(j, l.dir)
 		atCheckpoint = treeContents(t, keyedDir)
 		l.cutNow(t)
 	})
