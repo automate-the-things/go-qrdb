@@ -32,7 +32,6 @@ PATCH /v1/databases/shop/sql
 ```json
 {
   "name": "shop",
-  "engine": "kv",
   "backend": "pebble",
   "status": "open",
   "sql": { "concurrency": "pessimistic" }
