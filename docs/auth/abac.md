@@ -1,6 +1,6 @@
 # ABAC Authorization Decorator
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 `pkg/auth/abac` layers attribute-based access control over the RBAC
@@ -192,7 +192,8 @@ API: `qrdb abac policy create|get|list|update|delete`, REST
 `/v1/abac/policies[/{name}]`, and the gRPC, Unix socket, QUIC and MCP
 equivalents (the identity-rbac feature's [api.md](../identity-rbac/api.md)
 and [cli.md](../identity-rbac/cli.md)). It stores the document as a record
-of the caller's own tenant and returns it unchanged, `enabled` included: the
+of the caller's own tenant and changes only `metadata.created` and
+`metadata.updated`, which the server sets; `enabled` is kept as sent: the
 gRPC message's `spec.enabled` is an `optional bool`, so an unset field stays
 unset. An update whose document carries `metadata.updated` replaces only
 that stored version: if the policy was written since (every write moves
