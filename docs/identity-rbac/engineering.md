@@ -1,6 +1,6 @@
 # Identity and RBAC — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -116,8 +116,8 @@ func (n *Node) DelegatedContext(ctx context.Context, chain []*x509.Certificate) 
 // TenantServiceContext binds the principal inside one active tenant with no
 // delegation, limited to the go-xkms ceremony set: GetUser/GetUserByEmail
 // (ID, Email, Name, TenantID, Lifecycle, AuthMethods only), ActivatePending
-// and RecordLogin (LastAuth alone, under users:record_login) -- owner ruling
-// 362: read a user, activate a pending user, record a login; none changes a
+// and RecordLogin (LastAuth alone, under users:record_login):
+// read a user, activate a pending user, record a login; none changes a
 // credential. RecordLogin takes the server's time (a zero time records now,
 // a future one is clamped to now) and refuses an account that is not active
 // (*transport.AccountNotActiveError, nothing written). Its grants are
@@ -171,7 +171,9 @@ type User struct {
 	Email        string            `json:"email,omitempty"`        // CANONICAL LOGIN KEY, unique within tenant
 	Name         string            `json:"name,omitempty"`         // display only; never a lookup key
 	TenantID     string            `json:"tenantID"`               // maps to cert OU
-	RoleIDs      []string          `json:"roleIDs"`                // system-scoped role identifiers
+	RoleIDs      []string          `json:"roleIDs"`                // roles held in the user's own tenant
+	GroupIDs     []string          `json:"groupIDs,omitempty"`     // IAM groups whose roles are unioned in
+	PendingGroupIDs []string       `json:"pendingGroupIDs,omitempty"` // joins not yet validated; authentication ignores them
 	Lifecycle    Lifecycle         `json:"lifecycle,omitempty"`    // CANONICAL account state
 	System       bool              `json:"system"`                 // built-in, cannot be deleted
 	AuthMethods  []string          `json:"authMethods,omitempty"`  // permitted methods (policy), lowercased
@@ -179,6 +181,8 @@ type User struct {
 	RoleBindings []RoleBinding     `json:"roleBindings,omitempty"` // {RoleID, TenantID} — tenant-scoped RBAC
 	Attributes   map[string]string `json:"attributes,omitempty"`   // ABAC
 	CertBindings []CertBinding     `json:"certBindings,omitempty"` // mTLS SPKI thumbprints
+	PendingExpiresAt *time.Time    `json:"pendingExpiresAt,omitempty"` // when an unactivated account is reaped
+	ExpiryClaim  *time.Time        `json:"expiryClaim,omitempty"`  // the reaper's claim on that expiry
 	CreatedAt    time.Time         `json:"createdAt"`
 	UpdatedAt    time.Time         `json:"updatedAt"`
 }
@@ -319,9 +323,11 @@ The policy is `auth.MTLSBindingPolicy` (`pkg/auth/binding_policy.go`), zero valu
 `auth.ParseMTLSBindingPolicy` (an unknown spelling is
 `*InvalidMTLSBindingPolicyError`, never a guess) and threaded
 `wiring.AuthMiddlewareConfig.MTLSBindingPolicy` →
-`middleware.WithMTLSBindingPolicy`. The boot refusal is
+`middleware.WithMTLSBindingPolicy`. The boot check is
 `firstboot.VerifyAdminCertBinding(ctx, AdminLookup, now)` →
-`*firstboot.AdminCertBindingRequiredError{Reason}` or `*firstboot.AdminLookupError`;
+`*firstboot.AdminCertBindingRequiredError{Reason}` or `*firstboot.AdminLookupError`.
+The daemon answers the first by coming up awaiting an admin credential, and
+logs the second and serves normally.
 `firstboot.Initialize` runs the same predicate before its first write when
 `Dependencies.MTLSBindingPolicy` is `required`, and `bootstrap.SystemConfig`
 forwards the value to it.
@@ -389,7 +395,7 @@ the identity fails.
 families (`pkg/permission/self_strict_scope.go`); the two exceptions are
 `certs:revoke:cross` (`ScopeCross`) and `certs:delegate` (`ScopeTenantOnly`).
 A certificate minted for another tenant's user authenticates as that user, so a
-system-tenant lift on `certs:*` would be a lift to every tenant's identities.
+`certs:*` grant that reached another tenant would reach its identities.
 `TestCertsPermissions_AreSelfStrict` pins it. `certs:issue` signs a CSR for an
 existing account and `certs:enroll` binds a bring-your-own certificate; the
 built-in SO and Admin roles hold both. `ScopeSelf` and `ScopeSelfStrict` behave
@@ -400,8 +406,7 @@ against the caller, and the filter is then confined to the caller's own tenant
 by `tenant.ConfineAuditFilter`, on every transport, before the node-local
 logger — which holds every tenant's events — is read. `tenant.Confine` is the
 general form: an empty requested tenant means the caller's own, any other is a
-`*tenant.CrossTenantDeniedError`, and unlike `tenant.EffectiveTenant` there is
-no system-tenant lift.
+`*tenant.CrossTenantDeniedError`, for a system-tenant caller too.
 
 **Every `ScopeCross` permission has an SDK name.** `sdk/go/types_permission_cross.go`
 re-exports each one (`sdk.PermissionCertsRevokeCross`,
@@ -477,18 +482,10 @@ family's list cannot move `secrets:*` onto the family's scope.
 discards a database's revision history, and each tenant -- the system tenant
 included -- compacts only databases it owns. The compaction floor is per database
 ([../key-value/architecture.md](../key-value/architecture.md)), so the
-permission's material is the tenant's own history, and a system lift onto
-another tenant's would be a cross-tenant act.
+permission's material is the tenant's own history.
 
-**The counter-example is in the same family, and it is the more instructive
-one.** `orchestrator:status` looks like the same case and is not: it is
-declared as *"read access to orchestration SESSION status"* and sits in the run
-of session verbs, so on the vocabulary as written it is tenant-owned metadata.
-Relaxing its scope would let a system-tenant grant read every tenant's session
-status — a widening wearing a fix's clothes. A daemon-level `/orchestrator/status`
-endpoint does return the same structural 403, but the cause there is **one
-permission serving two resources**, and the remedy for that is a separate
-service-level permission, not a scope change on the session one.
+**`orchestrator:status` covers orchestration session status**, which is
+tenant-owned, so it stays confined to the caller's own tenant.
 
 **So the question to ask about a scope is what the permission is DECLARED to
 cover, not which endpoint prompted the complaint.**
@@ -963,11 +960,11 @@ Unix socket, MCP and the embedded transport — carries the full surface.
   `CreateUser` and `UpdateUser` are the only write paths and both apply it —
   to a policy being WRITTEN only. The package-level `NormalizeAuthMethods`
   has no node and validates against the built-ins.
-- **Legacy entries cannot lock an account out.** A stored policy is never
+- **Entries outside the vocabulary cannot lock an account out.** A stored policy is never
   re-validated: it reads back unchanged, an update that does not replace it
   carries it along, and the gate compares entries with
   `auth.CanonicalAuthMethod` (trim and lowercase, no vocabulary check). An
-  admin replacing a legacy policy may KEEP an entry the old policy held even
+  admin replacing such a policy may KEEP an entry the old policy held even
   if the vocabulary no longer knows it, but may not ADD a new unknown one; once
   dropped, it cannot be re-added.
 - **`EnableUser` / `DisableUser` are transitions, not boolean sets** — to
@@ -976,8 +973,10 @@ Unix socket, MCP and the embedded transport — carries the full surface.
   de-duplicated by `NormalizeAuthMethods`, a blank entry is refused rather than
   dropped, and an entry outside the vocabulary is refused (above). On an update, `nil` means "leave alone" and an empty non-nil
   slice means "clear".
-- **There is no group-membership field.** No qrdb authorization path would
-  read one.
+- **Group membership is written through `user.GroupMembership`.**
+  `UpdateUserRequest.GroupIDs` exists in Go, but no transport's create or
+  update request sets it. A join waits in `PendingGroupIDs` until it is
+  validated, and authentication ignores it until then.
 - **`LastAuth` only moves forward.** A value at or before the stored one is
   ignored, so overlapping logins written out of order cannot roll an account's
   last-seen time backwards. It is stored in UTC.
@@ -1110,11 +1109,9 @@ holds on every path that writes a user and with or without the gate:
 - **Every binding must name its holder's own tenant**, for a system-tenant
   user exactly as for any other, so no binding grants anything outside its
   holder's tenant. Any other is refused with `*user.RoleBindingTenantError`
-  (`InvalidArgument`, 400). This does not by itself confine a system-tenant
-  Admin: `tenant.EffectiveTenant` / `tenant.OwningTenant` route a
-  system-tenant caller into the tenant a request names and the ScopeSelf rule
-  admits it there, so it can still administer a tenant's users and roles.
-  That gap is the strict tenant-isolation design's to close.
+  (`InvalidArgument`, 400).
+  `tenant.EffectiveTenant` gives every caller only its own tenant, so a
+  system-tenant Admin administers no other tenant's users or roles.
 
 `AssignRole` and `UnassignRole` pass the same gate on every transport,
 embedded included: `AssignRole` is `AuthorizeRoleAssignmentWrite` with the
@@ -1141,8 +1138,7 @@ gate is either seen by the guard (`SORoleRequiredError`) or fails the write
 (`ConcurrentUpdateError`); it is never overwritten.
 
 The same posture forbids one account holding `so` together with the Admin role
-of its tenant (the `system` Admin for a `system`-tenant account; owner ruling
-132). `authorizeSORoleChange`, which the gates and `SORoleGuard` share, refuses
+of its tenant (the `system` Admin for a `system`-tenant account). `authorizeSORoleChange`, which the gates and `SORoleGuard` share, refuses
 any role change that leaves the target holding both with
 `SORoleConflictError{TenantID}`, whoever the caller, and judges the caller of
 an `so` grant or revocation through `requireSeparateSO`: the caller must be of
@@ -1196,9 +1192,9 @@ itself as `sdk.ResolveStrictSeparation`.
 
 The target tenant for `UpdateUser` is resolved by READING THE EXISTING RECORD
 (`userSvc.GetUser(ctx, id).TenantID`), never taken from the caller's ambient
-context tenant: `UpdateUser` routes its target purely by id, so a
-system-tenant administrator updating a tenant-A user is authorized, and has
-its `RoleIDs` validated, against tenant A. `CreateUser`'s target tenant is
+context tenant, so its `RoleIDs` are validated against the tenant that owns
+the record. The read finds only the caller's own tenant's users: another
+tenant's id is `*user.UserNotFoundError`, for a system-tenant caller too. `CreateUser`'s target tenant is
 the EFFECTIVE tenant the new record will be created in
 (`tenant.EffectiveTenant`), the resolution `routingUserService.CreateUser`
 performs itself.
@@ -1209,7 +1205,7 @@ that does not exist is `*role.ReferenceError` (it wraps the lookup's
 `*role.RoleNotFoundError`) and a role that may not be granted where it is
 being granted is `*role.NotAssignableError`; the `system` tenant's
 `tenant-agent` id, which names no role, is refused before it is resolved with
-`*role.TenantAgentScopeError` (row #1877). All three are `InvalidArgument` (400),
+`*role.TenantAgentScopeError`. All three are `InvalidArgument` (400),
 DELIBERATELY not the `NotFound` a missing user gets: `UpdateUser` is a
 single-subject method whose id names the USER, and the SDK's not-found
 reconstruction rebuilds `transport.UserNotFoundError` from that id whenever
@@ -1219,7 +1215,7 @@ name the wrong subject as missing. The `ReferenceError` row sits above the
 is `Unimplemented` (501): a composition fault, not a caller error. A target
 user the gate cannot find is the ordinary `*user.UserNotFoundError`. A
 built-in role assigned or unassigned by a caller holding `tenant-agent` and
-not `admin` (row #1877 slice 3, ruling 1876, item 436 (c)) is
+not `admin` is
 `*role.TenantAgentBuiltInRoleError`, `PermissionDenied` (403) unlike the
 `InvalidArgument` trio above: the role exists and is assignable, the caller
 lacks the authority. `validateAssignable` raises it on assignment and
@@ -1230,8 +1226,7 @@ The `tenant-agent` grant set lives in one place,
 sets in `pkg/permission/role_grant_test.go` and
 `pkg/role/builtin_grants_equivalence_test.go`, and
 `TestTenantAgentGrants_SubsetOfAdminOperatorOrAuditor`, which keeps every
-grant one the tenant's Admin, Operator or Auditor holds (owner ruling 1888,
-QR-10b). It holds the users, roles, permissions
+grant one the tenant's Admin, Operator or Auditor holds. It holds the users, roles, permissions
 and groups reads (`users:read`, `users:list`, `roles:read`, `roles:list`,
 `permissions:list`, `groups:read`, `groups:list`), `roles:assign` and
 `roles:unassign`, `audit:read`, `audit:query` and `audit:stream`, and the data families: KV
@@ -1239,17 +1234,17 @@ and the MVCC reads, `transaction:execute`, `batch:execute`,
 `databases:read` and `databases:list`, watch, leases with
 `mvcc:put_with_lease`, `index:query` and `index:scan`, time series
 `write`, `write_batch`, `query`, `aggregate`, `write_point`, `rich_query`,
-`get_retention` and `list_metrics` (the last four ruling 1888, which also
-grants them to the built-in Operator in `registerOperatorGrants`), the vector data
+`get_retention` and `list_metrics` (the built-in Operator holds the last
+four too, from `registerOperatorGrants`), the vector data
 permissions and the vector namespace list and info, index stats and
-progress reads (row #1877 slice 4, ruling 1873, item 464). SQL data statements
+progress reads. SQL data statements
 are authorized as `kv:range`, so they need no grant of their own.
 `TestTenantAgentGrants_HoldNoneOfTheRefusedPermissions` pins what it never
 holds: schema (index, vector namespace and database create, update, drop),
 compaction, rebuild and `mvcc:restore`, `timeseries:set_retention` and
 `timeseries:delete_series`, `secrets:*`, `credentials:*`, `audit:delete`,
 `audit:verify_replicated` and the broker data-plane families. A stored
-record from an older build gains the slice 4 set on reconcile
+record that lacks a data grant gains it on reconcile
 (`TestReconcileBuiltInRoles_TenantAgentGainsSlice4DataGrants`).
 
 `pkg/auth/rbac.RBACAuthorizer.Authorize` consumes `RoleBindings` on the READ
@@ -1278,12 +1273,14 @@ per-operation `authorize`/`authorizeTenant`/`authorizeUserTarget`/
 tenant the authenticated context is bound to. There is no route-level
 re-targeting to a tenant, user or role the request names: with bindings
 confined to their holder's own tenant there is nothing for one to find. For
-a caller outside the system tenant, a request naming another tenant's user
+every caller, the system tenant's included, a request naming another tenant's user
 or role is answered not-found by the routed services, and one naming another
 tenant outright on a create, list or name lookup is refused by
 `tenant.EffectiveTenant` with `*tenant.CrossTenantDeniedError`
-(`PermissionDenied`). A system-tenant caller is routed into the tenant it
-names (the known gap in [architecture.md](architecture.md)). An operation
+(`PermissionDenied`). The one way past either is
+`AuthMiddleware.AuthorizeCrossTenantRead`, which serves user and role reads
+and lists under the `:cross` permissions, for a tenant whose isolation policy
+is `operator-access` ([architecture.md](architecture.md#three-authorization-inputs-on-one-user)). An operation
 whose handler acts on a tenant the request names re-checks at the handler, in
 that tenant: the per-tenant barrier operations and enabling encryption
 (`AuthorizeTenant`), a tenant's own record, quotas and entitlements
@@ -1386,11 +1383,10 @@ instead of a refusal on a misconfigured node. `authorize()` itself fails
 CLOSED on an unregistered method key (`UnregisteredOperationError`) rather than silently admitting one,
 making the declaration gates load-bearing rather than advisory.
 
-`SealStore*` is embedded-only (ruling 1234, `transport.EmbeddedOnlyOperations`):
+`SealStore*` is embedded-only (`transport.EmbeddedOnlyOperations`):
 no network route exposes it (REST, gRPC, unix, QUIC, MCP), and every remote
 SDK transport refuses each verb with `*transport.EmbeddedOnlyError` before any
-I/O. Its two consumers are in-process: the client of an `sdk/go/node` node and
-the desktop/GUI build's embedded binding; the shipped `qrdb` CLI has no
+I/O. Its consumer is the in-process client of an `sdk/go/node` node; the shipped `qrdb` CLI has no
 seal-store group. On the embedded transport it is gated by
 `permission.SealStoreManage` (`seal:store_manage`, `ScopeCross`,
 SO-exclusive — not granted to the narrower Admin role), not by the bare
@@ -1659,8 +1655,8 @@ unchecked call panics rather than failing cleanly.
 
 - Users and roles live under the internal `__sys:` namespace, Raft-replicated,
   invisible to user KV enumeration.
-- Roles are at `__sys:roles/id/<id>` with deterministic identifiers for the built-in
-  five: RFC 9562 §5.8 **UUIDv8 over SHA-256** of a fixed
+- Roles are at `__sys:roles/id/<id>` with deterministic identifiers for the
+  built-in roles: RFC 9562 §5.8 **UUIDv8 over SHA-256** of a fixed
   `"go-qrdb:role-namespace/v8/"` prefix plus the length-framed tenant ID and
   role name (`pkg/role.SystemRoleID`).
 - User lookup by certificate thumbprint is a secondary index —
@@ -1670,8 +1666,9 @@ unchecked call panics rather than failing cleanly.
   functions that write the record so the two cannot drift.
 - IAM groups (`pkg/group`) are at `__sys:groups/id/<id>`, with a per-tenant
   index under `__sys:groups/tenant/` and the tenant-scoped name claim under
-  `__sys:group_idx/name/`, in the system auth store (no per-tenant barrier
-  routing yet). Membership is not a group record: it is the member's own
+  `__sys:group_idx/name/`, in the owning tenant's own store
+  (`group.NewRoutingService`): a dedicated-isolation tenant's groups are behind
+  its barrier, and a sealed tenant's fail with `tenant.ErrTenantSealed`. Membership is not a group record: it is the member's own
   `User.GroupIDs`, written with compare-and-swap by `user.GroupMembership`.
   A group delete strips every member first, then removes the record.
 - Stored ABAC policies are tenant-scoped: each is one JSON record at
