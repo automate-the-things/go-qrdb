@@ -45,22 +45,35 @@ QRDB is the cluster engine and database system of a layered stack
 Start a single-node Raft daemon from the repository root:
 
 ```bash
-qrdbd start --config configs/qrdb.yaml
-qrdbd status
+make build
+./bin/qrdbd start --config configs/qrdb.yaml
 ```
 
-The daemon listens on these ports by default:
+A new node's barrier is uninitialized; run first boot as in
+[firstboot/user.md](firstboot/user.md#walkthrough-one-node-from-your-own-certificates),
+with `--ca-file data/ca.pem` for the certificates this start generates.
+`configs/qrdb.yaml` requires a client certificate, so afterwards query the node
+with an administrator's certificate and key, and the node's CA:
+
+```bash
+./bin/qrdbd status --tls-ca-file data/ca.pem \
+  --tls-cert-file <admin-cert.pem> --tls-key-file <admin-key.pem>
+```
+
+The default ports are these (QUIC and MCP are off unless enabled with
+`--enable-quic` and `--enable-mcp`):
 
 | Flag | Default | Serves |
 |---|---|---|
 | `--listen` | `0.0.0.0:63001` | Raft bind address (peer traffic, not REST) |
 | `--admin-port` | `63002` | REST and admin HTTP |
-| gRPC port | `63003` | gRPC |
-| QUIC port | `63004` | QUIC |
-| MCP port | `63005` | MCP |
-| Noise bootstrap port | `63006` | Noise bootstrap |
+| `--grpc-port` | `63003` | gRPC |
+| `--quic-port` | `63004` | QUIC |
+| `--mcp-port` | `63005` | MCP |
+| `--bootstrap-noise-port` | `63006` | Noise bootstrap |
 
-See [Operations](clustering/cli.md) for the full flag list.
+See [the flag-to-field mapping](12-configuration.md#cli-flag-to-yaml-field-mapping),
+or `qrdbd start --help`, for the flags.
 
 ## The stack
 
@@ -160,7 +173,8 @@ state machine interfaces. QRDB uses a three-layer store architecture:
    `MVCCStateMachine` (`pkg/store/mvcc.go`) implement `sm.DiskStateMachine`
    over PebbleDB; `MVCCStateMachine` delegates `Update`/`Lookup` to an
    `MVCCEngine` and adds persisting `lastApplied` and snapshot
-   save/restore.
+   save/restore. Both open their own PebbleDB database rather than a storage
+   backend.
 
 In **local (non-Raft) mode**, a `LocalBackend` (`pkg/backend/local.go`)
 wraps an engine directly without a state machine, bypassing Raft consensus
@@ -260,7 +274,7 @@ github.com/jeremyhahn/go-qrdb/
   sdk/
     go/                        Go SDK; transports: embedded, gRPC, MCP, QUIC, REST, Unix
     typescript/                TypeScript SDK (@qrdb/sdk, WailsClient + RestClient)
-  configs/                     YAML configuration files (qrdb.yaml, qrdb-dev.yaml)
+  configs/                     YAML configuration files (qrdb.yaml, qrdb-dev.yaml, cluster, raft and standalone examples)
   docs/                        Documentation
   test/
     integration/               Integration tests
@@ -269,6 +283,11 @@ github.com/jeremyhahn/go-qrdb/
 ```
 
 ## 4. Data Flow
+
+The Raft diagrams below show `raft.sm_type: mvcc`. The daemon's default,
+`pebble`, runs `PebbleStateMachine`, which applies commands to PebbleDB itself,
+with no engine and no revision tracking. A clustered SDK node runs the MVCC
+store when `sm_type` is `pebble`, `mvcc` or unset.
 
 ### Write Path (Proposal)
 
@@ -381,7 +400,8 @@ Service Layer
   |-- encode compares:  protocol.EncodeCompare(key, target, result, ...)
   |-- encode ops:       protocol.EncodeOp(opType, key, value, rangeEnd, leaseID)
   |-- encode txn:       protocol.EncodeTransaction(compares, successOps, failureOps)
-  |--   -> [op:20][compareCount:2][compares...][successCount:2][...][failureCount:2][...]
+  |--   -> [op:20][compareCount:4][compares...][successCount:4][...][failureCount:4][...]
+  |--      (each compare and op is prefixed with its length:4)
   |-- host.SyncPropose(ctx, shardID, cmd)
   v
 MVCCStateMachine.Update
@@ -406,12 +426,12 @@ the bottom up (`go list -f '{{.Imports}}'`):
 | `protocol` | `audit`, `kv`, `lease`, `vlog` |
 | `watch` | `kv`, `logger`, `messaging` |
 | `mvcc` | `service`, `storage`, `tenantid` |
-| `index` | `errors`, `logger`, `storage`, `util/metrics` |
+| `index` | `crypto/aesgcm`, `errors`, `logger`, `storage`, `util/metrics` |
 | `timeseries` | `consistency`, `protocol`, `storage` |
-| `engine` | the data packages (`mvcc`, `index`, `lease`, `timeseries`, `vector`, `watch`, `vlog`), `protocol`, `service`, `statemachine`, `storage` |
-| `store` | `engine` and the same data packages, `storage/pebble` |
+| `engine` | the data packages (`mvcc`, `index`, `lease`, `timeseries`, `vector`, `watch`, `vlog`), `protocol`, `service`, `statemachine`, `storage`, and supporting packages such as `kv` and `atrest` |
+| `store` | `engine` and the same data packages, `storage/pebble`, and supporting packages such as `kv` and `seal` |
 | `service` | the domain packages (auth, seal, tenant, cluster, data); not `engine` or `store` |
-| `api/rest`, `api/grpc`, `api/etcd` | `service` and the domain packages |
+| `api/rest`, `api/grpc`, `api/etcd` | `service` and the domain packages (`api/etcd` also imports `api/grpc`) |
 | `server` | every `api/*` transport, `service`, `store`, `config` |
 | `cmd/qrdbd`, `sdk/go/node` | `server`, `server/lifecycle`, `service`, `store`, `config` |
 
@@ -439,12 +459,13 @@ encryption via `node.WithTenantIsolation()` and `(*Node).EnableEncryption`.
 - **Three-layer store architecture with independent engine and backend selection.**
   The store layer is split into storage backends (`pkg/storage/`), store
   engines (`pkg/engine/`), and thin Raft state machine wrappers (`pkg/store/`).
-  Operators choose a store engine (`kv` for simple put/get/delete with base
+  A store engine (`kv` for simple put/get/delete with base
   op codes 1-4, or `mvcc` for the full transactional feature set with
-  extended op codes 10+) and a storage backend (`memory`, `file`, `pebble`,
-  `objstore`)
-  independently. State machines delegate all data operations to engines,
-  adding only Raft lifecycle concerns (open, lastApplied, snapshots).
+  extended op codes 10+) runs over any storage backend (`memory`, `file`,
+  `pebble`, `objstore`); the daemon and SDK node use `mvcc`.
+  `MVCCStateMachine` delegates data operations to its engine,
+  adding only Raft lifecycle concerns (open, lastApplied, snapshots);
+  `PebbleStateMachine` applies them itself.
   In local (non-Raft) mode, a `LocalBackend` wraps an engine directly.
 
   Source: `pkg/engine/`, `pkg/storage/`, `pkg/store/`
@@ -461,8 +482,8 @@ encryption via `node.WithTenantIsolation()` and `(*Node).EnableEncryption`.
   The **single-key guarded verbs**, `protocol.OpCompareAndDelete` (66) and
   `protocol.OpCompareAndSwap` (67), carry the same contract. They need no MVCC
   store: the guard is evaluated against the state machine's own store inside
-  apply, so unlike the multi-key transaction plane they are not confined to
-  `sm_type: mvcc`. They are available on **every `sm_type`**, `fast` included.
+  apply, so they do not depend on transaction support. They are available on
+  **every `sm_type`**, `fast` included.
   `pkg/statemachine/guarded_ops_test.go` enforces their coverage the way
   `putifabsent_test.go` enforces the base set, and
   `sdk/go/conformance/matrix_test.go` walks them across every backend, mode and
@@ -607,7 +628,8 @@ encryption via `node.WithTenantIsolation()` and `(*Node).EnableEncryption`.
   qualified by the request-context tenant, preventing collision between
   tenants with the same namespace name. Vector data is BARRIER-ENCRYPTED
   AT REST via the StorageBarrier (the same seal barrier that encrypts KV
-  data). Under a `strict` cluster isolation-policy floor (FIPS build, or an
+  data), unless the barrier was initialized with the `none` strategy, which
+  stores data unencrypted. Under a `strict` cluster isolation-policy floor (FIPS build, or an
   operator-raised floor — see
   [multi-tenancy/architecture.md#the-isolation-policy](multi-tenancy/architecture.md#the-isolation-policy)),
   tenant-less namespace creation is rejected. RAG ORCHESTRATION
@@ -642,7 +664,8 @@ compiled only under its build tag (`qrdb_ts`, `qrdb_vector`, `qrdb_sql`,
 `qrdb_mysql`, `qrdb_pgsql`, `qrdb_etcd`, `qrdb_fts`), whose `init()` calls
 `Register`. A feature whose tag is absent is never registered. The core
 features (KV, MVCC, transactions, batch, watch, lease, lock, index, cluster,
-backup, rebalance) are always present.
+backup, rebalance) are always compiled in; which of them a node serves is
+narrowed by its run mode, configuration and `sm_type`.
 
 ```go
 // pkg/capabilities/capabilities.go
@@ -663,7 +686,8 @@ QRDB includes a universal GUI built with Wails v2 and Svelte 5 that runs in
 two modes:
 
 - **Desktop**: Native window via Wails, communicating with the embedded qrdbd
-  server through Wails-generated Go bindings (IPC, no network)
+  server through Wails-generated Go bindings (IPC, no network), or connected to
+  an external server
 - **Browser**: Standalone SPA served by the REST API, communicating via
   `fetch()` against the REST endpoints
 
@@ -671,6 +695,10 @@ The frontend lives in the qrdb-console repository
 (https://github.com/automate-the-things/qrdb-console) and uses Vite, TailwindCSS, and DaisyUI. A TypeScript SDK (`sdk/typescript/`, published as `@qrdb/sdk`) provides
 two transport implementations (`WailsClient` and `RestClient`) that share the
 same client interface.
+
+This repository ships no front end: `make build` is headless. With a web bundle
+built in qrdb-console and staged in `cmd/qrdbd/webui_dist/`, `make
+build-server-webui` embeds it in `qrdbd`.
 
 See [qrdb-console](https://github.com/automate-the-things/qrdb-console) for setup wizard, component architecture,
 and build instructions.
