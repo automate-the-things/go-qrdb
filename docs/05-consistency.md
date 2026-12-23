@@ -1,6 +1,6 @@
 # Consistency Levels
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 QRDB supports five consistency levels for read operations (`consistency.Level`,
@@ -17,6 +17,20 @@ QRDB supports five consistency levels for read operations (`consistency.Level`,
 
 A standalone node (`pkg/backend/local.go`) has one replica: `LocalBackend.ReadWithConsistency`
 ignores the level and every read sees every committed write.
+
+## Try it
+
+Start a single-node Raft daemon and read with a chosen level:
+
+```bash
+qrdbd start --config configs/qrdb.yaml
+qrdb kv put mykey v
+qrdb kv get mykey --consistency eventual
+```
+
+`qrdbd --listen` (default `0.0.0.0:63001`) is the Raft bind address. The REST and
+admin HTTP port is `--admin-port` (default `63002`). See
+[Operations](clustering/cli.md) for connection flags.
 
 ## 1. Strong Consistency
 
@@ -240,9 +254,9 @@ read began. Leadership is not confirmed, so during a network partition the read 
 writes committed after the replica lost contact with the leader. For strict
 linearizability use Linearizable.
 
-**Exposure:** REST and MCP (`follower_read`) and the embedded SDK
-(`transport.ConsistencyFollower`). The gRPC and QUIC `ConsistencyLevel` enum has no
-value for it.
+**Exposure:** REST and MCP (`follower_read`), the CLI (`--consistency follower_read`)
+and the embedded SDK (`transport.ConsistencyFollower`). The gRPC and QUIC
+`ConsistencyLevel` enum has no value for it.
 
 ## 6. Consistency-Level Selection Matrix
 
@@ -334,7 +348,7 @@ qrdb kv range a z   --consistency linearizable
 ```
 
 Accepted CLI values (`transport.ParseConsistencyLevel`): consistency
-`strong`/`linearizable`/`eventual` (alias `stale`)/`follower`; write mode
+`strong`/`linearizable`/`eventual` (alias `stale`)/`follower_read`; write mode
 `sync`/`wal_durable`/`batched`. Omitting the flag uses the server default.
 
 ## 9. Scaling

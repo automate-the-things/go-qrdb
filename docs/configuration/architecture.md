@@ -116,8 +116,9 @@ present.
 `lease`, `index`, `timeseries`, `write_mode`, `auth`, `cors`, `sql`, `codec`,
 `seal`, `bootstrap`, `cluster_join`, `databases` (with per-database `mysql`,
 `postgresql`, `etcd` and `sql.concurrency` — flat on the entry, no `protocol`
-wrapper field), `embedding` (with `EmbeddingProviderConfig`), `rag`, `tenant`,
-`transport` and `import_session`. There is no `audit:` section — audit logging is always on and is not
+wrapper field), `database_defaults`, `backup`, `embedding` (with
+`EmbeddingProviderConfig`), `rag`, `tenant`, `transport` and `import_session`.
+There is no `audit:` section — audit logging is always on and is not
 configured; see [../audit/](../audit/architecture.md). See
 [../etcd-compatibility/](../etcd-compatibility/architecture.md) for the
 per-database `etcd` block's own validation (engine/backend/build-tag

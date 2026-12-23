@@ -1,6 +1,6 @@
 # Guarded Swap — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Use `GuardedSwap` whenever a record must move from one state to another and more
@@ -8,12 +8,19 @@ than one writer might try at once.
 
 ## Prerequisites
 
+- A server that keeps revisions: a standalone node, or a cluster configured
+  with `raft.sm_type: mvcc`. The default, `pebble`, does not, and every
+  `GuardedSwap` against it fails. There, use the single-key guarded verbs
+  ([../key-value/user.md](../key-value/user.md)).
 - A Go program using the SDK, holding a connected `transport.Client` on any
   transport: the client is the `SwapPlane` the helper takes.
 - A token whose `scp` grants, on the key, `transaction:execute` and the read
   permission of the transport: `kv:get` over REST, `mvcc:get_revision` over
   gRPC, Unix, QUIC, MCP and embedded ([api.md](api.md), "Transports and
   permissions"). A token that grants all three works on every transport.
+- On a clustered store, an MVCC state machine (`raft.sm_type: mvcc`): the read
+  `GuardedSwap` makes is an MVCC read, and any other state machine refuses it
+  with `service: this operation requires an MVCC-backed shard`.
 
 ## First run
 
@@ -98,8 +105,10 @@ _, err := sdk.GuardedSwap(ctx, client, sdk.GuardedSwapRequest{
 | `nil`, `Written: false` | `Decide` said the record was already right | proceed; nothing changed |
 | `SwapLostError` | another writer won | expected for claims; handle as an outcome |
 | `SwapContendedError` | too many writers for your bound | rarely fix by raising `MaxAttempts` — a record this contended usually wants partitioning |
-| `SwapStalledError` | **a fault in the store or your guard choice** | investigate; do not retry. Try `GuardOnValue` if the plane lacks `CompareModRevision` |
+| `SwapStalledError` | **a fault: the guard was refused but the record did not move** | investigate; do not retry |
 | `SwapConfigError` | your request is unusable | fix the call |
+| `*transport.CapabilityUnsupportedError` | the server cannot serve the call, usually because it keeps no revisions | see Troubleshooting |
+| any other error | the read or the transaction failed | fix the cause; after a timeout or lost connection the write may have landed, so run the swap again and let `Decide` check |
 
 ## Troubleshooting
 
@@ -107,7 +116,8 @@ _, err := sdk.GuardedSwap(ctx, client, sdk.GuardedSwapRequest{
 |---|---|---|
 | a permission-denied error from the first call | the token lacks the read permission: `kv:get` over REST (a `403` on `GET /kv/{key}?revision=true`), `mvcc:get_revision` on every other transport | grant the one the transport checks |
 | a permission-denied error after `Decide` returned `SwapWrite` | the token lacks `transaction:execute` | grant it |
-| `SwapStalledError` on every call | the store's transaction plane does not evaluate `CompareModRevision` | set `GuardOnValue`, if the record's value is monotonic |
+| `service: this operation requires an MVCC-backed shard (configure raft.sm_type: mvcc)` from the first call | the shard's state machine is not `raft.sm_type: mvcc` (the default is `pebble`), so it keeps no revisions to read; `GuardOnValue` does not help | run the shard on `raft.sm_type: mvcc`, or use the single-key guarded verbs |
+| `SwapStalledError` on every call | a `SwapPlane` of your own that does not evaluate `CompareModRevision` | make it evaluate the compare, or set `GuardOnValue` if the record's value is monotonic |
 | every swap of an absent key fails with an error | the transport reports a missing key as something other than `*transport.KeyNotFoundError` or a nil record | a transport defect ([api.md](api.md), "Transport requirements") |
 | `Written: true` with `Revision: 0` | the transport does not propagate `TransactionResponse.Revision` | a transport defect ([api.md](api.md), "Transport requirements") |
 
@@ -118,4 +128,4 @@ you will write.** Do not perform side effects in it.
 
 **Leave `GuardOnValue` alone unless you must set it.** The default guards on the
 record's revision, which is safe for any record. The value guard is only safe
-for records whose value moves monotonically — see `architecture.md`.
+for records whose value moves monotonically — see [architecture.md](architecture.md).

@@ -605,7 +605,7 @@ The contract is the SPEC row `webtransport-session` ([SPEC.md](../SPEC.md)).
 `docs/reference/draft-ietf-webtrans-http3-16.txt`) on the HTTP/3 listener
 through `internal/webtransport`, a patched copy of
 `github.com/quic-go/webtransport-go` v0.13.0 that is a package of the go-qrdb
-module and the shipped library for alpha (ruling 1957); its README.md lists the
+module and the shipped library for alpha; its README.md lists the
 patches, and its "Upstream watch" section records the upstream release last
 read against them:
 

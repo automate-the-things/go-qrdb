@@ -19,18 +19,26 @@ M-of-N custody, its first share holders. Most operators never run it by hand —
 ## The usual path
 
 ```bash
-qrdb init --so-pin-file "$SO_PIN_FILE" --user-pin-file "$USER_PIN_FILE"
+qrdb init --passphrase "$BARRIER_PASSPHRASE" --admin-csr admin.csr \
+          --so-pin-file "$SO_PIN_FILE" --user-pin-file "$USER_PIN_FILE"
 ```
 
 or, for M-of-N:
 
 ```bash
 qrdb init --barrier-strategy shamir --shares 5 --threshold 3 \
+          --admin-csr admin.csr \
           --so-pin-file "$SO_PIN_FILE" --user-pin-file "$USER_PIN_FILE" \
           --officers alice=alice.csr --officers bob=bob.csr \
           --custodians carol=carol.csr --custodians dave=dave.csr \
           --custodians erin=erin.csr
 ```
+
+The default `--barrier-strategy` is `passphrase`, which needs `--passphrase`
+(or `QRDB_PASSPHRASE`). `qrdb init` also needs exactly one way to credential
+the bootstrap admin: `--admin-csr` (shown above; the admin's key stays on your
+machine), `--admin-cert` for a certificate you already hold, or
+`--admin-generate` for dev and evaluation only. There is no default.
 
 `--shares` must equal the number of holders you name. The command prints each
 holder's certificate; give each holder theirs. You cannot name yourself as a

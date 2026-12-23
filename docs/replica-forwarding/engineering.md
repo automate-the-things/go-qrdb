@@ -1,7 +1,7 @@
 # Replica Forwarding — Engineering
 
-> **Status: SHIPPED — REST, gRPC, Unix socket, QUIC, MCP and embedded.** ·
-> Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
 
@@ -18,6 +18,7 @@ type NotAReplicaError struct {
 	// fact: Raft may have elected another replica since. Zero when unknown.
 	LeaderReplicaID uint64
 }
+func (e *NotAReplicaError) LocalBinding() bool // ShardID is 0: a database one node holds
 ```
 
 ### `pkg/replicaforward`
@@ -28,6 +29,8 @@ type NotAReplicaError struct {
 func NewLocator(members MemberSource, cache *LeaderCache, selfRaftAddr string, logger *slog.Logger) *Locator
 func (l *Locator) Forward(ctx context.Context, refusal *placement.NotAReplicaError, proto cluster.APIProtocol, send SendFunc) (Target, error)
 func (l *Locator) Cache() *LeaderCache
+// MemberByAddress is the member at a Raft address: the leader-only hop's lookup.
+func (l *Locator) MemberByAddress(ctx context.Context, raftAddr string) (cluster.Member, bool, error)
 
 // SendFunc forwards to one target over one transport and classifies the
 // answer; an error is a failure after the request may have reached t.
@@ -46,11 +49,20 @@ func (c *LeaderCache) Evict(shardID uint64)
 func (c *LeaderCache) EvictDatabase(tenantID, database string) // a placement event names the database
 func (c *LeaderCache) EvictMember(raftAddr string)              // every entry pointing at the member
 func (c *LeaderCache) Clear()
+func (c *LeaderCache) Len() int
+type CachedLeader struct {
+	TenantID, Database string
+	ReplicaID          uint64
+	RaftAddr           string
+	Endpoints          map[cluster.APIProtocol]string
+}
 
 // RunInvalidation keeps a cache honest from the placement and member feeds
-// until ctx ends; Start builds a Locator with it running.
+// until ctx ends; Start builds a Locator with it running. done closes once the
+// watches have returned after ctx ends. MemberSource, Members, PlacementWatcher
+// and MemberWatcher are the interfaces the two take their stores through.
 func RunInvalidation(ctx context.Context, cache *LeaderCache, placements PlacementWatcher, members MemberWatcher, logger *slog.Logger)
-func Start(ctx context.Context, members Members, placements PlacementWatcher, selfRaftAddr string, logger *slog.Logger) *Locator
+func Start(ctx context.Context, members Members, placements PlacementWatcher, selfRaftAddr string, logger *slog.Logger) (locator *Locator, done <-chan struct{})
 
 // Config is one listener's forwarding: the Locator, the pool a target's
 // certificate is verified against, and the bound on one forward.
@@ -73,11 +85,15 @@ const ReconnectBaseDelay, ReconnectMultiplier, ReconnectJitter, ReconnectMaxDela
 const ErrorDomain = "qrdb.v1"
 const ReasonNotAReplica, ReasonNotLeader = "NOT_A_REPLICA", "NOT_LEADER"
 const ReasonSealStateUnconfirmed = "SEAL_STATE_UNCONFIRMED" // *clusterseal.SealStateUnconfirmedError, no metadata
+const ReasonLeaderTransferTimeout = "LEADER_TRANSFER_TIMEOUT" // *service.LeaderTransferTimeoutError
 func Refusal(err error) (reason string, md map[string]string, ok bool)
 func NotAReplicaMetadata(e *placement.NotAReplicaError) map[string]string
 func ParseNotAReplica(md map[string]string) (*placement.NotAReplicaError, error)
 func NotLeaderMetadata(leaderRaftAddr string) map[string]string
 func LeaderRaftAddr(md map[string]string) string
+// LeaderTransferTimeoutMetadata and ParseLeaderTransferTimeout convert
+// *service.LeaderTransferTimeoutError to and from its metadata: shard_id,
+// from_replica_id, to_replica_id, timeout_ms.
 
 const MetadataForwardedTo = "x-qrdb-forwarded-to" // on a relayed answer
 const MetadataServedBy = "x-qrdb-served-by"       // gRPC: the target's own answer
@@ -95,6 +111,17 @@ node's `release.Version()`, set by `NewCallerAssertion` and so by
 the receiving middleware checks it with `release.Check("replica-forwarding",
 ...)` once the signature and binding verify (rolling-upgrades clauses (2) and
 (3)).
+
+`WireVersion` (`wire_version`) names the forwarding wire format, `qrdb-forward/1`
+(`forward.WireVersion`). It is checked before the release, and REST checks it
+before reading the body; a version the receiver does not speak, or none, is
+`*clusterkeys.WireVersionError`. `HolderProfile` (`holder_profile`) carries a
+holder caller's profile, and `Delegation` (`delegation`) the base64 DER of a
+delegated caller's tenant-issued certificate, which the target verifies again.
+
+An assertion lives `DefaultTTL` (30 s), with 5 s allowed for clock skew. A
+forwarded HTTP body is at most `MaxBodyBytes` (16 MiB + 64 KiB); REST answers
+the refusal for a larger one rather than forward it.
 
 ```go
 type Binding struct{ Method, Path, BodySHA256 string }
@@ -174,11 +201,15 @@ the data-plane client interfaces overridden by a delegate that makes the call
 on the node and, when the node refused it with `*placement.NotAReplicaError`,
 makes it again on a `quic.NewFrameTransport` whose sender is the node's
 `FrameForwarder`, for the identity the configured caller authenticates. The
-delegates are generated (`replica_forward_methods.go`, by `internal/scopegen
--forward-o`; `make check-generated` fails on drift), so a client interface
+delegates are generated (`replica_forward_methods.go`, by
+`sdk/go/transport/embedded/internal/scopegen -forward-o`; `make check-generated` fails on drift), so a client interface
 that grows a method is forwarded once regenerated, and a stream -- a reader,
 a channel or a callback in its signature -- is never overridden and so is
-refused.
+refused. A `*transport.NotLeaderError` that names the leader (a lease's
+remaining TTL) is made again the same way, through `ForwardToLeader`. A call
+whose context carries a tenant-issued delegation is forwarded as the delegated
+caller; a tenant service ceremony is never forwarded
+(`*auth.CeremonyOperationRefusedError`, logged).
 
 `sdk/go/node` installs the option on a clustered node with forwarding on and
 a caller configured: the forwarder is the current server's
@@ -220,12 +251,13 @@ would react inside a rebalance MOVE's own steps and fail the MOVE.
    forward does not carry. The only thing added is the replica that served it
    (`x-qrdb-forwarded-to`), where the transport has metadata.
 4. **Fail to the refusal, never to the local catalog.** Every failure to find
-   a target ends in the ingress node's own `NotAReplicaError`. Nothing falls
-   back to serving locally.
+   a target ends in the ingress node's own `NotAReplicaError`, or, for a local
+   binding on a network transport, in `*database.BindingOwnerUnavailableError`
+   naming the owner. Nothing falls back to serving locally.
 5. **Streams refuse.** gRPC and Unix streaming methods have no forwarding
    interceptor; REST's `GET /watch` is excluded by route; QUIC's
-   `watch.Watch`/`watch.WatchPrefix` are dispatched before the forwarding
-   point. MCP has no streams.
+   `watch.Watch`/`watch.WatchPrefix` and a module's streaming methods are
+   dispatched before the forwarding point. MCP has no streams.
 6. **Idempotence is the caller's.** A forward that failed after the request
    may have reached the target -- a reset mid-answer, a timeout -- returns
    `*replicaforward.SendError` (or, on gRPC, the transport's status) and is
@@ -252,10 +284,13 @@ would react inside a rebalance MOVE's own steps and fail the MOVE.
 | Error | When | Class |
 |---|---|---|
 | `*placement.NotAReplicaError` | no target served: none reachable, every one refused, forwarding off, no caller, or a stream | `Unavailable` (503) |
+| `*database.BindingOwnerUnavailableError` | a local binding's owner did not serve the forward (`TenantID`, `Name`, `Owner`, `Err`) | `Unavailable` (503) on REST, gRPC, Unix, QUIC and MCP |
 | `*replicaforward.NoTargetServedError` | the Locator found no target that served | internal to the forwarding layer, which answers the refusal |
 | `*replicaforward.MemberLookupError` | the member records could not be read, including a read the forward timeout cut off -- the lookup runs under that timeout on every path, the leader hop included | as above; on the leader hop, the follower's own refusal (`*service.NotLeaderError` or `*service.AdminCredentialNotLeaderError`, `Unavailable`) |
 | `*replicaforward.SendError` | the forward failed after it may have reached a target | `Unavailable` (`DeadlineExceeded` when the caller's deadline passed) |
 | `*forward.ForwardUnsignedError` | no authenticated caller, or no node signing identity | logged; the caller gets the refusal |
+| `*clusterkeys.WireVersionError` (channel `replica-forwarding`) | the assertion names no forwarding wire version the receiver speaks | REST and MCP 426 (REST with `Upgrade: qrdb-forward/1`), gRPC and QUIC `FAILED_PRECONDITION` |
+| `*rest.LeaderForwardError`, `*rest.LeaderForwardLoopError` | REST's leader hop could not reach the leader, or passed three hops | 502, 508 |
 | `*release.GapError` (channel `replica-forwarding`) | the receiving node's release is not adjacent to the release the forwarder announced in its verified assertion, or the assertion announces none | `FailedPrecondition`: REST and MCP 409 (the gap as the JSON error body, no bearer challenge), gRPC and QUIC `FAILED_PRECONDITION`, naming both releases; the request is not served, and MCP refuses it before any anonymous public-tool admission |
 | `*replicaforward.RefusalDecodeError` | refusal metadata that does not decode | the refusal is answered as is |
 | the target's own error | anything the target answers | relayed verbatim |
@@ -296,7 +331,7 @@ every raft node publishes its member record under a lease.
   error status come back; no caller, a caller that does not authenticate, one
   of another tenant, no replica serving, another refusal and a served call
   are all the node's own result; re-scoping keeps forwarding.
-  `internal/scopegen`: the committed delegates are current, streams are not
+  Its `internal/scopegen`: the committed delegates are current, streams are not
   forwarded, every forwardable method exists on the QUIC transport.
 - `sdk/go/transport/quic`: a frame transport hands over the exact frame and
   maps the answer; a sender error is the call's; a watch is refused.
@@ -316,7 +351,7 @@ every raft node publishes its member record under a lease.
   connection closes within a keep-alive.
 
 **Cache (unit, `pkg/replicaforward`):** a hit skips the member lookup; a
-`NotLeader` updates the entry; a transport error evicts it; a placement event
+`NotLeader` retry that serves replaces the entry; a transport error evicts it; a placement event
 evicts the database; a member event evicts the entries pointing at it; a feed
 outage clears the cache. The placement table's feed is tested in
 `pkg/server/lifecycle` over a real watch hub.
@@ -364,6 +399,7 @@ read.
 | `replicaforward: no target` (`tenant`, `database`, `protocol`) | WARN |
 | `replicaforward: not forwarded` (no caller or no node identity) | WARN |
 | `replicaforward: embedded call not forwarded: …` (the configured caller did not authenticate, or belongs to another tenant; the node's forwarder could not be built) | WARN |
+| `replicaforward: embedded call not forwarded to the leader: …`, `admin forwarding: …` (a leader-only call was not forwarded) | WARN |
 | `replicaforward: invalidation feed down; leader cache cleared` | WARN |
 | `replica forwarding off: no CA pool …` (once per server) | WARN |
 
