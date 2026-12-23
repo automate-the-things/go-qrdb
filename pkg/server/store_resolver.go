@@ -20,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -43,9 +44,17 @@ import (
 // of restServiceRegistry.resolve's branching: the teardown needs to know
 // where the data IS, not which service set may serve a request.
 type storeResolver struct {
-	hosts        tenantServicesSource
-	raft         raftFenceSource
-	barrier      homeFenceSource
+	hosts   tenantServicesSource
+	raft    raftFenceSource
+	barrier homeFenceSource
+	// homes, when set, is the registry whose standalone tenant homes
+	// (homeSourceOf) hold a barrier tenant's collections: it is asked before
+	// barrier.
+	homes *seal.BarrierRegistry
+	// homesOnly reports a node with neither tenant hosts nor a Raft backend,
+	// resolved only for its standalone homes: every database's data store is
+	// the system store, as on a node with no resolver.
+	homesOnly    bool
 	tenantSvc    tenant.TenantServicer
 	systemTenant string
 	// objstore reports whether the catalog records (tenantID, db) as a
@@ -170,7 +179,7 @@ func (r *storeResolver) ReclaimTarget(ctx context.Context, tenantID string) (ser
 // incarnation's: it is refused with *database.DropSupersededError (see
 // RaftBackendFactory.FenceServices).
 func (r *storeResolver) FenceTarget(ctx context.Context, tenantID, db, incarnation string) (service.FenceStore, bool, error) {
-	if r.tenantSvc == nil || tenantID == "" || tenantID == r.systemTenant {
+	if r.homesOnly || r.tenantSvc == nil || tenantID == "" || tenantID == r.systemTenant {
 		return service.FenceStore{}, false, nil
 	}
 	info, err := r.tenantSvc.GetTenant(ctx, tenantID)
@@ -221,40 +230,38 @@ func (r *storeResolver) FenceTarget(ctx context.Context, tenantID, db, incarnati
 	default:
 		// Prefix and barrier isolation: a barrier tenant's database data
 		// is served from the system store (restServiceRegistry.resolveShared)
-		// and guarded there by the system-store marker. Its logs are fenced
-		// in its home group, by LogFenceTarget.
+		// and guarded there by the system-store marker. Its collections and
+		// logs are fenced in its home, by LogFenceTarget.
 		return service.FenceStore{}, false, nil
 	}
 }
 
 // LogFenceTarget returns the store holding the drop-fence marker the
-// (tenantID, db) database's verifiable-log writes are guarded by, when that
-// is not the store FenceTarget answers. A barrier tenant's logs are proposed
-// to its home group, whose state machine evaluates their drop fence, so the
-// log marker goes there; the home group holds every one of the tenant's
-// databases, so it is not per-database. That includes a `backend: objstore`
-// database: its KV and collections are served from its own object-storage
-// store, but the verifiable-log service still routes its logs to the home
-// group, so its log marker goes there too (FenceTarget's system-store
-// marker does not guard those writes). A node with no home group (no Raft
-// backend, or the group unknown) proposes them to the tenant barrier's own
-// store, which checks the incarnation is live rather than reading a marker,
-// and answers false like every other isolation: no second marker.
+// (tenantID, db) database's home writes are guarded by, when that is not the
+// store FenceTarget answers. A barrier tenant's collections are in its home,
+// and its verifiable logs are proposed to its home group: the home's state
+// machine evaluates their drop fence, so their marker goes there; the home
+// holds every one of the tenant's databases, so it is not per-database. That
+// includes a `backend: objstore` database: its KV and collections are served
+// from its own object-storage store, but the verifiable-log service still
+// routes its logs to the home group, so its log marker goes there too
+// (FenceTarget's system-store marker does not guard those writes). A
+// standalone node's logs are in the tenant barrier's own store, which checks
+// the incarnation is live rather than reading a marker; its collections'
+// marker is in the standalone home. A node with no tenant homes answers
+// false like every other isolation: no second marker.
 func (r *storeResolver) LogFenceTarget(ctx context.Context, tenantID, db, incarnation string) (service.FenceStore, bool, error) {
-	if r.tenantSvc == nil || r.barrier == nil || tenantID == "" || tenantID == r.systemTenant {
-		return service.FenceStore{}, false, nil
-	}
-	info, err := r.tenantSvc.GetTenant(ctx, tenantID)
-	if errors.Is(err, tenant.ErrTenantNotFound) {
-		return service.FenceStore{}, false, nil
-	}
+	open, err := r.homeOf(ctx, tenantID)
 	if err != nil {
 		return service.FenceStore{}, true, err
 	}
-	if info == nil || info.EffectiveIsolationType() != tenant.IsolationBarrier {
+	if open == nil {
 		return service.FenceStore{}, false, nil
 	}
-	svcs, err := r.barrier.Services(ctx, tenantID, database.TenantHomeName)
+	if homeSourceOf(r.homes) != nil {
+		return service.FenceStore{KV: &homeKV{open: open}}, true, nil
+	}
+	svcs, _, err := open(ctx)
 	if errors.Is(err, ErrRaftDatabaseUnknown) {
 		return service.FenceStore{}, false, nil
 	}
@@ -262,6 +269,53 @@ func (r *storeResolver) LogFenceTarget(ctx context.Context, tenantID, db, incarn
 		return service.FenceStore{}, true, err
 	}
 	return service.FenceStore{KV: svcs.KV}, true, nil
+}
+
+// HomeReclaimTarget is the reclaim service's optional home capability: the
+// engines of tenantID's home, held open until release is called, for the
+// reclamation of a dropped database's collections. ok is false where
+// LogFenceTarget's is.
+func (r *storeResolver) HomeReclaimTarget(ctx context.Context, tenantID string) (service.ReclaimTarget, func(), bool, error) {
+	open, err := r.homeOf(ctx, tenantID)
+	if err != nil || open == nil {
+		return service.ReclaimTarget{}, nil, false, err
+	}
+	svcs, release, err := open(ctx)
+	if errors.Is(err, ErrRaftDatabaseUnknown) {
+		return service.ReclaimTarget{}, nil, false, nil
+	}
+	if err != nil {
+		return service.ReclaimTarget{}, nil, false, err
+	}
+	return service.ReclaimTarget{KV: svcs.KV, Index: svcs.Index}, release, true, nil
+}
+
+// homeOf returns the opener of tenantID's home, or nil for a tenant that is
+// not barrier isolated and on a node with no tenant homes. A home group is
+// opened with no check that this replica has caught up: a marker is read and
+// written, and keys are deleted, through the group.
+func (r *storeResolver) homeOf(ctx context.Context, tenantID string) (homeOpener, error) {
+	local := homeSourceOf(r.homes)
+	if r.tenantSvc == nil || (r.barrier == nil && local == nil) || tenantID == "" || tenantID == r.systemTenant {
+		return nil, nil
+	}
+	info, err := r.tenantSvc.GetTenant(ctx, tenantID)
+	if errors.Is(err, tenant.ErrTenantNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if info == nil || info.EffectiveIsolationType() != tenant.IsolationBarrier {
+		return nil, nil
+	}
+	if local != nil {
+		return localHomeOpener(local, tenantID), nil
+	}
+	return func(ctx context.Context) (*DatabaseServices, func(), error) {
+		svcs, err := r.barrier.Services(ctx, tenantID, database.TenantHomeName)
+		return svcs, func() {}, err
+	}, nil
 }
 
 // isNilTenantServices reports whether the source is absent, including the

@@ -88,11 +88,18 @@ type collectionWorkItem struct {
 	entry collectionWorkEntry
 }
 
+// collectionWorkKV is what reading and settling the work journal needs of the
+// store that holds it.
+type collectionWorkKV interface {
+	Scan(ctx context.Context, prefix string) (map[string][]byte, error)
+	CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+}
+
 // scanCollectionWork reads every well-formed journal entry in kv. An entry
 // that does not decode, or whose key is not the one its own fields derive, is
 // skipped: nothing is torn down on the word of a record that does not agree
 // with itself.
-func scanCollectionWork(ctx context.Context, kv service.KVServicer) ([]collectionWorkItem, error) {
+func scanCollectionWork(ctx context.Context, kv collectionWorkKV) ([]collectionWorkItem, error) {
 	raw, err := kv.Scan(ctx, collectionWorkPrefix)
 	if err != nil {
 		return nil, err
@@ -175,7 +182,8 @@ func (r *restServiceRegistry) journaledCollectionService(tenantID, db string) (s
 	if err != nil {
 		return nil, err
 	}
-	svcs := r.applyQuota(r.applyComposite(base, tenantID, db, fence), tenantID, info)
+	view := r.homeCollections(r.applyComposite(base, tenantID, db, fence), tenantID, db, info, fence)
+	svcs := r.applyQuota(view, tenantID, info)
 	if svcs.Collection == nil {
 		return nil, notImplemented("collection", "")
 	}

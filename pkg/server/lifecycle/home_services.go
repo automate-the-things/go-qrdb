@@ -1,0 +1,76 @@
+// Copyright 2026 Jeremy Hahn
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package lifecycle
+
+import (
+	"context"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+)
+
+// homeServiceSource gives the server the raw engines of each tenant's
+// standalone home, for the data plane it keeps there. AttachLocalTenantHomes
+// sets it on the barrier registry (homecoord.SetHomeServices), which the
+// server is built with.
+type homeServiceSource struct {
+	homes    *LocalTenantHomes
+	registry *seal.BarrierRegistry
+	// gate admits each operation as it admits the home store's, so an
+	// encryption migration fences and drains both; nil admits every one.
+	gate tenant.HomeAdmission
+}
+
+// OpenHomeServices opens tenantID's home over its registered barrier for one
+// operation and returns the home's engines, the same pointer for as long as
+// the home is open, and the release the operation calls when it ends. A
+// sealed tenant is refused.
+func (s *homeServiceSource) OpenHomeServices(ctx context.Context, tenantID string) (*server.DatabaseServices, func(), error) {
+	tb, err := s.registry.GetTenant(tenantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	admitted := func() {}
+	if ca, ok := s.gate.(tenant.ContextHomeAdmission); ok {
+		admitted, err = ca.AdmitHomeContext(ctx, tenantID)
+	} else if s.gate != nil {
+		admitted, err = s.gate.AdmitHome(tenantID)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	home, closeLease, err := s.homes.openHome(tb, true)
+	if err != nil {
+		admitted()
+		return nil, nil, err
+	}
+	return home.bundle, func() {
+		closeLease()
+		admitted()
+	}, nil
+}
+
+// OpenHomes returns the tenants whose homes are open now.
+func (s *homeServiceSource) OpenHomes() []string {
+	s.homes.mu.Lock()
+	defer s.homes.mu.Unlock()
+	ids := make([]string, 0, len(s.homes.homes))
+	for id := range s.homes.homes {
+		ids = append(ids, id)
+	}
+	return ids
+}

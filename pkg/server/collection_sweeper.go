@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -63,7 +64,7 @@ type collectionSweepTarget struct {
 	Tenant   string
 	Database string
 	work     []collectionWorkItem
-	workKV   service.KVServicer
+	workKV   collectionWorkKV
 }
 
 // journaled reports whether the target was found through the work journal.
@@ -249,13 +250,16 @@ func (s *collectionSweeper) settleWork(ctx context.Context, t collectionSweepTar
 // tenant's own Host -- and the sweeper must not be the reason a node starts
 // either. "Leads" makes it one node per replicated store.
 //
-//   - The shared replicated store (every prefix- and barrier-isolated
-//     tenant's databases): swept from its leader, as the
+//   - The shared replicated store (every prefix-isolated tenant's databases,
+//     and a barrier-isolated tenant's on a node without tenant homes): swept from its leader, as the
 //     WithCollectionSweepLeader probe reports (a composition without one is a
 //     single node). Its databases are found from the collection work journal
 //     IN that store, never from this node's catalog: a prefix tenant's named
 //     database is recorded only in the catalog of the node that created it,
 //     while its data -- and its journal -- is replicated.
+//   - A barrier tenant's home: swept from the journal in that home, where the
+//     home is open on a standalone node, and where this node's replica leads
+//     the home group on Raft (homeSweepTargets).
 //   - A volume tenant's own Host is node-local: swept on every node where it is
 //     started, from the journal in that Host's store.
 //   - A raft tenant's dedicated shard: swept where this node's replica leads it
@@ -303,6 +307,7 @@ func (s *Server) collectionSweepTargets(ctx context.Context) ([]collectionSweepT
 			out = append(out, targets...)
 		}
 	}
+	out = append(out, s.homeSweepTargets(ctx, isolation, known)...)
 	if s.opts.raftBackend != nil {
 		for _, shard := range s.opts.raftBackend.ListStarted() {
 			if isolation[shard.TenantID] == tenant.IsolationRaft && s.opts.raftBackend.LeadsShard(shard.TenantID, shard.Database) {
@@ -329,6 +334,44 @@ func (s *Server) collectionSweepTargets(ctx context.Context) ([]collectionSweepT
 	return out, nil
 }
 
+// homeSweepTargets returns the journaled collection work of every barrier
+// tenant's home this node serves. A home that cannot be read now -- its
+// tenant was just sealed, say -- is left for the next pass and does not stop
+// the sweep of the others.
+func (s *Server) homeSweepTargets(ctx context.Context, isolation map[string]tenant.IsolationType, known map[string]bool) []collectionSweepTarget {
+	homes := make(map[string]homeOpener)
+	if src := homeSourceOf(s.opts.barrierRegistry); src != nil {
+		for _, id := range src.OpenHomes() {
+			homes[id] = localHomeOpener(src, id)
+		}
+	} else if f := s.opts.raftBackend; f != nil {
+		for _, shard := range f.ListStarted() {
+			if shard.Database == database.TenantHomeName && f.LeadsShard(shard.TenantID, shard.Database) {
+				homes[shard.TenantID] = raftHomeOpener(f, shard.TenantID)
+			}
+		}
+	}
+	var out []collectionSweepTarget
+	for id, open := range homes {
+		if isolation[id] != tenant.IsolationBarrier {
+			continue
+		}
+		targets, err := s.journaledTargets(ctx, &homeKV{open: open}, known)
+		if err != nil {
+			s.logger.Debug("collection sweeper: skipping unreadable tenant home",
+				slog.String("tenant_id", id), slog.Any("error", err))
+			continue
+		}
+		for _, t := range targets {
+			// A home holds its own tenant's work only.
+			if t.Tenant == id {
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
 // sharedStoreKVs returns the raw KV of every bundle the registry's shared
 // path is built over (sharedStoreBundles). A KV is not used as a map key,
 // since an implementation need not be comparable: the bundles are
@@ -347,7 +390,7 @@ func (s *Server) sharedStoreKVs() []service.KVServicer {
 // per (tenant, database). known, when non-nil, is the replicated tenant list:
 // an entry of a tenant not in it, older than the staleness threshold, is
 // removed rather than swept.
-func (s *Server) journaledTargets(ctx context.Context, kv service.KVServicer, known map[string]bool) ([]collectionSweepTarget, error) {
+func (s *Server) journaledTargets(ctx context.Context, kv collectionWorkKV, known map[string]bool) ([]collectionSweepTarget, error) {
 	items, err := scanCollectionWork(ctx, kv)
 	if err != nil {
 		return nil, err
