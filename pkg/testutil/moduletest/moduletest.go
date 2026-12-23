@@ -18,16 +18,23 @@
 // permission in Go, so whatever a transport serves of it, the host derived
 // from its protobuf service descriptor.
 //
-// The service is moduletest.v1.WidgetService, two unary methods with the same
-// request and response:
+// The service is moduletest.v1.WidgetService, three unary methods and one
+// server-streaming method with the same request and response:
 //
-//	Get(WidgetRequest) Widget   permission kv:get
-//	Put(WidgetRequest) Widget   permission kv:put
+//	Ping(WidgetRequest) Widget          permission identity:public
+//	Get(WidgetRequest) Widget           permission kv:get
+//	Put(WidgetRequest) Widget           permission kv:put
+//	List(WidgetRequest) stream Widget   permission kv:get
 //
-// Each answers the requested name and the caller the handler saw, and refuses
-// an empty name with InvalidArgument. Neither stores anything. A test that
-// needs an optional module extension (a public method, a connection
-// observer) embeds *Module in a type of its own and adds the method.
+// A unary method answers the requested name and the caller the handler saw.
+// List sends ListLen such widgets, named by ListName in send order. Each
+// refuses an empty name with InvalidArgument, and none stores anything.
+//
+// Ping is the public method. Its option only says so, as the built-in Health
+// method's does: a host serves a method without credentials when the module
+// also names it in PublicGRPCMethods, which Module does not implement. A test
+// that needs that or another optional extension (a connection observer)
+// embeds *Module in a type of its own and adds the method.
 package moduletest
 
 import (
@@ -58,11 +65,21 @@ const (
 	// ServiceName is the full name of the module's one gRPC service.
 	ServiceName = protoPackage + ".WidgetService"
 
+	// PingMethod is the full gRPC name of Ping, the public method.
+	PingMethod = "/" + ServiceName + "/Ping"
+
 	// GetMethod is the full gRPC name of Get, which requires kv:get.
 	GetMethod = "/" + ServiceName + "/Get"
 
 	// PutMethod is the full gRPC name of Put, which requires kv:put.
 	PutMethod = "/" + ServiceName + "/Put"
+
+	// ListMethod is the full gRPC name of List, the server-streaming method,
+	// which requires kv:get.
+	ListMethod = "/" + ServiceName + "/List"
+
+	// ListLen is how many widgets List sends.
+	ListLen = 3
 
 	protoPackage = "moduletest.v1"
 
@@ -99,6 +116,8 @@ func registerService() protoreflect.ServiceDescriptor {
 			Options:    opts,
 		}
 	}
+	list := method("List", permission.KVGet)
+	list.ServerStreaming = proto.Bool(true)
 	file, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{
 		Name:    proto.String("moduletest/v1/widget.proto"),
 		Package: proto.String(protoPackage),
@@ -110,8 +129,10 @@ func registerService() protoreflect.ServiceDescriptor {
 		Service: []*descriptorpb.ServiceDescriptorProto{{
 			Name: proto.String("WidgetService"),
 			Method: []*descriptorpb.MethodDescriptorProto{
+				method("Ping", permission.Public),
 				method("Get", permission.KVGet),
 				method("Put", permission.KVPut),
+				list,
 			},
 		}},
 	}, protoregistry.GlobalFiles)
@@ -135,7 +156,7 @@ type Module struct {
 
 // New returns a module that has served no call.
 func New() *Module {
-	return &Module{calls: map[string]*atomic.Int64{GetMethod: {}, PutMethod: {}}}
+	return &Module{calls: map[string]*atomic.Int64{PingMethod: {}, GetMethod: {}, PutMethod: {}, ListMethod: {}}}
 }
 
 // Name implements apimodule.ServiceModule.
@@ -148,7 +169,11 @@ func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
 	desc := &grpc.ServiceDesc{ServiceName: ServiceName, HandlerType: (*any)(nil)}
 	methods := service.Methods()
 	for i := range methods.Len() {
-		desc.Methods = append(desc.Methods, m.methodDesc(methods.Get(i)))
+		if md := methods.Get(i); md.IsStreamingServer() {
+			desc.Streams = append(desc.Streams, m.streamDesc(md))
+		} else {
+			desc.Methods = append(desc.Methods, m.methodDesc(md))
+		}
 	}
 	reg.RegisterService(desc, m)
 }
@@ -174,25 +199,72 @@ func (m *Module) methodDesc(md protoreflect.MethodDescriptor) grpc.MethodDesc {
 	}
 }
 
-// serve is the implementation of both methods.
+// streamDesc is the grpc.StreamDesc of md, a server-streaming method. The
+// server runs its interceptor around the handler, which reads the one request.
+func (m *Module) streamDesc(md protoreflect.MethodDescriptor) grpc.StreamDesc {
+	return grpc.StreamDesc{
+		StreamName:    string(md.Name()),
+		ServerStreams: true,
+		Handler: func(_ any, stream grpc.ServerStream) error {
+			in := dynamicpb.NewMessage(md.Input())
+			if err := stream.RecvMsg(in); err != nil {
+				return err
+			}
+			return m.list(in, stream)
+		},
+	}
+}
+
+// serve is the implementation of the unary methods.
 func (m *Module) serve(ctx context.Context, fullMethod string, in *dynamicpb.Message) (proto.Message, error) {
+	name, err := m.begin(fullMethod, in)
+	if err != nil {
+		return nil, err
+	}
+	return widget(ctx, name), nil
+}
+
+// list is the implementation of List.
+func (m *Module) list(in *dynamicpb.Message, stream grpc.ServerStream) error {
+	name, err := m.begin(ListMethod, in)
+	if err != nil {
+		return err
+	}
+	for i := range ListLen {
+		if err := stream.SendMsg(widget(stream.Context(), ListName(name, i))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ListName is the name of the i-th widget, from 0, List sends for name.
+func ListName(name string, i int) string { return fmt.Sprintf("%s-%d", name, i) }
+
+// begin counts a call of fullMethod and returns the name it asks for.
+func (m *Module) begin(fullMethod string, in *dynamicpb.Message) (string, error) {
 	m.calls[fullMethod].Add(1)
 	name := stringField(in, fieldName)
 	if name == "" {
-		return nil, status.Error(codes.InvalidArgument, "widget name is empty")
+		return "", status.Error(codes.InvalidArgument, "widget name is empty")
 	}
+	return name, nil
+}
+
+// widget is a Widget message for name and the caller ctx carries.
+func widget(ctx context.Context, name string) *dynamicpb.Message {
 	out := NewResponse()
 	setStringField(out, fieldName, name)
 	if id := auth.IdentityFromContext(ctx); id != nil {
 		setStringField(out, fieldSubject, id.Subject)
 		setStringField(out, fieldTenantID, id.TenantID)
 	}
-	return out, nil
+	return out
 }
 
 // Calls is how many calls of fullMethod reached the module's implementation,
 // on every transport together: a call a transport refused is not counted. It
-// is zero for a name that is not GetMethod or PutMethod.
+// is zero for a name that is not one of the service's methods.
 func (m *Module) Calls(fullMethod string) int64 {
 	n, ok := m.calls[fullMethod]
 	if !ok {
@@ -204,7 +276,7 @@ func (m *Module) Calls(fullMethod string) int64 {
 // Registrations is how many times a host called RegisterGRPC.
 func (m *Module) Registrations() int64 { return m.registrations.Load() }
 
-// NewRequest is a WidgetRequest for name, the request of both methods.
+// NewRequest is a WidgetRequest for name, the request of every method.
 func NewRequest(name string) *dynamicpb.Message {
 	msg := dynamicpb.NewMessage(service.Methods().ByName("Get").Input())
 	setStringField(msg, fieldName, name)
@@ -212,7 +284,7 @@ func NewRequest(name string) *dynamicpb.Message {
 }
 
 // NewResponse is an empty Widget message, for a client to decode a response
-// of either method into.
+// of any method into.
 func NewResponse() *dynamicpb.Message {
 	return dynamicpb.NewMessage(service.Methods().ByName("Get").Output())
 }

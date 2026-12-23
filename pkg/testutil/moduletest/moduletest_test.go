@@ -17,6 +17,8 @@ package moduletest_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -60,8 +62,10 @@ func TestModule_HasNoOptionalExtension(t *testing.T) {
 
 func TestDescriptor_CarriesEachMethodsPermission(t *testing.T) {
 	for method, want := range map[string]permission.Permission{
-		moduletest.GetMethod: permission.KVGet,
-		moduletest.PutMethod: permission.KVPut,
+		moduletest.PingMethod: permission.Public,
+		moduletest.GetMethod:  permission.KVGet,
+		moduletest.PutMethod:  permission.KVPut,
+		moduletest.ListMethod: permission.KVGet,
 	} {
 		if got, ok := authmw.LookupGRPCFromDescriptor(method); !ok || got != want {
 			t.Errorf("%s permission = %q (found %v), want %q", method, got, ok, want)
@@ -122,6 +126,49 @@ func TestGRPC_EmptyNameIsInvalidArgument(t *testing.T) {
 	conn := dialModule(t, moduletest.New())
 	err := conn.Invoke(t.Context(), moduletest.GetMethod, moduletest.NewRequest(""), moduletest.NewResponse())
 	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("empty name = %v, want InvalidArgument", err)
+	}
+}
+
+// openList calls List for name and returns the stream to read it from.
+func openList(t *testing.T, conn *grpc.ClientConn, name string) grpc.ClientStream {
+	t.Helper()
+	stream, err := conn.NewStream(t.Context(), &grpc.StreamDesc{ServerStreams: true}, moduletest.ListMethod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.SendMsg(moduletest.NewRequest(name)); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.CloseSend(); err != nil {
+		t.Fatal(err)
+	}
+	return stream
+}
+
+func TestGRPC_ListStreamsInOrder(t *testing.T) {
+	m := moduletest.New()
+	stream := openList(t, dialModule(t, m), "w1")
+	for i := range moduletest.ListLen {
+		out := moduletest.NewResponse()
+		if err := stream.RecvMsg(out); err != nil {
+			t.Fatalf("message %d: %v", i, err)
+		}
+		if got, want := moduletest.WidgetOf(out).Name, moduletest.ListName("w1", i); got != want {
+			t.Errorf("message %d = %q, want %q", i, got, want)
+		}
+	}
+	if err := stream.RecvMsg(moduletest.NewResponse()); !errors.Is(err, io.EOF) {
+		t.Errorf("after the last message = %v, want io.EOF", err)
+	}
+	if n := m.Calls(moduletest.ListMethod); n != 1 {
+		t.Errorf("calls of List = %d, want 1", n)
+	}
+}
+
+func TestGRPC_ListEmptyNameIsInvalidArgument(t *testing.T) {
+	stream := openList(t, dialModule(t, moduletest.New()), "")
+	if err := stream.RecvMsg(moduletest.NewResponse()); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("empty name = %v, want InvalidArgument", err)
 	}
 }
