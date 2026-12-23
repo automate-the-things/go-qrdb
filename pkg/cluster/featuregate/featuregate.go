@@ -391,7 +391,9 @@ const IndexKeyOrderUnique feature.Feature = "index-key-order-unique"
 // would share a key range with an index the shard holds, an index "a" beside
 // an index "a:b" (go-qrdb#2753): a command carrying the
 // protocol.IndexCreateOptions.NameRanges flag is refused as an application
-// conflict there, where a release before it creates the index. A binary from
+// conflict there, where a release before it creates the index, and so is one
+// that would rebuild an index already sharing a range, where a release before
+// it clears the other index's entries (go-qrdb#2825). A binary from
 // before it refuses the flag, so until every member of the group advertises
 // this feature the create is proposed without the flag and every replica
 // applies it alike (docs/secondary-indexes/engineering.md).

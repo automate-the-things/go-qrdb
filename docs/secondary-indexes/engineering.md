@@ -300,9 +300,15 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   `protocol.IndexCreateFlagNameRanges` (0x10), which a decoder that does not
   know it refuses; the index service sets it on every create only once the
   cluster feature `index-name-ranges` (`featuregate.IndexNameRanges`) is
-  enabled for the group. A re-create of an index the shard holds is not
-  refused, and a create without the flag applies as the release before
-  applies it, so members of both releases keep equal state. Indexes that already share a range keep it.
+  enabled for the group. Indexes that already share a range keep it, and a
+  re-create of one that changes nothing stays a no-op. A re-create that would
+  rebuild one — at the ordered encoding, another value type or another key
+  scope — first clears its range, and would delete the other index's entries
+  with it, so under the same flag it is refused as a conflict naming that
+  index, before anything is cleared (`index.NameRangeReplaceMessage`). A
+  create without the flag applies as the release before applies it, so
+  members of both releases keep equal state. A drop has no such refusal: it
+  clears the range of the dropped index, sharers' entries included.
   Both forms share these rules. A create over
   a text index stored at an older encoding (`indexdef.TextEncodingUpgrade`)
   clears and rebuilds it from its records, and a repeated create at the same

@@ -161,6 +161,13 @@ order. Run `index create` for it again once every node in the group runs a
 release with the `index-key-order` cluster feature: the index is rebuilt from
 its records in value order. No record changes.
 
+**`rebuilding index "a" would clear entries of index "a:b"`.** One index's name
+is the other's followed by `:`, so their entries are stored in one range and
+rebuilding either would delete entries of the other. Drop both, then create
+them under names where neither is the other followed by `:`, such as `a` and
+`a_b`. Drop both rather than one: a drop also clears entries of the index you
+keep. No record changes.
+
 **A numeric scan fails with an invalid bound.** A bound on a numeric index must
 be a number. `NaN` has no place in the order, so it is refused rather than
 treated as empty, and records holding `NaN` are never in the index.

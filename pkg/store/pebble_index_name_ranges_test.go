@@ -20,7 +20,9 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 )
 
@@ -74,6 +76,70 @@ func TestPebbleStateMachine_IndexCreate_NameRangesRefusesSharedRanges(t *testing
 		}
 		if !holds {
 			t.Fatalf("create %q was applied but holds no index", step.name)
+		}
+	}
+}
+
+// TestPebbleStateMachine_IndexCreate_NameRangesRefusesAReplacement proves a
+// create carrying IndexCreateOptions.NameRanges that would rebuild a held
+// index sharing its key range with another held index is refused before
+// anything is cleared, and applies once the other index is dropped.
+func TestPebbleStateMachine_IndexCreate_NameRangesRefusesAReplacement(t *testing.T) {
+	for _, pair := range [][2]string{{"a", "a:b"}, {"a:b", "a"}} {
+		name, other := pair[0], pair[1]
+		for label, opts := range map[string]protocol.IndexCreateOptions{
+			"key order":        {KeyOrder: true, Catalog: true},
+			"key order record": {KeyOrder: true, KeyOrderRecord: true, Catalog: true},
+			"numeric":          {Numeric: true, Catalog: true},
+			"rescope":          {KeyPrefix: "u/", Rescope: true, Catalog: true},
+		} {
+			t.Run(name+" "+label, func(t *testing.T) {
+				s := NewPebbleStateMachine(nil)
+				if _, err := s.Open(context.Background(), t.TempDir(), nil); err != nil {
+					t.Fatalf("Open: %v", err)
+				}
+				t.Cleanup(func() { _ = s.Close(context.Background()) })
+				next := uint64(1)
+				apply := func(cmd []byte, err error) sm.Result {
+					t.Helper()
+					if err != nil {
+						t.Fatalf("encode: %v", err)
+					}
+					next++
+					return applyExtEntries(t, s, []sm.Entry{{Index: next, Cmd: cmd}})[0]
+				}
+				whole := func(when string) {
+					t.Helper()
+					for _, n := range []string{"a", "a:b"} {
+						for _, v := range []string{"x", "b:y"} {
+							keys, err := s.indexes[n].Get([]byte(v))
+							if err != nil || len(keys) == 0 {
+								t.Fatalf("%s: index %q answers %q with %q (%v), want its record", when, n, v, keys, err)
+							}
+						}
+					}
+				}
+
+				apply(kv.EncodePut([]byte("u/1"), []byte(`{"n":"x"}`)))
+				apply(kv.EncodePut([]byte("u/2"), []byte(`{"n":"b:y"}`)))
+				apply(protocol.EncodeIndexCreateOpts("a", "n", protocol.IndexCreateOptions{}))
+				apply(protocol.EncodeIndexCreateOpts("a:b", "n", protocol.IndexCreateOptions{}))
+				// The create of "a:b" cleared the entry of "a" for "b:y".
+				apply(kv.EncodePut([]byte("u/2"), []byte(`{"n":"b:y"}`)))
+				whole("before the rebuild")
+
+				opts.NameRanges = true
+				res := apply(protocol.EncodeIndexCreateOpts(name, "n", opts))
+				if want := protocol.EncodeAppError(protocol.AppErrorConflict, index.NameRangeReplaceMessage(name, other)); string(res.Data) != string(want) {
+					t.Fatalf("rebuild of %q beside %q: result %q, want %q", name, other, res.Data, want)
+				}
+				whole("after the refused rebuild")
+
+				apply(protocol.EncodeIndexDropOpts(other, protocol.IndexDropOptions{Catalog: true}))
+				if res := apply(protocol.EncodeIndexCreateOpts(name, "n", opts)); len(res.Data) != 0 {
+					t.Fatalf("rebuild of %q after the drop of %q: result %q, want it applied", name, other, res.Data)
+				}
+			})
 		}
 	}
 }
