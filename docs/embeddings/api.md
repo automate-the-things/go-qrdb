@@ -59,7 +59,7 @@ sum. The gRPC and QUIC message names that field `total_usage`.
 `GET /v1/embedding/models` — optional `provider` query parameter. Response:
 
 ```json
-{ "models": [ { "name": "text-embedding-3-large", } ] }
+{ "models": [ { "name": "text-embedding-3-large" } ] }
 ```
 
 The schema also has `dimensions` and `max_tokens`. They are absent for every
@@ -77,7 +77,7 @@ field names: `Embeddings`, `Model`, `Cached`, `Usage`, `TotalUsage`, `Models`,
 | Success | 200 | `OK` |
 | Unknown provider | 404 | `NOT_FOUND` — `*EmbeddingProviderNotFoundError`, never substituted |
 | Provider unreachable, 5xx or 429 after `max_retries`; any other provider 4xx | 500 | `INTERNAL` — no partial embeddings |
-| Last attempt at the provider timed out | 504 | `DEADLINE_EXCEEDED` |
+| The caller's deadline passes while the provider is called | 504 | `DEADLINE_EXCEEDED` |
 | Service closed | 503 | `UNAVAILABLE` |
 | Empty `texts`, embed | 400 | `INTERNAL` |
 | Empty `texts`, batch embed | 400 | `OK` with no embeddings |
