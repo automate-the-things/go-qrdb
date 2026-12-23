@@ -174,6 +174,7 @@ The cluster engine and database system for every project in the stack: embedded,
 
 ## Later
 
+- **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#2818](../../issues/2818) — planned
 - **release-readiness** — release readiness for the public release — [#565](../../issues/565), [docs/release/](docs/release/) — open
 - **rolling-upgrades** — mixed-version rolling upgrades between adjacent releases: wire-version negotiation, typed refusal of version gaps, a cross-release compatibility matrix (N to N+1 both ways, mid-upgrade cluster) — [#1628](../../issues/1628), PR [#1638](../../pulls/1638), [docs/rolling-upgrades/](docs/rolling-upgrades/) — in review
 - **etcd-txn** — an etcd `Txn` is one entry of the atomic transaction service at one revision, with an absent key comparing as zero; completes etcd-compatibility — [docs/etcd-compatibility/](docs/etcd-compatibility/) — open
