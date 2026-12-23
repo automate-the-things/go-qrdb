@@ -116,6 +116,40 @@ func TestTenant_CLI_Lifecycle_PerProtocol(t *testing.T) {
 	}
 }
 
+// TestTenant_CLI_DatabaseQuota_PerProtocol sets a tenant's database limit with
+// `tenant update-quotas` and goes past it with `database create`, as the
+// tenant's own admin: the create past the limit is refused and leaves no
+// database, and a drop frees the slot.
+func TestTenant_CLI_DatabaseQuota_PerProtocol(t *testing.T) {
+	t.Parallel()
+	node := startMultiProtocolNode(t)
+	for _, proto := range multiProtocols {
+		t.Run(proto.name, func(t *testing.T) {
+			tenantID := fmt.Sprintf("dbq-%s-%d", proto.name, time.Now().UnixNano())
+			conn := tenantAdminConn(t, node, proto, tenantID)
+			if out, err := runCLIProto(t, node, proto, "tenant", "update-quotas", tenantID, "--max-databases", "1"); err != nil {
+				t.Fatalf("tenant update-quotas: %v\noutput: %s", err, out)
+			}
+			if out, err := runQRDB(t, node.cli, conn, "database", "create", "one"); err != nil {
+				t.Fatalf("database create one: %v\noutput: %s", err, out)
+			}
+			out, err := runQRDB(t, node.cli, conn, "database", "create", "two")
+			if err == nil || !strings.Contains(strings.ToLower(out+err.Error()), "quota") {
+				t.Fatalf("database create past the limit = %v, want a quota refusal\noutput: %s", err, out)
+			}
+			if out, err := runQRDB(t, node.cli, conn, "database", "info", "two"); err == nil {
+				t.Fatalf("the refused database exists: %s", out)
+			}
+			if out, err := runQRDB(t, node.cli, conn, "database", "drop", "one"); err != nil {
+				t.Fatalf("database drop one: %v\noutput: %s", err, out)
+			}
+			if out, err := runQRDB(t, node.cli, conn, "database", "create", "two"); err != nil {
+				t.Fatalf("database create after the drop: %v\noutput: %s", err, out)
+			}
+		})
+	}
+}
+
 // testTenantLifecycleOverProtocol exercises the full tenant lifecycle
 // command tree against a single protocol, using a tenant ID namespaced by
 // protocol name so the five protocol subtests -- which share one node and
