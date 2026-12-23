@@ -16,6 +16,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -33,7 +34,8 @@ import (
 // of BuildServices itself, which never happens in practice since nothing
 // can call through n before it is returned) every tenant is routed as a
 // logical-prefix tenant, mirroring SystemShardAuditResolver's own
-// nil-isolation behavior.
+// nil-isolation behavior: the log resolver takes ErrTenantNotFound that way,
+// and the audit resolver, which refuses it, asks nodeAuditHomeLookup.
 type nodeAuditIsolationLookup struct {
 	node *Node
 }
@@ -44,6 +46,22 @@ func (l *nodeAuditIsolationLookup) GetTenant(ctx context.Context, tenantID strin
 		return nil, tenant.ErrTenantNotFound
 	}
 	return l.node.Tenant.GetTenant(ctx, tenantID)
+}
+
+// nodeAuditHomeLookup is nodeAuditIsolationLookup for the audit resolver,
+// which refuses a tenant that has no metadata. A node with no tenant service
+// has metadata for no tenant and a home for none: every tenant on it is a
+// logical-prefix tenant of the node's own store.
+type nodeAuditHomeLookup struct {
+	nodeAuditIsolationLookup
+}
+
+// GetTenant implements service.AuditIsolationLookup.
+func (l *nodeAuditHomeLookup) GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error) {
+	if l.node.Tenant == nil {
+		return &tenant.TenantInfo{ID: tenantID, IsolationType: tenant.IsolationPrefix}, nil
+	}
+	return l.nodeAuditIsolationLookup.GetTenant(ctx, tenantID)
 }
 
 // nodeAuditEntitlementLookup reads n.Tenant lazily, exactly like
@@ -58,11 +76,25 @@ type nodeAuditEntitlementLookup struct {
 	node *Node
 }
 
-// ReplicatedAuditEnabled implements service.AuditEntitlementLookup.
+// ReplicatedAuditEnabled implements service.AuditEntitlementLookup. A tenant
+// with no metadata record is not entitled, whatever the operator's defaults
+// grant a tenant created later: it has no home to hold a chain, and the
+// resolver refuses it. The gated onboarding record, emitted before the tenant
+// exists, is therefore kept by the node-local trail alone.
 func (l *nodeAuditEntitlementLookup) ReplicatedAuditEnabled(ctx context.Context, tenantID string) (bool, error) {
 	ent, ok := l.node.Tenant.(service.AuditEntitlementLookup)
 	if !ok {
 		return false, nil
 	}
-	return ent.ReplicatedAuditEnabled(ctx, tenantID)
+	on, err := ent.ReplicatedAuditEnabled(ctx, tenantID)
+	if err != nil || !on {
+		return false, err
+	}
+	if _, err := l.node.Tenant.GetTenant(ctx, tenantID); err != nil {
+		if errors.Is(err, tenant.ErrTenantNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }

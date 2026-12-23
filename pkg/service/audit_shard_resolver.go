@@ -33,68 +33,66 @@ type AuditShardResolver interface {
 }
 
 // AuditIsolationLookup is the minimal tenant-metadata lookup
-// SystemShardAuditResolver needs: whether a tenant's audit trail belongs on
-// the system shard or on a dedicated per-tenant host this resolver does not
-// yet reach. *tenant.TenantService satisfies it directly.
+// SystemShardAuditResolver needs: whether a tenant exists and which store its
+// audit trail belongs in. *tenant.TenantService satisfies it directly.
 type AuditIsolationLookup interface {
 	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
 }
 
-// SystemShardAuditResolver resolves every prefix/barrier/system tenant's
-// replicated audit chain to one fixed (Host, shardID): the system shard,
-// where ruling 2 of docs/audit/architecture.md#cluster-wide-replicated-trail
-// already puts the system tenant's own platform events, and where every
-// prefix/barrier tenant's resolved IAM store already lives
-// (tenant.StoreResolver's sharedFor). An unregistered tenant id -- no
-// metadata at all -- resolves here too, mirroring tenant.StoreResolver's own
-// fall-through for the same case. The verifiable-log service reads a
-// tenant's audit instance (system/audit) through this same resolver, so the
-// instance is written and read in the same group.
+// SystemShardAuditResolver resolves which store holds a tenant's replicated
+// audit chain. The system tenant's platform events go to one fixed (Host,
+// shardID), the system shard; a barrier tenant's chain goes to the tenant's
+// own home store, under the tenant's key, and a sealed tenant barrier refuses
+// it with the error its other reads return. A logical-prefix tenant has no
+// home store, so its chain is on the system shard with its other records. A
+// tenant id with no metadata is refused with tenant.ErrTenantNotFound: the
+// system shard never takes a chain for a tenant that does not exist. The
+// verifiable-log service reads a tenant's audit instance (system/audit)
+// through this same resolver, so the instance is written and read in the same
+// group.
 //
-// The resolver NewSystemShardLogResolver returns routes a barrier tenant's
-// own logs to its home group through groups instead: their entries and
-// sealed head-signing keys are applied into, and read from, the log registry
-// of the tenant's barrier-sealed store, never the system shard's, and a
-// sealed tenant barrier refuses them with the error its other reads return.
-// Snapshot and restore of that group carry the logs with it.
+// The resolver NewSystemShardLogResolver returns routes a tenant's own
+// verifiable logs the same way, except that a tenant id with no metadata
+// falls through to the system shard, as tenant.StoreResolver's does.
 //
-// A dedicated-isolation tenant (volume or raft) runs its own separate Raft
-// host, built lazily after its barrier unseals. Routing ITS audit trail to
-// that host instead is follow-on work: this resolver refuses such a tenant
-// explicitly (*DedicatedTenantAuditNotSupportedError) rather than silently
-// writing its events to the system shard's chain under its own tenant
-// segment, which would be a correctness defect -- the wrong replica set and
-// the wrong barrier -- not merely an absent feature.
+// A dedicated-isolation tenant (volume or raft) is refused explicitly
+// (*DedicatedTenantAuditNotSupportedError) rather than having its events
+// written to the system shard's chain, the wrong replica set and the wrong
+// barrier.
 type SystemShardAuditResolver struct {
 	host      Host
 	shardID   uint64
 	isolation AuditIsolationLookup
-	// barrierHome routes a barrier tenant to its home group through groups;
-	// see NewSystemShardLogResolver.
-	barrierHome bool
-	groups      LogGroupSource
+	// refuseUnknown refuses a tenant id isolation has no metadata for,
+	// instead of serving it from the system shard; see
+	// NewSystemShardAuditResolver.
+	refuseUnknown bool
+	groups        LogGroupSource
 }
 
-// NewSystemShardAuditResolver returns a resolver that names (host, shardID)
-// for every tenant isolation does not identify as dedicated. isolation may
-// be nil, in which case every tenant is routed to the system shard without a
-// dedicated-isolation check -- the correct behavior for a daemon
-// composition that has not wired tenant metadata (standalone, or a node
-// before firstboot).
-func NewSystemShardAuditResolver(host Host, shardID uint64, isolation AuditIsolationLookup) *SystemShardAuditResolver {
-	return &SystemShardAuditResolver{host: host, shardID: shardID, isolation: isolation}
+// NewSystemShardAuditResolver returns the resolver the replicated audit
+// logger writes and reads each tenant's chain through: (host, shardID) for the
+// system tenant and logical-prefix tenants, and a barrier tenant's home store
+// through groups. A nil groups fails a barrier tenant closed with
+// *BarrierStoreUnavailableError, and a tenant id isolation has no metadata for
+// is refused with tenant.ErrTenantNotFound. isolation may be nil, in which
+// case every tenant is routed to the system shard -- the correct behavior for
+// a composition that has no tenant metadata at all.
+func NewSystemShardAuditResolver(host Host, shardID uint64, isolation AuditIsolationLookup, groups LogGroupSource) *SystemShardAuditResolver {
+	return &SystemShardAuditResolver{host: host, shardID: shardID, isolation: isolation, refuseUnknown: true, groups: groups}
 }
 
 // NewSystemShardLogResolver returns the resolver the verifiable-log service
 // routes a tenant's own logs through: NewSystemShardAuditResolver's, except
-// that a barrier tenant resolves to its home group through groups. A nil
+// that a tenant id with no metadata is served from the system shard. A nil
 // groups fails a barrier tenant closed with *BarrierStoreUnavailableError.
 func NewSystemShardLogResolver(host Host, shardID uint64, isolation AuditIsolationLookup, groups LogGroupSource) *SystemShardAuditResolver {
-	return &SystemShardAuditResolver{host: host, shardID: shardID, isolation: isolation, barrierHome: true, groups: groups}
+	return &SystemShardAuditResolver{host: host, shardID: shardID, isolation: isolation, groups: groups}
 }
 
-// LogGroupSource resolves the Raft group of a barrier tenant's home store: its
-// records, log and snapshots under the tenant's key. It refuses, while the
+// LogGroupSource resolves a barrier tenant's home store -- its Raft group, or
+// on a standalone node the tenant's own engine -- whose records, log and
+// snapshots are under the tenant's key. It refuses, while the
 // tenant's barrier is sealed, with the error that barrier's other reads return.
 type LogGroupSource interface {
 	TenantHomeGroup(ctx context.Context, tenantID string) (Host, uint64, error)
@@ -151,7 +149,7 @@ func (r *SystemShardAuditResolver) ResolveAuditShard(ctx context.Context, tenant
 	}
 	info, err := r.isolation.GetTenant(ctx, routed)
 	if err != nil {
-		if errors.Is(err, tenant.ErrTenantNotFound) {
+		if errors.Is(err, tenant.ErrTenantNotFound) && !r.refuseUnknown {
 			// No metadata: served as a logical-prefix tenant, the same
 			// fall-through tenant.StoreResolver.Resolve performs.
 			return r.host, r.shardID, nil
@@ -165,9 +163,6 @@ func (r *SystemShardAuditResolver) ResolveAuditShard(ctx context.Context, tenant
 			IsolationType: string(info.EffectiveIsolationType()),
 		}
 	case tenant.IsolationBarrier:
-		if !r.barrierHome {
-			return r.host, r.shardID, nil
-		}
 		if r.groups == nil {
 			return nil, 0, &BarrierStoreUnavailableError{TenantID: routed}
 		}
