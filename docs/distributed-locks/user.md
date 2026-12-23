@@ -1,6 +1,6 @@
 # Distributed Locks — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 A distributed lock lets one process at a time into a critical section across
@@ -9,9 +9,9 @@ goes up — and using it is what separates a safe lock from a hopeful one.
 
 ## Prerequisites
 
-A reachable server on the pebble or memory backend, standalone or raft, client
-certificates, an unsealed barrier, and the `locks:*` permissions for the verbs
-you use.
+A reachable server, standalone or raft, client certificates, an unsealed
+barrier, and the `locks:*` permissions for the verbs you use. The database must
+not be on a dedicated non-raft store.
 
 ## What a lock name means
 
@@ -49,8 +49,12 @@ qrdb lock trylock jobs/nightly-report --ttl 300 || exit 0
 **Wait for the lock.**
 
 ```bash
-qrdb lock acquire jobs/nightly-report --ttl 300 --wait 60
+qrdb lock acquire jobs/nightly-report --ttl 300 --wait 60 --timeout 60s
 ```
+
+Set `--timeout` too: on every transport except Unix (the default), its default
+of `10s` otherwise ends the wait early. Over REST a wait cannot exceed 30
+seconds.
 
 **Always release, even on failure.**
 
@@ -84,7 +88,9 @@ will happily write over the new holder's work.
 
 **Re-enter a lock you already hold.** With `--reentrant`, the same holder can
 take the lock again; the count goes up and you must release once per
-acquisition. Every re-entry returns the fencing token of the first one.
+acquisition. Pass `--reentrant` and the same `--holder` every time, the first
+included; otherwise the lock is refused as held. Every re-entry returns the
+fencing token of the first one.
 
 ```bash
 qrdb lock acquire cfg/rewrite --ttl 60 --holder worker-7 --reentrant   # token T
@@ -135,8 +141,12 @@ lock's lease survives the restart, and its countdown resumes from its last
 checkpoint, or from a full TTL when it has none. A holder that is still running
 keeps renewing; one that died loses the lock when that TTL runs out.
 
-**`acquire` times out.** Raise `--wait`, or use `trylock` and skip the run. Note
-that `--wait 0` falls back to the global `--timeout`.
+**`acquire` times out.** Raise `--wait` and `--timeout` together, or use
+`trylock` and skip the run. The shorter of the two ends the wait. The Unix
+transport ignores `--timeout`.
+
+**`acquire` or `trylock` fails with "holder_id is required".** The MCP transport
+does not generate a holder. Pass `--holder`.
 
 **Locks do not show up in `qrdb kv list`.** By design — lock records live under
 the internal prefix `__sys:lock/`, so they can never collide with your keys.
