@@ -22,6 +22,7 @@ import (
 	"errors"
 	"sort"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftproto "github.com/jeremyhahn/go-quicraft/pkg/proto"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
@@ -30,12 +31,18 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
 // kvServer implements etcdserverpb.KVServer by delegating to qrdb's
@@ -64,7 +71,7 @@ func (s *kvServer) keyFloor() []byte {
 // Range handles etcd Range (get/list/scan) requests.
 func (s *kvServer) Range(ctx context.Context, req *pb.RangeRequest) (*pb.RangeResponse, error) {
 	if len(req.Key) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "key is required")
+		return nil, rpctypes.ErrGRPCEmptyKey
 	}
 
 	// One read answers keys, count and the header revision together, as
@@ -96,7 +103,7 @@ func (s *kvServer) Range(ctx context.Context, req *pb.RangeRequest) (*pb.RangeRe
 		kvs, count, rev, err = s.mvccSvc.Range(ctx, start, end, opts...)
 	}
 	if err != nil {
-		return nil, revisionStatus("range", err)
+		return nil, revisionStatus(ctx, "range", err)
 	}
 	if req.Revision > rev {
 		return nil, rpctypes.ErrGRPCFutureRev
@@ -143,7 +150,7 @@ func rangeBounds(key, rangeEnd, floor []byte) (start, end []byte, none bool) {
 func (s *kvServer) emptyRange(ctx context.Context, req *pb.RangeRequest) (*pb.RangeResponse, error) {
 	rev, err := s.mvccSvc.CurrentRevision(ctx)
 	if err != nil {
-		return nil, revisionStatus("range", err)
+		return nil, revisionStatus(ctx, "range", err)
 	}
 	if req.Revision > rev {
 		return nil, rpctypes.ErrGRPCFutureRev
@@ -253,7 +260,7 @@ func (s *kvServer) RangeStream(*pb.RangeRequest, grpc.ServerStreamingServer[pb.R
 // Put handles etcd Put requests.
 func (s *kvServer) Put(ctx context.Context, req *pb.PutRequest) (*pb.PutResponse, error) {
 	if len(req.Key) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "key is required")
+		return nil, rpctypes.ErrGRPCEmptyKey
 	}
 	if req.IgnoreValue && len(req.Value) != 0 {
 		return nil, rpctypes.ErrGRPCValueProvided
@@ -292,7 +299,7 @@ func (s *kvServer) Put(ctx context.Context, req *pb.PutRequest) (*pb.PutResponse
 			if errors.As(err, &notFound) {
 				return nil, rpctypes.ErrGRPCKeyNotFound
 			}
-			return nil, revisionStatus("put", err)
+			return nil, revisionStatus(ctx, "put", err)
 		}
 		put := &pb.PutRequest{Key: req.Key, Value: req.Value, Lease: req.Lease, PrevKv: req.PrevKv}
 		if req.IgnoreValue {
@@ -351,13 +358,18 @@ func (s *kvServer) putMVCC(ctx context.Context, req *pb.PutRequest) (*pb.PutResp
 		} else {
 			var notFound interface{ KeyNotFound() string }
 			if !errors.As(err, &notFound) {
-				return nil, revisionStatus("put", err)
+				return nil, revisionStatus(ctx, "put", err)
 			}
 		}
 	}
 	written, err := s.mvccSvc.PutWithLease(ctx, string(req.Key), req.Value, req.Lease)
+	var readBack *service.ReadError
+	if errors.As(err, &readBack) {
+		// The put is applied; reading its revision back is what failed.
+		return nil, appliedWriteStatus(ctx, "put", err)
+	}
 	if err != nil {
-		return nil, revisionStatus("put", err)
+		return nil, revisionStatus(ctx, "put", err)
 	}
 	resp.Header = responseHeader(s.clusterID, s.memberID, written.ModRevision, 0)
 	return resp, nil
@@ -366,7 +378,7 @@ func (s *kvServer) putMVCC(ctx context.Context, req *pb.PutRequest) (*pb.PutResp
 // DeleteRange handles etcd DeleteRange requests.
 func (s *kvServer) DeleteRange(ctx context.Context, req *pb.DeleteRangeRequest) (*pb.DeleteRangeResponse, error) {
 	if len(req.Key) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "key is required")
+		return nil, rpctypes.ErrGRPCEmptyKey
 	}
 	if s.txSvc == nil {
 		// Without a transaction service a single key is still deleted
@@ -399,11 +411,11 @@ func (s *kvServer) deleteMVCC(ctx context.Context, req *pb.DeleteRangeRequest) (
 	if err != nil {
 		var notFound interface{ KeyNotFound() string }
 		if !errors.As(err, &notFound) {
-			return nil, revisionStatus("delete", err)
+			return nil, revisionStatus(ctx, "delete", err)
 		}
 	} else {
 		if err := s.mvccSvc.Delete(ctx, string(req.Key)); err != nil {
-			return nil, revisionStatus("delete", err)
+			return nil, revisionStatus(ctx, "delete", err)
 		}
 		resp.Deleted = 1
 		if req.PrevKv {
@@ -412,7 +424,10 @@ func (s *kvServer) deleteMVCC(ctx context.Context, req *pb.DeleteRangeRequest) (
 	}
 	rev, err := s.mvccSvc.CurrentRevision(ctx)
 	if err != nil {
-		return nil, revisionStatus("delete", err)
+		if resp.Deleted > 0 {
+			return nil, appliedWriteStatus(ctx, "delete", err)
+		}
+		return nil, revisionStatus(ctx, "delete", err)
 	}
 	resp.Header = responseHeader(s.clusterID, s.memberID, rev, 0)
 	return resp, nil
@@ -487,7 +502,7 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 		return nil, status.Error(codes.Unavailable, "txn: "+err.Error())
 	}
 	if err != nil {
-		return nil, revisionStatus("txn", err)
+		return nil, revisionStatus(ctx, "txn", err)
 	}
 	executed := failure
 	if resp.Succeeded {
@@ -578,7 +593,7 @@ func txnCompares(in []*pb.Compare, floor []byte) (out []service.Compare, holds b
 	holds = true
 	for _, c := range in {
 		if len(c.Key) == 0 {
-			return nil, false, status.Error(codes.InvalidArgument, "txn compare: key is required")
+			return nil, false, rpctypes.ErrGRPCEmptyKey
 		}
 		// A range compare holds when every key of [key, range_end) does,
 		// an empty range comparing as one absent key, as etcd's. The
@@ -890,7 +905,7 @@ func txnBranchAt(in []*pb.RequestOp, floor []byte, shaped bool, depth int) (*txn
 		case *pb.RequestOp_RequestRange:
 			r := o.RequestRange
 			if len(r.Key) == 0 {
-				return nil, status.Error(codes.InvalidArgument, "txn range: key is required")
+				return nil, rpctypes.ErrGRPCEmptyKey
 			}
 			if r.Revision != 0 {
 				return nil, status.Error(codes.Unimplemented, "txn range at a past revision is not supported")
@@ -920,7 +935,7 @@ func txnBranchAt(in []*pb.RequestOp, floor []byte, shaped bool, depth int) (*txn
 		case *pb.RequestOp_RequestPut:
 			r := o.RequestPut
 			if len(r.Key) == 0 {
-				return nil, status.Error(codes.InvalidArgument, "txn put: key is required")
+				return nil, rpctypes.ErrGRPCEmptyKey
 			}
 			if err := refuseBelowFloorTxnPut(r.Key, floor); err != nil {
 				return nil, err
@@ -943,7 +958,7 @@ func txnBranchAt(in []*pb.RequestOp, floor []byte, shaped bool, depth int) (*txn
 		case *pb.RequestOp_RequestDeleteRange:
 			r := o.RequestDeleteRange
 			if len(r.Key) == 0 {
-				return nil, status.Error(codes.InvalidArgument, "txn delete: key is required")
+				return nil, rpctypes.ErrGRPCEmptyKey
 			}
 			start, end, open, none := txnRangeBounds(r.Key, r.RangeEnd, floor)
 			if none {
@@ -1272,7 +1287,7 @@ func deletedCount(resp *service.TransactionResponse, i int) int64 {
 // nothing else.
 func (s *kvServer) Compact(ctx context.Context, req *pb.CompactionRequest) (*pb.CompactionResponse, error) {
 	if err := s.mvccSvc.Compact(ctx, req.Revision); err != nil {
-		return nil, revisionStatus("compact", err)
+		return nil, revisionStatus(ctx, "compact", err)
 	}
 
 	return &pb.CompactionResponse{
@@ -1297,10 +1312,12 @@ func keepsRevisionHistory(svc service.MVCCKVServicer) bool {
 // above the current revision rpctypes.ErrGRPCFutureRev. A compaction before
 // the cluster activated the feature it needs (feature.NotActiveError) is
 // codes.Unavailable: it clears once every node runs a supporting release, and
-// the compactor retries Unavailable where it would give up on Internal. Any
-// other failure keeps the listener's existing Internal answer, prefixed with
-// op.
-func revisionStatus(op string, err error) error {
+// the compactor retries Unavailable where it would give up on Internal.
+//
+// A fault of the cluster or of the caller's own request answers as etcd does
+// too (transientStatus, capacityStatus). Any other failure is Internal,
+// prefixed with op.
+func revisionStatus(ctx context.Context, op string, err error) error {
 	var compacted *service.RevisionCompactedError
 	if errors.As(err, &compacted) {
 		return rpctypes.ErrGRPCCompacted
@@ -1318,5 +1335,99 @@ func revisionStatus(op string, err error) error {
 	if errors.As(err, &inactive) {
 		return status.Error(codes.Unavailable, op+": "+err.Error())
 	}
+	if st := transientStatus(ctx, err); st != nil {
+		return st
+	}
+	if st := capacityStatus(err); st != nil {
+		return st
+	}
+	// A paused shard, a dropped proposal, a sealed store, or a wait below that
+	// was cancelled while the caller still waits: the node cannot answer now.
+	if errclass.Classify(err) == errclass.Unavailable || isCanceled(err) {
+		return status.Error(codes.Unavailable, op+": "+err.Error())
+	}
 	return status.Error(codes.Internal, op+": "+err.Error())
+}
+
+// appliedWriteStatus answers a read that failed after the write it belongs to
+// was applied. It is revisionStatus, except that ResourceExhausted, which
+// tells a client its write was refused, becomes etcd's request timeout.
+func appliedWriteStatus(ctx context.Context, op string, err error) error {
+	st := revisionStatus(ctx, op, err)
+	if status.Code(st) == codes.ResourceExhausted {
+		return rpctypes.ErrGRPCTimeout
+	}
+	return st
+}
+
+func isCanceled(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, quicraft.ErrCanceled)
+}
+
+// transientStatus answers the end of the request, a stopping node and a
+// missing or moving leader with etcd's error for it, and returns nil for any
+// other err.
+//
+// Canceled and DeadlineExceeded are answered only when ctx, the caller's own
+// context, has ended. clientv3 sends a write answered with either again while
+// its context is live, and a write that timed out below may be applied.
+func transientStatus(ctx context.Context, err error) error {
+	timedOut := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, quicraft.ErrTimeout) ||
+		errors.Is(err, cluster.ErrAttemptDeadline)
+	if timedOut || isCanceled(err) {
+		switch ended := ctx.Err(); {
+		case errors.Is(ended, context.Canceled):
+			return rpctypes.ErrGRPCCanceled
+		case ended != nil:
+			return rpctypes.ErrGRPCDeadlineExceeded
+		case timedOut:
+			return rpctypes.ErrGRPCTimeout
+		}
+	}
+
+	var lessorClosed *lease.LessorClosedError
+	var subsystemClosed *service.SubsystemClosedError
+	if errors.Is(err, service.ErrNodeClosed) || errors.Is(err, quicraft.ErrClosed) ||
+		errors.Is(err, quicraft.ErrStopped) || errors.Is(err, quicraft.ErrDraining) ||
+		errors.As(err, &lessorClosed) || errors.As(err, &subsystemClosed) {
+		return rpctypes.ErrGRPCStopped
+	}
+
+	noLeader := errors.Is(err, quicraft.ErrNoLeader)
+	if !noLeader && !service.LeadershipTransient(err) && !errors.Is(err, quicraft.ErrLeadershipChanged) {
+		return nil
+	}
+	if quicraft.MaybeApplied(err) {
+		// The leader was lost with the proposal in its log: the next leader
+		// may still commit it.
+		return rpctypes.ErrGRPCTimeoutDueToLeaderFail
+	}
+	var notLeader *service.NotLeaderError
+	if noLeader || (errors.As(err, &notLeader) && notLeader.LeaderID == 0) {
+		return rpctypes.ErrGRPCNoLeader
+	}
+	return rpctypes.ErrGRPCLeaderChanged
+}
+
+// capacityStatus answers a full proposal queue and a lack of space with
+// etcd's error for it, and returns nil for any other err. ResourceExhausted
+// says the write was refused, so a write already handed to Raft, which may
+// still be applied, answers etcd's request timeout instead.
+func capacityStatus(err error) error {
+	var resource *quota.ExceededError
+	var tenantQuota *tenant.QuotaExceededError
+	var pool *volume.PoolCapacityExceededError
+	busy := errors.Is(err, quicraft.ErrBusy) || errors.Is(err, quicraft.ErrSystemBusy)
+	full := errors.Is(err, quicraft.ErrDiskFull) || errors.As(err, &resource) ||
+		errors.As(err, &tenantQuota) || errors.As(err, &pool)
+	switch {
+	case !busy && !full:
+		return nil
+	case quicraft.MaybeApplied(err):
+		return rpctypes.ErrGRPCTimeout
+	case busy:
+		return rpctypes.ErrGRPCRequestTooManyRequests
+	default:
+		return rpctypes.ErrGRPCNoSpace
+	}
 }
