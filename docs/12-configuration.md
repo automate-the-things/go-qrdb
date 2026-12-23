@@ -650,7 +650,8 @@ of the three is not a supported partial state.
   `require_and_verify`. Empty derives the mode from whether `auth.enabled` is
   true (see [identity-rbac](identity-rbac/architecture.md)).
 - `min_version`, when non-empty, must be one of: `TLS1.2`, `TLS1.3`.
-- When `enabled` is `false`, no TLS validation is performed.
+- Both are checked whether or not `enabled` is `true`. Certificate and key
+  files are not required: `enabled: true` with no files passes validation.
 
 **Notes:**
 
@@ -1129,8 +1130,9 @@ and a file carrying `engine` is refused at load as an unknown key.
 | `postgresql` | bool   | `false` | no       | Enable the PostgreSQL wire protocol for this database  |
 | `etcd`       | object | --      | no       | etcd v3 gRPC protocol configuration; see `DatabaseEtcdConfig` below |
 | `sql`        | object | --      | no       | Per-database SQL settings; see `DatabaseSQLConfig` below |
+| `objstore`   | ObjstoreConfig | -- | when `backend` is `objstore` | The database's own object-storage provider; needs `objstore.provider`. Refused for any other backend |
 
-`mysql`, `postgresql`, `etcd` and `sql` sit directly on the database entry —
+`mysql`, `postgresql`, `etcd`, `sql` and `objstore` sit directly on the database entry —
 flat, there is no `protocol` wrapper field.
 
 **`DatabaseSQLConfig`** (the `sql` field):
@@ -1156,6 +1158,8 @@ entry, not nested under anything else.
 
 - `name` must not be empty and must be unique across `databases`.
 - `backend` must be one of: `memory`, `file`, `pebble`, `raft`, `objstore`.
+- `backend: objstore` requires `objstore.provider`; an `objstore` block on any
+  other backend is refused.
 - `etcd.enabled`, when `true`, requires `etcd.listen_addr`
   (`database.EtcdListenAddrRequiredError`). The etcd listener also needs TLS
   and auth configured on the server; without them it refuses to start
@@ -1620,7 +1624,8 @@ to a node that does, as the caller.
 
 After loading and merging, the configuration is validated by `Config.Validate()`.
 Validation checks every field and returns the first error encountered: a
-`*DatabaseConfigError` for a `databases` entry, otherwise a
+`*DatabaseConfigError` for a `databases` entry, a `*DatabaseDefaultsError`
+for `database_defaults`, otherwise a
 `*ValidationError` containing the field path and reason:
 
 ```
@@ -1634,7 +1639,8 @@ config: validation failed for "raft.shard_id": must be greater than 0
 | `*LoadError`          | The YAML file cannot be read or parsed                      |
 | `*UnknownFieldError`  | The YAML file carries a key that names no field in the schema |
 | `*ValidationError`    | A configuration field has an invalid value                   |
-| `*DatabaseConfigError` | A `databases` entry has an empty or duplicate name, an unknown backend or an invalid `sql.concurrency` |
+| `*DatabaseConfigError` | A `databases` entry has an empty or duplicate name, an unknown backend, an invalid `sql.concurrency`, a missing `objstore.provider` on an `objstore` backend, or an `objstore` block on any other backend |
+| `*DatabaseDefaultsError` | A `database_defaults` field has an invalid value |
 
 `LoadError` and `ValidationError` implement `Unwrap()` for use with
 `errors.Is` and `errors.As`.
