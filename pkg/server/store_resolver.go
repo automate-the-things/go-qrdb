@@ -272,6 +272,14 @@ func (r *storeResolver) LogFenceTarget(ctx context.Context, tenantID, db, incarn
 	return service.FenceStore{KV: svcs.KV}, true, nil
 }
 
+// LocksInHome reports whether (tenantID, db), a database LogFenceTarget named
+// a home for, keeps its locks and named sequences there. An objstore database
+// keeps them in its own store.
+func (r *storeResolver) LocksInHome(ctx context.Context, tenantID, db string) (bool, error) {
+	objstore, err := r.isObjstore(ctx, tenantID, db)
+	return err == nil && !objstore, err
+}
+
 // isNilTenantServices reports whether the source is absent, including the
 // typed-nil case a *TenantHostRegistry stored in the interface produces when
 // the server was configured without one.
