@@ -1,13 +1,13 @@
 # Tenant DEK Keyring — Engineering
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Packages
 
 | Package | Role |
 |---|---|
-| `pkg/dek` | `Keyring`: versions, the stored record, the AEAD, the KEK wrap/unwrap seam, typed errors. Depends on `pkg/kvstore`, `pkg/crypto/aesgcm`, `pkg/secure` and `pkg/keywrap`. |
+| `pkg/dek` | `Provider` and `NamedProvider`, the engine seam; `Keyring`, its software default: versions, named keys, the stored record, the AEAD, the KEK wrap/unwrap seam, typed errors. Depends on `pkg/kvstore`, `pkg/crypto/aesgcm`, `pkg/secure` and `pkg/keywrap`. |
 | `pkg/service` | `DEKServicer` / `DEKService`: the one place tenant scoping is decided, shared by every transport. |
 | `pkg/api/dekwire` | Keyring results to wire shapes. |
 | `pkg/api/errclass` | The error classification every transport renders. |
@@ -18,8 +18,8 @@
 
 ## Composition
 
-`lifecycle.BuildServices` builds the DEK service wherever it builds a
-`StoreResolver`, which is every composition, through `buildDEKService`
+`lifecycle.BuildServices` builds the DEK service when it has a
+`StoreResolver` or an injected `DEKProvider`, through `buildDEKService`
 (`pkg/server/lifecycle/lifecycle.go`). An injected `DEKProvider` wins
 outright; otherwise it builds the keyring with the SAME key-wrap
 registry/provider Backup consumes (`lifecycle.Infra.
@@ -30,6 +30,7 @@ is returned as `lifecycle.DEKServiceError`:
 
 ```go
 if infra.DEKProvider != nil {
+    // ...
     return service.NewDEKService(infra.DEKProvider)
 }
 opts := []dek.KeyringOption{}
@@ -63,6 +64,11 @@ embedder's key directory into `lifecycle.Infra.DEKKeyDir` up front, the
 same `ResolveCryptoOptions` shape `WithKeyDir`/`CryptoOptions.KeyDir` use
 for Backup.
 
+| Setting | Default | Meaning |
+|---|---|---|
+| `qrdbd start --dek-key-dir` | empty | Key directory of the built-in `"software"` provider. Empty: minting a key is refused (`ErrKeyDirNotConfigured`). |
+| `EmbeddedConfig.DEKKeyDir` (JSON `dekKeyDir`), the desktop's embedded server | `dek-keys` | The same directory, relative to the data directory and inside it; created with mode 0700 when missing. A path outside is `*DEKKeyDirOutsideDataDirError`; a directory that cannot be created is `*DEKKeyDirError`. |
+
 The KEK a new version is wrapped under is the composer's choice too.
 `node.WithDEKProviderID(id)` and `node.WithDEKKeyRef(fn)` forward to
 `server.WithDEKProviderID` and `server.WithDEKKeyRef`, which
@@ -85,14 +91,20 @@ either and keeps the defaults.
 `service.NewDEKService` takes a `dek.Provider`, not a `*dek.Keyring`. The
 interface is `Status`, `Rotate`, `Retire`, `Encrypt`, `Decrypt` and `Rewrap`,
 each acting on the tenant it is given, and carries operations only: no method
-takes or returns a key. `dek.Keyring` is the software default and satisfies it
-(compile-time asserted).
+takes or returns a key. `dek.NamedProvider` is the optional second interface
+on the same value: `CreateKey`, `KeyStatus`, `ListKeys`, `RotateKey`,
+`DisableKey`, `DestroyKey`, `EncryptKey` and `DecryptKey`. The service calls
+`CreateKey` and `ListKeys`; a provider without the interface is answered with
+`*dek.UnsupportedError`. `dek.Keyring` is the software default and satisfies
+both (compile-time asserted).
 
 A composer replaces the engine outright with `server.WithDEKProvider(p)` or
 `node.WithDEKProvider(p)`. `server.ResolveCryptoOptions` carries it into
 `lifecycle.Infra.DEKProvider`, and `BuildServices` uses it in place of the
-keyring it would otherwise build; `qrdbd` and `sdk/go/node` both forward it, in
-the standalone and the clustered boot paths. The provider's owner closes it.
+keyring it would otherwise build. `sdk/go/node` forwards it in the standalone
+and the clustered boot paths; `qrdbd` injects none and serves the keyring.
+`lifecycle.Node.Stop` closes the DEK service, and `DEKService.Close` closes the
+provider when it implements `io.Closer`, an injected one included.
 Tenant scoping stays in `service.DEKService`, above the seam, so a provider
 sees only a tenant the service already resolved.
 
@@ -126,6 +138,10 @@ as `ErrLegacyKeyringFormat` instead, checked before the generic corruption
 check so the refusal names the real reason; see
 [architecture.md](architecture.md#key-wrapping).
 
+A named key is the same record at `__sys:dek/keys/<name>`, with `name` and,
+once set, `disabled_at` and `destroyed_at`; see
+[architecture.md](architecture.md#named-keys).
+
 ## Concurrency
 
 Every mutation is read–modify–write with **compare-and-swap** on the record
@@ -153,8 +169,11 @@ is.
 
 ## Error classes
 
-Every error matches exactly one sentinel under `errors.Is`; `pkg/api/errclass`
-classifies it once (`table.go`), and each transport renders that class.
+Every keyring error except `*dek.StoreError` matches exactly one sentinel under
+`errors.Is`; `pkg/api/errclass` classifies it once (`table.go`), and each
+transport renders that class. `*dek.StoreError` reports a failed store read,
+write or listing; it matches no sentinel and is classified by the cause it
+wraps.
 
 | Sentinel | gRPC / QUIC / MCP | REST |
 |---|---|---|
@@ -172,6 +191,11 @@ classifies it once (`table.go`), and each transport renders that class.
 | `ErrLegacyKeyringFormat` | `DataLoss` | 500 |
 | `ErrKeyDirNotConfigured` | `Unimplemented` | 501 |
 | `ErrKeyWrapFailed` | `InvalidArgument` | 400 |
+| `ErrUnknownKey` | `NotFound` | 404 |
+| `ErrKeyExists` | `AlreadyExists` | 409 |
+| `ErrKeyDisabled` | `FailedPrecondition` | 409 |
+| `ErrKeyDestroyed` | `FailedPrecondition` | 409 |
+| `ErrUnsupported` | `Unimplemented` | 501 |
 
 `ErrAuthenticationFailed` deliberately does not say whether the cause was
 tampering, a different AAD or another tenant's ciphertext; saying which would
@@ -195,6 +219,8 @@ Declared on the gRPC method option and registered for every transport:
 | `dek:rotate` | self | — | Admin |
 | `dek:retire` | self | — | Admin |
 | `dek:status` | self | — | Admin, Operator |
+| `dek:create` | self | — | Admin |
+| `dek:list` | self | — | Admin, Operator |
 
 The crypto-use verbs are on the Security Officer deny-list (`dek:rewrap` by
 resource, the other two by verb).
@@ -223,6 +249,8 @@ which is retired with the tenant before its barrier is destroyed.
 | Every node of a 3-node cluster decrypts | `test/integration/dek_test.go` |
 | Barrier wrapping, sealed refusal, reclaim on delete | `pkg/server/lifecycle/dek_test.go` |
 | Concurrent rotations lose no version | `pkg/dek` |
+| Named keys are separate from each other and from the default keyring | `pkg/dek` |
+| Named-key create and list are tenant scoped; a provider without named keys is refused | `pkg/service` |
 | Every version's key is wrapped (never plaintext) under the configured provider/key reference, default and configured | `pkg/dek` |
 | A format-1 record (plaintext key per version) is refused, not migrated | `pkg/dek` |
 | The built-in "software" provider with no key directory configured refuses minting a key | `pkg/dek` |

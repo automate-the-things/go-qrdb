@@ -1,6 +1,6 @@
 # Guarded Swap — Engineering
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Where it lives
@@ -25,10 +25,13 @@
 4. Execute `{guard, OpPut(write)}` with **no failure ops**. Success returns.
 5. On refusal, re-read with step 1's call and go to 2.
 
-Step 4 carries no failure branch because transaction branches carry writes
-only; see [architecture.md](architecture.md) for the constraint and why the
-read cannot be folded in. Steps 1 and 5 deliberately share one code path
-(`swapRead`), so the initial read and the read-back resolve absence
+Step 4 carries no failure branch. A transaction branch can carry reads only
+when the `transaction-reads` feature is active on an MVCC state machine, and the
+helper must work on a cluster that has not activated the feature, so it reads
+back through `GetRevision` instead; see [architecture.md](architecture.md).
+`opts` go to the transaction in step 4, not to the reads. Steps 1 and 5
+deliberately share one code path (`swapRead`), so the initial read and the
+read-back resolve absence
 identically — otherwise the progress precondition below would be comparing two
 different things.
 
@@ -45,7 +48,10 @@ whoever is debugging it to look for competing writers that do not exist.
 
 ## Configuration
 
-None. The helper reads no configuration file, flag or environment variable.
+The helper reads no configuration file, flag or environment variable. The
+server it talks to must run `raft.sm_type: mvcc` (default `pebble`) or be a
+standalone node; see [architecture.md](architecture.md).
+
 The one tunable is per call: `GuardedSwapRequest.MaxAttempts`, defaulting to
 the `DefaultSwapAttempts` constant (8).
 

@@ -1,10 +1,10 @@
 # Replica Forwarding — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 A database with its own Raft group lives on a few nodes of the cluster: its
-replicas. You do not need to know which. Send a request to any node, over any
+replicas. A database without one lives on a single node. You do not need to know which. Send a request to any node, over any
 network protocol, and a node that holds no copy passes the request on to a
 node that does. You get that node's answer, under your own identity and
 permissions, exactly as if you had asked it directly.
@@ -12,6 +12,16 @@ permissions, exactly as if you had asked it directly.
 ## What you need
 
 Nothing beyond a running raft cluster. Forwarding is on by default.
+
+To start a cluster, see [bootstrap.md](../bootstrap.md). A node that forwards logs
+`replica forwarding enabled` with its `timeout` at startup. To change the two
+settings, pass the flags to `qrdbd start` (or set `replica_forwarding.enabled`
+and `replica_forwarding.timeout` in the config file):
+
+```
+qrdbd start --replica-forwarding=false          # refuse instead of forwarding
+qrdbd start --replica-forwarding-timeout 4s     # bound one forward (default 10s)
+```
 
 ## What changes for you
 
@@ -34,8 +44,17 @@ issued by the cluster CA for a user of the tenant.
 
 ```go
 cert, err := tls.LoadX509KeyPair("<install-dir>/orders-app.crt", "<install-dir>/orders-app.key")
+if err != nil {
+	return err
+}
 n, err := node.NewClusteredNode(ctx, cfg, members, serverOpts, node.WithEmbeddedCaller(cert))
+if err != nil {
+	return err
+}
 ```
+
+Here `node` is `github.com/jeremyhahn/go-qrdb/sdk/go/node`, `cfg` is the node's
+`*config.Config`, and `members` maps each replica ID to its address.
 
 - The node checks that certificate on every forward, as its QUIC listener
   checks a client's, and the replica authorizes **that** identity, with its
@@ -48,6 +67,8 @@ n, err := node.NewClusteredNode(ctx, cfg, members, serverOpts, node.WithEmbedded
 - Without `WithEmbeddedCaller`, a call to a database the node holds no
   replica of fails with "not a replica" and the replica set. The node never
   forwards as itself.
+- A call made on a context from `Node.DelegatedContext` is forwarded as the
+  delegated caller instead of the configured one.
 - Forwarding goes to a replica's QUIC listener, so enable QUIC on the nodes
   that hold replicas.
 - The node must hold the tenant's key, as any node must to authenticate a
@@ -79,9 +100,10 @@ from a database it holds no replica of.
 
 | You see | Meaning | Do |
 |---|---|---|
-| "not a replica … its replicas are on …" on an ordinary request | no replica could be reached from the node you asked, or forwarding is off on it | check the replicas are up; check `replica_forwarding.enabled` on that node |
+| "not a replica … its replicas are on …" on an ordinary request | no replica could be reached from the node you asked, or forwarding is off on it | check the replicas are up; check `replica_forwarding.enabled` on that node (it is off only if started with `--replica-forwarding=false` or set false in its config file) |
+| `database "…" is held by node "…", which did not serve the request` | the database lives on one node, and that node is down or did not answer | bring that node back; if the request was a write, read it back before retrying |
 | "not a replica" on a watch | streams are never forwarded | reconnect the watch to a node the error lists |
-| `replica forwarding off: no CA pool` in a node's log | the node has no CA to verify a replica with | configure the cluster CA (`--tls-ca-file`), or `server.WithCACertPool` when you embed the node |
+| `replica forwarding off: no CA pool` in a node's log | the node has no CA to verify a replica with | configure the cluster CA (`qrdbd start --tls-ca-file <ca.pem>`), or `server.WithCACertPool` when you embed the node |
 | "not a replica" from an embedded client | the node has no caller configured, or the configured certificate did not authenticate (`replicaforward: embedded call not forwarded` in its log) | configure `node.WithEmbeddedCaller` with a certificate the cluster CA issued for a user of the tenant |
 | permission denied that you do not get on the replica directly | the replica refused the forwarding node's assertion: its certificate does not chain to the cluster CA the replica trusts | check every node's TLS configuration; on operator-supplied TLS, every node must trust the same peer CA |
 | "unavailable … forward over … failed" on a write | the forward failed after it may have reached the replica, which may have applied it | read the key back before retrying, as for any write that timed out |

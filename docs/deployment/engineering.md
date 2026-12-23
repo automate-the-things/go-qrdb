@@ -1,6 +1,6 @@
 # Deployment — Engineering
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -29,7 +29,8 @@ limitations under the License.
   (secureMemoryBudget, error)` — the derivation. Constants
   `secureMemoryHeadroomBytes` (2 MiB) and `minSecureMemoryBudgetBytes`
   (1 MiB); the ceiling is `pkg/config.DefaultSecureMemoryBudgetMiB` (64).
-
+- Configuration: `server.secure_memory_budget_mib` (int64, default `0`),
+  `QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB`, `--secure-memory-budget-mib`.
 - `sdk/go/secure.HardenProcess(*slog.Logger) (ProcessHardening, error)`,
   re-exporting `pkg/secure.HardenProcess`, with the outcomes
   `ProcessHardened`, `ProcessInspectionAllowed` and
@@ -41,7 +42,7 @@ limitations under the License.
   `*ProcessTracedError{TracerPID}`. Platform files
   `pkg/secure/harden_linux.go`, `harden_darwin.go` and `harden_other.go`
   (`!linux && !darwin`) each supply the mechanism and its name.
-- `cmd/qrdbd`'s start command calls it as the first statement of its RunE,
+- `cmd/qrdbd`'s start command calls it as the first work of its `RunE`,
   through the `hardenSecureProcess` seam, before `resolveStartFlags` loads any
   configuration. The outcome travels in `startFlags.processHardening`;
   `runStart` passes it to `openComplianceAudit`, which records it through
@@ -65,9 +66,14 @@ limitations under the License.
 `pkg/config.DefaultConfig()` leaves `server.secure_memory_budget_mib` at 0 so
 a configured value is always distinguishable from the default.
 
-## Error semantics (all fail closed, before any other startup work)
+## Error semantics
 
-- `*SecureMemoryBudgetError{BudgetMiB, Err}` wraps every failure. `BudgetMiB`
+Every start error below fails closed. The hardening errors come before any
+configuration is read. The budget errors come after flags, configuration and
+capabilities are validated, and before the data plane, TLS, the audit trail or
+any listener opens.
+
+- `*SecureMemoryBudgetError{BudgetMiB, Err}` wraps every budget failure. `BudgetMiB`
   is 0 for a derivation failure. Its message appends how to raise the host
   limit whenever `Err` is `enclave.ErrBudgetExceedsRLimit` or a
   `*SecureMemoryLimitTooSmallError`.
@@ -91,12 +97,16 @@ a configured value is always distinguishable from the default.
   (mechanism `tracer check`), never "not traced". `start` fails.
 - `*InspectionOptOutAuditError` — the opt-out was honoured but the compliance
   audit trail refused the record of it. `start` fails.
+- `*SecureMemoryWipeError{Remaining, Err}` — a shutdown error, not a start
+  error: the sweep of locked memory did not finish cleanly within 30 seconds.
+  `Remaining` counts the enclaves still held. `qrdbd` exits non-zero.
 
 ## Observability
 
 One `INFO` log event per successful start: `secure memory budget installed`
 with `budget_bytes`, `source`, `rlimit_memlock_source`,
-`rlimit_memlock_bytes`.
+`rlimit_memlock_bytes`. A configured budget does not record the limit: it logs
+`rlimit_memlock_source=unknown` and `rlimit_memlock_bytes=0`.
 
 One compliance audit event when the opt-out is honoured: actor `qrdbd`,
 resource `process`, action `disable-inspection-hardening`, outcome `success`,
@@ -138,10 +148,13 @@ built, that the outcome reaches `runStart`, and that `auditInspectionOptOut`
 records exactly one event for an honoured opt-out, none otherwise, and fails
 start when the sink refuses it. `pkg/secure/harden_test.go` presents a tracer,
 a failed tracer lookup and FIPS mode through seams, and
-`harden_tracer_linux_test.go` parses every shape of the status line. `cmd/qrdb/harden_test.go` pins the same seam, that a refusal makes `run`
-exit 1, and that the opt-out warning goes to the writer it is given rather than
-standard output.
+`harden_tracer_linux_test.go` parses every shape of the status line.
+`cmd/qrdb/harden_test.go` pins the same seam, that a refusal makes `run` exit 1,
+and that the opt-out warning goes to the writer it is given rather than standard
+output.
 
 ## Integration Target
 
-Run `make integration-test-deployment` for this feature. The target intentionally selects zero Go integration tests because locked-memory enforcement is a host/kernel property; the gap is recorded in `test/integration/COVERAGE.md` under `deployment`.
+`make integration-test-deployment` selects no Go integration tests: locked-memory
+enforcement is a property of the host kernel. The gap is recorded in
+`test/integration/COVERAGE.md` under `deployment`.

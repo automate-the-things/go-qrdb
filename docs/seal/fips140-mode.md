@@ -20,12 +20,13 @@ product; where the gate sits and why is in [Arming the gate](#arming-the-gate).
 ## The job
 
 ci.yml's `fips` job (`FIPS 140-3`) runs in the full tier — every push to
-`main`, every `workflow_dispatch` on `main`, and every non-draft pull request
-that is not docs-only — in
+`main`, every `workflow_dispatch` on `main`, every merge-queue and scheduled
+run, and every non-draft pull request that carries the `ci:full` label and is
+not docs-only — in
 the one toolchain image `docker-build` produces, and executes the unit tests
 of **every package of both modules** (`make test` and `make test-sdk`),
 without `-race`, as parallel matrix shards, one per name in the Makefile's
-`FIPS_LEGS` (#1230). Each shard runs:
+`FIPS_LEGS`. Each shard runs:
 
 ```
 GOFIPS140=latest GODEBUG=fips140=only go build ./...
@@ -51,7 +52,7 @@ prohibited cryptography and the job still reports green. `only` is the setting a
 FedRAMP / PCI DSS v4 / HIPAA gate has to run (handbook
 `software/conventions/configuration.md` §5).
 
-**Scope: the whole suite, sharded (Tenant 12:55Z review of #1902).** The job
+**Scope: the whole suite, sharded.** The job
 runs every package the unit legs run, each whole and once, never a subset: a
 FIPS job over part of the suite cannot tell you the product is FIPS-clean. It
 runs without the race detector (ci-template v1.80): the coverage legs already
@@ -68,8 +69,8 @@ heaviest first, each to the least loaded shard, by the seconds the package
 measured under FIPS (`FIPS_WEIGHTS`) plus a per-package build cost
 (`make -s print-fips-leg-packages FIPS_LEG=<shard>`), so every test runs in
 exactly one shard and no shard carries two of the slowest. The last shard
-also runs `make test-clusterproof`. Each shard's limit is 120 minutes, go test's
-per-package budget 5 minutes inside.
+also runs `make test-clusterproof`. Each shard's limit is 120 minutes, and
+go test's per-package budget is the limit less 5 minutes (115 minutes).
 
 `make -s print-fips-legs` prints the shards, and the shard `make -s print-fips-build-leg` prints (`shard-1`) also builds every package against the FIPS module (`go build ./...`) before its tests.
 `test/buildgates/fips_legs_test.go` fails when a package of `make test`,
@@ -234,8 +235,9 @@ recovered into a config error. A short secret is reported as a
 `NewMulticastDiscovery` fails at construction rather than in the announcement
 goroutine.
 
-A deployment's `multicast-secret` must be at least 16 bytes. The secret is the
-only thing authenticating membership announcements.
+A deployment's multicast secret (`--multicast-secret` on `qrdbd start`, or
+`discovery.multicast_secret` in the configuration file) must be at least 16
+bytes. The secret is the only thing authenticating membership announcements.
 
 ### SHA-1 — PKCS#12 export refused under strict enforcement
 
@@ -282,7 +284,8 @@ separation-of-duties Owner strip match a role id against its
 
 `permission.ClusterJoinToken` is `ScopeCross`
 (`pkg/permission/cluster_join_token_scope.go`). A FIPS build is always strict
-separation of duties (`sdk/go/node/node.go`:
+separation of duties (`wiring.ResolveStrictSeparation` in
+`pkg/auth/wiring/wiring.go`, which `sdk/go/node/node.go` calls, returns
 `fips140.Enabled() || cfg.Auth.SeparationOfDuties`; `separation_of_duties` in
 [../12-configuration.md](../12-configuration.md)), and under strict separation
 `RBACAuthorizer.stripOwnerRole` (`pkg/auth/rbac`) voids the `owner` role, which
@@ -402,7 +405,7 @@ narrowest isolation that keeps it out of the FIPS-gated path.
 
 | Primitive | Call site | Mandating citation | Isolation |
 |---|---|---|---|
-| SHA-1, as the `localKeyId` certificate fingerprint | `pkg/cert/pkcs12.go` → `software.sslmate.com/src/go-pkcs12` | [RFC 7292](https://www.rfc-editor.org/rfc/rfc7292) §4.2 / PKCS#12 v1.1 attribute conventions; the SHA-1 fingerprint as `localKeyId` is what OpenSSL, Java keytool and Windows CryptoAPI use to bind a key to its certificate | `encodePKCS12` returns `*PKCS12FIPSUnavailableError` when `fips140.Enforced()`, so the call never executes in the FIPS-gated path. The archive's own protection (PBKDF2-HMAC-SHA256 + AES-256-CBC) is approved and unchanged. |
+| SHA-1, as the `localKeyId` certificate fingerprint | `pkg/cert/pkcs12.go` → `software.sslmate.com/src/go-pkcs12` | [RFC 7292](https://www.rfc-editor.org/rfc/rfc7292) §4.2 / PKCS#12 v1.1 attribute conventions; the SHA-1 fingerprint as `localKeyId` is what OpenSSL, Java keytool and Windows CryptoAPI use to bind a key to its certificate | `EncodePKCS12` returns `*PKCS12FIPSUnavailableError` when `fips140.Enforced()`, so the call never executes in the FIPS-gated path. The archive's own protection (PBKDF2-HMAC-SHA256 + AES-256-CBC) is approved and unchanged. |
 
 ### Skipped tests under `fips140=only`
 
@@ -581,13 +584,15 @@ prove that a failed, cancelled or skipped `fips` on a full-tier run turns the
 gate red.
 
 **Why the full tier and not every pull request.** The job rebuilds the tree
-against the FIPS module and reruns both unit suites under `-race`, so it costs
+against the FIPS module and reruns both unit suites against it, so it costs
 what the unit-suite jobs cost again, on top of them. A pull request's
 pipeline is held to one hour and already runs those suites once without the
 FIPS module; a second pass does not fit. The full tier runs on every push to
-`main` and every `workflow_dispatch` on `main`, and every non-draft pull
-request that is not docs-only runs it before merge, so a FIPS regression is caught on the commit that
-introduces it rather than whenever someone thinks to look.
+`main`, every `workflow_dispatch` on `main`, every merge-queue run and every
+scheduled run. A pull request runs it only when it carries the `ci:full` label
+(and is neither a draft nor docs-only), so a FIPS regression is caught on the
+commit that introduces it, at the latest in the merge queue, rather than
+whenever someone thinks to look.
 
 **What a red means.** A failed `fips` on `main` means some unit test of either
 module reached a primitive the FIPS 140-3 module rejects under

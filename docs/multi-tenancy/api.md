@@ -1,6 +1,6 @@
 # Multi-Tenancy — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Two gRPC services: tenant lifecycle and governance on
@@ -20,9 +20,12 @@ wire over a UDS.
 | Update quotas | `POST /v1/tenants/{id}/quotas` | `TenantUpdateQuotas` | `tenant.UpdateQuotas` | `qrdb_tenant_update_quotas` | `UpdateTenantQuotas` | `tenants:set_quotas` (platform operator) |
 | Update entitlements | `PATCH /v1/tenants/{id}/entitlements` | `TenantUpdateEntitlements` | `tenant.UpdateEntitlements` | `qrdb_tenant_update_entitlements` | `UpdateTenantEntitlements` | `tenants:set_entitlements` (platform operator) |
 | List deleted (retired ids) | `GET /v1/tenants/deleted/list` | `TenantListDeleted` | `tenant.ListDeleted` | `qrdb_tenant_list_deleted` | `ListDeletedTenants` | `tenants:list_deleted` |
+| Set placement policy | `PUT /v1/tenants/{id}/placement-policy` | `SetTenantPlacementPolicy` | `tenant.SetPlacementPolicy` | `qrdb_tenant_set_placement_policy` | `SetTenantPlacementPolicy` | `tenants:update`; the policy is signed by the tenant's own key |
+| Get placement policy | `GET /v1/tenants/{id}/placement-policy` | `GetTenantPlacementPolicy` | `tenant.GetPlacementPolicy` | `qrdb_tenant_get_placement_policy` | `GetTenantPlacementPolicy` | `tenants:read` |
+| Set or get self-service registration | see [../identity-rbac/registration.md](../identity-rbac/registration.md) | `TenantSetRegistration`, `TenantGetRegistration` | `tenant.SetRegistration`, `tenant.GetRegistration` | `qrdb_tenant_set_registration`, `qrdb_tenant_get_registration` | see the same page | `tenants:set_registration`, `tenants:read` |
 | Reconcile deleted (this node) | `POST /v1/tenants/deleted/reconcile` | `TenantReconcileDeleted` | `tenant.ReconcileDeleted` | `qrdb_tenant_reconcile_deleted` | `ReconcileDeletedTenants` | `tenants:reconcile_deleted` |
 
-The last two rows carry **cross-scope** permissions: they are effective only
+List deleted and Reconcile deleted carry **cross-scope** permissions, effective only
 for an identity in the system tenant, because a retirement names ids across
 every tenant and the reconcile acts on a node's disk across every tenant.
 
@@ -55,7 +58,7 @@ tenant, and these rules are what keep a tenant's Admin inside its own tenant.
   deliberately within a tenant Admin's reach:
   `tenants:delete` stays self-scoped.
 - **Update carries only what a tenant may edit on itself.** `tenants:update`
-  covers the display name. A request that carries `isolation_type` needs
+  covers the display name, the description and the metadata. A request that carries `isolation_type` needs
   `tenants:set_isolation` as well, and is refused whole without it. The check
   is on the field's presence, not on whether it changes anything: a request
   naming the tenant's CURRENT isolation type still needs
@@ -258,10 +261,16 @@ certificate.
 **One unit.** Every input that can be refused — the anchors, the CSR, the
 certificate's chain and identity — is judged before anything is written, so a
 refusal leaves no tenant and the id stays usable. A failure after the first
-write undoes every write in reverse order. Undoing deletes the tenant record,
-and a deleted id is retired (below), so that id cannot be created again; any
-undo step that itself failed is listed in the error (`ProvisioningUndoneError`)
-for an operator to finish.
+write undoes every write in reverse order; any undo step that itself failed is
+listed in the error (`ProvisioningUndoneError`) for an operator to finish.
+
+**An undone id can be created again** once every node has cleaned up what the
+undone create left. Until then a create of it is refused with
+`*tenant.TenantUndoPendingError` (503 / `UNAVAILABLE`), which names the nodes
+still pending and carries a 5-second retry delay. While a member's release
+predates the `tenant-undo` cluster feature, an undo retires the id as a
+deletion does. See
+[architecture.md](architecture.md#feature-gate-and-upgrade).
 
 **Deadline.** Running out of time is such a failure, so the deadline is sized
 for the whole sequence of Raft writes -- the tenant record, its pool
@@ -271,8 +280,8 @@ every transport: 60 seconds (`service.DefaultTenantOnboardingTimeout`), or the
 caller's own deadline when that is sooner. REST's other tenant endpoints use
 5 seconds. A caller that cancels or disconnects still cancels the creation,
 and the undo then runs on its own 30-second budget. An onboarding the deadline
-cuts short answers 504 / `DEADLINE_EXCEEDED`; because undoing retires the id,
-retry under a new id.
+cuts short answers 504 / `DEADLINE_EXCEEDED`; the undone id
+can be retried as above.
 
 ### Description and metadata
 
@@ -311,8 +320,12 @@ Quotas — `-1` unlimited, `0` system default:
 { "max_databases": 20, "max_raft_groups": 5,
   "max_replicas_per_group": 3, "max_total_replicas": 9,
   "max_storage_bytes": 107374182400, "max_database_size_bytes": 10737418240,
+  "max_dedicated_wal_groups": 2, "max_sqlite_databases": 10,
   "system_barrier_quota": 0 }
 ```
+
+The request replaces the whole quota set: an omitted field is `0`. For
+`max_sqlite_databases`, `0` is unlimited.
 
 Entitlements:
 
@@ -320,11 +333,14 @@ Entitlements:
 { "allowed_isolation_modes": ["prefix","volume","raft"],
   "allow_dedicated_raft": true, "allow_volume_storage": true,
   "allow_system_managed_barrier": false,
+  "allow_dedicated_wal": false, "allow_sqlite_vfs": false,
+  "allowed_volume_pools": ["pool-a"],
   "allowed_barrier_modes": ["passphrase","shamir"] }
 ```
 
+The request replaces every entitlement: an omitted field is `false` or empty.
 `allowed_barrier_modes` empty means built-in software defaults with **hardware
-fail-closed**.
+fail-closed**. `allowed_volume_pools` empty entitles no pool.
 
 Tenant barrier init takes `strategy` (`none`/`passphrase`/`shamir`/a registered
 hardware id; empty means `passphrase`), `passphrase`, and `threshold`/`shares`
@@ -519,13 +535,14 @@ leaks to a caller with no access to the tier.
 | Create with an admin CSR or certificate that is refused, or invalid trust anchors | 400 | `INVALID_ARGUMENT` — classified as the cause (`cert.InvalidCSRError`, `trustanchor.CertificateNotTrustedError`, `certenroll.IdentityMismatchError`, `*bootstrap.InvalidTrustAnchorsError`); nothing written |
 | Create with `admin_cert_pem` and no `trust_anchors_pem` | 409 | `FAILED_PRECONDITION` — `trustanchor.NoAnchorsError`; nothing written |
 | Create a self-managed `barrier`, `volume` or `raft` tenant with `admin_csr_pem` on a node with no cluster CA | 409 | `FAILED_PRECONDITION` — `*ceremony.AdminCredentialRequiresCAError`; nothing written, so the id stays free |
-| Create failed after a write and was undone | as the cause | `*bootstrap.ProvisioningUndoneError`; the id is retired; `UndoFailures` lists any undo step that failed |
+| Create failed after a write and was undone | as the cause | `*bootstrap.ProvisioningUndoneError`; the id can be created again once every node has released it; `UndoFailures` lists any undo step that failed |
 | Tenant onboarding not configured on this node, including every node with the seal subsystem off (see [Seal-off nodes](#seal-off-nodes)) | 501 | `UNIMPLEMENTED`; nothing written |
 | Isolation change to `barrier` on a node with the seal subsystem off, whether or not the tenant exists (see [Seal-off nodes](#seal-off-nodes)) | 422 | `FAILED_PRECONDITION` — `tenant.ErrBarrierIsolationUnavailable`, class `Unprocessable`; nothing changed or created |
 | Barrier init by any certificate other than the onboarded admin's | 403 | `PERMISSION_DENIED` — `*middleware.FirstInitCertificateMismatchError` |
 | Barrier init, `auth.mtls_binding_policy: required`, tenant has no onboarded admin | 403 | `PERMISSION_DENIED` — `*middleware.FirstInitNotOnboardedError` |
 | Create with an id that is not a SPIFFE trust domain (anything but lowercase letters, digits, `.`, `-`, `_`), or that equals `auth.cluster_trust_domain` | 400 | `INVALID_ARGUMENT` — `*tenant.TenantTrustDomainError`; nothing written |
 | Create **or delete** a RESERVED tenant id | 400 | `INVALID_ARGUMENT` — `*ReservedTenantIDError` |
+| Create under an UNDONE tenant id some node has not released yet | 503, with `Retry-After` | `UNAVAILABLE` — `*tenant.TenantUndoPendingError`, names the pending nodes; retry |
 | Create under a DELETED tenant id | 409 | `ALREADY_EXISTS` — `*TenantDeletedError`, carries the retirement time |
 | Delete while the tenant owns databases | 409 | `FAILED_PRECONDITION` — `*TenantHasDatabasesError`, names them |
 | Delete: tombstone write or metadata delete failed | 500 | `INTERNAL` — `*StoreError`; **nothing changed**, the tenant and its key are intact |
@@ -571,10 +588,10 @@ refuses the feature, and no retry by the caller restores it.
 > against a tenant registry**. Production multi-tenant deployments must
 > configure the tenant service.
 
-## Strict isolation — RULED
+## Strict isolation
 
 > **Status: partially implemented.** Design: [architecture.md](architecture.md#strict-tenant-isolation--design).
-> Plan: [engineering.md](engineering.md#implementation-plan).
+> What is not built: [engineering.md](engineering.md#remaining-work).
 
 Every node applies the `tenant.isolation_policy` configuration key (`strict`
 or `operator-access`) to the cluster isolation-policy floor before it serves.

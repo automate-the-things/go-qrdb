@@ -20,7 +20,7 @@ limitations under the License.
 
 What go-qrdb promises its users about change: which surfaces are public, what
 a version number says about each, and how a public thing is retired. This is
-item 9 of the public-release checklist (issue #566, recorded in
+item 9 of the public-release checklist (recorded in
 [readiness.md](readiness.md)). The [owner choices](#owner-choices) at the end
 are settled.
 

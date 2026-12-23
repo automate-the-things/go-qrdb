@@ -1,6 +1,6 @@
 # Attested Caller — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 An authorization gate that admits a request for a chosen set of operations only
@@ -100,7 +100,7 @@ follows `auth.audit_failure_policy` like every other gate.
   operation on the request path. Evidence comes from a background collector's
   cache; the gate takes a maximum age instead.
 - **A per-transport gate.** Rejected: the gate sits in the one funnel the
-  network transports share, so one installation covers all of them.
+  transports share, so one installation covers all of them.
 - **Implementing a verifier in qrdb.** Rejected by the layer ownership: qrdb is
   the software-only interface layer; attestation verification is go-xkms's.
 
@@ -114,13 +114,24 @@ follows `auth.audit_failure_policy` like every other gate.
 | QUIC | yes | `AuthorizeQUIC` → `authorize` |
 | MCP | yes | `AuthorizeMCP` → `authorize` |
 | Tenant-targeted handlers on any of the above | yes | `AuthorizeTenant` → `authorize` |
-| Embedded (in-process) | **no** | there is no peer: the caller is the process itself |
+| Embedded (in-process) | yes, and normally refused | the node gives it the same `AuthMiddleware`, so its calls run `AuthorizeTenant` → `authorize`; an in-process call has no connection, so a gated one is refused with `no-peer-certificate` unless its context carries a TLS state (`auth.WithTLSState`) |
 | etcd-compatible listener | yes | `etcdRequestAuthorizer.AuthorizeRequest` → `AuthorizeTenant` → `authorize` |
-| MySQL and PostgreSQL wire frontends | **partly** | `CREATE DATABASE` and `DROP DATABASE` authorize through `AuthorizeTenant` → `authorize`; every other statement is authorized by the frontends' own SQL privilege checks, never `authorize` |
+| PostgreSQL wire frontend | **partly** | `CREATE DATABASE` and `DROP DATABASE` authorize through `AuthorizeTenant` → `authorize`, against the session's connection certificate; every other statement is authorized by the frontend's own SQL privilege checks, never `authorize` |
+| MySQL wire frontend | **partly** | the same two statements; the statement's context does not carry the connection's TLS state, so a gated one is always refused with `no-peer-certificate` |
 
 The gate lives in `authorize`, so it applies exactly where `authorize` runs.
 A deployment that must attest every caller of an operation has to keep that
-operation off the rows marked **no** or **partly**.
+operation off the rows marked **partly**. With authentication disabled there
+is no `AuthMiddleware`, and so no gate on any transport.
+
+Two checks use the same decision without the gate:
+
+- `AuthorizeTenantTarget`, the second check an operation makes on the tenant
+  its request names. The request already passed the gate at entry, for the
+  permission it was admitted under; a different permission checked only here
+  (`databases:create_raft`, for example) is not gated.
+- `MCPToolVisible`, which filters `tools/list`. A gated tool is listed to a
+  caller whose grants cover it; calling it runs the gate.
 
 A transport that authenticates without a verified client certificate has no
 peer to attest, so a gated operation reached that way is refused with
@@ -152,13 +163,15 @@ too.
   directly**; a gated operation a follower serves itself (a read) is attested
   at that follower, against its own evidence cache. Trusting the forwarder's
   gate instead would need a deliberate decision.
-- **gRPC streams are attested when they open, not per message.** The stream
-  interceptor authorizes once, at stream start; a peer whose evidence goes
-  stale during a long-lived stream keeps that stream until it closes. Unary
-  RPCs and every other transport are checked per request. A gated operation
-  that must be re-attested continuously belongs on a unary call.
-- **Public routes are not gated.** They never reach authorization; a gated
-  permission must be one that is authorized.
+- **Streams and watches are attested when they open, not per message**, on
+  every transport. A peer whose evidence goes stale during a long-lived stream
+  keeps that stream; the check a watch repeats before each event covers the
+  tenant's status, not attestation. Every other call is checked per request.
+  A gated operation that must be re-attested continuously belongs on a unary
+  call.
+- **Routes that carry no permission are not gated.** Public methods and tools,
+  and REST routes registered as public, optional or authenticated-only, never
+  reach `authorize`; a gated permission must be one that is authorized.
 
 ## What this feature deliberately does not do
 
@@ -166,4 +179,5 @@ too.
   Those are go-xkms's and the collector's.
 - **No configuration-file surface.** The verifier is code injected by the
   composer, so the gate is composed in code too; see [cli.md](cli.md).
-- **No gating of the embedded transport.**
+- **No attestation of an in-process caller.** It has no connection to attest;
+  a gated embedded call is refused, not exempted.

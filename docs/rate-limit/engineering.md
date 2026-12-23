@@ -25,6 +25,23 @@ func (r *Registry) Register(perm permission.Permission, policy Policy)
 func (r *Registry) Lookup(perm permission.Permission) (Policy, bool)
 func (r *Registry) Entries() map[permission.Permission]Policy
 
+// Per-method rules (not enforced by any listener yet; see Known gaps).
+func (r *Registry) RegisterMethod(fullMethod string, policy Policy)
+func (r *Registry) LookupMethod(fullMethod string) (Policy, bool)
+func (r *Registry) MethodEntries() map[string]Policy
+func (r *Registry) FreezeMethods() map[string]Policy
+
+type UnknownMethodError struct{ Method string }
+type BuiltinMethodRuleError struct {
+	Method           string
+	Permission       permission.Permission
+	ServiceThrottled bool
+}
+type UnenforcedMethodRuleError struct {
+	Method    string
+	Transport string
+}
+
 type TokenBucketLimiter struct{ /* unexported */ }
 
 func NewTokenBucketLimiter(opts ...TokenBucketOption) *TokenBucketLimiter
@@ -41,6 +58,7 @@ func WithRateLimitPolicies(policies *ratelimit.Registry) Option
 
 type RateLimitedError struct {
 	Permission permission.Permission
+	Method     string // set when the exhausted bucket is a method rule's
 	Subject    string
 	TenantID   string
 	RetryAfter time.Duration
@@ -140,22 +158,31 @@ the `ResourceExhausted` status, QUIC the `RESOURCE_EXHAUSTED` frame
 `*transport.RequestError` carrying `RetryAfter`, never a
 `*transport.ConnectionError`.
 
+### The no-login verbs
+
+`pkg/api/publicverbs.Table` lists the verbs served without a login and the
+permission each is charged against, by client address, before it is served:
+`health` against `admin:health`, `register` against `users:create`, and
+`invitation-redeem` against none (the service throttles it itself).
+
 ## Enforcement point
 
 `AuthMiddleware.authorize` — the single function every transport's
 authorization call funnels through (`RESTMiddleware`, `UnaryInterceptor` and
 `StreamInterceptor` shared by gRPC and the unix-socket listener,
 `AuthorizeQUIC`, `AuthorizeMCP`) — re-verifies a delegated identity's
-certificate, then runs the rate-limit check (`checkRateLimit`), ahead of the `IdentityGated` short-circuit
+certificate, then runs the rate-limit check (`checkRateLimits`), ahead of the `IdentityGated` short-circuit
 and the tenant-IAM-sealed allowance, whenever both `Limiter` and `Registry`
-are configured and the caller's identity is non-nil. It is a no-op (falls
-through unchanged) when either is nil, or when `perm` carries no `Policy` in
-the `Registry`.
+are configured and the caller's identity is non-nil. `checkRateLimits`
+charges the method rule first, when one applies, and then the permission's
+`Policy` (`checkRateLimit`); both buckets must admit the call. It is a no-op
+(falls through unchanged) when either the `Limiter` or `Registry` is nil, or
+when neither the method nor `perm` carries a `Policy` in the `Registry`.
 
 ## Invariants
 
 - **Rate limiting never runs against a nil identity.** `authorize` calls
-  `checkRateLimit` only when `identity` is non-nil; a nil identity goes
+  `checkRateLimits` only when `identity` is non-nil; a nil identity goes
   straight to the authorization decision.
 - **An unregistered permission is unlimited, not denied.** `Registry.Lookup`
   returning `ok == false` means "no policy," and `checkRateLimit` treats that
@@ -169,6 +196,8 @@ the `Registry`.
   permission. All three are construction-time bugs: an accidentally-invalid
   or accidentally-overwritten `Policy` must fail loudly at startup, not
   silently change behavior for every caller of that permission from then on.
+  `RegisterMethod` panics in the same cases, and also on a name that is not
+  of the form `/package.Service/Method` and on a call after `FreezeMethods`.
 - **The bucket key is `tenantid.Normalize(tenantID) + "\x00" + subject + "\x00" + permission`.**
   The NUL separator cannot appear in any of the three components, so it
   cannot be forged into colliding two distinct triples into one bucket. The
@@ -259,6 +288,16 @@ the `Registry`.
   declared in Go code, at `Registry.Register` call sites, not read from
   `pkg/config` or a daemon flag. See [cli.md](cli.md). Only the
   client-address limit is configured from YAML.
+- **Per-method rules cannot be used on a node yet.** `RegisterMethod`
+  records a rule, and the node checks every rule when it starts
+  (`checkMethodRateLimitRules` in `pkg/server/server.go`). It refuses to
+  start with `*ratelimit.UnenforcedMethodRuleError` while any listener is
+  enabled, because the table of listeners that enforce method rules
+  (`methodRuleTransports`) is empty. It also refuses a rule on a method no
+  module serves (`UnknownMethodError`) and a rule on a built-in operation
+  (`BuiltinMethodRuleError`), and refuses every rule when request
+  authentication is disabled. Throttle a built-in or a service method by
+  declaring a `Policy` on its permission with `Register`.
 - **The default `TokenBucketLimiter` a `BuildAuthMiddleware` call constructs
   is never explicitly closed.** `AuthMiddleware` has no `Close`/shutdown
   lifecycle hook, so the reaper goroutine a default limiter starts

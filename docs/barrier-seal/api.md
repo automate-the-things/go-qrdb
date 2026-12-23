@@ -31,7 +31,7 @@ re-encrypts the seal store under the new root key, rolls it forward at the next
 boot after a crash past the commit point, and compacts the plaintext history
 out of the seal store's files.
 
-Seal-store data is **embedded-only** (ruling 1234): only the embedded transport
+Seal-store data is **embedded-only**: only the embedded transport
 serves the seal-store verbs, through two in-process consumers: the client of an
 `sdk/go/node` node (`node.Client().SealStore()`) and the desktop/GUI build's
 embedded binding. There is no `qrdb seal-store` CLI group: the shipped `qrdb`

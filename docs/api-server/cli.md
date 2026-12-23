@@ -1,6 +1,6 @@
 # Unified API Server — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 **No `qrdb` verb group.** The unified server is hosting infrastructure: it is
@@ -9,19 +9,47 @@ verb of its own.
 
 ## Starting it — `qrdbd`
 
-Transport listeners are enabled per protocol in the daemon configuration.
-Representative flags:
+Each transport has its own enable flag and port. REST and gRPC are on by
+default. QUIC, MCP and Unix are off until you enable them. Representative
+flags:
 
 ```bash
 qrdbd start \
+  --config /etc/qrdbd/qrdbd.yaml \
+  --listen 0.0.0.0:63001 \
   --admin-port 63002 \
   --grpc-port 63003 \
   --enable-quic --quic-port 63004 \
-  --unix-socket-path /var/run/qrdbd/qrdbd.sock \
+  --enable-unix --unix-socket-path /var/run/qrdbd/qrdbd.sock \
   --enable-mcp --mcp-port 63005 --mcp-endpoint /mcp \
   --enable-mysql --mysql-port 3306 \
   --enable-pgsql --pgsql-port 5432
 ```
+
+| Flag | Default | Listener |
+|---|---|---|
+| `--host` | `0.0.0.0` | bind host of every API listener |
+| `--listen` | `0.0.0.0:63001` | Raft bind address |
+| `--enable-rest` | `true` | REST, on `--admin-port` |
+| `--admin-port` | `63002` | |
+| `--enable-http3` | on | REST over HTTP/3 on the admin port (UDP), advertised with `Alt-Svc` |
+| `--enable-grpc` | `true` | gRPC, on `--grpc-port` |
+| `--grpc-port` | `63003` | |
+| `--enable-quic` | `false` | native QUIC, on `--quic-port` |
+| `--quic-port` | `63004` | |
+| `--enable-unix` | `false` | gRPC over the socket at `--unix-socket-path` |
+| `--unix-socket-path` | `/var/run/qrdbd/qrdbd.sock` | |
+| `--enable-mcp` | `false` | MCP, on `--mcp-port` at `--mcp-endpoint` |
+| `--mcp-port` | `63005` | |
+| `--mcp-endpoint` | `/mcp` | |
+| `--bootstrap-noise-port` | `63006` | bootstrap Noise listener |
+| `--enable-mysql` | `false` | MySQL wire protocol, on `--mysql-port` |
+| `--mysql-port` | `3306` | |
+| `--enable-pgsql` | `false` | PostgreSQL wire protocol, on `--pgsql-port` |
+| `--pgsql-port` | `5432` | |
+
+The MySQL and PostgreSQL flags exist only in a binary built with the
+`qrdb_mysql` and `qrdb_pgsql` build tags.
 
 The per-database etcd listener is configured on the database, not here — see
 [../etcd-compatibility/cli.md](../etcd-compatibility/cli.md).
@@ -33,23 +61,42 @@ browser transport; `qrdb` never uses it, so it is not a `--transport` value.
 
 ## Selecting a transport as a client
 
-Every `qrdb` verb takes the root persistent transport flags:
+Every `qrdb` verb takes the root persistent flags:
 
 | Flag | Values | Default |
 |---|---|---|
 | `--transport` | `rest \| grpc \| quic \| mcp \| unix \| embedded` | `unix` |
-| `--server` | address; **a URL scheme overrides `--transport`** | auto-detect |
+| `--server` | address; a URL scheme picks the transport **when `--transport` is not given** | the local socket for `unix`, `localhost:63003` for `grpc`, `localhost:63004` for `quic` |
+| `--ca-file` | CA certificate PEM that verifies the server | none |
+| `--cert-file`, `--key-file` | client certificate and key PEM | none |
+| `--output` | `table \| json \| yaml` | `table` |
+| `--timeout` | request timeout, a Go duration | `10s` |
+| `--database` | database the data-plane commands act on | the server's default database |
+
+`rest` and `mcp` have no useful default address: give `--server`. A `--server`
+value without a scheme is an address for the transport in effect, so pass
+`--transport` with it.
 
 Recognised schemes: `https://`, `grpcs://`, `quics://`, `unix://`, `http://`,
-`grpc://`, `quic://`, `mcp://`.
+`grpc://`, `quic://`, `mcp://`. An explicit `--transport` wins over the scheme.
+`--transport` defaults to `unix`, so a `--server` with no scheme and no
+`--transport` is read as a Unix socket path.
+
+With neither flag, `qrdb` connects to the Unix socket
+`/var/run/qrdbd/qrdbd.sock`.
 
 ```bash
-qrdb --transport grpc --server grpcs://db.example.com:63003 kv get hello
-qrdb --server https://db.example.com kv get hello     # scheme implies REST
+qrdb --transport grpc --server grpcs://db.example.com:63003 \
+     --ca-file ca.pem --cert-file client.pem --key-file client-key.pem kv get hello
+qrdb --server https://db.example.com:63002 \
+     --ca-file ca.pem --cert-file client.pem --key-file client-key.pem kv get hello   # scheme implies REST
 qrdb kv get hello                                     # default: local unix socket
 ```
 
-`embedded` requires the desktop/GUI build.
+`embedded` is recognised but always refused: the `qrdb` command does not link a
+server in-process, and answers `EmbeddedTransportUnavailableError`. The
+in-process transport is a Go API — see
+[user.md](user.md#binding-the-caller-on-the-embedded-transport).
 
 ## Observing it
 
@@ -57,7 +104,8 @@ qrdb kv get hello                                     # default: local unix sock
 qrdb admin health           # public on every transport — works without credentials
 qrdb admin status
 qrdb admin capabilities     # effective feature set: build tags x mode x config
-curl -k https://db.example.com/metrics    # Prometheus, authenticated
+curl --cacert ca.pem --cert client.pem --key client-key.pem \
+     https://db.example.com:63002/metrics    # Prometheus, authenticated
 ```
 
 `admin capabilities` is the first thing to check when a capability appears

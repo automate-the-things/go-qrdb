@@ -1,6 +1,6 @@
 # Leases — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 A lease is a timer with a name. Attach keys to it, keep it alive while you care
@@ -13,6 +13,19 @@ permissions for the verbs you use. Attaching a key also needs
 `mvcc:put_with_lease`.
 
 ## First run
+
+`qrdb` talks to the Unix socket `/var/run/qrdbd/qrdbd.sock` unless told
+otherwise, and `qrdbd start` serves that socket only with `--enable-unix`. To
+reach a running server over gRPC instead, add the root flags to every command
+below, for example:
+
+```bash
+qrdb --transport grpc --server localhost:63003 \
+  --ca-file ca.pem --cert-file client.pem --key-file client-key.pem \
+  lease grant --ttl 60
+```
+
+The examples that follow leave those flags out.
 
 ```bash
 # Create a 60-second lease
@@ -140,8 +153,10 @@ never expire. Grant a new lease and retry.
 snapshot recovery. Each one counts from its last checkpoint, or from a full TTL
 when it has none.
 
-**`lease keep-alive` returns not-found.** The lease already expired; its keys are
-already gone. Grant a new one and re-create the state.
+**`lease keep-alive` returns not-found.** The lease already expired or was
+revoked; its keys are already gone. A renewal that arrives after the deadline is
+too late, even if the server has not deleted the keys yet. Grant a new lease and
+re-create the state.
 
 **A lease ID from one database does not work in another.** Leases are scoped per
 (tenant, database), like every other data-plane object. Check `--database`.

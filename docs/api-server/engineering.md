@@ -75,7 +75,7 @@ secret, err := n.Client().Credentials().CredentialRetrieveBuffer(svcCtx, "ca-sta
 `sdk/go/server/server.go` (package `server`, imported as
 `github.com/jeremyhahn/go-qrdb/sdk/go/server`) — the Tier 2 alias file. It
 lives outside the `sdk/go` root so that importing the root's config, entity,
-seal and error types links no server (#627):
+seal and error types links no server:
 
 ```go
 type ServerOption = qrdbserver.ServerOption
@@ -605,7 +605,7 @@ The contract is the SPEC row `webtransport-session` ([SPEC.md](../SPEC.md)).
 `docs/reference/draft-ietf-webtrans-http3-16.txt`) on the HTTP/3 listener
 through `internal/webtransport`, a patched copy of
 `github.com/quic-go/webtransport-go` v0.13.0 that is a package of the go-qrdb
-module and the shipped library for alpha (ruling 1957); its README.md lists the
+module and the shipped library for alpha; its README.md lists the
 patches, and its "Upstream watch" section records the upstream release last
 read against them:
 
