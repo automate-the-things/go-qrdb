@@ -6,6 +6,30 @@
 Encrypt your application's data under your tenant's own key without ever
 holding the key.
 
+## First run
+
+The operator gives the built-in software key-wrap provider a key directory
+holding one 32-byte key file per tenant, named after the tenant's ID, and starts
+the server with it:
+
+```bash
+mkdir -p /etc/qrdb/dek-keys && chmod 700 /etc/qrdb/dek-keys
+openssl rand -out /etc/qrdb/dek-keys/acme 32 && chmod 600 /etc/qrdb/dek-keys/acme
+qrdbd start --dek-key-dir /etc/qrdb/dek-keys ...
+```
+
+Then, as a user of tenant `acme` (connect with the root flags such as
+`--server`, `--transport`, `--ca-file`, `--cert-file` and `--key-file`):
+
+```bash
+AAD=$(printf 'acme/db/password/v3' | base64)
+CT=$(qrdb dek encrypt --plaintext "s3cret" --aad "$AAD")
+qrdb dek decrypt "$CT" --aad "$AAD"      # s3cret
+qrdb dek status
+```
+
+The commands are described in [cli.md](cli.md).
+
 ## Encrypt and decrypt
 
 ```go
