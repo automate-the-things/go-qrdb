@@ -1,37 +1,43 @@
 # Backup and Restore — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
-gRPC wire over a UDS, so its methods match the gRPC column.
-
-**Raft mode only.** A standalone server is composed without the backup
-service: gRPC, Unix and QUIC answer `Unimplemented`; REST answers 501
-(`service not implemented: backup`) on `GET /v1/backups/list` and the
-`/v1/backups/{id}` routes, and does not register `POST /v1/backups` or
-`POST /v1/backups/restore`.
+gRPC methods.
 
 ## Capability matrix
 
-| Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded | `scp` permission |
+| Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded | Permission |
 |---|---|---|---|---|---|---|
-| Create | `POST /v1/backups` | `BackupCreate` | `backup.Create` | `qrdb_backup_create` | `BackupClient.CreateBackup` | `backup:create` |
+| Create | `POST /v1/backups` | `BackupCreate` | `backup.Create` | `qrdb_backup_create` | `CreateBackup` | `backup:create` |
 | List | `GET /v1/backups/list` | `BackupList` | `backup.List` | `qrdb_backup_list` | `ListBackups` | `backup:list` |
 | Get | `GET /v1/backups/{id}` | `BackupGet` | `backup.Get` | `qrdb_backup_get` | `GetBackup` | `backup:read` |
 | Delete | `DELETE /v1/backups/{id}` | `BackupDelete` | `backup.Delete` | `qrdb_backup_delete` | `DeleteBackup` | `backup:delete` |
 | Restore | `POST /v1/backups/restore` | `BackupRestore` | `backup.Restore` | `qrdb_backup_restore` | `RestoreBackup` | `backup:restore` |
 | Verify | `POST /v1/backups/{id}/verify` | `BackupVerify` | `backup.Verify` | `qrdb_backup_verify` | `VerifyBackup` | `backup:verify` |
 
-All six are present on all six transports.
+The MCP create tool has no `metadata` argument. MCP results are JSON with the
+Go field names, and durations in nanoseconds.
 
-Restore is `POST /v1/backups/restore` rather than a method on the backup's own
-path, because the request selects target shards and carries a decryption key —
-it is an operation on the cluster, taking a backup as input.
+Each REST backup request has a 60-second limit. Use another transport for a
+backup or restore that takes longer.
 
-## Schemas
+## Raft mode only
 
-`POST /v1/backups` — `BackupRequest`:
+A standalone server has no backup service:
+
+| Transport | Answer |
+|---|---|
+| gRPC / Unix | `UNIMPLEMENTED`, `backup service is not configured` |
+| REST | 501, `service not implemented: backup`, on `GET /v1/backups/list` and the `/v1/backups/{id}` routes; `POST /v1/backups` and `POST /v1/backups/restore` are not registered |
+| QUIC | the `backup.*` methods are not registered |
+| MCP | the `qrdb_backup_*` tools are not listed |
+| Embedded | `NilServiceError` |
+
+## Create
+
+`BackupRequest`:
 
 ```json
 { "destination": "/backups/daily",
@@ -40,27 +46,30 @@ it is an operation on the cluster, taking a backup as input.
   "key_provider_id": "software",
   "key_ref": "backup.key",
   "metadata": { "schedule": "nightly" },
-  "shard_ids": [1, 2, 3] }
+  "shard_ids": [1, 1000] }
 ```
 
-`destination` is required: a label recorded with the backup and bound into its
-authenticated data; the bytes go to the server's backup sink. `compression` is
-validated and recorded, not applied to shard data. `shard_ids`
-empty means **all shards**. `encryption` left unset (or empty string on the
-wire) defaults to `aes256` -- it is **not** plaintext by omission. In either
-case (unset or explicitly `aes256`) `key_ref` is **required**; a caller that
-wants plaintext must send `encryption: "none"` outright. `key_ref` is a
-key-wrap provider reference (the bare NAME of a key file inside the
-server's configured key directory for the built-in `"software"` provider,
-never a path), never raw key bytes — see
-[../key-wrapping/api.md](../key-wrapping/api.md) for the full schema this
-feature adds.
+- `destination` is required. It is a label recorded with the backup and bound
+  into its authenticated data; the bytes go to the server's backup sink.
+- `compression` is `none` (default), `zstd` or `snappy`. It is validated and
+  recorded; shard data is stored uncompressed.
+- `encryption` is `aes256` (AES-256-GCM, the default when unset) or `none`.
+  Plaintext happens only by asking for `none`; it is logged at WARN and audited
+  where an audit logger is configured.
+- `key_ref` is required unless `encryption` is `none`. It is a reference the
+  key-wrap provider resolves, never key bytes: for the built-in `software`
+  provider, the bare name of a file in the server's key directory. See
+  [../key-wrapping/api.md](../key-wrapping/api.md).
+- `shard_ids` empty means every shard loaded on the serving node. On a
+  multi-node cluster that is not every shard of the cluster.
 
-Response — `BackupInfo`:
+Create is synchronous: it answers when the backup is complete or has failed.
+
+`BackupInfo`:
 
 ```json
 { "id": "3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43", "timestamp": "2026-08-19T03:00:00Z",
-  "size": 4823945216, "shard_count": 3, "status": "complete",
+  "size": 4823945216, "shard_count": 2, "status": "complete",
   "checksum": "9f2c…e41a", "destination": "/backups/daily",
   "compression": "zstd", "encryption": "aes256",
   "key_provider_id": "software",
@@ -68,100 +77,94 @@ Response — `BackupInfo`:
   "duration_ms": 184000 }
 ```
 
-`checksum` is the hex-encoded SHA-256. `error_message` is present only on a
-failed backup.
+`checksum` is the hex SHA-256 of the stored shard bytes. `status` is `running`,
+`complete` or `failed`; a failed backup carries `error_message`.
+`key_provider_id` is empty for a plaintext backup.
 
-`status`: `pending` · `running` · `complete` · `failed` (with `error_message`).
-A failed create is **recorded**, not discarded, so it appears in `list`.
-`key_provider_id` is empty for a `"none"` backup.
+## List, get, delete
 
 `GET /v1/backups/list` returns `{ "backups": [BackupInfo, …], "total": n }`,
-entries **sorted by timestamp descending**.
+newest first, not paginated.
 
-`POST /v1/backups/restore` — `RestoreRequest`:
+With a sink (`--backup-dir` or `backup.destination`), `list` shows what the sink
+holds. A create that failed is not in it: the create call returns the error, and
+`get` finds the failed record only on the node that ran it, until it restarts.
+Without a sink, failed creates are listed.
+
+Delete answers 204 on REST with no body, and `{"deleted": true}` on MCP.
+
+## Restore
+
+`RestoreRequest`:
 
 ```json
 { "backup_id": "3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43",
-  "target_shards": [1, 2],
+  "target_shards": [1000],
   "validate_first": true,
-  "decryption_key_ref": "backup.key" }
+  "decryption_key_ref": "backup.key",
+  "allow_plaintext": false }
 ```
 
-`allow_plaintext` (omitted above) is the caller's explicit opt-in to
-restore a backup whose OWN stored state is plaintext
-(`encryption: "none"`). Left unset (`false`), restoring such a backup is
-refused with `BackupPlaintextRestoreNotAllowedError` before any shard is
-touched -- never inferred from the backup's own metadata. See
-[../key-wrapping/](../key-wrapping/architecture.md) for why: an attacker
-who both flips a backup's stored `encryption` to `"none"` and deletes its
-envelope object produces a backup that is internally consistent
-plaintext, indistinguishable by stored state alone from a genuine one.
+- `target_shards` empty means every shard in the backup.
+- `validate_first` checks the checksum first.
+- `decryption_key_ref` is usually omitted: the backup records the reference it
+  was wrapped under. Supply it to override that reference.
+- `allow_plaintext` is required to restore a backup stored in plaintext. It is
+  never inferred from the backup's metadata; see
+  [../key-wrapping/architecture.md](../key-wrapping/architecture.md#envelope-format).
 
-`decryption_key_ref` is optional and usually omitted: the backup's own
-envelope records the key reference it was wrapped under, so restore
-resolves and decrypts it with no key material supplied at all in the
-common case. Supply it only to override that stored reference (the key
-file moved, or restore runs on a different node) — see
-[../key-wrapping/api.md](../key-wrapping/api.md).
-
-Response — `RestoreResult`:
+`RestoreResult`:
 
 ```json
-{ "backup_id": "3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43", "shards_restored": 2,
+{ "backup_id": "3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43", "shards_restored": 1,
   "duration_ms": 96000,
-  "errors": [ { "shard_id": 3, "message": "…" } ] }
+  "errors": [ { "shard_id": 1, "message": "…" } ] }
 ```
 
-**Restore authenticates and decrypts every target shard BEFORE importing any
-of them**; a tampered/missing shard, a tampered manifest, or a stored-
-metadata/artifact mismatch aborts the whole restore with one typed,
-top-level error and imports nothing. `errors`/`shards_restored` above
-report a narrower case: an OPERATIONAL import failure after every shard
-has already passed verification, named per shard.
+Every target shard is authenticated and decrypted before any is imported. A
+failure there fails the request and imports nothing. Shards are then imported
+one at a time, and **an import refusal is reported in `errors` under a success
+status**, so a caller must read `errors`. A shard is refused when it is:
 
-`POST /v1/backups/{id}/verify` — `VerifyResult`:
+- shard 1, the system shard, which only `qrdbd start --restore-backup-id`
+  restores;
+- a shard with more than one voting replica;
+- not a database's own raft shard managed by this node.
+
+A snapshot no newer than the one the shard already holds is skipped and counted
+in `shards_restored`; a restore does not undo later writes.
+
+## Verify
+
+`VerifyResult`:
 
 ```json
 { "valid": true, "checksum_match": true,
   "expected_checksum": "9f2c…e41a", "actual_checksum": "9f2c…e41a" }
 ```
 
-## Compression and encryption
+A mismatch is a success status with `valid: false`; `errors` says why. `valid`
+is also false for a backup whose status is not `complete`.
 
-`compression` accepts `none` (the default), `zstd` and `snappy`. The value is
-validated and recorded in `BackupInfo`; shard data is stored uncompressed.
-
-| Encryption | Meaning |
-|---|---|
-| `aes256` | AES-256-GCM, authenticated — the default when `encryption` is left unset |
-| `none` | plaintext — only by explicit request; logged at WARN and, where a compliance audit logger is configured, recorded |
-
-The checksum provides **integrity**; authenticated encryption provides
-**authenticity**. Both are on by default.
+The checksum detects corruption. Tampering is detected by the authenticated
+encryption, when a restore decrypts the backup.
 
 ## Status and error mapping
 
 | Condition | REST | gRPC / Unix |
 |---|---|---|
-| Success | 200 | `OK` |
-| Empty destination / empty ID | 400 | `INVALID_ARGUMENT` |
-| Unsupported compression or encryption type | 400 | `INVALID_ARGUMENT` |
-| Default encryption (unset) and no key reference | 400 | `INVALID_ARGUMENT` — `BackupEncryptionRequiredError`, **fail closed** |
-| Encryption explicitly requested without a key reference | 400 | `INVALID_ARGUMENT` — `BackupEncryptionKeyRequiredError`, **fail closed** |
-| Unregistered `key_provider_id`, or wrong key reference, on restore | 400 | `INVALID_ARGUMENT` — `BackupDecryptionFailedError`, **fail closed** (see [../key-wrapping/api.md](../key-wrapping/api.md)) |
-| Tampered shard ciphertext on restore | 400 | `INVALID_ARGUMENT` — `BackupVerificationFailedError` wrapping `BackupShardIntegrityError`, **fail closed** -- a DIFFERENT typed error from the row above; checked at a different layer (see [../key-wrapping/api.md](../key-wrapping/api.md)) |
-| Plaintext backup restored without `allow_plaintext` | 400 | `INVALID_ARGUMENT` — `BackupPlaintextRestoreNotAllowedError`, **fail closed** |
-| Backup not found | 404 | `NOT_FOUND` |
-| Checksum mismatch under `validate_first` | 409 | `FAILED_PRECONDITION` — restore aborts before touching shards |
-| Snapshot capture failed | 500 | `INTERNAL` — recorded as `status: failed` |
+| Success | 201 create, 204 delete, 200 otherwise | `OK` |
+| Empty destination or ID (`BackupEmptyDestinationError`, `BackupEmptyIDError`) | 400 | `INVALID_ARGUMENT` |
+| Unsupported compression or encryption (`BackupInvalidCompressionError`, `BackupInvalidEncryptionError`) | 400 | `INVALID_ARGUMENT` |
+| No key reference: encryption unset (`BackupEncryptionRequiredError`) or `aes256` (`BackupEncryptionKeyRequiredError`) | 400 | `INVALID_ARGUMENT` |
+| Unregistered key provider, or a key reference that does not resolve or unwrap (`BackupDecryptionFailedError`) | 400 | `INVALID_ARGUMENT` |
+| Tampered or missing shard on restore (`BackupVerificationFailedError`) | 400 | `INVALID_ARGUMENT` |
+| Tampered manifest, unknown envelope version or algorithm (`BackupManifestInvalidError`, `BackupEnvelopeVersionError`, `BackupManifestAlgorithmError`) | 400 | `INVALID_ARGUMENT` |
+| Metadata and stored backup disagree (`BackupMetadataMismatchError`) | 400 | `INVALID_ARGUMENT` |
+| Plaintext backup restored without `allow_plaintext` (`BackupPlaintextRestoreNotAllowedError`) | 400 | `INVALID_ARGUMENT` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
-| Standalone mode | 501 on the routes it registers (see above) | `UNIMPLEMENTED` — `backup service is not configured` |
-
-## Pagination
-
-`ListBackups` returns every backup, newest first, and is not paginated. The set
-is bounded by operator retention, which is external to this API.
-
-## Versioning
-
-Backup REST paths are under `/v1/`. Nothing here is deprecated.
+| Backup not found (`BackupNotFoundError`) | 404 | `NOT_FOUND` |
+| Checksum mismatch under `validate_first` (`BackupChecksumMismatchError`) | 409 | `FAILED_PRECONDITION` |
+| Snapshot capture failed (`BackupCreateError`), unless its cause has a status of its own | 500 | `INTERNAL` |
+| Server has no key directory (`BackupKeyDirNotConfiguredError`) | 501 | `UNIMPLEMENTED` |
+| Snapshot not ready in time (`ShardSnapshotTimeoutError`) | 503 | `UNAVAILABLE` |
