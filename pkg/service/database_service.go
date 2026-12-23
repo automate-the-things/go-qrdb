@@ -751,9 +751,10 @@ const (
 // failure is logged and the transfer goes ahead, leaving the leases where the
 // periodic checkpoints put them. A nil host skips it.
 //
-// It asks for the transfer once and never repeats it: a target that ignores
-// the request ends in *LeaderTransferTimeoutError, before the caller has
-// changed any placement.
+// A target that has just restarted ignores the request, so the wait sends it
+// to the same target once more (see awaitLeaderTransfer), without another
+// lease checkpoint. A target that ignores both ends in
+// *LeaderTransferTimeoutError.
 func transferLeadershipAwayFromRemoved(ctx context.Context, raftHost RaftHost, host Host, logger *slog.Logger, before *placement.Placement, shardID, replicaID uint64) error {
 	leaderID, ok, err := raftHost.LeaderReplicaID(ctx, shardID)
 	if err != nil || !ok || leaderID != replicaID {
@@ -780,7 +781,7 @@ func transferLeadershipAwayFromRemoved(ctx context.Context, raftHost RaftHost, h
 	return awaitLeaderTransfer(ctx,
 		func() (uint64, bool, error) { return raftHost.LeaderReplicaID(ctx, shardID) },
 		func(id uint64) bool { return id != replicaID },
-		nil,
+		func() { _ = raftHost.RequestLeaderTransfer(ctx, shardID, target) },
 		&LeaderTransferTimeoutError{ShardID: shardID, FromReplicaID: replicaID, Timeout: defaultLeaderTransferWaitTimeout})
 }
 

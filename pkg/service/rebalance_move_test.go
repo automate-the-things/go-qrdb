@@ -601,8 +601,8 @@ func TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceTransferTimeout(t *testi
 	if err := svc.moveTenantGroupShard(context.Background(), move, p); err != nil {
 		t.Fatalf("unexpected error (must degrade to local execution): %v", err)
 	}
-	if len(host.transferCalls) != 1 {
-		t.Fatalf("expected exactly 1 RequestLeaderTransfer attempt, got %d", len(host.transferCalls))
+	if len(host.transferCalls) != 2 {
+		t.Fatalf("expected exactly 2 RequestLeaderTransfer attempts, got %d", len(host.transferCalls))
 	}
 }
 

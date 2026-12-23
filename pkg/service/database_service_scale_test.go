@@ -21,6 +21,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
@@ -1724,9 +1725,45 @@ func TestTransferLeadershipAwayFromRemoved_TimesOutWhenTransferNeverCompletes(t 
 	if lte.ShardID != 500 || lte.FromReplicaID != 1 {
 		t.Errorf("LeaderTransferTimeoutError = %+v, want ShardID=500 FromReplicaID=1", lte)
 	}
-	if len(host.transferCalls) != 1 {
-		t.Errorf("expected exactly 1 RequestLeaderTransfer call, got %d", len(host.transferCalls))
+	if len(host.transferCalls) != 2 {
+		t.Errorf("expected exactly 2 RequestLeaderTransfer calls, got %d", len(host.transferCalls))
 	}
+}
+
+// secondRequestRaftHost is a fakeRaftHost whose transfer target ignores the
+// first request, as in its post-restart vote hold-down, and takes over on the
+// second.
+type secondRequestRaftHost struct {
+	*fakeRaftHost
+}
+
+func (h *secondRequestRaftHost) RequestLeaderTransfer(ctx context.Context, shardID, targetReplicaID uint64) error {
+	h.transferNoop = len(h.transferCalls) == 0
+	return h.fakeRaftHost.RequestLeaderTransfer(ctx, shardID, targetReplicaID)
+}
+
+// TestTransferLeadershipAwayFromRemoved_AsksAgainAfterAnIgnoredRequest
+// verifies the removal path sends the request to the same target a second
+// time, and succeeds when the target takes over on it.
+func TestTransferLeadershipAwayFromRemoved_AsksAgainAfterAnIgnoredRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		host := &secondRequestRaftHost{fakeRaftHost: &fakeRaftHost{leaderID: 1, leaderOK: true}}
+		start := time.Now()
+		if err := transferLeadershipAwayFromRemoved(context.Background(), host, nil, nil, transferPlacement(), 500, 1); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if waited := time.Since(start); waited < defaultLeaderTransferRetryInterval {
+			t.Errorf("settled after %v, want the second request no sooner than %v", waited, defaultLeaderTransferRetryInterval)
+		}
+		if len(host.transferCalls) != 2 {
+			t.Fatalf("expected 2 RequestLeaderTransfer calls, got %d", len(host.transferCalls))
+		}
+		for i, call := range host.transferCalls {
+			if call.shardID != 500 || call.targetReplicaID != 2 {
+				t.Errorf("transfer call %d = %+v, want shard 500 to replica 2", i, call)
+			}
+		}
+	})
 }
 
 // TestRemoveReplicaFromGroup_NeverCallsLeaderTransfer verifies
