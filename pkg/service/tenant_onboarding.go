@@ -402,6 +402,9 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 	if req.VolumePool != "" {
 		opts = append(opts, tenant.WithVolumePool(req.VolumePool))
 	}
+	if req.CreateOwner != "" {
+		opts = append(opts, tenant.WithCreateOwner(req.CreateOwner))
+	}
 
 	ev := onboardEvent(ctx, req)
 	if s.audit != nil {
@@ -475,7 +478,6 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 		Exclusive:       true,
 		SO:              soCfg,
 		BeforeActivate:  req.beforeActivate,
-		CreateOwner:     req.CreateOwner,
 	}, deps)
 	if err != nil {
 		settle(err)

@@ -534,7 +534,11 @@ type TenantProvisionConfig struct {
 	// as part of its creation. Optional, and required for AdminCertPEM.
 	TrustAnchorsPEM []byte
 
-	// CreateOptions are applied to the tenant record's creation.
+	// CreateOptions are applied to the tenant record's creation. With
+	// tenant.WithCreateOwner among them, this call may finish that owner's
+	// own interrupted create: the account the interrupted run left under
+	// AdminUsername is deleted and created again, so the admin always ends
+	// bound to this call's credential.
 	CreateOptions []tenant.CreateTenantOption
 
 	// Exclusive makes provisioning a creation rather than a convergence: an
@@ -547,13 +551,6 @@ type TenantProvisionConfig struct {
 	// qrdb's transports provision exclusively; a composer re-running
 	// first-boot style provisioning does not.
 	Exclusive bool
-
-	// CreateOwner, when set, stamps the tenant record with the calling
-	// subsystem's token and lets this call finish that subsystem's own
-	// interrupted create (tenant.WithCreateOwner). The account an
-	// interrupted run left under AdminUsername is deleted and created
-	// again, so the admin always ends bound to this call's credential.
-	CreateOwner string
 
 	// AdminEnrollment selects the tenant-admin enrollment mode. Empty
 	// defaults to AdminEnrollCert (existing behavior); any other value than
@@ -868,7 +865,8 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 		// ProvisionTenant, and must stay deletable so a tenant can be fully
 		// deprovisioned. Immutability is reserved for the single system-tenant
 		// admin that pkg/firstboot.Initialize mints.
-		if cfg.CreateOwner != "" {
+		// An existing tenant (createdInfo nil) keeps its admin.
+		if createdInfo != nil && tenant.CreateOwnerOf(cfg.CreateOptions...) != "" {
 			if err := dropInterruptedAdmin(ctx, deps, cfg.TenantID, adminUsername); err != nil {
 				return fail(err)
 			}
@@ -978,9 +976,6 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 		return nil
 	})
 	createOpts := append(slices.Clip(cfg.CreateOptions), tenant.WithFirstAdmin(binder))
-	if cfg.CreateOwner != "" {
-		createOpts = append(createOpts, tenant.WithCreateOwner(cfg.CreateOwner))
-	}
 	_, err = deps.Tenants.CreateTenant(ctx, cfg.TenantID, displayName, isolation, createOpts...)
 	var bindErr *tenant.FirstAdminBindError
 	switch {
@@ -1416,7 +1411,7 @@ func resolveExistingTenantAdmin(ctx context.Context, deps Dependencies, tenantID
 }
 
 // dropInterruptedAdmin deletes the account an interrupted run of an owned
-// provisioning (TenantProvisionConfig.CreateOwner) left under username. That
+// provisioning (tenant.WithCreateOwner) left under username. That
 // run may have stopped before it bound the account's certificate, so the
 // account is created anew rather than trusted. It runs only while the owner's
 // tenant is still provisioning, so no one has ever authenticated as it.

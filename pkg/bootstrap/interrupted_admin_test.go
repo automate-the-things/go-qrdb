@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -67,5 +68,39 @@ func TestDropInterruptedAdmin(t *testing.T) {
 		if err := drop(users); !errors.As(err, &want) {
 			t.Errorf("%s: err = %v, want *MissingProvisioningSeamError", name, err)
 		}
+	}
+}
+
+// The owner in CreateOptions has the admin an interrupted create left deleted;
+// without it, or for a tenant that exists already, the admin is kept.
+func TestProvisionTenant_CreateOwnerDropsOnlyAnInterruptedAdmin(t *testing.T) {
+	owned := []tenant.CreateTenantOption{tenant.WithCreateOwner("seed/1")}
+	for _, tc := range []struct {
+		name    string
+		opts    []tenant.CreateTenantOption
+		exists  bool
+		deleted int
+	}{
+		{"owned create", owned, false, 1},
+		{"create without an owner", nil, false, 0},
+		{"owned, tenant exists", owned, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			users := &fakeUsersWithLookup{lookupUser: &user.User{ID: 7}}
+			_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+				AdminUsername: "alice", TenantID: "acme", Isolation: tenant.IsolationPrefix,
+				AdminCSRPEM: validAdminCSR(t), CreateOptions: tc.opts,
+			}, Dependencies{
+				Tenants: &fakeTenants{createAlreadyErr: tc.exists}, Users: users, Roles: &fakeRoles{},
+				Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{}, Logger: discardLogger(),
+				TrustDomain: onboardingTrustDomain,
+			})
+			if err != nil {
+				t.Fatalf("ProvisionTenant: %v", err)
+			}
+			if len(users.deleteCalls) != tc.deleted || (tc.deleted == 1 && users.deleteCalls[0] != 7) {
+				t.Errorf("deleted accounts %v, want %d", users.deleteCalls, tc.deleted)
+			}
+		})
 	}
 }
