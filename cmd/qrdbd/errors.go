@@ -62,6 +62,19 @@ type MissingFlagError = cluster.MissingFlagError
 // discovery. Aliased from pkg/cluster.
 type NoPeersError = cluster.NoPeersError
 
+// clientCertFlagError is returned when a client query command is given one of
+// the two client certificate flags without the other: the query would
+// otherwise go out with no client certificate.
+type clientCertFlagError struct {
+	given   string
+	missing string
+}
+
+// Error returns a human-readable description.
+func (e *clientCertFlagError) Error() string {
+	return "cli: " + e.given + " requires " + e.missing + ": set both to present a client certificate, or neither"
+}
+
 // StandaloneRaftBackendError is returned when mode "standalone" is
 // combined with a storage.backend or any databases[] entry whose backend
 // is "raft" — the replicated data plane structurally requires the

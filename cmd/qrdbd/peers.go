@@ -52,6 +52,9 @@ func newPeersCmd() *cobra.Command {
 		Use:   "peers",
 		Short: "List known peers",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := checkClientCertFlags(tlsCertFile, tlsKeyFile); err != nil {
+				return err
+			}
 			pool, err := loadCACertPool(tlsCAFile)
 			if err != nil {
 				return err
@@ -59,7 +62,7 @@ func newPeersCmd() *cobra.Command {
 
 			url := "https://" + address + "/peers"
 			var resp peersResponse
-			if tlsCertFile != "" && tlsKeyFile != "" {
+			if tlsCertFile != "" {
 				cert, cerr := tls.LoadX509KeyPair(tlsCertFile, tlsKeyFile)
 				if cerr != nil {
 					return cerr

@@ -612,7 +612,7 @@ func WithLeaderForwarding(resolver rest.LeaderAdminResolver) ServerOption {
 // The HTTP/3 socket is still bound by the server, on ln's host and port,
 // unless WithRESTPacketConn supplies it too.
 // WithVersion sets the build version the REST GET /status reports: the
-// value the server binary's --version flag prints.
+// value `qrdbd version` prints.
 func WithVersion(version string) ServerOption {
 	return func(o *serverOptions) {
 		o.version = version

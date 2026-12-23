@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,6 +111,14 @@ func TestJoinReviewTools_UnsupportedAdminRefused(t *testing.T) {
 		t.Run(tc.tool, func(t *testing.T) {
 			assertToolErr(t, tc.call(), tc.tool)
 		})
+	}
+}
+
+func TestAddObserverMemberTool_UnsupportedNamesObserver(t *testing.T) {
+	_, err := handleAddObserverMember(&mockAdminService{})(context.Background(), buildCallToolRequest(t, "qrdb_add_observer_member", nil))
+	assertToolErr(t, err, "qrdb_add_observer_member")
+	if !strings.Contains(err.Error(), "adding an observer") {
+		t.Fatalf("refusal %q does not name adding an observer", err)
 	}
 }
 

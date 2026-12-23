@@ -132,7 +132,7 @@ func (c *ConnectionBinding) Disconnect() error {
 func (c *ConnectionBinding) GetVersion() map[string]string {
 	c.logger.Debug("GetVersion called")
 	return map[string]string{
-		"version":   version,
+		"version":   buildVersion(),
 		"gitCommit": gitCommit,
 		"buildDate": buildDate,
 	}

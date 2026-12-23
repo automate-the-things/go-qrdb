@@ -17,6 +17,7 @@ package quic
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -780,6 +781,9 @@ func TestJoinReviewHandlers_Unsupported(t *testing.T) {
 			var ue *service.ClusterJoinRequestReviewUnsupportedError
 			if _, err := h(context.Background(), nil); !errors.As(err, &ue) {
 				t.Fatalf("err = %v, want *ClusterJoinRequestReviewUnsupportedError", err)
+			}
+			if name == "observer" && !strings.Contains(ue.Error(), "adding an observer") {
+				t.Fatalf("refusal %q does not name adding an observer", ue)
 			}
 		})
 	}

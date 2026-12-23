@@ -120,5 +120,9 @@ func TestHandler_MembershipAddObserver_ServiceError(t *testing.T) {
 func TestHandler_MembershipAddObserver_Unsupported(t *testing.T) {
 	srv := NewServer(&mockKVService{}, &mockAdminService{}, "127.0.0.1:0")
 
-	assertStatus(t, postAddObserver(t, srv, `{"shard_id":1,"replica_id":4,"address":"10.0.0.4:63001"}`), http.StatusNotImplemented)
+	rec := postAddObserver(t, srv, `{"shard_id":1,"replica_id":4,"address":"10.0.0.4:63001"}`)
+	assertStatus(t, rec, http.StatusNotImplemented)
+	if body := rec.Body.String(); !strings.Contains(body, "adding an observer") {
+		t.Fatalf("refusal %q does not name adding an observer", body)
+	}
 }

@@ -61,14 +61,15 @@ type JoinRequestReviewer interface {
 
 // ClusterJoinRequestReviewUnsupportedError is returned by a transport
 // binding when its configured AdminServicer does not implement
-// JoinRequestReviewer. The real AdminService always does; this is reached
-// only by a test double or an alternate AdminServicer implementation that
-// has not grown the methods.
+// JoinRequestReviewer, for a join-request review call, or
+// ObserverMemberAdder, for an add-observer call. The real AdminService always
+// implements both; this is reached only by a test double or an alternate
+// AdminServicer implementation that has not grown the methods.
 type ClusterJoinRequestReviewUnsupportedError struct{}
 
 // Error returns a human-readable description.
 func (e *ClusterJoinRequestReviewUnsupportedError) Error() string {
-	return "service: this admin service does not support reviewing join requests"
+	return "service: this admin service does not support reviewing join requests or adding an observer"
 }
 
 // approverIdentity reports the deciding operator's identity for the audit

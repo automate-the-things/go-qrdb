@@ -64,6 +64,9 @@ func newStatusCmd() *cobra.Command {
 		Use:   "status",
 		Short: "Show cluster/shard status",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := checkClientCertFlags(tlsCertFile, tlsKeyFile); err != nil {
+				return err
+			}
 			pool, err := loadCACertPool(tlsCAFile)
 			if err != nil {
 				return err
@@ -71,7 +74,7 @@ func newStatusCmd() *cobra.Command {
 
 			url := "https://" + address + "/status"
 			var resp statusResponse
-			if tlsCertFile != "" && tlsKeyFile != "" {
+			if tlsCertFile != "" {
 				cert, cerr := tls.LoadX509KeyPair(tlsCertFile, tlsKeyFile)
 				if cerr != nil {
 					return cerr

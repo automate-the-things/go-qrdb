@@ -458,6 +458,20 @@ func loadCACertPool(path string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
+// checkClientCertFlags refuses a client certificate given without its key, or
+// a key without its certificate, with a *clientCertFlagError. Both set, or
+// neither, is accepted.
+func checkClientCertFlags(certFile, keyFile string) error {
+	switch {
+	case certFile != "" && keyFile == "":
+		return &clientCertFlagError{given: "--tls-cert-file", missing: "--tls-key-file"}
+	case certFile == "" && keyFile != "":
+		return &clientCertFlagError{given: "--tls-key-file", missing: "--tls-cert-file"}
+	default:
+		return nil
+	}
+}
+
 // fileExists returns true when the path refers to an existing regular file.
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
