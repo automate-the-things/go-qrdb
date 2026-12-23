@@ -1,6 +1,6 @@
 # Compliance Framework Reference
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 <!--
@@ -70,7 +70,7 @@ go-qrdb addresses encryption, access control, and breach notification requiremen
 | **AS10.19** | Delivery of Key Information | Each share HPKE-sealed (RFC 9180; P-256/P-384 DHKEM in FIPS mode) to its holder's enrolled key; delivered once to the holder's own mTLS session; server copy wiped; the holder opens it locally | `docs/shamir-custody/`, `pkg/ceremony/envelope.go`, `pkg/keydelivery/` |
 | **AS10.23** | Access Control | RBAC with five roles; permission-based enforcement at middleware; explicit deny-lists for SO crypto ops | `docs/auth/roles.md`, `pkg/auth/rbac/rbac.go` |
 | **AS10.27** | Identification and Authentication | mTLS certificates (X.509); SO PIN (via `pkg/pin.PINBackend`); challenge-response via auth factors (PIV, PKCS#11, FIDO2 implementations in go-xkms; software mTLS in qrdb) | `pkg/cert/`, `pkg/authfactors/` (Factor framework + registry), `pkg/pin/` |
-| **AS10.31** | User Zeroization | User PIN held in locked memory during verification; zeroed after use; barrier rekey wipes old DEK | `pkg/seal/`, `pkg/secure/`, `go-enclave` |
+| **AS10.31** | User Zeroization | User PIN held in locked memory during verification; zeroed after use; sealing the barrier wipes the root key and DEKs | `pkg/seal/`, `pkg/secure/`, `go-enclave` |
 
 ## FedRAMP Moderate/High Requirement Matrix
 
@@ -91,9 +91,9 @@ go-qrdb addresses encryption, access control, and breach notification requiremen
 |---|---|---|---|
 | **3.2** | Key Management Program | Documented key lifecycle (generate, store, rotate, retire, revoke, distribute, escrow) | `docs/seal/`, `pkg/dek/`, `pkg/cert/` |
 | **3.2.1** | Key Generation | Cryptographically secure random (crypto/rand); FIPS 140-3 approved algorithms (AES, ECDSA, HMAC) | `pkg/seal/barrier.go`, `pkg/cert/` |
-| **3.4.1** | Strong Cryptography | AES-256-GCM (at rest), TLS 1.3 (in flight), ECDSA P-256 / RSA-4096 (certificates) | `pkg/seal/`, `pkg/cert/` |
+| **3.4.1** | Strong Cryptography | AES-256-GCM (at rest), TLS 1.3 (in flight), ECDSA P-256 (certificates) | `pkg/seal/`, `pkg/cert/` |
 | **3.6.1** | Key Rotation | Quorum-gated rekey of the unseal key (new shares, all earlier shares revoked); DEK rotation (configurable); certificate rotation | `pkg/seal/quorum.go`, `pkg/seal/redistribute.go`, `pkg/dek/` |
-| **3.6.2** | Cryptographic Key Destruction | Secure wipe via go-enclave (unmapped locked pages) and `pkg/secure`; byte-by-byte overwrite for operational keys; recovery keys in offline escrow | `go-enclave`, `pkg/secure/` |
+| **3.6.2** | Cryptographic Key Destruction | Secure wipe via go-enclave (unmapped locked pages) and `pkg/secure`; byte-by-byte overwrite for operational keys; recovery shares are held only by their holders | `go-enclave`, `pkg/secure/` |
 | **7.1** | Limit User Access | Role-based access control; five-role model; explicit deny-lists; permission matrix documented | `docs/auth/roles.md`, `pkg/auth/rbac/` |
 | **10.2.1** | User Access to Cardholder Data | Audit events for all access attempts (successful and failed) | `pkg/audit/` |
 | **10.2.2** | User Access to Audit Trail | Audit read gated by the `audit:read` and `audit:query` permissions; the Auditor role holds them with read-only access | `pkg/audit/`, `pkg/permission/`, `docs/auth/roles.md` |
@@ -114,7 +114,7 @@ go-qrdb addresses encryption, access control, and breach notification requiremen
 
 | Feature | Notes |
 |---------|-------|
-| **Separation of Duties (SO governance-only)** | Explicit deny-lists in RBAC; defense-in-depth enforcement |
+| **Separation of Duties (SO governance-only)** | Explicit deny-lists in RBAC; defense-in-depth enforcement. The built-in `owner` role, outside the five, is inert under strict separation of duties (FIPS mode or `auth.separation_of_duties: true`). |
 | **Shamir M-of-N Custody** | `pkg/seal` (roster, quorum) + `pkg/ceremony` (holder engine) |
 | **Share-Holder Enrolment & Authenticated Quorum** | Security Officers and custodians enrolled alike; public records only; shares HPKE-sealed to each holder |
 | **Auth Factor framework (Factor interface + FactorRegistry)** | qrdb owns the `Factor` framework and the software mTLS factor. FIDO2, PIV, PKCS#11 factor implementations live in go-xkms and register through `WithFactorRegistry`. |
@@ -123,8 +123,8 @@ go-qrdb addresses encryption, access control, and breach notification requiremen
 | **PIN Management (canonical `pkg/pin`)** | `pin.PINBackend` + `SoftwareBackend` in qrdb; TPM2 / PKCS#11 hardware backends in go-xkms injected via `WithPINBackend`. |
 | **Versioned Credential Rotation** | `credentials.CredentialService.RotateCredential` with a grace period (`RotateOptions.GracePeriod`); see [../credentials/architecture.md](../credentials/architecture.md). |
 | **Audit Event Logging** | Hash-chained, tamper-evident, query API across all protocols |
-| **`StrategyNone` (no-encryption barrier)** | Dev / OS-level FDE deployments; xkms `--require-encryption` compliance gate refuses it. |
-| **Recovery Keys (Offline Escrow)** | `pkg/seal/recovery.go`; independent Shamir split |
+| **`StrategyNone` (no-encryption barrier)** | Dev / OS-level FDE deployments. |
+| **Recovery Key** | `pkg/seal/recovery.go`; independent Shamir split |
 | **Multi-Tenant Barriers** | `pkg/seal/barrier_registry.go`, `pkg/dek/` |
 | **Root Token Generation** | Derived from the root key a share quorum reconstructs, for emergency unlock (`pkg/seal/quorum.go`, `pkg/seal/root_token.go`) |
 
