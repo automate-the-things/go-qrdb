@@ -133,8 +133,12 @@ func daoIndexesOf(resolver StoreResolver) *daoIndexRegistry {
 	if !reflect.ValueOf(resolver).Comparable() {
 		return nil
 	}
-	registry, _ := foreignDAOIndexes.LoadOrStore(resolver, &daoIndexRegistry{})
-	return registry.(*daoIndexRegistry)
+	value, _ := foreignDAOIndexes.LoadOrStore(resolver, &daoIndexRegistry{})
+	registry, ok := value.(*daoIndexRegistry)
+	if !ok {
+		return nil
+	}
+	return registry
 }
 
 // daoIndexRegistry remembers which entity types' indexes are registered in
