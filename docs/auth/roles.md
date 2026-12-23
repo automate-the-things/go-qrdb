@@ -227,7 +227,7 @@ With `auth.so_dual_factor` set and an SO authenticator wired (`server.WithSOAuth
 1. **mTLS client certificate** — proves possession of the SO's private key
 2. **SO PIN** — proves knowledge of the PIN set during initialization
 
-The mTLS certificate is verified at the TLS layer. The SO PIN is verified in-band on each such request and is kept only as a hash commitment (Argon2id, or PBKDF2-SHA256 in FIPS mode), with a per-tenant lockout on failed checks. It travels in the `X-QRDB-SO-PIN` header (REST, MCP), the `x-qrdb-so-pin` metadata key (gRPC, Unix socket), or the request message's `so_pin` field (QUIC). Other SO operations need the certificate alone.
+The mTLS certificate is verified at the TLS layer. The SO PIN is verified in-band on each such request and is kept only as a hash commitment (Argon2id, or PBKDF2-SHA256 in FIPS mode) that records its KDF and costs, with a per-tenant lockout on failed checks. It travels in the `X-QRDB-SO-PIN` header (REST, MCP), the `x-qrdb-so-pin` metadata key (gRPC, Unix socket), or the request message's `so_pin` field (QUIC). Other SO operations need the certificate alone.
 
 ### Share Holders
 
