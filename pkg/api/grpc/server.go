@@ -21,6 +21,7 @@ package grpc
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"log/slog"
 	"net"
 	"runtime/debug"
@@ -156,8 +157,11 @@ type Server struct {
 	// calls from other goroutines than Start's and Stop's.
 	serving  atomic.Pointer[grpc.Server]
 	listener net.Listener
-	tls      *tls.Config
-	tlsErr   error
+	// served is closed once the goroutine Start spawned has returned from
+	// grpc.Server.Serve, which closes listener on its way out.
+	served chan struct{}
+	tls    *tls.Config
+	tlsErr error
 
 	// registry, when set, resolves data-plane services per (tenant, database)
 	// scope. When nil the singleton service fields are used.
@@ -884,8 +888,12 @@ func (s *Server) Start() error {
 	slog.Info("gRPC server started", "addr", ln.Addr().String(), "proto", proto)
 
 	s.serving.Store(s.server)
+	served := make(chan struct{})
+	s.served = served
 	go func() {
-		if serveErr := s.server.Serve(ln); serveErr != nil {
+		defer close(served)
+		// ErrServerStopped is a Stop that came before Serve began.
+		if serveErr := s.server.Serve(ln); serveErr != nil && !errors.Is(serveErr, grpc.ErrServerStopped) {
 			slog.Error("gRPC server error", "error", serveErr)
 		}
 	}()
@@ -1058,14 +1066,43 @@ func (s *Server) closePrebound() {
 	}
 }
 
+// serveExitTimeout bounds how long Stop waits for Serve to return after the
+// shutdown: only a handed-over listener whose Accept outlives its Close can
+// reach it.
+const serveExitTimeout = 5 * time.Second
+
+// serveExited waits up to timeout for served to close and reports whether it
+// did. A nil served is a server whose Start never got as far as Serve: there
+// is nothing to wait for.
+func serveExited(served <-chan struct{}, timeout time.Duration) bool {
+	if served == nil {
+		return true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-served:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
 // Stop gracefully shuts down the gRPC server, allowing in-flight RPCs
-// to complete.
+// to complete. The listener is closed when Stop returns (#2955).
 func (s *Server) Stop() {
 	if s.server == nil {
 		return
 	}
 	s.serving.Store(nil)
 	s.server.GracefulStop()
+	// GracefulStop closes only a listener Serve has registered. When Stop
+	// comes before the goroutine Start spawned got that far, Serve itself
+	// closes the listener and returns, after GracefulStop did: wait for it, so
+	// a caller can bind the address again at once (#2955).
+	if !serveExited(s.served, serveExitTimeout) {
+		slog.Error("gRPC server still serving after shutdown", "addr", s.Addr(), "timeout", serveExitTimeout)
+	}
 	if s.forwarder != nil {
 		s.forwarder.Close()
 	}

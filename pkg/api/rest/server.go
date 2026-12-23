@@ -197,6 +197,9 @@ type Server struct {
 	addr          string
 	server        *http.Server
 	listener      net.Listener
+	// served is closed once the goroutine Start spawned has returned from
+	// http.Server.Serve, which closes listener on its way out.
+	served chan struct{}
 
 	// preboundListener and preboundPacketConn are sockets the embedder bound
 	// and handed over (WithListener / WithPacketConn, go-qrdb#374). When set,
@@ -1540,6 +1543,28 @@ const tenantBarrierInitBound = serverWriteTimeout - 5*time.Second
 // the client always retires an idle connection before the server does.
 const serverIdleTimeout = 120 * time.Second
 
+// serveExitTimeout bounds how long Stop waits for Serve to return after the
+// shutdown: only a handed-over listener whose Accept outlives its Close can
+// reach it.
+const serveExitTimeout = 5 * time.Second
+
+// serveExited waits up to timeout for served to close and reports whether it
+// did. A nil served is a server whose Start never got as far as Serve: there
+// is nothing to wait for.
+func serveExited(served <-chan struct{}, timeout time.Duration) bool {
+	if served == nil {
+		return true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-served:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
 // Start begins listening and serving HTTP requests in the background.
 // When TLS is configured, the listener is wrapped with tls.NewListener
 // for automatic HTTP/2 via ALPN "h2", and an HTTP/3 server is started
@@ -1650,7 +1675,10 @@ func (s *Server) Start() error {
 	}
 	slog.Info("REST server started", "addr", ln.Addr().String(), "proto", proto)
 
+	served := make(chan struct{})
+	s.served = served
 	go func() {
+		defer close(served)
 		if serveErr := s.server.Serve(ln); serveErr != nil && serveErr != http.ErrServerClosed {
 			slog.Error("REST server error", "error", serveErr)
 		}
@@ -1875,7 +1903,8 @@ func isWildcardHost(host string) bool {
 }
 
 // Stop gracefully shuts down the REST server. When HTTP/3 is active, it
-// is closed before the HTTP/2+TLS server is shut down.
+// is closed before the HTTP/2+TLS server is shut down. The TCP listener is
+// closed when Stop returns (#2955).
 func (s *Server) Stop() {
 	if s.server == nil {
 		return
@@ -1923,6 +1952,13 @@ func (s *Server) Stop() {
 	defer cancel()
 	if err := s.server.Shutdown(ctx); err != nil {
 		slog.Error("REST server shutdown error", "error", err)
+	}
+	// Shutdown closes only a listener Serve has registered. When Stop comes
+	// before the goroutine Start spawned got that far, Serve itself closes
+	// the listener and returns, after Shutdown did: wait for it, so a caller
+	// can bind the address again at once (#2955).
+	if !serveExited(s.served, serveExitTimeout) {
+		slog.Error("REST server still serving after shutdown", "addr", s.Addr(), "timeout", serveExitTimeout)
 	}
 	slog.Info("REST server stopped")
 }
