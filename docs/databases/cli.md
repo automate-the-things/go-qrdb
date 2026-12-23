@@ -295,7 +295,7 @@ qrdb database barrier-officer revoke --database vault --username bob --threshold
 | `barrier-officer register\|list\|claim\|claim-begin\|claim-complete\|revoke` | Enrol, list, claim (whole handshake or split), revoke |
 | `barrier-officer unenrol` | Remove a holder before the custody is initialized: it holds no share, so no quorum is needed. Refused once initialized; revoke instead |
 | `barrier-init-shamir` | Split the key at the M-of-N the create fixed (`--barrier-shamir-threshold` of `--barrier-shamir-total`); exactly that many holders must be enrolled. `--policy` is `designated` (default) or `any-enrolled` |
-| `barrier-quorum begin\|submit` | A holder's factor challenge and share submission; `--op` is `unseal`, `seal`, `root-token`, `rekey` or `recover` |
+| `barrier-quorum begin\|submit` | A holder's factor challenge and share submission; `--op` is `unseal`, `seal`, `root-token` or `rekey`. A database barrier has no recovery domain, so `recover` is refused |
 | `barrier-rekey` | Open a rekey round; `--threshold` is required |
 
 `register` prints the CA-issued certificate (`--output json` for

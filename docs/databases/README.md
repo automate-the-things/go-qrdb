@@ -37,9 +37,12 @@ comes from the authenticated identity.
 
 A database whose barrier is enabled is built by the node's
 `database.DatabaseBarrierManager` (`pkg/database/barrier_manager.go`), is
-named `database/<tenant>/<database>` in the cluster seal record, starts sealed, and
-is unsealed and sealed through the database seal operations. Dropping the
-database removes its key material. The self-managed and system-managed tenant
+named `database/<tenant>/<database>` in the cluster seal record, and is unsealed
+and sealed through the database seal operations. Creating the database
+initializes its barrier and leaves it unsealed (a Shamir barrier stays sealed
+until its holders initialize custody); a node that opens the database from disk
+starts it sealed. Dropping the database removes its key material. The
+self-managed and system-managed tenant
 barrier modes are described in [../seal/multi-tenant.md](../seal/multi-tenant.md).
 
 ## Cross-References

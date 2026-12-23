@@ -68,11 +68,11 @@ live in their own features: per-database protocol and barrier settings
 config, plus a `mode` field (`standalone` or `raft`). It takes no parameters.
 
 ```json
-{"mode": "raft", "kv": true, "mvcc": true, "transaction": true, "batch": true,
+{"mode": "raft", "wireVersion": 1, "kv": true, "mvcc": true, "transaction": true, "batch": true,
  "watch": true, "lease": true, "lock": true, "index": true, "cluster": true,
  "backup": true, "rebalance": true, "timeSeries": true, "vector": true,
  "sql": true, "mysql": false, "postgresql": false, "etcd": true, "fts": false,
- "unencryptedAtRest": ["..."]}
+ "rag": false, "unencryptedAtRest": ["..."], "activeFeatures": []}
 ```
 
 `unencryptedAtRest` is omitted when empty. A caller without
@@ -93,7 +93,7 @@ mode-gated, or config-disabled. See
 | YAML | only fields present override |
 | Environment | `QRDB_`-prefixed variables override the file; read only when `--config` names one |
 | Flags | only explicitly-set flags override |
-| `Validate()` | returns the **first** error as `*ValidationError` with the field path and reason |
+| `Validate()` | returns the **first** error: a `*ValidationError` with the field path and reason, a `*DatabaseConfigError` for a `databases` entry, or a `*DatabaseDefaultsError` for `database_defaults` |
 | `ValidateCapabilities()` | separate, called by composition roots; fails naming the missing build tag |
 
 `*LoadError` is returned when the YAML cannot be read or parsed, and implements

@@ -2,9 +2,8 @@
 
 > **Status: RULED — option A, built** · Scope: go-qrdb
 > Last verified: 2026-10-28
-> The Problem describes the behaviour before the ruling. The owner chose
-> option A for the system-shard settling waits; the Ruling section says what
-> was built.
+> The Problem describes the behaviour before the ruling. Option A was chosen
+> for the system-shard settling waits; the Ruling section says what was built.
 
 ## Problem
 
@@ -57,7 +56,8 @@ by restarting.
 feature-gate start (its activation check and its self-advertisement),
 database provisioning, the dynamic-membership start, the database-catalog
 open and the volume-tenant restore, every wait that runs through
-`server.WhileSystemShardSettling`.
+`server.WhileSystemShardSettling` or, for a step with idempotent writes,
+`server.WhileSystemShardSettlingWrites`.
 
 - The 15s budget (`server.SystemShardSettleBudget`) counts only while the
   system shard has a leader that has committed in its term: a leader is known
