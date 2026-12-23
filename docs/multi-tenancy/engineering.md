@@ -1219,6 +1219,12 @@ barrier, system-barrier quota and hardware seal strategies **all denied** until
 an operator grants them. Full reference:
 [../configuration/](../configuration/).
 
+The database, raft-group and dedicated-WAL limits hold for every database the
+tenant already has, including one created by a release that did not count it. A
+create past a limit is refused and writes nothing, two concurrent creates cannot
+share the last slot, and a drop frees its slot. A node without a seal enforces
+the limits set on the tenant; it reads no `default_quotas`.
+
 ## Encryption at rest
 
 | Data | Encryption |

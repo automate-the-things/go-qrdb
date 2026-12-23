@@ -1714,7 +1714,10 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// before provisioning a tenant-scoped database. System-tenant creates
 	// short-circuit ahead of both checks.
 	if n.Tenant != nil {
-		dbOpts := buildDatabaseQuotaOpts(n.Tenant, log)
+		dbOpts, err := buildDatabaseQuotaOpts(n.Tenant, infra.SealBarrier != nil, log)
+		if err != nil {
+			return nil, err
+		}
 		if len(dbOpts) > 0 {
 			// Rebuild with both the quota/entitlement options and the placement
 			// options so neither set is dropped when the tenant service exists.
@@ -1980,48 +1983,53 @@ func buildPolicyService(resolver tenant.StoreResolver) (service.PolicyServicer, 
 // buildDatabaseQuotaOpts derives the DatabaseService options that wire the
 // tenant service's quota and entitlement enforcement. Returns nil when the
 // tenant service is not a QuotaProvider (no enforcement possible).
-func buildDatabaseQuotaOpts(tenantSvc tenant.TenantServicer, log *slog.Logger) []service.DatabaseServiceOption {
+//
+// entitlements also holds creates to the tenant's plan. A node without a seal
+// passes false: it enforces the numeric limits only.
+func buildDatabaseQuotaOpts(tenantSvc tenant.TenantServicer, entitlements bool, log *slog.Logger) ([]service.DatabaseServiceOption, error) {
 	provider, ok := tenantSvc.(quota.QuotaProvider)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	quotaSvc, err := quota.NewService(provider, log)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	// Current-usage counters read the persisted per-tenant usage record.
-	quotaSvc.RegisterCounter(quota.ResourceDatabases, func(ctx context.Context, tenantID string) (int64, error) {
-		return tenantSvc.GetQuotaUsage(ctx, tenantID, quota.ResourceDatabases)
-	})
-	quotaSvc.RegisterCounter(quota.ResourceRaftGroups, func(ctx context.Context, tenantID string) (int64, error) {
-		return tenantSvc.GetQuotaUsage(ctx, tenantID, quota.ResourceRaftGroups)
-	})
-	quotaSvc.RegisterCounter(quota.ResourceTotalReplicas, func(ctx context.Context, tenantID string) (int64, error) {
-		return tenantSvc.GetQuotaUsage(ctx, tenantID, quota.ResourceTotalReplicas)
-	})
-	quotaSvc.RegisterCounter(quota.ResourceSQLiteDatabases, func(ctx context.Context, tenantID string) (int64, error) {
-		return tenantSvc.GetQuotaUsage(ctx, tenantID, quota.ResourceSQLiteDatabases)
-	})
+	for _, resource := range []quota.Resource{
+		quota.ResourceDatabases,
+		quota.ResourceRaftGroups,
+		quota.ResourceTotalReplicas,
+		quota.ResourceDedicatedWALGroups,
+		quota.ResourceSQLiteDatabases,
+	} {
+		quotaSvc.RegisterCounter(resource, func(ctx context.Context, tenantID string) (int64, error) {
+			return tenantSvc.GetQuotaUsage(ctx, tenantID, resource)
+		})
+	}
 	// ResourceReplicasPerGroup is a per-group cap evaluated against a zero
 	// current usage; the counter always reports zero so a CheckN reduces to
 	// "requested replicas <= MaxReplicasPerGroup".
 	quotaSvc.RegisterCounter(quota.ResourceReplicasPerGroup, func(ctx context.Context, tenantID string) (int64, error) {
 		return 0, nil
 	})
+	if err := quotaSvc.RequireCounters(service.DatabaseQuotaResources()...); err != nil {
+		return nil, err
+	}
 	opts := []service.DatabaseServiceOption{service.WithQuotaChecker(quotaSvc)}
-	if ec, ok := tenantSvc.(quota.EntitlementChecker); ok {
+	if ec, ok := tenantSvc.(quota.EntitlementChecker); ok && entitlements {
 		opts = append(opts, service.WithEntitlementChecker(ec))
 	}
 	// Route IsolationVolume database storage under the tenant's DataRoot.
 	if lookup, ok := tenantSvc.(service.TenantInfoLookup); ok {
 		opts = append(opts, service.WithTenantInfoLookup(lookup))
 	}
-	// Record per-database raft-group usage so MaxRaftGroups is enforced for each
-	// dedicated-raft (IsolationRaft) database.
+	// Record per-database usage, so the database, raft-group, replica and
+	// dedicated-WAL limits hold.
 	if rec, ok := tenantSvc.(service.QuotaUsageRecorder); ok {
 		opts = append(opts, service.WithQuotaUsageRecorder(rec))
 	}
-	return opts
+	return opts, nil
 }
 
 // credentialServiceOptions binds the barrier registry, when the node has one,

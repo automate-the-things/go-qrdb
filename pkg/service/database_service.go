@@ -397,6 +397,69 @@ type QuotaUsageRecorder interface {
 	DecrementQuotaUsage(ctx context.Context, tenantID string, resource quota.Resource, delta int64) (*tenant.TenantInfo, error)
 }
 
+// quotaUsageCounter counts the objects a tenant already holds into its usage
+// record (tenant.TenantService.CountQuotaUsage).
+type quotaUsageCounter interface {
+	CountQuotaUsage(ctx context.Context, tenantID string, resource quota.Resource, count func(context.Context) (int64, error)) error
+}
+
+// DatabaseQuotaResources returns every resource DatabaseService passes to its
+// quota checker. The composer requires a registered counter for each.
+func DatabaseQuotaResources() []quota.Resource {
+	return []quota.Resource{
+		quota.ResourceDatabases,
+		quota.ResourceDedicatedWALGroups,
+		quota.ResourceRaftGroups,
+		quota.ResourceReplicasPerGroup,
+		quota.ResourceTotalReplicas,
+	}
+}
+
+// countDatabases counts tenantID's databases in the replicated catalog into
+// its usage record, so one created before it was metered holds its slots. raft
+// also counts the raft groups and dedicated WALs. Replicas are not counted:
+// the catalog's figure is a display cache a scale may leave stale.
+func (s *DatabaseService) countDatabases(ctx context.Context, tenantID string, raft bool) error {
+	counter, ok := s.quotaUsage.(quotaUsageCounter)
+	if !ok {
+		return nil
+	}
+	count := func(resource quota.Resource, holds func(database.DatabaseMeta) bool) error {
+		return counter.CountQuotaUsage(ctx, tenantID, resource, func(ctx context.Context) (int64, error) {
+			metas, err := s.manager.TenantRecords(ctx, tenantID)
+			var n int64
+			for _, meta := range metas {
+				if holds(meta) {
+					n++
+				}
+			}
+			return n, err
+		})
+	}
+	if err := count(quota.ResourceDatabases, func(database.DatabaseMeta) bool { return true }); err != nil || !raft {
+		return err
+	}
+	if err := count(quota.ResourceRaftGroups, func(m database.DatabaseMeta) bool {
+		return m.Backend == database.BackendRaft
+	}); err != nil {
+		return err
+	}
+	return count(quota.ResourceDedicatedWALGroups, func(m database.DatabaseMeta) bool {
+		return m.Backend == database.BackendRaft && m.DedicatedWAL
+	})
+}
+
+// reserveQuota takes n units of resource from tenantID's quota. The limit is
+// checked in the swap of the tenant record; a refusal there is reported as
+// the *quota.ExceededError the check ahead of it returns.
+func (s *DatabaseService) reserveQuota(ctx context.Context, tenantID string, resource quota.Resource, n int64) error {
+	_, err := s.quotaUsage.IncrementQuotaUsage(ctx, tenantID, resource, n)
+	if exceeded, ok := errors.AsType[*tenant.QuotaExceededError](err); ok {
+		return &quota.ExceededError{TenantID: tenantID, Resource: resource, Current: exceeded.Current, Limit: exceeded.Limit}
+	}
+	return err
+}
+
 // KeyDistributor ships an owner-sealed tenant barrier blob to follower
 // replicas after a dedicated-raft (IsolationRaft) database is placed. A
 // platform-custody tenant's barrier is never distributed: each node
@@ -2015,6 +2078,12 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		}
 	}
 
+	if s.quotaUsage != nil {
+		if err := s.countDatabases(ctx, tenantID, cfg.Backend == database.BackendRaft); err != nil {
+			return nil, err
+		}
+	}
+
 	// 4d Option C: a per-tenant-KEY WAL opt-in is honored only for a
 	// dedicated-raft database (the tenant's own barrier encrypts the dedicated
 	// WAL). Gate the opt-in on both the dedicated_wal entitlement and the
@@ -2065,9 +2134,10 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		}
 	}
 
-	// Reserve the raft-group and total-replica usage before creating so both
-	// quotas are enforced per dedicated-raft database (the Checks above read
-	// these counters). Roll back every reservation if a later step fails.
+	// Reserve the database, and for a dedicated-raft one its raft group,
+	// replicas and dedicated WAL, before creating (the Checks above read these
+	// counters). Roll back every reservation if a later step fails.
+	databaseReserved := false
 	raftReserved := false
 	replicasReserved := int64(0)
 	dedicatedWALReserved := false
@@ -2080,6 +2150,9 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 	releaseReservations := func() {
 		rbCtx, cancel := database.DropRollbackContext(ctx)
 		defer cancel()
+		if databaseReserved {
+			_, _ = s.quotaUsage.DecrementQuotaUsage(rbCtx, tenantID, quota.ResourceDatabases, 1)
+		}
 		if raftReserved {
 			_, _ = s.quotaUsage.DecrementQuotaUsage(rbCtx, tenantID, quota.ResourceRaftGroups, 1)
 		}
@@ -2091,19 +2164,26 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		}
 	}
 
+	if s.quotaUsage != nil {
+		if err := s.reserveQuota(ctx, tenantID, quota.ResourceDatabases, 1); err != nil {
+			return nil, err
+		}
+		databaseReserved = true
+	}
 	if cfg.Backend == database.BackendRaft && s.quotaUsage != nil {
-		if _, err := s.quotaUsage.IncrementQuotaUsage(ctx, tenantID, quota.ResourceRaftGroups, 1); err != nil {
+		if err := s.reserveQuota(ctx, tenantID, quota.ResourceRaftGroups, 1); err != nil {
+			releaseReservations()
 			return nil, err
 		}
 		raftReserved = true
 		replicas := int64(cfg.Replicas)
-		if _, err := s.quotaUsage.IncrementQuotaUsage(ctx, tenantID, quota.ResourceTotalReplicas, replicas); err != nil {
+		if err := s.reserveQuota(ctx, tenantID, quota.ResourceTotalReplicas, replicas); err != nil {
 			releaseReservations()
 			return nil, err
 		}
 		replicasReserved = replicas
 		if cfg.DedicatedWAL {
-			if _, err := s.quotaUsage.IncrementQuotaUsage(ctx, tenantID, quota.ResourceDedicatedWALGroups, 1); err != nil {
+			if err := s.reserveQuota(ctx, tenantID, quota.ResourceDedicatedWALGroups, 1); err != nil {
 				releaseReservations()
 				return nil, err
 			}
@@ -2497,6 +2577,16 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 		return err
 	}
 
+	// A create counting at the same moment must see this drop move the
+	// counter, which one still at zero cannot do. The drop does not depend on
+	// it: a count missed here is taken by the next create.
+	if s.quotaUsage != nil {
+		if cerr := s.countDatabases(ctx, tenantID, wasRaft); cerr != nil {
+			s.logger.Warn("tenant databases not counted before a drop",
+				slog.String("tenant", tenantID), slog.String("database", name), slog.Any("error", cerr))
+		}
+	}
+
 	if err := s.manager.DropForTenant(ctx, name); err != nil {
 		if dropRolledBack(err) {
 			s.forgetDropRelease(tenantID, name)
@@ -2530,6 +2620,9 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 		return err
 	}
 
+	if s.quotaUsage != nil {
+		_, _ = s.quotaUsage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceDatabases, 1)
+	}
 	if wasRaft && s.quotaUsage != nil {
 		_, _ = s.quotaUsage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceRaftGroups, 1)
 		if replicaCount > 0 {
