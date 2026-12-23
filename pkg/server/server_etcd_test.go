@@ -233,15 +233,20 @@ func TestStopEtcd_Active(t *testing.T) {
 // disabling stops it, so no listener holding this fixture's certificate
 // answers on its address any more.
 func TestApplyEtcdConfig_EnableReplaceDisable(t *testing.T) {
-	f := newEtcdScopeFixture(t, true)
+	// UpdateEtcd refuses to enable etcd on the fixture's memory database.
+	mgr := newEtcdPathManager(t)
+	if _, err := mgr.CreateForTenant(etcdPathCtx(), raftDB(nil)); err != nil {
+		t.Fatalf("CreateForTenant: %v", err)
+	}
+	f := newEtcdScopeFixture(t, true, WithDatabaseManager(mgr))
 	t.Cleanup(func() { f.srv.StopEtcd("acme", "app") })
 	// apply records cfg on the database and its catalog record, as the
 	// manager does before it notifies, and notifies: applyEtcdConfig applies
 	// the setting the database holds. The fixture's server is not started,
 	// so no observer is registered and the update notifies nothing itself.
 	apply := func(cfg *database.EtcdConfig) error {
-		if err := f.mgr.UpdateProtocol("app", database.ProtocolConfig{Etcd: cfg}); err != nil {
-			t.Fatalf("UpdateProtocol: %v", err)
+		if err := mgr.UpdateEtcdForTenant(etcdPathCtx(), "app", cfg); err != nil {
+			t.Fatalf("UpdateEtcdForTenant: %v", err)
 		}
 		return f.srv.applyEtcdConfig("acme", "app", cfg)
 	}
