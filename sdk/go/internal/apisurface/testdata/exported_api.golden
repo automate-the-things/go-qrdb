@@ -6739,6 +6739,42 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.WithStorageFactory	func(f github.com/j
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithTenantIsolation	func() github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithVolumeKeyProvider	func(p github.com/jeremyhahn/go-qrdb/pkg/volume.KeyProvider) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithVolumeProvider	func(p github.com/jeremyhahn/go-qrdb/pkg/volume.Provider) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.APIVersion	const untyped string = "plugin.v1"
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.APIVersionError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.APIVersionError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.APIVersionError.Got	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.FieldError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.FieldError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.FieldError.Field	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.FieldError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.FileName	const untyped string = "plugin.yaml"
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Kind	type string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.KindInProcess	const github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Kind = "in-process"
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.KindSandboxed	const github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Kind = "sandboxed"
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Manifest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Manifest.APIVersion	field string `json:"apiVersion"`
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Manifest.BuildTags	field []string `json:"buildTags,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Manifest.Contract	field string `json:"contract"`
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Manifest.ID	field string `json:"id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Manifest.Kinds	field []github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Kind `json:"kinds"`
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Manifest.Permissions	field []string `json:"permissions,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Manifest.Requires	field []github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Requirement `json:"requires,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Manifest.Services	field []github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Service `json:"services,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Manifest.Validate	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Manifest.Version	field string `json:"version"`
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Parse	func(data []byte) (*github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Manifest, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.ParseRange	func(s string) (#rv1 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Range, #rv2 error)
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Range	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Range.Contains	method (T)(version string) bool
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Requirement	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Requirement.ExtensionPoint	field string `json:"extensionPoint,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Requirement.Optional	field bool `json:"optional,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Requirement.Plugin	field string `json:"plugin,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Requirement.Version	field string `json:"version"`
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Schema	func() []byte
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Service	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Service.DescriptorSet	field string `json:"descriptorSet"`
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest.Service.Name	field string `json:"name"`
 github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.E_Permission	var *google.golang.org/protobuf/runtime/protoimpl.ExtensionInfo
 github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.File_qrdb_v1_permission_proto	var google.golang.org/protobuf/reflect/protoreflect.FileDescriptor
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ConfigProcessor	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ConfigProcessor
