@@ -1,6 +1,6 @@
 # Certificate Authority — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb ca` — post-init Certificate Authority operations. It is
@@ -96,7 +96,8 @@ serial with `qrdb ca revoke --serial`. It is listed by `qrdb ca list` like any
 certificate your CA issued.
 
 Refused with an invalid-argument error: a principal named for a built-in
-role (`so`, `admin`, `operator`, `user`, `auditor`), a permission the server does not know, a repeated
+role (`so`, `admin`, `operator`, `user`, `auditor`, `tenant-agent`), a
+permission the server does not know, a repeated
 permission, more than 64 permissions, or a `--ttl` over `24h`. Refused with a
 permission error: a caller in the `system` tenant, and a caller that is itself
 authenticated by a delegation.

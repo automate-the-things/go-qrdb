@@ -1,6 +1,6 @@
 # Document Collections — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -423,6 +423,9 @@ and `__collection:{collection}` its data already has, with no migration. All of 
 | Creating a collection that exists | `service.CollectionAlreadyExistsError` | yes |
 | A document field named `id`, or an object-valued `fields` as a document's only field | `service.CollectionReservedFieldError` — 400 / `INVALID_ARGUMENT`; nothing is stored. The stored layout keeps a document's identity under `id` and reads a lone `fields` object as the `{"id", "fields"}` wrapper layout, so either would be stored as something other than what was sent | **yes** |
 | Creating a collection whose name contains `#` | `service.CollectionInvalidNameError` — 400 / `INVALID_ARGUMENT`; nothing is stored. An existing collection with such a name keeps working | **yes** |
+| Empty collection name, empty database name, or an empty document | `service.CollectionEmptyNameError`, `CollectionEmptyDatabaseError`, `CollectionEmptyDocumentError` — 400 / `INVALID_ARGUMENT`; nothing is stored | **yes** |
+| A storage codec the service does not accept | `service.CollectionInvalidCodecError` — 400 / `INVALID_ARGUMENT`; nothing is stored | **yes** |
+| A document ID that is not a valid `uint64` | `service.CollectionInvalidDocumentIDError` — 400 / `INVALID_ARGUMENT` | **yes** |
 | Operating on an unknown collection | not-found | **yes** — never auto-created |
 | `id_strategy: field_hash` without `field_hash` | invalid-argument | **yes** |
 | Unknown `id_strategy` value | invalid-argument | **yes** |
@@ -658,8 +661,10 @@ is passed to no reclamation.
 
 - Collection create and drop, and document insert/update/delete, are audited
   through [../audit/](../audit/).
-- `CollectionInfo.DocumentCount` is the cheap health signal for "did my import
-  land"; it is served from metadata rather than by counting.
+- `CollectionInfo.DocumentCount` is the number of documents the service counts
+  under the collection's incarnation prefix when `GetCollectionInfo` or
+  `ListCollections` runs. It is not stored on the metadata record, so each call
+  costs a key listing.
 
 ## Integration testing
 

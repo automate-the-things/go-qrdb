@@ -242,6 +242,12 @@ sweep becoming an enumeration of the internal keyspace.
   and both (ambiguous) are refused.
 - **`kv restore` and as-of reads require `raft.sm_type: mvcc`.** The default
   `pebble` state machine keeps no revision history and refuses them.
+- **`qrdb kv range <start>` with no end key returns only the keys that begin
+  with `<start>`.** The CLI computes the end as `prefixEnd(start)`, so the
+  range is half-open: `[start, prefixEnd(start))`. With an end key,
+  `qrdb kv range <start> <end>` returns `[start, end)`. Flags: `--limit`,
+  `--revision`, `--count-only`, `--keys-only`, `--sort-order`, `--sort-by`,
+  `--consistency`.
 - **An absent key and a key holding an empty value are different answers on
   every `raft.sm_type`.** `Get` returns not-found for the first and a
   zero-length value for the second; `Exists` is false and true respectively.
@@ -254,7 +260,7 @@ sweep becoming an enumeration of the internal keyspace.
   linearizable read, and every engine maps its backend's own not-found to an
   absent key. `TestDeleteThenGetIsTypedNotFound` in `sdk/go/conformance`
   holds it over 50 rounds per cell, for short keys and for keys long enough
-  that objstore stores them under a hashed name (#1163).
+  that objstore stores them under a hashed name.
 - **A refusal never costs the shard its reads.** Raft treats any non-nil error
   out of `Update` as a fatal apply failure: `lastApplied` stops advancing, and
   every subsequent linearizable read on that shard — on any engine sharing it,
@@ -492,7 +498,8 @@ and a release with no guarded edit between them leaves the transition in the
 middle decided nowhere.
 
 - **They are not scoped to `mvcc`/`pebble`.** They are native opcodes
-  (`kv.OpPutIfAbsent`, `protocol.OpCompareAndDelete` 66,
+  (`OpPutIfAbsent` from the go-quicraft `sm/kv` package,
+  `protocol.OpCompareAndDelete` 66,
   `protocol.OpCompareAndSwap` 67) dispatched against the state machine's own
   store, so they need no MVCC store behind them.
 
@@ -751,7 +758,7 @@ if err := kv.Put(ctx, key, value); err != nil {
 ```
 
 - **The sentinel is `sdk.ErrStorageClosed`.** Every producer unwraps to it —
-  the storage engine's `StorageClosedError`, the local backend's closed
+  the storage engine's `storage.ClosedError`, the local backend's closed
   refusal, and each of them wrapped in an operation, batch or snapshot error.
   One `errors.Is` covers all of them; `sdk.IsStorageClosed` is the same test
   spelled as a predicate. **Never match the error's text.**
@@ -1002,8 +1009,7 @@ not by how often leadership moves.
   [../etcd-compatibility/](../etcd-compatibility/) is a translation.
 - **Compatibility**: the reserved-prefix set is additive. Adding a prefix
   narrows the user keyspace, so a new one is a breaking change for any consumer
-  already writing under it and must be treated as such under
-  `conventions/release-versioning.md`.
+  already writing under it and must be treated as such.
 
 ## Test strategy
 
@@ -1014,8 +1020,9 @@ not by how often leadership moves.
 - **Integration, cluster stage**: `make integration-test-cluster` — the 3-node
   Raft suites (`isolation_raft_cluster_test.go`, `cluster_test.go`,
   `drain_test.go`, `backup_restore_test.go` and siblings). CI runs those
-  suites in the `integration-features` job (`.github/workflows/ci.yml`), one leg per feature (`make integration-test-<feature>`), required by
-  `ci-gate`.
+  suites in the `integration-cluster` job (`.github/workflows/ci.yml`). The
+  `integration-features` job runs one leg per feature
+  (`make integration-test-<feature>`).
 - **Feature integration target**: `make integration-test-key-value` runs only
   this feature's self-spawned `qrdbd` suites (no Docker) — the `kv_*`,
   `batch_*` CLI tests plus `kv_test.go`'s cluster-correctness suite, selected
