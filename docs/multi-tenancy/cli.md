@@ -1,6 +1,6 @@
 # Multi-Tenancy — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb tenant` — create, delete and list tenants, manage their
@@ -22,7 +22,7 @@ Creates a tenant **together with its first admin**, or not at all.
 |---|---|---|---|
 | `--id` | string | — | required; tenant ID, must be unique and a SPIFFE trust domain (lowercase letters, digits, `.`, `-`, `_`) other than `auth.cluster_trust_domain` |
 | `--name` | string | — | required; human-readable name |
-| `--isolation-type` | string | `prefix` | `prefix \| barrier \| volume \| raft` |
+| `--isolation-type` | string | — (`prefix`) | `prefix \| barrier \| volume \| raft` |
 | `--pool` | string | the tenant's default pool | for a `volume`/`raft` tenant, place it on this named volume pool instead of its default; the tenant must be entitled to the pool |
 | `--barrier-auto-unseal` | bool | false | for a dedicated-isolation tenant, use **system-managed** auto-unseal instead of the secure self-managed default — **entitlement-gated** |
 | `--admin-username` | string | — | required; the tenant's first admin |
@@ -104,8 +104,11 @@ key or the PIN.
 an `--admin-cert`'s chain and identity (its CN must be `--admin-username` and
 it must name the new tenant) are all checked before anything is written, so a
 refused credential leaves no tenant behind and the id stays usable. A failure
-after that point undoes what was written — but undoing a tenant deletes it,
-and a deleted id is retired (below), so that id cannot be used again.
+after that point undoes what was written. The id can be created again once
+every node has cleaned up what the undone create left; until then the create
+is refused as unavailable, with a retry delay
+(`was undone and awaits cleanup by ...`). On a cluster where some node's
+release predates the `tenant-undo` feature, the undo retires the id instead.
 
 **When the admin's account exists.** For a `prefix` tenant the account is
 created at once, with the tenant's Admin role and the certificate bound. A
@@ -216,7 +219,8 @@ system-tenant permission.
 | `--clear-metadata` | bool | removes every metadata entry; not with `--metadata` |
 | `--status` | string | **`active \| suspended \| disabled`**; needs `tenants:set_status` (system-tenant Admin only) |
 
-A flag that is not given leaves its field unchanged. `--metadata` splits each
+A flag that is not given leaves its field unchanged. `--metadata` and
+`--clear-metadata` are mutually exclusive. `--metadata` splits each
 entry at the first `=`, so a value may contain `=`; an entry with no `=` or an
 empty key is refused before anything is sent. The server's limits: a
 description of at most 1024 bytes of UTF-8; at most 64 metadata entries; keys
@@ -287,11 +291,16 @@ certificate must be a `system`-tenant identity. So does `tenant create`
 Which tiers and features the tenant's **plan** permits. Checked **before**
 quotas.
 
+The flags are the **whole** plan: the call replaces the tenant's entitlements,
+and a flag that is not given is sent as empty or `false`. The API alone sets
+`allow_dedicated_wal`; this command clears it.
+
 | Flag | Type | Meaning |
 |---|---|---|
 | `--isolation-modes` | strings | permitted isolation modes, e.g. `prefix,volume,raft` |
 | `--allow-dedicated-raft` | bool | permit dedicated Raft-backed databases |
 | `--allow-volume-storage` | bool | permit databases on a dedicated volume |
+| `--allow-sqlite-vfs` | bool | permit creating SQLite databases in the sqlite-vfs page store |
 | `--allow-system-managed-barrier` | bool | permit opting into system-managed auto-unseal |
 | `--allowed-volume-pools` | strings | named volume pools the tenant may be placed on; the first is its default; **empty = no pool, fail-closed** |
 | `--allowed-barrier-modes` | strings | sealing strategies the tenant may select, e.g. `none,passphrase,shamir` or an xkms hardware id; **empty = software defaults, hardware fail-closed** |
@@ -309,7 +318,9 @@ implicitly.
 ### `qrdb tenant update-quotas <id>`
 
 How much of each resource the tenant may hold. **`-1` means unlimited; `0` means
-use the system default.**
+use the system default.** Every flag is an int64 with default `0`, and the call
+replaces the tenant's whole quota set: a flag that is not given is sent as `0`.
+The API alone sets `max_dedicated_wal_groups`; this command resets it to `0`.
 
 | Flag | Caps |
 |---|---|
@@ -320,6 +331,7 @@ use the system default.**
 | `--max-storage-bytes` | total on-disk bytes |
 | `--max-database-size-bytes` | on-disk size of any single database |
 | `--max-collections`, `--max-keys`, `--max-users`, `--max-roles`, `--max-certificates`, `--max-backups`, `--max-vector-dims`, `--max-ts-metrics` | the remaining caps |
+| `--max-sqlite-databases` | SQLite databases in the sqlite-vfs page store (`0` or `-1` = unlimited) |
 | `--system-barrier-quota` | bytes an isolated tenant may consume via the **shared system barrier** (`0` = option unavailable, `-1` = unlimited) |
 
 ```bash
@@ -331,7 +343,7 @@ qrdb tenant update-quotas acme --max-databases 20 \
 
 Applies only to tenants with a **dedicated** isolation type
 (`barrier`/`volume`/`raft`). A tenant on the shared system barrier has no
-barrier of its own.
+barrier of its own. `--id` is required on every verb below.
 
 ### `qrdb tenant barrier-init`
 
@@ -391,6 +403,47 @@ qrdb tenant barrier-init --id secure-co --strategy shamir --threshold 2 --shares
      --officers alice=alice.csr --custodians bob=bob.csr
 ```
 
+### `qrdb tenant barrier-init-begin` / `barrier-init-complete`
+
+Initializes the barrier when the first admin's key cannot sign over the
+connection: it is in an HSM, on a smart card or on another host. `begin` names
+the public key and prints the init statement and a single-use reference;
+`complete` returns a detached signature over that statement.
+
+`barrier-init-begin`:
+
+| Flag | Type | Meaning |
+|---|---|---|
+| `--id` | string | required; tenant ID |
+| `--public-key` | string | required; file with the signing key's PEM `PUBLIC KEY` or `CERTIFICATE` |
+| `--strategy`, `--threshold`, `--shares`, `--officers`, `--custodians`, `--policy` | | as for `barrier-init` |
+| `--key-ref` | string | opaque reference to the key a hardware strategy opens with |
+| `--statement-out` | string | write the raw statement to this file, for the signing tool |
+
+`barrier-init-complete`:
+
+| Flag | Type | Meaning |
+|---|---|---|
+| `--id` | string | required; tenant ID |
+| `--reference-hex` | string | required; the reference `barrier-init-begin` printed |
+| `--sig-file` | string | required; file with the detached signature |
+| `--passphrase` | string | the passphrase, for the passphrase strategy |
+
+```bash
+qrdb tenant barrier-init-begin --id secure-co --public-key alice.pub \
+     --strategy none --statement-out init.stmt
+openssl dgst -sha256 -sign alice.key -out init.sig init.stmt
+qrdb tenant barrier-init-complete --id secure-co \
+     --reference-hex "$REFERENCE" --sig-file init.sig
+```
+
+The signature is ECDSA or RSA PKCS #1 v1.5 over the statement's SHA-256
+digest, or pure Ed25519 over the statement. Send both calls to the same node.
+A reference lapses after `tenant.signed_init_ttl` (default and maximum `5m`)
+and is spent by any `complete`, whatever the outcome. A `passphrase` barrier is
+begun and completed on each serving node; under any other strategy one node is
+enough. Errors: [api.md](api.md#signed-barrier-init-a-first-admins-key-that-signs-elsewhere).
+
 ### `qrdb tenant barrier-status` / `barrier-seal`
 
 | Flag | Type |
@@ -424,6 +477,37 @@ qrdb tenant barrier-quorum submit --tenant-id secure-co --op unseal \
 ```
 
 Applies only to dedicated-isolation tenants.
+
+## Placement policy
+
+`qrdb tenant placement` manages the signed policy that says which nodes may
+hold the tenant's replicas. It is signed by the tenant's own key; the cluster
+verifies it and cannot write one.
+
+| Verb | Flag | Meaning |
+|---|---|---|
+| `prepare` | `--policy-file` | required; the policy to sign |
+| | `--public-key` | required; the signing key's public half, PEM |
+| | `--policy-out`, `--message-out` | write the prepared policy, and the exact bytes to sign |
+| `set <tenant-id>` | `--policy-file` | required; the policy to set |
+| | `--key` | sign with this private key |
+| | `--sig-file` | attach this detached signature; not with `--key` |
+| `get <tenant-id>` | | print the policy in force |
+
+With neither `--key` nor `--sig-file`, `set` sends the file as already signed.
+It is refused unless the tenant's signer signed it, its epoch is above the
+current one and the cluster has nodes that satisfy it. `set` needs
+`tenants:update`, `get` needs `tenants:read`.
+
+```bash
+qrdb tenant placement set acme --policy-file policy.json --key alice.key
+qrdb tenant placement get acme
+```
+
+## Self-service registration
+
+`qrdb tenant registration set|get <tenant-id>` is documented in
+[../identity-rbac/cli.md](../identity-rbac/cli.md).
 
 ## Using a tenant
 

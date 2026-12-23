@@ -1,7 +1,7 @@
 # Replica Forwarding — Architecture
 
-> **Status: SHIPPED — REST, gRPC, Unix socket, QUIC, MCP and embedded.** ·
-> Scope: go-qrdb · Last verified: 2026-10-06
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## The problem
 
@@ -14,6 +14,11 @@ Without forwarding, such a node refuses with `*placement.NotAReplicaError`
 (`UNAVAILABLE`, 503), which carries the replica set, and the client must
 redial a replica itself.
 
+A database without a Raft group of its own is held by one node of a cluster:
+the owner its catalog record names (`DatabaseMeta.OwnerNode`), a **local
+binding**. Any other node refuses it with the same error, `ShardID` 0 and the
+owner as its only replica (`NotAReplicaError.LocalBinding`).
+
 Every client then has to know the replica set and redial. Most clients
 connect to one address and never learn the cluster's shape.
 
@@ -22,7 +27,10 @@ connect to one address and never learn the cluster's shape.
 **A node that holds no replica forwards the request to a replica of the
 database, on the original caller's behalf, and returns that replica's
 answer.** The caller sees one request and one answer. When no replica serves
-it, the caller gets the typed `NotAReplicaError`.
+it, the caller gets the typed `NotAReplicaError`. A local binding has one
+place to go, its owner: when the owner does not serve the request, the caller
+of a network transport gets `*database.BindingOwnerUnavailableError`, which
+names it.
 
 ```
 client ──► node C (no replica of acme/orders)
@@ -78,9 +86,9 @@ endpoints. A hit skips the member lookup. (The refusal that starts a forward
 has already read the placement.) The cache never decides correctness, only
 where to try first:
 
-- **On a forward's outcome.** A `NotLeader` naming a new leader updates the
-  entry to that leader. A transport error, a `NotAReplica` from the target, or
-  a `NotLeader` that names no leader evicts it.
+- **On a forward's outcome.** A target that serves is cached. Any other
+  outcome -- `NotLeader`, `NotAReplica`, unreachable, a failure after the
+  send -- evicts the entry, and the retry that serves is cached in its place.
 - **On a placement change.** Every node watches the placement table -- create,
   drop, move, rebalance, replica add and remove -- and drops the database's
   entry when its placement changes. No node keeps forwarding to a replica a
@@ -93,16 +101,20 @@ where to try first:
 On a miss, or after an eviction, the target is resolved again: placement, then
 member records, then the one bounded retry. The cache is per node and in
 memory. It holds no data and no identity, only addresses, and it is read
-lock-free (a copy-on-write map behind an atomic pointer).
+lock-free (a copy-on-write map behind an atomic pointer). A local binding has
+no shard to key an entry by and is never cached.
 
 **Identity** travels as the signed on-behalf assertion
 (`pkg/auth/forward.CallerAssertion`). The forwarding node has already
 authenticated and authorized the caller at ingress. It signs an assertion
-carrying the caller's identity (subject and tenant, never roles), bound to the
-exact request and time-boxed. The target verifies the signature against the
+carrying the caller's identity -- subject and tenant, with the holder profile
+or the tenant-issued delegation certificate of a caller that has one, never
+roles -- and the forwarding node's release and forwarding wire version, bound
+to the exact request and time-boxed. The target verifies the signature against the
 forwarding node's mTLS certificate, checks that certificate is a cluster node
 certificate, re-resolves the caller's roles from its own data, and authorizes
-the request as the caller. REST's write forwarding to the system leader
+the request as the caller. It refuses a forward whose wire version it does not
+speak, or whose release is not adjacent to its own. REST's write forwarding to the system leader
 uses the same assertion. Every network transport carries it; a non-HTTP
 request is bound by protocol, method name and payload digest instead of HTTP
 method, path and body digest. A request with no authenticated
@@ -117,7 +129,10 @@ exactly as its QUIC listener authenticates the certificate a client presents
 identity derived by the node's one authentication chain (the mTLS
 authenticator, or an authenticator a composer added, such as an attested-host
 authenticator). That identity is what the assertion carries and what the
-target authorizes. A node with no caller configured forwards nothing: the
+target authorizes. A call whose context carries a tenant-issued delegation
+(`Node.DelegatedContext`) is forwarded as the delegated caller instead: the
+assertion carries the certificate and the target verifies it again. A tenant
+service ceremony is never forwarded. A node with no caller configured forwards nothing: the
 call is refused with `NotAReplicaError`, never made as the node.
 
 **Hop limit 1.** A forwarded request is never forwarded again. A target that
@@ -171,6 +186,7 @@ HTTP/3 connection to this node, so it is served where it lands.
 2. The handler resolves the database's services. `RaftBackendFactory.Services`
    returns `*placement.NotAReplicaError`, which carries the replica set and
    the placement's `LeaderReplicaID`.
+   For a local binding held elsewhere the refusal names the owner.
 3. The transport's forwarding layer recognizes the refusal -- by its type, or
    by the structured reason its own error mapping attached -- and signs the
    assertion. `replicaforward.Locator.Forward` drives the forward: the cached
@@ -181,19 +197,19 @@ HTTP/3 connection to this node, so it is served where it lands.
 5. A served answer is relayed verbatim -- status, body, metadata -- with the
    replica that served it. `NotLeader` or `NotAReplica` spends the one retry;
    unreachable moves to the next replica. When no target serves, the caller
-   gets the original `NotAReplicaError`.
+   gets the original `NotAReplicaError`, or `BindingOwnerUnavailableError` for
+   a local binding.
 
 ## Trust boundaries
 
 - **The forwarding node reads the request.** It terminates the caller's TLS,
   authenticates and authorizes the caller, and re-sends the request body over
-  node mTLS, so the request and its answer are in plaintext on that node. For
-  an isolated tenant the forwarding node is therefore inside the tenant's
-  serving set only: a node outside it relays the still-encrypted connection
-  unterminated (layer-4 passthrough,
-  [../multi-tenancy/architecture.md](../multi-tenancy/architecture.md)) and
-  never forwards on behalf (SPEC rows strict-tenant-isolation and
-  serving-set-placement).
+  node mTLS, so the request and its answer are in plaintext on that node. This
+  holds for every tenant, an isolated one included: any node that is not a
+  replica terminates the connection and forwards. Layer-4 passthrough, which
+  would keep a node outside a tenant's serving set from reading its requests,
+  is planned, not shipped (SPEC row tenant-l4-passthrough,
+  [../multi-tenancy/architecture.md](../multi-tenancy/architecture.md)).
 - **Only a cluster node may assert on a caller's behalf.** The assertion is
   honored only when the mTLS peer presents a node-scoped SPIFFE certificate
   issued by the cluster CA: every transport's on-behalf path passes one gate
@@ -214,8 +230,8 @@ HTTP/3 connection to this node, so it is served where it lands.
   assertion replays only the identical request within that window.
 - **A forwarded request is marked.** The assertion's presence is the hop
   marker: a target never replica-forwards a request that arrived with one.
-  REST's write forwarding to the system leader keeps its own bounded hop
-  counter.
+  REST's leader forwarding counts hops in `X-Quicraft-Forward-Hops` and
+  answers 508 past three.
 - **Tenant scope holds.** The forwarding node resolves the placement
   only for the tenant the caller is authorized for. A caller cannot use
   forwarding to learn another tenant's replica set.
@@ -235,7 +251,7 @@ HTTP/3 connection to this node, so it is served where it lands.
 | Target resolution (placement → member → endpoint), the leader cache, its invalidation, the structured refusal, metrics | `pkg/replicaforward` |
 | Assertion signing and verification, request bindings, the node signing identity | `pkg/auth/forward` |
 | On-behalf verification per transport | `pkg/auth/middleware`: REST and MCP (`AuthenticateHTTP`), gRPC and Unix (the unary interceptor), QUIC (`AuthenticateQUICOnBehalf`) |
-| Forwarding layers | `pkg/api/rest`, `pkg/api/grpc` (also the Unix socket's), `pkg/api/quic` (its `FrameForwarder` also serves the embedded client), `pkg/api/mcp`; `sdk/go/transport/embedded` (the forwarding scope, its methods generated from the SDK client interfaces by `internal/scopegen`) |
+| Forwarding layers | `pkg/api/rest`, `pkg/api/grpc` (also the Unix socket's), `pkg/api/quic` (its `FrameForwarder` also serves the embedded client), `pkg/api/mcp`; `sdk/go/transport/embedded` (the forwarding scope, its methods generated from the SDK client interfaces by its `internal/scopegen`) |
 | The QUIC request frame of an SDK call, without a connection | `sdk/go/transport/quic` (`NewFrameTransport`) |
 | The embedded caller's authentication, the node's in-process forwarder | `pkg/server` (`AuthenticateCertificate`, `ReplicaForwarder`), composed by `sdk/go/node` (`WithEmbeddedCaller`) |
 | The placement table's change feed | `pkg/server/lifecycle` |
@@ -269,22 +285,29 @@ HTTP/3 connection to this node, so it is served where it lands.
 - It does not forward streams.
 - It does not forward requests for the shared system shard through the
   per-database path above. A follower's leader-only refusal is relayed
-  instead, single hop, to the leader the refusal names, on every transport:
+  instead to the leader the refusal names, on every transport -- one hop, except
+  that REST lets a leader that has moved forward again, three hops at most:
   `*service.NotLeaderError` (a membership change -- `admin member add`,
   `add-observer`, `promote`, `remove` -- or a system-shard write) and
   `*service.AdminCredentialNotLeaderError` (the ceremony-initialize
   admin-credential step's refusal, from `service.CeremonyServiceWithLeaderGate`,
   see [../clustering/architecture.md](../clustering/architecture.md)).
   `service.LeaderAddress` reads the leader from either.
-  - REST: `tryForwardWrite`/`forwardToLeader`. REST resolves the leader
-    through its own `auth.peer_admin_urls` registry rather than the
+  - REST: `tryForwardWrite`/`forwardToLeader`, called by the handlers that can
+    meet the refusal: KV and guarded writes, membership changes and leadership
+    transfer, barrier encryption, ceremony initialize, database scale, a
+    lease's remaining TTL, rebalance and value-log maintenance. It is
+    independent of `replica_forwarding.*`: its HTTP client has its own 25 s
+    timeout, and a leader that cannot be reached answers 502, not the
+    follower's refusal. A node never forwards to itself. REST resolves the
+    leader through its own `auth.peer_admin_urls` registry rather than the
     `Locator`; when the nodes share a host, the registry must name every
     node, or the fallback (the leader's Raft host with this node's own admin
     port) resolves to the follower itself.
   - gRPC and the Unix socket: the forwarding interceptor acts on the
     `NOT_LEADER` refusal metadata of any unary call;
-    `qrdbServiceServer.CeremonyInitialize` forwards the ceremony refusal
-    itself, because that refusal carries no such metadata. The send is
+    `CeremonyInitialize` and `BarrierEnableEncryption` forward their refusal
+    themselves. The send is
     `grpc.ReplicaForwarder.forwardAdminWrite`.
   - QUIC: `handleStream` recognizes both errors; the send is
     `quic.FrameForwarder.ForwardToLeader`.
@@ -297,10 +320,10 @@ HTTP/3 connection to this node, so it is served where it lands.
   `MemberByAddress` on the shared `replicaforward.Locator`, as the
   per-database path does, and send one hop that skips placement and the
   bounded retry: a leader is one node, not a set to retry across. The
-  leader's answer, error or not, is the final result; a forward that never
-  reached the leader, or a refusal naming no leader or one with no member
-  record, answers with the follower's own refusal.
-  `replica_forwarding.timeout` bounds that hop from the leader lookup on: the
+  leader's answer, error or not, is the final result; on these transports a
+  forward that never reached the leader, or a refusal naming no leader or one
+  with no member record, answers with the follower's own refusal.
+  On gRPC, QUIC and MCP `replica_forwarding.timeout` bounds that hop from the leader lookup on: the
   member records are a system-shard read, and one that cannot complete falls
   back to the follower's typed refusal (`Unavailable`) when the timeout
   expires. A membership change reaches its transport naming no leader only

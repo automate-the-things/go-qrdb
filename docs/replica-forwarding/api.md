@@ -1,12 +1,12 @@
 # Replica Forwarding — API
 
-> **Status: SHIPPED — REST, gRPC, Unix socket, QUIC, MCP and embedded.** ·
-> Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Replica forwarding adds **no new routes, RPCs or tools**, and one QUIC method,
 `forward.OnBehalf`, that only a cluster node may call. It changes what every
 existing **database-scoped, unary** capability does when the request reaches a
-node that holds no replica of the database. Instead of refusing, the node
+node that does not hold the database. Instead of refusing, the node
 forwards the request to a replica and returns that node's answer. That
 applies to KV, MVCC, batch, transactions, SQL, collections, time series,
 vectors and leases, on every network transport, and to the data-plane calls of
@@ -26,6 +26,11 @@ a database-scoped embedded client.
 A client never sets the assertion. A request that carries one from anything
 but a verified cluster node certificate is refused as unauthenticated.
 
+REST's leader hop carries the same assertion headers, and between nodes only:
+`X-Qrdb-Forward-Release` and `X-Qrdb-Forward-Wire`, which the receiver checks
+before it authenticates, `X-Quicraft-Forwarded-By`, and
+`X-Quicraft-Forward-Hops`.
+
 The assertion is bound to the request it rides on. REST and MCP bind the HTTP
 method, the request URI and the body. gRPC binds `grpc:<full method>` and the
 request message, serialized deterministically. QUIC binds `quic:<method>` and
@@ -36,10 +41,12 @@ the payload. An assertion bound to one request verifies for no other.
 | Call shape | Forwards |
 |---|---|
 | Unary call on a `raft`-isolated database | yes |
-| Server-streaming or bidirectional call (gRPC and Unix `Watch`, REST `GET /watch`, QUIC `watch.Watch` and `watch.WatchPrefix`) | **no**: refused with `NotAReplicaError` and the replica set |
+| Unary call on a database without its own Raft group that another node of the cluster holds | yes, to that node |
+| REST request whose body is over 16 MiB + 64 KiB | no: refused with `NotAReplicaError` and the replica set |
+| Server-streaming or bidirectional call (gRPC and Unix `Watch`, REST `GET /watch`, QUIC `watch.Watch`, `watch.WatchPrefix` and a module's streaming methods) | **no**: refused with `NotAReplicaError` and the replica set |
 | MCP `qrdb_watch` (a bounded request, not a stream) | yes |
 | Call on the shared system shard | no: each transport's own write forwarding to the system leader applies |
-| A leader-only call on a follower -- a membership change (`admin member add`, `add-observer`, `promote`, `remove`), a system-shard write, or ceremony-initialize's admin-credential step -- on every transport: REST, gRPC, Unix, QUIC, MCP, embedded | yes, single hop, to the leader the refusal names, not through this feature's per-database path: REST's `tryForwardWrite`, gRPC's `forwardAdminWrite`, QUIC's `ForwardToLeader`, MCP's `forwardToLeader` each recognize `*service.NotLeaderError` and `*service.AdminCredentialNotLeaderError`. A membership change first waits, up to 10s, until the node knows a leader, so an election in progress ends in a refusal naming the leader rather than one naming none. The leader's answer is relayed; a refusal naming no resolvable leader is the answer |
+| A leader-only call on a follower -- a membership change (`admin member add`, `add-observer`, `promote`, `remove`), a leadership transfer, a rebalance, a database scale, barrier encryption, a lease's remaining TTL, a system-shard write, or ceremony-initialize's admin-credential step -- on every transport: REST, gRPC, Unix, QUIC, MCP, embedded | yes, in one hop (REST: at most three, should the leader move), to the leader the refusal names, not through this feature's per-database path: REST's `tryForwardWrite`, gRPC's `forwardAdminWrite`, QUIC's `ForwardToLeader`, MCP's `forwardToLeader` each recognize `*service.NotLeaderError` and `*service.AdminCredentialNotLeaderError`. A membership change first waits, up to 10s, until the node knows a leader, so an election in progress ends in a refusal naming the leader rather than one naming none. The leader's answer is relayed; a refusal naming no resolvable leader is the answer. REST's hop runs with `replica_forwarding.enabled` off too, under its own 25 s timeout |
 | Call that arrived forwarded (carries an assertion) | no: hop limit 1 |
 
 ## Status mapping
@@ -48,6 +55,11 @@ the payload. An assertion bound to one request verifies for no other.
 |---|---|---|---|---|
 | Forwarded and answered | the target's status | the target's code | the target's status | the target's result |
 | No target served (none reachable, every one refused, forwarding off, or a stream) | 503 | `UNAVAILABLE` | `StatusUnavailable` | `UNAVAILABLE` |
+| The one node that holds the database did not serve it (`*database.BindingOwnerUnavailableError`) | 503 | `UNAVAILABLE` | `StatusUnavailable` | `UNAVAILABLE` |
+| Leader-only call, leader unreachable | 502 | the follower's refusal, `UNAVAILABLE` | the follower's refusal, `StatusUnavailable` | the follower's refusal, `UNAVAILABLE` |
+| Leader-only call past three REST hops | 508 | — | — | — |
+| Node to node: the receiver does not speak the forward's wire version | 426 | `FAILED_PRECONDITION` | `FAILED_PRECONDITION` | HTTP 426 |
+| Node to node: the two releases are not adjacent | 409 | `FAILED_PRECONDITION` | `FAILED_PRECONDITION` | HTTP 409 |
 | A membership change found no leader within its 10s wait (`*service.ShardLeaderTimeoutError`, nothing proposed) | 503 | `UNAVAILABLE` | `StatusUnavailable` | `UNAVAILABLE` |
 | The forward failed after it may have reached a target | 503, or 504 when the deadline passed | the transport's own code | `StatusUnavailable`, or `StatusDeadlineExceeded` | `UNAVAILABLE`, or `DEADLINE_EXCEEDED` |
 
@@ -59,7 +71,7 @@ write, naming the leader as `leader_raft_addr`), and these metadata keys:
 | Key | Value |
 |---|---|
 | `tenant`, `database` | the database |
-| `shard_id` | its Raft shard |
+| `shard_id` | its Raft shard, `0` for a database one node holds |
 | `node_id` | the node that refused |
 | `leader_replica_id` | the placement's bootstrap leader, `0` when it names none |
 | `replicas` | how many replicas follow |
@@ -84,6 +96,11 @@ records lapsed, as it does while the system shard has no leader — refuses with
 reason `SEAL_STATE_UNCONFIRMED` and no metadata, on the same carriers. It is
 retryable like any `UNAVAILABLE`, and it is not `SEALED`: the barrier is
 unsealed ([../barrier-seal/api.md](../barrier-seal/api.md)).
+
+A leadership transfer that does not complete in time
+(`*service.LeaderTransferTimeoutError`, `UNAVAILABLE`) carries reason
+`LEADER_TRANSFER_TIMEOUT` with `shard_id`, `from_replica_id`, `to_replica_id`
+and `timeout_ms`. It may be retried.
 
 ## Embedded
 
@@ -124,9 +141,14 @@ attested-host authenticator. A revoked or expired certificate stops
 forwarding at once. A caller of another tenant than the refused database is
 not forwarded.
 
+A call whose context carries a tenant-issued delegation
+(`Node.DelegatedContext`) is forwarded as the delegated caller, not the
+configured one. A lease's remaining TTL refused by a follower goes to the
+leader it names. A tenant service ceremony is never forwarded.
+
 The calls an embedded client forwards are every unary method of the
 data-plane client interfaces (KV, guarded KV, MVCC, transactions, batch,
-leases, locks, indexes, time series, vectors, collections). A stream --
+staged imports, leases, locks, indexes, time series, vectors, collections). A stream --
 `Watch`, `WatchPrefix`, `ImportFile` -- is refused with the replica set.
 
 | Refusal | Error |
@@ -145,7 +167,10 @@ target, never taken from the forwarding node.
 
 ## Versioning
 
-No wire version changes. The error details, the REST `code`/`metadata` fields
+The forward between nodes is versioned: the signed assertion names wire version
+`qrdb-forward/1` and the forwarding node's release, and the receiver refuses a
+version it does not speak or a release not adjacent to its own (see
+[Status mapping](#status-mapping)). A client sees none of this. The error details, the REST `code`/`metadata` fields
 and the MCP `reason`/`metadata` fields are additive; a client that ignores
 them reads the answer or the error message alone. `forward.OnBehalf` uses the
 frame format of every other QUIC method.

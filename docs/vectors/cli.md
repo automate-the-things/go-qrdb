@@ -1,13 +1,11 @@
 # Vector Database — CLI
 
-> **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
-> Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE for shipped behaviour; "Target" notes are design, not yet implemented** ·
+> Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 >
 > "Target" notes describe the vector half of the multi-model database program
-> ([architecture.md](architecture.md)); they are approved and not
-> implemented. OD-n refers to the ruled decisions in
-> [../databases/architecture.md](../databases/architecture.md).
+> ([architecture.md](architecture.md)).
 
 Command group: `qrdb vector`, with a `namespace` subgroup. **Present only in
 builds carrying the `qrdb_vector` tag**, which `make build` includes by
@@ -16,11 +14,12 @@ confirm with `qrdb admin capabilities`.
 
 All verbs accept the root persistent flags documented in
 [../key-value/cli.md](../key-value/cli.md#global-flags). Nearly every verb takes
-`--namespace` and an optional `--shard-id`.
+`--namespace` and an optional `--shard-id`. Flags marked "required" below are
+refused when missing.
 
-**`--shard-id` selects nothing today**, and is removed from every verb in the
-target design (OD-14 A). The root `--database` flag decides which database —
-and therefore which storage — a namespace belongs to:
+**`--shard-id` selects nothing today**; **Target:** it is removed from every
+verb. The root `--database` flag scopes a namespace to a database; **Target:**
+the database also decides which storage holds the namespace:
 
 ```bash
 qrdb --database docs-db vector namespace create --namespace docs --dimension 768
@@ -32,8 +31,8 @@ qrdb --database docs-db vector namespace create --namespace docs --dimension 768
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--namespace` | string | — | namespace name |
-| `--dimension` | uint32 | — | vector dimensionality |
+| `--namespace` | string | required | namespace name |
+| `--dimension` | uint32 | required | vector dimensionality |
 | `--distance-metric` | string | `cosine` | `cosine \| euclidean \| dot-product \| manhattan` |
 | `--index-type` | string | `hnsw` | `hnsw \| flat \| ivf-flat` |
 | `--shard-id` | uint64 | — | target shard |
@@ -50,11 +49,11 @@ Geometry is fixed at creation. Changing it means a new namespace.
 
 Changes a namespace's index parameters and metadata in place, keeping every
 vector. Each key given is merged over the stored value; a key not given keeps
-its value.
+its value. It has no `--shard-id`.
 
 | Flag | Type | Meaning |
 |---|---|---|
-| `--namespace` | string | namespace name |
+| `--namespace` | string | namespace name (required) |
 | `--dimension` | uint32 | expected dimensionality; when given, must equal the namespace's |
 | `--index-param` | key=value | index parameter (repeatable) |
 | `--metadata` | string | JSON metadata object merged over the namespace's metadata |
@@ -64,15 +63,18 @@ qrdb vector namespace update --namespace docs \
      --index-param ef_construction=400 --index-param m=32
 ```
 
-A change to an index parameter the built index depends on reports that the
-index needs a rebuild.
+The output shows `Success`, `Requires rebuild` and `Timestamp`. A change to an
+index parameter the built index depends on reports that the index needs a
+rebuild.
 
 ### `qrdb vector namespace info` / `list` / `delete`
 
 | Flag | Applies to |
 |---|---|
-| `--namespace` | `info`, `delete` |
+| `--namespace` (required) | `info`, `delete` |
 | `--shard-id` | all three |
+
+`list` takes only `--shard-id`.
 
 ```bash
 qrdb vector namespace list --output json
@@ -86,9 +88,9 @@ qrdb vector namespace delete --namespace scratch
 
 | Flag | Type | Meaning |
 |---|---|---|
-| `--namespace` | string | namespace name |
-| `--id` | string | vector ID (uint64, as a string) |
-| `--vector` | string | comma-separated float values |
+| `--namespace` | string | namespace name (required) |
+| `--id` | string | vector ID, a uint64 given as a string (required) |
+| `--vector` | string | comma-separated float values (required) |
 | `--metadata` | string | JSON metadata object |
 | `--shard-id` | uint64 | target shard |
 
@@ -97,12 +99,13 @@ qrdb vector upsert --namespace docs --id 1 \
      --vector 0.12,0.98,-0.44 --metadata '{"source":"manual.pdf","page":3}'
 ```
 
-The vector's length must equal the namespace dimension.
+The vector's length must equal the namespace dimension. The output shows `ID`,
+`Version`, `Success` and `Timestamp`.
 
 ### `qrdb vector get`
 
-Flags: `--namespace`, `--id`, `--shard-id`, `--consistency` (`default`,
-`leader`, `any`).
+Flags: `--namespace` (required), `--id` (required), `--shard-id`,
+`--consistency` (`default`, `leader`, `any`).
 
 ```bash
 qrdb vector get --namespace docs --id 1 --consistency leader
@@ -110,11 +113,14 @@ qrdb vector get --namespace docs --id 1 --consistency leader
 
 ### `qrdb vector delete`
 
-Flags: `--namespace`, `--id`, `--shard-id`.
+Flags: `--namespace` (required), `--id` (required), `--shard-id`.
 
 ### `qrdb vector list`
 
-Flags: `--namespace`, `--shard-id`, `--limit`, `--cursor` (pagination cursor).
+Flags: `--namespace` (required), `--shard-id`, `--limit`, `--cursor`
+(pagination cursor). A `--limit` of 0 or less returns 100; the largest page is
+1000. The output ends with `Next cursor:` (when more vectors follow) and
+`Total:`.
 
 ```bash
 qrdb vector list --namespace docs --limit 100
@@ -123,19 +129,34 @@ qrdb vector list --namespace docs --limit 100 --cursor "$NEXT"
 
 ### `qrdb vector update-metadata`
 
-Flags: `--namespace`, `--id`, `--metadata` (JSON), `--shard-id`.
+Flags: `--namespace` (required), `--id` (required), `--metadata` (JSON,
+required), `--shard-id`.
 
 ### `qrdb vector batch-upsert`
 
-Flags: `--namespace`, `--file` (JSON path, `-` for stdin), `--shard-id`.
+Flags: `--namespace` (required), `--file` (required; JSON path, `-` for
+stdin), `--shard-id`.
+
+The file is a JSON array of objects. Each object needs `id` and `vector`;
+`metadata` is optional.
+
+```json
+[
+  {"id": 3, "vector": [0.5, 0.5, 0.1], "metadata": {"source": "faq.md"}},
+  {"id": 4, "vector": [0.2, 0.7, 0.6]}
+]
+```
 
 ```bash
 qrdb vector batch-upsert --namespace docs --file vectors.json
 ```
 
+The output shows `Success`, `InsertedCount` and `Timestamp`.
+
 ### `qrdb vector batch-delete`
 
-Flags: `--namespace`, `--ids` (comma-separated uint64), `--shard-id`.
+Flags: `--namespace` (required), `--ids` (required; comma-separated uint64),
+`--shard-id`. The output shows the deleted count and any IDs that failed.
 
 ```bash
 qrdb vector batch-delete --namespace docs --ids 1,2,3
@@ -147,9 +168,9 @@ qrdb vector batch-delete --namespace docs --ids 1,2,3
 
 | Flag | Type | Meaning |
 |---|---|---|
-| `--namespace` | string | namespace name |
-| `--vector` | string | comma-separated float query vector |
-| `--k` | int | number of nearest neighbours |
+| `--namespace` | string | namespace name (required) |
+| `--vector` | string | comma-separated float query vector (required) |
+| `--k` | int | number of nearest neighbours (required) |
 | `--min-score` | float | minimum similarity threshold |
 | `--ef-search` | int | HNSW `ef` parameter (HNSW indexes only) |
 | `--consistency` | string | `default \| leader \| any` |
@@ -161,9 +182,12 @@ qrdb vector search --namespace docs --vector 0.1,0.2,0.3 --k 10 \
      --min-score 0.75 --ef-search 200
 ```
 
+The table columns are `ID`, `SCORE`, `DISTANCE` and `RANK`.
+
 ### `qrdb vector search-by-id` — k-NN from an existing vector
 
-Flags: `--namespace`, `--id`, `--k`, `--consistency`, `--shard-id`.
+Flags: `--namespace` (required), `--id` (required), `--k` (required),
+`--consistency`, `--shard-id`.
 
 ```bash
 qrdb vector search-by-id --namespace docs --id 1 --k 5
@@ -173,8 +197,8 @@ Use this instead of fetching a vector and passing it back to `search`.
 
 ### `qrdb vector search-metadata` — metadata filters only
 
-Flags: `--namespace`, `--filters` (JSON filter object), `--limit`, `--offset`,
-`--consistency`, `--shard-id`.
+Flags: `--namespace` (required), `--filters` (required; JSON filter object),
+`--limit`, `--offset`, `--consistency`, `--shard-id`.
 
 ```bash
 qrdb vector search-metadata --namespace docs \
@@ -183,8 +207,9 @@ qrdb vector search-metadata --namespace docs \
 
 ### `qrdb vector search-hybrid` — similarity plus metadata
 
-Flags: `--namespace`, `--vector`, `--k`, `--filters`, `--min-score`,
-`--ef-search`, `--consistency`, `--shard-id`.
+Flags: `--namespace` (required), `--vector` (required), `--k` (required),
+`--filters` (required), `--min-score`, `--ef-search`, `--consistency`,
+`--shard-id`.
 
 ```bash
 qrdb vector search-hybrid --namespace docs --vector 0.1,0.2,0.3 --k 10 \
@@ -202,8 +227,9 @@ JOB=$(qrdb vector rebuild-index --namespace docs --output json | jq -r .job_id)
 qrdb vector rebuild-progress --namespace docs --job-id "$JOB"
 ```
 
-`rebuild-index` flags: `--namespace`, `--shard-id`.
-`rebuild-progress` flags: `--namespace`, `--job-id`.
+`rebuild-index` flags: `--namespace` (required), `--shard-id`.
+`rebuild-progress` flags: `--namespace` (required), `--job-id` (required). It
+has no `--shard-id`.
 
 ### `qrdb vector compact` / `compact-progress`
 
@@ -212,12 +238,13 @@ OP=$(qrdb vector compact --namespace docs --output json | jq -r .operation_id)
 qrdb vector compact-progress --namespace docs --operation-id "$OP"
 ```
 
-`compact` flags: `--namespace`, `--shard-id`.
-`compact-progress` flags: `--namespace`, `--operation-id`, `--shard-id`.
+`compact` flags: `--namespace` (required), `--shard-id`.
+`compact-progress` flags: `--namespace` (required), `--operation-id`
+(required), `--shard-id`.
 
 ### `qrdb vector index-stats`
 
-Flags: `--namespace`, `--shard-id`.
+Flags: `--namespace` (required), `--shard-id`.
 
 ```bash
 qrdb vector index-stats --namespace docs --output json

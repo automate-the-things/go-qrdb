@@ -11,14 +11,15 @@ each feature's own `api.md`.
 
 | Transport | Wire | Default port / path | Notes |
 |---|---|---|---|
-| embedded | in-process Go calls | — | desktop/GUI build for the CLI; `sdk/go/node` in library use |
-| unix | **gRPC over a UDS** | `/var/run/qrdbd/qrdbd.sock` | identical service definitions to gRPC |
+| embedded | in-process Go calls | — | `sdk/go/node` in library use; the `qrdb` CLI refuses it |
+| unix | **gRPC over a UDS** | `/var/run/qrdbd/qrdbd.sock` | identical service definitions to gRPC; off until `--enable-unix` |
 | REST | HTTP/JSON (chi) | 63002 | |
 | gRPC | HTTP/2 | 63003 | `qrdb.v1.QRDBService` and the auxiliary services |
-| QUIC | method/frame dispatch | 63004 | seventeen wire statuses, one per gRPC code — see [the status vocabulary](#the-quic-status-vocabulary) |
-| MCP | Model Context Protocol over HTTPS | 63005, `/mcp` | tools named `qrdb_*` — seventeen JSON-RPC error codes, one per gRPC code, see [the MCP error vocabulary](#the-mcp-error-vocabulary) |
+| QUIC | method/frame dispatch | 63004 | off until `--enable-quic`; seventeen wire statuses, one per gRPC code — see [the status vocabulary](#the-quic-status-vocabulary) |
+| MCP | Model Context Protocol over HTTPS | 63005, `/mcp` | off until `--enable-mcp`; tools named `qrdb_*` — seventeen JSON-RPC error codes, one per gRPC code, see [the MCP error vocabulary](#the-mcp-error-vocabulary) |
 
-The ports are the daemon's configuration defaults. An `sdk/go/node` node given a
+The ports are the daemon's configuration defaults. The Raft bind is `--listen`
+(63001) and the bootstrap Noise listener is 63006. An `sdk/go/node` node given a
 zero port uses its own defaults instead: admin (REST) 63001 and gRPC 63002.
 
 **The Unix transport is not a distinct protocol.** It serves the same gRPC wire
@@ -131,12 +132,20 @@ is checked on the route; what an authenticated caller may do there is the
 handler's decision. A certificate from a CA the node does not trust fails the
 TLS handshake before any route is reached.
 
-**Public Health.** Health is a no-login verb on every transport — REST
-`GET /health`, gRPC and Unix `Health`, QUIC `admin.Health`, MCP `qrdb_health`
-— one row of `pkg/api/publicverbs.Table`. Each draws the `admin:health`
-rate-limit bucket by caller address before it is served. An SDK client with no
-credential therefore connects, and is refused with the typed `Unauthenticated`
-error at its first call that needs an identity.
+**Public verbs.** A no-login verb is one row of `pkg/api/publicverbs.Table`.
+There are three:
+
+| Verb | REST | gRPC / Unix | QUIC | MCP |
+|---|---|---|---|---|
+| Health | `GET /health` | `Health` | `admin.Health` | `qrdb_health` |
+| Invitation redeem | `POST /invitations/redeem` | — | — | `qrdb_invitation_redeem` |
+| Register | `POST /v1/registrations` | — | — | `qrdb_register` |
+
+Health draws the `admin:health` rate-limit bucket by caller address before it
+is served. An SDK client with no credential therefore connects, and is refused
+with the typed `Unauthenticated` error at its first call that needs an
+identity. The invitation-redeem route is registered only when invitations are
+configured.
 
 **MCP public tools.** The built-in `qrdb_health` is always public while the
 admin service is on. A module's `PublicMCPTools()` names further tools an
@@ -204,7 +213,11 @@ holding the `Node` directly reaches the identical capability through
 |---|---|
 | `GET /health` | registered when admin is enabled |
 | `GET /v1/config/initialized` | always |
+| `POST /v1/registrations` | always |
+| `POST /invitations/redeem` | only when invitations are configured |
 | `GET /v1/ca/bootstrap` | only when exactly one bundle source is configured: the cluster CA (`WithCABootstrap`) or a host bundle (`WithBootstrapCABundle`); both is a startup error |
+| `POST /v1/enroll/join` | only when cluster join is configured (`WithClusterJoin`) |
+| `GET /v1/enroll/join/release` | only when cluster join is configured (`WithClusterJoin`) |
 | `GET /v1/cluster/nodekey` | only when a cluster key receiver is wired |
 | `POST /v1/cluster/keydelivery` | only when a cluster key receiver is wired |
 
@@ -216,11 +229,12 @@ is registered by default and absent only when the embedder passed
 permission fails the startup assertion.
 
 "Unauthenticated" here means "not subject to user RBAC", not "unauthorized".
-The two cluster key routes authorize the calling NODE: its certificate must
-chain to the cluster CA, carry a cluster-node SPIFFE SAN, and not be revoked,
-and the placement table must assign the requested replica to this node. A
-revoked node certificate is refused with 401, and a node that cannot read
-revocation state answers 503 rather than admitting the delivery.
+Registration, invitation redeem and the join routes carry their own proof in
+the request. The two cluster key routes authorize the calling NODE: its
+certificate must chain to the cluster CA, carry a cluster-node SPIFFE SAN, and
+not be revoked, and the placement table must assign the requested replica to
+this node. A revoked node certificate is refused with 401, and a node that
+cannot read revocation state answers 503 rather than admitting the delivery.
 
 ## Scoping
 
@@ -309,7 +323,7 @@ unrecognised number and falls through to its generic request error, never a
 misclassification. An older client
 loses status precision and nothing else. A cluster that mixes `qrdbd` releases
 is bounded by the adjacency rule of
-[rolling upgrades](../rolling-upgrades/engineering.md#adjacent-releases);.
+[rolling upgrades](../rolling-upgrades/engineering.md#adjacent-releases).
 
 ### QUIC protocol version and response acknowledgement
 

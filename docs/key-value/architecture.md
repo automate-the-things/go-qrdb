@@ -245,7 +245,7 @@ GetAtRevision("beta/app/k", 850)  -> served      (no floor for "beta/app/")
 The commands that carry it are the Raft opcodes -- `OpMVCCCompactPrefix`
 (14) and `OpCompactionState` (16) -- emitted only once the cluster feature
 gate reports that every replica of the group applies them
-(`featuregate.PrefixCompaction`). A replica that did not would refuse the
+(`featuregate.PrefixCompaction` in `pkg/cluster/featuregate`). A replica that did not would refuse the
 entry while its peers applied it.
 
 ### Alternatives rejected

@@ -1,6 +1,6 @@
 # Databases — Architecture
 
-> **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
+> **Status: NORMATIVE for shipped behaviour; APPROVED, partly implemented, for the target design** ·
 > Scope: go-qrdb · Last verified: 2026-10-26
 > Conflicts with this document are defects. Fix them here first.
 >
@@ -10,11 +10,14 @@
 > - **Target design** sections are the requirements contract for the
 >   multi-model database program: every database supports every engine on the
 >   storage backend it chose, for every tenant isolation mode. Of the design,
->   rule 3 below (the `engine` field's removal) has shipped, and
+>   rule 3 below (the `engine` field's removal) has shipped, and so has
+>   owner-node forwarding for non-replicated backends.
 >   `database.ResolveBinding` (`pkg/database/binding.go`) with its typed
->   refusals is written but has no production caller; the rest is not
->   implemented. Every design question, with its options and the decision, is
->   in "Decisions" at the end.
+>   refusals is written, and its one production caller
+>   (`NewObjstoreTenantEncryptor` in `pkg/server/lifecycle`) uses it to pick the
+>   encryptor scope only. The data plane does not resolve through it yet, so
+>   the rest of the target design is not implemented. Every design question,
+>   with its options and the decision, is in "Decisions" at the end.
 
 ## Problem
 
@@ -49,8 +52,7 @@ lives under, for every kind of data it holds.
    gate reports that every member of the group applies it; until then the
    capability that needs it is refused with a typed error rather than proposed
    into a group that would reject it.
-7. **Every design question is decided**, in "Decisions" below (OD-1 to
-   OD-16).
+7. **Every design question is decided**, in "Decisions" below.
 
 ## Current state
 
@@ -155,7 +157,10 @@ Supporting facts:
   database is opened on a local store like any other.
 - The etcd protocol serves a database of any backend on a raft-mode node;
   nothing on the data path checks the backend (the target design adds that
-  check, "Combinations that are refused").
+  check, "Combinations that are refused"). `database.ResolveBinding` already
+  refuses an etcd database on a non-raft backend with
+  `database.EtcdRequiresRaftBackendError` (invalid argument); no create path
+  calls it for that check yet.
 
 ## Target design — shape chosen
 
@@ -245,22 +250,24 @@ Rules that hold in every cell:
 - **An explicit `data_dir` must lie under the tenant's data root** for volume
   and raft tenants, as today.
 - **A per-database barrier layers on the binding**, it does not replace the
-  tenant's (OD-6). Every database has a store of its own, so the only
+  tenant's. The tenant's encryption stays under the database's: sealing either
+  one fails the database closed (see "Decisions", encryption when a database
+  has its own barrier). Every database has a store of its own, so the only
   barrier refusal is the one on `memory`, below.
 - **A sealed barrier — the tenant's or the database's — fails every engine of
   the database closed**, vector and time series included.
 
 The group granularity of `backend: raft` — one group per database for every
-isolation mode (OD-1) — is what makes the right-hand column
-per-database for every isolation mode.
+isolation mode (see "Decisions", Raft group granularity) — is what makes the
+right-hand column per-database for every isolation mode.
 
 ### Combinations that are refused
 
 Refusals happen at resolution, before anything is created, with typed errors.
 None of them degrades to another backend. `database.ResolveBinding` returns
 each `database.*` refusal below except `database.BindingOwnerUnavailableError`,
-which does not exist yet. Under the binding,
-`database.SharedStoreBarrierUnsupportedError` and
+which the forwarding layer returns at request time (see below). Under the
+binding, `database.SharedStoreBarrierUnsupportedError` and
 `database.BarrierOffDataPathError` have no condition left to refuse: every
 database's barrier layers on its own binding, which is its data path.
 
@@ -271,10 +278,19 @@ database's barrier layers on its own binding, which is its data path.
 | a per-database barrier on `backend: memory` | `database.BarrierRequiresPersistentBackendError` | nothing is at rest to encrypt; the barrier would be decorative |
 | etcd protocol on a non-raft backend | `database.EtcdRequiresRaftBackendError` | etcd's revision counter needs a replicated log |
 | `data_dir` outside the tenant's data root (volume, raft tenants) | `database.DataDirOutsideTenantRootError` | the tenant's contract is that its data lives under its root |
-| `file` or `objstore` for a volume or raft tenant | `database.BackendIsolationConflictError` (OD-7), `Reason` `KEY_NAMES_VISIBLE` (file) or `KEY_NAMES_VISIBLE_DATA_OUTSIDE_ROOT` (objstore) | those backends expose key names outside the tenant's encryption; `objstore` also places the data outside the tenant's data root |
+| `file` or `objstore` for a volume or raft tenant | `database.BackendIsolationConflictError`, `Reason` `KEY_NAMES_VISIBLE` (file) or `KEY_NAMES_VISIBLE_DATA_OUTSIDE_ROOT` (objstore) | those backends expose key names outside the tenant's encryption; `objstore` also places the data outside the tenant's data root |
 | any backend while the tenant's or the database's barrier is sealed | `service.BarrierSealedError` at request time | fail closed |
 
-A non-replicated backend in a multi-node cluster is **not** refused (OD-2): the catalog records its owning node and every other node forwards its
+Over the API, `database.EtcdRequiresRaftBackendError` and
+`database.RaftOptionsRequireRaftBackendError` map to 400 /
+`INVALID_ARGUMENT`, and `database.BackendIsolationConflictError` maps to 422 /
+`FAILED_PRECONDITION`. `database.RaftBackendUnavailableError`,
+`database.BarrierRequiresPersistentBackendError`,
+`database.DataDirOutsideTenantRootError` and
+`database.BindingUnavailableError` have no mapping in `pkg/api/errclass`.
+
+A non-replicated backend in a multi-node cluster is **not** refused: the
+catalog records its owning node and every other node forwards its
 requests there. When the owner cannot be reached the request fails with
 `database.BindingOwnerUnavailableError`, which names the owner.
 
@@ -988,7 +1004,8 @@ barrier, has the unseal domain only).
 > replicated audit trail is the log instance `<tenant>/system/audit`.
 > [Decided](#decided) states what the design does not reopen; [Design](#design) implements it, and its
 > [§9](#9-design-choices) records its choices with the alternatives not taken.
-> One choice is still open, with go-xkms: [Open questions](#open-questions).
+> The one choice that was open, with go-xkms, is recorded in
+> [Open questions](#open-questions).
 
 ### Decided
 
@@ -1157,9 +1174,9 @@ database reclaims its logs, so a re-created name starts empty. A database named 
 node's database registry before the call is routed. A barrier-enabled
 database's logs are applied to and read from the Raft group its tenant
 resolves to, like every other database's, and on a standalone node, which runs
-no Raft group, from the node's local store, through the same route (owner
-ruling 1234, option A; `barrierDatabaseTarget` in
-`pkg/service/vlog_database_store.go`; no second store type on either node). Each entry's
+no Raft group, from the node's local store, through the same route
+(`barrierDatabaseTarget` in `pkg/service/vlog_database_store.go`; no second
+store type on either node). Each entry's
 RFC 6962 leaf hash is computed over the plaintext before the propose, and its
 body is sealed under the database's key (`BarrierBackend.SealValue`); the
 append goes as sub-type 8 (`AppendSealed`). A software signing key's PKCS#8
@@ -1534,8 +1551,8 @@ Each choice is kept with the alternatives not taken and the reason each lost.
    ecosystem, superseded by RFC 9162) and a go-qrdb format (nothing would verify
    it). A non-Ed25519 owner key signs ECDSA P-256 with SHA-256, the other
    RFC 9162 type and signed-note type `0x02`
-   ([Open questions](#open-questions), ruled (b)).
-   Cosignatures (#2231) follow C2SP `tlog-cosignature`, Ed25519 type `0x04`:
+   ([Open questions](#open-questions), decided (b)).
+   Cosignatures follow C2SP `tlog-cosignature`, Ed25519 type `0x04`:
    a log's descriptor names its cosigners (`Descriptor.Cosigners`) and a
    threshold (`CosignThreshold`, 1 to 15, since the log's own signature takes
    one of the note's 16 lines). `Descriptor.Cosigned` reports a checkpoint
@@ -1697,12 +1714,12 @@ the tenant's data, which is Admin's. A cross-tenant request is refused by
 
 ### Open questions
 
-[§9](#9-design-choices) settles the other choices. The one below is ruled and
+[§9](#9-design-choices) settles the other choices. The one below is decided and
 kept for its record.
 
 1. **The signed-note signature type for a non-Ed25519 owner key** — ECDSA
    P-256 at least, the CA key go-xkms's transparency log signs with.
-   *Ruled (b), restricted to RFC 9162's types:* a head is signed Ed25519 (the
+   *Decided (b), restricted to RFC 9162's types:* a head is signed Ed25519 (the
    default) or ECDSA P-256 with SHA-256, and carries its signature type and
    key version; any other key type is refused (§6). Rotation appends
    `k/<version+1>` in one proposal (§5). c2sp.org/signed-note, at the
@@ -1810,8 +1827,10 @@ own SPECs:
 
 Each item is a question the rules above do not answer, with its options and the
 option chosen; the options not chosen are kept with the reason each lost.
+Where the code does not yet match a decision, the item says so.
 
-**OD-1 — Raft group granularity for `backend: raft`.**
+### Raft group granularity for `backend: raft`
+
 - A: one Raft group per database, for every tenant isolation mode. The tenant's
   isolation decides the host, data root and key; the database always gets its
   own group.
@@ -1825,10 +1844,12 @@ option chosen; the options not chosen are kept with the reason each lost.
   plane and cannot put a barrier tenant's data under the tenant's key without
   per-value envelopes in a shared log. C doubles the matrix for little gain. The
   cost of A is one group per raft database, which is what multi-group Raft is
-  for.
+  for. Shipped only for raft-isolated tenants; see "Current state" for the
+  other isolation modes.
 
-**OD-2 — Non-replicated backends in a multi-node raft-mode cluster.** A memory,
-file, pebble or objstore database exists on one node.
+### Non-replicated backends in a multi-node raft-mode cluster
+
+A memory, file, pebble or objstore database exists on one node.
 - A: the replicated catalog records the owning node; every other node forwards
   the database's requests to it, as writes are forwarded to a leader. If
   the owner is down the database is unavailable, which is what that backend
@@ -1837,30 +1858,36 @@ file, pebble or objstore database exists on one node.
 - C: allowed, reachable only on the owning node; elsewhere a typed error names
   the owner.
 - **Chosen: A**, with C's typed error as what a request gets when
-  forwarding cannot reach the owner.
+  forwarding cannot reach the owner. Shipped (see "Combinations that are
+  refused").
 
-**OD-3 — The default backend when a create leaves it empty.**
-- A: run-mode dependent — `raft` in raft mode, `pebble` in standalone mode.
+### The default backend when a create leaves it empty
+
+- A: the node's `database_defaults` backend, else the run mode's default —
+  `raft` in raft mode, `pebble` in standalone mode.
 - B: `pebble` always. In a cluster that makes every default database
   node-local and unreplicated.
 - C: no default; `backend` is required.
-- **Chosen: A.**
+- **Chosen: A.** Shipped: `database.ResolveBinding` resolves the backend in
+  this order, and the create path records the result.
 
-**OD-4 — Catalog authority.** Where the authoritative record of a database
-lives.
+### Catalog authority
+
+Where the authoritative record of a database lives.
 - A: a catalog record per database in the tenant's replicated store,
   authoritative for every backend; every node reads the same records.
 - B: a metadata file in the database's directory on the creating node for
   non-raft backends, and the placement table for raft.
-- **Chosen: A.** OD-2 A requires every node to resolve every database,
-  and B cannot give it that. Nothing reads B's metadata file: a node whose
+- **Chosen: A.** Owner-node forwarding (above) requires every node to resolve
+  every database, and B cannot give it that. Nothing reads B's metadata file: a node whose
   data directory still holds one refuses to start
   (`*database.UnmigratedDatabasesError`) rather than starting with those
   databases unlisted; they are recreated.
 
-**OD-5 — Implicit default databases of non-system tenants.** Every tenant can
-address the default database (`system`) and the SQL default database without
-creating them; both are prefixes in the shared system shard.
+### Implicit default databases of non-system tenants
+
+Every tenant can address the default database (`system`) and the SQL default
+database without creating them; both are prefixes in the shared system shard.
 - A: provision both as real databases at tenant creation, with the node defaults.
 - B: keep them on the control-plane store under the `<tenant>/<db>/` prefix, as
   the one remaining shared binding.
@@ -1868,7 +1895,8 @@ creating them; both are prefixes in the shared system shard.
 - **Chosen: A.** B keeps a second resolution path alive for two names;
   C breaks every client that relies on the default.
 
-**OD-6 — Encryption when a database has its own barrier.**
+### Encryption when a database has its own barrier
+
 - A: nested — the store is encrypted at rest under the tenant's key (or the
   node's, for prefix tenants), and values are additionally encrypted under the
   database's barrier. Sealing either one fails the database closed.
@@ -1876,7 +1904,9 @@ creating them; both are prefixes in the shared system shard.
 - **Chosen: A.** B would let a database owner take a tenant's data out
   from under the tenant's custody.
 
-**OD-7 — Key-name confidentiality on `file` and `objstore`.** Values are
+### Key-name confidentiality on `file` and `objstore`
+
+Values are
 encrypted on every backend. Pebble encrypts whole files, keys included. The file
 backend's keys are file names and objstore's are object names, so key names are
 visible to anyone who can list the directory or bucket. A remote object-store
@@ -1887,8 +1917,7 @@ refusal names every reason that applies, in its message and in its typed
 `Reason` field (`KEY_NAMES_VISIBLE` for `file`,
 `KEY_NAMES_VISIBLE_DATA_OUTSIDE_ROOT` for `objstore`), which every
 transport carries to the client as the metadata `reason` of the structured
-refusal `BACKEND_ISOLATION_CONFLICT` (reworded for cloud storage by ruling
-1888, QR-9e).
+refusal `BACKEND_ISOLATION_CONFLICT`.
 - A: accept and document it, for every isolation mode.
 - B: refuse `file` and `objstore` for volume and raft tenants, whose contract is
   that their data lives under their root and their key; allow them, documented,
@@ -1898,7 +1927,8 @@ refusal `BACKEND_ISOLATION_CONFLICT` (reworded for cloud storage by ruling
   backends. Not viable under rule 1.
 - **Chosen: B.**
 
-**OD-8 — State machine of a database's Raft group.**
+### State machine of a database's Raft group
+
 - A: one canonical database state machine — the MVCC engine over
   `storage.Storage` — for every database group, with its state storage chosen
   per database (`raft.state_storage: pebble | file | memory`, defaulted from
@@ -1907,16 +1937,21 @@ refusal `BACKEND_ISOLATION_CONFLICT` (reworded for cloud storage by ruling
   implement every engine, vector and time series included.
 - **Chosen: A.**
 
-**OD-9 — Remote-mode databases.** `database.ModeRemote` is accepted, validated and
+### Remote-mode databases
+
+`database.ModeRemote` is accepted, validated and
 persisted, and never constructed; the data goes to a local store.
 - A: remove remote mode, the `connection` block and the update-connection verb
   on all six transports.
 - B: implement a full multi-model proxy over the SDK client, every engine.
 - C: keep a KV-only proxy and refuse other engines — contradicts rule 1.
 - **Chosen: A.** A database that proxies to another node is a client
-  configuration, which the SDK already provides.
+  configuration, which the SDK already provides. Not yet shipped: remote mode,
+  the `connection` block and the update-connection verb still exist.
 
-**OD-10 — Relocating existing shared-shard data.** Databases whose data is in
+### Relocating existing shared-shard data
+
+Databases whose data is in
 the shared system shard (or a volume tenant's shared shard) move to their own
 bindings.
 - A: automatic, online, per database, run by the control-plane leader on first
@@ -1931,7 +1966,9 @@ bindings.
   export with the previous version and import into the new one.
 - **Chosen: A.**
 
-**OD-11 — Migrating the node-local vector stores.** In a multi-node cluster each node's vector store
+### Migrating the node-local vector stores
+
+In a multi-node cluster each node's vector store
 holds only the writes that node served, so the stores disagree.
 - A: import every node's store; last writer wins by vector version and update
   time; deletes are not propagated.
@@ -1944,7 +1981,9 @@ holds only the writes that node served, so the stores disagree.
   needs the data re-ingests it through the vector API, as from any other data
   source. No import command is built.
 
-**OD-12 — SQL virtual tables for the engines.** The time-series engine's
+### SQL virtual tables for the engines
+
+The time-series engine's
 tables are `datapoints` and `metrics`, the vector engine's `namespaces` and
 `vectors` (`pkg/sql/provider`).
 - A: every database exposes every compiled-in engine table under those names,
@@ -1956,7 +1995,9 @@ tables are `datapoints` and `metrics`, the vector engine's `namespaces` and
 - C: stop exposing engine tables through SQL.
 - **Chosen: B.**
 
-**OD-13 — How callers learn `engine` is gone.** The CLI flag fails as an unknown
+### How callers learn `engine` is gone
+
+The CLI flag fails as an unknown
 flag and the protobuf field number is reserved either way.
 - A: strict decoding on database-create requests (REST, QUIC, MCP) and on the
   `databases:` configuration section, so `engine` is refused as an unknown field
@@ -1965,19 +2006,24 @@ flag and the protobuf field number is reserved either way.
 - **Chosen: A.** A script creating an `engine: timeseries` database
   should learn that the field means nothing.
 
-**OD-14 — The vector `shard_id` request field.** The binding decides the shard.
+### The vector `shard_id` request field
+
+The binding decides the shard.
 - A: remove it from all twenty vector requests on all six transports.
 - B: keep it and refuse any non-zero value with a typed error.
-- **Chosen: A** — a breaking change, carried by a MINOR bump.
+- **Chosen: A** — a breaking change, carried by a MINOR bump. Not yet shipped:
+  the twenty vector requests in `qrdb.proto` still carry `shard_id`.
 
-**OD-15 — Choosing a backend from SQL `CREATE DATABASE`.**
+### Choosing a backend from SQL `CREATE DATABASE`
+
 - A: node defaults only; non-default backends are created through the API or CLI.
 - B: an executable-comment extension on MySQL
   (`CREATE DATABASE x /*!qrdb backend=raft replicas=3 */`) and a `WITH` option
   on PostgreSQL.
 - **Chosen: A.**
 
-**OD-16 — Time-series retention enforcement.**
+### Time-series retention enforcement
+
 - A: include it in this program — a leader-driven retention operation, proposed
   through the binding and applied deterministically in the apply batch.
 - B: a separate program; this program only corrects the documentation.

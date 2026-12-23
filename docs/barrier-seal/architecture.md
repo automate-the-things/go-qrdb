@@ -108,7 +108,7 @@ type StrategyRegistry interface {
 type StrategyFactory func() (SealingStrategy, error)
 ```
 
-Every strategy a factory returns keeps one error contract (ruling 677): `UnsealRootKey` reports a refused credential as an error that `errors.Is` `ErrInvalidCredentials` or `ErrDecryptionFailed`; any other error is an operational failure. `VerifyCredentials` maps the first to `ErrCredentialMismatch` and the second to a typed `*UnsealError` (`errors.Is` `ErrUnsealFailed`) wrapping the cause.
+Every strategy a factory returns keeps one error contract: `UnsealRootKey` reports a refused credential as an error that `errors.Is` `ErrInvalidCredentials` or `ErrDecryptionFailed`; any other error is an operational failure. `VerifyCredentials` maps the first to `ErrCredentialMismatch` and the second to a typed `*UnsealError` (`errors.Is` `ErrUnsealFailed`) wrapping the cause.
 
 ### Defaults — `NewDefaultStrategyRegistry`
 
@@ -1000,7 +1000,7 @@ records, never the tenant's own admin.
 `cluster-seal`. Until every member advertises it, an isolated tenant is not
 created (nor a tenant changed to an isolated type) and no statement is
 recorded: `*feature.NotActiveError`. See
-[../multi-tenancy/architecture.md](../multi-tenancy/architecture.md#feature-gate-and-upgrade).
+[../multi-tenancy/architecture.md](../multi-tenancy/architecture.md#feature-gates-and-upgrade).
 A single-member cluster activates it at its first check. A standalone node
 holds only its own binary and gates nothing.
 
