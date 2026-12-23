@@ -1,7 +1,7 @@
 # Databases — CLI
 
 > **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
-> Scope: go-qrdb · Last verified: 2026-12-23
+> Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
 > Conflicts with this document are defects. Fix them here first.
 >
 > "Target" sections describe the multi-model database program in
@@ -11,10 +11,6 @@
 Command group: `qrdb database` (alias `qrdb db`) — create, inspect, list, drop
 and reconfigure databases. All verbs accept the root persistent flags documented
 in [../key-value/cli.md](../key-value/cli.md#global-flags).
-
-Some verbs and flags exist only in a client built with a tag: `update-sql`,
-`update-protocol` need `qrdb_sql`; `update-etcd` and the `create --etcd*`
-flags need `qrdb_etcd`.
 
 ## `qrdb database create <name>`
 
@@ -32,9 +28,9 @@ There is no `--engine` flag; passing one is an unknown-flag error. Every databas
 | `--barrier-passphrase` | string | — | passphrase, when strategy is `passphrase` |
 | `--barrier-shamir-threshold` | int | — | quorum threshold, when strategy is `shamir` |
 | `--barrier-shamir-total` | int | — | total share count, when strategy is `shamir` |
-| `--etcd` | bool | false | enable the etcd wire protocol (`qrdb_etcd` build) |
-| `--etcd-listen-addr` | string | `localhost:2379` | etcd listen address (`qrdb_etcd` build) |
-| `--etcd-advertise-urls` | strings | — | advertised etcd client URLs (`qrdb_etcd` build) |
+| `--etcd` | bool | false | enable the etcd wire protocol |
+| `--etcd-listen-addr` | string | `localhost:2379` | etcd listen address |
+| `--etcd-advertise-urls` | strings | — | advertised etcd client URLs |
 | `--sql-concurrency` | string | unset (server applies `optimistic`) | `optimistic \| pessimistic` — the database's SQL concurrency mode |
 
 ```bash
@@ -84,14 +80,13 @@ qrdb database create archive --backend objstore
 qrdb database create billing --backend raft --replicas 3 --cluster-mode distributed
 ```
 
-`qrdb database info <name> --output json` will report the resolved `binding` —
+`qrdb database info <name> --output json` reports the resolved `binding` —
 local or raft, owning or replica nodes, whose key encrypts it, and the
-generation. It does not today.
+generation.
 
 ## `qrdb database info <name>` / `list`
 
 Show details, or list every database. No flags beyond the persistent set.
-`list` prints the columns `NAME`, `BACKEND`, `STATUS` and `PROTOCOLS`.
 
 ```bash
 qrdb database info billing --output json
@@ -174,13 +169,9 @@ qrdb database unseal secure --secret "$SECRET"
 | `--enabled` | bool | enable the encryption barrier |
 | `--disabled` | bool | disable it |
 
-The two flags exclude each other.
-
 ## Configuration verbs
 
 ### `qrdb database update-protocol <name>`
-
-Needs a `qrdb_sql` build.
 
 | Flag | Type | Meaning |
 |---|---|---|
@@ -189,11 +180,9 @@ Needs a `qrdb_sql` build.
 
 ### `qrdb database update-sql <name>`
 
-Needs a `qrdb_sql` build.
-
 | Flag | Type | Meaning |
 |---|---|---|
-| `--concurrency` | string | required: `optimistic \| pessimistic` — the database's default SQL concurrency mode |
+| `--concurrency` | string | `optimistic \| pessimistic` — the database's default SQL concurrency mode |
 
 `qrdb database create` takes the same setting as `--sql-concurrency`. See
 [../row-locking/cli.md](../row-locking/cli.md).
@@ -222,11 +211,9 @@ restart and a backup; `qrdb database info` shows it.
 
 ### `qrdb database update-etcd <name>`
 
-Needs a `qrdb_etcd` build.
-
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--enabled` / `--disabled` | bool | — | turn the etcd protocol on or off; the two exclude each other |
+| `--enabled` / `--disabled` | bool | — | turn the etcd protocol on or off |
 | `--listen-addr` | string | — | etcd listen address |
 | `--advertise-urls` | strings | — | advertised client URLs |
 
@@ -245,7 +232,8 @@ qrdb database update-etcd k8s --enabled --listen-addr :2379
 ### `qrdb database update-connection <name>`
 
 For a database backed by a remote node. The connection is recorded and never
-used — no remote proxy is constructed.
+used — no remote proxy is constructed. The target design removes it, with
+remote mode.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
@@ -294,9 +282,9 @@ qrdb database barrier-officer revoke --database vault --username bob --threshold
 |---|---|
 | `barrier-officer register\|list\|claim\|claim-begin\|claim-complete\|revoke` | Enrol, list, claim (whole handshake or split), revoke |
 | `barrier-officer unenrol` | Remove a holder before the custody is initialized: it holds no share, so no quorum is needed. Refused once initialized; revoke instead |
-| `barrier-init-shamir` | Split the key at the M-of-N the create fixed (`--barrier-shamir-threshold` of `--barrier-shamir-total`); exactly that many holders must be enrolled. `--policy` is `designated` (default) or `any-enrolled` |
-| `barrier-quorum begin\|submit` | A holder's factor challenge and share submission; `--op` is `unseal`, `seal`, `root-token`, `rekey` or `recover` |
-| `barrier-rekey` | Open a rekey round; `--threshold` is required |
+| `barrier-init-shamir` | Split the key at the M-of-N the create fixed (`--barrier-shamir-threshold` of `--barrier-shamir-total`); exactly that many holders must be enrolled |
+| `barrier-quorum begin\|submit` | A holder's factor challenge and share submission |
+| `barrier-rekey` | Open a rekey round |
 
 `register` prints the CA-issued certificate (`--output json` for
 `cert_pem`). `claim` needs the connection to present the holder's certificate;
