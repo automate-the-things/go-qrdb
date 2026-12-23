@@ -19,7 +19,9 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -39,6 +41,41 @@ const (
 	pluginPath = "example.com/qrdb/reference-plugin"
 	extraPath  = "example.com/qrdb/extra-plugin"
 )
+
+// The test binary stands in for another program when one of these is set.
+const (
+	asCommandEnv  = "PLUGINLOCK_TEST_AS_COMMAND"
+	goDownloadEnv = "PLUGINLOCK_TEST_GO_DOWNLOAD"
+)
+
+func TestMain(m *testing.M) {
+	if out, ok := os.LookupEnv(goDownloadEnv); ok && strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "go" {
+		fmt.Print(out)
+		os.Exit(0)
+	}
+	if os.Getenv(asCommandEnv) != "" {
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// stubGo makes the go command one that succeeds and prints out.
+func stubGo(t *testing.T, out string) {
+	t.Helper()
+	self, err := os.Executable()
+	require.NoError(t, err)
+	bin := t.TempDir()
+	require.NoError(t, os.Symlink(self, filepath.Join(bin, "go")))
+	t.Setenv("PATH", bin)
+	t.Setenv(goDownloadEnv, out)
+}
+
+// requireExtra adds the extra plugin module to the distribution's go.mod.
+func requireExtra(t *testing.T, dir string) {
+	t.Helper()
+	edit(t, dir, "go.mod", "go 1.25\n", "go 1.25\n\nrequire "+extraPath+" v0.3.0\n")
+}
 
 // publish packs the reference plugin under the module path and version into a
 // file GOPROXY and returns its digest.
@@ -169,6 +206,94 @@ func TestCheck_ModuleNotDownloadable(t *testing.T) {
 	dir, _ := newDistribution(t)
 	edit(t, dir, "go.mod", "go 1.25\n", "go 1.25\n\nrequire example.com/missing v0.1.0\n")
 	requireRefused(t, dir, lock.ErrModuleFiles, "example.com/missing")
+}
+
+func TestCheck_ModuleContentMissing(t *testing.T) {
+	dir, proxy := newDistribution(t)
+	publish(t, proxy, extraPath, "v0.3.0")
+	require.NoError(t, os.Remove(filepath.Join(proxy, filepath.FromSlash(extraPath), "@v", "v0.3.0.zip")))
+	requireExtra(t, dir)
+	requireRefused(t, dir, lock.ErrModuleFiles, "download "+extraPath+"@v0.3.0: ")
+}
+
+func TestCheck_ModuleContentNotAsInGoSum(t *testing.T) {
+	dir, proxy := newDistribution(t)
+	publish(t, proxy, extraPath, "v0.3.0")
+	requireExtra(t, dir)
+	sum := read(t, dir, "go.sum") + extraPath + " v0.3.0 h1:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.sum"), []byte(sum), 0o600))
+	requireRefused(t, dir, lock.ErrModuleFiles, "checksum mismatch")
+}
+
+func TestCheck_GoCommandOutput(t *testing.T) {
+	for name, tc := range map[string]struct{ out, want string }{
+		"module not reported": {`{"Path":"example.com/other","Version":"v1.0.0"}`, "go mod download did not report " + extraPath + "@v0.3.0"},
+		"not JSON":            {"downloading", "read the output of go mod download"},
+		"truncated":           {`{"Path":`, "read the output of go mod download"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, _ := newDistribution(t)
+			requireExtra(t, dir)
+			stubGo(t, tc.out)
+			requireRefused(t, dir, lock.ErrModuleFiles, tc.want)
+		})
+	}
+}
+
+func TestCheck_NoTemporaryDirectory(t *testing.T) {
+	dir, _ := newDistribution(t)
+	requireExtra(t, dir)
+	absent := filepath.Join(t.TempDir(), "absent")
+	t.Setenv("TMPDIR", absent)
+	requireRefused(t, dir, lock.ErrModuleFiles, "make a directory for the module files")
+}
+
+// A path that cannot be examined must not read as an absent one.
+func TestCheck_PathNotExaminable(t *testing.T) {
+	loop := func(t *testing.T, path string) {
+		t.Helper()
+		require.NoError(t, os.Symlink(filepath.Base(path), path))
+	}
+	t.Run("vendor directory", func(t *testing.T) {
+		dir, _ := newDistribution(t)
+		loop(t, filepath.Join(dir, "vendor"))
+		out, err := runCheck(t, dir)
+		require.ErrorContains(t, err, "look for a vendor directory")
+		require.Empty(t, out)
+	})
+	t.Run("manifest", func(t *testing.T) {
+		dir, _ := newDistribution(t)
+		library := t.TempDir()
+		loop(t, filepath.Join(library, lock.ManifestName))
+		edit(t, dir, "go.mod", "go 1.25\n", "go 1.25\n\nrequire example.com/library v0.1.0\n\nreplace example.com/library => "+filepath.ToSlash(library)+"\n")
+		requireRefused(t, dir, lock.ErrModuleFiles, "look for the manifest")
+	})
+}
+
+func TestMain_PrintsResult(t *testing.T) {
+	dir, _ := newDistribution(t)
+	out, err := os.Create(filepath.Join(t.TempDir(), "out"))
+	require.NoError(t, err)
+	args, stdout := os.Args, os.Stdout
+	t.Cleanup(func() { os.Args, os.Stdout = args, stdout })
+	os.Args, os.Stdout = []string{"pluginlock", "check", "-dir", dir}, out
+	main()
+	require.NoError(t, out.Close())
+	require.Equal(t, "plugins.lock: 1 plugin(s) match go.mod and go.sum\n", read(t, filepath.Dir(out.Name()), "out"))
+}
+
+func TestMain_FailureExitsNonZero(t *testing.T) {
+	self, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.CommandContext(t.Context(), self, "check", "-dir", t.TempDir())
+	cmd.Env = append(os.Environ(), asCommandEnv+"=1")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	var exit *exec.ExitError
+	require.ErrorAs(t, cmd.Run(), &exit)
+	require.Equal(t, 1, exit.ExitCode())
+	require.Contains(t, stderr.String(), "pluginlock: read the plugin lock: ")
+	require.Empty(t, stdout.String())
 }
 
 func TestCheck_Files(t *testing.T) {
