@@ -61,7 +61,15 @@ func (f *fakeTenants) GetTenant(_ context.Context, id string) (*tenant.TenantInf
 	if status == "" {
 		status = tenant.StatusActive
 	}
-	return &tenant.TenantInfo{ID: id, CreateOwner: f.owner, Status: status}, nil
+	return &tenant.TenantInfo{ID: id, Status: status}, nil
+}
+
+func (f *fakeTenants) GetTenantWithOwner(ctx context.Context, id string) (*tenant.TenantInfo, string, error) {
+	info, err := f.GetTenant(ctx, id)
+	if err != nil {
+		return nil, "", err
+	}
+	return info, f.owner, nil
 }
 
 func (f *fakeTenants) ListTenants(context.Context) ([]tenant.TenantInfo, error) {
