@@ -89,6 +89,7 @@ func (n *Node) ApplyFirstBootSeed(ctx context.Context, raw []byte, opts SeedOpti
 		Roles:      svc.Role,
 		Users:      svc.User,
 		Databases:  svc.Database,
+		Digest:     s.Digest,
 	}
 	holder := opts.Holder
 	if holder == "" {

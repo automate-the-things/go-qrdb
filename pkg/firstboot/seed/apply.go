@@ -100,7 +100,11 @@ type Target interface {
 	// EnsureTenant creates the tenant with its first Admin bound by the
 	// presented certificate or by the certificate issued for the CSR,
 	// which it returns (nil for a presented certificate or an existing
-	// tenant).
+	// tenant). It returns a nil error only once the tenant is active: a
+	// tenant a crashed run of this seed left half made is finished, or
+	// refused with an error that does not report ItemExisted, so that the
+	// rollback removes it. A tenant the seed did not create is refused with
+	// one that does.
 	EnsureTenant(ctx context.Context, t Tenant) (created bool, issuedCertPEM []byte, err error)
 	EnsureRole(ctx context.Context, tenantID string, r Role) (created bool, err error)
 	EnsureAssignment(ctx context.Context, tenantID string, a Assignment) (created bool, err error)

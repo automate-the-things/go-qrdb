@@ -110,7 +110,7 @@ func NewKVTenantService(store kvstore.KVStore, logger *slog.Logger) (TenantServi
 // and cannot honor barrier isolation. Failing closed here prevents persisting
 // a barrier-isolated tenant whose barrier never exists.
 func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, isolationType IsolationType, opts ...CreateTenantOption) (*TenantInfo, error) {
-	// Only the first-admin binder applies here: the no-seal service has no
+	// Only the first-admin binder and the create owner apply here: the no-seal service has no
 	// barrier, volume pool or isolation policy to honour.
 	cfg := resolveCreateTenantOptions(opts)
 	if id == "" {
@@ -153,7 +153,7 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 		return nil, &StoreError{Op: "check-exists", Err: err}
 	}
 	if existing != nil {
-		return nil, ErrTenantAlreadyExists
+		return resumeCreate(ctx, s.logger, cfg, id, existing, s.UndoCreateTenant, s.activate)
 	}
 
 	now := time.Now().UTC()
@@ -163,6 +163,7 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 		IsolationType: isolationType,
 		CreatedAt:     now,
 		Status:        initialStatus(cfg.firstAdmin),
+		CreateOwner:   cfg.owner,
 		UpdatedAt:     now,
 	}
 
