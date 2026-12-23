@@ -87,11 +87,11 @@ func TestBuildServerConfig_CarriesMode(t *testing.T) {
 func capabilitiesFromYAML(t *testing.T, mode, yaml string) capabilities.Capabilities {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "qrdbd.yaml")
-	require.NoError(t, os.WriteFile(path, []byte("mode: "+mode+"\n"+yaml), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte("mode: "+mode+"\nraft:\n  sm_type: mvcc\n"+yaml), 0o600))
 	cfg, err := qrdbconfig.Load(path)
 	require.NoError(t, err)
 
-	f := &startFlags{host: testBindHost, smType: "mvcc"}
+	f := &startFlags{host: testBindHost}
 	applyConfigToFlags(newStartCmd(), f, cfg)
 	profile, err := nodeCapabilities(f)
 	require.NoError(t, err)
