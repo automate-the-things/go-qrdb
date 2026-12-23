@@ -379,7 +379,7 @@ is running."** `cmd/qrdbd` registers the `/v1/ca/bootstrap` endpoint — which i
 what SPKI, DANE and direct HTTPS all fetch — on exactly the condition that
 produced a non-`nil` advertiser. Gating that endpoint on the Noise suite instead
 would leave a FIPS first node unreachable by *every* method rather than by one,
-silently, which is the shape [Enrollment role](#enrollment-role) exists to keep
+silently, which is the shape [Enrollment role](architecture.md#enrollment-role) exists to keep
 out of this package. Ask `Advertiser.NoiseEnabled()` when you need to know about
 the Noise suite specifically; `Advertiser.P256PublicKey()` is the key every
 joining node can rely on.
@@ -1088,7 +1088,7 @@ type ImbalanceReport struct {
   for as long as it runs. It is started on every boot, including boots that
   load the CA from cache, and it comes back on the same persisted Noise static
   key so a peer that pinned that key still enrolls — see
-  [Enrollment role](#enrollment-role).
+  [Enrollment role](architecture.md#enrollment-role).
 - **Every other admitted, unsealed member serves it too, from the moment it
   starts.** `cmd/qrdbd`'s `servesAnchor`/`startMemberAnchorAdvertiser`
   (`bootstrap.go`, `start.go`) register `/v1/ca/bootstrap` and start an
@@ -1125,7 +1125,7 @@ type ImbalanceReport struct {
 - **One implementation of the local SAN set, and it excludes `0.0.0.0` and
   `::`.** Production code and the `qrdbdharness` test CA both call
   `clustertls.LocalSANs`. A wildcard is a bind address; nothing verifies a
-  certificate against one — see [Enrollment role](#enrollment-role).
+  certificate against one — see [Enrollment role](architecture.md#enrollment-role).
 - **Multicast requires an operator-chosen PSK.** There is no default secret;
   announcements are HMAC-SHA256 authenticated.
 - **Member entries live at `__sys:cluster/members/{nodeID}`**, lease-backed and

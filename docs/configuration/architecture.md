@@ -158,7 +158,7 @@ create --etcd` uses `localhost:2379`).
 ## What the SPEC row stored-configuration changes
 
 **Not built.** This is the design the SPEC row stored-configuration is built
-to; its slices are in [../plans/2813.md](../plans/2813.md). Until a slice
+to. Until a slice of it
 ships, the rest of this page is what runs.
 
 - **One declaration per key.** The struct field is the declaration: its tags

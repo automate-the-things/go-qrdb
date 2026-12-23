@@ -31,8 +31,7 @@ resource verbs.
 **The permission is `kv:range`, not a SQL-specific grant.** There is no
 `sql:query` permission constant. An ad-hoc statement can reach relational
 tables and collections as well as the `kv` table, so this grant is weaker than
-the capability it guards. Recorded as a gap rather than presented as a design —
-the correct vocabulary is an owner decision. See
+the capability it guards. This is a known gap, not a design. See
 [engineering.md](engineering.md#known-authorization-gap).
 
 Without a `qrdb_sql` build no SQL service is wired: REST does not attach the

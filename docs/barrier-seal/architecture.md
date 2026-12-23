@@ -1002,7 +1002,7 @@ records, never the tenant's own admin.
 `cluster-seal`. Until every member advertises it, an isolated tenant is not
 created (nor a tenant changed to an isolated type) and no statement is
 recorded: `*feature.NotActiveError`. See
-[../multi-tenancy/architecture.md](../multi-tenancy/architecture.md#feature-gates-and-upgrade).
+[../multi-tenancy/architecture.md](../multi-tenancy/architecture.md#feature-gate-and-upgrade).
 A single-member cluster activates it at its first check. A standalone node
 holds only its own binary and gates nothing.
 
