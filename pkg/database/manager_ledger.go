@@ -626,9 +626,10 @@ func (u *createUndo) destroyObjstore(ctx context.Context) error {
 		if err != nil || dir == nil {
 			return err
 		}
-		defer func() { _ = dir.Close() }()
 		store.Root = dir
-		return u.m.objstore.Destroy(ctx, store)
+		derr := u.m.objstore.Destroy(ctx, store)
+		_ = dir.Close()
+		return derr
 	}
 	return &StoreRootUnprovenError{Root: store.DataDir}
 }

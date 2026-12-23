@@ -260,13 +260,22 @@ func readRevision(ctx context.Context, store kvstore.KVStore, key string) ([]byt
 	if current == nil {
 		// A Get cannot tell an absent revision from a stored empty one,
 		// which every guard on "absent" is refused by: the write would be
-		// retried until its context ends. Exists can (requireCounterPresent).
+		// retried until its context ends. Exists can (requireCounterPresent);
+		// a revision present by then may be one another writer has just
+		// written, so it is read again, and only an empty one is refused.
 		present, err := store.Exists(ctx, key)
 		if err != nil {
 			return nil, nil, &CatalogReadError{Key: key, Err: err}
 		}
 		if present {
-			return nil, nil, &CatalogReadError{Key: key, Err: errors.New("record revision is stored empty, want 8 bytes")}
+			again, err := store.Get(ctx, key)
+			if err != nil {
+				return nil, nil, &CatalogReadError{Key: key, Err: err}
+			}
+			if len(again) == 0 {
+				return nil, nil, &CatalogReadError{Key: key, Err: errors.New("record revision is stored empty, want 8 bytes")}
+			}
+			current = again
 		}
 	}
 	next, err := nextRevision(key, current)
@@ -275,6 +284,10 @@ func readRevision(ctx context.Context, store kvstore.KVStore, key string) ([]byt
 	}
 	return current, next, nil
 }
+
+// errUnfencedClaimMove refuses an update that moves a record's root claim
+// on a record store without a multi-key guarded batch (revisionFenced).
+var errUnfencedClaimMove = errors.New("the record's store has no multi-key guarded batch to fence a root move by revision")
 
 // swapRecord replaces the record at key, read as current with the revision
 // rev, by data, and advances the revision, in one guarded batch applied only
@@ -1001,7 +1014,7 @@ func (c *KVCatalog) updateOnce(ctx context.Context, store kvstore.AtomicKVStore,
 	if inHome {
 		unlock := c.lockClaims(recorded.TenantID)
 		defer unlock()
-		claimKey, previous, err = c.moveClaim(ctx, before, recorded)
+		claimKey, previous, err = c.moveClaim(ctx, before, recorded, revisionFenced(store))
 		if err != nil {
 			return false, err
 		}
@@ -1083,7 +1096,7 @@ func (c *KVCatalog) settleClaim(ctx context.Context, meta DatabaseMeta, fenced b
 // moveClaim rewrites the committed root claim of before to name after's
 // root when an update changes a claimed field. It returns the claim's key
 // and its earlier value, or an empty key when nothing changed.
-func (c *KVCatalog) moveClaim(ctx context.Context, before, after DatabaseMeta) (string, []byte, error) {
+func (c *KVCatalog) moveClaim(ctx context.Context, before, after DatabaseMeta, fenced bool) (string, []byte, error) {
 	was, err := rootClaim(before, claimCommitted, time.Time{})
 	if err != nil {
 		return "", nil, &CatalogWriteError{Key: rootClaimKey(before.TenantID, before.Incarnation, before.Name), Err: err}
@@ -1096,6 +1109,13 @@ func (c *KVCatalog) moveClaim(ctx context.Context, before, after DatabaseMeta) (
 		return "", nil, nil
 	}
 	claimKey := rootClaimKey(after.TenantID, after.Incarnation, after.Name)
+	if !fenced {
+		// The claim is changed only by a write its record's store fences
+		// by revision (swapRecord): every writer of a record whose root
+		// moves then sees every other's write, so no settle narrows a
+		// claim a paused writer's swap still depends on (D3).
+		return "", nil, &CatalogWriteError{Key: claimKey, Err: errUnfencedClaimMove}
+	}
 	previous, err := c.system.Get(ctx, claimKey)
 	if err != nil {
 		return "", nil, &CatalogReadError{Key: claimKey, Err: err}

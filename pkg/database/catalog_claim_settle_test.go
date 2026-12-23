@@ -119,7 +119,7 @@ func TestMoveClaim_WithoutAClaimTakesTheOldPlacementAsPrevious(t *testing.T) {
 	after := before
 	after.DataDir = "/srv/qrdb/app"
 
-	key, previous, err := cat.moveClaim(context.Background(), before, after)
+	key, previous, err := cat.moveClaim(context.Background(), before, after, true)
 	if err != nil {
 		t.Fatalf("moveClaim = %v, want nil", err)
 	}
@@ -142,7 +142,7 @@ func TestMoveClaim_WithoutAClaimTakesTheOldPlacementAsPrevious(t *testing.T) {
 // A move that changes nothing the claim records writes nothing.
 func TestMoveClaim_SamePlacementWritesNothing(t *testing.T) {
 	cat, before := settleTestCatalog(t)
-	key, previous, err := cat.moveClaim(context.Background(), before, before)
+	key, previous, err := cat.moveClaim(context.Background(), before, before, true)
 	if err != nil || key != "" || previous != nil {
 		t.Fatalf("moveClaim(same) = %q, %q, %v; want nothing", key, previous, err)
 	}

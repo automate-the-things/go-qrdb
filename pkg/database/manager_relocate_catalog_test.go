@@ -191,7 +191,7 @@ func TestManager_RelocationRebasesTheStoreRootRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireReplaced(t, removeStoreRoot(dbDir, moved))
-	requireReplaced(t, m.prepareStoreRoot(dbDir, moved))
+	requireReplaced(t, m.prepareStoreRoot(dbDir, moved, 0))
 	if data, err := os.ReadFile(foreign); err != nil || string(data) != "keep" {
 		t.Fatalf("the replacement's own file after the refusals = %q, %v; want it kept", data, err)
 	}

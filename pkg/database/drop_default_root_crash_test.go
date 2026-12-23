@@ -136,3 +136,63 @@ func TestDrop_KeepsACatalogDirectoryPutAtThePathAfterTheRecordGoes(t *testing.T)
 		t.Fatalf("catalog directory after the drop: %v, want it removed", err)
 	}
 }
+
+// swappingFactory opens the store and then puts another directory at its
+// path, as a rename between the root's proof and the factory's open would.
+type swappingFactory struct {
+	EmbeddedBackendFactory
+	closed bool
+}
+
+type closeTrackingBackend struct {
+	Backend
+	f *swappingFactory
+}
+
+func (b closeTrackingBackend) Close() error {
+	b.f.closed = true
+	return b.Backend.Close()
+}
+
+func (f *swappingFactory) Create(cfg DatabaseConfig, dataDir string) (Backend, error) {
+	be, err := f.EmbeddedBackendFactory.Create(cfg, dataDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Rename(dataDir, dataDir+".proved"); err != nil {
+		return nil, errors.Join(err, be.Close())
+	}
+	if err := os.MkdirAll(dataDir, 0o750); err != nil {
+		return nil, errors.Join(err, be.Close())
+	}
+	return closeTrackingBackend{Backend: be, f: f}, nil
+}
+
+// An open whose root path names another directory once the factory has
+// opened it is refused and its backend closed: the identity prepareStoreRoot
+// proved is checked again after the open by path (round 9 finding 9, D4).
+func TestOpen_ARootSwappedDuringTheFactoryOpenIsRefused(t *testing.T) {
+	node := t.TempDir()
+	catalogPath := filepath.Join(t.TempDir(), "catalog.json")
+	m := newDropCrashManager(t, node, catalogPath, false)
+	db, err := m.Create(DatabaseConfig{Name: dropCrashName, Backend: BackendPebble})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	root := db.DataDir()
+	if rec := mustRootRecord(t, m.dbDir("", dropCrashName), filepath.Clean(root)); !rec.Made || rec.Ino == 0 {
+		t.Skip("no directory identity on this platform")
+	}
+	_ = m.Close()
+
+	restarted := newDropCrashManager(t, node, catalogPath, false)
+	f := &swappingFactory{}
+	if err := restarted.SetBackendFactory(f); err != nil {
+		t.Fatalf("SetBackendFactory: %v", err)
+	}
+	t.Cleanup(func() { _ = restarted.Close() })
+	_ = restarted.OpenAll(context.Background())
+	if !f.closed {
+		t.Fatal("the backend opened on a swapped root was kept open")
+	}
+}
