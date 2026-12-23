@@ -1,6 +1,6 @@
 # Guarded Swap — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Use `GuardedSwap` whenever a record must move from one state to another and more
@@ -14,6 +14,9 @@ than one writer might try at once.
   permission of the transport: `kv:get` over REST, `mvcc:get_revision` over
   gRPC, Unix, QUIC, MCP and embedded ([api.md](api.md), "Transports and
   permissions"). A token that grants all three works on every transport.
+- On a clustered store, an MVCC state machine (`raft.sm_type: mvcc`): the read
+  `GuardedSwap` makes is an MVCC read, and any other state machine refuses it
+  with `service: this operation requires an MVCC-backed shard`.
 
 ## First run
 
@@ -107,6 +110,7 @@ _, err := sdk.GuardedSwap(ctx, client, sdk.GuardedSwapRequest{
 |---|---|---|
 | a permission-denied error from the first call | the token lacks the read permission: `kv:get` over REST (a `403` on `GET /kv/{key}?revision=true`), `mvcc:get_revision` on every other transport | grant the one the transport checks |
 | a permission-denied error after `Decide` returned `SwapWrite` | the token lacks `transaction:execute` | grant it |
+| `service: this operation requires an MVCC-backed shard` from the first call | the shard's state machine is not `raft.sm_type: mvcc`, so it keeps no revisions to read | run the shard on the MVCC state machine |
 | `SwapStalledError` on every call | the store's transaction plane does not evaluate `CompareModRevision` | set `GuardOnValue`, if the record's value is monotonic |
 | every swap of an absent key fails with an error | the transport reports a missing key as something other than `*transport.KeyNotFoundError` or a nil record | a transport defect ([api.md](api.md), "Transport requirements") |
 | `Written: true` with `Revision: 0` | the transport does not propagate `TransactionResponse.Revision` | a transport defect ([api.md](api.md), "Transport requirements") |

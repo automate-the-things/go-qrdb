@@ -1,6 +1,6 @@
 # Embedding Service — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -14,9 +14,10 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 | Batch embed | `POST /v1/embeddings/batch` | `BatchEmbed` | `embedding.BatchEmbed` | `qrdb_batch_embed` | `EmbeddingClient.BatchEmbed` | `embedding:embed` |
 | List models | `GET /v1/embedding/models` | `ListEmbeddingModels` | `embedding.ListModels` | `qrdb_list_embedding_models` | `EmbeddingClient.ListEmbeddingModels` | `embedding:list_models` |
 
-All three are present on all six transports. Routes are registered only when
-the embedding service is wired (at least one provider configured); otherwise the
-capability is absent rather than failing per request.
+All three are present on all six transports. The embedding service exists only in
+a `qrdb_vector` build with at least one provider configured. Without it, REST
+registers no route, QUIC knows no such method, MCP lists no such tool, and the
+gRPC methods answer `UNIMPLEMENTED`.
 
 Embed and batch-embed share `embedding:embed` — batching is a client-side
 strategy, not a distinct privilege. Listing models is separate, so enumerating a
@@ -43,22 +44,31 @@ Response — `EmbedResponse`:
 ```
 
 **`embeddings` is positional**: `embeddings[i]` corresponds to `texts[i]`.
-`model` names the model actually used. `cached` distinguishes a cache hit from a
-provider call. The cache keys on the effective model, the request's `model` or
-else the provider's configured default, so a request that leaves `model` unset
-and one that names the default model share one cache entry.
+`model` names the model used: the name the provider returned, or on a cache hit
+the model the request resolved to. `cached` is true only when every text came
+from the cache, and then `usage` is absent. The cache keys on tenant, provider,
+effective model and text. The effective model is the request's `model` or else
+the provider's configured default, so a request that leaves `model` unset and
+one that names the default model share one cache entry.
 
 `POST /v1/embeddings/batch` — `BatchEmbedRequest` adds `batch_size` (maximum
 texts per provider call; default 256 when unset). The response has no `cached`
-field. Sub-batch results are aggregated **in input order**.
+field. Sub-batch results are aggregated **in input order**, and `usage` is their
+sum. The gRPC and QUIC message names that field `total_usage`.
 
 `GET /v1/embedding/models` — optional `provider` query parameter. Response:
 
 ```json
-{ "models": [ { "name": "text-embedding-3-large", "dimensions": 3072, "max_tokens": 8191 } ] }
+{ "models": [ { "name": "text-embedding-3-large", } ] }
 ```
 
-`dimensions` and `max_tokens` are present only where the provider reports them.
+The schema also has `dimensions` and `max_tokens`. They are absent for every
+provider the daemon configures, because the model list it reads does not carry
+them.
+
+MCP tools take the same argument names and return the result as JSON text with Go
+field names: `Embeddings`, `Model`, `Cached`, `Usage`, `TotalUsage`, `Models`,
+`Name`, `Dimensions`, `MaxTokens`, `PromptTokens`, `TotalTokens`.
 
 ## Status and error mapping
 
@@ -66,10 +76,17 @@ field. Sub-batch results are aggregated **in input order**.
 |---|---|---|
 | Success | 200 | `OK` |
 | Unknown provider | 404 | `NOT_FOUND` — `*EmbeddingProviderNotFoundError`, never substituted |
-| Provider unreachable after `max_retries` | 503 | `UNAVAILABLE` — no partial embeddings |
-| Malformed request (empty `texts`) | 400 | `INVALID_ARGUMENT` |
+| Provider unreachable, 5xx or 429 after `max_retries`; any other provider 4xx | 500 | `INTERNAL` — no partial embeddings |
+| Last attempt at the provider timed out | 504 | `DEADLINE_EXCEEDED` |
+| Service closed | 503 | `UNAVAILABLE` |
+| Empty `texts`, embed | 400 | `INTERNAL` |
+| Empty `texts`, batch embed | 400 | `OK` with no embeddings |
 | Missing permission | 403 | `PERMISSION_DENIED` |
 | No embedding service configured | 404 (route unregistered) | `UNIMPLEMENTED` |
+
+QUIC answers as gRPC does, except that an unregistered method is refused as
+unknown. MCP refuses empty `texts`. A failed embedding tool call over MCP carries
+the error text without a status code.
 
 There is no failover between providers. A request that names a provider gets
 that provider's model or an error — silently returning a vector from a different
@@ -77,7 +94,7 @@ model would be incomparable with everything already stored.
 
 ## Pagination
 
-Not applicable. `ListEmbeddingModels` returns the provider's full catalogue;
+Not applicable. `ListEmbeddingModels` returns every model the provider's endpoint lists;
 embed calls are bounded by the `texts` the caller sent.
 
 ## Versioning

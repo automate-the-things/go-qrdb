@@ -1,6 +1,6 @@
 # Coordination — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -34,8 +34,57 @@ expires leases itself. The node's configuration can turn a family off.
 qrdb admin capabilities --output json
 ```
 
-`lease` and `watch` must both be `true`; a node with `lease.enabled` or
+`lease` and `watch` must both be `true`. A node with `lease.enabled` or
 `watch.enabled` set to `false` reports `false` there.
+
+## First run from a shell
+
+There is no `qrdb coordination` command. You can still try the pieces by hand
+with the primitives the surface composes. This needs a running `qrdbd` node. The
+examples use REST on the admin port, `63002`.
+
+Check the node:
+
+```bash
+qrdb --transport rest --server http://127.0.0.1:63002 admin capabilities --output json
+curl http://127.0.0.1:63002/capabilities
+```
+
+Grant a 30-second lease and note the `id` in the answer:
+
+```bash
+qrdb --transport rest --server http://127.0.0.1:63002 lease grant --ttl 30
+curl -X POST http://127.0.0.1:63002/lease/grant \
+  -H 'Content-Type: application/json' -d '{"ttl": 30}'
+```
+
+Bind a key to the lease, then renew and inspect it. Replace `<id>` with the
+lease id:
+
+```bash
+qrdb --transport rest --server http://127.0.0.1:63002 kv put service/indexer/leader me --lease-id <id>
+qrdb --transport rest --server http://127.0.0.1:63002 lease keep-alive <id>
+qrdb --transport rest --server http://127.0.0.1:63002 lease ttl <id>
+curl -X POST http://127.0.0.1:63002/lease/keepalive \
+  -H 'Content-Type: application/json' -d '{"lease_id": <id>}'
+```
+
+Watch a prefix for one minute. Run this in a second terminal and write to the
+prefix from the first:
+
+```bash
+qrdb --transport rest --server http://127.0.0.1:63002 watch --prefix fleet/ --timeout 60s
+```
+
+Let the lease run out, or revoke it with `qrdb lease revoke <id>`. The key
+disappears with it.
+
+If the node needs TLS or client certificates, add `--ca-file`, `--cert-file` and
+`--key-file`. If the node needs credentials, supply the ones your deployment
+requires.
+
+The shell does not give you exclusivity, `Done()` or deadline tracking. For
+those, use the SDK as shown below.
 
 ## Getting the surface
 
@@ -46,12 +95,12 @@ if err != nil {
 }
 ```
 
-Construction succeeds in **both** modes — it tells you nothing about what the
+Construction succeeds in **both** modes. It tells you nothing about what the
 node will serve. That is what the capability check above is for.
 
 ## Task 1 — elect exactly one leader
 
-Acquiring is exclusive. The first caller gets the key; every other caller gets
+Acquiring is exclusive. The first caller gets the key. Every other caller gets
 `LeaseHeldError` until the holder releases it or its lease expires.
 
 ```go
@@ -62,15 +111,15 @@ switch {
 case err == nil:
 	// I am the leader.
 case errors.As(err, &held):
-	// Someone else is. This is a normal outcome, not a failure —
-	// wait and try again.
+	// Someone else is. This is a normal outcome, not a failure.
+	// Wait and try again.
 	return nil
 default:
 	return err
 }
 defer func() {
 	// Release on a context of its OWN. By the time you unwind, the caller's
-	// context may already be cancelled — and detaching from it must not mean
+	// context may already be cancelled. Detaching from it must not mean
 	// detaching from every deadline, or an unresponsive server holds your
 	// shutdown open indefinitely.
 	rel, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -81,8 +130,8 @@ defer func() {
 
 ### Stop working the moment you stop leading
 
-`lease.Done()` closes when you no longer safely hold the key — because it
-expired, or because you released it. **Wire it to whatever must stop.**
+`lease.Done()` closes when you no longer safely hold the key, because it
+expired or because you released it. **Wire it to whatever must stop.**
 
 ```go
 work, stopWork := context.WithCancel(ctx)
@@ -117,8 +166,8 @@ for {
 
 ```go
 // renewWithRetry retries a failed keepalive AT ONCE rather than waiting out the
-// interval. A failure confirms nothing and changes nothing — you still hold the
-// key until your deadline — so the worst thing to do is sleep on it.
+// interval. A failure confirms nothing and changes nothing. You still hold the
+// key until your deadline, so the worst thing to do is sleep on it.
 func renewWithRetry(ctx context.Context, l sdk.Lease, attempts int) error {
 	var err error
 	for range attempts {
@@ -143,7 +192,7 @@ func renewWithRetry(ctx context.Context, l sdk.Lease, attempts int) error {
 
 Your lease has a **deadline**. It moves only when a renewal is *acknowledged*,
 and it is measured from when that renewal was **sent**. So the time that has to
-fit inside the TTL is not your sleep — it is:
+fit inside the TTL is not your sleep. It is:
 
 ```
     the previous renewal's round trip
@@ -152,8 +201,8 @@ fit inside the TTL is not your sleep — it is:
   + this renewal's round trip
 ```
 
-**Both round trips are in the budget.** A keepalive is a consensus proposal;
-measure it on your own cluster rather than assuming it is small.
+**Both round trips are in the budget.** A keepalive is a consensus proposal in a
+cluster. Measure it on your own deployment rather than assuming it is small.
 
 Renewals also *fail*. What you are really choosing the interval for is **how
 many consecutive failed renewals you can absorb before the key is gone**. The
@@ -161,13 +210,12 @@ worked table is in
 [engineering.md](engineering.md#renewal-cadence--the-arithmetic).
 
 **Start at a third of the TTL.** Go shorter when losing the key mid-work is
-expensive; the cost is linear in traffic and each renewal is a consensus round
-trip.
+expensive. The cost is linear in traffic, and each renewal is a round trip.
 
 Three more things about the TTL itself:
 
 - It is **rounded up to whole seconds**, with a floor of one second. Asking for
-  1500 ms grants 2 s; asking for 10 ms grants 1 s.
+  1500 ms grants 2 s. Asking for 10 ms grants 1 s.
 - **Do not go below about five seconds.** A 1-second lease leaves under half a
   second of renewal budget once two round trips are paid, with no tolerance for
   a single failure.
@@ -197,14 +245,14 @@ ok, err := coord.CompareAndSwap(ctx, "state/pipeline", []byte("staged"), []byte(
 Two things to know:
 
 - **`ok == false` is not an error.** It means the precondition lost, which is
-  the entire point. Handle it as an outcome; `err` is nil.
+  the point. Handle it as an outcome. `err` is nil.
 - **A nil `expect` and an empty `expect` are different.** `nil` means "create
   only if absent". An empty (but non-nil) slice means "the key exists and its
   value is empty". Passing an empty slice will *not* create the key.
 
 Use this to **fence** your writes, too. If the state a leader protects lives in
-qrdb, make every write a `CompareAndSwap` rather than a `Put`: a stale leader's
-write is then refused by the store instead of by convention.
+qrdb, make every write a `CompareAndSwap` rather than a `Put`. The store then
+refuses a stale leader's write instead of relying on convention.
 
 ## Task 4 — watch a prefix for changes
 
@@ -241,16 +289,16 @@ case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 	// You ended it. Orderly shutdown; nothing to do.
 default:
 	// THE SERVER ended it. You may have missed changes.
-	// Reconcile against current state with Get before you resume —
-	// do NOT just re-establish and carry on.
+	// Reconcile against current state with Get before you resume.
+	// Do NOT just re-establish and carry on.
 }
 ```
 
 The realistic reason for that last branch is that **you fell behind**. The
-server will never block its commit path waiting for a slow watcher; it drops
-one instead. So a consumer that reads slowly causes its own disconnection.
+server never blocks its commit path waiting for a slow watcher. It drops one
+instead. So a consumer that reads slowly causes its own disconnection.
 
-**Keep the loop fast.** The event channel is unbuffered — do the slow work
+**Keep the loop fast.** The event channel is unbuffered. Do the slow work
 somewhere else:
 
 ```go
@@ -266,7 +314,9 @@ for ev := range w.Events() {
 Two limits to plan around:
 
 - **The watch is live-only.** There is no way to resume from a revision through
-  this surface, so "reconcile with `Get`" is the recovery, not "replay".
+  this surface, so "reconcile with `Get`" is the recovery, not "replay". (The
+  `qrdb watch --start-revision` flag is a separate primitive, not part of this
+  surface.)
 - **`ev.PrevValue` is best effort.** This surface does not ask the server for
   previous values, so do not build on it.
 
@@ -274,17 +324,18 @@ Two limits to plan around:
 
 | What you see | What it means | What to do |
 |---|---|---|
-| `LeaseHeldError` from `AcquireLease` | someone else holds the key | you are a follower — back off and retry; not a failure |
-| `LeaseHeldError` **forever**, and nobody is alive to hold it | expired leases are not being swept on this deployment | this is a server-side composition problem, not a client one — the leader's expiry sweep must be running; see [../leases/](../leases/) |
-| `LeaseExpiredBeforeBindError` from `AcquireLease` | the lease was granted, but it expired before the key could be bound — the two round trips took longer than the TTL | the key was not bound and nothing leaked; acquire again. If it recurs, the TTL is too short for the cluster's round trips: lengthen it |
-| `LeaseLostError` from `Renew` | the keepalive was accepted, but **too late** — your deadline had already passed | stop working. `Done` is already closed. Do **not** treat it as success. Then shorten your renewal interval — this is the symptom of a cadence that is too slow |
+| `LeaseHeldError` from `AcquireLease` | someone else holds the key | you are a follower. Back off and retry; this is not a failure |
+| `LeaseHeldError` **forever**, and nobody is alive to hold it | expired leases are not being swept on this deployment | this is a server-side composition problem, not a client one. The expiry sweep must be running; see [../leases/](../leases/) |
+| `LeaseExpiredBeforeBindError` from `AcquireLease` | the lease was granted, but it expired before the key could be bound, because the two round trips took longer than the TTL | the key was not bound and nothing leaked. Acquire again. If it recurs, the TTL is too short for the deployment's round trips: lengthen it |
+| `LeaseLostError` from `Renew` | the keepalive was accepted, but **too late**, after your deadline had passed | stop working. `Done` is already closed. Do **not** treat it as success. Then shorten your renewal interval; this is the symptom of a cadence that is too slow |
 | `Renew` returns a timeout / connection error | nothing was confirmed and nothing changed; you still hold the key until your deadline | retry **immediately**, do not wait out the interval |
 | `Done` closed and you have no idea why | either the deadline passed without an acknowledged renewal, or the server said the lease is gone | fence first, diagnose second. Check renewal round-trip times against the TTL |
-| `Done` closes while you were renewing on time | the round trips, not your sleep, ate the budget — or the host stalled past the TTL | measure the keepalive round trip; if it is large, lengthen the TTL or shorten the interval |
-| `Release` returns an error | the revoke was not acknowledged, so the key may still be held | the lease is unchanged and `Done` is still open — **retry the release** |
-| `CompareAndSwap` returns `(false, nil)` | the precondition lost | this is an outcome, not an error — handle it |
+| `Done` closes while you were renewing on time | the round trips, not your sleep, ate the budget, or the host stalled past the TTL | measure the keepalive round trip. If it is large, lengthen the TTL or shorten the interval |
+| `Release` returns an error | the revoke was not acknowledged, so the key may still be held | the lease is unchanged and `Done` is still open. **Retry the release** |
+| `CompareAndSwap` returns `(false, nil)` | the precondition lost | this is an outcome, not an error; handle it |
+| `CoordinationUnsupportedError` | the node has turned that family off (`lease.enabled` or `watch.enabled` is `false`) | run `qrdb admin capabilities --output json`, then ask the operator to enable it |
 | A watch ends with a non-nil, non-context `Err()` | the server dropped you; you may have missed changes | reconcile with `Get`, then re-establish. If it recurs, your consumer is too slow |
-| `Watch` events stop arriving but the channel stays open | there is simply nothing to report | idle is not dead. Only a closed channel means the watch is over |
+| `Watch` events stop arriving but the channel stays open | there is nothing to report | idle is not dead. Only a closed channel means the watch is over |
 
 ## Three mistakes to avoid
 
@@ -293,8 +344,8 @@ Two limits to plan around:
 already been told you lost the key. It is stale news. Acting on it puts you back
 to work on a key someone else may now own.
 
-**Do not sleep after a failed renewal.** A failure confirms nothing — your
-deadline is still running and every second you wait is one you could have spent
+**Do not sleep after a failed renewal.** A failure confirms nothing. Your
+deadline is still running, and every second you wait is one you could have spent
 retrying.
 
 **Do not assume `Done` stops your work.** It closes a channel. Whatever must

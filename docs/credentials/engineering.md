@@ -32,8 +32,21 @@ type CredentialServicer interface {
     // Scheduled rotation policy
     CredentialSetRotationPolicy(ctx context.Context, name string, policy credentials.RotationPolicy) error
     CredentialRotationPolicy(ctx context.Context, name string) (*CredentialRotationPolicyStatus, error)
+
+    // Prefix migration
+    CredentialMigrationConflicts(ctx context.Context) ([]credentials.CredentialMigrationConflictError, error)
+    CredentialResolveMigrationConflict(ctx context.Context, name string, how credentials.MigrationResolution) error
 }
 ```
+
+The lifecycle verbs are a companion interface, `CredentialLifecycleServicer`
+(`pkg/service/credential_lifecycle.go`): `CredentialSoftDelete`,
+`CredentialUndelete`, `CredentialDestroyVersions`, `CredentialSetMetadata` and
+`CredentialDescribe`. A handler reaches it with
+`service.CredentialLifecycle(svc)`, which returns `ErrStrategyNotSupported`
+for a servicer that does not serve them. The SDK reaches the same verbs with
+`Client.CredentialLifecycle()`, which returns
+`(transport.CredentialLifecycleClient, error)`.
 
 `CredentialService` (`pkg/service/credential_service.go`) is the canonical
 implementation. It resolves the caller's tenant's store on every call and then
@@ -195,6 +208,53 @@ is the contract for where bytes may leave it. The rules a contributor works to:
 `pkg/secret` provides the secret-reference resolver SPI: `SecretValue`,
 `ConfigProcessor`, and the `credential://` / `literal://` schemes.
 
+### Store backends (`pkg/credentials`)
+
+A `Backend` opens the `Store` that credential records are kept in.
+`Config.Backend` names it and `Config.BackendOptions` configures it; empty
+selects `LocalBackend` (`"local"`), the barrier store. An embedder adds one with
+`RegisterBackend(name, factory)` before it builds a service;
+`RegisteredBackends()` lists the names. qrdb ships only `local`, and the server
+configuration has no key that selects another. The `manual` strategy accepts
+only `local`. `pkg/credentials/credtest` is the conformance suite a backend runs.
+
+Each backend declares a custody class, recorded with every version written:
+
+| Constant | Value | Who can read the value at rest |
+|---|---|---|
+| `CustodyPlatform` | `platform` | no provider |
+| `CustodyProviderEnvelope` | `provider-envelope` | the provider, which holds the wrapping key |
+| `CustodyProviderPlaintext` | `provider-plaintext` | the provider, in the clear |
+
+- `ReadCredential(ctx, name, version)` returns a `*CredentialRead`: the value,
+  its version, the backend and the custody class. No wire transport returns the
+  custody class.
+- `CreateCredential(ctx, name, value, CreateOptions{Release: ...})` and
+  `SetReleasePolicy(ctx, name, policy)` record a `ReleasePolicy`, the kinds of
+  evidence the composing service must verify before release. A
+  `provider-plaintext` backend refuses such a policy with
+  `*ReleaseOnEvidenceCustodyError`.
+- `MoveCredential(ctx, name, to)` moves one credential to a service on another
+  backend for the same tenant. A target that already holds the name returns
+  `ErrMoveTargetExists`; a rotation in progress returns
+  `ErrRotationMetaContended`.
+
+An unregistered name fails with `*UnknownBackendError`; a refused registration
+or a faulty backend fails with `*InvalidBackendError`.
+
+### Data-key wrapping (`pkg/credentials/keywrap.go`)
+
+`WithKeyWrapper(w)` sets the `KeyWrapper` that wraps the store's data key, and
+`node.WithCredentialKeyWrapper(w)` passes one to an embedded node.
+`NewSoftwareKeyWrapper(kek)` takes a 32-byte key (`ErrInvalidKeyWrapKey`
+otherwise). With no wrapper set, the key-encryption key is kept in the store.
+
+| Error | Meaning |
+|---|---|
+| `ErrKeyWrapStrategyMismatch` | the stored data key was wrapped by another strategy |
+| `ErrDataKeyMissing` | a sealed value exists but the store has no data key |
+| `ErrSealedValueCorrupt` | a sealed value does not open |
+
 ## Strategies
 
 | Strategy | Storage | Read semantics |
@@ -242,15 +302,12 @@ than change the interface.
   `#meta` and `#v<n>` to a credential's name, and a name may itself hold a
   `#`. The migration reads a legacy key as the metadata or version record of
   `<name>` only when it ends in exactly `#meta` or `#v<decimal>` and the
-  node's legacy store also holds `<name>`'s value (or its migration note, or
-  `<name>` is the conflict being resolved); every other key is the value of
-  the credential the whole key names. So `db#prod` is its own credential
+  node's legacy store also holds `<name>` and its metadata accounts for the
+  key: a `#meta` value must decode as a metadata record, and a `#v<decimal>`
+  must be a version that record lists. Every other key is the value of the
+  credential the whole key names. So `db#prod` is its own credential
   whether or not `db` exists, and each migrates, conflicts and resolves under
-  its own name. A legacy name that ends in a record suffix of an existing
-  credential (`db#meta` beside `db`) was already one and the same record in
-  the legacy layout, and is read as that credential's record. The legacy copy
-  is deleted value last, so a record left by an interrupted delete still has
-  the value that makes it that credential's.
+  its own name.
 - **`manual` values are never raw heap bytes.** They live in enclaves;
   a read opens the enclave into a fresh `*secure.Buffer`; the enclave is
   destroyed on delete and on a rotation with no grace period.
@@ -332,14 +389,10 @@ than change the interface.
 - **`delete` removes the credential and its non-current versions.** Under
   `barrier` this means the current value, the metadata record, and every
   retained version record regardless of grace status — not just the ones GC
-  would have reaped on its own. `DeleteCredential`'s barrier branch
-  (`deleteBarrierAll`) shares the per-version deletion loop with `gcBarrier`
-  (`deleteBarrierVersionKeys`) rather than duplicating it; `gcBarrier` filters
-  to expired entries first, `deleteBarrierAll` passes the whole history.
-  Versions are deleted before the meta sidecar, which is deleted before the
-  current value, so a failure partway through never leaves a version
-  reachable: a stale meta entry whose version key is already gone reads as
-  expired, and a stale version key with no meta entry reads as not-found.
+  would have reaped on its own, and every staged rotation value. They go in
+  one guarded batch (`deleteBarrierAll`) that applies only while the metadata,
+  the value and the migration claim are as read, so a failure deletes nothing
+  and a writer that lands in between makes the delete select again.
   Under `manual` the enclave-backed version map and meta sidecar are dropped
   under the same lock as the current credential.
 - **A delete fences a pending legacy migration of the name.** A migration
@@ -376,7 +429,7 @@ than change the interface.
 | `ListCredentials` on a backend that cannot enumerate | `ErrEnumerationNotSupported` | n/a — explicit, not an empty list |
 | Missing `credentials:*` permission | permission denied | **yes** |
 | Store move (`BindStoreFrom`) finds a name the new store already holds any record of (current, metadata, version, staged or claim), or its guarded batch (every destination key of the name absent) does not apply | `moveLayout` returns `*credentials.LayoutConflictError` naming the names (never values) after moving every other name; the bind logs it once as a warning and the move ends | **yes** — neither store's records of the name change; no partial set is written or deleted |
-| A name's migration claim record exists but does not decode | every verb on that name, and `MigrateLegacy`, returns `credentials.ErrCorruptMigrationClaim` naming the credential (never the bytes), classified DataLoss on every transport, not retryable; an operator must remove the record. A delete still proceeds and leaves the claim as it is | **yes** — the claim is never overwritten and nothing is installed under it |
+| A name's migration claim record exists but does not decode | on a node that still holds an old copy of that name, `MigrateLegacy`, and so every credential verb on that store, returns `credentials.ErrCorruptMigrationClaim` naming the credential (never the bytes), classified DataLoss on every transport, not retryable; an operator must remove the record. With no migration pending, a delete proceeds and leaves the claim as it is | **yes** — the claim is never overwritten and nothing is installed under it |
 | Store move cut short (list, read, write or delete error) | the bind logs it; the move runs again before the next credential operation | **yes** — a set's source records go only after its batch applied |
 | Rotation policy refused: an enabled policy with a non-positive or unparsable interval or `RetainVersions` below 1, or any policy under `manual` | `*credentials.InvalidRotationPolicyError` | **yes** — nothing is stored |
 | Rotation policy set or read for an unknown name | `ErrCredentialNotFound` | n/a |
