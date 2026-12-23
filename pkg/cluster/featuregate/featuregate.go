@@ -387,6 +387,17 @@ const IndexKeyOrderRecord feature.Feature = "index-key-order-record"
 // replica skips duplicates alike (docs/secondary-indexes/engineering.md).
 const IndexKeyOrderUnique feature.Feature = "index-key-order-unique"
 
+// IndexUniqueStrict is the strict unique form of a revised OpIndexCreate: a
+// command carrying the protocol.IndexCreateOptions.UniqueStrict flag refuses
+// a unique value-ordered create whose records already hold two equal
+// values, and fails its backfill rather than skip an entry a unique
+// violation refuses. A binary from before it refuses the flag, and its
+// revised create skips the violating entry and commits the index without
+// it, so until every member of the group advertises this feature the create
+// is proposed without the flag and every replica applies those rules
+// (docs/secondary-indexes/engineering.md).
+const IndexUniqueStrict feature.Feature = "index-unique-strict"
+
 // IndexNameRanges is the index create that refuses a new index whose entries
 // would share a key range with an index the shard holds, an index "a" beside
 // an index "a:b" (go-qrdb#2753): a command carrying the
@@ -421,7 +432,7 @@ const ServingSetPlacement feature.Feature = "serving-set-placement"
 
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {

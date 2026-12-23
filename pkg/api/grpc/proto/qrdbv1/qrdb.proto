@@ -1600,6 +1600,19 @@ service QRDBService {
         option (qrdb.v1.permission) = "dek:rewrap";
     }
 
+    // TenantDEKCreateKey creates a named key at version 1 beside the caller's
+    // default keyring. A taken name is AlreadyExists; a DEK provider without
+    // named keys is Unimplemented. Never returns key material.
+    rpc TenantDEKCreateKey(TenantDEKKeyRequest) returns (TenantDEKKey) {
+        option (qrdb.v1.permission) = "dek:create";
+    }
+
+    // TenantDEKListKeys lists the caller's named keys, sorted by name. The
+    // default keyring is not listed. Never returns key material.
+    rpc TenantDEKListKeys(TenantDEKRequest) returns (TenantDEKListKeysResponse) {
+        option (qrdb.v1.permission) = "dek:list";
+    }
+
     // -----------------------------------------------------------------------
     // ABAC policy operations
     //
@@ -5780,6 +5793,36 @@ message TenantDEKRewrapResponse {
     bytes  ciphertext   = 1;
     uint64 from_version = 2;
     uint64 to_version   = 3;
+}
+
+// TenantDEKKeyRequest names one of the caller's named keys. key_name is 1 to
+// 128 bytes of [A-Za-z0-9._-], starting with a letter or digit.
+message TenantDEKKeyRequest {
+    string tenant_id = 1;
+    string key_name  = 2;
+}
+
+// TenantDEKKey describes one named key: its name, current version and state.
+// provider_id and key_ref name the KEK (pkg/keywrap) that wrapped the current
+// version's key, for audit -- never the key itself; both are empty once the
+// key is destroyed. disabled_at_unix and destroyed_at_unix are 0 until the
+// key is disabled or destroyed.
+message TenantDEKKey {
+    string tenant_id         = 1;
+    string name              = 2;
+    string algorithm         = 3;
+    uint64 current_version   = 4;
+    int64  created_at_unix   = 5;
+    int64  disabled_at_unix  = 6;
+    int64  destroyed_at_unix = 7;
+    string provider_id       = 8;
+    string key_ref           = 9;
+}
+
+// TenantDEKListKeysResponse lists the caller's named keys, sorted by name.
+// Each key names its tenant.
+message TenantDEKListKeysResponse {
+    repeated TenantDEKKey keys = 1;
 }
 
 // ABACPolicy is one ABAC policy document, field for field the document the

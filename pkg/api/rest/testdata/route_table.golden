@@ -99,6 +99,7 @@ GET /v1/databases/list
 GET /v1/databases/{name}
 GET /v1/databases/{name}/barrier/officers
 GET /v1/databases/{name}/barrier/status
+GET /v1/dek/keys
 GET /v1/dek/status
 GET /v1/embedding/models
 GET /v1/rag/documents
@@ -259,6 +260,7 @@ POST /v1/databases/{name}/seal
 POST /v1/databases/{name}/unseal
 POST /v1/dek/decrypt
 POST /v1/dek/encrypt
+POST /v1/dek/keys/create
 POST /v1/dek/retire
 POST /v1/dek/rewrap
 POST /v1/dek/rotate
