@@ -31,6 +31,7 @@ import (
 	"time"
 
 	quicgo "github.com/quic-go/quic-go"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
@@ -48,6 +49,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -61,6 +63,14 @@ import (
 // It receives the request context and raw protobuf payload, returning
 // the serialized response payload or an error.
 type methodHandler func(ctx context.Context, payload []byte) ([]byte, error)
+
+// streamMethodHandler serves one server-streaming method on the request's own
+// QUIC stream: it writes each response message as a StatusOK frame tagged
+// with requestID, in the order the method sends them, and ends the call --
+// a FIN after the last message, or one error frame -- itself. A module's
+// server-streaming gRPC methods are projected onto this shape (see
+// projectGRPCServerStream).
+type streamMethodHandler func(ctx context.Context, stream *quicgo.Stream, requestID uint64, payload []byte) uint16
 
 // Server is the native QUIC transport server for QRDB. It listens for
 // QUIC connections, accepts bidirectional streams, and dispatches
@@ -86,6 +96,7 @@ type Server struct {
 	invitations       service.InvitationServicer
 	registration      service.RegistrationServicer
 	onboarding        service.TenantOnboardingServicer
+	placementPolicies placementpolicy.Servicer
 	collectionSvc     service.CollectionServicer
 	databaseSvc       service.DatabaseServicer
 	barrierSvc        service.BarrierServicer
@@ -110,8 +121,13 @@ type Server struct {
 	replicatedAudit   *service.OptInAuditLogger
 
 	// soGate is the SO dual-factor gate; nil leaves it off. See WithSOGate.
-	soGate            *authmw.SOGate
-	sealedWindowProbe sealedWindowProbe
+	soGate *authmw.SOGate
+	// moduleSOPINCarriers is soPINCarriers for derived module methods: the
+	// request descriptor of each SO-gated method a module registers, keyed
+	// by its full gRPC method name. Filled once at construction by
+	// moduleGRPCRegistrar; read-only after.
+	moduleSOPINCarriers map[string]protoreflect.MessageDescriptor
+	sealedWindowProbe   sealedWindowProbe
 	// sealedWindowListener is the boot-time sealed-window listener's probe,
 	// and selects that listener's gate. Nil for a regular listener.
 	sealedWindowListener sealedwindow.ListenerProbe
@@ -154,6 +170,13 @@ type Server struct {
 	// declares.
 	listener connlimit.QUICAcceptor
 	handlers map[string]methodHandler
+
+	// streamHandlers holds the server-streaming methods served on the
+	// request's own stream rather than as one unary reply: a module's
+	// projected server-streaming gRPC methods. Each is declared in
+	// methodPerms like a unary handler, and assertMethodsAuthorized walks
+	// this map too.
+	streamHandlers map[string]streamMethodHandler
 
 	// udpConn and transport are the socket and the quic-go Transport the
 	// listener runs on. Start creates them itself rather than through
@@ -466,6 +489,12 @@ func WithRegistration(svc service.RegistrationServicer) ServerOption {
 // WithTenantOnboarding configures the service behind tenant.Create.
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(s *Server) { s.onboarding = svc }
+}
+
+// WithPlacementPolicies configures the service behind
+// SetTenantPlacementPolicy and GetTenantPlacementPolicy.
+func WithPlacementPolicies(svc placementpolicy.Servicer) ServerOption {
+	return func(s *Server) { s.placementPolicies = svc }
 }
 
 // WithCollectionService configures the QUIC server with a collection service.
@@ -1132,6 +1161,12 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 	defer s.streamWG.Done()
 	defer func() { _ = stream.Close() }()
 
+	// requestID is declared before the recovery below so a handler that
+	// panics after the request frame was decoded -- a projected streaming
+	// method may already have sent OK frames tagged with it -- ends the call
+	// with an error frame under the same ID, not under zero.
+	var requestID uint64
+
 	// Recover from panics in handlers.
 	defer func() {
 		if r := recover(); r != nil {
@@ -1140,15 +1175,23 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 				"stack", string(debug.Stack()),
 			)
 			st, body := errorFrameBody(wire.StatusError, wire.ErrorPayload{Message: internalErrorMessage})
-			_ = s.writeResponse(stream, 0, st, body)
+			if err := s.writeResponse(stream, requestID, st, body); err != nil {
+				// The deferred Close would otherwise end the stream with a
+				// clean FIN, which reads as a complete reply. Reset both
+				// halves instead.
+				slog.Debug("quic: panic response not delivered", "error", err)
+				stream.CancelWrite(0)
+				stream.CancelRead(0)
+			}
 		}
 	}()
 
-	method, database, requestID, payload, err := wire.ReadRequestLimited(stream, resolveMaxPayloadBytes(s.maxPayloadBytes))
+	method, database, reqID, payload, err := wire.ReadRequestLimited(stream, resolveMaxPayloadBytes(s.maxPayloadBytes))
 	if err != nil {
 		slog.Debug("quic: failed to read request", "error", err)
 		return
 	}
+	requestID = reqID
 
 	start := time.Now()
 
@@ -1296,6 +1339,14 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 	if isWatchMethod(method) {
 		s.handleWatchStream(ctx, stream, requestID, method == watchPrefixMethodKey, payload)
 		s.logRequest(method, requestID, wire.StatusOK, start)
+		return
+	}
+
+	// A module's server-streaming method writes its messages as frames on
+	// this same stream, in order, and ends the call itself.
+	if streamHandler, ok := s.streamHandlers[method]; ok {
+		st := streamHandler(ctx, stream, requestID, payload)
+		s.logRequest(method, requestID, st, start)
 		return
 	}
 

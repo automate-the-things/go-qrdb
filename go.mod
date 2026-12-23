@@ -34,14 +34,15 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/jeremyhahn/go-codec v1.5.1-alpha
-	// go-enclave: v0.12.0-alpha (#1654); go-quicraft v0.24.3-alpha (built
-	// on go-enclave v0.10.0-alpha), go-truststrap v0.7.1-alpha and
-	// go-objstore v0.9.1-alpha resolve to it by minimum version selection.
-	github.com/jeremyhahn/go-enclave v0.12.0-alpha
+	// go-enclave: v0.13.1-alpha, the newest tag (owner ruling 1978, #2299);
+	// go-quicraft v1.0.0-rc.2, go-truststrap v0.7.1-alpha and go-objstore
+	// v0.9.2-alpha are built on older go-enclave tags and resolve to it by
+	// minimum version selection.
+	github.com/jeremyhahn/go-enclave v0.13.1-alpha
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha
-	github.com/jeremyhahn/go-qrdb/sdk/go v0.58.5-alpha
-	// go-quicraft: the newest tag (#944), built on go-enclave v0.10.0-alpha.
-	github.com/jeremyhahn/go-quicraft v0.24.3-alpha
+	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.1-alpha
+	// go-quicraft: v1.0.0-rc.2, the newest tag (owner ruling 1978, #2299).
+	github.com/jeremyhahn/go-quicraft v1.0.0-rc.2
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
 	github.com/jeroenrinzema/psql-wire v0.20.0
 	github.com/mark3labs/mcp-go v1.7.0
@@ -67,6 +68,7 @@ require (
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.48.0
 	golang.org/x/tools v0.53.0
+	google.golang.org/genproto/googleapis/api v0.0.0-20261110000943-09e21b237f2c
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261110000943-09e21b237f2c
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
@@ -227,7 +229,6 @@ require (
 	golang.org/x/time v0.16.0 // indirect
 	google.golang.org/api v0.312.0 // indirect
 	google.golang.org/genproto v0.0.0-20261110000943-09e21b237f2c // indirect
-	google.golang.org/genproto/googleapis/api v0.0.0-20261110000943-09e21b237f2c // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )

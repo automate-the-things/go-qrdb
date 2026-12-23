@@ -54,6 +54,8 @@ var webOnlySkipJobs = []string{
 	"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags",
 	"integration-cluster", "integration-standalone", "integration-features", "fips",
 	"integration-image",
+	// #2694: the whole-tree vet and secure-analyzer sweeps.
+	"lint-sweeps",
 }
 
 // webOnlyRunJobs are the jobs whose `if:` must never read web_only: a

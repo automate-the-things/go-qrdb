@@ -1,0 +1,3 @@
+Added:
+
+- **A DAO unit of work carries conditional writes (#2568).** `dao.RegisterSaveIfAbsent`, `dao.RegisterCompareAndSwap` and `dao.RegisterDeleteIfMatch` (`sdk.RegisterDAOSaveIfAbsent`, `sdk.RegisterDAOCompareAndSwap`, `sdk.RegisterDAODeleteIfMatch`) queue on `dao.UnitOfWork` beside `RegisterSave` and `RegisterDelete`, so records of several entity types are created, replaced and deleted in one atomic step that is refused as a whole when any condition fails. A refused commit writes nothing and returns `dao.GuardRefusedError` (`sdk.DAOGuardRefusedError`), which matches `ErrKVNotApplied` and names the entity type, ID and condition when a read after the refusal can tell. A second operation on a key that already carries a condition is refused when it is registered.

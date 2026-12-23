@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/identityidx"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -35,7 +36,63 @@ type fakeKVStore struct {
 	m  map[string][]byte
 }
 
+// PutAllIfAllUnchanged applies writes only while every guard holds (a nil
+// Value meaning absent), all under the store's lock: the guarded batch the
+// identity index takes a claim and its per-tenant entry with (go-qrdb#1787).
+func (s *fakeKVStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, g := range guards {
+		cur, ok := s.m[g.Key]
+		if g.Value == nil {
+			if ok {
+				return false, nil
+			}
+			continue
+		}
+		if !ok || !bytes.Equal(cur, g.Value) {
+			return false, nil
+		}
+	}
+	for _, w := range writes {
+		if w.Delete {
+			delete(s.m, w.Key)
+			continue
+		}
+		s.m[w.Key] = append([]byte(nil), w.Value...)
+	}
+	return true, nil
+}
+
+// PutAllIfUnchanged is PutAllIfAllUnchanged with one guard.
+func (s *fakeKVStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return s.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
 func newFakeKVStore() *fakeKVStore { return &fakeKVStore{m: make(map[string][]byte)} }
+
+// sharedClaimAndEntry reports whether shared holds the identity claim on id
+// and tenantID's per-tenant entry for it. It asks Exists, so a key a batch
+// deleted is absent rather than an empty value.
+func sharedClaimAndEntry(t *testing.T, ctx context.Context, shared kvstore.KVStore, kind tenant.IdentityKind, id, tenantID string) (claim, entry bool) {
+	t.Helper()
+	claim, err := shared.Exists(ctx, identityidx.Keyspace+"tenant/"+string(kind)+"/"+id)
+	if err != nil {
+		t.Fatalf("Exists(claim): %v", err)
+	}
+	entry, err = shared.Exists(ctx, identityidx.Keyspace+"by-tenant/"+tenantID+"/"+string(kind)+"/"+id)
+	if err != nil {
+		t.Fatalf("Exists(entry): %v", err)
+	}
+	return claim, entry
+}
+
+// HasGuardedBatch reports the guarded batch PutAllIfAllUnchanged applies
+// under the store's lock, as a production store reports its own.
+func (s *fakeKVStore) HasGuardedBatch() bool { return true }
 
 func (s *fakeKVStore) Put(ctx context.Context, k string, v []byte) error {
 	// Honour cancellation, as any real store does. A fake that ignores it
@@ -168,7 +225,23 @@ func (s *fakeKVStore) ScanCompoundIndex(_ context.Context, _ string, _ [][]byte,
 type fakeResolver struct {
 	shared  kvstore.KVStore
 	tenants map[string]kvstore.KVStore
-	sealed  map[string]bool
+	// prefixed are shared (prefix) tenants: each resolves to a view of its
+	// own, as a namespaced view of the shared store is in production, but is
+	// not in its home, so its ids are claimed in the shared store.
+	prefixed map[string]kvstore.KVStore
+	sealed   map[string]bool
+}
+
+// InHome makes this resolver a tenant.HomeLocator and answers what Resolve
+// does: a tenant routed to its home store (tenants) takes no identity claim;
+// a prefixed tenant and every other tenant claims in the shared store
+// (go-qrdb#1787). A sealed tenant fails as Resolve fails.
+func (r *fakeResolver) InHome(_ context.Context, tenantID string) (bool, error) {
+	if r.sealed[tenantID] {
+		return false, tenant.ErrTenantSealed
+	}
+	_, own := r.tenants[tenantID]
+	return own, nil
 }
 
 func (r *fakeResolver) Resolve(_ context.Context, tenantID string) (kvstore.KVStore, error) {
@@ -176,6 +249,9 @@ func (r *fakeResolver) Resolve(_ context.Context, tenantID string) (kvstore.KVSt
 		return nil, tenant.ErrTenantSealed
 	}
 	if kv, ok := r.tenants[tenantID]; ok {
+		return kv, nil
+	}
+	if kv, ok := r.prefixed[tenantID]; ok {
 		return kv, nil
 	}
 	return r.shared, nil
@@ -200,27 +276,14 @@ func TestRoutingRoleService_BarrierTenantUsesOwnStore(t *testing.T) {
 	if len(tenantStore.m) == 0 {
 		t.Fatal("role was not routed to the tenant store")
 	}
-	// The shared store may hold exactly one thing: the identity index entry
-	// (id -> tenant), which is what lets a caller holding only the id be
-	// routed here. Assert key by key so a real leak of a role record still
-	// fails.
-	const identityIndexPrefix = "__sys:identity_idx/tenant/"
-	for k, v := range shared.m {
-		if !strings.HasPrefix(k, identityIndexPrefix) {
-			t.Fatalf("shared store holds non-index key %q (leak)", k)
+	// The shared store holds nothing of the role, not even an identity
+	// claim: a tenant routed to its own store takes none (tenant.IdentityIndex
+	// Record), so its ids never reach the shared store.
+	for k := range shared.m {
+		if strings.HasPrefix(k, "__sys:identity_idx/") {
+			t.Fatalf("shared store holds identity index key %q for an isolated tenant", k)
 		}
-		// The value is the tenant plus an opaque generation token — the token
-		// is what lets a release tell one claim of an id from the next. It
-		// still carries nothing about the RECORD.
-		if !strings.HasPrefix(string(v), "secure\x00") {
-			t.Fatalf("index entry %q = %q, want tenant \"secure\" and a token", k, v)
-		}
-		if strings.Contains(string(v), "editor") {
-			t.Fatalf("index entry %q carries the role name; it must carry id and tenant only", k)
-		}
-	}
-	if want := identityIndexPrefix + "role/" + created.ID; shared.m[want] == nil {
-		t.Fatalf("shared store has no identity index entry at %q; keys: %v", want, shared.m)
+		t.Fatalf("shared store holds key %q (leak)", k)
 	}
 
 	tctx := tenant.WithTenantID(ctx, "secure")
@@ -476,11 +539,10 @@ func TestRoutingRoleService_SameTenantRoutesToSelf(t *testing.T) {
 	}
 }
 
-// A system-tenant caller MAY target another tenant.
 // A system-tenant caller may NOT target another tenant by name: the
 // system-tenant lift was removed (owner ruling, 2026-10-01). This is now
 // symmetric with TestRoutingRoleService_CrossTenantDenied's non-system case.
-func TestRoutingRoleService_SystemCallerMayTargetTenant(t *testing.T) {
+func TestRoutingRoleService_SystemCallerMayNotTargetTenant(t *testing.T) {
 	svc, _, storeB := crossTenantSetup(t)
 	sctx := tenant.WithTenantID(context.Background(), tenantid.System)
 
@@ -497,6 +559,77 @@ func TestRoutingRoleService_SystemCallerMayTargetTenant(t *testing.T) {
 	}
 	if _, err := svc.ListRoles(sctx, &ListRolesRequest{TenantID: "b"}); !errors.As(err, &denied) {
 		t.Fatalf("ListRoles(system->b) = %v, want *tenant.CrossTenantDeniedError", err)
+	}
+}
+
+// An auth-off request runs as the system tenant (issue #2113). Its role CRUD
+// works when the request names no tenant, or names the system tenant: the
+// role lands in the system tenant and is listed there. Naming any other
+// tenant, "default" included, is refused before a store is touched.
+func TestRoutingRoleService_SystemCallerOwnTenantRoundTrip(t *testing.T) {
+	// An auth-off REST request reaches routing with no tenant bound, and
+	// tenant.FromContext resolves it to the system tenant. The unbound case
+	// is that auth-off path; the bound case is a system caller with a binding.
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+	}{
+		{"unbound", context.Background()},
+		{"bound-system", tenant.WithTenantID(context.Background(), tenantid.System)},
+	} {
+		t.Run(tc.name, func(t *testing.T) { systemCallerRoleRoundTrip(t, tc.ctx) })
+	}
+}
+
+// systemCallerRoleRoundTrip creates, reads and lists roles as the system caller sctx: an omitted or
+// `system` tenant lands in the system tenant, and `default` is refused.
+func systemCallerRoleRoundTrip(t *testing.T, sctx context.Context) {
+	svc, storeA, storeB := crossTenantSetup(t)
+
+	var denied *tenant.CrossTenantDeniedError
+	if _, err := svc.CreateRole(sctx, &CreateRoleRequest{Name: "nodefault", TenantID: "default"}); !errors.As(err, &denied) {
+		t.Fatalf("CreateRole(system->default) = %v, want *tenant.CrossTenantDeniedError", err)
+	}
+	if _, err := svc.ListRoles(sctx, &ListRolesRequest{TenantID: "default"}); !errors.As(err, &denied) {
+		t.Fatalf("ListRoles(system->default) = %v, want *tenant.CrossTenantDeniedError", err)
+	}
+
+	for _, requested := range []string{"", tenantid.System} {
+		name := "sysunnamed"
+		if requested != "" {
+			name = "sysnamed"
+		}
+		created, err := svc.CreateRole(sctx, &CreateRoleRequest{Name: name, TenantID: requested})
+		if err != nil {
+			t.Fatalf("CreateRole(system, tenant %q): %v", requested, err)
+		}
+		if created.TenantID != tenantid.System {
+			t.Fatalf("CreateRole(system, tenant %q) TenantID = %q, want %q", requested, created.TenantID, tenantid.System)
+		}
+		got, err := svc.GetRole(sctx, created.ID)
+		if err != nil {
+			t.Fatalf("GetRole(%s): %v", created.ID, err)
+		}
+		if got.Name != name {
+			t.Fatalf("GetRole(%s) Name = %q, want %q", created.ID, got.Name, name)
+		}
+	}
+
+	list, err := svc.ListRoles(sctx, &ListRolesRequest{})
+	if err != nil {
+		t.Fatalf("ListRoles(system): %v", err)
+	}
+	listed := map[string]bool{}
+	for _, r := range list.Roles {
+		listed[r.Name] = true
+	}
+	for _, want := range []string{"sysunnamed", "sysnamed"} {
+		if !listed[want] {
+			t.Fatalf("ListRoles(system) misses %q: %v", want, listed)
+		}
+	}
+	if len(storeA.m) != 0 || len(storeB.m) != 0 {
+		t.Fatal("system-tenant roles leaked into a tenant store")
 	}
 }
 
@@ -711,8 +844,8 @@ func TestRoutingRoleService_ForeignTenantCannotCaptureARoleID(t *testing.T) {
 	acmeStore := newFakeKVStore()
 	globexStore := newFakeKVStore()
 	resolver := &fakeResolver{
-		shared:  newFakeKVStore(),
-		tenants: map[string]kvstore.KVStore{"acme": acmeStore, "globex": globexStore},
+		shared:   newFakeKVStore(),
+		prefixed: map[string]kvstore.KVStore{"acme": acmeStore, "globex": globexStore},
 	}
 	svc, err := NewRoutingService(resolver)
 	if err != nil {
@@ -899,17 +1032,28 @@ func TestRoutingRoleService_AFailedCreateReleasesItsClaim(t *testing.T) {
 		{"name index", func(string) string { return "__sys:role_idx/name/acme/chosen" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// acme is a shared (prefix) tenant, so its create takes a claim
+			// and a per-tenant entry in the shared store: a home tenant takes
+			// neither, and the rollback would have nothing to release.
 			tenantStore := newFaultStore()
+			shared := newFakeKVStore()
 			resolver := &fakeResolver{
-				shared:  newFakeKVStore(),
-				tenants: map[string]kvstore.KVStore{"acme": tenantStore},
+				shared:   shared,
+				prefixed: map[string]kvstore.KVStore{"acme": tenantStore},
 			}
 			svc, err := NewRoutingService(resolver)
 			if err != nil {
 				t.Fatalf("NewRoutingService: %v", err)
 			}
 			ctx := tenant.WithTenantID(context.Background(), "acme")
-			tenantStore.failPut[tc.key(chosenID)] = 1
+			failKey := tc.key(chosenID)
+			tenantStore.failPut[failKey] = 1
+			var claimBefore, entryBefore bool
+			tenantStore.onPut = func(key string) {
+				if key == failKey {
+					claimBefore, entryBefore = sharedClaimAndEntry(t, ctx, shared, tenant.IdentityRole, chosenID, "acme")
+				}
+			}
 
 			req := &CreateRoleRequest{
 				ID: chosenID, Name: "chosen", TenantID: "acme",
@@ -917,6 +1061,13 @@ func TestRoutingRoleService_AFailedCreateReleasesItsClaim(t *testing.T) {
 			}
 			if _, err := svc.CreateRole(ctx, req); !errors.Is(err, errInjected) {
 				t.Fatalf("CreateRole = %v, want the injected fault", err)
+			}
+			tenantStore.onPut = nil
+			if !claimBefore || !entryBefore {
+				t.Fatalf("before the failed write: claim=%v entry=%v, want both held", claimBefore, entryBefore)
+			}
+			if claim, entry := sharedClaimAndEntry(t, ctx, shared, tenant.IdentityRole, chosenID, "acme"); claim || entry {
+				t.Fatalf("after the failed create: claim=%v entry=%v, want both released", claim, entry)
 			}
 
 			// The claim must be gone, or the caller's chosen id is burned.
@@ -960,10 +1111,12 @@ func TestRoutingRoleService_AnAmbiguousWriteIsRolledBack(t *testing.T) {
 		{"tenant index", "__sys:roles/tenant/acme/" + chosenID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// A shared (prefix) tenant: its create claims in the shared store.
 			tenantStore := newFaultStore()
+			shared := newFakeKVStore()
 			resolver := &fakeResolver{
-				shared:  newFakeKVStore(),
-				tenants: map[string]kvstore.KVStore{"acme": tenantStore},
+				shared:   shared,
+				prefixed: map[string]kvstore.KVStore{"acme": tenantStore},
 			}
 			svc, err := NewRoutingService(resolver)
 			if err != nil {
@@ -971,6 +1124,12 @@ func TestRoutingRoleService_AnAmbiguousWriteIsRolledBack(t *testing.T) {
 			}
 			ctx := tenant.WithTenantID(context.Background(), "acme")
 			tenantStore.commitThenFailPut[tc.key] = 1
+			var claimBefore, entryBefore bool
+			tenantStore.onPut = func(key string) {
+				if key == tc.key {
+					claimBefore, entryBefore = sharedClaimAndEntry(t, ctx, shared, tenant.IdentityRole, chosenID, "acme")
+				}
+			}
 
 			req := &CreateRoleRequest{
 				ID: chosenID, Name: "chosen", TenantID: "acme",
@@ -978,6 +1137,13 @@ func TestRoutingRoleService_AnAmbiguousWriteIsRolledBack(t *testing.T) {
 			}
 			if _, err := svc.CreateRole(ctx, req); !errors.Is(err, errInjected) {
 				t.Fatalf("CreateRole = %v, want the injected fault", err)
+			}
+			tenantStore.onPut = nil
+			if !claimBefore || !entryBefore {
+				t.Fatalf("before the ambiguous write: claim=%v entry=%v, want both held", claimBefore, entryBefore)
+			}
+			if claim, entry := sharedClaimAndEntry(t, ctx, shared, tenant.IdentityRole, chosenID, "acme"); claim || entry {
+				t.Fatalf("after the rolled-back create: claim=%v entry=%v, want both released", claim, entry)
 			}
 
 			if raw, gerr := tenantStore.Get(ctx, tc.key); gerr != nil || raw != nil {
@@ -1007,8 +1173,8 @@ func TestRoutingRoleService_AnAmbiguousWriteIsRolledBack(t *testing.T) {
 func TestRoutingRoleService_AnInterruptedDeleteIsCompletedByRetry(t *testing.T) {
 	shared := newFaultStore()
 	resolver := &fakeResolver{
-		shared:  shared,
-		tenants: map[string]kvstore.KVStore{"acme": newFakeKVStore()},
+		shared:   shared,
+		prefixed: map[string]kvstore.KVStore{"acme": newFakeKVStore()},
 	}
 	svc, err := NewRoutingService(resolver, WithHolderRevoker(noHolders{}))
 	if err != nil {
@@ -1049,6 +1215,60 @@ func TestRoutingRoleService_AnInterruptedDeleteIsCompletedByRetry(t *testing.T) 
 	}
 }
 
+// PutAllIfAllUnchanged fails a batch that deletes a key failCompareAndDelete
+// names, as the guarded delete of that key alone would fail.
+func (f *faultStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	for _, w := range writes {
+		if n := f.failCompareAndDelete[w.Key]; w.Delete && n > 0 {
+			f.failCompareAndDelete[w.Key] = n - 1
+			return false, errInjected
+		}
+	}
+	return f.fakeKVStore.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// A storage failure deleting a role's per-tenant entry leaves the delete
+// finishable by retry: the claim and the entry go in one batch, so the
+// retry finds the claim and releases both (Codex round 4 on #2075).
+func TestRoutingRoleService_AFailedEntryDeleteIsCompletedByRetry(t *testing.T) {
+	shared := newFaultStore()
+	resolver := &fakeResolver{
+		shared:   shared,
+		prefixed: map[string]kvstore.KVStore{"acme": newFakeKVStore()},
+	}
+	svc, err := NewRoutingService(resolver, WithHolderRevoker(noHolders{}))
+	if err != nil {
+		t.Fatalf("NewRoutingService: %v", err)
+	}
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+
+	created, err := svc.CreateRole(ctx, &CreateRoleRequest{
+		Name: "doomed", TenantID: "acme",
+		Permissions: []permission.Permission{permission.KVGet},
+	})
+	if err != nil {
+		t.Fatalf("CreateRole: %v", err)
+	}
+	entry := "__sys:identity_idx/by-tenant/acme/role/" + created.ID
+	if ok, _ := shared.Exists(ctx, entry); !ok {
+		t.Fatalf("precondition: entry %q absent after the create", entry)
+	}
+
+	shared.failCompareAndDelete[entry] = 1
+	if derr := svc.DeleteRole(ctx, created.ID); !errors.Is(derr, errInjected) {
+		t.Fatalf("first delete = %v, want the injected fault", derr)
+	}
+	if derr := svc.DeleteRole(ctx, created.ID); derr != nil {
+		t.Fatalf("retry of a delete whose entry delete failed = %v, want nil", derr)
+	}
+	if ok, err := shared.Exists(ctx, entry); err != nil || ok {
+		t.Fatalf("entry after the retry: present=%v err=%v, want removed", ok, err)
+	}
+	if ok, err := shared.Exists(ctx, "__sys:identity_idx/tenant/role/"+created.ID); err != nil || ok {
+		t.Fatalf("claim after the retry: present=%v err=%v, want removed", ok, err)
+	}
+}
+
 // Deleting an id that never existed still reports not-found. The tolerant
 // retry must complete an interrupted delete, not turn every miss into a
 // success.
@@ -1079,8 +1299,8 @@ func TestRoutingRoleService_DeletingAnUnknownIDStillReportsNotFound(t *testing.T
 func TestRoutingRoleService_ARetryNeverFreesAnotherTenantsClaim(t *testing.T) {
 	acmeStore := newFakeKVStore()
 	resolver := &fakeResolver{
-		shared:  newFakeKVStore(),
-		tenants: map[string]kvstore.KVStore{"acme": acmeStore, "globex": newFakeKVStore()},
+		shared:   newFakeKVStore(),
+		prefixed: map[string]kvstore.KVStore{"acme": acmeStore, "globex": newFakeKVStore()},
 	}
 	svc, err := NewRoutingService(resolver, WithHolderRevoker(noHolders{}))
 	if err != nil {
@@ -1195,10 +1415,13 @@ func TestRoutingRoleService_AnInterruptedDeleteLeaksNoIndexEntry(t *testing.T) {
 // the loser is mid-create, then the loser fails. That is the same order a
 // real interleaving produces, deterministically.
 func TestRoutingRoleService_RollbackDeletesOnlyWhatThisCallWrote(t *testing.T) {
+	// A shared (prefix) tenant: its create claims the id and writes one key
+	// at a time, so it has a rollback. A home tenant's create commits as one
+	// batch (createRoleUnclaimed) and has none.
 	tenantStore := newFaultStore()
 	resolver := &fakeResolver{
-		shared:  newFakeKVStore(),
-		tenants: map[string]kvstore.KVStore{"acme": tenantStore},
+		shared:   newFakeKVStore(),
+		prefixed: map[string]kvstore.KVStore{"acme": tenantStore},
 	}
 	svc, err := NewRoutingService(resolver)
 	if err != nil {
@@ -1253,8 +1476,8 @@ func TestRoutingRoleService_RollbackDeletesOnlyWhatThisCallWrote(t *testing.T) {
 func TestRoutingRoleService_RollbackKeepsTheClaimWhenCleanupFails(t *testing.T) {
 	tenantStore := newFaultStore()
 	resolver := &fakeResolver{
-		shared:  newFakeKVStore(),
-		tenants: map[string]kvstore.KVStore{"acme": tenantStore},
+		shared:   newFakeKVStore(),
+		prefixed: map[string]kvstore.KVStore{"acme": tenantStore},
 	}
 	svc, err := NewRoutingService(resolver)
 	if err != nil {
@@ -1364,21 +1587,19 @@ func TestRoutingRoleService_SystemTenantGetsAtomicIdentityWhenCapable(t *testing
 	}
 }
 
-// TestRoutingRoleService_NonSystemTenantStaysSequential is
+// TestRoutingRoleService_NonSystemTenantFoldsNoClaim is
 // TestRoutingRoleService_SystemTenantGetsAtomicIdentityWhenCapable's control:
 // a NON-system tenant's own resolved store is never offered
 // WithAtomicIdentity even when it is technically capable, because
 // tenant.NewResolvedIdentityIndex's claim store and this tenant's own store
-// are different physical objects for every tenant but the system one. The
-// SAME fault-injecting double is used as the tenant's OWN dedicated store;
-// if the router mistakenly went atomic here, PutAllIfAllUnchanged's
-// injected fault would fire and the create would fail. It must instead
-// succeed via the unaffected sequential path (Put, not PutAllIfAllUnchanged).
-func TestRoutingRoleService_NonSystemTenantStaysSequential(t *testing.T) {
+// are different physical objects for every tenant but the system one. A
+// home tenant takes no claim, so its create commits its own writes as one
+// batch on its own store (createRoleUnclaimed) with no claim key in it, and
+// nothing of the id lands in the shared store.
+func TestRoutingRoleService_NonSystemTenantFoldsNoClaim(t *testing.T) {
 	mem := newMemKVStore()
-	sentinel := errors.New("injected: atomic path was taken")
-	fkv := &faultyGuardedStore{memKVStore: mem, failNext: true, err: sentinel}
-	resolver := &fakeResolver{shared: newFakeKVStore(), tenants: map[string]kvstore.KVStore{"acme": fkv}}
+	shared := newFakeKVStore()
+	resolver := &fakeResolver{shared: shared, tenants: map[string]kvstore.KVStore{"acme": mem}}
 	svc, err := NewRoutingService(resolver)
 	if err != nil {
 		t.Fatalf("NewRoutingService: %v", err)
@@ -1387,10 +1608,23 @@ func TestRoutingRoleService_NonSystemTenantStaysSequential(t *testing.T) {
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 	created, err := svc.CreateRole(ctx, &CreateRoleRequest{Name: "editor", TenantID: "acme"})
 	if err != nil {
-		t.Fatalf("CreateRole: expected the sequential path to succeed untouched by the atomic-only fault, got: %v", err)
+		t.Fatalf("CreateRole: %v", err)
 	}
 	if created.Name != "editor" {
 		t.Errorf("Name = %q, want %q", created.Name, "editor")
+	}
+	if keys, _ := shared.List(ctx, ""); len(keys) != 0 {
+		t.Errorf("a home tenant's create wrote to the shared store: %v", keys)
+	}
+	var homeKeys []string
+	mem.data.Range(func(k, _ any) bool {
+		homeKeys = append(homeKeys, k.(string))
+		return true
+	})
+	for _, k := range homeKeys {
+		if strings.Contains(k, "identity_idx") {
+			t.Errorf("a claim key was folded into the home tenant's batch: %s", k)
+		}
 	}
 }
 

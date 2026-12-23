@@ -17,6 +17,7 @@ package transport
 import (
 	"errors"
 
+	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
 	"github.com/jeremyhahn/go-qrdb/internal/wireconflict"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
@@ -139,7 +140,17 @@ var refusalErrors = map[string]func(md map[string]string) error{
 	vlog.ReasonExpireNotAllowed: func(md map[string]string) error {
 		return vlog.ExpireNotAllowedFromMetadata(md)
 	},
-	ReasonEmbeddedOnly: EmbeddedOnlyFromMetadata,
+	ReasonEmbeddedOnly:                  EmbeddedOnlyFromMetadata,
+	ReasonPlacementPolicyRefused:        PlacementPolicyRefusedFromMetadata,
+	ReasonPlacementPolicyEpochConflict:  PlacementPolicyEpochConflictFromMetadata,
+	ReasonPlacementPolicyTooFewNodes:    PlacementPolicyTooFewNodesFromMetadata,
+	ReasonPlacementPolicyTenantMismatch: PlacementPolicyTenantMismatchFromMetadata,
+	barrierkeywire.ReasonRefused: func(md map[string]string) error {
+		return &seal.BarrierKeyRefusedError{Barrier: barrierkeywire.Barrier(md)}
+	},
+	barrierkeywire.ReasonUnavailable: func(md map[string]string) error {
+		return &seal.BarrierKeyUnavailableError{Barrier: barrierkeywire.Barrier(md)}
+	},
 }
 
 // RefusalError returns the typed error a structured refusal names, or nil

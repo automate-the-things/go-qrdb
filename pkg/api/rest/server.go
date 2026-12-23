@@ -64,6 +64,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -161,6 +162,7 @@ type Server struct {
 	invitations       service.InvitationServicer
 	registration      service.RegistrationServicer
 	tenantOnboarding  service.TenantOnboardingServicer
+	placementPolicies placementpolicy.Servicer
 	authMW            *authmw.AuthMiddleware
 	corsConfig        *CORSConfig
 	grpcWebConfig     grpcweb.Config
@@ -224,6 +226,25 @@ type Server struct {
 	// construction-time only.
 	routeOwners       map[string]string
 	registeringModule string
+
+	// derivedRoutes are the REST routes derived from modules' gRPC
+	// registrations (registerModuleRPCRoutes), checked once every built-in
+	// has registered by assertNoDerivedRouteOverlaps. Construction-time only.
+	derivedRoutes []derivedModuleRoute
+
+	// directRouteKeys are the RESTRouteKeys (method, or apimodule.AnyMethod,
+	// and pattern) of the routes modules registered straight on the router.
+	// The default-deny assertion holds each to exact permission coverage:
+	// the trailing-slash leniency it grants mounted patterns would let a
+	// direct "/a/" pass on a protected "/a" it is a different route from.
+	// Construction-time only.
+	directRouteKeys map[string]struct{}
+
+	// directRouteClaims are those routes as claimed, methods upper-cased
+	// (canonicalRouteMethod). The default-deny assertion checks each one's
+	// exact coverage itself, not only as chi.Walk reports it. Construction-
+	// time only.
+	directRouteClaims []apimodule.RouteClaim
 
 	// router is the top-level chi router carrying every route natively:
 	// capability-module routes (ServiceModule.RegisterHTTP) are registered
@@ -894,6 +915,12 @@ func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(s *Server) { s.tenantOnboarding = svc }
 }
 
+// WithPlacementPolicies attaches the service behind
+// PUT and GET /v1/tenants/{id}/placement-policy.
+func WithPlacementPolicies(svc placementpolicy.Servicer) ServerOption {
+	return func(s *Server) { s.placementPolicies = svc }
+}
+
 // WithAuthMiddleware attaches authentication and authorization middleware
 // that wraps the HTTP handler for all REST endpoints.
 func WithAuthMiddleware(mw *authmw.AuthMiddleware) ServerOption {
@@ -1296,18 +1323,51 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 			}
 		}
 		s.registeringModule = m.Name()
-		reg := apimodule.NewHTTPRegistrar(r, routeFn, s.public, optionalFn)
+		// A module's unary RegisterGRPC methods are served over REST from that
+		// registration (module-rest-derivation, #2355), each binding on its
+		// own: a route the module registers itself on the same HTTP method
+		// and pattern takes precedence over that binding alone.
+		own := &moduleOwnRoutes{}
+		countedRoute := func(method, pattern string, perm permission.Permission, h http.HandlerFunc) {
+			own.add(method, pattern)
+			routeFn(method, pattern, perm, h)
+		}
+		countedPublic := func(method, pattern string, h http.HandlerFunc) {
+			own.add(method, pattern)
+			s.public(method, pattern, h)
+		}
+		countedOptional := func(method, pattern string, h http.HandlerFunc) {
+			own.add(method, pattern)
+			optionalFn(method, pattern, h)
+		}
+		reg := apimodule.NewHTTPRegistrar(r, countedRoute, countedPublic, countedOptional)
 		m.RegisterHTTP(reg)
 		// Registration is validated once, below; nothing registered later
 		// would be, so later registration is refused outright.
 		reg.Freeze()
-		directRoutes[m.Name()] = reg.DirectRoutes()
+		// A claim records the method as the module spelled it; chi routes
+		// and walks it upper-cased, so every check below uses that spelling.
+		claims := reg.DirectRoutes()
+		for i := range claims {
+			claims[i].Method = canonicalRouteMethod(claims[i].Method)
+		}
+		directRoutes[m.Name()] = claims
+		for _, claim := range claims {
+			own.add(claim.Method, claim.Pattern)
+			if s.directRouteKeys == nil {
+				s.directRouteKeys = make(map[string]struct{})
+			}
+			s.directRouteKeys[authmw.RESTRouteKey(claim.Method, claim.Pattern)] = struct{}{}
+			s.directRouteClaims = append(s.directRouteClaims, claim)
+		}
+		s.registerModuleRPCRoutes(m, routeFn, own)
 	}
 	s.registeringModule = ""
 	s.registerRoutes()
 	s.registerWebUIBootstrap()
 	s.registerWebTransport()
 	s.assertNoDirectRouteCollisions(directRoutes)
+	s.assertNoDerivedRouteOverlaps()
 
 	// Requests matching no route fall through to the embedded web UI when
 	// configured (SPA fallback), otherwise 404.
@@ -2048,12 +2108,42 @@ func (s *Server) claimRoute(method, pattern string) {
 	key := authmw.RESTRouteKey(method, pattern)
 	claimant := s.routeClaimant()
 	if holder, taken := s.routeOwners[key]; taken {
-		panic(&RouteCollisionError{Method: method, Pattern: pattern, Claimant: claimant, Holder: holder})
+		collision := &RouteCollisionError{Method: method, Pattern: pattern, Claimant: claimant, Holder: holder}
+		if d, derived := s.derivedRouteAt(key); derived {
+			// A derived route answers for its method and template, as the
+			// overlap check does: the construction error names both.
+			panic(&ModuleHTTPRuleError{FullMethod: d.binding.FullMethod, Template: d.binding.Template,
+				Reason: fmt.Sprintf("module %s's route %s %s is exactly a route of %s: %v",
+					d.module, d.binding.HTTPMethod, d.binding.Pattern, otherRouteParty(d.module, claimant, holder), collision)})
+		}
+		panic(collision)
 	}
 	s.routeOwners[key] = claimant
 	if s.registeringModule != "" {
 		s.routePerms.RegisterModulePrefix(moduleRoutePrefix(pattern))
 	}
+}
+
+// derivedRouteAt reports the most recently derived module route whose route
+// key is key: the claimant, when a derived route is being claimed, else the
+// derived route that holds it.
+func (s *Server) derivedRouteAt(key string) (derivedModuleRoute, bool) {
+	for i := len(s.derivedRoutes) - 1; i >= 0; i-- {
+		d := s.derivedRoutes[i]
+		if authmw.RESTRouteKey(d.binding.HTTPMethod, d.binding.Pattern) == key {
+			return d, true
+		}
+	}
+	return derivedModuleRoute{}, false
+}
+
+// otherRouteParty names the side of a route collision that is not the
+// derived route's module: the built-in surface or another module.
+func otherRouteParty(module, claimant, holder string) string {
+	if claimant == "module "+module {
+		return holder
+	}
+	return claimant
 }
 
 // moduleRoutePrefix is the subtree a module route claims: the static segments
@@ -2177,7 +2267,31 @@ func (s *Server) allowedMethods(path string) string {
 // invariant enforced at construction time.
 func (s *Server) assertRoutesAuthorized() {
 	var missing []string
+	seen := make(map[string]struct{})
+	miss := func(route string) {
+		if _, dup := seen[route]; !dup {
+			seen[route] = struct{}{}
+			missing = append(missing, route)
+		}
+	}
+	// A module's direct claims are held to exact coverage as claimed, so a
+	// claim the walk below would not match to its key still has to be
+	// covered. A claim on every method is checked per method by the walk.
+	for _, claim := range s.directRouteClaims {
+		if claim.Method != apimodule.AnyMethod && !s.routePerms.Covered(claim.Method, claim.Pattern) {
+			miss(claim.Method + " " + claim.Pattern)
+		}
+	}
 	_ = chi.Walk(s.router, func(method, routePattern string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		// A route a module registered straight on the router is a pattern
+		// as registered, never a mount, so only its exact pattern's
+		// coverage counts: "/a/" and "/a" are different routes to chi.
+		if s.isDirectRoute(method, routePattern) {
+			if !s.routePerms.Covered(method, routePattern) {
+				miss(method + " " + routePattern)
+			}
+			return nil
+		}
 		// chi.Walk emits mounted patterns with a trailing slash; a route may
 		// be registered either with or without one, so accept both forms.
 		trimmed := routePattern
@@ -2185,7 +2299,7 @@ func (s *Server) assertRoutesAuthorized() {
 			trimmed = strings.TrimSuffix(trimmed, "/")
 		}
 		if !s.routePerms.Covered(method, routePattern) && !s.routePerms.Covered(method, trimmed) {
-			missing = append(missing, method+" "+trimmed)
+			miss(method + " " + trimmed)
 		}
 		return nil
 	})
@@ -2195,6 +2309,16 @@ func (s *Server) assertRoutesAuthorized() {
 			"rest: DEFAULT-DENY startup assertion failed: %d route(s) registered without a permission or explicit public/authenticated marker: %s",
 			len(missing), strings.Join(missing, ", ")))
 	}
+}
+
+// isDirectRoute reports whether a module registered method and pattern
+// straight on the router, on that method or on every method.
+func (s *Server) isDirectRoute(method, pattern string) bool {
+	if _, ok := s.directRouteKeys[authmw.RESTRouteKey(method, pattern)]; ok {
+		return true
+	}
+	_, ok := s.directRouteKeys[authmw.RESTRouteKey(apimodule.AnyMethod, pattern)]
+	return ok
 }
 
 // registerRoutes registers every built-in route natively on the chi router,
@@ -2625,6 +2749,10 @@ func (s *Server) registerRoutes() {
 	// (tenants:set_registration is self-scoped); reads need tenants:read.
 	s.route(http.MethodGet, "/v1/tenants/{id}/registration", permission.TenantsRead, s.handleTenantByID)
 	s.route(http.MethodPut, "/v1/tenants/{id}/registration", permission.TenantsSetRegistration, s.handleTenantByID)
+	// A tenant's signed placement policy: setting it needs tenants:update and
+	// the signature of the tenant's own signer; reads need tenants:read.
+	s.route(http.MethodGet, "/v1/tenants/{id}/placement-policy", permission.TenantsRead, s.handleTenantByID)
+	s.route(http.MethodPut, "/v1/tenants/{id}/placement-policy", permission.TenantsUpdate, s.handleTenantByID)
 	// barrier/status, like barrier/init/{begin,complete} and barrier/unseal below, is
 	// IdentityGated at the ROUTE level: a self-managed dedicated-isolation
 	// tenant's IAM is encrypted behind its own barrier, so on a node where
@@ -2856,6 +2984,8 @@ func (s *Server) registerRoutes() {
 	s.routeIf(dekOn, http.MethodPost, "/v1/dek/encrypt", permission.DEKEncrypt, s.handleDEKEncrypt)
 	s.routeIf(dekOn, http.MethodPost, "/v1/dek/decrypt", permission.DEKDecrypt, s.handleDEKDecrypt)
 	s.routeIf(dekOn, http.MethodPost, "/v1/dek/rewrap", permission.DEKRewrap, s.handleDEKRewrap)
+	s.routeIf(dekOn, http.MethodPost, "/v1/dek/keys/create", permission.DEKCreate, s.handleDEKCreateKey)
+	s.routeIf(dekOn, http.MethodGet, "/v1/dek/keys", permission.DEKList, s.handleDEKListKeys)
 
 	// ABAC policy routes. Every route acts on the caller's own tenant.
 	policyOn := s.policySvc != nil

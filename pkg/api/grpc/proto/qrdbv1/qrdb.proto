@@ -1317,6 +1317,20 @@ service QRDBService {
         option (qrdb.v1.permission) = "tenants:update";
     }
 
+    // SetTenantPlacementPolicy records a tenant's signed placement policy
+    // (docs/plans/2210.md). Epoch 1 is claimed once; a later epoch replaces
+    // the current one only when it is the next. The signature is checked
+    // against the tenant's pinned signers before anything is written.
+    rpc SetTenantPlacementPolicy(SetTenantPlacementPolicyRequest) returns (TenantPlacementPolicyResponse) {
+        option (qrdb.v1.permission) = "tenants:update";
+    }
+
+    // GetTenantPlacementPolicy returns a tenant's current signed placement
+    // policy, or found=false when it has none.
+    rpc GetTenantPlacementPolicy(GetTenantPlacementPolicyRequest) returns (TenantPlacementPolicyResponse) {
+        option (qrdb.v1.permission) = "tenants:read";
+    }
+
     // TenantDelete removes a tenant and its metadata.
     rpc TenantDelete(TenantDeleteRequest) returns (google.protobuf.Empty) {
         option (qrdb.v1.permission) = "tenants:delete";
@@ -1584,6 +1598,19 @@ service QRDBService {
     // without returning its plaintext.
     rpc TenantDEKRewrap(TenantDEKRewrapRequest) returns (TenantDEKRewrapResponse) {
         option (qrdb.v1.permission) = "dek:rewrap";
+    }
+
+    // TenantDEKCreateKey creates a named key at version 1 beside the caller's
+    // default keyring. A taken name is AlreadyExists; a DEK provider without
+    // named keys is Unimplemented. Never returns key material.
+    rpc TenantDEKCreateKey(TenantDEKKeyRequest) returns (TenantDEKKey) {
+        option (qrdb.v1.permission) = "dek:create";
+    }
+
+    // TenantDEKListKeys lists the caller's named keys, sorted by name. The
+    // default keyring is not listed. Never returns key material.
+    rpc TenantDEKListKeys(TenantDEKRequest) returns (TenantDEKListKeysResponse) {
+        option (qrdb.v1.permission) = "dek:list";
     }
 
     // -----------------------------------------------------------------------
@@ -5314,6 +5341,29 @@ message TenantCreateRequest {
     // so_pin is the SO's second factor (auth.so_dual_factor), the PIN the
     // SO gate asks the SO for.
     string so_pin = 16;
+    // placement_policy is an optional signed placement policy at epoch 1
+    // (the JSON of pkg/placementpolicy.Policy), signed by the admin's key.
+    // It is checked before anything is created: an invalid policy creates
+    // nothing.
+    bytes placement_policy = 17;
+}
+
+// SetTenantPlacementPolicyRequest carries a signed placement policy, the
+// JSON of pkg/placementpolicy.Policy; its tenant field names the tenant.
+message SetTenantPlacementPolicyRequest {
+    bytes policy = 1;
+}
+
+// GetTenantPlacementPolicyRequest names the tenant whose policy is read.
+message GetTenantPlacementPolicyRequest {
+    string tenant_id = 1;
+}
+
+// TenantPlacementPolicyResponse is a tenant's current signed placement
+// policy as JSON; found is false, and policy empty, when it has none.
+message TenantPlacementPolicyResponse {
+    bool found = 1;
+    bytes policy = 2;
 }
 
 // TenantCreateResponse is the created tenant and its first admin's
@@ -5743,6 +5793,36 @@ message TenantDEKRewrapResponse {
     bytes  ciphertext   = 1;
     uint64 from_version = 2;
     uint64 to_version   = 3;
+}
+
+// TenantDEKKeyRequest names one of the caller's named keys. key_name is 1 to
+// 128 bytes of [A-Za-z0-9._-], starting with a letter or digit.
+message TenantDEKKeyRequest {
+    string tenant_id = 1;
+    string key_name  = 2;
+}
+
+// TenantDEKKey describes one named key: its name, current version and state.
+// provider_id and key_ref name the KEK (pkg/keywrap) that wrapped the current
+// version's key, for audit -- never the key itself; both are empty once the
+// key is destroyed. disabled_at_unix and destroyed_at_unix are 0 until the
+// key is disabled or destroyed.
+message TenantDEKKey {
+    string tenant_id         = 1;
+    string name              = 2;
+    string algorithm         = 3;
+    uint64 current_version   = 4;
+    int64  created_at_unix   = 5;
+    int64  disabled_at_unix  = 6;
+    int64  destroyed_at_unix = 7;
+    string provider_id       = 8;
+    string key_ref           = 9;
+}
+
+// TenantDEKListKeysResponse lists the caller's named keys, sorted by name.
+// Each key names its tenant.
+message TenantDEKListKeysResponse {
+    repeated TenantDEKKey keys = 1;
 }
 
 // ABACPolicy is one ABAC policy document, field for field the document the
@@ -6771,6 +6851,22 @@ message TenantBarrierStatusResponse {
     // nodes are the nodes serving the barrier, each with its own key, for a
     // client fanning a barrier init out to every one.
     repeated TenantBarrierNode nodes = 10;
+    // key_provider is the outcome of the answering node's last request to the
+    // barrier key provider, for a barrier whose owner named a key reference.
+    // Absent for any other barrier, and until the node has asked.
+    TenantBarrierKeyProvider key_provider = 11;
+}
+
+// TenantBarrierKeyProvider is how a node's last request to the barrier key
+// provider ended. It never carries the reason a provider gives for a refusal.
+message TenantBarrierKeyProvider {
+    // outcome is "released", "refused" or "unavailable".
+    string outcome      = 1;
+    // custody is who can release the key ("owner", "platform") as the
+    // provider declared at its last release; empty until a release.
+    string custody      = 2;
+    // attempted_at is when the request was made, RFC3339 in UTC.
+    string attempted_at = 3;
 }
 
 // TenantBarrierNode is one node serving a tenant barrier: its Raft address

@@ -20,8 +20,11 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"sync/atomic"
+
+	"github.com/jeremyhahn/go-enclave"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
@@ -121,6 +124,85 @@ func (d *DeviceStrategy) UnsealRootKey(ctx context.Context, sealed *seal.SealedR
 	return rootKey, nil
 }
 
+// errNilRootKey refuses a protected seal handed no enclave.
+var errNilRootKey = errors.New("sealtest device: nil root key enclave")
+
+// errShortCiphertext is a wrapped root key too short to hold one.
+var errShortCiphertext = errors.New("sealtest device: wrapped root key is too short")
+
+// errOpenedOutsideEnclave means the AEAD did not open in place in the
+// enclave's view; the copy it made is wiped.
+var errOpenedOutsideEnclave = errors.New("sealtest device: root key opened outside its enclave")
+
+// SealRootKeyProtected implements seal.ProtectedSealingStrategy: SealRootKey
+// over a view of the enclave, counted as one wrap.
+func (d *DeviceStrategy) SealRootKeyProtected(ctx context.Context, rootKey enclave.ByteAccess, creds seal.Credentials) (*seal.SealedRootKey, error) {
+	if rootKey == nil {
+		return nil, errNilRootKey
+	}
+	var sealed *seal.SealedRootKey
+	err := rootKey.WithBytes(func(view []byte) error {
+		var err error
+		sealed, err = d.SealRootKey(ctx, view, creds)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return sealed, nil
+}
+
+// UnsealRootKeyProtected implements seal.ProtectedSealingStrategy: one unwrap
+// whose plaintext is written straight into a new enclave, never into ordinary
+// memory. The enclave is allocated first, at the root key's length, and the
+// AEAD opens into its writable view; an open that fails to authenticate
+// destroys it, and a fault or credential failure allocates none. The caller
+// owns the enclave.
+func (d *DeviceStrategy) UnsealRootKeyProtected(ctx context.Context, sealed *seal.SealedRootKey, creds seal.Credentials) (enclave.ByteAccess, error) {
+	d.unwraps.Add(1)
+	if fault := d.fault.Load(); fault != nil {
+		return nil, *fault
+	}
+	if sealed == nil || len(sealed.Ciphertext) <= d.aead.Overhead() {
+		return nil, fmt.Errorf("sealtest device: unwrap root key: %w: %w", seal.ErrDecryptionFailed, errShortCiphertext)
+	}
+	pin, err := devicePIN(ctx, creds)
+	if err != nil {
+		return nil, err
+	}
+	defer secure.Wipe(pin)
+	alloc, err := enclave.ProcessAllocator()
+	if err != nil {
+		return nil, err
+	}
+	rootKey, err := alloc.NewSized(len(sealed.Ciphertext) - d.aead.Overhead())
+	if err != nil {
+		return nil, err
+	}
+	err = rootKey.WithBytes(func(view []byte) error {
+		out, err := d.aead.Open(view[:0], nil, sealed.Ciphertext, pin)
+		if err != nil {
+			return fmt.Errorf("sealtest device: unwrap root key: %w: %w", seal.ErrDecryptionFailed, err)
+		}
+		if len(out) != len(view) || &out[0] != &view[0] {
+			secure.Wipe(out)
+			return errOpenedOutsideEnclave
+		}
+		return nil
+	})
+	if err == nil {
+		var frozen enclave.Freezer
+		if enclave.As(rootKey, &frozen) {
+			err = frozen.Freeze()
+		}
+	}
+	if err != nil {
+		_ = rootKey.Destroy()
+		return nil, err
+	}
+	return rootKey, nil
+}
+
 // InjectFault makes every later UnsealRootKey fail with err, as a device that
 // is unplugged or refuses service does; nil clears the fault.
 func (d *DeviceStrategy) InjectFault(err error) {
@@ -153,4 +235,4 @@ func devicePIN(ctx context.Context, creds seal.Credentials) ([]byte, error) {
 	return pin, nil
 }
 
-var _ seal.SealingStrategy = (*DeviceStrategy)(nil)
+var _ seal.ProtectedSealingStrategy = (*DeviceStrategy)(nil)

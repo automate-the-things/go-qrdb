@@ -1,2 +1,2 @@
-github.com/jeremyhahn/go-quicraft/test/performance v0.24.3-alpha h1:XDyC9nUGMQULas9A98skHcimvJ23F1eywFp9w8lftDY=
-github.com/jeremyhahn/go-quicraft/test/performance v0.24.3-alpha/go.mod h1:4vP4G92undzQGrXcvQSs65iBaolz4dYmWYhN0ogxJtk=
+github.com/jeremyhahn/go-quicraft/test/performance v1.0.0-rc.2 h1:1Gzm/Jf5kDI+54l3wj/wKeh2AsmQabU3Iv0wGTVBI/E=
+github.com/jeremyhahn/go-quicraft/test/performance v1.0.0-rc.2/go.mod h1:zsefM7sXWoao6Zz10qPPmP0CTYYXd1dvH+86npA0kXg=

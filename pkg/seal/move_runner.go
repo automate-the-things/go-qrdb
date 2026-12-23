@@ -43,6 +43,14 @@ type TenantSnapshotRelocator interface {
 	RelocateSnapshots(ctx context.Context, tenantID, root string) error
 }
 
+// TenantRootMover is implemented by a TenantStoreCloser whose shards record
+// the directory they started under: a settle or a copied abort names the
+// roots the copy moved the tenant's tree between before it reopens the stores
+// under the second, so each reopened shard's records follow its files.
+type TenantRootMover interface {
+	ExpectTenantRootMove(ctx context.Context, tenantID, fromRoot, toRoot string) error
+}
+
 // TenantDataDirRelocator is implemented by a TenantStoreCloser whose
 // tenant database records name absolute data directories: a settle rewrites
 // each one under fromRoot to the same path under toRoot before it reopens
@@ -145,6 +153,9 @@ func (m *MoveStepRunner) SettleMoveStep(ctx context.Context, step volume.MoveSte
 		// The database records live in the tenant's catalog store behind its
 		// barrier, so they are relocated only once the stores reopen it.
 		m.reg.moveOpenPools.Store(step.TenantID, step.ToPool)
+		if err := m.expectRootMove(ctx, step, false); err != nil {
+			return err
+		}
 		if err := m.stores.OpenTenantStores(ctx, step.TenantID); err != nil {
 			return err
 		}
@@ -154,6 +165,9 @@ func (m *MoveStepRunner) SettleMoveStep(ctx context.Context, step volume.MoveSte
 		return m.relocateSnapshots(ctx, step, false)
 	case step.Phase == volume.MoveStepPhaseAbort && step.Copied:
 		m.reg.moveOpenPools.Delete(step.TenantID)
+		if err := m.expectRootMove(ctx, step, true); err != nil {
+			return err
+		}
 		if err := m.stores.OpenTenantStores(ctx, step.TenantID); err != nil {
 			return err
 		}
@@ -167,6 +181,24 @@ func (m *MoveStepRunner) SettleMoveStep(ctx context.Context, step volume.MoveSte
 	default:
 		return nil
 	}
+}
+
+// expectRootMove names to the stores the roots the copy moved the tenant's
+// tree between, before they reopen it: from the source to the destination,
+// or back when back is true.
+func (m *MoveStepRunner) expectRootMove(ctx context.Context, step volume.MoveStep, back bool) error {
+	mover, ok := m.stores.(TenantRootMover)
+	if !ok {
+		return nil
+	}
+	src, dst, err := m.placements(ctx, step)
+	if err != nil {
+		return err
+	}
+	if back {
+		src, dst = dst, src
+	}
+	return mover.ExpectTenantRootMove(ctx, step.TenantID, src, dst)
 }
 
 // relocateDataDirs rewrites the tenant's recorded database directories onto
@@ -484,10 +516,11 @@ func (r *BarrierRegistry) ReopenVolumeTenant(ctx context.Context, tenantID strin
 		if registeredRoot != wantRoot {
 			return &VolumeTenantRootMismatchError{TenantID: tenantID, Registered: registeredRoot, Want: wantRoot}
 		}
-	} else if _, tb, err = r.ReattachVolumeTenant(ctx, tenantID, autoUnseal); err != nil {
+	} else if _, tb, err = r.registerVolumeTenant(ctx, tenantID, autoUnseal, true, true); err != nil {
 		return err
 	}
 	r.moveHeld.Delete(tenantID)
+	r.movedIncarnation.Delete(tenantID)
 	if !autoUnseal || !tb.IsSealed() {
 		return nil
 	}
@@ -538,7 +571,21 @@ func (e *TenantMoveHeldError) Error() string {
 // barrier shell) is refused with *TenantMoveHeldError. It is the barrier
 // half of a TenantStoreCloser's close.
 func (r *BarrierRegistry) CloseVolumeTenant(ctx context.Context, tenantID string) error {
+	// The hold is set under the tenant's registration slot: a registration
+	// running now finishes first (and is closed below with the rest of the
+	// tenant), and none starts until the hold is visible to it.
+	release, err := r.awaitRegistration(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	r.moveHeld.Store(tenantID, struct{}{})
+	if v, ok := r.tenants.Load(tenantID); ok {
+		if tb, isTB := v.(*TenantBarrier); isTB {
+			// The move's reattach serves the same incarnation of the tenant.
+			r.movedIncarnation.Store(tenantID, tb.incarnation)
+		}
+	}
 	if err := r.ReleaseTenant(ctx, tenantID); err != nil && !errors.Is(err, ErrTenantNotFound) {
 		return err
 	}

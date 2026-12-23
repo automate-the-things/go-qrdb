@@ -16,6 +16,8 @@ package rest
 
 import (
 	"context"
+	"strconv"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -112,6 +114,9 @@ func (t *Transport) ExecuteTransaction(ctx context.Context, req *transport.Trans
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := refuseNonUTF8(req); err != nil {
+		return nil, err
+	}
 
 	wireReq := txWireRequest{
 		Compares:   comparesToWire(req.Compares),
@@ -153,6 +158,52 @@ func (t *Transport) ExecuteTransaction(ctx context.Context, req *transport.Trans
 // ---------------------------------------------------------------------------
 // Wire conversion helpers
 // ---------------------------------------------------------------------------
+
+// refuseNonUTF8 refuses, before anything is sent, a transaction whose
+// compare or op key, value or range end is not valid UTF-8. POST /tx
+// carries each of them as a JSON string, and encoding/json replaces every
+// invalid byte with U+FFFD, so such bytes would reach the server as other
+// bytes: a binary record (MessagePack, protobuf) would be stored changed, a
+// compare on a record's real bytes would be evaluated against other bytes,
+// and a key would name a different record, so a guarded batch would check
+// and write a record other than the one it was built for. The refusal is a
+// *transport.CapabilityUnsupportedError, so a guarded batch reports it as an
+// unsupported atomic write with nothing written.
+func refuseNonUTF8(req *transport.TransactionRequest) error {
+	for i, c := range req.Compares {
+		if err := checkUTF8("compare", i, c.Key, c.Value, nil); err != nil {
+			return err
+		}
+	}
+	for i, op := range req.SuccessOps {
+		if err := checkUTF8("success op", i, op.Key, op.Value, op.RangeEnd); err != nil {
+			return err
+		}
+	}
+	for i, op := range req.FailureOps {
+		if err := checkUTF8("failure op", i, op.Key, op.Value, op.RangeEnd); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkUTF8 is refuseNonUTF8's check of the index-th compare or op of its
+// kind: it returns the refusal naming the first of key, value and range end
+// that is not valid UTF-8, or nil.
+func checkUTF8(kind string, index int, key, value, rangeEnd []byte) error {
+	for _, field := range []struct {
+		name  string
+		bytes []byte
+	}{{"key", key}, {"value", value}, {"range end", rangeEnd}} {
+		if !utf8.Valid(field.bytes) {
+			return &transport.CapabilityUnsupportedError{
+				Message: "rest: POST /tx carries UTF-8 keys and values only; " + kind + " " + strconv.Itoa(index) + " " + field.name + " is not valid UTF-8",
+			}
+		}
+	}
+	return nil
+}
 
 // comparesToWire converts a slice of transport Compares to wire format.
 func comparesToWire(compares []transport.Compare) []txWireCompare {
