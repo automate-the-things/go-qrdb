@@ -657,20 +657,15 @@ func (s *kvServer) txnKeepingCurrent(ctx context.Context, req *pb.TxnRequest, co
 // readKept reads, into kept, each key a put of branch keeps the value or
 // lease of (ignore_value, ignore_lease), and answers the branch's guards:
 // that each of those keys' mod revision is still the one read (0 for an
-// absent key).
+// absent key). A branch putting one key twice was refused before any read.
 func (s *kvServer) readKept(ctx context.Context, branch []*pb.RequestOp, kept map[string]keptKey) ([]service.Compare, error) {
 	var guards []service.Compare
-	seen := make(map[string]struct{})
 	for _, op := range branch {
 		put := op.GetRequestPut()
 		if put == nil || (!put.IgnoreValue && !put.IgnoreLease) {
 			continue
 		}
 		key := string(put.Key)
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
 		k, read := kept[key]
 		if !read {
 			var err error
