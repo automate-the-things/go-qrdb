@@ -104,7 +104,7 @@ func newPolicyOnboarding(t *testing.T) *policyOnboarding {
 			a.At = time.Now()
 			return a, err
 		}, placementpolicy.DefaultAlgorithms(),
-		func(context.Context) ([]string, error) { return []string{"node-1"}, nil }, nil)
+		func(context.Context) ([]string, error) { return []string{"node-1"}, nil }, nil, nil, nil)
 	deps := newOnboardingDeps(t)
 	deps.BarrierAnchors = pins
 	deps.PlacementPolicies = policies
@@ -245,7 +245,7 @@ func TestOnboardTenant_PolicyCheckIsBounded(t *testing.T) {
 			}
 			<-ctx.Done()
 			return nil, ctx.Err()
-		}, nil)
+		}, nil, nil, nil)
 	_, err := NewTenantOnboardingService(p.deps).OnboardTenant(context.Background(), policyRequest(t, "acme"))
 	if !bounded {
 		t.Fatal("the policy check ran with no deadline")
