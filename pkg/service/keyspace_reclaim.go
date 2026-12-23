@@ -370,6 +370,13 @@ func (s *KeyspaceReclaimService) ReclaimDatabaseKeyspace(ctx context.Context, te
 	if err != nil || logKV == nil {
 		return err
 	}
+	keysInHome, err := s.locksInHome(unguarded, tenantID, db)
+	if err != nil {
+		return err
+	}
+	if !keysInHome {
+		return ownLogTombstone(unguarded, logKV, tenantID, db, claim)
+	}
 	// The home holds the database's locks and named sequences beside the
 	// marker. They are deleted under the guard on this drop's tombstone
 	// there, for the reason the data's deletes are. Nothing else under the
@@ -382,6 +389,27 @@ func (s *KeyspaceReclaimService) ReclaimDatabaseKeyspace(ctx context.Context, te
 		return supersededDrop(err, tenantID, db)
 	}
 	return ownLogTombstone(unguarded, logKV, tenantID, db, claim)
+}
+
+// homeLocksResolver is implemented by a StoreResolver whose databases may keep
+// their locks and named sequences in the tenant's home. One that does not
+// implement it keeps only the log marker there.
+type homeLocksResolver interface {
+	LocksInHome(ctx context.Context, tenantID, db string) (bool, error)
+}
+
+// locksInHome reports whether (tenantID, db) keeps its locks and named
+// sequences in the store LogFenceTarget names.
+func (s *KeyspaceReclaimService) locksInHome(ctx context.Context, tenantID, db string) (bool, error) {
+	r, ok := s.resolver.(homeLocksResolver)
+	if !ok {
+		return false, nil
+	}
+	held, err := r.LocksInHome(ctx, tenantID, db)
+	if err != nil {
+		return false, &ReclaimStoreUnavailableError{TenantID: tenantID, Err: err}
+	}
+	return held, nil
 }
 
 // homeKeyPrefixes returns the ranges a database's locks and sequences occupy
