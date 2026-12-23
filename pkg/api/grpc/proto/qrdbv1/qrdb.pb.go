@@ -27399,10 +27399,13 @@ func (x *RegisterResponse) GetCertificate() *EnrolledCertResponse {
 }
 
 // TenantDEKRequest names the tenant a keyring call acts on. Empty means the
-// caller's own tenant, which is also the only tenant accepted.
+// caller's own tenant, which is also the only tenant accepted. key_name, on
+// status and rotate, names one of the tenant's named keys; empty means the
+// tenant's default keyring.
 type TenantDEKRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	KeyName       string                 `protobuf:"bytes,2,opt,name=key_name,json=keyName,proto3" json:"key_name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -27440,6 +27443,13 @@ func (*TenantDEKRequest) Descriptor() ([]byte, []int) {
 func (x *TenantDEKRequest) GetTenantId() string {
 	if x != nil {
 		return x.TenantId
+	}
+	return ""
+}
+
+func (x *TenantDEKRequest) GetKeyName() string {
+	if x != nil {
+		return x.KeyName
 	}
 	return ""
 }
@@ -27577,16 +27587,21 @@ func (x *TenantDEKVersion) GetKeyRef() string {
 	return ""
 }
 
-// TenantDEKStatusResponse describes a tenant's keyring. current_version 0
-// means the tenant has no keyring yet.
+// TenantDEKStatusResponse describes a tenant's default keyring or one of its
+// named keys. current_version 0 means the tenant has no default keyring yet.
+// key_name is empty for the default keyring; disabled_at_unix and
+// destroyed_at_unix are 0 until a named key is disabled or destroyed.
 type TenantDEKStatusResponse struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	TenantId       string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	Algorithm      string                 `protobuf:"bytes,2,opt,name=algorithm,proto3" json:"algorithm,omitempty"`
-	CurrentVersion uint64                 `protobuf:"varint,3,opt,name=current_version,json=currentVersion,proto3" json:"current_version,omitempty"`
-	Versions       []*TenantDEKVersion    `protobuf:"bytes,4,rep,name=versions,proto3" json:"versions,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	TenantId        string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	Algorithm       string                 `protobuf:"bytes,2,opt,name=algorithm,proto3" json:"algorithm,omitempty"`
+	CurrentVersion  uint64                 `protobuf:"varint,3,opt,name=current_version,json=currentVersion,proto3" json:"current_version,omitempty"`
+	Versions        []*TenantDEKVersion    `protobuf:"bytes,4,rep,name=versions,proto3" json:"versions,omitempty"`
+	KeyName         string                 `protobuf:"bytes,5,opt,name=key_name,json=keyName,proto3" json:"key_name,omitempty"`
+	DisabledAtUnix  int64                  `protobuf:"varint,6,opt,name=disabled_at_unix,json=disabledAtUnix,proto3" json:"disabled_at_unix,omitempty"`
+	DestroyedAtUnix int64                  `protobuf:"varint,7,opt,name=destroyed_at_unix,json=destroyedAtUnix,proto3" json:"destroyed_at_unix,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *TenantDEKStatusResponse) Reset() {
@@ -27647,12 +27662,36 @@ func (x *TenantDEKStatusResponse) GetVersions() []*TenantDEKVersion {
 	return nil
 }
 
+func (x *TenantDEKStatusResponse) GetKeyName() string {
+	if x != nil {
+		return x.KeyName
+	}
+	return ""
+}
+
+func (x *TenantDEKStatusResponse) GetDisabledAtUnix() int64 {
+	if x != nil {
+		return x.DisabledAtUnix
+	}
+	return 0
+}
+
+func (x *TenantDEKStatusResponse) GetDestroyedAtUnix() int64 {
+	if x != nil {
+		return x.DestroyedAtUnix
+	}
+	return 0
+}
+
 // TenantDEKEncryptRequest carries data to seal and its associated data.
+// key_name names the named key to seal under; empty means the tenant's
+// default keyring.
 type TenantDEKEncryptRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	Plaintext     []byte                 `protobuf:"bytes,2,opt,name=plaintext,proto3" json:"plaintext,omitempty"`
 	Aad           []byte                 `protobuf:"bytes,3,opt,name=aad,proto3" json:"aad,omitempty"`
+	KeyName       string                 `protobuf:"bytes,4,opt,name=key_name,json=keyName,proto3" json:"key_name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -27706,6 +27745,13 @@ func (x *TenantDEKEncryptRequest) GetAad() []byte {
 		return x.Aad
 	}
 	return nil
+}
+
+func (x *TenantDEKEncryptRequest) GetKeyName() string {
+	if x != nil {
+		return x.KeyName
+	}
+	return ""
 }
 
 // TenantDEKEncryptResponse carries the opaque ciphertext and its version.
@@ -27762,11 +27808,14 @@ func (x *TenantDEKEncryptResponse) GetVersion() uint64 {
 }
 
 // TenantDEKDecryptRequest carries a ciphertext and its associated data.
+// key_name names the named key it was sealed under; empty means the tenant's
+// default keyring.
 type TenantDEKDecryptRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	Ciphertext    []byte                 `protobuf:"bytes,2,opt,name=ciphertext,proto3" json:"ciphertext,omitempty"`
 	Aad           []byte                 `protobuf:"bytes,3,opt,name=aad,proto3" json:"aad,omitempty"`
+	KeyName       string                 `protobuf:"bytes,4,opt,name=key_name,json=keyName,proto3" json:"key_name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -27820,6 +27869,13 @@ func (x *TenantDEKDecryptRequest) GetAad() []byte {
 		return x.Aad
 	}
 	return nil
+}
+
+func (x *TenantDEKDecryptRequest) GetKeyName() string {
+	if x != nil {
+		return x.KeyName
+	}
+	return ""
 }
 
 // TenantDEKDecryptResponse carries the plaintext and the version it was
@@ -40229,9 +40285,10 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\busername\x18\x02 \x01(\tR\busername\x12\x1b\n" +
 	"\ttenant_id\x18\x03 \x01(\tR\btenantId\x12\x18\n" +
 	"\apending\x18\x04 \x01(\bR\apending\x12?\n" +
-	"\vcertificate\x18\x05 \x01(\v2\x1d.qrdb.v1.EnrolledCertResponseR\vcertificate\"/\n" +
+	"\vcertificate\x18\x05 \x01(\v2\x1d.qrdb.v1.EnrolledCertResponseR\vcertificate\"J\n" +
 	"\x10TenantDEKRequest\x12\x1b\n" +
-	"\ttenant_id\x18\x01 \x01(\tR\btenantId\"O\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x19\n" +
+	"\bkey_name\x18\x02 \x01(\tR\akeyName\"O\n" +
 	"\x16TenantDEKRetireRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\"\xb6\x01\n" +
@@ -40241,27 +40298,32 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x0fretired_at_unix\x18\x03 \x01(\x03R\rretiredAtUnix\x12\x1f\n" +
 	"\vprovider_id\x18\x04 \x01(\tR\n" +
 	"providerId\x12\x17\n" +
-	"\akey_ref\x18\x05 \x01(\tR\x06keyRef\"\xb4\x01\n" +
+	"\akey_ref\x18\x05 \x01(\tR\x06keyRef\"\xa5\x02\n" +
 	"\x17TenantDEKStatusResponse\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1c\n" +
 	"\talgorithm\x18\x02 \x01(\tR\talgorithm\x12'\n" +
 	"\x0fcurrent_version\x18\x03 \x01(\x04R\x0ecurrentVersion\x125\n" +
-	"\bversions\x18\x04 \x03(\v2\x19.qrdb.v1.TenantDEKVersionR\bversions\"f\n" +
+	"\bversions\x18\x04 \x03(\v2\x19.qrdb.v1.TenantDEKVersionR\bversions\x12\x19\n" +
+	"\bkey_name\x18\x05 \x01(\tR\akeyName\x12(\n" +
+	"\x10disabled_at_unix\x18\x06 \x01(\x03R\x0edisabledAtUnix\x12*\n" +
+	"\x11destroyed_at_unix\x18\a \x01(\x03R\x0fdestroyedAtUnix\"\x81\x01\n" +
 	"\x17TenantDEKEncryptRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1c\n" +
 	"\tplaintext\x18\x02 \x01(\fR\tplaintext\x12\x10\n" +
-	"\x03aad\x18\x03 \x01(\fR\x03aad\"T\n" +
+	"\x03aad\x18\x03 \x01(\fR\x03aad\x12\x19\n" +
+	"\bkey_name\x18\x04 \x01(\tR\akeyName\"T\n" +
 	"\x18TenantDEKEncryptResponse\x12\x1e\n" +
 	"\n" +
 	"ciphertext\x18\x01 \x01(\fR\n" +
 	"ciphertext\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x04R\aversion\"h\n" +
+	"\aversion\x18\x02 \x01(\x04R\aversion\"\x83\x01\n" +
 	"\x17TenantDEKDecryptRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1e\n" +
 	"\n" +
 	"ciphertext\x18\x02 \x01(\fR\n" +
 	"ciphertext\x12\x10\n" +
-	"\x03aad\x18\x03 \x01(\fR\x03aad\"R\n" +
+	"\x03aad\x18\x03 \x01(\fR\x03aad\x12\x19\n" +
+	"\bkey_name\x18\x04 \x01(\tR\akeyName\"R\n" +
 	"\x18TenantDEKDecryptResponse\x12\x1c\n" +
 	"\tplaintext\x18\x01 \x01(\fR\tplaintext\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\"g\n" +
