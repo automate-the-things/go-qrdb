@@ -1,14 +1,14 @@
 # Barrier and Seal — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb barrier`. **This is the canonical barrier surface shared by
 every CLI binary in the stack** (`qrdb`, `xkmsctl`, `quicbaasctl`,
 `platformctl`). The verbs are `status`, `init`, `init-shamir`, `unseal`,
-`seal`, `cluster-unseal`, `rekey`, `enable-encryption`, `recovery`, `officer` and `quorum`.
+`change-passphrase`, `seal`, `cluster-unseal`, `rekey`, `enable-encryption`, `recovery`, `officer` and `quorum`.
 The node seal store of named secrets has no CLI group: its data is
-embedded-only (ruling 1234) and the shipped `qrdb` binary links no in-process
+embedded-only and the shipped `qrdb` binary links no in-process
 node, so it is reached through `sdk/go/node`'s client or the desktop/GUI
 build's embedded binding ([api.md](api.md#seal-store-named-secrets)).
 `qrdb barrier seal|unseal` work on every transport.
@@ -20,6 +20,12 @@ and `recovery` are documented in
 
 All verbs accept the root persistent flags documented in
 [../key-value/cli.md](../key-value/cli.md#global-flags).
+
+**A PIN never comes from the command line.** Every verb below that takes a PIN
+takes it as `--so-pin-file PATH` or `--so-pin-stdin` (one line), never both, and
+the User PIN as `--user-pin-file` or `--user-pin-stdin`. A PIN file must be a
+regular file you own, mode `0600` or stricter; one trailing newline is
+stripped. With neither flag, a verb on a terminal prompts without echo.
 
 ## `qrdb barrier status`
 
@@ -35,7 +41,10 @@ Against a node that a cluster seal holds, or that the serving lease cuts off,
 the command fails with `transport: barrier sealed`. That refusal is the
 answer: the node is up, initialized and held.
 
-On a serving node the output includes the node barrier's cluster seal: whether
+On a serving node the output is `Sealed`, `Initialized`, `Strategy`,
+`HardwareBacked`, `InitializedAt`, the `Migration:` line of a cluster-wide
+`enable-encryption` rollout ([user.md](user.md#common-tasks)), and the node
+barrier's cluster seal: whether
 the cluster has activated `cluster-seal`, the record's state and epoch, who
 wrote it, and this node's own state (see
 [api.md](api.md#the-cluster_seal-status-object)). A node that is held or cut
@@ -50,29 +59,23 @@ qrdb --output json barrier status
 
 ## `qrdb barrier init`
 
-Refused by a `qrdbd` server: its system barrier is brought up by `qrdb init`
-(see [../firstboot/cli.md](../firstboot/cli.md)), and the server answers this
-command with `SystemBarrierInitRefusedError`, whose message names `qrdb init`.
-Only a barrier served without the first-boot ceremony, such as an embedded
-standalone node's, is initialized by it. The command carries no tenant or
-database scope: a tenant admin initializes a tenant barrier with
+A `qrdbd` server refuses it with `SystemBarrierInitRefusedError`, whose message
+names `qrdb init`: that command brings its system barrier up
+([../firstboot/cli.md](../firstboot/cli.md)). A refused initialize writes
+nothing, PINs included. A node with no first-boot ceremony, such as a
+standalone embedded node, accepts it. The command carries no tenant or database
+scope: a tenant admin initializes a tenant barrier with
 `qrdb tenant barrier-init`.
 
 The CLI validates its flags before it calls the server, so a malformed
-invocation fails locally first:
-
-A `qrdbd` node built with the first-boot ceremony refuses it, whatever the
-flags, with a typed error naming `qrdb init`, which brings that node's system
-barrier up ([../firstboot/cli.md](../firstboot/cli.md)). A refused initialize
-writes nothing, PINs included. A node with no first-boot ceremony, such as a
-standalone embedded node, accepts it.
+invocation fails locally first.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--barrier-strategy` | string | `passphrase` | `none \| passphrase` (`shamir` is refused — use `init-shamir`) |
 | `--passphrase` | string | — | **required** for `passphrase`; **rejected** for `none` |
-| `--so-pin-file` | string | — | Security Officer PIN; **requires `--user-pin-file`** |
-| `--user-pin-file` | string | — | User PIN; **requires `--so-pin-file`** |
+| `--so-pin-file` / `--so-pin-stdin` | string / bool | — | Security Officer PIN; **requires a User PIN source** |
+| `--user-pin-file` / `--user-pin-stdin` | string / bool | — | User PIN; **requires a Security Officer PIN source** |
 
 Local validation: `--barrier-strategy shamir` is refused with an
 `InvalidArgError` (a Shamir barrier is initialized with `init-shamir`); a PIN
@@ -93,10 +96,10 @@ put under Shamir custody by `qrdb init --barrier-strategy shamir`. See
 
 | Flag | Type | Meaning |
 |---|---|---|
-| `--threshold` | int | minimum holders to unseal (M) |
-| `--total` | int | N — must equal the number of enrolled holders |
+| `--threshold` | int | **required** — minimum holders to unseal (M) |
+| `--total` | int | **required** — N, which must equal the number of enrolled holders |
 | `--policy` | string | factor policy: `designated` (default) or `any-enrolled` |
-| `--so-pin-file` / `--user-pin-file` | string | same dual-control rule as `init` |
+| `--so-pin-file` / `--so-pin-stdin`, `--user-pin-file` / `--user-pin-stdin` | string / bool | same dual-control rule as `init` |
 
 There is no secret to supply: the barrier generates its keys. **The response
 is share-free.** One envelope is sealed to each enrolled holder, who claims it
@@ -135,7 +138,7 @@ passphrase. The root key and the data are unchanged; the next unseal takes
 is refused with `supplied credentials do not match the barrier's current key`
 and writes nothing. Requires `seal:rekey` and the Security Officer PIN, which
 every transport verifies before the barrier is reached, as for `barrier seal`
-and `barrier rekey`: once an SO PIN is provisioned, `--so-pin-file` is required, and
+and `barrier rekey`: once an SO PIN is provisioned, the PIN is required, and
 a missing or wrong one is refused with nothing written. A node with no PIN
 backend refuses the change outright (`pin: no PIN backend configured`).
 
@@ -143,7 +146,7 @@ backend refuses the change outright (`pin: no PIN backend configured`).
 |---|---|---|
 | `--current` | string | yes |
 | `--next` | string | yes |
-| `--so-pin-file` | string | once an SO PIN is provisioned |
+| `--so-pin-file` / `--so-pin-stdin` | string / bool | once an SO PIN is provisioned |
 
 ```bash
 qrdb barrier change-passphrase --current '<current>' --next '<next>' --so-pin-file "$SO_PIN_FILE"
@@ -166,7 +169,7 @@ seal` behave the same way for their barriers. See
 
 | Flag | Type | Meaning |
 |---|---|---|
-| `--so-pin-file` | string | **required** once an SO PIN is provisioned; refused with no PIN backend |
+| `--so-pin-file` / `--so-pin-stdin` | string / bool | **required** once an SO PIN is provisioned; refused with no PIN backend. `--so-pin-stdin` requires `-y` |
 | `-y`, `--assume-yes` | bool | skip the interactive confirmation |
 
 A Shamir barrier refuses a single-caller seal: M holders seal it with
@@ -232,7 +235,7 @@ strategy, **re-encrypting all at-rest data in place**.
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--strategy` | string | — | **required** — `passphrase` or `shamir` |
-| `--passphrase` | string | — | unseal passphrase for the keyed barrier |
+| `--passphrase` | string | — | unseal passphrase, when `--strategy passphrase`; unused for `shamir` |
 | `--shamir-threshold` | int | — | M, when `--strategy shamir` |
 | `--shamir-total` | int | — | N, when `--strategy shamir` |
 | `--tenant` | string | system barrier | scope to one tenant's dedicated barrier |
@@ -268,7 +271,7 @@ service, and with it the envelopes, across).
 qrdb barrier enable-encryption --strategy passphrase --passphrase 'hunter2'
 qrdb barrier enable-encryption --tenant acme --strategy passphrase --passphrase 'pw'
 qrdb barrier enable-encryption --strategy shamir \
-     --shamir-threshold 2 --shamir-total 3 --passphrase 'pw'
+     --shamir-threshold 2 --shamir-total 3
 ```
 
 ## Per-database barriers
@@ -327,5 +330,5 @@ after unseal. `TestSealStore_DesktopBinding_Lifecycle`
 six verbs through the desktop build's embedded binding. There is no
 `qrdb seal-store` group: the CLI build links no in-process node, so no CLI
 transport could serve the data, and `TestRootCmd_NoSealStoreCommand` guards
-its absence. CI runs the integration tests in the `integration-features` shard whose feature list includes `barrier-seal`
-(`.github/workflows/ci.yml`), required by `ci-gate`.
+its absence. CI runs the integration tests in two `barrier-seal` groups, `barrier-seal-enable-encryption`
+and `barrier-seal-rest` (`.github/workflows/ci.yml`).
