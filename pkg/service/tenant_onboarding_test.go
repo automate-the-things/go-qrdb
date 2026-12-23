@@ -803,12 +803,12 @@ func (p *recordingPinner) PinFirstAdmin(_ context.Context, b clusterseal.Barrier
 	return nil
 }
 
-// TestOnboardTenant_PinsABehindBarrierAdminAsTheBarrierAnchor proves the
+// TestOnboardTenant_PinsEveryFirstAdminAsItsEpochOneAnchor proves the
 // TenantOnboardingDeps.BarrierAnchors seam reaches bootstrap: the pending
 // first admin of a tenant behind its own barrier is pinned as that barrier's
-// epoch-1 anchor, and a prefix tenant, which has no barrier of its own, pins
-// nothing.
-func TestOnboardTenant_PinsABehindBarrierAdminAsTheBarrierAnchor(t *testing.T) {
+// epoch-1 anchor, and so is a prefix tenant's, whose placement policy is
+// verified against the same pin.
+func TestOnboardTenant_PinsEveryFirstAdminAsItsEpochOneAnchor(t *testing.T) {
 	ctx := context.Background()
 	deps := newOnboardingDeps(t)
 	deps.Pending = tenantadmin.NewKVStore(kvstore.NewMemoryKVStore())
@@ -826,13 +826,17 @@ func TestOnboardTenant_PinsABehindBarrierAdminAsTheBarrierAnchor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OnboardTenant(isolated): %v", err)
 	}
-	if _, err := svc.OnboardTenant(ctx, &OnboardTenantRequest{
+	shared, err := svc.OnboardTenant(ctx, &OnboardTenantRequest{
 		ID: "shared", AdminUsername: "admin", AdminCSRPEM: csrPEM, IsolationType: tenant.IsolationPrefix,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("OnboardTenant(shared): %v", err)
 	}
-	want := map[clusterseal.Barrier]string{clusterseal.TenantBarrier("isolated"): isolated.Admin.Thumbprint}
-	if isolated.Admin.Thumbprint == "" || !maps.Equal(pins.pins, want) {
+	want := map[clusterseal.Barrier]string{
+		clusterseal.TenantBarrier("isolated"): isolated.Admin.Thumbprint,
+		clusterseal.TenantBarrier("shared"):   shared.Admin.Thumbprint,
+	}
+	if shared.Admin.Thumbprint == "" || isolated.Admin.Thumbprint == "" || !maps.Equal(pins.pins, want) {
 		t.Fatalf("pinned anchors = %v, want %v", pins.pins, want)
 	}
 }

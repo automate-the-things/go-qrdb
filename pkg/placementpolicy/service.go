@@ -142,8 +142,8 @@ func (s *Service) Get(ctx context.Context, tenant string) (Policy, bool, error) 
 	return s.book.Current(ctx, tenant, Trust{Anchors: a, Algorithms: s.algorithms})
 }
 
-// Created is a policy CheckCreate admitted, for Claim once its tenant is
-// created.
+// Created is a policy CheckCreate admitted, for Claim before its tenant's
+// first placement decision.
 type Created struct {
 	policy Policy
 	trust  Trust
@@ -177,20 +177,25 @@ func (s *Service) CheckCreate(ctx context.Context, tenant string, raw []byte, ad
 	return &Created{policy: p, trust: t}, nil
 }
 
-// Claim records the policy CheckCreate admitted, once its tenant exists.
+// Claim records the policy CheckCreate admitted, before anything is placed
+// for its tenant.
 func (s *Service) Claim(ctx context.Context, c *Created) error {
 	_, err := s.claim(ctx, c.policy, c.trust)
 	return err
 }
 
 // CheckCreatePolicy is CheckCreate for a caller that keeps no policy type:
-// it returns the claim to run once the tenant is created.
-func (s *Service) CheckCreatePolicy(ctx context.Context, tenant string, raw []byte, admin crypto.PublicKey) (func(context.Context) error, error) {
+// it returns the claim to run before the tenant's first placement decision,
+// and the release that takes the claimed record back when the create is
+// undone.
+func (s *Service) CheckCreatePolicy(ctx context.Context, tenant string, raw []byte, admin crypto.PublicKey) (claim, release func(context.Context) error, err error) {
 	c, err := s.CheckCreate(ctx, tenant, raw, admin)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return func(ctx context.Context) error { return s.Claim(ctx, c) }, nil
+	claim = func(ctx context.Context) error { return s.Claim(ctx, c) }
+	release = func(ctx context.Context) error { return s.book.release(ctx, c.policy) }
+	return claim, release, nil
 }
 
 // claim records p at epoch 1, reporting a tenant that already has a policy
