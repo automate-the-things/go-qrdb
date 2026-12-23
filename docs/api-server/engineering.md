@@ -437,7 +437,7 @@ request.
 
 ## Public and authenticated-only routes
 
-The no-login client verbs (Health and invitation redemption) are one table,
+The no-login client verbs (Health, invitation redemption and self-registration) are one table,
 `pkg/api/publicverbs.Table`, with each verb's name on every transport and its
 pre-authentication rate-limit dimension. REST, gRPC, Unix, QUIC and MCP read
 their public set from it, so a verb's login requirement is the same on every
@@ -446,15 +446,18 @@ transport.
 | Route | Marker |
 |---|---|
 | `GET /health`, gRPC / Unix `/qrdb.v1.QRDBService/Health`, QUIC `admin.Health`, MCP `qrdb_health` | **public** on every transport (registered when admin is on); each draws the `admin:health` rate-limit bucket by caller address before serving |
-| `POST /v1/invitations/redeem`, gRPC `RedeemInvitation`, QUIC `invitation.Redeem`, MCP `qrdb_invitation_redeem` | **public** (registered when invitations are on) |
+| `POST /invitations/redeem`, gRPC `RedeemInvitation`, QUIC `invitation.Redeem`, MCP `qrdb_invitation_redeem` on the separate `/mcp/enroll` endpoint | **public** (REST registers it when invitations are on) |
+| `POST /v1/registrations`, gRPC `Register`, QUIC `user.Register`, MCP `qrdb_register` | **public**; refused unless the tenant's registration mode is open; each draws the `users:create` rate-limit bucket by caller address before serving |
 | `GET /v1/config/initialized` | **public** |
 | `GET /v1/ca/bootstrap` | **public**, only when exactly one bundle source is configured (cluster CA or host bundle); unconfigured it is not even claimed, so a host never collides with it |
 | `GET /v1/cluster/nodekey`, `POST /v1/cluster/keydelivery` | **public**, only when a cluster key receiver is wired |
+| `POST /v1/enroll/join`, `GET /v1/enroll/join/release` | **public**, only when member-side joining is configured (`server.WithClusterJoin`) |
+| `GET` and `HEAD` of `/`, `/index.html`, `/favicon.ico`, `/assets/*` | **public**, only for the bundled web UI (`server.WithBundledWebUI`) and only where no module registered the route |
 | `GET /metrics` | **authenticated**, no specific permission; served by default, absent only under `server.WithGatherer(nil)` |
 | gRPC / Unix `/grpc.health.v1.Health/*` | **public**: liveness only |
 | gRPC / Unix server reflection (`/grpc.reflection.*`) | **not public**. qrdb registers none. One a composer registers is authenticated and default-denied like any other unmapped method, unless the composer declares it public through `GRPCPublicMethodLister` |
 | MCP `GET /.well-known/oauth-protected-resource` | **public**, only when `mcp.WithProtectedResourceMetadata` is configured |
-| MCP `/mcp` public tools: the built-in `qrdb_health` (from `publicverbs.Table`, when admin is on) and any tool a module declares through `MCPPublicToolLister` | **public**, only those tools; while any exist, an anonymous `initialize`, `notifications/initialized` and `tools/list` are answered too (the listing shows the public set). See [MCP public tools](#mcp-public-tools) |
+| MCP `/mcp` public tools: the built-ins `qrdb_health` (when admin is on) and `qrdb_register`, both from `publicverbs.Table`, and any tool a module declares through `MCPPublicToolLister` | **public**, only those tools; while any exist, an anonymous `initialize`, `notifications/initialized` and `tools/list` are answered too (the listing shows the public set). See [MCP public tools](#mcp-public-tools) |
 | MCP `/mcp`, every other JSON-RPC method (`ping` included) and every other tool | **authenticated at the HTTP layer** before the MCP layer reads the request; each tool call then carries a permission |
 
 Everything else carries a permission.
@@ -787,7 +790,8 @@ which drives every row through the real REST, gRPC, QUIC and MCP mappings.
 
 ## Configuration
 
-Transport enablement is per protocol in the daemon config; see
+Transport enablement is per protocol in the daemon config, under `protocols`:
+`rest`, `grpc` and `http3` are on by default, every other listener is off. See
 [../configuration/](../configuration/). Which transports are composed at all
 follows the run mode ([../run-modes/](../run-modes/)).
 

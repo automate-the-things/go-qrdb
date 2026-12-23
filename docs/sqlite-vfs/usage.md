@@ -70,9 +70,9 @@ concurrency mode, for example `qrdb_concurrency=optimistic` for
 
 The VFS advertises batch-atomic writes, so SQLite keeps its rollback
 journal out of the store and each commit is one atomic batch of pages plus
-the meta record. WAL mode is not supported (decision
-[Q1](../decisions/sqlite-vfs-build.md#q1-wal-mode-support)); leave
-`journal_mode` at its default and do not set `PRAGMA journal_mode=WAL`.
+the meta record. WAL mode is not supported: the VFS refuses WAL files
+(`pkg/sqlitevfs/moderncvfs/vfs.go`, `classify`), so leave `journal_mode` at
+its default and do not set `PRAGMA journal_mode=WAL`.
 
 ## Result codes
 

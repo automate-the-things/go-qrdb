@@ -66,9 +66,10 @@ serves:
 qrdb admin capabilities --output json
 ```
 
-Read `mode`, `lease` and `watch` from the result. Every verb is served in both
-run modes and on every storage backend. `lease` or `watch` reads `false` only
-where the operator set `lease.enabled` or `watch.enabled` to `false`. See
+Read `mode`, `lease` and `watch` from the result. A standalone node serves every
+verb. A raft node serves every verb with `raft.sm_type` `pebble` (the default)
+or `mvcc`; other types report `watch` false. `lease.enabled: false` and
+`watch.enabled: false` also make the report read false. See
 [api.md](api.md) and [../run-modes/cli.md](../run-modes/cli.md).
 
 The CLI picks its transport from the global flags:
