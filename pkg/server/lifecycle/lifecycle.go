@@ -1654,10 +1654,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	//
 	// The reclaimer is the SAME service DROP DATABASE uses. A tenant's
 	// keyspace and a database's are the same shapes of key over different
-	// scopes, so there is one walk, not two.
+	// scopes, so there is one walk, not two. A tenant's also releases the
+	// cluster's records about it (tenantRecordReclaimer).
 	if w, ok := n.Tenant.(tenant.TeardownWiring); ok {
 		w.SetDatabaseLister(dbManager)
-		w.SetKeyspaceReclaimer(n.KeyspaceReclaim)
+		w.SetKeyspaceReclaimer(n.tenantReclaimer(n.KeyspaceReclaim))
 	}
 
 	// The tenant DEK keyring rides the StoreResolver both branches above
