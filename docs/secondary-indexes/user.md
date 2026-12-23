@@ -31,6 +31,18 @@ migration step. Then query by intent and let the planner pick the access path:
 users, err := dao.Find(ctx).Where("Email = ?", "alice@example.com").Execute()
 ```
 
+In a tenant's own store, open the DAO with `sdk.OpenTenantDAO`, on every
+request if you like: it registers the indexes once per process, tenant and
+entity type.
+
+```go
+users, err := sdk.OpenTenantDAO(ctx, node.Services().StoreResolver, "acme", "user",
+	func() *User { return &User{} }, sdk.WithIDGenerator(gen))
+if errors.Is(err, sdk.ErrTenantStoreSealed) {
+	// sealed, or its home cannot be reached: no other store answered
+}
+```
+
 A tagged field whose Go type is an integer or a float gets a **numeric** index,
 so range queries over it compare numbers, not text:
 

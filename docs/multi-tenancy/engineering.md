@@ -1717,8 +1717,10 @@ Store key:
 system tenant. Its fields are `ID`, `Name`, `IsolationType`, `Quotas`
 (`*quota.Quotas`), `Entitlements` (`*quota.Entitlements`), `VolumePool`,
 `BarrierAutoUnseal`, `CreatedAt`, `UpdatedAt`, `IsolationPolicy`
-(`TenantIsolationPolicy`), `Description`, `Metadata` and `Status`. `Refusal`
-is set by `ListTenants` alone and never persisted.
+(`TenantIsolationPolicy`), `Description`, `Metadata`, `Status` and
+`IsolationRevision`. `IsolationRevision` counts the changes of the effective
+isolation type; the update that changes the type writes it, no caller sets it and no
+transport returns it. `Refusal` is set by `ListTenants` alone and never persisted.
 
 Strict isolation requires these additions:
 

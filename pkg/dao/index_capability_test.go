@@ -240,6 +240,52 @@ func TestDAO_ConstructionFailsOnARealRegistrationError(t *testing.T) {
 	}
 }
 
+// TestDAO_WithIndexRegistrarReplacesTheStoresRegistration: the registrar gets
+// the store's call, and its answer means what the store's would.
+func TestDAO_WithIndexRegistrarReplacesTheStoresRegistration(t *testing.T) {
+	boom := errors.New("registrar unavailable")
+	for _, tc := range []struct {
+		name        string
+		answer      error
+		wantErr     error
+		unsupported bool
+	}{
+		{name: "registered"},
+		{name: "unsupported", answer: kvstore.ErrIndexUnsupported, unsupported: true},
+		{name: "failed", answer: boom, wantErr: boom},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The store refuses every registration, so construction succeeds
+			// only if it is never asked.
+			memory := kvstore.NewMemoryKVStore()
+			store := failingRegistrationStore{KVStore: memory, err: errors.New("must not be called")}
+			var gotType string
+			var got []kvstore.EntityIndex
+			d, err := New(store, "member", newCapabilityMember, WithIndexRegistrar(
+				func(entityType string, indexes []kvstore.EntityIndex) error {
+					gotType, got = entityType, indexes
+					if tc.answer != nil {
+						return tc.answer
+					}
+					return memory.RegisterEntityIndexes(entityType, indexes)
+				}))
+			if !errors.Is(err, tc.wantErr) || (d == nil) != (tc.wantErr != nil) {
+				t.Fatalf("New = %v, %v; want error %v", d, err, tc.wantErr)
+			}
+			if gotType != "member" || len(got) == 0 {
+				t.Fatalf("registrar got %q, %v; want member's tagged fields", gotType, got)
+			}
+			if tc.wantErr != nil {
+				return
+			}
+			_, err = d.QueryByIndex(context.Background(), "Team", "alpha")
+			if refused := errors.Is(err, kvstore.ErrIndexUnsupported); refused != tc.unsupported {
+				t.Errorf("QueryByIndex error = %v; want an unsupported index: %v", err, tc.unsupported)
+			}
+		})
+	}
+}
+
 // TestDAO_EntityWithoutIndexTagsIgnoresStoreCapability confirms the probe only
 // runs where indexes are actually declared: an entity with no tags never
 // registers anything, so a refusing store is irrelevant to it.

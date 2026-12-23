@@ -49,6 +49,10 @@ func NewDatabaseDAOTransactional[E](factory *DAOFactory, database, entityType st
 func NewClientDAOFactory(c *Client) *DAOFactory
 type DAODatabaseStoreUnresolvedError
 
+// A DAO in one tenant's own store (Node.Services().StoreResolver is the
+// resolver). See "Opening a DAO in a tenant's store" below.
+func OpenTenantDAO[E](ctx context.Context, resolver TenantStoreResolver, tenantID, entityType string, newEntity func() E, opts ...DAOOption) (GenericDAO[E], error)
+
 // DAOUnitOfWork.Commit REQUIRES the underlying store to implement
 // kvstore.MultiGuardedBatchKVStore: every queued save/delete lands as ONE
 // guarded batch proposal (unconditional -- no guards -- but still atomic).
@@ -195,6 +199,37 @@ writes of one transaction that share a tuple are refused with `ErrConflict` and
 write nothing; a tuple moved from one key to another in op order is admitted.
 An unflagged transaction keeps the committed-storage check, so an existing log
 replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`).
+
+### Opening a DAO in a tenant's store
+
+`sdk.OpenTenantDAO` (`tenant.OpenDAO`) opens a DAO for one entity type in one
+tenant's own store, on a standalone and on a Raft node.
+
+- **It resolves the store on every open.** A sealed tenant, or one whose home
+  cannot be reached, is refused with an error matching
+  `sdk.ErrTenantStoreSealed`; a deleted one with `*sdk.TenantDeletedError`. No
+  other store answers. The empty tenant id is the system tenant.
+- **It registers the entity type's tagged and compound indexes once per
+  process, tenant and entity type.** A later open proposes nothing, and
+  concurrent first opens register once. An open with other definitions, such
+  as another `DAOWithDatabase` name, registers those too.
+- **It forgets a registration** when the tenant's isolation type changes
+  (`TenantInfo.IsolationRevision`), when the tenant is deleted, when its id is
+  reused after an undone create, or when `Resolve` returns another store. The
+  first three are read from the tenant's replicated record on each open, so a
+  change made on another node counts. A registration that failed is not
+  remembered.
+- **A store that keeps no index is remembered as such.** The DAO's `Find`
+  scans it and returns the same records.
+- **A resolver from elsewhere** (one that `NewStoreResolver` did not build) has
+  no tenant record to read: a registration is remembered for as long as
+  `Resolve` returns the same store. If the resolver or its store cannot be
+  compared (`UsableAsMapKey`), every open registers.
+- **It checks no caller permission.** Like `Resolve`, it trusts the tenant id
+  it is given.
+
+An open DAO stays on the store it was opened on: open again after the tenant's
+isolation changes.
 
 ## Invariants
 
