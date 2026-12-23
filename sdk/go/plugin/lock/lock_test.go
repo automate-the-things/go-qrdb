@@ -60,6 +60,12 @@ func TestParse_NoPlugins(t *testing.T) {
 	require.Empty(t, l.Plugins)
 }
 
+func TestParse_LeadingDocumentMarker(t *testing.T) {
+	l, err := Parse([]byte("# the lock\n---\n" + validLock))
+	require.NoError(t, err)
+	require.Len(t, l.Plugins, 2)
+}
+
 func TestParse_RefusesUnknownField(t *testing.T) {
 	for name, tc := range map[string]struct{ data, field string }{
 		"top level": {validLock + "extra: 1\n", "extra"},
@@ -75,17 +81,21 @@ func TestParse_RefusesUnknownField(t *testing.T) {
 
 func TestParse_RefusesMalformedFile(t *testing.T) {
 	for name, tc := range map[string]struct{ data, want string }{
-		"empty":               {"", "EOF"},
+		"empty":               {"", "apiVersion"},
 		"not YAML":            {"plugins: [", "yaml"},
 		"second document":     {validLock + "---\napiVersion: v1\n", "more than one YAML document"},
 		"malformed second":    {validLock + "---\nplugins: [\n", "more than one YAML document"},
 		"no plugins key":      {"apiVersion: v1\n", "plugins is missing"},
-		"null plugins":        {"apiVersion: v1\nplugins:\n", "plugins is missing"},
+		"null plugins":        {"apiVersion: v1\nplugins:\n", "plugins has the wrong type"},
 		"no apiVersion":       {"plugins: []\n", "apiVersion"},
 		"unknown apiVersion":  {"apiVersion: v2\nplugins: []\n", `apiVersion "v2"`},
 		"null entry":          {"apiVersion: v1\nplugins:\n  -\n", "entry 1"},
 		"key written twice":   {"apiVersion: v1\nplugins: []\nplugins: []\n", "already defined"},
-		"plugins not a list":  {"apiVersion: v1\nplugins: alpha\n", "cannot unmarshal"},
+		"plugins not a list":  {"apiVersion: v1\nplugins: alpha\n", "plugins has the wrong type"},
+		"bare second":         {validLock + "...\nplugins: []\n", "more than one YAML document"},
+		"second after CR":     {"apiVersion: v1\rplugins: []\r---\rplugins: []\r", "more than one YAML document"},
+		"field not a string":  {strings.Replace(validLock, "plugin_alpha", "12", 1), "entry 1: tag is not a string"},
+		"field in upper case": {strings.Replace(validLock, "id: example.alpha", "ID: example.alpha", 1), `unknown field "ID"`},
 		"document not a map":  {"- alpha\n", "cannot unmarshal"},
 		"invalid entry field": {strings.Replace(validLock, "v1.2.3", "v1.2", 1), "example.alpha"},
 	} {

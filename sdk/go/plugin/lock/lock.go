@@ -37,16 +37,14 @@
 package lock
 
 import (
-	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"strings"
 
+	"github.com/jeremyhahn/go-codec/pkg/yaml"
 	"golang.org/x/mod/module"
-	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -83,15 +81,15 @@ type Lock struct {
 // Entry is one in-process plugin.
 type Entry struct {
 	// ID is the plugin's id, two or more lower-case labels joined by dots.
-	ID string `yaml:"id"`
+	ID string
 	// Repository is the plugin's Go module path.
-	Repository string `yaml:"repository"`
+	Repository string
 	// Version is the module version, in canonical form (v1.2.3).
-	Version string `yaml:"version"`
+	Version string
 	// Digest is the Go module hash of the module zip, "h1:" and base64.
-	Digest string `yaml:"digest"`
+	Digest string
 	// Tag is the build tag the plugin is compiled in under.
-	Tag string `yaml:"tag"`
+	Tag string
 }
 
 // PluginError is a refusal that concerns one plugin, which it names.
@@ -117,33 +115,85 @@ func (e *PluginError) Unwrap() error { return e.Err }
 // Parse reads and validates a lock file. A field the schema does not hold, a
 // second document and an empty file are refused with ErrInvalid.
 func Parse(data []byte) (*Lock, error) {
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	// The decoder drops a null element of a []Entry and keeps one of a
-	// []*Entry, so an entry left empty is seen and refused.
-	var file struct {
-		APIVersion string   `yaml:"apiVersion"`
-		Plugins    []*Entry `yaml:"plugins"`
-	}
-	if err := dec.Decode(&file); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+	if !oneDocument(string(data)) {
 		return nil, fmt.Errorf("%w: more than one YAML document", ErrInvalid)
 	}
-	l := &Lock{APIVersion: file.APIVersion}
-	if file.Plugins != nil {
-		l.Plugins = make([]Entry, len(file.Plugins))
+	var file map[string]any
+	if err := yaml.New[map[string]any]().Unmarshal(data, &file); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
-	for i, e := range file.Plugins {
-		if e != nil {
-			l.Plugins[i] = *e
+	var (
+		l       Lock
+		plugins []any
+	)
+	for key, value := range file {
+		var ok bool
+		switch key {
+		case "apiVersion":
+			l.APIVersion, ok = value.(string)
+		case "plugins":
+			plugins, ok = value.([]any)
+		default:
+			return nil, fmt.Errorf("%w: unknown field %q", ErrInvalid, key)
+		}
+		if !ok {
+			return nil, fmt.Errorf("%w: %s has the wrong type or no value", ErrInvalid, key)
+		}
+	}
+	if plugins != nil {
+		l.Plugins = make([]Entry, len(plugins))
+	}
+	for i, value := range plugins {
+		if err := l.Plugins[i].read(value); err != nil {
+			return nil, fmt.Errorf("%w: entry %d: %w", ErrInvalid, i+1, err)
 		}
 	}
 	if err := l.Validate(); err != nil {
 		return nil, err
 	}
-	return l, nil
+	return &l, nil
+}
+
+// read sets the entry from its decoded YAML mapping.
+func (e *Entry) read(value any) error {
+	fields, ok := value.(map[string]any)
+	if !ok {
+		return errors.New("not a mapping of the entry's fields")
+	}
+	targets := map[string]*string{
+		"id": &e.ID, "repository": &e.Repository, "version": &e.Version, "digest": &e.Digest, "tag": &e.Tag,
+	}
+	for key, v := range fields {
+		target, known := targets[key]
+		if !known {
+			return fmt.Errorf("unknown field %q", key)
+		}
+		if *target, ok = v.(string); !ok {
+			return fmt.Errorf("%s is not a string", key)
+		}
+	}
+	return nil
+}
+
+// oneDocument reports whether no document marker follows the first line of
+// content. The decoder reads the first document and ignores the rest. YAML
+// allows a line that starts with a marker nowhere inside a document.
+func oneDocument(data string) bool {
+	content := false
+	for line := range strings.FieldsFuncSeq(strings.TrimPrefix(data, "\ufeff"), isLineBreak) {
+		switch {
+		case strings.HasPrefix(line, "..."), strings.HasPrefix(line, "---") && content:
+			return false
+		case strings.TrimSpace(line) != "" && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "%"):
+			content = true
+		}
+	}
+	return true
+}
+
+// isLineBreak reports a line break of the YAML decoder.
+func isLineBreak(r rune) bool {
+	return r == '\n' || r == '\r' || r == '\u0085' || r == '\u2028' || r == '\u2029'
 }
 
 // Validate checks every entry against the schema and returns every problem,
