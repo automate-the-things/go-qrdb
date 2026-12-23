@@ -1,6 +1,6 @@
 # Unified API Server — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
 > Conflicts with this document are defects. Fix them here first.
 
 One server, six ways to reach it. Which one you pick is a deployment and
@@ -47,7 +47,7 @@ qrdb --server https://db.example.com:63002 \
 | `grpc` | you want a typed client and streaming |
 | `quic` | you want low-latency over a lossy network |
 | `mcp` | you are wiring the database into an agent toolchain |
-| `embedded` | you are linking qrdb into your own Go process (not available from the `qrdb` CLI) |
+| `embedded` | you are linking qrdb into your own Go process; the `qrdb` command refuses it |
 
 ```bash
 qrdb kv get hello                                          # unix socket, default
@@ -58,13 +58,11 @@ qrdb --transport grpc --server grpcs://db.example.com:63003 kv get hello
 The examples leave out `--ca-file`, `--cert-file` and `--key-file` for space.
 Pass them on every network transport.
 
-A URL scheme on `--server` picks the transport when you do not set
-`--transport`, so you rarely need both. An explicit `--transport` wins over the
-scheme. A `--server` with no scheme means gRPC. Recognised schemes: `https://`,
-`grpcs://`, `quics://`, `unix://`, `http://`, `grpc://`, `quic://`, `mcp://`.
-
-With neither flag, `qrdb` uses the Unix socket if the file exists. Otherwise it
-connects over gRPC to `localhost:63003`.
+A URL scheme on `--server` picks the transport, so you rarely need
+`--transport` as well; when you give both, `--transport` wins. Recognised: `https://`, `grpcs://`, `quics://`,
+`unix://`, `http://`, `grpc://`, `quic://`, `mcp://`. A `--server` value
+without a scheme is an address for the transport in effect, which is `unix`
+unless you set `--transport`.
 
 ## Default ports
 
@@ -203,10 +201,11 @@ curl --cacert ca.pem https://db.example.com:63002/v1/config/initialized
 curl --cacert ca.pem https://db.example.com:63002/v1/ca/bootstrap     # only if configured
 ```
 
-`POST /v1/registrations` is also public, and so is `POST /invitations/redeem`
-when invitations are configured. Both carry their own proof in the request.
-A node that is configured for cluster joining also serves the public join
-routes. Everything else needs a certificate. The cluster key routes
+So do redeeming an invitation (`POST /invitations/redeem`) and registering an
+account (`POST /v1/registrations`, refused unless the tenant's registration mode
+is open); both carry their own proof in the request. Where configured, so do the cluster join routes and the bundled web
+UI's static page. [api.md](api.md#unauthenticated-routes--the-complete-list)
+has the whole list. Everything else needs a certificate. The cluster key routes
 (`/v1/cluster/nodekey`, `/v1/cluster/keydelivery`) take no user credential and
 run their own checks. They exist only when the node can receive cluster keys.
 `/v1/cluster/nodekey` serves joining nodes.
@@ -222,10 +221,10 @@ against it per client address before it is served, so a probe loop is refused
 past its budget.
 
 Over MCP, an anonymous caller can `initialize`, list the public tools and call
-them, and nothing else: `qrdb_health`, `qrdb_invitation_redeem` and
-`qrdb_register`, plus any the deployment's embedder declared — typically
-liveness, readiness and a login ceremony. Once authenticated, `tools/list`
-shows the tools your grants let you call, not the whole surface.
+them, and nothing else: `qrdb_health` and `qrdb_register`, plus any the deployment's
+embedder declared — typically liveness, readiness and a login ceremony. Once
+authenticated, `tools/list` shows the tools your grants let you call, not the
+whole surface.
 
 ## Binding the caller on the embedded transport
 

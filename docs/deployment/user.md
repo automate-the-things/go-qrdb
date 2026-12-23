@@ -1,6 +1,6 @@
 # Deployment — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -73,7 +73,8 @@ level=INFO msg="secure memory budget installed" budget_bytes=67108864 source=def
 
 `source=default` with 67108864 bytes is the full budget. `source="derived from
 RLIMIT_MEMLOCK"` means the host limit sized it; grant one of the settings above
-to lift it.
+to lift it. `source=configured` means you set the budget yourself; the limit is
+then logged as `unknown`.
 
 ## Network ports and firewall
 
@@ -142,21 +143,11 @@ debugger that is already attached refuses to run unless the opt-out is set.
 ## Keep replica clocks disciplined
 
 Lease reads (`raft.lease_read`, on by default) are linearizable only while the
-clock rate drift between the replicas of a shard stays under 1 %, and only
-while every replica uses the same Raft timing. For a cluster of more than one
-node:
-
-- **Run chrony on every replica.** The bound is on clock *rate*, not on the
-  time of day: a wall-clock step does not affect the lease, which runs on the
-  monotonic clock, and clock offset between nodes does not matter. A VM
-  whose clock rate wanders after live migration or a long pause is the case
-  to watch.
-- **Run the same `ElectionRTT` and `RTTMillisecond` on every replica.**
-  `qrdbd` exposes no setting for either; it takes them from go-quicraft's
-  defaults. A program that embeds the engine and sets them must set the same
-  values on every replica. A replica with a shorter
-  election window backs no lease — still safe — but reads then take the
-  heartbeat round.
+clock rate drift between the replicas of a shard stays under 1 %. In a cluster
+of more than one node, **run chrony on every replica**. The bound is on clock
+*rate*, not on the time of day: a wall-clock step or an offset between nodes
+does not matter. A VM whose clock rate wanders after live migration or a long
+pause is the case to watch.
 
 Near or after lease expiry a read falls back to the heartbeat round on its own;
 nothing needs configuring for that. See [../05-consistency.md](../05-consistency.md#3-leaseread) for why.
@@ -189,8 +180,11 @@ nothing needs configuring for that. See [../05-consistency.md](../05-consistency
   `start` could not read `TracerPid` from `/proc/self/status`. This is
   typical of a sandbox or minimal container with no `/proc` mounted. Without
   that line `qrdbd` cannot show that nothing is already attached to it, so it
-  refuses to start rather than assume it is untraced. Mount procfs in the container (`/proc` is
-  present by default in Docker, Kubernetes and systemd services), or set the
-  opt-out for a debugging session.
+  refuses to start rather than assume it is untraced. Mount procfs in the
+  container (`/proc` is present by default in Docker, Kubernetes and systemd
+  services), or set the opt-out for a debugging session.
 - **`secure: QRDB_SECURE_ALLOW_PROCESS_INSPECTION is refused in FIPS 140-3 mode`** — a
   FIPS build does not run inspectable. Unset the variable.
+- **`secure memory wipe incomplete at shutdown`** — `qrdbd` stopped but could
+  not confirm that every locked page was wiped, and it exits non-zero. Report
+  it with the log.

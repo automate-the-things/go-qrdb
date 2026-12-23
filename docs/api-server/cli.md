@@ -21,29 +21,35 @@ qrdbd start \
   --grpc-port 63003 \
   --enable-quic --quic-port 63004 \
   --enable-unix --unix-socket-path /var/run/qrdbd/qrdbd.sock \
-  --enable-mcp --mcp-port 63005 --mcp-endpoint /mcp
+  --enable-mcp --mcp-port 63005 --mcp-endpoint /mcp \
+  --enable-mysql --mysql-port 3306 \
+  --enable-pgsql --pgsql-port 5432
 ```
 
-| Flag | Default | Meaning |
+| Flag | Default | Listener |
 |---|---|---|
+| `--host` | `0.0.0.0` | bind host of every API listener |
 | `--listen` | `0.0.0.0:63001` | Raft bind address |
-| `--admin-port` | `63002` | REST port (also serves HTTP/3 on UDP and gRPC-Web) |
-| `--grpc-port` | `63003` | gRPC port |
-| `--quic-port` | `63004` | QUIC port, used with `--enable-quic` |
-| `--mcp-port` | `63005` | MCP port, used with `--enable-mcp` |
-| `--mcp-endpoint` | `/mcp` | MCP path |
-| `--bootstrap-noise-port` | `63006` | Bootstrap Noise listener |
-| `--unix-socket-path` | `/var/run/qrdbd/qrdbd.sock` | Unix socket, used with `--enable-unix` |
-| `--enable-rest`, `--enable-grpc` | `true` | REST and gRPC listeners |
-| `--enable-quic`, `--enable-unix`, `--enable-mcp` | `false` | Off until set |
-| `--enable-http3` | on | HTTP/3 on the REST port (config key `protocols.http3`) |
-| `--mode` | `raft` | `raft` or `standalone` |
-| `--config` | none | Configuration file |
-| `--tls-ca-file`, `--tls-cert-file`, `--tls-key-file`, `--tls-client-auth` | none | Server TLS |
+| `--enable-rest` | `true` | REST, on `--admin-port` |
+| `--admin-port` | `63002` | |
+| `--enable-http3` | on | REST over HTTP/3 on the admin port (UDP), advertised with `Alt-Svc` |
+| `--enable-grpc` | `true` | gRPC, on `--grpc-port` |
+| `--grpc-port` | `63003` | |
+| `--enable-quic` | `false` | native QUIC, on `--quic-port` |
+| `--quic-port` | `63004` | |
+| `--enable-unix` | `false` | gRPC over the socket at `--unix-socket-path` |
+| `--unix-socket-path` | `/var/run/qrdbd/qrdbd.sock` | |
+| `--enable-mcp` | `false` | MCP, on `--mcp-port` at `--mcp-endpoint` |
+| `--mcp-port` | `63005` | |
+| `--mcp-endpoint` | `/mcp` | |
+| `--bootstrap-noise-port` | `63006` | bootstrap Noise listener |
+| `--enable-mysql` | `false` | MySQL wire protocol, on `--mysql-port` |
+| `--mysql-port` | `3306` | |
+| `--enable-pgsql` | `false` | PostgreSQL wire protocol, on `--pgsql-port` |
+| `--pgsql-port` | `5432` | |
 
-The MySQL and PostgreSQL listeners (`--enable-mysql` with `--mysql-port`, default
-3306; `--enable-pgsql` with `--pgsql-port`, default 5432) exist only in
-binaries built with the `qrdb_mysql` and `qrdb_pgsql` build tags.
+The MySQL and PostgreSQL flags exist only in a binary built with the
+`qrdb_mysql` and `qrdb_pgsql` build tags.
 
 The per-database etcd listener is configured on the database, not here — see
 [../etcd-compatibility/cli.md](../etcd-compatibility/cli.md).
@@ -60,18 +66,24 @@ Every `qrdb` verb takes the root persistent flags:
 | Flag | Values | Default |
 |---|---|---|
 | `--transport` | `rest \| grpc \| quic \| mcp \| unix \| embedded` | `unix` |
-| `--server` | address; a URL scheme picks the transport when `--transport` is not set | auto-detect |
-| `--ca-file`, `--cert-file`, `--key-file` | client TLS files (mTLS) | none |
-| `--database` | database to act on | empty, which the server treats as `system` |
+| `--server` | address; a URL scheme picks the transport **when `--transport` is not given** | the local socket for `unix`, `localhost:63003` for `grpc`, `localhost:63004` for `quic` |
+| `--ca-file` | CA certificate PEM that verifies the server | none |
+| `--cert-file`, `--key-file` | client certificate and key PEM | none |
 | `--output` | `table \| json \| yaml` | `table` |
-| `--timeout` | request timeout | `10s` |
+| `--timeout` | request timeout, a Go duration | `10s` |
+| `--database` | database the data-plane commands act on | the server's default database |
+
+`rest` and `mcp` have no useful default address: give `--server`. A `--server`
+value without a scheme is an address for the transport in effect, so pass
+`--transport` with it.
 
 Recognised schemes: `https://`, `grpcs://`, `quics://`, `unix://`, `http://`,
 `grpc://`, `quic://`, `mcp://`. An explicit `--transport` wins over the scheme.
-A `--server` with no scheme means gRPC.
+`--transport` defaults to `unix`, so a `--server` with no scheme and no
+`--transport` is read as a Unix socket path.
 
-With neither flag, `qrdb` uses the Unix socket if the file exists. Otherwise it
-connects over gRPC to `localhost:63003`.
+With neither flag, `qrdb` connects to the Unix socket
+`/var/run/qrdbd/qrdbd.sock`.
 
 ```bash
 qrdb --transport grpc --server grpcs://db.example.com:63003 \
@@ -81,8 +93,10 @@ qrdb --server https://db.example.com:63002 \
 qrdb kv get hello                                     # default: local unix socket
 ```
 
-`embedded` is for Go programs that link a node. The `qrdb` binary refuses it
-with an error.
+`embedded` is recognised but always refused: the `qrdb` command does not link a
+server in-process, and answers `EmbeddedTransportUnavailableError`. The
+in-process transport is a Go API — see
+[user.md](user.md#binding-the-caller-on-the-embedded-transport).
 
 ## Observing it
 

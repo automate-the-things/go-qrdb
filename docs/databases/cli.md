@@ -56,33 +56,20 @@ wrap. Both refusals are `422` / `FAILED_PRECONDITION`.
 **Reserved names.** `wal`, `nodehost` and `__home` (in any case) name node
 state and are refused for every database.
 
-`--backend` is recorded and, for most databases, not where the data
-lives; `--backend objstore` is open to a prefix- or barrier-isolated tenant
-(the system tenant included) and refused for a volume- or raft-isolated
-tenant. It keeps its store in the node's bucket, unless its node-config entry
-carries an `objstore` block (`databases[].objstore`, see
+**Where the data lives.** `--backend raft` gives the database its own Raft
+group, and `--backend objstore` its own object store. Any other backend is
+recorded, and the data goes to the node's shared store, unless the database has
+a barrier over its own `--data-dir`. A volume- or raft-isolated tenant's
+databases are always served from the tenant's own store.
+
+`--backend objstore` is refused for a volume- or raft-isolated tenant. It keeps
+its store in the node's bucket, unless its node-config entry carries an
+`objstore` block (`databases[].objstore`, see
 [../storage-engines/cli.md](../storage-engines/cli.md)) naming a provider of
-its own. See
-[architecture.md](architecture.md) "Current state".
+its own. See [architecture.md](architecture.md) "Current state".
 
-### Target: `qrdb database create <name>` (remaining, unshipped)
-
-These rows are not yet implemented.
-
-| Flag | Type | Default | Meaning |
-|---|---|---|---|
-| `--backend` | string | node default (`database_defaults.backend`, else the run mode's) | `memory \| file \| pebble \| raft \| objstore` — where **every** engine of the database stores its data |
-| `--data-dir` | string | under the tenant's data root | the database's store directory; for volume and raft tenants it must lie under the tenant's root |
-| `--cluster-mode` | string | node default | `local \| distributed` — **raft backend only**, refused otherwise |
-| `--replicas` | int | node default | replication factor — **raft backend only**, refused otherwise |
-| `--barrier-*`, `--etcd*` | | | as above; a barrier is refused on `memory`, etcd is refused on anything but `raft` |
-
-```bash
-qrdb database create app                                   # node default backend
-qrdb database create cache --backend memory
-qrdb database create archive --backend objstore
-qrdb database create billing --backend raft --replicas 3 --cluster-mode distributed
-```
+`--etcd` is refused on any backend but `raft`
+(`EtcdRequiresRaftBackendError`).
 
 `qrdb database info <name> --output json` will report the resolved `binding` —
 local or raft, owning or replica nodes, whose key encrypts it, and the
@@ -172,7 +159,12 @@ qrdb database unseal secure --secret "$SECRET"
 | Flag | Type | Meaning |
 |---|---|---|
 | `--enabled` | bool | enable the encryption barrier |
-| `--disabled` | bool | disable it |
+| `--disabled` | bool | disable it; not allowed together with `--enabled` |
+
+A barrier is chosen at create, and this verb cannot turn one on or off.
+Enabling one where there is none, or disabling an active one, is refused with
+`BarrierMigrationNotSupportedError`; enabling one on a database whose store a
+barrier would not wrap is refused as at create.
 
 The two flags exclude each other.
 
@@ -187,6 +179,9 @@ Needs a `qrdb_sql` build.
 | `--mysql` | bool | enable the MySQL wire protocol |
 | `--postgresql` | bool | enable the PostgreSQL wire protocol |
 
+The verb is in a client built with SQL (`qrdb_sql`); each flag needs its
+protocol compiled in (`qrdb_mysql`, `qrdb_pgsql`).
+
 ### `qrdb database update-sql <name>`
 
 Needs a `qrdb_sql` build.
@@ -195,6 +190,7 @@ Needs a `qrdb_sql` build.
 |---|---|---|
 | `--concurrency` | string | required: `optimistic \| pessimistic` — the database's default SQL concurrency mode |
 
+The verb is in a client built with SQL (`qrdb_sql`).
 `qrdb database create` takes the same setting as `--sql-concurrency`. See
 [../row-locking/cli.md](../row-locking/cli.md).
 
@@ -241,6 +237,10 @@ qrdb database update-etcd k8s --enabled --listen-addr :2379
 | `--cluster-mode` | string | `none \| local \| distributed` |
 | `--replica-id` | uint64 | raft replica ID |
 | `--raft-address` | string | raft address, `host:port` |
+
+Only a `--backend raft` database takes a Raft configuration; any other is
+refused with `RaftOptionsRequireRaftBackendError`. The shard ID and the state
+storage are fixed at create.
 
 ### `qrdb database update-connection <name>`
 
@@ -306,6 +306,26 @@ server's nonce instead.
 `qrdb database unseal` with `--secret` and `qrdb database seal` are refused for
 a Shamir database barrier; its holders unseal and seal it with
 `barrier-quorum submit --op unseal|seal`.
+
+## `qrdb vlog`
+
+Verifiable logs of the database `--database` selects, in a client built with
+them (`qrdb_vlog`). Every verb but `list` requires `--log <name>`.
+
+| Verb | Flags |
+|---|---|
+| `create` | `--origin` (the checkpoint's origin line; the server refuses an empty one), `--signing-key-type` (`ed25519 \| ecdsa-p256-sha256`, none when empty), `--verifier-key` (repeatable), `--allow-expire-bodies` (default false) |
+| `list` | — |
+| `append` | `--entry` (required, repeatable, in order) |
+| `get` | `--from` (default 0), `--limit` (default 0, the server's default) |
+| `head` | — |
+| `prove-inclusion` | `--index` (default 0), `--size` (required) |
+| `prove-consistency` | `--size1`, `--size2` (both required) |
+| `sign-head` | — |
+| `rotate-key` | `--signing-key-type` (default `ed25519`) |
+| `expire` | `--cutoff` (required): entries before this index lose their bodies |
+
+See [user.md](user.md#common-tasks) for examples.
 
 ## Integration tests
 

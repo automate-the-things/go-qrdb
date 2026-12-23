@@ -1,6 +1,6 @@
 # Deployment — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -20,7 +20,7 @@ limitations under the License.
 -->
 
 What a host must grant `qrdbd` to run as configured — locked memory, and for
-lease reads a disciplined clock with Raft timing alike on every replica
+lease reads a disciplined clock on every replica
 ([user.md](user.md#keep-replica-clocks-disciplined)) — and
 what `qrdbd` takes away from the host in return: the ability of other
 processes to read its memory. Ports, TLS and cluster formation are covered by
@@ -51,11 +51,11 @@ Two halves: derive from the limit, and ship caps.
    source are logged at startup. An explicitly configured budget is the
    operator's choice and is never shrunk: above the limit it fails `start`
    with an error naming the limit and how to raise it.
-2. **The deployment artifacts grant the full budget.** The compose files in
-   this repository run `qrdbd` with `IPC_LOCK` and an unlimited memlock
-   ulimit, the runtime image documents the same run-time flags, and
-   [user.md](user.md) gives the systemd settings, so a production deployment
-   built from them gets the full 64 MiB rather than a derived fraction.
+2. **The deployment artifacts state what the full budget needs.** The runtime
+   image carries it as labels (`io.qrdb.requires.cap-add`,
+   `io.qrdb.requires.ulimit`), and [user.md](user.md) gives the Docker,
+   Compose, systemd and Kubernetes settings, so a deployment built from them
+   gets the full 64 MiB rather than a derived fraction.
 
 ## Rejected alternatives
 
@@ -63,9 +63,9 @@ Two halves: derive from the limit, and ship caps.
   deployment that missed the documentation failed at start, on the most common
   hosts.
 - **Install the whole limit as the budget.** Rejected: the headroom is real —
-  sealing, Shamir unseal shares and the memguard-backed Noise key all lock
-  pages against the same limit outside the budget, and a budget equal to the
-  limit leaves them nothing.
+  sealing, Shamir unseal shares and the static keys of the enrollment
+  listeners all lock pages against the same limit outside the budget, and a
+  budget equal to the limit leaves them nothing.
 - **Warn and continue with whatever fits when an explicit budget is too
   large.** Rejected: an operator who asked for a figure must not silently run
   with a smaller one; it fails closed instead.
@@ -79,9 +79,14 @@ Two halves: derive from the limit, and ship caps.
 - `sdk/go/secure` re-exports go-enclave's `DiscoverLockedMemoryLimit`,
   `NewAllocatorWithinRLimit` and `SetAllocator`; go-enclave owns the discovery
   and the ceiling check.
-- `Dockerfile`, `build/docker/devcontainer/compose.yaml`,
-  `.devcontainer.json` and `test/integration/api/docker-compose.yml`
-  carry the caps.
+- `Dockerfile` states the requirement as image labels. It cannot grant it.
+- `build/docker/devcontainer/compose.yaml` grants `IPC_LOCK` and an unlimited
+  memlock ulimit to its `devcontainer`, `devcontainer-gpu` and `benchmark`
+  services. Its `toolchain` and `integration` services drop every capability
+  and cap memlock at 64 MiB, so an unconfigured `qrdbd` there derives 62 MiB.
+- `.devcontainer.json` adds the `IPC_LOCK` capability, which alone is enough.
+- `test/integration/api/docker-compose.yml` runs its `qrdbd` services
+  privileged with an unlimited memlock ulimit.
 
 ## Listeners
 
@@ -94,16 +99,17 @@ has a single owner in the code:
   go-quicraft's host transport. A single-node cluster is built without a
   transport and opens none.
 - **REST and HTTP/3, gRPC, QUIC, MCP and Unix**: `pkg/server` (`startREST`,
-  `startGRPC`, `startQUIC`, `startMCP`). Each one joins `server.host` with its
-  port. The sealed window (`server.ServeSealedWindow`) runs the same set,
+  `startGRPC`, `startQUIC`, `startMCP`, `startUnix`). Each network listener
+  joins `server.host` with its port; Unix binds a socket path. The sealed window (`server.ServeSealedWindow`) runs the same set,
   gated to the seal APIs. HTTP/3 shares the REST port on UDP and lives in
   `pkg/api/rest`.
 - **MySQL, PostgreSQL and etcd**: `pkg/server`'s `server_mysql.go`,
   `server_pgsql.go` and `server_etcd.go`. These compile only under `qrdb_mysql`,
   `qrdb_pgsql` and `qrdb_etcd`, and none of them opens in the sealed window.
   etcd binds each database's own `listen_addr`.
-- **Noise NK enrollment**: `pkg/clusterenroll`, using go-truststrap's Noise
-  server. `cmd/qrdbd` starts it on the first node during TLS resolution and on
+- **Enrollment** (P-256 AES-GCM and Noise NK on one port): `pkg/clusterenroll`,
+  using go-truststrap's bootstrap server. The P-256 suite is always served; the
+  Noise suite is not served in FIPS 140-3 mode. `cmd/qrdbd` starts it on the first node during TLS resolution and on
   every other member after start, wherever the node holds qrdb's self-issued
   cluster CA.
 - **Member join** (Noise NK or P-256 AES-GCM):
@@ -195,56 +201,47 @@ the read guarantee.
 
 ## Build and CI dev-cache passthrough
 
-The `dev` stage of `build/docker/devcontainer/Dockerfile`,
-`build/docker/devcontainer/compose.yaml` and
-`.github/workflows/ci.yml` take optional `DEVCACHE_*` variables (a package
-cache on the build network) and behave as if no cache existed when a variable
-is unset, empty, or its cache does not answer:
+The image builds, `build/docker/devcontainer/compose.yaml` and
+`.github/workflows/ci.yml` can use a local package cache named by the
+`DEVCACHE_*` variables. They behave as if no cache existed when a variable is
+unset or empty.
 
-- The Dockerfile takes `DEVCACHE_APT_PROXY` and `DEVCACHE_NPM_REGISTRY` as
-  the BuildKit secrets `devcache_apt` and `devcache_npm`, never as build args:
-  a build arg's value is recorded in every `RUN` of the image history, a
-  secret mounted only in the `RUN` that reads it is kept by no layer and no
-  history entry. Around each `apt-get` `RUN` it writes
-  `/etc/apt/apt.conf.d/01devcache` only when the secret is non-empty and a
-  3-second `curl` reaches it, and removes the file at the end of that same
-  `RUN` — the proxy is scoped to the installs inside it, never baked into the
-  image. The Node.js install `RUN` sets npm's registry under the same
-  condition; unlike the apt proxy, that setting is not torn down, because the
-  frontend's own `npm` runs later, at container runtime against the
-  bind-mounted source, not during this image build. The other images that run
-  `apt-get` (the release `Dockerfile`, the cluster proof's fault image, the
-  benchmark images) take `devcache_apt` the same way.
-- `compose.yaml` passes `DEVCACHE_APT_PROXY` and `DEVCACHE_NPM_REGISTRY` as
-  build `secrets:` read from the environment, and the Makefile's image builds
-  as `--secret id=devcache_apt,env=DEVCACHE_APT_PROXY` (and `devcache_npm`)
-  when the variable is set. With the rest of the `DEVCACHE_*` set, compose
-  also passes them as plain `${VAR:-}` runtime environment passthrough.
-  `scripts/ci-image-history.sh`, run in CI on each image it builds, fails an
-  image whose history or config holds a cache address, an apt proxy setting
-  or a `DEVCACHE_` name.
-- The Go module and tool downloads of the Dockerfile's `tools` and `modules`
-  stages take their proxy chain the same way: the Makefile passes
-  `GO_BUILD_PROXY`, else `GOPROXY`, as `--secret id=goproxy,env=...` when one
-  is set, and each `RUN` that fetches mounts the `goproxy` secret and exports
-  `GOPROXY` for that `RUN` alone, `https://proxy.golang.org` when the secret
-  is absent or empty. No build arg and no `ENV` carries it, so neither the
-  history nor the image config keeps the address; the `base` stage still sets
-  `GOPROXY=off`. `scripts/ci-image-history.sh` fails an image that records an
-  element of `GO_BUILD_PROXY`, `GOPROXY` or `DEVCACHE_GOPROXY` other than the
-  public chain (`proxy.golang.org`, `direct`, `off`), its host[:port], or the
-  name `GO_BUILD_PROXY`.
-- In `ci.yml`, the Go-running jobs that use the cache set `GOPROXY` to
-  `${DEVCACHE_GOPROXY}|https://proxy.golang.org` when the mirror is set and to
-  `https://proxy.golang.org` when it is not. `GOPRIVATE` already resolves
-  every `github.com/jeremyhahn/*` module direct, so the cache can only ever
-  accelerate the public modules it was allowed to touch.
+- **apt and npm.** `DEVCACHE_APT_PROXY` and `DEVCACHE_NPM_REGISTRY` reach a
+  build as the BuildKit secrets `devcache_apt` and `devcache_npm`, never as
+  build args: a build arg's value is recorded in the image history, while a
+  secret is kept by no layer and no history entry.
+  - In the `dev` stage of `build/docker/devcontainer/Dockerfile`, the first
+    `apt-get` `RUN` installs `curl` and uses no proxy. Each later `apt-get`
+    `RUN` writes `/etc/apt/apt.conf.d/01devcache` only when the secret is
+    non-empty and a 3-second `curl` reaches it, and removes the file before
+    that `RUN` ends.
+  - The Node.js `RUN` sets npm's global registry under the same condition and
+    leaves it set, because `npm` runs later, inside the container, for the
+    TypeScript SDK.
+  - The release `Dockerfile`, `test/clusterproof/fault.Dockerfile` and the
+    images under `test/performance/` take `devcache_apt` too.
+- **Go modules.** The `tools` and `modules` stages mount the `goproxy` secret
+  in each `RUN` that fetches and export `GOPROXY` for that `RUN` alone,
+  `https://proxy.golang.org` when the secret is absent or empty. The `base`
+  stage sets `GOPROXY=off`.
+- **Makefile.** Image builds pass each secret only when its variable is set.
+  The `goproxy` secret is read from `GO_BUILD_PROXY`, else `GOPROXY`.
+- **Compose.** The `devcontainer` and `benchmark` services take the apt and npm
+  values as build secrets. The running containers get the `DEVCACHE_*` values
+  as environment variables, and a `GOPROXY` that tries `DEVCACHE_GOPROXY`
+  first and then `https://proxy.golang.org`.
+- **CI.** The jobs that run Go directly on a self-hosted runner, and
+  `scripts/in-toolchain-image.sh` for those that run in the toolchain image,
+  set `GOPROXY` to the same chain. `test-typescript` runs on a hosted runner
+  and uses no cache.
 
-The `test-typescript` job of `ci.yml` runs `make test-typescript` on a hosted
-runner and uses no dev-cache.
+`scripts/ci-image-history.sh` runs in CI on the images it builds and in the
+release workflow on the release image. It fails an image whose history or config
+holds a cache or private network address, an apt proxy setting, a `DEVCACHE_`
+name, a Go proxy other than the public chain (`proxy.golang.org`, `direct`,
+`off`), the name `GO_BUILD_PROXY`, or a string shaped like a credential.
 
-The `gpu` stage of the same Dockerfile takes none of these variables; it bakes no
-frontend and no apt proxy of its own.
+The `gpu` stage uses no apt or npm cache.
 
 ## Not in scope
 
