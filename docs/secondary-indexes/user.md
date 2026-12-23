@@ -12,6 +12,42 @@ your Go type and the DAO registers the index for you.
 A reachable server, client certificates, an unsealed barrier, and the `index:*`
 permissions for the verbs you use.
 
+## First run
+
+`qrdbd` serves REST on port `63002` and gRPC on `63003` by default, and
+requires client certificates (`--tls-client-auth` defaults to
+`require_and_verify`). The `qrdb` CLI defaults to the Unix socket transport,
+which is off unless the server was started with `--enable-unix`. To reach a
+default server, name the REST transport and your certificates:
+
+```bash
+qrdb --transport rest --server https://localhost:63002 \
+  --ca-file ca.pem --cert-file client.pem --key-file client-key.pem \
+  index list
+```
+
+The same call with curl:
+
+```bash
+curl --cacert ca.pem --cert client.pem --key client-key.pem \
+  https://localhost:63002/index/list
+```
+
+Create your first index and look a value up:
+
+```bash
+qrdb --transport rest --server https://localhost:63002 \
+  --ca-file ca.pem --cert-file client.pem --key-file client-key.pem \
+  index create qrdb.User.Email --field Email --unique
+
+qrdb --transport rest --server https://localhost:63002 \
+  --ca-file ca.pem --cert-file client.pem --key-file client-key.pem \
+  index query qrdb.User.Email --value alice@example.com
+```
+
+The examples below leave out the connection flags. Add them, or use the
+transport your setup already has.
+
 ## The usual path: tag the field
 
 ```go
@@ -23,6 +59,10 @@ type User struct {
 	Name     string `json:"name"`
 }
 ```
+
+The options in an `index` tag are `true` (or `normal`), `unique`,
+`case_insensitive` (or `ci`), `case_sensitive` (or `cs`), `sparse` and
+`fulltext` (or `fts`). Separate several with commas. An empty tag is an error.
 
 Build a DAO for `User` and the indexes exist. No `index create` call, no
 migration step. Then query by intent and let the planner pick the access path:
@@ -155,6 +195,9 @@ its job. It refuses the write rather than overwriting the other record.
 often the database or entity prefix is missing. It is a hard error rather than a
 silent full scan on purpose, so a typo shows up immediately instead of as a
 mysterious slowdown in production.
+
+**An `index query` with an empty `--value` is refused.** REST and MCP require a
+non-empty value for an exact match.
 
 **Writes got slower after adding indexes.** Expected: every index adds one
 storage write per entity `Put` or `Delete`. Faster reads are bought with slower

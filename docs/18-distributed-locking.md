@@ -1,6 +1,6 @@
 # Distributed Locking
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 <!--
@@ -97,6 +97,8 @@ type LockOptions struct {
 
 Lock keys are stored under the `__sys:lock/` internal prefix. A KV list or scan whose prefix does not name the `__sys:` namespace filters them out, and an application key outside that namespace never collides with a lock record.
 
+`lock.RecordKey(key)` returns the storage key of a lock's record. An application that writes through a transaction on the same store can use it to fence that write on the lock's create revision: the transaction commits only while the lock record still carries the token the holder received.
+
 ## Fencing Tokens
 
 A fencing token is the lock key's MVCC create revision: the revision of the put that acquired the lock, as in etcd's `CreateRevision`. Because MVCC revisions are globally ordered and monotonically increasing, and a released or expired lock's key is deleted, each new acquisition of a lock gets a higher fencing token than the previous one. A reentrant re-acquisition updates the key, which moves its `ModRevision` but not its create revision, so the token is unchanged. Acquisition is the one create; the token is not copied into the lock record. During a rolling upgrade, until the `lock-create-revision-token` cluster feature is active, the record also carries it as `fencing_token` for older nodes, which read it there (see [the lock engineering contract](distributed-locks/engineering.md#rolling-upgrade-lock-create-revision-token)).
@@ -137,7 +139,7 @@ func (s *Store) Write(token int64, data []byte) error {
 
 1. Grant a lease with the specified TTL, in whole seconds (a positive TTL under one second becomes one second)
 2. Compare-and-Swap: Assert version == 0 (key does not exist) → Put the lock bound to the lease
-3. On success: Store the transaction's revision in the record as the fencing token and return the acquired `Lock`
+3. On success: return the acquired `Lock`. Its fencing token is the key's create revision, which is the revision of this put
 4. On failure: Read the current holder
    - If the holder ID matches and both the request and the held lock are reentrant: Increment `AcquireCount`, revoke the new lease, update the existing lock
    - Otherwise: Revoke the new lease and return `LockHeldError` immediately
@@ -207,14 +209,14 @@ locker.Unlock(ctx, "resource", lock1.FencingToken)  // AcquireCount = 0, lock re
    - Compare-and-Swap delete: Assert `ModRevision` still matches → Delete the lock
    - Revoke the lease
 
-The compare-and-swap decrement and delete catch a write to the lock between the read and the update — a re-entry, say. Unlock then re-reads, re-checks the fencing token and the count, and retries; after 16 lost rounds it returns `ErrUnlockContended` and the lock stays held.
+The compare-and-swap decrement and delete catch a write to the lock between the read and the update (a re-entry, say). Unlock then re-reads, re-checks the fencing token and the count, and retries; after 16 lost rounds it returns `ErrUnlockContended` and the lock stays held.
 
 ## Extend
 
 `Extend` refreshes the TTL of an existing lock without releasing it:
 
 1. Read the current lock value and validate the fencing token
-   - Return `LockNotFoundError` if the read fails, which includes no lock being held on the key
+   - Return `LockNotFoundError` if no lock is held on the key. Any other read error is returned as it is
    - Return `NotLockHolderError` if the token does not match
 2. Issue a lease keepalive on the underlying lease ID
 3. Return the `Lock` with the TTL the keepalive reports
@@ -223,7 +225,7 @@ An operation that may outlast the TTL extends the lock periodically.
 
 ## Status and List
 
-`Status` returns the lock held on a key, or `nil` with no error when there is none; a failed read also returns `nil`. `List` returns every lock whose key starts with a prefix; an empty prefix lists all locks in the caller's scope.
+`Status` returns the lock held on a key, or `nil` with no error when there is none. A read error other than a missing key is returned. Over REST, `GET /lock/status` answers `404 Not Found` when no lock is held. `List` returns every lock whose key starts with a prefix; an empty prefix lists all locks in the caller's scope.
 
 ## Standalone vs Clustered
 
@@ -258,7 +260,7 @@ $CURL -X POST https://db.example.com:63002/lock/release \
   -H "Content-Type: application/json" \
   -d '{"key": "resource", "fencing_token": 42}'
 
-# Status of one lock, and every lock under a prefix
+# Status of one lock (404 when none is held), and every lock under a prefix
 $CURL 'https://db.example.com:63002/lock/status?key=resource'
 $CURL 'https://db.example.com:63002/lock/list?prefix=resource'
 ```
@@ -353,6 +355,10 @@ func main() {
     defer client.Close()
 
     ctx := context.Background()
+    if err := client.Connect(ctx); err != nil {
+        log.Fatal(err)
+    }
+
     l, err := client.Lock().LockAcquire(ctx, &transport.LockAcquireRequest{Key: "myresource", TTL: 30})
     if err != nil {
         log.Fatal(err)
@@ -436,10 +442,11 @@ The lock service returns typed errors. [distributed-locks/api.md](distributed-lo
 | Error | HTTP | gRPC | Description |
 |-------|------|------|-------------|
 | `LockHeldError` | `409 Conflict` | `ABORTED` | `trylock` on a lock held by another holder |
+| `ErrUnlockContended` | `409 Conflict` | `ABORTED` | Release lost 16 compare-and-swap rounds to concurrent writes; the lock stays held, retry |
 | `NotLockHolderError` | `403 Forbidden` | `PERMISSION_DENIED` | Stale fencing token on unlock/extend |
 | `LockNotFoundError` | `404 Not Found` | `NOT_FOUND` | Key not currently locked |
-| `ErrEmptyKey` | `500 Internal Server Error` | `INTERNAL` | Lock key is empty (unclassified) |
-| `ErrInvalidTTL` | `500 Internal Server Error` | `INTERNAL` | TTL is not positive (unclassified) |
+| `ErrEmptyKey` | `400 Bad Request` | `INVALID_ARGUMENT` | Lock key is empty |
+| `ErrInvalidTTL` | `400 Bad Request` | `INVALID_ARGUMENT` | TTL is not positive |
 
 The embedded transport returns these errors as the lock service produced them, re-exported as `sdk.LockHeldError`, `sdk.NotLockHolderError` and `sdk.LockNotFoundError`. A network transport returns a transport error carrying the status above.
 

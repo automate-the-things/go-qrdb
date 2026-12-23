@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
 > Conflicts with this document are defects. Fix them here first.
 
-Test reference: `make integration-test-run-modes`; coverage row: `test/integration/COVERAGE.md` `[run-modes](../../docs/run-modes/)`.
+Test reference: `make integration-test IT_FEATURE=run_modes`; coverage row: `test/integration/COVERAGE.md` `[run-modes](../../docs/run-modes/)`.
 
 A qrdb server runs in one of two modes. The mode decides whether there is a
 cluster, so it is the answer when a cluster feature "is not there".
@@ -46,6 +46,44 @@ or on the command line:
 ```bash
 qrdbd start --mode standalone
 ```
+
+A `--mode` given on the command line wins over the config file's `mode`.
+
+## First run
+
+Standalone, one process, data in `./data`:
+
+```bash
+qrdbd start --mode standalone --data-dir ./data
+```
+
+Raft, a single-node (one-replica) group:
+
+```bash
+qrdbd start --mode raft --data-dir ./data \
+  --replica-id 1 --raft-address 127.0.0.1:63001 --peers 1=127.0.0.1:63001
+```
+
+`--mode raft`, `--replica-id 1`, `--raft-address 127.0.0.1:63001` and
+`--peers 1=127.0.0.1:63001` are the defaults, so
+`qrdbd start --data-dir ./data` starts the same single-node raft server.
+
+Or start from a shipped config file:
+
+```bash
+qrdbd start --config configs/qrdb-standalone-pebble.yaml   # standalone
+qrdbd start --config configs/qrdb.yaml                     # raft, single node
+```
+
+Default ports: Raft `63001`, admin/REST `63002`, gRPC `63003`, QUIC `63004`
+(off unless `--enable-quic`), MCP `63005` (off unless `--enable-mcp`), Noise
+bootstrap `63006`. Authentication is on by default (`--auth-enabled`) and TLS
+client authentication defaults to `require_and_verify`; point
+`--tls-cert-file`, `--tls-key-file` and `--tls-ca-file` at your certificates.
+A start from flags alone also enables the seal barrier, and the daemon waits
+for an operator to unseal before it serves traffic.
+
+Then confirm the mode with `qrdb admin capabilities --output json`.
 
 ## Common tasks
 
@@ -115,9 +153,9 @@ switch to raft mode.
 
 **`raft.sm_storage` was rejected.** Objstore is a snapshot and backup tier and
 is refused as a hot apply path. Use `pebble` (the default), `file` or `memory`.
-Note also that `sm_storage` applies only to `sm_type: disk` and `fast`; every
-other state machine carries its own storage and rejects a non-pebble
-`sm_storage`.
+Note also that `sm_storage` applies only when `sm_type` (or `sm_backend`) is
+`disk` or `fast`; every other state machine carries its own storage and
+rejects a non-pebble `sm_storage`.
 
 **A restarted raft node has not started serving `/health`.** It is waiting on
 its cluster, and its log says on what: every 5 seconds it logs a WARN line,

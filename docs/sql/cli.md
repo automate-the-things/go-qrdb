@@ -1,6 +1,6 @@
 # SQL — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Two surfaces: the `qrdb sql` client verb group, and the `qrdbd` flags that turn
@@ -24,8 +24,13 @@ present only under `WITH_QRDB_SQL=1`.
 
 ## `qrdb sql query [sql]`
 
-Execute an ad-hoc SQL query against a database's KV, entity and collection
+Run one read-only SQL query against a database's KV, entity and collection
 surface through the go-mysql-server engine.
+
+The ad-hoc query service is read-only. A statement that writes (`INSERT`,
+`UPDATE`, `DELETE`, DDL) fails during analysis, whatever the caller's
+permissions. Writes go through the wire protocols, the in-process driver or
+the collection and KV verbs.
 
 The query is supplied **either** as a positional argument **or** from a file
 (`--file -` reads stdin). Exactly one of the two forms is accepted.
@@ -35,15 +40,32 @@ The query is supplied **either** as a positional argument **or** from a file
 | `--database` | string | `system` | target database |
 | `--file` | string | — | read the query from a file, `-` for stdin |
 
-Output is governed by the root persistent `--output` flag
-(`table \| json \| yaml`). All other root persistent flags apply — see
-[../key-value/cli.md](../key-value/cli.md#global-flags).
+The verb also takes the root persistent flags. These are the ones a SQL
+session needs:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--server` | empty | server address |
+| `--transport` | `unix` | `rest`, `grpc`, `quic`, `mcp`, `unix` or `embedded` |
+| `--ca-file` | empty | CA certificate that signed the server certificate |
+| `--cert-file` | empty | client certificate |
+| `--key-file` | empty | client private key |
+| `--output` | `table` | `table`, `json` or `yaml` |
+| `--timeout` | `10s` | request timeout |
+| `--database` | empty | database scope for verbs without their own flag |
+
+The full list is in [../key-value/cli.md](../key-value/cli.md#global-flags).
 
 ```bash
 qrdb sql query "SELECT * FROM kv"
 qrdb sql query --database mydb "SELECT * FROM kv WHERE key = 'foo'"
 qrdb sql query --file query.sql
 echo "SELECT * FROM kv" | qrdb sql query --file -
+
+# Over the network, with mutual TLS
+qrdb --transport grpc --server db.example.com:63003 \
+  --ca-file ca.pem --cert-file client.pem --key-file client-key.pem \
+  --output json sql query "SELECT * FROM kv"
 ```
 
 The verb runs over every `--transport`. With `--transport embedded` it opens
@@ -51,20 +73,20 @@ the data directory in-process and needs no running server.
 
 **Exit codes.** `0` on success; `1` on any error, with the message on stderr.
 
-`qrdb sql` has exactly one verb. Full DDL, DML and transaction control are
+`qrdb sql` has exactly one verb. Writes, full DDL and transaction control are
 available over the wire protocols and the in-process driver, not through this
 verb.
 
 A collection is one of the tables this reaches, and its first column is `_id` —
-the document's ID, honoured on write:
+the document's ID:
 
 ```bash
-qrdb sql query --database app "INSERT INTO events (_id, kind) VALUES (42, 'deploy')"
+qrdb sql query --database app "SELECT _id, kind FROM events WHERE _id = 42"
 qrdb collection doc get events 42 --database app   # the same document
 ```
 
-Claiming an `_id` another document holds exits non-zero with a duplicate-key
-error rather than replacing it. See
+Writing a collection row over a wire protocol with an `_id` another document
+holds fails with a duplicate-key error rather than replacing it. See
 [../collections/user.md](../collections/user.md#doing-the-same-thing-over-sql).
 
 ## Server flags — `qrdbd start`
@@ -84,6 +106,10 @@ qrdbd start \
 | `--enable-pgsql` | `false` | Enable PostgreSQL wire protocol server |
 | `--pgsql-port` | `5432` | PostgreSQL wire protocol server port |
 | `--sql-database` | `qrdb` | Default SQL database name |
+| `--tls-ca-file` | empty | CA used to verify client certificates |
+| `--tls-cert-file` | empty | server certificate |
+| `--tls-key-file` | empty | server private key |
+| `--tls-client-auth` | `require_and_verify` | client certificate policy |
 
 The `--sql-database` database, when the daemon provisions it, and every
 database SQL `CREATE DATABASE` makes are created through the node's
@@ -91,9 +117,10 @@ database SQL `CREATE DATABASE` makes are created through the node's
 its backend, else the run mode's default (`raft` in raft mode, `pebble` in
 standalone mode). `--sm` picks no database's backend.
 
-
-TLS and auth must both be enabled when either protocol is active; the daemon
-refuses to start otherwise.
+Each wire listener takes the daemon's TLS and authentication settings when they
+are configured. A listener started without an authentication middleware serves
+every connection as the system tenant, so enable TLS and authentication on any
+node that accepts SQL connections from other hosts.
 
 **`--enable-mysql` / `--mysql-port` and `--enable-pgsql` / `--pgsql-port` each
 exist only on a `qrdbd` built with the matching tag** (`WITH_QRDB_MYSQL=1` /
@@ -127,9 +154,9 @@ psql "sslmode=verify-full sslcert=client.pem sslkey=client-key.pem sslrootcert=c
   host=127.0.0.1 port=5432 dbname=qrdb" -c "SELECT * FROM kv"
 ```
 
-
-Both protocols are mTLS-only: the certificate CN becomes the username and the
-OU becomes the tenant ID. There is no password authentication to configure.
+Both protocols authenticate by client certificate: the certificate CN becomes
+the username and the OU becomes the tenant ID. There is no password
+authentication to configure.
 
 ## Parity
 
