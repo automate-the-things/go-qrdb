@@ -79,6 +79,7 @@ is available; nothing is installed on the host.
 | `make docker-down-it` | removes an integration run's stack (`IT_PROJECT`) and keeps the image, which later runs of the same tree reuse |
 | `make -s it-image` | prints the integration image's content-addressed name, `qrdb-ci-it:<hash>` (`IT_IMAGE`) |
 | `make deps-check` | fails when a direct requirement is behind a latest release at least seven days old with no reason in its `go.mod`; a younger release is reported, not failed |
+| `make licence-check` | fails when a resolved Go or npm dependency has a licence `docs/licence-allowlist` does not allow, or one the check cannot identify; an exception there names the owner ruling that approved it |
 
 To raise a tool, change its line in `scripts/tool-pins.sh`, the only copy of
 the pin; `make check-tool-versions` fails when ci.yml or the Makefile carries
