@@ -1,6 +1,6 @@
 # Key-Value Store — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb kv`. Three top-level aliases exist for the most common
@@ -13,8 +13,8 @@ Every verb below accepts the root persistent flags:
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--server` | string | auto-detect | Server address. A URL scheme overrides `--transport`. |
-| `--transport` | string | `unix` | `rest \| grpc \| quic \| mcp \| unix \| embedded` |
+| `--server` | string | auto-detect | Server address. A URL scheme overrides `--transport` when `--transport` is not set. |
+| `--transport` | string | `unix` | `rest \| grpc \| quic \| mcp \| unix` |
 | `--database` | string | server default | Database to scope data-plane commands to |
 | `--ca-file` / `--cert-file` / `--key-file` | string | — | Client mTLS material |
 | `--output` | string | `table` | `table \| json \| yaml` |
@@ -22,16 +22,21 @@ Every verb below accepts the root persistent flags:
 | `--log-level` | string | `info` | `trace \| debug \| info \| warn \| error` |
 | `--log-file` | string | stdout | Log file path |
 
-`embedded` requires the desktop/GUI build. Every verb in this group works
-against a running daemon on all five network transports.
+Every verb in this group works against a running daemon on all five network
+transports. The CLI refuses `--transport embedded`; embedded use is the Go SDK.
+
+Without `--server`, the CLI uses the Unix socket `/var/run/qrdbd/qrdbd.sock`
+when it exists, and otherwise gRPC on `localhost:63003`. The URL schemes are
+`https://` and `http://` (REST), `grpcs://` and `grpc://` (gRPC), `quics://`
+and `quic://` (QUIC), `unix://` and `mcp://`.
 
 ## `qrdb kv put <key> <value>`
 
-Store a key-value pair.
+Store a key-value pair. Prints `OK`.
 
 | Flag | Type | Default | Required |
 |---|---|---|---|
-| `--lease-id` | int | none | no |
+| `--lease-id` | int | `0` (no lease) | no |
 | `--revision` | bool | false | no — print the written key's version and revisions |
 | `--write-mode` | string | server default | no — `sync`, `wal_durable`, or `batched` |
 
@@ -47,13 +52,13 @@ directly. See [user.md](user.md#reading-a-keys-version).
 
 ## `qrdb kv get <key>`
 
-Retrieve a value by key.
+Retrieve a value by key. Prints the raw value.
 
 | Flag | Type | Default | Required |
 |---|---|---|---|
-| `--consistency` | string | server default | no — `strong`, `linearizable`, `eventual`, `follower` |
+| `--consistency` | string | server default | no — `strong`, `linearizable`, `eventual` (alias `stale`), `follower_read` |
 | `--revision` | bool | false | no — include MVCC revision metadata |
-| `--at-revision` | int | none | no — read at a historical revision |
+| `--at-revision` | int | `0` (current) | no — read at a historical revision |
 
 ```bash
 qrdb kv get app/config/timeout
@@ -66,7 +71,7 @@ qrdb kv get app/config/timeout --at-revision 42
 
 ## `qrdb kv del <key>`
 
-Delete a key. Flags: `--write-mode` (as for `put`).
+Delete a key. Prints `OK`. Flags: `--write-mode` (as for `put`).
 
 ```bash
 qrdb kv del app/config/timeout
@@ -74,7 +79,8 @@ qrdb kv del app/config/timeout
 
 ## `qrdb kv exists <key>`
 
-Report whether a key exists. Flags: `--consistency`.
+Print `true` or `false`. A missing key prints `false` and exits 0. Flags:
+`--consistency`.
 
 ```bash
 qrdb kv exists app/config/timeout --consistency eventual
@@ -82,7 +88,7 @@ qrdb kv exists app/config/timeout --consistency eventual
 
 ## `qrdb kv list [prefix]`
 
-List keys, optionally filtered by prefix. Flags: `--consistency`.
+List keys, one per line, optionally filtered by prefix. Flags: `--consistency`.
 
 ```bash
 qrdb kv list app/
@@ -102,9 +108,12 @@ omitted, returns all keys `>= start`.
 | `--limit` | int | unlimited | maximum keys returned |
 | `--revision` | int | current | query at a specific MVCC revision |
 | `--keys-only` | bool | false | omit values |
-| `--count-only` | bool | false | return only the match count |
+| `--count-only` | bool | false | print only `Count: N` |
 | `--sort-by` | string | — | `key`, `value`, `version`, `create`, `mod` |
 | `--sort-order` | string | — | `asc`, `desc` |
+
+The table columns are `KEY`, `VALUE`, `CREATE_REV`, `MOD_REV`, `VERSION`,
+`LEASE_ID`.
 
 ```bash
 qrdb kv range app/a app/z --limit 100 --sort-by key --sort-order asc
@@ -113,7 +122,8 @@ qrdb kv range app/ --revision 42 --keys-only
 
 ## `qrdb kv revision`
 
-Print the store's current MVCC revision. No flags.
+Print the store's current MVCC revision as an integer (`{"revision":N}` with
+`--output json`). No flags.
 
 ```bash
 qrdb kv revision
@@ -122,7 +132,7 @@ qrdb kv revision
 ## `qrdb kv compact`
 
 Discard the MVCC history of the database the command is scoped to (`--database`,
-or the server default) older than `--revision`. Only that database is
+or the server default) at or below `--revision`. Only that database is
 compacted: another database's history, and another tenant's, is untouched.
 The caller must belong to the tenant that owns the database and hold
 `mvcc:compact`; the system tenant is no exception.
@@ -150,7 +160,7 @@ revision, by proposing **new** writes. A logical undo, never a Raft rewind.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--revision` | int | — | target MVCC revision |
+| `--revision` | int | — | target MVCC revision (required) |
 | `--prefix` | string | — | restore every key with this prefix (mutually exclusive with `--keys`) |
 | `--keys` | strings | — | explicit comma-separated or repeatable key list (mutually exclusive with `--prefix`) |
 | `--dry-run` | bool | false | print the plan, write nothing |
@@ -186,7 +196,8 @@ Actions are `revert` (value differs), `recreate` (key deleted since) and
 
 `PutIfAbsent`, `CompareAndSwap` and `CompareAndDelete` — the conditional writes
 that let exactly one of several callers win a race — are **not** `qrdb kv`
-subcommands. There is no `qrdb kv put-if-absent`.
+subcommands. There is no `qrdb kv put-if-absent`. Neither is there a `qrdb kv`
+command for `Scan` or `MovePrefix`.
 
 The reason is what the verbs are for. Each answers a boolean — did I store,
 did I swap, did I delete — and `false` is a normal outcome, not a failure. A

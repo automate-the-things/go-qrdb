@@ -1,6 +1,6 @@
 # Key-Value Store — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Six transports, one capability set. The gRPC service is `qrdb.v1.QRDBService`;
@@ -13,7 +13,7 @@ Go call on the SDK client.
 | Capability | REST | gRPC / Unix (`qrdb.v1.QRDBService/`) | QUIC | MCP tool | Embedded | `scp` permission |
 |---|---|---|---|---|---|---|
 | Put | `PUT /kv/{key}` (also `PUT /kv`) | `Put` | `kv.Put` | `qrdb_put` | `Client.KV().Put` | `kv:put` |
-| Get | `GET /kv/{key}` | `Get` | `kv.Get` | `qrdb_get` | `Client.KV().Get` | `kv:get` |
+| Get | `GET /kv/{key}` (also `GET /kv`) | `Get` | `kv.Get` | `qrdb_get` | `Client.KV().Get` | `kv:get` |
 | Delete | `DELETE /kv/{key}` (also `DELETE /kv`) | `Delete` | `kv.Delete` | `qrdb_delete` | `Client.KV().Delete` | `kv:delete` |
 | List keys | `GET /kv?prefix=` | `List` | `kv.List` | `qrdb_list` | `Client.KV().List` | `kv:list` |
 | Scan (keys + values) | `GET /kv/scan?prefix=` | `Scan` | `kv.Scan` | `qrdb_scan` | `Client.KV().Scan` | `kv:range` |
@@ -28,6 +28,7 @@ Go call on the SDK client.
 | Current revision | `GET /kv/revision` | `CurrentRevision` | `mvcc.CurrentRevision` | `qrdb_mvcc_current_revision` | `Client.MVCC().CurrentRevision` | `mvcc:current_revision` |
 | Compact (this database's history) | `POST /kv/compact` | `Compact` | `mvcc.Compact` | `qrdb_mvcc_compact` | `Client.MVCC().Compact` | `mvcc:compact` (`ScopeSelfStrict`) |
 | Restore to revision | `POST /kv/restore` | `RestoreToRevision` | `mvcc.RestoreToRevision` | `qrdb_mvcc_restore_to_revision` | `Client.MVCC().RestoreToRevision` | `mvcc:restore` |
+| Move prefix | `POST /kv/move-prefix` | `MovePrefix` | `mvcc.MovePrefix` | `qrdb_mvcc_move_prefix` | `Client.MVCC().MovePrefix` | `mvcc:move_prefix` |
 | Node-keyspace compaction policy (platform) | `GET` / `PUT /admin/node-compaction` | `GetNodeCompaction` / `SetNodeCompaction` | `admin.GetNodeCompaction` / `admin.SetNodeCompaction` | `qrdb_node_compaction` / `qrdb_update_node_compaction` | `Client.Admin().NodeCompaction` / `SetNodeCompaction` | `admin:node_compaction` (`ScopeCross`) |
 
 **Each transport decides the permission, before the service.** The `scp`
@@ -132,9 +133,9 @@ enough to bound memory, so neither number is asked to be both.
 Both refusals are a 413 that names its limit.
 
 Both derive from the only limit the system actually enforces on one of these
-requests: a guarded verb becomes exactly **one Raft log entry**, which
-go-quicraft caps at 8 MiB. A request larger than that cannot be proposed no
-matter what a transport accepts, so admitting it buys nothing.
+requests: a guarded verb becomes exactly **one Raft log entry**, which is
+capped at the Raft entry size limit. A request larger than that cannot be
+proposed no matter what a transport accepts, so admitting it buys nothing.
 
 The decoded ceiling is **per verb**, computed from that verb's own command
 framing — `PutIfAbsent` and `CompareAndDelete` frame their command in 3 bytes,
@@ -173,6 +174,30 @@ QUIC and MCP transports each derive it from `Get` client side. This is
 deliberate — a boolean is exactly the information `Get` already carries — and
 the `kv:exists` permission is still checked.
 
+## Move prefix
+
+`MovePrefix` moves every key under a source prefix to a destination prefix as
+one atomic transaction. It needs the `mvcc:move_prefix` permission and an MVCC
+state machine.
+
+The request carries `src` and `dst` (the two prefixes), `expected_keys` (the
+number of keys the caller expects under `src`), and the transaction `ops` and
+`compares` that perform the move. On REST the body is JSON and every byte field
+is base64:
+
+- `src`, `dst`, `expected_keys`
+- `ops[]`: `type`, `key`, `value`, `range_end`, `lease_id`
+- `compares[]`: `key`, `target`, `result`, `value`, `version`,
+  `create_revision`, `mod_revision`
+
+The response is `{"revision": N}`, the revision of the move.
+
+| Condition | REST | gRPC / Unix | Error |
+|---|---|---|---|
+| Malformed request | 400 | `INVALID_ARGUMENT` | `PrefixMoveInvalidError` |
+| Key count differs from `expected_keys`, or a compare failed | 409 | `ALREADY_EXISTS` | `service.CommandConflictError` |
+| State machine cannot move a prefix | 501 | `UNIMPLEMENTED` | `PrefixMoveUnsupportedError` |
+
 ## Authentication and scoping
 
 - **Authentication is mTLS.** The tenant is derived from the authenticated
@@ -182,9 +207,10 @@ the `kv:exists` permission is still checked.
   field on QUIC/MCP. Absent, the server's default database (`system`) is used.
 - **Consistency** travels as the `consistency` query parameter on REST and as a
   request field elsewhere: `strong`, `linearizable`, `lease_read`, `eventual`,
-  `follower_read`.
+  `follower_read`. An unknown value on REST is a 400.
 - **Write mode** travels as the `write_mode` query parameter on REST and as a
-  request field elsewhere: `sync`, `wal_durable`, `batched`.
+  request field elsewhere: `sync`, `wal_durable`, `batched`. An unknown value
+  on REST is a 400.
 
 ## Request and response schemas
 
@@ -206,22 +232,28 @@ the `kv:exists` permission is still checked.
 `keys_only`, `count_only`, `sort_target`
 (`key|value|version|create_revision|mod_revision`), `sort_order`
 (`ascend|descend`). On REST they are the query parameters `start`, `end`,
-`limit`, `revision`, `keys-only`, `count-only`, `sort-target` and
-`sort-order`. Range is the only unbounded result set in this
-feature and `limit` is how it is paginated; a range without a limit returns
-everything in `[start, end)`.
+`limit`, `revision`, `keys-only`, `count-only`, `sort-target`, `sort-order`
+and `consistency`. `start` is required; a missing `start` is a 400. With `end`
+absent, REST returns the single key `start`. Range is the only unbounded
+result set in this feature and `limit` is how it is paginated; a range
+without a limit returns everything in `[start, end)`. The REST response is
+`{"kvs": [...], "count": N, "revision": N}`.
 
 `RestoreRevisionRequest`: `revision`, and exactly one of `prefix` or `keys`,
-plus `dry_run` and `force`. The response carries the plan entries in
-`changes` (`action`, `key`, `from_revision`, `to_revision`, `value_bytes`), the
-same entries for conflicts in `conflicts`, and the counts `applied`, `skipped`
-and `conflicted`.
+plus `dry_run` and `force`. On REST `prefix` and `keys` are base64. The
+response carries the plan entries in `changes` (`action`, `key`,
+`from_revision`, `to_revision`, `value_bytes`), the same entries for conflicts
+in `conflicts`, and the counts `applied`, `skipped` and `conflicted`. An
+`action` is `revert`, `recreate` or `delete`.
+
+`POST /kv/compact` takes `{"revision": N}` and answers `{"status": "ok"}`.
+`GET /kv/revision` answers `{"revision": N}`.
 
 ## Status and error mapping
 
 | Condition | REST | gRPC / Unix | Notes |
 |---|---|---|---|
-| Success | 200 | `OK` | |
+| Success | 200; 204 for `PUT` and `DELETE` of a key | `OK` | |
 | Key not found | 404 | `NOT_FOUND` | distinct from an empty value. QUIC answers `StatusNotFound`; the SDK reconstitutes `transport.KeyNotFoundError` from the status, never from the message |
 | Bad parameter (`at-revision` unparseable) | 400 | `INVALID_ARGUMENT` | REST does not reject an unknown sort value: an unknown `sort-target` falls back to `key` and an unknown `sort-order` to no ordering |
 | Revision above current | 400 | `INVALID_ARGUMENT` | fails closed, never approximated |
