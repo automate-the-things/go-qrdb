@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -206,6 +207,45 @@ func (t tenantInitBook) TenantInit(ctx context.Context, tenantID string) (tenant
 		return tenant.BarrierInitTerms{}, false, err
 	}
 	return tenant.BarrierInitTerms{StrategyID: s.StrategyID, KeyRef: s.KeyRef, Epoch: s.Epoch}, true, nil
+}
+
+// placementPolicies is the tenants' signed placement policies over the same
+// system store and anchors as their barrier init statements: a policy
+// verifies against the tenant barrier's signers, at this node's time, with
+// the cluster's allowed algorithms. Nothing is recorded until required
+// returns nil (featuregate.ServingSetPlacement). A named set is counted
+// against the committed member identities of host's cluster
+// (service.ClusterMemberIdentities), never its Raft addresses.
+func (b *BarrierInit) placementPolicies(host service.MemberIdentityHost, required func() error) *placementpolicy.Service {
+	anchors := func(ctx context.Context, tenantID string) (barrierinit.Anchors, error) {
+		return b.anchors(ctx, clusterseal.TenantBarrier(tenantID))
+	}
+	return placementpolicy.NewService(placementpolicy.NewBook(b.KV, required), anchors,
+		placementpolicy.DefaultAlgorithms(), func(ctx context.Context) ([]string, error) {
+			return service.ClusterMemberIdentities(ctx, host)
+		}, b.now)
+}
+
+// featureRequired is the activation check of f for host: nil on a host that
+// gates nothing, otherwise one that refuses with *feature.NotActiveError
+// until the cluster has activated f.
+func featureRequired(host service.Host, f feature.Feature) func() error {
+	gated, ok := host.(service.FeatureGatedHost)
+	if !ok {
+		return nil
+	}
+	return func() error {
+		if gated.FeatureEnabled(0, f) {
+			return nil
+		}
+		return &feature.NotActiveError{Feature: f}
+	}
+}
+
+// servingSetPlacementRequired is the serving-set-placement activation check
+// for host, which no placement policy is recorded before.
+func servingSetPlacementRequired(host service.Host) func() error {
+	return featureRequired(host, featuregate.ServingSetPlacement)
 }
 
 // perNodeBarrierKeysRequired is the per-node-barrier-keys activation check

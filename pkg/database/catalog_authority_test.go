@@ -18,6 +18,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -103,7 +104,12 @@ func TestManager_OpenAllRefusesRecordsThatPredateTheCatalog(t *testing.T) {
 	var unmigrated *UnmigratedDatabasesError
 	require.ErrorAs(t, err, &unmigrated)
 	assert.ElementsMatch(t, []string{system, tenanted}, unmigrated.Records)
-	assert.Contains(t, err.Error(), "2 database record(s) predate the catalog")
+	assert.Equal(t, "database: 2 database record(s) predate the catalog and are not read by this version (first: "+
+		strconv.Quote(unmigrated.Records[0])+"); no data is migrated before v1 and the node changed nothing in the data directory: "+
+		"export the data with the build that wrote it, or start this build on an empty data directory", err.Error())
+	assert.NotContains(t, err.Error(), "recreate")
+	assert.FileExists(t, system, "the refusal changes nothing in the data directory")
+	assert.FileExists(t, tenanted, "the refusal changes nothing in the data directory")
 }
 
 // TestManager_OpenAllOpensWithDatabaseDirectoriesButNoLegacyRecords proves the
