@@ -1,6 +1,6 @@
 # Tenant DEK Keyring — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Encrypt your application's data under your tenant's own key without ever
@@ -63,6 +63,20 @@ ciphertexts are, so the procedure is yours:
 The current version cannot be retired. A ciphertext under a retired version
 is refused (409 / `FAILED_PRECONDITION`) from then on.
 
+## Named keys
+
+Beside its default keyring, a tenant can create and list named keys over REST,
+gRPC, QUIC and MCP:
+
+```
+POST /v1/dek/keys/create   {"key_name": "payments"}
+GET  /v1/dek/keys
+```
+
+No API encrypts, decrypts, rotates, disables or destroys under a named key, and
+neither `client.DEK()` nor the CLI has named-key operations. Use the default
+keyring for data. See [api.md](api.md).
+
 ## What to expect
 
 - **Your tenant only.** Naming another tenant is refused, even for a
@@ -76,9 +90,11 @@ is refused (409 / `FAILED_PRECONDITION`) from then on.
   every version's own key is still wrapped under a KEK, never plaintext.
 - **Every version's key is wrapped under a key-encrypting key (KEK) —
   there is no unwrapped option.** The operator configures the built-in
-  software provider's key directory (`qrdbd start --dek-key-dir`) or a
-  go-xkms-registered hardware/cloud-KMS provider; without either, encrypt
-  and rotate are refused. See
+  software provider's key directory (`qrdbd start --dek-key-dir`), holding
+  one 32-byte key file named after each tenant's ID, or an embedder registers
+  a hardware or cloud-KMS provider; without either, encrypt and rotate are
+  refused. The desktop's embedded server uses `dek-keys` inside its data
+  directory; the key files are still yours to supply. See
   [key-wrapping/user.md](../key-wrapping/user.md).
 - **Deleting the tenant destroys the keyring.** Its ciphertexts become
   permanently undecryptable.
@@ -87,4 +103,5 @@ is refused (409 / `FAILED_PRECONDITION`) from then on.
 
 `dek:encrypt` and `dek:decrypt` for applications (built-in User and Operator
 roles); `dek:rewrap` and `dek:status` for the built-in Admin and Operator
-roles; `dek:rotate` and `dek:retire` for the built-in Admin role only. See [engineering.md](engineering.md#permissions).
+roles; `dek:rotate` and `dek:retire` for the built-in Admin role only.
+`dek:create` is Admin only; `dek:list` is Admin and Operator. See [engineering.md](engineering.md#permissions).
