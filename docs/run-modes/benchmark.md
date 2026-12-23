@@ -1,6 +1,6 @@
 # Run Modes — Benchmark: standalone against one-replica raft
 
-> **Status: INFORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-11
+> **Status: INFORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Measurements to inform the default run mode. The default stays
 > `mode: raft`; nothing here changes it.
 
@@ -57,10 +57,24 @@ make bench-run-modes RUNMODES_ARGS=-smoke             # 1 client, 1 run, KV only
 make bench-run-modes RUNMODES_ARGS="-work /data/bench -clients 1,8,64 -runs 3 -ops 1000 -keys 500"
 ```
 
-The flags are `-qrdbd` (default `bin/runmodes/qrdbd`), `-commit`, `-work`,
-`-clients` (default `1,8,64`), `-runs` (default 3), `-ops` (default 2000),
-`-keys` (default 1000) and `-smoke`. Without `RUNMODES_ARGS` the defaults
-apply, so the first example runs 2000 operations per cell.
+| Flag | Default |
+|---|---|
+| `-qrdbd` | `bin/runmodes/qrdbd` |
+| `-commit` | empty |
+| `-work` | a new temporary directory |
+| `-clients` | `1,8,64` |
+| `-runs` | `3` |
+| `-ops` (per workload cell, shared by the clients) | `2000` |
+| `-duration` (upper bound of one cell) | `0`, meaning run every operation |
+| `-keys` | `1000` |
+| `-workloads` | `kv,sql,vector` |
+| `-modes` | `standalone,raft` |
+| `-out` | `<work>/invocation-*/runmodes.json` |
+| `-smoke` | off |
+| `-timeout` | `2h` |
+
+Without `RUNMODES_ARGS` the defaults apply, so the first example runs 2000
+operations per cell.
 
 The command is `test/performance/runmodes/cmd/benchrunmodes`; it builds
 without a build tag of its own and refuses a `-qrdbd` that is not an
@@ -178,7 +192,6 @@ make it.
 Not supported by this run: any claim about KV reads (`kv-get`), ranges
 (`kv-range`) or vectors (`vector-upsert`, `vector-search`) at any client
 count, KV write throughput or p99 at 8 clients, SQL write p99, SQL read p99
-at 8 clients, or warm restart and crash recovery, whose ranges overlap. The
-earlier harness's run is not carried over: its claims are replaced by the
-ones above. The host was heavily shared; none of this is a full-scale or
+at 8 clients, or warm restart and crash recovery, whose ranges
+overlap. The host was heavily shared; none of this is a full-scale or
 quiet-host result.

@@ -1,6 +1,6 @@
 # Run Modes — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -8,8 +8,8 @@
 `sdk/go/node`:
 
 ```go
-func NewStandaloneNode(...) (*Node, error)   // standalone composition
-func NewClusteredNode(...)  (*Node, error)   // raft composition
+func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts []server.ServerOption, nodeOpts ...NodeOption) (*Node, error)
+func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[uint64]string, serverOpts []server.ServerOption, nodeOpts ...NodeOption) (*Node, error)
 
 func (n *Node) Server()      *server.Server   // the started multi-protocol server
 func (n *Node) Client()      *sdk.Client      // in-process SDK client
@@ -24,16 +24,34 @@ func (n *Node) Close()       error            // tears down in reverse order
 ```go
 func Register(feature string)        // called from tag-gated init()
 func Seal(c Capabilities)            // composition root seals the effective profile
+func Sealed() bool                   // whether Seal has run
 func Get() Capabilities              // pre-seal, falls back to compile-time
+func Has(feature string) bool        // whether the feature is registered (compiled in)
 ```
+
+`capabilities.ModeStandalone` and `capabilities.ModeRaft` are the two mode
+names, and `capabilities.RaftOnlyHint` is the text `requires mode: raft`.
 
 `pkg/server/lifecycle` (the one raft-free composition every root shares):
 
 ```go
 func NewLocalStorage(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error)
-func NewLocalEngine(backend database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor) (backend.SMAdapter, error)
+func NewLocalEngine(_ database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor) (backend.SMAdapter, error)
 func StartLocalLeaseExpiry(ctx context.Context, lr *lease.Lessor, leaseSvc service.LeaseServicer, logger *slog.Logger) (stop func())
+func ClaimRunMode(dataDir, mode string) error
 ```
+
+`NewLocalStorage` refuses an unknown backend (`*UnsupportedLocalBackendError`),
+a persistent backend with no data directory, and a directory that already holds
+another backend's store (`*StoreBackendMismatchError`).
+
+`ClaimRunMode` records the mode in `<data_dir>/.qrdb-run-mode` on the first
+start and refuses a later start in the other mode. An empty `mode` means
+`raft`. Its errors are `*RunModeMismatchError`, `*RunModeMarkerError` (the
+marker cannot be read or written, or its content is not a mode) and
+`*RunModeInvalidError`. The daemon, both SDK node constructors, the flat
+`standalone.NewServer` and the `qrdb` embedded binding all call it before
+opening a store.
 
 `hub` and `lr` MUST be the instances the composer builds its watch service on
 and runs the expiry sweeper over; a caller passes `nil` for `lr` only for a
@@ -71,7 +89,8 @@ The daemon selects the mode with `mode: standalone | raft` in YAML or
   listener. The etcd listener refuses with `*service.CapabilityUnsupportedError`
   naming the remedy, `requires mode: raft` (`server.WithStandaloneMode`);
   membership and snapshot calls fail in `LocalBackend` with
-  `*backend.ClusterOperationError`, naming the operation.
+  `*backend.ClusterOperationError`, naming the operation; the per-replica
+  state report answers `service: replica states requires mode: raft`.
 - **The data plane is the same in both modes.** MVCC, watch, lease and lock are
   composed over the same engine, lessor and watch hub as raft mode's MVCC state
   machine, resolved through the same per-(tenant, db) registry, and exercised
@@ -122,7 +141,8 @@ Two guarantees, with different mechanisms: accessor reads are race-free, and
 Every **no-argument exported accessor** on `*Node` — `Client`, `Server`,
 `Services`, `KVService`, `AdminService`, `RebalanceService`, `UserService`,
 `AuthFactorService`, `UserAuthFactorService`, `ABACPolicyReloader`,
-`BarrierRegistry`, `IsSealed` — performs a race-free read from any goroutine at
+`BarrierRegistry`, `AuthMiddleware`, `Authorizer`, `StrictSeparation`,
+`IssuerVerifier`, `BuiltInRoleSeeder`, `Refusal`, `IsSealed` — performs a race-free read from any goroutine at
 any point. It returns a fully constructed value or nil, never a torn or
 unsynchronised one.
 
@@ -283,10 +303,26 @@ Every backend — memory, file, pebble and objstore — composes the MVCC engine
 (`lifecycle.NewLocalEngine`), so the list above holds whatever the backend.
 
 **Raft only** — cluster membership and topology, rebalance, shard
-backup/restore, IsolationRaft, and the etcd compatibility listener. The etcd
-listener is refused with `requires mode: raft` (`server.WithStandaloneMode`
-refuses it in `startEtcd`); membership and snapshot calls fail in
-`LocalBackend` with `*backend.ClusterOperationError`.
+backup/restore, IsolationRaft, and the etcd compatibility listener. How each
+one is refused:
+
+- **etcd.** Enabling etcd on a database whose backend is not `raft` fails with
+  `*database.EtcdRequiresRaftBackendError`. The listener itself is refused with
+  `requires mode: raft` when it would start (`server.WithStandaloneMode`). On
+  create and open that refusal is logged at WARN (`etcd listener did not follow
+  the database's etcd setting`): no listener starts and the node keeps serving.
+- **Membership and snapshot.** The call fails in `LocalBackend` with
+  `*backend.ClusterOperationError`.
+- **Backup and rebalance.** The daemon passes neither service to its server, so
+  each transport gives its not-configured answer (REST `501 Not Implemented`).
+  `node.NewStandaloneNode` does pass both: a shard backup then fails with
+  `*service.BackupUnsupportedError`, and a rebalance has no peers to balance.
+- **IsolationRaft.** A database request of such a tenant fails closed with
+  `*service.IsolationBackendUnavailableError`.
+
+Barrier- and volume-isolated tenants are served in standalone. Each isolated
+tenant's records live in a home store of its own, encrypted under the tenant's
+barrier (`lifecycle.AttachLocalTenantHomes`).
 
 ### How standalone serves the coordination families
 
@@ -334,10 +370,9 @@ described in the next section.
 ## The lean-standalone import gate
 
 `make check-lean-standalone` runs the gate. It runs
-`TestLeanStandaloneImportGraph` and the other `TestLeanStandalone*` proofs of
-its edge finder in
-`test/buildgates/lean_standalone_test.go`, and CI's `lint-gates` job runs the same
-target. The gate works as follows:
+`TestLeanStandaloneImportGraph` and the other `TestLeanStandalone*` tests in
+`test/buildgates`. CI's `lint-gates` job runs the same tests through
+`make check-action-pins`, which runs all of `test/buildgates`. The gate works as follows:
 
 - **Fixture.** `sdk/go/examples/leanstandalone` is a standalone `file`-backend
   node built by `node.NewStandaloneNode` with REST and gRPC off. It is reached
@@ -345,7 +380,7 @@ target. The gate works as follows:
   principal (`node.WithServicePrincipal` with a role grant of the `kv:*` and
   `index:*` permissions it uses), and saves and reads one entity through
   `sdk.NewDAO`.
-- **Graph.** `go list -deps -json -tags codec_json` runs over the fixture from
+- **Graph.** `go list -deps -json=ImportPath,Imports,Standard -tags codec_json` runs over the fixture from
   the `sdk/go` module. `codec_json` is the only tag in the set, because the
   DAO's codec needs it at run time. Anything a plain `go build` by an
   embedder would not enable stays out.
@@ -394,6 +429,12 @@ target. The gate works as follows:
   so `pkg/index` — which the DAO imports — does not import PebbleDB; the
   pebble index is reached only through the Raft state machine in `pkg/store`.
 
+The same target runs the **lean-root gate** (`TestLeanStandaloneRoot*` in
+`test/buildgates/lean_root_test.go`). Its fixture, `sdk/go/examples/leanroot`,
+imports only the `sdk/go` root. It must not link `pkg/server`, `pkg/apimodule`
+or any `pkg/api` subpackage except the contract packages `errclass`,
+`mcp/wire` and `sealedwindow`. This gate has no list of allowed edges.
+
 ## Storage selection in raft mode
 
 `raft.sm_storage` selects the backend the storage-generic state machines
@@ -441,20 +482,32 @@ mode: raft   # "standalone" | "raft"; absent = raft
   per-database at runtime, so its mode gate lives at service composition.
 - Enabling a wire protocol whose build tag is absent → boot-time error
   naming the tag (`Config.ValidateCapabilities`, called by composition
-  roots — a deliberate separate gate so pure-config validation stays
-  build-independent).
+  roots). It checks `protocols.mysql` and `protocols.postgresql`. It is a
+  separate gate on purpose, so pure-config validation stays
+  build-independent.
 - The daemon serves `mode: standalone` natively: the data-plane families are
   wired exactly as in raft mode. The etcd listener is refused with the
   `requires mode: raft` hint; membership and snapshot calls fail with
-  `*backend.ClusterOperationError`; the rebalance service is not passed in this
-  mode, so a rebalance call answers each transport's not-configured error
-  (REST `501 Not Implemented`).
+  `*backend.ClusterOperationError`; the backup and rebalance services are not
+  passed in this mode, so a call to either answers each transport's
+  not-configured error (REST `501 Not Implemented`).
+- A standalone node's store is chosen by `storage.backend` (`pebble` when
+  empty). `storage.backend: raft`, or a `databases[]` entry with
+  `backend: raft`, is refused at start under `mode: standalone`.
+- `raft.sm_type` defaults to `pebble`; `raft.sm_storage` defaults to empty,
+  which means `pebble`. `raft.sm_backend` takes `standard`, `concurrent`,
+  `fast` or `disk`, and is empty by default.
 
 ## Error semantics
 
 | Condition | Behavior | Fails closed? |
 |---|---|---|
-| etcd listener on a standalone node | `*service.CapabilityUnsupportedError`, `requires mode: raft`; refused at start | **yes** |
+| etcd listener on a standalone node | `*service.CapabilityUnsupportedError`, `requires mode: raft`; no listener starts, the node keeps serving | **yes** |
+| etcd enabled on a database whose backend is not `raft` | `*database.EtcdRequiresRaftBackendError` | **yes** |
+| Data directory first started in the other mode | `*lifecycle.RunModeMismatchError` before any store opens | **yes** |
+| Data directory holding another backend's standalone store | `*lifecycle.StoreBackendMismatchError` | **yes** |
+| `backend: raft` configured under `mode: standalone` | the daemon refuses to start, `requires mode: raft` | **yes** |
+| In-process system encryption migration on a standalone daemon | `cli: system encryption migration requires mode: raft` | **yes** |
 | Membership or snapshot call in standalone | `*backend.ClusterOperationError` naming the operation | **yes** |
 | `mode: standalone` with `raft.join` or multi-member `raft.peers` | validation error at boot | **yes** |
 | Wire protocol enabled whose build tag is absent | boot-time error **naming the tag** (`Config.ValidateCapabilities`) | **yes** |

@@ -25,17 +25,18 @@ of work.
 
 ## Before you start: can this node serve it?
 
-Every verb is served in both run modes and on every storage backend. A
-standalone node runs the same lease, watch and lock machinery in process, and
-expires leases itself. The node's configuration can turn a family off.
+A standalone node serves every verb on every storage backend, and expires leases
+itself. A raft node serves every verb with `raft.sm_type` `pebble` (the default)
+or `mvcc`; other types serve no watch.
 **Check, do not discover it at an election.**
 
 ```bash
 qrdb admin capabilities --output json
 ```
 
-`lease` and `watch` must both be `true`. A node with `lease.enabled` or
-`watch.enabled` set to `false` reports `false` there.
+`lease` must be `true` to elect a leader and `watch` must be `true` to watch. A
+node with `lease.enabled` or `watch.enabled` set to `false` also reports `false`
+there.
 
 ## First run from a shell
 
@@ -250,6 +251,9 @@ Two things to know:
   only if absent". An empty (but non-nil) slice means "the key exists and its
   value is empty". Passing an empty slice will *not* create the key.
 
+Do not use `Get` to tell an empty value from a missing key: over gRPC, Unix and
+QUIC both read as `nil`.
+
 Use this to **fence** your writes, too. If the state a leader protects lives in
 qrdb, make every write a `CompareAndSwap` rather than a `Put`. The store then
 refuses a stale leader's write instead of relying on convention.
@@ -278,7 +282,7 @@ for ev := range w.Events() {
 ### Then find out why it ended — this part is not optional
 
 The channel closing means the watch is over. It does not say **why**, and the
-three reasons need different responses.
+reasons need different responses.
 
 ```go
 switch err := w.Err(); {
@@ -287,6 +291,10 @@ case err == nil:
 	// Re-establish if you still want a watch.
 case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 	// You ended it. Orderly shutdown; nothing to do.
+case errors.As(err, new(*transport.CapabilityUnsupportedError)):
+	// This node serves no watch. Retrying will not help.
+case errors.As(err, new(*transport.WatcherLimitError)):
+	// The node has no free watcher slot. Try again later.
 default:
 	// THE SERVER ended it. You may have missed changes.
 	// Reconcile against current state with Get before you resume.
@@ -294,9 +302,11 @@ default:
 }
 ```
 
-The realistic reason for that last branch is that **you fell behind**. The
-server never blocks its commit path waiting for a slow watcher. It drops one
-instead. So a consumer that reads slowly causes its own disconnection.
+`Watch` itself can return the same two typed errors, from
+`github.com/jeremyhahn/go-qrdb/sdk/go/transport`. The realistic reason for the
+last branch is that **you fell behind**. The server never blocks its commit path
+waiting for a slow watcher. It drops one instead. So a consumer that reads
+slowly causes its own disconnection.
 
 **Keep the loop fast.** The event channel is unbuffered. Do the slow work
 somewhere else:
@@ -329,12 +339,14 @@ Two limits to plan around:
 | `LeaseExpiredBeforeBindError` from `AcquireLease` | the lease was granted, but it expired before the key could be bound, because the two round trips took longer than the TTL | the key was not bound and nothing leaked. Acquire again. If it recurs, the TTL is too short for the deployment's round trips: lengthen it |
 | `LeaseLostError` from `Renew` | the keepalive was accepted, but **too late**, after your deadline had passed | stop working. `Done` is already closed. Do **not** treat it as success. Then shorten your renewal interval; this is the symptom of a cadence that is too slow |
 | `Renew` returns a timeout / connection error | nothing was confirmed and nothing changed; you still hold the key until your deadline | retry **immediately**, do not wait out the interval |
+| `Renew` returns `*transport.LeaseNotFoundError` (over REST, a `*transport.RequestError` with `StatusCode` 404) | the server no longer has your lease | stop working; do not retry. `Done` closes at the next liveness check |
 | `Done` closed and you have no idea why | either the deadline passed without an acknowledged renewal, or the server said the lease is gone | fence first, diagnose second. Check renewal round-trip times against the TTL |
 | `Done` closes while you were renewing on time | the round trips, not your sleep, ate the budget, or the host stalled past the TTL | measure the keepalive round trip. If it is large, lengthen the TTL or shorten the interval |
 | `Release` returns an error | the revoke was not acknowledged, so the key may still be held | the lease is unchanged and `Done` is still open. **Retry the release** |
 | `CompareAndSwap` returns `(false, nil)` | the precondition lost | this is an outcome, not an error; handle it |
 | `CoordinationUnsupportedError` | the node has turned that family off (`lease.enabled` or `watch.enabled` is `false`) | run `qrdb admin capabilities --output json`, then ask the operator to enable it |
-| A watch ends with a non-nil, non-context `Err()` | the server dropped you; you may have missed changes | reconcile with `Get`, then re-establish. If it recurs, your consumer is too slow |
+| `WatcherLimitError` from `Watch` or `Err()` | every `watch.max_watchers` slot on the node is held | retry later, or have the operator raise the limit |
+| A watch ends with any other non-nil, non-context `Err()` | the server dropped you; you may have missed changes | reconcile with `Get`, then re-establish. If it recurs, your consumer is too slow |
 | `Watch` events stop arriving but the channel stays open | there is nothing to report | idle is not dead. Only a closed channel means the watch is over |
 
 ## Three mistakes to avoid

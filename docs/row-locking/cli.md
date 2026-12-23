@@ -1,6 +1,6 @@
 # Row Locking — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Row locking has one configuration knob outside SQL — a database's concurrency
@@ -76,7 +76,8 @@ SELECT * FROM accounts WHERE id = 1 FOR UPDATE NOWAIT;
 ```
 
 `qrdb sql query` runs one statement per call with no transaction around it, so
-a lock it takes is released when the statement ends. Locks are only useful
+a lock it takes is released when the statement ends, and a `SET` does not carry
+over to the next call. Locks are only useful
 inside a transaction, over a wire protocol or the in-process driver.
 
 ## Parity
