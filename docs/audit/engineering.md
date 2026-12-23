@@ -51,6 +51,17 @@ func OpenTrail(path string) (AuditLogger, error)
 func OpenTrailIn(dir, name string) (AuditLogger, error)
 
 var ErrOutsideTrailDir error // a trail name that leaves its directory
+var ErrTrailInUse error      // another ChainFileLogger holds the trail open
+
+func WithMaxBytes(n int64) ChainFileOption        // default 100 MiB
+func WithRetentionDays(days int) ChainFileOption  // default 90
+func WithSyncPerWrite(v bool) ChainFileOption     // default true
+
+// A trail that appends a keyed event at most once.
+type OnceEmitter interface {
+	EmitOnce(ctx context.Context, ev AuditEvent, attr string) (appended bool, err error)
+}
+
 func NewRingBuffer(capacity int) *RingBuffer
 func NewSlogSink() *SlogSink
 func NewNoopLogger() *NoopLogger
@@ -179,6 +190,10 @@ tenant registry (`seal.WithAuditTrail`) and the database barrier manager
 (`database.WithBarrierAuditTrail`). There is one trail and one emitter per
 event.
 
+**A trail has one writer.** `NewFileLogger` and `NewFileLoggerIn` lock
+`<file>.lock` beside the active file and refuse a trail another logger holds
+with `ErrTrailInUse`.
+
 ## The Emit error contract
 
 **`Emit` returns `nil` if and only if the event reached that sink's durability
@@ -225,13 +240,27 @@ condition for advancing the chain is `n == len(line)` — a short write leaves a
 torn line, which is not a record, and both `initPrevDigest` and
 `verifyChainSegment` skip a line that will not unmarshal.
 
-Truncating back to the pre-write offset is rejected: a
+Truncating back to the pre-write offset inside the failing `Emit` is rejected: a
 second I/O on a disk that just failed one, destroying a record that genuinely
 landed, with a crash before it runs leaving exactly the inconsistency it was
 meant to prevent. Advancing needs no crash handling, because `initPrevDigest`
 re-derives by folding over **the records it can read back** rather than
 trusting the last record's stored `PrevHash` — consistent whether the unsynced
 record survived or not.
+
+**A failed fsync poisons the descriptor.** Before the next append, the logger
+closes the file, reopens it, truncates it to the last synced offset, rewrites
+the bytes appended since and fsyncs (`recoverPoisoned`). No record is dropped:
+the logger keeps the unsynced bytes in memory. It refuses to truncate a file
+that was replaced, is shorter than the synced offset, or holds more than it
+wrote. If any step fails the logger stays poisoned and the next write runs the
+recovery again.
+
+**`EmitOnce` appends a keyed event at most once.** It skips an event when the
+trail already holds one with the same tenant, resource, action and
+`Attributes[attr]`, and reports that match only once it is durable. Tenant
+deletion uses it for its `tenant_deleted` record. `ChainFileLogger`,
+`RingBuffer`, `ReplicatedLogger` and `OptInAuditLogger` implement it.
 
 ## The rotation boundary
 
@@ -433,11 +462,12 @@ qrdb_audit_rotation_failures_total                              # the file stopp
 The first two count authorization decisions. The third counts every **other**
 gating record that failed to write, labelled by the gate and by what the policy
 did — `so-auth`, `so-dual-factor`, `share-holder`, `trust-anchor`, `backup`,
-`cert-enrollment`, `tenant-status`, `tenant-onboarding`. The fourth counts
+`cert-enrollment`, `tenant-status`, `tenant-onboarding`, `volume-move`. The fourth counts
 **post-hoc** records that failed to write, labelled by the subsystem whose
 trail now has the gap — `user`, `role`, `so-auth`, `credentials`,
 `share-holder`, `invitation`, `user_authfactor`, `cert`, `cert-enrollment`,
-`trust-anchor`, `backup`, `barrier`. Those call sites log and continue (see *Callers other
+`trust-anchor`, `backup`, `barrier`, `registration`, `enrollpolicy`,
+`tenant-status`, `tenant-onboarding`, `volume-move`, `separation-of-duties`. Those call sites log and continue (see *Callers other
 than the middleware*), and a log line is not something anyone can alert on; the
 counter is.
 
@@ -514,15 +544,14 @@ the same `audit.FailurePolicy`, which is why the posture type lives in
 | `Action` | initialize, unseal, sign, create, delete, … |
 | `Outcome` | `success`, `failure:<reason>`, `denied:<reason>`, or `permitted` -- a gating record written before its effect, settled by a later `success` or `failure:<reason>` |
 | `Attributes` | JSON-serializable custom attributes |
-| `ClientIP` | from `X-Forwarded-For` or the remote address |
+| `ClientIP` | the remote address of the caller's connection, where the emitter records one |
 | `RequestID` | for tracing across logs |
 | `PrevHash` | hex SHA-256 chain digest standing before this entry, empty for the first — the tamper-detection chain |
 
 ## Invariants
 
 - **`Timestamp` zero means now.** An entry never carries a zero time.
-- **The trail is not in the key-value store.** There is no audit key space and
-  no audit state-machine record; durability is the append-only chain file, and
+- **The node-local trail is not in the key-value store.** Its durability is the append-only chain file, and
   recency is the in-memory ring.
 - **`ChainFileLogger` opens with `O_CREATE|O_APPEND|O_RDWR`, mode `0600`**,
   and a mutex serializes concurrent writes.
@@ -577,14 +606,26 @@ through `NewDecisionLogger`: `Subject` becomes `actor`, `Result` becomes
 
 | Action | Resource format | Emitted by |
 |---|---|---|
-| `create` / `update` / `delete` / `enable` / `disable` / `add_cert_binding` / `remove_cert_binding` / `activate_with_cert_binding` / `record_auth` / `create_claim_leaked` | `user:{id}` | user management (`pkg/user`) |
-| `create` / `update` / `delete` / `reconcile` / `create_claim_leaked` | `role:{id}` | role management (`pkg/role`) |
+| `create` / `update` / `delete` / `enable` / `disable` / `add_cert_binding` / `remove_cert_binding` / `activate_with_cert_binding` / `activate_pending` / `record_auth` / `create_claim_leaked` / `create_rollback_incomplete` | `user:{id}` | user management (`pkg/user`) |
+| `create` / `update` / `delete` / `reconcile` / `repair_indexes` / `create_claim_leaked` | `role:{id}` | role management (`pkg/role`) |
 | `cert.issue` | `cert:{serial}` | every signature by a tenant's login CA (`CertEnrollmentService.SignCertificate`): CSR issuance for an existing account |
 | `cert.enroll` | `user:{id}` | a bring-your-own certificate bound to an existing account (`CertEnrollmentService.EnrollCertificate`) |
 | `cert.revoke` | `cert:{serial}` | every revocation (`DefaultCertProvider.RevokeCert`), deny-by-serial included |
 | `initialize` / `unseal` / `seal` / `quorum-complete` / `distribute` / `change_password` / `enable_encryption` / `import-sealed-blob` / `holder-record-conflict` | `barrier` | every barrier -- system, tenant, database -- through `seal.NewComplianceAuditLogger`; see [../barrier-seal/engineering.md](../barrier-seal/engineering.md#observability) |
 | `auth.authorize` | `{permission}` | the authorization middleware, every decision (`success` or `denied`) |
 | `holder-register` / `holder-claim` / `holder-quorum-submit` / `holder-rekey-start` / `holder-revoked` / `holder-unenrol` | `share-holder` | the share-holder engine (`pkg/ceremony`), every scope |
+| `auth.ceremony` | the method | the authorization middleware, for a ceremony call |
+| `set` / `rotate` / `verify` | `so-pin` | the security officer's PIN (`pkg/auth`) |
+| `user.invite` / `user.registered` | `user:{id}` | invitation and registration (`pkg/service`) |
+| `tenant.onboard` / `tenant.status_change` | `tenant` | tenant onboarding and status changes (`pkg/service`) |
+| `tenant_deleted` | `tenant:{id}` | tenant deletion (`pkg/tenant`) |
+| `tenant.enrollment.set` | `tenant_enrollment` | the tenant's enrollment policy (`pkg/enrollpolicy`) |
+| `trust_anchor.add` / `trust_anchor.remove` | `trust-anchor` | `pkg/trustanchor` |
+| `backup.create` / `backup.restore` | `backup:{id}` | a plaintext backup or restore (`pkg/service`) |
+| `volume_pool.move_start` / `volume_pool.move_encryption_drop` / `volume_pool.move_{transition}` | `volume_pool` | volume moves (`pkg/service`) |
+| `store` / `rotate` / `delete` / `soft_delete` / `undelete` and the other credential changes | `credential:{name}` | `pkg/credentials` |
+| `posture-change` | `auth/separation_of_duties` | a change of the separation-of-duties setting (`pkg/auth/wiring`) |
+| `disable-inspection-hardening` | `process` | `qrdbd`, as the trail's first record |
 
 The share-holder events carry the scope's owning tenant as `tenant_id` and
 these attributes only: `scope` (`system`, `recovery`, `tenant:<id>`,
@@ -708,7 +749,6 @@ func ConfineAuditFilter(ctx context.Context, f audit.Filter) (audit.Filter, erro
 clients convert through `sdk/go/transport/internal/auditconv`, as the embedded
 client does.
 
-
 ## Persistence
 
 The durable trail is `audit-events.ndjson` in the data directory: one JSON
@@ -743,10 +783,10 @@ map.
 | `pkg/vlog/errors.go` | `TableWriteError`, `TableReadError`, `CorruptTableError`, `InvalidTenantIDError`; the named-log errors (`InvalidLogNameError` … `ExpireNotAllowedError`) |
 | `pkg/vlog/request.go` | `HeadRequest`, `GetRequest`, `InclusionRequest`, `ConsistencyRequest` — the named-log `Lookup` query types — and `Read`, which answers them from storage |
 | `pkg/audit/chain.go` | `Chain` — the audit instance over `vlog.Chain`: `Append` (event validation, `PrevHash`, the digest fold), `Query`, `Verify` |
-| `pkg/audit/chain_errors.go` | `EncodeEventError`, `MissingTimestampError`, `InvalidCursorError`, `TenantMismatchError` |
+| `pkg/audit/chain_errors.go` | `EncodeEventError`, `MalformedEventError`, `MissingTimestampError`, `InvalidCursorError`, `TenantMismatchError` |
 | `pkg/protocol/audit.go` | `OpAuditAppend`, `AuditSubtypeAppend`/`AuditSubtypePrune`, `EncodeAuditAppend`, `EncodeAuditPrune`, `DecodeAuditCommand` |
-| `pkg/protocol/vlog.go` | `OpVerifiableLog`, `VerifiableLogSubtypeCreate`/`Append`/`Checkpoint`/`ExpireBodies`/`RotateKey`/`AuditAppend`/`DropDatabase`/`AppendSealed`/`CreateSealedKey`/`RotateSealedKey` (sub-types 1 to 10), their `EncodeVerifiableLog*` and `DecodeVerifiableLog*` codecs, `DecodeVerifiableLogCommand` |
-| `pkg/cluster/featuregate/featuregate.go` | `AuditAppend`, `VerifiableLog` and `VerifiableLogAudit` features |
+| `pkg/protocol/vlog.go` | `OpVerifiableLog`, `VerifiableLogSubtypeCreate`/`Append`/`Checkpoint`/`ExpireBodies`/`RotateKey`/`AuditAppend`/`DropDatabase`/`AppendSealed`/`CreateSealedKey`/`RotateSealedKey`/`AuditAppendOnce` (sub-types 1 to 11), their `EncodeVerifiableLog*` and `DecodeVerifiableLog*` codecs, `DecodeVerifiableLogCommand` |
+| `pkg/cluster/featuregate/featuregate.go` | `AuditAppend`, `VerifiableLog`, `VerifiableLogAudit` and `VerifiableLogAuditOnce` features |
 | `pkg/statemachine/vlog_apply.go` | `ApplyVerifiableLog` — the one `OpVerifiableLog` apply both families dispatch to, and its refusal-versus-halt rule (`isLogTableFault`) |
 | `pkg/engine/mvcc_engine.go` | `MVCCEngine.handleAuditAppend`, `handleVerifiableLog`, `WithMVCCLogs` (attaches the state machine's `vlog.Chain`; the audit `Chain` is `audit.ChainOn` over it), `resyncAuditChain`, the `audit.QueryRequest`/`audit.VerifyRequest` and `vlog.Request` `Lookup` cases |
 | `pkg/store/pebble.go` | `PebbleStateMachine.pebbleHandleAuditAppend`, `pebbleHandleVerifiableLog`, `pebbleAuditWriter`, `SetLogs`/`restoreAuditChain`, `resyncLogs` (rebuilds the registry from storage after a failed update), the same three `Lookup` cases |
@@ -763,7 +803,7 @@ map.
 | `pkg/quota/types.go` | `Entitlements.AllowReplicatedAudit` |
 | `pkg/tenant/service.go` | `TenantService.ReplicatedAuditEnabled` |
 | `pkg/service/audit_shard_resolver.go` | `AuditShardResolver`, `AuditIsolationLookup`, `SystemShardAuditResolver` |
-| `pkg/service/audit_replicated_logger.go` | `ReplicatedLogger` (`Emit`/`Query`/`VerifyTenantChain`), `routingTenant` |
+| `pkg/service/audit_replicated_logger.go` | `ReplicatedLogger` (`Emit`/`EmitOnce`/`Query`/`VerifyTenantChain`), `routingTenant` |
 | `pkg/service/audit_optin_logger.go` | `AuditEntitlementLookup`, `OptInAuditLogger`, `TenantChainVerifier` |
 | `pkg/service/audit_errors.go` | `AuditFeatureNotActiveError`, `DedicatedTenantAuditNotSupportedError`, `ReplicatedAuditNotEntitledError` |
 | `pkg/server/lifecycle/lifecycle.go`, `audit_replicated.go` | `Node.ReplicatedAudit`, `Infra.ReplicatedAuditPlatformEnabled`, the lazy `nodeAuditIsolationLookup`/`nodeAuditEntitlementLookup` adapters `BuildServices` binds before `Node.Tenant` exists |

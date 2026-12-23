@@ -1,6 +1,6 @@
 # Clustering — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Forming a cluster, watching it, changing its membership, and moving shards
@@ -23,22 +23,81 @@ pinned port set in
 [../cluster-verification/user.md](../cluster-verification/user.md#pinned-port-set).
 A test keeps that list exactly true.
 
+The two you use most: Raft runs over QUIC (UDP) on `--listen`, default
+`0.0.0.0:63001`. The REST admin API runs on `--admin-port`, default `63002`.
+
 ## Forming a cluster
 
+### Start a three-node cluster with static peers
+
+This is the shortest path. It uses static discovery on one host, with each node
+on its own ports. For real hosts, give each node its own address and keep the
+default ports.
+
+1. Create a CA and one certificate per node. Each certificate must be ECDSA
+   P-256, carry both `serverAuth` and `clientAuth` extended key usages, and
+   have a URI SAN `spiffe://qrdb.cluster/node/<raft-address>` (the trust domain
+   is `--cluster-trust-domain`, default `qrdb.cluster`). The openssl steps are
+   in [../bootstrap.md](../bootstrap.md).
+2. Print each node's identity:
+
+   ```bash
+   qrdbd node-identity --cert node2.pem    # prints spki:<hex>
+   ```
+
+3. Start each node with its own replica ID, ports and data directory, the
+   peer list, and the identities of the others (a node's own entry may be
+   left out). Node 1:
+
+   ```bash
+   qrdbd start --replica-id 1 --data-dir ./data/node1 \
+     --listen 127.0.0.1:63001 --raft-address 127.0.0.1:63001 \
+     --admin-port 63002 --grpc-port 63003 \
+     --discovery static \
+     --peers 1=127.0.0.1:63001,2=127.0.0.1:63011,3=127.0.0.1:63021 \
+     --member-identities "2=spki:<hex>,3=spki:<hex>" \
+     --tls-ca-file ca.pem --tls-cert-file node1.pem --tls-key-file node1-key.pem
+   ```
+
+   Node 2 uses `--replica-id 2`, `--listen`/`--raft-address 127.0.0.1:63011`,
+   `--admin-port 63012` and `--grpc-port 63013`. Node 3 uses `--replica-id 3`,
+   `63021`, `63022` and `63023`.
+4. When a leader is elected, initialize the cluster once, against any node:
+
+   ```bash
+   qrdb --transport rest --server https://127.0.0.1:63002 --ca-file ca.pem \
+     init --so-pin-file so.pin --user-pin-file user.pin \
+     --barrier-strategy none --admin-generate
+   ```
+
+5. Check it:
+
+   ```bash
+   curl --cacert ca.pem https://127.0.0.1:63002/v1/config/initialized
+   qrdb --transport rest --server https://127.0.0.1:63002 --ca-file ca.pem \
+     admin peers --shard-id 0
+   ```
+
+See [../bootstrap.md](../bootstrap.md) and
+[../deployment-multi-node-raft.md](../deployment-multi-node-raft.md) for the
+full walkthrough, including a single-node first run.
+
+### Discovery methods
+
 Nodes find each other with one of four discovery methods, configured on the
-daemon:
+daemon (`--discovery`, default `static`):
 
 | Method | How peers are found | Use it when |
 |---|---|---|
-| `static` | a fixed list in `raft.peers` (`id=address`) | you know the members up front |
+| `static` | a fixed list in `raft.peers` (`--peers id=address`) | you know the members up front |
 | `dns` | DNS SRV at `{service}.{proto}.{domain}` (default `_raft._udp`) | Kubernetes headless Services, or any DNS-driven fleet |
 | `multicast` | authenticated UDP announcements | a flat LAN with no DNS |
 | `token` | registration with a shared-token HTTP discovery service | etcd-style bootstrapping |
 
 **Multicast needs a secret you choose.** Announcements are HMAC-authenticated
-and `discovery.multicast_secret` has no default — without one the method does
-not run. That is
-deliberate: a shipped default secret is not authentication.
+and `discovery.multicast_secret` (`--multicast-secret`) has no default —
+without one the method does not run. That is deliberate: a shipped default
+secret is not authentication.
 
 Kubernetes needs no special method — point `dns` at a headless Service.
 
@@ -59,8 +118,9 @@ certificate, so it is collected from the certificates, not from the network:
    A node's own entry can be left out; it is derived from its certificate.
 
 A founding node must list every member of the initial cluster; a node started
-with `raft.join: true` must list at least one existing member. Renewing a
-certificate on the same key keeps the identity; a new key changes it.
+with `raft.join: true` (`--join`) must list at least one existing member.
+Renewing a certificate on the same key keeps the identity; a new key changes
+it.
 
 A single-node cluster has no network transport and needs no identities. It
 still records its own, from the certificate it holds, in the membership it
@@ -298,7 +358,7 @@ restriction of its own.
 ```bash
 qrdb admin health            # is this node alive?
 qrdb admin status            # detail
-qrdb admin peers             # who is in this shard?
+qrdb admin peers --shard-id 0   # who is in this shard?
 qrdb admin topology --output json
 ```
 
@@ -314,7 +374,7 @@ every node and compare:
 
 ```bash
 for node in node1 node2 node3; do
-  qrdb --server "https://$node.example.com:8443" admin state-hash --shard 1 --output json
+  qrdb --server "https://$node.example.com:63002" admin state-hash --shard 1 --output json
 done
 ```
 
@@ -334,7 +394,7 @@ replica. Ask each node, on a shard that is not taking writes:
 
 ```bash
 for host in node1.example.com node2.example.com node3.example.com; do
-  qrdb --server "https://$host:8080" admin replica-states --shard-id 1
+  qrdb --server "https://$host:63002" admin replica-states --shard-id 1
 done
 ```
 
@@ -430,14 +490,15 @@ too much.
 Generate a plan, read it, then run it:
 
 ```bash
-qrdb rebalance plan --dry-run --max-moves 10 --output json > plan.json
+qrdb rebalance plan --shard 1 --max-moves 10 --output json > plan.json
 # read plan.json — each move names the shard, the source, the target and the bytes
 qrdb rebalance execute < plan.json
 ```
 
-`--target-balance 0` asks for perfectly balanced; a few percent is usually a
-better goal than churning the cluster for the last point. `--max-moves` bounds
-the disruption.
+`plan` only plans; it never moves data. `--max-moves` bounds the disruption.
+`plan` accepts `--dry-run` and `--target-balance`, but the planner does not
+read them yet, so they change nothing. See [cli.md](cli.md) for the full flag
+list.
 
 The result reports moves completed, moves failed, and the imbalance you actually
 ended up with. Each failed move is listed with the phase it failed in and why,

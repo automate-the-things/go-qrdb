@@ -40,6 +40,28 @@ QRDB is the cluster engine and database system of a layered stack
 - **go-xkms** and **go-quicbaas** -- the layers above, which program against
   go-qrdb's `sdk/go` and service interfaces
 
+## Running a node
+
+Start a single-node Raft daemon from the repository root:
+
+```bash
+qrdbd start --config configs/qrdb.yaml
+qrdbd status
+```
+
+The daemon listens on these ports by default:
+
+| Flag | Default | Serves |
+|---|---|---|
+| `--listen` | `0.0.0.0:63001` | Raft bind address (peer traffic, not REST) |
+| `--admin-port` | `63002` | REST and admin HTTP |
+| gRPC port | `63003` | gRPC |
+| QUIC port | `63004` | QUIC |
+| MCP port | `63005` | MCP |
+| Noise bootstrap port | `63006` | Noise bootstrap |
+
+See [Operations](clustering/cli.md) for the full flag list.
+
 ## The stack
 
 go-qrdb is Layer 2, the one database and cluster engine of every deployment. The whole stack is drawn in go-trusted-platform's [Stack Architecture](https://github.com/automate-the-things/go-trusted-platform/blob/main/docs/unified-architecture.md).
@@ -103,7 +125,8 @@ go-quicbaas embeds go-qrdb only: the go-xkms implementations it composes into go
                               |
                   +-------------------------+
                   | Storage Backends         |
-                  | (memory, file, pebble)   |
+                  | (memory, file, pebble,   |
+                  |  objstore)               |
                   +-------------------------+
                               |
 +---------------------------------------------------------------+
@@ -166,7 +189,7 @@ github.com/jeremyhahn/go-qrdb/
     cluster/                   Cluster bootstrap orchestration + opt-in dynamic membership manager
     mvcc/                      MVCC engine (revision tracking, key encoding, compaction)
     watch/                     Real-time change notifications (event fan-out, prefix matching)
-    consistency/               Consistency level routing (strong, linearizable, eventual)
+    consistency/               Consistency level routing (strong, linearizable, lease_read, follower_read, eventual)
     lease/                     Distributed lease management (TTL, expiry, keep-alive)
     index/                     Secondary indexing (unique, sparse, PebbleDB + memory backends)
     timeseries/                Time-series storage (composite keys, aggregation, retention)
@@ -226,13 +249,14 @@ github.com/jeremyhahn/go-qrdb/
         service.go               gRPC service implementation
         errors.go                gRPC-specific error types
         proto/qrdbv1/            Protobuf definitions and generated code
+      grpcweb/                 gRPC-Web API
+      quic/                    QUIC API
       unix/                    gRPC over Unix domain socket
       mcp/                     MCP (Model Context Protocol) AI/LLM tool server
       etcd/                    etcd v3 gRPC compatibility (per-database endpoint)
     server/                    Multi-protocol server orchestrator
       server.go                  Coordinates REST + gRPC + Raft startup/shutdown
-  cmd/qrdb/                    Client CLI + Desktop GUI (Wails v2 + Svelte 5)
-    frontend/                  Svelte 5 frontend (Vite + TailwindCSS + DaisyUI)
+  cmd/qrdb/                    Client CLI and desktop bindings (Wails v2); the GUI frontend lives in qrdb-console
   sdk/
     go/                        Go SDK; transports: embedded, gRPC, MCP, QUIC, REST, Unix
     typescript/                TypeScript SDK (@qrdb/sdk, WailsClient + RestClient)
@@ -241,7 +265,7 @@ github.com/jeremyhahn/go-qrdb/
   test/
     integration/               Integration tests
     performance/               Benchmark tests and performance results
-  build/                       Build artifacts, Docker files
+  Dockerfile, Makefile         Container image and build targets
 ```
 
 ## 4. Data Flow
@@ -272,7 +296,7 @@ Engine (KVEngine or MVCCEngine)
   |-- kv.DecodeCommand(cmd)  ->  {Op: OpPut, Key, Value}
   |-- storage.Put(key, value)
   v
-Storage Backend (memory, file, or pebble)
+Storage Backend (memory, file, pebble, or objstore)
   |-- persist data
   v
 State Machine
@@ -377,9 +401,9 @@ the bottom up (`go list -f '{{.Imports}}'`):
 
 | Package | Imports from go-qrdb `pkg/` |
 |---|---|
-| `storage`, `consistency` | nothing |
+| `storage`, `consistency` | no other go-qrdb package (`storage` uses its own `internal/boundediter` and backend subpackages) |
 | `lease` | `clock`, `storage` |
-| `protocol` | `audit`, `lease`, `vlog` |
+| `protocol` | `audit`, `kv`, `lease`, `vlog` |
 | `watch` | `kv`, `logger`, `messaging` |
 | `mvcc` | `service`, `storage`, `tenantid` |
 | `index` | `errors`, `logger`, `storage`, `util/metrics` |
@@ -509,9 +533,9 @@ encryption via `node.WithTenantIsolation()` and `(*Node).EnableEncryption`.
 - **Extended wire protocol defined in go-qrdb, not go-quicraft.** The base
   KV protocol (op codes 1-4: `OpPut`, `OpGet`, `OpDelete`, `OpPutIfAbsent`)
   lives in go-quicraft's `pkg/sm/kv` package. QRDB extends it with
-  higher-numbered op codes (10-82) for MVCC, transactions, batches, leases,
-  indexes, time-series, guarded writes, vectors, audit, range deletes and the
-  verifiable log. This keeps the consensus library generic while
+  higher-numbered op codes (10-83) for MVCC, transactions, batches, leases,
+  indexes, time-series, guarded writes, vectors, audit, range deletes, prefix
+  moves and the verifiable log. This keeps the consensus library generic while
   allowing QRDB to define its own domain-specific wire format.
 
   Source: `pkg/protocol/protocol.go` -- op code constants and encoders

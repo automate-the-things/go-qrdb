@@ -65,8 +65,10 @@ compare reads the field of the same name (`version`, `create_revision`,
 `mod_revision` or `value`).
 `result`: `equal` · `greater` · `less` · `not_equal`.
 op `type`: `put` · `delete` · `get` · `range`. A `get` reads `key`; a `range`
-reads `[key, range_end)`. A `get` that carries a `range_end` is refused whole
-as an invalid argument (`TransactionGetRangeEndError`) and nothing is read. A read in a transaction branch is answered inside
+reads `[key, range_end)`. In a transaction branch, a `get` or `range` whose
+`range_end` does not sort after its `key` is refused whole as an invalid
+argument (`TransactionGetRangeEndError`) and nothing is read; in a batch, a
+`get` that carries any `range_end` is refused the same way. A read in a transaction branch is answered inside
 the transaction, after the compares and the writes staged before it in the
 same branch, and needs an MVCC state machine (`raft.sm_type: mvcc`) and the
 cluster feature `transaction-reads`; on any other state machine the
@@ -94,9 +96,9 @@ Response — `TransactionResponse`:
   "succeeded": true,
   "revision": 4711,
   "responses": [
-    { "kvs": [], "count": 0, "succeeded": true },
-    { "kvs": [ { "key": "k1", "value": "v1", "create_revision": 4702,
-                 "mod_revision": 4711, "version": 3, "lease": 0 } ],
+    { "succeeded": true },
+    { "kvs": [ { "key": "azE=", "value": "djE=", "create_revision": 4702,
+                 "mod_revision": 4711, "version": 3, "lease_id": 0 } ],
       "count": 1, "succeeded": true }
   ]
 }
@@ -104,7 +106,10 @@ Response — `TransactionResponse`:
 
 `responses` holds one entry per op of the branch that ran, in order. A write's
 entry carries no `kvs`; a read's carries the keys it found, with their MVCC
-metadata, and `count`. An absent key answers `count: 0`.
+metadata, and `count`. An absent key answers `count: 0`, which REST leaves
+out of the entry along with an empty `kvs`. REST encodes each returned `key`
+and `value` as base64 (RFC 4648), so the example's `azE=` and `djE=` are
+`k1` and `v1`.
 
 `POST /batch` — `{"ops": [Op, ...]}`, response
 `{"revision": 4712, "responses": [OpResponse, ...]}`. `revision` is the single

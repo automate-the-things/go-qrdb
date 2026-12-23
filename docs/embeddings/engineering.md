@@ -1,6 +1,6 @@
 # Embedding Service — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -43,7 +43,9 @@ type UsageInfo struct {
 	TotalTokens  int `json:"total_tokens"`
 }
 
-type ListEmbeddingModelsResponse struct{ Models []EmbeddingModelInfo }
+type ListEmbeddingModelsResponse struct {
+	Models []EmbeddingModelInfo `json:"models"`
+}
 type EmbeddingModelInfo struct {
 	Name       string `json:"name"`
 	Dimensions int    `json:"dimensions,omitempty"`
@@ -64,7 +66,15 @@ type EmbeddingServicer interface {
 }
 ```
 
-Wired into every protocol server with `server.WithEmbedding()`.
+`NewEmbeddingService` builds it, with the options `WithDefaultProvider` and
+`WithEmbeddingCache`. It is wired into every protocol server with
+`server.WithEmbedding()`. The daemon builds it only with the `qrdb_vector` tag
+and at least one configured provider.
+
+`pkg/embedding` also holds a `Manager` and clients for Voyage, Ollama and LM
+Studio, which `sdk/go` re-exports. They are a library for Go programs: the
+daemon does not use them, and builds every configured provider with
+`embedding.NewOpenAIProvider`.
 
 ## Invariants
 
@@ -74,15 +84,16 @@ Wired into every protocol server with `server.WithEmbedding()`.
 - **Empty `Provider` means the configured `default_provider`; empty `Model`
   means that provider's configured model.** The response always names the model
   actually used, so a caller can record it alongside the vector.
-- **Cache keys are the `(model, text)` pair.** The same text embedded under two
-  models yields two entries; one is never served for the other. The lookup
-  uses the request's `Model` and the store uses the model the provider
-  reports, so a request with an empty `Model` never hits the cache: a cache
-  hit needs `Model` set explicitly.
-- **`Cached` is reported on the response** so a caller can tell a cache hit from
-  a provider call.
-- **The cache has no TTL** and is cleared on service shutdown. It retains
-  embeddings for the service lifetime.
+- **The cache key is the caller's tenant, the provider registration, the
+  effective model and the text.** The effective model is the request's `Model`,
+  else the provider's default, for both the lookup and the store. An empty
+  `Model` and one that names the default share an entry. A provider registered
+  again under the same name starts with no entries.
+- **A cache hit is all or nothing.** `Cached` is true only when every text is
+  cached; one miss sends every text to the provider. A hit carries no `Usage`.
+  `BatchEmbed` uses the cache for each sub-batch but does not report it.
+- **The cache has no TTL.** An entry stays until newer entries push it out or
+  the process ends.
 - **`BatchEmbed`'s default batch size is 256** when `BatchSize` is unset — safe
   for most providers.
 - **A provider is named, not chosen.** There is no failover: a failing provider
@@ -90,12 +101,9 @@ Wired into every protocol server with `server.WithEmbedding()`.
   incomparable with everything already stored.
 - **`RegisterProvider` refuses a name that is already registered** rather than
   replacing it.
-- **A provider name is not an allowlist.** `embedding.NewManager` accepts any
-  `Provider` name — one of the built-ins or one an embedder registers itself
-  through `RegisterProvider` — so an out-of-tree provider can be the configured
-  default. A name with no provider registered under it is reported at first
-  use as `*ProviderNotFoundError` naming it, which is also what a typo in a
-  built-in's name gets.
+- **A provider name is only a label.** It does not select a client type. A
+  `default_provider` with no matching entry does not fail startup: the first
+  request that uses it gets `*EmbeddingProviderNotFoundError`.
 
 ## Configuration
 
@@ -104,7 +112,7 @@ Section `embedding`:
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `default_provider` | string | `""` | provider used when a request names none; when empty, such a request fails with `*EmbeddingProviderNotFoundError` |
-| `cache_capacity` | int | `0` | max embeddings in the LRU cache; **0 disables caching** |
+| `cache_capacity` | int | `0` | max embeddings in the LRU cache; **0 or less disables caching** |
 | `providers` | list | `[]` | configured provider endpoints |
 
 Each entry of `providers`:
@@ -112,11 +120,11 @@ Each entry of `providers`:
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `name` | string | `"default"` | unique provider identifier; a duplicate fails startup |
-| `base_url` | string | `https://api.openai.com/v1` | OpenAI-compatible base URL |
+| `base_url` | string | `https://api.openai.com/v1` | OpenAI-compatible base URL, with or without the final `/v1`; do not end it with `/v1/` |
 | `api_key` | string | `""` | bearer token; empty for unauthenticated endpoints |
 | `model` | string | `text-embedding-3-small` | default embedding model name |
 | `timeout` | string | `"30s"` | per-request timeout, Go duration format, truncated to whole seconds. A value that does not parse is ignored and the 30 s default applies; a value below one second truncates to 0, which the provider replaces with its own default (30 s for OpenAI) |
-| `max_retries` | int | `3` | retries for transient failures (5xx, network) |
+| `max_retries` | int | `3` | retries after the first attempt, for network errors, 5xx and 429, with a backoff from 500 ms up to 10 s. 0 or less means the default, so retries cannot be turned off |
 
 ```yaml
 embedding:
@@ -161,7 +169,10 @@ Source: the types are in `pkg/service/embedding_errors.go` and
 
 | Condition | Behavior |
 |---|---|
-| Provider unreachable after `max_retries` | request fails; no partial embeddings returned |
+| Provider unreachable, 5xx or 429 on every attempt | `*embedding.RetryExhaustedError`; no partial embeddings returned |
+| Any other 4xx from the provider | `*embedding.HTTPError` at once, no retry |
+| Provider returns no vectors | `*embedding.EmptyResponseError` |
+| Cache or provider cannot be built at startup | `*EmbeddingCacheError` or `*EmbeddingProviderError` (`pkg/server/lifecycle`); the daemon does not start |
 | Missing `embedding:embed` / `embedding:list_models` | permission denied |
 | No providers configured | the capability is unavailable rather than silently degraded |
 
@@ -180,8 +191,10 @@ it produces are persisted only if a caller stores them — see
   server, not a live model — the tests must not need a GPU or a network.
 - **Error tests** per function, happy path plus error path.
 - **Integration**: `TestEmbedding_CLI_PerProtocol`
-  (`make integration-test-embeddings`) runs every CLI verb on every transport,
-  on the not-configured refusal path only. `test/integration/api/embedding_rag_test.go`
+  (`make integration-test-embeddings`) runs every CLI verb on every transport on
+  the not-configured refusal path.
+  `TestEmbedding_CLI_BatchEmbedSplitsOversize_PerProtocol`, in the same target,
+  runs `batch-embed` on every transport against a configured fake provider. `test/integration/api/embedding_rag_test.go`
   (Docker, a real Ollama sidecar) drives a configured provider end to end.
 
 ## Observability

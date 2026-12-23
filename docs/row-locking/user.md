@@ -1,6 +1,6 @@
 # Row Locking — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 QRDB's SQL transactions are optimistic by default: two transactions that write
@@ -117,7 +117,7 @@ one transaction locking a large table is enough — the search is not attempted
 and the request that would have waited is made the victim instead, as InnoDB
 does with a graph too large to search. From that point **every request that has
 to wait fails with 1213**, until enough locks are released. The error text says
-the lock table was too large to search, and the metric
+the lock table holds more than 10000 records, and the metric
 `qrdb_sql_row_lock_requests_total{outcome="unsearched"}` counts these victims
 apart from real deadlocks. Keep locking reads narrow (index the predicate) and
 transactions short.
