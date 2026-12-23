@@ -37,6 +37,48 @@ If you got a result, you hold the lock. Note `fencing_token`. When you are done:
 qrdb lock release jobs/nightly-report --token 4711
 ```
 
+With no `--transport` or `--server`, the CLI talks to the default Unix socket
+(`/var/run/qrdbd/qrdbd.sock`) when it exists, so the commands above work on the
+server host.
+
+### First run from another machine
+
+Point the CLI at the server with `--server`. A bare `host:port` selects gRPC
+(the gRPC port is `63003`); an `https://` URL selects REST (the admin port is
+`63002`). Add your client certificate flags:
+
+```bash
+qrdb lock trylock jobs/nightly-report --ttl 300 --output json \
+  --server db.example.com:63003 \
+  --ca-file ca.pem --cert-file client.pem --key-file client-key.pem
+```
+
+The same call over REST with `curl`:
+
+```bash
+curl --cacert ca.pem --cert client.pem --key client-key.pem \
+  -X POST https://db.example.com:63002/lock/trylock \
+  -H 'Content-Type: application/json' \
+  -d '{"key":"jobs/nightly-report","holder_id":"worker-7","ttl":300}'
+```
+
+`ttl` is in seconds. The answer carries `fencing_token`, `lease_id`,
+`holder_id`, `acquire_count` and `acquired_at`. Release with the token you were
+given:
+
+```bash
+curl --cacert ca.pem --cert client.pem --key client-key.pem \
+  -X POST https://db.example.com:63002/lock/release \
+  -H 'Content-Type: application/json' \
+  -d '{"key":"jobs/nightly-report","fencing_token":4711}'
+```
+
+A successful release answers `{"status":"released"}`. To read a lock, use
+`GET /lock/status?key=jobs/nightly-report` or `GET /lock/list?prefix=jobs/`.
+REST requests name the database with the `X-QRDB-Database` header; without it
+the request uses the `system` database, so send the header when your lock lives
+in another database. The full route list is in [api.md](api.md).
+
 ## Common tasks
 
 **Take the lock or give up immediately.** This is the right shape for a
