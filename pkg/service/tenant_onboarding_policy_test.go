@@ -223,11 +223,11 @@ func TestOnboardTenant_FailedHomeReleasesThePolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claim, _, err := p.policies.CheckCreatePolicy(ctx, "acme", req.PlacementPolicy, admin)
+	created, err := p.policies.CheckCreate(ctx, "acme", req.PlacementPolicy, admin)
 	if err != nil {
-		t.Fatalf("CheckCreatePolicy: %v", err)
+		t.Fatalf("CheckCreate: %v", err)
 	}
-	if err := claim(ctx); err != nil {
+	if err := p.policies.Claim(ctx, created); err != nil {
 		t.Fatalf("claim after an undone create: %v", err)
 	}
 }
