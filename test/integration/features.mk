@@ -111,6 +111,9 @@ INTTEST_embeddings          := embedding_cli_test.go
 INTTEST_etcd_compatibility  := etcd_test.go replica_etcd_source_test.go
 INTTEST_etcd_range_delete   := etcd_range_delete_test.go
 INTTEST_firstboot           := init_cli_test.go
+# firstboot-seed: Go API only, no CLI verb, configuration key or network surface (docs/firstboot-seed/
+# api.md); sdk/go/node/firstboot_seed_test.go drives Node.ApplyFirstBootSeed on standalone and raft nodes.
+INTTEST_firstboot_seed      :=
 # full-text-search: no CLI surface; its assertions are pkg/fts unit tests (see the note above).
 INTTEST_full_text_search    :=
 INTTEST_guarded_swap        := feature_gate_cluster_test.go
