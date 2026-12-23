@@ -27,9 +27,11 @@
 
 Step 4 carries no failure branch. A transaction branch can carry reads only
 when the `transaction-reads` feature is active on an MVCC state machine, and the
-helper does not require either, so it reads back through `GetRevision` instead;
-see [architecture.md](architecture.md). Steps 1 and 5 deliberately share one
-code path (`swapRead`), so the initial read and the read-back resolve absence
+helper must work on a cluster that has not activated the feature, so it reads
+back through `GetRevision` instead; see [architecture.md](architecture.md).
+`opts` go to the transaction in step 4, not to the reads. Steps 1 and 5
+deliberately share one code path (`swapRead`), so the initial read and the
+read-back resolve absence
 identically — otherwise the progress precondition below would be comparing two
 different things.
 
@@ -46,7 +48,10 @@ whoever is debugging it to look for competing writers that do not exist.
 
 ## Configuration
 
-None. The helper reads no configuration file, flag or environment variable.
+The helper reads no configuration file, flag or environment variable. The
+server it talks to must run `raft.sm_type: mvcc` (default `pebble`) or be a
+standalone node; see [architecture.md](architecture.md).
+
 The one tunable is per call: `GuardedSwapRequest.MaxAttempts`, defaulting to
 the `DefaultSwapAttempts` constant (8).
 

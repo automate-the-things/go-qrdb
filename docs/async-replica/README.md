@@ -3,7 +3,7 @@
 > **Status: IN PROGRESS: Go library only, no server offers it.** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-[SPEC](../SPEC.md) row `async-replica` (#2234). Package `pkg/replica` keeps an
+[SPEC](../SPEC.md) row `async-replica`. Package `pkg/replica` keeps an
 asynchronous replica of a database by continuous change shipping, reports its
 lag against a configured bound, and promotes it under a fencing epoch.
 
