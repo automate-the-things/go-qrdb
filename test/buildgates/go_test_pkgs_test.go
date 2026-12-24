@@ -85,11 +85,11 @@ func scopeEnv(extra ...string) []string {
 }
 
 // runMake runs cmd, a make invocation built by the caller, in the repository root with
-// scopeEnv(extra...), and returns its combined output and error.
+// scopeEnv(extra...) and the shared go list answers, and returns its combined output and error.
 func runMake(t *testing.T, cmd *exec.Cmd, extra ...string) (string, error) {
 	t.Helper()
 	cmd.Dir = repoRoot(t)
-	cmd.Env = scopeEnv(extra...)
+	cmd.Env = sharedGoEnv(scopeEnv(extra...))
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -110,7 +110,7 @@ func mustMake(t *testing.T, cmd *exec.Cmd, extra ...string) string {
 func makeStdout(t *testing.T, cmd *exec.Cmd, extra ...string) string {
 	t.Helper()
 	cmd.Dir = repoRoot(t)
-	cmd.Env = scopeEnv(extra...)
+	cmd.Env = sharedGoEnv(scopeEnv(extra...))
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -248,10 +248,12 @@ func makefileAssignmentIn(makefile, name string) string {
 // and lint targets run the package lists they always ran; set, they run only the named packages,
 // a leg that names none runs nothing and succeeds, and coverage floors apply to what ran.
 func TestMakefileGoTestPkgs(t *testing.T) {
+	t.Parallel()
 	scoped := "GO_TEST_PKGS=" + goTestPkgsScope
 	want := strings.Fields(goTestPkgsScope)
 
 	t.Run("test", func(t *testing.T) {
+		t.Parallel()
 		// test's go test runs without the selection in its environment (testGoEnv), so the make
 		// runs of the packages it tests read the Makefile's defaults.
 		const run = testGoEnv + " go test -race"
@@ -271,6 +273,7 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 	// A scoped make test hands its selection to its own go test as -tags and packages, and to no
 	// make run of the packages it tests; test-clusterproof, another recipe, keeps it.
 	t.Run("test keeps its selection from the tested packages' make runs", func(t *testing.T) {
+		t.Parallel()
 		const tags = "go_test_pkgs_probe"
 		for _, tc := range []struct {
 			name  string
@@ -314,6 +317,7 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 	})
 
 	t.Run("test-sdk", func(t *testing.T) {
+		t.Parallel()
 		const run = "cd sdk/go && go test -race"
 		if got := recipePkgs(t, mustMake(t, exec.Command("make", "-n", "test-sdk")), run); !slices.Equal(got, []string{"./..."}) {
 			t.Errorf("unset: make test-sdk runs %q, want ./...", got)
@@ -328,6 +332,7 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 	})
 
 	t.Run("lint", func(t *testing.T) {
+		t.Parallel()
 		const run = "golangci-lint run"
 		if got := recipePkgs(t, mustMake(t, exec.Command("make", "-n", "lint")), run); !slices.Equal(got, []string{"./..."}) {
 			t.Errorf("unset: make lint lints %q, want ./...", got)
@@ -338,6 +343,7 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 	})
 
 	t.Run("unit legs", func(t *testing.T) {
+		t.Parallel()
 		legs := strings.Fields(makeStdout(t, exec.Command("make", "-s", "print-coverage-legs")))
 		if len(legs) == 0 {
 			t.Fatal("make print-coverage-legs printed no leg")
@@ -377,6 +383,7 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 	// command, in merge-queue run 48685662269) is never a package of a leg's list, and a go
 	// error fails the list rather than shortening it.
 	t.Run("leg list holds go stderr out", func(t *testing.T) {
+		t.Parallel()
 		const noise = "go: writing /gomodcache/cache/download/github.com/jeremyhahn/go-qrdb/@v/v0.0.0.info700030608.tmp: injected"
 		warn := "GO=" + goWrapper(t, noise, 0)
 		for _, tc := range []struct {
@@ -401,6 +408,7 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 	})
 
 	t.Run("leg with none of the packages", func(t *testing.T) {
+		t.Parallel()
 		cover, dir := freshCoverDir(t)
 		out := mustMake(t, exec.Command("make", "coverage-leg", "COVER_DIR="+cover), "COVER_LEG=tenant", scoped)
 		if !strings.Contains(out, "leg tenant runs none of GO_TEST_PKGS") {
@@ -414,6 +422,7 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 	// A GO_TEST_PKGS entry for a directory the change deleted selects nothing: the leg runs the
 	// packages that exist, and a leg left with none writes its mode-only profile and succeeds.
 	t.Run("deleted package directory", func(t *testing.T) {
+		t.Parallel()
 		const gone = "./pkg/go-test-pkgs-deleted-dir"
 		got := strings.Fields(makeStdout(t, exec.Command("make", "-s", "--no-print-directory", "print-coverage-leg-packages"), "COVER_LEG=service", "GO_TEST_PKGS="+gone+" ./pkg/engine"))
 		if !slices.Equal(got, []string{"github.com/jeremyhahn/go-qrdb/pkg/engine"}) {
@@ -430,6 +439,7 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 	})
 
 	t.Run("coverage-merge", func(t *testing.T) {
+		t.Parallel()
 		const ratchet = "go run ./test/tools/coverratchet"
 		dry := mustMake(t, exec.Command("make", "-n", "coverage-merge"))
 		if !strings.Contains(dry, ratchet+" -profile coverage/total.out -baseline test/coverage-baseline.txt ") || strings.Contains(dry, "-discovery-floor") {
@@ -535,6 +545,7 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 	})
 
 	t.Run("coverage-baseline refuses a scoped run", func(t *testing.T) {
+		t.Parallel()
 		// COVER_LEGS= keeps a broken refusal from running every leg.
 		out, err := runMake(t, exec.Command("make", "coverage-baseline", "COVER_LEGS="), scoped)
 		if err == nil || !strings.Contains(out, "unset GO_TEST_PKGS") {
