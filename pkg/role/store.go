@@ -166,7 +166,8 @@ func (s *kvRoleStore) countCustomRoles(ctx context.Context, tenantID string) (in
 }
 
 // deleteMeteredPrimary removes a role's record and frees its slot. Of two
-// deletes of one role only the one that removed the record frees it.
+// deletes of one role only the one that removed the record frees it; one whose
+// conditional delete failed counts as that one when the record is gone.
 func (s *kvRoleStore) deleteMeteredPrimary(ctx context.Context, tenantID, id string) error {
 	atomicStore, ok := s.store.(kvstore.AtomicKVStore)
 	if !ok {
@@ -179,7 +180,19 @@ func (s *kvRoleStore) deleteMeteredPrimary(ctx context.Context, tenantID, id str
 		}
 		removed, err := atomicStore.CompareAndDelete(ctx, primaryKey(id), data)
 		if err != nil {
-			return err
+			// The delete may have landed with only its answer lost. A retry
+			// would find no role and never free the slot, so read the record
+			// back, under a context that outlives the caller's.
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+			actual, rerr := s.store.Get(rctx, primaryKey(id))
+			cancel()
+			if rerr != nil {
+				return errors.Join(err, rerr)
+			}
+			if actual != nil {
+				return err
+			}
+			removed = true
 		}
 		if removed {
 			s.quota.Release(ctx, tenantID, quota.ResourceRoles)
