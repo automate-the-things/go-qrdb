@@ -228,15 +228,15 @@ func (e *MoveNotImplementedError) Error() string {
 
 // MoveConflictError is returned when a tenant move is refused: by
 // Catalog.AdmitMove (a move already runs, the destination is the current
-// pool, or the destination is not ready on a replica node per decision Q3),
-// by the move-journal step transitions (no step to grant, or the node does
-// not hold the step), by Catalog.CutOverMove (the move is not copied, a
-// node is pending or holds a step, or the assignment no longer names
-// FromPool), by the retire and abort steps, by Catalog.CancelMove after cut
-// over, by RecordTenantPoolMoved for a tenant naming neither pool, or by
-// Release, AdjustReservation or a second admit while a move runs (decision
-// Q10). NodeID is set only for a per-node refusal. It classifies as
-// FailedPrecondition (errclass); no transport carries it yet.
+// pool, or the destination is not ready on a replica node), by the
+// move-journal step transitions (no step to grant, or the node does not
+// hold the step), by Catalog.CutOverMove (the move is not copied, a node is
+// pending or holds a step, or the assignment no longer names FromPool), by
+// the retire and abort steps, by Catalog.CancelMove after cut over, by
+// RecordTenantPoolMoved for a tenant naming neither pool, or by Release,
+// AdjustReservation or a second admit while a move runs. NodeID is set only
+// for a per-node refusal. It classifies as FailedPrecondition (errclass);
+// no transport carries it yet.
 type MoveConflictError struct {
 	TenantID string
 	NodeID   string
@@ -255,9 +255,8 @@ func (e *MoveConflictError) Error() string {
 // MoveToUnencryptedPoolError is returned by Catalog.AdmitMove for a move from
 // a pool whose provider opens Lockable volumes to one whose provider does
 // not, when the request does not carry the operator's explicit, audited
-// allow_unencrypted_destination flag (decision Q9, ruling 1234). The
-// message names the flag as the remedy. It classifies as
-// FailedPrecondition (errclass).
+// allow_unencrypted_destination flag. The message names the flag as the
+// remedy. It classifies as FailedPrecondition (errclass).
 type MoveToUnencryptedPoolError struct {
 	TenantID string
 	FromPool string
@@ -275,9 +274,9 @@ func (e *MoveToUnencryptedPoolError) Error() string {
 
 // MoveEncryptionDropUnauditedError is returned by Catalog.MoveTenant for a
 // move under allow_unencrypted_destination that drops the tenant's at-rest
-// encryption while no MoveStartAuditor is wired: a drop is always audited
-// (decision Q9, ruling 1234), so an unaudited one never happens. It
-// classifies as FailedPrecondition (errclass).
+// encryption while no MoveStartAuditor is wired: a drop is always audited,
+// so an unaudited one never happens. It classifies as FailedPrecondition
+// (errclass).
 type MoveEncryptionDropUnauditedError struct {
 	TenantID string
 	FromPool string
