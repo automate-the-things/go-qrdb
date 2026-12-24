@@ -175,3 +175,90 @@ func TestStateMachineCommit_RefusedWhileSealing(t *testing.T) {
 		t.Fatalf("Update while sealing = %v; want a *SealedError", err)
 	}
 }
+
+// A full-state scan admitted before the seal's gate closes holds the drain
+// and finishes its read in it: the scan reads the published view's
+// snapshot through its own admission, not through the public store, which
+// the closed gate refuses. A scan started after the close is refused.
+func TestMVCCStateMachine_ScanHeldAcrossGateCloseFinishes(t *testing.T) {
+	var gate quiesce.Gate
+	fs := &heldWALFS{FS: vfs.NewMem(), gate: &gate, entered: make(chan struct{}), release: make(chan struct{})}
+	s := NewMVCCStateMachine(&pebble.Options{FS: fs})
+	if _, err := s.Open(context.Background(), "sm", nil); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = s.Close(context.Background()) }()
+	defer gate.Reopen()
+	cmd, err := protocol.EncodeMVCCPut([]byte("k"), []byte("v"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(context.Background(), []sm.Entry{{Index: 1, Cmd: cmd}}, make([]sm.Result, 1)); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	want, err := s.GetHash()
+	if err != nil {
+		t.Fatalf("GetHash before the close: %v", err)
+	}
+
+	held := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var once atomic.Bool
+	resume := func() {
+		if once.CompareAndSwap(false, true) {
+			close(release)
+		}
+	}
+	defer resume()
+	s.scanHeld = func(*readView) {
+		select {
+		case held <- struct{}{}:
+		default:
+		}
+		<-release
+	}
+	type result struct {
+		h   uint64
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		h, err := s.GetHash()
+		done <- result{h, err}
+	}()
+	select {
+	case <-held:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the scan never held its view")
+	}
+
+	gate.Close()
+	drained := make(chan error, 1)
+	go func() { drained <- gate.Drain(10 * time.Second) }()
+	select {
+	case err := <-drained:
+		t.Fatalf("the drain ended (%v) while the admitted scan held its lease", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	resume()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("GetHash admitted before the close = %v; want it to finish in the drain", r.err)
+		}
+		if r.h != want {
+			t.Errorf("GetHash in the drain = %x; want %x", r.h, want)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the admitted scan never finished")
+	}
+	if err := <-drained; err != nil {
+		t.Fatalf("Drain after the scan finished: %v", err)
+	}
+
+	s.scanHeld = nil
+	var sealed *pebbleStorage.SealedError
+	if _, err := s.GetHash(); !errors.As(err, &sealed) {
+		t.Fatalf("GetHash after the close = %v; want a *SealedError", err)
+	}
+}

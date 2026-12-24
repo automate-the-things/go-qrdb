@@ -87,15 +87,34 @@ comment on its `require` line, or on the comment line directly above it.
 
 ## Cutting a release
 
-1. **Prepare it as a change.** In one commit, set `VERSION` to the new version
-   without the `v` (for example `0.22.0-alpha`), and move the `[Unreleased]`
-   notes in `CHANGELOG.md` into a `## [0.22.0-alpha] - YYYY-MM-DD` section.
-   Pre-1.0, breaking changes bump MINOR. Land the commit on `main` through
-   review; it must be signed.
+**Every green push to `main` is released as an alpha without a hand step.**
+When CI passes on a push to `main`, `.github/workflows/release-on-push.yml`
+tags that commit with the next PATCH `-alpha` version after the highest `v*`
+tag (or `VERSION`, if that is higher), tags the lockstep modules with it, and
+dispatches the Release workflow on the tag. The result is a pre-release with
+the binaries, `SHA256SUMS` and the container image
+`ghcr.io/<repository owner>/go-qrdb:<version>`. A commit that already carries
+a `v*` tag is not tagged again, and no tag is ever moved. These tags are
+annotated by `github-actions[bot]`, not signed by an operator; cut a release
+by hand, as below, for a version that should carry its own changelog section
+and signed tags.
+
+1. **Prepare it as a change.** On a branch from `main`, run `make
+   changelog-assemble VERSION=0.22.0-alpha`. It moves every `changelog.d`
+   fragment, and any entry still under `[Unreleased]`, into a new
+   `## [0.22.0-alpha] - <UTC date>` section grouped by Section, writes
+   `VERSION` without the `v`, deletes the fragments, and runs
+   `check-version-reconciled`. Commit the result as one commit. Pre-1.0,
+   breaking changes bump MINOR. Land the commit on `main` through review; it
+   must be signed.
 2. **Once CI is green on that commit, run `make release-alpha
    VERSION=v0.22.0-alpha`** from a clone whose `HEAD` is exactly that commit.
    It creates the three signed tags and pushes them together in one atomic
-   push. This is the whole release action — nothing else to dispatch.
+   push. This is the whole release action — nothing else to dispatch. If
+   release-on-push has already tagged the commit with that version,
+   `release-alpha` refuses with `tag ... already exists` and the release is
+   already under way; if `release-alpha` tagged it first, release-on-push sees
+   the tag and does nothing.
 3. **Watch the Release workflow.** The tag push just started it. It
    re-validates the tag, VERSION and CHANGELOG, re-runs the build/lint/test
    gate against the tagged tree, builds the release artifacts, and publishes
@@ -103,6 +122,28 @@ comment on its `require` line, or on the comment line directly above it.
    fails, the tags are already published and immutable: diagnose from its
    logs, repair the cause, and release the next PATCH version. Never move or
    delete a tag.
+
+## When a tag has no release
+
+If a "Release on push" run fails after it pushed its tags, the version is
+tagged but has no release, and the next push to `main` takes the next version.
+Re-run the failed run. It creates no new tag: it starts the Release workflow
+for the tag it already pushed, and does nothing if that tag has a release or a
+Release run is queued or in progress.
+
+If the run can no longer be re-run, start the Release workflow by hand. First
+check that the tag has no release and no Release run under way, because a hand
+dispatch does not check:
+
+```
+gh release view v0.59.2-alpha
+gh run list --workflow release.yml --branch v0.59.2-alpha
+gh workflow run release.yml --ref v0.59.2-alpha
+```
+
+`--ref` must name the root `v*` tag; a dispatch on a branch fails in `validate`.
+If the Release run itself started and failed, see
+[When the Release workflow refuses](#when-the-release-workflow-refuses).
 
 ## When `release-alpha` refuses
 
@@ -116,7 +157,7 @@ re-running the command is the whole recovery. The most common refusals:
 | `not in lockstep` | a published tag set is already skewed; repair that first |
 | `does not resolve standalone` | a nested module's `go.mod` or `go.sum` does not match its sources; run `GOWORK=off go mod tidy` in it. CI's `make check-mod-tidy` should have caught this first |
 | `carries no SSH signature` | the `VERSION` commit on `main` is unsigned |
-| `VERSION on HEAD names X, not Y` | the VERSION/CHANGELOG bump is not merged; merge it, then release |
+| `VERSION on HEAD names X, not Y` | the VERSION/CHANGELOG bump is not merged; make it with `make changelog-assemble`, merge it, then release |
 | `is not what ... main holds` | the commit being released is not exactly the remote's `main` |
 | `releases are cut from main` | the checkout is not on the `main` branch |
 | `working tree not clean` | the checkout has uncommitted or untracked changes |

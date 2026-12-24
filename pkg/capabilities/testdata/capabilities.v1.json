@@ -1,0 +1,1 @@
+{"mode":"raft","wireVersion":1,"kv":true,"mvcc":true,"transaction":true,"batch":true,"watch":true,"lease":true,"lock":true,"index":true,"cluster":true,"backup":true,"rebalance":true,"timeSeries":true,"vector":true,"sql":true,"mysql":true,"postgresql":true,"etcd":true,"fts":true,"rag":true,"unencryptedAtRest":["statemachine:vector"]}

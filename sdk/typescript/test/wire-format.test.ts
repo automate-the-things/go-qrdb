@@ -370,7 +370,7 @@ describe('Wire-format contract: watch SSE stream', () => {
         // watchResponseWire's kv is { key: "aGVsbG8=", value: "d29ybGQ=" }
         // ("hello"/"world" base64). consumeSSE must decode both to plaintext
         // before invoking onEvent callbacks — this is what the GUI's
-        // WatchView (cmd/qrdb/frontend/src/views/user/WatchView.svelte)
+        // WatchView (in the qrdb-console repository)
         // renders directly.
         expect(received[0].kv.key).toBe('hello');
         expect(received[0].kv.value).toBe('world');

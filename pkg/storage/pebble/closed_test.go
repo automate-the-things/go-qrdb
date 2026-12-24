@@ -16,7 +16,6 @@ package pebble_test
 
 import (
 	"errors"
-	"strings"
 	"sync"
 	"testing"
 
@@ -309,37 +308,29 @@ func TestClosedStoreIteratorIsRefused(t *testing.T) {
 // the store stays closed, so a second Close is a no-op.
 func TestCloseFailureIsOpErrorAndStillCloses(t *testing.T) {
 	s := newClosedTestStore(t)
-	_ = s.NewIterator(nil) // leaked on purpose: PebbleDB.Close reports it
+	// Leaked on purpose: Close releases open iterators, but a snapshot the
+	// caller left open is still reported by PebbleDB.Close.
+	if _, err := s.Snapshot(); err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
 
 	err := s.Close()
 	var opErr *storage.OpError
 	if !errors.As(err, &opErr) || opErr.Op != "close" {
-		t.Fatalf("Close with a leaked iterator = %v, want *storage.OpError{Op: close}", err)
+		t.Fatalf("Close with a leaked snapshot = %v, want *storage.OpError{Op: close}", err)
 	}
 	if err := s.Close(); err != nil {
 		t.Errorf("second Close = %v, want nil", err)
 	}
+	if err := s.Set([]byte("k"), []byte("v")); !errors.Is(err, storage.ErrStorageClosed) {
+		t.Errorf("Set after a failed Close = %v, want ErrStorageClosed", err)
+	}
 }
 
-// TestIteratorResumedAfterCloseServesItsPinnedVersion settles what the gate
-// deliberately does NOT cover, because the answer is not obvious from reading
-// either codebase and the next reader will ask.
-//
-// The gate makes iterator CREATION atomic with respect to Close. It does not
-// wrap each Next on an iterator created while the store was open and advanced
-// after it closed — a per-element gate acquisition on the hottest path in the
-// storage layer, paid by every scan, to police a caller lifetime bug.
-//
-// Measured against cockroachdb/pebble v2.1.4: such an iterator does NOT panic.
-// It holds its own reference to the LSM version it was created against, so it
-// keeps serving that pinned, internally consistent snapshot. What it does not
-// do is report the closure — so the "never a panic" invariant holds, while
-// "reports ErrStorageClosed" is a property of operations issued THROUGH the
-// store, not of a handle the caller kept across Close.
-//
-// The leak is not silent: PebbleDB names it and PebbleStorage.Close returns it,
-// which is the signal a caller gets and the reason this is left as it is.
-func TestIteratorResumedAfterCloseServesItsPinnedVersion(t *testing.T) {
+// TestIteratorHeldAcrossCloseIsRefused covers #2036: a hub replay can hold a
+// store iterator open while the store closes. Close releases the iterator
+// instead of leaking it, and every later call on it reports the closure.
+func TestIteratorHeldAcrossCloseIsRefused(t *testing.T) {
 	s := newClosedTestStore(t)
 	for _, k := range []string{"a", "b", "c"} {
 		if err := s.Set([]byte(k), []byte("v")); err != nil {
@@ -352,17 +343,10 @@ func TestIteratorResumedAfterCloseServesItsPinnedVersion(t *testing.T) {
 		t.Fatal("SeekToFirst on an open store did not position the iterator")
 	}
 
-	// Close reports the iterator the caller left open. The DB closes anyway.
-	closeErr := s.Close()
-	if closeErr == nil {
-		t.Fatal("Close with an open iterator returned nil; the leak must be reported")
-	}
-	if !strings.Contains(closeErr.Error(), "leaked iterators") {
-		t.Fatalf("Close = %v, want it to name the leaked iterator", closeErr)
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close with an open iterator = %v, want nil (no leaked iterators)", err)
 	}
 
-	// Advancing it must not panic. It is allowed to keep serving the version
-	// it pinned; it is not allowed to take the process down.
 	for name, advance := range map[string]func() bool{
 		"Next":        it.Next,
 		"Seek":        func() bool { return it.Seek([]byte("c")) },
@@ -370,22 +354,65 @@ func TestIteratorResumedAfterCloseServesItsPinnedVersion(t *testing.T) {
 		"Prev":        it.Prev,
 		"SeekToFirst": it.SeekToFirst,
 	} {
-		t.Run(name, func(t *testing.T) {
-			defer func() {
-				if r := recover(); r != nil {
-					t.Fatalf("%s on an iterator resumed after Close panicked: %v", name, r)
-				}
-			}()
-			advance()
-			_ = it.Key()
-			_ = it.Value()
-			if err := it.Error(); err != nil {
-				t.Fatalf("%s reported %v; the pinned version is expected to read cleanly", name, err)
-			}
-		})
+		if advance() {
+			t.Errorf("%s after store Close positioned the iterator", name)
+		}
 	}
-
+	if it.Valid() {
+		t.Error("Valid after store Close = true")
+	}
+	if k := it.Key(); k != nil {
+		t.Errorf("Key after store Close = %q, want nil", k)
+	}
+	var closedErr *storage.ClosedError
+	if err := it.Error(); !errors.As(err, &closedErr) {
+		t.Errorf("Error after store Close = %v, want *storage.ClosedError", err)
+	}
 	if err := it.Close(); err != nil {
 		t.Errorf("iterator Close after store Close = %v, want nil", err)
+	}
+}
+
+// TestIteratorScanningWhileCloseRuns interleaves a scan with Close: the scan
+// either finishes cleanly or stops with ClosedError, and Close never reports
+// the iterator as leaked. Run with -race.
+func TestIteratorScanningWhileCloseRuns(t *testing.T) {
+	for round := 0; round < 20; round++ {
+		s := newClosedTestStore(t)
+		for i := 0; i < 200; i++ {
+			if err := s.Set([]byte{byte(i)}, []byte("v")); err != nil {
+				t.Fatalf("Set: %v", err)
+			}
+		}
+
+		it := s.NewIterator(nil)
+		started := make(chan struct{})
+		scanErr := make(chan error, 1)
+		go func() {
+			n := 0
+			for ok := it.SeekToFirst(); ok; ok = it.Next() {
+				if n++; n == 1 {
+					close(started)
+				}
+				_ = it.Key()
+				_ = it.Value()
+			}
+			if n == 0 {
+				close(started)
+			}
+			scanErr <- it.Error()
+			_ = it.Close()
+		}()
+
+		<-started
+		if err := s.Close(); err != nil {
+			t.Fatalf("round %d: Close while a scan runs = %v, want nil (no leaked iterators)", round, err)
+		}
+
+		err := <-scanErr
+		var closedErr *storage.ClosedError
+		if err != nil && !errors.As(err, &closedErr) {
+			t.Fatalf("round %d: scan Error = %v, want nil or *storage.ClosedError", round, err)
+		}
 	}
 }

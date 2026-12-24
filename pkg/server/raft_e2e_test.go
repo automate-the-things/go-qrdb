@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
@@ -167,7 +168,7 @@ func newRaftE2EStack(t *testing.T) *raftE2EStack {
 func (s *raftE2EStack) createRaftTenantDB(t *testing.T, tenantID, db string) (string, *database.DatabaseInfo) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := s.tenants.CreateTenant(ctx, tenantID, tenantID, tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(true)); err != nil {
+	if _, err := s.tenants.CreateTenant(ctx, tenantID, tenantID, tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(%s): %v", tenantID, err)
 	}
 	info, err := s.dbSvc.CreateForTenant(tenant.WithTenantID(ctx, tenantID),

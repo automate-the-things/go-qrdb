@@ -72,3 +72,18 @@ func (b *SealBinding) Status() (*SealStatus, error) {
 func (b *SealBinding) EnableEncryption(_ *transport.BarrierEnableEncryptionRequest) (*EnableEncryptionResult, error) {
 	return nil, &FeatureDisabledError{Feature: "embedded"}
 }
+
+// GenerateRecoveryKeys is a stub that returns FeatureDisabledError.
+func (b *SealBinding) GenerateRecoveryKeys(_ int, _, _ string) (*transport.BarrierRecoveryKeysResponse, error) {
+	return nil, &FeatureDisabledError{Feature: "embedded"}
+}
+
+// RecoveryStatus is a stub that returns FeatureDisabledError.
+func (b *SealBinding) RecoveryStatus() (*transport.BarrierHasRecoveryKeysResponse, error) {
+	return nil, &FeatureDisabledError{Feature: "embedded"}
+}
+
+// DeleteRecoveryKeys is a stub that returns FeatureDisabledError.
+func (b *SealBinding) DeleteRecoveryKeys(_ string) error {
+	return &FeatureDisabledError{Feature: "embedded"}
+}

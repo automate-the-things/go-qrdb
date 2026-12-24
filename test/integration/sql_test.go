@@ -47,15 +47,14 @@ import (
 // even become visible.
 func startSingleNodeWithSQL(t *testing.T) (adminPort, mysqlPort, pgsqlPort int, ca *testCA) {
 	t.Helper()
-	return startSingleNodeSQL(t, "mvcc")
+	return startSingleNodeSQL(t, buildBinary(t), "mvcc")
 }
 
-// startSingleNodeSQL boots the single-node SQL fixture over the named state
-// machine. See startSingleNodeWithSQL and startSingleNodeWithSQLMVCC.
-func startSingleNodeSQL(t *testing.T, stateMachine string) (adminPort, mysqlPort, pgsqlPort int, ca *testCA) {
+// startSingleNodeSQL boots the single-node SQL fixture from the qrdbd at bin
+// over the named state machine. See startSingleNodeWithSQL and startSingleNodeWithSQLMVCC.
+func startSingleNodeSQL(t *testing.T, bin, stateMachine string) (adminPort, mysqlPort, pgsqlPort int, ca *testCA) {
 	t.Helper()
 
-	bin := buildBinary(t)
 	ca = generateTestCA(t)
 	raftPorts := allocatePorts(t, 1)
 	adminPorts := allocateTCPPorts(t, 1)
@@ -104,7 +103,7 @@ func startSingleNodeSQL(t *testing.T, stateMachine string) (adminPort, mysqlPort
 // survives even though the underlying call is now the same.
 func startSingleNodeWithSQLMVCC(t *testing.T) (adminPort, mysqlPort, pgsqlPort int, ca *testCA) {
 	t.Helper()
-	return startSingleNodeSQL(t, "mvcc")
+	return startSingleNodeSQL(t, buildBinary(t), "mvcc")
 }
 
 // startSingleNodeWithSQLOnboarding is startSingleNodeWithSQL plus a seal

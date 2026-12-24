@@ -121,7 +121,8 @@ type peerCertInjector struct {
 }
 
 func (p *peerCertInjector) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{p.peer}}
+	r.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{p.peer}}
+	r.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	p.next.ServeHTTP(w, r)
 }
 
@@ -144,7 +145,8 @@ func deliveryRequest(t *testing.T, peer *x509.Certificate) *http.Request {
 		t.Fatalf("marshal envelope: %v", err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body))
-	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{peer}}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{peer}}
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	return req
 }
 
@@ -160,7 +162,7 @@ func newReceiverWithRevocation(t *testing.T, ca *testCABundle, follower *testNod
 		reg,
 		&staticPlacementGetter{err: errors.New("placement gate reached")},
 		"cluster.local", "follower-node-1",
-		ca.pool, revocation, follower.pem,
+		ca.pool, revocation, nil, follower.pem,
 		newTestLogger(),
 	)
 	if err != nil {
@@ -368,7 +370,7 @@ func revocationRoundTrip(t *testing.T, tenantID string, revocation auth.Revocati
 		followerReg,
 		&staticPlacementGetter{p: p},
 		"cluster.local", "follower-node-1",
-		ca.pool, revocation, follower.pem,
+		ca.pool, revocation, nil, follower.pem,
 		newTestLogger(),
 	)
 	if err != nil {
@@ -382,7 +384,7 @@ func revocationRoundTrip(t *testing.T, tenantID string, revocation auth.Revocati
 	t.Cleanup(srv.Close)
 
 	resolver := &staticURLResolver{raftAddr: "follower-node-1:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -485,7 +487,7 @@ func newRevocationSender(t *testing.T, ca *testCABundle, certPEM []byte, revocat
 	t.Cleanup(srv.Close)
 
 	resolver := &staticURLResolver{raftAddr: "follower-node-1:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", revocation, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", revocation, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}

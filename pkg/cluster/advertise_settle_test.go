@@ -220,6 +220,48 @@ func TestAdvertiserDeregister_WaitsOutElection(t *testing.T) {
 	}
 }
 
+// TestAdvertiserCloseContext_BoundsALeaderlessWithdrawal: when no leader can
+// be elected -- every node of the cluster stopping at once -- the withdrawal
+// gives up at the caller's context rather than waiting out its settler and
+// reconfigTimeout; a later Close is a no-op.
+func TestAdvertiserCloseContext_BoundsALeaderlessWithdrawal(t *testing.T) {
+	store := &electingStore{fakeStore: newFakeStore(), electing: 0}
+	untilDone := func(ctx context.Context, attempt func(context.Context) error) error {
+		for {
+			if err := attempt(ctx); !errors.Is(err, errElecting) {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}
+	adv := newSettleAdvertiser(t, store, WithAdvertiseSettler(untilDone))
+	if err := adv.Start(context.Background()); err != nil {
+		t.Fatalf("Start = %v, want nil", err)
+	}
+	store.electing = -1 // no leader from here on
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	err := adv.CloseContext(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("CloseContext with no leader = %v, want context.DeadlineExceeded", err)
+	}
+	if took := time.Since(began); took > 5*time.Second {
+		t.Fatalf("CloseContext took %v; its context allowed 100ms", took)
+	}
+	if store.deleted(selfMember().NodeID) {
+		t.Fatal("store recorded a withdrawal no leader committed")
+	}
+	if err := adv.Close(); err != nil {
+		t.Fatalf("Close after CloseContext = %v, want the no-op nil", err)
+	}
+}
+
 func TestAdvertiserDeregister_WithoutSettlerOneAttempt(t *testing.T) {
 	store := &electingStore{fakeStore: newFakeStore(), electing: 1}
 	adv := newSettleAdvertiser(t, store)

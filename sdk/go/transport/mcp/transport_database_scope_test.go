@@ -64,6 +64,7 @@ func TestIsDataPlaneTool(t *testing.T) {
 		"qrdb_lease_grant", "qrdb_index_create", "qrdb_index_list",
 		"qrdb_ts_write", "qrdb_ts_get_retention_policy",
 		"qrdb_vector_upsert", "qrdb_vector_search_similar",
+		"qrdb_rag_query", "qrdb_rag_ingest",
 	}
 	for _, tool := range dataPlane {
 		if !isDataPlaneTool(tool) {

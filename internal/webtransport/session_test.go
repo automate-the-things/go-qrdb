@@ -980,3 +980,123 @@ func TestCloseWithErrorDropsQueuedCapsulesWhenConnectStreamBlocked(t *testing.T)
 		t.Fatal("timeout")
 	}
 }
+
+// resetOrderHTTP3Stream is a CONNECT stream whose Read blocks until
+// CancelRead, and which, like quic-go, keeps the code of the first
+// CancelWrite: a later reset of a reset stream sends nothing. CancelRead waits
+// (bounded) for a CancelWrite from another goroutine before it returns, so the
+// read loop it wakes reaches the writer's finishConnectStream before
+// closeWithError resets the write side itself: the interleaving that a real
+// QUIC stream reaches only now and then.
+type resetOrderHTTP3Stream struct {
+	mockHTTP3Stream
+	reading    chan struct{} // closed when Read first blocks
+	readCancel chan struct{} // closed by CancelRead
+	written    chan struct{} // closed by the first CancelWrite
+
+	mu          sync.Mutex
+	readOnce    bool
+	cancelRead  bool
+	resetCode   quic.StreamErrorCode
+	resetCalled bool
+}
+
+func newResetOrderHTTP3Stream() *resetOrderHTTP3Stream {
+	return &resetOrderHTTP3Stream{
+		mockHTTP3Stream: mockHTTP3Stream{bytes.NewReader(nil)},
+		reading:         make(chan struct{}),
+		readCancel:      make(chan struct{}),
+		written:         make(chan struct{}),
+	}
+}
+
+func (s *resetOrderHTTP3Stream) Read([]byte) (int, error) {
+	s.mu.Lock()
+	if !s.readOnce {
+		s.readOnce = true
+		close(s.reading)
+	}
+	s.mu.Unlock()
+	<-s.readCancel
+	return 0, &quic.StreamError{ErrorCode: WTSessionGoneErrorCode}
+}
+
+// ReadByte hides the embedded reader's, which the capsule parser would
+// otherwise read the empty CONNECT stream through.
+func (s *resetOrderHTTP3Stream) ReadByte() (byte, error) {
+	_, err := s.Read(nil)
+	return 0, err
+}
+
+func (s *resetOrderHTTP3Stream) CancelRead(quic.StreamErrorCode) {
+	s.mu.Lock()
+	first := !s.cancelRead
+	s.cancelRead = true
+	s.mu.Unlock()
+	if !first {
+		return
+	}
+	close(s.readCancel)
+	select {
+	case <-s.written:
+	case <-time.After(time.Second):
+	}
+}
+
+func (s *resetOrderHTTP3Stream) CancelWrite(code quic.StreamErrorCode) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.resetCalled {
+		return
+	}
+	s.resetCalled = true
+	s.resetCode = code
+	close(s.written)
+}
+
+// A session closed on its own flow-control error while its read loop runs
+// resets the CONNECT stream with WT_FLOW_CONTROL_ERROR, never WT_SESSION_GONE,
+// even when the read loop's exit brings the writer to finishConnectStream
+// before closeWithError resets the write side (patch 9's close order).
+func TestSessionClosedOnOwnErrorResetsConnectStreamWithItsCode(t *testing.T) {
+	for round := range 200 {
+		str := newResetOrderHTTP3Stream()
+		sess := newSession(
+			context.Background(),
+			42,
+			nil,
+			str,
+			"",
+			sessionFlowControl{Enabled: true},
+		)
+		select {
+		case <-str.reading:
+		case <-time.After(time.Second):
+			t.Fatalf("round %d: the read loop never read the CONNECT stream", round)
+		}
+
+		sess.closeWithFlowControlError(errors.New("too many streams"))
+
+		select {
+		case <-sess.Context().Done():
+		case <-time.After(time.Second):
+			t.Fatalf("round %d: the session did not end", round)
+		}
+		select {
+		case <-str.written:
+		case <-time.After(time.Second):
+			t.Fatalf("round %d: the CONNECT stream's write side was not reset", round)
+		}
+
+		str.mu.Lock()
+		code := str.resetCode
+		str.mu.Unlock()
+		require.Equalf(t, WTFlowControlErrorCode, code,
+			"round %d: CONNECT stream reset with %#x, want WT_FLOW_CONTROL_ERROR", round, code)
+
+		sess.closeMx.Lock()
+		closeErr := sess.closeErr
+		sess.closeMx.Unlock()
+		require.ErrorIs(t, closeErr, &http3.Error{ErrorCode: http3.ErrCode(WTFlowControlErrorCode)})
+	}
+}

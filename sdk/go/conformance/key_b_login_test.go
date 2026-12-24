@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -166,7 +167,7 @@ func bootKeyBLoginCell(t *testing.T, tk transportKind) (*node.Node, *x509.CertPo
 
 	ctx := boundedCtx(t)
 	svc := n.Services()
-	if _, err := svc.Tenant.CreateTenant(ctx, "acme", "Acme Corp", tenant.IsolationPrefix); err != nil {
+	if _, err := svc.Tenant.CreateTenant(ctx, "acme", "Acme Corp", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(acme): %v", err)
 	}
 	ctx = tenant.WithTenantID(ctx, "acme")

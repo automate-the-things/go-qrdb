@@ -815,7 +815,7 @@ func TestStop_AllProtocols(t *testing.T) {
 	if srv.unixSrv == nil {
 		t.Fatal("expected unixSrv to be created")
 	}
-	if srv.mcpSrv == nil {
+	if srv.mcpSrv.Load() == nil {
 		t.Fatal("expected mcpSrv to be created")
 	}
 
@@ -1647,7 +1647,7 @@ func TestStart_QUICFail_NoOtherProtocols(t *testing.T) {
 	if srv.unixSrv != nil {
 		t.Fatal("expected unixSrv to be nil")
 	}
-	if srv.mcpSrv != nil {
+	if srv.mcpSrv.Load() != nil {
 		t.Fatal("expected mcpSrv to be nil")
 	}
 }
@@ -1839,7 +1839,7 @@ func TestStop_AllFiveProtocols(t *testing.T) {
 	if srv.unixSrv == nil {
 		t.Fatal("expected unixSrv to be created")
 	}
-	if srv.mcpSrv == nil {
+	if srv.mcpSrv.Load() == nil {
 		t.Fatal("expected mcpSrv to be created")
 	}
 
@@ -2318,7 +2318,7 @@ func TestServerStartEtcd_Success(t *testing.T) {
 	defer restore()
 
 	mockSrv := &mockEtcdServer{addr: "127.0.0.1:2379"}
-	startEtcdServerFn = func(s *Server, tenantID, dbName string, cfg *database.EtcdConfig) (EtcdProtocolServer, error) {
+	startEtcdServerFn = func(s *Server, tenantID, dbName string, _ *database.Database, cfg *database.EtcdConfig) (EtcdProtocolServer, error) {
 		s.etcdServers.Store(newEtcdServerKey(tenantID, dbName), EtcdProtocolServer(mockSrv))
 		return mockSrv, nil
 	}

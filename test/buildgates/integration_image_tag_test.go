@@ -55,7 +55,7 @@ const (
 	intDownTarget  = "integration-down"
 	intImageTarget = "integration-image"
 	intComposeDir  = "test/integration/api"
-	intBuiltFloor  = 5 // qrdbd, qrdbd-shamir, integration-tests + the GPU overlay's two
+	intBuiltFloor  = 6 // qrdb-bin, qrdbd, qrdbd-shamir, integration-tests (run the per-run image) + the GPU overlay's two built
 	intStageFloor  = 5 // standalone, cluster, gpu, embedding, rag
 	intCIJobFloor  = 1 // standalone; the self-spawned suites run per feature, outside compose
 )
@@ -81,8 +81,9 @@ type composeService struct {
 }
 
 // composeImageProblems returns the image variables the compose file's built
-// services name, how many built services it has, and every built service whose
-// image is not a required per-run interpolation.
+// services (and services running a required per-run image) name, how many
+// such services it has, and every built service whose image is not a
+// required per-run interpolation.
 func composeImageProblems(name string, body []byte) (vars []string, built int, problems []string) {
 	var doc struct {
 		Services map[string]composeService `yaml:"services"`
@@ -92,11 +93,22 @@ func composeImageProblems(name string, body []byte) (vars []string, built int, p
 	}
 	seen := make(map[string]bool)
 	for svc, s := range doc.Services {
+		m := requiredInterpolation.FindStringSubmatch(s.Image)
 		if s.Build.Kind == 0 {
-			continue // pulled, not built: an upstream image no run rebuilds
+			if m == nil {
+				continue // pulled, not built: an upstream image no run rebuilds
+			}
+			// #2181: a service that runs (not builds) a per-run image the
+			// Makefile tags for this run. It counts, and its variable is held
+			// to the same Makefile export and recipe checks as a built one.
+			built++
+			if !seen[m[1]] {
+				seen[m[1]] = true
+				vars = append(vars, m[1])
+			}
+			continue
 		}
 		built++
-		m := requiredInterpolation.FindStringSubmatch(s.Image)
 		if m == nil {
 			problems = append(problems, name+": service "+svc+" builds into image \""+s.Image+
 				"\"; a built image must be a required per-run interpolation ${VAR:?...}, because a "+
@@ -184,9 +196,14 @@ func makefileImageProblems(makefile string, vars []string) (stages []string, pro
 	}
 
 	if mv, ok := makeVars[intImageEnv]; ok {
-		if !strings.Contains(recipes[intImageTarget], "-t $("+mv+")") {
-			problems = append(problems, "Makefile's "+intImageTarget+" does not tag its build `-t $("+mv+
-				")`: the stack would run an image this run did not build")
+		// #2181: the target either builds the image `-t $(VAR)` or names the
+		// integration image it built (or CI loaded) for this run with
+		// `docker tag <image> $(VAR)`.
+		retag := regexp.MustCompile(`(?m)\bdocker tag\s+\S+\s+'?` + regexp.QuoteMeta("$("+mv+")") + `'?\s*(?:;|$)`)
+		r := recipes[intImageTarget]
+		if !strings.Contains(r, "-t $("+mv+")") && !retag.MatchString(r) {
+			problems = append(problems, "Makefile's "+intImageTarget+" does not tag its image `-t $("+mv+
+				")` or `docker tag <image> $("+mv+")`: the stack would run an image this run did not name")
 		}
 	} else if len(problems) == 0 {
 		problems = append(problems, "no compose file requires "+intImageEnv+

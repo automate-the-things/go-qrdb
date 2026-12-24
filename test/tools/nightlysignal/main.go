@@ -223,7 +223,13 @@ func run(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := AssertCoverage(cfg.workflowFile, declared, cfg.jobs, cfg.self); err != nil {
+	// ci-template v1.81: a job that starts after this one (failure-issue)
+	// has no result yet, so it is not this job's to watch.
+	after, err := JobsAfter(cfg.workflowFile, cfg.self)
+	if err != nil {
+		return err
+	}
+	if err := AssertCoverage(cfg.workflowFile, WatchedJobs(declared, after), cfg.jobs, cfg.self); err != nil {
 		return err
 	}
 

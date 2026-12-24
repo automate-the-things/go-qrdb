@@ -1333,33 +1333,6 @@ func TestHandleDatabaseByName_UpdateBadBody(t *testing.T) {
 	}
 }
 
-// TestHandleUpdateDatabaseEtcd_WithCallback proves WithOnEtcdUpdated's
-// callback runs after an etcd update, naming the database and its tenant:
-// another tenant may hold a database named mydb too.
-func TestHandleUpdateDatabaseEtcd_WithCallback(t *testing.T) {
-	called := false
-	dbSvc := &mockDatabaseServiceWithEtcd{
-		updateEtcdResult: &database.DatabaseInfo{TenantID: "acme", Name: "mydb", Backend: database.BackendPebble},
-	}
-	fn := func(tenantID, dbName string, _ *database.EtcdConfig) error {
-		called = true
-		if tenantID != "acme" || dbName != "mydb" {
-			t.Errorf("onEtcdUpdated(%q, %q), want (acme, mydb)", tenantID, dbName)
-		}
-		return nil
-	}
-	s := NewServer(&mockKVService{}, newDefaultAdminSvc(), ":0",
-		WithDatabaseService(dbSvc),
-		WithOnEtcdUpdated(fn))
-	body := `{"enabled":true,"listen_addr":"localhost:2379"}`
-	req := httptest.NewRequest(http.MethodPatch, "/v1/databases/mydb/etcd", strings.NewReader(body))
-	rec := httptest.NewRecorder()
-	s.handleUpdateDatabaseEtcd(rec, req, "mydb")
-	if !called {
-		t.Error("onEtcdUpdated callback not invoked")
-	}
-}
-
 func TestWithDatabaseService_Option(t *testing.T) {
 	dbSvc := newMockDatabaseService()
 	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0",

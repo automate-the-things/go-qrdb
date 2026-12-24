@@ -84,6 +84,31 @@ func NewAggregateLogger(loggers ...AuditLogger) AuditLogger {
 	return &aggregateLogger{loggers: loggers}
 }
 
+// Destinations returns the trails l writes to: the leaf loggers of l,
+// flattened in order through any nesting of aggregates, with nil children
+// skipped, or l itself when it is not an aggregate. A nil l has none.
+//
+// It exists because an aggregate does not answer for each trail. Its Emit
+// returns an error when any child fails, after the others have appended,
+// and its Query answers from the first child that holds anything, so a
+// caller retrying a failed Emit cannot tell from the aggregate which trail
+// already holds the event. A caller that must append an event exactly once
+// to every trail tracks delivery per destination instead (go-qrdb#1783).
+func Destinations(l AuditLogger) []AuditLogger {
+	if l == nil {
+		return nil
+	}
+	agg, ok := l.(*aggregateLogger)
+	if !ok {
+		return []AuditLogger{l}
+	}
+	var out []AuditLogger
+	for _, child := range agg.loggers {
+		out = append(out, Destinations(child)...)
+	}
+	return out
+}
+
 // Emit dispatches the event to EVERY child logger and returns the first
 // error any of them reported.
 //

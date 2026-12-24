@@ -51,7 +51,7 @@ func TestReconcileDeletedTenants_PoolDirectoryInsideAReservedRootIsReclaimed(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	gone, err := svc.CreateTenant(ctx, "vpool", "Pool", IsolationVolume)
+	gone, err := svc.CreateTenant(ctx, "vpool", "Pool", IsolationVolume, testFirstAdmin())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestReconcileDeletedTenants_EverySkipIsLoggedAtWarn(t *testing.T) {
 func TestReconcileDeletedTenants_OneFailingIdDoesNotStopTheOthers(t *testing.T) {
 	ctx := context.Background()
 	svc, reg, store := newReconcileService(t)
-	first, err := svc.CreateTenant(ctx, "va", "A", IsolationVolume)
+	first, err := svc.CreateTenant(ctx, "va", "A", IsolationVolume, testFirstAdmin())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestReconcileDeletedTenants_OneFailingIdDoesNotStopTheOthers(t *testing.T) 
 	if err != nil {
 		t.Fatalf("LocalTenantDataRoot(va): %v", err)
 	}
-	second, err := svc.CreateTenant(ctx, "vb", "B", IsolationVolume)
+	second, err := svc.CreateTenant(ctx, "vb", "B", IsolationVolume, testFirstAdmin())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func (c *countingCloser) CloseTenantRuntime(_ context.Context, id string) error 
 func TestReconcileDeletedTenants_FullyReclaimedIdsAreShortCircuited(t *testing.T) {
 	ctx := context.Background()
 	svc, _, store := newReconcileService(t)
-	gone, err := svc.CreateTenant(ctx, "vgone", "Gone", IsolationVolume)
+	gone, err := svc.CreateTenant(ctx, "vgone", "Gone", IsolationVolume, testFirstAdmin())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +349,7 @@ func TestReconcileDeletedTenants_MountPointDataRootIsReclaimed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gone, err := svc.CreateTenant(ctx, "vmount", "Mounted", IsolationVolume)
+	gone, err := svc.CreateTenant(ctx, "vmount", "Mounted", IsolationVolume, testFirstAdmin())
 	if err != nil {
 		t.Fatal(err)
 	}

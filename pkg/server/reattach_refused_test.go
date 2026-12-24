@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // putLegacyTenant writes the records a tenant created before tenant locations
@@ -52,7 +53,7 @@ func putLegacyTenant(t *testing.T, store *seal.MemoryBackend, reg *seal.BarrierR
 func TestBoot_ALegacyTenantDoesNotBrickTheNode(t *testing.T) {
 	svc, reg, store := newReattachFixtureStore(t)
 	ctx := context.Background()
-	if _, err := svc.CreateTenant(ctx, "vauto", "Auto", tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true)); err != nil {
+	if _, err := svc.CreateTenant(ctx, "vauto", "Auto", tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(vauto): %v", err)
 	}
 	if err := reg.SealTenant("vauto"); err != nil {

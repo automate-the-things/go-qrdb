@@ -1,0 +1,13 @@
+{
+  "version": "ci-template v1.86.0",
+  "comment": "go-qrdb's jobs for the template tests (testdata/ci-v186-tests.py; go-qrdb's ci-v185-tests.py is its own adaptation and reads no data). lint and the coverage legs run the selector. unit_job is coverage: on a scoped pull request the twelve `Unit [make coverage-leg <leg>]` legs run `make test GO_TEST_PKGS=<the leg's part>`; coverage_job is coverage-merge, which holds the threshold on a full run only. No job skips on go_paths: every Go job skips a web-only pull request through web_only, the same file set (WEB_GO_PATTERN is in CI_AFFECTED_ALL_PATTERN). CI_IT_SHARDS is empty (one package, test/integration), so it_shards is false. deps-bump-dispatch holds actions: write to dispatch deps-bump.yml on the nightly.",
+  "selector_jobs": ["lint", "coverage"],
+  "go_scoped_jobs": [],
+  "unit_job": "coverage",
+  "unit_selection": true,
+  "coverage_job": "coverage-merge",
+  "it_shards": false,
+  "schedule": true,
+  "lint_gates": true,
+  "actions_write_jobs": ["deps-bump-dispatch"]
+}

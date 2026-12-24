@@ -64,6 +64,29 @@ pin() {
 	printf '%s\n' "$id"
 }
 
+# hold <image> <from> [iidfile]: the moment a job obtains an image (#1856),
+# tag <from> (the shared tag, a digest reference or an ID) as the run's own
+# tag in one daemon call, then read the ID back from that tag and write it to
+# <iidfile>. The daemon resolves <from> and adds the tag atomically, so the
+# image recorded is the one the job holds: no other job moves a per-run tag,
+# and an image a tag names is never removed. A lookup of the shared tag
+# followed by a later pin leaves a window in which another job on the daemon
+# can retag the shared tag and remove the image it named.
+hold() {
+	[ $# -eq 2 ] || [ $# -eq 3 ] || die "usage: hold <image> <from> [iidfile]"
+	local image=$1 from=$2 iidfile=${3:-} id rtag
+	producer_lock
+	check_image "$image"
+	rtag=$(run_tag "$image")
+	if [ "$from" != "$rtag" ]; then
+		docker tag "$from" "$rtag" 2>/dev/null || die "cannot tag $from as $rtag: it is not on this daemon"
+	fi
+	id=$(image_id "$rtag")
+	[ -z "$iidfile" ] || printf '%s\n' "$id" >"$iidfile" || die "cannot write $iidfile"
+	echo "==> held $image ($id) as $rtag" >&2
+	printf '%s\n' "$id"
+}
+
 save() {
 	[ $# -eq 2 ] || die "usage: save <image> <dir>"
 	local image=$1 dir=$2 id rtag got
@@ -442,11 +465,17 @@ prune() {
 }
 
 main() {
-	[ $# -ge 1 ] || die "usage: ci-image.sh pin|save|load|push|untag|prune|check-ref|registry-pull|registry-push ..."
+	[ $# -ge 1 ] || die "usage: ci-image.sh pin|hold|run-tag|save|load|push|untag|prune|check-ref|registry-pull|registry-push ..."
 	local cmd=$1
 	shift
 	case $cmd in
 	pin) pin "$@" ;;
+	hold) hold "$@" ;;
+	run-tag)
+		[ $# -eq 1 ] || die "usage: run-tag <image>"
+		check_image "$1"
+		run_tag "$1"
+		;;
 	save) save "$@" ;;
 	load) load "$@" ;;
 	push) push "$@" ;;
@@ -461,12 +490,20 @@ main() {
 		# or pulled earlier), so it is published again only when no usable
 		# digest record names it -- an earlier push that failed is retried
 		# and its record written. Never fails the caller either.
-		local unrecorded=""
+		# registry-pull --hold <iidfile> <image>: a pulled image is held by
+		# the run's tag from its digest reference (see hold) and its ID
+		# written to <iidfile>.
+		local unrecorded="" holdfile=""
 		if [ "$cmd" = registry-push ] && [ "${1:-}" = --unrecorded ]; then
 			unrecorded=1
 			shift
 		fi
-		[ $# -eq 1 ] || die "usage: $cmd [--unrecorded] <image>"
+		if [ "$cmd" = registry-pull ] && [ "${1:-}" = --hold ]; then
+			[ $# -ge 2 ] && [ -n "$2" ] || die "usage: registry-pull --hold <iidfile> <image>"
+			holdfile=$2
+			shift 2
+		fi
+		[ $# -eq 1 ] || die "usage: $cmd [--unrecorded|--hold <iidfile>] <image>"
 		# Unset, nothing at all: the caller builds as it always has. An
 		# image that is not a CI content-hash tag (a developer's own tag) is
 		# never pulled or pushed, and a push never fails the build.
@@ -477,7 +514,12 @@ main() {
 			return
 		fi
 		if [ "$cmd" = registry-pull ]; then
-			ci_registry_pull "$1"
+			ci_registry_pull "$1" || return
+			if [ -n "$holdfile" ]; then
+				local held_ref
+				held_ref=$(ci_registry_ref "$1") || return
+				hold "$1" "${held_ref%:*}@$(ci_registry_recorded "$1")" "$holdfile" >/dev/null
+			fi
 		elif [ -z "$unrecorded" ]; then
 			ci_registry_push "$1"
 		elif [ -n "${CI_IMAGE_DIGEST_DIR:-}" ] && ! ci_registry_recorded "$1" >/dev/null; then

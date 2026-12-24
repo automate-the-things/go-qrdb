@@ -48,9 +48,10 @@ type Session struct {
 	applicationProtocol string
 	flowControlEnabled  bool
 
-	ctx      context.Context
-	closeMx  sync.Mutex
-	closeErr error // not nil once the session is closed
+	ctx       context.Context
+	ctxCancel context.CancelFunc // run by the CONNECT stream loops as they end
+	closeMx   sync.Mutex
+	closeErr  error // not nil once the session is closed
 
 	capsuleQueueMx      sync.Mutex
 	capsuleQueue        []capsule
@@ -82,6 +83,23 @@ func newSession(
 	applicationProtocol string,
 	fc sessionFlowControl,
 ) *Session {
+	c := newUnstartedSession(ctx, sessionID, conn, str, applicationProtocol, fc)
+	c.start()
+	return c
+}
+
+// newUnstartedSession returns a session whose CONNECT stream loops do not run
+// yet: it accepts the peer's streams, and queues capsules, until start. The
+// server adds it to the session manager before the 200 is sent, when writes
+// to the stream still fail.
+func newUnstartedSession(
+	ctx context.Context,
+	sessionID sessionID,
+	conn *quic.Conn,
+	str http3Stream,
+	applicationProtocol string,
+	fc sessionFlowControl,
+) *Session {
 	ctx, ctxCancel := context.WithCancel(ctx)
 	c := &Session{
 		sessionID:           sessionID,
@@ -90,6 +108,7 @@ func newSession(
 		applicationProtocol: applicationProtocol,
 		flowControlEnabled:  fc.Enabled,
 		ctx:                 ctx,
+		ctxCancel:           ctxCancel,
 		capsuleQueueUpdated: make(chan struct{}, 1),
 	}
 	if fc.Enabled {
@@ -134,16 +153,20 @@ func newSession(
 		c.outgoingDataFC,
 		c.queueCapsule,
 	)
-
-	go func() {
-		defer ctxCancel()
-		c.readFromConnectStream()
-	}()
-	go func() {
-		defer ctxCancel()
-		c.writeToConnectStream()
-	}()
 	return c
+}
+
+// start runs the session's CONNECT stream reader and writer; the session's
+// context ends when either does.
+func (s *Session) start() {
+	go func() {
+		defer s.ctxCancel()
+		s.readFromConnectStream()
+	}()
+	go func() {
+		defer s.ctxCancel()
+		s.writeToConnectStream()
+	}()
 }
 
 func (s *Session) readFromConnectStream() {
@@ -290,7 +313,12 @@ func (s *Session) writeToConnectStream() {
 // the writer exits: a FIN answers the peer's FIN, a pending WT_CLOSE_SESSION
 // is written and followed by a FIN (bounded by the write deadline
 // closeWithError set), and otherwise the write side is reset, so no exit
-// leaves it open.
+// leaves it open. The reset carries the code of the session's close error, as
+// closeWithError's own reset does: closeWithError cancels the read side first,
+// and the read loop it wakes can bring the writer here before closeWithError
+// resets the write side, so the first reset on the wire must carry the same
+// code whichever goroutine sends it. A session with no close error yet (the
+// parent context was cancelled) is reset with WT_SESSION_GONE.
 func (s *Session) finishConnectStream() {
 	s.capsuleQueueMx.Lock()
 	fin := s.pendingFIN
@@ -302,7 +330,10 @@ func (s *Session) finishConnectStream() {
 	case closeCapsule != nil:
 		_ = closeSessionStream(s.str, *closeCapsule)
 	default:
-		s.str.CancelWrite(WTSessionGoneErrorCode)
+		s.closeMx.Lock()
+		closeErr := s.closeErr
+		s.closeMx.Unlock()
+		s.str.CancelWrite(connectStreamResetCode(closeErr))
 	}
 }
 
@@ -367,6 +398,20 @@ func (s *Session) addIncomingUniStream(qstr *quic.ReceiveStream, streamHeaderLen
 		qstr.CancelRead(WTBufferedStreamRejectedErrorCode)
 	} else if err != nil {
 		str.closeWithSession(err)
+		s.closeWithError(err, nil)
+	}
+}
+
+// addRejectedStreams counts bidi and uni streams the peer opened for this
+// session that were refused before it was established. A count past the
+// session's stream limit closes it with WT_FLOW_CONTROL_ERROR, as the stream
+// past the limit would have.
+func (s *Session) addRejectedStreams(bidi, uni uint64) {
+	if err := s.incomingStreams.addRejected(bidi); err != nil {
+		s.closeWithError(err, nil)
+		return
+	}
+	if err := s.incomingUniStreams.addRejected(uni); err != nil {
 		s.closeWithError(err, nil)
 	}
 }
@@ -498,6 +543,17 @@ func (s *Session) ReceiveDatagram(ctx context.Context) ([]byte, error) {
 	return s.str.ReceiveDatagram(ctx)
 }
 
+// closed reports whether markClosed has run. Every close path runs it
+// before the CONNECT stream's FIN or WT_CLOSE_SESSION is queued and before
+// the context ends (which makes the session manager forget the session), so
+// a peer that has seen the session end and then opens a stream for it always
+// finds the session closed here, however far the teardown has got.
+func (s *Session) closed() bool {
+	s.closeMx.Lock()
+	defer s.closeMx.Unlock()
+	return s.closeErr != nil
+}
+
 // markClosed records closeErr and closes the stream maps. It reports false
 // for a duplicate call, or when the remote already closed this session.
 func (s *Session) markClosed(closeErr error) bool {
@@ -563,15 +619,26 @@ func (s *Session) closeWithError(closeErr error, closeCapsule *closeSessionCapsu
 	s.pendingCloseCapsule = nil
 	s.capsuleQueueMx.Unlock()
 
-	code := WTSessionGoneErrorCode
-	if h3Err, ok := errors.AsType[*http3.Error](closeErr); ok {
-		code = quic.StreamErrorCode(h3Err.ErrorCode)
-	} else if strErr, ok := errors.AsType[*quic.StreamError](closeErr); ok {
-		code = strErr.ErrorCode
-	}
+	// markClosed set s.closeErr before this point, so the writer's
+	// finishConnectStream, which the CancelRead below can wake through the
+	// read loop, resets the write side with this same code.
+	code := connectStreamResetCode(closeErr)
 	s.str.CancelRead(code)
 	s.str.CancelWrite(code)
 	return true
+}
+
+// connectStreamResetCode is the code that resets the CONNECT stream of a
+// session closed with closeErr: an HTTP/3 error's code, a stream error's code,
+// or WT_SESSION_GONE for any other error, a nil one included.
+func connectStreamResetCode(closeErr error) quic.StreamErrorCode {
+	if h3Err, ok := errors.AsType[*http3.Error](closeErr); ok {
+		return quic.StreamErrorCode(h3Err.ErrorCode)
+	}
+	if strErr, ok := errors.AsType[*quic.StreamError](closeErr); ok {
+		return strErr.ErrorCode
+	}
+	return WTSessionGoneErrorCode
 }
 
 // SessionState returns the current state of the session.

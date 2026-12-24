@@ -177,6 +177,57 @@ type vectorServiceMetrics struct {
 	operationErrors   *metrics.CounterVec
 	indexSizeBytes    *metrics.GaugeVec
 	vectorCount       *metrics.GaugeVec
+
+	// countsMu guards counts, and is held while vectorCount is set, so the
+	// gauge always ends at the newest total.
+	countsMu sync.Mutex
+	// counts is the vector count of each namespace, by owner tenant and then
+	// physical name. vectorCount exposes only each tenant's total: a
+	// namespace name is the tenant's data and is never a metric label.
+	counts map[string]map[string]float64
+}
+
+// setCount records that the namespace physical holds n vectors.
+func (m *vectorServiceMetrics) setCount(physical string, n float64) {
+	m.updateCount(physical, func(float64) float64 { return n })
+}
+
+// addCount adjusts the namespace physical's vector count by delta.
+func (m *vectorServiceMetrics) addCount(physical string, delta float64) {
+	m.updateCount(physical, func(n float64) float64 { return n + delta })
+}
+
+// dropCount forgets a deleted namespace's vectors.
+func (m *vectorServiceMetrics) dropCount(physical string) {
+	tenantID, _ := unscopedNamespace(physical)
+	m.countsMu.Lock()
+	defer m.countsMu.Unlock()
+	delete(m.counts[tenantID], physical)
+	m.publishCountLocked(tenantID)
+}
+
+func (m *vectorServiceMetrics) updateCount(physical string, next func(float64) float64) {
+	tenantID, _ := unscopedNamespace(physical)
+	m.countsMu.Lock()
+	defer m.countsMu.Unlock()
+	if m.counts == nil {
+		m.counts = make(map[string]map[string]float64)
+	}
+	if m.counts[tenantID] == nil {
+		m.counts[tenantID] = make(map[string]float64)
+	}
+	m.counts[tenantID][physical] = next(m.counts[tenantID][physical])
+	m.publishCountLocked(tenantID)
+}
+
+// publishCountLocked sets tenantID's gauge to the total over its namespaces.
+// countsMu must be held.
+func (m *vectorServiceMetrics) publishCountLocked(tenantID string) {
+	var total float64
+	for _, n := range m.counts[tenantID] {
+		total += n
+	}
+	m.vectorCount.WithLabels(prometheus.Labels{"tenant": tenantID}).Set(total)
 }
 
 // RebuildJobState tracks the state of an index rebuild job.
@@ -314,21 +365,6 @@ func unscopedNamespace(physical string) (tenantID, logical string) {
 // namespace name, deriving the tenant from the provided context.
 func scopedFromContext(ctx context.Context, logical string) string {
 	return scopedNamespace(tenant.FromContext(ctx), logical)
-}
-
-// namespaceMetricLabels returns Prometheus label values for the two GaugeVecs
-// (vectorCount, indexSizeBytes) keyed by a physical (scoped) namespace name.
-// The "namespace" label carries the logical name (control-byte-free, tenant
-// prefix stripped) and "tenant" carries the owner tenant ID.
-//
-// This ensures no \x1f byte or other control character appears in emitted
-// label values, and prevents cross-tenant namespace name leakage on /metrics.
-func namespaceMetricLabels(physical string) prometheus.Labels {
-	tenantID, logical := unscopedNamespace(physical)
-	return prometheus.Labels{
-		"namespace": logical,
-		"tenant":    tenantID,
-	}
 }
 
 // parseDistanceMetric resolves a namespace's stored or requested distance
@@ -570,15 +606,15 @@ func (v *vectorService) initMetrics() {
 			Namespace: "qrdb",
 			Subsystem: "vector",
 			Name:      "index_size_bytes",
-			Help:      "Size of HNSW index in bytes, partitioned by logical namespace and tenant",
-		}, []string{"namespace", "tenant"}),
+			Help:      "Size of a tenant's HNSW indexes in bytes",
+		}, []string{"tenant"}),
 
 		vectorCount: metrics.NewGaugeVec(metrics.GaugeOpts{
 			Namespace: "qrdb",
 			Subsystem: "vector",
 			Name:      "vector_count",
-			Help:      "Number of vectors in namespace, partitioned by logical namespace and tenant",
-		}, []string{"namespace", "tenant"}),
+			Help:      "Number of vectors a tenant holds, over all its namespaces",
+		}, []string{"tenant"}),
 	}
 }
 
@@ -623,10 +659,8 @@ func (v *vectorService) loadNamespaces() error {
 			continue
 		}
 
-		// Update metrics with logical namespace name and tenant label so
-		// that no scoped key (containing \x1f) appears in emitted label values.
 		if v.metrics != nil {
-			v.metrics.vectorCount.WithLabels(namespaceMetricLabels(ns.Name)).Set(float64(ns.VectorCount))
+			v.metrics.setCount(ns.Name, float64(ns.VectorCount))
 		}
 	}
 
@@ -952,7 +986,7 @@ func (v *vectorService) CreateNamespace(ctx context.Context, req *CreateNamespac
 
 		if v.metrics != nil {
 			v.metrics.namespacesCreated.Inc()
-			v.metrics.vectorCount.WithLabels(namespaceMetricLabels(scoped)).Set(0)
+			v.metrics.setCount(scoped, 0)
 		}
 
 		v.logger.WithFields(map[string]interface{}{
@@ -1027,7 +1061,7 @@ func (v *vectorService) CreateNamespace(ctx context.Context, req *CreateNamespac
 
 	if v.metrics != nil {
 		v.metrics.namespacesCreated.Inc()
-		v.metrics.vectorCount.WithLabels(namespaceMetricLabels(scoped)).Set(0)
+		v.metrics.setCount(scoped, 0)
 	}
 
 	v.logger.WithFields(map[string]interface{}{
@@ -1172,7 +1206,7 @@ func (v *vectorService) DeleteNamespace(ctx context.Context, req *DeleteNamespac
 
 		if v.metrics != nil {
 			v.metrics.namespacesDeleted.Inc()
-			v.metrics.vectorCount.WithLabels(namespaceMetricLabels(scoped)).Set(0)
+			v.metrics.dropCount(scoped)
 		}
 
 		v.logger.WithField("namespace", req.Namespace).Info("namespace deleted successfully via Raft")
@@ -1197,7 +1231,7 @@ func (v *vectorService) DeleteNamespace(ctx context.Context, req *DeleteNamespac
 
 	if v.metrics != nil {
 		v.metrics.namespacesDeleted.Inc()
-		v.metrics.vectorCount.WithLabels(namespaceMetricLabels(scoped)).Set(0)
+		v.metrics.dropCount(scoped)
 	}
 
 	v.logger.WithField("namespace", req.Namespace).Info("namespace deleted successfully")
@@ -1440,7 +1474,7 @@ func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, r
 
 		if v.metrics != nil {
 			v.metrics.vectorsUpserted.Inc()
-			v.metrics.vectorCount.WithLabels(namespaceMetricLabels(scoped)).Inc()
+			v.metrics.addCount(scoped, 1)
 		}
 
 		v.logger.WithFields(map[string]interface{}{
@@ -1495,7 +1529,7 @@ func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, r
 
 	if v.metrics != nil {
 		v.metrics.vectorsUpserted.Inc()
-		v.metrics.vectorCount.WithLabels(namespaceMetricLabels(scoped)).Inc()
+		v.metrics.addCount(scoped, 1)
 	}
 
 	v.logger.WithFields(map[string]interface{}{
@@ -1625,7 +1659,7 @@ func (v *vectorService) DeleteVector(ctx context.Context, req *DeleteVectorReque
 
 		if v.metrics != nil {
 			v.metrics.vectorsDeleted.Inc()
-			v.metrics.vectorCount.WithLabels(namespaceMetricLabels(scoped)).Dec()
+			v.metrics.addCount(scoped, -1)
 		}
 
 		v.logger.WithFields(map[string]interface{}{
@@ -1667,7 +1701,7 @@ func (v *vectorService) DeleteVector(ctx context.Context, req *DeleteVectorReque
 
 	if v.metrics != nil {
 		v.metrics.vectorsDeleted.Inc()
-		v.metrics.vectorCount.WithLabels(namespaceMetricLabels(scoped)).Dec()
+		v.metrics.addCount(scoped, -1)
 	}
 
 	v.logger.WithFields(map[string]interface{}{
@@ -1781,7 +1815,7 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 
 		if v.metrics != nil {
 			v.metrics.vectorsUpserted.Add(float64(len(req.Vectors)))
-			v.metrics.vectorCount.WithLabels(namespaceMetricLabels(scoped)).Add(float64(len(req.Vectors)))
+			v.metrics.addCount(scoped, float64(len(req.Vectors)))
 		}
 
 		v.logger.WithFields(map[string]interface{}{
@@ -1839,7 +1873,7 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 
 	if v.metrics != nil {
 		v.metrics.vectorsUpserted.Add(float64(len(req.Vectors)))
-		v.metrics.vectorCount.WithLabels(namespaceMetricLabels(scoped)).Add(float64(len(req.Vectors)))
+		v.metrics.addCount(scoped, float64(len(req.Vectors)))
 	}
 
 	v.logger.WithFields(map[string]interface{}{
@@ -3185,7 +3219,7 @@ func (v *vectorService) removeFromLiveIndex(scoped, namespace string, ids []uint
 	if v.metrics != nil {
 		n := float64(len(ids))
 		v.metrics.vectorsDeleted.Add(n)
-		v.metrics.vectorCount.WithLabels(namespaceMetricLabels(scoped)).Sub(n)
+		v.metrics.addCount(scoped, -n)
 	}
 }
 

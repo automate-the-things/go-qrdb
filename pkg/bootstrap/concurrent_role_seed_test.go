@@ -48,13 +48,27 @@ import (
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/raftharness"
 )
+
+// newLiveIdentityIndex builds an identity index over store that reads the
+// tenants' tombstones from it, as the daemon's index reads them from its
+// tenant service: an index without a reader refuses a deletable tenant's
+// claim (Codex round 3 on #2075, finding 3).
+func newLiveIdentityIndex(store kvstore.KVStore) (tenant.IdentityIndex, error) {
+	live, err := tenant.NewKVTenantService(store, nil)
+	if err != nil {
+		return nil, err
+	}
+	return tenant.NewIdentityIndex(store, live)
+}
 
 // discardLogger returns a logger this file's assertions never read, mirroring
 // bootstrap_test.go's own helper of the same name -- unexported, and
@@ -132,17 +146,18 @@ type concurrentFakeTenants struct {
 	created map[string]bool
 }
 
-func (f *concurrentFakeTenants) CreateTenant(_ context.Context, id, name string, isolationType tenant.IsolationType, _ ...tenant.CreateTenantOption) (*tenant.TenantInfo, error) {
+func (f *concurrentFakeTenants) CreateTenant(ctx context.Context, id, name string, isolationType tenant.IsolationType, opts ...tenant.CreateTenantOption) (*tenant.TenantInfo, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.created == nil {
 		f.created = map[string]bool{}
 	}
 	if f.created[id] {
+		f.mu.Unlock()
 		return nil, tenant.ErrTenantAlreadyExists
 	}
 	f.created[id] = true
-	return &tenant.TenantInfo{ID: id, Name: name, IsolationType: isolationType}, nil
+	f.mu.Unlock()
+	return tenanttest.Bind(ctx, &tenant.TenantInfo{ID: id, Name: name, IsolationType: isolationType}, nil, opts...)
 }
 
 // concurrentFakeUsers is fakeUsers made safe for concurrent callers: the
@@ -214,7 +229,7 @@ func TestProvisionTenant_ConcurrentCallersConverge(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewGuardedKVStoreAdapter(host %d): %v", i, err)
 		}
-		idx, err := tenant.NewIdentityIndex(guarded)
+		idx, err := newLiveIdentityIndex(guarded)
 		if err != nil {
 			t.Fatalf("NewIdentityIndex(host %d): %v", i, err)
 		}
@@ -242,7 +257,7 @@ func TestProvisionTenant_ConcurrentCallersConverge(t *testing.T) {
 			// re-run is idempotent, and that is the contract a caller of a
 			// non-exclusive ProvisionTenant has on a leader change.
 			_, err := service.SettleLeadership(context.Background(), provisionSettle, func(ctx context.Context) (*bootstrap.TenantProvisionResult, error) {
-				return bootstrap.ProvisionTenant(ctx, bootstrap.TenantProvisionConfig{
+				return bootstrap.ProvisionTenant(ctx, bootstrap.TenantProvisionConfig{AdminUsername: "admin",
 					TenantID:    tenantID,
 					Isolation:   tenant.IsolationPrefix,
 					AdminCSRPEM: adminCSRPEM,

@@ -303,6 +303,24 @@ func TestRESTCapabilities_Success(t *testing.T) {
 	}
 }
 
+// TestRESTCapabilities_RAG: the "rag" field of /capabilities reaches the
+// SDK, both ways.
+func TestRESTCapabilities_RAG(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		rt, rs, _ := newExtTransport(t)
+		rs.handle(exactPath(http.MethodGet, "/capabilities"), func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, map[string]any{"kv": true, "vector": want, "rag": want})
+		})
+		caps, err := rt.Capabilities(context.Background())
+		if err != nil {
+			t.Fatalf("Capabilities (rag=%v): %v", want, err)
+		}
+		if caps.RAG != want {
+			t.Fatalf("RAG = %v, want %v", caps.RAG, want)
+		}
+	}
+}
+
 func TestRESTCapabilities_ServerError(t *testing.T) {
 	rt, rs, _ := newExtTransport(t)
 	rs.handle(exactPath(http.MethodGet, "/capabilities"), func(w http.ResponseWriter, r *http.Request) {

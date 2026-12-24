@@ -19,6 +19,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -38,7 +39,7 @@ func TestAttachLocalTenantHomes_AttachesTheStandaloneLogStore(t *testing.T) {
 	ctx := context.Background()
 	reg := newHomeRegistry(t)
 	tb := registerHomeTenant(t, reg, "vault")
-	n := &Node{StoreResolver: &homeRouterResolver{}, logGroups: &logGroups{host: &groupHost{}}}
+	n := &Node{StoreResolver: &homeRouterResolver{}, logGroups: &logGroups{host: &groupHost{}}, homeBackend: database.BackendMemory}
 	var unavailable *service.BarrierStoreUnavailableError
 	if _, _, err := n.logGroups.TenantLogStore(ctx, "vault"); !errors.As(err, &unavailable) || unavailable.TenantID != "vault" {
 		t.Fatalf("TenantLogStore before the attach = %v, want BarrierStoreUnavailableError", err)
@@ -82,7 +83,7 @@ func (g *refusingHomeGate) AdmitHome(tenantID string) (func(), error) {
 func TestAttachLocalTenantHomes_LogStoreAdmitsThroughTheHomeGate(t *testing.T) {
 	reg := newHomeRegistry(t)
 	registerHomeTenant(t, reg, "vault")
-	n := &Node{StoreResolver: &homeRouterResolver{}, logGroups: &logGroups{host: &groupHost{}}}
+	n := &Node{StoreResolver: &homeRouterResolver{}, logGroups: &logGroups{host: &groupHost{}}, homeBackend: database.BackendMemory}
 	release, err := n.logGroups.AdmitTenantLog("vault")
 	if err != nil {
 		t.Fatalf("AdmitTenantLog without a gate = %v, want admitted", err)
@@ -103,7 +104,7 @@ func TestAttachLocalTenantHomes_LogStoreAdmitsThroughTheHomeGate(t *testing.T) {
 func TestAttachLocalTenantHomes_RefusedAttachesNoLogStore(t *testing.T) {
 	reg := newHomeRegistry(t)
 	registerHomeTenant(t, reg, "vault")
-	n := &Node{StoreResolver: plainResolver{}, logGroups: &logGroups{host: &groupHost{}}}
+	n := &Node{StoreResolver: plainResolver{}, logGroups: &logGroups{host: &groupHost{}}, homeBackend: database.BackendMemory}
 	if AttachLocalTenantHomes(n, reg, nil) {
 		t.Fatal("AttachLocalTenantHomes = true, want false")
 	}

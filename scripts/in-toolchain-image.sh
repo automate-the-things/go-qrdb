@@ -45,6 +45,16 @@ case $cache_dir in
   "" | /*) ;;
   *) echo "CI_CACHE_DIR must be an absolute path: $cache_dir" >&2; exit 2 ;;
 esac
+# ci-template v1.85.0 (the cache trust split): CI_CACHE_CLASS is `main` (a
+# push or a schedule on main), `mq` (a merge_group run) or `pr` (everything
+# else). The named-volume caches are one set per class, so a pull request
+# stage never writes a volume a main or merge queue stage reads; a
+# CI_CACHE_DIR cache is scoped by scripts/ci-cache-dir.sh the same way.
+class=${CI_CACHE_CLASS:-pr}
+case $class in
+  pr | mq | main) ;;
+  *) echo "CI_CACHE_CLASS must be pr, mq or main: $class" >&2; exit 2 ;;
+esac
 cpus=${IN_IMAGE_CPUS:-}
 if [ -z "$cpus" ]; then
   quota=max period=100000
@@ -173,9 +183,9 @@ if [ "$cache" = on ]; then
     mkdir -p "$cache_dir/gobuild" "$cache_dir/golangci"
     cache_mounts=("$cache_dir/gobuild:/cache/gobuild" "$cache_dir/golangci:/cache/golangci")
   else
-    cache_mounts=("${prefix}cache-gobuild:/cache/gobuild" "${prefix}cache-golangci:/cache/golangci")
+    cache_mounts=("${prefix}cache-${class}-gobuild:/cache/gobuild" "${prefix}cache-${class}-golangci:/cache/golangci")
     if [ "$network" = bridge ]; then
-      cache_mounts+=("${prefix}cache-gomod:/cache/gomod")
+      cache_mounts+=("${prefix}cache-${class}-gomod:/cache/gomod")
       modcache=/cache/gomod
     fi
   fi

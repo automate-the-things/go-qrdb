@@ -634,3 +634,92 @@ func TestAdmit_ConcurrentCallersSpendExactlyTheBurst(t *testing.T) {
 		t.Fatalf("admitted %d, want exactly the burst %d", got, burst)
 	}
 }
+
+// stubInterfaces makes l resolve the interface names of byName to their
+// indexes, and every other name to an error, as net.InterfaceByName does
+// for an interface this host does not have.
+func stubInterfaces(l *Limiter, byName map[string]int) {
+	l.interfaceByName = func(name string) (*net.Interface, error) {
+		if index, ok := byName[name]; ok {
+			return &net.Interface{Index: index, Name: name}, nil
+		}
+		return nil, errors.New("no such network interface")
+	}
+}
+
+// zoned is a TCP peer at a scoped address, as an accepted socket reports it.
+func zoned(ip, zone string) net.Addr {
+	return &net.TCPAddr{IP: net.ParseIP(ip), Port: 5000, Zone: zone}
+}
+
+// Issue #2669: a link-local address is unique only on its link, so the key
+// keeps the link (its canonical zone) and fe80::1 on two links draws on two
+// buckets, while one link spelled by name or by index draws on one.
+func TestClientAddress_LinkLocalKeepsInterface(t *testing.T) {
+	l := newLimiter(t, 1)
+	stubInterfaces(l, map[string]int{"eth0": 2, "eth1": 3})
+	cases := []struct {
+		name string
+		peer net.Addr
+		want string
+	}{
+		{"named zone", zoned("fe80::1", "eth0"), "fe80::%2/64"},
+		{"other interface", zoned("fe80::1", "eth1"), "fe80::%3/64"},
+		{"numeric zone", remoteAddrOf("[fe80::1%2]:5000"), "fe80::%2/64"},
+		{"numeric zone leading zero", remoteAddrOf("[fe80::1%02]:5000"), "fe80::%2/64"},
+		{"named zone as remote addr", remoteAddrOf("[fe80::9%eth1]:1"), "fe80::%3/64"},
+		{"udp peer", &net.UDPAddr{IP: net.ParseIP("fe80::1"), Port: 1, Zone: "eth0"}, "fe80::%2/64"},
+		{"unresolvable name kept as written", zoned("fe80::1", "eth9"), "fe80::%eth9/64"},
+		{"no zone", zoned("2001:db8:1:2::1", ""), "2001:db8:1:2::/64"},
+		{"ipv4-mapped drops zone", zoned("::ffff:192.0.2.1", "eth0"), "192.0.2.1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := l.ClientAddress(tc.peer, nil); got != tc.want {
+				t.Fatalf("key = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAdmit_LinkLocalBucketPerInterface(t *testing.T) {
+	l := newLimiter(t, 1)
+	stubInterfaces(l, map[string]int{"eth0": 2, "eth1": 3})
+	if err := l.Admit(zoned("fe80::1", "eth0"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Admit(zoned("fe80::1", "eth1"), nil); err != nil {
+		t.Fatalf("fe80::1 on another link shares the first link's bucket: %v", err)
+	}
+	var limited *RateLimitedError
+	if err := l.AdmitRemoteAddr("[fe80::1%2]:7", nil); !errors.As(err, &limited) || limited.Client != "fe80::%2/64" {
+		t.Fatalf("eth0 spelled by index = %v, want the eth0 bucket refused", err)
+	}
+	if err := l.Admit(zoned("fe80::1", "3"), nil); !errors.As(err, &limited) || limited.Client != "fe80::%3/64" {
+		t.Fatalf("eth1 spelled by index = %v, want the eth1 bucket refused", err)
+	}
+}
+
+// A trusted proxy reached over a link is still matched by its address, and
+// a client it forwards for is keyed without the proxy's zone.
+func TestClientAddress_LinkLocalTrustedProxy(t *testing.T) {
+	l := newLimiter(t, 1, xffProxy("fe80::/64"))
+	stubInterfaces(l, map[string]int{"eth0": 2})
+	proxy := zoned("fe80::1", "eth0")
+	if got := l.ClientAddress(proxy, headers(HeaderXForwardedFor, "198.51.100.7")); got != "198.51.100.7" {
+		t.Fatalf("forwarded client key = %q, want 198.51.100.7", got)
+	}
+	if got := l.ClientAddress(proxy, headers(HeaderXForwardedFor, "2001:db8:1:2::7")); got != "2001:db8:1:2::/64" {
+		t.Fatalf("forwarded ipv6 client key = %q, want 2001:db8:1:2::/64", got)
+	}
+	if got := l.ClientAddress(proxy, headers()); got != "fe80::%2/64" {
+		t.Fatalf("proxy without a hop key = %q, want fe80::%%2/64", got)
+	}
+}
+
+func TestNilLimiter_ClientAddressKeepsZone(t *testing.T) {
+	var l *Limiter
+	if got := l.ClientAddress(zoned("fe80::1", "5"), nil); got != "fe80::%5/64" {
+		t.Fatalf("key = %q, want fe80::%%5/64", got)
+	}
+}

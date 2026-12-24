@@ -47,7 +47,10 @@ func WithRequestAuthorizer(a RequestAuthorizer) ServerOption {
 // refused before its handler runs, so a verb added to the etcd API cannot
 // become reachable without a decision here.
 var methodPermissions = map[string]permission.Permission{
-	"/etcdserverpb.KV/Range":              permission.KVRange,
+	"/etcdserverpb.KV/Range": permission.KVRange,
+	// RangeStream is authorized as a range, then answers Unimplemented
+	// (kvServer.RangeStream), so a client falls back to paging Range.
+	"/etcdserverpb.KV/RangeStream":        permission.KVRange,
 	"/etcdserverpb.KV/Put":                permission.KVPut,
 	"/etcdserverpb.KV/DeleteRange":        permission.KVDelete,
 	"/etcdserverpb.KV/Txn":                permission.TransactionExecute,

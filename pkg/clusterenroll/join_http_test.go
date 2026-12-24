@@ -33,7 +33,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"net/http"
-	"net/http/httptest"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -90,6 +90,9 @@ func assertLeafChainsToCA(t *testing.T, provider *cakey.SoftwareProvider, certPE
 func joinHTTPServer(t *testing.T, provider *cakey.SoftwareProvider, store kvstore.AtomicKVStore) (serverURL, spkiPin string) {
 	t.Helper()
 	mux := http.NewServeMux()
+	mux.HandleFunc(JoinReleaseHTTPPath, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(MemberHello())
+	})
 	mux.HandleFunc(JoinHTTPPath, func(w http.ResponseWriter, r *http.Request) {
 		var req JoinRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -107,7 +110,7 @@ func joinHTTPServer(t *testing.T, provider *cakey.SoftwareProvider, store kvstor
 		}
 		_, _ = w.Write(respBody)
 	})
-	srv := httptest.NewTLSServer(mux)
+	srv := newEnrolTLSServer(mux)
 	t.Cleanup(srv.Close)
 	sum := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
 	return srv.URL, hex.EncodeToString(sum[:])
@@ -142,8 +145,18 @@ func TestBuildJoinHTTPClient_Direct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildJoinHTTPClient (direct): %v", err)
 	}
-	if client.Transport != nil {
-		t.Fatal("direct mode must not install a custom Transport (relies on the system trust store)")
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok || tr.TLSClientConfig == nil {
+		t.Fatalf("direct mode transport = %T, want an *http.Transport offering the enrolment protocols", client.Transport)
+	}
+	cfg := tr.TLSClientConfig
+	// Direct mode relies on the system trust store: no roots of its own,
+	// no verification override.
+	if cfg.RootCAs != nil || cfg.InsecureSkipVerify || cfg.VerifyPeerCertificate != nil {
+		t.Fatal("direct mode must verify the server against the system trust store")
+	}
+	if !slices.Equal(cfg.NextProtos, Protocols) {
+		t.Fatalf("direct mode offers %q, want %q", cfg.NextProtos, Protocols)
 	}
 }
 
@@ -209,7 +222,7 @@ func TestJoinCSRHTTP_MalformedResponseIsFetchError(t *testing.T) {
 	mux.HandleFunc(JoinHTTPPath, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("not json"))
 	})
-	srv := httptest.NewTLSServer(mux)
+	srv := newEnrolTLSServer(mux)
 	t.Cleanup(srv.Close)
 	sum := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
 	pin := hex.EncodeToString(sum[:])
@@ -223,6 +236,39 @@ func TestJoinCSRHTTP_MalformedResponseIsFetchError(t *testing.T) {
 	var fetchErr *FetchError
 	if !errors.As(err, &fetchErr) {
 		t.Fatalf("JoinCSRHTTP against a non-JSON response = %v, want *FetchError", err)
+	}
+}
+
+// TestJoinCSRHTTP_RateLimitedReleaseReadIsFetchError: a member's 429 to the
+// release read is its join rate limit, reported as such and never as a
+// release gap, and the token is never posted.
+func TestJoinCSRHTTP_RateLimitedReleaseReadIsFetchError(t *testing.T) {
+	posted := false
+	mux := http.NewServeMux()
+	mux.HandleFunc(JoinReleaseHTTPPath, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "too many join attempts", http.StatusTooManyRequests)
+	})
+	mux.HandleFunc(JoinHTTPPath, func(w http.ResponseWriter, _ *http.Request) {
+		posted = true
+		http.Error(w, "unexpected", http.StatusInternalServerError)
+	})
+	srv := newEnrolTLSServer(mux)
+	t.Cleanup(srv.Close)
+	sum := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
+	pin := hex.EncodeToString(sum[:])
+
+	_, csrDER := generateTestCSR(t)
+	_, err := JoinCSRHTTP(context.Background(), &JoinHTTPClientOptions{
+		ServerURL: srv.URL,
+		SPKIPin:   pin,
+		Token:     "tok",
+	}, csrDER, "")
+	var fetchErr *FetchError
+	if !errors.As(err, &fetchErr) || !errors.Is(err, errJoinRateLimited) {
+		t.Fatalf("JoinCSRHTTP against a 429 release read = %v, want *FetchError wrapping errJoinRateLimited", err)
+	}
+	if posted {
+		t.Fatal("the token was posted after the release read was refused")
 	}
 }
 

@@ -229,6 +229,23 @@ func TestGuardedMemoryStore_PutAllIfUnchanged_SingleGuard(t *testing.T) {
 	}
 }
 
+// TestGuardedMemoryStore_HasGuardedBatch proves the double reports its
+// guarded batch, both directly and through kvstore.HasGuardedBatch, so a
+// credential store built over it passes the construction check.
+func TestGuardedMemoryStore_HasGuardedBatch(t *testing.T) {
+	s := NewGuardedMemoryStore()
+	if !s.HasGuardedBatch() {
+		t.Fatal("GuardedMemoryStore.HasGuardedBatch() = false, want true")
+	}
+	var reporter kvstore.GuardedBatchReporter = s
+	if !reporter.HasGuardedBatch() {
+		t.Fatal("GuardedBatchReporter.HasGuardedBatch() = false, want true")
+	}
+	if !kvstore.HasGuardedBatch(s) {
+		t.Fatal("kvstore.HasGuardedBatch(GuardedMemoryStore) = false, want true")
+	}
+}
+
 // TestGuardedMemoryStore_PutAllIfAllUnchanged_GuardExistsErrorPropagates
 // proves a failure in the absence-guard's Exists check propagates as an
 // error, not a silent refusal.

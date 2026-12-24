@@ -263,7 +263,7 @@ func TestBootstrapUserRoleStores_FirstBootFails_NoLeader(t *testing.T) {
 	}
 
 	tx := newMockTransactionServicer(store)
-	_, err := bootstrapUserRoleStores(ctx, mock, mock, tx, node, testLeaderWait, 1, 1, &mockTenantServicer{}, false, nil, "", nil, auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{})
+	_, err := bootstrapUserRoleStores(ctx, mock, mock, tx, node, testLeaderWait, 1, testUserIDGen(t), &mockTenantServicer{}, false, nil, "", nil, auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{})
 	require.Error(t, err)
 	var abe *AuthBootstrapError
 	require.True(t, errors.As(err, &abe))

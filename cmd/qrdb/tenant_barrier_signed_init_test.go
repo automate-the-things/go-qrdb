@@ -17,6 +17,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -31,8 +35,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
 
@@ -222,5 +228,307 @@ func TestTenantBarrierRoster_SharesMustMatch(t *testing.T) {
 	var iae *InvalidArgError
 	if _, err := tenantBarrierRoster([]string{"alice"}, nil, 1); !errors.As(err, &iae) {
 		t.Fatalf("a malformed --officers entry err = %v; want *InvalidArgError", err)
+	}
+}
+
+// cliPlacementPolicies is the placement policy service behind the CLI
+// tests: it records what was set and answers Get with what the test sets.
+type cliPlacementPolicies struct {
+	set    []placementpolicy.Policy
+	setErr error
+	policy placementpolicy.Policy
+	found  bool
+	getErr error
+}
+
+func (s *cliPlacementPolicies) Set(_ context.Context, p placementpolicy.Policy) error {
+	s.set = append(s.set, p)
+	return s.setErr
+}
+
+func (s *cliPlacementPolicies) Get(_ context.Context, _ string) (placementpolicy.Policy, bool, error) {
+	return s.policy, s.found, s.getErr
+}
+
+// executePlacement runs `qrdb tenant placement <args>` against svc over the
+// embedded transport and returns what it printed.
+func executePlacement(t *testing.T, svc placementpolicy.Servicer, format string, args ...string) (string, error) {
+	t.Helper()
+	tr, err := embedded.New(&noopKVService{}, newMockAdminService(),
+		embedded.WithTenantService(&mockTenantService{}), embedded.WithPlacementPolicies(svc))
+	if err != nil {
+		t.Fatalf("embedded.New: %v", err)
+	}
+	sdkClient, err := sdk.NewClient(tr)
+	if err != nil {
+		t.Fatalf("sdk.NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = sdkClient.Close() })
+
+	var out bytes.Buffer
+	oldClient, oldWriter, oldFormat := client, outputWriter, outputFormat
+	t.Cleanup(func() { client, outputWriter, outputFormat = oldClient, oldWriter, oldFormat })
+	client, outputWriter, outputFormat = sdkClient, &out, format
+
+	root := &cobra.Command{Use: "qrdb", SilenceUsage: true, SilenceErrors: true}
+	root.AddCommand(newTenantCmd())
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	root.SetArgs(append([]string{"tenant", "placement"}, args...))
+	err = root.ExecuteContext(context.Background())
+	return out.String(), err
+}
+
+// placementFixture is acme's unsigned epoch 1 policy file and a P-256 key
+// to sign it with, as PEM private and public key files.
+type placementFixture struct {
+	policyFile, keyFile, publicKeyFile string
+	key                                *ecdsa.PrivateKey
+}
+
+func newPlacementFixture(t *testing.T) placementFixture {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spki, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := placementFixture{
+		policyFile: writeRaw(t, `{"tenant":"acme","epoch":1,"issued_at":1700000000,"nodes":["node-a","node-b","node-c"]}`),
+		keyFile:    writeRaw(t, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}))),
+		key:        key,
+	}
+	f.publicKeyFile = writePublicKeyPEM(t, "PUBLIC KEY", spki)
+	return f
+}
+
+func TestTenantPlacementPrepare_NamesTheSignerAndWritesTheMessage(t *testing.T) {
+	f := newPlacementFixture(t)
+	dir := t.TempDir()
+	policyOut, messageOut := filepath.Join(dir, "named.json"), filepath.Join(dir, "message.bin")
+	out, err := executePlacement(t, &cliPlacementPolicies{}, "json", "prepare",
+		"--policy-file", f.policyFile, "--public-key", f.publicKeyFile, "--policy-out", policyOut, "--message-out", messageOut)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	var got struct {
+		Policy     map[string]any `json:"policy"`
+		MessageHex string         `json:"message_hex"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("output %q: %v", out, err)
+	}
+	msg, err := os.ReadFile(messageOut)
+	if err != nil || hex.EncodeToString(msg) != got.MessageHex || len(msg) == 0 {
+		t.Fatalf("message file %x (%v), printed %s", msg, err, got.MessageHex)
+	}
+	named, err := os.ReadFile(policyOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := sdk.ParsePlacementPolicy(named)
+	if err != nil || p.Tenant != "acme" || len(p.SignerSPKI) == 0 || p.Algorithm == "" {
+		t.Fatalf("policy-out %+v (%v), want acme naming its signer", p, err)
+	}
+	if !bytes.Equal(p.Message(), msg) {
+		t.Fatal("the message written is not the named policy's message")
+	}
+
+	yamlOut, err := executePlacement(t, &cliPlacementPolicies{}, "yaml", "prepare",
+		"--policy-file", f.policyFile, "--public-key", f.publicKeyFile)
+	if err != nil || !strings.Contains(yamlOut, "message_hex:") {
+		t.Fatalf("prepare -o yaml = %q, %v", yamlOut, err)
+	}
+}
+
+func TestTenantPlacementPrepare_RefusesBadInput(t *testing.T) {
+	f := newPlacementFixture(t)
+	dir := t.TempDir()
+	// An X25519 key's SPKI, written out as bytes: FIPS 140-only mode refuses
+	// to generate or parse X25519 keys, and the FIPS job runs this test. Outside
+	// it prepare parses the key and refuses it for naming no signature
+	// algorithm; under it prepare refuses it at the parse.
+	xspki := append([]byte{
+		0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x03, 0x21, 0x00,
+	}, bytes.Repeat([]byte{0x09}, 32)...)
+	cases := map[string]struct {
+		args []string
+		want func(error) bool
+	}{
+		"missing policy file": {
+			args: []string{"--policy-file", filepath.Join(dir, "absent.json"), "--public-key", f.publicKeyFile},
+			want: func(err error) bool { var e *FileReadError; return errors.As(err, &e) },
+		},
+		"undecodable policy": {
+			args: []string{"--policy-file", writeRaw(t, "{"), "--public-key", f.publicKeyFile},
+			want: func(err error) bool { return err != nil },
+		},
+		"public key not PEM": {
+			args: []string{"--policy-file", f.policyFile, "--public-key", writeRaw(t, "nope")},
+			want: func(err error) bool { var e *InvalidArgError; return errors.As(err, &e) },
+		},
+		"key with no signature algorithm": {
+			args: []string{"--policy-file", f.policyFile, "--public-key", writePublicKeyPEM(t, "PUBLIC KEY", xspki)},
+			want: func(err error) bool { return err != nil },
+		},
+		"policy-out unwritable": {
+			args: []string{"--policy-file", f.policyFile, "--public-key", f.publicKeyFile, "--policy-out", filepath.Join(dir, "absent", "p.json")},
+			want: func(err error) bool { var e *FileWriteError; return errors.As(err, &e) },
+		},
+		"message-out unwritable": {
+			args: []string{"--policy-file", f.policyFile, "--public-key", f.publicKeyFile, "--message-out", filepath.Join(dir, "absent", "m.bin")},
+			want: func(err error) bool { var e *FileWriteError; return errors.As(err, &e) },
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := executePlacement(t, &cliPlacementPolicies{}, "json", append([]string{"prepare"}, tc.args...)...); !tc.want(err) {
+				t.Fatalf("prepare: got %T %v", err, err)
+			}
+		})
+	}
+}
+
+func TestTenantPlacementSet_SignsWithKeyOrAttachesSignature(t *testing.T) {
+	f := newPlacementFixture(t)
+
+	t.Run("key", func(t *testing.T) {
+		svc := &cliPlacementPolicies{}
+		out, err := executePlacement(t, svc, "table", "set", "acme", "--policy-file", f.policyFile, "--key", f.keyFile)
+		if err != nil {
+			t.Fatalf("set --key: %v", err)
+		}
+		if len(svc.set) != 1 || len(svc.set[0].Signature) == 0 || len(svc.set[0].SignerSPKI) == 0 {
+			t.Fatalf("service got %+v, want one signed policy", svc.set)
+		}
+		if !strings.Contains(out, "Tenant:  acme") || !strings.Contains(out, "Found:   true") || !strings.Contains(out, "Policy:  {") {
+			t.Fatalf("table output %q", out)
+		}
+	})
+	t.Run("sig-file", func(t *testing.T) {
+		dir := t.TempDir()
+		policyOut, messageOut := filepath.Join(dir, "named.json"), filepath.Join(dir, "message.bin")
+		if _, err := executePlacement(t, &cliPlacementPolicies{}, "json", "prepare",
+			"--policy-file", f.policyFile, "--public-key", f.publicKeyFile, "--policy-out", policyOut, "--message-out", messageOut); err != nil {
+			t.Fatalf("prepare: %v", err)
+		}
+		msg, err := os.ReadFile(messageOut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256(msg)
+		sig, err := ecdsa.SignASN1(rand.Reader, f.key, digest[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc := &cliPlacementPolicies{}
+		out, err := executePlacement(t, svc, "json", "set", "acme", "--policy-file", policyOut,
+			"--sig-file", writeRaw(t, string(sig)))
+		if err != nil {
+			t.Fatalf("set --sig-file: %v", err)
+		}
+		if len(svc.set) != 1 || !bytes.Equal(svc.set[0].Signature, sig) {
+			t.Fatalf("service got %+v, want the detached signature attached", svc.set)
+		}
+		var got placementPolicyOutput
+		if err := json.Unmarshal([]byte(out), &got); err != nil || got.TenantID != "acme" || !got.Found || got.Policy == nil {
+			t.Fatalf("json output %q (%v)", out, err)
+		}
+	})
+	t.Run("as signed", func(t *testing.T) {
+		svc := &cliPlacementPolicies{}
+		out, err := executePlacement(t, svc, "yaml", "set", "acme", "--policy-file", f.policyFile)
+		if err != nil || len(svc.set) != 1 || len(svc.set[0].Signature) != 0 || !strings.Contains(out, "tenant_id: acme") {
+			t.Fatalf("set without a signer = %q, %v (sent %+v)", out, err, svc.set)
+		}
+	})
+}
+
+func TestTenantPlacementSet_RefusesBadInput(t *testing.T) {
+	f := newPlacementFixture(t)
+	dir := t.TempDir()
+	cases := map[string]struct {
+		svc  *cliPlacementPolicies
+		args []string
+		want func(error) bool
+	}{
+		"missing policy file": {
+			args: []string{"--policy-file", filepath.Join(dir, "absent.json")},
+			want: func(err error) bool { var e *FileReadError; return errors.As(err, &e) },
+		},
+		"missing key file": {
+			args: []string{"--policy-file", f.policyFile, "--key", filepath.Join(dir, "absent.key")},
+			want: func(err error) bool { return err != nil },
+		},
+		"missing sig file": {
+			args: []string{"--policy-file", f.policyFile, "--sig-file", filepath.Join(dir, "absent.sig")},
+			want: func(err error) bool { var e *FileReadError; return errors.As(err, &e) },
+		},
+		"signature over a policy naming no signer": {
+			args: []string{"--policy-file", f.policyFile, "--sig-file", writeRaw(t, "\x01\x02\x03")},
+			want: func(err error) bool { return err != nil },
+		},
+		"policy for another tenant": {
+			args: []string{"--policy-file", writeRaw(t, `{"tenant":"other","epoch":1}`)},
+			want: func(err error) bool { return err != nil },
+		},
+		"node refuses": {
+			svc:  &cliPlacementPolicies{setErr: &placementpolicy.EpochConflictError{Tenant: "acme", Epoch: 1, Current: 1}},
+			args: []string{"--policy-file", f.policyFile, "--key", f.keyFile},
+			want: func(err error) bool { return err != nil },
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			svc := tc.svc
+			if svc == nil {
+				svc = &cliPlacementPolicies{}
+			}
+			_, err := executePlacement(t, svc, "json", append([]string{"set", "acme"}, tc.args...)...)
+			if !tc.want(err) {
+				t.Fatalf("set: got %T %v", err, err)
+			}
+			if tc.svc == nil && len(svc.set) != 0 {
+				t.Fatalf("service called for refused input: %+v", svc.set)
+			}
+		})
+	}
+}
+
+func TestTenantPlacementGet(t *testing.T) {
+	stored := placementpolicy.Policy{Tenant: "acme", Epoch: 2, Nodes: []string{"node-a"}}
+
+	out, err := executePlacement(t, &cliPlacementPolicies{policy: stored, found: true}, "json", "get", "acme")
+	var got placementPolicyOutput
+	if err != nil || json.Unmarshal([]byte(out), &got) != nil || !got.Found || got.TenantID != "acme" {
+		t.Fatalf("get found = %q, %v", out, err)
+	}
+	if doc, ok := got.Policy.(map[string]any); !ok || doc["epoch"] != float64(2) {
+		t.Fatalf("policy %v, want epoch 2", got.Policy)
+	}
+
+	out, err = executePlacement(t, &cliPlacementPolicies{}, "table", "get", "acme")
+	if err != nil || !strings.Contains(out, "Found:   false") || strings.Contains(out, "Policy:") {
+		t.Fatalf("get none = %q, %v", out, err)
+	}
+
+	if _, err := executePlacement(t, &cliPlacementPolicies{getErr: errors.New("store down")}, "json", "get", "acme"); err == nil {
+		t.Fatal("get: the service's failure was not returned")
+	}
+	if _, err := executePlacement(t, &cliPlacementPolicies{}, "json", "get"); err == nil {
+		t.Fatal("get without a tenant id succeeded")
+	}
+}
+
+func TestPrintTenantPlacementPolicy_RefusesAnUndecodablePolicy(t *testing.T) {
+	if err := printTenantPlacementPolicy(&transport.TenantPlacementPolicy{TenantID: "acme", Found: true, Policy: []byte("{")}); err == nil {
+		t.Fatal("an undecodable policy printed")
 	}
 }

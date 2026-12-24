@@ -873,6 +873,73 @@ func TestMoveStepRunner_SettleRelocatesDataDirs(t *testing.T) {
 	}
 }
 
+// rootMovingStores records each root move a settle names, with the number
+// of store opens before it.
+type rootMovingStores struct {
+	*fakeStores
+	moves   [][2]string
+	opensAt []int
+	err     error
+}
+
+func (s *rootMovingStores) ExpectTenantRootMove(_ context.Context, tenantID, fromRoot, toRoot string) error {
+	if tenantID != moveTestTenant {
+		return errors.New("root move of another tenant")
+	}
+	s.opensAt = append(s.opensAt, len(s.opens))
+	s.moves = append(s.moves, [2]string{fromRoot, toRoot})
+	return s.err
+}
+
+// TestMoveStepRunner_SettleNamesRootMoveBeforeReopen: a settle names the
+// roots the copy moved the tenant's tree between before the stores reopen it
+// (the reopened shards' records follow their files), source to destination
+// for a copy and back for a copied abort; a refusal fails the settle before
+// anything reopens.
+func TestMoveStepRunner_SettleNamesRootMoveBeforeReopen(t *testing.T) {
+	fx, stores, _ := newRunnerFixture(t)
+	ctx := context.Background()
+	rs := &rootMovingStores{fakeStores: stores}
+	r, err := NewMoveStepRunner(fx.reg, moveTestNode, rs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RunMoveStep(ctx, runnerStep(volume.MoveStepPhaseCopy, false)); err != nil {
+		t.Fatalf("copy: %v", err)
+	}
+	rs.err = errors.New("root move refused")
+	opens := len(stores.opens)
+	if err := r.SettleMoveStep(ctx, runnerStep(volume.MoveStepPhaseCopy, false)); !errors.Is(err, rs.err) {
+		t.Fatalf("settle with a refused root move = %v, want it", err)
+	}
+	if len(stores.opens) != opens {
+		t.Fatalf("a refused root move reopened the stores (%d opens, want %d)", len(stores.opens), opens)
+	}
+	rs.err = nil
+	if err := r.SettleMoveStep(ctx, runnerStep(volume.MoveStepPhaseCopy, false)); err != nil {
+		t.Fatalf("settle copy: %v", err)
+	}
+	if got := rs.moves[len(rs.moves)-1]; got != [2]string{fx.src, fx.dst()} {
+		t.Fatalf("copy settle named %v, want %s -> %s", got, fx.src, fx.dst())
+	}
+	if got := rs.opensAt[len(rs.opensAt)-1]; got != len(stores.opens)-1 {
+		t.Fatalf("copy settle named the move after %d opens, want before its own open (%d)", got, len(stores.opens)-1)
+	}
+	abort := runnerStep(volume.MoveStepPhaseAbort, true)
+	if err := r.RunMoveStep(ctx, abort); err != nil {
+		t.Fatalf("abort run: %v", err)
+	}
+	if err := r.SettleMoveStep(ctx, abort); err != nil {
+		t.Fatalf("abort settle: %v", err)
+	}
+	if got := rs.moves[len(rs.moves)-1]; got != [2]string{fx.dst(), fx.src} {
+		t.Fatalf("abort settle named %v, want %s -> %s", got, fx.dst(), fx.src)
+	}
+	if got := rs.opensAt[len(rs.opensAt)-1]; got != len(stores.opens)-1 {
+		t.Fatalf("abort settle named the move after %d opens, want before its own open (%d)", got, len(stores.opens)-1)
+	}
+}
+
 func TestMoveStepRunner_RetireRemovesSource(t *testing.T) {
 	fx, _, r := newRunnerFixture(t)
 	ctx := context.Background()

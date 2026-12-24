@@ -159,16 +159,33 @@ func (s *Server) Transport() *http.Transport {
 // connection idle in rt's pool.
 func (s *Server) Warm(t testing.TB, rt http.RoundTripper) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, s.srv.URL+"/warm", http.NoBody)
-	if err != nil {
-		t.Fatalf("warm request: %v", err)
+	// net/http pools a connection only once its request write is confirmed,
+	// waiting a bounded time for it; on a loaded machine that wait can run
+	// out, the connection is closed instead of pooled, and the next request
+	// dials a fresh one the armed hook never sees. Warm again until the
+	// trace reports the connection idle. A 204 has no body, so the transport
+	// pools (or drops) the connection before RoundTrip returns.
+	const attempts = 50
+	for range attempts {
+		var idle atomic.Bool
+		ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+			PutIdleConn: func(err error) { idle.Store(err == nil) },
+		})
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.srv.URL+"/warm", http.NoBody)
+		if err != nil {
+			t.Fatalf("warm request: %v", err)
+		}
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("warm: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if idle.Load() {
+			return
+		}
 	}
-	resp, err := rt.RoundTrip(req)
-	if err != nil {
-		t.Fatalf("warm: %v", err)
-	}
-	_, _ = io.Copy(io.Discard, resp.Body)
-	_ = resp.Body.Close()
+	t.Fatalf("warm: no connection was left idle in %d attempts", attempts)
 }
 
 // SwapRequest returns a POST /cas carrying Initial, bound to ctx. Its body is

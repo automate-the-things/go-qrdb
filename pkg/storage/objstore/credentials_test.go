@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-enclave"
 	objcommon "github.com/jeremyhahn/go-objstore/pkg/common"
 	objmemory "github.com/jeremyhahn/go-objstore/pkg/memory"
 	"github.com/stretchr/testify/assert"
@@ -52,6 +53,31 @@ func fakeFiles(t *testing.T) CredentialFiles {
 		KeyFile:    writeCredentialFile(t, "key", fakeKey),
 		SecretFile: writeCredentialFile(t, "secret", fakeSecret),
 	}
+}
+
+func TestOpenCredentials_DestroysTheKeyHandleWhenTheSecretReadFails(t *testing.T) {
+	var opened []enclave.ByteAccess
+	orig := readFileHandle
+	t.Cleanup(func() { readFileHandle = orig })
+	readFileHandle = func(path string) (enclave.ByteAccess, error) {
+		h, err := orig(path)
+		if h != nil {
+			opened = append(opened, h)
+		}
+		return h, err
+	}
+
+	files := fakeFiles(t)
+	files.SecretFile = filepath.Join(t.TempDir(), "absent")
+	creds, release, err := openCredentials(files)
+	assert.True(t, creds.IsZero(), "a failed open returns no credentials")
+	var fileErr *CredentialFileError
+	require.True(t, errors.As(err, &fileErr), "got %v", err)
+	assert.Equal(t, CredentialSecret, fileErr.Credential)
+	require.Len(t, opened, 1, "only the key handle opens")
+	assert.True(t, opened[0].IsAlive(), "the key handle lives until release")
+	release()
+	assert.False(t, opened[0].IsAlive(), "release destroys the key handle")
 }
 
 // credProbeProvider is the go-objstore storage provider registerCredentialProbe
@@ -225,6 +251,34 @@ func TestOpenCredentials_FailsClosedNamingTheFile(t *testing.T) {
 	}
 }
 
+func TestOpenCredentials_NamesTheSecretFileAndReleasesTheKeyHandle(t *testing.T) {
+	key := writeCredentialFile(t, "key", fakeKey)
+	secret := filepath.Join(t.TempDir(), "absent")
+	var opened []enclave.ByteAccess
+	orig := readFileHandle
+	t.Cleanup(func() { readFileHandle = orig })
+	readFileHandle = func(path string) (enclave.ByteAccess, error) {
+		h, err := orig(path)
+		if h != nil {
+			opened = append(opened, h)
+		}
+		return h, err
+	}
+
+	creds, release, err := openCredentials(CredentialFiles{KeyFile: key, SecretFile: secret})
+	require.NotNil(t, release)
+	assert.True(t, creds.IsZero(), "no handle escapes a failed open")
+	var fileErr *CredentialFileError
+	require.ErrorAs(t, err, &fileErr)
+	assert.Equal(t, CredentialSecret, fileErr.Credential)
+	assert.Equal(t, secret, fileErr.File)
+
+	require.Len(t, opened, 1, "only the key file was read into a handle")
+	assert.True(t, opened[0].IsAlive(), "the key handle is live until release")
+	release()
+	assert.False(t, opened[0].IsAlive(), "release destroyed the key handle the failed open read")
+}
+
 func TestOpenCredentials_RefusesAWorldReadableFile(t *testing.T) {
 	path := writeCredentialFile(t, "secret", fakeSecret)
 	require.NoError(t, os.Chmod(path, 0o644)) // #nosec G302 -- world-readable is the fault this test injects: openCredentials must refuse a secret file in that mode
@@ -235,11 +289,29 @@ func TestOpenCredentials_RefusesAWorldReadableFile(t *testing.T) {
 	assert.NotContains(t, err.Error(), fakeSecret)
 }
 
-func TestOpenCredentials_KeyWithoutSecret(t *testing.T) {
-	_, release, err := openCredentials(CredentialFiles{KeyFile: writeCredentialFile(t, "key", fakeKey)})
-	require.NotNil(t, release)
-	release()
+// The key-without-secret refusal runs in preflight, before openCredentials
+// reads either file: New, OpenStore and CheckProvider give it alike.
+func TestPreflight_KeyWithoutSecret(t *testing.T) {
+	checkProviders(t)
+	files := CredentialFiles{KeyFile: writeCredentialFile(t, "key", fakeKey)}
+	assert.ErrorIs(t, CheckProvider(checkReadsBoth, nil, WithCredentialFiles(files)), ErrCredentialKeyWithoutSecret)
+	_, err := New(checkReadsBoth, map[string]string{}, WithCredentialFiles(files))
 	assert.ErrorIs(t, err, ErrCredentialKeyWithoutSecret)
+	_, err = OpenStore(checkReadsBoth, map[string]string{}, WithCredentialFiles(files))
+	assert.ErrorIs(t, err, ErrCredentialKeyWithoutSecret)
+
+	// The refusal lives in preflight on purpose, not in openCredentials:
+	// preflight refuses before any credential file is read, so a key file
+	// without a secret file is never opened. openCredentials only reads the
+	// files it is given; called directly on a key alone it reads the key and
+	// does not refuse. Every caller (New, OpenStore, CheckProvider) runs
+	// preflight first, which the assertions above pin.
+	creds, release, err := openCredentials(files)
+	require.NoError(t, err)
+	assert.False(t, errors.Is(err, ErrCredentialKeyWithoutSecret))
+	assert.NotNil(t, creds.Key, "openCredentials reads the key it is given")
+	assert.Nil(t, creds.Secret)
+	release()
 }
 
 func TestNew_DeliversCredentialHandlesToTheProvider(t *testing.T) {

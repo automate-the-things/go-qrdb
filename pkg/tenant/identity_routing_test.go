@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -35,6 +36,11 @@ func (faultingResolver) Resolve(context.Context, string) (kvstore.KVStore, error
 	return nil, errResolveFault
 }
 
+// InHome homes no tenant, which makes the resolver a HomeLocator: an index
+// over a resolver that is not one refuses a deletable tenant's claim
+// (ErrIdentityIndexNoHomeLocator).
+func (faultingResolver) InHome(context.Context, string) (bool, error) { return false, nil }
+
 // plainKVStore hides every capability of the store it wraps but KVStore
 // itself, so the index sees a store without compare-and-set.
 type plainKVStore struct {
@@ -44,11 +50,11 @@ type plainKVStore struct {
 func newAtomicIdentityIndex(t *testing.T) IdentityIndex {
 	t.Helper()
 	backing, err := kvstore.NewNamespacedKVStore(
-		kvstore.NewMemoryKVStore(), IdentityNamespace(tenantid.System))
+		kvstoretest.NewGuardedMemoryStore(), IdentityNamespace(tenantid.System))
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
-	index, err := NewIdentityIndex(backing)
+	index, err := newLiveIdentityIndex(backing)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -122,7 +128,7 @@ func TestIdentityIndex_ResolveFailurePropagates(t *testing.T) {
 // so both refuse.
 func TestIdentityIndex_RefusesANonAtomicStore(t *testing.T) {
 	ctx := context.Background()
-	index, err := NewIdentityIndex(plainKVStore{KVStore: kvstore.NewMemoryKVStore()})
+	index, err := newLiveIdentityIndex(plainKVStore{KVStore: kvstore.NewMemoryKVStore()})
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}

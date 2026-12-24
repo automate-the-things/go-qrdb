@@ -19,6 +19,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -119,6 +120,89 @@ func TestKVStoreAdapter_MultiGuardedBatchKVStore_RefusesWhenTransportLacksTheCap
 	}
 	if _, err := batchStore.PutAllIfUnchanged(context.Background(), "k", nil, nil); !errors.Is(err, kvstore.ErrAtomicWriteUnsupported) {
 		t.Errorf("PutAllIfUnchanged error = %v, want ErrAtomicWriteUnsupported", err)
+	}
+}
+
+// An adapter over a transaction-capable transport reports its guarded
+// batch, so a credential store over it constructs (#1796).
+func TestKVStoreAdapter_HasGuardedBatch_OverATransactionTransport(t *testing.T) {
+	txKV := &mockTransactionTransportKV{mockTransportKV: newEmptyMockTransportKV()}
+	adapter, err := NewKVStoreAdapter(txKV, &mockTransportIndex{})
+	if err != nil {
+		t.Fatalf("NewKVStoreAdapter: %v", err)
+	}
+	reporter, ok := adapter.(kvstore.GuardedBatchReporter)
+	if !ok {
+		t.Fatal("kvStoreAdapter does not implement kvstore.GuardedBatchReporter")
+	}
+	if !reporter.HasGuardedBatch() {
+		t.Error("HasGuardedBatch = false over a TransactionClient, want true")
+	}
+	if _, err := credentials.NewKVStore(adapter); err != nil {
+		t.Errorf("credentials.NewKVStore: %v, want a store", err)
+	}
+}
+
+// An adapter over a transport without transactions reports no guarded
+// batch, so a credential store over it is refused at construction.
+func TestKVStoreAdapter_HasGuardedBatch_OverAPlainTransport(t *testing.T) {
+	adapter, err := NewKVStoreAdapter(newEmptyMockTransportKV(), &mockTransportIndex{})
+	if err != nil {
+		t.Fatalf("NewKVStoreAdapter: %v", err)
+	}
+	reporter, ok := adapter.(kvstore.GuardedBatchReporter)
+	if !ok {
+		t.Fatal("kvStoreAdapter does not implement kvstore.GuardedBatchReporter")
+	}
+	if reporter.HasGuardedBatch() {
+		t.Error("HasGuardedBatch = true without a TransactionClient, want false")
+	}
+	if _, err := credentials.NewKVStore(adapter); !errors.Is(err, credentials.ErrStoreNotAtomic) {
+		t.Errorf("credentials.NewKVStore error = %v, want ErrStoreNotAtomic", err)
+	}
+}
+
+// reportingTransactionTransportKV is a TransactionClient that also reports
+// whether its transaction service is present.
+type reportingTransactionTransportKV struct {
+	*mockTransactionTransportKV
+	hasService bool
+}
+
+func (r *reportingTransactionTransportKV) HasTransactionService() bool { return r.hasService }
+
+// TestKVStoreAdapter_HasGuardedBatch_ConsultsTheTransactionServiceReporter
+// pins that the adapter reads a TransactionServiceReporter rather than the
+// method set: a TransactionClient reporting no service has no guarded batch
+// and a credential store refuses it at construction (#1796).
+func TestKVStoreAdapter_HasGuardedBatch_ConsultsTheTransactionServiceReporter(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		hasService bool
+	}{
+		{"service absent", false},
+		{"service present", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kv := &reportingTransactionTransportKV{
+				mockTransactionTransportKV: &mockTransactionTransportKV{mockTransportKV: newEmptyMockTransportKV()},
+				hasService:                 tc.hasService,
+			}
+			adapter, err := NewKVStoreAdapter(kv, &mockTransportIndex{})
+			if err != nil {
+				t.Fatalf("NewKVStoreAdapter: %v", err)
+			}
+			if got := adapter.(kvstore.GuardedBatchReporter).HasGuardedBatch(); got != tc.hasService {
+				t.Errorf("HasGuardedBatch = %v, want %v", got, tc.hasService)
+			}
+			_, err = credentials.NewKVStore(adapter)
+			if tc.hasService && err != nil {
+				t.Errorf("credentials.NewKVStore: %v, want a store", err)
+			}
+			if !tc.hasService && !errors.Is(err, credentials.ErrStoreNotAtomic) {
+				t.Errorf("credentials.NewKVStore error = %v, want ErrStoreNotAtomic", err)
+			}
+		})
 	}
 }
 

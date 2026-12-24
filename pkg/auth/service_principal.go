@@ -41,8 +41,11 @@ const ServicePrincipalMetadataKey = "qrdb_service_principal"
 // against the target tenant, ABAC -- applies to it unchanged. There is no
 // role that makes it a superuser and no path that skips the authorizer.
 //
-// Only the node constructs one (sdk/go/node Node.ServiceContext), for calls
-// made in its own process; never from anything a request carried.
+// The node builds one for the calls it makes in its own process
+// (sdk/go/node Node.ServiceContext), and an in-process embedder may build one
+// through sdk.NewServicePrincipal. Nothing a request carries is ever turned
+// into one, and the network transports refuse an identity that claims to be
+// one (IsServicePrincipal).
 func NewServicePrincipal(name, tenantID string, perms []string) *Identity {
 	return &Identity{
 		Subject:          ServicePrincipalSubjectPrefix + name,

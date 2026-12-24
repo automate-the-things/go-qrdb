@@ -1,0 +1,46 @@
+package database
+
+import (
+	"context"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+)
+
+// ObjstoreStore names the store of one objstore-backed database.
+type ObjstoreStore struct {
+	// TenantID and Name identify the database for errors and logs. Neither
+	// is ever part of an object name.
+	TenantID, Name string
+	// DataDir is the database's data directory: the store keeps its local
+	// state (WAL, MANIFEST, cache, markers) under it.
+	DataDir string
+}
+
+// ObjstoreOpener opens and reclaims the store of an objstore-backed database
+// (backend "objstore"). The node supplies it (WithObjstoreOpener); this
+// package imports no go-objstore and no Pebble remote storage, so an embedder
+// that never uses the backend carries neither.
+type ObjstoreOpener interface {
+	// Open opens the database's store, creating it on first use.
+	Open(s ObjstoreStore) (storage.Storage, error)
+	// Destroy deletes the store's bucket objects and its local state. The
+	// store must be closed. Destroy is idempotent: a store already gone is
+	// success.
+	Destroy(ctx context.Context, s ObjstoreStore) error
+}
+
+// WithObjstoreOpener sets the opener a Manager's default backend factory uses
+// for databases with backend "objstore", and the Manager uses to reclaim
+// their stores on drop and on a failed create. With none, such a database is
+// refused with *ObjstoreOpenerRequiredError.
+func WithObjstoreOpener(o ObjstoreOpener) ManagerOption {
+	return func(m *Manager) {
+		m.objstore = o
+	}
+}
+
+// objstoreStoreFor names the store of the database cfg describes, whose data
+// directory is dataDir.
+func objstoreStoreFor(cfg DatabaseConfig, dataDir string) ObjstoreStore {
+	return ObjstoreStore{TenantID: cfg.TenantID, Name: cfg.Name, DataDir: dataDir}
+}

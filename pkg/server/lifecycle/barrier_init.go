@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -61,6 +62,12 @@ type BarrierInit struct {
 	// at, and the issue time of the statements the platform signs. Nil is the
 	// real clock.
 	clock clock.Clock
+	// policies reads the tenants' signed placement policies, which admission
+	// judges a node by; nil enforces none.
+	policies placementpolicy.PolicySource
+	// members resolves the member identities a policy names; nil on a node
+	// without a Raft host, which then has no identity a policy admits.
+	members service.MemberIdentityHost
 }
 
 // now is the time on b's clock.
@@ -72,10 +79,10 @@ func (b *BarrierInit) now() time.Time {
 }
 
 // barrierSelfIniter initializes this node's own tenant barrier key from a
-// verified statement's strategy and key reference, or, for a Shamir barrier,
+// verified statement's strategy, key reference and epoch, or, for a Shamir barrier,
 // arms it to take its own key from its holders' first quorum.
 type barrierSelfIniter interface {
-	TenantBarrierSelfInit(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string) error
+	TenantBarrierSelfInit(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string, epoch uint64) error
 	TenantBarrierArmShamir(ctx context.Context, tenantID string, roster, check []byte) error
 }
 
@@ -132,7 +139,8 @@ func (b *BarrierInit) anchors(ctx context.Context, barrier clusterseal.Barrier) 
 // and signing statements at the time on clk (nil is the real clock).
 func newBarrierInit(kv service.KVServicer, clk clock.Clock) *BarrierInit {
 	initKV := server.NewBarrierInitKV(kv)
-	return &BarrierInit{KV: initKV, Anchors: barrierinit.NewPins(initKV), clock: clk}
+	return &BarrierInit{KV: initKV, Anchors: barrierinit.NewPins(initKV), clock: clk,
+		policies: placementpolicy.NewBook(initKV, nil).Policies()}
 }
 
 // claimer is what tenant barrier inits claim their owner's statement through:
@@ -208,6 +216,45 @@ func (t tenantInitBook) TenantInit(ctx context.Context, tenantID string) (tenant
 	return tenant.BarrierInitTerms{StrategyID: s.StrategyID, KeyRef: s.KeyRef, Epoch: s.Epoch}, true, nil
 }
 
+// placementPolicies is the tenants' signed placement policies over the same
+// system store and anchors as their barrier init statements: a policy
+// verifies against the tenant barrier's signers, at this node's time, with
+// the cluster's allowed algorithms. Nothing is recorded until required
+// returns nil (featuregate.ServingSetPlacement). A named set is counted
+// against the committed member identities of host's cluster
+// (service.ClusterMemberIdentities), never its Raft addresses.
+func (b *BarrierInit) placementPolicies(host service.MemberIdentityHost, required func() error) *placementpolicy.Service {
+	anchors := func(ctx context.Context, tenantID string) (barrierinit.Anchors, error) {
+		return b.anchors(ctx, clusterseal.TenantBarrier(tenantID))
+	}
+	return placementpolicy.NewService(placementpolicy.NewBook(b.KV, required), anchors,
+		placementpolicy.DefaultAlgorithms(), func(ctx context.Context) ([]string, error) {
+			return service.ClusterMemberIdentities(ctx, host)
+		}, b.now)
+}
+
+// featureRequired is the activation check of f for host: nil on a host that
+// gates nothing, otherwise one that refuses with *feature.NotActiveError
+// until the cluster has activated f.
+func featureRequired(host service.Host, f feature.Feature) func() error {
+	gated, ok := host.(service.FeatureGatedHost)
+	if !ok {
+		return nil
+	}
+	return func() error {
+		if gated.FeatureEnabled(0, f) {
+			return nil
+		}
+		return &feature.NotActiveError{Feature: f}
+	}
+}
+
+// servingSetPlacementRequired is the serving-set-placement activation check
+// for host, which no placement policy is recorded before.
+func servingSetPlacementRequired(host service.Host) func() error {
+	return featureRequired(host, featuregate.ServingSetPlacement)
+}
+
 // perNodeBarrierKeysRequired is the per-node-barrier-keys activation check
 // for host: nil on a host that gates nothing (a standalone node, whose groups
 // hold only this binary), otherwise one that refuses with
@@ -257,14 +304,27 @@ type barrierInitWatch struct {
 }
 
 // handle initializes this node's own key for s's barrier, dispatched on the
-// barrier's level.
+// barrier's level. A node the tenant's placement policy refuses is neither
+// armed nor initialized, even when placement still names it: the refusal is
+// returned, and the watcher asks again on its next poll.
 func (w *barrierInitWatch) handle(ctx context.Context, s barrierinit.InitStatement) error {
 	handlers := map[clusterseal.Kind]func(context.Context, barrierinit.InitStatement) error{
 		clusterseal.KindTenant: func(ctx context.Context, s barrierinit.InitStatement) error {
+			// No built-in strategy honors a key reference: a signed
+			// statement naming one with a reference arms and initializes
+			// nothing, whichever entry point its strategy dispatches to.
+			if err := seal.CheckKeyRef(string(s.Barrier), s.StrategyID, s.KeyRef); err != nil {
+				return err
+			}
+			if gate := w.init.admission(w.self); gate != nil {
+				if _, err := gate.AdmitReplica(ctx, s.Barrier.Tenant(), 0, placement.Replica{RaftAddr: w.self}); err != nil {
+					return err
+				}
+			}
 			if s.StrategyID == seal.StrategyShamir {
 				return w.init.selfInit.TenantBarrierArmShamir(ctx, s.Barrier.Tenant(), s.Roster, s.UnsealKeyCheck)
 			}
-			return w.init.selfInit.TenantBarrierSelfInit(ctx, s.Barrier.Tenant(), s.StrategyID, s.KeyRef)
+			return w.init.selfInit.TenantBarrierSelfInit(ctx, s.Barrier.Tenant(), s.StrategyID, s.KeyRef, s.Epoch)
 		},
 	}
 	h, ok := handlers[s.Barrier.Kind()]
@@ -330,11 +390,12 @@ func servesEveryTenant(_ context.Context, b clusterseal.Barrier) (bool, error) {
 // serving the barriers serves reports, until n is closed.
 func runBarrierInitWatcher(n *Node, serves func(context.Context, clusterseal.Barrier) (bool, error), handle func(context.Context, barrierinit.InitStatement) error, logger *slog.Logger) error {
 	w, err := barrierinit.NewWatcher(barrierinit.WatcherConfig{
-		KV:      n.BarrierInit.KV,
-		Anchors: n.BarrierInit.anchors,
-		Serves:  serves,
-		Handle:  handle,
-		Logger:  logger,
+		KV:         n.BarrierInit.KV,
+		Anchors:    n.BarrierInit.anchors,
+		Serves:     serves,
+		Handle:     handle,
+		HostClosed: raftHostClosed,
+		Logger:     logger,
 	})
 	if err != nil {
 		return err
@@ -342,7 +403,9 @@ func runBarrierInitWatcher(n *Node, serves func(context.Context, clusterseal.Bar
 	if wiring, ok := n.Tenant.(tenant.BarrierInitDeliveryWiring); ok {
 		wiring.SetBarrierInitDelivery(watcherDelivery{watcher: w})
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	// The watcher stops with the node's work (StopWork), which shutdown
+	// ends before it closes the hosts the watcher reads through.
+	ctx, cancel := context.WithCancel(n.work.context())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

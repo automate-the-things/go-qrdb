@@ -25,7 +25,9 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -62,6 +64,7 @@ func initEmbeddedBarrier(dataDir string, sealCfg *SealConfig, trail audit.AuditL
 	registry *seal.BarrierRegistry,
 	cred *credentials.CredentialService,
 	ceremonyDataDir string,
+	pinBackend pin.PINBackend,
 	err error,
 ) {
 	// Persistent on-disk seal store. Mirrors the layout used by the SDK
@@ -75,7 +78,7 @@ func initEmbeddedBarrier(dataDir string, sealCfg *SealConfig, trail audit.AuditL
 	sealStoreCfg.SyncWrites = true
 	sealStore, storeErr := pebbleStorage.New(sealStoreCfg)
 	if storeErr != nil {
-		return nil, nil, nil, "", &EmbeddedBarrierError{Step: "sealstore", Err: storeErr}
+		return nil, nil, nil, "", nil, &EmbeddedBarrierError{Step: "sealstore", Err: storeErr}
 	}
 	sealBackend := seal.NewStorageAdapter(sealStore)
 
@@ -107,7 +110,7 @@ func initEmbeddedBarrier(dataDir string, sealCfg *SealConfig, trail audit.AuditL
 		shamirStrat, stratErr := seal.NewShamirStrategy(sealCfg.SharesRequired, sealCfg.SharesTotal)
 		if stratErr != nil {
 			_ = sealStore.Close()
-			return nil, nil, nil, "", &EmbeddedBarrierError{Step: "strategy", Err: stratErr}
+			return nil, nil, nil, "", nil, &EmbeddedBarrierError{Step: "strategy", Err: stratErr}
 		}
 		barrierCfg.Shamir = &seal.ShamirConfig{
 			Threshold:   sealCfg.SharesRequired,
@@ -125,7 +128,7 @@ func initEmbeddedBarrier(dataDir string, sealCfg *SealConfig, trail audit.AuditL
 
 	default:
 		_ = sealStore.Close()
-		return nil, nil, nil, "", &EmbeddedBarrierError{
+		return nil, nil, nil, "", nil, &EmbeddedBarrierError{
 			Step: "strategy",
 			Err:  errors.New("unknown seal mode: " + mode),
 		}
@@ -137,7 +140,7 @@ func initEmbeddedBarrier(dataDir string, sealCfg *SealConfig, trail audit.AuditL
 	b, barrierErr := seal.NewStorageBarrier(slog.Default(), sealBackend, barrierCfg, strategy)
 	if barrierErr != nil {
 		_ = sealStore.Close()
-		return nil, nil, nil, "", &EmbeddedBarrierError{Step: "barrier", Err: barrierErr}
+		return nil, nil, nil, "", nil, &EmbeddedBarrierError{Step: "barrier", Err: barrierErr}
 	}
 
 	// Auto init-or-unseal applies ONLY to the credential-free None strategy:
@@ -159,11 +162,11 @@ func initEmbeddedBarrier(dataDir string, sealCfg *SealConfig, trail audit.AuditL
 		if initErr := b.Initialize(ctx, creds); initErr != nil {
 			if !errors.Is(initErr, seal.ErrAlreadyInitialized) {
 				_ = sealStore.Close()
-				return nil, nil, nil, "", &EmbeddedBarrierError{Step: "initialize", Err: initErr}
+				return nil, nil, nil, "", nil, &EmbeddedBarrierError{Step: "initialize", Err: initErr}
 			}
 			if unsealErr := b.Unseal(ctx, creds); unsealErr != nil && !errors.Is(unsealErr, seal.ErrAlreadyUnsealed) {
 				_ = sealStore.Close()
-				return nil, nil, nil, "", &EmbeddedBarrierError{Step: "unseal", Err: unsealErr}
+				return nil, nil, nil, "", nil, &EmbeddedBarrierError{Step: "unseal", Err: unsealErr}
 			}
 		}
 	}
@@ -171,7 +174,7 @@ func initEmbeddedBarrier(dataDir string, sealCfg *SealConfig, trail audit.AuditL
 	reg, regErr := seal.NewBarrierRegistry(slog.Default(), b, seal.WithAuditTrail(trail))
 	if regErr != nil {
 		_ = sealStore.Close()
-		return nil, nil, nil, "", &EmbeddedBarrierError{Step: "registry", Err: regErr}
+		return nil, nil, nil, "", nil, &EmbeddedBarrierError{Step: "registry", Err: regErr}
 	}
 
 	// No store yet: lifecycle.BuildServices binds the system shard's
@@ -182,9 +185,20 @@ func initEmbeddedBarrier(dataDir string, sealCfg *SealConfig, trail audit.AuditL
 		credentials.WithLegacyStore(b), credentials.WithAuditLogger(trail))
 	if credErr != nil {
 		_ = sealStore.Close()
-		return nil, nil, nil, "", &EmbeddedBarrierError{Step: "credential", Err: credErr}
+		return nil, nil, nil, "", nil, &EmbeddedBarrierError{Step: "credential", Err: credErr}
+	}
+
+	// The node's PIN backend: a software backend over this seal store,
+	// decorated with the SO PIN lockout, exactly as sdk/go/node composes
+	// it. Without it every SO-PIN-gated verb on the desktop's embedded
+	// transport (recovery-key generation among them) answered
+	// pin.ErrBackendNotConfigured whatever PIN the operator entered.
+	pinBackend, pinErr := lifecycle.NewSealStorePINBackend(sealBackend)
+	if pinErr != nil {
+		_ = sealStore.Close()
+		return nil, nil, nil, "", nil, &EmbeddedBarrierError{Step: "pin", Err: pinErr}
 	}
 
 	ceremonyDir := filepath.Join(dataDir, "ceremony")
-	return b, reg, credSvc, ceremonyDir, nil
+	return b, reg, credSvc, ceremonyDir, pinBackend, nil
 }

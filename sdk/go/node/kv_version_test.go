@@ -30,9 +30,9 @@ import (
 // in-memory storage engine.
 func newMemoryEngineNode(t *testing.T) *Node {
 	t.Helper()
-	return newSeamNode(t, nil, WithStorageFactory(func(string, filesys.FS) (storage.Storage, error) {
+	return newMemoryFactorySeamNode(t, func(string, filesys.FS) (storage.Storage, error) {
 		return memory.NewStorage(), nil
-	}))
+	})
 }
 
 // kvVersionCAS writes value to key when key's version is still version, and

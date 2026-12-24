@@ -31,6 +31,7 @@ import (
 	"math/big"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,6 +47,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
@@ -392,4 +394,59 @@ func TestNode_FirstBootWithCeremony_WithdrawnSOBindingIsNotReAdded(t *testing.T)
 	so, err = users.GetUser(ctx, result.SOUserID)
 	require.NoError(t, err)
 	require.Empty(t, so.CertBindings, "a second first boot re-bound the SO's withdrawn certificate")
+}
+
+// A standalone FIPS node raises the isolation floor to strict before the
+// ceremony hand-off runs, and the hand-off still completes.
+func TestNode_FirstBootWithCeremony_FIPSFloorStrictBeforeTheCeremony(t *testing.T) {
+	withFIPS(t, true, 10*time.Second)
+	n := newBareStandaloneNode(t)
+	n.bindingPolicy.Store(int32(auth.MTLSBindingEnrolled))
+	store := &floorCheckedStore{
+		PendingAdminCertStore: PendingAdminCertStore(n.Services().KV),
+		floor:                 func() tenant.ClusterIsolationPolicy { return storedFloor(t, n) },
+	}
+	result, err := n.FirstBootWithCeremony(context.Background(), store, nil, 100*time.Millisecond,
+		withSystemSO(t, firstboot.Dependencies{
+			Tenants:      n.Services().Tenant,
+			Users:        n.UserService(),
+			Roles:        n.Services().Role,
+			RoleResolver: n.Services().Role,
+			Logger:       ceremonyHandoffLogger(),
+		}))
+	require.NoError(t, err)
+	require.True(t, result.AdminCreated)
+	require.True(t, store.read.Load(), "the ceremony hand-off never read its store")
+	require.Equal(t, tenant.ClusterIsolationPolicyStrict, store.floorAtRead,
+		"the ceremony read its store before the floor was strict")
+	require.Equal(t, tenant.ClusterIsolationPolicyStrict, storedFloor(t, n))
+}
+
+// A FIPS node whose isolation-floor features never activate returns the
+// unconfirmed floor before the ceremony resolves the admin certificate.
+func TestNode_FirstBootWithCeremony_FIPSFloorUnconfirmedIsReturned(t *testing.T) {
+	store := &floorCheckedStore{}
+	requireFloorUnconfirmed(t, func(n *Node, deps firstboot.Dependencies) (*firstboot.Result, error) {
+		return n.FirstBootWithCeremony(context.Background(), store, nil, 0, deps)
+	})
+	require.False(t, store.read.Load(), "the ceremony resolved the admin certificate with the floor unconfirmed")
+}
+
+// floorCheckedStore records whether the ceremony hand-off read it and the
+// stored isolation floor at its first read.
+type floorCheckedStore struct {
+	firstboot.PendingAdminCertStore
+	floor       func() tenant.ClusterIsolationPolicy
+	read        atomic.Bool
+	floorAtRead tenant.ClusterIsolationPolicy
+}
+
+func (s *floorCheckedStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if !s.read.Swap(true) && s.floor != nil {
+		s.floorAtRead = s.floor()
+	}
+	if s.PendingAdminCertStore == nil {
+		return nil, errors.New("floorCheckedStore: no backing store")
+	}
+	return s.PendingAdminCertStore.Get(ctx, key)
 }

@@ -35,6 +35,11 @@ Fifteen capabilities, all present on all six transports. Update SQL settings
 is specified in [../row-locking/api.md](../row-locking/api.md); the compaction
 policy below and in [../key-value/engineering.md](../key-value/engineering.md).
 
+**Update protocol and Update etcd change separate settings.** Update protocol
+sets `mysql` and `postgresql`, both on every call, and leaves the etcd setting
+and its listener as they are. Update etcd sets the etcd setting alone, and
+leaves `mysql` and `postgresql` as they are. This holds on every transport.
+
 **The compaction policy is the owning tenant's alone.** Setting it is
 compacting, on a schedule, so it takes `mvcc:compact` rather than
 `databases:update`, and only the tenant that owns the database may set it --
@@ -176,7 +181,13 @@ in `DatabaseCreateRequest` and `DatabaseInfoResponse` is
 `reserved 2; reserved "engine";` so there is no field to set (OD-13).
 `backend` is `memory`, `file`, `pebble`, `raft` or `objstore`. The backend
 does not decide where most databases' data lives, and
-`objstore` is refused when the store is opened — see
+`objstore` is open to a prefix- or barrier-isolated tenant (the system
+tenant included) and refused for a volume- or raft-isolated tenant
+(`BackendIsolationConflictError`). A create request carries no `objstore`
+block, so an `objstore` database created through the API keeps its store in
+the node's bucket; only a node-config entry (`databases[].objstore`, see
+[../storage-engines/cli.md](../storage-engines/cli.md)) names a provider of
+its own — see
 [architecture.md](architecture.md) "Current state".
 
 ### Target: create and info (remaining, unshipped)

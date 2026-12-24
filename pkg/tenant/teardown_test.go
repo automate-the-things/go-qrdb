@@ -59,7 +59,7 @@ var (
 func newWitnessedTenant(t *testing.T) (*TenantService, *seal.BarrierRegistry, *barrierWitness) {
 	t.Helper()
 	svc, reg := newTestService(t)
-	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationBarrier); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	w := &barrierWitness{reg: reg, err: map[string]error{}}

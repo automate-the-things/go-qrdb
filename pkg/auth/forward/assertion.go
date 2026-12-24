@@ -57,10 +57,12 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 )
 
 // HTTP header names carrying the on-behalf assertion and its signature. The
@@ -97,6 +99,27 @@ const MaxBodyBytes = int64(16<<20) + 64<<10
 // not-after checks so that small clock differences between cluster nodes do not
 // reject an otherwise-valid assertion.
 const clockSkewTolerance = 5 * time.Second
+
+// WireVersion is the replica-forwarding wire version this build speaks and
+// signs into every assertion it issues (CallerAssertion.WireVersion). REST,
+// gRPC and MCP listeners must negotiate h2 / http/1.1 by ALPN, so forwarding
+// cannot negotiate on the handshake as key delivery does; the forwarder
+// announces its wire version inside the signed assertion instead, and the
+// receiver refuses one it does not speak (SPEC row rolling-upgrades, clauses
+// (2) and (3)). It changes only when the assertion's meaning or the forwarded
+// request's framing changes in a way an adjacent release cannot read.
+const WireVersion = "qrdb-forward/1"
+
+// WireVersions lists the replica-forwarding wire versions a receiving node
+// accepts: the current one first and at most one previous (none today).
+var WireVersions = []string{WireVersion}
+
+// SpeaksWireVersion reports whether v is a replica-forwarding wire version
+// this node accepts (WireVersions). An empty v -- an assertion that names
+// none -- is not one: there is no compatibility path (ruling 1354).
+func SpeaksWireVersion(v string) bool {
+	return v != "" && slices.Contains(WireVersions, v)
+}
 
 // CallerAssertion is a signed statement, made by a cluster node, that a named
 // caller (Subject within TenantID) issued a specific request. It carries
@@ -154,6 +177,21 @@ type CallerAssertion struct {
 	// that agrees with Subject and TenantID. omitempty keeps every other
 	// assertion byte-identical to the form before the field existed.
 	Delegation string `json:"delegation,omitempty"`
+
+	// ReleaseVersion is the forwarding node's release (release.Version()).
+	// The receiving node checks it with release.Check on the
+	// replica-forwarding channel once the signature and binding verify, and
+	// refuses a forward from a release that is not adjacent with the typed
+	// *release.GapError (rolling-upgrades clauses (2) and (3)). It is signed
+	// with every other field, so a forwarder cannot claim another release.
+	ReleaseVersion string `json:"release_version"`
+
+	// WireVersion is the forwarding node's replica-forwarding wire version
+	// (WireVersion). The receiving node refuses an assertion naming a wire
+	// version it does not speak, or none, with the typed wire-version
+	// refusal before it checks the release or runs any handler. It is signed
+	// with every other field, so a forwarder cannot claim another one.
+	WireVersion string `json:"wire_version"`
 }
 
 // NewCallerAssertion builds a request-bound assertion for the given caller and
@@ -173,6 +211,8 @@ func NewCallerAssertion(subject, tenantID, method, path, bodySHA256, forwarderNo
 		ForwarderNodeID: forwarderNodeID,
 		IssuedAtUnix:    now.Unix(),
 		ExpiresAtUnix:   now.Add(ttl).Unix(),
+		ReleaseVersion:  release.Version(),
+		WireVersion:     WireVersion,
 	}
 }
 

@@ -200,8 +200,13 @@ The durable sink an artifact is persisted to is a composition seam,
   `lifecycle.OpenBackupDestination` into a go-objstore-backed
   `backupsink.Sink`, in `cmd/qrdbd` and in `sdk/go/node` (both constructors;
   the node closes the store in `Close`). The provider is required and has no
-  data-directory default. An empty or unknown provider, or a provider that
-  fails to open (including an unreadable credential file), is
+  data-directory default. A provider this binary does not open (an unknown
+  name, or a backend its build tags leave out) is refused while the
+  configuration loads, by `qrdbd start` and by `NewStandaloneNode` and
+  `NewClusteredNode` alike, with `*config.ValidationError` on
+  `backup.destination.provider` wrapping `*objstore.UnsupportedProviderError`
+  (go-quicbaas: before #1863 this was `*lifecycle.BackupDestinationError`).
+  A provider that fails to open (including an unreadable credential file) is
   `lifecycle.BackupDestinationError`, which names the provider and wraps the
   cause. A credential pasted under `settings` is refused earlier, at
   configuration validation. A `local` destination's directory tree, including
@@ -257,7 +262,9 @@ path.
   explicit `none` writes plaintext and warns/audits) lives in
   `sdk/go/conformance`.
 - **Integration**: `make integration-test-backup-restore` runs
-  `test/integration/backup_cli_test.go` and `backup_restore_test.go`. CI runs
+  `test/integration/backup_cli_test.go`, `backup_restore_test.go` and
+  `backup_raft_database_test.go`, which restores a raft database's own shard
+  onto a replacement node with an online restore. CI runs
   them in the `integration-features` shard whose feature list includes
   `backup-restore` (`.github/workflows/ci.yml`), required by `ci-gate` in CI's full tier: on
   every push to `main`, every dispatch on `main`, and every non-draft pull

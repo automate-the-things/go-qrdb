@@ -397,7 +397,7 @@ func (s *BackendKVService) PutEntity(ctx context.Context, req *PutEntityRequest)
 		return nil, err
 	}
 
-	key := entityKey(req.EntityType, req.ID)
+	key := EntityKey(req.EntityType, req.ID)
 	if err := s.Put(ctx, key, req.Data); err != nil {
 		return nil, err
 	}
@@ -420,7 +420,7 @@ func (s *BackendKVService) GetEntity(ctx context.Context, req *GetEntityRequest)
 		return nil, &EntityEmptyIDError{EntityType: req.EntityType}
 	}
 
-	key := entityKey(req.EntityType, req.ID)
+	key := EntityKey(req.EntityType, req.ID)
 	data, err := s.Get(ctx, key)
 	if err != nil {
 		return nil, err
@@ -444,7 +444,7 @@ func (s *BackendKVService) DeleteEntity(ctx context.Context, req *DeleteEntityRe
 		return nil, &EntityEmptyIDError{EntityType: req.EntityType}
 	}
 
-	key := entityKey(req.EntityType, req.ID)
+	key := EntityKey(req.EntityType, req.ID)
 	if err := s.Delete(ctx, key); err != nil {
 		return nil, err
 	}

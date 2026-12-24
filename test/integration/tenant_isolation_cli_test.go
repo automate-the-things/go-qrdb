@@ -157,7 +157,21 @@ func createTenantWithAdminCert(t *testing.T, node *multiProtoNode, proto multiPr
 	// 20 s request timeout would cancel it first. The later --timeout wins.
 	args = append(args, "--timeout", tenantCreateResponseBound.String())
 	full := append(append([]string{}, node.cliArgsFor(proto)...), args...)
-	out, err := runCLIWithin(t, tenantCreateResponseBound+cliWaitDelay, node.cli, full...)
+	// A raft tenant's barrier key needs per-node-barrier-keys, which the
+	// cluster activates only once every member has committed it -- on a
+	// fresh or loaded cluster that can trail the first create. Until then
+	// the create is refused as not active yet (503), before any side
+	// effect, so only that refusal is retried, as
+	// replica_forwarding_helpers_test.go does; any other answer is the
+	// test's verdict.
+	var (
+		out string
+		err error
+	)
+	pollUntil(90*time.Second, 500*time.Millisecond, func() bool {
+		out, err = runCLIWithin(t, tenantCreateResponseBound+cliWaitDelay, node.cli, full...)
+		return err == nil || !strings.Contains(out, "is not active yet")
+	})
 	if err != nil {
 		t.Fatalf("[%s] tenant create %s (isolation=%s): %v\noutput: %s", proto.name, id, isolationType, err, out)
 	}

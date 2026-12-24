@@ -371,7 +371,7 @@ func TestWatcher_DeliverFloor_DropsBelowStartRevision(t *testing.T) {
 	// future start), so the floor stays at 99.
 	w.send(WatchResponse{WatchID: 1, Revision: 60, Events: []*Event{{Kv: &kv.KeyValue{ModRevision: 60}}}})
 	w.send(WatchResponse{WatchID: 1, Revision: 100, Events: []*Event{{Kv: &kv.KeyValue{ModRevision: 100}}}})
-	w.finishReplay()
+	w.finishReplay(false)
 
 	// Drain what is available; expect ONLY revision 100.
 	var got []WatchResponse

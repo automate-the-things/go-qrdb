@@ -353,6 +353,71 @@ func TestSessionManagerBufferedStreamCaps(t *testing.T) {
 	})
 }
 
+// A peer may open streams as soon as it reads the 200, before AddSession
+// runs, and the streams past maxBufferedStreamsPerSession are refused while
+// they wait. They still count against the session's stream limit: one past
+// it closes the session with WT_FLOW_CONTROL_ERROR, and a peer within it
+// keeps the session up.
+func TestSessionManagerRejectedBufferedStreamsCountAgainstLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		limit     int
+		wantClose bool
+	}{
+		{name: "past the limit", limit: maxBufferedStreamsPerSession, wantClose: true},
+		{name: "at the limit", limit: maxBufferedStreamsPerSession + 1, wantClose: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				clientPacketConn, serverPacketConn, closeFn := newSimnetLink(t, 10*time.Millisecond)
+				defer closeFn(t)
+				clientConn, serverConn := newConnPair(t, clientPacketConn, serverPacketConn)
+				t.Cleanup(func() {
+					clientConn.CloseWithError(0, "")
+					serverConn.CloseWithError(0, "")
+				})
+
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				const id sessionID = 4
+				sessMgr := newSessionManager(time.Hour)
+				for range maxBufferedStreamsPerSession + 1 {
+					serverBidi, err := serverConn.OpenStreamSync(ctx)
+					require.NoError(t, err)
+					_, err = serverBidi.Write([]byte{0})
+					require.NoError(t, err)
+					bidi, err := clientConn.AcceptStream(ctx)
+					require.NoError(t, err)
+					sessMgr.AddStream(bidi, id, 0)
+				}
+				require.Equal(t, maxBufferedStreamsPerSession, sessMgr.NumBufferedStreams())
+
+				connectStr, err := clientConn.OpenStreamSync(ctx)
+				require.NoError(t, err)
+				remote := &http3.Settings{Other: map[uint64]uint64{settingsWebTransportInitialMaxData: 1 << 20}}
+				fc := Config{MaxIncomingStreams: int64(tc.limit)}.sessionFlowControl(remote)
+				require.True(t, fc.Enabled)
+				sess := newSession(context.Background(), id, clientConn, quicHTTP3Stream{connectStr}, "", fc)
+				defer sess.CloseWithError(0, "")
+				sessMgr.AddSession(id, sess)
+				synctest.Wait()
+
+				if !tc.wantClose {
+					require.False(t, sess.closed())
+					require.NoError(t, context.Cause(sess.Context()))
+					return
+				}
+				// A closed session refuses OpenStream with its close error.
+				_, err = sess.OpenStream()
+				var h3Err *http3.Error
+				require.ErrorAs(t, err, &h3Err)
+				require.Equal(t, http3.ErrCode(WTFlowControlErrorCode), h3Err.ErrorCode)
+				require.Error(t, sess.Context().Err())
+			})
+		})
+	}
+}
+
 func TestSessionManagerBufferingDeadlineNotExtended(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clientPacketConn, serverPacketConn, closeFn := newSimnetLink(t, 10*time.Millisecond)
@@ -582,6 +647,81 @@ func TestSessionManagerSessionClose(t *testing.T) {
 		_, err = clientUniStr.Read([]byte{0})
 		require.ErrorIs(t, err, &quic.StreamError{Remote: false, StreamID: clientUniStr.StreamID(), ErrorCode: WTBufferedStreamRejectedErrorCode})
 		require.Equal(t, rtt/2, time.Since(start))
+	})
+}
+
+// A session is closed (its FIN or WT_CLOSE_SESSION may already be on the
+// wire) before its context ends and deleteSession forgets it. A stream for it
+// arriving in that window is answered like one for a recently closed session,
+// WT_BUFFERED_STREAM_REJECTED, never WT_SESSION_GONE.
+func TestSessionManagerStreamForClosingSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const rtt = 10 * time.Millisecond
+		clientPacketConn, serverPacketConn, closeFn := newSimnetLink(t, rtt)
+		defer closeFn(t)
+		clientConn, serverConn := newConnPair(t, clientPacketConn, serverPacketConn)
+		t.Cleanup(func() {
+			clientConn.CloseWithError(0, "")
+			serverConn.CloseWithError(0, "")
+		})
+
+		tr := http3.Transport{}
+		cc := tr.NewRawClientConn(clientConn)
+		server := http3.Server{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+			}),
+		}
+		sc, err := server.NewRawServerConn(serverConn)
+		require.NoError(t, err)
+
+		reqStr, err := cc.OpenRequestStream(context.Background())
+		require.NoError(t, err)
+		require.NoError(t, reqStr.SendRequestHeader(httptest.NewRequest(http.MethodGet, "https://localhost/", nil)))
+		serverReqStr, err := serverConn.AcceptStream(context.Background())
+		require.NoError(t, err)
+		go sc.HandleRequestStream(serverReqStr)
+		rsp, err := reqStr.ReadResponse()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = rsp.Body.Close() })
+
+		const sessID sessionID = 4
+		sessMgr := newSessionManager(time.Hour)
+		sess := newSession(context.Background(), sessID, clientConn, reqStr, "", sessionFlowControl{})
+		sessMgr.AddSession(sessID, sess)
+		synctest.Wait()
+
+		// Every close path marks the session closed first; its context, and
+		// so deleteSession, follows only once the CONNECT stream is done.
+		require.True(t, sess.markClosed(&SessionError{Remote: true}))
+		synctest.Wait()
+		require.Equal(t, 1, sessMgr.NumSessions(), "the closed session is still mapped")
+
+		// The HTTP/3 control stream the server opened during setup.
+		_, err = clientConn.AcceptUniStream(context.Background())
+		require.NoError(t, err)
+
+		serverStr, err := serverConn.OpenStream()
+		require.NoError(t, err)
+		_, err = serverStr.Write([]byte("stream"))
+		require.NoError(t, err)
+		clientStr, err := clientConn.AcceptStream(context.Background())
+		require.NoError(t, err)
+		sessMgr.AddStream(clientStr, sessID, 0)
+		synctest.Wait()
+		_, err = serverStr.Read([]byte{0})
+		require.ErrorIs(t, err, &quic.StreamError{Remote: true, StreamID: serverStr.StreamID(), ErrorCode: WTBufferedStreamRejectedErrorCode})
+
+		serverUniStr, err := serverConn.OpenUniStream()
+		require.NoError(t, err)
+		_, err = serverUniStr.Write([]byte("unistream"))
+		require.NoError(t, err)
+		clientUniStr, err := clientConn.AcceptUniStream(context.Background())
+		require.NoError(t, err)
+		sessMgr.AddUniStream(clientUniStr, sessID, 0)
+		requireBufferedStreamRejected(t, clientUniStr)
 	})
 }
 

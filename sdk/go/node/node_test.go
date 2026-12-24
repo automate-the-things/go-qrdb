@@ -19,8 +19,12 @@ package node
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,15 +36,20 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
 
 // ---------------------------------------------------------------------------
@@ -552,13 +561,19 @@ func TestNewStandaloneNode_SealedBoot_RefusesOtherBackendStoreAtUnseal(t *testin
 	n2, err := NewStandaloneNode(ctx, fileCfg, nil)
 	require.NoError(t, err)
 	require.True(t, n2.IsSealed())
-	err = n2.Unseal(ctx, seal.MustCredentials(ctx, []byte("s1-passphrase")))
+	// The refusal keeps the pending boot: a second Unseal on the same node,
+	// with the mismatch still present, refuses again instead of reporting
+	// success with no data plane.
+	for attempt := 1; attempt <= 2; attempt++ {
+		err = n2.Unseal(ctx, seal.MustCredentials(ctx, []byte("s1-passphrase")))
+		var mm *lifecycle.StoreBackendMismatchError
+		require.True(t, errors.As(err, &mm), "Unseal %d err = %v (%T), want *lifecycle.StoreBackendMismatchError", attempt, err, err)
+		require.Equal(t, dataDir, mm.DataDir)
+		require.Equal(t, database.BackendPebble, mm.Found)
+		require.Equal(t, database.BackendFile, mm.Configured)
+		require.Nil(t, n2.Client(), "Unseal %d: a refused boot has no client", attempt)
+	}
 	_ = n2.Close()
-	var mm *lifecycle.StoreBackendMismatchError
-	require.True(t, errors.As(err, &mm), "Unseal err = %v (%T), want *lifecycle.StoreBackendMismatchError", err, err)
-	require.Equal(t, dataDir, mm.DataDir)
-	require.Equal(t, database.BackendPebble, mm.Found)
-	require.Equal(t, database.BackendFile, mm.Configured)
 	_, statErr := os.Stat(filepath.Join(dataDir, "file"))
 	require.True(t, errors.Is(statErr, os.ErrNotExist), "file root after the refusal: stat err = %v", statErr)
 
@@ -623,8 +638,10 @@ func TestNode_Unseal_Idempotent(t *testing.T) {
 func TestNode_Unseal_NoSeal_IsNoop(t *testing.T) {
 	cfg := qrdbconfig.DefaultConfig()
 	cfg.Raft.DataDir = t.TempDir()
-	// In-memory primary storage, but vector storage still requires a disk
-	// directory. t.TempDir() above satisfies that requirement.
+	// In-memory node store (storage.backend) and database, but vector
+	// storage still requires a disk directory. t.TempDir() above satisfies
+	// that requirement.
+	cfg.Storage.Backend = string(database.BackendMemory)
 	cfg.Databases = []qrdbconfig.DatabaseConfig{
 		{Name: "default", Backend: string(database.BackendMemory)},
 	}
@@ -1233,5 +1250,114 @@ func TestBackgroundWork_NothingToRun(t *testing.T) {
 	n.startReclaimSweep(nil, nil, 0)
 	if n.bgCtx != nil {
 		t.Fatal("no background context may be created when there is nothing to run")
+	}
+}
+
+// sealedCallerProbe is an embedder's own sealed-window probe that reports
+// the node sealed.
+type sealedCallerProbe struct{}
+
+func (sealedCallerProbe) IsSealed() bool { return true }
+
+// TestNode_CallerSealedWindowProbeWins: a sealed-window probe the embedder
+// passes in its server options is the one the network listeners read. The
+// node's own default probe (open on this seal-disabled node) must not
+// replace it, so a REST data-plane call is refused as sealed.
+func TestNode_CallerSealedWindowProbeWins(t *testing.T) {
+	tlsCfg, pool := preboundServerTLS(t)
+	restLn, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	cfg := sealedStandaloneConfig(t, t.TempDir())
+	cfg.Seal.Enabled = false
+	cfg.Seal.Strategy = "none"
+	cfg.Server.Host = "127.0.0.1"
+	cfg.Protocols.REST = true
+	cfg.Auth = qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}
+	n, err := NewStandaloneNode(context.Background(), cfg, []server.ServerOption{
+		server.WithTLS(tlsCfg), server.WithRESTListener(restLn),
+		server.WithSealedWindowProbe(sealedCallerProbe{}),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Close() })
+
+	client := &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}},
+	}
+	defer client.CloseIdleConnections()
+	resp, err := client.Get("https://" + n.Server().RESTAddr() + "/v1/kv/foo")
+	require.NoError(t, err)
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, "body: %s", body)
+	require.Contains(t, string(body), "SEALED", "the embedder's probe must decide the sealed window")
+}
+
+// TestNode_DataPlaneAccessorsClosedUntilReleaseAdmission (SPEC rolling
+// upgrades clause (3)): Services, KVService and AdminService hand an
+// embedder the raw service graph, which no seal probe guards, so on a
+// clustered node they return nil until the restart release check admits
+// the node, and stay nil when the check refuses it (quarantine).
+func TestNode_DataPlaneAccessorsClosedUntilReleaseAdmission(t *testing.T) {
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
+	cases := []struct {
+		name     string
+		last     string
+		admitted bool
+	}{
+		{name: "same release admitted", last: "0.60.0-alpha", admitted: true},
+		{name: "gap refused", last: "0.58.0-alpha"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			kv := &releaseHistoryKV{keys: map[string]bool{featuregate.ReleasePrefix + "1/" + tc.last: true}}
+			n := gatedNode(t, kv, embedded.WithLeaseService(noLeases{}))
+			n.svcNode.Store(&lifecycle.Node{KV: kv, Admin: struct{ service.AdminServicer }{},
+				Rebalance: struct{ service.RebalanceServicer }{}, User: struct{ user.UserServicer }{}})
+			var factors service.AuthFactorServicer = struct{ service.AuthFactorServicer }{}
+			n.authFactorSvc.Store(&factors)
+			var login service.UserAuthFactorServicer = struct{ service.UserAuthFactorServicer }{}
+			n.loginFactorSvc.Store(&login)
+			l := &closingLeader{}
+			n.startFeatureGate(l, kv)
+			t.Cleanup(func() {
+				n.bgCancel()
+				require.NoError(t, n.stopFeatureGate())
+			})
+			require.Eventually(t, func() bool { return l.asked.Load() > 0 }, 2*time.Second, 5*time.Millisecond)
+
+			assert.Nil(t, n.Services(), "Services before release admission")
+			assert.Nil(t, n.KVService(), "KVService before release admission")
+			assert.Nil(t, n.AdminService(), "AdminService before release admission")
+			// Codex round 30 P1 (node.go:5783): every public data-plane
+			// accessor, the factor services included, is closed alike.
+			assert.Nil(t, n.RebalanceService(), "RebalanceService before release admission")
+			assert.Nil(t, n.UserService(), "UserService before release admission")
+			assert.Nil(t, n.AuthFactorService(), "AuthFactorService before release admission")
+			assert.Nil(t, n.UserAuthFactorService(), "UserAuthFactorService before release admission")
+
+			l.known.Store(true)
+			n.featureWG.Wait()
+			if tc.admitted {
+				require.NoError(t, n.Refusal())
+				assert.NotNil(t, n.Services(), "an admitted node hands out its services")
+				assert.NotNil(t, n.KVService())
+				assert.NotNil(t, n.AdminService())
+				assert.NotNil(t, n.RebalanceService())
+				assert.NotNil(t, n.UserService())
+				assert.NotNil(t, n.AuthFactorService())
+				assert.NotNil(t, n.UserAuthFactorService())
+				return
+			}
+			require.Error(t, n.Refusal(), "a gap restart is quarantined")
+			assert.Nil(t, n.Services(), "a quarantined node hands out no services")
+			assert.Nil(t, n.KVService())
+			assert.Nil(t, n.AdminService())
+			assert.Nil(t, n.RebalanceService())
+			assert.Nil(t, n.UserService())
+			assert.Nil(t, n.AuthFactorService())
+			assert.Nil(t, n.UserAuthFactorService())
+		})
 	}
 }

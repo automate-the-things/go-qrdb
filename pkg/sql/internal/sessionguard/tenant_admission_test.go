@@ -27,6 +27,7 @@ import (
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // allowAll authorizes every request; TenantAdmission asks only the chain's
@@ -41,7 +42,7 @@ func newTenantAdmission(t *testing.T) (Admission, tenant.TenantServicer) {
 	t.Helper()
 	tenants, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.Default())
 	require.NoError(t, err)
-	_, err = tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix)
+	_, err = tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin())
 	require.NoError(t, err)
 	return TenantAdmission(authmw.New(allowAll{}, authmw.WithTenantStatusReader(tenants))), tenants
 }

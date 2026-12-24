@@ -277,6 +277,116 @@ else
 	fail "--run against the fixture module failed: $out"
 fi
 
+# COVERAGE_MERGE_JOBS must be a positive integer: 0 would start no worker
+# and merge nothing, and a non-number would break the round-robin.
+for bad in 0 abc -1; do
+	if out=$(COVERAGE_MERGE_JOBS="$bad" "$SCRIPT" --run /dev/null 2>&1); then
+		fail "COVERAGE_MERGE_JOBS=$bad exited 0; expected a refusal. output: $out"
+	else
+		case "$out" in
+		*COVERAGE_MERGE_JOBS*) pass "COVERAGE_MERGE_JOBS=$bad is refused" ;;
+		*) fail "COVERAGE_MERGE_JOBS=$bad: expected the jobs message, got: $out" ;;
+		esac
+	fi
+done
+
+# A second fixture module with four subprocess packages, driven through a
+# GO wrapper that records how many `go test -c` builds run at once (#2179
+# review: nine unbounded concurrent -race builds starved the leg's bulk run).
+multi="$fixture/multi"
+for n in 1 2 3 4; do
+	mkdir -p "$multi/pkg/p$n"
+	printf 'package p%s\n\nfunc F() int { return %s }\n' "$n" "$n" >"$multi/pkg/p$n/p.go"
+	printf 'package p%s\n\nimport "testing"\n\n// Discovered as a subprocess site: exec.Command(os.Args[0]\nfunc TestF(t *testing.T) { F() }\n' "$n" >"$multi/pkg/p$n/p_test.go"
+done
+printf 'module example.com/covmulti\n\ngo 1.21\n' >"$multi/go.mod"
+mkdir -p "$multi/cmd"
+real_go=$(command -v "$GO")
+fakebin="$fixture/fakebin"
+mkdir -p "$fakebin" "$fixture/running" "$fixture/hung"
+cat >"$fakebin/go" <<'FAKEGO'
+#!/bin/sh
+if [ "$1" = test ] && [ "$2" = -c ]; then
+	if [ "$FAKE_GO_MODE" = hang ]; then
+		echo $$ >"$FAKE_GO_DIR/hung/$$"
+		exec sleep 120
+	fi
+	: >"$FAKE_GO_DIR/running/$$"
+	ls "$FAKE_GO_DIR/running" | wc -l >>"$FAKE_GO_DIR/counts"
+	sleep 1
+	rm -f "$FAKE_GO_DIR/running/$$"
+fi
+exec "$REAL_GO" "$@"
+FAKEGO
+chmod +x "$fakebin/go"
+
+if out=$(cd "$multi" && GOWORK=off GOFLAGS= FAKE_GO_DIR="$fixture" REAL_GO="$real_go" GO="$fakebin/go" \
+	COVERAGE_MERGE_DISCOVERY_FLOOR=4 COVERAGE_MERGE_JOBS=2 "$SCRIPT" --run "$fixture/multi.out" 2>&1); then
+	peak=$(sort -n "$fixture/counts" | tail -n 1)
+	builds=$(wc -l <"$fixture/counts" | tr -d ' ')
+	if [ "$builds" -eq 4 ] && [ "$peak" -eq 2 ]; then
+		pass "COVERAGE_MERGE_JOBS=2 builds four packages two at a time"
+	else
+		fail "COVERAGE_MERGE_JOBS=2: $builds build(s), at most $peak at once; want 4 builds, at most 2 at once"
+	fi
+	for n in 1 2 3 4; do
+		if ! grep -q "example.com/covmulti/pkg/p$n/p.go" "$fixture/multi.out"; then
+			fail "bounded --run: the merged profile has no block for pkg/p$n"
+		fi
+	done
+else
+	fail "bounded --run against the four-package fixture failed: $out"
+fi
+
+# TERM while builds run: every worker's process tree is killed before the
+# script exits, so nothing keeps writing into the workdir the EXIT trap
+# removes (#2179 review: only the wrapper subshells were killed).
+(cd "$multi" && GOWORK=off GOFLAGS= FAKE_GO_DIR="$fixture" FAKE_GO_MODE=hang REAL_GO="$real_go" GO="$fakebin/go" \
+	COVERAGE_MERGE_DISCOVERY_FLOOR=4 COVERAGE_MERGE_JOBS=2 exec "$SCRIPT" --run "$fixture/hung.out" >/dev/null 2>&1) &
+spid=$!
+tries=0
+while [ "$(ls "$fixture/hung" | wc -l)" -lt 2 ] && [ "$tries" -lt 300 ]; do
+	sleep 0.1
+	tries=$((tries + 1))
+done
+hung=$(cat "$fixture"/hung/* 2>/dev/null || true)
+kill -TERM "$spid"
+rc=0
+wait "$spid" || rc=$?
+if [ "$(printf '%s\n' "$hung" | sed '/^$/d' | wc -l)" -ne 2 ]; then
+	fail "TERM: expected two hung builds before the signal, saw: $hung"
+elif [ "$rc" -eq 0 ]; then
+	fail "TERM: the script exited 0; want a failure"
+else
+	alive=""
+	for p in $hung; do
+		tries=0
+		while state=$(ps -o stat= -p "$p" 2>/dev/null) && [ -n "$state" ] && [ "${state#Z}" = "$state" ] && [ "$tries" -lt 50 ]; do
+			sleep 0.1
+			tries=$((tries + 1))
+		done
+		state=$(ps -o stat= -p "$p" 2>/dev/null || true)
+		if [ -n "$state" ] && [ "${state#Z}" = "$state" ]; then
+			alive="$alive $p"
+			kill "$p" 2>/dev/null || true
+		fi
+	done
+	if [ -n "$alive" ]; then
+		fail "TERM: build process(es)$alive outlived the script"
+	else
+		pass "TERM kills every worker's build before the script exits"
+	fi
+fi
+
+# The Makefile runs the subprocess packages in one coverage leg, a leg the
+# matrices run, and that leg is not `rest` (#2179 review).
+subleg=$(make -s --no-print-directory print-cover-subprocess-leg)
+if make -s --no-print-directory print-coverage-legs | grep -qx "$subleg" && [ "$subleg" != rest ]; then
+	pass "the subprocess run is in coverage leg $subleg"
+else
+	fail "COVER_SUBPROCESS_LEG '$subleg' is rest or not one of the coverage legs"
+fi
+
 if [ "$fails" -gt 0 ]; then
 	echo "coverage-merge-subprocess_test: $fails failure(s)" >&2
 	exit 1

@@ -113,6 +113,14 @@ const (
 	// RotateKey body that carries the record. It requires
 	// featuregate.VerifiableLogSealed.
 	VerifiableLogSubtypeRotateSealedKey byte = 10
+	// VerifiableLogSubtypeAuditAppendOnce appends one audit event to the
+	// tenant's audit instance unless the instance already records the same
+	// keyed event (pkg/audit.Chain.AppendOnceToInstance): the state machine
+	// deduplicates, so two proposals of one keyed event apply once. Its
+	// result Value is the event's sequence, 0 when it was already recorded.
+	// It requires featuregate.VerifiableLogAuditOnce: a replica without it
+	// has no handler and would halt.
+	VerifiableLogSubtypeAuditAppendOnce byte = 11
 )
 
 // The presence byte of a Create or RotateKey body's key record.
@@ -215,6 +223,25 @@ func EncodeVerifiableLogAppend(id vlog.LogID, entries [][]byte) ([]byte, error) 
 // the audit name, so no client can forge an audit event.
 func EncodeVerifiableLogAuditAppend(id vlog.LogID, entries [][]byte) ([]byte, error) {
 	return encodeVerifiableLogEntries(VerifiableLogSubtypeAuditAppend, id, entries)
+}
+
+// EncodeVerifiableLogAuditAppendOnce encodes an append-once of one audit
+// event to the tenant's audit instance, keyed by the event's attribute
+// attr. Its body is an Append body of two entries: attr, then the event.
+func EncodeVerifiableLogAuditAppendOnce(id vlog.LogID, attr string, entry []byte) ([]byte, error) {
+	return encodeVerifiableLogEntries(VerifiableLogSubtypeAuditAppendOnce, id, [][]byte{[]byte(attr), entry})
+}
+
+// DecodeVerifiableLogAuditAppendOnce decodes an AuditAppendOnce body.
+func DecodeVerifiableLogAuditAppendOnce(tenantID string, body []byte) (id vlog.LogID, attr string, entry []byte, err error) {
+	id, entries, err := DecodeVerifiableLogAppend(tenantID, body)
+	if err != nil {
+		return vlog.LogID{}, "", nil, err
+	}
+	if len(entries) != 2 {
+		return vlog.LogID{}, "", nil, &InvalidCommandError{Reason: "verifiable log audit append once: want a key and one event"}
+	}
+	return id, string(entries[0]), entries[1], nil
 }
 
 func encodeVerifiableLogEntries(subtype byte, id vlog.LogID, entries [][]byte) ([]byte, error) {

@@ -41,7 +41,7 @@ func TestProvisionTenant_EnsuresHomeBeforeFirstRecord(t *testing.T) {
 	users := &fakeUsers{}
 	homes := &fakeHomes{users: users}
 
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: validAdminCSR(t),
@@ -70,7 +70,7 @@ func TestProvisionTenant_HomeFailureStopsProvisioning(t *testing.T) {
 	homeErr := errors.New("no quorum")
 	homes := &fakeHomes{users: users, err: homeErr}
 
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: validAdminCSR(t),

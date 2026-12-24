@@ -28,9 +28,22 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
+
+// newLiveIdentityIndex builds an identity index over store that reads the
+// tenants' tombstones from it, as the daemon's index reads them from its
+// tenant service: an index without a reader refuses a deletable tenant's
+// claim (Codex round 3 on #2075, finding 3).
+func newLiveIdentityIndex(store kvstore.KVStore) (tenant.IdentityIndex, error) {
+	live, err := tenant.NewKVTenantService(store, nil)
+	if err != nil {
+		return nil, err
+	}
+	return tenant.NewIdentityIndex(store, live)
+}
 
 // discardLogger keeps migration output out of test logs without discarding
 // the code path that produces it.
@@ -60,20 +73,42 @@ func claimUser(t *testing.T, owners tenant.IdentityIndex, userID uint64, tenantI
 // legacyClaimUser writes the index entry an isolated tenant's user carried
 // before isolated tenants were homed. Record no longer claims for such a
 // tenant, but an entry written then still names it, and the migration must
-// still route the user's legacy factors by it.
-func legacyClaimUser(t *testing.T, h *factorTenantHarness, owners tenant.IdentityIndex, userID uint64, tenantID string) {
+// still route the user's legacy factors by it. Only the global claim key is
+// written: the per-tenant entry (go-qrdb#1787) postdates that layout, so a
+// legacy record never carries one.
+//
+// The claim is prepared on an index fixed to the system tenant's store, which
+// locates no homes: the routed index refuses to prepare an isolated tenant's
+// claim, because Record writes none, and this seeds exactly the claim the old
+// layout wrote. Its keys are the routed index's, since both reach the system
+// tenant's resolved store.
+func legacyClaimUser(t *testing.T, h *factorTenantHarness, userID uint64, tenantID string) {
 	t.Helper()
 	ctx := context.Background()
-	kv, _, err := owners.PrepareClaim(tenant.IdentityUser, tenant.IdentityID(userID), tenantID)
-	if err != nil {
-		t.Fatalf("PrepareClaim(%d -> %s): %v", userID, tenantID, err)
-	}
 	system, err := h.res.Resolve(ctx, tenantid.System)
 	if err != nil {
 		t.Fatalf("Resolve(system): %v", err)
 	}
-	if err := system.Put(ctx, kv.Key, kv.Value); err != nil {
-		t.Fatalf("Put(%s): %v", kv.Key, err)
+	legacy, err := newLiveIdentityIndex(system)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex(system): %v", err)
+	}
+	kvs, _, err := legacy.PrepareClaim(tenant.IdentityUser, tenant.IdentityID(userID), tenantID)
+	if err != nil {
+		t.Fatalf("PrepareClaim(%d -> %s): %v", userID, tenantID, err)
+	}
+	written := 0
+	for _, kv := range kvs {
+		if strings.Contains(kv.Key, "identity_idx/by-tenant/") {
+			continue
+		}
+		if err := system.Put(ctx, kv.Key, kv.Value); err != nil {
+			t.Fatalf("Put(%s): %v", kv.Key, err)
+		}
+		written++
+	}
+	if written != 1 {
+		t.Fatalf("legacy claim of %d wrote %d keys, want the one global claim", userID, written)
 	}
 }
 
@@ -551,7 +586,7 @@ func TestRoutedServiceWithoutALegacyStoreSkipsTheMigration(t *testing.T) {
 // resolver cannot reach, and returns its id.
 func sealedTenant(t *testing.T, h *factorTenantHarness, id string) string {
 	t.Helper()
-	if _, err := h.tenants.CreateTenant(context.Background(), id, id, tenant.IsolationVolume); err != nil {
+	if _, err := h.tenants.CreateTenant(context.Background(), id, id, tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(%s): %v", id, err)
 	}
 	if _, err := h.res.Resolve(context.Background(), id); !errors.Is(err, tenant.ErrTenantSealed) {
@@ -573,7 +608,7 @@ func TestMigrateFactorsRefusesAnUnreachableTenantAndCompletesTheRun(t *testing.T
 	h := newFactorTenantHarness(t, "acme")
 	sealed := sealedTenant(t, h, "sealedco")
 	owners := ownersFor(t, h)
-	legacyClaimUser(t, h, owners, 900, sealed)
+	legacyClaimUser(t, h, 900, sealed)
 	claimUser(t, owners, 1, "acme")
 	writeLegacyFactor(t, h.shared, mtlsFactor("sealed-owned", 900, []byte("sealed-cred")))
 	writeLegacyFactor(t, h.shared, mtlsFactor("healthy", 1, []byte("healthy-cred")))
@@ -615,7 +650,7 @@ func TestRoutedServiceServesEveryOtherTenantWhenOneIsUnreachable(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme", "globex")
 	sealed := sealedTenant(t, h, "sealedco")
 	owners := ownersFor(t, h)
-	legacyClaimUser(t, h, owners, 900, sealed)
+	legacyClaimUser(t, h, 900, sealed)
 	claimUser(t, owners, 1, "acme")
 	writeLegacyFactor(t, h.shared, mtlsFactor("sealed-owned", 900, []byte("sealed-cred")))
 	writeLegacyFactor(t, h.shared, mtlsFactor("healthy", 1, []byte("healthy-cred")))
@@ -661,8 +696,7 @@ func TestRoutedServiceServesEveryOtherTenantWhenOneIsUnreachable(t *testing.T) {
 func TestRoutedServiceRetriesAfterATransientRefusal(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme")
 	sealed := sealedTenant(t, h, "sealedco")
-	owners := ownersFor(t, h)
-	legacyClaimUser(t, h, owners, 900, sealed)
+	legacyClaimUser(t, h, 900, sealed)
 	writeLegacyFactor(t, h.shared, mtlsFactor("sealed-owned", 900, []byte("sealed-cred")))
 
 	svc, err := NewRoutingUserAuthFactorService(RoutingUserAuthFactorServiceConfig{
@@ -1137,7 +1171,7 @@ func TestRoutedDelete_reachesTheCallersTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
-	if _, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix); err != nil {
+	if _, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	res, err := tenant.NewStoreResolver(shared, nil, tenants)

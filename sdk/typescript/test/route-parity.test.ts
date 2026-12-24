@@ -148,6 +148,11 @@ describe('REST route parity with pkg/api/rest/server.go', () => {
         ['GET', '/vlog/head'],
         ['GET', '/health'],
         ['POST', '/invitations/redeem'],
+        // docs/rag/api.md; delete carries its ids in the body (ruling 1888).
+        ['POST', '/v1/rag/ingest'],
+        ['POST', '/v1/rag/query'],
+        ['GET', '/v1/rag/documents'],
+        ['POST', '/v1/rag/documents/delete'],
     ])('pins %s %s as called and served', (method, path) => {
         expect(calls).toContainEqual({ method, path });
         expect(served({ method, path }, routes)).toBe(true);
@@ -158,5 +163,6 @@ describe('REST route parity with pkg/api/rest/server.go', () => {
         expect(served({ method: 'POST', path: '/kv/{}' }, routes)).toBe(false);
         expect(served({ method: 'GET', path: '/kv/range' }, routes)).toBe(true);
         expect(served({ method: 'GET', path: '/kv/{}' }, routes)).toBe(true);
+        expect(served({ method: 'DELETE', path: '/v1/rag/documents/{}' }, routes)).toBe(false);
     });
 });

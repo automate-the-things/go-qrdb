@@ -42,7 +42,7 @@ func TestTenantService_CreateTenant_IsolatedBeforePerNodeBarrierKeysActivation(t
 	svc, _ := newRaftService(t, WithPerNodeBarrierKeysGate(required))
 
 	for _, isolation := range []IsolationType{IsolationBarrier, IsolationVolume, IsolationRaft} {
-		_, err := svc.CreateTenant(ctx, "acme", "Acme", isolation, WithIsolationPolicy(TenantIsolationPolicyStrict))
+		_, err := svc.CreateTenant(ctx, "acme", "Acme", isolation, WithIsolationPolicy(TenantIsolationPolicyStrict), testFirstAdmin())
 		var notActive *feature.NotActiveError
 		if !errors.As(err, &notActive) || notActive.Feature != featuregate.PerNodeBarrierKeys {
 			t.Fatalf("CreateTenant(%s) before activation = %v, want NotActiveError(%s)", isolation, err, featuregate.PerNodeBarrierKeys)
@@ -51,12 +51,12 @@ func TestTenantService_CreateTenant_IsolatedBeforePerNodeBarrierKeysActivation(t
 			t.Fatalf("a refused %s create left a record behind", isolation)
 		}
 	}
-	if _, err := svc.CreateTenant(ctx, "shared", "Shared", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "shared", "Shared", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(prefix) before activation: %v", err)
 	}
 
 	active.Store(true)
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationRaft, WithIsolationPolicy(TenantIsolationPolicyStrict)); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationRaft, WithIsolationPolicy(TenantIsolationPolicyStrict), testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(raft) after activation: %v", err)
 	}
 }
@@ -66,7 +66,7 @@ func TestTenantService_CreateTenant_IsolatedBeforePerNodeBarrierKeysActivation(t
 func TestTenantService_UpdateTenant_ToIsolatedBeforePerNodeBarrierKeysActivation(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newRaftService(t, WithPerNodeBarrierKeysGate(notActivePerNodeBarrierKeys))
-	if _, err := svc.CreateTenant(ctx, "shared", "Shared", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "shared", "Shared", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(prefix): %v", err)
 	}
 	var notActive *feature.NotActiveError
@@ -81,7 +81,7 @@ func TestTenantService_UpdateTenant_ToIsolatedBeforePerNodeBarrierKeysActivation
 func TestWithPerNodeBarrierKeysGate_NilGatesNothing(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newRaftService(t, WithPerNodeBarrierKeysGate(nil))
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationRaft, WithIsolationPolicy(TenantIsolationPolicyStrict)); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationRaft, WithIsolationPolicy(TenantIsolationPolicyStrict), testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(raft) on a node that gates nothing: %v", err)
 	}
 }

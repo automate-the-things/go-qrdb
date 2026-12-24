@@ -118,6 +118,48 @@ tags_for() {
 	esac
 }
 
+# owner_of <path> <modules>: the deepest module holding <path> (a module
+# directory or a package path under one), or nothing when no module holds it.
+owner_of() {
+	_best=
+	for _m in $2; do
+		case "$1" in
+		"$_m"|"$_m"/*) [ ${#_m} -le ${#_best} ] || _best=$_m ;;
+		esac
+	done
+	printf '%s' "$_best"
+}
+
+# module_pkgs <module> <modules> <pkgs>: the packages of <pkgs> whose deepest
+# module is <module>, rewritten relative to it.
+module_pkgs() {
+	for _p in $3; do
+		[ "$(owner_of "$_p" "$2")" = "$1" ] || continue
+		if [ "$_p" = "$1" ]; then printf '.\n'; else printf './%s\n' "${_p#"$1"/}"; fi
+	done
+}
+
+# scoped_under <module> <tags> <pkgs>: the packages of <pkgs> that build under
+# <tags>, one import path per line. A package whose files the tags exclude is
+# dropped (that set does not build it); any other load error keeps the package,
+# so vet reports it. Exits non-zero when the listing itself fails.
+scoped_under() {
+	_fmt='{{.ImportPath}}{{"\t"}}{{if .Error}}{{.Error.Err}}{{end}}'
+	if [ "$2" = "-" ]; then
+		_out=$(cd "$1" && $GOLIST -e -f "$_fmt" $3) || return 1
+	else
+		_out=$(cd "$1" && $GOLIST -e -tags "$2" -f "$_fmt" $3) || return 1
+	fi
+	_tab=$(printf '\t')
+	printf '%s\n' "$_out" | while IFS=$_tab read -r _ip _err; do
+		[ -n "$_ip" ] || continue
+		case "$_err" in
+		*"build constraints exclude all Go files"*) ;;
+		*) printf '%s\n' "$_ip" ;;
+		esac
+	done
+}
+
 assert_usable() {
 	[ -n "$1" ] || die "vet-modules: discovery returned NOTHING — refusing to report success." \
 	                   "  This repository always has at least the root module, so an empty" \
@@ -145,9 +187,49 @@ case "${1:---vet}" in
 	# question (#263).
 	echo "vet-modules: declared combinations for the tagged modules:"
 	printf '  %s\n' $TAG_SETS
+	# A 4th argument scopes the sweep (make vet-tags VET_BASE=, #2540): the
+	# packages to vet, paths under VET_MODULES_ROOT ("<module>/..." for a whole
+	# module). A module holding none of them is skipped; each declared set vets
+	# the scoped packages it builds. Without it, every module is swept whole.
+	scoped=0
+	if [ $# -ge 4 ]; then
+		scoped=1; SCOPE=$4
+		[ -n "$(printf '%s' "$SCOPE" | tr -d ' \n\t')" ] || die "vet-modules: the package list is empty; refusing a sweep that vets nothing"
+		for p in $SCOPE; do
+			[ -n "$(owner_of "$p" "$mods")" ] || die "vet-modules: $p is in no module under $ROOT"
+		done
+		echo "vet-modules: scoped to: $SCOPE"
+	fi
 	rc=0; n=0
 	for m in $mods; do
 		sets=$(tags_for "$m")   # `set -e` aborts the sweep if this is unmapped
+		if [ $scoped -eq 1 ]; then
+			mp=$(module_pkgs "$m" "$mods" "$SCOPE")
+			if [ -z "$mp" ]; then
+				echo "==> ($m) not in scope: skipped"
+				continue
+			fi
+			for t in $sets; do
+				n=$((n + 1))
+				if ! sp=$(scoped_under "$m" "$t" "$mp"); then
+					rc=1; echo "==> ($m) listing the scoped packages under [$t] FAILED"
+					continue
+				fi
+				if [ -z "$sp" ]; then
+					echo "==> ($m) no scoped package builds under [$t]: skipped"
+					continue
+				fi
+				_n=$(printf '%s\n' "$sp" | grep -c .)
+				if [ "$t" = "-" ]; then
+					echo "==> ($m) [$_n scoped packages] $GOVET" $sp
+					(cd "$m" && $GOVET $sp) || { rc=1; echo "    FAILED in $m"; }
+				else
+					echo "==> ($m) [$_n scoped packages] $GOVET -tags \"$t\"" $sp
+					(cd "$m" && $GOVET -tags "$t" $sp) || { rc=1; echo "    FAILED in $m under [$t]"; }
+				fi
+			done
+			continue
+		fi
 		for t in $sets; do
 			n=$((n + 1))
 			pkgs=$(packages_under "$m" "$t")
@@ -167,5 +249,5 @@ case "${1:---vet}" in
 	[ $rc -eq 0 ] || die "vet-modules: at least one module/tag combination does not typecheck, or matched no packages (#178, #221, #263)"
 	echo "vet-modules: clean — $n sweeps across $(printf '%s\n' "$mods" | wc -l | tr -d ' ') modules, under the DECLARED combinations only" ;;
 *)
-	die "usage: vet-modules.sh [--list | --tags-for <module> | --vet <TAG_SETS> <GORM_TAGS>]" ;;
+	die "usage: vet-modules.sh [--list | --tags-for <module> | --vet <TAG_SETS> <GORM_TAGS> [<packages>]]" ;;
 esac

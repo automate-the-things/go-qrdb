@@ -17,7 +17,11 @@
 // by local storage or Raft consensus.
 package database
 
-import "context"
+import (
+	"context"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+)
 
 // KeyValue represents a key-value pair returned from range scans.
 type KeyValue struct {
@@ -116,4 +120,28 @@ type AtomicBackend interface {
 	// both breaks readers and reopens the window a guarded create closed
 	// (go-qrdb#56).
 	CompareAndSwap(ctx context.Context, key, expected, next []byte) (swapped bool, err error)
+}
+
+// GuardedBatchBackend is a Backend that applies a guarded batch: every write
+// in one commit, only while every guard's key still holds its expected value
+// (a nil guard Value means the key must be absent). It is what a seal barrier
+// over BackendStorageAdapter needs for a credential write.
+//
+// A backend that has the method but cannot apply the batch in a given
+// composition reports that through HasGuardedBatch (seal.GuardedBatchReporter)
+// and refuses the call with a *kvstore.GuardedBatchUnsupportedError.
+type GuardedBatchBackend interface {
+	Backend
+
+	// PutAllIfAllUnchanged reports applied=false with a nil error when a
+	// guard did not hold, in which case nothing was written. A non-nil error
+	// means the outcome is unknown.
+	//
+	// The batch is all-or-nothing across a crash as well: a process that
+	// stops at any point in the call leaves a store that, reopened, holds
+	// every write of the batch or none of them, never part of it. A call that
+	// returned applied=true is durable, so a reopen holds every write. A
+	// backend that cannot keep this promise does not implement the method or
+	// reports no guarded batch (HasGuardedBatch) and refuses the call.
+	PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (applied bool, err error)
 }

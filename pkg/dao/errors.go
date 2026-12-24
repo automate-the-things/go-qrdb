@@ -377,6 +377,46 @@ func (e *AtomicBatchUnsupportedError) Is(target error) bool {
 // Unwrap returns the store's refusal, if any.
 func (e *AtomicBatchUnsupportedError) Unwrap() error { return e.Err }
 
+// GuardRefusedError is UnitOfWork.Commit's refusal when a condition queued
+// by RegisterSaveIfAbsent, RegisterCompareAndSwap or RegisterDeleteIfMatch
+// did not hold when the store evaluated it. The store evaluates every
+// condition in the same proposal as the writes, so a refused commit wrote
+// nothing: not the guarded operation, and not any other in the batch.
+//
+// EntityType, ID and Condition name the operation whose condition failed
+// when a read after the refusal can tell which one did; they are empty when
+// it cannot (a concurrent writer has since restored the record, or the read
+// failed). Condition is "absent" (RegisterSaveIfAbsent: the key must hold
+// no record) or "matches" (RegisterCompareAndSwap and RegisterDeleteIfMatch:
+// the stored record must equal the given entity).
+//
+// It matches kvstore.ErrNotApplied: the store is unchanged.
+type GuardRefusedError struct {
+	// EntityType is the DAO entity namespace of the refused operation.
+	EntityType string
+
+	// ID is the entity ID of the refused operation.
+	ID uint64
+
+	// Condition is the condition that did not hold: "absent" or "matches".
+	Condition string
+}
+
+// Error returns a human-readable description naming the refused condition
+// when it is known.
+func (e *GuardRefusedError) Error() string {
+	if e.Condition == "" {
+		return "dao: unit of work: a condition did not hold; nothing was written"
+	}
+	return fmt.Sprintf("dao: unit of work: %s %d: condition %q did not hold; nothing was written",
+		e.EntityType, e.ID, e.Condition)
+}
+
+// Is reports kvstore.ErrNotApplied: the refused batch wrote nothing.
+func (e *GuardRefusedError) Is(target error) bool {
+	return target == kvstore.ErrNotApplied
+}
+
 // IDCollisionError is Save's and UnitOfWork.Commit's refusal when a
 // DeterministicIDGenerator derives an ID for a NEW entity (EntityID() == 0
 // at Save/RegisterSave time) that already names a stored record carrying a

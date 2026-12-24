@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // raftTenantBootConfig creates an auto-unseal IsolationRaft tenant "rauto"
@@ -39,7 +40,7 @@ func raftTenantBootConfig(t *testing.T) TenantInfraConfig {
 	svc, reg := newRaftReattachFixture(t)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "rauto", "Auto", tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(true)); err != nil {
+	if _, err := svc.CreateTenant(ctx, "rauto", "Auto", tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(rauto): %v", err)
 	}
 	dataRoot, err := reg.LocalTenantDataRoot(ctx, "rauto")

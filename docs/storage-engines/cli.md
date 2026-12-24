@@ -43,6 +43,23 @@ credential under `settings` (`secret_key`, `access_key_id`, `account_key`,
 `credentials`, and fails the boot naming a file it cannot use; neither error
 prints the value. Paths in YAML are taken literally: write the expanded path.
 
+`qrdbd start` checks the provider while the configuration loads, before any
+listener, the seal or a store opens, and exits non-zero naming the key:
+
+| Configuration | Refused on |
+|---|---|
+| `provider` is an archive tier (`glacier`, `azurearchive`) | `<section>.provider` |
+| `provider` names a backend this binary does not open (unknown, or a cloud backend its build tags leave out) | `<section>.provider` |
+| a credential file the provider does not read | `<section>.credentials.key_file` or `.secret_file` |
+| `key_file` without `secret_file` | `<section>.credentials.secret_file` |
+
+`<section>` is `backup.destination` in either mode, and `storage.objstore`
+when a standalone node stores through objstore (`storage.backend: objstore`;
+no `provider` means `local`). A `storage.objstore` section the node does not
+open is refused only for an inline credential. Whether a credential file
+exists and whether the backend accepts the settings are still checked when the
+store opens.
+
 `storage.backend` has no `qrdb` value: `qrdbd` does not store through another
 go-qrdb node.
 
@@ -103,6 +120,35 @@ qrdb database create cache --backend memory
 qrdb database create secure --backend raft --data-dir /var/lib/qrdb/secure
 qrdb database info app --output json      # reports backend, dataDir
 ```
+
+A database `qrdbd` provisions at boot from its `databases:` list declares a
+`backend: objstore` provider in its own `objstore` block, with the same
+`provider`, `settings` and `credentials` keys as `storage.objstore`:
+
+```yaml
+databases:
+  - name: blobs
+    backend: objstore
+    objstore:
+      provider: s3
+      settings:
+        bucket: "blobs-bucket"
+      credentials:
+        key_file: "<install-dir>/secrets/objstore-access-key"
+        secret_file: "<install-dir>/secrets/objstore-secret-key"
+```
+
+The block is required for `backend: objstore` and refused on any other
+backend. A credential under `settings` fails the load naming
+`databases[<i>].objstore.settings`, never the value; the database create also
+refuses it before anything is written to the catalog. A `local` provider's
+`path` is a parent directory: each database keeps its objects in its own
+subdirectory under it, `<path>/<name>` for a system-tenant database and
+`<path>/tenants.d/<sha256 of the tenant id, hex>/<name>` for a tenant's, so
+several databases may name the same `path` (or a symlink or another spelling
+of it) and all of them open. What is refused is a shared namespace: two
+databases on the same bucket, container or prefix of a cloud provider, or a
+database whose directory lies inside another open database's directory.
 
 See [../databases/cli.md](../databases/cli.md).
 

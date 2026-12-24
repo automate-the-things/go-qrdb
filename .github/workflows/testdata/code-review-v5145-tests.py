@@ -41,8 +41,60 @@ import subprocess
 import sys
 import tempfile
 
+# v5.21.0: cr_facts (the forge's trees and dependency blobs) and cr_gen_re (no generated file verified) are stubbed in this suite: every changed path is a
+# regular file at both commits and every dependency change a version bump. code-review-v5210-tests.py runs the
+# real one against a stub forge.
+CR_FACTS_STUB = r"""cr_facts() { jq -c '[.[]? | objects | .filename, .previous_filename | strings] as $n
+  | {modes: ($n | map({key: ., value: {base: {mode: "100644"}, head: {mode: "100644"}}}) | from_entries),
+     deps: ($n | map({key: ., value: "pass"}) | from_entries)}' "$1" 2>/dev/null || echo null; }
+cr_gen_re() { :; }
+"""
+
+# designed_exit (v5.21.0): the template's own definition, read from code-review.yml.
+DESIGNED_EXIT = "\n".join(l[10:] for l in re.search(r"\n          designed_exit\(\) \{\n.*?\n          \}\n",
+    (pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parent.parent
+     / "code-review.yml").read_text(), re.S).group(0).strip("\n").split("\n")) + "\n"
+
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+# v5.20.0: the version history ships beside the workflow (CHANGELOG-code-review.md);
+# the header checks read the header and it, in that order.
+_CL = WORKFLOW.parent / "CHANGELOG-code-review.md"
+CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL.is_file() else ""
+
+
+# v5.19.0 (Tenant review B1): the head approval's env, HEAD_APPROVAL_JQ and
+# its inputs, read from the workflow; every approval_of reads it.
+def head_env(src):
+    out = {}
+    m = re.search(r"\n  HEAD_APPROVAL_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["HEAD_APPROVAL_JQ"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    for k in ("TENANT_APPROVER_ID", "SENSITIVE_PATHS", "SENSITIVE_WORDS", "SENSITIVE_PARTS"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
+    out["SENSITIVE_REPO_PATHS"] = ""
+    # v5.20.1: skip_cause, which both gates eval (CR_SKIP_SH in the workflow env).
+    m = re.search(r"\n  CR_SKIP_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["CR_SKIP_SH"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    # v5.21.0: the not-code split (NOT_CODE_SH, eval'd by the code steps and both gates); the commit status
+    # `Code Review` is stubbed here (code-review-v5210-tests.py runs the real one).
+    m = re.search(r"\n  NOT_CODE_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["NOT_CODE_SH"] = ("".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else "") + CR_FACTS_STUB
+    out["CR_STATUS_SH"] = "cr_status() { :; }; cr_gate_trap() { :; }"
+    out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
+    # v5.21.0 (second review, A): cr_held, which every approval site runs, and cr_sensitive read these.
+    for k in ("NON_CODE_PATHS", "REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # A direct cr_head_approval reads no held dependency file; a step that runs cr_held sets its own.
+    out["CR_HELD"] = "[]"
+    return out
+
+
+HEAD_ENV = head_env(WORKFLOW.read_text())
+# The Tenant as GitHub's review API names it: its App's bot account, by id.
+TENANT_USER = {"login": "automatethethings-agent[bot]", "id": int(HEAD_ENV["TENANT_APPROVER_ID"] or 0), "type": "Bot"}
 FAILS = []
 HEAD = "a" * 40
 BASE = "b" * 40
@@ -128,6 +180,13 @@ for glob, c, b in json.loads(os.environ["FAKE_ROUTES"]):
     if fnmatch.fnmatchcase(key, glob):
         code, body = c, b
         break
+# v5.21.0: a change no model reviews passes on a green CI Gate; green unless a route says otherwise.
+# v5.21.0: the commit status Code Review (CR_STATUS_SH) is accepted unless a route says otherwise.
+if body == '{"message":"no route"}' and "/statuses/" in path:
+    code, body = 201, "{}"
+if body == '{"message":"no route"}' and "/check-runs?check_name=CI%20Gate" in path:
+    code, body = 200, json.dumps({"check_runs": [{"id": 1, "name": "CI Gate", "app": {"slug": "github-actions"},
+                                                  "status": "completed", "conclusion": "success"}]})
 if out:
     open(out, "w").write(body)
 else:
@@ -186,7 +245,7 @@ def marker(head, p, x, rnd):
 def section_v(src):
     m = re.match(r"# code-review-template: v5\.(14\.(\d+)|(1[5-9]|[2-9]\d)\.\d+) ", src)
     check(m is not None and (m.group(2) is None or int(m.group(2)) >= 5), "V1 line 1 is v5.14.5 or later")
-    head = src.split("\njobs:\n", 1)[0]
+    head = src.split("\njobs:\n", 1)[0] + "\n" + CHANGELOG
     check("\n# v5.14.5 (" in head and "code-review-v5145-tests.py" in head, "V2 the header has the v5.14.5 changelog entry")
 
 
@@ -202,7 +261,7 @@ def run_rounds(block, hist, labels, sha, timeline=()):
         out_file = os.path.join(tmp, "out")
         open(out_file, "w").close()
         script = ("set -euo pipefail\n"
-                  "die() { echo \"die: $*\"; exit 9; }\n"
+                  "die() { echo \"die: $*\"; exit 9; }\n" + DESIGNED_EXIT +
                   "relabel() { echo \"relabel $*\" >> \"$WORK/relabels\"; }\n"
                   "api_all() { printf '%s' \"$TL\"; }\n"
                   "api() { echo \"api called\"; exit 8; }\n" + block + "\n")
@@ -311,14 +370,14 @@ def section_g(src):
                                           "DEPENDENCY_BOT", "DEPENDENCY_PATHS", "DEPENDENCY_UPDATE",
                                           "DEPENDENCY_BOT_ID", "DEPENDENCY_COMMITTER", "DEPENDENCY_COMMITTER_ID")}
     genv = dict(env, REVIEWER=REVIEWER, EVENT_SHA=HEAD, BASE_SHA=BASE, BASE_REF="main", GITHUB_RUN_ID="77",
-                SCOPE_RESULT="success", REVIEW_RESULT="skipped", HEAD_REF="row/12-thing", GUARD_SKIP="")
+                SCOPE_RESULT="success", REVIEW_RESULT="skipped", HEAD_REF="row/12-thing", GUARD_SKIP="", **HEAD_ENV)
     P, X = review_key(DIFF)
     Po, Xo = review_key(DIFF_OTHER)
 
     def live_pr(labels):
         return {"state": "open", "draft": False, "head": {"sha": HEAD, "repo": {"full_name": REPO}},
                 "base": {"ref": "main", "repo": {"full_name": REPO}}, "user": {"login": "o-agent[bot]", "id": 4242},
-                "labels": [{"name": l} for l in labels], "commits": 1}
+                "labels": [{"name": l} for l in labels], "commits": 1, "changed_files": 1}
 
     def rv(rid, head, state, body="ok", dismissed=False):
         r = {"id": rid, "state": state, "commit_id": head, "user": {"login": REVIEWER},
@@ -329,7 +388,7 @@ def section_g(src):
 
     def gate(script, labels, reviews=(), diff=(200, DIFF), **over):
         files = [{"filename": "pkg/x.go", "status": "modified"}]
-        routes = [["DIFF /compare/*", diff[0], diff[1]], ["/pulls/7/files?*page=1*", 200, json.dumps(files)],
+        routes = [["DIFF /compare/*", diff[0], diff[1]], ["/pulls/7/files?*&page=1", 200, json.dumps(files)],
                   ["/pulls/7/files?*", 200, "[]"],
                   [f"/compare/{BASE}...{HEAD}", 200, json.dumps({"files": [{"filename": "pkg/x.go", "status": "modified"}]})],
                   ["/actions/runs/77", 200, json.dumps({"workflow_id": 5})],
@@ -346,12 +405,16 @@ def section_g(src):
         check(rc == 3 and "task:in-progress" in out and "skip=claimed" in out and "take task:in-progress off" in out
               and "re-apply task:ready" in out and "label the PR" not in out,
               f"G1 {name}: code-review, task:ready and task:in-progress, no approval: names the claim and how to clear it (rc={rc}, {out[-400:]})")
+        # v5.21.0 (Tenant): on GitHub no label is needed for a round; Gitea still names the missing ones.
         rc, out, _ = gate(script, ("code-review",))
-        check(rc == 3 and "label the PR task:ready (ruling 589)" in out,
-              f"G2 {name}: task:ready missing: names it (rc={rc})")
+        check(rc == 3 and "label the PR" not in out and "no review of this head has reported" in out,
+              f"G2 {name}: task:ready missing on GitHub: no label named, the missing verdict is (rc={rc})")
         rc, out, _ = gate(script, ())
+        check(rc == 3 and "label the PR" not in out and "code-review-on-ci.yml starts its round" in out,
+              f"G3 {name}: both request labels missing on GitHub: no label named (rc={rc})")
+        rc, out, _ = gate(script, (), FORGE="gitea")
         check(rc == 3 and "label the PR code-review and task:ready (ruling 589)" in out,
-              f"G3 {name}: both request labels missing: names both (rc={rc})")
+              f"G3b {name}: both request labels missing on Gitea: names both (rc={rc}, {out[-300:]})")
         same = [rv(1, OLD, "CHANGES_REQUESTED", marker(OLD, P, X, 1))]
         # v5.16.0 (ruling 590): a change request stands across heads, so a
         # standing rejection on an older head fails the gate before the
@@ -400,14 +463,14 @@ def section_g(src):
         check(rc == 3 and "review job failed" in out and "skip=" not in out,
               f"G14 {name}: the review job failed past the guard: the failure alone (rc={rc})")
         rc, out, _ = gate(script, claimed, HEAD_REF="feature/thing")
-        check(rc == 3 and "not a SPEC row PR" in out and "fix/<slug> or revert/<sha12>" in out,
-              f"G15 {name}: a code change on a branch that is not a row, fix or revert branch: names it (rc={rc})")
+        check(rc == 3 and "not a SPEC row PR" not in out and "skip=claimed" in out,
+              f"G15 {name}: a code change on a branch that is not a row, fix or revert branch: no row refusal (v5.21.0), the claim is named (rc={rc})")
         rc, out, _ = gate(script, claimed, [rv(1, HEAD, "APPROVED")])
         check(rc == 0 and "approved" in out, f"G16 {name}: an approved head under task:in-progress still passes (rc={rc}, {out[-300:]})")
         rc, out, _ = gate(script, ready, [rv(1, HEAD, "CHANGES_REQUESTED")])
         check(rc == 3 and f"requested changes on {HEAD}" in out, f"G17 {name}: a rejection of the head is named as before (rc={rc})")
         rc, out, _ = gate(script, ready)
-        check(rc == 3 and "no Codex review of this head has reported" in out and "label the PR" not in out,
+        check(rc == 3 and "no review of this head has reported" in out and "label the PR" not in out,
               f"G18 {name}: both request labels on, nothing else: no review reported, never a label it carries (rc={rc})")
 
 

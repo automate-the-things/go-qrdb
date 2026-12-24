@@ -78,7 +78,7 @@ func newKeyDeliveryFixture(t *testing.T) *keyDeliveryFixture {
 	// registry is reached (401 at the certificate, 403 at the placement
 	// gate), so an empty registry stands in for one.
 	rcv, err := clusterkeys.NewReceiver(kd, new(seal.BarrierRegistry), refusingPlacements{},
-		"cluster.local", "follower-node-1", pool, nil, []byte("delivery cert"), nil)
+		"cluster.local", "follower-node-1", pool, nil, nil, []byte("delivery cert"), nil)
 	if err != nil {
 		t.Fatalf("clusterkeys.NewReceiver: %v", err)
 	}
@@ -93,7 +93,8 @@ func newKeyDeliveryFixture(t *testing.T) *keyDeliveryFixture {
 // connection carrying peer as its client certificate (none when nil).
 func (f *keyDeliveryFixture) deliver(peer *x509.Certificate) int {
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", strings.NewReader("{}"))
-	req.TLS = &tls.ConnectionState{}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1}
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	if peer != nil {
 		req.TLS.PeerCertificates = []*x509.Certificate{peer}
 	}

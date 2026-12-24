@@ -72,6 +72,9 @@ func setFiles(t *testing.T, dir string) []string {
 	}
 	var names []string
 	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), trailLockSuffix) {
+			continue // the writer's lock file, not part of the trail
+		}
 		names = append(names, filepath.Join(dir, e.Name()))
 	}
 	sort.Strings(names)
@@ -925,7 +928,7 @@ func TestRotationSetFiles_SkipsDirectoriesAndReportsAnUnreadableParent(t *testin
 		t.Fatalf("rotationSetFiles: %v", err)
 	}
 	for _, f := range files {
-		if strings.Contains(f, "2099") {
+		if strings.Contains(filepath.Base(f), "2099") {
 			t.Errorf("%s is a directory, not an archive", f)
 		}
 	}

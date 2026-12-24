@@ -16,14 +16,15 @@ package quic
 
 import (
 	"context"
-
-	quicgo "github.com/quic-go/quic-go"
+	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 )
 
 // withConnectionState injects the QUIC connection's TLS state into the
@@ -39,11 +40,11 @@ import (
 // The chain verifier v (the auth middleware's, nil without one) is bound
 // with the TLS state, so a handler reading the caller's verified certificate
 // (service.VerifiedClientCertThumbprint) resolves it through the trust pool.
-func withConnectionState(ctx context.Context, conn *quicgo.Conn, v auth.IssuerVerifier) context.Context {
-	tlsState := conn.ConnectionState().TLS
+func withConnectionState(ctx context.Context, peer streamPeer, v auth.IssuerVerifier) context.Context {
+	tlsState := peer.TLSState()
 	ctx = auth.WithTLSState(ctx, &tlsState)
 	ctx = auth.WithPeerChainVerifier(ctx, v)
-	if addr := conn.RemoteAddr(); addr != nil {
+	if addr := peer.RemoteAddr(); addr != nil {
 		ctx = auth.WithRemoteAddr(ctx, addr.String())
 	}
 	return ctx
@@ -51,8 +52,8 @@ func withConnectionState(ctx context.Context, conn *quicgo.Conn, v auth.IssuerVe
 
 // authenticate extracts the TLS peer certificate from the QUIC connection
 // and authenticates the caller via the auth middleware.
-func (s *Server) authenticate(ctx context.Context, conn *quicgo.Conn) (context.Context, error) {
-	tlsState := conn.ConnectionState().TLS
+func (s *Server) authenticate(ctx context.Context, peer streamPeer) (context.Context, error) {
+	tlsState := peer.TLSState()
 	if len(tlsState.PeerCertificates) == 0 {
 		return ctx, &AuthenticationError{Reason: "no client certificate provided"}
 	}
@@ -70,8 +71,8 @@ func (s *Server) authenticate(ctx context.Context, conn *quicgo.Conn) (context.C
 // authenticateOnBehalf authenticates a request a cluster peer forwarded on a
 // caller's behalf: the connection's peer must be a cluster node, and the
 // envelope's assertion must be bound to method and payload.
-func (s *Server) authenticateOnBehalf(ctx context.Context, conn *quicgo.Conn, method string, payload []byte, env *wire.OnBehalf) (context.Context, error) {
-	tlsState := conn.ConnectionState().TLS
+func (s *Server) authenticateOnBehalf(ctx context.Context, peer streamPeer, method string, payload []byte, env *wire.OnBehalf) (context.Context, error) {
+	tlsState := peer.TLSState()
 	ctx = auth.WithTLSState(ctx, &tlsState)
 	authCtx, err := s.authMW.AuthenticateQUICOnBehalf(ctx, method, payload, env.Assertion, env.Signature)
 	if err != nil {
@@ -162,6 +163,13 @@ func (e *AuthorizationError) Unwrap() error { return e.Err }
 // changes touched different files, so nothing forced a reader to revisit this
 // clause -- it would have kept mapping quota to Unavailable, correct-looking
 // and wrong, with its own comment explaining why.
+// statusWireVersion answers a forward refused because the two nodes share no
+// wire version on its channel (*clusterkeys.WireVersionError). The QUIC wire
+// has no Upgrade Required code; like gRPC it is FAILED_PRECONDITION, and the
+// error frame carries the WireVersionError text naming the channel and the
+// versions each side speaks.
+const statusWireVersion = wire.StatusFailedPrecondition
+
 var quicStatusByClass = map[authmw.AuthFailureClass]uint16{
 	authmw.AuthFailureUnauthenticated:  wire.StatusUnauthenticated,
 	authmw.AuthFailureUnauthorized:     wire.StatusPermissionDenied,
@@ -200,6 +208,21 @@ func authzStatus(err error) uint16 {
 // chain did identify, and a store it could not reach is a fault to retry --
 // so QUIC tells the caller what REST, gRPC and MCP tell it.
 func authnStatus(err error) uint16 {
+	// A forward from a node across a release gap is a precondition the
+	// cluster does not meet, not a failed authentication: the typed
+	// *release.GapError answers FAILED_PRECONDITION, as on gRPC.
+	var gap *release.GapError
+	if errors.As(err, &gap) {
+		return wire.StatusFailedPrecondition
+	}
+	// A forward whose signed assertion names a forwarding wire version this
+	// node does not speak, or none, answers the wire-version status with the
+	// *clusterkeys.WireVersionError text naming the channel and versions,
+	// never StatusUnauthenticated.
+	var werr *clusterkeys.WireVersionError
+	if errors.As(err, &werr) {
+		return statusWireVersion
+	}
 	if st, ok := quicStatusByClass[authmw.ClassifyAuthError(err)]; ok {
 		return st
 	}

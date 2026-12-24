@@ -66,6 +66,16 @@ const (
 	// tenant's registry record.
 	PermissionTenantsUpdateCross = permission.TenantsUpdateCross
 
+	// PermissionTenantsSetRegistrationCross
+	// ("tenants:set_registration:cross") sets another tenant's account
+	// registration mode.
+	PermissionTenantsSetRegistrationCross = permission.TenantsSetRegistrationCross
+
+	// PermissionTenantsSetEnrollmentCross
+	// ("tenants:set_enrollment:cross") sets another tenant's
+	// enrollment.ek_required.
+	PermissionTenantsSetEnrollmentCross = permission.TenantsSetEnrollmentCross
+
 	// PermissionTenantsApprove ("tenants:approve") approves a pending tenant
 	// registration.
 	PermissionTenantsApprove = permission.TenantsApprove
@@ -246,6 +256,10 @@ const (
 	// PermissionAdminStateHash ("admin:state_hash") reads every local
 	// replica's applied index and SHA-256 state digest.
 	PermissionAdminStateHash = permission.AdminStateHash
+
+	// PermissionAdminFeatureWithdraw ("admin:feature_withdraw") withdraws a
+	// cluster feature's activation that has not committed.
+	PermissionAdminFeatureWithdraw = permission.AdminFeatureWithdraw
 
 	// PermissionRebalanceExecute ("rebalance:execute") moves shards between
 	// nodes.

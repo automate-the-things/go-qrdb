@@ -140,6 +140,65 @@ func TestMigrateMetadata_WriteFailureNonFatal(t *testing.T) {
 	}
 }
 
+// vanishingSource lists a record that is gone by the time it is read, as a
+// record deleted between the listing and the read is.
+type vanishingSource struct {
+	*seal.MemoryBackend
+	gone string
+}
+
+func (v *vanishingSource) List(ctx context.Context, prefix string) ([]string, error) {
+	keys, err := v.MemoryBackend.List(ctx, prefix)
+	return append(keys, v.gone), err
+}
+
+// TestMigrateMetadata_UnreadableRecordsSkipped verifies a record the source
+// lists but no longer holds, a source record that cannot be read, and one
+// whose destination cannot be read are each skipped, not migrated, while the
+// migration itself carries on without a fatal error.
+func TestMigrateMetadata_UnreadableRecordsSkipped(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("vanished source record", func(t *testing.T) {
+		src := &vanishingSource{MemoryBackend: seal.NewMemoryBackend(), gone: metadataPrefix + "gone"}
+		seedTenantMeta(t, src, "t1")
+		dst := seal.NewMemoryBackend()
+		n, err := MigrateMetadata(ctx, src, dst, testLogger())
+		if err != nil || n != 1 {
+			t.Fatalf("MigrateMetadata = %d, %v; want 1 migrated, the vanished record skipped", n, err)
+		}
+		if _, err := dst.Get(ctx, metadataPrefix+"gone"); !errors.Is(err, seal.ErrSecretNotFound) {
+			t.Fatalf("vanished record in the destination: %v", err)
+		}
+	})
+
+	t.Run("source read fails", func(t *testing.T) {
+		inner := seal.NewMemoryBackend()
+		seedTenantMeta(t, inner, "t1")
+		dst := seal.NewMemoryBackend()
+		n, err := MigrateMetadata(ctx, &failingBackend{inner: inner, failGet: true}, dst, testLogger())
+		if err != nil || n != 0 {
+			t.Fatalf("MigrateMetadata = %d, %v; want 0 migrated and no fatal error", n, err)
+		}
+		if keys, _ := dst.List(ctx, metadataPrefix); len(keys) != 0 {
+			t.Fatalf("destination holds %v after an unreadable source record", keys)
+		}
+	})
+
+	t.Run("destination read fails", func(t *testing.T) {
+		src := seal.NewMemoryBackend()
+		seedTenantMeta(t, src, "t1")
+		inner := seal.NewMemoryBackend()
+		n, err := MigrateMetadata(ctx, src, &failingBackend{inner: inner, failGet: true}, testLogger())
+		if err != nil || n != 0 {
+			t.Fatalf("MigrateMetadata = %d, %v; want 0 migrated and no fatal error", n, err)
+		}
+		if keys, _ := inner.List(ctx, metadataPrefix); len(keys) != 0 {
+			t.Fatalf("destination written to %v over a failed existence read", keys)
+		}
+	})
+}
+
 // TestMigrateMetadata_NilLoggerDefaults verifies a nil logger is tolerated.
 func TestMigrateMetadata_NilLoggerDefaults(t *testing.T) {
 	src := seal.NewMemoryBackend()

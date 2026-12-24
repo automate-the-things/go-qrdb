@@ -29,8 +29,51 @@ import subprocess
 import sys
 import tempfile
 
+# v5.21.0: cr_facts (the forge's trees and dependency blobs) and cr_gen_re (no generated file verified) are stubbed in this suite: every changed path is a
+# regular file at both commits and every dependency change a version bump. code-review-v5210-tests.py runs the
+# real one against a stub forge.
+CR_FACTS_STUB = r"""cr_facts() { jq -c '[.[]? | objects | .filename, .previous_filename | strings] as $n
+  | {modes: ($n | map({key: ., value: {base: {mode: "100644"}, head: {mode: "100644"}}}) | from_entries),
+     deps: ($n | map({key: ., value: "pass"}) | from_entries)}' "$1" 2>/dev/null || echo null; }
+cr_gen_re() { :; }
+"""
+
 HERE = pathlib.Path(__file__).resolve().parent
 SRC = (HERE.parent / "code-review.yml").read_text()
+
+
+# v5.19.0 (Tenant review B1): the head approval's env, HEAD_APPROVAL_JQ and
+# its inputs, read from the workflow; every approval_of reads it.
+def head_env(src):
+    out = {}
+    m = re.search(r"\n  HEAD_APPROVAL_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["HEAD_APPROVAL_JQ"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    for k in ("TENANT_APPROVER_ID", "SENSITIVE_PATHS", "SENSITIVE_WORDS", "SENSITIVE_PARTS"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
+    out["SENSITIVE_REPO_PATHS"] = ""
+    # v5.20.1: skip_cause, which both gates eval (CR_SKIP_SH in the workflow env).
+    m = re.search(r"\n  CR_SKIP_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["CR_SKIP_SH"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    # v5.21.0: the not-code split (NOT_CODE_SH, eval'd by the code steps and both gates); the commit status
+    # `Code Review` is stubbed here (code-review-v5210-tests.py runs the real one).
+    m = re.search(r"\n  NOT_CODE_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["NOT_CODE_SH"] = ("".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else "") + CR_FACTS_STUB
+    out["CR_STATUS_SH"] = "cr_status() { :; }; cr_gate_trap() { :; }"
+    out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
+    # v5.21.0 (second review, A): cr_held, which every approval site runs, and cr_sensitive read these.
+    for k in ("NON_CODE_PATHS", "REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # A direct cr_head_approval reads no held dependency file; a step that runs cr_held sets its own.
+    out["CR_HELD"] = "[]"
+    return out
+
+
+HEAD_ENV = head_env(SRC)
+# The Tenant as GitHub's review API names it: its App's bot account, by id.
+TENANT_USER = {"login": "automatethethings-agent[bot]", "id": int(HEAD_ENV["TENANT_APPROVER_ID"] or 0), "type": "Bot"}
 TOKEN = "<fake-token-0123456789>"
 FAILS = 0
 
@@ -105,12 +148,18 @@ def main():
         got = evaluate(g, dict(mg, **{"github.event_name": "pull_request_target", "github.event.action": "synchronize"}))
         check(got == "pr",
               "T6 a pull request's head event keeps the PR group")
-    check(list(J)[-1] == "queue", "T7 the queue job is the last job")
+    # v5.19.0: the norunner job follows it (code-review-v5190-tests.py).
+    v519 = re.search(r"^# code-review-template: v5\.(19|[2-9]\d)\.\d+\b", SRC, re.M) is not None
+    check(list(J)[-1] == "queue" or (v519 and list(J)[-2:] == ["queue", "norunner"]),
+          "T7 the queue job is the last job (v5.19.0: before norunner)")
     q = J.get("queue", "")
     check(block(q, "if") == "github.event_name == 'merge_group'", "T8 the queue job runs on merge_group alone")
     check(re.search(r"\n    runs-on: ubuntu-latest\n", q) is not None, "T9 the queue job runs on a hosted runner")
     check("needs:" not in q, "T10 the queue job needs no review job")
-    check("\n      pull-requests: read\n" in q and "write" not in q.split("steps:", 1)[0], "T11 the queue job's token reads, never writes")
+    # v5.21.0: its one write is statuses: write, to post the commit status Code Review on the merge-group sha.
+    qp = q.split("steps:", 1)[0]
+    check("\n      pull-requests: read\n" in q and re.search(r"\n      statuses: write( +#[^\n]*)?\n", qp) is not None and qp.count("write") == 1,
+          "T11 the queue job's token reads, and writes only the commit status")
 
     # E
     base = {"github.server_url": "https://github.com", "github.repository": "o/r", "always()": True, "cancelled()": False}
@@ -166,7 +215,7 @@ def main():
     def pr(**kw):
         # v5.16.0: the queue job reads the PR's author (approval_of), so the PR names one.
         d = {"state": "open", "draft": False, "base": {"ref": "main"}, "head": {"sha": H}, "labels": [{"name": "task:ready"}],
-             "user": {"login": "lane-author"}}
+             "user": {"login": "lane-author"}, "changed_files": 1}
         d.update(kw)
         return d
 
@@ -190,7 +239,7 @@ def main():
                    "GH_API_TOKEN": TOKEN, "REVIEWER": reviewer, "REPO_API": "https://api.github.com/repos/o/r",
                    "QUEUE_REF": ref, "QUEUE_BASE": base_ref, "QUEUE_SHA": sha, "FAKE_TOKEN": TOKEN,
                    # v5.14.2: this run (99, workflow 5) and the attempt reader.
-                   "GITHUB_RUN_ID": "99", "CODEX_ATTEMPT_JQ": ATTEMPT_JQ}
+                   "GITHUB_RUN_ID": "99", "CODEX_ATTEMPT_JQ": ATTEMPT_JQ, **HEAD_ENV}
             p = subprocess.run(["bash", "--noprofile", "--norc", "-e", str(d / "step.sh")], cwd=d, env=env,
                                capture_output=True, text=True, timeout=60)
             return p.returncode, p.stdout + p.stderr
@@ -204,6 +253,8 @@ def main():
         pages = [reviews[i:i + 100] for i in range(0, len(reviews), 100)] + [[]]
         for i, page in enumerate(pages, 1):
             t[f"/pulls/7/reviews?per_page=100&page={i}"] = [200, page]
+        # v5.19.0 (B1): the changed files, no sensitive path.
+        t["/pulls/7/files?per_page=100&page=1"] = [200, [{"filename": "cmd/app/main.go"}]]
         return t
 
     def case(label, tbl, want_pass, want=(), **kw):

@@ -29,12 +29,14 @@ import (
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -317,11 +319,15 @@ type qrdbServiceServer struct {
 	certProv      cert.CertProvider
 	certEnroll    service.CertEnrollmentServicer
 	invitationSvc service.InvitationServicer
-	onboarding    service.TenantOnboardingServicer
-	collectionSvc service.CollectionServicer
-	backupSvc     service.BackupServicer
-	rebalanceSvc  service.RebalanceServicer
-	sqlSvc        service.SQLServicer
+	// registrationSvc is the public Register verb and the node default
+	// registration mode; nil reports invite_only.
+	registrationSvc   service.RegistrationServicer
+	onboarding        service.TenantOnboardingServicer
+	placementPolicies placementpolicy.Servicer
+	collectionSvc     service.CollectionServicer
+	backupSvc         service.BackupServicer
+	rebalanceSvc      service.RebalanceServicer
+	sqlSvc            service.SQLServicer
 
 	// userAuthFactorSvc is a registration carrier only: RegisterService
 	// registers it as the separate qrdb.v1.UserAuthFactorService (see
@@ -437,7 +443,7 @@ func (s *qrdbServiceServer) Get(ctx context.Context, req *pb.GetRequest) (*pb.Ge
 		data []byte
 		err  error
 	)
-	if opts, ok := readOptionsFromProto(req.GetConsistency()); ok {
+	if opts, ok := readOptionsFor(ctx, req.GetConsistency()); ok {
 		data, err = kvSvc.GetWithConsistency(ctx, req.GetKey(), opts)
 	} else {
 		data, err = kvSvc.Get(ctx, req.GetKey())
@@ -476,7 +482,7 @@ func (s *qrdbServiceServer) List(ctx context.Context, req *pb.ListRequest) (*pb.
 		keys []string
 		err  error
 	)
-	if opts, ok := readOptionsFromProto(req.GetConsistency()); ok {
+	if opts, ok := readOptionsFor(ctx, req.GetConsistency()); ok {
 		keys, err = kvSvc.ListWithConsistency(ctx, req.GetPrefix(), opts)
 	} else {
 		keys, err = kvSvc.List(ctx, req.GetPrefix())
@@ -497,7 +503,7 @@ func (s *qrdbServiceServer) Scan(ctx context.Context, req *pb.ScanRequest) (*pb.
 		data map[string][]byte
 		err  error
 	)
-	if opts, ok := readOptionsFromProto(req.GetConsistency()); ok {
+	if opts, ok := readOptionsFor(ctx, req.GetConsistency()); ok {
 		data, err = kvSvc.ScanWithConsistency(ctx, req.GetPrefix(), opts)
 	} else {
 		data, err = kvSvc.Scan(ctx, req.GetPrefix())
@@ -685,8 +691,10 @@ func (s *qrdbServiceServer) Capabilities(ctx context.Context, _ *pb.Capabilities
 		Postgresql:  caps.PostgreSQL,
 		Etcd:        caps.Etcd,
 		Fts:         caps.FTS,
+		Rag:         caps.RAG,
 
 		UnencryptedAtRest: caps.UnencryptedAtRest,
+		ActiveFeatures:    caps.ActiveFeatures,
 	}, nil
 }
 
@@ -781,6 +789,32 @@ func (s *qrdbServiceServer) GetStateHashes(ctx context.Context, req *pb.GetState
 		return nil, mapServiceError(err)
 	}
 	return statehashpb.ToProto(resp), nil
+}
+
+// WithdrawFeature has this node's system-shard replica withdraw the named
+// cluster feature's activation and returns the feature's decision record. A
+// committed activation is refused as FailedPrecondition and a feature this
+// node does not gate as InvalidArgument, each with its structured-refusal
+// reason. The RPC requires admin:feature_withdraw (ScopeCross: system tenant
+// only).
+func (s *qrdbServiceServer) WithdrawFeature(ctx context.Context, req *pb.WithdrawFeatureRequest) (*pb.WithdrawFeatureResponse, error) {
+	if s.adminSvc == nil {
+		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "admin"})
+	}
+	withdrawer, ok := s.adminSvc.(service.FeatureWithdrawer)
+	if !ok {
+		return nil, mapServiceError(&service.FeatureWithdrawUnsupportedError{})
+	}
+	resp, err := withdrawer.WithdrawFeature(ctx, feature.Feature(req.GetFeature()))
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return &pb.WithdrawFeatureResponse{
+		NodeId:      resp.NodeID,
+		Feature:     resp.Feature,
+		Decision:    resp.Decision,
+		WithdrawnBy: resp.WithdrawnBy,
+	}, nil
 }
 
 // GetTopology returns the full cluster topology.
@@ -999,7 +1033,7 @@ func (s *qrdbServiceServer) GetRevision(ctx context.Context, req *pb.GetRevision
 		result *service.KeyValue
 		err    error
 	)
-	if opts, ok := readOptionsFromProto(req.GetConsistency()); ok {
+	if opts, ok := readOptionsFor(ctx, req.GetConsistency()); ok {
 		result, err = mvccSvc.GetRevisionWithConsistency(ctx, req.GetKey(), opts)
 	} else {
 		result, err = mvccSvc.GetRevision(ctx, req.GetKey())
@@ -1021,7 +1055,7 @@ func (s *qrdbServiceServer) GetAtRevision(ctx context.Context, req *pb.GetAtRevi
 		result *service.KeyValue
 		err    error
 	)
-	if opts, ok := readOptionsFromProto(req.GetConsistency()); ok {
+	if opts, ok := readOptionsFor(ctx, req.GetConsistency()); ok {
 		result, err = mvccSvc.GetAtRevisionWithConsistency(ctx, req.GetKey(), req.GetRevision(), opts)
 	} else {
 		result, err = mvccSvc.GetAtRevision(ctx, req.GetKey(), req.GetRevision())
@@ -1073,7 +1107,7 @@ func (s *qrdbServiceServer) Range(ctx context.Context, req *pb.RangeRequest) (*p
 		revision int64
 		err      error
 	)
-	if ropts, ok := readOptionsFromProto(req.GetConsistency()); ok {
+	if ropts, ok := readOptionsFor(ctx, req.GetConsistency()); ok {
 		kvs, count, revision, err = mvccSvc.RangeWithConsistency(ctx, req.GetStart(), req.GetEnd(), ropts, opts...)
 	} else {
 		kvs, count, revision, err = mvccSvc.Range(ctx, req.GetStart(), req.GetEnd(), opts...)
@@ -1715,7 +1749,7 @@ func (s *qrdbServiceServer) TSQuery(ctx context.Context, req *pb.TSQueryRequest)
 		points []timeseries.DataPoint
 		err    error
 	)
-	if ropts, ok := readOptionsFromProto(req.GetConsistency()); ok {
+	if ropts, ok := readOptionsFor(ctx, req.GetConsistency()); ok {
 		points, err = tsSvc.QueryWithConsistency(ctx, req.GetMetric(), start, end, ropts, opts...)
 	} else {
 		points, err = tsSvc.Query(ctx, req.GetMetric(), start, end, opts...)
@@ -1747,7 +1781,7 @@ func (s *qrdbServiceServer) TSAggregate(ctx context.Context, req *pb.TSAggregate
 		results []timeseries.AggResult
 		err     error
 	)
-	if ropts, ok := readOptionsFromProto(req.GetConsistency()); ok {
+	if ropts, ok := readOptionsFor(ctx, req.GetConsistency()); ok {
 		results, err = tsSvc.AggregateWithConsistency(ctx, req.GetMetric(), start, end, fn, interval, ropts)
 	} else {
 		results, err = tsSvc.Aggregate(ctx, req.GetMetric(), start, end, fn, interval)
@@ -1812,7 +1846,7 @@ func (s *qrdbServiceServer) TSRichQuery(ctx context.Context, req *pb.TSRichQuery
 		result *timeseries.QueryResult
 		err    error
 	)
-	if ropts, ok := readOptionsFromProto(req.GetConsistency()); ok {
+	if ropts, ok := readOptionsFor(ctx, req.GetConsistency()); ok {
 		result, err = tsSvc.QueryRichWithConsistency(ctx, qr, ropts)
 	} else {
 		result, err = tsSvc.QueryRich(ctx, qr)
@@ -1934,7 +1968,7 @@ func (s *qrdbServiceServer) TSListMetrics(ctx context.Context, req *pb.TSListMet
 		metrics []string
 		err     error
 	)
-	if ropts, ok := readOptionsFromProto(req.GetConsistency()); ok {
+	if ropts, ok := readOptionsFor(ctx, req.GetConsistency()); ok {
 		metrics, err = tsSvc.ListMetricsWithConsistency(ctx, req.GetPrefix(), int(req.GetLimit()), ropts)
 	} else {
 		metrics, err = tsSvc.ListMetrics(req.GetPrefix(), int(req.GetLimit()))

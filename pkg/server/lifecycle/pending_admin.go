@@ -19,6 +19,8 @@ import (
 	"errors"
 	"log/slog"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
@@ -69,6 +71,7 @@ func (n *Node) completePendingTenantAdmin(log *slog.Logger) tenant.BarrierReadyH
 			PendingSOs:    n.PendingSOs,
 			Logger:        log,
 			HomeLeader:    nodeHomeLeader{n: n},
+			HostClosed:    raftHostClosed,
 		}
 		if mode == tenant.AdminCompletionOnce {
 			done, err := bootstrap.CompletePendingTenantAdminOnce(ctx, tenantID, deps, n.adminCompletionBounds)
@@ -91,6 +94,20 @@ func (n *Node) completePendingTenantAdmin(log *slog.Logger) tenant.BarrierReadyH
 		// request waits for it only until the request's own deadline.
 		return n.completeWithin(ctx, log, tenantID, deps)
 	}
+}
+
+// CompletePendingTenantAdminOnce makes one attempt, on ctx, to write
+// tenantID's pending first admin, as the barrier-ready hook does for a Shamir
+// init (tenant.AdminCompletionOnce). It is the middleware's
+// PendingAdminCompleter: the admin's first request completes an account that
+// onboarding has not yet written (go-qrdb#1851). A tenant this node cannot
+// complete yet (its barrier sealed, its home group led elsewhere) reports
+// tenant.ErrTenantAdminPending.
+func (n *Node) CompletePendingTenantAdminOnce(ctx context.Context, tenantID string) error {
+	if n.adminCompletion == nil {
+		return nil
+	}
+	return n.adminCompletion(ctx, tenantID, tenant.AdminCompletionOnce)
 }
 
 // completeWithin runs bootstrap.CompletePendingTenantAdminWithin for
@@ -142,6 +159,15 @@ func (n *Node) SOPINs() firstboot.SOPINSetter {
 		return nil
 	}
 	return n.onboarding.SOPINs()
+}
+
+// raftHostClosed reports whether err came from a closed Raft host. A closed
+// host never reopens -- the node is stopping -- so the barrier-init watcher
+// and the pending-admin completion stop on it instead of retrying until the
+// shutdown waits them out. It is the go-quicraft check those lean packages
+// are handed rather than importing go-quicraft themselves.
+func raftHostClosed(err error) bool {
+	return errors.Is(err, quicraft.ErrClosed)
 }
 
 func logAdminCompletion(log *slog.Logger, tenantID string, done bool, err error) {

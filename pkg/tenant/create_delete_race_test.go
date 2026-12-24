@@ -90,7 +90,7 @@ func TestCreateTenant_RefusedWhenADeleteRetiresTheIdMidCreate(t *testing.T) {
 	store := &interleaveOnCommit{MemoryBackend: seal.NewMemoryBackend(), before: retire(t, "acme")}
 	svc, _ := newTestServiceWithStore(t, store)
 
-	_, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix)
+	_, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, testFirstAdmin())
 	var deleted *TenantDeletedError
 	if !errors.As(err, &deleted) {
 		t.Fatalf("CreateTenant = %v; want *TenantDeletedError", err)
@@ -116,7 +116,7 @@ func TestCreateTenant_RefusedWhenAnotherCreateWinsTheIdMidCreate(t *testing.T) {
 	}
 	svc, _ := newTestServiceWithStore(t, store)
 
-	_, err := svc.CreateTenant(context.Background(), "acme", "Loser", IsolationPrefix)
+	_, err := svc.CreateTenant(context.Background(), "acme", "Loser", IsolationPrefix, testFirstAdmin())
 	if !errors.Is(err, ErrTenantAlreadyExists) {
 		t.Fatalf("CreateTenant = %v; want ErrTenantAlreadyExists", err)
 	}
@@ -145,7 +145,7 @@ func TestCreateTenant_LosingToADeleteLeavesNoBarrierAfterRestart(t *testing.T) {
 		t.Fatalf("NewTenantService: %v", err)
 	}
 
-	_, err = svc.CreateTenant(ctx, "vacme", "Volume Acme", IsolationVolume)
+	_, err = svc.CreateTenant(ctx, "vacme", "Volume Acme", IsolationVolume, testFirstAdmin())
 	var deleted *TenantDeletedError
 	if !errors.As(err, &deleted) {
 		t.Fatalf("CreateTenant = %v; want *TenantDeletedError", err)
@@ -179,7 +179,7 @@ func TestCreateTenant_ConcurrentCreatesHaveOneWinner(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix)
+			_, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, testFirstAdmin())
 			switch {
 			case err == nil:
 				mu.Lock()
@@ -209,7 +209,7 @@ func TestCreateTenant_ConcurrentCreateAndDeleteNeverResurrect(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		store := seal.NewMemoryBackend()
 		svc, _ := newTestServiceWithStore(t, store)
-		if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+		if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 			t.Fatalf("seed CreateTenant: %v", err)
 		}
 		var (
@@ -219,7 +219,10 @@ func TestCreateTenant_ConcurrentCreateAndDeleteNeverResurrect(t *testing.T) {
 		)
 		wg.Add(2)
 		go func() { defer wg.Done(); deleteErr = svc.DeleteTenant(ctx, "acme") }()
-		go func() { defer wg.Done(); _, createErr = svc.CreateTenant(ctx, "acme", "Acme again", IsolationPrefix) }()
+		go func() {
+			defer wg.Done()
+			_, createErr = svc.CreateTenant(ctx, "acme", "Acme again", IsolationPrefix, testFirstAdmin())
+		}()
 		wg.Wait()
 
 		if deleteErr != nil {
@@ -264,7 +267,7 @@ func TestKVCreateTenant_RefusedWhenADeleteRetiresTheIdMidCreate(t *testing.T) {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 
-	_, err = svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix)
+	_, err = svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, testFirstAdmin())
 	var deleted *TenantDeletedError
 	if !errors.As(err, &deleted) {
 		t.Fatalf("CreateTenant = %v; want *TenantDeletedError", err)
@@ -290,7 +293,7 @@ func TestCreateTenant_RefusesAStoreThatCannotCommitAtomically(t *testing.T) {
 	inner := seal.NewMemoryBackend()
 	svc, reg := newTestServiceWithStore(t, unfencedBackend{inner})
 
-	_, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationBarrier)
+	_, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationBarrier, testFirstAdmin())
 	if !errors.Is(err, ErrTenantStoreNotAtomic) {
 		t.Fatalf("CreateTenant = %v; want ErrTenantStoreNotAtomic", err)
 	}
@@ -314,7 +317,7 @@ func TestKVCreateTenant_RefusesAStoreThatCannotCommitAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
-	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix); !errors.Is(err, ErrTenantStoreNotAtomic) {
+	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, testFirstAdmin()); !errors.Is(err, ErrTenantStoreNotAtomic) {
 		t.Fatalf("CreateTenant = %v; want ErrTenantStoreNotAtomic", err)
 	}
 }

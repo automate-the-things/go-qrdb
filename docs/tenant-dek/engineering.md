@@ -24,20 +24,27 @@
 outright; otherwise it builds the keyring with the SAME key-wrap
 registry/provider Backup consumes (`lifecycle.Infra.
 KeyWrapRegistry`/`KeyWrapProvider`) plus its own key directory
-(`lifecycle.Infra.DEKKeyDir`), and every construction error is returned as
-`lifecycle.DEKServiceError`:
+(`lifecycle.Infra.DEKKeyDir`), provider ID (`lifecycle.Infra.DEKProviderID`)
+and key reference (`lifecycle.Infra.DEKKeyRef`), and every construction error
+is returned as `lifecycle.DEKServiceError`:
 
 ```go
-if provider != nil {
-    return service.NewDEKService(provider)
+if infra.DEKProvider != nil {
+    return service.NewDEKService(infra.DEKProvider)
 }
 opts := []dek.KeyringOption{}
-if keyWrapRegistry != nil {
-    opts = append(opts, dek.WithKeyWrapRegistry(keyWrapRegistry))
-} else if keyWrapProvider != nil {
-    opts = append(opts, dek.WithKeyWrapProvider(keyWrapProvider))
+if infra.KeyWrapRegistry != nil {
+    opts = append(opts, dek.WithKeyWrapRegistry(infra.KeyWrapRegistry))
+} else if infra.KeyWrapProvider != nil {
+    opts = append(opts, dek.WithKeyWrapProvider(infra.KeyWrapProvider))
 }
-opts = append(opts, dek.WithKeyDir(keyDir))
+opts = append(opts, dek.WithKeyDir(infra.DEKKeyDir))
+if infra.DEKProviderID != "" {
+    opts = append(opts, dek.WithProviderID(infra.DEKProviderID))
+}
+if infra.DEKKeyRef != nil {
+    opts = append(opts, dek.WithKeyRef(infra.DEKKeyRef))
+}
 keyring, err := dek.NewKeyring(resolver, opts...)
 // ...
 return service.NewDEKService(keyring)
@@ -55,6 +62,23 @@ process. `server.WithDEKKeyDir`/`CryptoOptions.DEKKeyDir` forward an
 embedder's key directory into `lifecycle.Infra.DEKKeyDir` up front, the
 same `ResolveCryptoOptions` shape `WithKeyDir`/`CryptoOptions.KeyDir` use
 for Backup.
+
+The KEK a new version is wrapped under is the composer's choice too.
+`node.WithDEKProviderID(id)` and `node.WithDEKKeyRef(fn)` forward to
+`server.WithDEKProviderID` and `server.WithDEKKeyRef`, which
+`ResolveCryptoOptions` surfaces as `CryptoOptions.DEKProviderID` and
+`DEKKeyRef`; `sdk/go/node` copies both into `lifecycle.Infra` in the
+standalone and the clustered boot paths, and `buildDEKService` passes them to
+the keyring as `dek.WithProviderID` and `dek.WithKeyRef`. The provider ID
+must name a provider the key-wrap registry holds (a composer's own, through
+`WithKeyWrapRegistry` or `WithKeyWrapProvider`, or the built-in
+`"software"`), and `fn` maps a tenant ID to a reference that provider
+resolves. Unset, the keyring keeps its defaults: the `"software"` provider and
+the tenant ID as the reference. Existing versions keep the provider and
+reference they were wrapped under; only a new version (first use, `Rotate`)
+takes the configured ones. An injected `DEKProvider` holds its own keys and
+ignores both, as it ignores the key directory. `qrdbd` has no flag for
+either and keeps the defaults.
 
 ### The engine seam: `dek.Provider`
 

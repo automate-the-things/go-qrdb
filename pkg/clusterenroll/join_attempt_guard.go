@@ -82,6 +82,29 @@ func (g *joinAttemptGuard) allow(source string) bool {
 	return allowed
 }
 
+// joinReleaseKeyPrefix keys a source's release reads apart from its join
+// attempts in the guard's one limiter.
+const joinReleaseKeyPrefix = "release\x00"
+
+// allowRelease reports whether source may read this member's release (the
+// unauthenticated GET in front of the SPKI/Direct join) right now: refused
+// while source is locked out from repeated bad tokens, and held to the same
+// sustained rate and burst as its join attempts. The reads have their own
+// budget, so the read a joiner makes before each join never spends a token
+// of the join itself.
+func (g *joinAttemptGuard) allowRelease(source string) bool {
+	g.mu.Lock()
+	state := g.failures[source]
+	lockedOut := state != nil && time.Now().Before(state.lockedUntil)
+	g.mu.Unlock()
+	if lockedOut {
+		return false
+	}
+
+	allowed, _ := g.limiter.Allow(joinReleaseKeyPrefix+source, joinAttemptRatePolicy)
+	return allowed
+}
+
 // recordFailure counts one bad-token attempt from source, locking it out
 // for joinLockoutDuration once joinLockoutThreshold consecutive failures
 // accrue.
@@ -136,6 +159,14 @@ var defaultJoinAttemptGuard = newJoinAttemptGuard()
 // lockout/rate-limit state with the Noise_NK transport.
 func AllowJoinAttempt(source string) bool {
 	return defaultJoinAttemptGuard.allow(source)
+}
+
+// AllowJoinReleaseRead reports whether source may read this member's
+// release on JoinReleaseHTTPPath right now. The read is unauthenticated, so
+// pkg/api/rest's route holds it to the join route's per-source rate and
+// lockout (see joinAttemptGuard.allowRelease).
+func AllowJoinReleaseRead(source string) bool {
+	return defaultJoinAttemptGuard.allowRelease(source)
 }
 
 // RecordJoinAttemptFailure counts one bad-token join attempt from source.

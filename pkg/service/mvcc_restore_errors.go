@@ -163,6 +163,30 @@ func (e *RestoreScopeTooLargeError) Error() string {
 		strconv.Itoa(e.Limit) + " keys per restore; narrow the scope and repeat"
 }
 
+// RestorePartialError is returned by a restore that failed after part of
+// its plan may have committed (for example a SQLite restore that committed
+// one database and then failed on the next). Unwritten lists only the plan
+// changes proven not written; every other change of the plan may have been
+// written, so a caller that charged the plan keeps those changes charged
+// and releases only the Unwritten ones.
+type RestorePartialError struct {
+	// Err is the failure that stopped the restore.
+	Err error
+	// Unwritten are the plan changes the restore never wrote.
+	Unwritten []RestoreKeyChange
+}
+
+// Error returns the text of the failure that stopped the restore.
+func (e *RestorePartialError) Error() string {
+	if e.Err == nil {
+		return "service: restore partially applied"
+	}
+	return e.Err.Error()
+}
+
+// Unwrap returns the failure that stopped the restore.
+func (e *RestorePartialError) Unwrap() error { return e.Err }
+
 // RestoreUnboundedPrefixError is returned when a prefix scope has no finite
 // exclusive upper bound (a prefix consisting entirely of 0xFF bytes). Such a
 // prefix cannot be expressed as a bounded half-open range, and scanning it

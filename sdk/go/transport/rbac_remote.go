@@ -17,6 +17,7 @@ package transport
 import (
 	"context"
 
+	"github.com/jeremyhahn/go-qrdb/internal/impliedgrant"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 )
@@ -58,6 +59,12 @@ func (e *AuthorizationDeniedError) Error() string {
 
 // Unwrap returns auth.ErrUnauthorized.
 func (e *AuthorizationDeniedError) Unwrap() error { return auth.ErrUnauthorized }
+
+// ErrAuthorizationDenied is the error every RBACClient.Authorize denial
+// matches under errors.Is: the embedded client's auth.ErrUnauthorized and a
+// network client's *AuthorizationDeniedError alike. A caller tells a denial
+// from a failed question with errors.Is(err, ErrAuthorizationDenied).
+var ErrAuthorizationDenied error = auth.ErrUnauthorized
 
 // RBACEndpoints is the server surface a network transport exposes to build
 // its RBACClient on. Every decision is the server's: the client never
@@ -122,9 +129,13 @@ func (c *remoteRBACClient) Authorize(ctx context.Context, identity *Identity, re
 }
 
 // ListPermissions resolves the identity's roles through the server's
-// ResolvePermissions endpoint, behind its permissions:resolve guard, then
-// expands wildcard grants into the concrete permissions they cover, sorted
-// by name, each with its declared scope.
+// ResolvePermissions endpoint, behind its permissions:resolve guard, and
+// expands the result as the embedded client does (role.EffectivePermissions):
+// the grants the resolved permissions imply (admin:capabilities with
+// users:create, internal/impliedgrant) are added, as the server's Authorize
+// allows them, and wildcard grants become the concrete permissions they
+// cover. The listing is sorted by name, each permission with its declared
+// scope.
 func (c *remoteRBACClient) ListPermissions(ctx context.Context, identity *Identity) ([]PermissionInfo, error) {
 	if err := validateIdentity(identity); err != nil {
 		return nil, err
@@ -137,7 +148,7 @@ func (c *remoteRBACClient) ListPermissions(ctx context.Context, identity *Identi
 	for i, name := range resp.Permissions {
 		granted[i] = permission.Permission(name)
 	}
-	names := permission.ExpandAll(granted)
+	names := permission.ExpandAll(impliedgrant.With(granted))
 	out := make([]PermissionInfo, len(names))
 	for i, p := range names {
 		info, err := PermissionInfoFromDomain(p)

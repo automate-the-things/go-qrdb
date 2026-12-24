@@ -1,0 +1,149 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+)
+
+// keyOrderGroup is a replicated group as the index service sees it: every
+// proposal is applied, in log order, by each member's state machine, and a
+// feature is active only once every member supports it -- a member running a
+// binary from before index-key-order does not.
+type keyOrderGroup struct {
+	service.Host // the methods CreateIndex never calls
+
+	t        *testing.T
+	members  []*PebbleStateMachine
+	upgraded []bool
+	next     uint64
+	proposed []protocol.IndexCreateOptions
+}
+
+func (g *keyOrderGroup) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	if f != featuregate.IndexKeyOrder {
+		return true
+	}
+	return !slices.Contains(g.upgraded, false)
+}
+
+func (g *keyOrderGroup) SyncPropose(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+	g.t.Helper()
+	if cmd[0] == byte(protocol.OpIndexCreate) {
+		_, _, opts, err := protocol.DecodeIndexCreateOpts(cmd[1:])
+		if err != nil {
+			g.t.Fatalf("DecodeIndexCreateOpts: %v", err)
+		}
+		g.proposed = append(g.proposed, opts)
+	}
+	return g.apply(sm.Entry{Cmd: cmd}), nil
+}
+
+// apply appends e to the log and applies it on every member, returning the
+// first member's result.
+func (g *keyOrderGroup) apply(e sm.Entry) sm.Result {
+	g.t.Helper()
+	g.next++
+	e.Index = g.next
+	var first sm.Result
+	for i, m := range g.members {
+		res := applyExtEntries(g.t, m, []sm.Entry{e})
+		if i == 0 {
+			first = res[0]
+		}
+	}
+	return first
+}
+
+// wantMembersAt fails unless every member serves by_n at text encoding want
+// and the members' state hashes agree.
+func (g *keyOrderGroup) wantMembersAt(want int, when string) {
+	g.t.Helper()
+	var hashes []uint64
+	for i, m := range g.members {
+		m.mu.RLock()
+		idx, ok := m.indexes["by_n"]
+		m.mu.RUnlock()
+		if !ok {
+			g.t.Fatalf("%s: member %d serves no index by_n", when, i)
+		}
+		if got := index.TextEncodingOf(idx); got != want {
+			g.t.Errorf("%s: member %d holds by_n at text encoding %d, want %d", when, i, got, want)
+		}
+		h, err := m.GetHash()
+		if err != nil {
+			g.t.Fatalf("%s: member %d GetHash: %v", when, i, err)
+		}
+		hashes = append(hashes, h)
+	}
+	for i, h := range hashes {
+		if h != hashes[0] {
+			g.t.Errorf("%s: member %d state hash %x, member 0 %x", when, i, h, hashes[0])
+		}
+	}
+}
+
+// TestPebbleStateMachine_IndexKeyOrder_MixedVersionGroup: while one member of
+// the group runs a binary from before index-key-order, a create through the
+// index service is proposed without KeyOrder, so no member writes the new
+// encoding; once every member supports the feature the next create carries
+// KeyOrder and every member rebuilds the index in the new encoding. The
+// members' state hashes agree before and after.
+func TestPebbleStateMachine_IndexKeyOrder_MixedVersionGroup(t *testing.T) {
+	g := &keyOrderGroup{t: t, upgraded: []bool{true, true, false}}
+	for range g.upgraded {
+		g.members = append(g.members, openExtendedStore(t))
+	}
+	for i, v := range []string{"a", "a1", "a/x", "a:b"} {
+		body, err := json.Marshal(map[string]string{"n": v})
+		if err != nil {
+			t.Fatalf("marshal %q: %v", v, err)
+		}
+		g.apply(sm.Entry{Cmd: mustEncode(kv.EncodePut([]byte(fmt.Sprintf("doc/%d", i)), body))})
+	}
+	svc := service.NewIndexService(g, 1)
+	create := func() {
+		t.Helper()
+		if err := svc.CreateIndex(context.Background(), "by_n", "n", service.IndexConfig{CaseSensitive: true}); err != nil {
+			t.Fatalf("CreateIndex: %v", err)
+		}
+	}
+
+	create()
+	if last := g.proposed[len(g.proposed)-1]; last.KeyOrder {
+		t.Fatal("a create was proposed with KeyOrder before every member supports index-key-order")
+	}
+	g.wantMembersAt(0, "before the feature is active")
+
+	g.upgraded[2] = true
+	create()
+	if last := g.proposed[len(g.proposed)-1]; !last.KeyOrder {
+		t.Fatal("a create was proposed without KeyOrder after every member supports index-key-order")
+	}
+	g.wantMembersAt(index.TextEncodingVersion, "after the feature is active")
+}

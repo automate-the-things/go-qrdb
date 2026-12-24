@@ -46,8 +46,21 @@ import subprocess
 import sys
 import tempfile
 
+# v5.21.0: cr_facts (the forge's trees and dependency blobs) and cr_gen_re (no generated file verified) are stubbed in this suite: every changed path is a
+# regular file at both commits and every dependency change a version bump. code-review-v5210-tests.py runs the
+# real one against a stub forge.
+CR_FACTS_STUB = r"""cr_facts() { jq -c '[.[]? | objects | .filename, .previous_filename | strings] as $n
+  | {modes: ($n | map({key: ., value: {base: {mode: "100644"}, head: {mode: "100644"}}}) | from_entries),
+     deps: ($n | map({key: ., value: "pass"}) | from_entries)}' "$1" 2>/dev/null || echo null; }
+cr_gen_re() { :; }
+"""
+
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+# v5.20.0: the version history ships beside the workflow (CHANGELOG-code-review.md);
+# the header checks read the header and it, in that order.
+_CL = WORKFLOW.parent / "CHANGELOG-code-review.md"
+CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL.is_file() else ""
 SRC = WORKFLOW.read_text()
 BASE_COMMIT = "aeaaa17"
 REL = "software/templates/github-actions/code-review.yml"
@@ -114,6 +127,37 @@ def attempt_jq(src):
 
 JOBS = jobs_of(SRC)
 ATTEMPT_JQ = attempt_jq(SRC)
+
+
+def head_env(src):
+    """The workflow-level env the head approval reads (HEAD_APPROVAL_JQ and its inputs)."""
+    out = {}
+    m = re.search(r"\n  HEAD_APPROVAL_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["HEAD_APPROVAL_JQ"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    for k in ("TENANT_APPROVER_ID", "SENSITIVE_PATHS", "SENSITIVE_WORDS", "SENSITIVE_PARTS"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
+    out["SENSITIVE_REPO_PATHS"] = ""
+    # v5.20.1: skip_cause, which both gates eval (CR_SKIP_SH in the workflow env).
+    m = re.search(r"\n  CR_SKIP_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["CR_SKIP_SH"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    # v5.21.0: the not-code split (NOT_CODE_SH, eval'd by the code steps and both gates); the commit status
+    # `Code Review` is stubbed here (code-review-v5210-tests.py runs the real one).
+    m = re.search(r"\n  NOT_CODE_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["NOT_CODE_SH"] = ("".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else "") + CR_FACTS_STUB
+    out["CR_STATUS_SH"] = "cr_status() { :; }; cr_gate_trap() { :; }"
+    out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
+    # v5.21.0 (second review, A): cr_held, which every approval site runs, and cr_sensitive read these.
+    for k in ("NON_CODE_PATHS", "REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # A direct cr_head_approval reads no held dependency file; a step that runs cr_held sets its own.
+    out["CR_HELD"] = "[]"
+    return out
+
+
+HEAD_ENV = head_env(SRC)
 
 
 def scripts(src=SRC):
@@ -234,6 +278,13 @@ for glob, c, b in json.load(open(os.environ["FAKE_ROUTES"])):
     if fnmatch.fnmatchcase(req, glob):
         code, body = c, b
         break
+# v5.21.0: a change no model reviews passes on a green CI Gate; green unless a route says otherwise.
+# v5.21.0: the commit status Code Review (CR_STATUS_SH) is accepted unless a route says otherwise.
+if body == '{"message":"no route"}' and "/statuses/" in path:
+    code, body = 201, "{}"
+if body == '{"message":"no route"}' and "/check-runs?check_name=CI%20Gate" in path:
+    code, body = 200, json.dumps({"check_runs": [{"id": 1, "name": "CI Gate", "app": {"slug": "github-actions"},
+                                                  "status": "completed", "conclusion": "success"}]})
 if out:
     open(out, "w").write(body)
 else:
@@ -254,7 +305,7 @@ def run_step(script, routes, env_extra):
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(d), "FAKE_ROUTER": str(d / "router.py"),
                "FAKE_ROUTES": str(d / "routes.json"), "FAKE_LOG": str(d / "log"), "FAKE_BASE": API,
                "FAKE_TOKEN": TOKEN, "GH_API_TOKEN": TOKEN, "REPO_API": API, "REVIEWER": REVIEWER,
-               "REVIEW_APPROVERS": DEFAULT, "CODEX_ATTEMPT_JQ": ATTEMPT_JQ, "FORGE": "github"}
+               "REVIEW_APPROVERS": DEFAULT, "CODEX_ATTEMPT_JQ": ATTEMPT_JQ, "FORGE": "github", **HEAD_ENV}
         env.update(env_extra)
         env = {k: v for k, v in env.items() if v is not None}
         p = subprocess.run(["bash", "--noprofile", "--norc", "-c", STUB + script], cwd=d, env=env,
@@ -263,7 +314,8 @@ def run_step(script, routes, env_extra):
 
 
 def pr_body(author=AUTHOR, labels=("code-review", "task:ready")):
-    b = {"number": 7, "state": "open", "draft": False, "head": {"sha": H, "repo": {"full_name": "o/r"}},
+    b = {"number": 7, "state": "open", "draft": False, "changed_files": 1,
+         "head": {"sha": H, "repo": {"full_name": "o/r"}},
          "base": {"ref": "main", "repo": {"full_name": "o/r"}}, "labels": [{"name": n} for n in labels]}
     if author is not None:
         b["user"] = {"login": author}
@@ -288,6 +340,8 @@ def routes_for(reviews, author=AUTHOR, attempts=(), twins=(), labels=("code-revi
     # A twin: its folded job reviewing the head.
     r += [[f"GET /actions/runs/{i}/jobs?*", 200, json.dumps(codex_job("review"))] for i in twins]
     r += [["GET /pulls/7", 200, json.dumps(pr_body(author, labels))],
+          ["GET /pulls/7/files?*page=1", 200, json.dumps([{"filename": "pkg/x.go"}])],
+          ["GET /pulls/7/files?*", 200, "[]"],
           ["GET /pulls/7/reviews?*page=1", 200, json.dumps(reviews)]]
     if page2 is not None:
         r.append(["GET /pulls/7/reviews?*page=2", 200, json.dumps(page2)])
@@ -405,7 +459,7 @@ def run_cases(prefix, script, env, extra=()):
 def section_v():
     m = re.match(r"# code-review-template: v5\.(1[6-9]|[2-9]\d)\.\d+ ", SRC)
     check(m is not None, "V1 line 1 is v5.16.0 or later")
-    head = SRC.split("\njobs:\n", 1)[0]
+    head = SRC.split("\njobs:\n", 1)[0] + "\n" + CHANGELOG
     entry = block(head, "# v5.16.0 (2026-12-05, Tenant Agent order 06:58Z", "# v5.15.2 (") or ""
     check(bool(entry), "V2 the header has the v5.16.0 changelog entry (2026-12-05, Tenant Agent order 06:58Z)")
     check("ruling 590" in entry and "sdlc.md" in entry and "code-review-v5160-tests.py" in entry,
@@ -447,40 +501,61 @@ def section_h():
     for name, job in (("gate", "gate"), ("queue", "queue")):
         check(re.search(r"\n      REVIEW_APPROVERS: \$\{\{", JOBS.get(job, "")) is not None,
               f"H5 the {name} job's env sets REVIEW_APPROVERS")
-    head = SRC.split("\njobs:\n", 1)[0]
+    head = SRC.split("\njobs:\n", 1)[0] + "\n" + CHANGELOG
     check(re.search(r"\n  REVIEW_APPROVERS: \$\{\{", head) is not None,
           "H6 the workflow env sets REVIEW_APPROVERS (the codex job's gate step)")
 
 
 # --- B --------------------------------------------------------------------
 
-# sha256 of the joined unchanged parts at aeaaa17, used when the commit is
+# sha256 of the joined unchanged parts at aeaaa17 (after v5210_undo), used when the commit is
 # not in this checkout (a shallow clone). Recompute with `git show`.
 DIGESTS = {
     "env CONFIG_ONLY_*": "aea4594197d17059062854d5b065b0c14e945e56baba8a27a49fbc13aaf3e65e",
-    "hosted gate: the config-only reader": "f0c128e256f79f5986c2e2c6467bb6545f6a7927f6df2feacf62126426e9547a",
-    "folded gate step: the config-only reader": "f0c128e256f79f5986c2e2c6467bb6545f6a7927f6df2feacf62126426e9547a",
-    "queue job: the config-only reader": "f0c128e256f79f5986c2e2c6467bb6545f6a7927f6df2feacf62126426e9547a",
+    "hosted gate: the config-only reader": "d0cdcb5880c146a57a34489c349c6aac30e3f78b933323075bfd5c877e595721",
+    "folded gate step: the config-only reader": "d0cdcb5880c146a57a34489c349c6aac30e3f78b933323075bfd5c877e595721",
+    "queue job: the config-only reader": "d0cdcb5880c146a57a34489c349c6aac30e3f78b933323075bfd5c877e595721",
     "hosted gate: the no-review exits": "d960a9492a3c2bb63aa440d08a46fd6c7e1595b269f65d76def80bedaf4b3679",
     "hosted gate: holds()": "7c5fe76be8e03f462a46cdfe49f400a306371aa8d79f14531e1a8edaa24bd82d",
     "hosted gate: the failed-review, scope and hold reads before the verdict":
-        "a0f89cee838e888ce6bdbc70c666e6c0c64e7e1a5f66ad6ab554ca8ba0dfa29f",
+        "8ccba9f8a1d7adafd839de69806b5d2f401874679b1bb2e672cefd0dab34402c",
     "folded gate step: the no-review exits": "d960a9492a3c2bb63aa440d08a46fd6c7e1595b269f65d76def80bedaf4b3679",
     "folded gate step: holds()": "7c5fe76be8e03f462a46cdfe49f400a306371aa8d79f14531e1a8edaa24bd82d",
     "folded gate step: the failed-review, scope and hold reads before the verdict":
-        "a0f89cee838e888ce6bdbc70c666e6c0c64e7e1a5f66ad6ab554ca8ba0dfa29f",
-    "queue job: the hold": "55cacbcd16b448cdbb5b0b33d5a33b40a2439d3a6f815622e4650571662582ed",
-    "queue job: the config-only exit": "7fe01a62b7906c5d67ca702d5440c9828d67b8d25f01c49e8bbda94a8d620965",
+        "8ccba9f8a1d7adafd839de69806b5d2f401874679b1bb2e672cefd0dab34402c",
+    "queue job: the hold": "8ddbfbfbef11e7ad0daa961f39a004e113a8c5dea4d477d35857c898e5d1a5c0",
+    "queue job: the config-only exit": "5677135cc20eb03e1ff846cd44869be14ceba6a995487ea850b8e0b332580006",
 }
+
+
+def v5210_undo(k, v):
+    """The named v5.21.0 changes taken out again, so B1 still pins everything else: Y-6 names `statuses`
+    (decision 16), the comment-only lines (shortened for the size ceiling), and the no-review exits'
+    green-CI Gate read and their message (ruling 2029 (b))."""
+    if not v:
+        return v
+    if k == "env CONFIG_ONLY_*":
+        return v.replace("|permissions|statuses|write-all|", "|permissions|write-all|", 1)
+    v = "".join(l for l in v.splitlines(True) if not l.lstrip().startswith("#"))
+    if k.endswith("the no-review exits"):
+        v = re.sub(r"(?ms)^  if \[ -z \"\$config\" \] && \[ \"\$FORGE\" = github \]; then\n    ci=\$\(get .*?\n  fi\n", "", v, count=1)
+        v = v.replace("All $n changed files are not code (ruling 2029: CI and build files, generated files and documents): "
+                      "no code review is required; CI Gate is green.",
+                      "All $n changed files are documentation or configuration: no code changed, so no code review is required.")
+    return v
 
 
 def unchanged_parts(src):
     s = scripts(src)
     out = {}
-    head = src.split("\njobs:\n", 1)[0]
+    head = src.split("\njobs:\n", 1)[0] + "\n" + CHANGELOG
     out["env CONFIG_ONLY_*"] = "".join(l + "\n" for l in head.split("\n") if l.startswith("  CONFIG_ONLY_"))
     for name, t in s.items():
-        out[f"{name}: the config-only reader"] = block(t, "THE CONFIG-ONLY READER", "# End of the config-only reader.")
+        r = block(t, "THE CONFIG-ONLY READER", "# End of the config-only reader.")
+        # v5.19.0 (Tenant review B1): the reader's one added line, the Tenant's approval on a
+        # sensitive path (code-review-v5190-tests.py), is the only change since aeaaa17.
+        out[f"{name}: the config-only reader"] = r and "".join(
+            l for l in r.splitlines(True) if not l.rstrip().endswith("# v5.19.0 B1"))
     for name in ("hosted gate", "folded gate step"):
         t = s[name]
         m = re.search(r"(?ms)^config=''\n.*?\n  exit 0\nfi\n", t or "")
@@ -511,9 +586,10 @@ def section_b():
             check(False, f"B1 {k}: found")
             continue
         if old is not None:
-            check(old.get(k) == v, f"B1 {k}: byte for byte as at {BASE_COMMIT}")
+            check(v5210_undo(k, old.get(k)) == v5210_undo(k, v),
+                  f"B1 {k}: byte for byte as at {BASE_COMMIT}, but for v5.21.0's named changes")
         elif k in DIGESTS:
-            check(hashlib.sha256(v.encode()).hexdigest() == DIGESTS[k], f"B1 {k}: digest as at {BASE_COMMIT}")
+            check(hashlib.sha256(v5210_undo(k, v).encode()).hexdigest() == DIGESTS[k], f"B1 {k}: digest as at {BASE_COMMIT}")
         else:
             check(False, f"B1 {k}: {BASE_COMMIT} unreadable and no digest")
     if old is None:
@@ -525,7 +601,7 @@ def section_b():
 def section_x():
     v = load("code-review-v5130-tests")
     ev = v.load_ev(WORKFLOW)
-    head = SRC.split("\njobs:\n", 1)[0]
+    head = SRC.split("\njobs:\n", 1)[0] + "\n" + CHANGELOG
     exprs = {"workflow env": re.search(r"\n  REVIEW_APPROVERS: (\$\{\{.*\}\})\n", head),
              "gate job env": re.search(r"\n      REVIEW_APPROVERS: (\$\{\{.*\}\})\n", JOBS.get("gate", "")),
              "queue job env": re.search(r"\n      REVIEW_APPROVERS: (\$\{\{.*\}\})\n", JOBS.get("queue", ""))}
@@ -560,8 +636,9 @@ def section_p():
         def decide(reviews, author=AUTHOR, approvers=DEFAULT, reviewer=REVIEWER):
             pre = 'set -euo pipefail\nfail() { echo "FAIL $*" >&2; exit 3; }\n'
             env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "REVIEWER": reviewer, "REVIEW_APPROVERS": approvers,
-                   "R": json.dumps(reviews), "A": author}
-            p = subprocess.run(["bash", "--noprofile", "--norc", "-c", pre + fn + 'approval_of "$R" "' + H + '" "$A"'],
+                   "R": json.dumps(reviews), "A": author, **HEAD_ENV}
+            p = subprocess.run(["bash", "--noprofile", "--norc", "-c",
+                                pre + fn + 'approval_of "$R" "' + H + '" "$A" \'["cmd/app/main.go"]\''],
                                env=env, capture_output=True, text=True, timeout=60)
             if p.returncode != 0:
                 return {"rc": p.returncode, "err": p.stderr.strip()}
@@ -665,6 +742,8 @@ def main():
             fatal(f"{tool} is not on PATH")
     if not ATTEMPT_JQ:
         fatal("the workflow env has no CODEX_ATTEMPT_JQ")
+    if not HEAD_ENV["HEAD_APPROVAL_JQ"]:
+        fatal("the workflow env has no HEAD_APPROVAL_JQ")
     section_v()
     section_h()
     section_b()

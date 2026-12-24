@@ -403,6 +403,18 @@ func (r *routingUserAuthFactorService) List(ctx context.Context, userID uint64) 
 	return svc.List(ctx, userID)
 }
 
+// ListStrict resolves the user's owning tenant and lists the user's factors
+// strictly there; see StrictUserAuthFactorLister. A tenant whose store cannot
+// be resolved, a sealed one included (tenant.ErrTenantSealed), fails the call:
+// it is never answered with an empty list or from another store.
+func (r *routingUserAuthFactorService) ListStrict(ctx context.Context, userID uint64) ([]*auth.AuthFactor, error) {
+	svc, err := r.serviceForOwnerRead(ctx, userID, "list auth factors")
+	if err != nil {
+		return nil, err
+	}
+	return svc.ListStrict(ctx, userID)
+}
+
 // Get routes to the caller's tenant. A factor id belonging to another tenant
 // is not found here, which is the boundary rather than a shortcoming.
 func (r *routingUserAuthFactorService) Get(ctx context.Context, factorID string) (*auth.AuthFactor, error) {

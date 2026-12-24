@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -121,15 +122,16 @@ func resolverStoreCases() []resolverStoreCase {
 		{
 			name:     "home_store_isolated_tenant",
 			tenantID: "acme",
-			// Stores ciphertext under the tenant's barrier, so nothing
-			// beneath it can read a field to index. It refuses instead of
-			// answering empty; see seal.tenantBarrierKVStore.RegisterEntityIndexes.
-			indexCapable: false,
+			// The tenant's standalone home (lifecycle.LocalTenantHome): its
+			// own engine, encrypted under the tenant's barrier at the file
+			// layer, so it maintains indexes like a Raft home group; see
+			// docs/secondary-indexes/architecture.md.
+			indexCapable: true,
 			setup: func(ctx context.Context, t *testing.T, n *Node) {
 				t.Helper()
 				createDefaultPool(t, n)
 				_, err := n.Services().Tenant.CreateTenant(ctx, "acme", "Acme Corp",
-					tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true))
+					tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 				require.NoError(t, err, "CreateTenant(IsolationVolume) must succeed")
 			},
 		},

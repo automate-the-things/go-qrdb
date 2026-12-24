@@ -17,6 +17,7 @@ package role
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -70,6 +71,12 @@ func IsBuiltIn(r *Role) bool {
 }
 
 func validateAssignable(ctx context.Context, svc RoleServicer, authz auth.Authorizer, roleID, tenantID string, self bool) error {
+	// The tenant-agent role exists only in non-system tenants (row #1877).
+	// Its system-tenant id is refused before it is resolved, so the refusal
+	// is the same typed error whether or not a record of that id exists.
+	if roleID == SystemRoleID(tenantid.System, RoleNameTenantAgent) {
+		return &TenantAgentScopeError{RoleID: roleID, TenantID: tenantID}
+	}
 	r, err := svc.GetRole(ctx, roleID)
 	var notFound *RoleNotFoundError
 	if errors.As(err, &notFound) {
@@ -89,8 +96,15 @@ func validateAssignable(ctx context.Context, svc RoleServicer, authz auth.Author
 	if tenantid.Normalize(r.TenantID) != tenantid.Normalize(tenantID) {
 		return &NotAssignableError{RoleID: roleID, TenantID: tenantID}
 	}
-	if !self && IsBuiltIn(r) {
-		return nil
+	if IsBuiltIn(r) {
+		// Ruling 1876, item 436: a tenant-agent without Admin assigns no
+		// built-in role, to another account or to itself.
+		if err := refuseTenantAgentBuiltIn(ctx, svc, r, tenantID); err != nil {
+			return err
+		}
+		if !self {
+			return nil
+		}
 	}
 	err = ValidateGrantable(ctx, authz, tenantID, r.Permissions)
 	var exceeds *GrantExceedsHolderError
@@ -98,4 +112,59 @@ func validateAssignable(ctx context.Context, svc RoleServicer, authz auth.Author
 		exceeds.RoleID = roleID
 	}
 	return err
+}
+
+// HoldsTenantAgentWithoutAdmin reports whether roleIDs grant, in tenantID,
+// the built-in tenant-agent role and not the built-in Admin role (ruling
+// 1876, item 436). Such a caller assigns and removes custom roles only;
+// every built-in role is refused it with *TenantAgentBuiltInRoleError.
+// A resolver failure is returned, and callers deny on it.
+func HoldsTenantAgentWithoutAdmin(ctx context.Context, svc NameResolver, tenantID string, roleIDs []string) (bool, error) {
+	// The tenant-agent role has only its canonical id (it postdates the
+	// legacy role identifiers), so a caller without that id holds no
+	// tenant-agent and the resolver is not consulted.
+	if !slices.Contains(roleIDs, SystemRoleID(tenantID, RoleNameTenantAgent)) {
+		return false, nil
+	}
+	agent, err := HoldsSystemRole(ctx, svc, tenantID, roleIDs, RoleNameTenantAgent)
+	if err != nil || !agent {
+		return false, err
+	}
+	admin, err := HoldsSystemRole(ctx, svc, tenantID, roleIDs, RoleNameAdmin)
+	if err != nil {
+		return false, err
+	}
+	return !admin, nil
+}
+
+// identityRoleIDs returns the roles the principal in ctx holds in tenantID:
+// its Roles and those of its RoleBindings granted within tenantID.
+func identityRoleIDs(identity *auth.Identity, tenantID string) []string {
+	target := tenantid.Normalize(tenantID)
+	out := make([]string, 0, len(identity.Roles)+len(identity.RoleBindings))
+	out = append(out, identity.Roles...)
+	for _, b := range identity.RoleBindings {
+		if tenantid.Normalize(b.TenantID) == target {
+			out = append(out, b.RoleID)
+		}
+	}
+	return out
+}
+
+// refuseTenantAgentBuiltIn refuses r, a built-in role, when the principal in
+// ctx holds tenant-agent and not Admin in tenantID. A context with no
+// principal skips it, as the grant rule does.
+func refuseTenantAgentBuiltIn(ctx context.Context, svc RoleServicer, r *Role, tenantID string) error {
+	identity := auth.IdentityFromContext(ctx)
+	if identity == nil {
+		return nil
+	}
+	agent, err := HoldsTenantAgentWithoutAdmin(ctx, svc, tenantID, identityRoleIDs(identity, tenantID))
+	if err != nil {
+		return err
+	}
+	if agent {
+		return &TenantAgentBuiltInRoleError{RoleID: r.ID, TenantID: tenantID, Op: "assigned"}
+	}
+	return nil
 }

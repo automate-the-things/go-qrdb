@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // listFnServicer satisfies tenant.TenantServicer by delegating all calls to
@@ -118,7 +119,7 @@ func TestReattachRaftTenants_SkipsNonRaftDatabase(t *testing.T) {
 	ctx := context.Background()
 
 	if _, err := svc.CreateTenant(ctx, "rnoskip", "No Skip Raft", tenant.IsolationRaft,
-		tenant.WithBarrierAutoUnseal(true)); err != nil {
+		tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(rnoskip): %v", err)
 	}
 
@@ -143,7 +144,7 @@ func TestReattachVolumeTenants_UnsealTenantError(t *testing.T) {
 	ctx := context.Background()
 
 	if _, err := svc.CreateTenant(ctx, "vunseal-err", "UnsealErr", tenant.IsolationVolume,
-		tenant.WithBarrierAutoUnseal(true)); err != nil {
+		tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(vunseal-err): %v", err)
 	}
 	require.NoError(t, reg.SealTenant("vunseal-err"))
@@ -163,7 +164,7 @@ func TestReattachRaftTenants_UnsealTenantError(t *testing.T) {
 	ctx := context.Background()
 
 	if _, err := svc.CreateTenant(ctx, "runseal-err", "RUnsealErr", tenant.IsolationRaft,
-		tenant.WithBarrierAutoUnseal(true)); err != nil {
+		tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(runseal-err): %v", err)
 	}
 	require.NoError(t, reg.SealTenant("runseal-err"))

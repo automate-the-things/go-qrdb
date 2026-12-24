@@ -161,7 +161,8 @@ func NewStoreResolver(shared kvstore.KVStore, registry *seal.BarrierRegistry, te
 	// assertions are in tombstone.go). A foreign TenantServicer does not and
 	// cannot -- the method is unexported -- so such a composition gets
 	// metadata-only resolution and relies on CreateTenant's refusal alone.
-	if tl, ok := tenants.(tombstoneLookup); ok {
+	// A typed nil service is no reader: its deletedAt would panic.
+	if tl := usableLiveness(tenants); tl != nil {
 		r.tombstones = tl
 	}
 	// The registry is OPTIONAL, because keyspace isolation must not depend on
@@ -254,6 +255,12 @@ func (r *defaultStoreResolver) refuseIfDeleted(ctx context.Context, tenantID str
 		return nil
 	}
 	return &TenantDeletedError{TenantID: tenantID, DeletedAt: at}
+}
+
+// liveness hands the identity index the tombstone source this
+// resolver refuses deleted tenants with; nil for a foreign TenantServicer.
+func (r *defaultStoreResolver) liveness() tombstoneLookup {
+	return r.tombstones
 }
 
 // IdentityNamespace returns the keyspace prefix a tenant's IDENTITY records

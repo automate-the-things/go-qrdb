@@ -53,7 +53,7 @@ type soFixture struct {
 	barrier   *authtest.Barrier
 }
 
-func newSOFixture(t *testing.T, gated bool) *soFixture {
+func newSOFixture(t *testing.T, gated bool, opts ...ServerOption) *soFixture {
 	t.Helper()
 	caller := authtest.NewFixedAuthenticator(authtest.SOIdentity(soTestTenant, "officer"))
 	roles := authtest.BuiltInRoles(t, soTestTenant, soOtherTenant)
@@ -66,9 +66,9 @@ func newSOFixture(t *testing.T, gated bool) *soFixture {
 	serverCfg, clientCfg := generateCredentialE2ETLS(t)
 	serverCfg.ClientAuth = tls.RequireAnyClientCert
 	clientCfg.Certificates = serverCfg.Certificates
-	srv := NewServer(nil, nil, "127.0.0.1:0",
+	srv := NewServer(nil, nil, "127.0.0.1:0", append([]ServerOption{
 		WithTLS(serverCfg), WithAuthMiddleware(mw), WithBarrierService(barrier), WithSOGate(gate),
-		WithPINBackend(authtest.BarrierPINBackend(t, soTestPIN)))
+		WithPINBackend(authtest.BarrierPINBackend(t, soTestPIN))}, opts...)...)
 	if err := srv.Start(); err != nil {
 		t.Fatalf("start server: %v", err)
 	}

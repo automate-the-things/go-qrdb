@@ -74,7 +74,7 @@ the code, the document is wrong and gets fixed — never the reverse.
 | [databases](databases/) | multi-database lifecycle, per-database protocol, raft and barrier config |
 | [storage-engines](storage-engines/) | the `Engine` interface, file/memory/pebble/namespace, volume pools; object-storage LSM target design *(ruled, not yet implemented)* |
 | [volume-pools](volume-pools/) | *(ruled; Phase 1 build in progress)* named volume pools: per-node mounts, tenant placement, entitlements and capacity, management, the `VolumeProvider` seam |
-| [sqlite-vfs](sqlite-vfs/) | *(future, not implemented)* qrdb as a drop-in SQLite storage backend through a custom VFS; design only, in `architecture.md` |
+| [sqlite-vfs](sqlite-vfs/) | *(partly built)* qrdb as a drop-in SQLite storage backend through a custom VFS: tier 1 (Go library on `modernc.org/sqlite`) and the restore hook are built, see [usage.md](sqlite-vfs/usage.md); the server constructing a Store for a remote caller is not; design in `architecture.md` |
 | [backup-restore](backup-restore/) | shard snapshots, verification, selective restore |
 | [clustering](clustering/) | peer discovery, cluster formation, membership, node admin, rebalance |
 | [cluster-verification](cluster-verification/) | what "Raft clustering and storage proven" means: the gate and exit criteria, workload, ledger, history, nemesis faults, the soak and its evidence bundle, `make cluster-proof` |
@@ -112,15 +112,16 @@ the code, the document is wrong and gets fixed — never the reverse.
 
 | Feature | What it covers |
 |---|---|
-| [desktop-gui](desktop-gui/) | the Wails desktop application *(build tag `desktop`)* |
+| [qrdb-console](https://github.com/automate-the-things/qrdb-console) | the Wails desktop application *(build tag `desktop`)* |
 | [typescript-sdk](typescript-sdk/) | the `@qrdb/sdk` TypeScript client package, REST/Wails transports, typed errors, and contract tests |
 
 ## Feature folder coverage
 
 **Every implemented feature has a `docs/<feature>/` folder with all
 five files.** The portfolio view is derived, not maintained — count
-`docs/*/architecture.md`. A future feature's folder may hold only its
-`architecture.md` design ([sqlite-vfs](sqlite-vfs/)).
+`docs/*/architecture.md`. A feature still being built may hold only its
+`architecture.md` design and the usage it has so far ([sqlite-vfs](sqlite-vfs/):
+`architecture.md` and [usage.md](sqlite-vfs/usage.md)).
 
 Some documents are **companions**, not duplicates: they carry
 deeper reference material the five-file layout points at rather than restates.
@@ -148,7 +149,7 @@ They are listed below and are linked from the feature folder that owns them.
 | [seal/](seal/) — README, sealed-window, compliance, multi-tenant, enabling-encryption, so-dual-factor, auth-factors, and the design records | [barrier-seal](barrier-seal/), [shamir-custody](shamir-custody/) |
 | [sql/gorm.md](sql/gorm.md), [sql/upstream-gaps.md](sql/upstream-gaps.md), [sql/constraint-column-usage-duplication.md](sql/constraint-column-usage-duplication.md) | [sql](sql/) |
 | [credentials/secret-resolution.md](credentials/secret-resolution.md) | [credentials](credentials/) |
-| [gui/README.md](gui/README.md) | [desktop-gui](desktop-gui/) |
+| [qrdb-console](https://github.com/automate-the-things/qrdb-console) | [qrdb-console](https://github.com/automate-the-things/qrdb-console) |
 | [release/extension-seams.md](release/extension-seams.md) | [release](release/), [key-wrapping](key-wrapping/), [tenant-dek](tenant-dek/) — every composition seam an upstream composer can fill, its option, and the open gaps |
 | [decisions/](decisions/) — design decision records | [storage-engines](storage-engines/), [sqlite-vfs](sqlite-vfs/), [clustering](clustering/), [volume-pools](volume-pools/) |
 | [reference/](reference/) — unmodified copies of the standards the code implements | every feature that cites one |

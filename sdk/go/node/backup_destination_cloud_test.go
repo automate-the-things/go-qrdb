@@ -29,21 +29,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
-// newRaftBackupNode starts the single-member clustered node the raft round
-// trip runs on, with dest as its backup.destination.
-func newRaftBackupNode(t *testing.T, dest *qrdbconfig.ObjstoreConfig) *Node {
-	t.Helper()
-	cfg := newRaftIsolationConfig(t)
-	cfg.Backup.Destination = dest
-	n, err := NewClusteredNode(context.Background(), cfg, raftMembers(), nil,
-		WithTenantIsolation(),
-		WithDefaultTenantEntitlements(raftEntitlements()),
-		WithNoSyncWrites(),
-	)
-	require.NoError(t, err)
-	return n
-}
-
 // testRaftBackupDestinationRoundTrip backs a tenant's dedicated raft shard up
 // to the destination dest returns and verifies it, then closes that node and
 // restores the backup onto a replacement shard with the same identity that

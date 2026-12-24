@@ -353,6 +353,7 @@ type residueGuards struct {
 // id whose removal failed keeps its records, so the next pass finds the
 // directory again. Every step is idempotent.
 func (s *TenantService) ReconcileDeletedTenants(ctx context.Context) (*ReconcileReport, error) {
+	reconcileProvisioningFirst(ctx, s.logger, s.ReconcileProvisioning)
 	ids, err := retiredIDs(ctx, s.store.List)
 	if err != nil {
 		return nil, &ResidueReconcileError{Op: "list-tombstones", Err: err}
@@ -428,12 +429,31 @@ func (s *TenantService) reconcileRetired(ctx context.Context, id string, g *resi
 
 	// A direct read of the id's own record, not a scan: an undecodable record
 	// still EXISTS, and existence is what stops the reclamation.
+	// Read and cleared under the id's init lock, which a watcher's
+	// self-init holds from recording its answer to registering the barrier
+	// and under which it reads the live record again: a self-init either
+	// registers first, and is released below, or finds the id retired.
+	unlockInit := s.lockInit(id)
 	if _, err := s.store.Get(ctx, metadataPrefix+id); err == nil {
+		unlockInit()
 		s.skip(report, id, "", SkipLiveTenantRecord)
 		return nil, nil
 	} else if !isAbsent(err) {
+		unlockInit()
 		return fail("live-record", "", err), nil
 	}
+	// The id is retired and has no live record: an attempt still asking a key
+	// provider about its barrier -- a watcher's first self-init, which has
+	// neither a directory nor a registry entry yet -- is invalidated before
+	// any return, so its late answer records and registers nothing.
+	s.keyAttempts.forget(id)
+	// Its key-reference marker goes with it, under the lock a self-init
+	// writes one under, before anything lets the id be reused.
+	if err := s.removeKeyRefMarker(ctx, id); err != nil {
+		unlockInit()
+		return fail("key-ref-marker", "", err), nil
+	}
+	unlockInit()
 
 	candidates, err := s.dataRootCandidates(ctx, id)
 	if err != nil {
@@ -679,6 +699,7 @@ func containsAny(path string, roots []string) bool {
 // isolation. It still reports how many retired ids it examined, so the verb
 // behaves the same on every node.
 func (s *kvTenantService) ReconcileDeletedTenants(ctx context.Context) (*ReconcileReport, error) {
+	reconcileProvisioningFirst(ctx, s.logger, s.ReconcileProvisioning)
 	ids, err := retiredIDs(ctx, s.store.List)
 	if err != nil {
 		return nil, &ResidueReconcileError{Op: "list-tombstones", Err: err}

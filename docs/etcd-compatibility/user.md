@@ -3,8 +3,11 @@
 > **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
 > Conflicts with this document are defects. Fix them here first.
 
-Point `etcdctl`, a `clientv3` program, or `kube-apiserver` at a qrdb database
-and it works as an etcd v3 endpoint.
+Point `etcdctl` or a `clientv3` program at a qrdb database and it works as an
+etcd v3 endpoint. A `Txn` evaluates its compares and then runs its chosen
+branch as separate operations until the SPEC row etcd-txn makes it one atomic
+entry ([api.md](api.md#rpc-coverage)). `kube-apiserver` is not a supported client until the SPEC row
+etcd-kubernetes-conformance passes ([api.md](api.md#kubernetes)).
 
 ## Prerequisites
 
@@ -46,28 +49,20 @@ qrdb database update-etcd k8s --enabled --listen-addr :2379
 qrdb database update-etcd k8s --disabled
 ```
 
-**Use it as the Kubernetes backing store.**
-
-```bash
-kube-apiserver \
-  --etcd-servers=https://node1.example.com:2379,https://node2.example.com:2379 \
-  --etcd-cafile=/etc/kubernetes/pki/etcd/ca.pem \
-  --etcd-certfile=/etc/kubernetes/pki/etcd/client.pem \
-  --etcd-keyfile=/etc/kubernetes/pki/etcd/client-key.pem
-```
-
-The `kube-apiserver` client certificate's role needs `kv:range`, `kv:put`,
-`kv:delete`, `transaction:execute`, `watch:watch_prefix`, `admin:status` and the
-`lease:*` permissions, and must belong to the tenant that owns the database. The daemon's `raft.sm_type` must be `mvcc` — Kubernetes depends on
-revisions, watches, leases and transactions. On a state machine without MVCC
-revision history (the default `pebble`) the etcd server refuses to start
-with "etcd: the etcd API requires a state machine with MVCC revision history
-(raft.sm_type: mvcc)", and a put that reached one would be
-refused with `FAILED_PRECONDITION` rather than answered with revision 0.
+**Grant a client what it calls.** The client certificate's role needs the
+permission of every RPC the client calls ([api.md](api.md#rpc-coverage)), for
+example `kv:range`, `kv:put`, `kv:delete`, `transaction:execute`,
+`watch:watch_prefix`, `admin:status` and the `lease:*` permissions, and must
+belong to the tenant that owns the database. The daemon's `raft.sm_type` must
+be `mvcc`: the etcd API depends on revisions, watches, leases and transactions.
+On a state machine without MVCC revision history (the default `pebble`) the etcd
+server refuses to start with "etcd: the etcd API requires a state machine with
+MVCC revision history (raft.sm_type: mvcc)", and a put that reached one would
+be refused with `FAILED_PRECONDITION` rather than answered with revision 0.
 
 **Run more than one etcd cluster.** Create a second database with etcd enabled.
 Each listener serves only its own database's keys, watches and leases, so two
-Kubernetes clusters can share a qrdb deployment without seeing each other. On the
+etcd clients can share a qrdb deployment without seeing each other. On the
 shared shard revisions are store-global; give each cluster a raft-isolated
 tenant if it needs a revision counter of its own.
 
@@ -93,12 +88,12 @@ Authorization is per RPC, mapped from the etcd operation to a qrdb permission.
 Your certificate's role is missing one of them — the mapping table is in
 [api.md](api.md#rpc-coverage).
 
-**`kube-apiserver` reports compacted revisions.** `kube-apiserver` calls
-`Compact` periodically; that is normal, and it discards this database's
-revision history by design -- never another database's. If a watcher fell
+**A client reports compacted revisions.** A client that calls `Compact`
+discards this database's revision history by design -- never another
+database's. If a watcher fell
 behind further than the retained window, it must re-list rather than resume.
 
-**`kube-apiserver` logs `permission denied` from its compactor.** Its
+**A client's `Compact` returns `permission denied`.** Its
 certificate's role lacks `mvcc:compact`. Grant it to the role in the tenant
 that owns the database; a role in any other tenant cannot compact it.
 

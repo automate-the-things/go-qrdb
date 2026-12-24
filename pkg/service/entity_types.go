@@ -100,8 +100,8 @@ type ListEntitiesResponse struct {
 	TotalCount    int64
 }
 
-// entityKey builds the storage key for an entity: "{entityType}/{id}".
-func entityKey(entityType EntityType, id string) string {
+// EntityKey builds the storage key for an entity: "{entityType}/{id}".
+func EntityKey(entityType EntityType, id string) string {
 	return string(entityType) + "/" + id
 }
 

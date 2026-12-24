@@ -47,6 +47,7 @@ func newCredentialCmd() *cobra.Command {
 		newCredentialRetrieveVersionCmd(),
 		newCredentialGCCmd(),
 	)
+	cmd.AddCommand(newCredentialLifecycleCmds()...)
 	return cmd
 }
 

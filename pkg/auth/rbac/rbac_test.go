@@ -866,6 +866,35 @@ func TestInvalidateAll_ClearsEverything(t *testing.T) {
 	}
 }
 
+func TestInvalidateTenant_ClearsOnlyThatTenant(t *testing.T) {
+	svc := newMockRoleService(map[string][]permission.Permission{
+		"reader": {"kv:get"},
+	})
+	authz := New(svc)
+
+	a1 := &auth.Identity{Subject: "user-a", TenantID: "t1", Roles: []string{"reader"}}
+	b1 := &auth.Identity{Subject: "user-b", TenantID: "t1", Roles: []string{"reader"}}
+	a12 := &auth.Identity{Subject: "user-a", TenantID: "t12", Roles: []string{"reader"}}
+	all := func() {
+		_ = authz.Authorize(ctxFor("t1"), a1, "kv", "get")
+		_ = authz.Authorize(ctxFor("t1"), b1, "kv", "get")
+		_ = authz.Authorize(ctxFor("t12"), a12, "kv", "get")
+	}
+	all()
+	if svc.callCount.Load() != 3 {
+		t.Fatalf("expected 3 initial calls, got %d", svc.callCount.Load())
+	}
+
+	authz.InvalidateTenant("t1")
+
+	// Both t1 subjects resolve again; t12 (a longer id with t1 as its
+	// prefix) stays cached.
+	all()
+	if svc.callCount.Load() != 5 {
+		t.Fatalf("expected 5 total calls after InvalidateTenant(t1), got %d", svc.callCount.Load())
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Compile-time interface test
 // ---------------------------------------------------------------------------

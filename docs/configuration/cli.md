@@ -23,7 +23,9 @@ Four layers, in order:
    overwrite what the layers below said.
 
 Layer 3 is applied by the config loader, so it needs `--config` to point at a
-file. Without one, only defaults and flags apply.
+file. Without one, only defaults and flags apply. The SPEC row
+stored-configuration reads the environment with or without a file and
+generates every flag from its key ([architecture.md](architecture.md#what-the-spec-row-stored-configuration-changes)).
 
 The file is decoded **strictly**: a key that names no field in the schema —
 misspelled, or left over from a renamed or removed setting — refuses the
@@ -77,6 +79,7 @@ config: unknown key "storage.cach_size" in /etc/qrdb/qrdb.yaml:14
 | `--advertise-host` | `server.advertise_host` |
 | `--tls-client-auth` | `tls.client_auth` |
 | `--enable-quic` | `protocols.quic` |
+| `--enable-http3` | `protocols.http3` |
 | `--quic-port` | `server.quic_port` |
 | `--enable-mcp` | `protocols.mcp` |
 | `--mcp-port` | `mcp.port` |

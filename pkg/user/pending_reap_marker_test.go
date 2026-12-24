@@ -137,7 +137,7 @@ func TestPendingReaper_ResumesDeleteInterruptedAfterTenantIndex(t *testing.T) {
 // audits the reap and drops the marker.
 func TestPendingReaper_ResumesDeleteInterruptedAfterPrimary(t *testing.T) {
 	kv := &crashOnPrimaryKV{memKVStore: newMemKVStore()}
-	idx, err := tenant.NewIdentityIndex(kv)
+	idx, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -217,7 +217,7 @@ func (f *forgetFailIndex) Forget(ctx context.Context, kind tenant.IdentityKind, 
 // releases the claim and audits the reap once.
 func TestPendingReaper_ResumesFailedIdentityRelease(t *testing.T) {
 	kv := newMemKVStore()
-	base, err := tenant.NewIdentityIndex(kv)
+	base, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -272,7 +272,7 @@ func TestPendingReaper_ResumesFailedIdentityRelease(t *testing.T) {
 func TestClaimExpiredPending_EarlierSweepKeepsMarkerOfUnreleasedDelete(t *testing.T) {
 	ctx := context.Background()
 	mem := newMemKVStore()
-	base, err := tenant.NewIdentityIndex(mem)
+	base, err := newLiveIdentityIndex(mem)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}

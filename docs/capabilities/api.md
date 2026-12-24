@@ -40,7 +40,8 @@ what a client or peer compares to know whether it speaks the node's schema.
 ## Errors
 
 Authorization failures use the normal transport mapping for
-`admin:capabilities`. Service failures map through the standard admin read path:
+`admin:capabilities`, which a role granting `users:create` also grants
+(see the trust boundary in `architecture.md`). Service failures map through the standard admin read path:
 REST returns the mapped HTTP error, gRPC/Unix return the mapped status, QUIC
 returns the command error frame, and MCP wraps the failure as a
 `qrdb_capabilities` tool error.

@@ -236,3 +236,16 @@ func (w *namespacedWatcher) Close() error { return w.inner.Close() }
 
 // Err returns the first error encountered by the underlying watcher.
 func (w *namespacedWatcher) Err() error { return w.inner.Err() }
+
+// RequestProgress forwards a progress request to the underlying watcher.
+func (w *namespacedWatcher) RequestProgress() { watch.RequestProgress(w.inner) }
+
+// AnswersProgress reports whether the watcher it wraps answers a progress
+// request.
+func (w *namespacedWatcher) AnswersProgress() bool { return watch.AnswersProgress(w.inner) }
+
+// CreatedRevision forwards to the watcher it wraps, availability included:
+// when that one cannot say, neither can this, and the caller falls back.
+func (w *namespacedWatcher) CreatedRevision() (int64, bool) {
+	return watch.CreatedRevision(w.inner)
+}

@@ -34,6 +34,36 @@ package index
 //   - Boolean: single byte \x01 (true) or \x00\x00 (false, using the
 //     string terminator convention for consistency).
 
+// TextEncodingVersion is the version of the single-field text entry encoding
+// this package writes. An index definition records the version its text
+// entries were written with (IndexConfig.TextEncoding).
+//
+// Version 1 stores a text value as the string member of a compound key
+// (EncodeTextValue): byte-stuffed and terminated, so no stored value is a
+// prefix of another and entries sort in value order, whatever bytes the value
+// holds.
+//
+// Version 0 is the encoding that preceded it: the raw value followed by the
+// ':' separator. A value containing ':' shared its entry prefix with a shorter
+// value, so a lookup of "a" also matched "a:b", and "a1" or "a/x" sorted
+// before "a". An index recorded at version 0 is read at version 0 until it is
+// rebuilt by a create at this version; it is never read in this encoding
+// before that.
+const TextEncodingVersion = 1
+
+// EncodeTextValue returns the stored form of a single-field text value at
+// TextEncodingVersion: the string encoding compound indexes use for each
+// string member (EncodeCompoundValue).
+func EncodeTextValue(v []byte) []byte {
+	return EncodeCompoundValue([][]byte{v}, []IndexValueType{IndexValueTypeString})
+}
+
+// DecodeTextValue reverses EncodeTextValue.
+func DecodeTextValue(encoded []byte) []byte {
+	field, _ := decodeStringField(encoded, 0)
+	return field
+}
+
 // EncodeCompoundValue encodes multiple field values into a single
 // order-preserving byte sequence suitable for use as a compound index key.
 // Each value is encoded according to its corresponding type in types.

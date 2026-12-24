@@ -267,3 +267,90 @@ func TestGrantRule_SystemWorkIsNotAGrant(t *testing.T) {
 		t.Fatalf("reconcile: %v", err)
 	}
 }
+
+// tenantAgent is a principal of acme holding the built-in tenant-agent role
+// and, with admin, the built-in Admin role too.
+func tenantAgent(admin bool) *auth.Identity {
+	roles := []string{role.SystemRoleID("acme", role.RoleNameTenantAgent)}
+	if admin {
+		roles = append(roles, role.SystemRoleID("acme", role.RoleNameAdmin))
+	}
+	return &auth.Identity{Subject: "agent", TenantID: "acme", Roles: roles}
+}
+
+// wantTenantAgentBuiltInRefused fails unless err is the tenant-agent's
+// built-in refusal naming roleID in acme.
+func wantTenantAgentBuiltInRefused(t *testing.T, err error, roleID string) {
+	t.Helper()
+	var refused *role.TenantAgentBuiltInRoleError
+	if !errors.As(err, &refused) || refused.RoleID != roleID || refused.TenantID != "acme" || refused.Op != "assigned" {
+		t.Fatalf("err = %v, want *role.TenantAgentBuiltInRoleError assigning %s in acme", err, roleID)
+	}
+}
+
+// TestGrantRule_TenantAgentCannotAssignAdmin pins ruling 1876, item 436 (c):
+// a holder of tenant-agent without Admin assigns no built-in role, Admin
+// first, to another account or to itself. A holder of both keeps the shipped
+// rule.
+func TestGrantRule_TenantAgentCannotAssignAdmin(t *testing.T) {
+	f := newGrantFixture(t)
+	agent := tenantAgent(false)
+	if !f.holds(agent, permission.RolesAssign) {
+		t.Fatal("precondition: acme's tenant-agent holds roles:assign")
+	}
+	adminRole := role.SystemRoleID("acme", role.RoleNameAdmin)
+	wantTenantAgentBuiltInRefused(t, role.ValidateAssignable(as(agent), f.roles, f.authz, adminRole, "acme"), adminRole)
+	wantTenantAgentBuiltInRefused(t, role.ValidateSelfAssignable(as(agent), f.roles, f.authz, adminRole, "acme"), adminRole)
+
+	if err := role.ValidateAssignable(as(tenantAgent(true)), f.roles, f.authz, adminRole, "acme"); err != nil {
+		t.Fatalf("tenant-agent holding Admin assigns Admin to another account: %v", err)
+	}
+}
+
+// TestGrantRule_TenantAgentCannotAssignAnyBuiltIn is the table over every
+// built-in role of acme, tenant-agent itself included, to another account and
+// to itself.
+func TestGrantRule_TenantAgentCannotAssignAnyBuiltIn(t *testing.T) {
+	f := newGrantFixture(t)
+	agent := tenantAgent(false)
+	builtIns := role.BuiltInRoles("acme")
+	if len(builtIns) < 6 {
+		t.Fatalf("precondition: BuiltInRoles(acme) = %d roles, want the five FIPS roles and tenant-agent", len(builtIns))
+	}
+	for _, r := range builtIns {
+		t.Run(r.Name, func(t *testing.T) {
+			wantTenantAgentBuiltInRefused(t, role.ValidateAssignable(as(agent), f.roles, f.authz, r.ID, "acme"), r.ID)
+			wantTenantAgentBuiltInRefused(t, role.ValidateSelfAssignable(as(agent), f.roles, f.authz, r.ID, "acme"), r.ID)
+		})
+	}
+}
+
+// TestGrantRule_TenantAgentAssignsOnlyCustomRolesItHolds: the tenant-agent
+// assigns a custom role inside its grants, to another account and to itself;
+// one carrying a permission beyond them is *role.GrantExceedsHolderError.
+func TestGrantRule_TenantAgentAssignsOnlyCustomRolesItHolds(t *testing.T) {
+	f := newGrantFixture(t)
+	agent := tenantAgent(false)
+	reader, err := f.roles.CreateRole(system(), &role.CreateRoleRequest{
+		Name: "kv-reader", TenantID: "acme", Permissions: []permission.Permission{permission.KVGet},
+	})
+	if err != nil {
+		t.Fatalf("seed kv-reader: %v", err)
+	}
+	if err := role.ValidateAssignable(as(agent), f.roles, f.authz, reader.ID, "acme"); err != nil {
+		t.Fatalf("tenant-agent assigns a custom role it holds: %v", err)
+	}
+	if err := role.ValidateSelfAssignable(as(agent), f.roles, f.authz, reader.ID, "acme"); err != nil {
+		t.Fatalf("tenant-agent binds to itself a custom role it holds: %v", err)
+	}
+	creator, err := f.roles.CreateRole(system(), &role.CreateRoleRequest{
+		Name: "kv-user-creator", TenantID: "acme", Permissions: []permission.Permission{permission.KVGet, permission.UsersCreate},
+	})
+	if err != nil {
+		t.Fatalf("seed kv-user-creator: %v", err)
+	}
+	exceeds := wantGrantRefused(t, role.ValidateAssignable(as(agent), f.roles, f.authz, creator.ID, "acme"), permission.UsersCreate)
+	if exceeds.RoleID != creator.ID {
+		t.Fatalf("refusal names role %q, want %q", exceeds.RoleID, creator.ID)
+	}
+}
