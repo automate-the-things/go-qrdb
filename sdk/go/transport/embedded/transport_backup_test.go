@@ -275,8 +275,7 @@ func TestTransportBackup_RestoreBackup_Success(t *testing.T) {
 // TestTransportBackup_RestoreBackup_PlaintextRefusedWithoutOptIn proves a
 // plaintext-stored backup is refused with
 // *transport.BackupPlaintextRestoreNotAllowedError when the caller does
-// not set RestoreRequest.AllowPlaintext (go-qrdb security review,
-// backup-encrypt-default round 4).
+// not set RestoreRequest.AllowPlaintext.
 func TestTransportBackup_RestoreBackup_NotFound(t *testing.T) {
 	tr := newBackupTransport(t)
 	ctx := context.Background()

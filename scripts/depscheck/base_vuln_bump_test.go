@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// The tests below cover -base, -vuln and -bump (ruling 640): fake git,
+// The tests below cover -base, -vuln and -bump: fake git,
 // govulncheck and go get seams over the testdata fixtures.
 
 // fakeBase answers GoModAt from memory.
@@ -114,7 +114,7 @@ func TestBaseFailsOnlyWhatTheChangeTouches(t *testing.T) {
 			base: &fakeBase{data: gomod, found: true},
 			code: exitOK,
 			reported: []string{
-				file + ":14: behind, untouched by this change: example.com/behind v1.2.0, latest v1.3.0: reported, not failed (ruling 640)",
+				file + ":14: behind, untouched by this change: example.com/behind v1.2.0, latest v1.3.0: reported, not failed",
 				"behind, untouched by this change: example.com/pseudo v0.0.0-20250101000000-abcdefabcdef",
 				"behind, untouched by this change: github.com/jeremyhahn/go-lib v0.3.0-alpha",
 				"or the change did not touch it",
@@ -545,7 +545,7 @@ func TestReportUntouchedVersusFresh(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := report([]finding{{Dep: dep, Behind: true, Latest: "v1.1.0", Untouched: true}}, nil, &stdout, &stderr)
 	assert.Equal(t, exitOK, code)
-	assert.Equal(t, "go.mod:3: behind, untouched by this change: m v1.0.0, latest v1.1.0: reported, not failed (ruling 640)\n", strings.SplitAfter(stdout.String(), "\n")[0])
+	assert.Equal(t, "go.mod:3: behind, untouched by this change: m v1.0.0, latest v1.1.0: reported, not failed\n", strings.SplitAfter(stdout.String(), "\n")[0])
 	assert.Empty(t, stderr.String())
 }
 

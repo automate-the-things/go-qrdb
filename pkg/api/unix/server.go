@@ -896,7 +896,6 @@ func (s *Server) Start() error {
 
 	// Register AuditService alongside QRDBService when an audit logger is set.
 	// Authorization: requires "audit:query" permission.
-	// TODO: switch to permission.AuditQuery constant once Phase 2 lands.
 	if s.auditLogger != nil || s.replicatedAudit != nil {
 		grpcpkg.RegisterAuditService(s.server, s.auditLogger, s.replicatedAudit)
 	}

@@ -234,7 +234,7 @@ const ProtocolV3 = "qrdb-quic/3"
 // the QUIC client and replica-forwarding channels (SPEC row
 // rolling-upgrades): a release that changes the frame protocol prepends its
 // new identifier and keeps exactly the previous one, which the release after
-// deletes (ruling 913, engineering note Q4). A peer that offers none of these
+// deletes. A peer that offers none of these
 // is refused by crypto/tls with the no_application_protocol alert (120),
 // never a decode failure. The list is per build: protocols_release.go for a
 // release, protocols_upgrade_probe.go and protocols_upgrade_gap.go for the

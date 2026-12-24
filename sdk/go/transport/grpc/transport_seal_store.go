@@ -20,7 +20,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// The seal-store verbs are embedded-only (ruling 1234,
+// The seal-store verbs are embedded-only (see
 // transport.EmbeddedOnlyOperations): gRPC and gRPC-Web refuse each with
 // *transport.EmbeddedOnlyError and no network I/O. Seal and unseal stay on
 // this transport (transport_barrier.go).

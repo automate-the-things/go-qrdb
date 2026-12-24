@@ -2152,7 +2152,7 @@ export class RestClient implements Client {
             },
             deleteDocument: async (req: RAGDeleteDocumentRequest): Promise<RAGDeleteDocumentResponse> => {
                 // docs/rag/api.md: POST /v1/rag/documents/delete with the JSON
-                // body {"document_id", "namespace"} (ruling 1888, QR-12a (a)).
+                // body {"document_id", "namespace"}.
                 this.ensureConnected();
                 try {
                     const resp = await this.fetchJSON<{ documentId?: string; chunksRemoved?: number }>(

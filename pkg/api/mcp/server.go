@@ -1086,7 +1086,6 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	}
 	// Audit query tool.
 	// Authorization: requires "audit:query" permission.
-	// TODO: switch to permission.AuditQuery constant once Phase 2 lands.
 	if s.auditLogger != nil || s.replicatedAudit != nil {
 		s.addTools(auditTools(s.auditLogger, s.replicatedAudit)...)
 	}

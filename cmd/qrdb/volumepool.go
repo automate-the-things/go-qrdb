@@ -251,7 +251,7 @@ func newVolumePoolMoveTenantCmd() *cobra.Command {
 		Long: "Start moving a tenant's volume to another pool the tenant is entitled to. The move runs in the " +
 			"background, one replica at a time; follow it with get-move. A move from an encrypted pool to an " +
 			"unencrypted one needs --allow-unencrypted-destination: it drops the tenant's at-rest encryption and " +
-			"is audited (ruling 1234). Requires volume_pools:move.",
+			"is audited. Requires volume_pools:move.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			m, err := client.VolumePools().MoveTenant(cmd.Context(), &transport.MoveVolumePoolTenantRequest{

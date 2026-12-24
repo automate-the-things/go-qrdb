@@ -368,7 +368,7 @@ func TestDatabaseCreate_ObjstoreBackendAccepted(t *testing.T) {
 }
 
 // TestDatabaseCreate_EngineFlagRemoved verifies --engine fails as an unknown
-// flag (OD-13): every database serves every engine, so the flag is gone, not
+// flag: every database serves every engine, so the flag is gone, not
 // silently ignored.
 func TestDatabaseCreate_EngineFlagRemoved(t *testing.T) {
 	dbSvc := &fnDatabaseService{}

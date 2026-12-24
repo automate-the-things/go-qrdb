@@ -33,7 +33,7 @@ import (
 // The responder decodes the request into sent on the server's own goroutine;
 // the test used to read sent again after CreateCollection returned, relying
 // on the round-trip itself to imply a synchronization edge, which the race
-// detector does not credit (go-qrdb security review B3: caught nine times
+// detector does not credit (caught nine times
 // under -race -count=10 before this). gotReq, handed off over a buffered
 // channel, gives the detector an explicit, correct edge instead.
 func TestE2E_CreateCollection_CarriesIndexes(t *testing.T) {

@@ -1,6 +1,6 @@
 // Command depscheck is `make deps-check`, the CI standard's latest-version
 // stage (handbook ci-standard.md §1, devops.md §9), and `make deps-bump`,
-// the bump the daily deps-bump workflow lands (ruling 640).
+// the bump the daily deps-bump workflow lands.
 //
 // Usage:
 //
@@ -85,7 +85,7 @@ func runWith(args []string, tools toolset, now time.Time, stdout, stderr io.Writ
 	flags.SetOutput(stderr)
 	goPath := flags.String("go", "go", "the go command")
 	firstParty := flags.String("first-party", "github.com/jeremyhahn/", "module path prefix of first-party modules")
-	base := flags.String("base", "", "fail a lag only when the change adds or bumps it versus this commit (ruling 640)")
+	base := flags.String("base", "", "fail a lag only when the change adds or bumps it versus this commit")
 	vuln := flags.Bool("vuln", false, "fail any version govulncheck reports vulnerable of a module go.mod requires")
 	vulnPath := flags.String("govulncheck", "govulncheck", "the govulncheck command")
 	vulnTags := flags.String("vuln-tags", "", "comma-separated build tags for the govulncheck module scan, for a module whose every file is behind a tag")
@@ -269,7 +269,7 @@ func writeReport(findings []finding, vulns []vulnFinding, out, errOut *reportWri
 		case d.Reason == "" && f.Fresh:
 			out.printf("%s:%d: fresh: %s %s, latest %s released %s, under 7 days: reported, not failed\n", d.File, d.Line, d.Path, d.Version, f.Latest, f.Released.UTC().Format(time.DateOnly))
 		case d.Reason == "" && f.Untouched:
-			out.printf("%s:%d: behind, untouched by this change: %s %s, latest %s: reported, not failed (ruling 640)\n", d.File, d.Line, d.Path, d.Version, f.Latest)
+			out.printf("%s:%d: behind, untouched by this change: %s %s, latest %s: reported, not failed\n", d.File, d.Line, d.Path, d.Version, f.Latest)
 		case d.Reason == "":
 			errOut.printf("%s:%d: %s %s is behind latest %s and its %s line carries no reason comment\n", d.File, d.Line, d.Path, d.Version, f.Latest, d.Kind)
 			undocumented++
@@ -291,7 +291,7 @@ func writeReport(findings []finding, vulns []vulnFinding, out, errOut *reportWri
 		errOut.printf("deps-check: FAILED: the latest version of %d module(s) could not be looked up\n", lookups)
 		return exitLookup
 	case vulnerable > 0:
-		errOut.printf("deps-check: FAILED: %d required module version(s) govulncheck reports vulnerable (ruling 640)\n", vulnerable)
+		errOut.printf("deps-check: FAILED: %d required module version(s) govulncheck reports vulnerable\n", vulnerable)
 		return exitVulnerable
 	case undocumented > 0:
 		errOut.printf("deps-check: FAILED: %d module(s) behind latest without a go.mod reason comment (devops.md §9)\n", undocumented)

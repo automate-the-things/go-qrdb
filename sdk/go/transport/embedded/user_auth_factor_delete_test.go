@@ -126,9 +126,9 @@ func TestDeleteAuthFactor_secondDeleteIsNotFound(t *testing.T) {
 	}
 }
 
-// TestDeleteAuthFactor_neverReinstatesARevokedCertificate pins the ruling's
-// other half: a revoked factor cannot be deleted, so its credential stays
-// claimed and the revocation cannot be undone by delete-then-add.
+// TestDeleteAuthFactor_neverReinstatesARevokedCertificate pins the other
+// half of the delete rule: a revoked factor cannot be deleted, so its
+// credential stays claimed and the revocation cannot be undone by delete-then-add.
 func TestDeleteAuthFactor_neverReinstatesARevokedCertificate(t *testing.T) {
 	tr := deleteFactorTransport(t)
 	ctx := context.Background()

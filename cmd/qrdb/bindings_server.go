@@ -449,7 +449,7 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 		opts = append(opts, embedded.WithReplicatedAuditLogger(svcNode.ReplicatedAudit))
 	}
 	// The seal store (named secrets sealed under the embedded barrier) is
-	// embedded-only (ruling 1234): no network transport serves its data, so
+	// embedded-only: no network transport serves its data, so
 	// the desktop build's binding wires it here, as sdk/go/node does for its
 	// client. Without it every SealStoreClient verb on the desktop client
 	// answered "SealStore must not be nil".

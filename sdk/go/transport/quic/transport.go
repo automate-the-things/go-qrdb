@@ -170,7 +170,7 @@ func probeBound(ctx context.Context) time.Duration {
 // Health is a no-login verb on every transport (pkg/api/publicverbs), so
 // with no client certificate and no token Connect succeeds: the server
 // refuses the caller with StatusUnauthenticated at its first call that
-// needs an identity, not here (ruling 264(b)). A client certificate the
+// needs an identity, not here. A client certificate the
 // server cannot verify ends the handshake instead, so Connect fails.
 func (t *Transport) Connect(ctx context.Context) error {
 	if t.closed.Load() {

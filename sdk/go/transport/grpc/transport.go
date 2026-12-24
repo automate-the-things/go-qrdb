@@ -119,9 +119,8 @@ func (t *Transport) ensureClient() error {
 // Connect confirms the connection with a health check, and Health is a
 // no-login verb on every transport (pkg/api/publicverbs), so with no client
 // certificate and no token Connect succeeds: the server refuses the caller
-// with Unauthenticated at its first call that needs an identity, not here
-// (ruling 264(b)). A client certificate the server cannot verify is
-// different: it ends the TLS handshake, so Connect fails.
+// with Unauthenticated at its first call that needs an identity, not here.
+// A client certificate the server cannot verify is different: it ends the TLS handshake, so Connect fails.
 func (t *Transport) Connect(ctx context.Context) error {
 	if t.closed.Load() {
 		return &transport.ClosedError{}

@@ -59,10 +59,9 @@ func closedAwaitingProbe() *awaitingProbe {
 // sealedwindow.EmbeddedAwaitingAdminCredential() (ceremony status and
 // ceremony-initialize, the admin-credential retry) is refused with
 // *authmw.AwaitingAdminCredentialError, the SAME typed refusal the network
-// transports give, BEFORE any RBAC permission this review's items 1-10
-// declared is ever consulted. The method set is walked by reflection, so a
-// method added without the gate -- or one whose authorize() call runs before
-// t.gate(), undoing the ordering this composition depends on -- fails here.
+// transports give, BEFORE any declared RBAC permission is ever consulted.
+// The method set is walked by reflection, so a method added without the gate
+// -- or one whose authorize() call runs before t.gate(), undoing the ordering this composition depends on -- fails here.
 func TestAwaitingAdminCredentialGate_RefusesEveryRequestOutsideTheAllowlist(t *testing.T) {
 	tr, err := New(newMockKVService(), &mockAdminService{}, WithAwaitingAdminCredentialProbe(closedAwaitingProbe()))
 	if err != nil {
@@ -88,9 +87,9 @@ func TestAwaitingAdminCredentialGate_RefusesEveryRequestOutsideTheAllowlist(t *t
 
 // TestAwaitingAdminCredentialGate_RefusesEverySubClientRequest extends the
 // walk through every sub-client accessor, exactly as
-// TestSealGate_RefusesEverySubClientRequest does for the seal axis: this
-// review's item 2 (FactorClient, VolumePoolClient, PermissionClient,
-// RBACClient.ListPermissions) and item 8 (SealStore*, reached through no
+// TestSealGate_RefusesEverySubClientRequest does for the seal axis: the
+// sub-client surface (FactorClient, VolumePoolClient, PermissionClient,
+// RBACClient.ListPermissions) and SealStore* (reached through no
 // sub-client but included here for symmetry with the request-method walk
 // above) added authorization to methods a DIFFERENT concrete type carries,
 // invisible to the walk above by construction -- the same blind spot the

@@ -81,7 +81,7 @@ func (s *Server) handleBatchImportBegin(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	// Mirrors the desktop binding's ImportFile (ruling 109): batch import
+	// Mirrors the desktop binding's ImportFile: batch import
 	// writes the raw KV keyspace only, so a collection target is refused
 	// rather than silently imported into KV.
 	if body.Collection != "" {

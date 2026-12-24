@@ -2732,8 +2732,8 @@ export interface VolumePoolClient {
      * entitled to. The move runs in the background, one replica at a time;
      * follow it with getMove. A move from an encrypted pool to an
      * unencrypted one is refused unless allowUnencryptedDestination is set:
-     * that drops the tenant's at-rest encryption and is audited
-     * (ruling 1234). Requires `volume_pools:move`.
+     * that drops the tenant's at-rest encryption and is audited.
+     * Requires `volume_pools:move`.
      *
      * @param tenant - The tenant ID.
      * @param toPool - The destination pool.

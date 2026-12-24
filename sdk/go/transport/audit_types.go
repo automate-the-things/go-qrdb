@@ -129,7 +129,6 @@ type ChainContinuityResult struct {
 // any transport.
 // Authorization: EmitAudit requires "audit:emit"; QueryAudit requires
 // "audit:query".
-// TODO: switch to permission.AuditEmit/AuditQuery constants once Phase 2 lands.
 type AuditClient interface {
 	// EmitAudit records a compliance-grade audit event. The underlying
 	// logger contract is best-effort and non-blocking; the error return

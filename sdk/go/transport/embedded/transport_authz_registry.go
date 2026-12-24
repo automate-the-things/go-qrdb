@@ -411,10 +411,11 @@ var operationPermissions = map[string]permission.Permission{
 
 	// SealStore* (a generic secret-store abstraction over a seal strategy's
 	// own state, embedded-only: every remote transport refuses the verbs,
-	// ruling 1234, transport.EmbeddedOnlyOperations). seal:store_manage is ScopeCross like every other node-barrier
-	// permission, so SelfTarget here resolves to the caller's own tenant and
-	// the RBAC authorizer's ScopeCross rule admits only a system-tenant
-	// identity regardless, exactly like the "Node barrier" block above.
+	// see transport.EmbeddedOnlyOperations). seal:store_manage is ScopeCross
+	// like every other node-barrier permission, so SelfTarget here
+	// resolves to the caller's own tenant and the RBAC authorizer's
+	// ScopeCross rule admits only a system-tenant identity regardless,
+	// exactly like the "Node barrier" block above.
 	"SealStorePut":    permission.SealStoreManage,
 	"SealStoreGet":    permission.SealStoreManage,
 	"SealStoreDelete": permission.SealStoreManage,
@@ -479,9 +480,8 @@ func (t *Transport) authorizeCertRevoke(ctx context.Context, serial string) erro
 // unreachable in a build that passes them. It exists so a FUTURE call that
 // slips past those gates (a typo, a key removed from the table but not from
 // its call site) fails CLOSED in production rather than silently admitting
-// every caller -- the fail-open the no-op return used to be, before the
-// owner's "one pluggable auth chain" security review asked for enforcement
-// rather than a declaration that could drift from it.
+// every caller -- the fail-open the no-op return used to be, when
+// the table was a declaration that enforcement could drift from.
 type UnregisteredOperationError struct {
 	Method string
 }
