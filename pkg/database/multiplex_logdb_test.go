@@ -950,6 +950,69 @@ func TestMultiplexLogMemory(t *testing.T) {
 	}
 }
 
+// TestMultiplexTotalLogMemory_Unregister proves TotalLogMemory stops counting
+// a dedicated WAL once it is unregistered: only the shared WAL and the WALs
+// still registered count, although the detached WAL holds its entries until
+// the caller closes it.
+func TestMultiplexTotalLogMemory_Unregister(t *testing.T) {
+	const goneShard, keptShard = uint64(11), uint64(12)
+
+	open := func(name string) *waldb.DB {
+		t.Helper()
+		db, err := waldb.Open(t.TempDir())
+		if err != nil {
+			t.Fatalf("open %s waldb: %v", name, err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		return db
+	}
+	sharedDB, goneDB, keptDB := open("shared"), open("unregistered"), open("kept")
+	m, err := NewMultiplexLogDB(sharedDB, nil)
+	if err != nil {
+		t.Fatalf("new multiplex: %v", err)
+	}
+	if err := m.Register(goneShard, goneDB, nil); err != nil {
+		t.Fatalf("register %d: %v", goneShard, err)
+	}
+	if err := m.Register(keptShard, keptDB, nil); err != nil {
+		t.Fatalf("register %d: %v", keptShard, err)
+	}
+
+	update := func(shardID uint64, size int) logdb.Update {
+		return logdb.Update{
+			ShardID: shardID, ReplicaID: 1,
+			State:   logdb.State{Term: 1, Commit: 1},
+			Entries: []logdb.Entry{{Index: 1, Term: 1, Cmd: make([]byte, size)}},
+		}
+	}
+	if err := m.SaveState([]logdb.Update{
+		update(1, 100), update(goneShard, 5000), update(keptShard, 700),
+	}); err != nil {
+		t.Fatalf("SaveState: %v", err)
+	}
+
+	shared, gone, kept := sharedDB.TotalLogMemory(), goneDB.TotalLogMemory(), keptDB.TotalLogMemory()
+	if shared < 100 || gone < 5000 || kept < 700 {
+		t.Fatalf("WALs report %d, %d and %d bytes, want at least 100, 5000 and 700", shared, gone, kept)
+	}
+	if got, want := m.TotalLogMemory(), shared+gone+kept; got != want {
+		t.Fatalf("TotalLogMemory before Unregister = %d, want %d", got, want)
+	}
+
+	if db, ok := m.Unregister(goneShard); !ok || db != logdb.LogDB(goneDB) {
+		t.Fatalf("Unregister(%d) = %v, %v, want the registered WAL", goneShard, db, ok)
+	}
+	if got := goneDB.TotalLogMemory(); got != gone {
+		t.Fatalf("detached WAL reports %d bytes, want %d", got, gone)
+	}
+	if got, want := m.TotalLogMemory(), shared+kept; got != want {
+		t.Errorf("TotalLogMemory after Unregister = %d, want %d", got, want)
+	}
+	if got := m.LogMemory(goneShard, 1); got != 0 {
+		t.Errorf("LogMemory of the unregistered shard = %d, want 0", got)
+	}
+}
+
 // TestMultiplexConcurrentRegisterAndSave exercises the data plane concurrently
 // with control-plane register/unregister to surface races under -race.
 func TestMultiplexConcurrentRegisterAndSave(t *testing.T) {
