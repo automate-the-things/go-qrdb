@@ -199,9 +199,13 @@ func TestTransportBuildsTLSConfig(t *testing.T) {
 			return nil, errDialed
 		},
 	}
-	_, _, err := d.Dial(t.Context(), "https://localhost/webtransport", nil)
+	rsp, _, err := d.Dial(t.Context(), "https://localhost/webtransport", nil)
 	defer d.Close()
+	if rsp != nil && rsp.Body != nil {
+		require.NoError(t, rsp.Body.Close())
+	}
 	require.ErrorIs(t, err, errDialed)
+	require.Nil(t, rsp)
 	require.Equal(t, uint16(tls.VersionTLS13), got.MinVersion)
 	require.Equal(t, []string{http3.NextProtoH3}, got.NextProtos)
 	require.False(t, got.InsecureSkipVerify)
