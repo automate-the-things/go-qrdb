@@ -17,6 +17,9 @@ package tlstest
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
@@ -56,5 +59,39 @@ func TestListenerUsesTheConstructor(t *testing.T) {
 	got := Listener(t, roots, tlsconfig.ServerOptions{Certificates: []tls.Certificate{{Certificate: [][]byte{{1}}}}})
 	if got.RootCAs != roots || got.MinVersion != tls.VersionTLS13 {
 		t.Errorf("RootCAs = %p, MinVersion = %#x", got.RootCAs, got.MinVersion)
+	}
+}
+
+// failingTB records the fatal message of a helper and ends the goroutine that
+// called it, as the testing package does.
+type failingTB struct {
+	testing.TB
+	message string
+}
+
+// Fatalf implements testing.TB.
+func (f *failingTB) Fatalf(format string, args ...any) {
+	f.message = fmt.Sprintf(format, args...)
+	runtime.Goexit()
+}
+
+// TestListenerFailsTheTestOnARefusedOption proves an option the constructor
+// refuses ends the test and names the option.
+func TestListenerFailsTheTestOnARefusedOption(t *testing.T) {
+	tb := &failingTB{TB: t}
+	returned := false
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Listener(tb, nil, tlsconfig.ServerOptions{})
+		returned = true
+	}()
+	<-done
+
+	if returned {
+		t.Error("Listener returned a configuration without a certificate")
+	}
+	if !strings.Contains(tb.message, "Certificates") {
+		t.Errorf("fatal message = %q, want it to name the refused option", tb.message)
 	}
 }
