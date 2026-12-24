@@ -18,7 +18,6 @@ import (
 	"context"
 	"unicode/utf8"
 
-	quicgo "github.com/quic-go/quic-go"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -156,7 +155,7 @@ func wireTypeOf(k protoreflect.Kind) protowire.Type {
 
 // enforceSOGate applies the SO dual-factor gate to one request, after
 // authorization. QUIC is TLS-only, so the factor always arrives over TLS.
-func (s *Server) enforceSOGate(ctx context.Context, conn *quicgo.Conn, method string, payload []byte) error {
+func (s *Server) enforceSOGate(ctx context.Context, peer streamPeer, method string, payload []byte) error {
 	perm, ok := s.methodPerms.Lookup(method)
 	if !ok {
 		return nil
@@ -168,7 +167,7 @@ func (s *Server) enforceSOGate(ctx context.Context, conn *quicgo.Conn, method st
 	if desc, carried := s.soPINCarrier(method); carried {
 		pin = soPINFromMessage(desc, payload)
 	}
-	factor := authmw.NewSOFactor(ctx, pin, true, conn.RemoteAddr().String())
+	factor := authmw.NewSOFactor(ctx, pin, true, peer.RemoteAddr().String())
 	defer factor.Destroy()
 	return s.soGate.Enforce(authmw.WithSOFactor(ctx, factor), perm, method, "call")
 }

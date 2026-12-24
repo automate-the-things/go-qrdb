@@ -162,7 +162,7 @@ func newReceiverWithRevocation(t *testing.T, ca *testCABundle, follower *testNod
 		reg,
 		&staticPlacementGetter{err: errors.New("placement gate reached")},
 		"cluster.local", "follower-node-1",
-		ca.pool, revocation, follower.pem,
+		ca.pool, revocation, nil, follower.pem,
 		newTestLogger(),
 	)
 	if err != nil {
@@ -370,7 +370,7 @@ func revocationRoundTrip(t *testing.T, tenantID string, revocation auth.Revocati
 		followerReg,
 		&staticPlacementGetter{p: p},
 		"cluster.local", "follower-node-1",
-		ca.pool, revocation, follower.pem,
+		ca.pool, revocation, nil, follower.pem,
 		newTestLogger(),
 	)
 	if err != nil {
@@ -384,7 +384,7 @@ func revocationRoundTrip(t *testing.T, tenantID string, revocation auth.Revocati
 	t.Cleanup(srv.Close)
 
 	resolver := &staticURLResolver{raftAddr: "follower-node-1:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -487,7 +487,7 @@ func newRevocationSender(t *testing.T, ca *testCABundle, certPEM []byte, revocat
 	t.Cleanup(srv.Close)
 
 	resolver := &staticURLResolver{raftAddr: "follower-node-1:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", revocation, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", revocation, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
