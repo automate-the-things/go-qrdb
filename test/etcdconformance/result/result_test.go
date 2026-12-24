@@ -102,11 +102,14 @@ func TestBuild_RefusesReportsThatAreNotThisRuns(t *testing.T) {
 		legs           []Leg
 		want           string
 	}{
-		"duplicate leg":  {commit, digest, suites, append(green(), green()[0]), "reported twice"},
-		"unexpected leg": {commit, digest, suites, append(green(), Leg{Minor: "1.35", Suite: "storage"}), "not expected"},
-		"no suites":      {commit, digest, nil, nil, "no leg is expected"},
-		"short commit":   {commit[:9], digest, suites, green(), "full commit hash"},
-		"image tag":      {commit, "qrdbd:latest", suites, green(), "image digest"},
+		"duplicate leg":                        {commit, digest, suites, append(green(), green()[0]), "reported twice"},
+		"unexpected leg":                       {commit, digest, suites, append(green(), Leg{Minor: "1.35", Suite: "storage"}), "not expected"},
+		"no suites":                            {commit, digest, nil, nil, "no leg is expected"},
+		"short commit":                         {commit[:9], digest, suites, green(), "full commit hash"},
+		"image tag":                            {commit, "qrdbd:latest", suites, green(), "image digest"},
+		"no image":                             {commit, "", suites, green(), "image digest"},
+		"no image for a suite beside versions": {commit, "", []string{"versions", "cluster"}, nil, "image digest"},
+		"versions with an image tag":           {commit, "qrdbd:latest", []string{"versions"}, nil, "image digest"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Build(tc.commit, tc.digest, pinned, tc.suites, tc.legs)
@@ -114,6 +117,27 @@ func TestBuild_RefusesReportsThatAreNotThisRuns(t *testing.T) {
 				t.Errorf("Build = %v, want an error containing %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestBuild_VersionsSuiteAloneNeedsNoImage(t *testing.T) {
+	only, err := ParseSuites("versions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legs []Leg
+	for _, m := range pinned.Names() {
+		legs = append(legs, Leg{Minor: m, Suite: "versions", Verdict: Passed, Tests: Tests{Passed: 1}})
+	}
+	r, err := Build(commit, "", pinned, only, legs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if md := r.Markdown(); !r.Passed || !strings.Contains(md, "no image") {
+		t.Errorf("Passed = %v, want a pass whose summary says no image ran:\n%s", r.Passed, md)
+	}
+	if r, err = Build(commit, "", pinned, only, legs[1:]); err != nil || r.Passed {
+		t.Errorf("a versions leg is missing: Passed = %v, err = %v, want a failed result", r.Passed, err)
 	}
 }
 

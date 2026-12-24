@@ -41,8 +41,11 @@ const (
 	Missing Verdict = "missing"
 )
 
+// versionsSuite is the check of the pinned versions alone. It boots no image.
+const versionsSuite = "versions"
+
 // knownSuites are the suites a run may name.
-var knownSuites = []string{"cluster", "storage", "compaction", "linearizability", "integration", "robustness"}
+var knownSuites = []string{versionsSuite, "cluster", "storage", "compaction", "linearizability", "integration", "robustness"}
 
 var (
 	commitRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -68,7 +71,8 @@ func (l Leg) name() string { return l.Minor + "/" + l.Suite }
 
 // Result is result.json.
 type Result struct {
-	// Commit is the go-qrdb commit under test, ImageDigest the image it ran as.
+	// Commit is the go-qrdb commit under test, ImageDigest the image it ran as,
+	// empty when the versions suite is the only one.
 	Commit      string `json:"commit"`
 	ImageDigest string `json:"image_digest"`
 	// Passed is true only when every leg passed.
@@ -95,13 +99,14 @@ func ParseSuites(list string) ([]string, error) {
 // Build assembles the result of a run that expects every suite for every
 // pinned minor. An expected leg absent from reported is Missing. A leg that
 // was not expected, or reported twice, is an error: the reports are not this
-// run's.
+// run's. The image digest may be empty only when no suite boots an image.
 func Build(commit, imageDigest string, f versions.File, suites []string, reported []Leg) (Result, error) {
 	var errs []error
 	if !commitRE.MatchString(commit) {
 		errs = append(errs, fmt.Errorf("commit %q is not a full commit hash", commit))
 	}
-	if !digestRE.MatchString(imageDigest) {
+	noImage := imageDigest == "" && slices.Equal(suites, []string{versionsSuite})
+	if !noImage && !digestRE.MatchString(imageDigest) {
 		errs = append(errs, fmt.Errorf("image digest %q is not sha256:<64 hex digits>", imageDigest))
 	}
 	if len(f.Minors) == 0 || len(suites) == 0 {
@@ -155,7 +160,11 @@ func (r Result) Markdown() string {
 	if r.Passed {
 		outcome = "passed"
 	}
-	fmt.Fprintf(&b, "## etcd conformance: %s\n\ngo-qrdb `%s`, image `%s`\n\n", outcome, r.Commit, r.ImageDigest)
+	image := "no image"
+	if r.ImageDigest != "" {
+		image = "image `" + r.ImageDigest + "`"
+	}
+	fmt.Fprintf(&b, "## etcd conformance: %s\n\ngo-qrdb `%s`, %s\n\n", outcome, r.Commit, image)
 	b.WriteString("| Kubernetes | Suite | Verdict | Passed | Failed | Skipped |\n|---|---|---|---|---|---|\n")
 	tags := make(map[string]string, len(r.Minors))
 	for _, e := range r.Minors {
