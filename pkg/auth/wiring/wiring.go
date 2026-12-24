@@ -35,6 +35,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
@@ -357,6 +358,17 @@ type AuthMiddlewareConfig struct {
 	// Nil -- the default -- gates nothing.
 	PeerAttestation *middleware.PeerAttestationGate
 
+	// PeerStanding, when its Registry is non-nil, restricts a peer the
+	// Registry holds as without standing to the permissions and methods
+	// OpenVerbs names, each up to its Policy (middleware.WithPeerStanding).
+	// The limits run on RateLimiter, or on the limiter built in its absence,
+	// in buckets apart from those of RateLimitPolicies. A nil Registry, the
+	// default, restricts no one.
+	PeerStanding struct {
+		Registry  *peerstanding.Registry
+		OpenVerbs *ratelimit.Registry
+	}
+
 	// RateLimitPolicies declares, per permission, the request-throttling
 	// Policy go-qrdb#201's centralized rate limiter enforces
 	// (middleware.WithRateLimitPolicies). Nil -- the default -- declares no
@@ -372,7 +384,7 @@ type AuthMiddlewareConfig struct {
 	// runs one shared limiter across other subsystems may supply it here
 	// instead so go-qrdb#201's mechanism reuses that instance rather than
 	// starting a second background reaper goroutine and a second bucket set.
-	// Ignored when RateLimitPolicies is nil.
+	// Ignored when RateLimitPolicies and PeerStanding.Registry are both nil.
 	RateLimiter ratelimit.Limiter
 
 	// ExtraAuthenticators places embedder-supplied authenticators in the
@@ -661,15 +673,18 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 			middleware.WithAuditFailurePolicy(cfg.AuditFailurePolicy),
 		)
 	}
-	if cfg.RateLimitPolicies != nil {
+	if cfg.RateLimitPolicies != nil || cfg.PeerStanding.Registry != nil {
 		limiter := cfg.RateLimiter
 		if limiter == nil {
 			limiter = ratelimit.NewTokenBucketLimiter()
 		}
-		opts = append(opts,
-			middleware.WithRateLimiter(limiter),
-			middleware.WithRateLimitPolicies(cfg.RateLimitPolicies),
-		)
+		opts = append(opts, middleware.WithRateLimiter(limiter))
+	}
+	if cfg.RateLimitPolicies != nil {
+		opts = append(opts, middleware.WithRateLimitPolicies(cfg.RateLimitPolicies))
+	}
+	if cfg.PeerStanding.Registry != nil {
+		opts = append(opts, middleware.WithPeerStanding(cfg.PeerStanding.Registry, cfg.PeerStanding.OpenVerbs))
 	}
 
 	return middleware.New(authorizer, opts...), nil
