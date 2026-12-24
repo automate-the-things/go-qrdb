@@ -639,7 +639,7 @@ func TestCreateNamespace_ManhattanHNSWWaitsForEveryReplica(t *testing.T) {
 	assert.Empty(t, vs.hnswIndexes, "a refused create builds no index")
 	vs.indexMu.RUnlock()
 
-	node.enabled = map[feature.Feature]bool{featuregate.VectorManhattan: true}
+	node.enabled = map[feature.Feature]bool{featuregate.VectorManhattan: true, featuregate.VectorData: true}
 	_, err = svc.CreateNamespace(context.Background(), req)
 	require.NoError(t, err)
 }
@@ -657,7 +657,7 @@ func TestCreateNamespace_ManhattanIVFWaitsForTheGate(t *testing.T) {
 	assert.Empty(t, vs.hnswIndexes, "a refused create builds no index")
 	vs.indexMu.RUnlock()
 
-	node.enabled = map[feature.Feature]bool{featuregate.VectorManhattan: true}
+	node.enabled = map[feature.Feature]bool{featuregate.VectorManhattan: true, featuregate.VectorData: true}
 	_, err = svc.CreateNamespace(context.Background(), req)
 	require.NoError(t, err)
 }

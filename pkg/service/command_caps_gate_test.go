@@ -19,8 +19,12 @@ type capsGatedMetricHost struct {
 	asked  []feature.Feature
 }
 
-func (h *capsGatedMetricHost) FeatureEnabled(_ uint64, feature feature.Feature) bool {
-	h.asked = append(h.asked, feature)
+func (h *capsGatedMetricHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	// Time-series data is active on this cluster; the host gates the cap.
+	if featuregate.IsDataFeature(f) {
+		return true
+	}
+	h.asked = append(h.asked, f)
 	return h.active
 }
 
