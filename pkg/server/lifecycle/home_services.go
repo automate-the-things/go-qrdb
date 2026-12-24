@@ -30,12 +30,12 @@ var _ homestorage.Opener = homeServicesHolder{}
 
 // OpenHomeServices implements homestorage.Opener over the tenant's
 // registered barrier.
-func (h homeServicesHolder) OpenHomeServices(_ context.Context, tenantID string) (*homestorage.Services, func(), error) {
+func (h homeServicesHolder) OpenHomeServices(ctx context.Context, tenantID string) (*homestorage.Services, func(), error) {
 	tb, err := h.registry.GetTenant(tenantID)
 	if err != nil {
 		return nil, nil, err
 	}
-	home, release, err := h.openHome(tb, true)
+	home, release, err := h.openHome(ctx, tb, true)
 	if err != nil {
 		return nil, nil, err
 	}
