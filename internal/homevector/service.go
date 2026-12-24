@@ -35,10 +35,11 @@ type Service struct {
 	open   OpenFunc
 	policy atomic.Pointer[tenant.ClusterIsolationPolicyReader]
 
-	// locks holds each namespace's *sync.RWMutex. They are kept here and not
+	// locks holds each namespace's lock, under mu. They are kept here and not
 	// in the open service, so a write and a reclamation exclude each other
 	// across a close of the home between them.
-	locks sync.Map
+	mu    sync.Mutex
+	locks map[string]*sync.RWMutex
 }
 
 // Compile-time interface checks.
@@ -52,8 +53,17 @@ func NewService(open OpenFunc) *Service { return &Service{open: open} }
 
 // lock returns namespace's lock.
 func (s *Service) lock(namespace string) *sync.RWMutex {
-	l, _ := s.locks.LoadOrStore(namespace, &sync.RWMutex{})
-	return l.(*sync.RWMutex)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l, ok := s.locks[namespace]
+	if !ok {
+		if s.locks == nil {
+			s.locks = make(map[string]*sync.RWMutex)
+		}
+		l = &sync.RWMutex{}
+		s.locks[namespace] = l
+	}
+	return l
 }
 
 // LockVectorNamespaceWrite implements service.VectorNamespaceLocker.
