@@ -130,7 +130,7 @@ func (f *replicaForwarder) middleware() mcpserver.ToolHandlerMiddleware {
 			// refuses as not the leader. It forwards the identical call to
 			// the leader that refusal names through the SAME session
 			// machinery forward uses above, rather than answering its own
-			// refusal (node parity, owner ruling 2026-10-06).
+			// refusal, so a client may send the request to any node.
 			if leaderAddr, ok := service.LeaderAddress(err); ok {
 				if fwd, ferr, forwarded := f.forwardToLeader(ctx, req, leaderAddr); forwarded {
 					return fwd, ferr

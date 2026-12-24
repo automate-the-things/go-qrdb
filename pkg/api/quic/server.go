@@ -1375,7 +1375,7 @@ func (s *Server) handleStream(peer streamPeer, stream servedStream) {
 			// as not the leader. It forwards the identical request to the
 			// leader that refusal names through the SAME FrameForwarder the
 			// per-database path above uses, rather than answering its own
-			// refusal (node parity, owner ruling 2026-10-06).
+			// refusal, so a client may send the request to any node.
 			if leaderAddr, ok := service.LeaderAddress(handlerErr); ok {
 				if st, body, forwarded := s.forwarder.ForwardToLeader(ctx, auth.IdentityFromContext(ctx), method, database, payload, leaderAddr); forwarded {
 					_ = s.writeResponse(stream, requestID, st, body)

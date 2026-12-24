@@ -100,13 +100,13 @@ func startFeatureGate(ctx context.Context, gate *featuregate.Gate, svc *lifecycl
 // checkFeatureLedger refuses a data directory whose activation ledger names a
 // feature this binary lacks (featuregate.CheckLedger), before any shard
 // starts. On a standalone node it then records every feature this build
-// supports as activated (owner decision QR-4c Q6, ruling 1888): a single node
-// has no cluster to activate a feature and uses each one from its first start
-// (its feature gate is nil), so the ledger is written before any shard can
-// apply an entry, and an older binary that lacks one of those features
-// refuses the data directory with *featuregate.UnsupportedFeatureError
-// instead of replaying entries it cannot apply. A clustered node leaves the
-// ledger to its gate, which commits a feature only once the cluster decides.
+// supports as activated: a single node has no cluster to activate a feature
+// and uses each one from its first start (its feature gate is nil), so the
+// ledger is written before any shard can apply an entry, and an older binary
+// that lacks one of those features refuses the data directory with
+// *featuregate.UnsupportedFeatureError instead of replaying entries it cannot
+// apply. A clustered node leaves the ledger to its gate, which commits a
+// feature only once the cluster decides.
 func checkFeatureLedger(dataDir string, standalone bool) error {
 	if err := featuregate.CheckLedger(dataDir); err != nil {
 		return err
