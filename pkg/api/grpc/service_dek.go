@@ -34,24 +34,26 @@ func dekUnconfigured() error {
 	return mapServiceError(&ServiceNotConfiguredError{Service: "dek"})
 }
 
-// TenantDEKStatus returns the caller's keyring versions.
+// TenantDEKStatus returns the versions of the caller's named key key_name,
+// or of its default keyring when key_name is empty.
 func (s *qrdbServiceServer) TenantDEKStatus(ctx context.Context, req *pb.TenantDEKRequest) (*pb.TenantDEKStatusResponse, error) {
 	if s.dekSvc == nil {
 		return nil, dekUnconfigured()
 	}
-	st, err := s.dekSvc.Status(ctx, req.GetTenantId())
+	st, err := s.dekSvc.Status(ctx, req.GetTenantId(), req.GetKeyName())
 	if err != nil {
 		return nil, mapServiceError(err)
 	}
 	return dekwire.StatusProto(st), nil
 }
 
-// TenantDEKRotate adds a key version and makes it current.
+// TenantDEKRotate adds a version to the named key key_name, or to the
+// default keyring when key_name is empty, and makes it current.
 func (s *qrdbServiceServer) TenantDEKRotate(ctx context.Context, req *pb.TenantDEKRequest) (*pb.TenantDEKStatusResponse, error) {
 	if s.dekSvc == nil {
 		return nil, dekUnconfigured()
 	}
-	st, err := s.dekSvc.Rotate(ctx, req.GetTenantId())
+	st, err := s.dekSvc.Rotate(ctx, req.GetTenantId(), req.GetKeyName())
 	if err != nil {
 		return nil, mapServiceError(err)
 	}
@@ -70,24 +72,26 @@ func (s *qrdbServiceServer) TenantDEKRetire(ctx context.Context, req *pb.TenantD
 	return dekwire.StatusProto(st), nil
 }
 
-// TenantDEKEncrypt seals plaintext under the current key version.
+// TenantDEKEncrypt seals plaintext under the current version of the named
+// key key_name, or of the default keyring when key_name is empty.
 func (s *qrdbServiceServer) TenantDEKEncrypt(ctx context.Context, req *pb.TenantDEKEncryptRequest) (*pb.TenantDEKEncryptResponse, error) {
 	if s.dekSvc == nil {
 		return nil, dekUnconfigured()
 	}
-	sealed, err := s.dekSvc.Encrypt(ctx, req.GetTenantId(), req.GetPlaintext(), req.GetAad())
+	sealed, err := s.dekSvc.Encrypt(ctx, req.GetTenantId(), req.GetKeyName(), req.GetPlaintext(), req.GetAad())
 	if err != nil {
 		return nil, mapServiceError(err)
 	}
 	return &pb.TenantDEKEncryptResponse{Ciphertext: sealed.Ciphertext, Version: sealed.Version}, nil
 }
 
-// TenantDEKDecrypt opens a ciphertext sealed for the caller's tenant.
+// TenantDEKDecrypt opens a ciphertext sealed for the caller's tenant under
+// the named key key_name, or under the default keyring when it is empty.
 func (s *qrdbServiceServer) TenantDEKDecrypt(ctx context.Context, req *pb.TenantDEKDecryptRequest) (*pb.TenantDEKDecryptResponse, error) {
 	if s.dekSvc == nil {
 		return nil, dekUnconfigured()
 	}
-	opened, err := s.dekSvc.Decrypt(ctx, req.GetTenantId(), req.GetCiphertext(), req.GetAad())
+	opened, err := s.dekSvc.Decrypt(ctx, req.GetTenantId(), req.GetKeyName(), req.GetCiphertext(), req.GetAad())
 	if err != nil {
 		return nil, mapServiceError(err)
 	}
@@ -132,4 +136,30 @@ func (s *qrdbServiceServer) TenantDEKListKeys(ctx context.Context, req *pb.Tenan
 		return nil, mapServiceError(err)
 	}
 	return dekwire.ListKeysProto(keys), nil
+}
+
+// TenantDEKDisableKey disables a named key: encrypt, decrypt and rotate
+// under its name are refused from then on.
+func (s *qrdbServiceServer) TenantDEKDisableKey(ctx context.Context, req *pb.TenantDEKKeyRequest) (*pb.TenantDEKStatusResponse, error) {
+	if s.dekSvc == nil {
+		return nil, dekUnconfigured()
+	}
+	st, err := s.dekSvc.DisableKey(ctx, req.GetTenantId(), req.GetKeyName())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return dekwire.StatusProto(st), nil
+}
+
+// TenantDEKDestroyKey destroys the key of every version of a named key,
+// keeping its name taken.
+func (s *qrdbServiceServer) TenantDEKDestroyKey(ctx context.Context, req *pb.TenantDEKKeyRequest) (*pb.TenantDEKStatusResponse, error) {
+	if s.dekSvc == nil {
+		return nil, dekUnconfigured()
+	}
+	st, err := s.dekSvc.DestroyKey(ctx, req.GetTenantId(), req.GetKeyName())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return dekwire.StatusProto(st), nil
 }

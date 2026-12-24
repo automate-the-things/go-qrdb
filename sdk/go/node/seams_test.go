@@ -97,9 +97,9 @@ func TestWithDEKProvider_ServesTheTenantDEKServiceFromTheDevice(t *testing.T) {
 	n := newSeamNode(t, nil, WithDEKProvider(device))
 	ctx := context.Background()
 
-	sealed, err := n.Services().DEK.Encrypt(ctx, "", []byte("secret"), []byte("aad"))
+	sealed, err := n.Services().DEK.Encrypt(ctx, "", "", []byte("secret"), []byte("aad"))
 	require.NoError(t, err)
-	opened, err := n.Services().DEK.Decrypt(ctx, "", sealed.Ciphertext, []byte("aad"))
+	opened, err := n.Services().DEK.Decrypt(ctx, "", "", sealed.Ciphertext, []byte("aad"))
 	require.NoError(t, err)
 	require.Equal(t, []byte("secret"), opened.Plaintext)
 	require.NotEmpty(t, device.Ops(), "the request never reached the device")
@@ -110,7 +110,7 @@ func TestWithDEKProvider_ServesTheTenantDEKServiceFromTheDevice(t *testing.T) {
 // device in the test above served the same request.
 func TestWithDEKProvider_AbsentKeepsTheSoftwareKeyring(t *testing.T) {
 	n := newSeamNode(t, nil)
-	_, err := n.Services().DEK.Encrypt(context.Background(), "", []byte("secret"), nil)
+	_, err := n.Services().DEK.Encrypt(context.Background(), "", "", []byte("secret"), nil)
 	require.ErrorContains(t, err, `"software" key-wrap provider`)
 }
 
