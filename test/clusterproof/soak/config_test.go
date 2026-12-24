@@ -81,8 +81,10 @@ func TestLoadOptionsEveryFault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadOptions: %v", err)
 	}
-	if got, want := slices.Sorted(maps.Keys(o.Nemeses)), slices.Sorted(maps.Keys(faults)); !slices.Equal(got, want) {
-		t.Fatalf("faults %q, want every fault %q", got, want)
+	// kill-leader runs only when it is named.
+	want := slices.DeleteFunc(slices.Sorted(maps.Keys(faults)), func(name string) bool { return name == "kill-leader" })
+	if got := slices.Sorted(maps.Keys(o.Nemeses)); !slices.Equal(got, want) {
+		t.Fatalf("faults %q, want every default fault %q", got, want)
 	}
 	if o.Schedule.Seed != 99 || len(o.Schedule.Windows) == 0 {
 		t.Fatalf("schedule seed %d with %d windows", o.Schedule.Seed, len(o.Schedule.Windows))
@@ -252,6 +254,67 @@ func TestLoadOptionsKillHealMatchesTheSeal(t *testing.T) {
 				t.Fatalf("restarts %d, unseals %d; want 1, %d", n.restarts, n.unseals, want)
 			}
 		})
+	}
+}
+
+func TestLoadOptions_KillLeader(t *testing.T) {
+	env := func(seal, nodes, targets string) func(string) string {
+		return envOf(map[string]string{
+			EnvSeal: seal, EnvNodes: nodes, EnvNemesis: "kill-leader", EnvDuration: "1m", EnvTargets: writeFile(t, "t.json", targets),
+		})
+	}
+	for seal, sealed := range sealTypes {
+		t.Run(seal, func(t *testing.T) {
+			o, err := LoadOptions(env(seal, nodesEnv, targetsJSON), now)
+			if err != nil {
+				t.Fatalf("LoadOptions: %v", err)
+			}
+			if got := slices.Sorted(maps.Keys(o.Nemeses)); !slices.Equal(got, []string{"kill-leader"}) {
+				t.Fatalf("faults %q, want kill-leader alone", got)
+			}
+			if len(o.Schedule.Windows) == 0 {
+				t.Fatal("no fault window")
+			}
+			for _, w := range o.Schedule.Windows {
+				if w.Nemesis != "kill-leader" || len(w.Targets) != 3 {
+					t.Fatalf("window %+v, want kill-leader over every node", w)
+				}
+			}
+			// The cluster is read at inject time, so a harness may replace
+			// it after LoadOptions.
+			o.Cluster = fakeCluster{leader: "n2"}
+			follower, leader := &countingNode{fakeTarget: fakeTarget{"n1"}}, &countingNode{fakeTarget: fakeTarget{"n2"}}
+			k := o.Nemeses["kill-leader"]
+			if err := k.Inject(context.Background(), []nemesis.Target{follower, leader}); err != nil {
+				t.Fatalf("Inject: %v", err)
+			}
+			if err := k.Heal(context.Background()); err != nil {
+				t.Fatalf("Heal: %v", err)
+			}
+			want := 0
+			if sealed {
+				want = 1
+			}
+			if leader.restarts != 1 || leader.unseals != want || follower.restarts != 0 || follower.unseals != 0 {
+				t.Fatalf("leader restarts %d, unseals %d; want 1, %d; follower %d, %d; want none",
+					leader.restarts, leader.unseals, want, follower.restarts, follower.unseals)
+			}
+		})
+	}
+	noUnseal := strings.Replace(targetsJSON, `  "unseal": ["ssh", "{{.Vars.host}}", "--", "true"],
+`, "", 1)
+	if _, err := LoadOptions(env("none", nodesEnv, noUnseal), now); err != nil {
+		t.Errorf("kill-leader under none without an unseal command: %v", err)
+	}
+	_, err := LoadOptions(env("passphrase", nodesEnv, noUnseal), now)
+	if _, ok := errors.AsType[*ConfigError](err); !ok || !strings.Contains(err.Error(), EnvTargets+" unseal") {
+		t.Errorf("kill-leader under passphrase without an unseal command = %v, want a ConfigError naming %s unseal", err, EnvTargets)
+	}
+	twoNodes := strings.Replace(targetsJSON, `,
+    "n3": {"vars": {"host": "db3.example.com"}, "addresses": ["192.0.2.3"]}`, "", 1)
+	_, err = LoadOptions(env("none", "n1=a,n2=b", twoNodes), now)
+	if ce, ok := errors.AsType[*ConfigError](err); !ok || ce.Field != EnvNemesis {
+		t.Errorf("kill-leader on two nodes = %v, want a ConfigError on %s", err, EnvNemesis)
 	}
 }
 
