@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -1438,6 +1439,34 @@ func TestCollectionService_CreateCollection_QuotaPasses(t *testing.T) {
 	if checkedResource != quota.ResourceCollections {
 		t.Errorf("quota.Check() resource = %v, want ResourceCollections", checkedResource)
 	}
+}
+
+// TestCollectionService_CreateCollection_TenantWithoutRecord: the checker has
+// a record for no tenant. The system tenant, which never has one, creates; any
+// other tenant is refused and nothing is written.
+func TestCollectionService_CreateCollection_TenantWithoutRecord(t *testing.T) {
+	checker := &mockCollectionQuotaChecker{
+		checkFn: func(context.Context, string, quota.Resource) error { return tenant.ErrTenantNotFound },
+	}
+	req := &CreateCollectionRequest{Name: "docs", Database: "mydb"}
+	for name, ctx := range map[string]context.Context{
+		"no tenant bound":     context.Background(),
+		"system tenant bound": tenant.WithTenantID(context.Background(), tenantid.System),
+	} {
+		t.Run(name, func(t *testing.T) {
+			info, err := newTestCollectionService().WithCollectionQuotaChecker(checker).CreateCollection(ctx, req)
+			require.NoError(t, err)
+			assert.Equal(t, "docs", info.Name)
+		})
+	}
+	t.Run("unknown tenant", func(t *testing.T) {
+		svc := newTestCollectionService().WithCollectionQuotaChecker(checker)
+		ctx := tenant.WithTenantID(context.Background(), "ghost")
+		_, err := svc.CreateCollection(ctx, req)
+		require.ErrorIs(t, err, tenant.ErrTenantNotFound)
+		_, err = svc.GetCollectionInfo(ctx, "mydb", "docs")
+		require.Error(t, err, "the refused collection exists")
+	})
 }
 
 // slotRecorder is a QuotaUsageRecorder holding one tenant's collection usage

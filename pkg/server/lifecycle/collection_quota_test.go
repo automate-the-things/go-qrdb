@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
@@ -240,4 +241,30 @@ func TestCollectionQuota_NodeServiceIsMetered(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	wantExceeded(t, create("two"), quota.ResourceCollections)
+}
+
+// TestCollectionQuota_SystemTenantIsNotMetered: the system tenant has no
+// tenant record, and creates collections through the metered services as it
+// did before there was a limit. A tenant that does not exist is refused.
+func TestCollectionQuota_SystemTenantIsNotMetered(t *testing.T) {
+	n := newCollectionQuotaNode(t, &quota.Quotas{MaxCollections: 1})
+	served, err := n.reg.CollectionService(tenantid.System, lifecycle.SystemDatabase)
+	if err != nil {
+		t.Fatalf("CollectionService: %v", err)
+	}
+	for name, svc := range map[string]service.CollectionServicer{"served": served, "node": n.Collection} {
+		t.Run(name, func(t *testing.T) {
+			for _, coll := range []string{"one", "two"} {
+				req := &service.CreateCollectionRequest{Database: lifecycle.SystemDatabase, Name: name + "-" + coll}
+				if _, err := svc.CreateCollection(context.Background(), req); err != nil {
+					t.Fatalf("create %s by the system tenant: %v", req.Name, err)
+				}
+			}
+			ghost := tenant.WithTenantID(context.Background(), "ghost")
+			_, err := svc.CreateCollection(ghost, &service.CreateCollectionRequest{Database: lifecycle.SystemDatabase, Name: name + "-ghost"})
+			if !errors.Is(err, tenant.ErrTenantNotFound) {
+				t.Fatalf("create by an unknown tenant = %v, want ErrTenantNotFound", err)
+			}
+		})
+	}
 }
