@@ -15,13 +15,16 @@
 package server
 
 import (
+	"crypto/tls"
 	"errors"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
@@ -115,7 +118,7 @@ func TestStart_MethodRuleRefusedOnListenerThatIgnoresIt(t *testing.T) {
 		flags protocolFlags
 		want  authmw.Transport
 	}{
-		{"rest", protocolFlags{rest: true, grpc: true}, authmw.TransportREST},
+		{"grpc beside rest", protocolFlags{rest: true, grpc: true}, authmw.TransportGRPC},
 		{"grpc", protocolFlags{grpc: true}, authmw.TransportGRPC},
 		{"quic", protocolFlags{quic: true}, authmw.TransportQUIC},
 		{"unix", protocolFlags{unix: true}, authmw.TransportUnix},
@@ -129,6 +132,37 @@ func TestStart_MethodRuleRefusedOnListenerThatIgnoresIt(t *testing.T) {
 			}
 			requireNoListener(t, srv)
 		})
+	}
+}
+
+// TestStart_MethodRuleThrottlesRESTListener: a node whose REST listener is
+// the only one starts with a rule on a module method, and the second call
+// through the real listener is throttled (#2357).
+func TestStart_MethodRuleThrottlesRESTListener(t *testing.T) {
+	srv, _, err := startMethodRuleNode(t, testConfigFull(t, protocolFlags{rest: true}, ""), healthpb.Health_Check_FullMethodName, healthModule{})
+	if err != nil {
+		t.Fatalf("Start with a rule the REST listener enforces: %v", err)
+	}
+	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: testServerCAPool(t), ServerName: "localhost", MinVersion: tls.VersionTLS13,
+	}}}
+	t.Cleanup(hc.CloseIdleConnections)
+	check := func() (int, string) {
+		t.Helper()
+		resp, err := hc.Post("https://"+srv.RESTAddr()+healthpb.Health_Check_FullMethodName, "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatalf("POST %s: %v", healthpb.Health_Check_FullMethodName, err)
+		}
+		if err := resp.Body.Close(); err != nil {
+			t.Fatalf("close the response body: %v", err)
+		}
+		return resp.StatusCode, resp.Header.Get("Retry-After")
+	}
+	if code, _ := check(); code != http.StatusOK {
+		t.Fatalf("first call = %d, want 200", code)
+	}
+	if code, retryAfter := check(); code != http.StatusTooManyRequests || retryAfter != "1" {
+		t.Fatalf("second call = %d, Retry-After %q, want 429 and 1", code, retryAfter)
 	}
 }
 

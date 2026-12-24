@@ -21,6 +21,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/jeremyhahn/go-qrdb/internal/restroutemethod"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 )
@@ -77,6 +78,46 @@ type restRouteEntry struct {
 	// the entry is filed under is canonical (see RESTRouteKey), so a
 	// collision is reported with both spellings.
 	pattern string
+
+	// rpcMethod is the full gRPC method name of the module method the route
+	// serves, or empty for a route that serves none. publicPolicy is the
+	// permission whose rate-limit rule a call of that method draws on when
+	// the route itself declares no permission; it authorizes nothing.
+	rpcMethod    string
+	publicPolicy permission.Permission
+}
+
+// callMethod names the operation the route serves in its admission Call: the
+// module method, or for a hand-written route its HTTP method and pattern,
+// which names no gRPC method and so matches no method rule.
+func (e restRouteEntry) callMethod(httpMethod string) string {
+	if e.rpcMethod != "" {
+		return e.rpcMethod
+	}
+	return httpMethod + " " + e.pattern
+}
+
+func init() {
+	restroutemethod.Install(func(routes any, httpMethod, pattern, fullMethod string, policy permission.Permission) bool {
+		rr, ok := routes.(*RESTRouteRegistry)
+		if !ok || rr == nil {
+			return false
+		}
+		return rr.setRPCMethod(httpMethod, pattern, fullMethod, policy)
+	})
+}
+
+// setRPCMethod records the module method the registered route serves, and
+// reports whether the route is registered.
+func (rr *RESTRouteRegistry) setRPCMethod(httpMethod, pattern, fullMethod string, policy permission.Permission) bool {
+	key := RESTRouteKey(httpMethod, pattern)
+	e, ok := rr.entries[key]
+	if !ok {
+		return false
+	}
+	e.rpcMethod, e.publicPolicy = fullMethod, policy
+	rr.entries[key] = e
+	return true
 }
 
 // RESTRouteKey is the identity of a REST route: its method and its pattern
@@ -249,19 +290,22 @@ func (rr *RESTRouteRegistry) RegisterOptional(method, pattern string) {
 // returns the registered entry for the matched pattern. ok is false when no
 // registered route matches the method+path.
 func (rr *RESTRouteRegistry) Lookup(method, path string) (permission.Permission, RESTRouteKind, bool) {
+	e, ok := rr.lookupEntry(method, path)
+	return e.perm, e.kind, ok
+}
+
+// lookupEntry is Lookup returning the whole registered entry.
+func (rr *RESTRouteRegistry) lookupEntry(method, path string) (restRouteEntry, bool) {
 	if rr == nil {
-		return "", 0, false
+		return restRouteEntry{}, false
 	}
 	rctx := chi.NewRouteContext()
 	pattern := rr.matcher.Find(rctx, method, path)
 	if pattern == "" {
-		return "", 0, false
+		return restRouteEntry{}, false
 	}
 	e, ok := rr.entries[RESTRouteKey(method, pattern)]
-	if !ok {
-		return "", 0, false
-	}
-	return e.perm, e.kind, true
+	return e, ok
 }
 
 // restMethodProbeOrder is the canonical order in which methods are probed
