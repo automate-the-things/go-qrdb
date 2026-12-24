@@ -54,5 +54,7 @@ RUN --mount=type=secret,id=devcache_apt \
 COPY --from=builder /usr/local/bin/qrdb /usr/local/bin/qrdb
 COPY --from=builder /etcd-bench /usr/local/bin/etcd-bench
 
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only OR LicenseRef-Commercial"
+
 ENTRYPOINT ["/usr/local/bin/etcd-bench"]
 CMD ["-test.bench=.", "-test.benchtime=5s", "-test.timeout=600s", "-test.benchmem", "-test.count=1", "-test.v"]

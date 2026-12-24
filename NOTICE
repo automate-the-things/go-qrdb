@@ -1,0 +1,300 @@
+go-qrdb
+Copyright (c) 2025-2026 Jeremy Hahn
+Copyright (c) 2025-2026 Automate The Things, LLC
+
+This software is dual-licensed:
+
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file for full license text
+   https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact: licensing@automatethethings.com
+   See LICENSE-COMMERCIAL.md for details
+
+---
+
+THIRD-PARTY COMPONENTS
+
+Copied into this repository:
+
+webtransport-go v0.13.0 (modified, in internal/webtransport)
+Copyright 2022 Marten Seemann
+License: MIT (see internal/webtransport/LICENSE and internal/webtransport/NOTICE)
+https://github.com/quic-go/webtransport-go
+
+IETF RFCs and Internet-Drafts (unmodified reference texts, in docs/reference)
+Copyright (c) IETF Trust and the persons identified as the document authors,
+or The Internet Society, as each document states
+License: the notice in each document
+https://www.rfc-editor.org
+
+Direct dependencies:
+
+connectrpc.com/connect/v2
+Copyright 2021-2025 The Connect Authors
+License: Apache-2.0
+https://pkg.go.dev/connectrpc.com/connect/v2
+
+github.com/RoaringBitmap/roaring/v2
+Copyright 2016 by the authors
+Copyright (c) 2009 The Go Authors. All rights reserved.
+License: Apache-2.0, with parts under BSD-3-Clause
+https://pkg.go.dev/github.com/RoaringBitmap/roaring/v2
+
+github.com/aws/aws-sdk-go-v2
+Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+Copyright 2014-2015 Stripe, Inc.
+License: Apache-2.0
+https://github.com/aws/aws-sdk-go-v2
+
+github.com/bits-and-blooms/bloom/v3
+Copyright (c) 2014 Will Fitzgerald. All rights reserved.
+License: BSD-2-Clause
+https://pkg.go.dev/github.com/bits-and-blooms/bloom/v3
+
+github.com/cespare/xxhash/v2
+Copyright (c) 2016 Caleb Spare
+License: MIT
+https://pkg.go.dev/github.com/cespare/xxhash/v2
+
+github.com/cockroachdb/apd/v3
+Copyright: the module's LICENSE file names no holder
+License: Apache-2.0
+https://pkg.go.dev/github.com/cockroachdb/apd/v3
+
+github.com/cockroachdb/pebble/v2
+Copyright (c) 2011 The LevelDB-Go Authors. All rights reserved.
+License: BSD-3-Clause
+https://pkg.go.dev/github.com/cockroachdb/pebble/v2
+
+github.com/dolthub/go-mysql-server
+Copyright: the module's LICENSE file names no holder
+License: Apache-2.0
+https://github.com/dolthub/go-mysql-server
+
+github.com/dolthub/vitess
+Copyright: the module's LICENSE file names no holder
+License: Apache-2.0
+https://github.com/dolthub/vitess
+
+github.com/dunglas/httpsfv
+Copyright (c) 2020 Kévin Dunglas. All rights reserved.
+License: BSD-3-Clause
+https://github.com/dunglas/httpsfv
+
+github.com/flynn/noise
+Copyright (c) 2015 Prime Directive, Inc. All rights reserved.
+License: BSD-3-Clause
+https://github.com/flynn/noise
+
+github.com/fsnotify/fsnotify
+Copyright © 2012 The Go Authors. All rights reserved.
+Copyright © fsnotify Authors. All rights reserved.
+License: BSD-3-Clause
+https://github.com/fsnotify/fsnotify
+
+github.com/fxamacker/cbor/v2
+Copyright (c) 2019-present Faye Amacker
+License: MIT
+https://pkg.go.dev/github.com/fxamacker/cbor/v2
+
+github.com/go-chi/chi/v5
+Copyright (c) 2015-present Peter Kieltyka (https://github.com/pkieltyka), Google Inc.
+License: MIT
+https://pkg.go.dev/github.com/go-chi/chi/v5
+
+github.com/go-sql-driver/mysql
+Copyright: the Go-MySQL-Driver authors, listed in the module's AUTHORS file
+License: MPL-2.0
+https://github.com/go-sql-driver/mysql
+
+github.com/go-viper/mapstructure/v2
+Copyright (c) 2013 Mitchell Hashimoto
+License: MIT
+https://pkg.go.dev/github.com/go-viper/mapstructure/v2
+
+github.com/google/uuid
+Copyright (c) 2009,2014 Google Inc. All rights reserved.
+License: BSD-3-Clause
+https://github.com/google/uuid
+
+github.com/jackc/pgx/v5
+Copyright (c) 2013-2021 Jack Christensen
+License: MIT
+https://pkg.go.dev/github.com/jackc/pgx/v5
+
+github.com/jeroenrinzema/psql-wire
+Copyright 2025 CloudProud B.V.
+License: Apache-2.0
+https://github.com/jeroenrinzema/psql-wire
+
+github.com/mark3labs/mcp-go
+Copyright (c) 2024 Anthropic, PBC
+License: MIT
+https://github.com/mark3labs/mcp-go
+
+github.com/prometheus/client_golang
+Copyright 2012-2015 The Prometheus Authors
+Copyright 2013-2015 Blake Mizerany, Björn Rabenstein
+Copyright 2010 The Go Authors
+License: Apache-2.0
+https://github.com/prometheus/client_golang
+
+github.com/prometheus/client_model
+Copyright 2012-2015 The Prometheus Authors
+License: Apache-2.0
+https://github.com/prometheus/client_model
+
+github.com/prometheus/common
+Copyright 2015 The Prometheus Authors
+License: Apache-2.0
+https://github.com/prometheus/common
+
+github.com/quic-go/quic-go
+Copyright (c) 2016 the quic-go authors & Google, Inc.
+License: MIT
+https://github.com/quic-go/quic-go
+
+github.com/spf13/cobra
+Copyright: the module's LICENSE file names no holder
+License: Apache-2.0
+https://github.com/spf13/cobra
+
+github.com/spf13/viper
+Copyright (c) 2014 Steve Francia
+License: MIT
+https://github.com/spf13/viper
+
+github.com/stretchr/testify
+Copyright (c) 2012-2020 Mat Ryer, Tyler Bunnell and contributors.
+License: MIT
+https://github.com/stretchr/testify
+
+github.com/tidwall/btree
+Copyright (c) 2020 Josh Baker
+License: MIT
+https://github.com/tidwall/btree
+
+github.com/transparency-dev/merkle
+Copyright: the module's LICENSE file names no holder
+License: Apache-2.0
+https://github.com/transparency-dev/merkle
+
+github.com/viterin/vek
+Copyright (c) 2022 viterin
+License: MIT
+https://github.com/viterin/vek
+
+github.com/vmihailenco/msgpack/v5
+Copyright (c) 2013 The github.com/vmihailenco/msgpack Authors.
+All rights reserved.
+License: BSD-2-Clause
+https://pkg.go.dev/github.com/vmihailenco/msgpack/v5
+
+github.com/wailsapp/wails/v2
+Copyright (c) 2018-Present Lea Anthony
+License: MIT
+https://pkg.go.dev/github.com/wailsapp/wails/v2
+
+github.com/x448/float16
+Copyright (c) 2019 Montgomery Edwards⁴⁴⁸ and Faye Amacker
+License: MIT
+https://github.com/x448/float16
+
+go.etcd.io/etcd/api/v3
+Copyright 2020 The etcd Authors
+License: Apache-2.0
+https://pkg.go.dev/go.etcd.io/etcd/api/v3
+
+go.etcd.io/etcd/client/v3
+Copyright 2020 The etcd Authors
+License: Apache-2.0
+https://pkg.go.dev/go.etcd.io/etcd/client/v3
+
+golang.org/x/crypto
+Copyright 2009 The Go Authors.
+License: BSD-3-Clause
+https://pkg.go.dev/golang.org/x/crypto
+
+golang.org/x/mod
+Copyright 2009 The Go Authors.
+License: BSD-3-Clause
+https://pkg.go.dev/golang.org/x/mod
+
+golang.org/x/net
+Copyright 2009 The Go Authors.
+License: BSD-3-Clause
+https://pkg.go.dev/golang.org/x/net
+
+golang.org/x/sync
+Copyright 2009 The Go Authors.
+License: BSD-3-Clause
+https://pkg.go.dev/golang.org/x/sync
+
+golang.org/x/sys
+Copyright 2009 The Go Authors.
+License: BSD-3-Clause
+https://pkg.go.dev/golang.org/x/sys
+
+golang.org/x/term
+Copyright 2009 The Go Authors.
+License: BSD-3-Clause
+https://pkg.go.dev/golang.org/x/term
+
+golang.org/x/tools
+Copyright 2009 The Go Authors.
+License: BSD-3-Clause
+https://pkg.go.dev/golang.org/x/tools
+
+google.golang.org/genproto/googleapis/api
+Copyright: the module's LICENSE file names no holder
+License: Apache-2.0
+https://pkg.go.dev/google.golang.org/genproto/googleapis/api
+
+google.golang.org/genproto/googleapis/rpc
+Copyright: the module's LICENSE file names no holder
+License: Apache-2.0
+https://pkg.go.dev/google.golang.org/genproto/googleapis/rpc
+
+google.golang.org/grpc
+Copyright 2014 gRPC authors.
+License: Apache-2.0
+https://pkg.go.dev/google.golang.org/grpc
+
+google.golang.org/protobuf
+Copyright (c) 2018 The Go Authors. All rights reserved.
+License: BSD-3-Clause
+https://pkg.go.dev/google.golang.org/protobuf
+
+gopkg.in/src-d/go-errors.v1
+Copyright 2017 Sourced Technologies, S.L.
+License: Apache-2.0
+https://pkg.go.dev/gopkg.in/src-d/go-errors.v1
+
+gopkg.in/yaml.v3
+Copyright (c) 2006-2011 Kirill Simonov
+Copyright (c) 2011-2019 Canonical Ltd
+License: MIT and Apache-2.0
+https://pkg.go.dev/gopkg.in/yaml.v3
+
+modernc.org/libc
+Copyright (c) 2017 The Libc Authors. All rights reserved.
+License: BSD-3-Clause (third-party parts: the module's LICENSE-3RD-PARTY.md)
+https://pkg.go.dev/modernc.org/libc
+
+modernc.org/sqlite
+Copyright (c) 2017 The Sqlite Authors. All rights reserved.
+License: BSD-3-Clause (SQLite itself is in the public domain; third-party parts: the module's LICENSE-3RD-PARTY.md)
+https://pkg.go.dev/modernc.org/sqlite
+
+software.sslmate.com/src/go-pkcs12
+Copyright (c) 2015, 2018, 2019 Opsmate, Inc. All rights reserved.
+Copyright (c) 2009 The Go Authors. All rights reserved.
+License: BSD-3-Clause
+https://pkg.go.dev/software.sslmate.com/src/go-pkcs12
+
+---
+
+For licensing inquiries, contact:
+licensing@automatethethings.com

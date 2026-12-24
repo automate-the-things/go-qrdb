@@ -138,7 +138,8 @@ func writeReleaseFixture(t *testing.T, dir, version string, platforms ...string)
 		case strings.HasSuffix(n, ".sha256"):
 			continue
 		case strings.HasSuffix(n, ".tar.gz"):
-			body = serverTarball(t, strings.TrimSuffix(n, ".tar.gz"))
+			top := strings.TrimSuffix(n, ".tar.gz")
+			body = serverTarball(t, top, serverTarballFiles(top))
 		default:
 			body = []byte("stand-in " + n + "\n")
 		}
@@ -166,8 +167,14 @@ func writeSHA256(t *testing.T, dir, name string) {
 	}
 }
 
-// serverTarball is a gzipped tar of top/ holding qrdbd and qrdb.yaml.
-func serverTarball(t *testing.T, top string, extra ...string) []byte {
+// serverTarballFiles are the files a server tarball of the fixture holds
+// under top/.
+func serverTarballFiles(top string) []string {
+	return []string{top + "/qrdbd", top + "/qrdb.yaml", top + "/LICENSE", top + "/LICENSE-COMMERCIAL.md", top + "/NOTICE"}
+}
+
+// serverTarball is a gzipped tar of the directory top/ and the named files.
+func serverTarball(t *testing.T, top string, files []string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
@@ -175,7 +182,7 @@ func serverTarball(t *testing.T, top string, extra ...string) []byte {
 	if err := tw.WriteHeader(&tar.Header{Name: top + "/", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range append([]string{top + "/qrdbd", top + "/qrdb.yaml"}, extra...) {
+	for _, name := range files {
 		body := []byte("stand-in\n")
 		if err := tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(body))}); err != nil {
 			t.Fatal(err)
@@ -204,10 +211,33 @@ func TestTheReleaseAssetCheckPassesTheExactSet(t *testing.T) {
 func TestTheReleaseAssetCheckSeesEachWayDistCanDrift(t *testing.T) {
 	const ver = "1.2.3-alpha"
 	const top = "go-qrdb-server-" + ver + "-linux-amd64"
+	packServer := func(t *testing.T, dir string, files []string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, top+".tar.gz"), serverTarball(t, top, files), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		writeSHA256(t, dir, top+".tar.gz")
+	}
+	// without returns a mutation that packs the server tarball without name.
+	without := func(name string) func(t *testing.T, dir string) {
+		return func(t *testing.T, dir string) {
+			t.Helper()
+			var files []string
+			for _, f := range serverTarballFiles(top) {
+				if f != top+"/"+name {
+					files = append(files, f)
+				}
+			}
+			packServer(t, dir, files)
+		}
+	}
 	for name, tc := range map[string]struct {
 		mutate func(t *testing.T, dir string)
 		want   string
 	}{
+		"the server tarball has no LICENSE":               {without("LICENSE"), "no " + top + "/LICENSE\n"},
+		"the server tarball has no LICENSE-COMMERCIAL.md": {without("LICENSE-COMMERCIAL.md"), "no " + top + "/LICENSE-COMMERCIAL.md\n"},
+		"the server tarball has no NOTICE":                {without("NOTICE"), "no " + top + "/NOTICE\n"},
 		"an asset is missing": {
 			func(t *testing.T, dir string) {
 				if err := os.Remove(filepath.Join(dir, "go-qrdb-sdk-"+ver+".tgz")); err != nil {
@@ -247,10 +277,7 @@ func TestTheReleaseAssetCheckSeesEachWayDistCanDrift(t *testing.T) {
 		},
 		"the server tarball has an entry outside its top directory": {
 			func(t *testing.T, dir string) {
-				if err := os.WriteFile(filepath.Join(dir, top+".tar.gz"), serverTarball(t, top, "LICENSE"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				writeSHA256(t, dir, top+".tar.gz")
+				packServer(t, dir, append(serverTarballFiles(top), "LICENSE"))
 			},
 			"is outside the top directory",
 		},

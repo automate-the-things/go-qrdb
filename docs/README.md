@@ -170,3 +170,11 @@ for where each piece of this tooling lives.
 ```
 github.com/jeremyhahn/go-qrdb
 ```
+
+## License
+
+go-qrdb is dual-licensed: under the
+[GNU Affero General Public License v3.0](../LICENSE) (AGPL-3.0), or under a
+[commercial license](../LICENSE-COMMERCIAL.md). For a commercial license,
+contact licensing@automatethethings.com. The notices of third-party
+components are in [NOTICE](../NOTICE).
