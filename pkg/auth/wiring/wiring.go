@@ -255,6 +255,13 @@ type AuthMiddlewareConfig struct {
 	// each is a check it cannot be admitted without.
 	DelegatedPrincipal string
 
+	// DelegatedPrincipals, when non-nil, is the lookup that says which
+	// service principals the node accepts tenant-issued delegations for
+	// (auth.WithDelegatedPrincipals), asked at every verification. It takes
+	// the place of DelegatedPrincipal, which is then not consulted. The same
+	// other checks must be wired.
+	DelegatedPrincipals auth.DelegatedPrincipals
+
 	// PendingTenantAdmins, when non-nil, confines the trust-on-first-init
 	// window of a tenant barrier (middleware.WithPendingTenantAdmins): a
 	// dedicated-isolation tenant onboarded with a first admin may have its
@@ -548,6 +555,9 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 	if cfg.DelegatedPrincipal != "" {
 		mtlsOpts = append(mtlsOpts, auth.WithDelegatedPrincipal(cfg.DelegatedPrincipal))
 	}
+	if cfg.DelegatedPrincipals != nil {
+		mtlsOpts = append(mtlsOpts, auth.WithDelegatedPrincipals(cfg.DelegatedPrincipals))
+	}
 	mtlsAuthenticator := auth.NewMTLSAuthenticator(mtlsOpts...)
 	if cfg.ClusterTrustDomain != "" {
 		mtlsAuthenticator = auth.NewMTLSAuthenticatorWithTrustDomain(cfg.ClusterTrustDomain, mtlsOpts...)
@@ -598,7 +608,7 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 		// check above (go-qrdb#560 review, B2-1).
 		opts = append(opts, middleware.WithIssuerVerifier(cfg.IssuerVerifier))
 	}
-	if cfg.DelegatedPrincipal != "" {
+	if cfg.DelegatedPrincipal != "" || cfg.DelegatedPrincipals != nil {
 		// A forwarded delegated request is verified by the same
 		// authenticator a presented delegation is, on this node.
 		opts = append(opts, middleware.WithDelegationVerifier(mtlsAuthenticator))
