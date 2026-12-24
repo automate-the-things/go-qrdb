@@ -318,9 +318,9 @@ every raft node publishes its member record under a lease.
   relayed, every replica refusing, no caller, streams refused, and a replica
   whose first two handshakes are refused (`replicaforwardtest.RefuseHandshakes`)
   reconnected to and its answer relayed. gRPC also: a handshake slower than
-  the first reconnect delay is waited out, not cut off. QUIC also: a dead
-  target's cached connection closes within a keep-alive; concurrent first
-  forwards share one connection; a caller cancelled while opening its stream leaves the
+  the first reconnect delay is waited out, not cut off. QUIC also: a dead target's cached
+  connection closes within a keep-alive; concurrent first forwards share one
+  connection; a caller cancelled while opening its stream leaves the
   connection to the others.
 - The leader hop on gRPC, QUIC, MCP and embedded: an answer lost to a dropped
   connection or a passed deadline is that failure, sent once, with no

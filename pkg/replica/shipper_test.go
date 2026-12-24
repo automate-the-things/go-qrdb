@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -199,16 +200,73 @@ func startShipper(t *testing.T, cfg Config) (*Shipper, func() error) {
 // something does not happen keeps a short limit of its own.
 const progressWait = 30 * time.Second
 
-func waitFor(t *testing.T, within time.Duration, what string, cond func() bool) {
+func waitFor(t *testing.T, sh *Shipper, within time.Duration, what string, cond func() bool) {
 	t.Helper()
+	if err := waitUntil(sh, within, what, cond); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// waitUntil polls cond until it holds. Its error says how far sh got (nil: the
+// wait involves no shipper) and how often cond was polled: far fewer polls
+// than within/5ms means the test process itself was starved of CPU.
+func waitUntil(sh *Shipper, within time.Duration, what string, cond func() bool) error {
 	deadline := time.Now().Add(within)
+	polls := 0
 	for time.Now().Before(deadline) {
 		if cond() {
-			return
+			return nil
 		}
+		polls++
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("%s: not within %v", what, within)
+	if sh == nil {
+		return fmt.Errorf("%s: not within %v (%d polls)", what, within, polls)
+	}
+	return fmt.Errorf("%s: not within %v (%d polls); shipper status %+v", what, within, polls, sh.Status())
+}
+
+// A wait that times out reports the shipper's status, so a failure tells a
+// stalled or ended stream from a slow one.
+func TestWaitTimeoutReportsShipperStatus(t *testing.T) {
+	src := newMemSource()
+	fs := &failingSource{HubSource: HubSource{Hub: src.hub, History: src, Prefix: srcPrefix}}
+	sh, stop := startShipper(t, Config{Source: fs, Store: kvstore.NewMemoryKVStore(), SourcePrefix: srcPrefix, TargetPrefix: srcPrefix,
+		PollInterval: 5 * time.Millisecond, RetryInterval: 5 * time.Millisecond})
+	defer func() { _ = stop() }()
+	src.put(srcPrefix+"a", "1")
+	src.put(srcPrefix+"b", "2")
+	waitFor(t, sh, progressWait, "shipped", func() bool {
+		st := sh.Status()
+		return st.AppliedRevision == 2 && st.ResumeRevision >= 1 && st.Streaming
+	})
+	never := func() bool { return false }
+	err := waitUntil(sh, 20*time.Millisecond, "never", never)
+	if err == nil {
+		t.Fatal("a wait on a false condition succeeded")
+	}
+	for _, want := range []string{"never: not within 20ms", "SourceRevision:2", "AppliedRevision:2", "ResumeRevision:", "Streaming:true", "LastError:"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("timeout error %q does not contain %q", err, want)
+		}
+	}
+
+	down, err := NewShipper(context.Background(), Config{Source: &failingSource{HubSource: fs.HubSource, failing: true}, Store: kvstore.NewMemoryKVStore()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := down.stream(context.Background()); err == nil {
+		t.Fatal("stream from an unreachable source succeeded")
+	}
+	err = waitUntil(down, 20*time.Millisecond, "never", never)
+	for _, want := range []string{"SourceRevision:2", "AppliedRevision:0", "Streaming:false", "LastError:source unreachable"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("timeout error %v does not contain %q", err, want)
+		}
+	}
+	if err := waitUntil(nil, time.Millisecond, "no shipper", never); err == nil {
+		t.Error("a wait without a shipper on a false condition succeeded")
+	}
 }
 
 // A shipped key that maps onto the replica's own state keyspace (its
@@ -245,7 +303,7 @@ func TestShipperNeverShipsIntoStateKeys(t *testing.T) {
 			src.commit(op{epochKey, []byte("9")}, op{posKey, []byte("999")}, op{other, []byte("z")}, op{"/u/k", []byte("v")})
 			src.commit(op{posKey, nil}, op{"/u/k2", []byte("v")})
 			src.put("/u/k3", "v")
-			waitFor(t, progressWait, "user keys applied", func() bool {
+			waitFor(t, sh, progressWait, "user keys applied", func() bool {
 				v, err := store.Get(ctx, tc.targetPrefix+"/u/k3")
 				return err == nil && string(v) == "v" && sh.Status().AppliedRevision == 3
 			})
@@ -302,7 +360,7 @@ func TestShipperSourceWritesAppearAtReplicaWithinLag(t *testing.T) {
 		key := fmt.Sprintf("%sk%02d", srcPrefix, i)
 		written := time.Now()
 		src.put(key, fmt.Sprintf("v%d", i))
-		waitFor(t, maxLag, "write "+key+" at replica", func() bool {
+		waitFor(t, sh, maxLag, "write "+key+" at replica", func() bool {
 			v, _ := store.Get(context.Background(), key)
 			return string(v) == fmt.Sprintf("v%d", i)
 		})
@@ -311,7 +369,7 @@ func TestShipperSourceWritesAppearAtReplicaWithinLag(t *testing.T) {
 		}
 	}
 	src.commit(op{srcPrefix + "k00", nil}, op{srcPrefix + "k01", []byte("again")})
-	waitFor(t, progressWait, "replica equals source", func() bool {
+	waitFor(t, sh, progressWait, "replica equals source", func() bool {
 		return equalMaps(src.snapshot(srcPrefix), replicaSnapshot(t, store))
 	})
 
@@ -330,12 +388,12 @@ func TestShipperRestartResumesWithoutLossOrDuplication(t *testing.T) {
 	rs := &recordingSource{HubSource: HubSource{Hub: src.hub, History: src, Prefix: srcPrefix}}
 	cfg := Config{Source: rs, Store: store, SourcePrefix: srcPrefix, TargetPrefix: srcPrefix, PollInterval: 10 * time.Millisecond}
 
-	_, stop := startShipper(t, cfg)
+	sh, stop := startShipper(t, cfg)
 	for i := 0; i < 10; i++ {
 		src.put(fmt.Sprintf("%sa%d", srcPrefix, i), "1")
 	}
 	src.commit(op{srcPrefix + "t1", []byte("x")}, op{srcPrefix + "t2", []byte("y")})
-	waitFor(t, progressWait, "first batch", func() bool {
+	waitFor(t, sh, progressWait, "first batch", func() bool {
 		return equalMaps(src.snapshot(srcPrefix), replicaSnapshot(t, store))
 	})
 	if err := stop(); !errors.Is(err, context.Canceled) {
@@ -359,9 +417,9 @@ func TestShipperRestartResumesWithoutLossOrDuplication(t *testing.T) {
 	if resume < 10 {
 		t.Fatalf("persisted position %d lost the first batch", resume)
 	}
-	_, stop2 := startShipper(t, cfg)
+	sh2, stop2 := startShipper(t, cfg)
 	defer func() { _ = stop2() }()
-	waitFor(t, progressWait, "replica equals source after restart", func() bool {
+	waitFor(t, sh2, progressWait, "replica equals source after restart", func() bool {
 		return equalMaps(src.snapshot(srcPrefix), replicaSnapshot(t, store))
 	})
 	if got := rs.lastStart(); got != resume+1 {
@@ -412,7 +470,7 @@ func TestShipperReportsLagAndBound(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- sh.Run(ctx) }()
-	waitFor(t, progressWait, "caught up", func() bool {
+	waitFor(t, sh, progressWait, "caught up", func() bool {
 		st := sh.Status()
 		return st.AppliedRevision == 3 && st.RevisionLag == 0 && st.OldestUnappliedAge == 0 && st.WithinBound
 	})
@@ -423,7 +481,7 @@ func TestShipperReportsLagAndBound(t *testing.T) {
 func TestReplicaRefusesClientWrites(t *testing.T) {
 	src := newMemSource()
 	store := kvstore.NewMemoryKVStore()
-	_, stop := startShipper(t, Config{
+	sh, stop := startShipper(t, Config{
 		Source:       HubSource{Hub: src.hub, History: src, Prefix: srcPrefix},
 		Store:        store,
 		SourcePrefix: srcPrefix,
@@ -431,7 +489,7 @@ func TestReplicaRefusesClientWrites(t *testing.T) {
 	})
 	defer func() { _ = stop() }()
 	src.put(srcPrefix+"k", "v")
-	waitFor(t, progressWait, "shipped", func() bool {
+	waitFor(t, sh, progressWait, "shipped", func() bool {
 		v, _ := store.Get(context.Background(), srcPrefix+"k")
 		return string(v) == "v"
 	})
@@ -565,7 +623,7 @@ func TestShipperRetriesUnreachableSourceAndStopsOnCancel(t *testing.T) {
 	sh, stop := startShipper(t, Config{Source: fs, Store: store, SourcePrefix: srcPrefix, TargetPrefix: srcPrefix,
 		PollInterval: 5 * time.Millisecond, RetryInterval: 5 * time.Millisecond})
 	src.put(srcPrefix+"k", "v")
-	waitFor(t, progressWait, "retries and reported lag while the source is unreachable", func() bool {
+	waitFor(t, sh, progressWait, "retries and reported lag while the source is unreachable", func() bool {
 		n, _ := fs.state()
 		st := sh.Status()
 		return n >= 3 && st.LastError != "" && !st.Streaming && st.RevisionLag == 1
@@ -573,7 +631,7 @@ func TestShipperRetriesUnreachableSourceAndStopsOnCancel(t *testing.T) {
 	fs.mu.Lock()
 	fs.failing = false
 	fs.mu.Unlock()
-	waitFor(t, progressWait, "shipped once the source is back", func() bool {
+	waitFor(t, sh, progressWait, "shipped once the source is back", func() bool {
 		v, _ := store.Get(context.Background(), srcPrefix+"k")
 		return string(v) == "v"
 	})
@@ -598,12 +656,12 @@ func TestShipperReplicaWriteFailureIsReportedAndRetried(t *testing.T) {
 			src.put(srcPrefix+"b", "2")
 			sh, stop := startShipper(t, Config{Source: HubSource{Hub: src.hub, History: src, Prefix: srcPrefix}, Store: store,
 				SourcePrefix: srcPrefix, TargetPrefix: srcPrefix, PollInterval: 5 * time.Millisecond, RetryInterval: 5 * time.Millisecond})
-			waitFor(t, progressWait, "write failure reported", func() bool {
+			waitFor(t, sh, progressWait, "write failure reported", func() bool {
 				st := sh.Status()
 				return len(st.LastError) > 0 && contains(st.LastError, tc.want) && st.ResumeRevision < 2
 			})
 			store.heal()
-			waitFor(t, progressWait, "replica equals source after the store recovers", func() bool {
+			waitFor(t, sh, progressWait, "replica equals source after the store recovers", func() bool {
 				return equalMaps(src.snapshot(srcPrefix), replicaSnapshot(t, store)) && sh.Status().AppliedRevision == 2
 			})
 			if err := stop(); !errors.Is(err, context.Canceled) {
@@ -617,13 +675,13 @@ func TestShipperShipsOnlyTheSourcePrefixAndMapsKeys(t *testing.T) {
 	src := newMemSource()
 	store := kvstore.NewMemoryKVStore()
 	// The stream covers all of /db/; only /db/t1/ is shipped, under /r/.
-	_, stop := startShipper(t, Config{Source: HubSource{Hub: src.hub, History: src, Prefix: "/db/"}, Store: store,
+	sh, stop := startShipper(t, Config{Source: HubSource{Hub: src.hub, History: src, Prefix: "/db/"}, Store: store,
 		SourcePrefix: srcPrefix, TargetPrefix: "/r/", PollInterval: 5 * time.Millisecond})
 	defer func() { _ = stop() }()
 	src.put("/db/t2/x", "other tenant")
 	src.commit(op{srcPrefix + "k", []byte("v")}, op{"/db/t2/y", []byte("other")})
 	src.commit(op{srcPrefix + "k", nil}, op{srcPrefix + "j", []byte("w")})
-	waitFor(t, progressWait, "mapped key shipped", func() bool {
+	waitFor(t, sh, progressWait, "mapped key shipped", func() bool {
 		v, _ := store.Get(context.Background(), "/r/j")
 		return string(v) == "w"
 	})
