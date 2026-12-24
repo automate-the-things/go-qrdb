@@ -216,7 +216,7 @@ func TestVectorIndexBuild_HoldsWritesMadeDuringTheScan(t *testing.T) {
 				search := func(query []float32) map[uint64]float32 {
 					resp, err := searchDocs(ctx, svc, query, k)
 					require.NoError(t, err)
-					require.Len(t, resp.Results, k)
+					require.Equal(t, k, len(resp.Results), "the number of vectors found")
 					distances := make(map[uint64]float32, len(resp.Results))
 					for _, r := range resp.Results {
 						distances[r.ID] = r.Distance
