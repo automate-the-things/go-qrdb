@@ -378,6 +378,15 @@ var dataPlaneRules = []rule{
 	// caller's request, refused before anything is read. It reaches a
 	// transport inside ReadError, which would otherwise claim it as a fault.
 	as(&index.InvalidNumericBoundError{}, InvalidArgument),
+	// An index page refused for its limit or for a position that is not one
+	// of the index: the caller's request. An index that cannot be read one
+	// page at a time is a state of the index, not a missing verb: were it
+	// Unimplemented, a client would take the server for one without the call
+	// and fall back to a full scan. Each reaches a transport inside ReadError,
+	// as the bound above does.
+	as(&index.PageLimitError{}, InvalidArgument),
+	as(&index.InvalidPagePositionError{}, InvalidArgument),
+	as(&index.PageUnsupportedError{}, FailedPrecondition),
 	as(&service.ConsistencyError{}, PreconditionFailed),
 	is(watch.ErrCompacted, OutOfRange),
 	// A replay requested of a store that keeps no change history.
