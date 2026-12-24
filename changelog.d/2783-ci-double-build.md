@@ -1,0 +1,3 @@
+Changed:
+
+- **CI and the release build the release assets twice and compare them (#2783).** `reproducible-a` and `reproducible-b` each build every binary, both server tarballs per platform, the SDK package and the checksum files, the second from another checkout path, as another user, with another home, umask and time zone. `reproducible-compare` runs `make repro-compare` on the two and fails on any file that differs or holds its builder's checkout path, home, user or host. In CI the three run where the full tier runs and CI Gate fails when one fails or is cancelled; a release publishes leg a's assets only once the comparison passes.

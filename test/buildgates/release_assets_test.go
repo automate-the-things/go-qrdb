@@ -294,19 +294,44 @@ func TestTheMakefileChecksTheReleaseAssetNames(t *testing.T) {
 // pinnedUses is an action reference pinned to a full commit SHA.
 var pinnedUses = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40}$`)
 
-// TestTheReleaseWorkflowPublishesTheAssets covers the workflow half: the
-// publish job builds and checks the assets and takes the pre-release flag
-// from the script; only the image job may write packages; every action is
-// pinned by SHA.
+// TestTheReleaseWorkflowPublishesTheAssets covers the workflow half: both
+// reproducible legs build the assets and write their facts; the publish job
+// takes leg a's build, checks it and takes the pre-release flag from the
+// script; only the image job may write packages; every action is pinned by
+// SHA.
 func TestTheReleaseWorkflowPublishesTheAssets(t *testing.T) {
 	wf := parseReleaseWorkflow(t)
+	for _, leg := range []string{"reproducible-a", "reproducible-b"} {
+		job, ok := wf.Jobs[leg]
+		if !ok {
+			t.Fatalf("no %s job", leg)
+		}
+		legRuns := concatRuns(job.Steps)
+		for _, want := range []string{"make release-assets BUILD_VERSION=", "make repro-facts"} {
+			if !strings.Contains(legRuns, want) {
+				t.Errorf("%s does not run %s", leg, want)
+			}
+		}
+	}
+	if !strings.Contains(concatRuns(wf.Jobs["reproducible-compare"].Steps), "make repro-compare") {
+		t.Error("reproducible-compare does not run make repro-compare")
+	}
 	publish, ok := wf.Jobs["publish"]
 	if !ok {
 		t.Fatal("no publish job")
 	}
+	fromLegA := false
+	for _, s := range publish.Steps {
+		if strings.HasPrefix(s.Uses, "actions/download-artifact@") && s.With["name"] == "reproducible-a" {
+			fromLegA = true
+		}
+	}
+	if !fromLegA {
+		t.Error("publish does not take leg a's assets (download-artifact reproducible-a)")
+	}
 	runs := concatRuns(publish.Steps)
 	for _, want := range []string{
-		`make release-assets BUILD_VERSION="${GITHUB_REF_NAME#v}"`,
+		`make release-assets-check BUILD_VERSION="${GITHUB_REF_NAME#v}"`,
 		`./scripts/release-assets.sh prerelease "${GITHUB_REF_NAME}"`,
 		`./scripts/release-assets.sh integrity`,
 		"for f in dist/*",
