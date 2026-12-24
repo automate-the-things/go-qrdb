@@ -232,10 +232,10 @@ func (f *ReplicaForwarder) forward(ctx context.Context, fullMethod string, req a
 // refusal (*service.NotLeaderError, service.AdminCredentialNotLeaderError)
 // already names by address. It resolves that address through the SAME member records
 // forward's Locator reads, signs the identical on-behalf assertion, and
-// relays the leader's answer. ok is false whenever the write was not
-// forwarded (no forwarder, unresolvable leader, or a transport failure
-// before any request reached it), and the caller falls back to its own
-// refusal, exactly as REST's tryForwardWrite does on the same conditions.
+// relays the leader's answer. ok is false whenever the write was not sent --
+// the leader could not be resolved, or the connection to it was never ready --
+// and the caller falls back to its own refusal. Once the connection is ready
+// any error is the answer: see the end of the function.
 func (f *ReplicaForwarder) forwardAdminWrite(ctx context.Context, fullMethod string, req any, leaderAddr string) (any, error, bool) {
 	if leaderAddr == "" {
 		slog.Warn("admin forwarding: refusal names no leader", "method", fullMethod)
@@ -291,15 +291,15 @@ func (f *ReplicaForwarder) forwardAdminWrite(ctx context.Context, fullMethod str
 	if ierr == nil {
 		return reply, nil, true
 	}
-	// The served-by marker is set only once the leader's own handler ran:
-	// its absence means the request never reached it (a dial/transport
-	// failure), and the caller falls back to its own refusal, exactly as
-	// forward does above for the per-database case. Its presence means the
-	// leader answered -- with an error, here -- and that answer, not this
-	// node's stale refusal, is relayed as the final result.
+	// The connection was ready, so the leader may have applied the request
+	// whatever the error: it is relayed, and never replaced by this node's
+	// refusal, which would invite sending the request again. The served-by
+	// marker only tells which error it is. Present, the leader's own handler
+	// answered. Absent, the answer was lost, or one of the leader's
+	// interceptors outside the marker refused the caller; both carry their
+	// own code.
 	if len(header.Get(replicaforward.MetadataServedBy))+len(trailer.Get(replicaforward.MetadataServedBy)) == 0 {
-		slog.Warn("admin forwarding: could not reach leader", "leader_raft_addr", leaderAddr, "endpoint", endpoint, "error", ierr)
-		return nil, nil, false
+		slog.Warn("admin forwarding: the leader's handler did not answer", "leader_raft_addr", leaderAddr, "endpoint", endpoint, "error", ierr)
 	}
 	return nil, ierr, true
 }

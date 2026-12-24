@@ -128,7 +128,6 @@ type mcpFwdCluster struct {
 
 func newMCPFwdCluster(t *testing.T, ca *replicaforwardtest.CA, timeout time.Duration, targets ...*mcpTarget) *mcpFwdCluster {
 	t.Helper()
-	c := &mcpFwdCluster{cache: replicaforward.NewLeaderCache()}
 	refusal := &placement.NotAReplicaError{TenantID: authtest.BindingTenant, Database: "orders", ShardID: 42, NodeID: "node-a", LeaderReplicaID: 1}
 	var members replicaforwardtest.Members
 	for i, mt := range targets {
@@ -136,6 +135,14 @@ func newMCPFwdCluster(t *testing.T, ca *replicaforwardtest.CA, timeout time.Dura
 		members = append(members, cluster.Member{NodeID: uint64(i + 1), Address: mt.raftAddr,
 			APIEndpoints: map[cluster.APIProtocol]string{cluster.APIProtocolMCP: mt.endpoint()}})
 	}
+	return newMCPIngress(t, ca, timeout, members, refusal)
+}
+
+// newMCPIngress starts the node a client reaches: a real listener whose KV
+// refuses every write with refusal, and which resolves members.
+func newMCPIngress(t *testing.T, ca *replicaforwardtest.CA, timeout time.Duration, members replicaforwardtest.Members, refusal error) *mcpFwdCluster {
+	t.Helper()
+	c := &mcpFwdCluster{cache: replicaforward.NewLeaderCache()}
 	kv := newMockKVService()
 	kv.putFn = func(context.Context, string, []byte) error { return refusal }
 	caller := authtest.NewFixedAuthenticator(&auth.Identity{Subject: "alice", TenantID: authtest.BindingTenant})

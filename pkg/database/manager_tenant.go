@@ -321,7 +321,8 @@ func (m *Manager) DropForTenant(ctx context.Context, name string) error {
 	return m.drop(ctx, keyFor(db.TenantID(), name), db)
 }
 
-// UpdateProtocolForTenant updates protocol config after verifying tenant ownership.
+// UpdateProtocolForTenant is UpdateProtocol after verifying tenant ownership:
+// it sets MySQL and PostgreSQL and ignores protocol.Etcd.
 func (m *Manager) UpdateProtocolForTenant(ctx context.Context, name string, protocol ProtocolConfig) error {
 	db, err := m.GetOwned(name, tenant.FromContext(ctx))
 	if err != nil {
