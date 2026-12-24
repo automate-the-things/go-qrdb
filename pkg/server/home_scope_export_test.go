@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
@@ -89,6 +90,48 @@ func (h *HomeScope) Incarnation(t *testing.T, tenantID, db, incarnation string) 
 		t.Fatal("homeOf = nil, want the tenant's home")
 	}
 	return homeLocks{home: home}, homeSequences{home: home}
+}
+
+// MarkerRace is what another writer does to a database's marker in the home
+// between a refused first write and the marker that write puts.
+type MarkerRace struct {
+	// Won is the marker the other writer left there first.
+	Won string
+	// Err fails the write of the marker.
+	Err error
+}
+
+// IncarnationInRace is Incarnation over a home where race happens.
+func (h *HomeScope) IncarnationInRace(t *testing.T, tenantID, db, incarnation string, race MarkerRace) (service.LockServicer, service.SequenceServicer) {
+	t.Helper()
+	locks, seqs := h.Incarnation(t, tenantID, db, incarnation)
+	home := locks.(homeLocks).home
+	open := home.open
+	home.open = func(ctx context.Context) (*DatabaseServices, func(), error) {
+		svcs, release, err := open(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		raced := *svcs
+		raced.KV = racedMarkerKV{KVServicer: svcs.KV, race: race}
+		return &raced, release, nil
+	}
+	return locks, seqs
+}
+
+type racedMarkerKV struct {
+	service.KVServicer
+	race MarkerRace
+}
+
+func (k racedMarkerKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if k.race.Err != nil {
+		return false, k.race.Err
+	}
+	if _, err := k.KVServicer.PutIfAbsent(ctx, key, []byte(k.race.Won)); err != nil {
+		return false, err
+	}
+	return k.KVServicer.PutIfAbsent(ctx, key, value)
 }
 
 // CommitAndRestoreSQLite commits a SQLite file of tenantID twice under its
@@ -234,6 +277,44 @@ func (h *HomeScope) resolver() *storeResolver {
 		resolver.barrier = h.reg.raftBackend
 	}
 	return resolver
+}
+
+// NewHomeScopeJoiningRaft is NewHomeScopeRaft on a node whose replica of the
+// home group joins it late: it is started and has no snapshot yet.
+func NewHomeScopeJoiningRaft(t *testing.T, barriers *seal.BarrierRegistry, tenantID string) *RaftBackendFactory {
+	t.Helper()
+	host, _ := newSharedTestHost(t)
+	store := newPlacementStore(t)
+	if err := store.Put(t.Context(), &placement.Placement{
+		TenantID: tenantID, Database: database.TenantHomeName, ShardID: 2511, RF: 1, LeaderReplicaID: sharedHostReplicaID,
+		Replicas: []placement.Replica{{
+			ReplicaID: sharedHostReplicaID, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr,
+			State: placement.ReplicaStateObserver,
+		}},
+	}); err != nil {
+		t.Fatalf("placement Put: %v", err)
+	}
+	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, barriers, newFakeRaftInfoSource(),
+		volTestLogger(), WithPlacementInfoSource(store, sharedHostRaftAddr, barriers.LocalTenantDataRoot))
+	t.Cleanup(func() { _ = f.CloseAll() })
+	return f
+}
+
+// ErrHomeJoining is why a joining replica's home is refused.
+var ErrHomeJoining = errHomeJoining
+
+// A home is refused while its replica joins the group, and served once the
+// replica has caught up.
+func TestOpenRaftHome_ServedOnceJoined(t *testing.T) {
+	home := &stubBarrierFence{kv: newMockKVService(), joining: true}
+	var unavailable *tenant.TenantHomeUnavailableError
+	if svcs, err := openRaftHome(t.Context(), home, "acme"); svcs != nil || !errors.As(err, &unavailable) || !errors.Is(err, errHomeJoining) {
+		t.Fatalf("joining: (%v, %v), want the home refused", svcs, err)
+	}
+	home.joining = false
+	if svcs, err := openRaftHome(t.Context(), home, "acme"); err != nil || svcs.KV != home.kv {
+		t.Fatalf("joined: (%v, %v), want the home", svcs, err)
+	}
 }
 
 // A not-leader refusal for a home's lease names the leader and carries the

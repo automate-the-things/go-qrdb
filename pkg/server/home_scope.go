@@ -157,13 +157,32 @@ func (r *restServiceRegistry) homeOf(tenantID, db string, info *tenant.TenantInf
 		return h
 	}
 	h.open = func(ctx context.Context) (*DatabaseServices, func(), error) {
-		svcs, err := r.raftBackend.Services(ctx, tenantID, database.TenantHomeName)
-		if errors.Is(err, ErrRaftDatabaseUnknown) {
-			err = &tenant.TenantHomeUnavailableError{TenantID: tenantID, Err: err}
-		}
+		svcs, err := openRaftHome(ctx, r.raftBackend, tenantID)
 		return svcs, func() {}, err
 	}
 	return h
+}
+
+// errHomeJoining is why a home whose replica on this node is joining its
+// group is unavailable.
+var errHomeJoining = errors.New("server: the tenant's home replica on this node is still catching up")
+
+// openRaftHome returns the engines of tenantID's home group. A replica that
+// joins the group serves nothing until its first snapshot is applied: its
+// store is still empty, so a held lock would read as free. It is refused, and
+// so is a node that knows no home group for the tenant.
+func openRaftHome(ctx context.Context, homes homeFenceSource, tenantID string) (*DatabaseServices, error) {
+	svcs, err := homes.Services(ctx, tenantID, database.TenantHomeName)
+	if errors.Is(err, ErrRaftDatabaseUnknown) {
+		return nil, &tenant.TenantHomeUnavailableError{TenantID: tenantID, Err: err}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if homes.IsShardJoining(svcs.ShardID) {
+		return nil, &tenant.TenantHomeUnavailableError{TenantID: tenantID, Err: errHomeJoining}
+	}
+	return svcs, nil
 }
 
 // homeDataProbe is the isolation-change probe: service.TenantDataProbe over
@@ -216,8 +235,11 @@ func (p homeDataProbe) TenantHasData(ctx context.Context, tenantID string) (bool
 // do runs op over the database's namespaced view of the home. A write refused
 // because the home holds no fence marker for the database -- one created
 // before its locks and sequences lived here -- writes the marker of the
-// database's incarnation and runs op once more. A drop leaves its tombstone
-// even where no marker was, so a dropped database is never marked live again.
+// database's incarnation and runs op once more. That second run is decided by
+// the marker the home then holds, whoever wrote it: another first write of
+// this incarnation admits it, and a tombstone or a successor's marker refuses
+// it. A drop leaves its tombstone even where no marker was, so a dropped
+// database is never marked live again.
 func (h *databaseHome) do(ctx context.Context, op func(*DatabaseServices) error) error {
 	base, release, err := h.open(ctx)
 	if err != nil {
@@ -238,8 +260,7 @@ func (h *databaseHome) do(ctx context.Context, op func(*DatabaseServices) error)
 	if incarnation == "" || !errors.As(err, &dropping) {
 		return err
 	}
-	marked, merr := base.KV.PutIfAbsent(ctx, service.DropFenceKey(h.tenantID, h.db), []byte(incarnation))
-	if merr != nil || !marked {
+	if _, merr := base.KV.PutIfAbsent(ctx, service.DropFenceKey(h.tenantID, h.db), []byte(incarnation)); merr != nil {
 		return errors.Join(err, merr)
 	}
 	return op(view)
