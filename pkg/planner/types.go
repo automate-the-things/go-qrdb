@@ -129,7 +129,8 @@ type Plan struct {
 	// IsUnique reports whether the chosen index enforces uniqueness.
 	IsUnique bool
 
-	// ExactValue is the lookup key for PlanIndexLookup.
+	// ExactValue is the lookup key for PlanIndexLookup. It is unused when
+	// ExactValues is set.
 	ExactValue interface{}
 
 	// RangeStart is the lower bound for PlanIndexScan and
@@ -158,7 +159,9 @@ type Plan struct {
 	// index plans. Empty for single-field plans.
 	IndexFields []string
 
-	// ExactValues holds per-field lookup values for PlanCompoundIndexLookup.
+	// ExactValues holds per-field lookup values for the compound index plans.
+	// On a PlanIndexLookup made from OpIn it holds the membership set, never
+	// nil: an entity matches when its field equals any of them.
 	ExactValues []interface{}
 
 	// SubPlans holds the individual index plans for PlanIndexIntersection.

@@ -390,7 +390,7 @@ R = "o/m"
 fx = {
     f"/repos/{R}/actions/workflows/ci.yml/runs?event=merge_group&status=failure&created=%3E%3D2026-12-09T04:00:00Z&per_page=100":
         {"workflow_runs": [{"id": 10, "head_sha": "g1", "created_at": "2026-12-10T01:00:00Z"}]},
-    f"/repos/{R}/actions/runs/10/jobs?per_page=100": {"jobs": [{"id": 100, "name": "Devcontainer image [build, test]", "conclusion": "failure"}]},
+    f"/repos/{R}/actions/runs/10/jobs?per_page=30&page=1": {"total_count": 1, "jobs": [{"id": 100, "name": "Devcontainer image [build, test]", "conclusion": "failure"}]},
     f"/repos/{R}/actions/jobs/100/logs": log,
     f"/repos/{R}/compare/main...g1": {"commits": [{"commit": {"message": "feat: a (#5)\n\nbody"}}, {"commit": {"message": "fix: b (#6)"}}]},
     f"/repos/{R}/pulls/5": {"head": {"sha": "h5"}},
@@ -399,8 +399,8 @@ fx = {
         {"workflow_runs": [{"id": 50, "created_at": "2026-12-10T00:10:00Z"}]},
     f"/repos/{R}/actions/workflows/ci.yml/runs?event=pull_request&head_sha=h6&status=success&per_page=20":
         {"workflow_runs": [{"id": 60, "created_at": "2026-12-10T00:20:00Z"}]},
-    f"/repos/{R}/actions/runs/50/jobs?per_page=100": {"jobs": [{"id": 500, "name": "Devcontainer image [build, test]"}]},
-    f"/repos/{R}/actions/runs/60/jobs?per_page=100": {"jobs": [{"id": 600, "name": "Devcontainer image [build, test]"}]},
+    f"/repos/{R}/actions/runs/50/jobs?per_page=30&page=1": {"total_count": 1, "jobs": [{"id": 500, "name": "Devcontainer image [build, test]"}]},
+    f"/repos/{R}/actions/runs/60/jobs?per_page=30&page=1": {"total_count": 1, "jobs": [{"id": 600, "name": "Devcontainer image [build, test]"}]},
     f"/repos/{R}/check-runs/500/annotations?per_page=100": [{"title": "ci-scope", "message": "scoped tests=1/9 tags=- pkgs=./api"}],
     f"/repos/{R}/check-runs/600/annotations?per_page=100": [{"title": "ci-scope", "message": "scoped tests=1/9 tags=- pkgs=./store"}],
 }
@@ -413,6 +413,31 @@ check(ca.audit(ca.Api("x", "", fx2), R, MOD, "2026-12-09T04:00:00Z") == [], "A14
 fx3 = dict(fx)
 fx3[f"/repos/{R}/check-runs/600/annotations?per_page=100"] = []
 check(ca.audit(ca.Api("x", "", fx3), R, MOD, "2026-12-09T04:00:00Z") == [], "A14 a PR run before v1.86.0 (no annotation) tested everything")
+# A run of 31 jobs, of 2 pages: the failing job is on page 2.
+fx5 = dict(fx)
+J10 = f"/repos/{R}/actions/runs/10/jobs?per_page=30&page="
+fx5[J10 + "1"] = {"total_count": 31, "jobs": [{"id": 1000 + i, "name": f"Lint [{i}]", "conclusion": "success"} for i in range(30)]}
+fx5[J10 + "2"] = {"total_count": 31, "jobs": fx[J10 + "1"]["jobs"]}
+found = ca.audit(ca.Api("x", "", fx5), R, MOD, "2026-12-09T04:00:00Z")
+check(sorted(ip for _, ip, _ in found) == [MOD + "/gen", MOD + "/util"], f"A14 a failing job on page 2 of a run's jobs is read: {found}")
+
+
+def audit_error(fixtures):
+    try:
+        ca.audit(ca.Api("x", "", fixtures), R, MOD, "2026-12-09T04:00:00Z")
+    except Exception as e:
+        return str(e)
+    return ""
+
+
+fx6 = dict(fx5)
+fx6[J10 + "2"] = {"total_count": 32, "jobs": fx5[J10 + "2"]["jobs"]}
+err = audit_error(fx6)
+check("page 2 ends at 31 of 32 jobs" in err, f"A14 a page short of total_count is an error: {err}")
+fx7 = dict(fx5)
+del fx7[J10 + "2"]
+err = audit_error(fx7)
+check("no fixture for " + J10 + "2" in err, f"A14 a page that cannot be read is an error: {err}")
 d = tempfile.mkdtemp()
 try:
     fxp = os.path.join(d, "fx.json")
