@@ -1047,8 +1047,10 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 	// value-ordered index is read in the encoding its entries were written
 	// in, not lost until it is created again (go-qrdb#2601). An index
 	// without a record that this instance kept from before a Close is bound
-	// to the database just opened.
-	err = s.rebindIndexes()
+	// to the database just opened, unless the log replays from its start
+	// (nothing applied, as after a snapshot recovery that failed once
+	// storage was cleared): then the replay creates it again.
+	err = s.rebindIndexes(lastApplied == 0)
 	if err == nil {
 		err = s.restoreIndexes()
 	}
@@ -4831,14 +4833,17 @@ func (s *PebbleStateMachine) restoreIndexes() error {
 // Open runs it before restoreIndexes, which replaces the indexes the catalog
 // records and keeps the others as bound here. An index with no recorded
 // configuration cannot be bound again; it is closed and forgotten until it is
-// created again. The CALLER MUST HOLD s.mu for writing.
-func (s *PebbleStateMachine) rebindIndexes() error {
+// created again. So is every index when the log replays from its start
+// (replay): one kept would constrain the entries from before its create,
+// refusing a put that was accepted when it was first applied. The CALLER
+// MUST HOLD s.mu for writing.
+func (s *PebbleStateMachine) rebindIndexes(replay bool) error {
 	for name, old := range s.indexes {
 		if _, ok := old.(*pebbleindex.Index); !ok {
 			continue
 		}
 		cfg, defined := s.indexConfigs[name]
-		if !defined {
+		if replay || !defined {
 			_ = old.Close()
 			s.forgetIndex(name)
 			continue
