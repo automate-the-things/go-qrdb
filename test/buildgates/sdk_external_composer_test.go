@@ -132,6 +132,7 @@ func runGo(t *testing.T, dir string, args ...string) string {
 
 // TestSDK_ExternalComposerReachesEverySeam is the gate.
 func TestSDK_ExternalComposerReachesEverySeam(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	src := filepath.Join(root, filepath.FromSlash(composerSource))
 	violations, files := composerImportViolations(t, src)
