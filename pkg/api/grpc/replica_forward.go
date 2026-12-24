@@ -309,10 +309,20 @@ func (f *ReplicaForwarder) conn(ctx context.Context, endpoint string) (*grpc.Cli
 		var err error
 		cc, err = grpc.NewClient(endpoint,
 			grpc.WithTransportCredentials(credentials.NewTLS(f.clientTLS)),
-			grpc.WithConnectParams(grpc.ConnectParams{Backoff: backoff.Config{
-				BaseDelay: replicaforward.ReconnectBaseDelay, Multiplier: replicaforward.ReconnectMultiplier,
-				Jitter: replicaforward.ReconnectJitter, MaxDelay: replicaforward.ReconnectMaxDelay,
-			}}),
+			grpc.WithConnectParams(grpc.ConnectParams{
+				Backoff: backoff.Config{
+					BaseDelay: replicaforward.ReconnectBaseDelay, Multiplier: replicaforward.ReconnectMultiplier,
+					Jitter: replicaforward.ReconnectJitter, MaxDelay: replicaforward.ReconnectMaxDelay,
+				},
+				// Left at zero, gRPC bounds each attempt by the backoff
+				// alone: it closes a handshake slower than the first
+				// delay, and one that completes just as the bound passes
+				// is closed after it was reported ready, under the
+				// request. With the connection budget as the bound, the
+				// forward that started the attempt has stopped waiting
+				// for it before gRPC would close it.
+				MinConnectTimeout: f.cfg.ConnectTimeout(),
+			}),
 			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(service.MaxReplyBytes), grpc.MaxCallSendMsgSize(DefaultMaxMessageBytes)),
 		)
 		if err != nil {

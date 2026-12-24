@@ -238,7 +238,9 @@ would react inside a rebalance MOVE's own steps and fail the MOVE.
    schedule (`replicaforward.Reconnect`, a gRPC channel's backoff) until one
    passes, the connection budget (`Config.ConnectTimeout`, half the forward's)
    passes, or the caller's context ends. Only then is the target unreachable.
-   gRPC waits on its channel through transient failure to ready; REST, MCP
+   gRPC waits on its channel through transient failure to ready, and each
+   attempt may take the whole connection budget (`MinConnectTimeout`), so a
+   slow handshake is waited out rather than closed; REST, MCP
    and QUIC make the unsent attempt again. A dead target therefore costs the
    connection budget before the next replica is tried, which still leaves the
    other half for the retry; the leader cache means only the first forward
@@ -312,7 +314,8 @@ every raft node publishes its member record under a lease.
   unreachable to the next replica, no retry after a send, the target's error
   relayed, every replica refusing, no caller, streams refused, and a replica
   whose first two handshakes are refused (`replicaforwardtest.RefuseHandshakes`)
-  reconnected to and its answer relayed. QUIC also: a dead target's cached
+  reconnected to and its answer relayed. gRPC also: a handshake slower than
+  the first reconnect delay is waited out, not cut off. QUIC also: a dead target's cached
   connection closes within a keep-alive.
 
 **Cache (unit, `pkg/replicaforward`):** a hit skips the member lookup; a
