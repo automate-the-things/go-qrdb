@@ -105,7 +105,8 @@ func (n *homeNode) registry() *restServiceRegistry {
 }
 
 // fillDatabase writes one record of each engine a database is served from:
-// a key, a batch, a table, a metric and a collection.
+// a key, a table, a collection and, where time series are compiled in, a
+// metric.
 func (n *homeNode) fillDatabase(t *testing.T, db string) {
 	t.Helper()
 	ctx := context.Background()
@@ -128,12 +129,14 @@ func (n *homeNode) fillDatabase(t *testing.T, db string) {
 	}); err != nil {
 		t.Fatalf("CreateTable(%q): %v", db, err)
 	}
-	ts, err := reg.TimeSeriesService(homeTenant, db)
-	if err != nil {
-		t.Fatalf("TimeSeriesService(%q): %v", db, err)
-	}
-	if err := ts.Write(ctx, "cpuload", 1, time.Now(), nil); err != nil {
-		t.Fatalf("Write(%q): %v", db, err)
+	if timeSeriesCompiled {
+		ts, err := reg.TimeSeriesService(homeTenant, db)
+		if err != nil {
+			t.Fatalf("TimeSeriesService(%q): %v", db, err)
+		}
+		if err := ts.Write(ctx, "cpuload", 1, time.Now(), nil); err != nil {
+			t.Fatalf("Write(%q): %v", db, err)
+		}
 	}
 	n.fill(t, db)
 }
@@ -166,7 +169,11 @@ func TestDatabases_LiveInTenantHome_StandaloneAndRaft(t *testing.T) {
 		for _, db := range []string{tenant.DefaultDatabase, "orders"} {
 			n.fillDatabase(t, db)
 			ns := tenant.ComposeNamespace(homeTenant, db)
-			for _, part := range []string{ns + "appkey", "inventory", "cpuload", "events"} {
+			parts := []string{ns + "appkey", "inventory", "events"}
+			if timeSeriesCompiled {
+				parts = append(parts, "cpuload")
+			}
+			for _, part := range parts {
 				if !slices.ContainsFunc(n.homeKeys(t, part), func(key string) bool { return strings.Contains(key, ns) }) {
 					t.Errorf("the home holds no %q key of %q", part, ns)
 				}
