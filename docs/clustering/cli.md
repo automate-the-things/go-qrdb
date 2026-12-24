@@ -291,7 +291,7 @@ Analyze shard distribution across nodes and generate a move plan.
 |---|---|---|---|
 | `--dry-run` | bool | false | generate the plan without executing it |
 | `--max-moves` | int | 0 | maximum shard moves in the plan; `0` = no limit |
-| `--target-balance` | float | 0 | target balance percentage 0–100; `0` = perfectly balanced |
+| `--target-balance` | float | 0 | how far a node may be from the mean load, in percent (0–100); `0` = as balanced as possible |
 
 ```bash
 qrdb rebalance plan --dry-run --max-moves 10 --output json > plan.json
@@ -314,6 +314,9 @@ physically moves shards.
 The result reports moves completed, moves failed, duration and the final
 imbalance, then one `Failed:` line per failed move naming the shard, the
 source and destination, the phase that failed and the cause.
+
+A shared shard's new replica has to be started on the target node while the
+move runs; see [user.md](user.md#what-a-move-does).
 
 ## Cluster formation
 
