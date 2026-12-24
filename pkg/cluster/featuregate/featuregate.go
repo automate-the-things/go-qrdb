@@ -149,10 +149,9 @@ const RangeDelete feature.Feature = "range-delete"
 // PrefixMove is protocol.OpMVCCMovePrefix: the move of every live key under a
 // source prefix to the same suffix under a destination prefix, with a few
 // extra puts and single-key deletes, as one entry at one revision -- the
-// sqlite-vfs staged-commit publish (Q2 A of docs/decisions/sqlite-vfs-build.md,
-// Tenant Agent ruling 1115). It is proposed only once every replica of the
-// group can apply it; its apply carries no build tag, so every binary that
-// carries it advertises it.
+// sqlite-vfs staged-commit publish (docs/decisions/sqlite-vfs-build.md). It is
+// proposed only once every replica of the group can apply it; its apply
+// carries no build tag, so every binary that carries it advertises it.
 const PrefixMove feature.Feature = "prefix-move"
 
 // TransactionReads is a read (protocol.OpMVCCRange) in a transaction branch,
@@ -451,7 +450,7 @@ func SupportedNames() []string {
 
 // ActiveNames returns the names of the features this binary implements that
 // enabled reports on, in Supported order: the capability report's
-// activeFeatures (docs/rolling-upgrades/engineering.md, Q5). enabled is the
+// activeFeatures (docs/rolling-upgrades/engineering.md). enabled is the
 // host's FeatureEnabled; a nil enabled is a host that gates nothing, a
 // standalone node, which uses every feature of its build at once and
 // commits all of them to its ledger before its shards start, so every

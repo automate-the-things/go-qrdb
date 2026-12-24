@@ -24,7 +24,7 @@ import quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 // at all — every message is an in-process handoff — so those defaults size a
 // budget for a link that does not exist. Correcting them here is a correction
 // of the DEFAULT SELECTION for a case go-quicraft's defaults were not written
-// for, not a fleet-wide retune (go-qrdb#250, owner ruling 2026-09-03).
+// for, not a fleet-wide retune (go-qrdb#250).
 const (
 	// TransportlessRTTMillisecond is the value applied to a transport-less
 	// host's RTTMillisecond. It is ABOVE go-quicraft's documented LAN range

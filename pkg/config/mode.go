@@ -139,13 +139,13 @@ func (c *Config) EffectiveCapabilities() capabilities.Capabilities {
 		Batch: true,
 		Index: true,
 
-		// Transactions / compare-and-swap are served in EVERY mode (owner
-		// ruling 2026-08-23, go-qrdb#62): consensus is what makes a
-		// compare-and-swap linearizable across REPLICAS, and a standalone
-		// node is engine-direct and single-process with none. Reporting
-		// false here while both the SDK's in-process transport and the
-		// daemon's gated registry serve it would make the capability report
-		// the lie instead of the gate.
+		// Transactions / compare-and-swap are served in EVERY mode
+		// (go-qrdb#62): consensus is what makes a compare-and-swap
+		// linearizable across REPLICAS, and a standalone node is
+		// engine-direct and single-process with none. Reporting false here
+		// while both the SDK's in-process transport and the daemon's gated
+		// registry serve it would make the capability report the lie
+		// instead of the gate.
 		//
 		// Every local backend composes the MVCC engine (lifecycle.NewLocalEngine).
 		Transaction: true,

@@ -114,13 +114,12 @@ func (e *UnknownRoleError) Error() string {
 // material but no role file, so the node cannot know whether it owes the
 // cluster an enrollment listener.
 //
-// It REFUSES TO BOOT rather than continuing without a listener (go-qrdb#264,
-// owner ruling 2026-09-03). The alternative was a warning on every boot, and
-// the warning is the wrong severity for what this state is: a first node in it
-// is silently unjoinable for as long as it runs, and the only thing that ever
-// reports the fault is a peer's join failing on another machine, weeks later.
-// Refusing moves the report to the node that has the defect, at the moment it
-// has it.
+// It REFUSES TO BOOT rather than continuing without a listener (go-qrdb#264).
+// The alternative was a warning on every boot, and the warning is the wrong
+// severity for what this state is: a first node in it is silently unjoinable
+// for as long as it runs, and the only thing that ever reports the fault is a
+// peer's join failing on another machine, weeks later. Refusing moves the
+// report to the node that has the defect, at the moment it has it.
 //
 // The refusal covers every data directory with material and no role, not just
 // a first node's, BECAUSE THE TWO ARE NOT DISTINGUISHABLE -- that

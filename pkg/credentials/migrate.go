@@ -246,8 +246,7 @@ func (s *CredentialService) publishStore(ctx context.Context, st, from Store) er
 }
 
 // MigrateLegacy moves this node's records from the legacy store's old
-// credentials/ layout to the bound store, per credential name, under
-// ruling 279 option A:
+// credentials/ layout to the bound store, per credential name:
 //
 //   - the first node to migrate a name wins: its copy becomes the
 //     replicated record;

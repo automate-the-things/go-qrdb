@@ -206,8 +206,8 @@ func buildJoinHTTPClient(opts *JoinHTTPClientOptions) (*http.Client, error) {
 	}
 	// The joiner offers the enrolment wire versions only (Protocols): a
 	// member that speaks none of them refuses the handshake, and no
-	// h2/http/1.1 fallback is offered (ruling 1354). A transport with its
-	// own TLSClientConfig adds no h2 of its own.
+	// h2/http/1.1 fallback is offered. A transport with its own
+	// TLSClientConfig adds no h2 of its own.
 	tlsConfig.NextProtos = joinNextProtos()
 	// Offering is not enough: a member with ALPN disabled completes the
 	// handshake with no protocol selected, and its legacy route could
