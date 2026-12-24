@@ -1874,6 +1874,7 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 //   - index.IndexQueryRequest: returns []uint64 entity IDs matching the value
 //   - index.IndexScanRequest: returns map[string][]uint64 for the range
 //   - index.IndexListRequest: returns []string of index names
+//   - index.IndexDefinitionRequest: returns index.IndexDefinition of the named index
 //   - timeseries.TSQueryRequest: returns time-series query results
 //   - timeseries.TSAggregateRequest: returns aggregation results
 //   - timeseries.TSRichQueryRequest: returns rich query results
@@ -2029,6 +2030,12 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 			return nil, &index.NotFoundError{Name: q.IndexName}
 		}
 		return admittedIndex(idx, adm, nil).Scan(q.Start, q.End)
+
+	case index.IndexDefinitionRequest:
+		if _, ok := s.indexes[q.IndexName]; !ok {
+			return nil, &index.NotFoundError{Name: q.IndexName}
+		}
+		return index.IndexDefinition{Owner: s.indexOwners[q.IndexName], ValueType: s.indexValueTypes[q.IndexName]}, nil
 
 	case index.IndexListRequest:
 		names := make([]string, 0, len(s.indexes))
