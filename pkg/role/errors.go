@@ -65,10 +65,9 @@ func (e *TenantAgentScopeError) Error() string {
 
 // TenantAgentBuiltInRoleError is returned when a caller that holds the
 // tenant-agent role and not the Admin role assigns or removes a built-in role
-// (ruling 1876, item 436, row #1877): the tenant-agent assigns and unassigns
-// custom roles only, under the grant rule, on any account, itself included.
-// Op is "assigned" or "unassigned". It is a permission denial on every
-// transport.
+// (row #1877): the tenant-agent assigns and unassigns custom roles only,
+// under the grant rule, on any account, itself included. Op is "assigned" or
+// "unassigned". It is a permission denial on every transport.
 type TenantAgentBuiltInRoleError struct {
 	RoleID   string
 	TenantID string

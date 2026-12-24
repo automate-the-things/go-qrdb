@@ -246,12 +246,12 @@ func presentValue(v []byte) []byte {
 
 // BuiltInRoleSeeder creates or reconciles a tenant's built-in role set
 // (role.BuiltInRoles) on behalf of the in-process host that composed this
-// node (owner ruling 1957). The capability is handed out only at
-// composition time, through Node.BuiltInRoleSeeder: it is reachable from
-// no network transport, and the caller chooses only WHICH tenant to
-// converge, never what to converge it to, so it asks no permission of the
-// caller. Remote ReconcileBuiltInRoles keeps its roles:create and
-// SO-exclusive checks unchanged.
+// node. The capability is handed out only at composition time, through
+// Node.BuiltInRoleSeeder: it is reachable from no network transport, and
+// the caller chooses only WHICH tenant to converge, never what to
+// converge it to, so it asks no permission of the caller. Remote
+// ReconcileBuiltInRoles keeps its roles:create and SO-exclusive checks
+// unchanged.
 //
 // A prefix tenant's roles are written through the same namespaced,
 // identity-indexed store the first-boot seeder (roleSeederAdapter) uses, so
@@ -442,9 +442,9 @@ func (s *BuiltInRoleSeeder) reconcileHome(ctx context.Context, tenantID string, 
 }
 
 // BuiltInRoleSeeder returns the seeder an in-process host uses to create or
-// reconcile a tenant's built-in roles without holding role permissions
-// (owner ruling 1957). It is never nil: on a node not yet composed, the
-// seeder refuses every call with *HostRoleSeederError.
+// reconcile a tenant's built-in roles without holding role permissions. It
+// is never nil: on a node not yet composed, the seeder refuses every call
+// with *HostRoleSeederError.
 func (n *Node) BuiltInRoleSeeder() *BuiltInRoleSeeder {
 	if n == nil || n.hostRoleSeeder == nil {
 		return &BuiltInRoleSeeder{}

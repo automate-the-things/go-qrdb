@@ -240,13 +240,13 @@ const (
 	// OpMVCCMovePrefix moves every live key under a source prefix to the same
 	// suffix under a destination prefix and applies a few extra puts and
 	// single-key deletes, all at ONE revision: the sqlite-vfs staged-commit
-	// publish (Q2 A of docs/decisions/sqlite-vfs-build.md, ruling 1115). The
-	// source keys are resolved at apply, as OpDeleteRange's are, and the
-	// whole move writes nothing when their live count differs from the
-	// expected count. The compares are the publisher's read set, evaluated
-	// at apply before the source is read: the first that does not hold
-	// answers a guard refusal (EncodeGuardRefusal) naming its key and the
-	// move writes nothing. Payload: [srcLen:2 LE][src][dstLen:2 LE][dst]
+	// publish (docs/decisions/sqlite-vfs-build.md). The source keys are
+	// resolved at apply, as OpDeleteRange's are, and the whole move writes
+	// nothing when their live count differs from the expected count. The
+	// compares are the publisher's read set, evaluated at apply before the
+	// source is read: the first that does not hold answers a guard refusal
+	// (EncodeGuardRefusal) naming its key and the move writes nothing.
+	// Payload: [srcLen:2 LE][src][dstLen:2 LE][dst]
 	// [expected:8 LE][opCount:4 LE]([opLen:4 LE][op])*
 	// [cmpCount:4 LE]([cmpLen:4 LE][cmp])*, the ops encoded with EncodeOp as
 	// for OpBatch and the compares with EncodeCompare as for OpTransaction.

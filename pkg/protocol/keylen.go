@@ -20,8 +20,8 @@ import (
 )
 
 // MaxClientKeyLength is the global maximum length, in bytes, of any key a
-// client may name on the KV data plane (owner ruling, go-qrdb#592). It is
-// checked in TWO places that must agree:
+// client may name on the KV data plane (go-qrdb#592). It is checked in
+// TWO places that must agree:
 //
 //   - Here, in every encoder that frames a key in a wider-than-necessary
 //     field: EncodeOp and EncodeCompare frame a key in a four-byte length

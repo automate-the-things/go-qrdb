@@ -39,10 +39,10 @@ import (
 //     lifecycle.Infra.NoClusterCAKey): this node has no cluster CA key,
 //     but the operator's own peer CA -- caCertPEM, the same anchor
 //     node-to-node Raft trust uses -- is the cluster CA for IsClusterCA
-//     and on-behalf verification too (owner ruling, go-qrdb#591). It is
-//     wrapped in clienttrust.NewStaticClusterCA: static, not re-resolved,
-//     because an operator-supplied file has no rotation-behind-a-provider
-//     concept to reflect.
+//     and on-behalf verification too (go-qrdb#591). It is wrapped in
+//     clienttrust.NewStaticClusterCA: static, not re-resolved, because an
+//     operator-supplied file has no rotation-behind-a-provider concept to
+//     reflect.
 func TrustPoolClusterCA(clusterCAProv cakey.Provider, explicitTLS bool, caCertPEM []byte) (clienttrust.ClusterCA, error) {
 	if clusterCAProv != nil {
 		providerCA, err := ceremony.NewProviderCA(clusterCAProv)

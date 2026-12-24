@@ -645,8 +645,8 @@ type Node struct {
 	// localHomes opens the standalone homes; set by AttachLocalTenantHomes.
 	localHomes *LocalTenantHomes
 
-	// hostRoleSeeder is the in-process host's built-in role seeder (ruling
-	// 1957), set when the tenant service is composed; see BuiltInRoleSeeder.
+	// hostRoleSeeder is the in-process host's built-in role seeder, set when
+	// the tenant service is composed; see BuiltInRoleSeeder.
 	hostRoleSeeder *BuiltInRoleSeeder
 
 	// Core data-plane services.
@@ -1140,11 +1140,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// GUARDED: n.Transaction is already built above, unconditionally, so
 	// authStore gets kvstore.MultiGuardedBatchKVStore capability at no extra
 	// cost — the same shared implementation (ExecuteGuardedBatch) cmd/qrdbd's
-	// role/user stores use (go-qrdb#555 owner ruling: every composer that
-	// builds these stores gets the guarded adapter). The plain n.User/n.Role
-	// built directly over it just below stay sequential; where a
-	// StoreResolver is wired further down, the routed services that replace
-	// them (role/user.NewRoutingService over authStore) are what use it,
+	// role/user stores use (go-qrdb#555: every composer that builds these
+	// stores gets the guarded adapter). The plain n.User/n.Role built
+	// directly over it just below stay sequential; where a StoreResolver is
+	// wired further down, the routed services that replace them
+	// (role/user.NewRoutingService over authStore) are what use it,
 	// committing a
 	// system-tenant create atomically once kvstore.ProbeGuardedBatch confirms
 	// the state machine can evaluate the batch.
@@ -1683,9 +1683,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// database it records is opened here, on every node, so a database
 	// created through another node, or before a restart, is served.
 	// A database whose backend is not raft is held by the node that creates
-	// it, and only that node opens it (OD-2): the catalog records this
-	// node's identity on what it creates, and OpenAll below skips what other
-	// nodes hold. A standalone node is the only node, and records none.
+	// it, and only that node opens it: the catalog records this node's
+	// identity on what it creates, and OpenAll below skips what other nodes
+	// hold. A standalone node is the only node, and records none.
 	if id := nodeIdentity(infra.Host); id != LocalNodeID {
 		dbManager.SetLocalNode(id)
 	}
@@ -2398,8 +2398,8 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		// tenant's own `roles list` can never see. See tenant.RoleSeeder's
 		// doc comment.
 		tenantOpts = append(tenantOpts, tenant.WithRoleSeeder(roleSeederAdapter{shared: authStore}))
-		// The in-process host's seeder (ruling 1957) writes through the
-		// same shared store, so its reconciles match first-boot seeding.
+		// The in-process host's seeder writes through the same shared
+		// store, so its reconciles match first-boot seeding.
 		n.hostRoleSeeder = &BuiltInRoleSeeder{shared: authStore, audit: infra.AuditLogger}
 		// Every node serving an isolated tenant initializes its own key from
 		// the owner's signed epoch-1 init statement (startBarrierInitWatcher,
