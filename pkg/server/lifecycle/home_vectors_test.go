@@ -229,7 +229,7 @@ func (n *vectorNode) vectors(t *testing.T, tenantID, db string) service.VectorSe
 // vector, the marker in its metadata.
 func (n *vectorNode) fill(t *testing.T, tenantID, db string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := tenant.WithTenantID(context.Background(), tenantID)
 	svc := n.vectors(t, tenantID, db)
 	if _, err := svc.CreateNamespace(ctx, &service.CreateNamespaceRequest{
 		Namespace: "docs", Dimension: 2, DistanceMetric: "L2", IndexType: "HNSW",
@@ -246,7 +246,7 @@ func (n *vectorNode) fill(t *testing.T, tenantID, db string) {
 // read reads the vector fill stored.
 func (n *vectorNode) read(t *testing.T, tenantID, db string) error {
 	t.Helper()
-	got, err := n.vectors(t, tenantID, db).GetVector(context.Background(), &service.GetVectorRequest{
+	got, err := n.vectors(t, tenantID, db).GetVector(tenant.WithTenantID(context.Background(), tenantID), &service.GetVectorRequest{
 		Namespace: "docs", ID: 7, IncludeVector: true, IncludeMetadata: true,
 	})
 	if err == nil && (len(got.Vector) != 2 || got.Metadata["note"] != vecMarker) {
@@ -283,7 +283,7 @@ func onBothVectorNodes(t *testing.T, fn func(t *testing.T, n *vectorNode)) {
 // drop takes the dropped database's vectors from the home and no other's.
 func TestVectors_LiveInTenantHome_StandaloneAndRaft(t *testing.T) {
 	onBothVectorNodes(t, func(t *testing.T, n *vectorNode) {
-		ctx := context.Background()
+		ctx := tenant.WithTenantID(context.Background(), vecTenant)
 		n.fill(t, vecTenant, "orders")
 		n.fill(t, vecTenant, tenant.DefaultDatabase)
 		if err := n.read(t, vecTenant, "orders"); err != nil {
@@ -329,7 +329,7 @@ func TestVectors_LiveInTenantHome_StandaloneAndRaft(t *testing.T) {
 			t.Fatalf("GetVector after the unseal: %v", err)
 		}
 
-		if err := n.mgr.DropForTenant(tenant.WithTenantID(ctx, vecTenant), "orders"); err != nil {
+		if err := n.mgr.DropForTenant(ctx, "orders"); err != nil {
 			t.Fatalf("Drop: %v", err)
 		}
 		if _, err := n.mgr.Create(database.DatabaseConfig{TenantID: vecTenant, Name: "orders", Backend: database.BackendMemory}); err != nil {

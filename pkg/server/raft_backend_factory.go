@@ -689,11 +689,6 @@ func (f *RaftBackendFactory) attachVectors(rs *raftShard, b *seal.StorageBarrier
 	return nil
 }
 
-// retireShard stops a shard evicted from the cache and removes its own
-// state-machine directory. It MUST be called without f.mu: stopping waits on
-// the Raft host. The database's data directory is shared by every
-// incarnation of the name, so only the retired shard's shard-<id>
-// subdirectory is removed and the current shard's survives.
 // watchSealLocked arranges for every shard of tenantID to be stopped before
 // tb's key is wiped, whichever path seals it. A sealed tenant's dedicated WAL
 // cannot encrypt, and go-quicraft fails permanently every shard in a commit
@@ -755,6 +750,11 @@ func (f *RaftBackendFactory) stopTenantShards(tenantID string, sb *seal.StorageB
 	return errors.Join(errs...)
 }
 
+// retireShard stops a shard evicted from the cache and removes its own
+// state-machine and vector directories. It MUST be called without f.mu: stopping waits on
+// the Raft host. The database's data directory is shared by every
+// incarnation of the name, so only the retired shard's shard-<id>
+// and vector-<id> are removed and the current shard's survives.
 func (f *RaftBackendFactory) retireShard(rs *raftShard) {
 	if err := f.stopShard(rs); err != nil {
 		f.logger.Warn("failed to stop a dropped incarnation's shard",
