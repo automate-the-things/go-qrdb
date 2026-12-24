@@ -741,7 +741,7 @@ env:
   CONFORMANCE_PATTERN: '^(scripts/etcd-conformance\.sh|test/etcdconformance/|test/clusterproof/)'
   # #2209: the suites etcd-conformance runs for each pinned Kubernetes minor,
   # comma-separated; etcd-conformance-result expects a report of each.
-  CONFORMANCE_SUITES: versions
+  CONFORMANCE_SUITES: versions,cluster
   # v1.84.0 (Tenant Agent order, ruling 1894): under the merge queue
   # (CI_MERGE_QUEUE `true`) a pull request runs the `code` jobs only when a
   # changed file matches this extended regex; the merge_group run, a push to
@@ -6501,19 +6501,78 @@ jobs:
           scripts/cluster-proof-ci.sh down "$CLUSTERPROOF_CI_DIR"
           rm -f "$RUNNER_TEMP/gomodauth.env"
 
+  # #2209: the one image the conformance run tests. It is built once, here,
+  # and every leg loads it: an image build is not reproducible, and the result
+  # names a single image digest.
+  etcd-conformance-image:
+    name: Conformance [etcd image]
+    if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && needs.preflight.outputs.conformance == 'true')) && !github.event.pull_request.draft }}   # ruling 214
+    needs: [preflight]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      digest: ${{ steps.save.outputs.digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: make etcd-conformance-image
+        run: |
+          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
+            for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+              if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+            done )
+          rc=0
+          make etcd-conformance-image ETCD_CONFORMANCE_IMAGE=qrdbd-etcd:conformance MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" || rc=$?
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+          exit "$rc"
+
+      # #2061: no cache address in the image's history or config.
+      - name: Check the image's history and config
+        run: scripts/ci-image-history.sh qrdbd-etcd:conformance
+
+      - name: Save the image and its digest
+        id: save
+        run: |
+          mkdir -p build/etcd-conformance
+          docker save qrdbd-etcd:conformance | gzip > build/etcd-conformance/image.tar.gz
+          digest=$(docker image inspect --format '{{.Id}}' qrdbd-etcd:conformance)
+          echo "image digest: $digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the image
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: etcd-conformance-image
+          path: build/etcd-conformance/image.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
   # #2209: the etcd conformance run, one leg per pinned Kubernetes minor and
   # suite. Every leg first checks that versions.json pins the minors and tags
   # the module proxy serves today, so a stale pin fails the nightly run. The
-  # `versions` suite is that check alone: it boots no image.
+  # `versions` suite is that check alone: it boots no image. Every other leg
+  # boots etcd-conformance-image's image with make etcd-conformance-up.
   etcd-conformance:
     name: Conformance [etcd ${{ matrix.suite }}, Kubernetes ${{ matrix.minor }}]
     # A PR that changes a file CONFORMANCE_PATTERN matches (preflight's
     # conformance output) runs it too, so a change to the harness is proven
     # on its own PR.
     if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && needs.preflight.outputs.conformance == 'true')) && !github.event.pull_request.draft }}   # ruling 214
-    needs: [preflight]
+    needs: [preflight, etcd-conformance-image]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The image load ~2 min, boot ~5, the suite; the down step runs after.
+    timeout-minutes: 40
+    env:
+      ETCD_CONFORMANCE_DIR: ${{ github.workspace }}/build/etcd-conformance/cluster
     strategy:
       fail-fast: false
       matrix:
@@ -6542,6 +6601,38 @@ jobs:
         id: versions
         run: make etcd-conformance-versions-check
 
+      - name: Download the image
+        if: matrix.suite != 'versions'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: etcd-conformance-image
+          path: build/etcd-conformance
+
+      # The leg tests the image the result names, or fails.
+      - name: Load the image
+        if: matrix.suite != 'versions'
+        env:
+          DIGEST: ${{ needs.etcd-conformance-image.outputs.digest }}
+        run: |
+          gunzip -c build/etcd-conformance/image.tar.gz | docker load
+          rm -f build/etcd-conformance/image.tar.gz
+          got=$(docker image inspect --format '{{.Id}}' qrdbd-etcd:conformance)
+          [ "$got" = "$DIGEST" ] || { echo "::error::loaded image $got, the result names $DIGEST"; exit 1; }
+
+      # Renders a fresh run (its own CA, admin certificate and PINs), boots
+      # three nodes on mvcc and enables one database's etcd listener.
+      - name: make etcd-conformance-up
+        if: matrix.suite != 'versions'
+        run: make etcd-conformance-up ETCD_CONFORMANCE_DIR="$ETCD_CONFORMANCE_DIR" ETCD_CONFORMANCE_IMAGE=qrdbd-etcd:conformance
+
+      - name: make etcd-conformance-cluster
+        id: cluster
+        if: matrix.suite == 'cluster'
+        run: |
+          set -o pipefail
+          mkdir -p build/etcd-conformance
+          make etcd-conformance-cluster ETCD_CONFORMANCE_DIR="$ETCD_CONFORMANCE_DIR" | tee build/etcd-conformance/suite.out
+
       # A leg that writes no report is `missing` in the result, and fails it.
       - name: Write the leg's report
         if: ${{ !cancelled() }}
@@ -6549,11 +6640,21 @@ jobs:
           MINOR: ${{ matrix.minor }}
           SUITE: ${{ matrix.suite }}
           VERSIONS: ${{ steps.versions.outcome }}
+          CLUSTER: ${{ steps.cluster.outcome }}
         run: |
           verdict=failed; passed=0; failed=1
-          # Only the `versions` suite passes on the versions check alone.
+          # The `versions` suite passes on the versions check alone; the
+          # `cluster` suite on that check and its tests, counted from go test.
           if [ "$SUITE" = versions ] && [ "$VERSIONS" = success ]; then
             verdict=passed; passed=1; failed=0
+          elif [ "$SUITE" = cluster ] && [ -f build/etcd-conformance/suite.out ]; then
+            passed=$(grep -c -- '^--- PASS' build/etcd-conformance/suite.out || true)
+            failed=$(grep -c -- '^--- FAIL' build/etcd-conformance/suite.out || true)
+            if [ "$VERSIONS" = success ] && [ "$CLUSTER" = success ] && [ "$passed" -gt 0 ] && [ "$failed" -eq 0 ]; then
+              verdict=passed
+            elif [ "$failed" -eq 0 ]; then
+              failed=1
+            fi
           fi
           mkdir -p build/etcd-conformance/legs
           jq -n --arg minor "$MINOR" --arg suite "$SUITE" --arg verdict "$verdict" \
@@ -6570,13 +6671,33 @@ jobs:
           path: build/etcd-conformance/legs/*.json
           if-no-files-found: error
 
+      # The node logs, redacted: no key, PIN or token leaves the runner.
+      - name: Keep every node's log
+        id: logs
+        if: ${{ always() && matrix.suite != 'versions' }}
+        run: make etcd-conformance-logs ETCD_CONFORMANCE_DIR="$ETCD_CONFORMANCE_DIR"
+
+      # Only logs the redaction pass finished on.
+      - name: Upload every node's log
+        if: ${{ always() && steps.logs.outcome == 'success' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: etcd-conformance-node-logs-${{ matrix.minor }}-${{ matrix.suite }}
+          path: build/etcd-conformance/cluster/logs
+          if-no-files-found: ignore
+
+      # Removes the cluster and the run's admin certificate, keys and PINs.
+      - name: make etcd-conformance-down
+        if: ${{ always() && matrix.suite != 'versions' }}
+        run: make etcd-conformance-down ETCD_CONFORMANCE_DIR="$ETCD_CONFORMANCE_DIR"
+
   # #2209: the published result of the conformance run. It runs after a failed
   # leg too (`!cancelled()`), names every leg in the job summary and in
   # result.json, and passes only when every expected leg reported a pass.
   etcd-conformance-result:
     name: Conformance [etcd result]
     if: ${{ (!cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && needs.preflight.outputs.conformance == 'true'))) && !github.event.pull_request.draft }}   # ruling 214
-    needs: [preflight, etcd-conformance]
+    needs: [preflight, etcd-conformance-image, etcd-conformance]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -6611,11 +6732,13 @@ jobs:
           merge-multiple: true
 
       - name: make etcd-conformance-result
+        env:
+          DIGEST: ${{ needs.etcd-conformance-image.outputs.digest }}
         run: |
           set -o pipefail
           make --no-print-directory etcd-conformance-result \
             ETCD_CONFORMANCE_COMMIT="$GITHUB_SHA" ETCD_CONFORMANCE_SUITES="$CONFORMANCE_SUITES" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+            ETCD_CONFORMANCE_DIGEST="$DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the result
         if: ${{ !cancelled() }}
@@ -7190,7 +7313,7 @@ jobs:
     # (RESULT_*: ${{ needs.<job>.result }}), tagged to match its tier: pr,
     # code (every event but a docs-only PR, DS-3160), full or nightly. A matrix
     # job is ONE entry: needs.<job>.result is the aggregate over its legs.
-    needs: [preflight, row, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, test-etcdconformance, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, etcd-conformance, etcd-conformance-result, signatures, template-harness, code-review-tests, gitleaks]
+    needs: [preflight, row, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, test-etcdconformance, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, etcd-conformance-image, etcd-conformance, etcd-conformance-result, signatures, template-harness, code-review-tests, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -7240,6 +7363,7 @@ jobs:
           RESULT_FIPS: ${{ needs.fips.result }}
           RESULT_SOAK: ${{ needs.soak.result }}
           RESULT_CLUSTERPROOF_SOAK: ${{ needs.clusterproof-soak.result }}
+          RESULT_ETCD_CONFORMANCE_IMAGE: ${{ needs.etcd-conformance-image.result }}
           RESULT_ETCD_CONFORMANCE: ${{ needs.etcd-conformance.result }}
           RESULT_ETCD_CONFORMANCE_RESULT: ${{ needs.etcd-conformance-result.result }}
           RESULT_SIGNATURES: ${{ needs.signatures.result }}
@@ -7401,6 +7525,7 @@ jobs:
           check fips "$RESULT_FIPS" full
           check soak "$RESULT_SOAK" nightly
           check clusterproof-soak "$RESULT_CLUSTERPROOF_SOAK" clusterproof
+          check etcd-conformance-image "$RESULT_ETCD_CONFORMANCE_IMAGE" conformance
           check etcd-conformance "$RESULT_ETCD_CONFORMANCE" conformance
           check etcd-conformance-result "$RESULT_ETCD_CONFORMANCE_RESULT" conformance
           check signatures "$RESULT_SIGNATURES" pr
@@ -7547,7 +7672,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, test-etcdconformance, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, integration-standalone-arm64, fips, test-typescript, soak, clusterproof-soak, etcd-conformance, etcd-conformance-result, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #2155: integration-standalone-arm64; #2694: lint-sweeps
+    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, test-etcdconformance, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, integration-standalone-arm64, fips, test-typescript, soak, clusterproof-soak, etcd-conformance-image, etcd-conformance, etcd-conformance-result, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #2155: integration-standalone-arm64; #2694: lint-sweeps
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write

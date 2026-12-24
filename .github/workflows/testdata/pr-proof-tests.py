@@ -237,7 +237,7 @@ def main():
     jobs = m.group(1).split() if m else []
     check(bool(jobs) and not {"preflight", "docker-build", "signatures", "row", "integration-standalone",
                               "integration-features", "fips", "soak", "clusterproof-soak",
-                              "etcd-conformance", "etcd-conformance-result"} & set(jobs),
+                              "etcd-conformance-image", "etcd-conformance", "etcd-conformance-result"} & set(jobs),
           f"R10 PR_PROVEN_JOBS excuses no build, full-tier or nightly job: {jobs}")
     for j in jobs:
         jm = re.search(r"\n  " + re.escape(j) + r":\n(?:    [^\n]*\n|\s*#[^\n]*\n)*?    if: ([^\n]*)", text)

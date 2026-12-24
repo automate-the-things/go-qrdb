@@ -63,7 +63,7 @@ var webOnlySkipJobs = []string{
 // clusterproof-soak and the etcd conformance jobs have their own selection).
 var webOnlyRunJobs = []string{
 	"preflight", "row", "toolchain", "publish", "lint", "lint-gates", "test-typescript", "signatures", "soak", "clusterproof-soak",
-	"etcd-conformance", "etcd-conformance-result",
+	"etcd-conformance-image", "etcd-conformance", "etcd-conformance-result",
 	"template-harness", "code-review-tests",
 }
 

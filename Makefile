@@ -812,6 +812,38 @@ etcd-conformance-result:
 	@$(ETCD_CONFORMANCE_RUN) result -suites "$(ETCD_CONFORMANCE_SUITES)" -legs "$(abspath $(ETCD_CONFORMANCE_LEGS))" \
 		-commit "$(ETCD_CONFORMANCE_COMMIT)" -image-digest "$(ETCD_CONFORMANCE_DIGEST)" -out "$(abspath $(ETCD_CONFORMANCE_OUT))"
 
+# The conformance cluster: the release image with the etcd listener built in, three nodes on the
+# mvcc state machine and one etcd-enabled database (scripts/etcd-conformance.sh). Every leg past
+# `versions` starts from etcd-conformance-up and reads $(ETCD_CONFORMANCE_DIR)/etcd.env.
+ETCD_CONFORMANCE_IMAGE ?= qrdbd-etcd:$(BUILD_VERSION)
+ETCD_CONFORMANCE_DIR ?= build/etcd-conformance/cluster
+.PHONY: etcd-conformance-image
+etcd-conformance-image:
+	$(MAKE) docker-build-release RELEASE_IMAGE="$(ETCD_CONFORMANCE_IMAGE)" \
+		RELEASE_IMAGE_TAGS="codec_json raft qrdb_ts qrdb_vector qrdb_etcd"
+
+.PHONY: etcd-conformance-up
+etcd-conformance-up:
+	GO="$(GO)" ETCD_CONFORMANCE_TAGS="$(MIN_TAGS),etcdconformance" \
+		scripts/etcd-conformance.sh up "$(ETCD_CONFORMANCE_DIR)" "$(ETCD_CONFORMANCE_IMAGE)"
+
+# Every node's log in $(ETCD_CONFORMANCE_DIR)/logs, with no key, PIN or token in it.
+.PHONY: etcd-conformance-logs
+etcd-conformance-logs:
+	scripts/etcd-conformance.sh logs "$(ETCD_CONFORMANCE_DIR)"
+
+# Remove the cluster and throw away the run's admin certificate, keys and PINs.
+.PHONY: etcd-conformance-down
+etcd-conformance-down:
+	scripts/etcd-conformance.sh down "$(ETCD_CONFORMANCE_DIR)"
+
+# The `cluster` suite: every node serves the database's etcd listener.
+.PHONY: etcd-conformance-cluster
+etcd-conformance-cluster:
+	set -a && . "$(abspath $(ETCD_CONFORMANCE_DIR))/etcd.env" && set +a && \
+		cd test/etcdconformance && $(GOTEST) -tags "$(MIN_TAGS),etcdconformance,etcdconformance_cluster" \
+		-run '^TestCluster_' ./cluster/
+
 # Unit tests of the synthetic N+1 release behind the test-only qrdb_upgrade_probe tag (docs/rolling-upgrades/engineering.md).
 UPGRADE_PROBE_PKGS := ./pkg/service ./pkg/store ./pkg/cluster/featuregate ./pkg/api/quic/wire
 # With GO_TEST_PKGS set, the probe runs only the probe packages it names, and nothing when it names none.
@@ -2772,6 +2804,9 @@ test-deps-check:
 # Docker
 
 # docker-build-release builds the release image with the module-credential prelude.
+# RELEASE_IMAGE names it; RELEASE_IMAGE_TAGS, when set, replaces the Dockerfile's BUILD_TAGS.
+RELEASE_IMAGE ?= qrdbd:$(BUILD_VERSION)
+RELEASE_IMAGE_TAGS ?=
 .PHONY: docker-build-release
 docker-build-release:
 	@$(stage-gomodauth) \
@@ -2779,7 +2814,8 @@ docker-build-release:
 	  --secret id=gomodauth,env=GOMODAUTH \
 	  $(DEVCACHE_APT_SECRET) \
 	  --build-arg BUILD_VERSION=$(BUILD_VERSION) \
-	  -t qrdbd:$(BUILD_VERSION) .
+	  $(if $(RELEASE_IMAGE_TAGS),--build-arg BUILD_TAGS="$(RELEASE_IMAGE_TAGS)") \
+	  -t $(RELEASE_IMAGE) .
 
 .PHONY: docker-run-release
 docker-run-release:
