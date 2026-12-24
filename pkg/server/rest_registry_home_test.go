@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -295,8 +296,113 @@ func TestHomeDatabase_OwnedByHomeGroup(t *testing.T) {
 	}
 }
 
+// TestHomeDatabase_FollowerOwnsNoReclaimJob: off the home group's leader a
+// reclaim job is not this node's, even where it leads the system store.
+func TestHomeDatabase_FollowerOwnsNoReclaimJob(t *testing.T) {
+	jobs := newReclaimStoreResolver(newHomeNode(t, true).registry(), followerShards{}, "")
+	entry := service.ReclaimIndexEntry{TenantID: homeTenant, Database: "orders", Placement: service.StorePlacementShared}
+	if jobs.Owns(entry, true) {
+		t.Error("a follower of the home group sweeps its reclaim job")
+	}
+}
+
+// TestDropDatabase_SealedHomeRefuses: a drop whose home cannot be opened is
+// refused, with the database's records still in the home.
+func TestDropDatabase_SealedHomeRefuses(t *testing.T) {
+	n := newHomeNode(t, false)
+	n.fillDatabase(t, "orders")
+	n.local.sealed = true
+	err := n.mgr.DropForTenant(tenant.WithTenantID(context.Background(), homeTenant), "orders")
+	if !errors.Is(err, errHomeSealed) {
+		t.Errorf("Drop = %v, want errHomeSealed", err)
+	}
+	n.local.sealed = false
+	if len(n.homeKeys(t, "appkey")) == 0 {
+		t.Error("the refused drop removed the database's keys")
+	}
+}
+
+// TestSchedulers_NoStandaloneHomes: a node with no standalone homes gives the
+// schedulers none.
+func TestSchedulers_NoStandaloneHomes(t *testing.T) {
+	newHomeNode(t, true).srv.standaloneHomes(func(tenantID string, _ *DatabaseServices) {
+		t.Errorf("visited a standalone home of %q", tenantID)
+	})
+}
+
 // TestSchedulers_CoverStandaloneHomes: retention and compaction run on each
 // open standalone home, ungated: the home is this node's own.
+// failingTenants fails every tenant lookup with err.
+type failingTenants struct {
+	barrierTenants
+	err error
+}
+
+func (f *failingTenants) GetTenant(context.Context, string) (*tenant.TenantInfo, error) {
+	return nil, f.err
+}
+
+// refusingHomes refuses to publish any tenant's engines with err.
+type refusingHomes struct {
+	*fakeLocalHomes
+	err error
+}
+
+func (r *refusingHomes) HomeServices(string) (*DatabaseServices, error) { return nil, r.err }
+
+// followerShards is a node that leads no database's group.
+type followerShards struct{}
+
+func (followerShards) LeadsDatabase(string, string) bool { return false }
+
+// TestHomeDatabase_ResolveReturnsTheHomeError: the error of a home that yields
+// no engines is the resolve's, on a standalone node and on a group whose tenant is being migrated;
+// the shared store is not served in its place.
+func TestHomeDatabase_ResolveReturnsTheHomeError(t *testing.T) {
+	onBothHomes(t, func(t *testing.T, n *homeNode) {
+		want := errHomeSealed
+		if n.local != nil {
+			homecoord.SetHomeServices(n.srv.opts.barrierRegistry, &refusingHomes{fakeLocalHomes: n.local, err: want})
+		} else {
+			want = ErrShardMigrationInProgress
+			if err := n.srv.opts.raftBackend.CloseAll(); err != nil {
+				t.Fatalf("CloseAll: %v", err)
+			}
+			n.srv.opts.raftBackend.migrating.Store(homeTenant, struct{}{})
+		}
+		info := &tenant.TenantInfo{ID: homeTenant, IsolationType: tenant.IsolationBarrier}
+		svcs, err := n.registry().resolveShared(homeTenant, tenant.DefaultDatabase, info, managedRecord{})
+		if svcs != nil || !errors.Is(err, want) {
+			t.Errorf("resolve = %v, %v; want %v", svcs, err, want)
+		}
+	})
+}
+
+// TestHomeGroup_NoneAndRefused: the system tenant, a tenant that cannot be
+// looked up and a standalone home are in no home group; a group that is not
+// placed is the lookup's error, not "no group".
+func TestHomeGroup_NoneAndRefused(t *testing.T) {
+	n := newHomeNode(t, true)
+	reg := n.registry()
+	if got, err := reg.homeGroup(homeTenant); err != nil || got != n.home.ShardID {
+		t.Errorf("homeGroup = %d, %v; want %d", got, err, n.home.ShardID)
+	}
+	if got, err := reg.homeGroup(reg.systemTenant); err != nil || got != 0 {
+		t.Errorf("homeGroup of the system tenant = %d, %v; want none", got, err)
+	}
+	registerVolumeTenant(t, n.srv.opts.barrierRegistry, "unplaced")
+	if got, err := reg.homeGroup("unplaced"); !errors.Is(err, ErrRaftDatabaseUnknown) || got != 0 {
+		t.Errorf("homeGroup with no placement = %d, %v; want ErrRaftDatabaseUnknown", got, err)
+	}
+	reg.tenantSvc = &failingTenants{err: tenant.ErrTenantNotFound}
+	if reg.inHomeGroup(homeTenant) {
+		t.Error("a tenant that cannot be looked up is in a home group")
+	}
+	if newHomeNode(t, false).registry().inHomeGroup(homeTenant) {
+		t.Error("a standalone home is a home group")
+	}
+}
+
 func TestSchedulers_CoverStandaloneHomes(t *testing.T) {
 	n := newHomeNode(t, false)
 	want := "tenant home " + homeTenant
