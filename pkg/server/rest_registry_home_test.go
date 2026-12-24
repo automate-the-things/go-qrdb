@@ -337,8 +337,6 @@ func TestSchedulers_NoStandaloneHomes(t *testing.T) {
 	})
 }
 
-// TestSchedulers_CoverStandaloneHomes: retention and compaction run on each
-// open standalone home, ungated: the home is this node's own.
 // failingTenants fails every tenant lookup with err.
 type failingTenants struct {
 	barrierTenants
@@ -410,6 +408,8 @@ func TestHomeGroup_NoneAndRefused(t *testing.T) {
 	}
 }
 
+// TestSchedulers_CoverStandaloneHomes: retention and compaction run on each
+// open standalone home, ungated: the home is this node's own.
 func TestSchedulers_CoverStandaloneHomes(t *testing.T) {
 	n := newHomeNode(t, false)
 	want := "tenant home " + homeTenant
