@@ -1418,6 +1418,31 @@ func standaloneNodeBackend(f *startFlags) (database.BackendType, error) {
 	return backend, nil
 }
 
+// newLocalHost is the raft-free data plane's host over sm. Over a data
+// directory it commits each data feature to the directory's activation ledger
+// before the feature's first write (backend.NewLocalBackendWithLedger), so a
+// binary built without the feature's tag refuses the directory only once it
+// holds that data. With no directory it records nothing.
+func newLocalHost(sm backend.SMAdapter, dataDir string) *backend.LocalBackend {
+	if dataDir == "" {
+		return backend.NewLocalBackend(sm)
+	}
+	return backend.NewLocalBackendWithLedger(sm, dataDir)
+}
+
+// newServiceHost is the service host over the raft host whose feature gate is
+// gate. A host with no gate -- no transport, so its groups hold only this
+// process -- commits each data feature to the activation ledger under dataDir
+// before the feature's first write (raftbackend.WithLedgerDir); a gated host
+// leaves the ledger to its gate.
+func newServiceHost(host *quicraft.Host, gate *featuregate.Gate, dataDir string) *hostAdapter {
+	opts := []raftbackend.Option{raftbackend.WithFeatureGate(gate)}
+	if dataDir != "" {
+		opts = append(opts, raftbackend.WithLedgerDir(dataDir))
+	}
+	return newHostAdapter(host, opts...)
+}
+
 // runStart executes the start command logic: load or generate TLS, build
 // config, create the host, start the shard, build service layer, create
 // the multi-protocol server, and block until a termination signal is
@@ -2035,7 +2060,7 @@ func runStart(f *startFlags) (err error) {
 					_ = stg.Close()
 					return lerr
 				}
-				local := backend.NewLocalBackend(eng)
+				local := newLocalHost(eng, f.dataDir)
 				svcHost = local
 				rnode = local
 				nodeCloser = localDataPlaneCloser{local: local, storage: stg}
@@ -2053,7 +2078,7 @@ func runStart(f *startFlags) (err error) {
 					return gerr
 				}
 				featureGate = gate
-				svcHost = newHostAdapter(host, raftbackend.WithFeatureGate(featureGate))
+				svcHost = newServiceHost(host, featureGate, f.dataDir)
 				rnode = host
 				nodeCloser = host
 			}
