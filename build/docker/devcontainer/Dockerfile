@@ -59,13 +59,15 @@ COPY sdk/go/gorm/conformance/go.mod sdk/go/gorm/conformance/go.sum sdk/go/gorm/c
 COPY test/clusterproof/go.mod test/clusterproof/go.sum test/clusterproof/
 COPY test/etcdconformance/go.mod test/etcdconformance/go.sum test/etcdconformance/
 COPY test/etcdconformance/storage/go.mod test/etcdconformance/storage/go.sum test/etcdconformance/storage/
+COPY test/etcdconformance/storage/k8s/ test/etcdconformance/storage/k8s/
 COPY test/performance/cmd/kvcompare/go.mod test/performance/cmd/kvcompare/go.sum test/performance/cmd/kvcompare/
 COPY test/performance/etcd-benchmark/go.mod test/performance/etcd-benchmark/go.sum test/performance/etcd-benchmark/
 COPY test/performance/qrdb/go.mod test/performance/qrdb/go.sum test/performance/qrdb/
 COPY test/performance/tikv/go.mod test/performance/tikv/go.sum test/performance/tikv/
 COPY test/vanguardprobe/go.mod test/vanguardprobe/go.sum test/vanguardprobe/
 
-# Download the module caches in their own layer.
+# Download the module caches in their own layer. The storage module's test
+# reads the source of every supported minor's k8s.io/apiserver, offline.
 RUN --mount=type=secret,id=goproxy --mount=type=secret,id=gomodauth \
     set -eu; \
     GOPROXY=https://proxy.golang.org; \
@@ -82,6 +84,10 @@ RUN --mount=type=secret,id=goproxy --mount=type=secret,id=gomodauth \
         test/performance/qrdb test/performance/tikv test/vanguardprobe; do \
       echo "==> go mod download ($m)"; \
       (cd "$m" && go mod download); \
+    done; \
+    for f in test/etcdconformance/storage/k8s/*.mod; do \
+      echo "==> go mod download k8s.io/apiserver ($f)"; \
+      (cd test/etcdconformance/storage && go mod download "-modfile=k8s/${f##*/}" k8s.io/apiserver); \
     done
 # go mod verify loads the module graph, so it gets the same proxy chain.
 RUN --mount=type=secret,id=goproxy \

@@ -10,6 +10,7 @@ module github.com/jeremyhahn/go-qrdb/test/etcdconformance/storage
 go 1.27.5
 
 require (
+	go.etcd.io/etcd/api/v3 v3.7.3 // held at k8s.io/apiserver's requirement
 	go.etcd.io/etcd/client/v3 v3.7.3 // held at k8s.io/apiserver's requirement
 	google.golang.org/grpc v1.85.0 // held at k8s.io/apiserver's requirement
 	k8s.io/apimachinery v0.38.0 // held at the minor in ../versions.json
@@ -53,7 +54,6 @@ require (
 	github.com/spf13/pflag v1.0.10 // indirect
 	github.com/stretchr/testify v1.12.1 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
-	go.etcd.io/etcd/api/v3 v3.7.3 // indirect
 	go.etcd.io/etcd/client/pkg/v3 v3.7.3 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0 // indirect
