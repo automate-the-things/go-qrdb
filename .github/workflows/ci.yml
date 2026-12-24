@@ -6632,6 +6632,8 @@ jobs:
           set -o pipefail
           mkdir -p build/etcd-conformance
           make etcd-conformance-cluster ETCD_CONFORMANCE_DIR="$ETCD_CONFORMANCE_DIR" | tee build/etcd-conformance/suite.out
+          # The plaintext forwarder the upstream suites dial, on the same cluster.
+          scripts/etcd-conformance.sh test-forward "$ETCD_CONFORMANCE_DIR" | tee -a build/etcd-conformance/suite.out
 
       # A leg that writes no report is `missing` in the result, and fails it.
       - name: Write the leg's report

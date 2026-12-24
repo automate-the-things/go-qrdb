@@ -17,16 +17,23 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
+	"github.com/jeremyhahn/go-qrdb/test/etcdconformance/cluster"
 	"github.com/jeremyhahn/go-qrdb/test/etcdconformance/result"
 	"github.com/jeremyhahn/go-qrdb/test/etcdconformance/versions"
 )
@@ -132,13 +139,80 @@ func TestMatrixAndResult(t *testing.T) {
 }
 
 func TestRun_UsageErrors(t *testing.T) {
+	t.Setenv(cluster.EnvEndpoints, "") // forward has no cluster to serve
 	for _, args := range [][]string{
 		nil, {"nope"}, {"matrix"}, {"matrix", "-suites", "nope"},
 		{"matrix", "-versions", versionsFile, "-suites", "cluster", "extra"},
 		{"result", "-versions", versionsFile, "-suites", "cluster", "-legs", "absent"},
+		{"forward"}, {"forward", "extra"},
 	} {
 		if got := run(args, io.Discard, io.Discard); got != exitError {
 			t.Errorf("run(%q) = %d, want %d", args, got, exitError)
 		}
+	}
+}
+
+// forward prints the endpoint it serves, refuses an address that is not
+// loopback, and exits 0 on SIGTERM with the endpoint gone.
+func TestForward(t *testing.T) {
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+	pair := srv.TLS.Certificates[0]
+	key, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cert, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	for path, b := range map[string]*pem.Block{
+		cert: {Type: "CERTIFICATE", Bytes: pair.Certificate[0]}, keyFile: {Type: "PRIVATE KEY", Bytes: key},
+	} {
+		if err := os.WriteFile(path, pem.EncodeToMemory(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(cluster.EnvEndpoints, srv.URL)
+	t.Setenv(cluster.EnvCA, cert)
+	t.Setenv(cluster.EnvCert, cert)
+	t.Setenv(cluster.EnvKey, keyFile)
+
+	var refusal bytes.Buffer
+	if got := run([]string{"forward", "-listen", "0.0.0.0:0"}, io.Discard, &refusal); got != exitError || !strings.Contains(refusal.String(), "not a loopback address") {
+		t.Fatalf("forward on every interface: exit %d: %s", got, &refusal)
+	}
+
+	stdout, w := io.Pipe()
+	exit := make(chan int, 1)
+	go func() {
+		exit <- run([]string{"forward"}, w, io.Discard)
+		_ = w.Close()
+	}()
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		t.Fatalf("forward printed %q: %v", line, err)
+	}
+	addr, ok := strings.CutPrefix(strings.TrimSpace(line), "http://127.0.0.1:")
+	if !ok {
+		t.Fatalf("forward printed %q, want a loopback endpoint", line)
+	}
+	c, err := net.Dial("tcp", "127.0.0.1:"+addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-exit:
+		if got != exitOK {
+			t.Errorf("forward: exit %d, want %d", got, exitOK)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("forward did not end on SIGTERM")
+	}
+	if c, err := net.Dial("tcp", "127.0.0.1:"+addr); err == nil {
+		_ = c.Close()
+		t.Error("the endpoint is still served")
 	}
 }

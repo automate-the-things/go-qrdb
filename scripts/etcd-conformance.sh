@@ -20,6 +20,7 @@
 #   up DIR IMAGE  render a fresh run in DIR, boot it and enable the database;
 #                 DIR/etcd.env then names the endpoints and the admin
 #                 certificate every later leg reads
+#   test-forward DIR  run the plaintext forwarder's test against that cluster
 #   logs DIR      write every node's log to DIR/logs, with no credential in it
 #   down DIR      remove the cluster and throw away the run's keys and PINs
 set -euo pipefail
@@ -32,7 +33,7 @@ readonly database=etcd-conformance
 readonly etcd_port=2379
 
 usage() {
-	echo "usage: $0 up DIR IMAGE | logs DIR | down DIR" >&2
+	echo "usage: $0 up DIR IMAGE | test-forward DIR | logs DIR | down DIR" >&2
 	exit 2
 }
 
@@ -53,6 +54,21 @@ up() {
 			-nodes "$nodes" -port "$etcd_port" -database "$database" \
 			-ca "$dir/tls/ca.pem" -cert "$dir/admin.pem" -key "$dir/admin-key.pem" \
 			-env "$dir/etcd.env")
+}
+
+# test-forward DIR sends an upstream client that speaks plaintext to the
+# booted cluster through the harness's forwarder.
+test_forward() {
+	local dir
+	dir=$(absdir "$1")
+	set -a
+	# shellcheck source=/dev/null
+	. "$dir/etcd.env"
+	set +a
+	cd "$root/test/etcdconformance"
+	${GO:-go} test -race -count=1 -v -timeout=5m \
+		-tags "${ETCD_CONFORMANCE_TAGS:-codec_json,raft,etcdconformance},etcdconformance_cluster" \
+		-run '^TestForward_UpstreamClientThroughForwarder$' ./forward/
 }
 
 # logs DIR saves the node logs, then redacts them: every PIN the run made,
@@ -96,6 +112,10 @@ case ${1:-} in
 up)
 	[[ $# -eq 3 ]] || usage
 	up "$2" "$3"
+	;;
+test-forward)
+	[[ $# -eq 2 ]] || usage
+	test_forward "$2"
 	;;
 logs)
 	[[ $# -eq 2 ]] || usage
