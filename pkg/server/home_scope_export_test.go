@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
@@ -63,6 +64,16 @@ func (h *HomeScope) Lock(tenantID, db string) (service.LockServicer, error) {
 // Sequence returns the sequence service of (tenantID, db).
 func (h *HomeScope) Sequence(tenantID, db string) (service.SequenceServicer, error) {
 	return h.reg.SequenceService(tenantID, db)
+}
+
+// Lease returns the lease service of (tenantID, db).
+func (h *HomeScope) Lease(tenantID, db string) (service.LeaseServicer, error) {
+	return h.reg.LeaseService(tenantID, db)
+}
+
+// MVCC returns the MVCC service of (tenantID, db).
+func (h *HomeScope) MVCC(tenantID, db string) (service.MVCCKVServicer, error) {
+	return h.reg.MVCCService(tenantID, db)
 }
 
 // Incarnation returns the lock and sequence services of incarnation of
@@ -223,6 +234,21 @@ func (h *HomeScope) resolver() *storeResolver {
 		resolver.barrier = h.reg.raftBackend
 	}
 	return resolver
+}
+
+// A not-leader refusal for a home's lease names the leader and carries the
+// lease under the ID its caller knows it by; any other error is unchanged.
+func TestTagLeaseErr(t *testing.T) {
+	err := tagLeaseErr(&service.LeaseTTLNotLeaderError{
+		NotLeaderError: service.NotLeaderError{LeaderID: 3}, Lease: &lease.Lease{ID: 7}})
+	var stale *service.LeaseTTLNotLeaderError
+	if !errors.As(err, &stale) || stale.LeaderID != 3 || stale.Lease.ID != 7+homeLeaseTag {
+		t.Errorf("tagLeaseErr(not leader) = %#v, want leader 3 and the tagged lease", err)
+	}
+	other := errors.New("other")
+	if got := tagLeaseErr(other); got != other {
+		t.Errorf("tagLeaseErr(%v) = %v, want it unchanged", other, got)
+	}
 }
 
 // A dropped tenant's databases have no home to fence. A tenant lookup that
