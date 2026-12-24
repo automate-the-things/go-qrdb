@@ -17,7 +17,6 @@ package quic
 import (
 	"context"
 	"fmt"
-	"net"
 	"sort"
 	"strings"
 
@@ -74,26 +73,23 @@ func (s *Server) handlePublicVerb(enabled bool, v publicverbs.Verb, h methodHand
 	s.handlePublicIf(enabled, publicverbs.Table[v].QUIC, h)
 }
 
-// limitPublic draws a built-in public verb's pre-authentication bucket
-// (publicverbs.Names.RateLimit) on the existing limiter, keyed by the
-// caller's source host in the system tenant: a public method runs no
-// authentication, so the source address is the only caller identity there
-// is. A port is dropped so a caller cannot reset its bucket by reconnecting.
-// Nil means the method is not public, is a verb with no pre-auth dimension,
-// or the server has no middleware to hold a limiter.
+// limitPublic hands a public method's call to the shared admission decision
+// (AuthMiddleware.Admit), which throttles it by the caller's source address: a
+// public method runs no authentication, so the address is the only caller
+// identity there is. A built-in verb draws on its publicverbs.Names.RateLimit
+// policy, a module's method on the method rate-limit rule that names it.
+// Nil means the call is admitted, the method is not public, or the server has
+// no middleware to hold a limiter.
 func (s *Server) limitPublic(ctx context.Context, method string) error {
 	if s.authMW == nil || !s.methodPerms.IsPublic(method) {
 		return nil
 	}
-	v, ok := publicverbs.QUICVerb(method)
-	if !ok || publicverbs.Table[v].RateLimit == "" {
-		return nil
+	call := authmw.Call{Method: method, Transport: authmw.TransportQUIC, Public: true}
+	if v, ok := publicverbs.QUICVerb(method); ok {
+		call.Permission = publicverbs.Table[v].RateLimit
 	}
-	source, _ := auth.RemoteAddrFromContext(ctx)
-	if host, _, err := net.SplitHostPort(source); err == nil {
-		source = host
-	}
-	return s.authMW.CheckLoginRateLimit(ctx, "", source, publicverbs.Table[v].RateLimit)
+	call.Source, _ = auth.RemoteAddrFromContext(ctx)
+	return s.authMW.Admit(ctx, call)
 }
 
 // handleStreamOnly declares the permission for a server-streaming method

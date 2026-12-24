@@ -15,8 +15,116 @@
 package quic
 
 import (
+	"crypto/tls"
+	"sync/atomic"
 	"testing"
+
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/emptypb"
+
+	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
+	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 )
+
+// startMethodRuleServer starts a mutual-TLS server serving modules, with a
+// one-call rate-limit rule on the module method named rule, and returns a
+// dial env for a client with a certificate and one without.
+func startMethodRuleServer(t *testing.T, rule string, modules ...apimodule.ServiceModule) (withCert, withoutCert *integrationEnv) {
+	t.Helper()
+	limiter := ratelimit.NewTokenBucketLimiter()
+	t.Cleanup(func() { _ = limiter.Close() })
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod(rule, ratelimit.Policy{RatePerSecond: 1.0 / 3600, Burst: 1})
+	bundle := generateMutualTLS(t)
+	serverCfg := bundle.serverCfg.Clone()
+	serverCfg.ClientAuth = tls.VerifyClientCertIfGiven
+	bundle.serverCfg = serverCfg
+	mw := authmw.New(
+		&noopAuthorizer{},
+		authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
+		authmw.WithAuthenticator(auth.NewMTLSAuthenticator()),
+		authmw.WithMTLSBindingPolicy(auth.MTLSBindingEnrolled),
+		authmw.WithRateLimiter(limiter),
+		authmw.WithRateLimitPolicies(policies),
+	)
+	withCert = startMutualTLSServer(t, &mockKVService{}, &mockAdminService{}, bundle,
+		WithAuthMiddleware(mw), WithServiceModules(modules))
+	certless := bundle.clientCfg.Clone()
+	certless.Certificates = nil
+	return withCert, &integrationEnv{srv: withCert.srv, clientCfg: certless}
+}
+
+// TestModuleMethodRule_ResourceExhausted: over a real QUIC listener, a
+// one-call rule naming a module method admits the first call and answers the
+// second StatusResourceExhausted without running the handler, for a unary
+// method, a server-streaming one, and a public one, which is throttled by its
+// source address across connections.
+func TestModuleMethodRule_ResourceExhausted(t *testing.T) {
+	const putMethod = "/qrdb.v1.QRDBService/Put"
+
+	t.Run("unary", func(t *testing.T) {
+		var versionCalled, putCalled atomic.Bool
+		env, _ := startMethodRuleServer(t, putMethod, widgetModule(&versionCalled, &putCalled)...)
+		conn := env.dialServer(t)
+		put := mustMarshal(t, &pb.PutRequest{Key: "k", Value: []byte("v")})
+		if _, status, _ := roundTrip(t, conn, putMethod, 1, put); status != wire.StatusOK || !putCalled.Load() {
+			t.Fatalf("first call: status %s, handler ran %v; want OK and the handler reached", wire.StatusName(status), putCalled.Load())
+		}
+		putCalled.Store(false)
+		if _, status, _ := roundTrip(t, conn, putMethod, 2, put); status != wire.StatusResourceExhausted {
+			t.Fatalf("second call: status %s, want resource exhausted", wire.StatusName(status))
+		}
+		if putCalled.Load() {
+			t.Fatal("a throttled call reached the module's handler")
+		}
+		if _, status, _ := roundTrip(t, conn, widgetVersionMethod, 3, mustMarshal(t, &emptypb.Empty{})); status != wire.StatusOK {
+			t.Fatalf("a method the rule does not name: status %s, want OK", wire.StatusName(status))
+		}
+	})
+
+	t.Run("server stream", func(t *testing.T) {
+		const count = 2
+		var called atomic.Bool
+		env, _ := startMethodRuleServer(t, moduleWatchMethod,
+			&grpcOnlyModule{descs: []*grpc.ServiceDesc{streamingDesc(count, nil, &called)}})
+		conn := env.dialServer(t)
+		watch := mustMarshal(t, &pb.WatchRequest{Key: []byte("widget")})
+		// One admission for the whole stream: its messages draw nothing.
+		if frames := readStream(t, conn, moduleWatchMethod, 1, watch); len(frames) != count || !called.Load() {
+			t.Fatalf("first stream: %d frames (first status %s), want %d", len(frames), firstStatus(frames), count)
+		}
+		called.Store(false)
+		frames := readStream(t, conn, moduleWatchMethod, 2, watch)
+		if len(frames) != 1 || frames[0].status != wire.StatusResourceExhausted {
+			t.Fatalf("second stream: %d frames (first status %s), want one resource exhausted frame", len(frames), firstStatus(frames))
+		}
+		if called.Load() {
+			t.Fatal("a throttled stream reached the module's handler")
+		}
+	})
+
+	t.Run("public by source", func(t *testing.T) {
+		var versionCalled, putCalled atomic.Bool
+		_, env := startMethodRuleServer(t, widgetVersionMethod, widgetModule(&versionCalled, &putCalled)...)
+		empty := mustMarshal(t, &emptypb.Empty{})
+		if _, status, _ := roundTrip(t, env.dialServer(t), widgetVersionMethod, 1, empty); status != wire.StatusOK {
+			t.Fatalf("first call: status %s, want OK", wire.StatusName(status))
+		}
+		versionCalled.Store(false)
+		// A new connection has a new port and the same address.
+		if _, status, _ := roundTrip(t, env.dialServer(t), widgetVersionMethod, 2, empty); status != wire.StatusResourceExhausted {
+			t.Fatalf("second call on a new connection: status %s, want resource exhausted", wire.StatusName(status))
+		}
+		if versionCalled.Load() {
+			t.Fatal("a throttled public call reached the module's handler")
+		}
+	})
+}
 
 // expectedMethods is the authoritative list of every method name that
 // buildHandlers must register. Each entry corresponds to exactly one
