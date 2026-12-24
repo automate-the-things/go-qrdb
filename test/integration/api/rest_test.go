@@ -53,7 +53,7 @@ func TestRESTPutGetDelete(t *testing.T) {
 	client := &http.Client{
 		Timeout: 5 * time.Second,
 		Transport: &http.Transport{
-			TLSClientConfig: loadClientTLSConfig(cfg),
+			TLSClientConfig: loadClientTLSConfig(t, cfg),
 		},
 	}
 

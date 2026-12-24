@@ -45,6 +45,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/delegation"
@@ -59,6 +60,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 	"github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -142,12 +144,11 @@ func startDelegationNodeWith(t *testing.T, extra ...string) (*multiProtoNode, de
 	// refused on its very next use even inside the cache window.
 	cfg.Auth.RevocationCacheTTL = ""
 
-	tlsCfg := &tls.Config{
+	tlsCfg := tlstest.Listener(t, nil, tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{serverCert},
 		ClientCAs:    ca.Pool,
 		ClientAuth:   tls.VerifyClientCertIfGiven,
-		MinVersion:   tls.VersionTLS13,
-	}
+	})
 	// Every use of a delegation is recorded in the delegating tenant's trail,
 	// and a node with no trail serves none: the trail is the embedder's to
 	// open, and to close after the node.

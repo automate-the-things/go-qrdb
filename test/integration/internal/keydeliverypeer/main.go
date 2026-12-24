@@ -62,6 +62,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -186,6 +187,15 @@ func receive(tb *peerTB, logger *slog.Logger, out *json.Encoder, listen, tlsDir 
 		}
 	})
 
+	tlsCfg, err := tlsconfig.Server(tlsconfig.ServerOptions{
+		Certificates: []tls.Certificate{node},
+		ClientAuth:   tls.VerifyClientCertIfGiven,
+		ClientCAs:    caPool,
+		NextProtos:   append([]string{"http/1.1"}, keydelivery.Protocols...),
+	})
+	if err != nil {
+		return res, fmt.Errorf("listener TLS configuration: %w", err)
+	}
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
 		return res, fmt.Errorf("listen: %w", err)
@@ -193,13 +203,7 @@ func receive(tb *peerTB, logger *slog.Logger, out *json.Encoder, listen, tlsDir 
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
-		TLSConfig: &tls.Config{
-			MinVersion:   tls.VersionTLS13,
-			Certificates: []tls.Certificate{node},
-			ClientAuth:   tls.VerifyClientCertIfGiven,
-			ClientCAs:    caPool,
-			NextProtos:   append([]string{"http/1.1"}, keydelivery.Protocols...),
-		},
+		TLSConfig:         tlsCfg,
 	}
 	keydelivery.ServeProtocols(srv)
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
@@ -243,14 +247,17 @@ func send(tb *peerTB, logger *slog.Logger, to, tlsDir string) (result, error) {
 		return res, nil
 	}
 
+	tlsCfg, err := tlsconfig.Client(tlsconfig.ClientOptions{
+		RootCAs:     caPool,
+		Certificate: &node,
+		NextProtos:  keydelivery.Protocols,
+	})
+	if err != nil {
+		return res, fmt.Errorf("client TLS configuration: %w", err)
+	}
 	client := &http.Client{
-		Timeout: 30 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{
-			MinVersion:   tls.VersionTLS13,
-			RootCAs:      caPool,
-			Certificates: []tls.Certificate{node},
-			NextProtos:   append([]string(nil), keydelivery.Protocols...),
-		}},
+		Timeout:   30 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: tlsCfg},
 	}
 	sender, err := clusterkeys.NewSender(staticResolver{raftAddr: followerNode + ":9000", url: to},
 		client, caPool, trustDomain, nil, nil, logger)

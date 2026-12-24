@@ -38,10 +38,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
@@ -378,12 +380,11 @@ func startPendingRegistrationNode(t *testing.T) (*multiProtoNode, delegationCred
 	cfg.Auth.InvitationRedeemLimit.PerSource.Burst = len(multiProtocols) * registrationCallsPerProtocol
 	cfg.Auth.InvitationRedeemLimit.PerTenant.Burst = len(multiProtocols) * registrationCallsPerProtocol
 
-	tlsCfg := &tls.Config{
+	tlsCfg := tlstest.Listener(t, nil, tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{serverCert},
 		ClientCAs:    ca.Pool,
 		ClientAuth:   tls.VerifyClientCertIfGiven,
-		MinVersion:   tls.VersionTLS13,
-	}
+	})
 	keys := delegationKeyB{pendingRegistrationTenant: newDelegationCA(t, pendingRegistrationTenant+"-login-ca")}
 	n, err := qrdbnode.NewStandaloneNode(context.Background(), cfg,
 		[]server.ServerOption{server.WithTLS(tlsCfg)},
