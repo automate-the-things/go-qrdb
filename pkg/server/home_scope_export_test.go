@@ -101,6 +101,52 @@ func (h *HomeScope) Reclaimer(svcs *DatabaseServices) *service.KeyspaceReclaimSe
 	return s
 }
 
+// FaultyHomeReclaimer is Reclaimer over a home whose store can be made to
+// refuse deletes, or not to resolve at all.
+func (h *HomeScope) FaultyHomeReclaimer(svcs *DatabaseServices, fault *HomeFault) *service.KeyspaceReclaimService {
+	s := service.NewKeyspaceReclaimService(service.ReclaimTarget{KV: svcs.KV, Index: svcs.Index})
+	s.SetStoreResolver(faultyHomeResolver{storeResolver: h.resolver(), fault: fault})
+	return s
+}
+
+// HomeFault is what fails in a home while a database is dropped; a nil error
+// fails nothing.
+type HomeFault struct {
+	Delete, LocksInHome error
+}
+
+type faultyHomeResolver struct {
+	*storeResolver
+	fault *HomeFault
+}
+
+func (r faultyHomeResolver) LogFenceTarget(ctx context.Context, tenantID, db, incarnation string) (service.FenceStore, bool, error) {
+	store, ok, err := r.storeResolver.LogFenceTarget(ctx, tenantID, db, incarnation)
+	if store.KV != nil {
+		store.KV = faultyHomeKV{ReclaimKV: store.KV, fault: r.fault}
+	}
+	return store, ok, err
+}
+
+func (r faultyHomeResolver) LocksInHome(ctx context.Context, tenantID, db string) (bool, error) {
+	if r.fault.LocksInHome != nil {
+		return false, r.fault.LocksInHome
+	}
+	return r.storeResolver.LocksInHome(ctx, tenantID, db)
+}
+
+type faultyHomeKV struct {
+	service.ReclaimKV
+	fault *HomeFault
+}
+
+func (k faultyHomeKV) Delete(ctx context.Context, key string) error {
+	if k.fault.Delete != nil {
+		return k.fault.Delete
+	}
+	return k.ReclaimKV.Delete(ctx, key)
+}
+
 // resolver returns DROP DATABASE's store resolver over the home sources.
 func (h *HomeScope) resolver() *storeResolver {
 	resolver := &storeResolver{
@@ -114,8 +160,6 @@ func (h *HomeScope) resolver() *storeResolver {
 	return resolver
 }
 
-// NewHomeScopeBarriers returns a pooled barrier registry holding the
-// registered, unsealed tenant tenantID, and the tenant's data root.
 // A dropped tenant's databases have no home to fence. A tenant lookup that
 // failed says nothing about the tenant, so the drop is refused with its error.
 func TestHomeScope_LogFenceTargetTenantLookup(t *testing.T) {
@@ -137,6 +181,8 @@ func TestHomeScope_LogFenceTargetTenantLookup(t *testing.T) {
 	}
 }
 
+// NewHomeScopeBarriers returns a pooled barrier registry holding the
+// registered, unsealed tenant tenantID, and the tenant's data root.
 func NewHomeScopeBarriers(t *testing.T, tenantID string) (*seal.BarrierRegistry, string) {
 	t.Helper()
 	reg := newVolumePooledRegistry(t)

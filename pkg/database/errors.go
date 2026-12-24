@@ -718,8 +718,10 @@ func CheckDroppable(name string) error {
 
 // KeyspaceReclaimError is returned when a database's data could not be
 // reclaimed from the store it shares with other databases, which fails the
-// whole drop: the database, its catalog entry and its data are all left
-// exactly as they were, and re-issuing the drop retries the reclamation.
+// whole drop. When RolledBack is set the database, its catalog entry and its
+// data are left exactly as they were. Otherwise some of the data may be gone,
+// and the database stays refused (DroppingError) until the drop is re-issued
+// and finishes. Re-issuing the drop retries the reclamation in either case.
 type KeyspaceReclaimError struct {
 	Name     string
 	TenantID string
@@ -744,6 +746,27 @@ func (e *KeyspaceReclaimError) Error() string {
 
 // Unwrap returns the underlying error for use with errors.Is and errors.As.
 func (e *KeyspaceReclaimError) Unwrap() error {
+	return e.Err
+}
+
+// ReclaimStartedError is returned by a KeyspaceReclaimer whose reclamation
+// failed after it had started deleting the database's data. Drop then keeps
+// the database fenced instead of rolling back, because a rollback would make
+// a database live whose data is partly gone.
+type ReclaimStartedError struct {
+	Name     string
+	TenantID string
+	Err      error
+}
+
+// Error returns a human-readable description of the unfinished reclamation.
+func (e *ReclaimStartedError) Error() string {
+	return "database: reclamation of database " + strconv.Quote(e.Name) +
+		" (tenant: " + strconv.Quote(e.TenantID) + ") did not finish; re-issue the drop: " + e.Err.Error()
+}
+
+// Unwrap returns the underlying error for use with errors.Is and errors.As.
+func (e *ReclaimStartedError) Unwrap() error {
 	return e.Err
 }
 

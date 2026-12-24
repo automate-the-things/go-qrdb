@@ -17,6 +17,7 @@ package database
 import (
 	"errors"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -750,6 +751,10 @@ func TestDroppingError_Message(t *testing.T) {
 }
 
 func TestKeyspaceReclaimError_Message(t *testing.T) {
+	started := &ReclaimStartedError{Name: "orders", TenantID: "acme", Err: io.ErrUnexpectedEOF}
+	if got := started.Error(); !strings.Contains(got, `"orders"`) || !strings.Contains(got, `"acme"`) || !errors.Is(started, io.ErrUnexpectedEOF) {
+		t.Errorf("ReclaimStartedError = %q, want the database, the tenant and the cause", got)
+	}
 	err := &KeyspaceReclaimError{Name: "orders", TenantID: "acme", Err: io.ErrUnexpectedEOF}
 	want := `database: failed to reclaim the shared-store keyspace of database "orders" (tenant: "acme"): unexpected EOF`
 	if got := err.Error(); got != want {

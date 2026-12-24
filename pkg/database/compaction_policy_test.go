@@ -80,7 +80,7 @@ func TestManager_CompactionOwnerForTenant_OwnDatabasesOnly(t *testing.T) {
 func TestManager_CompactionOwnerForTenant_DroppingDatabase(t *testing.T) {
 	m, _ := newCompactionManager(t)
 	db, _ := m.Get("acme-db")
-	if err := m.claimDrop(context.Background(), db, "test-claim"); err != nil {
+	if _, err := m.claimDrop(context.Background(), db, "test-claim"); err != nil {
 		t.Fatalf("fence: %v", err)
 	}
 

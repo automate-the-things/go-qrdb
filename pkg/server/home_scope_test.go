@@ -16,6 +16,7 @@ package server_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -33,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
@@ -279,6 +282,64 @@ func TestHomeLocksAndSequences_DroppedWithDatabase(t *testing.T) {
 		assert.Empty(t, matching(home, homeTenant+"/orders/__sys:lock/"))
 		assert.Empty(t, matching(home, homeTenant+"/orders/__seq:"))
 		assert.NotEmpty(t, matching(home, "__sys:lock/kept"), "another database's lock stays")
+	})
+}
+
+// A drop whose home cleanup fails after the database's rows were deleted stays
+// a drop: the database is never opened again, and a retry finishes it. A home
+// that does not resolve fails the drop before the first delete, and the
+// database is open again with its rows.
+func TestDropDatabase_HomeFailure(t *testing.T) {
+	failed := errors.New("home unreachable")
+	eachHomeScope(t, func(t *testing.T, f *homeScopeFixture) {
+		ctx := tenant.WithTenantID(context.Background(), homeTenant)
+		var fault server.HomeFault
+		mgr := databasetest.NewManager(nil, t.TempDir())
+		mgr.SetKeyspaceReclaimer(f.FaultyHomeReclaimer(f.system, &fault))
+		db, err := mgr.Create(database.DatabaseConfig{Name: "orders", Backend: database.BackendMemory, TenantID: homeTenant})
+		require.NoError(t, err)
+		row := homeTenant + "/orders/row"
+		require.NoError(t, f.system.KV.Put(ctx, row, []byte("v")))
+		locks, _ := f.Incarnation(t, homeTenant, "orders", db.Incarnation())
+		_, err = locks.TryLock(ctx, "job", "worker-1", time.Minute, false)
+		require.NoError(t, err)
+
+		fault.LocksInHome = failed
+		var reclaimErr *database.KeyspaceReclaimError
+		err = mgr.DropForTenant(ctx, "orders")
+		require.ErrorIs(t, err, failed)
+		require.ErrorAs(t, err, &reclaimErr)
+		assert.True(t, reclaimErr.RolledBack)
+		assert.False(t, db.Dropping())
+		got, err := f.system.KV.Get(ctx, row)
+		require.NoError(t, err, "nothing was deleted")
+		assert.Equal(t, "v", string(got))
+		_, err = locks.TryLock(ctx, "next", "worker-1", time.Minute, false)
+		require.NoError(t, err, "the database serves again")
+
+		fault = server.HomeFault{Delete: failed}
+		for range 2 { // the retry fails the same way and rolls nothing back either
+			err = mgr.DropForTenant(ctx, "orders")
+			require.ErrorIs(t, err, failed)
+			var started *database.ReclaimStartedError
+			require.ErrorAs(t, err, &started)
+			require.ErrorAs(t, err, &reclaimErr)
+			assert.False(t, reclaimErr.RolledBack)
+			assert.True(t, db.Dropping(), "a database whose rows are gone is not opened again")
+			var absent *service.KeyNotFoundError
+			_, err = f.system.KV.Get(ctx, row)
+			require.ErrorAs(t, err, &absent)
+			var dropping *database.DroppingError
+			_, err = locks.TryLock(ctx, "late", "worker-1", time.Minute, false)
+			require.ErrorAs(t, err, &dropping)
+		}
+
+		fault = server.HomeFault{}
+		require.NoError(t, mgr.DropForTenant(ctx, "orders"))
+		assert.Empty(t, matching(f.homeKeys(t), homeTenant+"/orders/__sys:lock/"))
+		var gone *database.NotFoundError
+		_, err = mgr.GetForTenant(ctx, "orders")
+		require.ErrorAs(t, err, &gone)
 	})
 }
 
