@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
+	"github.com/jeremyhahn/go-qrdb/internal/homevector"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
@@ -132,8 +133,6 @@ func TestHomeServices_OpenTheHomeForEachCall(t *testing.T) {
 	}
 }
 
-// TestLeasedHomeHost_IsAStandaloneHost: the host names no Raft peer, leads
-// its own store, and closing it leaves the home to LocalTenantHomes.
 // TestHomeServices_SweepLeavesAnIdleHomeIdle: the schedulers read the open
 // home's records without making it look used, so the pool closes it, and they
 // neither open it again nor pass a closed gate. A tenant's own call does count
@@ -202,13 +201,17 @@ func TestHomeServices_SweepLeavesAnIdleHomeIdle(t *testing.T) {
 // TestLocalTenantHome_VisitRefusedWhileClosing: a closing home admits no
 // visit, as it admits no lease.
 func TestLocalTenantHome_VisitRefusedWhileClosing(t *testing.T) {
-	h := &LocalTenantHome{tenantID: "acme", closing: true}
-	src := &homeServiceSource{homes: &LocalTenantHomes{homes: map[string]*LocalTenantHome{"acme": h}}}
+	f := encryptedHomeFixture(t)
+	tb := f.addTenant(t, "acme")
+	h := &LocalTenantHome{tenantID: "acme", barrier: tb, closing: true}
+	src := &homeServiceSource{homes: &LocalTenantHomes{homes: map[string]*LocalTenantHome{"acme": h}}, registry: f.reg}
 	if _, _, err := src.visit(context.Background(), "acme"); !errors.Is(err, ErrLocalHomeClosing) {
 		t.Errorf("visit of a closing home = %v, want ErrLocalHomeClosing", err)
 	}
 }
 
+// TestLeasedHomeHost_IsAStandaloneHost: the host names no Raft peer, leads
+// its own store, and closing it leaves the home to LocalTenantHomes.
 func TestLeasedHomeHost_IsAStandaloneHost(t *testing.T) {
 	ctx := context.Background()
 	f := encryptedHomeFixture(t)
@@ -234,6 +237,33 @@ func TestLeasedHomeHost_IsAStandaloneHost(t *testing.T) {
 	}
 	if _, _, err := (&leasedHomeHost{src: src, tenantID: "nobody"}).LeaderID(0); err == nil {
 		t.Error("an unknown tenant's home reports a leader")
+	}
+}
+
+// TestLeasedHomeHost_OpenVectorsReleasesARefusedHome: a home whose vector
+// store does not open is released, and its error names the tenant.
+func TestLeasedHomeHost_OpenVectorsReleasesARefusedHome(t *testing.T) {
+	ctx := context.Background()
+	f := encryptedHomeFixture(t)
+	gate := &closableGate{}
+	src := &homeServiceSource{homes: f.homes, registry: f.reg, gate: gate}
+	f.addTenant(t, "acme")
+	home, release, err := src.open(ctx, "acme")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer release()
+	if err := home.vectors.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	held := gate.held
+	svc, drop, err := (&leasedHomeHost{src: src, tenantID: "acme"}).openVectors(ctx)
+	var herr *LocalTenantHomeError
+	if svc != nil || drop != nil || !errors.Is(err, homevector.ErrClosed) || !errors.As(err, &herr) || herr.TenantID != "acme" {
+		t.Errorf("openVectors = %v, %v; want acme's ErrClosed", svc, err)
+	}
+	if gate.held != held {
+		t.Errorf("the gate holds %d operations after the refusal, want %d", gate.held, held)
 	}
 }
 

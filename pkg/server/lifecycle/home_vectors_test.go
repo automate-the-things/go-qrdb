@@ -1,3 +1,5 @@
+//go:build qrdb_vector
+
 // Copyright 2026 Jeremy Hahn
 // SPDX-License-Identifier: Apache-2.0
 //
