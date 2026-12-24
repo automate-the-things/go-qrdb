@@ -84,9 +84,8 @@ func NewCache(capacity int) (*Cache, error) {
 // part of the key
 // so one tenant's entries never answer another tenant's lookup: a shared
 // entry would tell tenant B, through the cached flag, that tenant A embedded
-// the same text (ruling 1350: tenant-isolated by default). The provider is
-// part of the key so two providers serving the same model name never answer
-// each other's lookups.
+// the same text. The provider is part of the key so two providers serving the
+// same model name never answer each other's lookups.
 // Using a fixed-width key keeps map memory predictable.
 func cacheKey(tenantID, provider, model, text string) string {
 	sum := lengthPrefixedDigest(tenantID, provider, model, text)

@@ -3269,14 +3269,14 @@ func (e *MVCCEngine) handleDeleteRange(s *mvcc.Store, lr *lease.Lessor, batch st
 }
 
 // handleMovePrefix applies protocol.OpMVCCMovePrefix, the sqlite-vfs
-// staged-commit publish (Q2 A, ruling 1115): at ONE new revision it puts the
-// value of every live key under src at dst + (key without src), with no
-// lease, deletes the src key, and applies the extra puts and single-key
-// deletes after them (a later op on the same key wins, as in a batch). All
-// source deletes are staged before the destination puts, and the unique
-// pre-check is the ordered one (protocol.CmdFlagOrderedUnique), so a moved
-// record under a unique index frees its value before its destination takes
-// it and pre-validation agrees with execution order. The
+// staged-commit publish: at ONE new revision it puts the value of every live
+// key under src at dst + (key without src), with no lease, deletes the src
+// key, and applies the extra puts and single-key deletes after them (a later
+// op on the same key wins, as in a batch). All source deletes are staged
+// before the destination puts, and the unique pre-check is the ordered one
+// (protocol.CmdFlagOrderedUnique), so a moved record under a unique index
+// frees its value before its destination takes it and pre-validation agrees
+// with execution order. The
 // source keys are read through the batch at apply, as handleDeleteRange's
 // are, so every replica moves the same set. A live count that differs from
 // the expected count writes nothing and answers AppErrorConflict: the move

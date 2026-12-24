@@ -452,8 +452,7 @@ func brokerDataPlaneCategories() []Category {
 // nodeStateScopePermissions returns the broker data-plane permissions that
 // describe the DAEMON'S OWN state rather than material held on a tenant's
 // behalf. They are registered but deliberately NOT tagged ScopeTenantOnly;
-// each is declared ScopeSelf by name in self_scope.go (owner ruling
-// 2026-09-02, go-qrdb#183).
+// each is declared ScopeSelf by name in self_scope.go (go-qrdb#183).
 //
 // ScopeTenantOnly means "tenant-admin-only, system-admin-denied, no
 // cross-tenant", and scope.go states what that rule is FOR: per-tenant barrier
@@ -478,7 +477,7 @@ func brokerDataPlaneCategories() []Category {
 //
 // SCOPED TO THESE TWO ONLY. The rest of the family acts on tenant-owned
 // sessions, jobs, tasks and artifacts, and go-qrdb#183 made no claim about
-// them; a wider re-scoping was offered to the owner and declined.
+// them.
 // ORCHESTRATORSTATUS IS DELIBERATELY NOT HERE, though go-qrdb#183 asked for
 // both. Its declaration one file-section up reads "grants read access to
 // orchestration SESSION status", and it sits in the run of session verbs --

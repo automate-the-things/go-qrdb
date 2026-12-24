@@ -277,11 +277,11 @@ func registerAdminGrants() {
 		// replicated cluster. ClusterJoinToken is ScopeCross
 		// (cluster_join_token_scope.go), so this grant is only ever
 		// effective for the system tenant's Admin; a tenant Admin holds the
-		// permission but can never exercise it. Granted here (owner ruling,
-		// 2026-10-06) because strict separation of duties -- always on in a
-		// FIPS build -- strips the Owner role id outright, and Owner was
-		// previously the only identity that could mint a join token at all;
-		// see docs/seal/fips140-mode.md.
+		// permission but can never exercise it. Granted here because strict
+		// separation of duties -- always on in a FIPS build -- strips the
+		// Owner role id outright, and Owner was previously the only
+		// identity that could mint a join token at all; see
+		// docs/seal/fips140-mode.md.
 		ClusterJoinToken,
 		// Selective point-in-time restore. This is the ONE MVCC data-plane
 		// verb the Admin role carries: Admin is otherwise a governance role
@@ -470,7 +470,7 @@ func registerOperatorGrants() {
 		// TimeSeries. Write point, rich query, retention read and metric
 		// listing are the Operator's too, so the tenant-agent holds them
 		// within the rule that it holds nothing the tenant's Admin,
-		// Operator or Auditor lacks (owner ruling 1888, QR-10b).
+		// Operator or Auditor lacks.
 		TSWrite, TSWriteBatch,
 		TSQuery, TSAggregate,
 		TSWritePoint, TSRichQuery, TSGetRetention, TSListMetrics,
@@ -599,11 +599,11 @@ func registerUserGrants() {
 		KeysGet, KeysList,
 		// PIV slot cryptographic use
 		PIVUse,
-		// Personal password vault: use, change and remove own credentials
-		// (owner ruling, 2026-10-15). Self-scoped like every passwords:*
-		// permission (self_scope.go): the authorizer confines it to the
-		// caller's tenant. Confining it to the caller's own entries is the
-		// password service's check (go-xkms); qrdb serves no password store.
+		// Personal password vault: use, change and remove own credentials.
+		// Self-scoped like every passwords:* permission (self_scope.go): the
+		// authorizer confines it to the caller's tenant. Confining it to the
+		// caller's own entries is the password service's check (go-xkms);
+		// qrdb serves no password store.
 		PasswordsRead, PasswordsWrite, PasswordsDelete,
 		PasswordsLock, PasswordsUnlock,
 		// System health (all roles can check health)
@@ -713,33 +713,31 @@ func init() {
 // registerTenantAgentGrants registers the tenant-agent role's grant set
 // (row #1877, slice 1): read the tenant's users, roles, permissions and
 // audit, and read and write its data. Every member is held by the built-in
-// Admin, Operator or Auditor (owner ruling 1888, QR-10b), and none is cross-scope, tenant-only, seal, barrier,
-// cluster, volume-pool, tenant, ceremony or key permission.
+// Admin, Operator or Auditor, and none is cross-scope, tenant-only, seal,
+// barrier, cluster, volume-pool, tenant, ceremony or key permission.
 //
-// roles:assign and roles:unassign (slice 3, ruling 1876 item 436) let the
-// agent assign and unassign custom roles under role-grant-rule; a holder
-// without Admin is refused every built-in role, to and from any account
-// (pkg/role validateAssignable, pkg/auth/middleware AuthorizeRoleUnassignment).
-// roles:create/update/delete are never granted.
+// roles:assign and roles:unassign let the agent assign and unassign custom
+// roles under role-grant-rule; a holder without Admin is refused every
+// built-in role, to and from any account (pkg/role validateAssignable,
+// pkg/auth/middleware AuthorizeRoleUnassignment). roles:create/update/delete
+// are never granted.
 //
-// Slice 4 (ruling 1873 item 464) adds groups reads and the data families
-// watch, lease, index query, time series and vector data; owner ruling 1888
-// (QR-10b) adds audit:stream and the time series write point, rich query,
-// retention read and metric listing. Schema, compaction, restore,
-// time-series retention and series deletion, permissions:resolve, locks and
-// mvcc:move_prefix stay out.
+// The role also holds groups reads, the data families watch, lease, index
+// query, time series and vector data, audit:stream, and the time series
+// write point, rich query, retention read and metric listing. Schema,
+// compaction, restore, time-series retention and series deletion,
+// permissions:resolve, locks and mvcc:move_prefix stay out.
 func registerTenantAgentGrants() {
 	RegisterRoleGrant(RoleTenantAgent,
 		// Users, roles, permissions (read)
 		UsersRead, UsersList, RolesRead, RolesList, PermissionsList,
-		// Groups (read, slice 4, ruling 1873 item 464)
+		// Groups (read)
 		GroupsRead, GroupsList,
-		// Role assignment (slice 3, ruling 1876 item 436): custom roles
-		// only, under role-grant-rule. pkg/role and pkg/auth/middleware
-		// refuse every built-in role to a holder without Admin.
+		// Role assignment: custom roles only, under role-grant-rule.
+		// pkg/role and pkg/auth/middleware refuse every built-in role
+		// to a holder without Admin.
 		RolesAssign, RolesUnassign,
-		// Audit (read, and the stream the tenant's Auditor holds; owner
-		// ruling 1888, QR-10b)
+		// Audit (read, and the stream the tenant's Auditor holds)
 		AuditRead, AuditQuery, AuditStream,
 		// Data (read and write). SQL statements on tables need nothing
 		// more: the ad-hoc SQL surface is authorized as kv:range on every
@@ -750,9 +748,9 @@ func registerTenantAgentGrants() {
 		TransactionExecute, BatchExecute,
 		// The database the holder reads and writes
 		DatabasesRead, DatabasesList,
-		// Slice 4 (ruling 1873 item 464): the further data families.
-		// Schema (index create/drop, vector namespaces), compaction,
-		// restore and time-series retention and series deletion stay out.
+		// The further data families. Schema (index create/drop, vector
+		// namespaces), compaction, restore and time-series retention and
+		// series deletion stay out.
 		// Watch
 		WatchWatch, WatchWatchPrefix,
 		// Lease, and the put that attaches one
@@ -761,7 +759,7 @@ func registerTenantAgentGrants() {
 		// Index (query and scan)
 		IndexQuery, IndexScan,
 		// Time series (read and write); write point, rich query,
-		// retention read and metric listing (owner ruling 1888, QR-10b)
+		// retention read and metric listing
 		TSWrite, TSWriteBatch, TSQuery, TSAggregate,
 		TSWritePoint, TSRichQuery, TSGetRetention, TSListMetrics,
 		// Vector data: upsert, get, delete, metadata, search and list

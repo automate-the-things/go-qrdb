@@ -34,10 +34,10 @@ const ProtocolV1 = "qrdb-keydelivery/1"
 // offers and accepts, current first. It is the wire-version negotiation of
 // the key-delivery channel (SPEC row rolling-upgrades, clause (2)): a release
 // that changes the envelope or its framing prepends its new identifier and
-// keeps exactly the previous one, which the release after deletes (ruling
-// 913, engineering note Q4). A sender that offers none of these is refused by
-// crypto/tls with the no_application_protocol alert (120), never a decode
-// failure. Callers must not modify it.
+// keeps exactly the previous one, which the release after deletes: nodes one
+// release apart always share a version. A sender that offers none of these is
+// refused by crypto/tls with the no_application_protocol alert (120), never a
+// decode failure. Callers must not modify it.
 var Protocols = []string{ProtocolV1}
 
 // Negotiated reports whether proto, a connection's negotiated ALPN protocol,
@@ -48,10 +48,10 @@ func Negotiated(proto string) bool {
 
 // HeaderWireVersions is the request header in which a key-delivery sender
 // carries the wire versions it speaks, comma-separated, current first (SPEC
-// row rolling-upgrades clause (2), ruling 1888: the HTTP-carried
-// key-delivery channel carries its version in a request header as well as
-// ALPN). The receiver refuses a request whose header names none of
-// Protocols before it reads the body.
+// row rolling-upgrades clause (2): the HTTP-carried key-delivery channel
+// carries its version in a request header as well as ALPN). The receiver
+// refuses a request whose header names none of Protocols before it reads
+// the body.
 const HeaderWireVersions = "X-Qrdb-Keydelivery-Wire"
 
 // HeaderValue is the HeaderWireVersions value a sender of this build sends.
