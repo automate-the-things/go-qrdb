@@ -236,3 +236,51 @@ func TestLeasedHomeHost_IsAStandaloneHost(t *testing.T) {
 		t.Error("an unknown tenant's home reports a leader")
 	}
 }
+
+// TestLeasedHome_EveryCallReturnsTheRefusal: no call of a home's host or watch
+// service reaches the store past a closed gate.
+func TestLeasedHome_EveryCallReturnsTheRefusal(t *testing.T) {
+	ctx := context.Background()
+	f := encryptedHomeFixture(t)
+	gate := &closableGate{}
+	src := &homeServiceSource{homes: f.homes, registry: f.reg, gate: gate}
+	f.addTenant(t, "acme")
+	h := &leasedHomeHost{src: src, tenantID: "acme"}
+	w := &leasedHomeWatch{host: h}
+	calls := map[string]func() error{
+		"SyncPropose": func() error { _, err := h.SyncPropose(ctx, 0, nil); return err },
+		"SyncRead":    func() error { _, err := h.SyncRead(ctx, 0, nil); return err },
+		"ProposeWithMode": func() error {
+			_, err := h.ProposeWithMode(ctx, 0, nil, writemode.Sync)
+			return err
+		},
+		"StaleRead": func() error { _, err := h.StaleRead(ctx, 0, nil); return err },
+		"ReadWithConsistency": func() error {
+			_, err := h.ReadWithConsistency(ctx, 0, nil, consistency.ReadOptions{})
+			return err
+		},
+		"FollowerRead": func() error { _, err := h.FollowerRead(ctx, 0, nil); return err },
+		"LeaderID":     func() error { _, _, err := h.LeaderID(0); return err },
+		"ShardInfo":    func() error { _, err := h.ShardInfo(0); return err },
+		"Watch":        func() error { _, err := w.Watch(ctx, "k"); return err },
+		"WatchPrefix":  func() error { _, err := w.WatchPrefix(ctx, "k"); return err },
+		"WatchEntity":  func() error { _, err := w.WatchEntity(ctx, &service.WatchEntityRequest{}); return err },
+		"WatchEntityType": func() error {
+			_, err := w.WatchEntityType(ctx, &service.WatchEntityTypeRequest{})
+			return err
+		},
+	}
+	for name, call := range calls {
+		gate.closed = false
+		if err := call(); errors.Is(err, errGateClosed) {
+			t.Errorf("%s past an open gate = %v", name, err)
+		}
+		gate.closed = true
+		if err := call(); !errors.Is(err, errGateClosed) {
+			t.Errorf("%s past a closed gate = %v, want errGateClosed", name, err)
+		}
+	}
+	if gate.held != 0 {
+		t.Errorf("refused calls left the gate holding %d operations", gate.held)
+	}
+}
