@@ -73,15 +73,15 @@ const serialBits = 128
 // the Put; that made the record readable only by the node that wrote it, so
 // every other node sharing the same replicated record failed to decrypt it
 // with ITS OWN barrier -- a different key, even under the same seal
-// strategy, because barriers are not shared cluster-wide. (Owner ruling,
-// go-qrdb review: the replicated cluster CA key is protected like every
-// other system record -- this node's own at-rest storage encryption, when
-// configured (pkg/seal/encfs), protects the copy on disk; cluster mTLS
-// protects it in flight during replication; with seal strategy "none" it is
-// unencrypted at rest, like everything else in that mode.) barrier
-// therefore gates ONLY whether this provider will touch key material at
-// all (IsSealed()), exactly as cert.CertProvider's own seal gate does -- it
-// no longer performs any encryption of its own.
+// strategy, because barriers are not shared cluster-wide. (The replicated
+// cluster CA key is protected like every other system record -- this node's
+// own at-rest storage encryption, when configured (pkg/seal/encfs),
+// protects the copy on disk; cluster mTLS protects it in flight during
+// replication; with seal strategy "none" it is unencrypted at rest, like
+// everything else in that mode.) barrier therefore gates ONLY whether this
+// provider will touch key material at all (IsSealed()), exactly as
+// cert.CertProvider's own seal gate does -- it no longer performs any
+// encryption of its own.
 //
 // The IN-MEMORY cache is a different matter, and is this package's own to
 // protect: whenever material is established, the private key lives in a

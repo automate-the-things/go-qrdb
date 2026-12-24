@@ -116,7 +116,7 @@ var WireVersions = []string{WireVersion}
 
 // SpeaksWireVersion reports whether v is a replica-forwarding wire version
 // this node accepts (WireVersions). An empty v -- an assertion that names
-// none -- is not one: there is no compatibility path (ruling 1354).
+// none -- is not one: there is no compatibility path.
 func SpeaksWireVersion(v string) bool {
 	return v != "" && slices.Contains(WireVersions, v)
 }

@@ -616,16 +616,15 @@ func (m *AuthMiddleware) finalizeIdentity(ctx context.Context, identity *auth.Id
 	// whose own
 	// tenant.EffectiveTenant check now refuses a mismatch between ctx's
 	// bound tenant and the tenantID it was explicitly asked to resolve
-	// (the system-tenant lift was removed, owner ruling 2026-10-01) — so an
-	// incoming ctx that is still unbound (folds to the system tenant) must
-	// not be asked to resolve a DIFFERENT tenant's user record. Binding
-	// here, once, up front, is what the un-normalized lookup used to get
-	// away with only because the identity it was resolving was treated as
-	// equally privileged for every tenant; it is not any more, so the
-	// context must already agree with the identity by the time the lookup
-	// runs. The re-bind at the bottom of this function (after enrichment)
-	// is now a no-op for this value, and is kept for the branches that
-	// return earlier without reaching it.
+	// (the system-tenant lift was removed) — so an incoming ctx that is still
+	// unbound (folds to the system tenant) must not be asked to resolve a
+	// DIFFERENT tenant's user record. Binding here, once, up front, is what
+	// the un-normalized lookup used to get away with only because the
+	// identity it was resolving was treated as equally privileged for every
+	// tenant; it is not any more, so the context must already agree with the
+	// identity by the time the lookup runs. The re-bind at the bottom of this
+	// function (after enrichment) is now a no-op for this value, and is kept
+	// for the branches that return earlier without reaching it.
 	ctx = tenant.WithTenantID(ctx, identity.TenantID)
 
 	// A principal of a suspended or disabled tenant is refused before any
@@ -1257,11 +1256,11 @@ func (m *AuthMiddleware) AuthorizeTenantTarget(ctx context.Context, tenantID str
 	if err == nil {
 		return nil
 	}
-	// ScopeSelf has no system-tenant lift (owner ruling, 2026-10-01): a
-	// system-tenant identity reading or deleting ANOTHER tenant's registry
-	// entry through tenants:read / tenants:delete is refused exactly like
-	// any other tenant-local caller now. tenants:read:cross and
-	// tenants:delete:cross are the named, ScopeCross replacements
+	// ScopeSelf has no system-tenant lift: a system-tenant identity
+	// reading or deleting ANOTHER tenant's registry entry through
+	// tenants:read / tenants:delete is refused exactly like any other
+	// tenant-local caller now. tenants:read:cross and tenants:delete:cross
+	// are the named, ScopeCross replacements
 	// (pkg/permission/cross_scope.go); they do not look at the target
 	// tenant at all, so probing them against the system tenant is enough.
 	if cross, ok := tenantAdminCrossFallback[perm]; ok && ClassifyAuthError(err) == AuthFailureUnauthorized {
@@ -1285,9 +1284,9 @@ func (m *AuthMiddleware) AuthorizeTenantTarget(ctx context.Context, tenantID str
 // tenantAdminCrossFallback maps a tenant-admin ScopeSelf permission to the
 // ScopeCross permission that lets the system tenant reach another tenant's
 // registry entry through it (AuthorizeTenantTarget). tenants:update has no
-// entry: it covers only a tenant's own display name (owner documentation,
-// docs/multi-tenancy/engineering.md "Tenant-administration authorization"),
-// and the system tenant has no cross replacement for it.
+// entry: it covers only a tenant's own display name
+// (docs/multi-tenancy/engineering.md "Tenant-administration
+// authorization"), and the system tenant has no cross replacement for it.
 var tenantAdminCrossFallback = map[permission.Permission]permission.Permission{
 	permission.TenantsRead:            permission.TenantsReadCross,
 	permission.TenantsDelete:          permission.TenantsDeleteCross,
