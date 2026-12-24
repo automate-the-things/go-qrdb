@@ -1821,6 +1821,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DaemonStorageConfig.AllowDegradedVolumeBoot
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonStorageConfig.Backend	field string `yaml:"backend"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonStorageConfig.CacheSize	field int64 `yaml:"cache_size"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonStorageConfig.MaxOpenFiles	field int `yaml:"max_open_files"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonStorageConfig.MaxOpenHomes	field int `yaml:"max_open_homes"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonStorageConfig.Objstore	field github.com/jeremyhahn/go-qrdb/pkg/config.ObjstoreConfig `yaml:"objstore,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonStorageConfig.VolumePools	field []github.com/jeremyhahn/go-qrdb/pkg/config.VolumePoolConfig `yaml:"volume_pools,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonStorageConfig.WALDir	field string `yaml:"wal_dir"`
@@ -6739,6 +6740,43 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.WithStorageFactory	func(f github.com/j
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithTenantIsolation	func() github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithVolumeKeyProvider	func(p github.com/jeremyhahn/go-qrdb/pkg/volume.KeyProvider) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithVolumeProvider	func(p github.com/jeremyhahn/go-qrdb/pkg/volume.Provider) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.APIVersion	const untyped string = "v1"
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Entry	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Entry.Digest	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Entry.ID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Entry.Repository	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Entry.Tag	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Entry.Version	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.ErrDigestMismatch	var error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.ErrDuplicate	var error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.ErrInvalid	var error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.ErrModuleFiles	var error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.ErrNotLocked	var error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.ErrNotRequired	var error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.ErrReplaced	var error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.ErrVersionMismatch	var error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.FileName	const untyped string = "plugins.lock"
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Lock	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Lock.APIVersion	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Lock.Check	method (*T)(files github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.ModuleFiles) error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Lock.Plugins	field []github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Entry
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Lock.Validate	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.ManifestName	const untyped string = "plugin.yaml"
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.ModuleFiles	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.ModuleFiles.GoMod	field []byte
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.ModuleFiles.GoSum	field []byte
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.ModuleFiles.IsPlugin	field func(github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Source) (bool, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Parse	func(data []byte) (*github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Lock, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.PluginError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.PluginError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.PluginError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.PluginError.ID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.PluginError.Repository	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.PluginError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Source	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Source.Dir	method (T)(root string) (string, bool)
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Source.Path	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Source.Version	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.E_Permission	var *google.golang.org/protobuf/runtime/protoimpl.ExtensionInfo
 github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.File_qrdb_v1_permission_proto	var google.golang.org/protobuf/reflect/protoreflect.FileDescriptor
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ConfigProcessor	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ConfigProcessor
@@ -12351,6 +12389,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierS
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierUnseal	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierUnsealRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKCreateKey	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKeyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKey, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKDecrypt	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKDecryptRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKDecryptResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKDestroyKey	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKeyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKDisableKey	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKKeyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKEncrypt	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKEncryptResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKListKeys	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKListKeysResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKRetire	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRetireRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse, error)
