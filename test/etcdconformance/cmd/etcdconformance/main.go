@@ -19,6 +19,7 @@
 //	versions-check  fail unless versions.json pins the newest stable minors
 //	matrix          print the run's legs as a GitHub Actions matrix
 //	result          assemble result.json from the legs' reports
+//	up              create the etcd-enabled database on the booted cluster
 //
 // It exits 0 on success, 1 when the check or the run did not pass, and 2 on
 // any error.
@@ -37,6 +38,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/test/etcdconformance/cluster"
 	"github.com/jeremyhahn/go-qrdb/test/etcdconformance/result"
 	"github.com/jeremyhahn/go-qrdb/test/etcdconformance/versions"
 )
@@ -49,7 +51,7 @@ const (
 )
 
 const (
-	usage        = "usage: etcdconformance versions-check|matrix|result [flags]"
+	usage        = "usage: etcdconformance versions-check|matrix|result|up [flags]"
 	proxyTimeout = time.Minute
 	// maxListBytes bounds the proxy's version list.
 	maxListBytes = 4 << 20
@@ -67,6 +69,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"versions-check": versionsCheck,
 		"matrix":         matrix,
 		"result":         buildResult,
+		"up":             up,
 	}
 	if len(args) == 0 || commands[args[0]] == nil {
 		_, _ = fmt.Fprintln(stderr, usage)
@@ -231,4 +234,39 @@ func readLegs(dir string) ([]result.Leg, error) {
 		legs = append(legs, leg)
 	}
 	return legs, nil
+}
+
+
+// up creates the run's etcd-enabled database on the cluster the cluster
+// proof booted, waits for every node's listener and writes the environment
+// the legs read (cluster.FromEnv) to -env.
+func up(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("up", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	nodes := fs.String("nodes", "", "the nodes' addresses, comma-separated, in node order")
+	opts := cluster.Options{}
+	fs.IntVar(&opts.AdminPort, "admin-port", 63002, "the nodes' admin HTTP port")
+	fs.IntVar(&opts.EtcdPort, "port", 2379, "the port the etcd listener is enabled on")
+	fs.StringVar(&opts.Database, "database", "etcd-conformance", "the raft database to create")
+	fs.StringVar(&opts.CAFile, "ca", "", "the CA the nodes' certificates chain to")
+	fs.StringVar(&opts.CertFile, "cert", "", "the bootstrap admin certificate")
+	fs.StringVar(&opts.KeyFile, "key", "", "the bootstrap admin certificate's key")
+	fs.DurationVar(&opts.Timeout, "timeout", 5*time.Minute, "how long the create and the wait for every node may take")
+	env := fs.String("env", "", "the file the legs' environment is written to")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if *nodes == "" || *env == "" || opts.CAFile == "" || opts.CertFile == "" || opts.KeyFile == "" {
+		return errors.New("-nodes, -env, -ca, -cert and -key are all required")
+	}
+	opts.Nodes = strings.Split(*nodes, ",")
+	c, err := cluster.Up(context.Background(), opts)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(*env, []byte(c.Env()), 0o600); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "etcd listener of %s serving on %s\n", opts.Database, strings.Join(c.Endpoints, ", "))
+	return err
 }
