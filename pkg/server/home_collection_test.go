@@ -88,6 +88,9 @@ func (h *fakeLocalHomes) HomeServices(tenantID string) (*DatabaseServices, error
 	return h.each, nil
 }
 
+// SweepServices implements localHomeSource.
+func (h *fakeLocalHomes) SweepServices(string) *DatabaseServices { return h.each }
+
 // openedHost opens the home for each call that reaches the store.
 type openedHost struct {
 	service.Host
