@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // WithReplicaForwarding makes this listener forward a request it refuses
@@ -59,6 +60,7 @@ type FrameForwarder struct {
 	key       crypto.Signer
 	nodeID    string
 	clientTLS *tls.Config
+	transport *quicgo.Config
 
 	// conns holds one connection per target endpoint, opened on first use
 	// and closed with the listener.
@@ -117,18 +119,30 @@ func (c connectedPacketConn) SetWriteDeadline(t time.Time) error        { return
 // its key signs the caller assertion.
 func NewFrameForwarder(cfg replicaforward.Config, nodeTLS *tls.Config) *FrameForwarder {
 	key, nodeID := forward.NodeIdentity(nodeTLS)
+	opts := tlsconfig.ClientOptions{RootCAs: cfg.RootCAs, GetClientCertificate: nodeTLS.GetClientCertificate, NextProtos: wire.Protocols()}
+	if opts.GetClientCertificate == nil && len(nodeTLS.Certificates) > 0 {
+		// The first, whose key signs the assertion: the target checks the
+		// signature against the certificate presented here.
+		opts.Certificate = &nodeTLS.Certificates[0]
+	}
+	endpoint, err := tlsconfig.QUIC(tlsconfig.QUICOptions{
+		Client:    &opts,
+		Transport: &quicgo.Config{MaxIdleTimeout: 30 * time.Second, KeepAlivePeriod: forwardKeepAlive},
+	})
+	if err != nil {
+		// Without a signing key nothing is forwarded (forward.SignCaller):
+		// the caller is answered the refusal, over no connection at all.
+		slog.Error("replicaforward: forwarding is off: no client TLS configuration", "protocol", cluster.APIProtocolQUIC, "error", err)
+		key = nil
+		endpoint = &tlsconfig.QUICEndpoint{}
+	}
 	return &FrameForwarder{
-		cfg:    cfg,
-		key:    key,
-		nodeID: nodeID,
-		clientTLS: &tls.Config{
-			RootCAs:              cfg.RootCAs,
-			Certificates:         nodeTLS.Certificates,
-			GetClientCertificate: nodeTLS.GetClientCertificate,
-			NextProtos:           wire.Protocols(),
-			MinVersion:           tls.VersionTLS13,
-		},
-		conns: map[string]*targetConn{},
+		cfg:       cfg,
+		key:       key,
+		nodeID:    nodeID,
+		clientTLS: endpoint.Client,
+		transport: endpoint.Transport,
+		conns:     map[string]*targetConn{},
 	}
 }
 
@@ -347,7 +361,7 @@ func (f *FrameForwarder) dialOnce(ctx context.Context, endpoint string) (*target
 		return nil, err
 	}
 	tr := &quicgo.Transport{Conn: connectedPacketConn{udp: udp}}
-	conn, err := tr.Dial(ctx, raddr, f.clientTLS, &quicgo.Config{MaxIdleTimeout: 30 * time.Second, KeepAlivePeriod: forwardKeepAlive})
+	conn, err := tr.Dial(ctx, raddr, f.clientTLS, f.transport)
 	if err != nil {
 		_ = tr.Close()
 		_ = udp.Close()

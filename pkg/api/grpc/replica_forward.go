@@ -44,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // WithReplicaForwarding makes this listener forward a unary request it
@@ -80,17 +81,25 @@ type ReplicaForwarder struct {
 // presents, and the key that signs the caller assertion.
 func NewReplicaForwarder(cfg replicaforward.Config, nodeTLS *tls.Config) *ReplicaForwarder {
 	key, nodeID := forward.NodeIdentity(nodeTLS)
+	opts := tlsconfig.ClientOptions{RootCAs: cfg.RootCAs, GetClientCertificate: nodeTLS.GetClientCertificate}
+	if opts.GetClientCertificate == nil && len(nodeTLS.Certificates) > 0 {
+		// The first, whose key signs the assertion: the target checks the
+		// signature against the certificate presented here.
+		opts.Certificate = &nodeTLS.Certificates[0]
+	}
+	clientTLS, err := tlsconfig.Client(opts)
+	if err != nil {
+		// Without a signing key nothing is forwarded (forward.SignCaller):
+		// the caller is answered the refusal, over no connection at all.
+		slog.Error("replicaforward: forwarding is off: no client TLS configuration", "protocol", cluster.APIProtocolGRPC, "error", err)
+		key = nil
+	}
 	return &ReplicaForwarder{
-		cfg:    cfg,
-		key:    key,
-		nodeID: nodeID,
-		clientTLS: &tls.Config{
-			RootCAs:              cfg.RootCAs,
-			Certificates:         nodeTLS.Certificates,
-			GetClientCertificate: nodeTLS.GetClientCertificate,
-			MinVersion:           tls.VersionTLS13,
-		},
-		conns: map[string]*grpc.ClientConn{},
+		cfg:       cfg,
+		key:       key,
+		nodeID:    nodeID,
+		clientTLS: clientTLS,
+		conns:     map[string]*grpc.ClientConn{},
 	}
 }
 
