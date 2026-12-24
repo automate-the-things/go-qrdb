@@ -190,7 +190,6 @@ func TestStartPinsLeaseReads(t *testing.T) {
 	}
 }
 
-
 // TestStartArgv_StateMachine pins that the inventory's state machine reaches
 // every node's start as --sm, after the image and its command, and that an
 // inventory without one passes no --sm, leaving the image's default.
