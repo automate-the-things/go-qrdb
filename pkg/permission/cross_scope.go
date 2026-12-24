@@ -62,10 +62,10 @@ const (
 
 	// TenantsReadCross grants the system tenant access to read another
 	// tenant's registry entry. It replaces the ScopeSelf system-tenant lift
-	// TenantsRead (self_scope.go) used to enjoy over every tenant (owner
-	// ruling, 2026-10-01): TenantsRead is now confined to the caller's own
-	// tenant like any other ScopeSelf permission, and a platform caller that
-	// needs to read another tenant's entry needs this instead.
+	// TenantsRead (self_scope.go) used to enjoy over every tenant:
+	// TenantsRead is now confined to the caller's own tenant like any other
+	// ScopeSelf permission, and a platform caller that needs to read another
+	// tenant's entry needs this instead.
 	// AuthMiddleware.AuthorizeTenantTarget tries TenantsRead first and falls
 	// back to this only when the target differs from the caller's own
 	// tenant, so a tenant's own Admin never needs it.
@@ -74,7 +74,7 @@ const (
 	// TenantsDeleteCross is TenantsReadCross's sibling for deletion. It
 	// replaces the ScopeSelf system-tenant lift TenantsDelete used to enjoy;
 	// TenantsDelete itself stays ScopeSelf (a tenant's own Admin may delete
-	// its own tenant — owner ruling 2026-09-29).
+	// its own tenant).
 	TenantsDeleteCross Permission = "tenants:delete:cross"
 
 	// TenantsUpdateCross is TenantsReadCross's sibling for update: platform
@@ -181,8 +181,7 @@ const (
 // approval requirement, allowed isolation modes) is platform-wide
 // configuration. Only the system tenant may read or mutate it.
 //
-// OWNERSHIP (owner ruling 2026-09-01, company doc 08 §"Registration
-// model"): the policy record itself lives in the composing host —
+// OWNERSHIP: the policy record itself lives in the composing host —
 // go-quicbaas's `iam.self_service_registration` config section is the one
 // canonical holder for the whole stack. qrdb deliberately implements NO
 // registration-config store or service; it owns only the permission

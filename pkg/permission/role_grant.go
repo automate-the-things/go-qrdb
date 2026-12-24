@@ -62,12 +62,12 @@ const (
 	RoleAuditor = "auditor"
 
 	// RoleTenantAgent is the tenant-agent built-in role name (row #1877).
-	// It is held by a Tenant Agent principal: scoped to one non-system
+	// It is held by a tenant-agent principal: scoped to one non-system
 	// tenant, with a fixed least-privilege set that reads the tenant's
 	// users, roles, permissions and audit and reads and writes its data.
 	// It is not a FIPS 140-3 role. Of the role writes it holds only
-	// roles:assign and roles:unassign, for custom roles (ruling 1876,
-	// item 436): it never assigns or removes a built-in role.
+	// roles:assign and roles:unassign, for custom roles: it never assigns
+	// or removes a built-in role.
 	RoleTenantAgent = "tenant-agent"
 )
 

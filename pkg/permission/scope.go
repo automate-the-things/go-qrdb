@@ -19,10 +19,10 @@ import "sync"
 // Scope classifies a permission's tenancy reach.
 //
 // ScopeSelf permissions act ONLY on the identity's own tenant, the system
-// tenant included (owner ruling, 2026-10-01: "ScopeSelf has no system lift").
-// Until that ruling the RBAC authorizer additionally admitted a ScopeSelf
-// grant for any target when the identity belonged to the structurally
-// privileged system tenant; that lift is gone, under every isolation policy.
+// tenant included: a grant never reaches another tenant. The RBAC authorizer
+// once additionally admitted a ScopeSelf grant for any target when the
+// identity belonged to the structurally privileged system tenant; that lift
+// is gone, under every isolation policy.
 //
 // ScopeCross permissions act across tenants and are reserved for the
 // system tenant. The RBAC authorizer rejects a ScopeCross grant when the

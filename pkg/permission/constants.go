@@ -653,8 +653,8 @@ const (
 	// SealStoreManage grants access to the generic secret store a seal
 	// strategy keeps for its own state (SealStore{Put,Get,Delete,List,
 	// Reseal,Status}). It gates the embedded surface only: the verbs are
-	// embedded-only (ruling 1234, transport.EmbeddedOnlyOperations) and every
-	// remote transport refuses them before authorization.
+	// embedded-only (transport.EmbeddedOnlyOperations) and every remote
+	// transport refuses them before authorization.
 	// It is platform state, like every other node-barrier permission:
 	// ScopeCross (node_barrier_scope.go), so only a system-tenant identity
 	// exercises it, and a tenant-scoped identity is refused regardless of

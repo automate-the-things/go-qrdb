@@ -16,15 +16,15 @@ package permission
 
 // cluster:join_token is ScopeCross: a token minted here admits a new node --
 // any node, not one scoped to a tenant -- to the replicated cluster. It is
-// granted to exactly the cluster ADMIN built-in role (owner ruling,
-// 2026-10-06, registerAdminGrants in builtin_role_grants.go) and, through
-// permission.All() rather than a role grant, Owner. No other built-in role
-// (SO, Operator, User, Auditor) carries it. This mirrors
-// clusterAdminPermissions' and clusterBackupPermissions' own "platform-only"
-// precedent in cluster_admin_scope.go: the grant is harmless on a tenant's
-// own Admin, because ScopeCross admits only a system-tenant caller, so
-// granting it there would let that tenant's role admit an arbitrary node to
-// the whole cluster, not just its own tenant's data.
+// granted to exactly the cluster ADMIN built-in role (registerAdminGrants in
+// builtin_role_grants.go) and, through permission.All() rather than a role
+// grant, Owner. No other built-in role (SO, Operator, User, Auditor) carries
+// it. This mirrors clusterAdminPermissions' and clusterBackupPermissions'
+// own "platform-only" precedent in cluster_admin_scope.go: the grant is
+// harmless on a tenant's own Admin, because ScopeCross admits only a
+// system-tenant caller, so granting it there would let that tenant's role
+// admit an arbitrary node to the whole cluster, not just its own tenant's
+// data.
 //
 // Before the Admin grant, strict separation of duties -- always on in a
 // FIPS build, which strips the Owner role id outright
