@@ -95,9 +95,10 @@ func TestPebbleStateMachine_FailedRecoveryServesNothing(t *testing.T) {
 
 // TestPebbleStateMachine_ReopenAfterFailedRecoveryRebindsLegacyIndexes
 // checks that closing and opening the instance a snapshot recovery failed on
-// leaves no index on the closed database: an index created without a
-// catalog record, which a reopen keeps in memory, reads and writes the
-// reopened one, and a handle from before refuses.
+// leaves no index on the closed database: a handle from before refuses, an
+// index created without a catalog record is forgotten until the replayed
+// log creates it again, and the one it creates reads and writes the
+// reopened database.
 func TestPebbleStateMachine_ReopenAfterFailedRecoveryRebindsLegacyIndexes(t *testing.T) {
 	s, _ := replaceLockSetup(t)
 	snap := snapshotOf(t, s)
@@ -106,8 +107,14 @@ func TestPebbleStateMachine_ReopenAfterFailedRecoveryRebindsLegacyIndexes(t *tes
 	if err := s.Close(context.Background()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if _, err := s.Open(context.Background(), "sm", nil); err != nil {
-		t.Fatalf("Open again: %v", err)
+	if applied, err := s.Open(context.Background(), "sm", nil); err != nil || applied != 0 {
+		t.Fatalf("Open again = %d, %v; want a replay from the start", applied, err)
+	}
+	if len(s.indexes) != 0 {
+		t.Errorf("indexes before the replay = %v; want none", s.indexes)
+	}
+	if _, err := applyAll(t, s, 10, createCmd("a", "badge", protocol.IndexCreateOptions{}), createCmd("a:b", "team", protocol.IndexCreateOptions{})); err != nil {
+		t.Fatalf("replayed creates: %v", err)
 	}
 	// guard reports a call that reached the closed database, which panics.
 	guard := func(what string, call func() error) (err error) {
@@ -146,6 +153,68 @@ func TestPebbleStateMachine_ReopenAfterFailedRecoveryRebindsLegacyIndexes(t *tes
 		t.Fatalf("RecoverFromSnapshot after the reopen: %v", err)
 	}
 	wantReplaceLockEntries(t, s, "after the recovery")
+}
+
+// TestPebbleStateMachine_ReplayAfterFailedRecoveryKeepsRecordsFromBeforeAnIndex
+// checks that a log replayed from its start, after a snapshot recovery
+// failed on cleared storage and the instance was reopened, reaches the
+// records it reached first: two puts of one value from before a unique
+// index existed are both kept, and the index binds from its create on.
+func TestPebbleStateMachine_ReplayAfterFailedRecoveryKeepsRecordsFromBeforeAnIndex(t *testing.T) {
+	s, _ := openIndexedSealable(t)
+	replay := func(what string) {
+		t.Helper()
+		// The create reads committed storage, so the puts it indexes are
+		// applied in an Update of their own.
+		res, err := applyAll(t, s, 2, putCmd("member/1", `{"badge":"7"}`), putCmd("member/2", `{"badge":"7"}`))
+		if err != nil {
+			t.Fatalf("%s: puts: %v", what, err)
+		}
+		later, err := applyAll(t, s, 4,
+			createCmd("u", "badge", protocol.IndexCreateOptions{Unique: true}),
+			putCmd("member/3", `{"badge":"7"}`))
+		if err != nil {
+			t.Fatalf("%s: create: %v", what, err)
+		}
+		res = append(res, later...)
+		for i, refused := range []bool{false, false, false, true} {
+			if _, got := protocol.DecodeAppError(res[i].Data); got != refused {
+				t.Errorf("%s: entry %d refused = %v (%q); want %v", what, i, got, res[i].Data, refused)
+			}
+		}
+		for _, key := range []string{"member/1", "member/2"} {
+			if v, err := s.BytesLookup([]byte(key)); err != nil || len(v) == 0 {
+				t.Errorf("%s: %s = %q, %v; want it kept", what, key, v, err)
+			}
+		}
+	}
+	replay("first run")
+	failRecovery(t, s, snapshotOf(t, s))
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if applied, err := s.Open(context.Background(), "sm", nil); err != nil || applied != 0 {
+		t.Fatalf("Open again = %d, %v; want a replay from the start", applied, err)
+	}
+	replay("replay")
+}
+
+// TestPebbleStateMachine_ReopenRebindsLegacyIndexes checks that an ordinary
+// close and reopen of an instance, which replays nothing, keeps an index
+// created without a catalog record and binds it to the reopened database.
+func TestPebbleStateMachine_ReopenRebindsLegacyIndexes(t *testing.T) {
+	s, _ := replaceLockSetup(t)
+	old := s.indexes["a"]
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if applied, err := s.Open(context.Background(), "sm", nil); err != nil || applied == 0 {
+		t.Fatalf("Open again = %d, %v; want it to resume", applied, err)
+	}
+	if s.indexes["a"] == old {
+		t.Error("a is still served by the handle of the closed database")
+	}
+	wantReplaceLockEntries(t, s, "after the reopen")
 }
 
 // TestPebbleStateMachine_RecoveryEndsTheFailedRollbackRefusal checks the
