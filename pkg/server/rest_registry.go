@@ -1258,6 +1258,9 @@ func (r *restServiceRegistry) LeaseService(tenantID, db string) (service.LeaseSe
 	if svcs.Lease == nil {
 		return nil, notImplemented("lease", "")
 	}
+	if svcs.home != nil {
+		return homeLeases{home: svcs.home, data: svcs.Lease}, nil
+	}
 	return svcs.Lease, nil
 }
 

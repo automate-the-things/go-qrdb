@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
@@ -269,6 +270,16 @@ func isSQLiteWriterLock(key string) bool {
 	return err == nil && want == key
 }
 
+// onHeldLock is onLock for the operations that answer a lock: a lease ID in
+// the home is tagged as the home's.
+func onHeldLock(ctx context.Context, l homeLocks, key string, op func(service.LockServicer) (*lock.Lock, error)) (*lock.Lock, error) {
+	held, err := onLock(ctx, l, key, op)
+	if isSQLiteWriterLock(key) {
+		return held, err
+	}
+	return tagLock(held), err
+}
+
 // onLock runs op over the lock service of the store that holds the lock key.
 func onLock[T any](ctx context.Context, l homeLocks, key string, op func(service.LockServicer) (T, error)) (T, error) {
 	if !isSQLiteWriterLock(key) {
@@ -295,6 +306,122 @@ func lockCall[T any](ctx context.Context, h *databaseHome, op func(service.LockS
 	return out, err
 }
 
+// homeLeaseTag marks the ID of a lease the home's lessor granted. The home
+// and the store holding the data number their leases separately, so without it
+// a lock's lease and one the lease service granted could have one ID. The tag
+// is far above any ID a lessor allocates, and a tagged ID is still exact in a
+// JSON number.
+const homeLeaseTag int64 = 1 << 52
+
+// tagLock returns held with its lease ID tagged as the home's.
+func tagLock(held *lock.Lock) *lock.Lock {
+	if held == nil || held.LeaseID == 0 {
+		return held
+	}
+	out := *held
+	out.LeaseID += homeLeaseTag
+	return &out
+}
+
+// tagLease returns l with its ID tagged as the home's.
+func tagLease(l *lease.Lease) *lease.Lease {
+	if l == nil {
+		return nil
+	}
+	out := *l
+	out.ID += homeLeaseTag
+	return &out
+}
+
+// tagLeaseErr returns err naming the home's lease by its tagged ID.
+func tagLeaseErr(err error) error {
+	var missing *service.LeaseNotFoundError
+	if errors.As(err, &missing) {
+		return &service.LeaseNotFoundError{LeaseID: missing.LeaseID + homeLeaseTag}
+	}
+	var stale *service.LeaseTTLNotLeaderError
+	if errors.As(err, &stale) {
+		return &service.LeaseTTLNotLeaderError{NotLeaderError: stale.NotLeaderError, Lease: tagLease(stale.Lease)}
+	}
+	return err
+}
+
+// homeLeases serves a database's leases: those its locks hold in the tenant's
+// home, which carry homeLeaseTag, and every other from data, the store holding
+// the keys the leases are attached to.
+type homeLeases struct {
+	home *databaseHome
+	data service.LeaseServicer
+}
+
+// Compile-time interface check.
+var _ service.LeaseServicer = homeLeases{}
+
+// one runs op over the store that holds lease id, with the ID it has there.
+func (l homeLeases) one(ctx context.Context, id int64, op func(service.LeaseServicer, int64) (*lease.Lease, error)) (*lease.Lease, error) {
+	if id < homeLeaseTag {
+		return op(l.data, id)
+	}
+	var out *lease.Lease
+	err := l.home.do(ctx, func(svcs *DatabaseServices) error {
+		var err error
+		out, err = op(svcs.Lease, id-homeLeaseTag)
+		return err
+	})
+	if err != nil {
+		return nil, tagLeaseErr(err)
+	}
+	return tagLease(out), nil
+}
+
+// Grant implements service.LeaseServicer.
+func (l homeLeases) Grant(ctx context.Context, ttl int64) (*lease.Lease, error) {
+	return l.data.Grant(ctx, ttl)
+}
+
+// Revoke implements service.LeaseServicer.
+func (l homeLeases) Revoke(ctx context.Context, leaseID int64) error {
+	_, err := l.one(ctx, leaseID, func(s service.LeaseServicer, id int64) (*lease.Lease, error) {
+		return nil, s.Revoke(ctx, id)
+	})
+	return err
+}
+
+// KeepAlive implements service.LeaseServicer.
+func (l homeLeases) KeepAlive(ctx context.Context, leaseID int64) (*lease.Lease, error) {
+	return l.one(ctx, leaseID, func(s service.LeaseServicer, id int64) (*lease.Lease, error) {
+		return s.KeepAlive(ctx, id)
+	})
+}
+
+// TimeToLive implements service.LeaseServicer.
+func (l homeLeases) TimeToLive(ctx context.Context, leaseID int64) (*lease.Lease, error) {
+	return l.one(ctx, leaseID, func(s service.LeaseServicer, id int64) (*lease.Lease, error) {
+		return s.TimeToLive(ctx, id)
+	})
+}
+
+// Leases implements service.LeaseServicer. It lists the leases of both stores.
+func (l homeLeases) Leases(ctx context.Context) ([]*lease.Lease, error) {
+	out, err := l.data.Leases(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var held []*lease.Lease
+	err = l.home.do(ctx, func(svcs *DatabaseServices) error {
+		var err error
+		held, err = svcs.Lease.Leases(ctx)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range held {
+		out = append(out, tagLease(h))
+	}
+	return out, nil
+}
+
 // Lock implements service.LockServicer. It waits in rounds of the home's
 // lockWait, giving the home back between them.
 func (l homeLocks) Lock(ctx context.Context, key, holderID string, ttl time.Duration, reentrant bool) (*lock.Lock, error) {
@@ -314,14 +441,14 @@ func (l homeLocks) Lock(ctx context.Context, key, holderID string, ttl time.Dura
 		expired := round.Err() != nil && ctx.Err() == nil
 		cancel()
 		if err == nil || !expired {
-			return held, err
+			return tagLock(held), err
 		}
 	}
 }
 
 // TryLock implements service.LockServicer.
 func (l homeLocks) TryLock(ctx context.Context, key, holderID string, ttl time.Duration, reentrant bool) (*lock.Lock, error) {
-	return onLock(ctx, l, key, func(s service.LockServicer) (*lock.Lock, error) {
+	return onHeldLock(ctx, l, key, func(s service.LockServicer) (*lock.Lock, error) {
 		return s.TryLock(ctx, key, holderID, ttl, reentrant)
 	})
 }
@@ -336,14 +463,14 @@ func (l homeLocks) Unlock(ctx context.Context, key string, fencingToken int64) e
 
 // Extend implements service.LockServicer.
 func (l homeLocks) Extend(ctx context.Context, key string, fencingToken int64) (*lock.Lock, error) {
-	return onLock(ctx, l, key, func(s service.LockServicer) (*lock.Lock, error) {
+	return onHeldLock(ctx, l, key, func(s service.LockServicer) (*lock.Lock, error) {
 		return s.Extend(ctx, key, fencingToken)
 	})
 }
 
 // Status implements service.LockServicer.
 func (l homeLocks) Status(ctx context.Context, key string) (*lock.Lock, error) {
-	return onLock(ctx, l, key, func(s service.LockServicer) (*lock.Lock, error) {
+	return onHeldLock(ctx, l, key, func(s service.LockServicer) (*lock.Lock, error) {
 		return s.Status(ctx, key)
 	})
 }
@@ -353,6 +480,9 @@ func (l homeLocks) List(ctx context.Context, prefix string) ([]*lock.Lock, error
 	held, err := lockCall(ctx, l.home, func(s service.LockServicer) ([]*lock.Lock, error) {
 		return s.List(ctx, prefix)
 	})
+	for i := range held {
+		held[i] = tagLock(held[i])
+	}
 	if err != nil || l.data == nil {
 		return held, err
 	}

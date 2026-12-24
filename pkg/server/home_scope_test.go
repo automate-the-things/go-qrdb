@@ -17,6 +17,7 @@ package server_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -253,6 +254,98 @@ func TestHomeLocks_SQLiteWriterStaysWithItsPages(t *testing.T) {
 	})
 }
 
+// The home and the shared store number their leases separately, so a lock's
+// lease and one the lease service granted can have one ID in their stores. The
+// caller sees two IDs, and each reaches its own lease.
+func TestHomeLocks_LeaseIDApartFromPublicLeases(t *testing.T) {
+	eachHomeScope(t, func(t *testing.T, f *homeScopeFixture) {
+		ctx := context.Background()
+		leases, err := f.Lease(homeTenant, "")
+		require.NoError(t, err)
+		public, err := leases.Grant(ctx, 60)
+		require.NoError(t, err)
+		locks, err := f.Lock(homeTenant, "")
+		require.NoError(t, err)
+		held, err := locks.Lock(ctx, "job", "worker-1", time.Minute, true)
+		require.NoError(t, err)
+		inHome := f.homeLeases(t)
+		require.Len(t, inHome, 1)
+		require.Equal(t, public.ID, inHome[0].ID, "the two stores granted one ID")
+		require.NotEqual(t, public.ID, held.LeaseID)
+
+		// Every answer about the lock names the same lease.
+		for name, call := range map[string]func() (*lock.Lock, error){
+			"TryLock": func() (*lock.Lock, error) { return locks.TryLock(ctx, "job", "worker-1", time.Minute, true) },
+			"Extend":  func() (*lock.Lock, error) { return locks.Extend(ctx, "job", held.FencingToken) },
+			"Status":  func() (*lock.Lock, error) { return locks.Status(ctx, "job") },
+		} {
+			got, err := call()
+			require.NoError(t, err, name)
+			assert.Equal(t, held.LeaseID, got.LeaseID, name)
+		}
+		listed, err := locks.List(ctx, "")
+		require.NoError(t, err)
+		require.Len(t, listed, 1)
+		assert.Equal(t, held.LeaseID, listed[0].LeaseID)
+
+		all, err := leases.Leases(ctx)
+		require.NoError(t, err)
+		var ids []int64
+		for _, l := range all {
+			ids = append(ids, l.ID)
+		}
+		assert.ElementsMatch(t, []int64{public.ID, held.LeaseID}, ids)
+		for _, id := range ids {
+			got, err := leases.TimeToLive(ctx, id)
+			require.NoError(t, err)
+			assert.Equal(t, id, got.ID)
+			got, err = leases.KeepAlive(ctx, id)
+			require.NoError(t, err)
+			assert.Equal(t, id, got.ID)
+		}
+
+		// A key is attached to the public lease alone: the lock's is not in the
+		// store that holds the key.
+		var missing *service.LeaseNotFoundError
+		mvcc, err := f.MVCC(homeTenant, "")
+		require.NoError(t, err)
+		_, err = mvcc.PutWithLease(ctx, "row", nil, held.LeaseID)
+		require.ErrorAs(t, err, &missing)
+		_, err = mvcc.PutWithLease(ctx, "row", nil, public.ID)
+		require.NoError(t, err)
+
+		require.NoError(t, leases.Revoke(ctx, public.ID))
+		status, err := locks.Status(ctx, "job")
+		require.NoError(t, err)
+		require.NotNil(t, status, "revoking the public lease leaves the lock held")
+		require.NoError(t, leases.Revoke(ctx, held.LeaseID))
+		status, err = locks.Status(ctx, "job")
+		require.NoError(t, err)
+		assert.Nil(t, status, "revoking the lock's lease releases it")
+		_, err = leases.TimeToLive(ctx, held.LeaseID)
+		require.ErrorAs(t, err, &missing)
+		assert.Equal(t, held.LeaseID, missing.LeaseID)
+	})
+}
+
+// While the home cannot be reached, a list of leases is refused rather than
+// answered without the locks' leases, and the public ones keep working.
+func TestHomeLeases_HomeRefused(t *testing.T) {
+	eachHomeScope(t, func(t *testing.T, f *homeScopeFixture) {
+		ctx := context.Background()
+		leases, err := f.Lease(homeTenant, "")
+		require.NoError(t, err)
+		public, err := leases.Grant(ctx, 60)
+		require.NoError(t, err)
+		want := f.RefuseHome(homeTenant)
+		_, err = leases.Leases(ctx)
+		require.ErrorIs(t, err, want)
+		_, err = leases.TimeToLive(ctx, public.ID)
+		require.NoError(t, err)
+		require.NoError(t, leases.Revoke(ctx, public.ID))
+	})
+}
+
 // A lock waiter gives a standalone home back between rounds, so it outlives
 // one round and still takes the lock when the holder releases it.
 func TestHomeLocks_WaiterOutlivesOneRound(t *testing.T) {
@@ -301,7 +394,7 @@ func TestHomeLocksAndSequences_DroppedWithDatabase(t *testing.T) {
 		_, _, err = seqs.Allocate(ctx, "orders", service.UserSequenceName("invoice"), 1)
 		require.NoError(t, err)
 		kept, _ := f.Incarnation(t, homeTenant, "other", "inc-9")
-		other, err := kept.Lock(ctx, "kept", "worker-1", time.Minute, false)
+		_, err = kept.Lock(ctx, "kept", "worker-1", time.Minute, false)
 		require.NoError(t, err)
 
 		// The database's marker in the shared store, as its create wrote it.
@@ -325,7 +418,9 @@ func TestHomeLocksAndSequences_DroppedWithDatabase(t *testing.T) {
 		assert.NotEmpty(t, matching(home, "__sys:lease-owner/"+homeTenant+"/other/"))
 		left := f.homeLeases(t)
 		require.Len(t, left, 1, "only the other database's lease is alive")
-		assert.Equal(t, other.LeaseID, left[0].ID)
+		assert.True(t, slices.ContainsFunc(left[0].Keys, func(k []byte) bool {
+			return strings.HasSuffix(string(k), "__sys:lock/kept")
+		}), "the lease left is the other database's")
 	})
 }
 
