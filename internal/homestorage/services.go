@@ -12,10 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package homeservices is the module-internal seam through which the service
-// registry reaches the engines of a tenant's standalone home, which the
-// lifecycle package opens and the server package cannot import.
-package homeservices
+package homestorage
 
 import (
 	"context"
@@ -32,7 +29,9 @@ type Services struct {
 	Watch       service.WatchServicer
 }
 
-// Opener opens tenants' standalone homes.
+// Opener opens tenants' standalone homes. It is the seam through which the
+// service registry reaches the engines of a home, which the lifecycle package
+// opens and the server package cannot import.
 type Opener interface {
 	// OpenHomeServices returns the engines of tenantID's home and counts one
 	// operation on it until release runs. The home is not closed while one is

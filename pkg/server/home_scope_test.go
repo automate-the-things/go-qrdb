@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-qrdb/internal/homeservices"
+	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
@@ -102,11 +102,11 @@ func newStandaloneHomeScope(t *testing.T) *homeScopeFixture {
 // the test can read the home itself.
 type capturingGate struct {
 	*server.TenantHostRegistry
-	opener homeservices.Opener
+	opener homestorage.Opener
 }
 
 func (g *capturingGate) SetLocalHomeHolder(h server.LocalHomeHolder) {
-	g.opener, _ = h.(homeservices.Opener)
+	g.opener, _ = h.(homestorage.Opener)
 	g.TenantHostRegistry.SetLocalHomeHolder(h)
 }
 

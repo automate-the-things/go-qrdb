@@ -17,20 +17,20 @@ package lifecycle
 import (
 	"context"
 
-	"github.com/jeremyhahn/go-qrdb/internal/homeservices"
+	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 )
 
 // homeServicesHolder is the holder AttachLocalTenantHomes hands the tenant
 // host registry: LocalTenantHomes, also serving each home's engines through
-// the module-internal homeservices.Opener, so no exported type carries it.
+// the module-internal homestorage.Opener, so no exported type carries it.
 type homeServicesHolder struct{ *LocalTenantHomes }
 
 // Compile-time interface check.
-var _ homeservices.Opener = homeServicesHolder{}
+var _ homestorage.Opener = homeServicesHolder{}
 
-// OpenHomeServices implements homeservices.Opener over the tenant's
+// OpenHomeServices implements homestorage.Opener over the tenant's
 // registered barrier.
-func (h homeServicesHolder) OpenHomeServices(_ context.Context, tenantID string) (*homeservices.Services, func(), error) {
+func (h homeServicesHolder) OpenHomeServices(_ context.Context, tenantID string) (*homestorage.Services, func(), error) {
 	tb, err := h.registry.GetTenant(tenantID)
 	if err != nil {
 		return nil, nil, err
@@ -40,7 +40,7 @@ func (h homeServicesHolder) OpenHomeServices(_ context.Context, tenantID string)
 		return nil, nil, err
 	}
 	svcs := home.Services()
-	return &homeservices.Services{
+	return &homestorage.Services{
 		KV:          svcs.KV,
 		MVCC:        svcs.MVCC,
 		Transaction: svcs.Transaction,
