@@ -178,6 +178,10 @@ qrdb database unseal secure --secret "$SECRET"
 | `--mysql` | bool | enable the MySQL wire protocol |
 | `--postgresql` | bool | enable the PostgreSQL wire protocol |
 
+Sets both protocols at once: a flag left out turns that protocol off. The etcd
+setting is not touched, and a running etcd listener keeps running; change it
+with [`update-etcd`](#qrdb-database-update-etcd-name).
+
 ### `qrdb database update-sql <name>`
 
 | Flag | Type | Meaning |
@@ -220,6 +224,10 @@ restart and a backup; `qrdb database info` shows it.
 ```bash
 qrdb database update-etcd k8s --enabled --listen-addr :2379
 ```
+
+Sets the etcd setting alone; the MySQL and PostgreSQL settings stay as they
+were. Change those with
+[`update-protocol`](#qrdb-database-update-protocol-name).
 
 ### `qrdb database update-raft <name>`
 

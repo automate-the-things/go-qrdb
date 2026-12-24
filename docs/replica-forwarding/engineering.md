@@ -231,7 +231,10 @@ would react inside a rebalance MOVE's own steps and fail the MOVE.
    `*replicaforward.SendError` (or, on gRPC, the transport's status) and is
    never retried. Unreachable means provably unsent: gRPC's connection never
    became ready, REST's and MCP's request headers were never written, QUIC's
-   stream never opened.
+   stream never opened. The single hop to a leader keeps the same line: unsent
+   answers the follower's refusal, sent and lost answers the failure, never
+   `NOT_LEADER`. REST's leader hop answers `*rest.LeaderForwardError` (502)
+   for both.
 7. **A reconnecting target is waited on, not skipped.** A connection that
    fails before anything is sent -- a refused dial, a failed handshake, as a
    target restarting or under load gives -- is made again on the reconnect
@@ -254,7 +257,7 @@ would react inside a rebalance MOVE's own steps and fail the MOVE.
 | `*placement.NotAReplicaError` | no target served: none reachable, every one refused, forwarding off, no caller, or a stream | `Unavailable` (503) |
 | `*replicaforward.NoTargetServedError` | the Locator found no target that served | internal to the forwarding layer, which answers the refusal |
 | `*replicaforward.MemberLookupError` | the member records could not be read, including a read the forward timeout cut off -- the lookup runs under that timeout on every path, the leader hop included | as above; on the leader hop, the follower's own refusal (`*service.NotLeaderError` or `*service.AdminCredentialNotLeaderError`, `Unavailable`) |
-| `*replicaforward.SendError` | the forward failed after it may have reached a target | `Unavailable` (`DeadlineExceeded` when the caller's deadline passed) |
+| `*replicaforward.SendError` | the forward failed after it may have reached a target, a leader included | `Unavailable` (`DeadlineExceeded` when the caller's deadline passed) |
 | `*forward.ForwardUnsignedError` | no authenticated caller, or no node signing identity | logged; the caller gets the refusal |
 | `*release.GapError` (channel `replica-forwarding`) | the receiving node's release is not adjacent to the release the forwarder announced in its verified assertion, or the assertion announces none | `FailedPrecondition`: REST and MCP 409 (the gap as the JSON error body, no bearer challenge), gRPC and QUIC `FAILED_PRECONDITION`, naming both releases; the request is not served, and MCP refuses it before any anonymous public-tool admission |
 | `*replicaforward.RefusalDecodeError` | refusal metadata that does not decode | the refusal is answered as is |
@@ -313,7 +316,13 @@ every raft node publishes its member record under a lease.
   relayed, every replica refusing, no caller, streams refused, and a replica
   whose first two handshakes are refused (`replicaforwardtest.RefuseHandshakes`)
   reconnected to and its answer relayed. QUIC also: a dead target's cached
-  connection closes within a keep-alive.
+  connection closes within a keep-alive; concurrent first forwards share one
+  connection; a caller cancelled while opening its stream leaves the
+  connection to the others.
+- The leader hop on gRPC, QUIC, MCP and embedded: an answer lost to a dropped
+  connection or a passed deadline is that failure, sent once, with no
+  `NOT_LEADER` reason and no leader hint; an unreachable leader is the
+  refusal. gRPC also: the leader's interceptor refusal keeps its own code.
 
 **Cache (unit, `pkg/replicaforward`):** a hit skips the member lookup; a
 `NotLeader` updates the entry; a transport error evicts it; a placement event
@@ -334,7 +343,12 @@ set over every network transport -- REST, gRPC, QUIC, MCP and the Unix socket:**
     never a local answer;
 - four nodes, a three-replica database: the leader is killed, and the next
   request forwarded through the non-replica is served by a surviving replica
-  and the new leader holds it.
+  and the new leader holds it;
+- two `qrdbd` nodes and an embedded one, the `qrdbd` nodes behind proxies that
+  lose a node's answers once it applied the call
+  (`TestMixedCluster_LostLeaderAnswerIsNotNotLeader`): a leadership transfer
+  forwarded over each network transport, and a lease's remaining TTL forwarded
+  from the embedded client, answer the lost answer, never `NOT_LEADER`.
 
 The network-transport suite runs on a BYO-TLS cluster: every node is given
 the operator's CA, certificate and key (`--tls-ca-file`, `--tls-cert-file`,

@@ -54,8 +54,11 @@ message would exceed the pre-auth cap every other RPC is held to. See
 }
 ```
 
-Keys and values are JSON strings, sent as their bytes, so REST `/tx` carries
-only UTF-8 keys and values; a byte that is not valid UTF-8 does not survive.
+Keys and values are JSON strings, sent as their bytes, so REST `/tx` and
+`/batch` carry only UTF-8 keys, values and range ends; a byte that is not
+valid UTF-8 does not survive. `sdk/go`'s REST transport refuses a transaction
+or batch that holds one with `*transport.CapabilityUnsupportedError` before
+it sends anything.
 The MCP `qrdb_tx_execute` and `qrdb_batch_execute` tools take `value` and
 `range_end` as base64 (RFC 4648), so those carry any bytes, `0x00` and
 `0xff` included; `key` stays a JSON string sent as its bytes, so an MCP key
