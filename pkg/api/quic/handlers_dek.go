@@ -132,6 +132,32 @@ func (s *Server) handleDEKListKeys(ctx context.Context, payload []byte) ([]byte,
 	return marshalDEK(dekwire.ListKeysProto(keys))
 }
 
+// handleDEKDisableKey serves "dek.DisableKey".
+func (s *Server) handleDEKDisableKey(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.TenantDEKKeyRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	st, err := s.dekSvc.DisableKey(ctx, req.GetTenantId(), req.GetKeyName())
+	if err != nil {
+		return nil, err
+	}
+	return marshalDEK(dekwire.StatusProto(st))
+}
+
+// handleDEKDestroyKey serves "dek.DestroyKey".
+func (s *Server) handleDEKDestroyKey(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.TenantDEKKeyRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	st, err := s.dekSvc.DestroyKey(ctx, req.GetTenantId(), req.GetKeyName())
+	if err != nil {
+		return nil, err
+	}
+	return marshalDEK(dekwire.StatusProto(st))
+}
+
 // marshalDEK encodes a keyring response frame.
 func marshalDEK(m proto.Message) ([]byte, error) {
 	resp, err := proto.Marshal(m)

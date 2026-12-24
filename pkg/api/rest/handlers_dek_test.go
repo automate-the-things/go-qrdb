@@ -333,6 +333,133 @@ func TestHandleDEKCreateKey_ErrorClasses(t *testing.T) {
 	}
 }
 
+// disabledDEKKey creates "payments" for acme, seals under it and disables it
+// through the route, returning a ciphertext sealed before.
+func disabledDEKKey(t *testing.T, s *Server) []byte {
+	t.Helper()
+	name := transport.TenantDEKKeyRequest{KeyName: "payments"}
+	dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/keys/create", name), &transport.TenantDEKKey{})
+	var enc transport.TenantDEKEncryptResponse
+	dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/encrypt", transport.TenantDEKEncryptRequest{KeyName: "payments", Plaintext: []byte("card")}), &enc)
+	var st transport.TenantDEKStatusResponse
+	dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/keys/disable", name), &st)
+	if st.TenantID != "acme" || st.KeyName != "payments" || st.DisabledAt == nil || st.DestroyedAt != nil {
+		t.Fatalf("disable = %+v, want acme/payments disabled and not destroyed", st)
+	}
+	return enc.Ciphertext
+}
+
+func TestHandleDEKDisableKey_EncryptAndDecryptAre409(t *testing.T) {
+	s := newDEKServer(t)
+	ct := disabledDEKKey(t, s)
+	for path, body := range map[string]any{
+		"/v1/dek/encrypt": transport.TenantDEKEncryptRequest{KeyName: "payments", Plaintext: []byte("x")},
+		"/v1/dek/decrypt": transport.TenantDEKDecryptRequest{KeyName: "payments", Ciphertext: ct},
+	} {
+		if rec := dekDo(t, s, http.MethodPost, path, body); rec.Code != http.StatusConflict {
+			t.Errorf("%s under a disabled key: status %d (%s), want 409", path, rec.Code, rec.Body.String())
+		}
+	}
+	// The default keyring is not the named key.
+	if rec := dekDo(t, s, http.MethodPost, "/v1/dek/encrypt", transport.TenantDEKEncryptRequest{Plaintext: []byte("x")}); rec.Code != http.StatusOK {
+		t.Errorf("default encrypt after disabling payments: status %d (%s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHandleDEKDestroyKey_StatusShowsTheTombstone(t *testing.T) {
+	s := newDEKServer(t)
+	ct := disabledDEKKey(t, s)
+	var before, reply, read transport.TenantDEKStatusResponse
+	dekDecode(t, dekDo(t, s, http.MethodGet, "/v1/dek/status?key_name=payments", nil), &before)
+	if len(before.Versions) != 1 || before.Versions[0].ProviderID == "" || before.Versions[0].KeyRef == "" {
+		t.Fatalf("status before destroy = %+v, want one version naming its provider and key ref", before)
+	}
+
+	dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/keys/destroy", transport.TenantDEKKeyRequest{KeyName: "payments"}), &reply)
+	dekDecode(t, dekDo(t, s, http.MethodGet, "/v1/dek/status?key_name=payments", nil), &read)
+	for from, st := range map[string]transport.TenantDEKStatusResponse{"destroy": reply, "status": read} {
+		if st.KeyName != "payments" || st.DestroyedAt == nil || len(st.Versions) != 1 {
+			t.Fatalf("%s reply = %+v, want the payments tombstone", from, st)
+		}
+		for _, v := range st.Versions {
+			if v.ProviderID != "" || v.KeyRef != "" {
+				t.Errorf("%s reply: destroyed version %d names provider %q, key ref %q", from, v.Version, v.ProviderID, v.KeyRef)
+			}
+		}
+	}
+	for path, body := range map[string]any{
+		"/v1/dek/decrypt":      transport.TenantDEKDecryptRequest{KeyName: "payments", Ciphertext: ct},
+		"/v1/dek/keys/disable": transport.TenantDEKKeyRequest{KeyName: "payments"},
+	} {
+		if rec := dekDo(t, s, http.MethodPost, path, body); rec.Code != http.StatusConflict {
+			t.Errorf("%s of a destroyed key: status %d (%s), want 409", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// TestHandleDEKDisableKeyAndDestroyKey_ErrorClasses checks the refusals of
+// both routes, that they change nothing, and that each route carries its own
+// Admin-only permission.
+func TestHandleDEKDisableKeyAndDestroyKey_ErrorClasses(t *testing.T) {
+	s := newDEKServer(t)
+	dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/keys/create", transport.TenantDEKKeyRequest{KeyName: "payments"}), &transport.TenantDEKKey{})
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainSvc, err := service.NewDEKService(struct{ dek.Provider }{keyring})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := NewServer(&mockKVService{}, newDefaultAdminSvc(), ":0", WithDEKService(plainSvc))
+
+	for path, perm := range map[string]permission.Permission{
+		"/v1/dek/keys/disable": permission.DEKDisable,
+		"/v1/dek/keys/destroy": permission.DEKDestroy,
+	} {
+		for name, c := range map[string]struct {
+			srv  *Server
+			body transport.TenantDEKKeyRequest
+			want int
+		}{
+			"unknown name": {s, transport.TenantDEKKeyRequest{KeyName: "nope"}, http.StatusNotFound},
+			"empty name":   {s, transport.TenantDEKKeyRequest{}, http.StatusBadRequest},
+			"invalid name": {s, transport.TenantDEKKeyRequest{KeyName: "../x"}, http.StatusBadRequest},
+			"cross tenant": {s, transport.TenantDEKKeyRequest{TenantID: "globex", KeyName: "payments"}, http.StatusForbidden},
+			"unsupported":  {plain, transport.TenantDEKKeyRequest{KeyName: "x"}, http.StatusNotImplemented},
+		} {
+			if rec := dekDo(t, c.srv, http.MethodPost, path, c.body); rec.Code != c.want {
+				t.Errorf("%s %s: status %d (%s), want %d", path, name, rec.Code, rec.Body.String(), c.want)
+			}
+		}
+		// Another tenant's caller cannot reach acme's key, by naming acme or not.
+		for body, want := range map[string]int{
+			`{"tenant_id":"acme","key_name":"payments"}`: http.StatusForbidden,
+			`{"key_name":"payments"}`:                    http.StatusNotFound,
+			"{not json":                                  http.StatusBadRequest,
+		} {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+			req = req.WithContext(tenant.WithTenantID(req.Context(), "globex"))
+			rec := httptest.NewRecorder()
+			s.dispatch(rec, req)
+			if rec.Code != want {
+				t.Errorf("%s as globex with %s: status %d (%s), want %d", path, body, rec.Code, rec.Body.String(), want)
+			}
+		}
+		if got, _, ok := s.routePerms.Lookup(http.MethodPost, path); !ok || got != perm {
+			t.Errorf("%s permission = %q (found %v), want %q", path, got, ok, perm)
+		}
+		if permission.HasRoleGrant(permission.RoleOperator, perm) || !permission.HasRoleGrant(permission.RoleAdmin, perm) {
+			t.Errorf("%s must be held by Admin and not Operator", perm)
+		}
+	}
+	var st transport.TenantDEKStatusResponse
+	dekDecode(t, dekDo(t, s, http.MethodGet, "/v1/dek/status?key_name=payments", nil), &st)
+	if st.DisabledAt != nil || st.DestroyedAt != nil {
+		t.Fatalf("status after refused calls = %+v, want an enabled key", st)
+	}
+}
+
 // TestHandleDEK_StatusRotateEncryptDecryptByKeyName drives the four existing
 // keyring routes with key_name set -- the status route as a query parameter,
 // the others in the body -- and checks each acts on that named key only, and

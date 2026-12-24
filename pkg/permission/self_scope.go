@@ -193,7 +193,7 @@ func selfScopedPermissions() []Permission {
 		// another tenant; the keyring service closes that by acting on the
 		// caller's own tenant only.
 		DEKEncrypt, DEKDecrypt, DEKRewrap, DEKRotate, DEKRetire, DEKStatus,
-		DEKCreate, DEKList,
+		DEKCreate, DEKList, DEKDisable, DEKDestroy,
 
 		// devices. Each tenant onboards its own devices: the grant acts in
 		// the holder's own tenant and in no other, the system tenant's

@@ -1040,6 +1040,10 @@ const (
 	DEKCreate Permission = "dek:create"
 	// DEKList lists the tenant's named keys (never key material).
 	DEKList Permission = "dek:list"
+	// DEKDisable disables a named key: it no longer encrypts or decrypts.
+	DEKDisable Permission = "dek:disable"
+	// DEKDestroy destroys a named key's key, every version of it.
+	DEKDestroy Permission = "dek:destroy"
 )
 
 // IndexList grants listing of secondary index names (a read, distinct from
@@ -1477,7 +1481,7 @@ var categories = []Category{
 		Group: "Security Services",
 		Permissions: []Permission{
 			DEKEncrypt, DEKDecrypt, DEKRewrap, DEKRotate, DEKRetire, DEKStatus,
-			DEKCreate, DEKList,
+			DEKCreate, DEKList, DEKDisable, DEKDestroy,
 		},
 	},
 	{
