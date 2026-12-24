@@ -19,6 +19,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -568,5 +569,104 @@ func TestStoreResolver_ReclaimTargetNeverFallsBackOnALookupFailure(t *testing.T)
 	}
 	if _, dedicated, err := notFound.ReclaimTarget(context.Background(), "acme"); err != nil || dedicated {
 		t.Fatalf("an unknown tenant: (dedicated=%v, %v), want the system store", dedicated, err)
+	}
+}
+
+// absentTenantRecord answers a lookup with neither a record nor an error.
+type absentTenantRecord struct{ mockTenantServicer }
+
+func (*absentTenantRecord) GetTenant(context.Context, string) (*tenant.TenantInfo, error) {
+	return nil, nil
+}
+
+// TestStoreResolver_HomeLookups covers the answers about a tenant's home that
+// are not the home itself. A tenant with no home here is reported as such; a
+// lookup or an open that failed is an error, never "no home": a drop would
+// report success over collections still there.
+func TestStoreResolver_HomeLookups(t *testing.T) {
+	ctx := context.Background()
+	lookup := errors.New("tenant store unavailable")
+	barrier := &isolatedTenantServicer{isolation: tenant.IsolationBarrier}
+	reachable := &stubBarrierFence{kv: newMockKVService()}
+	for _, tc := range []struct {
+		name     string
+		resolver *storeResolver
+		tenantID string
+		want     error
+	}{
+		{"unknown tenant", &storeResolver{barrier: reachable, tenantSvc: &isolatedTenantServicer{err: tenant.ErrTenantNotFound}}, "acme", nil},
+		{"no tenant record", &storeResolver{barrier: reachable, tenantSvc: &absentTenantRecord{}}, "acme", nil},
+		{"volume tenant", &storeResolver{barrier: reachable, tenantSvc: &isolatedTenantServicer{isolation: tenant.IsolationVolume}}, "acme", nil},
+		{"system tenant", &storeResolver{barrier: reachable, tenantSvc: barrier, systemTenant: tenantid.System}, tenantid.System, nil},
+		{"no tenant homes", &storeResolver{tenantSvc: barrier}, "acme", nil},
+		{"no home group", &storeResolver{barrier: &stubBarrierFence{err: ErrRaftDatabaseUnknown}, tenantSvc: barrier}, "acme", nil},
+		{"failed lookup", &storeResolver{barrier: reachable, tenantSvc: &isolatedTenantServicer{err: lookup}}, "acme", lookup},
+		{"sealed home group", &storeResolver{barrier: &stubBarrierFence{err: tenant.ErrTenantSealed}, tenantSvc: barrier}, "acme", tenant.ErrTenantSealed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, release, ok, err := tc.resolver.HomeReclaimTarget(ctx, tc.tenantID)
+			if ok || release != nil || !errors.Is(err, tc.want) {
+				t.Errorf("HomeReclaimTarget = (held %v, ok %v, %v), want no home and %v", release != nil, ok, err, tc.want)
+			}
+			// The marker of a home that failed to answer has a store: the
+			// error, not the system store, is the answer.
+			_, ok, err = tc.resolver.LogFenceTarget(ctx, tc.tenantID, "orders", "inc-1")
+			if ok != (tc.want != nil) || !errors.Is(err, tc.want) {
+				t.Errorf("LogFenceTarget = (%v, %v), want (%v, %v)", ok, err, tc.want != nil, tc.want)
+			}
+		})
+	}
+}
+
+// TestStoreResolver_StandaloneHome: on a node whose only tenant stores are
+// its standalone homes, a barrier tenant's collections are reclaimed from and
+// marked in the home, its data stays fenced in the system store, and a home
+// that cannot be opened is an error.
+func TestStoreResolver_StandaloneHome(t *testing.T) {
+	ctx := context.Background()
+	kv := newMockKVService()
+	homes := &fakeLocalHomes{svcs: &DatabaseServices{KV: kv}}
+	reg := newVolumePooledRegistry(t)
+	homecoord.SetHomeServices(reg, homes)
+	r := &storeResolver{homes: reg, homesOnly: true, tenantSvc: &isolatedTenantServicer{isolation: tenant.IsolationBarrier}, systemTenant: tenantid.System}
+
+	if _, dedicated, err := r.FenceTarget(ctx, homeTenant, "orders", "inc-1"); err != nil || dedicated {
+		t.Errorf("FenceTarget = (%v, %v), want the system store", dedicated, err)
+	}
+	target, release, ok, err := r.HomeReclaimTarget(ctx, homeTenant)
+	if err != nil || !ok || target.KV != service.ReclaimKV(kv) {
+		t.Fatalf("HomeReclaimTarget = (%+v, %v, %v), want the home's engines", target, ok, err)
+	}
+	if homes.held != 1 {
+		t.Errorf("the reclaim holds the home %d times, want 1", homes.held)
+	}
+	release()
+
+	store, ok, err := r.LogFenceTarget(ctx, homeTenant, "orders", "inc-1")
+	if err != nil || !ok || store.PerDatabase {
+		t.Fatalf("LogFenceTarget = (%+v, %v, %v), want the shared home", store, ok, err)
+	}
+	if err := store.KV.Put(ctx, "marker", []byte("m")); err != nil || string(kv.store["marker"]) != "m" {
+		t.Errorf("the marker was not written to the home: %v", err)
+	}
+	if homes.held != 0 {
+		t.Errorf("%d holds on the home were not released", homes.held)
+	}
+
+	homes.sealed = true
+	if _, _, ok, err := r.HomeReclaimTarget(ctx, homeTenant); ok || !errors.Is(err, errHomeSealed) {
+		t.Errorf("HomeReclaimTarget of a sealed home = (%v, %v), want errHomeSealed", ok, err)
+	}
+	if _, err := store.KV.Get(ctx, "marker"); !errors.Is(err, errHomeSealed) {
+		t.Errorf("the marker of a sealed home = %v, want errHomeSealed", err)
+	}
+}
+
+// TestStoreResolver_FenceTargetNoTenantRecord: a lookup that finds no record
+// and no error fences the system store, as an unknown tenant does.
+func TestStoreResolver_FenceTargetNoTenantRecord(t *testing.T) {
+	r := &storeResolver{tenantSvc: &absentTenantRecord{}, systemTenant: tenantid.System}
+	if _, dedicated, err := r.FenceTarget(context.Background(), "acme", "orders", "inc-1"); err != nil || dedicated {
+		t.Errorf("FenceTarget = (%v, %v), want the system store", dedicated, err)
 	}
 }

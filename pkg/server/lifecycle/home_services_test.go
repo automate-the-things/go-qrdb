@@ -124,3 +124,48 @@ func TestAttachLocalTenantHomes_PublishesHomeServices(t *testing.T) {
 		t.Errorf("refused opens left the gate holding %d operations", gate.held)
 	}
 }
+
+// migrationCtx marks the context contextGate admits past its fence.
+type migrationCtx struct{}
+
+// contextGate is a closableGate that admits a marked context while closed.
+type contextGate struct{ closableGate }
+
+// AdmitHomeContext implements tenant.ContextHomeAdmission.
+func (g *contextGate) AdmitHomeContext(ctx context.Context, tenantID string) (func(), error) {
+	if ctx.Value(migrationCtx{}) != nil {
+		g.held++
+		return func() { g.held-- }, nil
+	}
+	return g.AdmitHome(tenantID)
+}
+
+// TestHomeServices_GateReadsTheContext: a gate that admits by context is asked
+// with the operation's own, so the migration that closed it still opens the
+// home while every other operation is refused.
+func TestHomeServices_GateReadsTheContext(t *testing.T) {
+	f := encryptedHomeFixture(t)
+	gate := &contextGate{closableGate{closed: true}}
+	n := &Node{StoreResolver: &homeRouterResolver{}, homeBackend: database.BackendMemory}
+	if !AttachLocalTenantHomes(n, f.reg, gate) {
+		t.Fatal("AttachLocalTenantHomes refused")
+	}
+	t.Cleanup(func() { _ = n.localHomes.Close() })
+	f.addTenant(t, "acme")
+	src, ok := homecoord.HomeServices(f.reg).(homeServicesSource)
+	if !ok {
+		t.Fatalf("published source is %T", homecoord.HomeServices(f.reg))
+	}
+
+	if _, _, err := src.OpenHomeServices(context.Background(), "acme"); !errors.Is(err, errGateClosed) {
+		t.Errorf("open past the closed gate = %v, want errGateClosed", err)
+	}
+	svcs, release, err := src.OpenHomeServices(context.WithValue(context.Background(), migrationCtx{}, true), "acme")
+	if err != nil || svcs.KV == nil {
+		t.Fatalf("open under the migration's context = %+v, %v", svcs, err)
+	}
+	release()
+	if gate.held != 0 {
+		t.Errorf("the gate holds %d operations after their release", gate.held)
+	}
+}
