@@ -3413,16 +3413,16 @@ func (m *Manager) foreignRootErr(self dbKey, tenantID string, err error) error {
 // tenant's records: one that names a record key of another tenant is
 // withheld.
 func (m *Manager) foreignCatalogErr(self dbKey, err error) error {
-	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
-		key := ""
-		var read *CatalogReadError
-		var write *CatalogWriteError
-		switch {
-		case errors.As(cause, &read) && error(read) == cause:
-			key = read.Key
-		case errors.As(cause, &write) && error(write) == cause:
-			key = write.Key
-		}
+	var keys []string
+	var read *CatalogReadError
+	for cause := err; errors.As(cause, &read); cause = read.Err {
+		keys = append(keys, read.Key)
+	}
+	var write *CatalogWriteError
+	for cause := err; errors.As(cause, &write); cause = write.Err {
+		keys = append(keys, write.Key)
+	}
+	for _, key := range keys {
 		for _, prefix := range []string{CatalogKeyPrefix, catalogRevisionPrefix, catalogGenerationPrefix} {
 			record, ok := strings.CutPrefix(key, prefix)
 			if !ok {
