@@ -85,6 +85,7 @@ func makeLegsProblems(body []byte, spec makeLegsJob, legs []string) []string {
 // together run everything the target runs unsplit, each part in exactly one
 // leg, so the split drops and repeats nothing.
 func TestMakeLegs_MatchTheMakefile(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	body := workflowFiles(t)["ci.yml"]
 	for _, spec := range makeLegsJobs {
@@ -263,6 +264,7 @@ func parseTestTagsFull(out string) map[string][]string {
 // TestTestTagsFullRung checks the Makefile: every TEST_TAGS_PKGS package the
 // full rung no longer runs in test-tags is run under that set by a coverage leg.
 func TestTestTagsFullRung(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	keys := parseTestTagsFull(makeOutput(t, root, "print-test-tags-full"))
 	r := fullRung{

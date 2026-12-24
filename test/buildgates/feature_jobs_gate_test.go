@@ -693,6 +693,7 @@ func makeOutput(t *testing.T, root string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("make", append([]string{"-s"}, args...)...) // #nosec G204 -- args are this file's own make target and variable names
 	cmd.Dir = root
+	cmd.Env = sharedGoEnv(os.Environ())
 	var out, errOut bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errOut
