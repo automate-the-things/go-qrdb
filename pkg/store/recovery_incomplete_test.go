@@ -17,8 +17,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"path/filepath"
 	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -65,7 +65,7 @@ func TestPebbleStateMachine_FailedRecoveryServesNothing(t *testing.T) {
 			}
 			return s.SaveSnapshot(context.Background(), snapCtx, io.Discard, nil)
 		},
-		"GetHash":         func() error { _, err := s.GetHash(); return err },
+		"GetHash": func() error { _, err := s.GetHash(); return err },
 	}
 	failRecovery(t, s, snap)
 	for name, call := range calls {
