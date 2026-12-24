@@ -1371,7 +1371,7 @@ func TestStart_AllProtocols_WithAllOptions(t *testing.T) {
 		mcp:  true,
 	}, socketPath)
 
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13}
+	tlsCfg := selfSignedTLSConfig(t)
 	gatherer := prometheus.NewRegistry()
 	caPool := x509.NewCertPool()
 	resolver := &mockLeaderAdminResolver{}
