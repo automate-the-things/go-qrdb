@@ -154,7 +154,6 @@ func RecordCommitted(dir string, features ...feature.Feature) error {
 	return recordLedgerState(dir, true, features)
 }
 
-
 // DataLedger records the data features (IsDataFeature) written to one data
 // directory in its activation ledger, each the first time its data is
 // written: the seam of a node without a feature gate (SPEC row
