@@ -91,11 +91,17 @@ func TestNode_ModuleConnUsesTheNodesAuth(t *testing.T) {
 	require.Zero(t, mod.Calls(moduletest.GetMethod))
 }
 
+// renamedModule is the test module under another name: WithModule refuses two
+// modules with one name.
+type renamedModule struct{ *moduletest.Module }
+
+func (renamedModule) Name() string { return "renamed" }
+
 // TestNewStandaloneNode_DuplicateModuleMethodRefused: two modules that serve
 // one method fail the boot, also on a node with no listener to refuse them.
 func TestNewStandaloneNode_DuplicateModuleMethodRefused(t *testing.T) {
 	n, err := NewStandaloneNode(context.Background(), newTenantIsolationConfig(t),
-		[]server.ServerOption{server.WithModule(moduletest.New()), server.WithModule(moduletest.New())})
+		[]server.ServerOption{server.WithModule(moduletest.New()), server.WithModule(renamedModule{moduletest.New()})})
 	if n != nil {
 		t.Cleanup(func() { _ = n.Close() })
 	}

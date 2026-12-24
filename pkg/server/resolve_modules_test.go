@@ -21,10 +21,16 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/testutil/moduletest"
 )
 
+// renamedModule is the test module under another name: WithModule refuses two
+// modules with one name.
+type renamedModule struct{ *moduletest.Module }
+
+func (renamedModule) Name() string { return "renamed" }
+
 // TestResolveModules: the modules come back in the order their options were
 // given, and nothing is registered by asking.
 func TestResolveModules(t *testing.T) {
-	first, second := moduletest.New(), moduletest.New()
+	first, second := moduletest.New(), renamedModule{moduletest.New()}
 	got := server.ResolveModules(server.WithModule(first), server.WithModule(second))
 	if len(got) != 2 || got[0] != first || got[1] != second {
 		t.Fatalf("ResolveModules = %v, want the two modules in order", got)
