@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // TLSBundle holds the CA and leaf certificate material generated for a
@@ -231,6 +232,18 @@ func (b *TLSBundle) wireClientTrustPool() {
 	b.trustPool.Wire(b.TLSConfig)
 }
 
+// listenerTLS builds the configuration the client-facing listeners share. The
+// pool clients are verified against is part of it from the start; the
+// client-certificate mode is chosen later (applyTLSClientAuth,
+// SetClientAuthMode).
+func listenerTLS(cert tls.Certificate, clientCAs *x509.CertPool) (*tls.Config, error) {
+	return tlsconfig.Server(tlsconfig.ServerOptions{
+		Certificates: []tls.Certificate{cert},
+		ClientCAs:    clientCAs,
+		NextProtos:   []string{"h3", "h2", "http/1.1"},
+	})
+}
+
 // loadTLSFromDir attempts to load TLS certificate material from the
 // standard file names in dataDir: ca.pem, node-cert.pem, node-key.pem.
 // If all three files exist they are loaded via loadTLSFromFiles. If the
@@ -272,6 +285,11 @@ func tlsBundleFromMaterial(m *clustertls.Material) (*TLSBundle, error) {
 		return nil, &TLSGenerateError{Err: errors.New("no certificates in CA PEM material")}
 	}
 
+	listener, err := listenerTLS(cert, pool)
+	if err != nil {
+		return nil, &TLSGenerateError{Err: err}
+	}
+
 	return &TLSBundle{
 		CACertPEM:        m.CACertPEM,
 		CAKeyPEM:         m.CAKeyPEM,
@@ -279,11 +297,7 @@ func tlsBundleFromMaterial(m *clustertls.Material) (*TLSBundle, error) {
 		KeyPEM:           m.KeyPEM,
 		CACertPool:       pool,
 		ClientCACertPool: pool, // self-signed cluster CA verifies both roles
-		TLSConfig: &tls.Config{
-			Certificates: []tls.Certificate{cert},
-			MinVersion:   tls.VersionTLS13,
-			NextProtos:   []string{"h3", "h2", "http/1.1"},
-		},
+		TLSConfig:        listener,
 	}, nil
 }
 
@@ -352,17 +366,18 @@ func loadTLSFromFilesWithExtra(caFile, certFile, keyFile string, additionalCAs, 
 		clientPool = extra
 	}
 
+	listener, err := listenerTLS(cert, clientPool)
+	if err != nil {
+		return nil, &TLSLoadError{Path: certFile, Err: err}
+	}
+
 	return &TLSBundle{
 		CACertPEM:        caCertPEM,
 		CertPEM:          certPEM,
 		KeyPEM:           keyPEM,
 		CACertPool:       serverPool,
 		ClientCACertPool: clientPool,
-		TLSConfig: &tls.Config{
-			Certificates: []tls.Certificate{cert},
-			MinVersion:   tls.VersionTLS13,
-			NextProtos:   []string{"h3", "h2", "http/1.1"},
-		},
+		TLSConfig:        listener,
 	}, nil
 }
 

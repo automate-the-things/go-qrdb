@@ -18,6 +18,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	grpcserver "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/sotest"
@@ -30,7 +31,7 @@ func TestSOPINConformance(t *testing.T) {
 	sotest.Run(t, func(t *testing.T, f *sotest.Fixture) sotest.Client {
 		t.Helper()
 		srv := grpcserver.NewServer(newMockKVService(), newMockAdminService(), "127.0.0.1:0",
-			grpcserver.WithTLS(f.ServerTLS), grpcserver.WithAuthMiddleware(f.MW),
+			grpcserver.WithTLS(tlstest.Rebuild(t, f.ServerTLS)), grpcserver.WithAuthMiddleware(f.MW),
 			grpcserver.WithBarrierService(f.Barrier), grpcserver.WithPINBackend(f.PINs), grpcserver.WithCeremonyService(f.Ceremony), grpcserver.WithCeremonyCA(f.CA), grpcserver.WithSOGate(f.Gate))
 		if err := srv.Start(); err != nil {
 			t.Fatalf("Start: %v", err)

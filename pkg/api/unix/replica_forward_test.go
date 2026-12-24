@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	grpcpkg "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -68,7 +69,7 @@ func TestReplicaForwardUnix_TheSocketForwardsOverGRPC(t *testing.T) {
 	ca := replicaforwardtest.NewCA(t)
 
 	replicaKV := &countingKV{mockKVService: newMockKVService()}
-	target := grpcpkg.NewServer(replicaKV, &mockAdminService{}, "127.0.0.1:0", grpcpkg.WithTLS(ca.TLS(t, "node-1")))
+	target := grpcpkg.NewServer(replicaKV, &mockAdminService{}, "127.0.0.1:0", grpcpkg.WithTLS(tlstest.Rebuild(t, ca.TLS(t, "node-1"))))
 	if err := target.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +82,7 @@ func TestReplicaForwardUnix_TheSocketForwardsOverGRPC(t *testing.T) {
 	ingressKV := &countingKV{mockKVService: newMockKVService(), refusal: refusal}
 	mw := authmw.New(forwardAllowAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(authtest.NewFixedAuthenticator(&auth.Identity{Subject: "alice", TenantID: "acme"})))
 	socket := tempSocketPath(t)
-	srv := NewServer(ingressKV, &mockAdminService{}, socket, WithTLS(ca.TLS(t, "node-a")), WithAuthMiddleware(mw),
+	srv := NewServer(ingressKV, &mockAdminService{}, socket, WithTLS(tlstest.Rebuild(t, ca.TLS(t, "node-a"))), WithAuthMiddleware(mw),
 		WithReplicaForwarding(replicaforward.Config{Locator: replicaforward.NewLocator(members, cache, "raft-a", nil), RootCAs: ca.Pool, Timeout: 5 * time.Second}))
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
@@ -138,7 +139,7 @@ func (f fixedCeremonyService) CeremonyStatus(context.Context) (*service.Ceremony
 func TestReplicaForwardUnix_CeremonyInitializeForwardsOnAdminCredentialNotLeaderError(t *testing.T) {
 	ca := replicaforwardtest.NewCA(t)
 
-	leader := grpcpkg.NewServer(newMockKVService(), &mockAdminService{}, "127.0.0.1:0", grpcpkg.WithTLS(ca.TLS(t, "node-1")),
+	leader := grpcpkg.NewServer(newMockKVService(), &mockAdminService{}, "127.0.0.1:0", grpcpkg.WithTLS(tlstest.Rebuild(t, ca.TLS(t, "node-1"))),
 		grpcpkg.WithCeremonyService(fixedCeremonyService{result: &service.CeremonyInitResult{SPKIPin: "leader-answered"}}))
 	if err := leader.Start(); err != nil {
 		t.Fatal(err)
@@ -149,7 +150,7 @@ func TestReplicaForwardUnix_CeremonyInitializeForwardsOnAdminCredentialNotLeader
 	cache := replicaforward.NewLeaderCache()
 	mw := authmw.New(forwardAllowAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(authtest.NewFixedAuthenticator(&auth.Identity{Subject: "alice", TenantID: "acme"})))
 	socket := tempSocketPath(t)
-	srv := NewServer(newMockKVService(), &mockAdminService{}, socket, WithTLS(ca.TLS(t, "node-a")), WithAuthMiddleware(mw),
+	srv := NewServer(newMockKVService(), &mockAdminService{}, socket, WithTLS(tlstest.Rebuild(t, ca.TLS(t, "node-a"))), WithAuthMiddleware(mw),
 		WithCeremonyService(fixedCeremonyService{err: &service.AdminCredentialNotLeaderError{LeaderAddress: "raft-leader"}}),
 		WithReplicaForwarding(replicaforward.Config{Locator: replicaforward.NewLocator(members, cache, "raft-a", nil), RootCAs: ca.Pool, Timeout: 5 * time.Second}))
 	if err := srv.Start(); err != nil {

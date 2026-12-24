@@ -28,6 +28,7 @@ import (
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // startRecovering runs srv.Start and turns a panic into an error, so a test
@@ -246,10 +247,10 @@ func TestStart_RetryAfterMCPStartFailureRefusesClosedMCPOptionListener(t *testin
 		WithCeremonyCA(testServerCA),
 		WithMCPServerOptions(mcpapi.WithListener(mcpLn), weakFirst))
 
-	var weak *mcpapi.WeakTLSVersionError
+	var weak *tlsconfig.NotBuiltError
 	if err := srv.Start(); !errors.As(err, &weak) {
 		srv.Stop()
-		t.Fatalf("first Start = %T(%v), want *mcp.WeakTLSVersionError", err, err)
+		t.Fatalf("first Start = %T(%v), want *tlsconfig.NotBuiltError", err, err)
 	}
 	err = srv.Start()
 	if err == nil {

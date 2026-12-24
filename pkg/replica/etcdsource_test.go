@@ -38,6 +38,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/etcd"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -136,7 +137,7 @@ func serveEtcdSource(t *testing.T, opts ...grpc.DialOption) (func() (*clientv3.C
 
 	ca := replicaforwardtest.NewCA(t)
 	srv := etcd.NewServer("t1", "127.0.0.1:0",
-		etcd.WithTLS(ca.TLS(t, "source-node")),
+		etcd.WithTLS(tlstest.Rebuild(t, ca.TLS(t, "source-node"))),
 		etcd.WithRequestAuthorizer(admitAll{}),
 		etcd.WithMVCC(scopedMVCC{MVCCKVServicer: mvcc, prefix: etcdScope}),
 		etcd.WithWatch(service.NewWatchService(hub)),

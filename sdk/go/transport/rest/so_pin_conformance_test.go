@@ -18,6 +18,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	restserver "github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/sotest"
@@ -30,7 +31,7 @@ func TestSOPINConformance(t *testing.T) {
 	sotest.Run(t, func(t *testing.T, f *sotest.Fixture) sotest.Client {
 		t.Helper()
 		srv := restserver.NewServer(nil, roundTripAdminStub{}, "127.0.0.1:0",
-			restserver.WithTLS(f.ServerTLS), restserver.WithAuthMiddleware(f.MW),
+			restserver.WithTLS(tlstest.Rebuild(t, f.ServerTLS)), restserver.WithAuthMiddleware(f.MW),
 			restserver.WithRoleService(f.Roles), restserver.WithBarrierService(f.Barrier), restserver.WithPINBackend(f.PINs), restserver.WithCeremonyService(f.Ceremony), restserver.WithCeremonyCA(f.CA),
 			restserver.WithSOAuthenticator(f.Verifier), restserver.WithSODualFactor())
 		if err := srv.Start(); err != nil {

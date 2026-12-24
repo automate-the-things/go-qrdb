@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs/publicverbstest"
@@ -36,6 +37,7 @@ import (
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // certlessConn dials p's gRPC listener presenting cert, or no certificate
@@ -115,12 +117,11 @@ func TestPublicVerbsParity_GRPC(t *testing.T) {
 // fixture the REST, QUIC and Unix parity tests compare against.
 func TestPublicVerbsParity_GRPCHealthAnswer(t *testing.T) {
 	ca := newParityCA(t)
-	serverTLS := &tls.Config{
+	serverTLS := tlstest.Listener(t, nil, tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{ca.issue(t, 2, pkix.Name{CommonName: "localhost"}, x509.ExtKeyUsageServerAuth)},
 		ClientCAs:    ca.pool,
 		ClientAuth:   tls.VerifyClientCertIfGiven,
-		MinVersion:   tls.VersionTLS13,
-	}
+	})
 	roles := authtest.BindingRoles(t)
 	mw := authmw.New(rbac.New(roles), authmw.WithRoleResolver(roles), authmw.WithAuthenticator(auth.NewMTLSAuthenticator()))
 	srv := NewServer(newMockKVService(), publicverbstest.Admin{AdminServicer: newMockAdminService()}, "127.0.0.1:0",

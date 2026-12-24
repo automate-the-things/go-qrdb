@@ -37,8 +37,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -183,12 +185,11 @@ func TestBuildTLSConfig_KeyBCertPresentedOnEveryTransport(t *testing.T) {
 	keyBPEM, keyBCert, keyBKey := genKeyBHandshakeCA(t, "key-b-acme")
 	leafCertFile, leafKeyFile := genKeyBHandshakeLeaf(t, keyBCert, keyBKey)
 
-	serverCfg := &tls.Config{
+	serverCfg := tlstest.Listener(t, nil, tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{serverLeaf},
 		ClientCAs:    keyAPool,
 		ClientAuth:   tls.RequireAndVerifyClientCert,
-		MinVersion:   tls.VersionTLS13,
-	}
+	})
 	pool := clienttrust.New()
 	pool.Wire(serverCfg)
 	pool.SetKeyBProvider(&fakeKeyBCertSource{pems: [][]byte{keyBPEM}})
@@ -296,12 +297,11 @@ func TestBuildTLSConfig_CustomConfigKeyBCertPresented(t *testing.T) {
 	keyBPEM, keyBCert, keyBKey := genKeyBHandshakeCA(t, "key-b-acme-custom")
 	clientLeaf := genKeyBHandshakeLeafCert(t, keyBCert, keyBKey)
 
-	serverCfg := &tls.Config{
+	serverCfg := tlstest.Listener(t, nil, tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{serverLeaf},
 		ClientCAs:    keyAPool,
 		ClientAuth:   tls.RequireAndVerifyClientCert,
-		MinVersion:   tls.VersionTLS13,
-	}
+	})
 	pool := clienttrust.New()
 	pool.Wire(serverCfg)
 	pool.SetKeyBProvider(&fakeKeyBCertSource{pems: [][]byte{keyBPEM}})

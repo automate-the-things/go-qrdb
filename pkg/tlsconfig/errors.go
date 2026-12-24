@@ -34,6 +34,19 @@ func (e *OptionError) Error() string {
 // to present a certificate never answers a request for one with none.
 type NoClientCertificateError struct{}
 
+// NotBuiltError is returned by Start of a server that was given a TLS
+// configuration this package did not build. The server does not repair it:
+// build it with Server.
+type NotBuiltError struct {
+	// Reason says what the constructor would have built differently.
+	Reason string
+}
+
+// Error implements error.
+func (e *NotBuiltError) Error() string {
+	return "tlsconfig: the TLS configuration was not built by the constructor: " + e.Reason
+}
+
 // Error implements error.
 func (e *NoClientCertificateError) Error() string {
 	return "tlsconfig: the client certificate hook returned no certificate"

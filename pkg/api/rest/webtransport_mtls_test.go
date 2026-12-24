@@ -16,10 +16,12 @@ import (
 
 	"github.com/quic-go/quic-go/http3"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/internal/webtransport"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // wtMTLS is a test PKI for client-certificate WebTransport sessions: one CA
@@ -73,12 +75,11 @@ func wtMTLSFixture(t *testing.T) *wtMTLS {
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	srvCert := f.issue(t, srvTmpl)
-	f.serverCfg = &tls.Config{
+	f.serverCfg = tlstest.Listener(t, nil, tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{srvCert},
 		ClientAuth:   tls.VerifyClientCertIfGiven,
 		ClientCAs:    pool,
-		MinVersion:   tls.VersionTLS13,
-	}
+	})
 	return f
 }
 

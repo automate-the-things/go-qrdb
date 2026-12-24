@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	unixserver "github.com/jeremyhahn/go-qrdb/pkg/api/unix"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -182,7 +183,7 @@ func startMTLSServer(t *testing.T, opts ...unixserver.ServerOption) (*Transport,
 	serverTLS := testUnixServerTLS.Clone()
 	serverTLS.ClientAuth = tls.RequireAndVerifyClientCert
 	serverTLS.ClientCAs = testUnixServerTLS.RootCAs
-	opts = append(opts, unixserver.WithTLS(serverTLS))
+	opts = append(opts, unixserver.WithTLS(tlstest.Rebuild(t, serverTLS)))
 	srv := unixserver.NewServer(newMockKVService(), newMockAdminService(), socketPath, opts...)
 	if err := srv.Start(); err != nil {
 		t.Fatalf("start: %v", err)

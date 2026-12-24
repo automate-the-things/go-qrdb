@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -138,7 +139,7 @@ func TestNodeReplicaForwarder_StoppedServerDoesNotForward(t *testing.T) {
 	locator := replicaforward.NewLocator(nil, replicaforward.NewLeaderCache(), "a:1", nil)
 	ca := replicaforwardtest.NewCA(t)
 	srv := server.New(&qrdbconfig.Config{}, nil, nil,
-		server.WithTLS(ca.TLS(t, "node-a")), server.WithCACertPool(ca.Pool), server.WithReplicaForwarding(locator, time.Second))
+		server.WithTLS(tlstest.Rebuild(t, ca.TLS(t, "node-a"))), server.WithCACertPool(ca.Pool), server.WithReplicaForwarding(locator, time.Second))
 	srv.Stop()
 
 	var logs bytes.Buffer

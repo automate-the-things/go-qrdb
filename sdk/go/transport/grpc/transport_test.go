@@ -36,6 +36,7 @@ import (
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	grpcserver "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
@@ -43,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -512,12 +514,11 @@ func generateTestCerts(t *testing.T) *testCertBundle {
 	caPool := x509.NewCertPool()
 	caPool.AppendCertsFromPEM(caPEM)
 
-	serverTLS := &tls.Config{
+	serverTLS := tlstest.Listener(t, nil, tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{tlsCert},
 		ClientCAs:    caPool,
 		ClientAuth:   tls.NoClientCert,
-		MinVersion:   tls.VersionTLS13,
-	}
+	})
 
 	clientTLS := &tls.Config{
 		Certificates: []tls.Certificate{tlsCert},

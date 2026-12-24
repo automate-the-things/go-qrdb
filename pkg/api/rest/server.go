@@ -41,6 +41,7 @@ import (
 	quicgo "github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 
+	"github.com/jeremyhahn/go-qrdb/internal/listenertls"
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/grpcweb"
@@ -70,6 +71,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
@@ -511,38 +513,21 @@ func WithHTTP3(enabled bool) ServerOption {
 }
 
 // WithTLS configures the server with TLS for HTTP/2 (via ALPN "h2")
-// and starts an HTTP/3 server on the same port via QUIC. The config is
-// cloned and pinned to a TLS 1.3 floor: an unset MinVersion is raised to
-// TLS 1.3, and an explicitly weaker MinVersion is rejected (surfaced by
-// Start as *WeakTLSVersionError) rather than silently negotiating a weaker
-// handshake. This mirrors the gRPC and unix transports so the "TLS 1.3
-// only" posture holds on every transport, not just the mTLS ones. A nil cfg
+// and starts an HTTP/3 server on the same port via QUIC. cfg must come from
+// the constructor of pkg/tlsconfig: Start refuses any other with a
+// *tlsconfig.NotBuiltError. It is cloned, never mutated or retained. A nil cfg
 // leaves TLS unconfigured; because the transport is TLS-only, Start then
 // fails closed with *TLSNotConfiguredError.
 //
-// The floor is applied through clienttrust.ReassertListenerTLS rather than
-// a bare clone-and-mutate: when cfg already carries a GetConfigForClient
-// hook (installed by a shared *clienttrust.Pool across every client-facing
-// listener, to trust every tenant's Key B CA), a bare clone's MinVersion
-// change is lost on any connection that takes the hook's dynamic path --
-// tls.Config.Clone() copies the hook's closure, not its effect, and the
-// closure still clones from the config captured when the hook was
-// installed, before this floor ever ran. Measured as a TLS 1.2 downgrade on
-// exactly that path (go-qrdb#560 review, B2-3).
+// A GetConfigForClient hook cfg carries (a shared *clienttrust.Pool installs
+// one, to trust every tenant's Key B CA) answers only configurations that
+// meet the same policy.
 func WithTLS(cfg *tls.Config) ServerOption {
 	return func(s *Server) {
 		if cfg == nil {
 			return
 		}
-		if cfg.MinVersion != 0 && cfg.MinVersion < tls.VersionTLS13 {
-			s.tlsErr = &WeakTLSVersionError{MinVersion: cfg.MinVersion}
-			return
-		}
-		s.tlsConfig = clienttrust.ReassertListenerTLS(cfg, func(c *tls.Config) {
-			if c.MinVersion < tls.VersionTLS13 {
-				c.MinVersion = tls.VersionTLS13
-			}
-		})
+		s.tlsConfig, s.tlsErr = listenertls.Accept(cfg)
 	}
 }
 
@@ -557,8 +542,7 @@ func WithTLS(cfg *tls.Config) ServerOption {
 // negotiated protocol has no TLSNextProto entry, so Start registers
 // keydelivery.ServeProtocols on the server, which serves it as HTTP/1.1.
 //
-// It composes through clienttrust.ReassertListenerTLS, as WithTLS's floor
-// does, so a connection that takes the Key B GetConfigForClient path offers
+// It composes through clienttrust.ReassertListenerTLS, so a connection that takes the Key B GetConfigForClient path offers
 // the same protocols.
 func keyDeliveryTLS(base *tls.Config) *tls.Config {
 	return clusterProtocolsTLS(base, keydelivery.Protocols)
@@ -1247,7 +1231,7 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	if s.resolver != nil {
 		transport := &http.Transport{}
 		if s.tlsConfig != nil {
-			transport.TLSClientConfig = &tls.Config{
+			opts := tlsconfig.ClientOptions{
 				RootCAs: s.caCertPool,
 				// Present this node's own listener identity (the same
 				// cert/key mesh identity clustertls issues every node --
@@ -1262,10 +1246,18 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 				// leader forwarding (KV PUT/DELETE and database scale
 				// alike) in exactly the mTLS-secured topology this
 				// mechanism exists for.
-				Certificates:         s.tlsConfig.Certificates,
 				GetClientCertificate: s.tlsConfig.GetClientCertificate,
-				MinVersion:           tls.VersionTLS13,
 			}
+			if opts.GetClientCertificate == nil && len(s.tlsConfig.Certificates) > 0 {
+				opts.Certificate = &s.tlsConfig.Certificates[0]
+			}
+			clientTLS, err := tlsconfig.Client(opts)
+			if err != nil {
+				// Start reports it: a node that cannot present its
+				// certificate to the leader must not come up half working.
+				s.tlsErr = err
+			}
+			transport.TLSClientConfig = clientTLS
 			transport.ForceAttemptHTTP2 = true
 		}
 		s.forwardClient = &http.Client{
@@ -1548,7 +1540,7 @@ const serverIdleTimeout = 120 * time.Second
 // for automatic HTTP/2 via ALPN "h2", and an HTTP/3 server is started
 // on the same port via QUIC.
 func (s *Server) Start() error {
-	// A WithTLS config with an explicitly weak MinVersion was rejected at
+	// A WithTLS config the constructor did not build was refused at
 	// option-application time; surface it now.
 	if s.tlsErr != nil {
 		s.closePrebound()
