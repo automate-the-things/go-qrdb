@@ -35,14 +35,14 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/jeremyhahn/go-codec v1.5.1-alpha
 	// go-enclave: v0.13.1-alpha, the newest tag (owner ruling 1978, #2299);
-	// go-quicraft v1.0.0-rc.2, go-truststrap v0.7.1-alpha and go-objstore
+	// go-quicraft v1.0.15-alpha, go-truststrap v0.7.1-alpha and go-objstore
 	// v0.9.2-alpha are built on older go-enclave tags and resolve to it by
 	// minimum version selection.
 	github.com/jeremyhahn/go-enclave v0.13.1-alpha
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha
 	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.1-alpha
-	// go-quicraft: v1.0.0-rc.2, the newest tag (owner ruling 1978, #2299).
-	github.com/jeremyhahn/go-quicraft v1.0.0-rc.2
+	// go-quicraft: v1.0.15-alpha, the newest tag (owner ruling 1978, #2299).
+	github.com/jeremyhahn/go-quicraft v1.0.15-alpha
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
 	github.com/jeroenrinzema/psql-wire v0.20.0
 	github.com/mark3labs/mcp-go v1.7.0
@@ -61,12 +61,12 @@ require (
 	github.com/x448/float16 v0.8.4
 	go.etcd.io/etcd/api/v3 v3.7.4
 	go.etcd.io/etcd/client/v3 v3.7.4
-	golang.org/x/crypto v0.60.0
+	golang.org/x/crypto v0.61.0
 	golang.org/x/mod v0.43.0
 	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.51.0
-	golang.org/x/term v0.48.0
+	golang.org/x/term v0.49.0
 	golang.org/x/tools v0.53.0
 	google.golang.org/genproto/googleapis/api v0.0.0-20261110000943-09e21b237f2c
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261110000943-09e21b237f2c
@@ -186,7 +186,7 @@ require (
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/planetscale/vtprotobuf v0.6.1-0.20250313105119-ba97887b0a25 // indirect
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 // indirect
-	github.com/prometheus/procfs v0.22.0 // indirect
+	github.com/prometheus/procfs v0.23.0 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
@@ -225,7 +225,7 @@ require (
 	golang.org/x/exp v0.0.0-20260908205506-85c1c2202aba // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/telemetry v0.0.0-20261116191925-e77a43154acb // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	google.golang.org/api v0.312.0 // indirect
 	google.golang.org/genproto v0.0.0-20261110000943-09e21b237f2c // indirect
