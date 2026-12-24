@@ -124,7 +124,9 @@ falling back to an unwrapped key or an implicit location. An unregistered
 provider ID, a bad key reference, or a KEK authentication failure
 (wrong KEK, or a tampered wrapped key) collapse into one answer,
 `*dek.KeyWrapFailedError` — deliberately not distinguished further, the
-same discipline `*AuthenticationFailedError` holds one layer up.
+same discipline `*AuthenticationFailedError` holds one layer up. Its text
+never includes the provider's own error text, which could quote the key; the
+cause stays reachable in process through `errors.Is` and `errors.As`.
 
 **A record that stores a version's key in plaintext is refused** with a
 typed error, `*dek.LegacyKeyringFormatError`, on every verb that reads it:
@@ -213,8 +215,19 @@ decrypts, and it never leaves the keyring: the result is the key's status.
 - **One write, no retry.** If the record changed after the read, nothing is
   written and the call returns `*dek.ConcurrentUpdateError`. Of two concurrent
   replacements one wins. The loser reads the status and calls again if needed.
+  Only the rewrap makes this promise: a rotation it races may retry and
+  succeed.
+- **Every replacement changes the record.** It raises the record's `revision`,
+  so the guard also holds for a provider that returns the same wrapping for
+  the same key. The field is absent until the first replacement. A record
+  without it is read as before, and a reader that does not know it ignores
+  it; if such a reader then writes the record, the field is dropped and the
+  count starts again.
 - **A failure changes nothing.** If unwrap or wrap fails, or the provider
-  returns an empty wrapped key, the record stays as it was.
+  returns an empty wrapped key, the record stays as it was. A configured key
+  reference that is empty, or a key reference or provider ID that is not valid
+  UTF-8, is refused as `*dek.KeyWrapFailedError` before any provider is
+  called: the JSON record could not store it unchanged.
 - **It always wraps again.** The keyring cannot tell whether the key behind a
   reference has moved on, so it does not skip a version that already names the
   configured reference. The caller chooses versions from the provider ID and
