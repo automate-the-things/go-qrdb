@@ -138,8 +138,11 @@ to `main` and hands it to the Release workflow:
    `conclusion` is `success` and its `event` is `push`. A failed CI run, or a
    CI run for a pull request, publishes nothing.
 2. It checks out the run's `head_sha`, the commit CI passed, with full
-   history and every tag. If a `v*` tag already names that commit (a hand
-   `release-alpha` cut), it stops: a commit is not tagged twice.
+   history and every tag. If a `v*` tag already names that commit, it creates
+   none: a commit is not tagged twice. A hand `release-alpha` cut ends the run
+   there, because that push started the Release workflow itself. A tag whose
+   tagger is `github-actions[bot]` is one this workflow pushed; the run skips
+   steps 3 and 4 and takes that tag to step 5.
 3. The version is the highest `v*` tag
    (`git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -1`,
    so `v0.60.0` sorts above `v0.60.0-alpha` and `v0.59.10` above `v0.59.9`)
@@ -156,8 +159,18 @@ to `main` and hands it to the Release workflow:
    `git push --atomic`, without force. A tag the remote already holds fails
    the whole push; no tag is ever moved.
 5. It runs `gh workflow run release.yml --ref <tag>`: a tag pushed with the
-   workflow token starts no workflow by itself. The job's permissions are
-   `contents: write` (the tags) and `actions: write` (the dispatch).
+   workflow token starts no workflow by itself. It dispatches nothing when a
+   Release run for the tag is queued or in progress, or the tag has a release.
+   A failed call is tried up to five times, 20 seconds apart, with the same
+   check before each try, so a call that failed after GitHub accepted it does
+   not start a second Release run. When a check cannot be read it dispatches
+   nothing and tries again; a run that ends with neither a release nor a
+   dispatched run fails. The job's permissions are `contents: write` (the
+   tags) and `actions: write` (the dispatch).
+
+A re-run therefore finishes what the first run left: for a tag that was pushed
+but not dispatched, or whose Release run ended without a release, it dispatches
+the Release workflow for that same tag. It creates no tag and moves none.
 
 `concurrency: {group: release-on-push, cancel-in-progress: false}` runs one
 at a time and cancels none in progress, so two pushes never choose one

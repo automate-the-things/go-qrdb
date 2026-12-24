@@ -18,8 +18,6 @@ import (
 	"context"
 	"errors"
 
-	quicgo "github.com/quic-go/quic-go"
-
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -42,11 +40,11 @@ import (
 // The chain verifier v (the auth middleware's, nil without one) is bound
 // with the TLS state, so a handler reading the caller's verified certificate
 // (service.VerifiedClientCertThumbprint) resolves it through the trust pool.
-func withConnectionState(ctx context.Context, conn *quicgo.Conn, v auth.IssuerVerifier) context.Context {
-	tlsState := conn.ConnectionState().TLS
+func withConnectionState(ctx context.Context, peer streamPeer, v auth.IssuerVerifier) context.Context {
+	tlsState := peer.TLSState()
 	ctx = auth.WithTLSState(ctx, &tlsState)
 	ctx = auth.WithPeerChainVerifier(ctx, v)
-	if addr := conn.RemoteAddr(); addr != nil {
+	if addr := peer.RemoteAddr(); addr != nil {
 		ctx = auth.WithRemoteAddr(ctx, addr.String())
 	}
 	return ctx
@@ -54,8 +52,8 @@ func withConnectionState(ctx context.Context, conn *quicgo.Conn, v auth.IssuerVe
 
 // authenticate extracts the TLS peer certificate from the QUIC connection
 // and authenticates the caller via the auth middleware.
-func (s *Server) authenticate(ctx context.Context, conn *quicgo.Conn) (context.Context, error) {
-	tlsState := conn.ConnectionState().TLS
+func (s *Server) authenticate(ctx context.Context, peer streamPeer) (context.Context, error) {
+	tlsState := peer.TLSState()
 	if len(tlsState.PeerCertificates) == 0 {
 		return ctx, &AuthenticationError{Reason: "no client certificate provided"}
 	}
@@ -73,8 +71,8 @@ func (s *Server) authenticate(ctx context.Context, conn *quicgo.Conn) (context.C
 // authenticateOnBehalf authenticates a request a cluster peer forwarded on a
 // caller's behalf: the connection's peer must be a cluster node, and the
 // envelope's assertion must be bound to method and payload.
-func (s *Server) authenticateOnBehalf(ctx context.Context, conn *quicgo.Conn, method string, payload []byte, env *wire.OnBehalf) (context.Context, error) {
-	tlsState := conn.ConnectionState().TLS
+func (s *Server) authenticateOnBehalf(ctx context.Context, peer streamPeer, method string, payload []byte, env *wire.OnBehalf) (context.Context, error) {
+	tlsState := peer.TLSState()
 	ctx = auth.WithTLSState(ctx, &tlsState)
 	authCtx, err := s.authMW.AuthenticateQUICOnBehalf(ctx, method, payload, env.Assertion, env.Signature)
 	if err != nil {

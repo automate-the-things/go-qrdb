@@ -17,7 +17,6 @@ package quic
 import (
 	"context"
 
-	quicgo "github.com/quic-go/quic-go"
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
@@ -48,7 +47,7 @@ func isWatchMethod(method string) bool {
 // original requestID) until the client disconnects (the stream context is
 // canceled), the watcher's event channel closes, or the server is shutting
 // down. The wire framing matches the SDK QUIC client's watchStream reader.
-func (s *Server) handleWatchStream(ctx context.Context, stream *quicgo.Stream, requestID uint64, prefix bool, payload []byte) {
+func (s *Server) handleWatchStream(ctx context.Context, stream servedStream, requestID uint64, prefix bool, payload []byte) {
 	watchSvc, svcErr := s.watchSvcFor(ctx)
 	if svcErr != nil {
 		statusCode, errPayload := mapServiceError(svcErr)
@@ -157,7 +156,7 @@ const watchShutdownReason = "server shutting down"
 // nothing when the watch ended for any other reason -- the client closing the
 // stream has nobody left to tell. The frame is acknowledged like a unary
 // response, so it is delivered before Stop closes the connection.
-func (s *Server) writeWatchShutdown(stream *quicgo.Stream, requestID uint64, watchID int64) {
+func (s *Server) writeWatchShutdown(stream servedStream, requestID uint64, watchID int64) {
 	select {
 	case <-s.stopping:
 	default:

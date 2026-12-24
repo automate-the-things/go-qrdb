@@ -753,9 +753,33 @@ func TestStartWithAllServicesAddrIsValid(t *testing.T) {
 // Start with partial services
 // ---------------------------------------------------------------------------
 
-func TestStartWithMVCCOnly(t *testing.T) {
+// A put or delete is answered from one transaction entry, so an MVCC service
+// without a transaction service is refused before the port is bound: there is
+// no other path to serve it through.
+func TestStart_RefusesMVCCWithoutTransactionService(t *testing.T) {
+	s := newStartable("mvccdb", "127.0.0.1:0", WithMVCC(&mockMVCCSvc{}))
+	err := s.Start()
+	if err == nil {
+		s.Stop()
+		t.Fatal("Start served MVCC without a transaction service")
+	}
+	var start *StartError
+	if !errors.As(err, &start) {
+		t.Fatalf("Start = %v, want *StartError", err)
+	}
+	var unsupported *service.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) || !strings.Contains(err.Error(), "transaction service") {
+		t.Fatalf("Start = %v, want *service.CapabilityUnsupportedError naming the transaction service", err)
+	}
+	if s.listener != nil {
+		t.Fatal("the refused server bound its port")
+	}
+}
+
+func TestStartWithMVCCAndTransactionOnly(t *testing.T) {
 	s := newStartable("mvccdb", "127.0.0.1:0",
 		WithMVCC(&mockMVCCSvc{}),
+		WithTransaction(&mockTxSvc{}),
 	)
 	if err := s.Start(); err != nil {
 		t.Fatalf("Start() error: %v", err)
@@ -793,6 +817,7 @@ func TestStartWithWatchOnly(t *testing.T) {
 	s := newStartable("watchdb", "127.0.0.1:0",
 		WithWatch(&mockWatchSvc{}),
 		WithMVCC(&mockMVCCSvc{}),
+		WithTransaction(&mockTxSvc{}),
 	)
 	if err := s.Start(); err != nil {
 		t.Fatalf("Start() error: %v", err)
@@ -874,7 +899,7 @@ func TestStartRegistersAuthAlways(t *testing.T) {
 }
 
 func TestStartRegistersKVWhenMVCCProvided(t *testing.T) {
-	s := newStartable("kvdb", "127.0.0.1:0", WithMVCC(&mockMVCCSvc{}))
+	s := newStartable("kvdb", "127.0.0.1:0", WithMVCC(&mockMVCCSvc{}), WithTransaction(&mockTxSvc{}))
 	if err := s.Start(); err != nil {
 		t.Fatalf("Start() error: %v", err)
 	}
@@ -929,6 +954,7 @@ func TestStartRegistersWatchWhenProvided(t *testing.T) {
 	s := newStartable("watchdb", "127.0.0.1:0",
 		WithWatch(&mockWatchSvc{}),
 		WithMVCC(&mockMVCCSvc{}),
+		WithTransaction(&mockTxSvc{}),
 	)
 	if err := s.Start(); err != nil {
 		t.Fatalf("Start() error: %v", err)
