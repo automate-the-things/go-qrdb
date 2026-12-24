@@ -404,15 +404,21 @@ check-release-artifacts:
 
 # The GitHub release's assets (handbook gui-projects.md §4): release-artifacts'
 # binaries and SHA256SUMS, a go-qrdb-server-<version>-<goos>-<goarch>.tar.gz per
-# platform, the TypeScript SDK's go-qrdb-sdk-<version>.tgz, and a .sha256 beside
+# platform, the TypeScript SDK's go-qrdb-sdk-<version>.tgz, a CycloneDX JSON SBOM
+# of each of those, of each Go module and of the image, and a .sha256 beside
 # each. release.yml runs `make release-assets BUILD_VERSION=<the tag's version>`.
 RELEASE_ASSETS_SH := ./scripts/release-assets.sh
 
-.PHONY: release-assets release-server-tarballs release-sdk-pack release-sums release-assets-check
+# Where sbom-image writes the image's SBOM, and sbom takes it from: the image is
+# built in a job of its own.
+IMAGE_SBOM_DIR ?= bin
+
+.PHONY: release-assets release-server-tarballs release-sdk-pack release-sums release-assets-check sbom sbom-image
 release-assets:
 	@$(MAKE) --no-print-directory release-artifacts
 	@$(MAKE) --no-print-directory release-server-tarballs
 	@$(MAKE) --no-print-directory release-sdk-pack
+	@$(MAKE) --no-print-directory sbom
 	@$(MAKE) --no-print-directory release-sums
 	@$(MAKE) --no-print-directory release-assets-check
 
@@ -425,7 +431,20 @@ release-server-tarballs:
 release-sdk-pack:
 	$(RELEASE_ASSETS_SH) sdk $(RELEASE_DIR) $(BUILD_VERSION) sdk/typescript
 
-# release-sums writes a sha256sum-format .sha256 beside each binary and tarball.
+# sbom writes the CycloneDX JSON SBOM of each binary, tarball and Go module of the release into RELEASE_DIR,
+# read from what was built, and adds the image's from IMAGE_SBOM_DIR (make sbom-image).
+sbom:
+	@$(stage-gomodauth) \
+	eval "$${GOMODAUTH:-}"; \
+	GO='$(GO)' $(RELEASE_ASSETS_SH) sbom $(RELEASE_DIR) $(BUILD_VERSION) $(RELEASE_EPOCH) $(IMAGE_SBOM_DIR) $(RELEASE_PLATFORMS)
+
+# sbom-image writes the SBOM of the image docker-build-release built into IMAGE_SBOM_DIR.
+sbom-image:
+	@$(stage-gomodauth) \
+	eval "$${GOMODAUTH:-}"; \
+	GO='$(GO)' $(RELEASE_ASSETS_SH) image-sbom $(IMAGE_SBOM_DIR) $(BUILD_VERSION) $(RELEASE_EPOCH) qrdbd:$(BUILD_VERSION)
+
+# release-sums writes a sha256sum-format .sha256 beside each binary, tarball and SBOM.
 release-sums:
 	$(RELEASE_ASSETS_SH) sums $(RELEASE_DIR) $(BUILD_VERSION) $(RELEASE_PLATFORMS)
 
@@ -2772,6 +2791,18 @@ deps-check:
 	@$(stage-gomodauth) \
 	eval "$${GOMODAUTH:-}"; \
 	$(GO) run ./scripts/depscheck -go $(GO) $(if $(DEPS_CHECK_BASE),-base $(DEPS_CHECK_BASE)) -vuln -govulncheck $(GOVULNCHECK) $(if $(DEPS_CHECK_VULN_TAGS),-vuln-tags $(DEPS_CHECK_VULN_TAGS)) $(DEPS_CHECK_MODULES)
+
+# Every resolved Go and npm dependency's licence is on docs/licence-allowlist, or is an exception
+# the owner approved there. LICENCE_RELEASED holds the modules whose packages ship: a build-test
+# exception does not cover a dependency they import under a tag set in LICENCE_TAGS.
+LICENCE_RELEASED ?= . sdk/go sdk/go/gorm/conformance
+LICENCE_TAGS     ?= $(subst $(space),$(comma),$(RELEASE_TAGS)) gormconformance
+LICENCE_NPM      ?= sdk/typescript/package-lock.json
+.PHONY: licence-check
+licence-check:
+	@$(stage-gomodauth) \
+	eval "$${GOMODAUTH:-}"; \
+	$(GO) run ./scripts/sbom $(LICENCE_RELEASED:%=-released %) $(LICENCE_TAGS:%=-tags %) $(LICENCE_NPM:%=-npm %) $(DEPS_CHECK_MODULES)
 
 .PHONY: deps-bump
 deps-bump:
