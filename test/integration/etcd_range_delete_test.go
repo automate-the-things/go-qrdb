@@ -32,8 +32,8 @@ import (
 // TestEtcdRangeDelete_Range drives Range through the upstream etcd client:
 // count and more from one read, limit, sort order and target, the
 // mod-revision and create-revision bounds, count-only, a past revision on the
-// single-key path, a serializable read, and etcd's future-revision and
-// compacted errors. RangeStream answers Unimplemented.
+// single-key path, a serializable read, reads at the compacted revision, and
+// etcd's future-revision and compacted errors. RangeStream answers Unimplemented.
 func TestEtcdRangeDelete_Range(t *testing.T) {
 	_, etcdPort, ca := startSingleNodeWithEtcd(t)
 	cli := newEtcdClient(t, ca, etcdPort)
@@ -167,12 +167,47 @@ func TestEtcdRangeDelete_Range(t *testing.T) {
 		t.Fatalf("RangeStream: err = %v, want Unimplemented", err)
 	}
 
-	// A compacted revision.
-	if _, err = cli.Compact(ctx, revA2); err != nil {
+	// A compaction to floor keeps the state at floor readable: /r/a's value
+	// then, not its newer one, and no /r/d, deleted before floor and written
+	// again after it. Below floor, and a second compaction to it, are refused.
+	if _, err = cli.Delete(ctx, "/r/d"); err != nil {
+		t.Fatalf("Delete /r/d: %v", err)
+	}
+	floor := put("/r/a", "va3")
+	put("/r/d", "vd2")
+	put("/r/a", "va4")
+	if _, err = cli.Compact(ctx, floor); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
-	if _, err = cli.Get(ctx, "/r/a", clientv3.WithRev(revA1)); !errors.Is(err, rpctypes.ErrCompacted) {
-		t.Fatalf("Get at a compacted revision: err = %v, want rpctypes.ErrCompacted", err)
+	resp, err = cli.Get(ctx, "/r/a", clientv3.WithRev(floor))
+	if err != nil {
+		t.Fatalf("Get /r/a at the compacted revision: %v", err)
+	}
+	if len(resp.Kvs) != 1 || string(resp.Kvs[0].Value) != "va3" {
+		t.Fatalf("Get /r/a at the compacted revision = %v, want va3", resp.Kvs)
+	}
+	resp, err = cli.Get(ctx, "/r/d", clientv3.WithRev(floor))
+	if err != nil || len(resp.Kvs) != 0 {
+		t.Fatalf("Get deleted /r/d at the compacted revision = %v, %v; want no key", resp, err)
+	}
+	resp, err = cli.Get(ctx, "/r/", clientv3.WithPrefix(), clientv3.WithRev(floor))
+	if err != nil {
+		t.Fatalf("Get prefix at the compacted revision: %v", err)
+	}
+	wantKeys("compacted revision", resp, "/r/a", "/r/b", "/r/c", "/r/e")
+	if string(resp.Kvs[0].Value) != "va3" {
+		t.Fatalf("Get prefix at the compacted revision: /r/a = %q, want va3", resp.Kvs[0].Value)
+	}
+	for _, rev := range []int64{revA1, floor - 1} {
+		if _, err = cli.Get(ctx, "/r/a", clientv3.WithRev(rev)); !errors.Is(err, rpctypes.ErrCompacted) {
+			t.Fatalf("Get /r/a below the compacted revision: err = %v, want rpctypes.ErrCompacted", err)
+		}
+		if _, err = cli.Get(ctx, "/r/", clientv3.WithPrefix(), clientv3.WithRev(rev)); !errors.Is(err, rpctypes.ErrCompacted) {
+			t.Fatalf("Get prefix below the compacted revision: err = %v, want rpctypes.ErrCompacted", err)
+		}
+	}
+	if _, err = cli.Compact(ctx, floor); !errors.Is(err, rpctypes.ErrCompacted) {
+		t.Fatalf("second Compact to the same revision: err = %v, want rpctypes.ErrCompacted", err)
 	}
 }
 

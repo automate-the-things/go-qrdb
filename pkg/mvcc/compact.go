@@ -33,21 +33,25 @@ import (
 // ---------------------------------------------------------------------------
 
 // CompactionFloor returns the highest compaction floor covering prefix's
-// keyspace from prefix itself or any prefix of it: the revision at or below
-// which the history of every key beginning with prefix is gone.
+// keyspace from prefix itself or any prefix of it: the revision below
+// which the history of every key beginning with prefix is gone. The keys'
+// state at the floor itself is kept; their change log at it is not.
 func (s *Store) CompactionFloor(prefix []byte) int64 {
 	return s.floors.Load().forKey(prefix)
 }
 
 // CompactedRevisionForKey returns the compaction floor covering key: a read
-// of key at or below it is refused with *RevisionCompactedError.
+// of key below it is refused with *RevisionCompactedError.
 func (s *Store) CompactedRevisionForKey(key []byte) int64 {
 	return s.floors.Load().forKey(key)
 }
 
 // CompactedRevisionForRange returns the highest compaction floor whose
-// keyspace overlaps [start, end); a nil end is unbounded above. A range read,
-// watch replay or change scan over [start, end) at or below it is refused.
+// keyspace overlaps [start, end); a nil end is unbounded above. A range read
+// of [start, end) below it is refused. A watch replay or change scan of
+// [start, end) starting at it is refused too: compaction keeps each key's
+// state at the floor but deletes the change log there, so the changes made at
+// the floor can no longer be listed.
 func (s *Store) CompactedRevisionForRange(start, end []byte) int64 {
 	return s.floors.Load().forRange(start, end)
 }
@@ -83,8 +87,8 @@ func (s *Store) CompactPrefix(prefix []byte, revision int64) error {
 
 // CompactPrefixInBatch queues a compaction of the keys beginning with prefix
 // into batch, with etcd's semantics: each such key keeps its entry live at
-// revision -- the newest at or below it -- so every read at a revision above
-// the floor answers as it did before, and loses every entry older than that;
+// revision -- the newest at or below it -- so every read at the floor or
+// above it answers as it did before, and loses every entry older than that;
 // a kept entry that is a tombstone goes too when the key has a newer entry,
 // since it records only that the key did not exist. Those keys' change-log
 // entries go with their data entries, and prefix's floor becomes revision.
@@ -176,11 +180,10 @@ func (s *Store) compactInto(batch storage.Batch, prefix []byte, revision int64) 
 //
 //   - an entry above revision is history the floor does not reach: kept;
 //   - the first entry at or below revision is the key's state at revision,
-//     which every read above the floor and below the key's next write
-//     returns: kept -- unless it is a tombstone, which records only an
-//     absence: with it gone a read above the floor finds no entry, the same
-//     answer, so it goes, as etcd drops it, whether or not the key was
-//     written again;
+//     which every read from the floor up to the key's next write returns:
+//     kept -- unless it is a tombstone, which records only an absence: with
+//     it gone such a read finds no entry, the same answer, so it goes, as
+//     etcd drops it, whether or not the key was written again;
 //   - every older entry is superseded at revision: deleted.
 //
 // The change log of the compacted keys at or below revision goes too: every

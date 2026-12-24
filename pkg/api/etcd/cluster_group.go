@@ -104,8 +104,8 @@ func groupMembers(si *quicraft.ShardInfo) []*pb.Member {
 // no limit, no sort and no pinned revision. The store answers a range from
 // one read snapshot, so the sum is of one consistent state, and the revision
 // the Range reports is that state's. A read pinned to a revision is refused
-// at or below the compaction floor, which compacting to the current revision
-// puts exactly there, so the live read is the one that always answers.
+// once a compaction to a newer one lands, so the live read is the one that
+// always answers.
 //
 // The store visits a range in its own order (key length, then bytes), which
 // no "just after the last key" cursor resumes, and a key-order sort it

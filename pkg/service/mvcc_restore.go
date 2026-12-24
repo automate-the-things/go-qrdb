@@ -78,7 +78,7 @@ const (
 type RestoreRevisionRequest struct {
 	// Revision is the target revision R to restore the scoped keys to. It
 	// must be positive, at or below the store's current committed revision,
-	// and above the compaction floor.
+	// and at or above the compaction floor.
 	Revision int64
 
 	// Prefix scopes the restore to every key beginning with it. Mutually

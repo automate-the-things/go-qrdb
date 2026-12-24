@@ -88,10 +88,11 @@ type MVCCKVServicer interface {
 	// performed at are returned alongside the results.
 	RangeWithConsistency(ctx context.Context, start, end []byte, opts consistency.ReadOptions, rangeOpts ...RangeOption) ([]*KeyValue, int64, int64, error)
 
-	// Compact discards this service's keyspace's MVCC history at or below
+	// Compact discards this service's keyspace's MVCC history older than
 	// revision -- one database's, never the store's -- reclaiming storage.
-	// Compacted revisions can no longer be read via GetAtRevision or watched
-	// via WithStartRevision. The raw shard service has no keyspace of its own
+	// The state at revision itself stays readable; an older revision can no
+	// longer be read via GetAtRevision, and neither can be watched from via
+	// WithStartRevision. The raw shard service has no keyspace of its own
 	// and refuses with *CompactScopeRequiredError.
 	Compact(ctx context.Context, revision int64) error
 
@@ -901,8 +902,8 @@ func (s *MVCCKVService) Compact(context.Context, int64) error {
 // is the seam a database's namespaced view compacts through: the view, not
 // the caller, supplies the prefix.
 type PrefixCompactor interface {
-	// CompactPrefix discards the history at or below revision of the keys
-	// beginning with prefix, keeping each key's current state.
+	// CompactPrefix discards the history older than revision of the keys
+	// beginning with prefix, keeping each key's state at revision and after.
 	CompactPrefix(ctx context.Context, prefix string, revision int64) error
 }
 
@@ -1033,8 +1034,8 @@ func (s *MVCCKVService) MovePrefix(ctx context.Context, req *MovePrefixRequest) 
 // only the node's own compaction scheduler, driven by the platform's
 // configuration file, calls it.
 type NodeKeyspaceCompactor interface {
-	// CompactNodeKeyspace discards the node keyspace's history at or below
-	// revision, keeping each key's current state.
+	// CompactNodeKeyspace discards the node keyspace's history older than
+	// revision, keeping each key's state at revision and after.
 	CompactNodeKeyspace(ctx context.Context, revision int64) error
 }
 
@@ -1042,7 +1043,7 @@ type NodeKeyspaceCompactor interface {
 var _ NodeKeyspaceCompactor = (*MVCCKVService)(nil)
 
 // CompactNodeKeyspace discards, through Raft consensus, the node keyspace's
-// history at or below revision. It is validated and gated exactly as
+// history older than revision. It is validated and gated exactly as
 // CompactPrefix is (featuregate.NodeCompaction), and the state machine skips
 // every key with a database namespace.
 func (s *MVCCKVService) CompactNodeKeyspace(ctx context.Context, revision int64) error {
@@ -1063,7 +1064,7 @@ func (s *MVCCKVService) CompactNodeKeyspace(ctx context.Context, revision int64)
 	return checkResultError(result)
 }
 
-// CompactPrefix discards, through Raft consensus, the history at or below
+// CompactPrefix discards, through Raft consensus, the history older than
 // revision of the keys beginning with prefix. It is called by a database's
 // namespaced view with the database's own "<tenant>/<database>/" prefix, or
 // with the empty prefix for a dedicated shard that is one database's whole

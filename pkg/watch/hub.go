@@ -383,6 +383,11 @@ func (h *Hub) WatchPrefix(ctx context.Context, prefix string, opts ...WatchOptio
 // and the replay use the binding returned here, never a later load, so a
 // SetHistory between them cannot split one watch across two replayers (or
 // across none, which would sync it at boundary 0 with nothing replayed).
+//
+// A start revision equal to the compaction floor is refused, although etcd
+// accepts one and a read at the floor is answered: compaction deletes the
+// change log at the floor, so the events of that revision cannot be replayed,
+// and starting after them would lose them silently.
 func (h *Hub) prepareReplay(startRev int64, key, rangeEnd []byte) (*historyBinding, error) {
 	if startRev <= 0 {
 		return nil, nil

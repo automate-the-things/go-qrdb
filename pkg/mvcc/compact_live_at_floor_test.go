@@ -38,8 +38,8 @@ import (
 // every key under prefix. Compacting to any floor must keep, per key, the
 // entry live at the floor -- compacting to 3 or 4 keeps k's v3 though v5 is
 // newer; compacting to 6 drops gone's tombstone, live at 6, because g7 is
-// newer -- so every read at a revision above the floor answers exactly as it
-// did before.
+// newer -- so every read at the floor or above it answers exactly as it did
+// before.
 func liveAtFloorFixture(t *testing.T, s *Store, prefix string) {
 	t.Helper()
 	k, other, gone, dead := []byte(prefix+"k"), []byte(prefix+"other"), []byte(prefix+"gone"), []byte(prefix+"dead")
@@ -100,9 +100,10 @@ func rangeAt(t *testing.T, s *Store, prefix string, rev int64) map[string]string
 }
 
 // TestCompaction_KeepsTheValueLiveAtTheFloor: compaction to a revision keeps
-// every key's entry that was live at it, so a read at any revision above the
-// floor answers exactly as before -- etcd's contract, which a client listing
-// at a revision above the compaction point relies on. Both compaction forms.
+// every key's entry that was live at it, so a read at the floor or at any
+// revision above it answers exactly as before, and only a read below it is
+// refused -- etcd's contract, which a client listing at the compaction point
+// or above it relies on. Both compaction forms.
 func TestCompaction_KeepsTheValueLiveAtTheFloor(t *testing.T) {
 	compactions := map[string]struct {
 		prefix  string
@@ -118,13 +119,13 @@ func TestCompaction_KeepsTheValueLiveAtTheFloor(t *testing.T) {
 		}},
 	}
 	for name, c := range compactions {
-		for floor := int64(1); floor <= 8; floor++ {
+		for floor := int64(1); floor <= 9; floor++ {
 			t.Run(fmt.Sprintf("%s/floor %d", name, floor), func(t *testing.T) {
 				s := newTestStore(t)
 				liveAtFloorFixture(t, s, c.prefix)
 
 				before := map[int64][2]map[string]string{}
-				for rev := floor + 1; rev <= 9; rev++ {
+				for rev := floor; rev <= 9; rev++ {
 					before[rev] = [2]map[string]string{readsAt(t, s, c.prefix, rev), rangeAt(t, s, c.prefix, rev)}
 				}
 
@@ -132,7 +133,7 @@ func TestCompaction_KeepsTheValueLiveAtTheFloor(t *testing.T) {
 					t.Fatalf("compact to %d: %v", floor, err)
 				}
 
-				for rev := floor + 1; rev <= 9; rev++ {
+				for rev := floor; rev <= 9; rev++ {
 					if got := readsAt(t, s, c.prefix, rev); !sameReads(got, before[rev][0]) {
 						t.Fatalf("GetAtRevision at %d after compacting to %d = %v, want %v", rev, floor, got, before[rev][0])
 					}
@@ -140,8 +141,26 @@ func TestCompaction_KeepsTheValueLiveAtTheFloor(t *testing.T) {
 						t.Fatalf("Range at %d after compacting to %d = %v, want %v", rev, floor, got, before[rev][1])
 					}
 				}
+
+				if floor == 1 {
+					return // revision 0 means the current one
+				}
+				_, err := s.GetAtRevision([]byte(c.prefix+"k"), floor-1)
+				requireCompactedAt(t, err, floor)
+				_, _, _, err = s.Range([]byte(c.prefix), prefixEnd([]byte(c.prefix)), service.WithRevision(floor-1))
+				requireCompactedAt(t, err, floor)
+				requireCompactedAt(t, c.compact(s, floor), floor)
 			})
 		}
+	}
+}
+
+// requireCompactedAt asserts err is the compacted refusal naming floor.
+func requireCompactedAt(t *testing.T, err error, floor int64) {
+	t.Helper()
+	var rce *RevisionCompactedError
+	if !errors.As(err, &rce) || rce.Compacted != floor {
+		t.Fatalf("err = %v, want RevisionCompactedError at %d", err, floor)
 	}
 }
 
@@ -179,9 +198,9 @@ func TestCompaction_ReadAboveFloorBeforeNewestWrite(t *testing.T) {
 // TestCompaction_DropsATombstoneLiveAtTheFloor: a tombstone live at the floor
 // is no history anyone can read -- the key did not exist -- so it goes,
 // exactly as etcd drops it: whether the key was written again later or the
-// tombstone is the key's newest entry. No read above the floor can reach it:
-// a read at any revision above the floor finds no entry, which is the same
-// answer the tombstone gave.
+// tombstone is the key's newest entry. No read can miss it: a read at
+// the floor or above it finds no entry, which is the same answer the
+// tombstone gave.
 func TestCompaction_DropsATombstoneLiveAtTheFloor(t *testing.T) {
 	s := newTestStore(t)
 	liveAtFloorFixture(t, s, "acme/app/")
@@ -198,8 +217,8 @@ func TestCompaction_DropsATombstoneLiveAtTheFloor(t *testing.T) {
 	if n := dataEntries(t, s, []byte("acme/app/dead")); n != 0 {
 		t.Fatalf("dead has %d data entries, want 0 (its tombstone dropped)", n)
 	}
-	if kv, err := s.GetAtRevision([]byte("acme/app/dead"), 10); err == nil {
-		t.Fatalf("dead reads %v above the floor; it was deleted", kv)
+	if got := readsAt(t, s, "acme/app/", 9)["dead"]; got != "" {
+		t.Fatalf("dead reads %q at the floor; it was deleted", got)
 	}
 
 	s2 := newTestStore(t)
@@ -208,9 +227,12 @@ func TestCompaction_DropsATombstoneLiveAtTheFloor(t *testing.T) {
 		t.Fatalf("CompactPrefix: %v", err)
 	}
 	// gone at 6: the tombstone is live at 6 and g7 is newer, so it goes with
-	// g1 below it; only g7 remains, and a read at 6 is refused by the floor.
+	// g1 below it; only g7 remains, and gone is absent at 6.
 	if n := dataEntries(t, s2, []byte("acme/app/gone")); n != 1 {
 		t.Fatalf("gone has %d data entries after compacting to 6, want 1 (g7)", n)
+	}
+	if got := readsAt(t, s2, "acme/app/", 6)["gone"]; got != "" {
+		t.Fatalf("gone reads %q at the floor; it was deleted at 6", got)
 	}
 }
 

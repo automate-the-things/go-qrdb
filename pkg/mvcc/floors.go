@@ -28,7 +28,7 @@ import (
 // The store keeps a floor per prefix rather than one for the whole store
 // because one store serves many databases -- every prefix-isolated tenant's
 // databases share the system shard -- and compacting one database must not
-// discard another's history. A read is refused when its revision is at or
+// discard another's history. A read is refused when its revision is
 // below a floor that covers it: for a key, the floor of every prefix of the
 // key; for a range, every floor whose keyspace the range overlaps.
 //
