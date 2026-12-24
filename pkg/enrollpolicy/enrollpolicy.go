@@ -26,14 +26,15 @@
 // roles: for a strict (barrier-isolated) tenant that is the tenant's home
 // store, so a node outside the tenant's serving set holds no copy of it; for
 // a prefix tenant it is the shared store confined to the tenant's keyspace.
-// The record is written with one Put through that store, so in Raft mode it
-// is replicated by the tenant's own group and every replica reads the same
-// value. A sealed tenant fails closed with the resolver's error.
+// The record is written through that store with one conditional write, on the
+// condition that it is still the record the change was decided on, so in Raft
+// mode it is replicated by the tenant's own group and every replica reads the
+// same value. A sealed tenant fails closed with the resolver's error.
 //
 // Authorization is the transport's: reads need tenants:read on the target,
 // writes tenants:set_enrollment (self-scoped; tenants:set_enrollment:cross
 // for another tenant). This package checks that the tenant exists and
-// audits each change.
+// audits each change: a change its audit trail cannot record is refused.
 package enrollpolicy
 
 import (
@@ -46,6 +47,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -67,10 +69,24 @@ const (
 	// AuditResource and AuditActionSet name the audit record of a change.
 	AuditResource  = "tenant_enrollment"
 	AuditActionSet = "tenant.enrollment.set"
+
+	// maxSetAttempts bounds how many times a change re-reads the record after
+	// losing its conditional write. Each lost attempt means another change of
+	// the same tenant's setting committed.
+	maxSetAttempts = 8
+
+	// settleTimeout bounds the outcome record of a change, which is written
+	// even when the caller has gone.
+	settleTimeout = 5 * time.Second
 )
 
 // ErrInvalidTenantID is returned for an empty tenant id.
 var ErrInvalidTenantID = errors.New("enrollpolicy: tenant id is required")
+
+var (
+	errNoEKRequired = errors.New("record has no ek_required")
+	errContended    = errors.New("setting changed by another writer during every attempt")
+)
 
 // Setting is a tenant's enrollment setting as read back.
 type Setting struct {
@@ -86,9 +102,10 @@ type Setting struct {
 	UpdatedBy string    `json:"updated_by,omitempty"`
 }
 
-// record is the stored form.
+// record is the stored form. EKRequired is a pointer so that a record without
+// it is an unreadable record, not an opt-out nobody made.
 type record struct {
-	EKRequired bool      `json:"ek_required"`
+	EKRequired *bool     `json:"ek_required"`
 	UpdatedAt  time.Time `json:"updated_at"`
 	UpdatedBy  string    `json:"updated_by,omitempty"`
 }
@@ -166,56 +183,103 @@ func (s *Service) Get(ctx context.Context, tenantID string) (Setting, error) {
 	if err != nil {
 		return Setting{}, err
 	}
-	return read(ctx, kv, "get", tenantID)
+	cur, _, err := read(ctx, kv, "get", tenantID)
+	return cur, err
 }
 
-// read reads the tenant's record from kv; op names the caller's operation in
-// an error.
-func read(ctx context.Context, kv kvStore, op, tenantID string) (Setting, error) {
+// read reads the tenant's record from kv and returns it with its stored
+// bytes, nil when there is none; op names the caller's operation in an error.
+func read(ctx context.Context, kv kvstore.KVStore, op, tenantID string) (Setting, []byte, error) {
 	raw, err := kv.Get(ctx, key(tenantID))
 	if err != nil {
-		return Setting{}, &Error{Op: op, TenantID: tenantID, Err: fmt.Errorf("read record: %w", err)}
+		return Setting{}, nil, &Error{Op: op, TenantID: tenantID, Err: fmt.Errorf("read record: %w", err)}
 	}
 	if raw == nil {
-		return Setting{TenantID: tenantID, EKRequired: DefaultEKRequired}, nil
+		return Setting{TenantID: tenantID, EKRequired: DefaultEKRequired}, nil, nil
 	}
 	var rec record
-	if err := json.Unmarshal(raw, &rec); err != nil {
-		return Setting{}, &Error{Op: op, TenantID: tenantID, Err: fmt.Errorf("decode record: %w", err)}
+	err = json.Unmarshal(raw, &rec)
+	if err == nil && rec.EKRequired == nil {
+		err = errNoEKRequired
 	}
-	return Setting{TenantID: tenantID, EKRequired: rec.EKRequired, Set: true, UpdatedAt: rec.UpdatedAt, UpdatedBy: rec.UpdatedBy}, nil
+	if err != nil {
+		return Setting{}, nil, &Error{Op: op, TenantID: tenantID, Err: fmt.Errorf("decode record: %w", err)}
+	}
+	return Setting{TenantID: tenantID, EKRequired: *rec.EKRequired, Set: true, UpdatedAt: rec.UpdatedAt, UpdatedBy: rec.UpdatedBy}, raw, nil
 }
 
 // SetEKRequired stores enrollment.ek_required for the tenant and audits the
 // change with the previous and new values. It returns the setting as stored.
-// It refuses, writing nothing, when the current record cannot be read.
+//
+// Each attempt records the change as permitted, commits it over the record it
+// read, and records the outcome. It refuses, writing nothing, when the
+// current record cannot be read, when the permitted record cannot be written
+// (*audit.GateError) and when the store has no conditional write
+// (kvstore.ErrAtomicWriteUnsupported). A change that loses to another writer
+// is retried on what that writer stored, so a success always names the value
+// it replaced.
 func (s *Service) SetEKRequired(ctx context.Context, tenantID string, required bool) (Setting, error) {
 	kv, err := s.storeFor(ctx, "set", tenantID)
 	if err != nil {
 		return Setting{}, err
 	}
-	prev, err := read(ctx, kv, "set", tenantID)
-	if err != nil {
-		return Setting{}, err
+	fail := func(err error) (Setting, error) {
+		return Setting{}, &Error{Op: "set", TenantID: tenantID, Err: err}
 	}
+	store, ok := kv.(kvstore.AtomicKVStore)
+	if !ok {
+		return fail(kvstore.ErrAtomicWriteUnsupported)
+	}
+	for range maxSetAttempts {
+		if err := ctx.Err(); err != nil {
+			return fail(err)
+		}
+		prev, prevRaw, err := read(ctx, store, "set", tenantID)
+		if err != nil {
+			return Setting{}, err
+		}
+		ev := changeEvent(ctx, prev, required)
+		next := Setting{TenantID: tenantID, EKRequired: required, Set: true, UpdatedAt: s.now().UTC(), UpdatedBy: ev.Actor}
+		raw, err := json.Marshal(record{EKRequired: &required, UpdatedAt: next.UpdatedAt, UpdatedBy: next.UpdatedBy})
+		if err != nil {
+			return fail(fmt.Errorf("encode record: %w", err))
+		}
+		ev.Outcome = audit.OutcomePermitted
+		if err := audit.EmitGated(ctx, s.audit, auditComponent, audit.FailClosed, ev); err != nil {
+			return fail(err)
+		}
+		written, err := writeOver(ctx, store, key(tenantID), prevRaw, raw)
+		s.settle(ctx, ev, written, err)
+		if err != nil {
+			return fail(fmt.Errorf("write record: %w", err))
+		}
+		if written {
+			return next, nil
+		}
+	}
+	return fail(errContended)
+}
+
+// writeOver stores next only while k still holds prev; a nil prev is an
+// absent record.
+func writeOver(ctx context.Context, store kvstore.AtomicKVStore, k string, prev, next []byte) (bool, error) {
+	if prev == nil {
+		return store.PutIfAbsent(ctx, k, next)
+	}
+	return store.CompareAndSwap(ctx, k, prev, next)
+}
+
+// changeEvent is the audit event of changing prev to required.
+func changeEvent(ctx context.Context, prev Setting, required bool) audit.AuditEvent {
 	var actor, actorTenant string
 	if id := auth.IdentityFromContext(ctx); id != nil {
 		actor, actorTenant = id.Subject, id.TenantID
 	}
-	rec := record{EKRequired: required, UpdatedAt: s.now().UTC(), UpdatedBy: actor}
-	raw, err := json.Marshal(rec)
-	if err != nil {
-		return Setting{}, &Error{Op: "set", TenantID: tenantID, Err: fmt.Errorf("encode record: %w", err)}
-	}
-	if err := kv.Put(ctx, key(tenantID), raw); err != nil {
-		return Setting{}, &Error{Op: "set", TenantID: tenantID, Err: fmt.Errorf("write record: %w", err)}
-	}
-	audit.EmitBestEffort(ctx, s.audit, auditComponent, audit.AuditEvent{
+	return audit.AuditEvent{
 		Actor:    actor,
-		TenantID: tenantID,
+		TenantID: prev.TenantID,
 		Resource: AuditResource,
 		Action:   AuditActionSet,
-		Outcome:  audit.OutcomeSuccess,
 		Attributes: map[string]any{
 			"setting":      SettingEKRequired,
 			"previous":     prev.EKRequired,
@@ -223,12 +287,30 @@ func (s *Service) SetEKRequired(ctx context.Context, tenantID string, required b
 			"value":        required,
 			"actor_tenant": actorTenant,
 		},
-	})
-	return Setting{TenantID: tenantID, EKRequired: rec.EKRequired, Set: true, UpdatedAt: rec.UpdatedAt, UpdatedBy: rec.UpdatedBy}, nil
+	}
+}
+
+// settle records the outcome of a permitted change. The write is decided by
+// then, so a record that fails is logged and counted, not returned.
+func (s *Service) settle(ctx context.Context, ev audit.AuditEvent, written bool, err error) {
+	switch {
+	case errors.Is(err, kvstore.ErrNotApplied):
+		ev.Outcome = audit.OutcomeFailure + ":not-written"
+	case err != nil:
+		// The store cannot say whether the write committed.
+		ev.Outcome = audit.OutcomeFailure + ":outcome-unknown"
+	case !written:
+		ev.Outcome = audit.OutcomeFailure + ":superseded"
+	default:
+		ev.Outcome = audit.OutcomeSuccess
+	}
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
+	defer cancel()
+	audit.EmitBestEffort(sctx, s.audit, auditComponent, ev)
 }
 
 // storeFor refuses an empty or unknown tenant and resolves its store.
-func (s *Service) storeFor(ctx context.Context, op, tenantID string) (kvStore, error) {
+func (s *Service) storeFor(ctx context.Context, op, tenantID string) (kvstore.KVStore, error) {
 	if strings.TrimSpace(tenantID) == "" {
 		return nil, ErrInvalidTenantID
 	}
@@ -247,10 +329,4 @@ func (s *Service) storeFor(ctx context.Context, op, tenantID string) (kvStore, e
 		return nil, &Error{Op: op, TenantID: tenantID, Err: errors.New("store resolver returned no store")}
 	}
 	return kv, nil
-}
-
-// kvStore is the part of kvstore.KVStore this package uses.
-type kvStore interface {
-	Get(ctx context.Context, key string) ([]byte, error)
-	Put(ctx context.Context, key string, value []byte) error
 }
