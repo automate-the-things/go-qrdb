@@ -310,6 +310,10 @@ order. If an index plan's store reports
 `kvstore.ErrIndexUnsupported`, the query falls back to a full scan with
 every predicate as a post-filter.
 
+An index intersection reads the record keys each index selects and loads the
+records whose key every index returned. Records are matched by key, never by
+their contents.
+
 The planner **always** ensures:
 
 - **Correctness**: All predicates are evaluated before returning results
@@ -392,12 +396,16 @@ type GroupResult struct {
 ```
 
 **Without `GroupBy`, every matching entity is one group**, so the result is
-`Groups[0]`.
+`Groups[0]`. When nothing matches, `Groups` is empty.
+
+Each function is computed on its own: any mix of functions and fields in one
+call returns, for each, the value it returns when asked alone.
 
 Execution is two-phase: the base query runs under the planner's chosen index,
-then matching entities stream through in-memory accumulators. **Memory is
-proportional to the number of groups, not the number of entities** — 10,000
-unread messages across 50 conversations allocates 50 accumulators.
+then matching entities stream through in-memory accumulators, one per function
+in each group. **Accumulator memory is proportional to the number of groups
+times the number of functions, not the number of entities** — `Count` and `Sum`
+over 10,000 unread messages across 50 conversations allocate 100 accumulators.
 
 Aggregation limitations:
 

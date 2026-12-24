@@ -900,6 +900,16 @@ func (d *genericDAO[E]) QueryByIndex(ctx context.Context, fieldName string, valu
 // queryByIndexValues retrieves the entities whose indexed field equals any of
 // values. An entity several values select is returned once.
 func (d *genericDAO[E]) queryByIndexValues(ctx context.Context, fieldName string, values []interface{}) ([]E, error) {
+	keys, err := d.indexKeys(ctx, fieldName, values)
+	if err != nil {
+		return nil, err
+	}
+	return d.loadEntities(ctx, keys)
+}
+
+// indexKeys returns the storage keys of the entities whose indexed field
+// equals any of values, each key once.
+func (d *genericDAO[E]) indexKeys(ctx context.Context, fieldName string, values []interface{}) ([][]byte, error) {
 	indexName := d.indexName(fieldName)
 
 	var keys [][]byte
@@ -918,7 +928,7 @@ func (d *genericDAO[E]) queryByIndexValues(ctx context.Context, fieldName string
 		}
 	}
 
-	return d.loadEntities(ctx, keys)
+	return keys, nil
 }
 
 // QueryOneByIndex returns a single entity matching the given field value.
@@ -942,47 +952,33 @@ func (d *genericDAO[E]) QueryOneByIndex(ctx context.Context, fieldName string, v
 // ScanByIndex returns all entities with indexed field values in the
 // range [start, end).
 func (d *genericDAO[E]) ScanByIndex(ctx context.Context, fieldName string, start, end interface{}) ([]E, error) {
-	indexName := d.indexName(fieldName)
+	keys, err := d.scanIndexKeys(ctx, fieldName, start, end)
+	if err != nil {
+		return nil, err
+	}
+	return d.loadEntities(ctx, keys)
+}
 
-	scanResult, err := d.store.ScanIndex(ctx, indexName, scanBound(start), scanBound(end))
+// scanIndexKeys returns the storage keys of the entities with indexed field
+// values in the range [start, end), each key once.
+func (d *genericDAO[E]) scanIndexKeys(ctx context.Context, fieldName string, start, end interface{}) ([][]byte, error) {
+	scanResult, err := d.store.ScanIndex(ctx, d.indexName(fieldName), scanBound(start), scanBound(end))
 	if err != nil {
 		return nil, err
 	}
 
-	// Collect unique entity keys to avoid duplicates across scan buckets.
+	var keys [][]byte
 	seen := make(map[string]struct{})
-	var entities []E
-	prefix := d.prefixKey()
-
-	for _, keys := range scanResult {
-		for _, k := range keys {
-			keyStr := string(k)
-			if _, exists := seen[keyStr]; exists {
+	for _, bucket := range scanResult {
+		for _, k := range bucket {
+			if _, dup := seen[string(k)]; dup {
 				continue
 			}
-			seen[keyStr] = struct{}{}
-
-			if !strings.HasPrefix(keyStr, prefix) {
-				continue
-			}
-			idStr := keyStr[len(prefix):]
-			id, parseErr := strconv.ParseUint(idStr, 10, 64)
-			if parseErr != nil {
-				continue
-			}
-			entity, getErr := d.Get(ctx, id)
-			if getErr != nil {
-				if isNotFoundError(getErr) || IsNotFound(getErr) {
-					continue
-				}
-				d.discard(entities...)
-				return nil, getErr
-			}
-			entities = append(entities, entity)
+			seen[string(k)] = struct{}{}
+			keys = append(keys, k)
 		}
 	}
-
-	return entities, nil
+	return keys, nil
 }
 
 // PageByIndex returns a page of entities matching the given index field value.
