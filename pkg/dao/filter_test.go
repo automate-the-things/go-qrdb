@@ -16,6 +16,7 @@ package dao
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 )
 
@@ -212,6 +213,19 @@ func TestFlattenInArgInterface(t *testing.T) {
 	result := flattenInArg(input)
 	if len(result) != 3 {
 		t.Fatalf("flattenInArg([]interface{}) len = %d, want 3", len(result))
+	}
+}
+
+func TestFlattenInArgAnySlice(t *testing.T) {
+	type level int
+	if got := flattenInArg([]level{1, 2}); !reflect.DeepEqual(got, []interface{}{level(1), level(2)}) {
+		t.Errorf("flattenInArg([]level) = %#v, want its two elements", got)
+	}
+	if got := flattenInArg([]byte("ab")); !reflect.DeepEqual(got, []interface{}{[]byte("ab")}) {
+		t.Errorf("flattenInArg([]byte) = %#v, want the one binary value", got)
+	}
+	if got := flattenInArg(nil); !reflect.DeepEqual(got, []interface{}{nil}) {
+		t.Errorf("flattenInArg(nil) = %#v, want a set of nil", got)
 	}
 }
 
