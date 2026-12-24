@@ -35,7 +35,7 @@ import (
 // pebbleHandleTransaction) and the KV engine (pkg/engine,
 // KVEngine.handleTransaction) use, and it deliberately matches them compare
 // for compare, so a transaction behaves the same whatever raft.sm_type serves
-// it (owner ruling 2026-09-29, go-qrdb#136):
+// it (go-qrdb#136):
 //
 //   - VALUE compares against the stored value. An absent key compares as the
 //     empty value, which is why the guarded-batch adapters pair a value guard
@@ -380,15 +380,15 @@ var reservedKeys = map[string]struct{}{
 // every replica, and a reserved key. It is refused on every state machine
 // alike, so a request is valid or invalid regardless of sm_type.
 //
-// It does NOT check key length (go-qrdb#592 F5, reversing the prior ruling
-// in this same area). Apply must be a pure, deterministic function of the
-// committed log: every replica that applies a given entry must reach the
-// same decision from the same bytes, with nothing else — not a feature
-// gate, not a config flag — in the computation. A length cap belongs at
-// PROPOSAL time instead, where it already lives: protocol.CheckKeyLen
-// inside EncodeOp/EncodeCompare (whose frames are wider than the policy
-// permits), and the structural width of every other encoder's own
-// length field (kv.EncodePut/EncodePutIfAbsent/EncodeDelete,
+// It does NOT check key length (go-qrdb#592). Apply must be a pure,
+// deterministic function of the committed log: every replica that applies
+// a given entry must reach the same decision from the same bytes, with
+// nothing else — not a feature gate, not a config flag — in the
+// computation. A length cap belongs at PROPOSAL time instead, where it
+// already lives: protocol.CheckKeyLen inside EncodeOp/EncodeCompare (whose
+// frames are wider than the policy permits), and the structural width of
+// every other encoder's own length field
+// (kv.EncodePut/EncodePutIfAbsent/EncodeDelete,
 // EncodeCompareAndSwap/EncodeCompareAndDelete). A key that is already
 // committed to the log — however it got there — is something every
 // replica must apply identically; refusing it at Apply because it is

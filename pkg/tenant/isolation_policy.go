@@ -21,17 +21,16 @@ import (
 // ---------------------------------------------------------------------------
 // The isolation policy — a cluster floor and a per-tenant setting.
 //
-// See docs/multi-tenancy/architecture.md "The isolation policy" (owner
-// rulings S1/S2, 2026-10-01/02). Both settings TIGHTEN ONLY: a cluster or a
-// tenant that was promised strict isolation must never lose it for data it
-// already holds.
+// See docs/multi-tenancy/architecture.md "The isolation policy". Both
+// settings TIGHTEN ONLY: a cluster or a tenant that was promised strict
+// isolation must never lose it for data it already holds.
 //
 // The policy governs ISOLATED tenants (barrier, volume, raft) only. A shared
-// (prefix) tenant is never refused by the floor or by its own opt-in (owner
-// ruling 2026-10-07, superseding S2). It decides operator verbs, backups and
-// relay; it never decides where a record lives: every isolated tenant's
-// records are in its home store (home_store.go) whatever its policy, so no
-// change of either setting moves a record.
+// (prefix) tenant is never refused by the floor or by its own opt-in. It
+// decides operator verbs, backups and relay; it never decides where a record
+// lives: every isolated tenant's records are in its home store
+// (home_store.go) whatever its policy, so no change of either setting moves a
+// record.
 // ---------------------------------------------------------------------------
 
 // clusterIsolationPolicyKey is the system-tenant record holding the

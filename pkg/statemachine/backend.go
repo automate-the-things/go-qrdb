@@ -45,13 +45,13 @@ import (
 //     no pending older write can overwrite it.
 //
 // They are METHODS ON Backend rather than an optional interface a backend may
-// or may not implement (owner ruling 2026-09-03, go-qrdb#216, option 2). An
-// optional interface is the idiomatic Go shape and it is wrong here: a backend
-// that does not implement it falls back to the asynchronous path SILENTLY, and
-// silently degrading is the exact thing the guarded plane exists to refuse. An
-// opt-in guarantee is not a guarantee. On this interface a new backend — in
-// this repository or outside it — cannot compile without answering, and the
-// answer is visible in its source rather than inferred from a type assertion.
+// or may not implement (go-qrdb#216). An optional interface is the idiomatic
+// Go shape and it is wrong here: a backend that does not implement it falls
+// back to the asynchronous path SILENTLY, and silently degrading is the exact
+// thing the guarded plane exists to refuse. An opt-in guarantee is not a
+// guarantee. On this interface a new backend — in this repository or outside
+// it — cannot compile without answering, and the answer is visible in its
+// source rather than inferred from a type assertion.
 //
 // A backend with no durability to promise satisfies the guarded pair by
 // delegating: for a pure in-memory map the write has landed when Put returns,

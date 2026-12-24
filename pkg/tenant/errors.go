@@ -268,10 +268,9 @@ func (e *CrossTenantDeniedError) Error() string {
 // still classifies (403 Forbidden / PermissionDenied, exactly like
 // *CrossTenantDeniedError) but nothing in this repository constructs it:
 // RequirePlatformOperator, the structural check that used to produce it
-// independently of AuthMiddleware, was retired (go-qrdb's "one pluggable
-// auth chain on every transport" ruling) because it was a SECOND mechanism
-// answering the same question the RBAC decision already answers, and the
-// two could disagree.
+// independently of AuthMiddleware, was retired because it was a SECOND
+// mechanism answering the same question the RBAC decision already answers,
+// and the two could disagree.
 type PlatformOperatorRequiredError struct {
 	// IdentityTenantID is the caller's authenticated (or, with none bound,
 	// implicit system-tenant) tenant.
@@ -717,10 +716,10 @@ func (e *ResidueReconcileFailuresError) Unwrap() []error {
 
 // IsolationPolicyChangeError is returned when a requested isolation-policy
 // change is not a legal transition: the cluster floor and a tenant's own
-// policy both tighten only (owner ruling: "it can be tightened later, never
-// loosened"), and a concurrent setter winning the same transition reports the
-// race the same way — the store is unchanged either way, and the caller
-// re-reads to see what won.
+// policy both tighten only, so data stored under strict isolation never loses
+// it, and a concurrent setter winning the same transition reports the race
+// the same way — the store is unchanged either way, and the caller re-reads
+// to see what won.
 type IsolationPolicyChangeError struct {
 	From string
 	To   string
