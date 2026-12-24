@@ -471,23 +471,34 @@ func TestMCPDEKRewrapKey_RefusesAnInexactVersion(t *testing.T) {
 	}
 	before := stored()
 
-	// The arguments are decoded from JSON, as on the wire.
-	for name, args := range map[string]string{
-		"fraction":            `{"version": 1.5}`,
-		"zero":                `{"version": 0}`,
-		"negative":            `{"version": -1}`,
-		"text":                `{"version": "1"}`,
-		"true":                `{"version": true}`,
-		"null":                `{"version": null}`,
-		"missing":             `{}`,
-		"2^53+1, rounded":     `{"version": 9007199254740993}`,
-		"beyond every uint64": `{"version": 1e300}`,
-	} {
-		var decoded map[string]any
-		if err := json.Unmarshal([]byte(args), &decoded); err != nil {
+	// The request is decoded from JSON, as on the wire.
+	call := func(args string) error {
+		var params mcp.CallToolParams
+		if err := json.Unmarshal([]byte(`{"name":"qrdb_dek_rewrap_key","arguments":`+args+`}`), &params); err != nil {
 			t.Fatal(err)
 		}
-		err := dekCall(t, ctx, handleDEKRewrapKey(svc), decoded, &transport.TenantDEKStatusResponse{})
+		res, err := handleDEKRewrapKey(svc)(ctx, mcp.CallToolRequest{Params: params})
+		if err == nil && (res == nil || res.IsError) {
+			t.Fatalf("%s: tool error result %+v without an error", args, res)
+		}
+		return err
+	}
+	for name, args := range map[string]string{
+		"fraction":                         `{"version": 1.5}`,
+		"fraction, rounds to 1 as float64": `{"version": 1.0000000000000001}`,
+		"fraction, rounds to 2 as float64": `{"version": 1.9999999999999999}`,
+		"fraction by exponent":             `{"version": 15e-1}`,
+		"tiny exponent":                    `{"version": 1e-999999999}`,
+		"zero":                             `{"version": 0}`,
+		"negative":                         `{"version": -1}`,
+		"text":                             `{"version": "1"}`,
+		"true":                             `{"version": true}`,
+		"null":                             `{"version": null}`,
+		"missing":                          `{}`,
+		"2^53+1, rounded":                  `{"version": 9007199254740993}`,
+		"beyond every uint64":              `{"version": 1e300}`,
+	} {
+		err := call(args)
 		if code := ServiceErrorCode(err); code != wire.CodeInvalidArgument {
 			t.Errorf("%s: code %v (err %v), want InvalidArgument", name, code, err)
 		}
@@ -499,8 +510,22 @@ func TestMCPDEKRewrapKey_RefusesAnInexactVersion(t *testing.T) {
 		t.Error("a refused version changed the stored record")
 	}
 
-	if err := dekCall(t, ctx, handleDEKRewrapKey(svc), map[string]any{"version": float64(1)}, &transport.TenantDEKStatusResponse{}); err != nil || svc.calls != 1 {
+	if err := call(`{"version": 1}`); err != nil || svc.calls != 1 {
 		t.Fatalf("version 1: %v after %d service calls, want success after 1", err, svc.calls)
+	}
+	// A whole number written with a fraction or an exponent is that number.
+	if err := call(`{"version": 1.0}`); err != nil || svc.calls != 2 {
+		t.Fatalf("version 1.0: %v after %d service calls, want success after 2", err, svc.calls)
+	}
+	if err := call(`{"version": 0.1e1}`); err != nil || svc.calls != 3 {
+		t.Fatalf("version 0.1e1: %v after %d service calls, want success after 3", err, svc.calls)
+	}
+	// In process, without the wire form, the float64 is read at its exact value.
+	if err := dekCall(t, ctx, handleDEKRewrapKey(svc), map[string]any{"version": float64(1)}, &transport.TenantDEKStatusResponse{}); err != nil || svc.calls != 4 {
+		t.Fatalf("in-process version 1: %v after %d service calls, want success after 4", err, svc.calls)
+	}
+	if _, err := handleDEKRewrapKey(svc)(ctx, mcp.CallToolRequest{Params: mcp.CallToolParams{Arguments: map[string]any{"version": 1.5}}}); ServiceErrorCode(err) != wire.CodeInvalidArgument || svc.calls != 4 {
+		t.Fatalf("in-process version 1.5: %v after %d service calls, want InvalidArgument and no call", err, svc.calls)
 	}
 }
 
