@@ -315,3 +315,282 @@ func TestHomeLocks_SealedHomeIsRefused(t *testing.T) {
 	require.Error(t, err)
 	assert.Empty(t, matching(storeKeys(t, f.system.KV, f.system.MVCC), "__sys:lock/"))
 }
+
+// The named-sequence calls answer from the home and the calls for a counter a
+// table owns answer from the store holding the table, with one contract.
+func TestHomeSequences_NamedAndTableOwned(t *testing.T) {
+	eachHomeScope(t, func(t *testing.T, f *homeScopeFixture) {
+		ctx := context.Background()
+		seqs, err := f.Sequence(homeTenant, "")
+		require.NoError(t, err)
+		requireState := func(name string, value, epoch uint64) {
+			t.Helper()
+			got, err := seqs.Peek(ctx, "shop", name)
+			require.NoError(t, err)
+			assert.Equal(t, value, got, "%s: value", name)
+			got, err = seqs.Epoch(ctx, "shop", name)
+			require.NoError(t, err)
+			assert.Equal(t, epoch, got, "%s: epoch", name)
+		}
+		for _, tc := range []struct {
+			name, key string
+			inHome    bool
+		}{
+			{service.UserSequenceName("invoice"), "__usq:invoice", true},
+			{"__autoinc:orders", "__autoinc:orders", false},
+		} {
+			requireState(tc.name, 0, 0)
+			require.NoError(t, seqs.Advance(ctx, "shop", tc.name, 10))
+			requireState(tc.name, 10, 0)
+			require.NoError(t, seqs.Advance(ctx, "shop", tc.name, 3), "advancing to a passed value changes nothing")
+			first, epoch, err := seqs.Allocate(ctx, "shop", tc.name, 2)
+			require.NoError(t, err)
+			assert.Equal(t, uint64(11), first)
+			assert.Zero(t, epoch)
+
+			home := matching(f.homeKeys(t), tc.key)
+			system := matching(storeKeys(t, f.system.KV, f.system.MVCC), tc.key)
+			assert.Equal(t, tc.inHome, len(home) > 0, "%s in the home: %v", tc.name, home)
+			assert.Equal(t, !tc.inHome, len(system) > 0, "%s in the system store: %v", tc.name, system)
+
+			require.NoError(t, seqs.Reset(ctx, "shop", tc.name))
+			requireState(tc.name, 0, 1)
+			require.NoError(t, seqs.Delete(ctx, "shop", tc.name))
+			requireState(tc.name, 0, 0)
+			require.NoError(t, seqs.Delete(ctx, "shop", tc.name), "deleting an absent sequence succeeds")
+		}
+	})
+}
+
+// Extend, Status and List answer from the home: a stale token is refused, an
+// absent lock has no status, and a prefix selects.
+func TestHomeLocks_ExtendStatusList(t *testing.T) {
+	eachHomeScope(t, func(t *testing.T, f *homeScopeFixture) {
+		ctx := context.Background()
+		locks, err := f.Lock(homeTenant, "")
+		require.NoError(t, err)
+		held, err := locks.TryLock(ctx, "jobs/a", "worker-1", time.Minute, false)
+		require.NoError(t, err)
+		_, err = locks.TryLock(ctx, "other/b", "worker-2", time.Minute, false)
+		require.NoError(t, err)
+
+		status, err := locks.Status(ctx, "jobs/a")
+		require.NoError(t, err)
+		require.NotNil(t, status)
+		assert.Equal(t, "worker-1", status.HolderID)
+		assert.Equal(t, held.FencingToken, status.FencingToken)
+
+		listed, err := locks.List(ctx, "jobs/")
+		require.NoError(t, err)
+		require.Len(t, listed, 1)
+		assert.Equal(t, "jobs/a", listed[0].Key)
+
+		extended, err := locks.Extend(ctx, "jobs/a", held.FencingToken)
+		require.NoError(t, err)
+		assert.Equal(t, held.FencingToken, extended.FencingToken)
+		var notHolder *lock.NotLockHolderError
+		_, err = locks.Extend(ctx, "jobs/a", held.FencingToken+1000)
+		require.ErrorAs(t, err, &notHolder)
+		require.ErrorAs(t, locks.Unlock(ctx, "jobs/a", held.FencingToken+1000), &notHolder)
+		var absent *lock.LockNotFoundError
+		_, err = locks.Extend(ctx, "absent", 1)
+		require.ErrorAs(t, err, &absent)
+	})
+}
+
+// A home that cannot be opened refuses every call with the open's error, and
+// nothing is served from, or written to, the shared store instead.
+func TestHomeScope_UnavailableHomeRefusesEveryCall(t *testing.T) {
+	eachHomeScope(t, func(t *testing.T, f *homeScopeFixture) {
+		ctx := context.Background()
+		want := f.RefuseHome(homeTenant)
+		locks, err := f.Lock(homeTenant, "")
+		require.NoError(t, err)
+		seqs, err := f.Sequence(homeTenant, "")
+		require.NoError(t, err)
+		name := service.UserSequenceName("invoice")
+		for call, run := range map[string]func() error{
+			"Lock":     func() error { _, err := locks.Lock(ctx, "job", "w", time.Minute, false); return err },
+			"TryLock":  func() error { _, err := locks.TryLock(ctx, "job", "w", time.Minute, false); return err },
+			"Unlock":   func() error { return locks.Unlock(ctx, "job", 1) },
+			"Extend":   func() error { _, err := locks.Extend(ctx, "job", 1); return err },
+			"Status":   func() error { _, err := locks.Status(ctx, "job"); return err },
+			"List":     func() error { _, err := locks.List(ctx, ""); return err },
+			"Allocate": func() error { _, _, err := seqs.Allocate(ctx, "shop", name, 1); return err },
+			"Peek":     func() error { _, err := seqs.Peek(ctx, "shop", name); return err },
+			"Epoch":    func() error { _, err := seqs.Epoch(ctx, "shop", name); return err },
+			"Advance":  func() error { return seqs.Advance(ctx, "shop", name, 5) },
+			"Reset":    func() error { return seqs.Reset(ctx, "shop", name) },
+			"Delete":   func() error { return seqs.Delete(ctx, "shop", name) },
+			"HasData":  func() error { _, err := f.HasData(ctx, homeTenant); return err },
+			"Fence": func() error {
+				return f.Reclaimer(f.system).FenceDatabaseKeyspace(ctx, homeTenant, "orders", "inc-1", "claim-1")
+			},
+		} {
+			require.ErrorIs(t, run(), want, call)
+		}
+		system := storeKeys(t, f.system.KV, f.system.MVCC)
+		assert.Empty(t, matching(system, "__sys:lock/"))
+		assert.Empty(t, matching(system, "__seq:"))
+	})
+}
+
+// The store DROP DATABASE reclaims through is the tenant's home, and each of
+// its verbs keeps the store's own contract there.
+func TestHomeReclaimStore_ServesTheHome(t *testing.T) {
+	eachHomeScope(t, func(t *testing.T, f *homeScopeFixture) {
+		ctx := context.Background()
+		kv, ok, err := f.ReclaimStore(ctx, homeTenant, "orders")
+		require.NoError(t, err)
+		require.True(t, ok)
+		key := homeTenant + "/orders/marker"
+
+		var absent *service.KeyNotFoundError
+		_, err = kv.Get(ctx, key)
+		require.ErrorAs(t, err, &absent)
+		for _, step := range []struct {
+			verb string
+			run  func() (bool, error)
+			done bool
+			want string
+		}{
+			{"create", func() (bool, error) { return kv.PutIfAbsent(ctx, key, []byte("a")) }, true, "a"},
+			{"create over a value", func() (bool, error) { return kv.PutIfAbsent(ctx, key, []byte("b")) }, false, "a"},
+			{"swap from another value", func() (bool, error) { return kv.CompareAndSwap(ctx, key, []byte("x"), []byte("b")) }, false, "a"},
+			{"swap", func() (bool, error) { return kv.CompareAndSwap(ctx, key, []byte("a"), []byte("b")) }, true, "b"},
+			{"delete another value", func() (bool, error) { return kv.CompareAndDelete(ctx, key, []byte("a")) }, false, "b"},
+		} {
+			done, err := step.run()
+			require.NoError(t, err, step.verb)
+			assert.Equal(t, step.done, done, step.verb)
+			got, err := kv.Get(ctx, key)
+			require.NoError(t, err, step.verb)
+			assert.Equal(t, step.want, string(got), step.verb)
+		}
+		assert.NotEmpty(t, matching(f.homeKeys(t), key), "the key is in the home")
+		assert.Empty(t, matching(storeKeys(t, f.system.KV, f.system.MVCC), key))
+
+		done, err := kv.CompareAndDelete(ctx, key, []byte("b"))
+		require.NoError(t, err)
+		assert.True(t, done)
+		require.NoError(t, kv.Put(ctx, key, []byte("c")))
+		keys, err := kv.ListAll(ctx, homeTenant+"/orders/")
+		require.NoError(t, err)
+		assert.Equal(t, []string{key}, keys)
+		require.NoError(t, kv.Delete(ctx, key))
+		keys, err = kv.ListAll(ctx, homeTenant+"/orders/")
+		require.NoError(t, err)
+		assert.Empty(t, keys)
+	})
+}
+
+// A standalone home that stops being available refuses every verb of a
+// reclaim store resolved while it was.
+func TestHomeReclaimStore_UnavailableHome(t *testing.T) {
+	f := newStandaloneHomeScope(t)
+	ctx := context.Background()
+	kv, ok, err := f.ReclaimStore(ctx, homeTenant, "orders")
+	require.NoError(t, err)
+	require.True(t, ok)
+	want := f.RefuseHome(homeTenant)
+	for verb, run := range map[string]func() error{
+		"ListAll":          func() error { _, err := kv.ListAll(ctx, ""); return err },
+		"Delete":           func() error { return kv.Delete(ctx, "k") },
+		"Put":              func() error { return kv.Put(ctx, "k", nil) },
+		"Get":              func() error { _, err := kv.Get(ctx, "k"); return err },
+		"PutIfAbsent":      func() error { _, err := kv.PutIfAbsent(ctx, "k", nil); return err },
+		"CompareAndSwap":   func() error { _, err := kv.CompareAndSwap(ctx, "k", nil, nil); return err },
+		"CompareAndDelete": func() error { _, err := kv.CompareAndDelete(ctx, "k", nil); return err },
+	} {
+		require.ErrorIs(t, run(), want, verb)
+	}
+}
+
+// A lock in the home counts as the tenant's data.
+func TestHomeDataProbe_SeesLock(t *testing.T) {
+	eachHomeScope(t, func(t *testing.T, f *homeScopeFixture) {
+		ctx := context.Background()
+		locks, _ := f.Incarnation(t, homeTenant, "orders", "inc-1")
+		_, err := locks.TryLock(ctx, "job", "worker-1", time.Minute, false)
+		require.NoError(t, err)
+		has, err := f.HasData(ctx, homeTenant)
+		require.NoError(t, err)
+		assert.True(t, has)
+	})
+}
+
+// A tenant whose home group was never placed holds nothing in one: the probe
+// answers from its data, DROP DATABASE has no home to fence, and a lock call is
+// refused rather than served from the shared store. A tenant that does not
+// exist is an error, not a tenant with no data.
+func TestHomeScope_NoHomeGroupPlaced(t *testing.T) {
+	ctx := context.Background()
+	barriers, root := server.NewHomeScopeBarriers(t, homeTenant)
+	system, _ := newSystemServices(t, barriers)
+	scope := server.NewHomeScope(system, barriers, nil, server.NewHomeScopeRaft(t, barriers, "other", root))
+
+	has, err := scope.HasData(ctx, homeTenant)
+	require.NoError(t, err)
+	assert.False(t, has)
+	_, ok, err := scope.ReclaimStore(ctx, homeTenant, "orders")
+	require.NoError(t, err)
+	assert.False(t, ok)
+	locks, err := scope.Lock(homeTenant, "")
+	require.NoError(t, err)
+	_, err = locks.TryLock(ctx, "job", "worker-1", time.Minute, false)
+	require.ErrorIs(t, err, server.ErrRaftDatabaseUnknown)
+	assert.Empty(t, matching(storeKeys(t, system.KV, system.MVCC), "__sys:lock/"))
+
+	var absent *service.TenantNotFoundError
+	_, err = scope.HasData(ctx, "unregistered")
+	require.ErrorAs(t, err, &absent)
+}
+
+// A handle of an earlier incarnation never replaces the marker of the live
+// one, so its writes stay refused.
+func TestHomeLocks_StaleIncarnationIsRefused(t *testing.T) {
+	eachHomeScope(t, func(t *testing.T, f *homeScopeFixture) {
+		ctx := context.Background()
+		live, _ := f.Incarnation(t, homeTenant, "orders", "inc-2")
+		_, err := live.TryLock(ctx, "job", "worker-1", time.Minute, false)
+		require.NoError(t, err)
+
+		stale, _ := f.Incarnation(t, homeTenant, "orders", "inc-1")
+		var dropping *database.DroppingError
+		_, err = stale.TryLock(ctx, "late", "worker-2", time.Minute, false)
+		require.ErrorAs(t, err, &dropping)
+		assert.Empty(t, matching(f.homeKeys(t), "__sys:lock/late"))
+		_, err = live.TryLock(ctx, "next", "worker-1", time.Minute, false)
+		require.NoError(t, err, "the live incarnation still writes")
+	})
+}
+
+// A node with no home stores keeps a barrier tenant's locks and sequences with
+// its data, whether it has no host registry or one no homes attached to.
+func TestHomeScope_NodeWithoutHomes(t *testing.T) {
+	barriers, _ := server.NewHomeScopeBarriers(t, homeTenant)
+	for name, hosts := range map[string]*server.TenantHostRegistry{
+		"no registry": nil,
+		"no homes":    server.NewHomeScopeHosts(barriers),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			system, _ := newSystemServices(t, barriers)
+			scope := server.NewHomeScope(system, barriers, hosts, nil)
+			locks, err := scope.Lock(homeTenant, "")
+			require.NoError(t, err)
+			_, err = locks.TryLock(ctx, "job", "worker-1", time.Minute, false)
+			require.NoError(t, err)
+			seqs, err := scope.Sequence(homeTenant, "")
+			require.NoError(t, err)
+			_, _, err = seqs.Allocate(ctx, "shop", service.UserSequenceName("invoice"), 1)
+			require.NoError(t, err)
+			keys := storeKeys(t, system.KV, system.MVCC)
+			assert.NotEmpty(t, matching(keys, "__sys:lock/job"))
+			assert.NotEmpty(t, matching(keys, "__usq:invoice"))
+			_, ok, err := scope.ReclaimStore(ctx, homeTenant, "orders")
+			require.NoError(t, err)
+			assert.False(t, ok, "there is no home to reclaim from")
+		})
+	}
+}

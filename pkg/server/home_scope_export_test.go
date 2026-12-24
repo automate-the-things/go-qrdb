@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -74,8 +75,34 @@ func (h *HomeScope) HasData(ctx context.Context, tenantID string) (bool, error) 
 	return newHomeDataProbe(h.reg).TenantHasData(ctx, tenantID)
 }
 
+// RefuseHome makes every open of tenantID's home fail as it does while the
+// tenant's encryption migration runs, and returns the error it fails with. A
+// Raft home already open keeps serving, so it is called before the first use.
+func (h *HomeScope) RefuseHome(tenantID string) error {
+	if h.reg.raftBackend != nil {
+		h.reg.raftBackend.migrating.Store(tenantID, struct{}{})
+		return ErrShardMigrationInProgress
+	}
+	h.reg.tenantHosts.migrating.Store(tenantID, struct{}{})
+	return ErrTenantMigrationInProgress
+}
+
+// ReclaimStore returns the store DROP DATABASE fences and reclaims
+// (tenantID, db)'s locks and named sequences in.
+func (h *HomeScope) ReclaimStore(ctx context.Context, tenantID, db string) (service.ReclaimKV, bool, error) {
+	store, ok, err := h.resolver().LogFenceTarget(ctx, tenantID, db, "inc-1")
+	return store.KV, ok, err
+}
+
 // Reclaimer returns the DROP DATABASE reclaim service over the shared store.
 func (h *HomeScope) Reclaimer(svcs *DatabaseServices) *service.KeyspaceReclaimService {
+	s := service.NewKeyspaceReclaimService(service.ReclaimTarget{KV: svcs.KV, Index: svcs.Index})
+	s.SetStoreResolver(h.resolver())
+	return s
+}
+
+// resolver returns DROP DATABASE's store resolver over the home sources.
+func (h *HomeScope) resolver() *storeResolver {
 	resolver := &storeResolver{
 		tenantSvc:    h.reg.tenantSvc,
 		systemTenant: h.reg.systemTenant,
@@ -84,13 +111,32 @@ func (h *HomeScope) Reclaimer(svcs *DatabaseServices) *service.KeyspaceReclaimSe
 	if h.reg.raftBackend != nil {
 		resolver.barrier = h.reg.raftBackend
 	}
-	s := service.NewKeyspaceReclaimService(service.ReclaimTarget{KV: svcs.KV, Index: svcs.Index})
-	s.SetStoreResolver(resolver)
-	return s
+	return resolver
 }
 
 // NewHomeScopeBarriers returns a pooled barrier registry holding the
 // registered, unsealed tenant tenantID, and the tenant's data root.
+// A dropped tenant's databases have no home to fence. A tenant lookup that
+// failed says nothing about the tenant, so the drop is refused with its error.
+func TestHomeScope_LogFenceTargetTenantLookup(t *testing.T) {
+	failed := errors.New("tenant store unreachable")
+	for _, tc := range []struct {
+		lookup, want error
+		dedicated    bool
+	}{
+		{lookup: tenant.ErrTenantNotFound},
+		{lookup: failed, want: failed, dedicated: true},
+	} {
+		home := &stubBarrierFence{kv: newMockKVService()}
+		r := &storeResolver{barrier: home, tenantSvc: &isolatedTenantServicer{err: tc.lookup}, systemTenant: "system"}
+		store, dedicated, err := r.LogFenceTarget(context.Background(), "acme", "orders", "inc-1")
+		if !errors.Is(err, tc.want) || dedicated != tc.dedicated || store.KV != nil || len(home.asks) != 0 {
+			t.Errorf("lookup %v: (store, dedicated, err) = (%v, %v, %v), want (none, %v, %v) without opening the home",
+				tc.lookup, store.KV, dedicated, err, tc.dedicated, tc.want)
+		}
+	}
+}
+
 func NewHomeScopeBarriers(t *testing.T, tenantID string) (*seal.BarrierRegistry, string) {
 	t.Helper()
 	reg := newVolumePooledRegistry(t)
