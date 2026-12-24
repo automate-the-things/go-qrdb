@@ -20,6 +20,7 @@ package mcp
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -121,6 +122,9 @@ type Server struct {
 	mcpSrv    *mcpserver.MCPServer
 	httpSrv   *http.Server
 	listener  net.Listener
+	// served is closed when the Serve goroutine Start began has returned;
+	// Stop waits for it.
+	served chan struct{}
 
 	// preboundListener is the listener the embedder bound and handed over
 	// (WithListener). When set, Start serves on it instead of binding addr.
@@ -1237,7 +1241,10 @@ func (s *Server) Start() error {
 	}
 	slog.Info("MCP server started", "addr", ln.Addr().String(), "proto", proto)
 
+	served := make(chan struct{})
+	s.served = served
 	go func() {
+		defer close(served)
 		if serveErr := s.httpSrv.Serve(ln); serveErr != nil && serveErr != http.ErrServerClosed {
 			slog.Error("MCP server error", "error", serveErr)
 		}
@@ -1348,6 +1355,20 @@ func (s *Server) Stop() {
 	defer cancel()
 	if err := s.httpSrv.Shutdown(ctx); err != nil {
 		slog.Error("MCP server shutdown error", "error", err)
+	}
+	// Start serves the listener on a goroutine, so a Stop that runs before
+	// that goroutine has registered it finds no listener for Shutdown
+	// to close, and the port would still accept after Stop (#2830). Closing it
+	// here covers that; a listener already closed reports net.ErrClosed. That
+	// report can come while the Serve goroutine is still closing the socket,
+	// so Stop also waits for Serve to return.
+	if s.listener != nil {
+		if err := s.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			slog.Warn("MCP listener close", "error", err)
+		}
+	}
+	if s.served != nil {
+		<-s.served
 	}
 	if s.forwarder != nil {
 		s.forwarder.close()
