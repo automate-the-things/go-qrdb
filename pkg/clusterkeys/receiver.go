@@ -77,6 +77,10 @@ type Receiver struct {
 	// chain check and the node-SAN check are both satisfied by a revoked
 	// certificate and a revoked node keeps taking part in key delivery.
 	revocation auth.RevocationChecker
+
+	// admission asks the tenant's placement policy whether this node may hold
+	// the tenant's key, beside the placement-table gate.
+	admission replicaAdmission
 }
 
 // ackResponse is the JSON body for a successful delivery response.
@@ -127,6 +131,11 @@ var modeHandlers = map[keydelivery.Mode]modeImporter{
 // one over the same provider, so both share one bounded-TTL cache and the
 // window in which a freshly revoked certificate still passes is one number for
 // the node.
+//
+// admission is a parameter for the same reason: it decides whether this node
+// may serve the envelope's tenant (SPEC row serving-set-placement), and nil is
+// "not enforced", the posture of a node that holds no tenant placement
+// policies.
 func NewReceiver(
 	kd *keydelivery.Receiver,
 	registry *seal.BarrierRegistry,
@@ -135,6 +144,7 @@ func NewReceiver(
 	selfNodeID string,
 	caPool *x509.CertPool,
 	revocation auth.RevocationChecker,
+	admission replicaAdmission,
 	deliveryCertPEM []byte,
 	logger *slog.Logger,
 ) (*Receiver, error) {
@@ -164,6 +174,7 @@ func NewReceiver(
 		selfNodeID:        selfNodeID,
 		caPool:            caPool,
 		revocation:        revocation,
+		admission:         admission,
 		deliveryCertPEM:   deliveryCertPEM,
 		logger:            logger,
 	}, nil
@@ -184,6 +195,10 @@ func NewReceiver(
 //	   refused envelope consumes no replay nonce.
 //	c. Placement-table gate: this node must appear as the replica assigned for
 //	   the envelope's (tenant, database, shard, replica) (403 on mismatch).
+//	c2. Placement policy: this node must be one the tenant's policy admits,
+//	   and an owner-sealed blob is refused for a tenant whose policy requires
+//	   attestation (403), before Open, so a refused envelope is not decrypted
+//	   and consumes no replay nonce.
 //	d. keydelivery.Receiver.Open: HPKE decryption + freshness + replay guard.
 //	e. Mode dispatch (map-based) to importSelfManaged.
 func (r *Receiver) Handler() http.HandlerFunc {
@@ -313,6 +328,18 @@ func (r *Receiver) Handler() http.HandlerFunc {
 				slog.String("database", env.Database),
 				slog.Uint64("envelope_replica", env.ReplicaID),
 				slog.Uint64("envelope_shard", env.ShardID))
+			return
+		}
+
+		// --- c2: placement policy ----------------------------------------
+		// The placement table may still name a node the tenant's policy no
+		// longer admits, and a sender on an older view may still deliver.
+		if err := admitDelivery(ctx, r.admission, replica, env.Meta); err != nil {
+			writeJSONError(w, http.StatusForbidden, "placement gate rejected")
+			r.logger.Warn("clusterkeys: key delivery refused by the tenant's placement policy",
+				slog.String("tenant", env.TenantID),
+				slog.String("database", env.Database),
+				slog.String("error", err.Error()))
 			return
 		}
 
