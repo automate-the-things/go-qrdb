@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cakey"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
@@ -207,6 +208,13 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	runMode := capabilities.ModeStandalone
 	if cfg.RaftEnabled {
 		runMode = capabilities.ModeRaft
+	}
+	// A binary that lacks a feature the directory's ledger records refuses
+	// it before the claim writes the marker; an unreadable ledger refuses
+	// too, and is never read as empty (featuregate.CheckLedger).
+	if err := featuregate.CheckLedger(dataDir); err != nil {
+		b.logger.Error("StartEmbedded failed", "error", err)
+		return &EmbeddedServerError{Op: "start", Err: err}
 	}
 	if err := lifecycle.ClaimRunMode(dataDir, runMode); err != nil {
 		b.logger.Error("StartEmbedded failed", "error", err)
