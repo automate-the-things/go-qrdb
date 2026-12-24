@@ -151,6 +151,7 @@ The compare-and-swap makes acquisition atomic. When the transaction returns an e
 1. Call `TryLock` → if successful, return immediately
 2. On `LockHeldError`:
    - Watch the lock key
+   - Retry `TryLock` once the watch is open, because the watch does not deliver a release that happened before it opened; on another `LockHeldError`, start waiting
    - Wait for an `EventDelete` (the lock was released or its lease expired); other events are ignored
    - On a delete event, retry `TryLock`; on another `LockHeldError`, keep waiting
    - Loop until acquired or context canceled
