@@ -116,7 +116,8 @@ because it overwrites shard state** — it is not implied by any of the others.
 ## Integration tests
 
 `make integration-test-backup-restore` runs the self-spawned CLI suites
-(`test/integration/backup_cli_test.go`, `test/integration/backup_restore_test.go`);
+(`test/integration/backup_cli_test.go`, `test/integration/backup_restore_test.go`,
+`test/integration/backup_raft_database_test.go`);
 CI runs them in the `integration-features` shard whose feature list includes
 `backup-restore` (`.github/workflows/ci.yml`), required by `ci-gate`. The Docker suite's
 `test/integration/api/cli_backup_test.go` runs under

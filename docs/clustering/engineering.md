@@ -885,7 +885,7 @@ type ShardStatsResponse struct {
 type RebalancePlanRequest struct {
 	MaxMoves      int     `json:"max_moves"`      // 0 = no limit
 	DryRun        bool    `json:"dry_run"`
-	TargetBalance float64 `json:"target_balance"` // 0-100; 0 = perfectly balanced
+	TargetBalance float64 `json:"target_balance"` // 0-100, percent of the mean; 0 = as balanced as possible
 }
 type RebalanceMove struct {
 	ShardID        uint64 `json:"shard_id"`
@@ -910,7 +910,7 @@ type RebalanceMoveFailure struct {
 	ShardID  uint64 `json:"shard_id"`
 	FromNode string `json:"from_node"`
 	ToNode   string `json:"to_node"`
-	Step     string `json:"step,omitempty"` // dedicated-group phase; empty for a generic move
+	Step     string `json:"step,omitempty"` // phase that failed; empty when refused before it started
 	Error    string `json:"error"`
 }
 type NodeLoad struct {
@@ -1192,6 +1192,10 @@ database's owning tenant.
 | Rebalance execute on a node that cannot read the placement records (e.g. mid-election) | `*service.RebalancePlacementReadError`; the whole plan is refused before any move, `UNAVAILABLE` / REST 503. The records are what tell a dedicated tenant shard (tenant-aware MOVE) from a generic one, so an unread index is never treated as an empty one | **yes** (retry) |
 | Rebalance MOVE submitted (or forwarded) to a node holding no replica of the dedicated group at all | `resolveMoveLeader` (`pkg/service/rebalance_service.go`) picks any OTHER replica, never the MOVE's own source, as the forwarding target — so the chain is bounded at 3 hops, deterministically: guessed member (never the source) → the group's actual current leader, if different → the post-transfer new leader, only if that leader was also the source. `forwardToLeader`'s `maxForwardHops` (`pkg/api/rest/server.go`) is sized for exactly this chain; guessing the source outright could need a hop that guard rejects as a false `*rest.LeaderForwardLoopError` | **yes** |
 | Rebalance move to a host the shard's committed membership already names (voter, observer or witness) | `*service.RebalanceTargetHostsReplicaError`, logged; the move counts as failed. The new replica ID is past every ID the membership has used, removed ones included | **yes** |
+| Rebalance plan with a `TargetBalance` outside 0-100, NaN included | `*service.InvalidTargetBalanceError`; `INVALID_ARGUMENT` / REST 400 | **yes** |
+| Rebalance move of a shared shard off its only voter | `*service.RebalanceSoleReplicaError`, logged; the move counts as failed and nothing was proposed | **yes** |
+| A shared shard's new replica makes no progress for 30s, or is not caught up within 10m | `*service.RebalanceMoveError` at `catch-up` wrapping `*service.RebalanceCatchUpError`; the source stays a voter and the new replica stays in the membership | **yes** |
+| The shard's membership changes under a shared shard's move | The changes are fenced on the membership's `ConfigChangeID`: the next step is refused and the move fails at that step, before the source is removed | **yes** |
 | Rebalance move to a host with no committed identity | `*service.MemberIdentityError`, logged; the move counts as failed | **yes** |
 | Founding a dedicated database whose placement names a host the system shard never committed | `*service.MemberIdentityError` from the factory; the shard does not start | **yes** |
 | Multicast configured without a secret | method does not run | **yes** |

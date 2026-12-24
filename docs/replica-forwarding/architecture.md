@@ -151,6 +151,11 @@ not a replica either, or a follower naming its leader -- is told apart from
 every other answer by its structured reason (see [api.md](api.md)), so the
 forwarding node acts on it without parsing a message.
 
+All of a node's QUIC forwards to one target share one connection. When several
+first forwards dial at once, the first connection kept is the one they all
+use, and the others are closed before a request runs on them. A caller that
+gives up while its stream is opening leaves the connection to the others.
+
 A QUIC forward runs over a UDP socket **connected** to the target. A target
 whose process died then fails the connection's next keep-alive (the kernel's
 port-unreachable), the connection closes, and the next forward finds the
@@ -297,9 +302,15 @@ HTTP/3 connection to this node, so it is served where it lands.
   `MemberByAddress` on the shared `replicaforward.Locator`, as the
   per-database path does, and send one hop that skips placement and the
   bounded retry: a leader is one node, not a set to retry across. The
-  leader's answer, error or not, is the final result; a forward that never
-  reached the leader, or a refusal naming no leader or one with no member
-  record, answers with the follower's own refusal.
+  leader's answer, error or not, is the final result -- on gRPC that includes
+  a refusal by an interceptor in front of the leader's handlers, which carries
+  no `x-qrdb-served-by`; a forward that never reached the leader, or a refusal
+  naming no leader or one with no member record, answers with the follower's
+  own refusal. A call that was sent and lost its answer is neither: the leader
+  may have applied it, so it answers unavailable, or deadline exceeded, and
+  never `NOT_LEADER`, which would tell the caller that nothing was applied and
+  to send the call again. It is not sent a second time. REST answers 502 for
+  any leader forward that failed (see [api.md](api.md#status-mapping)).
   `replica_forwarding.timeout` bounds that hop from the leader lookup on: the
   member records are a system-shard read, and one that cannot complete falls
   back to the follower's typed refusal (`Unavailable`) when the timeout

@@ -61,7 +61,7 @@ func newQuorumSealNode(t *testing.T, sealer *clustersealtest.Sealer) *quorumSeal
 	_, err = reg.RegisterTenant(ctx, "auto", seal.NewMemoryBackend(), seal.BarrierConfig{RootKeyPath: "tenants/auto/root"}, seal.NewSystemBarrierStrategy(e.barrier))
 	require.NoError(t, err)
 	require.NoError(t, reg.InitializeTenant(ctx, "auto", seal.Credentials{}))
-	_, err = reg.RegisterTenant(ctx, "self", seal.NewMemoryBackend(), seal.BarrierConfig{RootKeyPath: "tenants/self/root"}, seal.NewDeferredSoftwareStrategy())
+	_, err = reg.RegisterTenant(ctx, "self", seal.NewMemoryBackend(), seal.BarrierConfig{RootKeyPath: "tenants/self/root"}, cheapDeferredStrategy(t))
 	require.NoError(t, err)
 	require.NoError(t, reg.InitializeTenant(ctx, "self", seal.MustCredentials(context.Background(), []byte("self-pass"))))
 
@@ -187,7 +187,7 @@ func TestBarrierQuorumSeal_InactiveSealsTheWholeNode(t *testing.T) {
 // system, holding one unsealed passphrase database "secure".
 func newPassphraseDatabases(t *testing.T, system *seal.StorageBarrier) *database.Manager {
 	t.Helper()
-	bm, err := database.NewDatabaseBarrierManager(testLogger(), system)
+	bm, err := database.NewDatabaseBarrierManager(testLogger(), system, database.WithBarrierStrategyRegistry(cheapPassphraseRegistry(t)))
 	require.NoError(t, err)
 	mgr := databasetest.NewManager(nil, t.TempDir(), database.WithBarrierManager(bm))
 	t.Cleanup(func() { _ = mgr.Close() })

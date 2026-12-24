@@ -35,6 +35,11 @@ Fifteen capabilities, all present on all six transports. Update SQL settings
 is specified in [../row-locking/api.md](../row-locking/api.md); the compaction
 policy below and in [../key-value/engineering.md](../key-value/engineering.md).
 
+**Update protocol and Update etcd change separate settings.** Update protocol
+sets `mysql` and `postgresql`, both on every call, and leaves the etcd setting
+and its listener as they are. Update etcd sets the etcd setting alone, and
+leaves `mysql` and `postgresql` as they are. This holds on every transport.
+
 **The compaction policy is the owning tenant's alone.** Setting it is
 compacting, on a schedule, so it takes `mvcc:compact` rather than
 `databases:update`, and only the tenant that owns the database may set it --

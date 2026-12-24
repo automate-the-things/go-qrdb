@@ -198,8 +198,8 @@ func (s *Server) handleRebalancePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleRebalanceExecute handles POST /v1/rebalance/execute -- executes a
-// plan. A dedicated-tenant shard MOVE within the plan must run on that
-// group's current Raft leader; when the local node is not it,
+// plan. A move within the plan must run on that shard's current Raft leader;
+// when the local node is not it,
 // RebalanceService.ExecuteRebalance returns *service.NotLeaderError and this
 // handler transparently proxies the whole request to the leader (see
 // tryForwardWrite), mirroring the KV PUT/DELETE and database-scale handlers.

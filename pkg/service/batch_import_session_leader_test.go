@@ -106,6 +106,8 @@ func waitForLeaderExcept(t *testing.T, hosts []*quicraft.Host, shardID uint64, e
 // instance (modeling a client reconnecting to whichever node answers after
 // a failover), still reads the staged chunk back and applies it.
 func TestImportSession_LeaderChangeDoesNotLoseStagedChunk(t *testing.T) {
+	t.Parallel()
+
 	const hostCount = 3
 	const shardID = uint64(9001)
 

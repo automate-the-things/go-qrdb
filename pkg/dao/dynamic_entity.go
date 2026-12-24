@@ -123,7 +123,8 @@ func NewDynamicFieldHashGenerator(fieldName string) *DynamicFieldHashGenerator {
 
 // NextID extracts the named field from the DynamicEntity's Fields map
 // and returns its FNV-1a 64-bit hash. Returns 0 if the entity is not a
-// DynamicEntity or the field is not found.
+// DynamicEntity or the field is not found: 0 is not an ID, and a caller must
+// refuse it rather than store an entity under it.
 func (g *DynamicFieldHashGenerator) NextID(entity Entity) uint64 {
 	de, ok := entity.(*DynamicEntity)
 	if !ok || de.Fields == nil {

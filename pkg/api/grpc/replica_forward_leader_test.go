@@ -55,6 +55,14 @@ func (f *followerService) RemoveMember(context.Context, *pb.RemoveMemberRequest)
 // member it can resolve. It returns a client of the follower.
 func newFollowerIngress(t *testing.T, ca *replicaforwardtest.CA, leader *fakeTarget, leaderAddr string) (pb.QRDBServiceClient, *followerService) {
 	t.Helper()
+	c, follower := newFollowerCluster(t, ca, 5*time.Second, leader, leaderAddr)
+	return c.client, follower
+}
+
+// newFollowerCluster is newFollowerIngress with the forward's timeout, and
+// returns the forwarder too.
+func newFollowerCluster(t *testing.T, ca *replicaforwardtest.CA, timeout time.Duration, leader *fakeTarget, leaderAddr string) (*fwdCluster, *followerService) {
+	t.Helper()
 	members := replicaforwardtest.Members{
 		{NodeID: 3, Address: leader.raftAddr, APIEndpoints: map[cluster.APIProtocol]string{cluster.APIProtocolGRPC: leader.addr}},
 	}
@@ -62,7 +70,7 @@ func newFollowerIngress(t *testing.T, ca *replicaforwardtest.CA, leader *fakeTar
 	fwd := NewReplicaForwarder(replicaforward.Config{
 		Locator: replicaforward.NewLocator(members, replicaforward.NewLeaderCache(), "raft-a", nil),
 		RootCAs: ca.Pool,
-		Timeout: 5 * time.Second,
+		Timeout: timeout,
 	}, ingressTLS)
 	t.Cleanup(fwd.Close)
 	authn := func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, h grpc.UnaryHandler) (any, error) {
@@ -75,7 +83,7 @@ func newFollowerIngress(t *testing.T, ca *replicaforwardtest.CA, leader *fakeTar
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cc.Close() })
-	return pb.NewQRDBServiceClient(cc), follower
+	return &fwdCluster{forwarder: fwd, client: pb.NewQRDBServiceClient(cc)}, follower
 }
 
 func TestReplicaForwardGRPC_NotLeaderForwardsToTheLeaderAsTheCaller(t *testing.T) {
@@ -137,5 +145,95 @@ func TestReplicaForwardGRPC_NotLeaderNamingAnUnknownLeaderIsTheAnswer(t *testing
 	}
 	if n := leader.calls.Load(); n != 0 {
 		t.Fatalf("an unresolvable leader was forwarded to (%d leader calls)", n)
+	}
+}
+
+// assertLostLeaderAnswer fails unless err is the failure want of a forward
+// the leader may have applied: no refusal reason and no leader hint, which
+// would tell the caller to send the write again.
+func assertLostLeaderAnswer(t *testing.T, err error, want codes.Code) {
+	t.Helper()
+	if status.Code(err) != want {
+		t.Fatalf("RemoveMember on a follower = %v; want %s", err, want)
+	}
+	if reason, md, ok := refusalFromStatus(status.Convert(err)); ok {
+		t.Fatalf("RemoveMember on a follower = %v (%s %v); want no refusal", err, reason, md)
+	}
+}
+
+// TestReplicaForwardGRPC_ALostLeaderAnswerIsNotTheRefusal: the leader took
+// the write and its answer never came. The write may have been applied, so
+// the follower answers the failure, once, and not that it is not the leader.
+func TestReplicaForwardGRPC_ALostLeaderAnswerIsNotTheRefusal(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lose    func(t *testing.T, leader *fakeTarget)
+		timeout time.Duration
+		want    codes.Code
+	}{
+		"connection dropped": {
+			lose: func(_ *testing.T, leader *fakeTarget) {
+				stop := leader.srv.Stop
+				leader.setAnswer(func(ctx context.Context) error {
+					go stop()
+					<-ctx.Done()
+					return nil
+				})
+			},
+			timeout: 20 * time.Second,
+			want:    codes.Unavailable,
+		},
+		"deadline passed": {
+			lose: func(t *testing.T, leader *fakeTarget) {
+				hold := make(chan struct{})
+				t.Cleanup(func() { close(hold) })
+				leader.setAnswer(func(context.Context) error { <-hold; return nil })
+			},
+			timeout: time.Second,
+			want:    codes.DeadlineExceeded,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ca := replicaforwardtest.NewCA(t)
+			leader := startTarget(t, ca, "node-3", "raft-leader")
+			tc.lose(t, leader)
+			c, _ := newFollowerCluster(t, ca, tc.timeout, leader, "raft-leader")
+			c.awaitConnected(t, leader)
+
+			_, err := c.client.RemoveMember(context.Background(), &pb.RemoveMemberRequest{ShardId: 1, ReplicaId: 7})
+			assertLostLeaderAnswer(t, err, tc.want)
+			if n := leader.calls.Load(); n != 1 {
+				t.Fatalf("the leader was sent the write %d times; want once", n)
+			}
+		})
+	}
+}
+
+// TestReplicaForwardGRPC_TheLeadersInterceptorRefusalIsTheAnswer: an
+// interceptor of the leader's outside its served-by marker -- authentication,
+// authorization -- refuses the forwarded caller. That is the leader's answer,
+// with its own code, not this node's NOT_LEADER.
+func TestReplicaForwardGRPC_TheLeadersInterceptorRefusalIsTheAnswer(t *testing.T) {
+	ca := replicaforwardtest.NewCA(t)
+	leader := &fakeTarget{raftAddr: "raft-leader"}
+	refuse := func(context.Context, any, *grpc.UnaryServerInfo, grpc.UnaryHandler) (any, error) {
+		return nil, status.Error(codes.PermissionDenied, "alice may not remove members")
+	}
+	leader.addr = serveGRPC(t, ca.TLS(t, "node-3"), leader, refuse, servedByUnary("node-3"))
+	client, _ := newFollowerIngress(t, ca, leader, "raft-leader")
+
+	_, err := client.RemoveMember(context.Background(), &pb.RemoveMemberRequest{ShardId: 1, ReplicaId: 7})
+	assertLostLeaderAnswer(t, err, codes.PermissionDenied)
+}
+
+// TestReplicaForwardGRPC_AnUnreachableLeaderIsTheRefusal: nothing was sent,
+// so the follower's own refusal is the answer.
+func TestReplicaForwardGRPC_AnUnreachableLeaderIsTheRefusal(t *testing.T) {
+	ca := replicaforwardtest.NewCA(t)
+	c, _ := newFollowerCluster(t, ca, 200*time.Millisecond, &fakeTarget{raftAddr: "raft-leader", addr: replicaforwardtest.ClosedAddr(t)}, "raft-leader")
+
+	_, err := c.client.RemoveMember(context.Background(), &pb.RemoveMemberRequest{ShardId: 1, ReplicaId: 7})
+	reason, md, ok := refusalFromStatus(status.Convert(err))
+	if !ok || reason != replicaforward.ReasonNotLeader || replicaforward.LeaderRaftAddr(md) != "raft-leader" {
+		t.Fatalf("RemoveMember = %v; want the follower's NOT_LEADER refusal naming the leader", err)
 	}
 }

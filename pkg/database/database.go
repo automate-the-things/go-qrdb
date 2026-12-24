@@ -310,12 +310,13 @@ func (d *Database) ProtocolConfig() ProtocolConfig {
 	return d.config.Load().Protocol
 }
 
-// UpdateProtocol atomically replaces the wire protocol configuration.
+// UpdateProtocol atomically replaces the MySQL and PostgreSQL settings. It
+// keeps the etcd setting, which UpdateEtcd replaces.
 func (d *Database) UpdateProtocol(protocol ProtocolConfig) {
 	for {
 		old := d.config.Load()
 		updated := *old
-		updated.Protocol = protocol
+		updated.Protocol = old.Protocol.withSQLProtocols(protocol)
 		if d.config.CompareAndSwap(old, &updated) {
 			return
 		}

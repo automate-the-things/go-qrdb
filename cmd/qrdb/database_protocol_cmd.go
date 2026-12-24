@@ -41,7 +41,7 @@ func newDatabaseUpdateProtocolCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "update-protocol <name>",
 		Short: "Update wire protocol configuration",
-		Long:  "Update the wire protocol configuration for a database.",
+		Long:  "Set the MySQL and PostgreSQL wire protocols of a database. A flag left out turns that protocol off. The etcd setting is not changed.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]

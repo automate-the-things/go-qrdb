@@ -50,10 +50,16 @@ type batchWireResponse struct {
 
 // ExecuteBatch applies the given operations atomically. Maps to
 // POST /batch with a JSON body containing the ops array. All operations
-// succeed or fail together within a single MVCC revision.
+// succeed or fail together within a single MVCC revision. The body carries
+// keys, values and range ends as JSON strings, so an op with one that is not
+// valid UTF-8 is refused with *transport.CapabilityUnsupportedError before
+// anything is sent, as ExecuteTransaction refuses it.
 func (t *Transport) ExecuteBatch(ctx context.Context, ops []transport.Op, opts ...transport.WriteOption) (*transport.BatchResponse, error) {
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
+	}
+	if err := refuseNonUTF8Ops("/batch", "op", ops); err != nil {
+		return nil, err
 	}
 
 	wireReq := batchWireRequest{

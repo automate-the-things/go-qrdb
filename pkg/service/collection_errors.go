@@ -104,12 +104,20 @@ func (e *CollectionInvalidIDStrategyError) Error() string {
 	return "service: invalid collection ID strategy: " + e.Strategy
 }
 
-// CollectionMissingFieldHashError is returned when the field_hash ID
-// strategy is specified but no field name is provided.
-type CollectionMissingFieldHashError struct{}
+// CollectionMissingFieldHashError is returned when the field_hash ID strategy
+// has nothing to hash: no field name is provided, the name provided is the
+// document identity itself, or a document to be inserted does not carry the
+// named field.
+type CollectionMissingFieldHashError struct {
+	// reason describes the case; empty means no field name was provided.
+	reason string
+}
 
 // Error returns a human-readable description.
 func (e *CollectionMissingFieldHashError) Error() string {
+	if e.reason != "" {
+		return "service: field_hash ID strategy: " + e.reason
+	}
 	return "service: field_hash ID strategy requires a field_hash field name"
 }
 
