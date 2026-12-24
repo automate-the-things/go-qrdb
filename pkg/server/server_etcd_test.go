@@ -208,6 +208,26 @@ func TestStartEtcd_RefusedWithoutScope(t *testing.T) {
 			t.Fatalf("startEtcd in standalone mode = %v, want *service.CapabilityUnsupportedError naming %q", err, StandaloneModeHint)
 		}
 	})
+	// Every etcd put and delete is one transaction entry, so a database whose
+	// registry serves MVCC but no transactions gets no listener.
+	t.Run("no transaction service", func(t *testing.T) {
+		shared := newSharedMVCC()
+		reg := NewDatabaseServiceRegistry("default")
+		reg.Register("default", &DatabaseServices{Name: "default", KV: shared, MVCC: shared})
+		f := newEtcdScopeFixture(t, true, WithDatabaseServiceRegistry(reg))
+		etcdSrv, err := startEtcd(f.srv, "acme", "app", etcdListenCfg)
+		if err == nil {
+			stopEtcd(etcdSrv)
+			t.Fatal("startEtcd served a database without a transaction service")
+		}
+		var unsupported *service.CapabilityUnsupportedError
+		if !errors.As(err, &unsupported) || !strings.Contains(err.Error(), `transaction service of database "app"`) {
+			t.Fatalf("err = %v, want *service.CapabilityUnsupportedError naming the database's transaction service", err)
+		}
+		if got := f.srv.EtcdAddr("acme", "app"); got != "" {
+			t.Fatalf("EtcdAddr after the refusal = %q, want none", got)
+		}
+	})
 	t.Run("sealed database", func(t *testing.T) {
 		f := newEtcdScopeFixture(t, true)
 		db, _ := f.mgr.Get("app")
