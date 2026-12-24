@@ -47,9 +47,10 @@ func WithRateLimiter(l ratelimit.Limiter) Option {
 // Once an MCP listener has checked m's method rules, a replacement is frozen
 // as it is installed (ratelimit.Registry.FreezeMethods) and must carry no
 // method rule: one that does panics, as a RegisterMethod on a frozen registry
-// does. MCP never charges a method rule, and a server built on m, which an
-// embedder may already hold, cannot be refused after the fact: mcp-go hands
-// it a notification before any check runs (#2636).
+// does. The listener checked the rules it saw against the methods its tools
+// call and never sees a later one, and a server built on m, which an embedder
+// may already hold, cannot be refused after the fact: mcp-go hands it a
+// notification before any check runs (#2636).
 func WithRateLimitPolicies(policies *ratelimit.Registry) Option {
 	return func(m *AuthMiddleware) {
 		m.limitsMu.Lock()

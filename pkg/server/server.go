@@ -2284,9 +2284,9 @@ func (s *Server) start() error {
 // a listener that does not yet admit through AuthMiddleware.Admit is refused
 // with *ratelimit.UnenforcedMethodRuleError. The rules are frozen as they are
 // checked (ratelimit.Registry.FreezeMethods). With authentication disabled
-// there are no rules to check. A method rule on the middleware the MCP
-// listener admits through is refused when the MCP server is built
-// (buildMCP), also before any listener opens.
+// there are no rules to check. The rules on the middleware the MCP listener
+// admits through, which an option may replace, are checked when the MCP
+// server is built (buildMCP), also before any listener opens.
 func (s *Server) checkMethodRateLimitRules() error {
 	// The rules are frozen as they are read: admission reads the registry
 	// itself, so a rule added after this check would never be validated.
@@ -2327,7 +2327,9 @@ func (s *Server) checkMethodRateLimitRules() error {
 // adapter joins this set in the slice that wires it (plan 2357, slices 3 to
 // 6); until then a method rule on a node with that listener enabled is
 // refused at start rather than accepted and ignored (#2612).
-var methodRuleTransports = map[authmw.Transport]bool{}
+var methodRuleTransports = map[authmw.Transport]bool{
+	authmw.TransportMCP: true,
+}
 
 // methodRuleUnenforcedTransport names the first enabled listener, in start
 // order, that does not enforce method rules.
@@ -3457,7 +3459,7 @@ func (s *Server) startUnix() error {
 // buildMCP builds the MCP server with its configured options, the embedder's
 // (WithMCPServerOptions) last, once per Start and before any listener opens,
 // and refuses a method rate-limit rule on the middleware it will admit
-// through: MCP never charges one. On that refusal the server releases the
+// through that names no method the MCP server's modules register. On that refusal the server releases the
 // listener it was handed and the node starts nothing (#2632). It also refuses
 // a listener handed through WithMCPServerOptions that an MCP server this
 // Server stopped has closed (refuseClosedMCPListener). startMCP starts the

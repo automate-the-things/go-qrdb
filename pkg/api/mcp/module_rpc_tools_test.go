@@ -21,11 +21,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
 
+	mcpclient "github.com/mark3labs/mcp-go/client"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"google.golang.org/grpc"
@@ -48,6 +50,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 )
 
@@ -944,6 +947,153 @@ func TestModuleRPCTool_CallerWithoutPermissionIsDenied(t *testing.T) {
 				t.Fatalf("a caller without kv:get was served: %+v", res)
 			}
 		})
+	}
+}
+
+// oneCallPerHour lets one call through and then refuses for an hour.
+var oneCallPerHour = ratelimit.Policy{RatePerSecond: 1.0 / 3600, Burst: 1}
+
+// startRuledWidgets starts the widget server, its Ping tool declared public,
+// over TLS, with authn authenticating its callers, kv:get granted to them and
+// policies as its rate-limit rules, and returns the server and an HTTP client
+// for it.
+func startRuledWidgets(t *testing.T, authn auth.Authenticator, policies *ratelimit.Registry) (*Server, *http.Client) {
+	t.Helper()
+	limiter := ratelimit.NewTokenBucketLimiter()
+	t.Cleanup(func() { _ = limiter.Close() })
+	mw := authmw.New(onePermAuthorizer{allow: permission.KVGet}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
+		authmw.WithAuthenticator(authn), authmw.WithUserService(authtest.NewBindingUsers()),
+		authmw.WithRateLimiter(limiter), authmw.WithRateLimitPolicies(policies))
+	tlsCfg := testTLSConfig(t)
+	widgets := &mcpPublicModule{grpcOnlyModule: *widgetModule(), tools: []string{derivedToolName(publicPing)}}
+	srv := NewServer(newMockKVService(), newMockAdminService(), "127.0.0.1:0", WithTLS(tlsCfg), WithAuthMiddleware(mw),
+		WithServiceModules([]apimodule.ServiceModule{widgets}))
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(srv.Stop)
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: tlsCfg.RootCAs, ServerName: "localhost", MinVersion: tls.VersionTLS13,
+	}}}
+	t.Cleanup(client.CloseIdleConnections)
+	return srv, client
+}
+
+// aliceCaller authenticates every request as alice of the binding tenant.
+func aliceCaller() auth.Authenticator {
+	return authtest.NewFixedAuthenticator(&auth.Identity{Subject: "alice", TenantID: authtest.BindingTenant})
+}
+
+// callWidgetTool calls the derived Get tool through client.
+func callWidgetTool(t *testing.T, client *mcpclient.Client) *mcpgo.CallToolResult {
+	t.Helper()
+	req := mcpgo.CallToolRequest{}
+	req.Params.Name = widgetTool
+	req.Params.Arguments = map[string]any{"key": "w1", "revision": "2"}
+	res, err := client.CallTool(callCtx(t), req)
+	if err != nil {
+		t.Fatalf("call %s: %v", widgetTool, err)
+	}
+	return res
+}
+
+// requireWidgetThenThrottled makes two calls: the first is served, the
+// second is answered with the rate-limited tool error.
+func requireWidgetThenThrottled(t *testing.T, client *mcpclient.Client) {
+	t.Helper()
+	if res := callWidgetTool(t, client); res.IsError || toolText(t, res) != `{"value":"w1@2"}` {
+		t.Fatalf("first call = %+v; want the response", res)
+	}
+	res := callWidgetTool(t, client)
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || !strings.Contains(string(raw), "RESOURCE_EXHAUSTED") {
+		t.Fatalf("second call = %s; want the rate-limited tool error", raw)
+	}
+}
+
+// TestModuleRPCTool_MethodRuleThrottles: a rule on a module method holds the
+// tool derived from it, over a real listener -- per caller for a tool behind
+// a permission, by source address for a public one called anonymously.
+func TestModuleRPCTool_MethodRuleThrottles(t *testing.T) {
+	t.Run("permission", func(t *testing.T) {
+		policies := ratelimit.NewRegistry()
+		policies.RegisterMethod(widgetGet, oneCallPerHour)
+		srv, httpClient := startRuledWidgets(t, aliceCaller(), policies)
+		requireWidgetThenThrottled(t, dialMCP(t, srv.Addr(), httpClient))
+	})
+	t.Run("public", func(t *testing.T) {
+		policies := ratelimit.NewRegistry()
+		policies.RegisterMethod(publicPing, oneCallPerHour)
+		srv, httpClient := startRuledWidgets(t, &bearerStubAuthenticator{token: "Bearer good"}, policies)
+		ping := callToolBody(derivedToolName(publicPing))
+		// Each session is anonymous and new: the bucket is the address's.
+		for i, throttled := range []bool{false, true} {
+			s := &mcpSession{t: t, url: "https://" + srv.Addr() + "/mcp", client: httpClient}
+			s.initialize()
+			status, body := s.post(ping)
+			if status != http.StatusOK {
+				t.Fatalf("call %d: status %d, body %q", i+1, status, body)
+			}
+			if got := strings.Contains(body, "RESOURCE_EXHAUSTED"); got != throttled || strings.Contains(body, `"isError":true`) != throttled {
+				t.Fatalf("call %d: body %q; want throttled = %v", i+1, body, throttled)
+			}
+		}
+	})
+}
+
+// TestToolsList_ChargesNothing: listing the tools draws on no bucket, the
+// method's or the permission's: after several listings the caller's only
+// token is still there for the call.
+func TestToolsList_ChargesNothing(t *testing.T) {
+	for name, policies := range map[string]*ratelimit.Registry{
+		"method rule":     ratelimit.NewRegistry(),
+		"permission rule": authtest.OneToken(permission.KVGet),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if name == "method rule" {
+				policies.RegisterMethod(widgetGet, oneCallPerHour)
+			}
+			srv, httpClient := startRuledWidgets(t, aliceCaller(), policies)
+			client := dialMCP(t, srv.Addr(), httpClient)
+			for range 3 {
+				listed, err := client.ListTools(callCtx(t), mcpgo.ListToolsRequest{})
+				if err != nil {
+					t.Fatalf("tools/list: %v", err)
+				}
+				if !slices.ContainsFunc(listed.Tools, func(tool mcpgo.Tool) bool { return tool.Name == widgetTool }) {
+					t.Fatalf("%s is not listed to a caller holding its permission", widgetTool)
+				}
+			}
+			requireWidgetThenThrottled(t, client)
+		})
+	}
+}
+
+// TestMethodRule_TakenOnlyForAMethodTheModulesRegister: the listener takes a
+// rule on a method, unary or streaming, one of its modules registers, and
+// refuses one on any other name.
+func TestMethodRule_TakenOnlyForAMethodTheModulesRegister(t *testing.T) {
+	for method, taken := range map[string]bool{
+		widgetGet:             true,
+		widgetWatch:           true,
+		"/acme.v1.Widget/Get": false,
+	} {
+		policies := ratelimit.NewRegistry()
+		policies.RegisterMethod(method, oneCallPerHour)
+		err := unenforcedMethodRuleError(policies, widgetModule())
+		if taken {
+			if err != nil {
+				t.Errorf("rule on the registered %s refused: %v", method, err)
+			}
+			continue
+		}
+		var refused *ratelimit.UnenforcedMethodRuleError
+		if !errors.As(err, &refused) || refused.Method != method {
+			t.Errorf("rule on the unregistered %s = %v, want *ratelimit.UnenforcedMethodRuleError naming it", method, err)
+		}
 	}
 }
 
