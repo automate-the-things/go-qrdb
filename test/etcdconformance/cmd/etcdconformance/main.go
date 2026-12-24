@@ -236,7 +236,6 @@ func readLegs(dir string) ([]result.Leg, error) {
 	return legs, nil
 }
 
-
 // up creates the run's etcd-enabled database on the cluster the cluster
 // proof booted, waits for every node's listener and writes the environment
 // the legs read (cluster.FromEnv) to -env.
