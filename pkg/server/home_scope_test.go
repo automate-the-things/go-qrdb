@@ -214,6 +214,25 @@ func TestLocksAndSequences_LiveInTenantHome_StandaloneAndRaft(t *testing.T) {
 	})
 }
 
+// A SQLite file's writer lock stays with its pages: a serialized commit and a
+// restore compare the lock's record in the transaction that writes them. Its
+// other locks are in the home, and no other key counts as a writer lock.
+func TestHomeLocks_SQLiteWriterStaysWithItsPages(t *testing.T) {
+	eachHomeScope(t, func(t *testing.T, f *homeScopeFixture) {
+		ctx := context.Background()
+		f.CommitAndRestoreSQLite(t, homeTenant)
+		assert.Empty(t, matching(f.homeKeys(t), "__sys:lock/sqlite/"))
+
+		locks, err := f.Lock(homeTenant, "")
+		require.NoError(t, err)
+		for _, key := range []string{"sqlite/a/b/writer", "sqlite//writer", "sqlite/writer"} {
+			_, err := locks.Lock(ctx, key, "worker-1", time.Minute, false)
+			require.NoError(t, err)
+			assert.NotEmpty(t, matching(f.homeKeys(t), "__sys:lock/"+key), "%s is in the home", key)
+		}
+	})
+}
+
 // A lock waiter gives a standalone home back between rounds, so it outlives
 // one round and still takes the lock when the holder releases it.
 func TestHomeLocks_WaiterOutlivesOneRound(t *testing.T) {

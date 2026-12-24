@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -200,11 +201,42 @@ func (h *databaseHome) do(ctx context.Context, op func(*DatabaseServices) error)
 	return op(view)
 }
 
-// homeLocks serves a database's distributed locks from its tenant's home.
-type homeLocks struct{ home *databaseHome }
+// homeLocks serves a database's distributed locks from its tenant's home, and
+// the writer locks of its SQLite files from data, the store holding the pages:
+// a page commit compares the lock record in its own transaction. data is nil
+// when that store has no engine for locks.
+type homeLocks struct {
+	home *databaseHome
+	data service.LockServicer
+}
 
 // Compile-time interface check.
 var _ service.LockServicer = homeLocks{}
+
+// isSQLiteWriterLock reports whether key is the writer lock of a SQLite file.
+func isSQLiteWriterLock(key string) bool {
+	file, ok := strings.CutPrefix(key, "sqlite/")
+	if !ok {
+		return false
+	}
+	if file, ok = strings.CutSuffix(file, "/writer"); !ok {
+		return false
+	}
+	want, err := sqlitevfs.WriterLockKey(file)
+	return err == nil && want == key
+}
+
+// onLock runs op over the lock service of the store that holds the lock key.
+func onLock[T any](ctx context.Context, l homeLocks, key string, op func(service.LockServicer) (T, error)) (T, error) {
+	if !isSQLiteWriterLock(key) {
+		return lockCall(ctx, l.home, op)
+	}
+	if l.data == nil {
+		var none T
+		return none, notImplemented("lock", "")
+	}
+	return op(l.data)
+}
 
 // lockCall runs op over a lock service built on the home's engines.
 func lockCall[T any](ctx context.Context, h *databaseHome, op func(service.LockServicer) (T, error)) (T, error) {
@@ -223,6 +255,11 @@ func lockCall[T any](ctx context.Context, h *databaseHome, op func(service.LockS
 // Lock implements service.LockServicer. It waits in rounds of the home's
 // lockWait, giving the home back between them.
 func (l homeLocks) Lock(ctx context.Context, key, holderID string, ttl time.Duration, reentrant bool) (*lock.Lock, error) {
+	if isSQLiteWriterLock(key) {
+		return onLock(ctx, l, key, func(s service.LockServicer) (*lock.Lock, error) {
+			return s.Lock(ctx, key, holderID, ttl, reentrant)
+		})
+	}
 	for {
 		round, cancel := ctx, context.CancelFunc(func() {})
 		if l.home.lockWait > 0 {
@@ -241,14 +278,14 @@ func (l homeLocks) Lock(ctx context.Context, key, holderID string, ttl time.Dura
 
 // TryLock implements service.LockServicer.
 func (l homeLocks) TryLock(ctx context.Context, key, holderID string, ttl time.Duration, reentrant bool) (*lock.Lock, error) {
-	return lockCall(ctx, l.home, func(s service.LockServicer) (*lock.Lock, error) {
+	return onLock(ctx, l, key, func(s service.LockServicer) (*lock.Lock, error) {
 		return s.TryLock(ctx, key, holderID, ttl, reentrant)
 	})
 }
 
 // Unlock implements service.LockServicer.
 func (l homeLocks) Unlock(ctx context.Context, key string, fencingToken int64) error {
-	_, err := lockCall(ctx, l.home, func(s service.LockServicer) (struct{}, error) {
+	_, err := onLock(ctx, l, key, func(s service.LockServicer) (struct{}, error) {
 		return struct{}{}, s.Unlock(ctx, key, fencingToken)
 	})
 	return err
@@ -256,23 +293,36 @@ func (l homeLocks) Unlock(ctx context.Context, key string, fencingToken int64) e
 
 // Extend implements service.LockServicer.
 func (l homeLocks) Extend(ctx context.Context, key string, fencingToken int64) (*lock.Lock, error) {
-	return lockCall(ctx, l.home, func(s service.LockServicer) (*lock.Lock, error) {
+	return onLock(ctx, l, key, func(s service.LockServicer) (*lock.Lock, error) {
 		return s.Extend(ctx, key, fencingToken)
 	})
 }
 
 // Status implements service.LockServicer.
 func (l homeLocks) Status(ctx context.Context, key string) (*lock.Lock, error) {
-	return lockCall(ctx, l.home, func(s service.LockServicer) (*lock.Lock, error) {
+	return onLock(ctx, l, key, func(s service.LockServicer) (*lock.Lock, error) {
 		return s.Status(ctx, key)
 	})
 }
 
-// List implements service.LockServicer.
+// List implements service.LockServicer. It lists the locks of both stores.
 func (l homeLocks) List(ctx context.Context, prefix string) ([]*lock.Lock, error) {
-	return lockCall(ctx, l.home, func(s service.LockServicer) ([]*lock.Lock, error) {
+	held, err := lockCall(ctx, l.home, func(s service.LockServicer) ([]*lock.Lock, error) {
 		return s.List(ctx, prefix)
 	})
+	if err != nil || l.data == nil {
+		return held, err
+	}
+	stored, err := l.data.List(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	for _, writer := range stored {
+		if isSQLiteWriterLock(writer.Key) {
+			held = append(held, writer)
+		}
+	}
+	return held, nil
 }
 
 // homeSequences serves a database's named sequences from its tenant's home,
