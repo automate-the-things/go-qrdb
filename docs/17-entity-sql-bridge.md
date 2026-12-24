@@ -1,6 +1,6 @@
 # Entity-to-SQL Bridge
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 The entity-to-SQL bridge exposes a Go struct stored through the DAO as a SQL table over the same data and the same indexes. `dao.New()` registers the entity type in the process-wide entity registry, and the SQL provider serving the same process builds an `EntityTable` from that registration.
@@ -19,7 +19,7 @@ pkg/dao/      pkg/sql/provider/
 - `pkg/dao/` registers the entity type at the end of `dao.New()`, through `entity.Global().Register`. The registration error is discarded: registering the same name with the same struct type is a no-op, and registering it with a different struct type leaves the first registration in place.
 - `pkg/sql/provider/` reads the registry in `Database.GetTableInsensitive` and `Database.GetTableNames` and creates an `EntityTable` on each lookup.
 
-The registry is `entity.Global()`, a variable of the process. An entity becomes a SQL table only for the SQL provider running in the process that called `dao.New()`, such as an embedded node; a DAO built in a client process registers nothing on a remote server. The `qrdbd` daemon registers one entity type itself, `bridge_users` (`cmd/qrdbd/test_entities.go`), for its end-to-end tests.
+The registry is `entity.Global()`, a variable of the process. An entity becomes a SQL table only for the SQL provider running in the process that called `dao.New()`, such as an embedded node; a DAO built in a client process registers nothing on a remote server. The `qrdbd` daemon registers no entity type of its own. Only a daemon built with the test-only `qrdb_bridgetest` tag does: the integration tests build one, and it registers `bridge_users` (`cmd/qrdbd/test_entities.go`, `internal/bridgetest`).
 
 ### Layers
 
@@ -217,8 +217,10 @@ A DAO can record a database scope:
 userDAO, _ := dao.New[*User](kvStore, "users", newUser, dao.WithDatabase("myapp"))
 ```
 
-`dao.WithDatabase` qualifies the DAO's index names (`myapp.users.Email`) and sets the registration's `Database` field. Because the registry is keyed by entity type name alone, one process holds one registration per name whatever its database, and the scope affects listing only:
+`dao.WithDatabase` qualifies the DAO's index names (`myapp.users.Email`) and sets the registration's `Database` field. The registry is keyed by entity type name alone, so one process holds one registration per name whatever its database.
 
-- `GetTableNames` lists an entity in the database it is scoped to. An entity registered without a database is listed in every database.
-- `GetTableInsensitive` looks the lower-cased table name up in the registry without checking the scope, so a scoped entity resolves as a table from any database, including those that do not list it. A built-in table of the same name wins over the entity, and the entity wins over a relational table of the same name.
-- The lookup lower-cases the name and the registry key is exact, so an entity type registered with upper-case letters is listed but does not resolve.
+A database serves the entities scoped to it and those registered without a database. `GetTableNames` lists exactly these, and `GetTableInsensitive` opens exactly these:
+
+- From any other database a scoped entity is not found, and that database's own relational table or collection of the same name opens instead.
+- A built-in table of the same name wins over a served entity, and a served entity wins over a relational table or collection of the same name.
+- The lookup ignores case. When two entity types differ only in case, the exact name wins.

@@ -46,9 +46,6 @@ import (
 func etcdCalls(ctx context.Context, fail error) map[string]error {
 	mvcc := &mockMVCCKVServicer{
 		getRevisionFn: func(context.Context, string) (*kv.KeyValue, error) { return nil, fail },
-		putWithLeaseFn: func(context.Context, string, []byte, int64) (*kv.KeyValue, error) {
-			return nil, fail
-		},
 		rangeFn: func(context.Context, []byte, []byte, ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
 			return nil, 0, 0, fail
 		},
@@ -64,7 +61,6 @@ func etcdCalls(ctx context.Context, fail error) map[string]error {
 		},
 	}
 	kvSrv := newTestKVServer(mvcc, tx)
-	plain := newTestKVServer(mvcc, nil)
 	leases := newTestLeaseServer(&mockLeaseServicer{
 		grantFn:      func(context.Context, int64) (*lease.Lease, error) { return nil, fail },
 		revokeFn:     func(context.Context, int64) error { return fail },
@@ -77,9 +73,8 @@ func etcdCalls(ctx context.Context, fail error) map[string]error {
 	out := map[string]error{}
 	_, out["range"] = kvSrv.Range(ctx, &pb.RangeRequest{Key: key})
 	_, out["put"] = kvSrv.Put(ctx, &pb.PutRequest{Key: key, Value: key})
-	_, out["put without transactions"] = plain.Put(ctx, &pb.PutRequest{Key: key, Value: key})
+	_, out["put keeping the value"] = kvSrv.Put(ctx, &pb.PutRequest{Key: key, IgnoreValue: true})
 	_, out["delete"] = kvSrv.DeleteRange(ctx, &pb.DeleteRangeRequest{Key: key})
-	_, out["delete without transactions"] = plain.DeleteRange(ctx, &pb.DeleteRangeRequest{Key: key})
 	_, out["txn"] = kvSrv.Txn(ctx, &pb.TxnRequest{Success: []*pb.RequestOp{putOp("k", "v")}})
 	_, out["compact"] = kvSrv.Compact(ctx, &pb.CompactionRequest{Revision: 1})
 	_, out["lease grant"] = leases.LeaseGrant(ctx, &pb.LeaseGrantRequest{TTL: 10})
@@ -185,27 +180,6 @@ func TestErrorCodes_UnknownOutcomeIsNotARefusal(t *testing.T) {
 	}
 }
 
-// Without a transaction service a write is followed by a read. That read's
-// refusal is not the write's: the write is already applied.
-func TestErrorCodes_ReadAfterAppliedWriteIsNotARefusal(t *testing.T) {
-	t.Parallel()
-	busy := &service.ReadError{Err: quicraft.ErrBusy}
-	srv := newTestKVServer(&mockMVCCKVServicer{
-		getRevisionFn: func(context.Context, string) (*kv.KeyValue, error) {
-			return &kv.KeyValue{Key: []byte("k"), ModRevision: 1}, nil
-		},
-		putWithLeaseFn: func(context.Context, string, []byte, int64) (*kv.KeyValue, error) {
-			return nil, busy
-		},
-		deleteFn:          func(context.Context, string) error { return nil },
-		currentRevisionFn: func(context.Context) (int64, error) { return 0, busy },
-	}, nil)
-	_, err := srv.Put(context.Background(), &pb.PutRequest{Key: []byte("k"), Value: []byte("v")})
-	wantEtcdError(t, "put", err, rpctypes.ErrGRPCTimeout)
-	_, err = srv.DeleteRange(context.Background(), &pb.DeleteRangeRequest{Key: []byte("k")})
-	wantEtcdError(t, "delete", err, rpctypes.ErrGRPCTimeout)
-}
-
 // Another transient condition keeps the operation's name and is retryable.
 func TestErrorCodes_OtherTransientFaultIsUnavailable(t *testing.T) {
 	t.Parallel()
@@ -219,10 +193,9 @@ func TestErrorCodes_OtherTransientFaultIsUnavailable(t *testing.T) {
 func TestErrorCodes_UnknownFaultStaysInternal(t *testing.T) {
 	t.Parallel()
 	prefix := map[string]string{
-		"put":                         "txn",
-		"put without transactions":    "put",
-		"delete":                      "txn",
-		"delete without transactions": "delete",
+		"put":                   "txn",
+		"put keeping the value": "put",
+		"delete":                "txn",
 	}
 	for call, err := range etcdCalls(context.Background(), errors.New("disk gone")) {
 		op := prefix[call]
