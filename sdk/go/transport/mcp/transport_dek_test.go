@@ -123,6 +123,50 @@ func TestDEK_RoundTripThroughTheServerTools(t *testing.T) {
 	}
 }
 
+// TestDEK_NamedKeyLifecycle drives one named key through its
+// whole life; the default keyring beside it is untouched.
+func TestDEK_NamedKeyLifecycle(t *testing.T) {
+	tr := connectDEKInProcess(t)
+	ctx := context.Background()
+	key := &transport.TenantDEKKeyRequest{KeyName: "billing"}
+	named := &transport.TenantDEKRequest{KeyName: "billing"}
+
+	created, err := tr.TenantDEKCreateKey(ctx, key)
+	if err != nil || created.Name != "billing" || created.CurrentVersion != 1 {
+		t.Fatalf("create = %+v, %v", created, err)
+	}
+	if st, err := tr.TenantDEKRotate(ctx, named); err != nil || st.KeyName != "billing" || st.CurrentVersion != 2 {
+		t.Fatalf("rotate = %+v, %v", st, err)
+	}
+	enc, err := tr.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{KeyName: "billing", Plaintext: []byte("s3cret")})
+	if err != nil || enc.Version != 2 {
+		t.Fatalf("encrypt = %+v, %v; want version 2 of the named key", enc, err)
+	}
+	open := &transport.TenantDEKDecryptRequest{KeyName: "billing", Ciphertext: enc.Ciphertext}
+	if dec, err := tr.TenantDEKDecrypt(ctx, open); err != nil || !bytes.Equal(dec.Plaintext, []byte("s3cret")) {
+		t.Fatalf("decrypt = %+v, %v", dec, err)
+	}
+	if st, err := tr.TenantDEKDisableKey(ctx, key); err != nil || st.KeyName != "billing" || st.DisabledAt == nil {
+		t.Fatalf("disable = %+v, %v", st, err)
+	}
+	if _, err := tr.TenantDEKDecrypt(ctx, open); err == nil {
+		t.Fatal("a disabled key decrypted")
+	}
+	if st, err := tr.TenantDEKDestroyKey(ctx, key); err != nil || st.DestroyedAt == nil {
+		t.Fatalf("destroy = %+v, %v", st, err)
+	}
+	if st, err := tr.TenantDEKStatus(ctx, named); err != nil || st.KeyName != "billing" || st.DestroyedAt == nil {
+		t.Fatalf("status = %+v, %v; want the tombstone", st, err)
+	}
+	list, err := tr.TenantDEKListKeys(ctx, &transport.TenantDEKRequest{})
+	if err != nil || len(list.Keys) != 1 || list.Keys[0].Name != "billing" || list.Keys[0].DestroyedAt == nil {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	if enc, err := tr.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{Plaintext: []byte("x")}); err != nil || enc.Version != 1 {
+		t.Fatalf("default keyring encrypt = %+v, %v", enc, err)
+	}
+}
+
 // TestDEK_RefusalsReachTheClient: the server's refusals arrive as errors.
 func TestDEK_RefusalsReachTheClient(t *testing.T) {
 	tr := connectDEKInProcess(t)
@@ -152,6 +196,10 @@ func TestDEK_NilRequests(t *testing.T) {
 	_, checks["encrypt"] = tr.TenantDEKEncrypt(ctx, nil)
 	_, checks["decrypt"] = tr.TenantDEKDecrypt(ctx, nil)
 	_, checks["rewrap"] = tr.TenantDEKRewrap(ctx, nil)
+	_, checks["create"] = tr.TenantDEKCreateKey(ctx, nil)
+	_, checks["list"] = tr.TenantDEKListKeys(ctx, nil)
+	_, checks["disable"] = tr.TenantDEKDisableKey(ctx, nil)
+	_, checks["destroy"] = tr.TenantDEKDestroyKey(ctx, nil)
 	for op, err := range checks {
 		var nre *transport.NilRequestError
 		if !errors.As(err, &nre) {

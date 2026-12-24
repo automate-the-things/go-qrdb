@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"testing"
 
 	googlegrpc "google.golang.org/grpc"
@@ -129,6 +130,50 @@ func TestTransportDEK_LifecycleOverTheWire(t *testing.T) {
 	}
 }
 
+// TestTransportDEK_NamedKeyLifecycle drives one named key through its
+// whole life; the default keyring beside it is untouched.
+func TestTransportDEK_NamedKeyLifecycle(t *testing.T) {
+	tr := connectDEKTransport(t)
+	ctx := context.Background()
+	key := &transport.TenantDEKKeyRequest{KeyName: "billing"}
+	named := &transport.TenantDEKRequest{KeyName: "billing"}
+
+	created, err := tr.TenantDEKCreateKey(ctx, key)
+	if err != nil || created.Name != "billing" || created.CurrentVersion != 1 {
+		t.Fatalf("create = %+v, %v", created, err)
+	}
+	if st, err := tr.TenantDEKRotate(ctx, named); err != nil || st.KeyName != "billing" || st.CurrentVersion != 2 {
+		t.Fatalf("rotate = %+v, %v", st, err)
+	}
+	enc, err := tr.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{KeyName: "billing", Plaintext: []byte("s3cret")})
+	if err != nil || enc.Version != 2 {
+		t.Fatalf("encrypt = %+v, %v; want version 2 of the named key", enc, err)
+	}
+	open := &transport.TenantDEKDecryptRequest{KeyName: "billing", Ciphertext: enc.Ciphertext}
+	if dec, err := tr.TenantDEKDecrypt(ctx, open); err != nil || !bytes.Equal(dec.Plaintext, []byte("s3cret")) {
+		t.Fatalf("decrypt = %+v, %v", dec, err)
+	}
+	if st, err := tr.TenantDEKDisableKey(ctx, key); err != nil || st.KeyName != "billing" || st.DisabledAt == nil {
+		t.Fatalf("disable = %+v, %v", st, err)
+	}
+	if _, err := tr.TenantDEKDecrypt(ctx, open); err == nil {
+		t.Fatal("a disabled key decrypted")
+	}
+	if st, err := tr.TenantDEKDestroyKey(ctx, key); err != nil || st.DestroyedAt == nil {
+		t.Fatalf("destroy = %+v, %v", st, err)
+	}
+	if st, err := tr.TenantDEKStatus(ctx, named); err != nil || st.KeyName != "billing" || st.DestroyedAt == nil {
+		t.Fatalf("status = %+v, %v; want the tombstone", st, err)
+	}
+	list, err := tr.TenantDEKListKeys(ctx, &transport.TenantDEKRequest{})
+	if err != nil || len(list.Keys) != 1 || list.Keys[0].Name != "billing" || list.Keys[0].DestroyedAt == nil {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	if enc, err := tr.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{Plaintext: []byte("x")}); err != nil || enc.Version != 1 {
+		t.Fatalf("default keyring encrypt = %+v, %v", enc, err)
+	}
+}
+
 // TestTransportDEK_RefusalsCarryTheirCodes pins the shared classification as
 // it arrives at a gRPC client.
 func TestTransportDEK_RefusalsCarryTheirCodes(t *testing.T) {
@@ -138,6 +183,10 @@ func TestTransportDEK_RefusalsCarryTheirCodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	taken := &transport.TenantDEKKeyRequest{KeyName: "taken"}
+	if _, err := tr.TenantDEKCreateKey(ctx, taken); err != nil {
+		t.Fatal(err)
+	}
 	cases := map[string]struct {
 		err  error
 		want codes.Code
@@ -145,6 +194,7 @@ func TestTransportDEK_RefusalsCarryTheirCodes(t *testing.T) {
 		"cross tenant":   {second(tr.TenantDEKStatus(ctx, &transport.TenantDEKRequest{TenantID: "globex"})), codes.PermissionDenied},
 		"aad mismatch":   {second(tr.TenantDEKDecrypt(ctx, &transport.TenantDEKDecryptRequest{Ciphertext: enc.Ciphertext, AAD: []byte("b")})), codes.InvalidArgument},
 		"retire current": {second(tr.TenantDEKRetire(ctx, &transport.TenantDEKRetireRequest{Version: 1})), codes.FailedPrecondition},
+		"key exists":     {second(tr.TenantDEKCreateKey(ctx, taken)), codes.AlreadyExists},
 		"malformed":      {second(tr.TenantDEKRewrap(ctx, &transport.TenantDEKRewrapRequest{Ciphertext: []byte("junk")})), codes.InvalidArgument},
 	}
 	for name, c := range cases {
@@ -152,6 +202,12 @@ func TestTransportDEK_RefusalsCarryTheirCodes(t *testing.T) {
 		if !errors.As(c.err, &re) || re.StatusCode != int(c.want) {
 			t.Errorf("%s: err = %v, want a RequestError with code %v", name, c.err, c.want)
 		}
+	}
+	// NotFound is the one code mapGRPCError types for every method.
+	var missing *transport.KeyNotFoundError
+	_, err = tr.TenantDEKDisableKey(ctx, &transport.TenantDEKKeyRequest{KeyName: "nope"})
+	if !errors.As(err, &missing) || !strings.Contains(missing.Key, "nope") {
+		t.Errorf("unknown key: err = %v, want a KeyNotFoundError naming it", err)
 	}
 }
 
@@ -165,6 +221,10 @@ func TestTransportDEK_NilRequests(t *testing.T) {
 		"encrypt": second(tr.TenantDEKEncrypt(ctx, nil)),
 		"decrypt": second(tr.TenantDEKDecrypt(ctx, nil)),
 		"rewrap":  second(tr.TenantDEKRewrap(ctx, nil)),
+		"create":  second(tr.TenantDEKCreateKey(ctx, nil)),
+		"list":    second(tr.TenantDEKListKeys(ctx, nil)),
+		"disable": second(tr.TenantDEKDisableKey(ctx, nil)),
+		"destroy": second(tr.TenantDEKDestroyKey(ctx, nil)),
 	} {
 		var nre *transport.NilRequestError
 		if !errors.As(err, &nre) {
