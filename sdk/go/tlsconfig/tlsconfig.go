@@ -42,6 +42,10 @@ type OptionError = tlsconfig.OptionError
 // certificate.
 type NoClientCertificateError = tlsconfig.NoClientCertificateError
 
+// NotBuiltError is returned by Start of a server given a TLS configuration
+// that Server did not build.
+type NotBuiltError = tlsconfig.NotBuiltError
+
 // Server builds the TLS configuration of a listener.
 var Server = tlsconfig.Server
 

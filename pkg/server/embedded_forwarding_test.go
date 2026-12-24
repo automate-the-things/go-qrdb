@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -132,7 +133,7 @@ func TestReplicaForwarder_OffWithoutForwarding(t *testing.T) {
 func TestReplicaForwarder_OneForwarderUntilTheServerStops(t *testing.T) {
 	ca := replicaforwardtest.NewCA(t)
 	locator := replicaforward.NewLocator(nil, replicaforward.NewLeaderCache(), "a:1", nil)
-	s := serverWith(WithTLS(ca.TLS(t, "node-a")), WithCACertPool(ca.Pool), WithReplicaForwarding(locator, time.Second))
+	s := serverWith(WithTLS(tlstest.Rebuild(t, ca.TLS(t, "node-a"))), WithCACertPool(ca.Pool), WithReplicaForwarding(locator, time.Second))
 
 	first, err := s.ReplicaForwarder()
 	if err != nil || first == nil {

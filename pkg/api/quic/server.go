@@ -55,6 +55,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
@@ -770,7 +771,8 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	return s
 }
 
-// quicOnlyTLSConfig clones base and pins its ALPN list to exactly
+// quicEndpoint builds the listener's configuration from base and transport
+// with the constructor of pkg/tlsconfig, and pins its ALPN list to exactly
 // wire.ProtocolV3 -- nothing a TLS config shared with the REST listener
 // carries ("h3", "h2"): this listener speaks one protocol, so a client that
 // does not offer it fails the handshake here rather than connecting under a
@@ -778,7 +780,7 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 //
 // The reassertion is delegated to clienttrust.ReassertListenerTLS -- the ONE
 // shared helper every listener-specific TLS override (this ALPN pin, and
-// REST/gRPC/Unix/MCP's TLS 1.3 MinVersion floor) composes with, rather than
+// REST's cluster protocols) composes with, rather than
 // each hand-rolling the same clone-and-rewrap: a dynamic GetConfigForClient
 // hook shared with the other listeners (pkg/clienttrust's trust-pool
 // widening) may be installed on base BEFORE this clone runs, and a bare
@@ -789,7 +791,7 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 // path (any Key B certificate login) would be served the WRONG ALPN list
 // and fail the handshake with "tls: server did not select an ALPN protocol"
 // (go-qrdb#560 review, B2-3).
-func quicOnlyTLSConfig(base *tls.Config) *tls.Config {
+func quicEndpoint(base *tls.Config, transport *quicgo.Config) (*tlsconfig.QUICEndpoint, error) {
 	cfg := clienttrust.ReassertListenerTLS(base, func(c *tls.Config) {
 		c.NextProtos = wire.Protocols()
 	})
@@ -797,7 +799,7 @@ func quicOnlyTLSConfig(base *tls.Config) *tls.Config {
 	// protocol this release speaks (crypto/tls then ends the handshake
 	// with no_application_protocol, alert 120) is logged with both lists.
 	next := cfg.GetConfigForClient
-	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+	observe := func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 		if !slices.ContainsFunc(hello.SupportedProtos, wire.Accepts) {
 			slog.Warn("quic: refusing a peer that offers no supported ALPN protocol",
 				slog.Any("offered", hello.SupportedProtos),
@@ -809,7 +811,19 @@ func quicOnlyTLSConfig(base *tls.Config) *tls.Config {
 		}
 		return next(hello)
 	}
-	return cfg
+	return tlsconfig.QUIC(tlsconfig.QUICOptions{
+		Server: &tlsconfig.ServerOptions{
+			Certificates:          cfg.Certificates,
+			GetCertificate:        cfg.GetCertificate,
+			GetConfigForClient:    observe,
+			ClientAuth:            cfg.ClientAuth,
+			ClientCAs:             cfg.ClientCAs,
+			NextProtos:            cfg.NextProtos,
+			VerifyPeerCertificate: cfg.VerifyPeerCertificate,
+			VerifyConnection:      cfg.VerifyConnection,
+		},
+		Transport: transport,
+	})
 }
 
 // remoteAddrString names the ClientHello's peer for a log line.
@@ -833,17 +847,19 @@ func (s *Server) Start() error {
 		s.forwarder = NewFrameForwarder(*s.replicaForwarding, s.tlsConfig)
 	}
 
-	tlsCfg := quicOnlyTLSConfig(s.tlsConfig)
-
-	// 0-RTT stays off (Allow0RTT is false). Early data is replayable: an
+	// 0-RTT stays off: the constructor refuses a transport that allows it. Early data is replayable: an
 	// on-path attacker can resend a captured flight and the server processes
 	// it again. Every frame this listener serves is a request, and many of
 	// them change state. A resumed client completes a full handshake first.
-	quicCfg := &quicgo.Config{
+	endpoint, err := quicEndpoint(s.tlsConfig, &quicgo.Config{
 		MaxIdleTimeout:        30 * time.Second,
 		KeepAlivePeriod:       10 * time.Second,
 		MaxIncomingStreams:    int64(resolveMaxStreamsPerConn(s.maxStreamsPerConn)),
 		MaxIncomingUniStreams: 0,
+	})
+	if err != nil {
+		s.closePrebound()
+		return &StartError{Addr: s.addr, Err: err}
 	}
 
 	udpConn, err := s.packetConn()
@@ -851,7 +867,7 @@ func (s *Server) Start() error {
 		return &StartError{Addr: s.addr, Err: err}
 	}
 	tr := &quicgo.Transport{Conn: udpConn}
-	ln, err := tr.Listen(tlsCfg, quicCfg)
+	ln, err := tr.Listen(endpoint.Server, endpoint.Transport)
 	if err != nil {
 		_ = tr.Close()
 		_ = udpConn.Close()

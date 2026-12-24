@@ -25,6 +25,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
@@ -36,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -84,12 +86,11 @@ func bootOnboardingCell(t *testing.T, tk transportKind, opts ...func(*qrdbconfig
 	if err != nil {
 		t.Fatalf("server TLS cert: %v", err)
 	}
-	tlsCfg := &tls.Config{
+	tlsCfg := tlstest.Listener(t, nil, tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{serverCert},
 		ClientCAs:    ca.Pool,
 		ClientAuth:   tls.VerifyClientCertIfGiven,
-		MinVersion:   tls.VersionTLS13,
-	}
+	})
 
 	cfg := qrdbconfig.DefaultConfig()
 	cfg.Raft.DataDir = t.TempDir()

@@ -25,6 +25,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -68,14 +69,17 @@ func mustSelfSignedTLS() *tls.Config {
 	pool := x509.NewCertPool()
 	pool.AddCert(parsedCert)
 
-	return &tls.Config{
+	server, err := tlsconfig.Server(tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{{
 			Certificate: [][]byte{certDER},
 			PrivateKey:  key,
 		}},
-		RootCAs:    pool,
-		MinVersion: tls.VersionTLS13,
+	})
+	if err != nil {
+		panic("unix test TLS: build server config: " + err.Error())
 	}
+	server.RootCAs = pool
+	return server
 }
 
 // testClientTLSOption returns the SDK transport option that makes a client

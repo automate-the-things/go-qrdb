@@ -88,6 +88,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/store"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
@@ -1245,7 +1246,8 @@ func generateReplicaID() (uint64, error) {
 }
 
 // applyTLSClientAuth applies the operator-selected TLS client-auth mode
-// to the bundle's shared listener TLS configuration. It is called only
+// to the bundle's shared listener TLS configuration, which it builds again
+// with that mode. It is called only
 // when the operator explicitly chose a mode (--tls-client-auth flag or
 // YAML tls.client_auth); unset deployments keep the auth-derived
 // default (VerifyClientCertIfGiven when auth is enabled, NoClientCert
@@ -1254,13 +1256,25 @@ func generateReplicaID() (uint64, error) {
 // certificates may be presented: it is the verification pool for the
 // verifying modes and the acceptable-CA hint in the CertificateRequest
 // for the non-verifying ones.
-func applyTLSClientAuth(f *startFlags, bundle *TLSBundle) {
+func applyTLSClientAuth(f *startFlags, bundle *TLSBundle) error {
 	cfg := qrdbconfig.TLSConfig{ClientAuth: f.tlsClientAuth}
-	mode := cfg.CryptoTLSClientAuth()
-	bundle.TLSConfig.ClientAuth = mode
-	if mode != tls.NoClientCert {
-		bundle.TLSConfig.ClientCAs = bundle.ClientCACertPool
+	opts := tlsconfig.ServerOptions{
+		Certificates:   bundle.TLSConfig.Certificates,
+		GetCertificate: bundle.TLSConfig.GetCertificate,
+		ClientAuth:     cfg.CryptoTLSClientAuth(),
+		NextProtos:     bundle.TLSConfig.NextProtos,
 	}
+	if opts.ClientAuth != tls.NoClientCert {
+		opts.ClientCAs = bundle.ClientCACertPool
+	}
+	listener, err := tlsconfig.Server(opts)
+	if err != nil {
+		return err
+	}
+	// What the node presents when it dials with this configuration.
+	listener.GetClientCertificate = bundle.TLSConfig.GetClientCertificate
+	bundle.TLSConfig = listener
+	return nil
 }
 
 // defaultListenerClientAuth returns the client-auth mode and ClientCAs
@@ -1649,7 +1663,9 @@ func runStart(f *startFlags) (err error) {
 	// set a mode the auth-derived default is applied later (see the
 	// ClientAuth block ahead of server construction).
 	if f.tlsClientAuthSet {
-		applyTLSClientAuth(f, bundle)
+		if err := applyTLSClientAuth(f, bundle); err != nil {
+			return err
+		}
 	}
 
 	// pkg/clienttrust reads TLSConfig.ClientCAs fresh on every connection as

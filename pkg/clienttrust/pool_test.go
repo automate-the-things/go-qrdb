@@ -35,9 +35,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/trustanchor"
 )
 
@@ -294,11 +296,11 @@ func genLeafWithEKU(t testing.TB, caCert *x509.Certificate, caKey *ecdsa.Private
 
 func baseConfig(t testing.TB, keyA *x509.CertPool) *tls.Config {
 	t.Helper()
-	return &tls.Config{
-		ClientCAs:  keyA,
-		ClientAuth: tls.VerifyClientCertIfGiven,
-		MinVersion: tls.VersionTLS13,
-	}
+	return tlstest.Listener(t, nil, tlsconfig.ServerOptions{
+		Certificates: []tls.Certificate{{}},
+		ClientCAs:    keyA,
+		ClientAuth:   tls.VerifyClientCertIfGiven,
+	})
 }
 
 func getConfigForClient(t testing.TB, cfg *tls.Config) *tls.Config {

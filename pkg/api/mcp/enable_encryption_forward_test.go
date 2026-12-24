@@ -21,6 +21,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -38,7 +39,7 @@ func TestReplicaForwardMCP_EnableEncryptionForwardsTheCallUnchanged(t *testing.T
 
 	leaderMig := &captureMCPMigrator{ch: make(chan mcpMigrateCall, 1)}
 	leaderMW := authmw.New(&guardMCPAllowAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithUserService(authtest.NewBindingUsers()))
-	leader := NewServer(newMockKVService(), &mockAdminService{}, "127.0.0.1:0", WithTLS(ca.TLS(t, "node-3")), WithAuthMiddleware(leaderMW),
+	leader := NewServer(newMockKVService(), &mockAdminService{}, "127.0.0.1:0", WithTLS(tlstest.Rebuild(t, ca.TLS(t, "node-3"))), WithAuthMiddleware(leaderMW),
 		WithEncryptionMigrator(leaderMig))
 	if err := leader.Start(); err != nil {
 		t.Fatal(err)
@@ -54,7 +55,7 @@ func TestReplicaForwardMCP_EnableEncryptionForwardsTheCallUnchanged(t *testing.T
 	}
 	caller := authtest.NewFixedAuthenticator(&auth.Identity{Subject: "alice", TenantID: authtest.BindingTenant})
 	followerMW := authmw.New(&guardMCPAllowAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(caller), authmw.WithUserService(authtest.NewBindingUsers()))
-	follower := NewServer(newMockKVService(), &mockAdminService{}, "127.0.0.1:0", WithTLS(ca.TLS(t, "node-a")), WithAuthMiddleware(followerMW),
+	follower := NewServer(newMockKVService(), &mockAdminService{}, "127.0.0.1:0", WithTLS(tlstest.Rebuild(t, ca.TLS(t, "node-a"))), WithAuthMiddleware(followerMW),
 		WithEncryptionMigrator(followerMig),
 		WithReplicaForwarding(replicaforward.Config{Locator: replicaforward.NewLocator(members, replicaforward.NewLeaderCache(), "raft-a", nil), RootCAs: ca.Pool, Timeout: 5 * time.Second}))
 	if err := follower.Start(); err != nil {

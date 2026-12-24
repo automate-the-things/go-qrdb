@@ -37,6 +37,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
@@ -48,6 +49,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
@@ -141,12 +143,11 @@ func TestNode_FirstBootWithCeremony_BoundAdminLogsInUnderRequired(t *testing.T) 
 
 	clientCAs := x509.NewCertPool()
 	require.True(t, clientCAs.AppendCertsFromPEM(caCertPEM))
-	tlsCfg := &tls.Config{
+	tlsCfg := tlstest.Listener(t, nil, tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{serverCert},
 		ClientCAs:    clientCAs,
 		ClientAuth:   tls.VerifyClientCertIfGiven,
-		MinVersion:   tls.VersionTLS13,
-	}
+	})
 
 	nodeCfg := qrdbconfig.DefaultConfig()
 	nodeCfg.Raft.DataDir = t.TempDir()
@@ -235,10 +236,9 @@ func TestNode_FirstBootWithCeremony_FreshUnboundNodeEntersAwaitingWithoutRestart
 	require.NoError(t, err)
 	serverCert, err := serverKP.TLSCertificate()
 	require.NoError(t, err)
-	tlsCfg := &tls.Config{
+	tlsCfg := tlstest.Listener(t, nil, tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{serverCert},
-		MinVersion:   tls.VersionTLS13,
-	}
+	})
 
 	nodeCfg := qrdbconfig.DefaultConfig()
 	nodeCfg.Raft.DataDir = t.TempDir()

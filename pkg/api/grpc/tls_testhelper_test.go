@@ -27,6 +27,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc/credentials"
+
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // testServerTLSConfig generates a self-signed ECDSA P-256 server TLS config
@@ -68,14 +71,12 @@ func testServerTLSConfig(t *testing.T) *tls.Config {
 	pool := x509.NewCertPool()
 	pool.AddCert(parsedCert)
 
-	return &tls.Config{
+	return tlstest.Listener(t, pool, tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{{
 			Certificate: [][]byte{certDER},
 			PrivateKey:  key,
 		}},
-		RootCAs:    pool,
-		MinVersion: tls.VersionTLS13,
-	}
+	})
 }
 
 // testClientCreds builds gRPC transport credentials that trust the server

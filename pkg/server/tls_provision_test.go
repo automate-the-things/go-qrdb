@@ -33,9 +33,9 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
-	grpcapi "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // TestAutoProvision_GRPC_ServesTLS13ChainedToCA proves that a gRPC transport
@@ -460,17 +460,17 @@ func TestAutoProvision_NoCA_FailsClosed(t *testing.T) {
 
 // TestAutoProvision_WeakExplicitTLS_StillRejected proves that supplying an
 // explicit TLS config with a MinVersion below TLS 1.3 still fails Start with the
-// transport's *WeakTLSVersionError — auto-provision never relaxes the TLS 1.3
+// transport's *tlsconfig.NotBuiltError — auto-provision never relaxes the TLS 1.3
 // floor for an operator-supplied config.
 func TestAutoProvision_WeakExplicitTLS_StillRejected(t *testing.T) {
 	cfg := testConfig(t, false, true) // gRPC only
 	srv := New(cfg, newMockKVService(), &mockAdminService{},
 		WithTLS(&tls.Config{MinVersion: tls.VersionTLS12}))
 	err := srv.Start()
-	var weak *grpcapi.WeakTLSVersionError
+	var weak *tlsconfig.NotBuiltError
 	if !errors.As(err, &weak) {
 		srv.Stop()
-		t.Fatalf("expected *grpcapi.WeakTLSVersionError, got %T: %v", err, err)
+		t.Fatalf("expected *tlsconfig.NotBuiltError, got %T: %v", err, err)
 	}
 }
 

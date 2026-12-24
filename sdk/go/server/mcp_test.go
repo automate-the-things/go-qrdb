@@ -33,6 +33,8 @@ import (
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	sdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	sdkstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
@@ -68,10 +70,9 @@ func mcpTestTLS(t *testing.T) (server, client *tls.Config) {
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(cert)
-	server = &tls.Config{
+	server = tlstest.Listener(t, nil, tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
-		MinVersion:   tls.VersionTLS13,
-	}
+	})
 	client = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}
 	return server, client
 }

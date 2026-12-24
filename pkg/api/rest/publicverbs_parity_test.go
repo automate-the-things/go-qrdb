@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs/publicverbstest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -55,7 +56,7 @@ func TestPublicVerbsParity_RESTHealthAnswer(t *testing.T) {
 	serverCfg.ClientAuth = tls.VerifyClientCertIfGiven
 	serverCfg.ClientCAs = pool
 	srv := NewServer(&mockKVService{}, publicverbstest.Admin{AdminServicer: &mockAdminService{}},
-		dualStackAddrOn(t, "127.0.0.1"), WithTLS(serverCfg))
+		dualStackAddrOn(t, "127.0.0.1"), WithTLS(tlstest.Rebuild(t, serverCfg)))
 	if err := srv.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
 	}

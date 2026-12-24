@@ -31,6 +31,7 @@ import (
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
@@ -99,7 +100,7 @@ func startMCPTargetTLS(t *testing.T, tlsCfg *tls.Config, raftAddr string, opts .
 		return nil
 	}
 	mw := authmw.New(&guardMCPAllowAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithUserService(authtest.NewBindingUsers()))
-	mt.srv = NewServer(kv, nil, "127.0.0.1:0", WithTLS(tlsCfg), WithAuthMiddleware(mw))
+	mt.srv = NewServer(kv, nil, "127.0.0.1:0", WithTLS(tlstest.Rebuild(t, tlsCfg)), WithAuthMiddleware(mw))
 	if err := mt.srv.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +140,7 @@ func newMCPFwdCluster(t *testing.T, ca *replicaforwardtest.CA, timeout time.Dura
 	kv.putFn = func(context.Context, string, []byte) error { return refusal }
 	caller := authtest.NewFixedAuthenticator(&auth.Identity{Subject: "alice", TenantID: authtest.BindingTenant})
 	mw := authmw.New(&guardMCPAllowAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(caller), authmw.WithUserService(authtest.NewBindingUsers()))
-	c.srv = NewServer(kv, nil, "127.0.0.1:0", WithTLS(ca.TLS(t, "node-a")), WithAuthMiddleware(mw),
+	c.srv = NewServer(kv, nil, "127.0.0.1:0", WithTLS(tlstest.Rebuild(t, ca.TLS(t, "node-a"))), WithAuthMiddleware(mw),
 		WithReplicaForwarding(replicaforward.Config{Locator: replicaforward.NewLocator(members, c.cache, "raft-a", nil), RootCAs: ca.Pool, Timeout: timeout}))
 	if err := c.srv.Start(); err != nil {
 		t.Fatal(err)
@@ -268,7 +269,7 @@ func TestReplicaForwardMCP_CeremonyInitializeForwardsOnAdminCredentialNotLeaderE
 	ca := replicaforwardtest.NewCA(t)
 
 	leaderMW := authmw.New(&guardMCPAllowAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithUserService(authtest.NewBindingUsers()))
-	leader := NewServer(newMockKVService(), nil, "127.0.0.1:0", WithTLS(ca.TLS(t, "node-1")), WithAuthMiddleware(leaderMW),
+	leader := NewServer(newMockKVService(), nil, "127.0.0.1:0", WithTLS(tlstest.Rebuild(t, ca.TLS(t, "node-1"))), WithAuthMiddleware(leaderMW),
 		WithCeremonyService(fixedCeremonyService{result: &service.CeremonyInitResult{SPKIPin: "leader-answered"}}))
 	if err := leader.Start(); err != nil {
 		t.Fatal(err)
@@ -281,7 +282,7 @@ func TestReplicaForwardMCP_CeremonyInitializeForwardsOnAdminCredentialNotLeaderE
 	}
 	caller := authtest.NewFixedAuthenticator(&auth.Identity{Subject: "alice", TenantID: authtest.BindingTenant})
 	ingressMW := authmw.New(&guardMCPAllowAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(caller), authmw.WithUserService(authtest.NewBindingUsers()))
-	ingress := NewServer(newMockKVService(), nil, "127.0.0.1:0", WithTLS(ca.TLS(t, "node-a")), WithAuthMiddleware(ingressMW),
+	ingress := NewServer(newMockKVService(), nil, "127.0.0.1:0", WithTLS(tlstest.Rebuild(t, ca.TLS(t, "node-a"))), WithAuthMiddleware(ingressMW),
 		WithCeremonyService(fixedCeremonyService{err: &service.AdminCredentialNotLeaderError{LeaderAddress: "raft-leader"}}),
 		WithReplicaForwarding(replicaforward.Config{Locator: replicaforward.NewLocator(members, cache, "raft-a", nil), RootCAs: ca.Pool, Timeout: 5 * time.Second}))
 	if err := ingress.Start(); err != nil {

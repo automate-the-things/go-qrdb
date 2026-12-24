@@ -23,6 +23,7 @@ import (
 	"os"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // ServerTLSValidityDays is the validity, in days, of a server TLS
@@ -41,7 +42,7 @@ var baseServerSANs = clustertls.LoopbackSANs()
 // CeremonyCA. It issues a fresh leaf certificate for key — signed by the same
 // CA that signs the node's own TLS/SO certificates, so clients that already
 // trust the cluster CA verify it without further configuration — and returns a
-// *tls.Config pinned to TLS 1.3.
+// *tls.Config built by the constructor of pkg/tlsconfig.
 //
 // key is the leaf's private key as a crypto.Signer. Only its public half
 // reaches the CA, and the handshake signs through it, so a key held on a
@@ -54,8 +55,7 @@ var baseServerSANs = clustertls.LoopbackSANs()
 // key usage so a node may also present it as a client identity on mutual-TLS
 // cluster links, mirroring the cluster node leaf profile.
 //
-// The returned config sets only the server certificate and MinVersion; it does
-// NOT set ClientAuth. Requiring and authenticating a client certificate is the
+// The returned config asks for no client certificate. Requiring and authenticating a client certificate is the
 // job of the auth middleware layered on top of the transport, so the transport
 // itself never widens its stated client-verification posture here.
 //
@@ -99,10 +99,11 @@ func ServerTLSConfig(ctx context.Context, ca CeremonyCA, key crypto.Signer, extr
 		Leaf:        issued.Certificate,
 	}
 
-	return &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		MinVersion:   tls.VersionTLS13,
-	}, nil
+	cfg, err := tlsconfig.Server(tlsconfig.ServerOptions{Certificates: []tls.Certificate{cert}})
+	if err != nil {
+		return nil, &ServerTLSError{Err: err}
+	}
+	return cfg, nil
 }
 
 // checkIssuedKey confirms the CA certified the key it was given: a composed

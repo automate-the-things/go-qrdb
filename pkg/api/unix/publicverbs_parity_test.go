@@ -26,6 +26,7 @@ import (
 	grpccredentials "google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs/publicverbstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
@@ -46,7 +47,7 @@ func startPublicVerbsServer(t *testing.T) (socketPath string, serverCfg *tls.Con
 	serverCfg.ClientAuth = tls.VerifyClientCertIfGiven
 	serverCfg.ClientCAs = x509.NewCertPool()
 	srv := NewServer(newMockKVService(), publicverbstest.Admin{AdminServicer: &mockAdminService{}}, socketPath,
-		WithTLS(serverCfg), WithAuthMiddleware(mw))
+		WithTLS(tlstest.Rebuild(t, serverCfg)), WithAuthMiddleware(mw))
 	if err := srv.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
 	}

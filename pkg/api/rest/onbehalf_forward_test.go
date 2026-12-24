@@ -29,8 +29,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // requestWithCaller builds an *http.Request for the given method/target/body
@@ -77,7 +79,7 @@ const fwdTestNodeID = "127.0.0.1:63001"
 func newForwardServer(t *testing.T) (*Server, *x509.Certificate) {
 	t.Helper()
 	nodeCert := fwdNodeTLSCert(t, fwdTestNodeID)
-	tlsCfg := &tls.Config{Certificates: []tls.Certificate{nodeCert}}
+	tlsCfg := tlstest.Listener(t, nil, tlsconfig.ServerOptions{Certificates: []tls.Certificate{nodeCert}})
 	reg := NewPeerAdminRegistry("63002")
 	srv := NewServer(&mockKVService{}, &mockAdminService{}, "127.0.0.1:0",
 		WithLeaderForwarding(reg), WithTLS(tlsCfg))

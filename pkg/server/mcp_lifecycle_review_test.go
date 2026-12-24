@@ -32,6 +32,7 @@ import (
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // TestStart_StartStopStartServesWithMCPListener: an MCP-only server handed
@@ -104,10 +105,10 @@ func TestStart_RetryRefusesEveryClosedMCPOptionListener(t *testing.T) {
 		WithCeremonyCA(testServerCA), WithMCPServerOptions(choose))
 
 	for attempt := 1; attempt <= 2; attempt++ {
-		var weak *mcpapi.WeakTLSVersionError
+		var weak *tlsconfig.NotBuiltError
 		if err := srv.Start(); !errors.As(err, &weak) {
 			stopWithin(t, srv, 30*time.Second)
-			t.Fatalf("Start %d = %T(%v), want *mcp.WeakTLSVersionError", attempt, err, err)
+			t.Fatalf("Start %d = %T(%v), want *tlsconfig.NotBuiltError", attempt, err, err)
 		}
 	}
 	err := srv.Start()

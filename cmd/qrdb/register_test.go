@@ -9,10 +9,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	restserver "github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/service/servicetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -31,7 +33,7 @@ func startRegisterCLIServer(t *testing.T, reg service.RegistrationServicer) []st
 	cert, caFile := plaintextTargetCert(t)
 	srv := restserver.NewServer(nil, registerTestAdmin{}, "127.0.0.1:0",
 		restserver.WithRegistration(reg),
-		restserver.WithTLS(&tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}),
+		restserver.WithTLS(tlstest.Listener(t, nil, tlsconfig.ServerOptions{Certificates: []tls.Certificate{cert}})),
 	)
 	if err := srv.Start(); err != nil {
 		t.Fatalf("Start: %v", err)

@@ -8272,6 +8272,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/tlsconfig.ClientOptions.VerifyConnection	fi
 github.com/jeremyhahn/go-qrdb/sdk/go/tlsconfig.ClientOptions.VerifyPeerCertificate	field func(rawCerts [][]byte, verifiedChains [][]*crypto/x509.Certificate) error
 github.com/jeremyhahn/go-qrdb/sdk/go/tlsconfig.NoClientCertificateError	type = github.com/jeremyhahn/go-qrdb/pkg/tlsconfig.NoClientCertificateError
 github.com/jeremyhahn/go-qrdb/sdk/go/tlsconfig.NoClientCertificateError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/tlsconfig.NotBuiltError	type = github.com/jeremyhahn/go-qrdb/pkg/tlsconfig.NotBuiltError
+github.com/jeremyhahn/go-qrdb/sdk/go/tlsconfig.NotBuiltError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/tlsconfig.NotBuiltError.Reason	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/tlsconfig.OptionError	type = github.com/jeremyhahn/go-qrdb/pkg/tlsconfig.OptionError
 github.com/jeremyhahn/go-qrdb/sdk/go/tlsconfig.OptionError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/tlsconfig.OptionError.Option	field string
