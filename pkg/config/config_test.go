@@ -686,6 +686,13 @@ func TestValidate_InvalidFields(t *testing.T) {
 			field:  "storage.cache_size",
 			reason: "must not be negative",
 		},
+		// storage.max_open_homes
+		{
+			name:   "max_open_homes_negative",
+			mutate: func(c *Config) { c.Storage.MaxOpenHomes = -1 },
+			field:  "storage.max_open_homes",
+			reason: "must not be negative",
+		},
 		// storage.max_open_files
 		{
 			name:   "max_open_files_negative",
