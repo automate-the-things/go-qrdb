@@ -42,8 +42,8 @@ const auditSettleTimeout = 5 * time.Second
 
 // Service places and lifts holds. It asks the registry whether the hold may
 // exist and whether the caller may act as its source before it reads or
-// writes anything, and it audits each call it lets through. There is no call that lifts another source's hold, or every hold
-// on a target.
+// writes anything, and it audits each call it lets through. There is no call
+// that lifts another source's hold, or every hold on a target.
 type Service struct {
 	registry *Registry
 	store    *Store
