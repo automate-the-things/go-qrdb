@@ -162,7 +162,7 @@ type PebbleStateMachine struct {
 	// resyncErr is set when an Update that did not commit could not roll the
 	// lessor back to the lease table in committed storage (resyncLogs): the
 	// leases in memory no longer match it, so every later Update is refused
-	// with it until the store is reopened and Open rebuilds them.
+	// with it until a reopen or a snapshot recovery rebuilds them.
 	resyncErr error
 
 	// revisedRebuilds holds, for the running Update, the name of each index
@@ -222,6 +222,13 @@ type PebbleStateMachine struct {
 	// until a recovery installs a snapshot and restores the indexes, or a
 	// reopen rebuilds them from storage. Guarded by mu.
 	recoveryHeld []string
+
+	// recoveryFailed is set from the clear of a snapshot recovery until one
+	// succeeds or a reopen rebuilds the state from storage: storage then
+	// holds neither the old state nor the snapshot's, so every read, hash,
+	// snapshot and Update of the store is refused
+	// (recoveryIncompleteError). Guarded by mu.
+	recoveryFailed bool
 
 	// applyingDropped names the indexes the update in progress dropped,
 	// in applyingDroppedBatch, its batch (droppedInUpdate); set and cleared
@@ -654,6 +661,15 @@ func (p *gatePass) Done() {
 	})
 }
 
+// recoveryIncompleteError refuses a read or an Update of a store whose last
+// snapshot recovery failed after it cleared the data (recoveryFailed). A
+// recovery that succeeds, or a reopen, ends the refusal.
+type recoveryIncompleteError struct{}
+
+func (*recoveryIncompleteError) Error() string {
+	return "qrdb/store: a snapshot recovery did not complete; the store serves nothing until one succeeds"
+}
+
 // indexReplacingError refuses a direct call to index Name while an
 // in-place replacement holds its key range emptied or partly rebuilt: one
 // in flight in an update, or one a seal or a failure abandoned whose
@@ -1029,8 +1045,14 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 
 	// The index definitions the catalog records come back the same way: a
 	// value-ordered index is read in the encoding its entries were written
-	// in, not lost until it is created again (go-qrdb#2601).
-	if err := s.restoreIndexes(); err != nil {
+	// in, not lost until it is created again (go-qrdb#2601). An index
+	// without a record that this instance kept from before a Close is bound
+	// to the database just opened.
+	err = s.rebindIndexes()
+	if err == nil {
+		err = s.restoreIndexes()
+	}
+	if err != nil {
 		s.seals.Close()
 		_ = s.db.Close()
 		s.db = nil
@@ -1053,6 +1075,7 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 	s.forgetAbandonedBuilds()
 	s.releaseNames(s.recoveryHeld)
 	s.recoveryHeld = nil
+	s.recoveryFailed = false
 	if recoverBuildsHook != nil {
 		recoverBuildsHook()
 	}
@@ -1665,7 +1688,7 @@ func (s *PebbleStateMachine) readLastApplied() (uint64, error) {
 // checkpoints (resyncLessor). When the lessor cannot be rebuilt, it returns
 // an *engine.LessorResyncError carrying both errors, as the MVCC engine's
 // resyncLessor does, and records the failure, which refuses every later
-// Update until the store is reopened (resyncErr). When the registry cannot
+// Update until a reopen or a snapshot recovery (resyncErr). When the registry cannot
 // be rebuilt either, it returns a *LogsResyncError.
 func (s *PebbleStateMachine) resyncLogs(applyErr error, adm *pebbleStorage.Admission) error {
 	if err := s.resyncLessor(adm); err != nil {
@@ -1694,8 +1717,11 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 	if s.db == nil {
 		return &NotOpenError{}
 	}
+	if s.recoveryFailed {
+		return &recoveryIncompleteError{}
+	}
 	if s.resyncErr != nil {
-		return fmt.Errorf("pebble: update refused until the store is reopened: %w", s.resyncErr)
+		return fmt.Errorf("pebble: update refused until the store is reopened or recovered from a snapshot: %w", s.resyncErr)
 	}
 	// One admission spans the update, from staging through the commit and
 	// a failed commit's resync: a seal refuses the update before anything
@@ -1879,6 +1905,10 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 	if s.db == nil {
 		s.mu.RUnlock()
 		return nil, &NotOpenError{}
+	}
+	if s.recoveryFailed {
+		s.mu.RUnlock()
+		return nil, &recoveryIncompleteError{}
 	}
 	adm, err := s.seals.Admit()
 	if err != nil {
@@ -2276,6 +2306,9 @@ func (s *PebbleStateMachine) BytesLookup(key []byte) ([]byte, error) {
 	if s.db == nil {
 		return nil, &NotOpenError{}
 	}
+	if s.recoveryFailed {
+		return nil, &recoveryIncompleteError{}
+	}
 	adm, err := s.seals.Admit()
 	if err != nil {
 		return nil, err
@@ -2315,6 +2348,9 @@ func (s *PebbleStateMachine) PrepareSnapshot() (interface{}, error) {
 
 	if s.db == nil {
 		return nil, &NotOpenError{}
+	}
+	if s.recoveryFailed {
+		return nil, &recoveryIncompleteError{}
 	}
 	return newSealedSnapshot(s.db, s.seals)
 }
@@ -2444,12 +2480,15 @@ func (s *PebbleStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader,
 	// (recoveryHeld) until a later recovery restores the indexes; one that
 	// succeeds releases them all.
 	held = append(held, s.dropAbandonedBuilds()...)
-	recovered := false
+	// The store's own reads and Updates are refused with the direct calls
+	// (recoveryFailed): they would answer from, or build on, storage that
+	// holds neither the old state nor the snapshot's.
+	s.recoveryFailed = true
 	defer func() {
-		if recovered {
-			s.releaseRecoveryRanges(held)
-		} else {
+		if s.recoveryFailed {
 			s.recoveryHeld = held
+		} else {
+			s.releaseRecoveryRanges(held)
 		}
 	}()
 	if recoverClearedHook != nil {
@@ -2520,7 +2559,10 @@ func (s *PebbleStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader,
 		return &SnapshotError{Op: "recover", Err: err}
 	}
 
-	recovered = true
+	// The lessor and the index set are the ones the snapshot defines, so an
+	// earlier Update's failed rollback (resyncLogs) no longer stands.
+	s.resyncErr = nil
+	s.recoveryFailed = false
 	return nil
 }
 
@@ -2610,6 +2652,9 @@ func (s *PebbleStateMachine) GetHash() (uint64, error) {
 
 	if s.db == nil {
 		return 0, &NotOpenError{}
+	}
+	if s.recoveryFailed {
+		return 0, &recoveryIncompleteError{}
 	}
 	release, err := admit(s.seals)
 	if err != nil {
@@ -4011,11 +4056,14 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// storage failure, so the Update fails and abandons the batch rather than
 	// committing an incomplete index with its record (backfillEntries,
 	// strict).
-	// A create in an Update that runs a revised rebuild later
-	// (bindRevisedRebuilds), of its own name or another's, stages its clear
-	// and entries in the batch too, so the rebuild's failed commit leaves
-	// none of them (go-qrdb#2677); it reads what it reads unbound.
-	early := !ordered && !rebound && batch != nil && len(s.revisedRebuilds) > 0
+	// A create in an Update that also runs a revised rebuild
+	// (bindRevisedRebuilds) of its own name, or of one whose key range
+	// overlaps its own, stages its clear and entries in the batch too, so
+	// the two keep their order there and the rebuild's failed commit leaves
+	// none of them (go-qrdb#2677); it reads what it reads unbound. A create
+	// apart from every revised rebuild builds as in any other Update, in
+	// bounded chunks a failed commit abandons (abandonBuild).
+	early := !ordered && !rebound && batch != nil && s.revisedRebuildOverlaps(name)
 
 	// So does a create that replaces an index, or whose key range overlaps
 	// a drop or a staged clear earlier in the same update (the drop of "a"
@@ -4539,6 +4587,19 @@ func (s *PebbleStateMachine) bindRevisedRebuilds(batch *pebble.Batch, entries []
 	}
 }
 
+// revisedRebuildOverlaps reports whether the running Update creates, by the
+// revised form (revisedRebuilds), an index whose key range intersects that of
+// index name: name itself, or one whose name prefixes the other's, as "a"
+// and "a:b".
+func (s *PebbleStateMachine) revisedRebuildOverlaps(name string) bool {
+	for rebuilt := range s.revisedRebuilds {
+		if replaceRangesOverlap(rebuilt, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // pebbleIndexCreatePayload returns the index-create payload cmd applies,
 // top-level or as the inner command of an OpGuarded entry, and false when
 // cmd applies no index create. These are the only forms dispatch applies a
@@ -4733,6 +4794,36 @@ func (s *PebbleStateMachine) restoreIndexes() error {
 		} else {
 			delete(s.indexUniqueStrict, d.name)
 		}
+	}
+	s.applyingIndexes = nil
+	return nil
+}
+
+// rebindIndexes replaces each index this instance kept from before a Close by
+// one of the same definition over the database Open opened, and closes the
+// one it replaces: that one still reads the closed database, and a direct
+// call on a handle of it would reach that database once its name is released.
+// Open runs it before restoreIndexes, which replaces the indexes the catalog
+// records and keeps the others as bound here. An index with no recorded
+// configuration cannot be bound again; it is closed and forgotten until it is
+// created again. The CALLER MUST HOLD s.mu for writing.
+func (s *PebbleStateMachine) rebindIndexes() error {
+	for name, old := range s.indexes {
+		if _, ok := old.(*pebbleindex.Index); !ok {
+			continue
+		}
+		cfg, defined := s.indexConfigs[name]
+		if !defined {
+			_ = old.Close()
+			s.forgetIndex(name)
+			continue
+		}
+		idx, err := pebbleindex.NewWithConfig(s.db, name, cfg, pebbleindex.WithGate(indexGate{w: s.seals, s: s, name: name}))
+		if err != nil {
+			return err
+		}
+		_ = old.Close()
+		s.indexes[name] = idx
 	}
 	s.applyingIndexes = nil
 	return nil
