@@ -18,10 +18,10 @@ import (
 )
 
 // MoveReconciler advances every tenant move's journal one node step at a
-// time (decisions Q1 B and Q6 A, docs/decisions/volume-pool-tenant-moves.md)
-// in two passes: ReconcileOnce, on the system shard's leader, grants steps
-// and cuts over; RunLocalSteps, on every node, runs the step granted to that
-// node through the MoveStepRunner and settles it.
+// time (docs/decisions/volume-pool-tenant-moves.md) in two passes:
+// ReconcileOnce, on the system shard's leader, grants steps and cuts over;
+// RunLocalSteps, on every node, runs the step granted to that node through
+// the MoveStepRunner and settles it.
 type MoveReconciler struct {
 	cat         *Catalog
 	runner      MoveStepRunner
@@ -140,8 +140,8 @@ func NewMoveReconciler(cat *Catalog, runner MoveStepRunner, opts ...MoveReconcil
 //
 // A catalog error for one tenant is collected and the pass goes on; the
 // joined errors are returned. A cancelled ctx stops the pass with
-// ctx.Err(). It runs on the system shard's leader only (decision Q6 A); a
-// new leader resumes from the journal, since every grant is in it.
+// ctx.Err(). It runs on the system shard's leader only; a new leader
+// resumes from the journal, since every grant is in it.
 func (r *MoveReconciler) ReconcileOnce(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err

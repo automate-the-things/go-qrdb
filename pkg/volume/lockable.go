@@ -27,10 +27,9 @@ const volumeKeyInfoPrefix = "qrdb/volume/v1"
 const volumeKeyLen = 32
 
 // Lockable is implemented by a Volume whose provider can lock and unlock the
-// underlying device in step with the node's system barrier (decision D6,
-// ruled 2026-10-04: docs/volume-pools/architecture.md#decisions-ruled-2026-10-04).
-// The "dir" provider does not implement it; a sealed node has nothing to
-// unlock for a plain directory.
+// underlying device in step with the node's system barrier
+// (docs/volume-pools/architecture.md). The "dir" provider does not implement
+// it; a sealed node has nothing to unlock for a plain directory.
 //
 // A Lockable's Unlock/Lock are called by the composing layer (pkg/seal's
 // VolumeLifecycle), never by the Provider itself, and never concurrently
@@ -50,8 +49,8 @@ type Lockable interface {
 
 // LockableProvider is an optional Provider interface: a provider states
 // whether the volumes it opens implement Lockable, without opening one.
-// Catalog.AdmitMove reads it for decision Q9 (a Lockable-to-non-Lockable
-// move is refused). A provider that does not
+// Catalog.AdmitMove reads it to refuse a Lockable-to-non-Lockable move
+// the operator did not allow. A provider that does not
 // implement it fails closed: it counts as Lockable when it is the move's
 // source and as not Lockable when it is the destination.
 type LockableProvider interface {
@@ -79,10 +78,10 @@ func (k *VolumeKey) Wipe() {
 //
 // The info string binds nodeID and pool so that no two (node, pool) pairs
 // ever derive the same key, and so a node never derives another node's key
-// for the same pool. Under decision D1's one-volume-per-pool-per-node
-// granularity, (node, pool) already identifies the volume; a future
-// per-tenant extension of this hook would add a third, tenant-id component
-// to the info string rather than changing this function's contract.
+// for the same pool. Under the one-volume-per-pool-per-node granularity,
+// (node, pool) already identifies the volume; a future per-tenant
+// extension of this hook would add a third, tenant-id component to the
+// info string rather than changing this function's contract.
 //
 // masterKey must be the system barrier's unwrapped root key (StorageBarrier
 // .GetMasterKey()); it is never retained by this function. Nothing this

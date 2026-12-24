@@ -275,7 +275,7 @@ func (c *Catalog) DeletePool(ctx context.Context, name string) error {
 		// Invariant 9: a pool is never deleted while ANY record names it,
 		// including one ListAssignments' best-effort scan could not even
 		// parse enough to compare against name (a truly corrupt record,
-		// not merely a D9 interim-shaped one -- ListAssignments already
+		// not merely an interim-shaped one -- ListAssignments already
 		// includes those, since their Pool field decodes fine). Rather
 		// than silently treat "could not tell" as "does not name this
 		// pool" (what the best-effort scan above does, correctly, for
@@ -286,9 +286,9 @@ func (c *Catalog) DeletePool(ctx context.Context, name string) error {
 		} else if unparseable {
 			return &PoolUnparseableAssignmentError{Pool: name}
 		}
-		// Invariant 10 and decision Q10: a pool a move journal names, as
-		// source or destination, is in use; a journal that does not
-		// decode fails closed.
+		// Invariant 10: a pool a move journal names, as source or
+		// destination, is in use; a journal that does not decode fails
+		// closed.
 		if movers, err := c.tenantsMovingWith(ctx, name); err != nil {
 			return err
 		} else if len(movers) > 0 {
@@ -427,7 +427,7 @@ func (c *Catalog) tenantCount(ctx context.Context, pool string) (int, error) {
 
 // hasUnparseableAssignment reports whether ANY assignment record in the
 // catalog fails to decode at all. DeletePool's invariant-9 safety check:
-// a D9 interim-shaped record ({pool, slot}) decodes fine (its Pool field
+// an interim-shaped record ({pool, slot}) decodes fine (its Pool field
 // matches the current Assignment shape, so tenantCount/ListAssignments
 // already count it correctly) -- this catches the different, rarer case
 // of a genuinely malformed record, which those best-effort scans skip
@@ -510,11 +510,11 @@ func nodeHealthCounts(reports []NodeReport, pool string, now time.Time, ttl time
 // reports: the BUSIEST StateReady, non-stale node's measured usage
 // (Usage.SizeBytes - Usage.FreeBytes) for pool. "Busiest," not summed or
 // averaged, for the same reason effectiveCapacity takes the SMALLEST
-// node's size rather than a total: under decision D1 (one volume per
-// pool per node), each node's bytes are its own local volume, not a
-// shared filesystem, so there is no single cluster-wide "total used" to
-// sum to -- but the busiest node is the one closest to the capacity
-// ceiling effectiveCapacity derives from the SMALLEST node, which is the
+// node's size rather than a total: with one volume per pool per node,
+// each node's bytes are its own local volume, not a shared filesystem, so
+// there is no single cluster-wide "total used" to sum to -- but the
+// busiest node is the one closest to the capacity ceiling
+// effectiveCapacity derives from the SMALLEST node, which is the
 // operationally relevant number. This is a reporting approximation, not
 // the storage-quota reconciler's own directory walk (quota.NewReconciler,
 // not wired to this catalog): it is only as fresh as the last health
@@ -650,7 +650,7 @@ func decodeAssignmentPageToken(token string) (string, error) {
 }
 
 // ---------------------------------------------------------------------------
-// Moves (Phase 2, decision D5)
+// Moves
 // ---------------------------------------------------------------------------
 
 // readMove returns tenantID's move journal and its raw bytes, or (nil, nil,
@@ -686,8 +686,8 @@ func (c *Catalog) providerOpensLockable(name string, fallback bool) bool {
 	return fallback
 }
 
-// poolsDropEncryption is decision Q9's rule: a move from source to dest
-// drops encryption when source's provider opens Lockable volumes and
+// poolsDropEncryption reports whether a move from source to dest drops
+// encryption: it does when source's provider opens Lockable volumes and
 // dest's does not. An unknown source provider counts as Lockable and an
 // unknown destination provider as not, so neither lets a downgrade through
 // unnoticed.
@@ -697,10 +697,10 @@ func (c *Catalog) poolsDropEncryption(source, dest *Pool) bool {
 }
 
 // moveDropsEncryption reads, without writing anything, whether moving
-// tenantID to toPool drops its at-rest encryption (AdmitMove's Q9 rule,
-// ruling 1234), and the tenant's current pool. AdmitMove re-applies the
-// rule in its own transaction, so a pool change between this read and the
-// admit refuses the move rather than dropping encryption unaudited.
+// tenantID to toPool drops its at-rest encryption (AdmitMove's rule), and
+// the tenant's current pool. AdmitMove re-applies the rule in its own
+// transaction, so a pool change between this read and the admit refuses
+// the move rather than dropping encryption unaudited.
 func (c *Catalog) moveDropsEncryption(ctx context.Context, tenantID, toPool string) (fromPool string, drops bool, err error) {
 	raw, err := c.kv.Get(ctx, AssignmentKey(tenantID))
 	if err != nil {
@@ -732,13 +732,13 @@ func (c *Catalog) moveDropsEncryption(ctx context.Context, tenantID, toPool stri
 // and the assignment stay as they are: the tenant counts on both pools
 // while it moves.
 //
-// Before the transaction it refuses, with *MoveConflictError, a second move
-// (Q10), a move to the current pool, and a destination that is not Mapped
-// and StateReady in a fresh report from every replica node (Q3). It refuses
-// a Lockable-to-non-Lockable move with *MoveToUnencryptedPoolError unless
-// req.AllowEncryptionDrop (decision Q9, ruling 1234: MoveTenant sets it only
-// after auditing the drop), checked before Q3; an admitted drop is
-// journalled as Move.EncryptionDropped. req.AllowEncryptionDrop requires
+// Before the transaction it refuses, with *MoveConflictError, a second move,
+// a move to the current pool, and a destination that is not Mapped and
+// StateReady in a fresh report from every replica node. It refuses a
+// Lockable-to-non-Lockable move with *MoveToUnencryptedPoolError unless
+// req.AllowEncryptionDrop (MoveTenant sets it only after auditing the drop),
+// checked before the node reports; an admitted drop is journalled as
+// Move.EncryptionDropped. req.AllowEncryptionDrop requires
 // req.AuditedFromPool (*InvalidMoveRequestError without it), and a tenant
 // whose pool is no longer req.AuditedFromPool is refused with
 // *MoveConflictError, so a drop is admitted only from the audited source. The
@@ -811,15 +811,15 @@ func (c *Catalog) AdmitMove(ctx context.Context, req MoveAdmitRequest) (*Move, e
 			return nil, err
 		}
 
-		// Q9 (ruling 1234): a downgrade is admitted only when MoveTenant
-		// audited it under the operator's allow_unencrypted_destination
-		// flag; the journal records it.
+		// A downgrade is admitted only when MoveTenant audited it under
+		// the operator's allow_unencrypted_destination flag; the journal
+		// records it.
 		dropsEncryption := c.poolsDropEncryption(source, dest)
 		if dropsEncryption && !req.AllowEncryptionDrop {
 			return nil, &MoveToUnencryptedPoolError{TenantID: req.TenantID, FromPool: assignment.Pool, ToPool: req.ToPool}
 		}
 
-		// Q3: every replica node reports the destination ready, freshly.
+		// Every replica node must report the destination ready, freshly.
 		reports, err := c.scanNodeReports(ctx)
 		if err != nil {
 			return nil, err
@@ -930,16 +930,16 @@ func ValidateAssignmentPath(tenantID, path string) error {
 
 // effectiveCapacity returns pool's capacity for Reserve's enforcement
 // check: pool.CapacityBytes directly when the operator set one, or
-// decision D4's derivation when not (CreatePool/UpdatePool never store a
+// a derived one when not (CreatePool/UpdatePool never store a
 // genuinely-unlimited pool -- 0 always means "derive," never "no limit").
-// D4: the smallest StateReady node's reported Usage.SizeBytes for this
-// pool, within the lease TTL -- the same staleness rule
-// nodeHealthCounts/nodeReportRows use, so a dead node's last report
-// cannot inflate (or shrink) the derived number forever. Returns 0 (no
-// cap enforced yet) only when there is nothing to derive from: no node
-// has reported this pool as StateReady at all, the transient bootstrap
-// window right after CreatePool, before any node's Reporter has run a
-// cycle.
+// The derived capacity is the smallest StateReady node's reported
+// Usage.SizeBytes for this pool, within the lease TTL -- the same
+// staleness rule nodeHealthCounts/nodeReportRows use, so a dead node's
+// last report cannot inflate (or shrink) the derived number forever.
+// Returns 0 (no cap enforced yet) only when there is nothing to derive
+// from: no node has reported this pool as StateReady at all, the
+// transient bootstrap window right after CreatePool, before any node's
+// Reporter has run a cycle.
 func (c *Catalog) effectiveCapacity(ctx context.Context, pool *Pool) (int64, error) {
 	if pool.CapacityBytes > 0 {
 		return pool.CapacityBytes, nil
@@ -1081,12 +1081,12 @@ func (c *Catalog) checkCapacity(ctx context.Context, pool *Pool, poolName string
 	if overcommit == 0 {
 		overcommit = DefaultOvercommit
 	}
-	// Decision D4: a pool created with no explicit capacity derives
-	// one from the smallest healthy node's reported size, rather than
-	// being unconstrained forever. effectiveCapacity returns 0 (no
-	// cap enforced) only when there is nothing yet to derive from --
-	// an explicit capacity of 0 is refused by CreatePool/UpdatePool,
-	// so a stored CapacityBytes of 0 always means "derive," never
+	// A pool created with no explicit capacity derives one from the
+	// smallest healthy node's reported size, rather than being
+	// unconstrained forever. effectiveCapacity returns 0 (no cap
+	// enforced) only when there is nothing yet to derive from -- an
+	// explicit capacity of 0 is refused by CreatePool/UpdatePool, so
+	// a stored CapacityBytes of 0 always means "derive," never
 	// "unlimited by the operator's own choice."
 	capacity, err := c.effectiveCapacity(ctx, pool)
 	if err != nil {
@@ -1107,9 +1107,9 @@ func (c *Catalog) checkCapacity(ctx context.Context, pool *Pool, poolName string
 // A decoded record whose Path fails ValidateAssignmentPath is refused
 // with *InvalidAssignmentPathError rather than returned: this is where a
 // pre-catalog record (the interim fix's {pool, slot} shape, which has no
-// Path field at all and so decodes with Path == "") is refused per
-// decision D9, and the fail-closed defense invariant 2 asks for on every
-// use, not only on write.
+// Path field at all and so decodes with Path == "") is refused, and it
+// is the fail-closed defense invariant 2 asks for on every use, not only
+// on write.
 func (c *Catalog) Resolve(ctx context.Context, tenantID string) (*Assignment, error) {
 	raw, err := c.kv.Get(ctx, AssignmentKey(tenantID))
 	if err != nil {
@@ -1146,11 +1146,11 @@ func (c *Catalog) ListAll(ctx context.Context) ([]Assignment, error) {
 }
 
 // FenceForDelete marks tenantID's assignment Retiring in one replicated
-// transaction that also proves no move journal exists (decision Q10). A
-// journal refuses the fence with *MoveConflictError; AdmitMove refuses a
-// retiring assignment and compares the assignment's raw value, so of a
-// racing fence and admit exactly one wins. An unassigned or already
-// retiring tenant is a no-op, so a resumed teardown stays idempotent.
+// transaction that also proves no move journal exists. A journal refuses
+// the fence with *MoveConflictError; AdmitMove refuses a retiring
+// assignment and compares the assignment's raw value, so of a racing
+// fence and admit exactly one wins. An unassigned or already retiring
+// tenant is a no-op, so a resumed teardown stays idempotent.
 func (c *Catalog) FenceForDelete(ctx context.Context, tenantID string) error {
 	if tenantID == "" {
 		return &InvalidMoveRequestError{Reason: "empty tenant id"}
@@ -1211,8 +1211,8 @@ func (c *Catalog) Release(ctx context.Context, tenantID string) error {
 		if assignRaw == nil {
 			return nil // invariant: releasing an unassigned tenant is a no-op
 		}
-		// Decision Q10: tenant delete is refused while a move runs; a
-		// journal that does not decode fails closed.
+		// Tenant delete is refused while a move runs; a journal that
+		// does not decode fails closed.
 		if m, _, err := c.readMove(ctx, tenantID); err != nil {
 			return err
 		} else if m != nil {
@@ -1223,11 +1223,11 @@ func (c *Catalog) Release(ctx context.Context, tenantID string) error {
 			return &CorruptRecordError{Key: AssignmentKey(tenantID), Err: err}
 		}
 
-		// A D9 interim-shaped record ({pool, slot}, no Path field) never
+		// An interim-shaped record ({pool, slot}, no Path field) never
 		// reserved bytes against this catalog's pool capacity tracking --
 		// it predates the catalog entirely -- so there is no pool to
-		// credit back. Delete the record outright per D9(a): "refuse them
-		// like path records... the tenant is deleted and re-created."
+		// credit back. Delete the record outright: a tenant with such a
+		// record is deleted and re-created, not migrated.
 		// DestroyTenant/reconcile depend on this: without it, an operator
 		// could never finish deleting a tenant stuck with one of these,
 		// since Resolve (and therefore RequireInsideLocalPool) always
@@ -1298,8 +1298,8 @@ func (c *Catalog) AdjustReservation(ctx context.Context, tenantID string, newByt
 		if err := ValidateAssignmentPath(tenantID, assignment.Path); err != nil {
 			return nil, err
 		}
-		// Decision Q10: a quota change is refused while a move runs; a
-		// journal that does not decode fails closed.
+		// A quota change is refused while a move runs; a journal that
+		// does not decode fails closed.
 		if m, _, err := c.readMove(ctx, tenantID); err != nil {
 			return nil, err
 		} else if m != nil {

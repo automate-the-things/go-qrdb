@@ -20,10 +20,10 @@ import (
 )
 
 // updateMove applies one transition to the move journal of tenantID as a
-// compare-and-swap on the journal's raw value (decision Q5). apply edits a
-// copy of the journal; its error is returned as is and nothing is written.
-// It retries up to maxCASRetries times when the journal changed under it,
-// then returns *MoveJournalConflictError.
+// compare-and-swap on the journal's raw value. apply edits a copy of the
+// journal; its error is returned as is and nothing is written. It retries
+// up to maxCASRetries times when the journal changed under it, then
+// returns *MoveJournalConflictError.
 func (c *Catalog) updateMove(ctx context.Context, tenantID string, apply func(*Move) error) (*Move, error) {
 	return c.casMove(ctx, tenantID, func(m *Move) (*moveRelease, error) {
 		return nil, apply(m)
@@ -122,10 +122,10 @@ func (c *Catalog) moveWrite(ctx context.Context, raw []byte, next *Move, release
 
 // GrantMoveStep grants the next node its step of a tenant move ("The move,
 // phase by phase" step 2): the first pending node becomes StepNode and the
-// move is copying. At most one node holds the step (decision Q1 B). A step
-// already granted is returned unchanged with no write, so a reconciler that
-// took over after a crash re-runs it. A move in another state than admitted
-// or copying, or with no pending node, is refused with *MoveConflictError.
+// move is copying. At most one node holds the step. A step already granted
+// is returned unchanged with no write, so a reconciler that took over after
+// a crash re-runs it. A move in another state than admitted or copying, or
+// with no pending node, is refused with *MoveConflictError.
 func (c *Catalog) GrantMoveStep(ctx context.Context, tenantID string) (*Move, error) {
 	if tenantID == "" {
 		return nil, &InvalidMoveRequestError{Reason: "empty tenant id"}
@@ -265,9 +265,9 @@ func (c *Catalog) CompleteMoveStep(ctx context.Context, tenantID, nodeID string)
 // CompleteMoveStep does, but keeps the step granted to nodeID with
 // StepSettling set: the node reopens its stores from the destination and
 // catches up, then calls ReleaseMoveStep. Until then no other node is
-// granted a step, so at most one replica is ever offline (decision Q1 B),
-// and a settle that fails is retried by the node's next pass. Recording a
-// step already settling for nodeID is a no-op.
+// granted a step, so at most one replica is ever offline, and a settle
+// that fails is retried by the node's next pass. Recording a step already
+// settling for nodeID is a no-op.
 func (c *Catalog) RecordMoveStep(ctx context.Context, tenantID, nodeID string) (*Move, error) {
 	if nodeID == "" {
 		return nil, &InvalidMoveRequestError{Reason: "empty node id"}
@@ -360,13 +360,13 @@ func releaseSettledStep(m *Move, nodeID string) (*moveRelease, error) {
 }
 
 // FailMoveStep records a failed attempt of nodeID's step of a tenant move
-// ("The move, phase by phase" step 3, decision Q6 A's bounded retry): the
-// attempt is counted and reason kept in Error. Once maxAttempts attempts
-// failed (DefaultMoveStepAttempts when maxAttempts <= 0) the move is
-// aborting and the step released; the node stays pending. A node that does
-// not hold the step, or a move no longer copying (cancelled), is refused
-// with *MoveConflictError. A step that cannot run because its node is
-// sealed or its destination pool unavailable is not a failure: it goes to
+// ("The move, phase by phase" step 3, a bounded retry): the attempt is
+// counted and reason kept in Error. Once maxAttempts attempts failed
+// (DefaultMoveStepAttempts when maxAttempts <= 0) the move is aborting and
+// the step released; the node stays pending. A node that does not hold the
+// step, or a move no longer copying (cancelled), is refused with
+// *MoveConflictError. A step that cannot run because its node is sealed or
+// its destination pool unavailable is not a failure: it goes to
 // WaitMoveStep, which counts no attempt.
 func (c *Catalog) FailMoveStep(ctx context.Context, tenantID, nodeID, reason string, maxAttempts int) (*Move, error) {
 	if nodeID == "" {
@@ -410,11 +410,11 @@ func abortIfCancelled(m *Move) bool {
 
 // WaitMoveStep records that nodeID holds the copy step but cannot run it
 // yet: the node is sealed, or its destination volume is locked or not
-// open (decision "The move, phase by phase", Q3). Unlike FailMoveStep it
-// counts no attempt and never aborts the move: the step stays granted to
-// the node, the node stays in NodesPending, and the journal's Error
-// carries reason until the step runs after the unseal. A recorded cancel
-// still aborts the move, exactly as FailMoveStep does.
+// open. Unlike FailMoveStep it counts no attempt and never aborts the
+// move: the step stays granted to the node, the node stays in
+// NodesPending, and the journal's Error carries reason until the step
+// runs after the unseal. A recorded cancel still aborts the move,
+// exactly as FailMoveStep does.
 //
 // A node stays sealed for many reconciler ticks, so WaitMoveStep writes
 // nothing when the journal already records reason and no cancel: it reads
@@ -736,10 +736,9 @@ func (c *Catalog) failPhaseStep(ctx context.Context, tenantID, nodeID, state, re
 }
 
 // GrantRetireStep grants the next node its retire step of a tenant move cut
-// over (decision Q7 A): the first node of NodesCopied not in NodesRetired.
-// A move not cut over, whose tenant record is not yet moved
-// (TenantRecorded), or with every node retired is refused with
-// *MoveConflictError.
+// over: the first node of NodesCopied not in NodesRetired. A move not cut
+// over, whose tenant record is not yet moved (TenantRecorded), or with
+// every node retired is refused with *MoveConflictError.
 func (c *Catalog) GrantRetireStep(ctx context.Context, tenantID string) (*Move, error) {
 	return c.grantPhaseStep(ctx, tenantID, MoveStateCutover, func(m *Move) (string, error) {
 		if !m.TenantRecorded {
@@ -788,14 +787,14 @@ func (c *Catalog) FailRetireStep(ctx context.Context, tenantID, nodeID, reason s
 	return c.failPhaseStep(ctx, tenantID, nodeID, MoveStateCutover, reason)
 }
 
-// CancelMove is the operator's cancel of a tenant move (decision Q8 A): a
-// move admitted, copying or copied goes to aborting, its step released and
-// Error "cancelled by operator"; a step a node already holds is then
-// refused at CompleteMoveStep and FailMoveStep. A move already aborting is
-// returned unchanged. A move cut over is past its commit point and refused
-// with *MoveConflictError; no journal returns *MoveNotFoundError and an
-// empty tenant *InvalidMoveRequestError. A cancel that changed the journal
-// is reported to the SetMoveTransitionRecorder recorder as
+// CancelMove is the operator's cancel of a tenant move: a move admitted,
+// copying or copied goes to aborting, its step released and Error
+// "cancelled by operator"; a step a node already holds is then refused at
+// CompleteMoveStep and FailMoveStep. A move already aborting is returned
+// unchanged. A move cut over is past its commit point and refused with
+// *MoveConflictError; no journal returns *MoveNotFoundError and an empty
+// tenant *InvalidMoveRequestError. A cancel that changed the journal is
+// reported to the SetMoveTransitionRecorder recorder as
 // MoveTransitionCancel and a refused one as MoveTransitionCancelRefused,
 // both with ctx, so the record names the operator; a repeat that changes
 // nothing records nothing.
@@ -876,9 +875,8 @@ func (c *Catalog) recordCancel(ctx context.Context, transition, tenantID string)
 
 // GrantAbortStep grants the next node its abort step of a move rolled back
 // before cut over ("Failure and rollback"): nodes of NodesCopied first, one
-// at a time (decision Q1 B), then nodes of NodesPending (a partial
-// destination copy). A move not aborting is refused with
-// *MoveConflictError.
+// at a time, then nodes of NodesPending (a partial destination copy). A
+// move not aborting is refused with *MoveConflictError.
 func (c *Catalog) GrantAbortStep(ctx context.Context, tenantID string) (*Move, error) {
 	return c.grantPhaseStep(ctx, tenantID, MoveStateAborting, func(m *Move) (string, error) {
 		if len(m.NodesCopied) > 0 {

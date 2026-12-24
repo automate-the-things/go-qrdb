@@ -21,8 +21,7 @@ type Pool struct {
 	// Description is free operator text.
 	Description string `json:"description,omitempty"`
 	// CapacityBytes is the pool's allocatable capacity. Zero means it is
-	// derived from health reports (decision D4) rather than set by the
-	// operator.
+	// derived from health reports rather than set by the operator.
 	CapacityBytes int64 `json:"capacityBytes"`
 	// Overcommit is the factor reservations may reach: capacity *
 	// overcommit. Must be >= 1.0; defaults to 1.0.
@@ -48,7 +47,7 @@ type Assignment struct {
 	ReservedBytes int64  `json:"reservedBytes"`
 	// Retiring reports that tenant delete fenced this assignment
 	// (Catalog.FenceForDelete): AdmitMove refuses it, so no move can be
-	// admitted over a tenant being torn down (decision Q10).
+	// admitted over a tenant being torn down.
 	Retiring bool `json:"retiring,omitempty"`
 }
 
@@ -99,12 +98,12 @@ type PoolView struct {
 	Pool
 	// UsedBytes approximates physical usage from node health reports:
 	// the busiest StateReady node's measured usage for this pool (see
-	// usedBytesAcrossNodes), not a cluster-wide sum -- decision D1's one-
-	// volume-per-pool-per-node model means there is no shared filesystem
-	// to sum across. It is only as fresh as the last health report, and
-	// is NOT the storage-quota reconciler's own directory walk
-	// (quota.NewReconciler), which measures a specific tenant's usage,
-	// not a pool's.
+	// usedBytesAcrossNodes), not a cluster-wide sum -- the
+	// one-volume-per-pool-per-node model means there is no shared
+	// filesystem to sum across. It is only as fresh as the last health
+	// report, and is NOT the storage-quota reconciler's own directory
+	// walk (quota.NewReconciler), which measures a specific tenant's
+	// usage, not a pool's.
 	UsedBytes   int64            `json:"usedBytes"`
 	TenantCount int              `json:"tenantCount"`
 	NodeCounts  NodeHealthCounts `json:"nodes"`
@@ -147,7 +146,7 @@ type CreatePoolRequest struct {
 	// Provider defaults to "dir" when empty.
 	Provider    string `json:"provider,omitempty"`
 	Description string `json:"description,omitempty"`
-	// CapacityBytes of 0 means derived from health reports (decision D4).
+	// CapacityBytes of 0 means derived from health reports.
 	CapacityBytes int64 `json:"capacityBytes,omitempty"`
 	// Overcommit defaults to 1.0 when <= 0. Must be >= 1.0 otherwise.
 	Overcommit float64 `json:"overcommit,omitempty"`
@@ -158,7 +157,7 @@ type CreatePoolRequest struct {
 type UpdatePoolRequest struct {
 	Description *string `json:"description,omitempty"`
 	// CapacityBytes of a non-nil, zero value returns the pool to the
-	// derived capacity (decision D4).
+	// derived capacity.
 	CapacityBytes *int64   `json:"capacityBytes,omitempty"`
 	Overcommit    *float64 `json:"overcommit,omitempty"`
 }
@@ -172,9 +171,9 @@ type AssignmentPage struct {
 	NextPageToken string       `json:"next_page_token,omitempty"`
 }
 
-// Move is the move-journal record persisted at MoveKey(TenantID) (decision
-// Q5, docs/decisions/volume-pool-tenant-moves.md). Catalog.AdmitMove writes
-// it in state MoveStateAdmitted (MoveTenant is its one caller), the move
+// Move is the move-journal record persisted at MoveKey(TenantID)
+// (docs/decisions/volume-pool-tenant-moves.md). Catalog.AdmitMove writes it
+// in state MoveStateAdmitted (MoveTenant is its one caller), the move
 // reconciler advances it step by step, and GetMove reads it.
 type Move struct {
 	TenantID     string   `json:"tenantId"`
@@ -184,7 +183,7 @@ type Move struct {
 	NodesCopied  []string `json:"nodesCopied,omitempty"`
 	NodesPending []string `json:"nodesPending,omitempty"`
 	// StepNode is the node granted the current step: at most one replica
-	// is offline for a move at a time (decision Q1 B).
+	// is offline for a move at a time.
 	StepNode string `json:"stepNode,omitempty"`
 	// StepAttempts counts the failed attempts of StepNode's step. A copy
 	// step that waits on a sealed node or an unavailable destination pool
@@ -211,7 +210,7 @@ type Move struct {
 	// releases it; cut over keeps it as the tenant's reservation.
 	ReservedBytes int64 `json:"reservedBytes"`
 	// NodesRetired is every node of NodesCopied that removed its source
-	// copy after cut over (decision Q7 A). NodesCopied keeps its meaning.
+	// copy after cut over. NodesCopied keeps its meaning.
 	NodesRetired []string `json:"nodesRetired,omitempty"`
 	// SourceReservedBytes is the source assignment's ReservedBytes,
 	// recorded at cut over and released from FromPool once every node
@@ -222,7 +221,7 @@ type Move struct {
 	TenantRecorded bool `json:"tenantRecorded,omitempty"`
 	// EncryptionDropped reports a move from a Lockable pool to a
 	// non-Lockable one, admitted only with the operator's audited
-	// allow_unencrypted_destination flag (decision Q9, ruling 1234).
+	// allow_unencrypted_destination flag.
 	EncryptionDropped bool `json:"encryptionDropped,omitempty"`
 	// AdmittedAt is when AdmitMove wrote the journal.
 	AdmittedAt time.Time `json:"admittedAt"`
@@ -242,13 +241,13 @@ const MoveStateCopied = "copied"
 
 // MoveStateCutover is a move past its commit point (Catalog.CutOverMove):
 // the assignment names ToPool and the move only goes forward, retiring
-// each node's source copy (decision Q7 A).
+// each node's source copy.
 const MoveStateCutover = "cutover"
 
 // MoveStateAborting is a move rolled back before cut over, because a node
-// step failed its attempts or the operator cancelled it (decision Q8 A):
-// abort steps remove the destination copies one node at a time, then the
-// destination reservation is released and the journal deleted.
+// step failed its attempts or the operator cancelled it: abort steps
+// remove the destination copies one node at a time, then the destination
+// reservation is released and the journal deleted.
 const MoveStateAborting = "aborting"
 
 // The phases of a MoveStep.
@@ -263,7 +262,7 @@ const (
 )
 
 // DefaultMoveStepAttempts bounds the attempts of one node's step before the
-// move aborts (decision Q6 A's bounded retry).
+// move aborts.
 const DefaultMoveStepAttempts = 3
 
 // MoveAdmitRequest is the input to Catalog.AdmitMove.
@@ -273,12 +272,12 @@ type MoveAdmitRequest struct {
 	// ToPool is the destination pool.
 	ToPool string
 	// ReplicaNodes is every node holding a replica of the tenant, supplied
-	// by the caller; each must report ToPool ready (decision Q3).
+	// by the caller; each must report ToPool ready.
 	ReplicaNodes []string
-	// AllowEncryptionDrop admits a Lockable-to-non-Lockable move (decision
-	// Q9, ruling 1234). Only Catalog.MoveTenant sets it, after the drop was
-	// audited; without it AdmitMove refuses the downgrade with
-	// *MoveToUnencryptedPoolError. It requires AuditedFromPool.
+	// AllowEncryptionDrop admits a Lockable-to-non-Lockable move. Only
+	// Catalog.MoveTenant sets it, after the drop was audited; without it
+	// AdmitMove refuses the downgrade with *MoveToUnencryptedPoolError. It
+	// requires AuditedFromPool.
 	AllowEncryptionDrop bool
 	// AuditedFromPool is the source pool the start audit read; required
 	// with AllowEncryptionDrop. AdmitMove refuses with *MoveConflictError
@@ -294,15 +293,15 @@ type MoveTenantRequest struct {
 	// ToPool is the destination pool.
 	ToPool string
 	// AllowUnencryptedDestination is the operator's explicit
-	// allow_unencrypted_destination flag (decision Q9, ruling 1234): it
-	// permits a move from a Lockable pool to a non-Lockable one, which
-	// drops the tenant's at-rest encryption. The drop is audited fail-closed
-	// through the wired MoveStartAuditor; without one it is refused.
+	// allow_unencrypted_destination flag: it permits a move from a Lockable
+	// pool to a non-Lockable one, which drops the tenant's at-rest
+	// encryption. The drop is audited fail-closed through the wired
+	// MoveStartAuditor; without one it is refused.
 	AllowUnencryptedDestination bool
 }
 
 // MoveStartFacts is what Catalog.MoveTenant read before admitting a move
-// and hands its MoveStartAuditor (decision Q9, ruling 1234).
+// and hands its MoveStartAuditor.
 type MoveStartFacts struct {
 	// FromPool is the tenant's pool when the start was read; empty when
 	// the request does not carry allow_unencrypted_destination.
@@ -327,8 +326,8 @@ type MoveAdmission interface {
 // phase" step 1). BeginMoveStart is called before anything is admitted: an error
 // refuses the start and nothing is admitted. Otherwise settle is called
 // exactly once with Catalog.AdmitMove's answer. facts tells it whether the
-// move drops the tenant's encryption (decision Q9, ruling 1234): such a
-// start must be recorded fail-closed, whatever the configured audit policy.
+// move drops the tenant's encryption: such a start must be recorded
+// fail-closed, whatever the configured audit policy.
 type MoveStartAuditor interface {
 	BeginMoveStart(ctx context.Context, req MoveTenantRequest, facts MoveStartFacts) (settle func(*Move, error), err error)
 }
