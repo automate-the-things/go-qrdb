@@ -32,8 +32,9 @@ users, err := dao.Find(ctx).Where("Email = ?", "alice@example.com").Execute()
 ```
 
 In a tenant's own store, open the DAO with `sdk.OpenTenantDAO`, on every
-request if you like: it registers the indexes once per process, tenant and
-entity type.
+request if you like: it registers the indexes once and proposes nothing after
+that. Its records are kept apart from the tenant's databases, so read them back
+through `sdk.OpenTenantDAO` too.
 
 ```go
 users, err := sdk.OpenTenantDAO(ctx, node.Services().StoreResolver, "acme", "user",

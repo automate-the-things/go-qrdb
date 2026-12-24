@@ -140,10 +140,6 @@ type defaultStoreResolver struct {
 	// plane that hosts the home stores exists (SetHomeStoreSource). Until
 	// then an isolated tenant fails closed.
 	home atomic.Pointer[homeSourceRef]
-
-	// daoIndexes remembers the index registrations OpenDAO made over this
-	// resolver, so they live as long as the stores they were made in.
-	daoIndexes daoIndexRegistry
 }
 
 // NewStoreResolver constructs the default StoreResolver. shared is the
@@ -197,21 +193,11 @@ func NewStoreResolver(shared kvstore.KVStore, registry *seal.BarrierRegistry, te
 // Resolve implements StoreResolver. See the StoreResolver doc comment for
 // the fail-closed contract.
 func (r *defaultStoreResolver) Resolve(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
-	store, _, err := r.resolveIncarnation(ctx, tenantID)
-	return store, err
-}
-
-// resolveIncarnation is Resolve, returning also the incarnation of the tenant
-// the store was resolved for, read from the same record that chose the store.
-// The system tenant and a tenant with no metadata have the zero incarnation.
-func (r *defaultStoreResolver) resolveIncarnation(ctx context.Context, tenantID string) (kvstore.KVStore, storeIncarnation, error) {
-	var none storeIncarnation
 	// The system tenant and an empty/unset tenant always use the shared
 	// store. The system tenant is structurally a prefix tenant so the IAM
 	// stores work during bootstrap while tenant barriers are still sealed.
 	if tenantid.IsSystem(tenantID) {
-		store, err := r.sharedFor(ctx, tenantID)
-		return store, none, err
+		return r.sharedFor(ctx, tenantID)
 	}
 
 	info, err := r.tenants.GetTenant(ctx, tenantID)
@@ -230,29 +216,25 @@ func (r *defaultStoreResolver) resolveIncarnation(ctx context.Context, tenantID 
 			// its id is retired, and resolving it would hand a caller the
 			// keyspace the deletion just reclaimed.
 			if dErr := r.refuseIfDeleted(ctx, tenantID); dErr != nil {
-				return nil, none, dErr
+				return nil, dErr
 			}
-			store, sErr := r.sharedFor(ctx, tenantID)
-			return store, none, sErr
+			return r.sharedFor(ctx, tenantID)
 		}
-		return nil, none, err
+		return nil, err
 	}
-	incarnation := incarnationOf(info)
 
 	// Only the isolated modes resolve to a home store. Prefix isolation — and
 	// the legacy empty IsolationType, which EffectiveIsolationType coerces to
 	// IsolationPrefix — resolves to the shared store.
 	if _, routed := barrierRoutedIsolation[info.EffectiveIsolationType()]; !routed {
-		store, sErr := r.sharedFor(ctx, tenantID)
-		return store, incarnation, sErr
+		return r.sharedFor(ctx, tenantID)
 	}
 
 	// An isolated tenant's records live in its own home store, never in the
 	// system shard, whatever its policy (architecture.md "Strict isolation").
 	// There is no fallback from one to the other: an isolated tenant whose
 	// home cannot be reached fails closed.
-	store, err := r.resolveHome(ctx, tenantID)
-	return store, incarnation, err
+	return r.resolveHome(ctx, tenantID)
 }
 
 // refuseIfDeleted returns a *TenantDeletedError when tenantID has been

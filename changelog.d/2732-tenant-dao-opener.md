@@ -3,5 +3,7 @@ Added:
 - **`sdk.OpenTenantDAO` opens a DAO in one tenant's own store (#2732).** The
   store is resolved on every open, so a sealed or unreachable tenant is refused
   with `sdk.ErrTenantStoreSealed` and never answered from another store. The
-  entity type's indexes are registered once per process, tenant and entity
-  type, and again after the tenant's isolation changes.
+  entity type's indexes are registered once in that store. The records are kept
+  apart from the tenant's databases, count as tenant data when its isolation
+  is changed, and are out of reach of a DAO kept from an earlier tenant of the
+  same id.

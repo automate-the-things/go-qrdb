@@ -204,12 +204,8 @@ func New[E Entity](
 		// statement and downgrades that kind to full scans; any other error
 		// is a real failure and fails construction, because continuing would
 		// leave the DAO believing it has indexes the store never created.
-		register := cfg.IndexRegistrar
-		if register == nil {
-			register = store.RegisterEntityIndexes
-		}
 		if len(singleIndexes) > 0 {
-			if regErr := register(entityType, singleIndexes); regErr != nil {
+			if regErr := store.RegisterEntityIndexes(entityType, singleIndexes); regErr != nil {
 				if !errors.Is(regErr, kvstore.ErrIndexUnsupported) {
 					return nil, regErr
 				}
@@ -217,7 +213,7 @@ func New[E Entity](
 			}
 		}
 		if len(compoundIndexes) > 0 {
-			if regErr := register(entityType, compoundIndexes); regErr != nil {
+			if regErr := store.RegisterEntityIndexes(entityType, compoundIndexes); regErr != nil {
 				if !errors.Is(regErr, kvstore.ErrIndexUnsupported) {
 					return nil, regErr
 				}

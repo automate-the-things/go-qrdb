@@ -276,9 +276,6 @@ type tenantRefusalJSON struct {
 type tenantInfoJSON struct {
 	*tenant.TenantInfo
 	Refusal *tenantRefusalJSON `json:"refusal,omitempty"`
-	// IsolationRevision is never set: it hides the record's own counter,
-	// which no transport returns.
-	IsolationRevision *struct{} `json:"isolation_revision,omitempty"`
 }
 
 // tenantInfoToJSON converts info to its MCP wire shape, carrying its

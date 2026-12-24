@@ -108,11 +108,11 @@ func NewDAOTransactional[E dao.Entity](store KVStore, entityType string, newEnti
 // deleted one with TenantDeletedError; no other store ever answers for it.
 // The empty tenantID is the system tenant.
 //
-// The entity type's tagged indexes are registered once per process, tenant
-// and entity type, so opening a DAO per request proposes nothing after the
-// first. The registration is forgotten when the tenant's isolation changes or
-// the tenant is deleted. Open again rather than keep the DAO across either: it
-// stays on the store it was opened on.
+// The entity type's tagged indexes are registered once in that store, so
+// opening a DAO per request proposes nothing after the first. The records are
+// apart from the tenant's databases: read them through this opener too. Open
+// again rather than keep the DAO across an isolation change: it stays on the
+// store it was opened on.
 func OpenTenantDAO[E dao.Entity](ctx context.Context, resolver TenantStoreResolver, tenantID, entityType string, newEntity func() E, opts ...DAOOption) (GenericDAO[E], error) {
 	return tenant.OpenDAO(ctx, resolver, tenantID, entityType, newEntity, opts...)
 }

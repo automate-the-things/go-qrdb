@@ -20,6 +20,8 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // probeMVCC answers Range with a fixed count or error. Only Range is
@@ -70,7 +72,7 @@ func TestTenantDataProbe(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := NewTenantDataProbe(tc.r).TenantHasData(context.Background(), "acme")
+			got, err := NewTenantDataProbe(tc.r, nil).TenantHasData(context.Background(), "acme")
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tc.wantErr)
 			}
@@ -78,5 +80,53 @@ func TestTenantDataProbe(t *testing.T) {
 				t.Fatalf("hasData = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// probeStores resolves every tenant to one store, or fails.
+type probeStores struct {
+	store kvstore.KVStore
+	err   error
+}
+
+func (r *probeStores) Resolve(context.Context, string) (kvstore.KVStore, error) {
+	return r.store, r.err
+}
+
+type probeItem struct {
+	ID    uint64 `json:"id"`
+	Title string `json:"title" index:"true"`
+}
+
+func (i *probeItem) EntityID() uint64      { return i.ID }
+func (i *probeItem) SetEntityID(id uint64) { i.ID = id }
+
+// The records of a DAO opened in the tenant's store lie outside its databases,
+// where the count of the default database does not see them.
+func TestTenantDataProbe_CountsDAORecords(t *testing.T) {
+	ctx := context.Background()
+	stores := &probeStores{store: kvstore.NewMemoryKVStore()}
+	empty := &probeResolver{kv: newAFMockKV(), mvcc: &probeMVCC{}}
+	probe := NewTenantDataProbe(empty, stores)
+	requireData := func(want bool) {
+		t.Helper()
+		if got, err := probe.TenantHasData(ctx, "acme"); err != nil || got != want {
+			t.Fatalf("hasData = %v, %v, want %v", got, err, want)
+		}
+	}
+	requireData(false)
+	d, err := tenant.OpenDAO(ctx, stores, "acme", "item", func() *probeItem { return &probeItem{} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireData(false)
+	if err := d.Save(ctx, &probeItem{ID: 1, Title: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	requireData(true)
+
+	stores.err = errors.New("home unavailable")
+	if got, err := probe.TenantHasData(ctx, "acme"); !errors.Is(err, stores.err) || got {
+		t.Fatalf("hasData = %v, %v, want the store's failure", got, err)
 	}
 }

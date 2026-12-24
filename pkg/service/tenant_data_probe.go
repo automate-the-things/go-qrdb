@@ -34,17 +34,22 @@ type TenantDataResolver interface {
 // namespace.
 type TenantDataProbe struct {
 	resolver TenantDataResolver
+	stores   tenant.StoreResolver
 }
 
 var _ tenant.TenantDataProbe = (*TenantDataProbe)(nil)
 
 // NewTenantDataProbe returns a probe over resolver, typically the node's
-// Registry.
-func NewTenantDataProbe(resolver TenantDataResolver) *TenantDataProbe {
-	return &TenantDataProbe{resolver: resolver}
+// Registry, and over stores, which resolves the tenant's own store. A nil
+// stores is a node that resolves none, on which no DAO opens in one
+// (tenant.OpenDAO).
+func NewTenantDataProbe(resolver TenantDataResolver, stores tenant.StoreResolver) *TenantDataProbe {
+	return &TenantDataProbe{resolver: resolver, stores: stores}
 }
 
-// TenantHasData reports whether tenantID holds any stored data at all.
+// TenantHasData reports whether tenantID holds any stored data at all: in its
+// default database, or in the records of the DAOs opened in its own store
+// (tenant.OpenDAO), which no database's namespace covers.
 //
 // The probe has to see RESERVED keys as well as user keys. Relational tables
 // live under the reserved __tbl:/__idx:/__seq: prefixes, and KVServicer.List
@@ -65,6 +70,15 @@ func NewTenantDataProbe(resolver TenantDataResolver) *TenantDataProbe {
 // data plane rejects the isolation change rather than admitting it on an
 // unverified tenant.
 func (p *TenantDataProbe) TenantHasData(ctx context.Context, tenantID string) (bool, error) {
+	has, err := p.databaseHasData(ctx, tenantID)
+	if err != nil || has || p.stores == nil {
+		return has, err
+	}
+	return tenant.DAOsHoldRecords(ctx, p.stores, tenantID)
+}
+
+// databaseHasData is TenantHasData for the tenant's default database.
+func (p *TenantDataProbe) databaseHasData(ctx context.Context, tenantID string) (bool, error) {
 	// A nil servicer with a nil error is a legitimate resolver outcome
 	// (nothing to hand back for this scope), so both are checked before the
 	// call rather than the error alone.
