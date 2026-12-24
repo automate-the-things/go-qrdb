@@ -53,7 +53,7 @@ func (s *homeServiceSource) OpenHomeServices(ctx context.Context, tenantID strin
 	if err != nil {
 		return nil, nil, err
 	}
-	home, closeLease, err := s.homes.openHome(tb, true)
+	home, closeLease, err := s.homes.openHome(ctx, tb, true)
 	if err != nil {
 		admitted()
 		return nil, nil, err
