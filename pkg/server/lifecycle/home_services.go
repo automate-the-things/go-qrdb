@@ -74,6 +74,18 @@ func (s *homeServiceSource) OpenHomeServices(ctx context.Context, tenantID strin
 	return home.bundle, release, nil
 }
 
+// PeekHomeServices is OpenHomeServices for a periodic look into tenantID's
+// home: it does not count as a use of the home, which the pool therefore
+// still closes when nothing else uses it, and it refuses a home that is not
+// open rather than opening it.
+func (s *homeServiceSource) PeekHomeServices(ctx context.Context, tenantID string) (*server.DatabaseServices, func(), error) {
+	home, release, err := s.visit(ctx, tenantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return home.bundle, release, nil
+}
+
 // open is OpenHomeServices returning the open home itself.
 func (s *homeServiceSource) open(ctx context.Context, tenantID string) (*LocalTenantHome, func(), error) {
 	tb, err := s.registry.GetTenant(tenantID)
@@ -89,19 +101,29 @@ func (s *homeServiceSource) open(ctx context.Context, tenantID string) (*LocalTe
 // only while it is open, and does not count as a use of it, so the pool still
 // closes a home no caller uses.
 func (s *homeServiceSource) visit(ctx context.Context, tenantID string) (*LocalTenantHome, func(), error) {
+	tb, err := s.registry.GetTenant(tenantID)
+	if err != nil {
+		return nil, nil, err
+	}
 	return s.admit(ctx, tenantID, func() (*LocalTenantHome, func(), error) {
-		s.homes.mu.Lock()
-		defer s.homes.mu.Unlock()
-		home := s.homes.homes[tenantID]
-		if home == nil {
-			return nil, nil, &LocalTenantHomeError{TenantID: tenantID, Err: homecoord.ErrHomeUnavailable}
-		}
-		release, err := home.enter(false)
-		if err != nil {
-			return nil, nil, err
-		}
-		return home, release, nil
+		return s.homes.peekHome(tb)
 	})
+}
+
+// peekHome holds the home open over tb without counting as a use of it. It
+// fails with homecoord.ErrHomeUnavailable when no home is open over tb.
+func (l *LocalTenantHomes) peekHome(tb *seal.TenantBarrier) (*LocalTenantHome, func(), error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	h, ok := l.homes[tb.TenantID()]
+	if !ok || h.barrier != tb || l.sealingOver(h.tenantID, tb.Barrier()) {
+		return nil, nil, &LocalTenantHomeError{TenantID: tb.TenantID(), Err: homecoord.ErrHomeUnavailable}
+	}
+	release, err := h.enter(false)
+	if err != nil {
+		return nil, nil, err
+	}
+	return h, release, nil
 }
 
 // admit runs lease past the gate and returns its home, with a release that

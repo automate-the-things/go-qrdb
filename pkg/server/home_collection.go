@@ -47,6 +47,11 @@ type localHomeSource interface {
 	// open, and are refused once it is closed.
 	SweepServices(tenantID string) *DatabaseServices
 
+	// PeekHomeServices is OpenHomeServices for a periodic look into a home:
+	// it does not count as a use of the home, which still closes when idle,
+	// and it refuses a home that is not open.
+	PeekHomeServices(ctx context.Context, tenantID string) (*DatabaseServices, func(), error)
+
 	// OpenHomes returns the tenants whose homes are open on this node.
 	OpenHomes() []string
 }
@@ -77,6 +82,14 @@ type homeOpener func(ctx context.Context) (*DatabaseServices, func(), error)
 func localHomeOpener(src localHomeSource, tenantID string) homeOpener {
 	return func(ctx context.Context) (*DatabaseServices, func(), error) {
 		return src.OpenHomeServices(ctx, tenantID)
+	}
+}
+
+// localHomePeeker looks into tenantID's standalone home in src while it is
+// open, without keeping it open.
+func localHomePeeker(src localHomeSource, tenantID string) homeOpener {
+	return func(ctx context.Context) (*DatabaseServices, func(), error) {
+		return src.PeekHomeServices(ctx, tenantID)
 	}
 }
 

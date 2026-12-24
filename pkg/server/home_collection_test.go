@@ -119,6 +119,17 @@ func (o *openedHost) SyncRead(ctx context.Context, shardID uint64, query interfa
 	return o.Host.SyncRead(ctx, shardID, query)
 }
 
+// PeekHomeServices implements localHomeSource: it is not counted in opens.
+func (h *fakeLocalHomes) PeekHomeServices(ctx context.Context, tenantID string) (*DatabaseServices, func(), error) {
+	svcs, release, err := h.OpenHomeServices(ctx, tenantID)
+	if err == nil {
+		h.mu.Lock()
+		h.opens--
+		h.mu.Unlock()
+	}
+	return svcs, release, err
+}
+
 // OpenHomes implements localHomeSource.
 func (h *fakeLocalHomes) OpenHomes() []string { return []string{homeTenant} }
 
@@ -459,6 +470,37 @@ func TestDropDatabase_ReclaimsHomeCollections(t *testing.T) {
 			t.Error("a create resolved before the drop was stored after it")
 		}
 	})
+}
+
+// TestCollectionSweeper_IdleHomeIsNotUsed: a pass over a standalone home with
+// no work only peeks at it, so the home still closes when idle; a home with
+// work is used until the work is settled.
+func TestCollectionSweeper_IdleHomeIsNotUsed(t *testing.T) {
+	ctx := context.Background()
+	n := newHomeNode(t, false)
+	n.fill(t, "orders")
+	sweeper := &collectionSweeper{
+		registry:   n.srv.buildServiceRegistry(),
+		targets:    n.srv.collectionSweepTargets,
+		staleAfter: time.Minute,
+		logger:     slog.New(slog.DiscardHandler),
+	}
+	before := n.local.opens
+	sweeper.sweepOnce(ctx)
+	if n.local.opens == before {
+		t.Error("the sweep of a home with work did not use it")
+	}
+	if keys := n.homeKeys(t, collectionWorkPrefix); len(keys) != 0 {
+		t.Fatalf("the sweep left the settled work %v", keys)
+	}
+	before = n.local.opens
+	sweeper.sweepOnce(ctx)
+	if n.local.opens != before {
+		t.Errorf("a pass over a home with no work used it %d times", n.local.opens-before)
+	}
+	if n.local.held != 0 {
+		t.Errorf("the passes left %d holds on the home", n.local.held)
+	}
 }
 
 // TestHomeCollection_SealedHomeRefuses: while the home cannot be opened, a
