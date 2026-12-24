@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -1867,11 +1868,13 @@ func TestRunStart_CACertMkdirAllError(t *testing.T) {
 		host:            testBindHost,
 	}
 
-	// The run-mode claim is the first write into the data directory.
+	// The feature-ledger read comes before the run-mode claim, the first
+	// write into the data directory, and a ledger that cannot be read
+	// refuses the start: it is never read as empty.
 	err := runStart(f)
 	require.Error(t, err)
-	var markerErr *RunModeMarkerError
-	require.True(t, errors.As(err, &markerErr), "err = %v (%T)", err, err)
+	var ledgerErr *featuregate.LedgerError
+	require.True(t, errors.As(err, &ledgerErr), "err = %v (%T)", err, err)
 }
 
 // TestRunStart_InvalidRunModeRefused pins that a misspelt --mode fails the
