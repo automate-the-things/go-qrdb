@@ -347,8 +347,15 @@ func TestTheReleaseWorkflowPublishesTheAssets(t *testing.T) {
 	if image.Permissions["packages"] != "write" {
 		t.Error("the image job must set permissions: packages: write to push to ghcr.io")
 	}
-	if !strings.Contains(concatRuns(image.Steps), `docker push "${IMAGE}:${VER}"`) {
-		t.Error("the image job does not push the tag's image")
+	// #2783: the image pushed is the archive the two legs' comparison passed,
+	// with its digest kept, never one the job builds.
+	push := `skopeo copy --preserve-digests --authfile "${DOCKER_CONFIG}/config.json" \` + "\n" +
+		`  "oci-archive:dist-image/qrdbd-image-${VER}.oci.tar" "docker://${IMAGE}:${VER}"`
+	if !strings.Contains(concatRuns(image.Steps), push) {
+		t.Error("the image job does not push the tag's compared image")
+	}
+	if strings.Contains(concatRuns(image.Steps), "docker-build") {
+		t.Error("the image job builds an image; it must push the one that was compared")
 	}
 	// A registry path is lower case, and the owner namespace may not be.
 	if !strings.Contains(concatRuns(image.Steps), `IMAGE="${IMAGE,,}"`) {

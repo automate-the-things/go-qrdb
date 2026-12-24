@@ -147,6 +147,10 @@ var (
 	imageLoad         = regexp.MustCompile(`scripts/ci-image\.sh load "\$RUNNER_TEMP/([a-z-]+)" "\$([A-Za-z_][A-Za-z0-9_]*)" "\$([A-Za-z_][A-Za-z0-9_]*)"`)
 	imagePush         = regexp.MustCompile(`scripts/ci-image\.sh push\s`)
 	imageRebuild      = regexp.MustCompile(`docker image inspect|docker (buildx )?build|make (-s )?docker-build|docker-build-(toolchain|it)`)
+	// releaseImageBuild is the one image build a consumer may run: the qrdbd
+	// image, which no build job makes and which is not a CI image (#2783: the
+	// two legs build it to compare the two).
+	releaseImageBuild = regexp.MustCompile(`make docker-build-release(\s|$)`)
 	// registryAccess is every way a step reaches a registry with a
 	// credential: the script's push, which logs in, and the docker CLI's own
 	// login, push and pull, and ci-image-cache.sh publish, which writes
@@ -984,7 +988,7 @@ func consumerProblems(name string, job digestJob, read map[string]bool, stage ma
 	for i, s := range job.Steps {
 		family := lanPullFamily(s)
 		isPull := family != "" && strings.TrimSpace(s.Run) == lanPullRunFor(imageFamilies[family])
-		if imageRebuild.MatchString(s.Run) && !isPull {
+		if rebuildsCIImage(s.Run) && !isPull {
 			problems = append(problems, name+"'s step "+strconv.Quote(s.Name)+" builds or probes for an image (\""+
 				firstLine(s.Run)+"\"): a consumer loads the image its build job built, never its own")
 		}
@@ -1070,6 +1074,12 @@ func loadProblems(name string, job digestJob, s digestStep, i int, m []string,
 		loaded[family] = i
 	}
 	return problems
+}
+
+// rebuildsCIImage reports whether run builds or probes for an image other than
+// the release image.
+func rebuildsCIImage(run string) bool {
+	return imageRebuild.MatchString(releaseImageBuild.ReplaceAllString(run, " "))
 }
 
 // condHasTerm reports whether the step condition cond requires term: term
@@ -1163,6 +1173,25 @@ func TestCIImageDigest_RevertedConsumerFails(t *testing.T) {
 		t.Fatal("a consumer reverted to `docker image inspect || make docker-build-toolchain` passed the gate")
 	}
 	t.Logf("the reverted consumer: %s", strings.Join(problems, "; "))
+}
+
+// TestCIImageDigest_ReleaseImageBuildIsNoRebuild: a consumer may build the
+// release image, and nothing beside it.
+func TestCIImageDigest_ReleaseImageBuildIsNoRebuild(t *testing.T) {
+	for run, want := range map[string]bool{
+		`make docker-build-release MODULE_ENV_FILE="$F" || rc=$?`: false,
+		"make docker-build-release":                               false,
+		"make docker-build-release docker-build-toolchain":        true,
+		"make docker-build-release && make docker-build-it":       true,
+		"make docker-build-release\ndocker buildx build .":        true,
+		"docker image inspect x || make docker-build-release":     true,
+		"make docker-build-release-toolchain":                     true,
+		"make docker-build":                                       true,
+	} {
+		if got := rebuildsCIImage(run); got != want {
+			t.Errorf("rebuildsCIImage(%q) = %v, want %v", run, got, want)
+		}
+	}
 }
 
 var digestFixture = `env:
