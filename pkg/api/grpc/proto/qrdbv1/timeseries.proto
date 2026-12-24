@@ -1,0 +1,221 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package qrdb.v1;
+
+option go_package = "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1";
+
+import "google/protobuf/empty.proto";
+import "pkg/api/grpc/proto/qrdbv1/consistency.proto";
+import "qrdb/v1/permission.proto";
+
+// TimeSeriesService stores and queries time-series data points and manages each
+// metric's retention policy.
+service TimeSeriesService {
+    // Write stores a single time-series data point.
+    rpc Write(TSWriteRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "timeseries:write";
+    }
+
+    // WriteBatch stores multiple time-series data points atomically.
+    rpc WriteBatch(TSWriteBatchRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "timeseries:write_batch";
+    }
+
+    // Query retrieves data points for a metric within a time range.
+    rpc Query(TSQueryRequest) returns (TSQueryResponse) {
+        option (qrdb.v1.permission) = "timeseries:query";
+    }
+
+    // Aggregate computes an aggregation over data points in a time range.
+    rpc Aggregate(TSAggregateRequest) returns (TSAggregateResponse) {
+        option (qrdb.v1.permission) = "timeseries:aggregate";
+    }
+
+    // WritePoint stores a single validated data point.
+    rpc WritePoint(TSWriteRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "timeseries:write_point";
+    }
+
+    // RichQuery performs a rich query with aggregation, downsampling, and grouping.
+    rpc RichQuery(TSRichQueryRequest) returns (TSRichQueryResponse) {
+        option (qrdb.v1.permission) = "timeseries:rich_query";
+    }
+
+    // DeleteSeries deletes time-series data matching the criteria.
+    rpc DeleteSeries(TSDeleteSeriesRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "timeseries:delete_series";
+    }
+
+    // GetRetention retrieves the retention policy for a metric.
+    rpc GetRetention(TSGetRetentionRequest) returns (TSRetentionPolicyResponse) {
+        option (qrdb.v1.permission) = "timeseries:get_retention";
+    }
+
+    // SetRetention sets the retention policy for a metric.
+    rpc SetRetention(TSSetRetentionRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "timeseries:set_retention";
+    }
+
+    // ListMetrics lists metric names matching a prefix.
+    rpc ListMetrics(TSListMetricsRequest) returns (TSListMetricsResponse) {
+        option (qrdb.v1.permission) = "timeseries:list_metrics";
+    }
+}
+
+// TSTag is a key-value label for time-series data.
+message TSTag {
+    string key = 1;
+    string value = 2;
+}
+
+// TSDataPoint is a single time-series measurement.
+message TSDataPoint {
+    string metric = 1;
+    double value = 2;
+    int64 timestamp_ns = 3;
+    repeated TSTag tags = 4;
+}
+
+// TSWriteRequest stores a single data point.
+message TSWriteRequest {
+    TSDataPoint point = 1;
+}
+
+// TSWriteBatchRequest stores multiple data points.
+message TSWriteBatchRequest {
+    repeated TSDataPoint points = 1;
+}
+
+// TSQueryRequest retrieves data points in a time range.
+message TSQueryRequest {
+    string metric = 1;
+    int64 start_ns = 2;
+    int64 end_ns = 3;
+    repeated TSTag tags = 4;
+    int32 limit = 5;
+    bool descending = 6;
+    ConsistencyLevel consistency = 7;
+}
+
+// TSQueryResponse returns matching data points.
+message TSQueryResponse {
+    repeated TSDataPoint points = 1;
+}
+
+// AggFunc identifies an aggregation function.
+enum AggFunc {
+    AGG_AVG = 0;
+    AGG_SUM = 1;
+    AGG_MIN = 2;
+    AGG_MAX = 3;
+    AGG_COUNT = 4;
+    AGG_PERCENTILE = 5;
+}
+
+// TSAggregateRequest computes an aggregation over a time range.
+message TSAggregateRequest {
+    string metric = 1;
+    int64 start_ns = 2;
+    int64 end_ns = 3;
+    AggFunc function = 4;
+    int64 interval_ns = 5;
+    ConsistencyLevel consistency = 6;
+}
+
+// TSAggResult is an aggregation result for a single interval.
+message TSAggResult {
+    int64 timestamp_ns = 1;
+    double value = 2;
+    int64 count = 3;
+}
+
+// TSAggregateResponse returns the aggregation results.
+message TSAggregateResponse {
+    repeated TSAggResult results = 1;
+}
+
+// TSRichQueryRequest performs a rich query with aggregation, downsampling, and grouping.
+message TSRichQueryRequest {
+    string metric = 1;
+    repeated TSTag tags = 2;
+    int64 start_ns = 3;
+    int64 end_ns = 4;
+    AggFunc aggregation = 5;
+    int64 interval_ns = 6;
+    repeated string group_by = 7;
+    int32 limit = 8;
+    double percentile = 9;
+    ConsistencyLevel consistency = 10;
+}
+
+// TSRichQueryResponse returns the result of a rich query.
+message TSRichQueryResponse {
+    string metric = 1;
+    repeated TSTag tags = 2;
+    repeated TSDataPoint points = 3;
+    double aggregated_value = 4;
+    bool has_aggregated_value = 5;
+    repeated TSGroupedResult grouped_results = 6;
+}
+
+// TSGroupedResult is a grouped query result containing tags, points, and optional aggregation.
+message TSGroupedResult {
+    repeated TSTag tags = 1;
+    repeated TSDataPoint points = 2;
+    double aggregated_value = 3;
+    bool has_aggregated_value = 4;
+}
+
+// TSDeleteSeriesRequest deletes time-series data matching the criteria.
+message TSDeleteSeriesRequest {
+    string metric = 1;
+    repeated TSTag tags = 2;
+    int64 start_ns = 3;
+    int64 end_ns = 4;
+}
+
+// TSGetRetentionRequest retrieves the retention policy for a metric.
+message TSGetRetentionRequest {
+    string metric = 1;
+}
+
+// TSRetentionPolicyResponse returns the retention policy for a metric.
+message TSRetentionPolicyResponse {
+    int64 duration_ns = 1;
+    int64 resolution_ns = 2;
+    AggFunc aggregation = 3;
+}
+
+// TSSetRetentionRequest sets the retention policy for a metric.
+message TSSetRetentionRequest {
+    string metric = 1;
+    int64 duration_ns = 2;
+    int64 resolution_ns = 3;
+    AggFunc aggregation = 4;
+}
+
+// TSListMetricsRequest lists metric names matching a prefix.
+message TSListMetricsRequest {
+    string prefix = 1;
+    int32 limit = 2;
+    ConsistencyLevel consistency = 3;
+}
+
+// TSListMetricsResponse returns matching metric names.
+message TSListMetricsResponse {
+    repeated string metrics = 1;
+}
