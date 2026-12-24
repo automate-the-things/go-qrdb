@@ -585,6 +585,8 @@ func TestMoveTenantGroupShard_LeaderRouting_TransfersAwayWhenSelfIsSource(t *tes
 // (and, in this fake, succeed) since the underlying RaftHost double does not
 // itself enforce leader-only semantics.
 func TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceTransferTimeout(t *testing.T) {
+	t.Parallel()
+
 	p := newTestPlacement("acme", "db1", 10)
 	store := newTestPlacementStore(t, p)
 
@@ -712,6 +714,8 @@ func TestMoveTenantGroupShard_LeaderRouting_NonMemberFallsBackWhenSourceIsOnlyRe
 // and could never have worked anyway once placement-put was correctly
 // reordered to precede key delivery (see addObserverReplica's doc comment).
 func TestMoveTenantGroupShard_KeyDeliveryFailure_NonFatal(t *testing.T) {
+	t.Parallel()
+
 	p := newTestPlacement("acme", "db1", 10)
 	store := newTestPlacementStore(t, p)
 

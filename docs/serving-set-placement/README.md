@@ -9,7 +9,7 @@ A tenant's serving set is the set of nodes that hold its Raft groups. The tenant
 
 go-qrdb owns the policy record, the placement check and two seams; it appraises nothing itself. `NodeAttributeSource` supplies a node's attributes (attested class and level from a verifier, operator, site and jurisdiction from the enrolment record); the node never writes its own. `NodeAdmission` says whether a node may be in a tenant's set now. go-xkms fills both.
 
-A node of the same cluster outside a tenant's serving set still holds the closed system-tenant list for that tenant (id, display name, isolation type, plan and usage counters, placement, public CA certificate, and the tenant's trusted domains, each a name, its kind and the tenant id) and sees the tenant's name in the SNI of connections it relays. A deployment that must disclose none of that to other nodes runs the tenant on a cluster of its own.
+A node of the same cluster outside a tenant's serving set still holds the closed system-tenant list for that tenant (id, display name, isolation type, plan and usage counters, placement, public CA certificate, and the tenant's trusted domains, each a name, the tenant id and whether it is suspended) and sees the tenant's name in the SNI of connections it relays. A deployment that must disclose none of that to other nodes runs the tenant on a cluster of its own.
 
 ## Acceptance
 
