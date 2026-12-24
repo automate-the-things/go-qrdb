@@ -143,6 +143,46 @@ func TestPebbleStateMachine_ReplaceHoldsOverlappingIndexRanges(t *testing.T) {
 	})
 }
 
+// TestPebbleStateMachine_LegacyReplaceKeepsChildIndexEntries checks that a
+// legacy replacement of "a" that commits leaves the entries of "a:b", whose
+// key range that of "a" holds, in place, whether it builds in place or is
+// staged in its Update after a write of the child, and replaces every entry
+// of its own.
+func TestPebbleStateMachine_LegacyReplaceKeepsChildIndexEntries(t *testing.T) {
+	numeric := createCmd("a", "badge", protocol.IndexCreateOptions{Numeric: true})
+	for name, tc := range map[string]struct {
+		cmds    [][]byte
+		members int
+	}{
+		"in place":                   {cmds: [][]byte{numeric}, members: replaceLockMembers},
+		"after a put":                {cmds: [][]byte{putCmd("member/99", `{"badge":"99","team":"t"}`), numeric}, members: replaceLockMembers + 1},
+		"after a delete":             {cmds: [][]byte{mustEncode(kv.EncodeDelete([]byte("member/10"))), numeric}, members: replaceLockMembers - 1},
+		"with a grandchild in place": {cmds: [][]byte{createCmd("a:b:c", "team", protocol.IndexCreateOptions{}), numeric}, members: replaceLockMembers},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := replaceLockSetup(t)
+			if _, err := applyAll(t, s, 20, tc.cmds...); err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			if s.indexValueTypes["a"] != index.IndexValueTypeNumeric {
+				t.Fatal("a was not replaced")
+			}
+			if got := indexKeys(t, s.indexes["a:b"], "t"); len(got) != tc.members {
+				t.Errorf("a:b under t after the replacement = %q; want %d members", got, tc.members)
+			}
+			if got := indexKeys(t, s.indexes["a"], "2"); len(got) != 1 || got[0] != "member/11" {
+				t.Errorf("a under 2 after the replacement = %q; want [member/11]", got)
+			}
+			// The text entry of badge 2 is gone: its key is in the range of
+			// "a" and outside that of "a:b".
+			if _, closer, err := s.db.Get([]byte("idx:a:2:member/11\x00\x00\x00\x09")); err == nil {
+				_ = closer.Close()
+				t.Error("the replaced text entry of a is still stored")
+			}
+		})
+	}
+}
+
 // TestPebbleStateMachine_SnapshotRecoveryReleasesAbandonedReplacement
 // checks a snapshot recovery that discards an interrupted replacement's
 // build also releases its name: a direct call to the restored index is

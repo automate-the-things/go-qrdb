@@ -1360,9 +1360,12 @@ func copyRangeChunked(db *pebble.DB, adm *pebbleStorage.Admission, start, end []
 // commit, so the replacement's chunks build into an empty range while the
 // replaced entries stay in storage until the update publishing the
 // replacement commits, or the undo puts them back (clearIndexBuild).
+// The clear leaves the entries of children, the published indexes whose
+// key range lies inside name's (childIndexes), in place; the backup holds
+// them too, since the undo clears the whole range before it copies back.
 // begun reports whether the marker was committed: from then on a failure
 // abandons the build (abandonBuild).
-func beginIndexReplace(db *pebble.DB, adm *pebbleStorage.Admission, name string) (begun bool, err error) {
+func beginIndexReplace(db *pebble.DB, adm *pebbleStorage.Admission, name string, children []string) (begun bool, err error) {
 	start, end := pebbleindex.KeyRange(name)
 	bs, be := indexBackupRange(name)
 	marker := indexBuildMarkerKey(name)
@@ -1380,7 +1383,7 @@ func beginIndexReplace(db *pebble.DB, adm *pebbleStorage.Admission, name string)
 		return true, err
 	}
 	return true, commitIndexBuildBatch(db, adm, pebble.NoSync, func(b *pebble.Batch) error {
-		if err := b.DeleteRange(start, end, nil); err != nil {
+		if err := deleteOwnRanges(b, name, children); err != nil {
 			return err
 		}
 		return b.Set(marker, markerReplaced, nil)
@@ -1389,6 +1392,62 @@ func beginIndexReplace(db *pebble.DB, adm *pebbleStorage.Admission, name string)
 
 // indexBuildMarker reads the marker of a build of index name: nil for a
 // fresh build's, or for none.
+// childIndexes returns, in order, the names of the published indexes whose
+// key range lies inside that of the index named name: "a:b" for "a".
+func (s *PebbleStateMachine) childIndexes(name string) []string {
+	start, end := pebbleindex.KeyRange(name)
+	var children []string
+	for other := range s.indexes {
+		if other == name {
+			continue
+		}
+		if cs, ce := pebbleindex.KeyRange(other); bytes.Compare(start, cs) <= 0 && bytes.Compare(ce, end) <= 0 {
+			children = append(children, other)
+		}
+	}
+	slices.Sort(children)
+	return children
+}
+
+// deleteOwnRanges stages in b the deletion of the key range of index name
+// except the ranges of children (childIndexes). An entry of name whose
+// value makes its key read as a child's stays with the child's entries:
+// the two cannot be told apart by key.
+func deleteOwnRanges(b *pebble.Batch, name string, children []string) error {
+	from, end := pebbleindex.KeyRange(name)
+	ranges := make([][2][]byte, 0, len(children))
+	for _, child := range children {
+		cs, ce := pebbleindex.KeyRange(child)
+		ranges = append(ranges, [2][]byte{cs, ce})
+	}
+	slices.SortFunc(ranges, func(x, y [2][]byte) int { return bytes.Compare(x[0], y[0]) })
+	for _, r := range ranges {
+		if bytes.Compare(from, r[0]) < 0 {
+			if err := b.DeleteRange(from, r[0], nil); err != nil {
+				return err
+			}
+		}
+		// A child inside an earlier child's range ends before it does.
+		if bytes.Compare(from, r[1]) < 0 {
+			from = r[1]
+		}
+	}
+	if bytes.Compare(from, end) < 0 {
+		return b.DeleteRange(from, end, nil)
+	}
+	return nil
+}
+
+// stageReplaceClear stages in batch the clear of the entries a replacement
+// of index name replaces, leaving those of its child indexes, once adm
+// still writes.
+func (s *PebbleStateMachine) stageReplaceClear(batch *pebble.Batch, adm *pebbleStorage.Admission, name string) error {
+	if err := adm.Writable(); err != nil {
+		return err
+	}
+	return deleteOwnRanges(batch, name, s.childIndexes(name))
+}
+
 func indexBuildMarker(db *pebble.DB, name string) ([]byte, error) {
 	v, closer, err := db.Get(indexBuildMarkerKey(name))
 	if errors.Is(err, pebble.ErrNotFound) {
@@ -1549,8 +1608,17 @@ func dropBatchRange(db *pebble.DB, batch *pebble.Batch, start, end []byte) (bool
 	return true, nil
 }
 
-func replacesInPlace(db *pebble.DB, batch *pebble.Batch, adm *pebbleStorage.Admission, name string) (bool, error) {
+func replacesInPlace(db *pebble.DB, batch *pebble.Batch, adm *pebbleStorage.Admission, name string, children []string) (bool, error) {
 	start, end := pebbleindex.KeyRange(name)
+	// A write the update staged for a child index has to commit, and in its
+	// place before the rebuilt entries, so the replacement is staged in the
+	// batch after it.
+	for _, child := range children {
+		cs, ce := pebbleindex.KeyRange(child)
+		if touched, err := batchTouchesRange(batch, cs, ce); err != nil || touched {
+			return false, err
+		}
+	}
 	touched, err := batchTouchesRange(batch, start, end)
 	if err != nil {
 		return false, err
@@ -4126,9 +4194,16 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// seal during the build or a failed commit puts them back
 	// (clearIndexBuild), and every read waits for that (rlockSettled).
 	replace := false
+	// The entries of the published indexes whose key range the replaced
+	// index's holds ("a:b" under "a") are not its own: a replacement leaves
+	// them in place.
+	var children []string
+	if exists {
+		children = s.childIndexes(name)
+	}
 	if batch != nil && !ordered && !rebound && !early && !overlaps && (exists || held) {
 		var err error
-		if replace, err = replacesInPlace(s.db, batch, adm, name); err != nil {
+		if replace, err = replacesInPlace(s.db, batch, adm, name, children); err != nil {
 			_ = idx.Close()
 			return sm.Result{}, nil, err
 		}
@@ -4147,7 +4222,12 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 		// Raft grouped into this Update.
 		s.bindIndex(name, early || (!ordered && !rebound))
 		view := admittedIndex(bound, adm, batch)
-		if err := view.Clear(); err != nil {
+		if exists && !ordered && len(s.childIndexes(name)) > 0 {
+			err = s.stageReplaceClear(batch, adm, name)
+		} else {
+			err = view.Clear()
+		}
+		if err != nil {
 			_ = idx.Close()
 			return sm.Result{}, nil, err
 		}
@@ -4187,7 +4267,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 		// Direct calls to the replaced index stay out of its range from
 		// here until the replacement publishes or is put back.
 		s.replacing.hold(name)
-		if begun, err := beginIndexReplace(s.db, adm, name); err != nil {
+		if begun, err := beginIndexReplace(s.db, adm, name, children); err != nil {
 			_ = idx.Close()
 			if begun {
 				s.abandonBuild(name, adm)

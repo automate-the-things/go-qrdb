@@ -87,10 +87,10 @@ func TestIndexBuildHelpers_RefuseSealedAdmission(t *testing.T) {
 	}
 	_, err = committedRangeHeld(s.db, adm, "by_team")
 	wantSealedErr(t, "committedRangeHeld", err)
-	_, err = replacesInPlace(s.db, s.db.NewIndexedBatch(), adm, "by_team")
+	_, err = replacesInPlace(s.db, s.db.NewIndexedBatch(), adm, "by_team", nil)
 	wantSealedErr(t, "replacesInPlace", err)
 	wantSealedErr(t, "copyRangeChunked", copyRangeChunked(s.db, adm, start, end, func(k []byte) []byte { return append([]byte("copy/"), k...) }))
-	begun, err := beginIndexReplace(s.db, adm, "other")
+	begun, err := beginIndexReplace(s.db, adm, "other", nil)
 	wantSealedErr(t, "beginIndexReplace", err)
 	if begun {
 		t.Errorf("beginIndexReplace refused before its marker reports begun")
