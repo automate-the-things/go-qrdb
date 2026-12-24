@@ -196,7 +196,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **etcd-range-bounds** — a key and `range_end` address the same keys in `Range`, `DeleteRange` and the compares and operations of a `Txn` — [#2452](../../issues/2452) — open
 - **transaction-delete-credit** — a delete a transaction applies credits the tenant's storage-byte usage with the value bytes it removed, once — [#2452](../../issues/2452) — open
 - **dek-named-lifecycle** — a tenant keeps named data-encryption keys beside its default keyring, on every transport, with a guarded rewrap; consumer go-xkms — [#2560](../../issues/2560) — open
-- **tenant-object-storage** — the tenant object API over go-objstore: objects, buckets, multipart, tags and rules, one catalog per tenant in the tenant's own store, bytes sealed under the tenant's data keys unless the embedder turns encryption off — [#2745](../../issues/2745) — open
+- **tenant-object-storage** — the tenant object API over go-objstore: objects, buckets, multipart, tags and rules, create-only writes, versions and a retention floor, one catalog and one policy set per tenant in the tenant's own store, bytes sealed under the tenant's data keys unless the embedder turns encryption off — [#2745](../../issues/2745) — open
 - **dao-guarded-unit-of-work** — a DAO unit of work carries guarded create, swap and delete — [#2568](../../issues/2568), [docs/transactions/](docs/transactions/) — open
 - **index-key-order** — text index entries are stored in value order — [#2569](../../issues/2569), [docs/secondary-indexes/](docs/secondary-indexes/) — open
 - **index-paging** — an index page reads no more than its limit — [#2570](../../issues/2570), [docs/secondary-indexes/](docs/secondary-indexes/) — open
