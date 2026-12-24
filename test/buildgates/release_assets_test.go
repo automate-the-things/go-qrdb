@@ -33,6 +33,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
 )
 
 // releaseAssetNames is the exact asset set of 1.2.3-alpha on both platforms.
@@ -369,5 +371,30 @@ func TestTheReleaseWorkflowPublishesTheAssets(t *testing.T) {
 	}
 	if wf.Permissions["packages"] != "" {
 		t.Error("the workflow-level permissions grant packages; only the image job may")
+	}
+}
+
+// TestCIPutsTheClockStampBack: ci.yml's reproducible-compare installs Go and
+// then runs the put-back case, and neither step may be skipped or forgiven.
+func TestCIPutsTheClockStampBack(t *testing.T) {
+	var wf digestWorkflow
+	if err := gocodecyaml.New[digestWorkflow]().Unmarshal(readCIWorkflowBytes(t), &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	var hasGo, putBack bool
+	for _, s := range wf.Jobs["reproducible-compare"].Steps {
+		isGo := strings.HasPrefix(s.Uses, "actions/setup-go@")
+		isPutBack := strings.TrimSpace(s.Run) == "make test-repro-put-back"
+		if (isGo || isPutBack) && (s.If != "" || s.ContinueOnError != "") {
+			t.Errorf("the step %s%s has an if or a continue-on-error", s.Uses, s.Run)
+		}
+		if isPutBack && !hasGo {
+			t.Error("make test-repro-put-back runs before setup-go")
+		}
+		hasGo = hasGo || isGo
+		putBack = putBack || isPutBack
+	}
+	if !putBack {
+		t.Error("reproducible-compare does not run make test-repro-put-back")
 	}
 }
