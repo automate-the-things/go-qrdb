@@ -338,11 +338,16 @@ func (s *Server) collectionSweepTargets(ctx context.Context) ([]collectionSweepT
 // tenant's home this node serves. A home that cannot be read now -- its
 // tenant was just sealed, say -- is left for the next pass and does not stop
 // the sweep of the others.
+//
+// The journal of a standalone home is only peeked at: a pass that counted as a
+// use would keep every home open for good, since passes run more often than an
+// idle home closes. A home that holds work is used by the sweep of that work,
+// so it stays open until the work is settled.
 func (s *Server) homeSweepTargets(ctx context.Context, isolation map[string]tenant.IsolationType, known map[string]bool) []collectionSweepTarget {
 	homes := make(map[string]homeOpener)
 	if src := homeSourceOf(s.opts.barrierRegistry); src != nil {
 		for _, id := range src.OpenHomes() {
-			homes[id] = localHomeOpener(src, id)
+			homes[id] = localHomePeeker(src, id)
 		}
 	} else if f := s.opts.raftBackend; f != nil {
 		for _, shard := range f.ListStarted() {
