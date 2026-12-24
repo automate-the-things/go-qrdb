@@ -23,7 +23,9 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -48,6 +50,11 @@ type LocalBackend struct {
 	queue   []*proposal
 
 	closed atomic.Bool
+
+	// ledger records each data feature in the node's activation ledger
+	// before its first write is applied; nil for a backend over no data
+	// directory, which records nothing (see RecordDataFeature).
+	ledger *featuregate.DataLedger
 }
 
 // proposal is one SyncPropose waiting for the group commit that covers it.
@@ -64,6 +71,39 @@ type proposal struct {
 // state machine adapter.
 func NewLocalBackend(sm SMAdapter) *LocalBackend {
 	return &LocalBackend{sm: sm, applier: make(chan struct{}, 1)}
+}
+
+// NewLocalBackendWithLedger creates a LocalBackend over the data directory
+// ledgerDir: before the first write of each data feature
+// (featuregate.IsDataFeature) is applied, the feature is committed to the
+// directory's activation ledger (featuregate.LedgerFile), so a binary built
+// without the feature's tag refuses the directory once, and only once, it
+// holds that data (SPEC row feature-data-manifest).
+func NewLocalBackendWithLedger(sm SMAdapter, ledgerDir string) *LocalBackend {
+	b := NewLocalBackend(sm)
+	b.ledger = featuregate.NewDataLedger(ledgerDir)
+	return b
+}
+
+// FeatureEnabled reports true for every feature: every replica of a
+// LocalBackend's one group is this process, so it can apply every command
+// of its build. A data feature is answered true as well, so a reader that
+// lists the active features records nothing; a write of one records it
+// first through RecordDataFeature.
+func (b *LocalBackend) FeatureEnabled(uint64, feature.Feature) bool {
+	return true
+}
+
+// RecordDataFeature commits the data feature f to the activation ledger of
+// the backend's data directory and returns once the record is durable; a
+// service calls it before the first write of f's data, and refuses the write
+// with the error it returns. After the first success it returns at once. A
+// backend over no data directory records nothing and returns nil.
+func (b *LocalBackend) RecordDataFeature(_ uint64, f feature.Feature) error {
+	if b.ledger == nil {
+		return nil
+	}
+	return b.ledger.Record(f)
 }
 
 // ID returns the host identifier. LocalBackend always identifies as

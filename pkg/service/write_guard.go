@@ -68,6 +68,31 @@ type FeatureGatedHost interface {
 	FeatureEnabled(shardID uint64, feature feature.Feature) bool
 }
 
+// dataFeatureRecorder is implemented by a Host that records a data feature
+// (featuregate.IsDataFeature) when its data is first written: a standalone
+// node's backend.LocalBackend and the raft HostAdapter. RecordDataFeature
+// returns nil once a write of f may reach storage, and otherwise the error
+// that refuses it.
+type dataFeatureRecorder interface {
+	RecordDataFeature(shardID uint64, f feature.Feature) error
+}
+
+// dataFeatureRequired is the check a service makes before a write of the data
+// feature f's data to shardID's group (SPEC row feature-data-manifest): a
+// node without a feature gate commits f to its data directory's activation
+// ledger, durably, before the write; a gated node refuses with
+// *feature.NotActiveError until its cluster has activated f. A host that
+// neither records nor gates -- a test double -- admits the write.
+func dataFeatureRequired(host any, shardID uint64, f feature.Feature) error {
+	if r, ok := host.(dataFeatureRecorder); ok {
+		return r.RecordDataFeature(shardID, f)
+	}
+	if gated, ok := host.(FeatureGatedHost); ok && !gated.FeatureEnabled(shardID, f) {
+		return &feature.NotActiveError{Feature: f, ShardID: shardID}
+	}
+	return nil
+}
+
 // ReplicaAdmitter is implemented by a Host (or RaftHost) whose groups gate
 // features. AdmitReplica refuses -- with *featuregate.UnsupportedReplicaError
 // -- to add a replica of shardID on the node at raftAddr when that node does
