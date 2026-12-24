@@ -791,6 +791,7 @@ test-clusterproof:
 .PHONY: test-etcdconformance
 test-etcdconformance:
 	cd test/etcdconformance && $(GOTEST) -tags "$(MIN_TAGS),etcdconformance" ./...
+	cd test/etcdconformance/storage && $(GOTEST) -tags "$(MIN_TAGS),etcdconformance" ./...
 
 # The conformance harness command, run in its module; arguments are paths from there.
 ETCD_CONFORMANCE_RUN = cd test/etcdconformance && $(GO) run -tags "$(MIN_TAGS),etcdconformance" ./cmd/etcdconformance
@@ -843,6 +844,16 @@ etcd-conformance-cluster:
 	set -a && . "$(abspath $(ETCD_CONFORMANCE_DIR))/etcd.env" && set +a && \
 		cd test/etcdconformance && $(GOTEST) -tags "$(MIN_TAGS),etcdconformance,etcdconformance_cluster" \
 		-run '^TestCluster_' ./cluster/
+
+# The `storage` suite: one Kubernetes minor's storage helpers, K8S_MINOR of versions.json, with that minor's store and client.
+K8S_MINOR ?=
+.PHONY: etcd-conformance-storage
+etcd-conformance-storage:
+	@test -n "$(K8S_MINOR)" || { echo "etcd-conformance-storage: set K8S_MINOR to a minor of test/etcdconformance/versions.json" >&2; exit 2; }
+	set -a && . "$(abspath $(ETCD_CONFORMANCE_DIR))/etcd.env" && set +a && \
+		cd test/etcdconformance/storage && $(GOTEST) -modfile="k8s/$(K8S_MINOR).mod" \
+		-tags "$(MIN_TAGS),etcdconformance,etcdconformance_cluster,k8s_$(subst .,_,$(K8S_MINOR))" \
+		-run '^TestStorageHelpers$$' .
 
 # Unit tests of the synthetic N+1 release behind the test-only qrdb_upgrade_probe tag (docs/rolling-upgrades/engineering.md).
 UPGRADE_PROBE_PKGS := ./pkg/service ./pkg/store ./pkg/cluster/featuregate ./pkg/api/quic/wire
@@ -2783,7 +2794,7 @@ security: gosec gosec-sdk vuln mod-verify trivy
 # Every direct requirement is at its latest release unless its go.mod line says why it is held.
 .PHONY: deps-check
 # deps-check and deps-bump use the shared depscheck tool.
-DEPS_CHECK_MODULES ?= . sdk/go sdk/go/gorm/conformance test/clusterproof test/etcdconformance test/performance/cmd/kvcompare test/performance/etcd-benchmark test/performance/qrdb test/performance/tikv test/vanguardprobe
+DEPS_CHECK_MODULES ?= . sdk/go sdk/go/gorm/conformance test/clusterproof test/etcdconformance test/etcdconformance/storage test/performance/cmd/kvcompare test/performance/etcd-benchmark test/performance/qrdb test/performance/tikv test/vanguardprobe
 DEPS_CHECK_VULN_TAGS ?= gormconformance,clusterproof,etcdconformance,benchmark
 
 deps-check:
@@ -2829,7 +2840,7 @@ docker-run-devcontainer:
 # The CI image
 DEVCONTAINER_DIR     := build/docker/devcontainer
 DEVCONTAINER_COMPOSE := $(DEVCONTAINER_DIR)/compose.yaml
-DEVCONTAINER_MODULES := . sdk/go sdk/go/gorm/conformance test/clusterproof test/etcdconformance \
+DEVCONTAINER_MODULES := . sdk/go sdk/go/gorm/conformance test/clusterproof test/etcdconformance test/etcdconformance/storage \
 	test/performance/cmd/kvcompare test/performance/etcd-benchmark \
 	test/performance/qrdb test/performance/tikv test/vanguardprobe
 TOOLCHAIN_TAG   = $(shell cat $(DEVCONTAINER_DIR)/Dockerfile $(TOOL_PINS) $(foreach m,$(DEVCONTAINER_MODULES),$(m)/go.mod $(m)/go.sum) | sha256sum | cut -c1-16)

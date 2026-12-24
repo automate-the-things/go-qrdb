@@ -34,7 +34,7 @@ func (minorStore) record(*kubernetes.Client) {}
 func (s *store) open(t *testing.T) storage.Interface {
 	t.Helper()
 	versioner := storage.APIObjectVersioner{}
-	opened, err := etcd3.New(s.client, s.compactor, s.codec, newPod, newPodList, "", "/pods", pods,
+	opened, err := etcd3.New(s.client, s.compactor, s.codec, newPod, newPodList, "", "/pods/", pods,
 		s.transformer, etcd3.NewDefaultLeaseManagerConfig(), etcd3.NewDefaultDecoder(s.codec, versioner), versioner)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)

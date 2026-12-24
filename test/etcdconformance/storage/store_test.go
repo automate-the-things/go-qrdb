@@ -93,7 +93,8 @@ func newStore(t *testing.T) *store {
 	client.KV = s.reads
 	s.minor.record(client)
 
-	compactor := etcd3.NewCompactor(client.Client, 0, clock.RealClock{}, func() {})
+	// On a client of its own, so that its reads are not counted as the store's.
+	compactor := etcd3.NewCompactor(dial(t).Client, 0, clock.RealClock{}, func() {})
 	t.Cleanup(compactor.Stop)
 	s.compactor = compactor
 	s.Interface = s.open(t)
