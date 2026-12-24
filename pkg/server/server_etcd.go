@@ -159,7 +159,8 @@ func etcdScopedServices(reg service.Registry, owner, db string) ([]etcd.ServerOp
 // way a data-plane request finds it: a raft-isolated tenant's database is
 // its own dedicated group (issued, its catalog record's ShardID), and a database on the shared
 // store is the system group (shard.ShardKV) that replicates that store,
-// whatever backend its catalog record names. A database served from a store
+// whatever backend its catalog record names, or the tenant's home group when
+// its databases are there. A database served from a store
 // on one node only has no Raft group, so it returns 0 and Status and
 // MemberList refuse with Unavailable.
 func etcdServingGroup(reg service.Registry, owner, dbName string, issued uint64) (uint64, error) {
@@ -175,6 +176,11 @@ func etcdServingGroup(reg service.Registry, owner, dbName string, issued uint64)
 	case service.StorePlacementShard:
 		return issued, nil
 	case service.StorePlacementShared:
+		if homes, ok := reg.(homeGroupResolver); ok {
+			if group, err := homes.homeGroup(owner); err != nil || group != 0 {
+				return group, err
+			}
+		}
 		return shard.ShardKV, nil
 	default:
 		return 0, nil

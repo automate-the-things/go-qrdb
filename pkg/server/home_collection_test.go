@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
+	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
@@ -37,6 +38,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
+	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 )
 
 // homeTenant is the barrier-isolated tenant of the home fixtures.
@@ -49,6 +53,7 @@ var errHomeSealed = errors.New("home sealed")
 // counts the operations that hold the home open.
 type fakeLocalHomes struct {
 	svcs *DatabaseServices
+	each *DatabaseServices // HomeServices' engines
 
 	mu     sync.Mutex
 	held   int
@@ -73,6 +78,42 @@ func (h *fakeLocalHomes) OpenHomeServices(_ context.Context, tenantID string) (*
 		defer h.mu.Unlock()
 		h.held--
 	}, nil
+}
+
+// HomeServices implements localHomeSource.
+func (h *fakeLocalHomes) HomeServices(tenantID string) (*DatabaseServices, error) {
+	if tenantID != homeTenant {
+		return nil, seal.ErrTenantNotFound
+	}
+	return h.each, nil
+}
+
+// openedHost opens the home for each call that reaches the store.
+type openedHost struct {
+	service.Host
+	homes *fakeLocalHomes
+}
+
+func (o *openedHost) SyncPropose(ctx context.Context, shardID uint64, cmd []byte) (sm.Result, error) {
+	_, release, err := o.homes.OpenHomeServices(ctx, homeTenant)
+	if err != nil {
+		return sm.Result{}, err
+	}
+	defer release()
+	return o.Host.SyncPropose(ctx, shardID, cmd)
+}
+
+func (o *openedHost) ProposeWithMode(ctx context.Context, shardID uint64, cmd []byte, _ writemode.Mode) (sm.Result, error) {
+	return o.SyncPropose(ctx, shardID, cmd)
+}
+
+func (o *openedHost) SyncRead(ctx context.Context, shardID uint64, query interface{}) (interface{}, error) {
+	_, release, err := o.homes.OpenHomeServices(ctx, homeTenant)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return o.Host.SyncRead(ctx, shardID, query)
 }
 
 // OpenHomes implements localHomeSource.
@@ -103,18 +144,29 @@ type homeNode struct {
 	local  *fakeLocalHomes       // nil on Raft
 }
 
-// newHomeNode returns the standalone or the Raft homeNode.
-func newHomeNode(t *testing.T, raft bool) *homeNode {
+// newHomeNodeHost returns a host over store that serves every engine a
+// database is served from, time series included.
+func newHomeNodeHost(t *testing.T, store *memory.MemoryStorage) *backend.LocalBackend {
 	t.Helper()
-	ctx := context.Background()
-	n := &homeNode{system: memory.NewStorage()}
-	eng, err := engine.NewMVCCEngine(n.system)
+	ts, err := timeseries.New(store)
+	if err != nil {
+		t.Fatalf("timeseries.New: %v", err)
+	}
+	eng, err := engine.NewMVCCEngine(store, engine.WithMVCCTimeSeries(ts))
 	if err != nil {
 		t.Fatalf("NewMVCCEngine: %v", err)
 	}
 	host := backend.NewLocalBackend(eng)
 	t.Cleanup(func() { _ = host.Close() })
-	n.raw = rawServices(host)
+	return host
+}
+
+// newHomeNode returns the standalone or the Raft homeNode.
+func newHomeNode(t *testing.T, raft bool) *homeNode {
+	t.Helper()
+	ctx := context.Background()
+	n := &homeNode{system: memory.NewStorage()}
+	n.raw = rawServices(newHomeNodeHost(t, n.system))
 
 	var opts []ServerOption
 	reg := newVolumePooledRegistry(t)
@@ -127,13 +179,17 @@ func newHomeNode(t *testing.T, raft bool) *homeNode {
 		f := NewRaftBackendFactory(raftHost, sharedHostReplicaID, sharedHostRaftAddr, reg, src,
 			volTestLogger(), WithMultiplexLogDB(mux))
 		t.Cleanup(func() { _ = f.CloseAll() })
-		if n.home, err = f.Services(ctx, homeTenant, database.TenantHomeName); err != nil {
+		home, err := f.Services(ctx, homeTenant, database.TenantHomeName)
+		if err != nil {
 			t.Fatalf("home group: %v", err)
 		}
+		n.home = home
 		opts = append(opts, WithRaftBackendFactory(f))
 	} else {
-		n.home = rawServices(newGatedHost(t))
+		homeHost := newHomeNodeHost(t, memory.NewStorage())
+		n.home = rawServices(homeHost)
 		n.local = &fakeLocalHomes{svcs: n.home}
+		n.local.each = rawServices(&openedHost{Host: homeHost, homes: n.local})
 		homecoord.SetHomeServices(reg, n.local)
 	}
 
@@ -226,7 +282,8 @@ func (n *homeNode) assertSystemStoreClean(t *testing.T) {
 
 // homeKeys returns the home's keys containing part. A listing of the whole
 // store leaves the reserved keys out, so the work journal is read by its own
-// prefix, as the sweeper reads it.
+// prefix, as the sweeper reads it, and the metric names by the time-series
+// engine that owns them.
 func (n *homeNode) homeKeys(t *testing.T, part string) []string {
 	t.Helper()
 	keys, err := n.home.KV.ListAll(context.Background(), "")
@@ -240,6 +297,12 @@ func (n *homeNode) homeKeys(t *testing.T, part string) []string {
 	for key := range work {
 		keys = append(keys, key)
 	}
+	metrics, err := n.home.TimeSeries.ListMetricsWithConsistency(context.Background(), "", 0,
+		consistency.ReadOptions{Consistency: consistency.Strong})
+	if err != nil {
+		t.Fatalf("home ListMetrics: %v", err)
+	}
+	keys = append(keys, metrics...)
 	var out []string
 	for _, key := range keys {
 		if strings.Contains(key, part) {
@@ -360,7 +423,7 @@ func TestDropDatabase_ReclaimsHomeCollections(t *testing.T) {
 		ctx := context.Background()
 		n.fill(t, "orders")
 		n.fill(t, tenant.DefaultDatabase)
-		identity := homeTenant + "/orders/identity-record"
+		identity := homeTenant + "/__sys:users/identity-record"
 		if err := n.home.KV.Put(ctx, identity, []byte("r")); err != nil {
 			t.Fatalf("Put: %v", err)
 		}

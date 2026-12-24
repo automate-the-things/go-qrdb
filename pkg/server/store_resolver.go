@@ -228,17 +228,17 @@ func (r *storeResolver) FenceTarget(ctx context.Context, tenantID, db, incarnati
 		}
 		return service.FenceStore{KV: svcs.KV, PerDatabase: true}, true, nil
 	default:
-		// Prefix and barrier isolation: a barrier tenant's database data
-		// is served from the system store (restServiceRegistry.resolveShared)
-		// and guarded there by the system-store marker. Its collections and
-		// logs are fenced in its home, by LogFenceTarget.
+		// Prefix and barrier isolation: the system-store marker decides
+		// which drop owns the name, and guards the vectors, which stay on
+		// the node. A barrier tenant's data and logs are fenced in its
+		// home, by LogFenceTarget.
 		return service.FenceStore{}, false, nil
 	}
 }
 
 // LogFenceTarget returns the store holding the drop-fence marker the
 // (tenantID, db) database's home writes are guarded by, when that is not the
-// store FenceTarget answers. A barrier tenant's collections are in its home,
+// store FenceTarget answers. A barrier tenant's databases are in its home,
 // and its verifiable logs are proposed to its home group: the home's state
 // machine evaluates their drop fence, so their marker goes there; the home
 // holds every one of the tenant's databases, so it is not per-database. That
@@ -247,7 +247,7 @@ func (r *storeResolver) FenceTarget(ctx context.Context, tenantID, db, incarnati
 // routes its logs to the home group, so its log marker goes there too
 // (FenceTarget's system-store marker does not guard those writes). A
 // standalone node's logs are in the tenant barrier's own store, which checks
-// the incarnation is live rather than reading a marker; its collections'
+// the incarnation is live rather than reading a marker; its databases'
 // marker is in the standalone home. A node with no tenant homes answers
 // false like every other isolation: no second marker.
 func (r *storeResolver) LogFenceTarget(ctx context.Context, tenantID, db, incarnation string) (service.FenceStore, bool, error) {
@@ -273,7 +273,7 @@ func (r *storeResolver) LogFenceTarget(ctx context.Context, tenantID, db, incarn
 
 // HomeReclaimTarget is the reclaim service's optional home capability: the
 // engines of tenantID's home, held open until release is called, for the
-// reclamation of a dropped database's collections. ok is false where
+// reclamation of a dropped database. ok is false where
 // LogFenceTarget's is.
 func (r *storeResolver) HomeReclaimTarget(ctx context.Context, tenantID string) (service.ReclaimTarget, func(), bool, error) {
 	open, err := r.homeOf(ctx, tenantID)
@@ -287,7 +287,8 @@ func (r *storeResolver) HomeReclaimTarget(ctx context.Context, tenantID string) 
 	if err != nil {
 		return service.ReclaimTarget{}, nil, false, err
 	}
-	return service.ReclaimTarget{KV: svcs.KV, Index: svcs.Index}, release, true, nil
+	homeCompaction, _ := svcs.MVCC.(service.CompactionStateStore)
+	return service.ReclaimTarget{KV: svcs.KV, Index: svcs.Index, Compaction: homeCompaction}, release, true, nil
 }
 
 // homeOf returns the opener of tenantID's home, or nil for a tenant that is

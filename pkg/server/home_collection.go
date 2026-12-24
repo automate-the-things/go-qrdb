@@ -36,6 +36,12 @@ type localHomeSource interface {
 	// home closes, on a seal, only when every operation has ended.
 	OpenHomeServices(ctx context.Context, tenantID string) (*DatabaseServices, func(), error)
 
+	// HomeServices returns the engines of tenantID's home for a caller that
+	// holds them longer than one operation: each call opens the home and
+	// releases it, and is refused while the home cannot be opened. The
+	// pointer is the same at every call.
+	HomeServices(tenantID string) (*DatabaseServices, error)
+
 	// OpenHomes returns the tenants whose homes are open on this node.
 	OpenHomes() []string
 }
@@ -95,8 +101,8 @@ func inHome[T any](ctx context.Context, open homeOpener, fn func(*DatabaseServic
 	return fn(svcs)
 }
 
-// homeOf returns the opener of the home that holds tenantID's collections,
-// or nil when they stay in the shared store: a tenant that is not barrier
+// homeOf returns the opener of the home that holds tenantID's databases, or
+// nil when they stay in the shared store: a tenant that is not barrier
 // isolated, or a node with no tenant homes.
 func (r *restServiceRegistry) homeOf(tenantID string, info *tenant.TenantInfo) homeOpener {
 	if info == nil || tenantID == r.systemTenant || info.EffectiveIsolationType() != tenant.IsolationBarrier {
@@ -115,8 +121,6 @@ func (r *restServiceRegistry) homeOf(tenantID string, info *tenant.TenantInfo) h
 // tenantID's home, when the tenant has one. The documents, their metadata,
 // their index catalog and entries, their ID sequences and their work journal
 // all move together: an engine indexes only the records of its own store.
-// The view's other services, the index service included, stay with the keys
-// they address.
 func (r *restServiceRegistry) homeCollections(view *DatabaseServices, tenantID, db string, info *tenant.TenantInfo, fence databaseFence) *DatabaseServices {
 	if open := r.homeOf(tenantID, info); open != nil {
 		view.Collection = &homeCollection{open: open, cache: r.homeCollectionCache, tenant: tenantID, db: db, fence: fence}
