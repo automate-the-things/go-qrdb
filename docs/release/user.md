@@ -87,6 +87,18 @@ comment on its `require` line, or on the comment line directly above it.
 
 ## Cutting a release
 
+**Every green push to `main` is released as an alpha without a hand step.**
+When CI passes on a push to `main`, `.github/workflows/release-on-push.yml`
+tags that commit with the next PATCH `-alpha` version after the highest `v*`
+tag (or `VERSION`, if that is higher), tags the lockstep modules with it, and
+dispatches the Release workflow on the tag. The result is a pre-release with
+the binaries, `SHA256SUMS` and the container image
+`ghcr.io/<repository owner>/go-qrdb:<version>`. A commit that already carries
+a `v*` tag is not tagged again, and no tag is ever moved. These tags are
+annotated by `github-actions[bot]`, not signed by an operator; cut a release
+by hand, as below, for a version that should carry its own changelog section
+and signed tags.
+
 1. **Prepare it as a change.** On a branch from `main`, run `make
    changelog-assemble VERSION=0.22.0-alpha`. It moves every `changelog.d`
    fragment, and any entry still under `[Unreleased]`, into a new
@@ -98,7 +110,11 @@ comment on its `require` line, or on the comment line directly above it.
 2. **Once CI is green on that commit, run `make release-alpha
    VERSION=v0.22.0-alpha`** from a clone whose `HEAD` is exactly that commit.
    It creates the three signed tags and pushes them together in one atomic
-   push. This is the whole release action — nothing else to dispatch.
+   push. This is the whole release action — nothing else to dispatch. If
+   release-on-push has already tagged the commit with that version,
+   `release-alpha` refuses with `tag ... already exists` and the release is
+   already under way; if `release-alpha` tagged it first, release-on-push sees
+   the tag and does nothing.
 3. **Watch the Release workflow.** The tag push just started it. It
    re-validates the tag, VERSION and CHANGELOG, re-runs the build/lint/test
    gate against the tagged tree, builds the release artifacts, and publishes
@@ -106,6 +122,28 @@ comment on its `require` line, or on the comment line directly above it.
    fails, the tags are already published and immutable: diagnose from its
    logs, repair the cause, and release the next PATCH version. Never move or
    delete a tag.
+
+## When a tag has no release
+
+If a "Release on push" run fails after it pushed its tags, the version is
+tagged but has no release, and the next push to `main` takes the next version.
+Re-run the failed run. It creates no new tag: it starts the Release workflow
+for the tag it already pushed, and does nothing if that tag has a release or a
+Release run is queued or in progress.
+
+If the run can no longer be re-run, start the Release workflow by hand. First
+check that the tag has no release and no Release run under way, because a hand
+dispatch does not check:
+
+```
+gh release view v0.59.2-alpha
+gh run list --workflow release.yml --branch v0.59.2-alpha
+gh workflow run release.yml --ref v0.59.2-alpha
+```
+
+`--ref` must name the root `v*` tag; a dispatch on a branch fails in `validate`.
+If the Release run itself started and failed, see
+[When the Release workflow refuses](#when-the-release-workflow-refuses).
 
 ## When `release-alpha` refuses
 

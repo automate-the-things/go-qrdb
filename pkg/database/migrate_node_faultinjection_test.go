@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
@@ -39,6 +40,11 @@ type faultJournal struct {
 	failBegin  error
 	failFinish error
 	failAdopt  error
+	failLoad   error
+
+	// resumeStores, when set, marks each named store directory as already
+	// copied in the journal BeginMigration returns (a resumed attempt).
+	resumeStores []string
 
 	// CheckpointMigration fails with failCheckErr on the (failCheckSkip+1)th call
 	// whose journal phase equals failCheckAt; earlier matches and other phases
@@ -47,16 +53,44 @@ type faultJournal struct {
 	failCheckErr  error
 	failCheckSkip int
 	checkSeen     int
+
+	// failWhen, when set, selects the checkpoint to fail by the journal's
+	// contents instead of by position: the first CheckpointMigration whose
+	// journal it accepts fails with failCheckErr, and fired records that
+	// it was reached.
+	failWhen func(*seal.MigrationJournal) bool
+	fired    bool
 }
 
 func (f *faultJournal) BeginMigration(ctx context.Context, opts seal.MigrationOptions) (*seal.MigrationJournal, error) {
 	if f.failBegin != nil {
 		return nil, f.failBegin
 	}
-	return f.StorageBarrier.BeginMigration(ctx, opts)
+	j, err := f.StorageBarrier.BeginMigration(ctx, opts)
+	if err == nil && len(f.resumeStores) > 0 {
+		j.Stores = map[string]bool{}
+		for _, dir := range f.resumeStores {
+			j.Stores[dir] = true
+		}
+	}
+	return j, err
+}
+
+func (f *faultJournal) LoadMigrationJournal(ctx context.Context) (*seal.MigrationJournal, error) {
+	if f.failLoad != nil {
+		return nil, f.failLoad
+	}
+	return f.StorageBarrier.LoadMigrationJournal(ctx)
 }
 
 func (f *faultJournal) CheckpointMigration(ctx context.Context, j *seal.MigrationJournal) error {
+	if f.failWhen != nil {
+		if !f.fired && f.failWhen(j) {
+			f.fired = true
+			return f.failCheckErr
+		}
+		return f.StorageBarrier.CheckpointMigration(ctx, j)
+	}
 	if f.failCheckErr != nil && j.Phase == f.failCheckAt {
 		if f.checkSeen == f.failCheckSkip {
 			f.checkSeen++
@@ -137,6 +171,9 @@ func (fm faultMigration) keyedDirsExist() bool {
 		if _, err := os.Stat(dir + keyedSuffix); err == nil {
 			return true
 		}
+		if roots, _ := filepath.Glob(dir + keyedSuffix + "-*"); len(roots) > 0 {
+			return true
+		}
 	}
 	return false
 }
@@ -194,6 +231,15 @@ func TestNodeStoreMigration_BeginMigrationFault(t *testing.T) {
 // defer is registered. No staging copy exists yet.
 func TestNodeStoreMigration_CheckpointPendingFault(t *testing.T) {
 	fm := newFaultMigration(t, &faultJournal{failCheckAt: seal.PhasePending, failCheckErr: errInjected})
+	// A <dir>.premigrate this migration never made, with contents distinct
+	// from the live store's.
+	live := fm.dirs[0]
+	backupMarker := filepath.Join(live+backupSuffix, "stale-backup")
+	writeIdentityFile(t, backupMarker, "not the live store")
+	liveBefore, lerr := os.ReadDir(live)
+	if lerr != nil || len(liveBefore) == 0 {
+		t.Fatalf("live store entries = %v, %v; want the seeded store", liveBefore, lerr)
+	}
 	err := fm.run(t)
 	if !errors.Is(err, errInjected) {
 		t.Fatalf("Run err = %v, want %v", err, errInjected)
@@ -203,6 +249,31 @@ func TestNodeStoreMigration_CheckpointPendingFault(t *testing.T) {
 	}
 	if got := fm.persistedStrategy(); got != seal.StrategyNone {
 		t.Fatalf("source strategy = %q, want none", got)
+	}
+
+	// A crash instead of Run's failure path leaves BeginMigration's first
+	// write from an older binary: a PhasePending journal without staging
+	// ownership. Boot recovery must keep the live store and leave the backup
+	// it never made.
+	ctx := context.Background()
+	putIdentityJournal(t, fm.backend, &seal.MigrationJournal{
+		Phase:          seal.PhasePending,
+		TargetStrategy: seal.StrategyPassphrase,
+		StoreDirs:      fm.dirs,
+	})
+	if rerr := RecoverInterruptedMigration(ctx, fm.backend, fm.rootKeyPath, fm.dirs); rerr != nil {
+		t.Fatalf("recover: %v", rerr)
+	}
+	wantIdentityFile(t, backupMarker, "not the live store")
+	if _, serr := os.Stat(filepath.Join(live, "stale-backup")); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("the backup must not replace the live store, stat err = %v", serr)
+	}
+	liveAfter, lerr := os.ReadDir(live)
+	if lerr != nil || len(liveAfter) != len(liveBefore) {
+		t.Fatalf("live store entries after recovery = %v, %v; want the %d entries it held", liveAfter, lerr, len(liveBefore))
+	}
+	if j, _ := seal.LoadMigrationJournalFrom(ctx, fm.backend, fm.rootKeyPath); j != nil {
+		t.Fatal("journal must be cleared after recovery")
 	}
 }
 
@@ -224,17 +295,18 @@ func TestNodeStoreMigration_CheckpointCopyingFault(t *testing.T) {
 }
 
 // TestNodeStoreMigration_CheckpointAfterStoreCopiedFault: the per-store checkpoint
-// taken right after the first store is re-encoded (still PhaseCopying, second
-// match) fails. A keyed staging dir now exists; rollback must remove it.
+// taken right after the first store is re-encoded (still PhaseCopying, the
+// first journal recording a completed copy) fails. A keyed staging dir now
+// exists; rollback must remove it.
 func TestNodeStoreMigration_CheckpointAfterStoreCopiedFault(t *testing.T) {
-	fm := newFaultMigration(t, &faultJournal{
-		failCheckAt:   seal.PhaseCopying,
-		failCheckErr:  errInjected,
-		failCheckSkip: 1,
-	})
+	fake := &faultJournal{failCheckErr: errInjected, failWhen: anyStoreCopied}
+	fm := newFaultMigration(t, fake)
 	err := fm.run(t)
 	if !errors.Is(err, errInjected) {
 		t.Fatalf("Run err = %v, want %v", err, errInjected)
+	}
+	if !fake.fired {
+		t.Fatal("Run never checkpointed a completed store copy")
 	}
 	if fm.keyedDirsExist() {
 		t.Fatal("rollback should have removed the keyed staging dir created during copy")
@@ -330,4 +402,18 @@ func TestNodeStoreMigration_FinishMigrationFault(t *testing.T) {
 	if got := fm.persistedStrategy(); got != seal.StrategyPassphrase {
 		t.Fatalf("source strategy = %q, want passphrase (commit succeeded)", got)
 	}
+}
+
+// anyStoreCopied accepts a copying-phase journal that records a completed
+// store copy.
+func anyStoreCopied(j *seal.MigrationJournal) bool {
+	if j.Phase != seal.PhaseCopying {
+		return false
+	}
+	for _, done := range j.Stores {
+		if done {
+			return true
+		}
+	}
+	return false
 }

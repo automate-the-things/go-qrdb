@@ -51,6 +51,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
@@ -75,6 +76,15 @@ import (
 
 // dominantRules win however deeply their condition is wrapped.
 var dominantRules = []rule{
+	// A node none of whose volume pools resolves refuses a barrier: its
+	// configuration cannot hold one (seal.ErrPoolNotConfigured). First of
+	// all, because it keeps each pool's own failure for the caller, and that
+	// diagnostic cause can match any row below -- a locked volume's
+	// *volume.PoolUnavailableError, or one wrapping seal.ErrSealed,
+	// seal.ErrUnsealFailed or a closed store -- while the refusal, not its
+	// cause, is the answer (go-qrdb#2108).
+	as(&seal.PoolsUnresolvedError{}, Unprocessable),
+
 	// A transport's own refusal declares its class beside its type.
 	classedRule,
 
@@ -199,6 +209,17 @@ var dominantRules = []rule{
 	as(&barrierinit.EpochConflictError{}, Aborted),
 	as(&barrierinit.CorruptRecordError{}, Internal),
 	as(&barrierinit.GuardedWritesUnavailableError{}, Unavailable),
+
+	// Placement policies. A policy its tenant's signer did not sign, or that
+	// is malformed, is refused outright; one whose epoch does not follow the
+	// recorded one is a conflict the caller re-reads; one that admits too
+	// few nodes, or names another tenant, is an invalid argument.
+	as(&placementpolicy.PolicyError{}, PermissionDenied),
+	as(&placementpolicy.EpochConflictError{}, Aborted),
+	as(&placementpolicy.PolicyExistsError{}, AlreadyExists),
+	as(&placementpolicy.TooFewNodesError{}, InvalidArgument),
+	as(&placementpolicy.TenantMismatchError{}, InvalidArgument),
+	as(&placementpolicy.CorruptRecordError{}, Internal),
 
 	// A system-scope encryption migration is rebuilding the data plane; the
 	// service is back once it finishes. It can arrive wrapped in whatever
@@ -715,6 +736,7 @@ var placementRules = []rule{
 	// A rebalance whose placement records could not be read was refused
 	// whole, nothing changed: retryable, as a membership read failure is.
 	as(&service.RebalancePlacementReadError{}, Unavailable),
+	as(&service.InvalidTargetBalanceError{}, InvalidArgument),
 	as(&tenant.InvalidTenantIDCharError{}, InvalidArgument),
 	// A replica refused on a node that does not advertise a feature the group
 	// uses: the request is well formed and conflicts with the node's release,
@@ -1262,6 +1284,12 @@ var tenantRules = []rule{
 	is(tenant.ErrNotPlatformCustody, FailedPrecondition),
 	is(tenant.ErrBarrierIsolationUnavailable, Unprocessable),
 	is(tenant.ErrBarrierNotEnabled, Unprocessable),
+	// A node with the seal subsystem on but no storage.volume_pools cannot
+	// register a tenant barrier: like ErrBarrierIsolationUnavailable, this is
+	// the node's configuration refusing the feature, whatever the caller
+	// retries with. It reaches create wrapped in the provisioning error, and
+	// an isolation change to barrier bare (go-qrdb#2108).
+	is(seal.ErrPoolNotConfigured, Unprocessable),
 	is(tenant.ErrTenantAlreadyExists, AlreadyExists),
 	// A deleted tenant's id is retired permanently: taken, in exactly the
 	// sense an existing tenant's id is.
@@ -1358,6 +1386,16 @@ var dekRules = []rule{
 	// discipline ErrAuthenticationFailed holds one layer up, and
 	// *service.BackupDecryptionFailedError holds for backup.
 	is(dek.ErrKeyWrapFailed, InvalidArgument),
+	// Named keys (row dek-named-lifecycle). An unknown name is NotFound and
+	// a taken one AlreadyExists; a disabled or destroyed key refuses the call
+	// in its current state (disable and destroy are one-way), so both are
+	// FailedPrecondition. A composer's DEK device without named keys is a
+	// server-side capability gap, as ErrKeyDirNotConfigured is.
+	is(dek.ErrUnknownKey, NotFound),
+	is(dek.ErrKeyExists, AlreadyExists),
+	is(dek.ErrKeyDisabled, FailedPrecondition),
+	is(dek.ErrKeyDestroyed, FailedPrecondition),
+	is(dek.ErrUnsupported, Unimplemented),
 }
 
 // policyRules classify the ABAC policy service's errors (pkg/service,

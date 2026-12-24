@@ -184,6 +184,49 @@ func TestProcess_Outcomes_KeysFormattingAlikeKeepPositions(t *testing.T) {
 	}
 }
 
+// localKeyA and localKeyB return keys of two distinct function-local types
+// that share a package path, a name and a shape.
+func localKeyA(s string) any { type key string; return key(s) }
+
+func localKeyB(s string) any { type key string; return key(s) }
+
+// TestProcess_Outcomes_SameNamedLocalKeyTypesKeepPositions pins #2751: keys of
+// two same-named function-local types are ordered by what they hold, not by
+// where the build placed their types, so the key holding "a" comes first
+// whichever of the two types it has.
+func TestProcess_Outcomes_SameNamedLocalKeyTypesKeepPositions(t *testing.T) {
+	type config struct {
+		M map[any]string
+	}
+	cases := []struct {
+		name         string
+		first, other any
+	}{
+		{"a of type A", localKeyA("a"), localKeyB("b")},
+		{"a of type B", localKeyB("a"), localKeyA("b")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config{M: map[any]string{tc.first: brokenScheme + "a", tc.other: vaultScheme + "b"}}
+			reg := newVaultRegistry()
+			reg.Register(brokenResolver{})
+			result, err := secret.NewConfigProcessor(reg).Process(context.Background(), cfg)
+			if err != nil {
+				t.Fatalf("Process: %v", err)
+			}
+			if len(result.Outcomes) != 2 {
+				t.Fatalf("Outcomes = %+v, want 2", result.Outcomes)
+			}
+			if o := result.Outcomes[0]; o.Path != "M[#0]" || o.State != secret.ReferenceFailed {
+				t.Fatalf("Outcomes[0] = %+v, want M[#0] (the key holding a) failed", o)
+			}
+			if o := result.Outcomes[1]; o.Path != "M[#1]" || o.State != secret.ReferenceResolved {
+				t.Fatalf("Outcomes[1] = %+v, want M[#1] (the key holding b) resolved", o)
+			}
+		})
+	}
+}
+
 // tokenScheme is claimed by tokenResolver, which fails every reference. It
 // sorts between vaultPlaintext and vaultScheme, so a value that resolves from
 // a vault reference to vaultPlaintext moves past a token reference.

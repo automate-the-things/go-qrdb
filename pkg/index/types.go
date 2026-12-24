@@ -14,6 +14,12 @@
 
 package index
 
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
 // IndexValueType specifies how field values are encoded in the index.
 type IndexValueType int
 
@@ -300,6 +306,36 @@ func CheckCreateOwner(name, existing, requested string) error {
 // different nodes cannot both take the last slot.
 func CreateExceedsCap(exists bool, held int, maxIndexes uint32) bool {
 	return maxIndexes > 0 && !exists && uint64(held) >= uint64(maxIndexes)
+}
+
+// NameRangeCollision reports the least-named index of held whose
+// entries share a key range with a new index named name: index entries are
+// keyed by the index name, a ':' and the value, so an index named
+// name + ":" + anything stores its entries inside the range of name, and
+// name inside the range of an index it so extends (go-qrdb#2753). The index
+// named name itself is not a collision. The name reported is the least of
+// the colliding names, so every replica names the same index.
+func NameRangeCollision[V any](name string, held map[string]V) (string, bool) {
+	names := make([]string, 0, len(held))
+	for other := range held {
+		if other == name {
+			continue
+		}
+		if strings.HasPrefix(other, name+":") || strings.HasPrefix(name, other+":") {
+			names = append(names, other)
+		}
+	}
+	if len(names) == 0 {
+		return "", false
+	}
+	sort.Strings(names)
+	return names[0], true
+}
+
+// NameRangeConflictMessage is the reason an index create refused for a name
+// range collision carries: it names both indexes.
+func NameRangeConflictMessage(name, other string) string {
+	return fmt.Sprintf("index %q shares its key range with index %q: an index name extended by ':' is refused beside the other", name, other)
 }
 
 // CheckDropOwner decides a drop of an existing index recorded under owner

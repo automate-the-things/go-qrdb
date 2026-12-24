@@ -494,11 +494,18 @@ manual rotation writes the retained version, the current value and the
 metadata (with `staged` cleared) in one batch guarded on the metadata record
 and the current value as read, and numbers its versions again from the fresh
 record when the batch is refused. `StoreCredential` and `SubmitCredential`
-write the current value in a batch guarded on the metadata record; when the
-record names a staged version the same batch clears `staged` and deletes the
-staged value. The stored value does not advance the version, the rotation
-stays due, and the next check calls the source again and retains the stored
-value as the previous version. A delete removes every staged value of the
+write the value as the next version, numbered as a rotation numbers it (a
+first store is version 1), with the metadata record that advances the version,
+in one batch guarded on the metadata record and the current value as read;
+of two stores over one version exactly one lands, and the other numbers its
+value again from the fresh record. The store keeps no copy of the value it
+replaces (no version record, no history entry), so a version number never
+names two values while the credential exists. The same batch clears `staged`
+and the rotation operation and deletes the staged value of the record's
+staged version and of the new version. A value stored over a destroyed
+current version takes the next number, once. The rotation stays due, and the
+next check calls the source again, takes the version after the store's and
+retains the stored value as the previous version. A delete removes every staged value of the
 credential.
 
 A check that finds a pending cleanup on a credential that is not due, with no

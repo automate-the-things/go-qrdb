@@ -104,6 +104,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -408,6 +409,25 @@ func WithDEKProvider(p dek.Provider) NodeOption {
 	return func(o *nodeOptions) { o.dekProvider = p }
 }
 
+// WithDEKProviderID sets the keywrap.Provider ID the software tenant DEK
+// keyring wraps every new version's key under. The provider must be
+// registered through server.WithKeyWrapRegistry or
+// server.WithKeyWrapProvider, or be the built-in "software" one. Empty keeps
+// the built-in "software" provider. Equivalent to server.WithDEKProviderID;
+// forwarded in both boot paths. A WithDEKProvider device ignores it.
+func WithDEKProviderID(id string) NodeOption {
+	return func(o *nodeOptions) { o.dekProviderID = id }
+}
+
+// WithDEKKeyRef sets the function that maps a tenant ID to the key reference
+// the software tenant DEK keyring wraps that tenant's new versions under. It
+// must return a reference the WithDEKProviderID provider resolves. Nil keeps
+// the tenant ID itself. Equivalent to server.WithDEKKeyRef; forwarded in both
+// boot paths. A WithDEKProvider device ignores it.
+func WithDEKKeyRef(fn func(tenantID string) string) NodeOption {
+	return func(o *nodeOptions) { o.dekKeyRef = fn }
+}
+
 // WithCredentialRotationValueSource supplies the source the credential
 // core draws new values from when a rotation policy falls due. go-qrdb
 // generates no credential values: without this option every due rotation
@@ -451,10 +471,9 @@ func WithHolderActLimiter(l ratelimit.Limiter) NodeOption {
 // server.WithNodeAttributeSource. Without it every node is refused for a
 // tenant whose policy has a selector: go-qrdb appraises nothing.
 //
-// Not enforced yet: in this release the option only supplies the dependency
-// the placement slices of row serving-set-placement will ask. No placement,
-// scale, rebalance, key-delivery or init path consults it, so it has no
-// effect on where a tenant's replicas or keys go.
+// Not consulted yet: key delivery and barrier init refuse every node for a
+// tenant whose policy has a selector, as with no source, whether or not one is
+// set here, and no placement, scale or rebalance path asks it.
 func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) NodeOption {
 	return func(o *nodeOptions) { o.nodeAttributeSource = src }
 }
@@ -464,10 +483,10 @@ func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) NodeOption
 // placement policy requires attestation is served by no node without it.
 // Equivalent to server.WithNodeAdmission.
 //
-// Not enforced yet: in this release the option only supplies the dependency
-// the placement slices of row serving-set-placement will ask. No placement,
-// scale, rebalance, key-delivery or init path consults it, so it has no
-// effect on where a tenant's replicas or keys go.
+// Not consulted yet: key delivery and barrier init refuse every node for a
+// tenant whose policy requires attestation, as with no appraisal, whether or
+// not one is set here, and admit a tenant with no policy without asking it. No
+// placement, scale or rebalance path asks it.
 func WithNodeAdmission(a placementpolicy.NodeAdmission) NodeOption {
 	return func(o *nodeOptions) { o.nodeAdmission = a }
 }
@@ -482,6 +501,8 @@ func mergeSeamOptions(n nodeOptions, serverOpts []server.ServerOption) []server.
 		server.WithClock(n.clock),
 		server.WithStorageFactory(n.storageFactory),
 		server.WithDEKProvider(n.dekProvider),
+		server.WithDEKProviderID(n.dekProviderID),
+		server.WithDEKKeyRef(n.dekKeyRef),
 		server.WithHeadSignerProvider(n.headSignerProvider),
 		server.WithInvitationRedeemLimiter(n.invitationRedeemLimiter),
 		server.WithRegistrationGate(n.registrationGate),
@@ -646,6 +667,8 @@ type nodeOptions struct {
 	objectStorageNamespace  database.ObjectStorageNamespacer
 	objectStorageCheck      database.ObjectStorageMarkerCheck
 	dekProvider             dek.Provider
+	dekProviderID           string
+	dekKeyRef               func(tenantID string) string
 	credentialRotation      credentials.RotationValueSource
 	credentialKeyWrapper    credentials.KeyWrapper
 	headSignerProvider      vlog.HeadSignerProvider
@@ -1168,6 +1191,8 @@ func withCryptoInfra(infra lifecycle.Infra, cfg *qrdbconfig.Config, serverOpts [
 	infra.StrategyRegistry = crypto.StrategyRegistry
 	infra.BarrierKeyProvider = crypto.BarrierKeyProvider
 	infra.DEKProvider = crypto.DEKProvider
+	infra.DEKProviderID = crypto.DEKProviderID
+	infra.DEKKeyRef = crypto.DEKKeyRef
 	infra.HeadSignerProvider = crypto.HeadSignerProvider
 	infra.InvitationRedeemLimiter = crypto.InvitationRedeemLimiter
 	infra.RegistrationGate = crypto.RegistrationGate
@@ -2211,6 +2236,10 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 	// An isolated tenant's records live in its home store, on a standalone
 	// node its own barrier's backend at its data root; until it is attached
 	// they fail closed.
+	//
+	// The node store's storage section: a tenant's standalone home opens on
+	// the same objstore provider as the node store.
+	homestorage.Set(svcNode, pending.cfg.Storage)
 	if barrierRegistry != nil && !lifecycle.AttachLocalTenantHomes(svcNode, barrierRegistry, n.tenantHostsHolder) {
 		n.logger.Warn("isolated tenants' home stores are not available on this node; their requests fail closed")
 	}
@@ -4448,6 +4477,7 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	perTenantReg := pebbleStorage.NewPerTenantRegistry()
 	barrierRegistry.Attach(
 		seal.WithVolumeResolver(openVolumes),
+		seal.WithConfiguredVolumePools(len(cfg.Storage.VolumePools)),
 		seal.WithPerTenantRegistry(perTenantReg),
 	)
 
@@ -5534,6 +5564,9 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 	if svcNode.TenantOnboarding != nil {
 		opts = append(opts, embedded.WithTenantOnboarding(svcNode.TenantOnboarding))
 	}
+	if svcNode.PlacementPolicy != nil {
+		opts = append(opts, embedded.WithPlacementPolicies(svcNode.PlacementPolicy))
+	}
 	if n.auditLogger != nil {
 		opts = append(opts, embedded.WithAuditLogger(n.auditLogger))
 	}
@@ -5828,6 +5861,9 @@ func buildServerOpts(svcNode *lifecycle.Node, ceremonySvc service.CeremonyServic
 			svcNode.TenantOnboarding = soPINOptionOnboarding{inner: svcNode.TenantOnboarding}
 		}
 		opts = append(opts, server.WithTenantOnboarding(svcNode.TenantOnboarding))
+	}
+	if svcNode.PlacementPolicy != nil {
+		opts = append(opts, server.WithPlacementPolicies(svcNode.PlacementPolicy))
 	}
 	if svcNode.Embedding != nil {
 		opts = append(opts, server.WithEmbedding(svcNode.Embedding))

@@ -23,8 +23,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // Compile-time interface check.
@@ -380,16 +382,15 @@ func (a *kvStoreAdapter) Exists(ctx context.Context, key string) (bool, error) {
 // tell the caller its compound indexes exist. pkg/dao would then advertise
 // them to the planner, route a query to QueryCompoundIndex, and get a refusal
 // where a full scan would have been correct. Registration is the only point
-// at which that can be reported honestly.
+// at which that can be reported honestly. Every definition is checked
+// (checkEntityIndexes) before any index is created, so a refused call creates
+// none.
 func (a *kvStoreAdapter) RegisterEntityIndexes(entityType string, indexes []kvstore.EntityIndex) error {
-	if a.idx == nil {
-		return kvstore.ErrIndexUnsupported
+	if err := a.checkEntityIndexes(entityType, indexes); err != nil {
+		return err
 	}
 	ctx := context.Background()
 	for _, ei := range indexes {
-		if ei.IsCompound() {
-			return kvstore.ErrIndexUnsupported
-		}
 		// A case-INSENSITIVE definition used to be refused here: the
 		// OpIndexCreate wire format carried no case-sensitivity flag, so
 		// KVEngine.handleIndexCreate built every index with
@@ -418,18 +419,10 @@ func (a *kvStoreAdapter) RegisterEntityIndexes(entityType string, indexes []kvst
 		// shared-prefix tenant, a per-(tenant, database) name, a DAO built
 		// WithDatabase, and a bare entity type alike. Nothing about the
 		// tenant or database is assumed here; both are read off what the
-		// caller declared.
-		//
-		// A name whose namespace the keys do NOT live under is refused: the
-		// engine would maintain the index over a keyspace no write of this
-		// entity type reaches, create it successfully, and answer every query
-		// on it empty with a nil error -- the silent "no records" the store
-		// contract forbids.
+		// caller declared. A name whose namespace the keys do not live under
+		// was refused by checkEntityIndexes.
 		absolute := ei.ResolvedPrefix(entityType)
 		ns := engine.IndexNamespace(name)
-		if !strings.HasPrefix(absolute, ns) {
-			return kvstore.ErrIndexUnsupported
-		}
 		cfg := index.IndexConfig{
 			Unique:        ei.Unique,
 			Sparse:        ei.Sparse,
@@ -448,6 +441,65 @@ func (a *kvStoreAdapter) RegisterEntityIndexes(entityType string, indexes []kvst
 			cfg.ValueType = index.IndexValueTypeNumeric
 		}
 		if err := a.idx.CreateIndex(ctx, name, ei.JSONFieldName, cfg); err != nil {
+			// A refusal that a retry cannot change (the index cap, or data
+			// already violating a unique definition) is marked permanent, so
+			// a tenant home drops the declaration instead of re-applying it
+			// on every admission. Anything else stays retryable. The index
+			// service reports duplicates found while building a unique index
+			// as the command conflict the engine encodes them as
+			// (*service.CommandConflictError), the engine's embedded call as
+			// *engine.UniqueConstraintError: both are the same refusal.
+			var limit *service.IndexLimitError
+			var unique *engine.UniqueConstraintError
+			var conflict *service.CommandConflictError
+			if errors.As(err, &limit) || errors.As(err, &unique) || errors.As(err, &conflict) {
+				err = &tenant.HomeIndexRefusedError{EntityType: entityType, Err: err}
+			}
+			return &kvstore.IndexRegistrationError{EntityType: entityType, Err: err}
+		}
+	}
+	return nil
+}
+
+// checkEntityIndexes reports, creating nothing, whether a can serve every
+// definition of entityType: RegisterEntityIndexes's capability answer
+// without its writes. It refuses with kvstore.ErrIndexUnsupported when a has
+// no index subsystem, and otherwise as checkEntityIndexDefs does.
+func (a *kvStoreAdapter) checkEntityIndexes(entityType string, indexes []kvstore.EntityIndex) error {
+	if a.idx == nil {
+		return kvstore.ErrIndexUnsupported
+	}
+	return checkEntityIndexDefs(entityType, indexes)
+}
+
+// checkEntityIndexDefs reports whether an adapter with an index subsystem
+// can serve every definition of entityType. It refuses with
+// kvstore.ErrIndexUnsupported a compound definition (see
+// RegisterEntityIndexes) and a definition whose name carries a namespace its
+// keys do not live under: the engine would maintain that index over a
+// keyspace no write of this entity type reaches, create it successfully, and
+// answer every query on it empty with a nil error -- the silent "no records"
+// the store contract forbids.
+func checkEntityIndexDefs(entityType string, indexes []kvstore.EntityIndex) error {
+	for _, ei := range indexes {
+		if ei.IsCompound() {
+			return kvstore.ErrIndexUnsupported
+		}
+		name := ei.ResolvedName(entityType)
+		absolute, ns := ei.ResolvedPrefix(entityType), engine.IndexNamespace(name)
+		if !strings.HasPrefix(absolute, ns) {
+			return kvstore.ErrIndexUnsupported
+		}
+		// A definition the index-create command cannot carry (a name or
+		// field past its wire length) is refused here, at registration, as
+		// the create would refuse it: a deferred declaration of it would
+		// fail every later operation on the home and never succeed.
+		if _, err := protocol.EncodeIndexCreateOpts(name, ei.JSONFieldName, protocol.IndexCreateOptions{
+			Unique:    ei.Unique,
+			Sparse:    ei.Sparse,
+			Numeric:   ei.Numeric,
+			KeyPrefix: absolute[len(ns):],
+		}); err != nil {
 			return &kvstore.IndexRegistrationError{EntityType: entityType, Err: err}
 		}
 	}

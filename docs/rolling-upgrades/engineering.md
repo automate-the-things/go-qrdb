@@ -70,9 +70,9 @@ directory written before the database catalog (v0.51 through v0.58.1) holds a
 it with `database.UnmigratedDatabasesError` (`Manager.OpenAll`,
 `pkg/database/manager.go`) rather than leave those databases' data on disk
 with nothing that lists them. No data is migrated before v1 and the catalog
-adopts nothing: the operator exports the data with the old release, removes
-the listed directories, starts the new release and recreates the databases
-([databases/user.md](../databases/user.md), "Upgrading a node whose databases
+adopts nothing, and the node changes nothing in the directory: the operator
+exports the data with the build that wrote it, or starts the new release on an
+empty data directory ([databases/user.md](../databases/user.md), "Upgrading a node whose databases
 predate the catalog").
 
 ## Channels

@@ -1500,6 +1500,12 @@ func TestSnapshot_IteratorAfterClose(t *testing.T) {
 	if iter.SeekToFirst() {
 		t.Fatal("expected false on closed snapshot iterator")
 	}
+	// It reports the closure, so a caller that checks Error never takes the
+	// closed snapshot for an empty range.
+	var ce *storage.ClosedError
+	if err := iter.Error(); !errors.As(err, &ce) {
+		t.Fatalf("Error() = %v, want *storage.ClosedError", err)
+	}
 }
 
 func TestSnapshot_GetReturnsCopy(t *testing.T) {

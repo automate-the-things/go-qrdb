@@ -310,6 +310,7 @@ type serverOptions struct {
 	invitations        service.InvitationServicer
 	registration       service.RegistrationServicer
 	onboarding         service.TenantOnboardingServicer
+	placementPolicies  placementpolicy.Servicer
 	authMW             *authmw.AuthMiddleware
 	caBootstrapCert    []byte
 	caBootstrapBundle  func(context.Context) ([]byte, error)
@@ -786,6 +787,13 @@ func WithRegistration(svc service.RegistrationServicer) ServerOption {
 // protocol server (lifecycle.Node.TenantOnboarding).
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(o *serverOptions) { o.onboarding = svc }
+}
+
+// WithPlacementPolicies attaches the tenants' placement policy service
+// (lifecycle.Node.PlacementPolicy) every protocol server serves
+// SetTenantPlacementPolicy and GetTenantPlacementPolicy from.
+func WithPlacementPolicies(svc placementpolicy.Servicer) ServerOption {
+	return func(o *serverOptions) { o.placementPolicies = svc }
 }
 
 // WithAuthMiddleware configures authentication and authorization middleware
@@ -1583,10 +1591,15 @@ type CryptoOptions struct {
 
 	// The composition seams (see seam_options.go). Each is nil when no
 	// option set it, which keeps the software default.
-	BackupSink              service.BackupSink
-	Clock                   clock.Clock
-	StorageFactory          StorageFactory
-	DEKProvider             dek.Provider
+	BackupSink     service.BackupSink
+	Clock          clock.Clock
+	StorageFactory StorageFactory
+	DEKProvider    dek.Provider
+	// DEKProviderID and DEKKeyRef carry WithDEKProviderID and WithDEKKeyRef
+	// into lifecycle.Infra.DEKProviderID and DEKKeyRef. Empty and nil keep
+	// the keyring's defaults.
+	DEKProviderID           string
+	DEKKeyRef               func(tenantID string) string
 	HeadSignerProvider      vlog.HeadSignerProvider
 	InvitationRedeemLimiter ratelimit.Limiter
 	RegistrationGate        service.RegistrationGate
@@ -1632,6 +1645,8 @@ func ResolveCryptoOptions(opts ...ServerOption) CryptoOptions {
 		Clock:                   o.clock,
 		StorageFactory:          o.storageFactory,
 		DEKProvider:             o.dekProvider,
+		DEKProviderID:           o.dekProviderID,
+		DEKKeyRef:               o.dekKeyRef,
 		HeadSignerProvider:      o.headSignerProvider,
 		InvitationRedeemLimiter: o.invitationRedeemLimiter,
 		RegistrationGate:        o.registrationGate,
@@ -2598,6 +2613,9 @@ func (s *Server) startREST() error {
 	if s.opts.onboarding != nil {
 		restOpts = append(restOpts, rest.WithTenantOnboarding(s.opts.onboarding))
 	}
+	if s.opts.placementPolicies != nil {
+		restOpts = append(restOpts, rest.WithPlacementPolicies(s.opts.placementPolicies))
+	}
 	if s.opts.authMW != nil {
 		restOpts = append(restOpts, rest.WithAuthMiddleware(s.opts.authMW))
 	}
@@ -2937,6 +2955,9 @@ func (s *Server) startGRPC() error {
 	if s.opts.onboarding != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithTenantOnboarding(s.opts.onboarding))
 	}
+	if s.opts.placementPolicies != nil {
+		grpcOpts = append(grpcOpts, grpcapi.WithPlacementPolicies(s.opts.placementPolicies))
+	}
 	if s.opts.authMW != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithAuthMiddleware(s.opts.authMW))
 	}
@@ -3118,6 +3139,9 @@ func (s *Server) startQUIC() error {
 	if s.opts.onboarding != nil {
 		quicOpts = append(quicOpts, quicapi.WithTenantOnboarding(s.opts.onboarding))
 	}
+	if s.opts.placementPolicies != nil {
+		quicOpts = append(quicOpts, quicapi.WithPlacementPolicies(s.opts.placementPolicies))
+	}
 	if s.opts.authMW != nil {
 		quicOpts = append(quicOpts, quicapi.WithAuthMiddleware(s.opts.authMW))
 	}
@@ -3290,6 +3314,9 @@ func (s *Server) startUnix() error {
 	}
 	if s.opts.onboarding != nil {
 		unixOpts = append(unixOpts, unixapi.WithTenantOnboarding(s.opts.onboarding))
+	}
+	if s.opts.placementPolicies != nil {
+		unixOpts = append(unixOpts, unixapi.WithPlacementPolicies(s.opts.placementPolicies))
 	}
 	if s.opts.authMW != nil {
 		unixOpts = append(unixOpts, unixapi.WithAuthMiddleware(s.opts.authMW))
@@ -3499,6 +3526,9 @@ func (s *Server) buildMCP() (*mcpapi.Server, error) {
 	}
 	if s.opts.onboarding != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithTenantOnboarding(s.opts.onboarding))
+	}
+	if s.opts.placementPolicies != nil {
+		mcpOpts = append(mcpOpts, mcpapi.WithPlacementPolicies(s.opts.placementPolicies))
 	}
 	if s.opts.sealedWindowProbe != nil && !s.opts.sealedWindowListener {
 		// The boot-time listener's gate is installed by

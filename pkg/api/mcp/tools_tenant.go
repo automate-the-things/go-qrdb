@@ -154,6 +154,9 @@ func toolTenantCreate() mcp.Tool {
 		mcp.WithString("so_pin",
 			mcp.Description("The SO's PIN, the second factor the SO gate asks for."),
 		),
+		mcp.WithString("placement_policy",
+			mcp.Description("An optional signed placement policy at epoch 1, as JSON, signed by the admin's key. An invalid one creates nothing."),
+		),
 	)
 }
 
@@ -221,6 +224,7 @@ func handleTenantCreate(svc service.TenantOnboardingServicer) mcpserver.ToolHand
 			SOCertPEM:         []byte(mcp.ParseString(req, "so_cert_pem", "")),
 			SOChainPEM:        []byte(mcp.ParseString(req, "so_chain_pem", "")),
 			SOPIN:             []byte(mcp.ParseString(req, "so_pin", "")),
+			PlacementPolicy:   []byte(mcp.ParseString(req, "placement_policy", "")),
 		})
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_tenant_create", Err: err}

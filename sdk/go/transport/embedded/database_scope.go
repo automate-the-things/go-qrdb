@@ -218,6 +218,7 @@ func (t *Transport) cloneShared() *Transport {
 		registryDefault:              t.registryDefault,
 		sealStoreSvc:                 t.sealStoreSvc,
 		tenantSvc:                    t.tenantSvc,
+		placement:                    t.placement,
 		volumeSvc:                    t.volumeSvc,
 		lockSvc:                      t.lockSvc,
 		authFactorSvc:                t.authFactorSvc,

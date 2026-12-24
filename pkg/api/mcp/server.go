@@ -20,6 +20,7 @@ package mcp
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -45,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -83,6 +85,7 @@ type Server struct {
 	// no invitation service is wired.
 	enrollSrv         *mcpserver.MCPServer
 	onboarding        service.TenantOnboardingServicer
+	placementPolicies placementpolicy.Servicer
 	collectionSvc     service.CollectionServicer
 	dbSvc             service.DatabaseServicer
 	barrierSvc        service.BarrierServicer
@@ -119,6 +122,9 @@ type Server struct {
 	mcpSrv    *mcpserver.MCPServer
 	httpSrv   *http.Server
 	listener  net.Listener
+	// served is closed when the Serve goroutine Start began has returned;
+	// Stop waits for it.
+	served chan struct{}
 
 	// preboundListener is the listener the embedder bound and handed over
 	// (WithListener). When set, Start serves on it instead of binding addr.
@@ -540,6 +546,12 @@ func WithRegistration(svc service.RegistrationServicer) ServerOption {
 // WithTenantOnboarding wires the service behind qrdb_tenant_create.
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(s *Server) { s.onboarding = svc }
+}
+
+// WithPlacementPolicies configures the service behind
+// SetTenantPlacementPolicy and GetTenantPlacementPolicy.
+func WithPlacementPolicies(svc placementpolicy.Servicer) ServerOption {
+	return func(s *Server) { s.placementPolicies = svc }
 }
 
 // WithCollectionService registers collection management tools on the MCP server.
@@ -1048,6 +1060,7 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	s.addTools(registrationTools(s.registration)...)
 	if s.tenantSvc != nil {
 		s.addTools(tenantTools(s.tenantSvc, s.onboarding, s.registration, s.authMW)...)
+		s.addTools(placementPolicyTools(s.placementPolicies, s.authMW)...)
 		s.addTools(tenantBarrierTools(s.tenantSvc, tenantBarrierAuthorizers{
 			Op:         s.authorizeTenantBarrierOp,
 			InitBegin:  s.beginTenantBarrierInit,
@@ -1097,6 +1110,8 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	// the derivation's collision check sees every hand-registered name: a
 	// later module's RegisterMCP can never replace a derived handler while
 	// toolPerms still holds the derived method's permission.
+	// The built-in no-login tools are read before any module tool exists.
+	builtinPublic := s.installedBuiltinPublicTools()
 	for _, m := range s.modules {
 		m.RegisterMCP(s.mcpSrv)
 		if _, legacy := m.(legacyMCPToolPermissioner); legacy {
@@ -1119,7 +1134,7 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	}
 	// Public tools are declared last, once every tool carries its
 	// permission, so a declared tool that reaches data is refused.
-	s.publicToolsErr = s.registerPublicTools()
+	s.publicToolsErr = s.registerPublicTools(builtinPublic)
 
 	return s
 }
@@ -1226,7 +1241,10 @@ func (s *Server) Start() error {
 	}
 	slog.Info("MCP server started", "addr", ln.Addr().String(), "proto", proto)
 
+	served := make(chan struct{})
+	s.served = served
 	go func() {
+		defer close(served)
 		if serveErr := s.httpSrv.Serve(ln); serveErr != nil && serveErr != http.ErrServerClosed {
 			slog.Error("MCP server error", "error", serveErr)
 		}
@@ -1337,6 +1355,20 @@ func (s *Server) Stop() {
 	defer cancel()
 	if err := s.httpSrv.Shutdown(ctx); err != nil {
 		slog.Error("MCP server shutdown error", "error", err)
+	}
+	// Start serves the listener on a goroutine, so a Stop that runs before
+	// that goroutine has registered it finds no listener for Shutdown
+	// to close, and the port would still accept after Stop (#2830). Closing it
+	// here covers that; a listener already closed reports net.ErrClosed. That
+	// report can come while the Serve goroutine is still closing the socket,
+	// so Stop also waits for Serve to return.
+	if s.listener != nil {
+		if err := s.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			slog.Warn("MCP listener close", "error", err)
+		}
+	}
+	if s.served != nil {
+		<-s.served
 	}
 	if s.forwarder != nil {
 		s.forwarder.close()

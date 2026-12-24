@@ -26,11 +26,13 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -144,7 +146,14 @@ func TestBootstrapUserRoleStores_ServedIAMFailsClosedForSealedBarrierTenant(t *t
 	if err := reg.InitializeTenant(ctx, sealedTenant, seal.Credentials{}); err != nil {
 		t.Fatalf("InitializeTenant(%s): %v", sealedTenant, err)
 	}
-	homes, err := tenant.NewLocalHomes(reg)
+	opener, err := lifecycle.NewLocalTenantHomes(lifecycle.LocalTenantHomesConfig{
+		Backend: database.BackendPebble, DataDir: t.TempDir(), Registry: reg,
+	})
+	if err != nil {
+		t.Fatalf("NewLocalTenantHomes: %v", err)
+	}
+	t.Cleanup(func() { _ = opener.Close() })
+	homes, err := tenant.NewLocalHomes(reg, opener)
 	if err != nil {
 		t.Fatalf("NewLocalHomes: %v", err)
 	}

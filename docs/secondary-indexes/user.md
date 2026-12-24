@@ -135,7 +135,18 @@ add an index on `(A, C)` or accept the post-filter.
 
 **Creating a unique index failed.** The existing data already violates
 uniqueness. Find and fix the duplicates first — the index refuses to be created
-over data it could not enforce.
+over data it could not enforce. A refused create leaves an index of the same
+name, its entries and its definition as they were. In a Pebble-backed cluster
+mid-upgrade, until every member has the cluster feature `index-unique-strict`,
+the create instead succeeds and leaves the later duplicate out of the index,
+as the release before does. Such an index is not checked against the record it
+left out: a write that repeats that record's value is not refused because of
+it, and a lookup of the value does not return that record. To repair it, once
+every member runs a release with `index-unique-strict` enabled, fix the
+duplicates and issue the same create again: the first create carrying the
+strict flag over an index built without it re-reads the records and rebuilds
+the index with every record in it, or is refused, leaving the index as it was,
+if duplicates remain.
 
 **A write was rejected with a uniqueness error.** That is the unique index doing
 its job. It refuses the write rather than overwriting the other record.

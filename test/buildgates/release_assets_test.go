@@ -325,6 +325,10 @@ func TestTheReleaseWorkflowPublishesTheAssets(t *testing.T) {
 	if !strings.Contains(concatRuns(image.Steps), `docker push "${IMAGE}:${VER}"`) {
 		t.Error("the image job does not push the tag's image")
 	}
+	// A registry path is lower case, and the owner namespace may not be.
+	if !strings.Contains(concatRuns(image.Steps), `IMAGE="${IMAGE,,}"`) {
+		t.Error("the image job does not lower-case the owner's image namespace before pushing")
+	}
 	for name, job := range wf.Jobs {
 		if name != "image" && job.Permissions["packages"] != "" {
 			t.Errorf("job %s sets packages permission; only the image job may", name)

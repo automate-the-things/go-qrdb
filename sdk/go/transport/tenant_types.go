@@ -192,6 +192,10 @@ type CreateTenantRequest struct {
 	// returns, CreateTenant leaves it as is: the caller owns it and wipes it
 	// once the call returns.
 	SOPin Secret `json:"so_pin,omitempty"`
+	// PlacementPolicy is an optional signed placement policy at epoch 1 (the
+	// JSON of sdk.PlacementPolicy), signed by the first admin's key. It is
+	// checked before anything is created: an invalid one creates nothing.
+	PlacementPolicy []byte `json:"placement_policy,omitempty"`
 }
 
 // UpdateTenantRequest contains the mutable fields for updating a tenant.

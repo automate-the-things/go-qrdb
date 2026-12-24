@@ -1493,11 +1493,36 @@ func (s *TenantService) barrierPlacementPool(ctx context.Context, id string) (st
 	return assignment.Pool, nil
 }
 
+// requireBarrierPool refuses an isolation change of tenant id to barrier
+// unless this node could register the tenant's barrier, judged writing
+// nothing by seal.AdmitRegistration: a node with no
+// registry, no local pool, or none of whose pools resolves answers
+// seal.ErrPoolNotConfigured (the last as *seal.PoolsUnresolvedError, which
+// keeps each pool's own failure), a node with no per-tenant Pebble registry
+// seal.ErrPerTenantRegistryNotConfigured, and a placement the registration
+// would refuse its own error (go-qrdb#2108).
+func (s *TenantService) requireBarrierPool(ctx context.Context, id string) error {
+	if s.registry == nil {
+		return seal.ErrPoolNotConfigured
+	}
+	if err := seal.AdmitRegistration(ctx, s.registry, id); err != nil {
+		return fmt.Errorf("tenant: barrier pool for %s: %w", id, err)
+	}
+	return nil
+}
+
 // UpdateTenant applies a partial update to an existing tenant. Non-empty
 // patch fields replace the corresponding stored value. When
 // patch.IsolationType differs from the current value, the caller is expected
 // to have already verified that the tenant has no data (the REST handler
 // enforces this gate and returns 409 Conflict when data exists).
+//
+// A change to IsolationBarrier from another isolation type, on a node whose
+// barrier registry could not place the tenant's barrier, is refused with
+// seal.ErrPoolNotConfigured or the selected pool's own error, nothing
+// written: CreateTenant refuses a barrier tenant there for the same reason
+// (go-qrdb#2108). A patch that keeps barrier is not a change and is not
+// checked.
 func (s *TenantService) UpdateTenant(ctx context.Context, tenantID string, patch TenantPatch) (*TenantInfo, error) {
 	if tenantID == "" {
 		return nil, ErrEmptyTenantID
@@ -1580,6 +1605,11 @@ func (s *TenantService) checkTenantUpdate(ctx context.Context, info *TenantInfo,
 	if patch.IsolationType != "" && patch.IsolationType != info.EffectiveIsolationType() {
 		if err := s.admitIsolated(patch.IsolationType); err != nil {
 			return err
+		}
+		if patch.IsolationType == IsolationBarrier {
+			if err := s.requireBarrierPool(ctx, info.ID); err != nil {
+				return err
+			}
 		}
 	}
 	if err := s.checkIsolationChange(ctx, info, patch); err != nil {

@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"maps"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -135,9 +136,15 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 		SOChainPEM:        []byte(req.SOChainPEM),
 		// OnboardTenant wipes SOPIN (secure.NewSecret), also on failure; a
 		// copy leaves the caller's PIN as is, as CreateTenantRequest says.
-		SOPIN: bytes.Clone(req.SOPin),
+		SOPIN:           bytes.Clone(req.SOPin),
+		PlacementPolicy: req.PlacementPolicy,
 	})
 	if err != nil {
+		// A refused placement policy is the typed refusal every remote
+		// transport rebuilds.
+		if w := errclass.PlacementPolicyWireError(err); w != nil {
+			return nil, w
+		}
 		// An undone id a serving node has not yet released names its retry
 		// delay, as the remote transports carry it.
 		return nil, delayed("CreateTenant", err)

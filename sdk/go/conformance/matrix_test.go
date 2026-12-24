@@ -15,7 +15,10 @@
 package conformance
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -85,6 +88,8 @@ func assertGuardedPlaneWorks(t *testing.T, c cell, cl clients) {
 	assertTransactionsWork(t, c, cl)
 	assertGuardedBatchMoveIsAtomic(t, cl)
 	assertUnitOfWorkCollisionRefusedAtomically(t, cl)
+	assertUnitOfWorkGuardsClaimUniqueName(t, cl)
+	assertGuardedBatchCarriesBinaryValues(t, c, cl)
 	if c.mode == raft && c.smType != "" {
 		assertLeasedWriteBindsAndRefusesUnknownLease(t, c, cl)
 	}
@@ -295,6 +300,263 @@ func assertUnitOfWorkCollisionRefusedAtomically(t *testing.T, cl clients) {
 	}
 	if got.Name != "alice renamed" {
 		t.Fatalf("Get(%d).Name = %q, want %q (the update must have applied)", gen.id, got.Name, "alice renamed")
+	}
+}
+
+// assertUnitOfWorkGuardsClaimUniqueName proves the guarded unit-of-work
+// verbs (go-qrdb#2568) end to end, on every engine, mode and transport:
+// two callers that each create a record and claim the same unique name in
+// one DAOUnitOfWork, committing at once, end with exactly one record and
+// one name -- the loser's commit is refused with *sdk.DAOGuardRefusedError
+// and leaves nothing -- and a rename moves the name in one step: the old
+// name deleted, the new one claimed and the record replaced together, or
+// none of it when any condition fails.
+func assertUnitOfWorkGuardsClaimUniqueName(t *testing.T, cl clients) {
+	t.Helper()
+	ctx := boundedCtx(t)
+
+	idx, ok := cl.kv.(transport.IndexClient)
+	if !ok {
+		t.Fatalf("the matrix's KV client does not implement transport.IndexClient")
+	}
+	store, err := sdk.NewKVStoreAdapter(cl.kv, idx)
+	if err != nil {
+		t.Fatalf("NewKVStoreAdapter: %v", err)
+	}
+	accounts, err := sdk.NewDAO(store, "uow-guard-accounts", func() *conformanceAccount { return &conformanceAccount{} })
+	if err != nil {
+		t.Fatalf("NewDAO(accounts): %v", err)
+	}
+	// A name record's ID stands for the name; its Email carries the owning
+	// account's ID.
+	names, err := sdk.NewDAO(store, "uow-guard-names", func() *conformanceAccount { return &conformanceAccount{} })
+	if err != nil {
+		t.Fatalf("NewDAO(names): %v", err)
+	}
+	const aliceName, aliciaName = uint64(0xA11CE), uint64(0xA11C1A)
+
+	// Two callers create a record and claim the same name at once.
+	callers := []uint64{101, 102}
+	uows := make([]*sdk.DAOUnitOfWork, len(callers))
+	for i, id := range callers {
+		uows[i] = sdk.NewDAOUnitOfWork(store)
+		if err := sdk.RegisterDAOSaveIfAbsent(uows[i], accounts, &conformanceAccount{ID: id, Name: "alice"}); err != nil {
+			t.Fatalf("RegisterDAOSaveIfAbsent(account %d): %v", id, err)
+		}
+		owner := &conformanceAccount{ID: aliceName, Name: "alice", Email: fmt.Sprint(id)}
+		if err := sdk.RegisterDAOSaveIfAbsent(uows[i], names, owner); err != nil {
+			t.Fatalf("RegisterDAOSaveIfAbsent(name for %d): %v", id, err)
+		}
+	}
+	errs := make([]error, len(callers))
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range uows {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			errs[i] = uows[i].Commit(ctx)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	winner, loser := -1, -1
+	for i, err := range errs {
+		if err == nil {
+			if winner != -1 {
+				t.Fatalf("both callers claimed the same name: %v", errs)
+			}
+			winner = i
+			continue
+		}
+		var refused *sdk.DAOGuardRefusedError
+		if !errors.As(err, &refused) || !errors.Is(err, sdk.ErrKVNotApplied) {
+			t.Fatalf("caller %d Commit = %v (%T), want *sdk.DAOGuardRefusedError matching ErrKVNotApplied", callers[i], err, err)
+		}
+		loser = i
+	}
+	if winner == -1 || loser == -1 {
+		t.Fatalf("want exactly one caller to claim the name, got %v", errs)
+	}
+	owner, err := names.Get(ctx, aliceName)
+	if err != nil {
+		t.Fatalf("Get(name): %v", err)
+	}
+	if owner.Email != fmt.Sprint(callers[winner]) {
+		t.Fatalf("name owner = %q, want the winner %d", owner.Email, callers[winner])
+	}
+	var notFound sdk.DAONotFoundError
+	if _, err := accounts.Get(ctx, callers[loser]); !errors.As(err, &notFound) {
+		t.Fatalf("Get(loser's account %d) = %v, want DAONotFoundError (the refused caller leaves nothing)", callers[loser], err)
+	}
+
+	// A rename moves the name in one step.
+	account, err := accounts.Get(ctx, callers[winner])
+	if err != nil {
+		t.Fatalf("Get(winner's account): %v", err)
+	}
+	rename := func(account, oldName *conformanceAccount) error {
+		uow := sdk.NewDAOUnitOfWork(store)
+		renamed := &conformanceAccount{ID: account.ID, Name: "alicia"}
+		newName := &conformanceAccount{ID: aliciaName, Name: "alicia", Email: oldName.Email}
+		for _, err := range []error{
+			sdk.RegisterDAOCompareAndSwap(uow, accounts, account, renamed),
+			sdk.RegisterDAODeleteIfMatch(uow, names, oldName),
+			sdk.RegisterDAOSaveIfAbsent(uow, names, newName),
+		} {
+			if err != nil {
+				t.Fatalf("register rename: %v", err)
+			}
+		}
+		return uow.Commit(ctx)
+	}
+	if err := rename(account, owner); err != nil {
+		t.Fatalf("rename Commit: %v", err)
+	}
+	if _, err := names.Get(ctx, aliceName); !errors.As(err, &notFound) {
+		t.Fatalf("Get(old name) after the rename = %v, want DAONotFoundError", err)
+	}
+	if got, err := names.Get(ctx, aliciaName); err != nil || got.Email != owner.Email {
+		t.Fatalf("Get(new name) after the rename = (%+v, %v), want owner %s", got, err, owner.Email)
+	}
+	if got, err := accounts.Get(ctx, account.ID); err != nil || got.Name != "alicia" {
+		t.Fatalf("Get(account) after the rename = (%+v, %v), want Name alicia", got, err)
+	}
+
+	// The same rename from the stale snapshots is refused as a whole.
+	var refused *sdk.DAOGuardRefusedError
+	if err := rename(account, owner); !errors.As(err, &refused) {
+		t.Fatalf("stale rename Commit = %v (%T), want *sdk.DAOGuardRefusedError", err, err)
+	}
+	if got, err := names.Get(ctx, aliciaName); err != nil || got.Email != owner.Email {
+		t.Fatalf("Get(new name) after a refused rename = (%+v, %v), want it unchanged", got, err)
+	}
+
+	// A rename whose only stale snapshot is the old name's is refused as a
+	// whole: the account snapshot is current and the destination is free,
+	// so only the delete's condition can refuse it, and the account, the
+	// old name and the destination all keep what they held.
+	const aliName = uint64(0xA11)
+	current, err := accounts.Get(ctx, account.ID)
+	if err != nil {
+		t.Fatalf("Get(account) before the stale-name rename: %v", err)
+	}
+	staleName, err := names.Get(ctx, aliciaName)
+	if err != nil {
+		t.Fatalf("Get(alicia) before the stale-name rename: %v", err)
+	}
+	updatedName := &conformanceAccount{ID: aliciaName, Name: "alicia", Email: staleName.Email + "-updated"}
+	if err := names.Save(ctx, updatedName); err != nil {
+		t.Fatalf("Save(alicia): %v", err)
+	}
+	uow := sdk.NewDAOUnitOfWork(store)
+	for _, err := range []error{
+		sdk.RegisterDAOCompareAndSwap(uow, accounts, current, &conformanceAccount{ID: current.ID, Name: "ali"}),
+		sdk.RegisterDAODeleteIfMatch(uow, names, staleName),
+		sdk.RegisterDAOSaveIfAbsent(uow, names, &conformanceAccount{ID: aliName, Name: "ali", Email: staleName.Email}),
+	} {
+		if err != nil {
+			t.Fatalf("register stale-name rename: %v", err)
+		}
+	}
+	if err := uow.Commit(ctx); !errors.As(err, &refused) || !errors.Is(err, sdk.ErrKVNotApplied) {
+		t.Fatalf("stale-name rename Commit = %v (%T), want *sdk.DAOGuardRefusedError matching ErrKVNotApplied", err, err)
+	}
+	if got, err := names.Get(ctx, aliciaName); err != nil || got.Email != updatedName.Email {
+		t.Fatalf("Get(alicia) after the refused stale-name rename = (%+v, %v), want Email %s kept", got, err, updatedName.Email)
+	}
+	if got, err := accounts.Get(ctx, account.ID); err != nil || got.Name != "alicia" {
+		t.Fatalf("Get(account) after the refused stale-name rename = (%+v, %v), want Name alicia kept", got, err)
+	}
+	if got, err := names.Get(ctx, aliName); !errors.As(err, &notFound) {
+		t.Fatalf("Get(ali) after the refused stale-name rename = (%+v, %v), want DAONotFoundError", got, err)
+	}
+}
+
+// assertGuardedBatchCarriesBinaryValues proves a guarded batch's values are
+// written and compared byte for byte, a value that is not valid UTF-8
+// included (go-qrdb#2568): a DAO with a binary codec (MessagePack, protobuf)
+// stores such values. REST /tx carries a value as a JSON string, which would
+// replace every invalid byte, so on the REST cell the batch is refused before
+// it is sent (the store reports no atomic batch for it) and nothing is
+// written; every other cell stores and compares the exact bytes.
+func assertGuardedBatchCarriesBinaryValues(t *testing.T, c cell, cl clients) {
+	t.Helper()
+	ctx := boundedCtx(t)
+
+	idx, ok := cl.kv.(transport.IndexClient)
+	if !ok {
+		t.Fatalf("the matrix's KV client does not implement transport.IndexClient")
+	}
+	store, err := sdk.NewKVStoreAdapter(cl.kv, idx)
+	if err != nil {
+		t.Fatalf("NewKVStoreAdapter: %v", err)
+	}
+	guarded, ok := store.(kvstore.MultiGuardedBatchKVStore)
+	if !ok {
+		t.Fatalf("the SDK KV adapter does not implement kvstore.MultiGuardedBatchKVStore")
+	}
+	const key = "binary-guarded/record"
+	first := []byte{0x00, 0xff, 0xfe, 0x80, 'a', 0xc3}
+	next := []byte{0x81, 0xa4, 'n', 'a', 'm', 'e', 0xa5, 0xff, 0x00}
+
+	if c.transport == restTransport {
+		applied, err := guarded.PutAllIfAllUnchanged(ctx,
+			[]kvstore.Guard{{Key: key, Value: nil}},
+			[]kvstore.KV{{Key: key, Value: first}})
+		var unsupported *transport.CapabilityUnsupportedError
+		if applied || !errors.Is(err, kvstore.ErrAtomicWriteUnsupported) || !errors.As(err, &unsupported) {
+			t.Fatalf("binary create over REST = (%v, %v), want (false, ErrAtomicWriteUnsupported wrapping CapabilityUnsupportedError)", applied, err)
+		}
+		assertKeyAbsent(t, cl, key, "after the refused binary create over REST")
+
+		// A key that is not UTF-8 would travel as other bytes (encoding/json
+		// writes U+FFFD for each invalid byte), so the guard and the write
+		// would land on another record: refused before dispatch instead.
+		const binaryKey = "binary-guarded/\xffkey"
+		const lossyKey = "binary-guarded/\ufffdkey"
+		applied, err = guarded.PutAllIfAllUnchanged(ctx,
+			[]kvstore.Guard{{Key: binaryKey, Value: nil}},
+			[]kvstore.KV{{Key: binaryKey, Value: []byte("text")}})
+		if applied || !errors.Is(err, kvstore.ErrAtomicWriteUnsupported) || !errors.As(err, &unsupported) {
+			t.Fatalf("guarded create on a non-UTF-8 key over REST = (%v, %v), want (false, ErrAtomicWriteUnsupported wrapping CapabilityUnsupportedError)", applied, err)
+		}
+		assertKeyAbsent(t, cl, lossyKey, "after the refused non-UTF-8 key create over REST")
+		return
+	}
+
+	applied, err := guarded.PutAllIfAllUnchanged(ctx,
+		[]kvstore.Guard{{Key: key, Value: nil}},
+		[]kvstore.KV{{Key: key, Value: first}})
+	if err != nil || !applied {
+		t.Fatalf("create guarded on absence = (%v, %v), want (true, nil)", applied, err)
+	}
+	if got, err := store.Get(ctx, key); err != nil || !bytes.Equal(got, first) {
+		t.Fatalf("Get after the create = (%x, %v), want %x", got, err, first)
+	}
+
+	// A guard on the stored bytes holds, and the swap stores next exactly.
+	applied, err = guarded.PutAllIfAllUnchanged(ctx,
+		[]kvstore.Guard{{Key: key, Value: first}},
+		[]kvstore.KV{{Key: key, Value: next}})
+	if err != nil || !applied {
+		t.Fatalf("swap guarded on the stored binary value = (%v, %v), want (true, nil)", applied, err)
+	}
+	if got, err := store.Get(ctx, key); err != nil || !bytes.Equal(got, next) {
+		t.Fatalf("Get after the swap = (%x, %v), want %x", got, err, next)
+	}
+
+	// A guard on other binary bytes is refused and writes nothing.
+	applied, err = guarded.PutAllIfAllUnchanged(ctx,
+		[]kvstore.Guard{{Key: key, Value: first}},
+		[]kvstore.KV{{Key: key, Value: []byte("overwritten")}})
+	if err != nil || applied {
+		t.Fatalf("swap guarded on stale binary bytes = (%v, %v), want (false, nil)", applied, err)
+	}
+	if got, err := store.Get(ctx, key); err != nil || !bytes.Equal(got, next) {
+		t.Fatalf("Get after the refused swap = (%x, %v), want %x unchanged", got, err, next)
 	}
 }
 
