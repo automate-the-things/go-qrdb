@@ -70,6 +70,7 @@ var _ RoleServicer = (*kvRoleStore)(nil)
 type kvRoleStore struct {
 	store          kvstore.KVStore
 	quotaChecker   quota.Checker        // optional; nil skips quota enforcement
+	quota          quotaReserver        // set by WithQuota; nil meters no role
 	audit          audit.AuditLogger    // optional; nil disables audit emission
 	identity       tenant.IdentityIndex // optional; nil skips identity-index maintenance
 	atomicIdentity bool                 // set by WithAtomicIdentity; see that option's doc
@@ -125,6 +126,66 @@ func NewStore(store kvstore.KVStore, opts ...Option) (RoleServicer, error) {
 		s.reconcileWindow = reconcileTimeout
 	}
 	return s, nil
+}
+
+// quotaReserver takes and gives back units of a tenant's quota. Reserve counts
+// the objects held reports before the limit applies, and refuses with a
+// *quota.ExceededError.
+type quotaReserver interface {
+	Reserve(ctx context.Context, tenantID string, resource quota.Resource, held func(context.Context) (int64, error)) error
+	Release(ctx context.Context, tenantID string, resource quota.Resource)
+}
+
+// WithQuota holds every custom role the store creates to its tenant's role
+// limit: a create reserves its slot before anything is written and gives it
+// back when it fails, and a delete frees it. Built-in roles are not metered.
+func WithQuota(q quotaReserver) Option {
+	return func(s *kvRoleStore) {
+		s.quota = q
+	}
+}
+
+// countCustomRoles counts tenantID's roles, the built-in ones excluded.
+func (s *kvRoleStore) countCustomRoles(ctx context.Context, tenantID string) (int64, error) {
+	builtIn := make(map[string]bool)
+	for _, canonical := range BuiltInRoles(tenantID) {
+		id, err := s.store.Get(ctx, nameIndexKey(tenantID, canonical.Name))
+		if err != nil {
+			return 0, err
+		}
+		builtIn[string(id)] = true
+	}
+	var n int64
+	err := s.store.Scan(ctx, keyPrefixTenant+tenantID+"/", func(_ string, id []byte) error {
+		if !builtIn[string(id)] {
+			n++
+		}
+		return nil
+	})
+	return n, err
+}
+
+// deleteMeteredPrimary removes a role's record and frees its slot. Of two
+// deletes of one role only the one that removed the record frees it.
+func (s *kvRoleStore) deleteMeteredPrimary(ctx context.Context, tenantID, id string) error {
+	atomicStore, ok := s.store.(kvstore.AtomicKVStore)
+	if !ok {
+		return ErrStoreNotAtomic
+	}
+	for {
+		data, err := s.store.Get(ctx, primaryKey(id))
+		if err != nil || data == nil {
+			return err
+		}
+		removed, err := atomicStore.CompareAndDelete(ctx, primaryKey(id), data)
+		if err != nil {
+			return err
+		}
+		if removed {
+			s.quota.Release(ctx, tenantID, quota.ResourceRoles)
+			return nil
+		}
+	}
 }
 
 // WithQuotaChecker returns a new kvRoleStore with the given quota.Checker
@@ -235,6 +296,20 @@ func (s *kvRoleStore) CreateRole(ctx context.Context, req *CreateRoleRequest) (c
 		if clash != nil {
 			return nil, &RoleIDExistsError{ID: r.ID, TenantID: tenantID}
 		}
+	}
+
+	if s.quota != nil && !r.System {
+		if err := s.quota.Reserve(ctx, tenantID, quota.ResourceRoles, func(ctx context.Context) (int64, error) {
+			return s.countCustomRoles(ctx, tenantID)
+		}); err != nil {
+			return nil, err
+		}
+		// Deferred first, so it runs after the rollback below.
+		defer func() {
+			if retErr != nil {
+				s.quota.Release(ctx, tenantID, quota.ResourceRoles)
+			}
+		}()
 	}
 
 	if s.atomicIdentity {
@@ -1066,7 +1141,12 @@ func (s *kvRoleStore) DeleteRole(ctx context.Context, id string) error {
 	}
 
 	// Delete the primary record LAST: it is what a retry keys on.
-	if err := s.store.Delete(ctx, primaryKey(id)); err != nil {
+	if s.quota != nil {
+		err = s.deleteMeteredPrimary(ctx, existing.TenantID, id)
+	} else {
+		err = s.store.Delete(ctx, primaryKey(id))
+	}
+	if err != nil {
 		return &StoreError{Op: "delete", Detail: "primary", Err: err}
 	}
 

@@ -1170,6 +1170,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if infra.AuditLogger != nil {
 		userOpts = append(userOpts, user.WithAuditLogger(infra.AuditLogger))
 	}
+	// Bound to the tenant service once that is built, below.
+	iamQuota := &identityQuota{}
+	userOpts = append(userOpts, user.WithQuota(iamQuota))
 	userSvc, err := user.NewStore(authStore, userIDGen, userOpts...)
 	if err != nil {
 		return nil, &UserServiceError{Err: err}
@@ -1184,7 +1187,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if err != nil {
 		return nil, &RoleServiceError{Err: err}
 	}
-	roleSvc, err := role.NewStore(authStore, role.WithHolderRevoker(role.HolderRevokers(holders, groupHolders)))
+	roleSvc, err := role.NewStore(authStore, role.WithQuota(iamQuota), role.WithHolderRevoker(role.HolderRevokers(holders, groupHolders)))
 	if err != nil {
 		return nil, &RoleServiceError{Err: err}
 	}
@@ -1549,7 +1552,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			if err != nil {
 				return nil, &RoleServiceError{Err: err}
 			}
-			routedRoles, err := role.NewRoutingService(resolver, role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
+			routedRoles, err := role.NewRoutingService(resolver, role.WithQuota(iamQuota), role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
 			if err != nil {
 				return nil, &RoleServiceError{Err: err}
 			}
@@ -1633,7 +1636,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		if rgerr != nil {
 			return nil, &RoleServiceError{Err: rgerr}
 		}
-		routedRoles, roerr := role.NewRoutingService(resolver, role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
+		routedRoles, roerr := role.NewRoutingService(resolver, role.WithQuota(iamQuota), role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
 		if roerr != nil {
 			return nil, &RoleServiceError{Err: roerr}
 		}
@@ -1643,6 +1646,10 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		if uafErr := n.buildUserAuthFactorService(ctx, resolver, authStore, infra.AuditLogger, log); uafErr != nil {
 			return nil, uafErr
 		}
+	}
+
+	if err := iamQuota.bind(n.Tenant, log); err != nil {
+		return nil, &UserServiceError{Err: err}
 	}
 
 	// DELETE TENANT teardown (go-qrdb#413). The tenant service is built above
@@ -2030,6 +2037,91 @@ func buildDatabaseQuotaOpts(tenantSvc tenant.TenantServicer, entitlements bool, 
 		opts = append(opts, service.WithQuotaUsageRecorder(rec))
 	}
 	return opts, nil
+}
+
+// identityQuota holds a tenant's users and roles to their limits. The stores
+// that use it are built before the tenant service, so it enforces from bind on.
+type identityQuota struct {
+	checker quota.Checker
+	usage   service.QuotaUsageRecorder
+}
+
+// IdentityQuotaOptions returns the store options that hold the tenants of
+// tenantSvc to their user and role limits.
+func IdentityQuotaOptions(tenantSvc tenant.TenantServicer, log *slog.Logger) (user.Option, role.Option, error) {
+	q := &identityQuota{}
+	if err := q.bind(tenantSvc, log); err != nil {
+		return nil, nil, err
+	}
+	return user.WithQuota(q), role.WithQuota(q), nil
+}
+
+// bind sets the tenant service whose records hold the limits and the usage.
+// One that reports no quotas leaves users and roles unmetered.
+func (q *identityQuota) bind(tenantSvc tenant.TenantServicer, log *slog.Logger) error {
+	provider, ok := tenantSvc.(quota.QuotaProvider)
+	if !ok {
+		return nil
+	}
+	quotaSvc, err := quota.NewService(provider, log)
+	if err != nil {
+		return err
+	}
+	for _, resource := range []quota.Resource{quota.ResourceUsers, quota.ResourceRoles} {
+		quotaSvc.RegisterCounter(resource, func(ctx context.Context, tenantID string) (int64, error) {
+			return tenantSvc.GetQuotaUsage(ctx, tenantID, resource)
+		})
+	}
+	if err := quotaSvc.RequireCounters(quota.ResourceUsers, quota.ResourceRoles); err != nil {
+		return err
+	}
+	q.checker, q.usage = quotaSvc, tenantSvc
+	return nil
+}
+
+// Reserve takes one unit of resource from tenantID's quota. The objects the
+// tenant already holds are counted first, and the limit is checked again in
+// the swap of the tenant record, so concurrent creates cannot share a slot.
+func (q *identityQuota) Reserve(ctx context.Context, tenantID string, resource quota.Resource, held func(context.Context) (int64, error)) error {
+	if q.checker == nil {
+		return nil
+	}
+	err := q.reserve(ctx, tenantID, resource, held)
+	if exceeded, ok := errors.AsType[*tenant.QuotaExceededError](err); ok {
+		return &quota.ExceededError{TenantID: tenantID, Resource: resource, Current: exceeded.Current, Limit: exceeded.Limit}
+	}
+	// A tenant without a record, as the system tenant on a node without a
+	// seal, has nowhere to set a limit.
+	if errors.Is(err, tenant.ErrTenantNotFound) {
+		return nil
+	}
+	return err
+}
+
+func (q *identityQuota) reserve(ctx context.Context, tenantID string, resource quota.Resource, held func(context.Context) (int64, error)) error {
+	if counter, ok := q.usage.(interface {
+		CountQuotaUsage(ctx context.Context, tenantID string, resource quota.Resource, count func(context.Context) (int64, error)) error
+	}); ok {
+		if err := counter.CountQuotaUsage(ctx, tenantID, resource, held); err != nil {
+			return err
+		}
+	}
+	if err := q.checker.Check(ctx, tenantID, resource); err != nil {
+		return err
+	}
+	_, err := q.usage.IncrementQuotaUsage(ctx, tenantID, resource, 1)
+	return err
+}
+
+// Release gives one unit back, under a context detached from the caller's: a
+// create that failed because its deadline expired still returns its slot.
+func (q *identityQuota) Release(ctx context.Context, tenantID string, resource quota.Resource) {
+	if q.usage == nil {
+		return
+	}
+	rctx, cancel := database.DropRollbackContext(ctx)
+	defer cancel()
+	_, _ = q.usage.DecrementQuotaUsage(rctx, tenantID, resource, 1)
 }
 
 // credentialServiceOptions binds the barrier registry, when the node has one,
