@@ -3,7 +3,8 @@
 # tags that commit with the next -alpha version, root and lockstep modules
 # together, then dispatches the tag-driven release.yml for the tag. A tag
 # pushed with the workflow token starts no workflow by itself, hence the
-# dispatch.
+# dispatch. A re-run for a commit this workflow already tagged dispatches that
+# same tag when it has no release and no Release run under way (#2923).
 
 name: Release on push
 
@@ -37,8 +38,10 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
 
-      # A commit that already carries a v* tag (a hand tag) is not tagged
-      # twice. Otherwise the next version is the highest v* tag with PATCH
+      # A commit that already carries a v* tag is not tagged twice. A hand tag's
+      # push started release.yml itself, so nothing is left to do. A tag this
+      # workflow pushed (its tagger is github-actions[bot]) goes out as
+      # `pushed`, for the dispatch step to check. Otherwise the next version is the highest v* tag with PATCH
       # bumped and -alpha appended; VERSION, when above that, is the floor,
       # since release.yml refuses a tag below VERSION.
       - name: Choose the next alpha tag
@@ -49,6 +52,15 @@ jobs:
           set -eu
           EXISTING=$(git tag --list 'v*' --points-at "${HEAD_SHA}")
           if [ -n "${EXISTING}" ]; then
+            TAGGERS=$(git for-each-ref --points-at "${HEAD_SHA}" --sort=-v:refname \
+              --format='%(refname:lstrip=2) %(taggeremail)' 'refs/tags/v*')
+            while read -r name tagger; do
+              if [ "${tagger}" = '<41898282+github-actions[bot]@users.noreply.github.com>' ]; then
+                echo "${HEAD_SHA} is already tagged ${name} by this workflow; checking its release"
+                printf 'pushed=%s\n' "${name}" >> "${GITHUB_OUTPUT}"
+                exit 0
+              fi
+            done <<< "${TAGGERS}"
             echo "${HEAD_SHA} is already tagged (${EXISTING//$'\n'/ }); nothing to release"
             exit 0
           fi
@@ -113,9 +125,56 @@ jobs:
           git push --atomic origin "${REFS[@]}"
 
       # release.yml publishes the tag's GitHub pre-release, assets and image.
+      # Each attempt first looks for a Release run under way and then for the
+      # release, in that order: a run publishes before it completes, so one that
+      # ends between the two calls is still seen. A state that cannot be read
+      # dispatches nothing. A dispatch call can fail after GitHub accepted it, so
+      # a run that appeared since the first call also ends the retries.
       - name: Dispatch the release workflow
-        if: steps.next.outputs.tag != ''
+        if: steps.next.outputs.tag != '' || steps.next.outputs.pushed != ''
         env:
-          TAG: ${{ steps.next.outputs.tag }}
+          TAG: ${{ steps.next.outputs.tag || steps.next.outputs.pushed }}
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run release.yml --ref "${TAG}" --repo "${GITHUB_REPOSITORY}"
+          RETRY_SECONDS: "20"
+        run: |
+          set -eu
+          BEFORE=""
+          for attempt in 1 2 3 4 5; do
+            if [ "${attempt}" -gt 1 ]; then
+              sleep "${RETRY_SECONDS}"
+            fi
+            if ! STATES=$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow release.yml --branch "${TAG}" --limit 100 --json status --jq '.[].status'); then
+              echo "attempt ${attempt}: cannot list the Release runs for ${TAG}"
+              continue
+            fi
+            RUNS=0
+            while read -r state; do
+              if [ -z "${state}" ]; then
+                continue
+              fi
+              RUNS=$((RUNS + 1))
+              if [ "${state}" != completed ]; then
+                echo "a Release run for ${TAG} is ${state}; nothing to dispatch"
+                exit 0
+              fi
+            done <<< "${STATES}"
+            if [ -n "${BEFORE}" ] && [ "${RUNS}" -gt "${BEFORE}" ]; then
+              echo "an earlier dispatch of ${TAG} was accepted; nothing to dispatch"
+              exit 0
+            fi
+            if RELEASE=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq .tag_name 2>&1); then
+              echo "${TAG} already has a release; nothing to dispatch"
+              exit 0
+            elif [[ "${RELEASE}" != *"(HTTP 404)"* ]]; then
+              echo "attempt ${attempt}: cannot read the release of ${TAG}: ${RELEASE}"
+              continue
+            fi
+            BEFORE="${BEFORE:-${RUNS}}"
+            if gh workflow run release.yml --ref "${TAG}" --repo "${GITHUB_REPOSITORY}"; then
+              echo "dispatched the Release workflow for ${TAG}"
+              exit 0
+            fi
+            echo "attempt ${attempt}: the dispatch of ${TAG} failed"
+          done
+          echo "::error::${TAG} is pushed but its Release workflow was not dispatched; re-run this job, or run: gh workflow run release.yml --ref ${TAG}"
+          exit 1

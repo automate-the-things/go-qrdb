@@ -618,6 +618,10 @@ const (
 	dispatchStep = "Dispatch the release workflow"
 )
 
+// releaseBotEmail is the tagger of every tag release-on-push.yml pushes, which
+// is how a re-run tells its own tag from one pushed by hand (#2923).
+const releaseBotEmail = "41898282+github-actions[bot]@users.noreply.github.com"
+
 // highestTagCommand is the version sort the 17:05Z design names: -alpha
 // sorts below its release, so v0.60.0 is above v0.60.0-alpha, and v0.59.10
 // is above v0.59.9.
@@ -725,11 +729,16 @@ func releaseOnPushDefects(src []byte) []string {
 			defects = append(defects, nextTagStep+" must take the highest tag with "+highestTagCommand)
 		}
 
+		if !strings.Contains(n.Run, "'<"+releaseBotEmail+">'") || !strings.Contains(n.Run, `printf 'pushed=%s\n' "${name}" >> "${GITHUB_OUTPUT}"`) {
+			defects = append(defects, nextTagStep+" must output pushed for a tag whose tagger is "+releaseBotEmail+", so a re-run can dispatch it")
+		}
+
 		p := job.Steps[push]
-		for _, s := range []releaseStep{p, job.Steps[dispatch]} {
-			if s.Env["TAG"] != "${{ steps.next.outputs.tag }}" || strings.TrimSpace(s.If) == "" {
-				defects = append(defects, s.Name+" must take TAG from steps.next.outputs.tag and run only when one was chosen")
-			}
+		if p.Env["TAG"] != "${{ steps.next.outputs.tag }}" || p.If != "steps.next.outputs.tag != ''" {
+			defects = append(defects, pushTagsStep+" must take TAG from steps.next.outputs.tag and run only when one was chosen")
+		}
+		if !strings.Contains(p.Run, "user.email='"+releaseBotEmail+"'") {
+			defects = append(defects, pushTagsStep+" must tag as "+releaseBotEmail+", the tagger a re-run knows its own tag by")
 		}
 		if p.Env["HEAD_SHA"] != "${{ github.event.workflow_run.head_sha }}" {
 			defects = append(defects, pushTagsStep+" must tag HEAD_SHA from github.event.workflow_run.head_sha")
@@ -746,6 +755,27 @@ func releaseOnPushDefects(src []byte) []string {
 		}
 
 		d := job.Steps[dispatch]
+		if d.Env["TAG"] != "${{ steps.next.outputs.tag || steps.next.outputs.pushed }}" ||
+			d.If != "steps.next.outputs.tag != '' || steps.next.outputs.pushed != ''" {
+			defects = append(defects, dispatchStep+" must run for the tag just pushed and for the one an earlier run pushed (steps.next.outputs.pushed)")
+		}
+		runs := strings.Index(d.Run, `gh run list --repo "${GITHUB_REPOSITORY}" --workflow release.yml --branch "${TAG}"`)
+		release := strings.Index(d.Run, `gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}"`)
+		call := strings.Index(d.Run, "if gh workflow run release.yml")
+		if runs < 0 || release < runs || call < release {
+			defects = append(defects, dispatchStep+" must look for a Release run, then for the release, before it dispatches, so no version gets two")
+		}
+		if !strings.Contains(d.Run, "for attempt in 1 2 3 4 5; do") {
+			defects = append(defects, dispatchStep+" must retry a failed dispatch a bounded number of times")
+		}
+		if !strings.HasSuffix(strings.TrimSpace(d.Run), "\nexit 1") {
+			defects = append(defects, dispatchStep+" must end in exit 1 when no attempt dispatched, so a tag with no release is never green")
+		}
+		for _, s := range job.Steps {
+			if s.ContinueOnError != "" {
+				defects = append(defects, s.Name+" sets continue-on-error; a failed step must fail the run")
+			}
+		}
 		if !strings.Contains(d.Run, `gh workflow run release.yml --ref "${TAG}"`) {
 			defects = append(defects, dispatchStep+` must run gh workflow run release.yml --ref "${TAG}"; a tag pushed with the workflow token starts no workflow`)
 		}
@@ -850,13 +880,64 @@ func TestTheReleaseOnPushGateSeesEachWayItCanDrift(t *testing.T) {
 		},
 		"no lockstep check": {"./scripts/check-tag-lockstep.sh\n", "\n", "check-tag-lockstep.sh"},
 		"no dispatch": {
-			`run: gh workflow run release.yml --ref "${TAG}" --repo "${GITHUB_REPOSITORY}"`,
-			`run: echo tagged`,
+			`if gh workflow run release.yml --ref "${TAG}" --repo "${GITHUB_REPOSITORY}"; then`,
+			`if echo tagged; then`,
 			"gh workflow run release.yml",
 		},
+		"a re-run that ignores its own tag": {
+			`printf 'pushed=%s\n' "${name}" >> "${GITHUB_OUTPUT}"`,
+			`:`,
+			"must output pushed",
+		},
+		"a re-run that takes any tag for its own": {
+			`[ "${tagger}" = '<` + releaseBotEmail + `>' ]`,
+			`[ -n "${tagger}" ]`,
+			"must output pushed",
+		},
+		"a tagger the re-run does not know": {
+			"user.email='" + releaseBotEmail + "'",
+			"user.email='release@example.invalid'",
+			"the tagger a re-run knows",
+		},
+		"a push on a re-run": {
+			"if: steps.next.outputs.tag != ''\n",
+			"if: steps.next.outputs.tag != '' || steps.next.outputs.pushed != ''\n",
+			"run only when one was chosen",
+		},
+		"a dispatch skipped on a re-run": {
+			"if: steps.next.outputs.tag != '' || steps.next.outputs.pushed != ''",
+			"if: steps.next.outputs.tag != ''",
+			"an earlier run pushed",
+		},
+		"a re-run with no tag to dispatch": {
+			"TAG: ${{ steps.next.outputs.tag || steps.next.outputs.pushed }}",
+			"TAG: ${{ steps.next.outputs.tag }}",
+			"an earlier run pushed",
+		},
+		"a dispatch over a running release": {
+			`STATES=$(gh run list --repo "${GITHUB_REPOSITORY}"`,
+			`STATES=$(true --repo "${GITHUB_REPOSITORY}"`,
+			"no version gets two",
+		},
+		"a dispatch over a published release": {
+			`RELEASE=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}"`,
+			`RELEASE=$(false "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}"`,
+			"no version gets two",
+		},
+		"one attempt": {"for attempt in 1 2 3 4 5; do", "for attempt in 1; do", "must retry"},
+		"a green end with no dispatch": {
+			"--ref ${TAG}\"\n          exit 1\n",
+			"--ref ${TAG}\"\n          exit 0\n",
+			"never green",
+		},
+		"a tolerated dispatch failure": {
+			"      - name: Dispatch the release workflow\n",
+			"      - name: Dispatch the release workflow\n        continue-on-error: true\n",
+			"must fail the run",
+		},
 		"an expression in run": {
-			`--ref "${TAG}" --repo`,
-			`--ref "${{ steps.next.outputs.tag }}" --repo`,
+			`release.yml --ref "${TAG}" --repo`,
+			`release.yml --ref "${{ steps.next.outputs.tag }}" --repo`,
 			"through env",
 		},
 	} {
@@ -970,22 +1051,20 @@ func TestReleaseOnPushChoosesTheNextAlphaTag(t *testing.T) {
 	}
 }
 
-// TestReleaseOnPushPushesLockstepTagsAndNeverMovesOne runs the push step, with
-// the real lockstep scripts, against a bare origin: the root tag and every
-// lockstep module's tag land on the commit, annotated; a tag origin already
-// holds fails the whole atomic push and keeps its commit.
-func TestReleaseOnPushPushesLockstepTagsAndNeverMovesOne(t *testing.T) {
-	step := releaseOnPushStep(t, pushTagsStep)
+// lockstepFixture is a bare origin and a clone of it with the real lockstep
+// scripts, both holding the commit first tagged v0.1.0-alpha.
+func lockstepFixture(t *testing.T) (origin, work, first string, git func(args ...string) string) {
+	t.Helper()
 	root := t.TempDir()
-	origin := filepath.Join(root, "origin.git")
-	work := filepath.Join(root, "work")
+	origin = filepath.Join(root, "origin.git")
+	work = filepath.Join(root, "work")
 	for _, d := range []string{origin, filepath.Join(work, "scripts"), filepath.Join(work, "sdk", "go")} {
 		if err := os.MkdirAll(d, 0o750); err != nil {
 			t.Fatal(err)
 		}
 	}
 	gitFixture(t, origin)("config", "core.bare", "true")
-	git := gitFixture(t, work)
+	git = gitFixture(t, work)
 	for _, script := range []string{"lockstep-modules.sh", "check-tag-lockstep.sh"} {
 		raw, err := os.ReadFile(filepath.Join(repoRoot(t), "scripts", script))
 		if err != nil {
@@ -1004,11 +1083,21 @@ func TestReleaseOnPushPushesLockstepTagsAndNeverMovesOne(t *testing.T) {
 		}
 	}
 	git("add", ".")
-	first := commitVersion(t, work, git, "0.1.0")
+	first = commitVersion(t, work, git, "0.1.0")
 	git("remote", "add", "origin", origin)
 	git("tag", "v0.1.0-alpha")
 	git("tag", "sdk/go/v0.1.0-alpha")
 	git("push", "-q", "origin", "main", "refs/tags/v0.1.0-alpha", "refs/tags/sdk/go/v0.1.0-alpha")
+	return origin, work, first, git
+}
+
+// TestReleaseOnPushPushesLockstepTagsAndNeverMovesOne runs the push step, with
+// the real lockstep scripts, against a bare origin: the root tag and every
+// lockstep module's tag land on the commit, annotated; a tag origin already
+// holds fails the whole atomic push and keeps its commit.
+func TestReleaseOnPushPushesLockstepTagsAndNeverMovesOne(t *testing.T) {
+	step := releaseOnPushStep(t, pushTagsStep)
+	origin, work, first, git := lockstepFixture(t)
 
 	peeled := func(ref string) string {
 		t.Helper()
@@ -1048,5 +1137,227 @@ func TestReleaseOnPushPushesLockstepTagsAndNeverMovesOne(t *testing.T) {
 	}
 	if got := peeled("refs/tags/sdk/go/v0.1.2-alpha"); got != "" {
 		t.Fatalf("a failed atomic push still wrote sdk/go/v0.1.2-alpha at %s", got)
+	}
+}
+
+// stubGH answers the gh calls of the dispatch step from files in its state
+// directory. runs holds the status of each Release run for the tag, one a
+// line, and release exists when the tag has one. fail-runs, fail-release and
+// fail-dispatch hold how many of the next calls fail; accept-failed makes a
+// failing dispatch start its run all the same. dispatches logs each run started.
+const stubGH = `#!/usr/bin/env bash
+set -eu
+cd "${STUB_STATE}"
+fails() {
+  left=$(cat "$1" 2>/dev/null || echo 0)
+  if [ "${left}" -eq 0 ]; then return 1; fi
+  echo $((left - 1)) > "$1"
+}
+case "$1 $2" in
+"run list")
+  if fails fail-runs; then echo "HTTP 502" >&2; exit 1; fi
+  cat runs 2>/dev/null || true ;;
+"api repos/o/r/releases/tags/"*)
+  if fails fail-release; then echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; fi
+  if [ ! -e release ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+  echo "${2##*/}" ;;
+"workflow run")
+  rc=0
+  if fails fail-dispatch; then rc=1; fi
+  if [ "${rc}" -eq 0 ] || [ -e accept-failed ]; then
+    echo "$*" >> dispatches
+    cat accept-failed >> runs 2>/dev/null || echo queued >> runs
+  fi
+  exit "${rc}" ;;
+*) echo "unexpected gh $*" >&2; exit 2 ;;
+esac
+`
+
+// ghStub installs stubGH with the given state files; it returns the state
+// directory and the environment that puts the stub first on PATH.
+func ghStub(t *testing.T, state map[string]string) (dir string, env []string) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(stubGH), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir = t.TempDir()
+	setState(t, dir, state)
+	return dir, []string{
+		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"STUB_STATE=" + dir, "GITHUB_REPOSITORY=o/r", "GH_TOKEN=stub", "RETRY_SECONDS=0",
+	}
+}
+
+func setState(t *testing.T, dir string, state map[string]string) {
+	t.Helper()
+	for name, body := range state {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// dispatched is every Release run the stub started, one gh call a line.
+func dispatched(t *testing.T, state string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(state, "dispatches"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return strings.FieldsFunc(string(raw), func(r rune) bool { return r == '\n' })
+}
+
+func dispatchOf(tag string) string {
+	return "workflow run release.yml --ref " + tag + " --repo o/r"
+}
+
+// runReleaseOnPush runs the job's three scripts for head in a fresh clone of
+// origin, as a run or a re-run does. The gate pins the if: and TAG expressions
+// it stands in for.
+func runReleaseOnPush(t *testing.T, origin, head string, env []string) (string, error) {
+	t.Helper()
+	root := t.TempDir()
+	gitFixture(t, root)("clone", "-q", origin, "clone")
+	work := filepath.Join(root, "clone")
+	output := filepath.Join(t.TempDir(), "output")
+	env = append([]string{"HEAD_SHA=" + head, "GITHUB_OUTPUT=" + output}, env...)
+	log, err := runStep(work, releaseOnPushStep(t, nextTagStep).Run, env...)
+	if err != nil {
+		return log, err
+	}
+	raw, err := os.ReadFile(output)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	outputs := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			outputs[k] = v
+		}
+	}
+	tag := outputs["tag"]
+	if tag != "" {
+		out, err := runStep(work, releaseOnPushStep(t, pushTagsStep).Run, append(env, "TAG="+tag)...)
+		log += out
+		if err != nil {
+			return log, err
+		}
+	} else if tag = outputs["pushed"]; tag == "" {
+		return log, nil
+	}
+	out, err := runStep(work, releaseOnPushStep(t, dispatchStep).Run, append(env, "TAG="+tag)...)
+	return log + out, err
+}
+
+// TestReleaseOnPushRerun: a run that pushed its tags and could not dispatch
+// ends red, and its re-run dispatches that same tag without writing one,
+// unless a release or a Release run is there. A hand tag is left alone.
+func TestReleaseOnPushRerun(t *testing.T) {
+	const tag = "v0.1.1-alpha"
+	for _, tc := range []struct {
+		name  string
+		state map[string]string // what the re-run finds
+		want  []string          // the dispatches of the re-run
+		red   bool
+	}{
+		{"no release and no run", nil, []string{dispatchOf(tag)}, false},
+		{"a Release run that ended without a release", map[string]string{"runs": "completed\n"}, []string{dispatchOf(tag)}, false},
+		{"a release", map[string]string{"release": ""}, nil, false},
+		{"a queued Release run", map[string]string{"runs": "queued\n"}, nil, false},
+		{"a Release run in progress", map[string]string{"runs": "completed\nin_progress\n"}, nil, false},
+		{"a dispatch that fails again", map[string]string{"fail-dispatch": "99"}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			origin, work, _, git := lockstepFixture(t)
+			head := commitVersion(t, work, git, "0.1.0")
+			git("push", "-q", "origin", "main")
+			state, env := ghStub(t, map[string]string{"fail-dispatch": "99"})
+
+			if log, err := runReleaseOnPush(t, origin, head, env); err == nil {
+				t.Fatalf("a run that pushed a tag and dispatched nothing is green: %s", log)
+			}
+			tags := git("ls-remote", "--tags", "origin")
+			if !strings.Contains(tags, "refs/tags/"+tag+"\n") {
+				t.Fatalf("the first run did not push %s: %s", tag, tags)
+			}
+
+			setState(t, state, map[string]string{"fail-dispatch": "0"})
+			setState(t, state, tc.state)
+			log, err := runReleaseOnPush(t, origin, head, env)
+			if (err != nil) != tc.red {
+				t.Fatalf("re-run: error %v, want red %v: %s", err, tc.red, log)
+			}
+			if got := dispatched(t, state); strings.Join(got, "\n") != strings.Join(tc.want, "\n") {
+				t.Fatalf("the re-run dispatched %q, want %q: %s", got, tc.want, log)
+			}
+			if got := git("ls-remote", "--tags", "origin"); got != tags {
+				t.Fatalf("the re-run changed origin's tags:\n%s\nwant\n%s", got, tags)
+			}
+		})
+	}
+
+	for name, args := range map[string][]string{
+		"a hand-tagged commit, annotated":   {"tag", "-a", "-m", tag, tag},
+		"a hand-tagged commit, lightweight": {"tag", tag},
+	} {
+		t.Run(name, func(t *testing.T) {
+			origin, work, _, git := lockstepFixture(t)
+			head := commitVersion(t, work, git, "0.1.0")
+			git(args...)
+			git("push", "-q", "origin", "main", "refs/tags/"+tag)
+			tags := git("ls-remote", "--tags", "origin")
+			state, env := ghStub(t, nil)
+			if log, err := runReleaseOnPush(t, origin, head, env); err != nil {
+				t.Fatalf("%v: %s", err, log)
+			}
+			if got := dispatched(t, state); len(got) != 0 {
+				t.Fatalf("dispatched a hand tag, whose push starts the Release workflow: %q", got)
+			}
+			if got := git("ls-remote", "--tags", "origin"); got != tags {
+				t.Fatalf("changed origin's tags:\n%s\nwant\n%s", got, tags)
+			}
+		})
+	}
+}
+
+// TestReleaseOnPushDispatch runs the dispatch step for a tag just pushed: a
+// short failure is retried, at most one Release run starts, and a run that
+// dispatched nothing for a tag with no release fails.
+func TestReleaseOnPushDispatch(t *testing.T) {
+	const tag = "v0.1.1-alpha"
+	step := releaseOnPushStep(t, dispatchStep)
+	for _, tc := range []struct {
+		name  string
+		state map[string]string
+		runs  int // the Release runs started
+		red   bool
+	}{
+		{"the first call succeeds", nil, 1, false},
+		{"fails once, then succeeds", map[string]string{"fail-dispatch": "1"}, 1, false},
+		{"fails once but was accepted", map[string]string{"fail-dispatch": "1", "accept-failed": "queued\n"}, 1, false},
+		{"fails once, was accepted, and its run already ended", map[string]string{"fail-dispatch": "1", "accept-failed": "completed\n", "runs": "completed\n"}, 1, false},
+		{"always fails", map[string]string{"fail-dispatch": "99"}, 0, true},
+		{"the runs cannot be listed once", map[string]string{"fail-runs": "1"}, 1, false},
+		{"the runs can never be listed", map[string]string{"fail-runs": "99"}, 0, true},
+		{"the release cannot be read once", map[string]string{"fail-release": "1"}, 1, false},
+		{"the release can never be read", map[string]string{"fail-release": "99"}, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, env := ghStub(t, tc.state)
+			log, err := runStep(t.TempDir(), step.Run, append(env, "TAG="+tag)...)
+			if (err != nil) != tc.red {
+				t.Fatalf("error %v, want red %v: %s", err, tc.red, log)
+			}
+			got := dispatched(t, state)
+			if len(got) != tc.runs {
+				t.Fatalf("started %d Release runs, want %d: %q: %s", len(got), tc.runs, got, log)
+			}
+			for _, call := range got {
+				if call != dispatchOf(tag) {
+					t.Fatalf("dispatched %q, want %q", call, dispatchOf(tag))
+				}
+			}
+		})
 	}
 }
