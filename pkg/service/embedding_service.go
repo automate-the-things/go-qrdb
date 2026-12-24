@@ -138,7 +138,7 @@ func (s *embeddingService) Embed(ctx context.Context, req *EmbedRequest) (*Embed
 	}
 
 	// The cache is keyed by the caller's tenant: an entry one tenant stored
-	// never answers another tenant's lookup (ruling 1350).
+	// never answers another tenant's lookup.
 	tenantID := tenant.FromContext(ctx)
 
 	// The cache is keyed by the resolved provider name and its registration

@@ -122,9 +122,9 @@ type RoutingAuthFactorServiceConfig struct {
 // "{tenant}/", the reserved "__sys:" prefix included (see
 // tenant.StoreResolver), so those records are simply not reachable through
 // this type — not for the system tenant either. go-qrdb is pre-release alpha
-// and carries no migration guarantee across this cutover (owner ruling,
-// go-qrdb#464): the records are left exactly where they are, inert, and an
-// operator who needs them re-runs the custodian enrolment ceremony. See
+// and carries no migration guarantee across this cutover (go-qrdb#464): the
+// records are left exactly where they are, inert, and an operator who needs
+// them re-runs the custodian enrolment ceremony. See
 // docs/auth-factors/engineering.md for the same decision recorded for
 // consumers of the SDK surface.
 type routingAuthFactorService struct {

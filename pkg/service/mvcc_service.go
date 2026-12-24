@@ -910,11 +910,10 @@ type PrefixCompactor interface {
 var _ PrefixCompactor = (*MVCCKVService)(nil)
 
 // PrefixMover publishes a staged set of keys by moving them, server side, at
-// one revision: the sqlite-vfs staged-commit publish (Q2 A of
-// docs/decisions/sqlite-vfs-build.md, Tenant Agent ruling 1115). The
-// namespace, hard-confinement and quota wrappers rewrite it; a wrapper whose
-// inner servicer has none answers *PrefixMoveUnsupportedError rather than
-// falling back to per-key writes.
+// one revision: the sqlite-vfs staged-commit publish
+// (docs/decisions/sqlite-vfs-build.md). The namespace, hard-confinement and
+// quota wrappers rewrite it; a wrapper whose inner servicer has none answers
+// *PrefixMoveUnsupportedError rather than falling back to per-key writes.
 type PrefixMover interface {
 	// MovePrefix moves every live key under req.Src to req.Dst + (the key
 	// without req.Src), deletes the source keys and applies req.Ops, all at

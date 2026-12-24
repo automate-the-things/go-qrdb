@@ -42,8 +42,8 @@ type AuditIsolationLookup interface {
 
 // SystemShardAuditResolver resolves every prefix/barrier/system tenant's
 // replicated audit chain to one fixed (Host, shardID): the system shard,
-// where ruling 2 of docs/audit/architecture.md#cluster-wide-replicated-trail
-// already puts the system tenant's own platform events, and where every
+// where docs/audit/architecture.md#cluster-wide-replicated-trail already
+// puts the system tenant's own platform events, and where every
 // prefix/barrier tenant's resolved IAM store already lives
 // (tenant.StoreResolver's sharedFor). An unregistered tenant id -- no
 // metadata at all -- resolves here too, mirroring tenant.StoreResolver's own

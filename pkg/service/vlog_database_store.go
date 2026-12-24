@@ -32,18 +32,17 @@ import (
 )
 
 // barrierDatabaseTarget serves the verifiable logs of one barrier-enabled
-// database from its parent Raft group (owner ruling 1234, option A): the
-// logs are proposed to and read from the tenant's group like any other
-// database's, and the database's barrier seals what the group holds. An
-// append carries each entry's RFC 6962 leaf hash, computed over the
-// plaintext, and the entry's body sealed under the database's key (sub-type
-// AppendSealed), so the group's tree and every proof are over the plaintext
-// while its store holds only ciphertext; a create or key rotation carries
-// the software signing key's PKCS8 sealed the same way. Bodies and the key
-// are opened on read. Every call is refused with BarrierSealedError while
-// the barrier is sealed, and a write holds the barrier's quiesce lease until
-// its proposal returns, so a seal never lands between a body sealed and its
-// proposal applied.
+// database from its parent Raft group: the logs are proposed to and read
+// from the tenant's group like any other database's, and the database's
+// barrier seals what the group holds. An append carries each entry's RFC
+// 6962 leaf hash, computed over the plaintext, and the entry's body sealed
+// under the database's key (sub-type AppendSealed), so the group's tree and
+// every proof are over the plaintext while its store holds only ciphertext;
+// a create or key rotation carries the software signing key's PKCS8 sealed
+// the same way. Bodies and the key are opened on read. Every call is refused
+// with BarrierSealedError while the barrier is sealed, and a write holds the
+// barrier's quiesce lease until its proposal returns, so a seal never lands
+// between a body sealed and its proposal applied.
 type barrierDatabaseTarget struct {
 	tenantID string
 	name     string

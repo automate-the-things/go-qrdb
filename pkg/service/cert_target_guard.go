@@ -28,8 +28,8 @@ import (
 // Owner role, with exactly one exception: an Owner target is permitted when
 // the CALLER authenticated on ctx itself holds tenantID's Owner role. There
 // are no other exceptions -- a tenant Admin, who can otherwise act on every
-// account in its own tenant (go-qrdb owner ruling: "the tenant admin can do
-// everything in its tenant except SO/custodian custody"), stops here.
+// account in its own tenant except for Security Officer and custodian custody,
+// stops here.
 //
 // A key custodian is never a target this guard needs to recognize: a
 // custodian authenticates by holder certificate (pkg/holderprofile), never by
