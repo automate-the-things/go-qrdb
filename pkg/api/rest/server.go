@@ -42,6 +42,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/grpcweb"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs"
@@ -255,6 +256,10 @@ type Server struct {
 	// embedded web UI (when configured) or 404.
 	router chi.Router
 
+	// peerStanding tracks this listener's connections by peer; nil tracks
+	// nothing. See WithPeerStanding.
+	peerStanding *peerstanding.Registry
+
 	// modules are capability modules whose HTTP routes are registered on the chi
 	// router. Set via WithServiceModules by the server orchestrator.
 	modules    []apimodule.ServiceModule
@@ -455,6 +460,13 @@ func WithGatherer(g prometheus.Gatherer) ServerOption {
 	return func(s *Server) {
 		s.gatherer = g
 	}
+}
+
+// WithPeerStanding tracks every HTTP/1.1 and HTTP/2 connection that presents a
+// client certificate in r, so that r.Close ends the open connections of one peer. A nil r tracks
+// nothing.
+func WithPeerStanding(r *peerstanding.Registry) ServerOption {
+	return func(s *Server) { s.peerStanding = r }
 }
 
 // WithServiceModules registers capability modules whose HTTP routes are attached
@@ -1646,6 +1658,8 @@ func (s *Server) Start() error {
 			origHandler.ServeHTTP(w, r)
 		})
 	}
+
+	s.server.ConnState = s.peerStanding.ConnState()
 
 	proto := "HTTP"
 	if s.tlsConfig != nil {
