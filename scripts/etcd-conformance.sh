@@ -71,9 +71,14 @@ test_forward() {
 		-run '^TestForward_UpstreamClientThroughForwarder$' ./forward/
 }
 
+# secret_name matches the name a log line gives a credential, with the quote
+# that may close it and the separator before the value.
+readonly secret_name='((token|secret|password|passwd|passphrase|pin|authorization|bearer|credential|(api|access|private|encryption|unseal|recovery)[_-]?key)[A-Za-z_-]*(\\?")?[[:space:]]*[:=][[:space:]]*)'
+
 # logs DIR saves the node logs, then redacts them: every PIN the run made,
-# every PEM block and every value logged as a token, secret, password, PIN or
-# authorization. A log that still names a private key is deleted, not kept.
+# every PEM block and every value logged under a secret_name, a quoted value
+# up to its closing quote. A log that still names a private key is deleted,
+# not kept.
 logs() {
 	local dir f p
 	dir=$(absdir "$1")
@@ -88,7 +93,9 @@ logs() {
 		sed -i -E \
 			-e 's/-----BEGIN [A-Z0-9 ]+-----.*-----END [A-Z0-9 ]+-----/[redacted PEM]/g' \
 			-e '/-----BEGIN [A-Z0-9 ]+-----/,/-----END [A-Z0-9 ]+-----/c\[redacted PEM]' \
-			-e 's/((token|secret|password|passphrase|pin|authorization|bearer)[A-Za-z_]*"?[[:space:]]*[:=][[:space:]]*"?)((bearer|basic)[[:space:]]+)?[^[:space:]",}]+/\1[redacted]/Ig' \
+			-e 's/'"$secret_name"'\\"[^"]*"/\1\\"[redacted]\\"/Ig' \
+			-e 's/'"$secret_name"'"([^"\\]|\\.)*"/\1"[redacted]"/Ig' \
+			-e 's/'"$secret_name"'((bearer|basic)[[:space:]]+)?(\\[^"]|[^[:space:]",}\\])+/\1[redacted]/Ig' \
 			"$f"
 		if grep -qi 'PRIVATE KEY' "$f"; then
 			echo "$0: $f still names a private key; deleted" >&2
