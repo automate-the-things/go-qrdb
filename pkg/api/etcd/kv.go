@@ -440,7 +440,8 @@ func (s *kvServer) deleteMVCC(ctx context.Context, req *pb.DeleteRangeRequest) (
 // (rpctypes.ErrGRPCDuplicateKey). What the translation cannot carry is
 // refused with Unimplemented, never run outside the transaction: a compare
 // on a lease, a range op at a past revision, and a put with ignore_value or
-// ignore_lease.
+// ignore_lease inside a nested txn (txnKeepingCurrent serves one in the
+// request's own branches).
 //
 // Keys and range ends map through etcdRangeBounds from the store's key floor
 // (keyFloor), as Range and DeleteRange map them: a compare, range or delete
@@ -714,6 +715,12 @@ func (s *kvServer) keptLeaseStale(ctx context.Context, kept map[string]keptKey) 
 	return false
 }
 
+// keptBranchDepth is how much less deep the branches of a Txn that keeps a
+// key's value or lease may nest than those of any other: txnKeepingCurrent
+// wraps them in two transactions of its own, and the listener's plain limit
+// leaves one of the entry's levels (protocol.MaxTxnDepth) unused.
+const keptBranchDepth = 1
+
 // keptBranch plans a branch from floor, as txnBranch does, with each
 // ignore_value or ignore_lease put given the value or lease kept, and
 // reports a branch that keeps those of an absent key, which is planned as no
@@ -745,7 +752,7 @@ func keptBranch(in []*pb.RequestOp, kept map[string]keptKey, floor []byte, shape
 		}
 		out[i] = &pb.RequestOp{Request: &pb.RequestOp_RequestPut{RequestPut: p}}
 	}
-	plan, err := txnBranch(out, floor, shaped)
+	plan, err := txnBranchAt(out, floor, shaped, keptBranchDepth)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1070,42 +1077,100 @@ func txnKeyCovered(covered [][2][]byte, k []byte) bool {
 // each other; on success p.puts and p.dels hold every write p may make, for
 // the check of the branch that holds p.
 func (p *txnPlan) refuseNestedDuplicateKeys(levelPuts [][]byte, levelDels [][2][]byte) error {
-	puts := make(map[string]struct{}, len(levelPuts))
+	// owner names the source of each put: 0 for p's own ops, else one more
+	// than the index of the nested step, whose two arms share a source.
+	owner := make(map[string]int, len(levelPuts))
 	for _, k := range levelPuts {
-		puts[string(k)] = struct{}{}
+		owner[string(k)] = 0
 	}
-	dels := append([][2][]byte(nil), levelDels...)
-	for _, step := range p.steps {
+	dels := make([]ownedTxnDelete, 0, len(levelDels))
+	for _, d := range levelDels {
+		dels = append(dels, ownedTxnDelete{bounds: d})
+	}
+	for i, step := range p.steps {
 		if step.txn < 0 {
 			continue
 		}
-		covered := mergeTxnDeleteRanges(dels)
-		branches := []*txnPlan{step.success, step.failure}
-		for _, branch := range branches {
-			for k := range branch.puts {
-				if _, dup := puts[k]; dup || txnKeyCovered(covered, []byte(k)) {
+		for _, arm := range []*txnPlan{step.success, step.failure} {
+			for k := range arm.puts {
+				if by, dup := owner[k]; dup && by != i+1 {
 					return rpctypes.ErrGRPCDuplicateKey
 				}
+				owner[k] = i + 1
 			}
-			if len(branch.dels) == 0 {
-				continue
+			for _, d := range arm.dels {
+				dels = append(dels, ownedTxnDelete{bounds: d, owner: i + 1})
 			}
-			nestedCovered := mergeTxnDeleteRanges(branch.dels)
-			for k := range puts {
-				if txnKeyCovered(nestedCovered, []byte(k)) {
-					return rpctypes.ErrGRPCDuplicateKey
-				}
-			}
-		}
-		for _, branch := range branches {
-			for k := range branch.puts {
-				puts[k] = struct{}{}
-			}
-			dels = append(dels, branch.dels...)
 		}
 	}
-	p.puts, p.dels = puts, dels
+	if txnDeleteCoversOthersPut(owner, dels) {
+		return rpctypes.ErrGRPCDuplicateKey
+	}
+	p.puts = make(map[string]struct{}, len(owner))
+	for k := range owner {
+		p.puts[k] = struct{}{}
+	}
+	p.dels = make([][2][]byte, 0, len(dels))
+	for _, d := range dels {
+		p.dels = append(p.dels, d.bounds)
+	}
 	return nil
+}
+
+// ownedTxnDelete is a delete's [start, end), a nil end for every key from
+// start on, and its source, as refuseNestedDuplicateKeys numbers them.
+type ownedTxnDelete struct {
+	bounds [2][]byte
+	owner  int
+}
+
+// txnDeleteCoversOthersPut reports whether a delete covers a put of another
+// source. The puts and the deletes are each sorted once and walked together:
+// O(w log w) in the writes w, however many nested transactions hold them. It
+// sorts dels in place.
+func txnDeleteCoversOthersPut(puts map[string]int, dels []ownedTxnDelete) bool {
+	if len(puts) == 0 || len(dels) == 0 {
+		return false
+	}
+	keys := make([]string, 0, len(puts))
+	for k := range puts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	sort.Slice(dels, func(i, j int) bool { return bytes.Compare(dels[i].bounds[0], dels[j].bounds[0]) < 0 })
+	// Of the deletes starting at or below the key reached, far reaches
+	// furthest, and other furthest of those with a source other than far's.
+	// One of the two covers the key if any delete of another source does.
+	var far, other *ownedTxnDelete
+	next := 0
+	for _, k := range keys {
+		for ; next < len(dels) && string(dels[next].bounds[0]) <= k; next++ {
+			d := &dels[next]
+			switch {
+			case far == nil || (d.owner == far.owner && d.endsAfter(far)):
+				far = d
+			case d.owner == far.owner:
+			case d.endsAfter(far):
+				far, other = d, far
+			case other == nil || d.endsAfter(other):
+				other = d
+			}
+		}
+		for _, d := range []*ownedTxnDelete{far, other} {
+			if d != nil && d.owner != puts[k] && (d.bounds[1] == nil || k < string(d.bounds[1])) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// endsAfter reports whether d reaches past the end of e.
+func (d *ownedTxnDelete) endsAfter(e *ownedTxnDelete) bool {
+	if e.bounds[1] == nil {
+		return false
+	}
+	return d.bounds[1] == nil || bytes.Compare(d.bounds[1], e.bounds[1]) > 0
 }
 
 // mergeTxnDeleteRanges returns the union of dels, each [start, end) with a
@@ -1268,7 +1333,8 @@ func txnBranchAt(in []*pb.RequestOp, floor []byte, shaped bool, depth int) (*txn
 			// they choose answers its own responses.
 			r := o.RequestTxn
 			if depth+1 >= protocol.MaxTxnDepth {
-				return nil, status.Errorf(codes.InvalidArgument, "txn: nested deeper than %d levels", protocol.MaxTxnDepth-1)
+				return nil, status.Errorf(codes.InvalidArgument, "txn: nested deeper than %d levels (%d beside a put with ignore_value or ignore_lease)",
+					protocol.MaxTxnDepth-1, protocol.MaxTxnDepth-1-keptBranchDepth)
 			}
 			if len(r.Compare) > maxTxnOps || len(r.Success) > maxTxnOps || len(r.Failure) > maxTxnOps {
 				return nil, rpctypes.ErrGRPCTooManyOps
