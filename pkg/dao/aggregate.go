@@ -93,12 +93,34 @@ type GroupResult struct {
 	Values map[string]interface{}
 }
 
-// accumulator tracks running aggregation state for a single group.
-type accumulator struct {
+// groupState tracks the running aggregation state of a single group.
+type groupState struct {
+	key   interface{}
 	count int64
-	sum   float64
-	min   *float64
-	max   *float64
+	accs  []accumulator // one per requested AggFunc, in request order
+}
+
+// accumulator tracks the running state of one AggFunc within a group.
+type accumulator struct {
+	value float64 // the running sum, minimum or maximum, by AggFunc.Type
+	seen  bool    // whether a numeric value was added
+}
+
+// add folds v into the accumulator as aggType asks.
+func (a *accumulator) add(aggType AggType, v float64) {
+	switch aggType {
+	case AggSum, AggAvg:
+		a.value += v
+	case AggMin:
+		if !a.seen || v < a.value {
+			a.value = v
+		}
+	case AggMax:
+		if !a.seen || v > a.value {
+			a.value = v
+		}
+	}
+	a.seen = true
 }
 
 // GroupBy sets the grouping field for aggregation queries.
@@ -111,7 +133,8 @@ func (q *QueryBuilder[E]) GroupBy(field string) *QueryBuilder[E] {
 // Aggregate executes the query with aggregation functions applied.
 // Returns AggregateResult containing grouped results. When GroupBy
 // is set, results are grouped by the specified field; otherwise a
-// single group contains the aggregate of all matching entities.
+// single group contains the aggregate of all matching entities. Each
+// function is computed independently of the others in the call.
 //
 // Usage:
 //
@@ -130,10 +153,8 @@ func (q *QueryBuilder[E]) Aggregate(aggs ...AggFunc) (AggregateResult, error) {
 		return AggregateResult{}, err
 	}
 
-	// Build accumulators per group.
-	groups := make(map[string]*accumulator)
-	groupKeys := make(map[string]interface{})
-	groupOrder := make([]string, 0) // preserve insertion order
+	groups := make(map[string]*groupState)
+	groupOrder := make([]*groupState, 0) // preserve insertion order
 
 	for _, entity := range entities {
 		groupKey := ""
@@ -144,78 +165,51 @@ func (q *QueryBuilder[E]) Aggregate(aggs ...AggFunc) (AggregateResult, error) {
 			groupKey = fmt.Sprint(groupVal)
 		}
 
-		acc, exists := groups[groupKey]
+		group, exists := groups[groupKey]
 		if !exists {
-			acc = &accumulator{}
-			groups[groupKey] = acc
-			groupKeys[groupKey] = groupVal
-			groupOrder = append(groupOrder, groupKey)
+			group = &groupState{key: groupVal, accs: make([]accumulator, len(aggs))}
+			groups[groupKey] = group
+			groupOrder = append(groupOrder, group)
 		}
 
-		acc.count++
+		group.count++
 
-		// Update per-agg accumulators.
-		for _, agg := range aggs {
+		for i, agg := range aggs {
 			if agg.Field == "" {
 				continue
 			}
-			val := extractFieldValue(entity, agg.Field)
-			numVal, ok := toFloat64(val)
-			if !ok {
-				continue
-			}
-
-			switch agg.Type {
-			case AggSum, AggAvg:
-				acc.sum += numVal
-			case AggMin:
-				if acc.min == nil || numVal < *acc.min {
-					v := numVal
-					acc.min = &v
-				}
-			case AggMax:
-				if acc.max == nil || numVal > *acc.max {
-					v := numVal
-					acc.max = &v
-				}
+			if v, ok := toFloat64(extractFieldValue(entity, agg.Field)); ok {
+				group.accs[i].add(agg.Type, v)
 			}
 		}
 	}
 
 	// Build results.
 	result := AggregateResult{
-		Groups: make([]GroupResult, 0, len(groups)),
+		Groups: make([]GroupResult, 0, len(groupOrder)),
 	}
 
-	for _, gk := range groupOrder {
-		acc := groups[gk]
+	for _, group := range groupOrder {
 		values := make(map[string]interface{}, len(aggs))
 
-		for _, agg := range aggs {
+		for i, agg := range aggs {
+			acc := group.accs[i]
 			switch agg.Type {
 			case AggCount:
-				values[agg.Alias] = acc.count
+				values[agg.Alias] = group.count
 			case AggSum:
-				values[agg.Alias] = acc.sum
+				values[agg.Alias] = acc.value
 			case AggAvg:
-				if acc.count > 0 {
-					values[agg.Alias] = acc.sum / float64(acc.count)
-				} else {
-					values[agg.Alias] = float64(0)
-				}
-			case AggMin:
-				if acc.min != nil {
-					values[agg.Alias] = *acc.min
-				}
-			case AggMax:
-				if acc.max != nil {
-					values[agg.Alias] = *acc.max
+				values[agg.Alias] = acc.value / float64(group.count)
+			case AggMin, AggMax:
+				if acc.seen {
+					values[agg.Alias] = acc.value
 				}
 			}
 		}
 
 		result.Groups = append(result.Groups, GroupResult{
-			Key:    groupKeys[gk],
+			Key:    group.key,
 			Values: values,
 		})
 	}
