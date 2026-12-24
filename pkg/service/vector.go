@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	api "github.com/jeremyhahn/go-qrdb/pkg/api"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/interfaces"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
@@ -530,6 +531,19 @@ func (v *vectorService) admit(access func() error) error {
 	return access()
 }
 
+// vectorDataRequired is the check made before a write of vector data -- a
+// namespace or its vectors -- reaches storage: featuregate.VectorData is
+// recorded in the data directory's activation ledger, or active on the
+// cluster, first (dataFeatureRequired). The host asked is the one
+// WithFeatureGates set, else the raft node.
+func (v *vectorService) vectorDataRequired() error {
+	var host any = v.featureGates
+	if v.featureGates == nil {
+		host = v.raftNode
+	}
+	return dataFeatureRequired(host, v.shardID, featuregate.VectorData)
+}
+
 // startBackground runs job on its own goroutine under the service's
 // background context, which Close cancels and waits for. It refuses with
 // VectorServiceClosedError once Close has begun: the closed check and the
@@ -910,6 +924,9 @@ func (v *vectorService) CreateNamespace(ctx context.Context, req *CreateNamespac
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("create_namespace", "invalid_input").Inc()
 		}
+		return nil, err
+	}
+	if err := v.vectorDataRequired(); err != nil {
 		return nil, err
 	}
 
@@ -1403,6 +1420,9 @@ func (v *vectorService) UpsertVector(ctx context.Context, req *UpsertVectorReque
 		}
 		return nil, err
 	}
+	if err := v.vectorDataRequired(); err != nil {
+		return nil, err
+	}
 
 	scoped := scopedFromContext(ctx, req.Namespace)
 
@@ -1728,6 +1748,9 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("batch_upsert", "invalid_input").Inc()
 		}
+		return nil, err
+	}
+	if err := v.vectorDataRequired(); err != nil {
 		return nil, err
 	}
 
