@@ -115,10 +115,7 @@ func newStandaloneBarrierFixtureWithSigners(t *testing.T, signers vlog.HeadSigne
 func (f *standaloneBarrierFixture) registerVault(t *testing.T) *seal.MemoryBackend {
 	t.Helper()
 	ctx := context.Background()
-	strategy, err := seal.NewSoftwareStrategy(ctx, []byte(barrierTenantPass))
-	if err != nil {
-		t.Fatalf("NewSoftwareStrategy: %v", err)
-	}
+	strategy := cheapSoftwareStrategy(t, barrierTenantPass)
 	backend := seal.NewMemoryBackend()
 	tb, err := f.reg.RegisterTenant(ctx, "vault", backend, seal.BarrierConfig{}, strategy)
 	if err != nil {
