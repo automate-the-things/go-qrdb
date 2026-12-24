@@ -3,13 +3,17 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot/seed"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -148,6 +152,150 @@ func TestNode_ApplyFirstBootSeed_ResumesAHalfMadeTenant(t *testing.T) {
 				require.True(t, res.Unchanged)
 			})
 		}
+	}
+}
+
+// putSeedClaim leaves a claim a crashed run holds, with items journalled
+// intended.
+func putSeedClaim(ctx context.Context, t *testing.T, n *Node, digest, holder string, items ...seed.Item) {
+	t.Helper()
+	journal := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		journal = append(journal, map[string]any{"item": item, "status": "intended"})
+	}
+	claim, err := json.Marshal(map[string]any{"digest": digest, "state": "applying", "holder": holder, "journal": journal})
+	require.NoError(t, err)
+	stored, err := newSeedLedger(n.Services().KV).PutIfAbsent(ctx, seed.LedgerKey, claim)
+	require.NoError(t, err)
+	require.True(t, stored)
+}
+
+// acmeSeedItems is every item nodeSeedDoc declares for acme.
+func acmeSeedItems() []seed.Item {
+	return []seed.Item{
+		{Kind: seed.KindTenant, Tenant: "acme"},
+		{Kind: seed.KindRole, Tenant: "acme", Name: "reporting"},
+		{Kind: seed.KindAssignment, Tenant: "acme", Name: "alice", Role: "reporting"},
+		{Kind: seed.KindDatabase, Tenant: "acme", Name: "orders"},
+	}
+}
+
+// createAcme creates everything acmeSeedItems names, acme under owner.
+func createAcme(ctx context.Context, t *testing.T, n *Node, owner string, admin seed.FirstAdmin) {
+	t.Helper()
+	svc := n.Services()
+	_, err := svc.TenantOnboarding.OnboardTenant(ctx, &service.OnboardTenantRequest{
+		CreateOwner: owner, ID: "acme", Name: "Other", AdminUsername: "alice",
+		AdminCertPEM: []byte(admin.CertPEM), TrustAnchorsPEM: []byte(admin.TrustAnchorsPEM),
+	})
+	require.NoError(t, err)
+	acmeCtx := tenant.WithTenantID(ctx, "acme")
+	reporting, err := svc.Role.CreateRole(acmeCtx, &role.CreateRoleRequest{
+		Name: "reporting", TenantID: "acme", Permissions: []permission.Permission{"databases:read", "audit:read"},
+	})
+	require.NoError(t, err)
+	alice, err := svc.User.GetUserByUsername(acmeCtx, "acme", "alice")
+	require.NoError(t, err)
+	_, err = svc.User.UpdateUser(acmeCtx, &user.UpdateUserRequest{ID: alice.ID, RoleIDs: append(slices.Clone(alice.RoleIDs), reporting.ID)})
+	require.NoError(t, err)
+	_, err = svc.Database.CreateForTenant(acmeCtx, database.DatabaseConfig{TenantID: "acme", Name: "orders"})
+	require.NoError(t, err)
+}
+
+// A resumed claim whose journal names a role, an assignment and a database of
+// a tenant the seed does not own removes none of them: another caller's
+// tenant and one an earlier release created without a mark stay as they were.
+func TestNode_ApplyFirstBootSeed_RollbackLeavesAnotherTenantsItems(t *testing.T) {
+	for _, mode := range seedTestNodes() {
+		for name, owner := range map[string]string{
+			"another caller's": "firstboot-seed/other",
+			"without a mark":   "",
+		} {
+			t.Run(mode.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				ctx := context.Background()
+				n := mode.boot(ctx, t)
+				t.Cleanup(func() { _ = n.Close() })
+				s := newSeedSigner(t)
+				doc := nodeSeedDoc(t)
+				raw := s.seal(t, doc)
+				opts := SeedOptions{Verifier: s.verifier(), Policy: seedTestPolicy, Holder: "node-1"}
+				opened, err := seed.Open(ctx, raw, opts.Verifier, opts.Policy)
+				require.NoError(t, err)
+				putSeedClaim(ctx, t, n, opened.Digest, opts.Holder, acmeSeedItems()...)
+				createAcme(ctx, t, n, owner, doc.Tenants[0].FirstAdmin)
+
+				svc := n.Services()
+				acmeCtx := tenant.WithTenantID(ctx, "acme")
+				recordBefore, err := svc.KV.Get(ctx, "__sys:tenants/acme")
+				require.NoError(t, err)
+				roleBefore, err := svc.Role.GetRoleByName(acmeCtx, "acme", "reporting")
+				require.NoError(t, err)
+				adminBefore, err := svc.User.GetUserByUsername(acmeCtx, "acme", "alice")
+				require.NoError(t, err)
+				require.Contains(t, adminBefore.RoleIDs, roleBefore.ID)
+
+				_, err = n.ApplyFirstBootSeed(ctx, raw, opts)
+				var applyErr *seed.ApplyError
+				require.ErrorAs(t, err, &applyErr)
+				require.True(t, applyErr.RolledBack, "rollback incomplete: %v", applyErr)
+
+				recordAfter, err := svc.KV.Get(ctx, "__sys:tenants/acme")
+				require.NoError(t, err)
+				require.Equal(t, string(recordBefore), string(recordAfter))
+				roleAfter, err := svc.Role.GetRoleByName(acmeCtx, "acme", "reporting")
+				require.NoError(t, err)
+				require.Equal(t, roleBefore, roleAfter)
+				adminAfter, err := svc.User.GetUserByUsername(acmeCtx, "acme", "alice")
+				require.NoError(t, err)
+				require.Equal(t, adminBefore, adminAfter)
+				_, err = svc.Database.GetForTenant(acmeCtx, "orders")
+				require.NoError(t, err)
+				requireNoSeedWrite(ctx, t, n, "globex")
+			})
+		}
+	}
+}
+
+// The seed's own half-made tenant, with the same items in the journal, is
+// still rolled back completely when the resume fails.
+func TestNode_ApplyFirstBootSeed_RollbackRemovesItsOwnHalfMadeTenant(t *testing.T) {
+	for _, mode := range seedTestNodes() {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			n := mode.boot(ctx, t)
+			t.Cleanup(func() { _ = n.Close() })
+			s := newSeedSigner(t)
+			doc := nodeSeedDoc(t)
+			doc.Tenants[1].Databases = []seed.Database{{Name: "bad/name"}}
+			raw := s.seal(t, doc)
+			opts := SeedOptions{Verifier: s.verifier(), Policy: seedTestPolicy, Holder: "node-1"}
+			opened, err := seed.Open(ctx, raw, opts.Verifier, opts.Policy)
+			require.NoError(t, err)
+			putSeedClaim(ctx, t, n, opened.Digest, opts.Holder, acmeSeedItems()...)
+			createAcme(ctx, t, n, "firstboot-seed/"+opened.Digest, doc.Tenants[0].FirstAdmin)
+			rewriteTenantRecord(ctx, t, n, "acme")
+
+			_, err = n.ApplyFirstBootSeed(ctx, raw, opts)
+			var applyErr *seed.ApplyError
+			require.ErrorAs(t, err, &applyErr)
+			require.True(t, applyErr.RolledBack, "rollback incomplete: %v", applyErr)
+			require.Contains(t, applyErr.Step, "globex", "the resume failed before it finished acme: %v", applyErr)
+
+			requireNoSeedWrite(ctx, t, n, "acme", "globex")
+			svc := n.Services()
+			acmeCtx := tenant.WithTenantID(ctx, "acme")
+			// Without the tenant-undo feature the undo retires the id, and
+			// every read under it is refused as a deleted tenant's.
+			var deleted *tenant.TenantDeletedError
+			_, err = svc.Role.GetRoleByName(acmeCtx, "acme", "reporting")
+			require.ErrorAs(t, err, &deleted)
+			_, err = svc.User.GetUserByUsername(acmeCtx, "acme", "alice")
+			require.Error(t, err)
+			_, err = svc.Database.GetForTenant(acmeCtx, "orders")
+			require.Error(t, err)
+		})
 	}
 }
 
