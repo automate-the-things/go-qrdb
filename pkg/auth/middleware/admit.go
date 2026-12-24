@@ -251,8 +251,8 @@ type learnedZone struct {
 // does one link-local peer whether an adapter names its link by interface
 // ("[fe80::1%eth0]:5000") or by index ("fe80::1%2"), while fe80::1 on two
 // links is two hosts and draws on two buckets.
-// pkg/clientlimit drops the zone instead, merging those two hosts; that key
-// predates this one and is issue #2669.
+// pkg/clientlimit keys a scoped peer by its link the same way, except that
+// it keeps a zone name it cannot resolve as written (issue #2669).
 // A host that is not an IP address is used as given. The error is
 // canonicalZone's.
 func (z *zoneTable) publicSourceKey(source string) (string, error) {

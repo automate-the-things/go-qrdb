@@ -151,6 +151,9 @@ func (d *Device) Status(_ context.Context, tenantID string) (*dek.Status, error)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.ops = append(d.ops, "status:"+tenantID)
+	if err := validTenant("Status", tenantID); err != nil {
+		return nil, err
+	}
 	return d.status(tenantID), nil
 }
 
@@ -159,6 +162,9 @@ func (d *Device) Rotate(_ context.Context, tenantID string) (*dek.Status, error)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.ops = append(d.ops, "rotate:"+tenantID)
+	if err := validTenant("Rotate", tenantID); err != nil {
+		return nil, err
+	}
 	if r, ok := d.tenants[tenantID]; ok {
 		d.addVersion(r)
 	} else {
@@ -172,6 +178,12 @@ func (d *Device) Retire(_ context.Context, tenantID string, version uint64) (*de
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.ops = append(d.ops, "retire:"+tenantID)
+	if err := validTenant("Retire", tenantID); err != nil {
+		return nil, err
+	}
+	if version == 0 {
+		return nil, &dek.InvalidInputError{Op: "Retire", Field: "version"}
+	}
 	r := d.ring(tenantID)
 	if version == r.current {
 		return nil, &dek.RetireCurrentVersionError{TenantID: tenantID, Version: version}
@@ -195,6 +207,9 @@ func (d *Device) Encrypt(_ context.Context, tenantID string, plaintext, aad []by
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.ops = append(d.ops, "encrypt:"+tenantID)
+	if err := validTenant("Encrypt", tenantID); err != nil {
+		return nil, err
+	}
 	r := d.ring(tenantID)
 	return &dek.Sealed{Ciphertext: d.seal(tenantID, r.current, plaintext, aad), Version: r.current}, nil
 }
@@ -242,6 +257,9 @@ func (d *Device) Decrypt(_ context.Context, tenantID string, ciphertext, aad []b
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.ops = append(d.ops, "decrypt:"+tenantID)
+	if err := validTenant("Decrypt", tenantID); err != nil {
+		return nil, err
+	}
 	e, err := d.open(tenantID, "", ciphertext, aad)
 	if err != nil {
 		return nil, err
@@ -254,6 +272,9 @@ func (d *Device) Rewrap(_ context.Context, tenantID string, ciphertext, aad []by
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.ops = append(d.ops, "rewrap:"+tenantID)
+	if err := validTenant("Rewrap", tenantID); err != nil {
+		return nil, err
+	}
 	e, err := d.open(tenantID, "", ciphertext, aad)
 	if err != nil {
 		return nil, err
@@ -262,6 +283,15 @@ func (d *Device) Rewrap(_ context.Context, tenantID string, ciphertext, aad []by
 	// The plaintext moves from one device slot to another and never leaves it.
 	out := d.seal(tenantID, r.current, e.plaintext, aad)
 	return &dek.Rewrapped{Ciphertext: out, FromVersion: e.version, ToVersion: r.current}, nil
+}
+
+// validTenant refuses an empty tenant ID as the software keyring does, so
+// a test on the device sees the keyring's *dek.InvalidInputError.
+func validTenant(op, tenantID string) error {
+	if tenantID == "" {
+		return &dek.InvalidInputError{Op: op, Field: "tenant ID"}
+	}
+	return nil
 }
 
 // validKeyName is the key-name rule dek.NamedProvider documents: 1 to 128
@@ -285,6 +315,9 @@ func validKeyName(op, keyName string) error {
 // namedKey returns the tenant's named key after checking the name, or
 // *dek.UnknownKeyError. The caller holds d.mu.
 func (d *Device) namedKey(op, tenantID, keyName string) (*namedRing, error) {
+	if err := validTenant(op, tenantID); err != nil {
+		return nil, err
+	}
 	if err := validKeyName(op, keyName); err != nil {
 		return nil, err
 	}
@@ -334,6 +367,9 @@ func (d *Device) CreateKey(_ context.Context, tenantID, keyName string) (*dek.St
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.ops = append(d.ops, "create-key:"+tenantID)
+	if err := validTenant("CreateKey", tenantID); err != nil {
+		return nil, err
+	}
 	if err := validKeyName("CreateKey", keyName); err != nil {
 		return nil, err
 	}
@@ -363,6 +399,9 @@ func (d *Device) ListKeys(_ context.Context, tenantID string) ([]dek.KeyInfo, er
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.ops = append(d.ops, "list-keys:"+tenantID)
+	if err := validTenant("ListKeys", tenantID); err != nil {
+		return nil, err
+	}
 	keys := []dek.KeyInfo{}
 	for id, n := range d.named {
 		if id.tenant != tenantID {

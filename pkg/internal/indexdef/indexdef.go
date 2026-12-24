@@ -86,3 +86,13 @@ func KeepTextEncoding(existing index.Index, exists bool, opts protocol.IndexCrea
 	}
 	return opts
 }
+
+// UniqueConflict is the application error a unique create of the revised
+// key-order form (protocol.IndexCreateOptions.KeyOrderRecord) answers when
+// the records in its scope already hold two equal values: the create is
+// refused before it stages any change, so the existing index, its entries
+// and its catalog record stay as they were (docs/secondary-indexes/user.md,
+// "Creating a unique index failed").
+func UniqueConflict(name string) []byte {
+	return protocol.EncodeAppError(protocol.AppErrorConflict, "unique index "+name+": existing records hold duplicate values")
+}

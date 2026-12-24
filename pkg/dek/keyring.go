@@ -73,6 +73,7 @@
 package dek
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -709,6 +710,9 @@ func (k *Keyring) readAt(ctx context.Context, tenantID string, store kvstore.KVS
 	if raw == nil {
 		return nil, nil, nil
 	}
+	// KVStore.Get does not promise caller-owned bytes, and a store may lend
+	// its own buffer; update wipes raw after its swap, so raw is a copy.
+	raw = bytes.Clone(raw)
 	rec, err := decodeRecord(tenantID, keyName, raw)
 	if err != nil {
 		return nil, nil, err

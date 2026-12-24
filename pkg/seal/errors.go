@@ -138,6 +138,11 @@ var (
 	// prior migration journal is still present in a non-terminal phase.
 	ErrMigrationInProgress = errors.New("qrdb/seal: an encryption migration is already in progress")
 
+	// ErrMigrationStagingOutstanding is returned by BeginMigration when the
+	// previous migration failed and its journal still records staging copies
+	// its rollback could not remove: the journal is kept until they are.
+	ErrMigrationStagingOutstanding = errors.New("qrdb/seal: a failed encryption migration still records staging copies to remove")
+
 	// ErrMigrationRecordMismatch is returned when a barrier record a migration
 	// re-encrypted into its staging keyspace is missing there or does not
 	// decrypt to the source record's plaintext.
@@ -646,6 +651,31 @@ func (e *PoolsUnresolvedError) Unwrap() []error {
 	}
 	return []error{ErrPoolNotConfigured, e.Err}
 }
+
+// PlacementPoolUnavailableError is a tenant's placement pool that will not
+// resolve on this node, as the registry answers it to a caller: Error()
+// names only the pool and the node, never the resolver's cause, which can
+// embed a node-local mount path (an os.PathError) that REST and gRPC would
+// otherwise put on the wire. Err is the resolver's own error, the
+// *volume.PoolUnavailableError with its cause, kept through Unwrap so the
+// refusal still classifies as that pool's 503 and the cause reaches the
+// server log (go-qrdb#2108).
+type PlacementPoolUnavailableError struct {
+	// Pool names the pool that did not resolve.
+	Pool string
+	// NodeID names the node it did not resolve on.
+	NodeID string
+	// Err is the resolver's error, cause included.
+	Err error
+}
+
+// Error returns a human-readable description naming the pool and node only.
+func (e *PlacementPoolUnavailableError) Error() string {
+	return "volume: pool " + strconv.Quote(e.Pool) + " is unavailable on node " + strconv.Quote(e.NodeID)
+}
+
+// Unwrap returns the resolver's error.
+func (e *PlacementPoolUnavailableError) Unwrap() error { return e.Err }
 
 // TenantPathIsSymlinkError refuses a tenant directory operation (create,
 // open, reattach or delete) because the tenant's path under its pool root

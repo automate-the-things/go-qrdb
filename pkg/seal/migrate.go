@@ -202,6 +202,43 @@ type MigrationJournal struct {
 	// whether its re-encryption has completed. Used to resume multi-store
 	// migrations from where they left off.
 	Stores map[string]bool `json:"stores,omitempty"`
+	// StagingOwned reports that this journal records in Stores each store
+	// whose staging copy the migration owns (identified by Staging), and
+	// retires the record once that copy's removal is durable, so a store
+	// absent from Stores owns no staging copy. Crash recovery then removes
+	// only the siblings Stores records and leaves any other one in place. A
+	// journal written without it (an older format, whose migration cleared
+	// any pre-existing sibling itself) keeps the old roll-back: every store
+	// directory's sibling is removed.
+	StagingOwned bool `json:"staging_owned,omitempty"`
+	// Staging maps each store directory Stores records to the per-attempt
+	// identity of its staging copy, recorded BEFORE the copy is created. The
+	// copy lives in a directory named after that identity, which holds an
+	// owner file naming it, so recovery verifies a staging copy is this
+	// migration's before it swaps or removes it. A store in Stores without
+	// an entry here names the fixed <dir>.keyed sibling of an older journal.
+	Staging map[string]string `json:"staging,omitempty"`
+	// Swapped records each store whose verified staging copy (named by
+	// Staging) has been moved into its live directory. It is written after
+	// the swap and BEFORE the emptied staging directory is removed, so it is
+	// the durable evidence a roll-forward needs to accept an absent staging
+	// directory as a completed swap: without it, a staging directory that is
+	// absent or not this migration's refuses the roll-forward.
+	Swapped map[string]bool `json:"swapped,omitempty"`
+	// StoreIdentity maps each store directory Staging names to the
+	// file-system identity of the copy directory the migration created (or,
+	// for a converted legacy record, of the <dir>.keyed tree it adopted). A
+	// rename keeps it, so a swap accepts the copy only while the staging path
+	// or the live directory holds that same directory: a replacement put in
+	// its place after verification is refused. An ownership-aware record
+	// without it proves no copy.
+	StoreIdentity map[string]DirIdentity `json:"store_identity,omitempty"`
+	// LegacyMove records each store whose legacy <dir>.keyed copy (named by
+	// StoreIdentity) is being moved under its staging identity. It is written
+	// BEFORE the move and cleared only once the rename is durable, so a crash
+	// in between leaves recovery the original location to finish the move
+	// from.
+	LegacyMove map[string]bool `json:"legacy_move,omitempty"`
 	// StoreDirs lists the absolute store directories this migration stages
 	// with keyed siblings and swaps at commit. Recording them makes crash
 	// recovery scope-agnostic — a recoverer can roll the directory swaps
@@ -302,6 +339,24 @@ func (j *MigrationJournal) Committed() bool { return j.Phase.committed() }
 // Terminal reports whether the migration has reached an end state.
 func (j *MigrationJournal) Terminal() bool { return j.Phase.terminal() }
 
+// DirIdentity identifies a directory on its file system, independent of the
+// path it is reached by and kept across a rename: its device (or volume) and
+// inode (or file index), and its creation time where the platform records
+// one. The creation time tells the directory from a later one the file
+// system gives the same inode number once the first is deleted.
+type DirIdentity struct {
+	Dev   uint64 `json:"dev"`
+	Ino   uint64 `json:"ino"`
+	Birth int64  `json:"birth,omitempty"`
+}
+
+// StagingOutstanding reports whether j is a failed migration's journal that
+// still records staging copies (StagingOwned with a nonempty Stores) its
+// rollback has not removed. A nil journal has none.
+func (j *MigrationJournal) StagingOutstanding() bool {
+	return j != nil && j.Phase == PhaseFailed && j.StagingOwned && len(j.Stores) > 0
+}
+
 // migrationJournalPath returns the storage key for the barrier's migration
 // journal (a sibling of the root key).
 func (b *StorageBarrier) migrationJournalPath() string {
@@ -377,6 +432,12 @@ func (b *StorageBarrier) beginMigrationJournal(ctx context.Context, opts Migrati
 	}
 	if existing != nil && !existing.Phase.terminal() {
 		return nil, ErrMigrationInProgress
+	}
+	if existing.StagingOutstanding() {
+		// A failed migration's staging copies that its rollback could not
+		// remove are recorded only in this journal: overwriting it would
+		// lose the record a later removal needs.
+		return nil, ErrMigrationStagingOutstanding
 	}
 	now := time.Now().UTC()
 	j := &MigrationJournal{

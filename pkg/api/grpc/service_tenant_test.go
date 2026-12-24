@@ -844,6 +844,8 @@ func TestMapTenantError_SentinelErrors(t *testing.T) {
 		{"barrier not enabled", tenant.ErrBarrierNotEnabled, codes.FailedPrecondition},
 		{"no volume pool for a barrier", seal.ErrPoolNotConfigured, codes.FailedPrecondition},
 		{"no volume pool resolves, cause kept", &seal.PoolsUnresolvedError{Pools: []string{"a"}, Err: &volume.PoolUnavailableError{Pool: "a"}}, codes.FailedPrecondition},
+		{"no volume pool resolves, sealed cause kept", &seal.PoolsUnresolvedError{Pools: []string{"a", "b"}, Err: errors.Join(&volume.PoolUnavailableError{Pool: "a", Err: seal.ErrSealed}, &volume.PoolUnavailableError{Pool: "b", Err: seal.ErrUnsealFailed})}, codes.FailedPrecondition},
+		{"selected pool unavailable, cause redacted", &seal.PlacementPoolUnavailableError{Pool: "a", NodeID: "n1", Err: &volume.PoolUnavailableError{Pool: "a", NodeID: "n1", Err: errors.New("stat /srv/a")}}, codes.Unavailable},
 		{"already exists", tenant.ErrTenantAlreadyExists, codes.AlreadyExists},
 		{"has data", tenant.ErrTenantHasData, codes.FailedPrecondition},
 		{"not found", tenant.ErrTenantNotFound, codes.NotFound},

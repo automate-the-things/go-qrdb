@@ -119,7 +119,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0 // indirect
 	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	github.com/jeremyhahn/go-codec v1.5.1-alpha // indirect
-	github.com/jeremyhahn/go-enclave v0.13.0-alpha // indirect
+	github.com/jeremyhahn/go-enclave v0.13.1-alpha // indirect
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha // indirect
 	github.com/jeremyhahn/go-qrdb v0.59.1-alpha // indirect
 	// go-quicraft: the newest tag, in lockstep with the root module (owner ruling 1978, #2299).

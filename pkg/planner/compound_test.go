@@ -55,6 +55,42 @@ func TestPlan_CompoundIndexSelected_TwoExactPredicates(t *testing.T) {
 	assert.Empty(t, plan.PostFilters, "both predicates consumed by compound index")
 }
 
+// TestPlan_INValuesReachTheIndexLookup proves an IN predicate's set is on the
+// plan, and that an empty set is not read as a lookup of one nil value.
+func TestPlan_INValuesReachTheIndexLookup(t *testing.T) {
+	p := New(catalogWithCompound())
+
+	plan := p.Plan([]Predicate{{Field: "ConversationID", Op: OpIn, Values: []interface{}{"a", "b"}}})
+	assert.Equal(t, PlanIndexLookup, plan.Type)
+	assert.Equal(t, []interface{}{"a", "b"}, plan.ExactValues)
+
+	plan = p.Plan([]Predicate{{Field: "ConversationID", Op: OpIn}})
+	assert.Equal(t, PlanIndexLookup, plan.Type)
+	assert.NotNil(t, plan.ExactValues)
+	assert.Empty(t, plan.ExactValues)
+}
+
+// TestPlan_CompoundIndexNotUsedForIN proves a set never takes a place in a
+// compound lookup, which holds one value per field.
+func TestPlan_CompoundIndexNotUsedForIN(t *testing.T) {
+	p := New(NewStaticCatalog([]IndexInfo{{
+		Name:       "messages.A_B_C",
+		FieldNames: []string{"A", "B", "C"},
+		FieldTypes: []string{"string", "string", "string"},
+	}}))
+	in := Predicate{Field: "B", Op: OpIn, Values: []interface{}{"x", "y"}}
+
+	plan := p.Plan([]Predicate{{Field: "A", Op: OpEq, Value: "a"}, in})
+	assert.Equal(t, PlanFullScan, plan.Type)
+	assert.Contains(t, plan.PostFilters, in)
+
+	in.Field = "C"
+	plan = p.Plan([]Predicate{{Field: "A", Op: OpEq, Value: "a"}, {Field: "B", Op: OpEq, Value: "b"}, in})
+	assert.Equal(t, PlanCompoundIndexLookup, plan.Type)
+	assert.Equal(t, []interface{}{"a", "b"}, plan.ExactValues)
+	assert.Equal(t, []Predicate{in}, plan.PostFilters)
+}
+
 func TestPlan_CompoundIndexScan_PrefixPlusRange(t *testing.T) {
 	p := New(catalogWithCompound())
 
