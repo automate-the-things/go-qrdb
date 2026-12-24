@@ -929,6 +929,14 @@ type StorageConfig struct {
 	// 0 uses the PebbleDB default.
 	MaxOpenFiles int `yaml:"max_open_files"`
 
+	// MaxOpenHomes limits how many tenants' homes a standalone node keeps
+	// open at once. The homes share CacheSize and MaxOpenFiles, and one no
+	// request, lease or watch uses is closed and opened again on its next
+	// use. When every open home is in use, a request to another tenant fails
+	// until one is free. It does not apply to the memory backend.
+	// Zero means use the default (128).
+	MaxOpenHomes int `yaml:"max_open_homes"`
+
 	// VolumePools maps this node's local mounts to catalog pool names.
 	// Each entry must name a pool that already exists in the replicated
 	// catalog (decision D2) to be served; node configuration carries only
@@ -2650,6 +2658,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Storage.MaxOpenFiles < 0 {
 		return &ValidationError{Field: "storage.max_open_files", Reason: "must not be negative"}
+	}
+	if c.Storage.MaxOpenHomes < 0 {
+		return &ValidationError{Field: "storage.max_open_homes", Reason: "must not be negative"}
 	}
 	if err := validateVolumePools(c.Storage.VolumePools, c.Raft.DataDir); err != nil {
 		return err
