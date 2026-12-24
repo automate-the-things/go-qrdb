@@ -70,13 +70,13 @@ func IDFromContext(ctx context.Context) (string, bool) {
 // rejected with a *CrossTenantDeniedError (fail closed — never silently
 // coerced).
 //
-// There is no system-tenant lift here (owner ruling, 2026-10-01:
-// "tenant.EffectiveTenant stops honouring a requested tenant from a
-// system-tenant caller" — docs/multi-tenancy/architecture.md "Strict tenant
-// isolation"). A platform-internal flow that legitimately provisions another
-// tenant's records (e.g. seeding a new tenant's built-in roles at creation)
-// must act on a store already scoped to that tenant directly, never through
-// this function with an elevated identity.
+// There is no system-tenant lift here: a request by a system-tenant caller
+// for another tenant is refused like any other
+// (docs/multi-tenancy/architecture.md "Strict tenant isolation"). A
+// platform-internal flow that legitimately provisions another tenant's
+// records (e.g. seeding a new tenant's built-in roles at creation) must act
+// on a store already scoped to that tenant directly, never through this
+// function with an elevated identity.
 //
 // op names the attempted operation for the error message (e.g. "create user").
 func EffectiveTenant(ctx context.Context, requested, op string) (string, error) {

@@ -96,12 +96,11 @@ import (
 //
 // FastStateMachine provides all three directly —
 // it owns its storage, persist synchronously through persistClaimLocked,
-// and order every write through persistOrder (the go-qrdb#94 ruling of
-// 2026-08-23, and go-qrdb#86 for the ordering). KVStateMachine reaches storage
-// only through the Backend seam, so it gets them by ASKING for them:
-// Backend.PutDurable and Backend.DeleteDurable carry exactly those three
-// promises, and every Backend implements them (owner ruling 2026-09-03,
-// go-qrdb#216, option 2).
+// and order every write through persistOrder (go-qrdb#94, and go-qrdb#86 for
+// the ordering). KVStateMachine reaches storage only through the Backend seam,
+// so it gets them by ASKING for them: Backend.PutDurable and
+// Backend.DeleteDurable carry exactly those three promises, and every Backend
+// implements them (go-qrdb#216).
 //
 // The three guarded verbs here therefore call the durable pair while handlePut,
 // handleDelete and handleBatch keep the ordinary Put and Delete. That split is
@@ -312,11 +311,10 @@ func (f *FastStateMachine) handleCompareAndDelete(payload []byte, revision uint6
 		return sm.Result{Value: protocol.ResultNotDeleted}, nil
 	}
 
-	// SYNCHRONOUS, for the reason handlePutIfAbsent's write is (owner ruling
-	// 2026-08-23, go-qrdb#94). protocol.ResultDeleted is the answer to "did I
-	// release the key I was holding?" — a release acknowledged but not durable
-	// is a key that comes back after a restart, still holding a value its
-	// owner was told was gone.
+	// SYNCHRONOUS, for the reason handlePutIfAbsent's write is (go-qrdb#94).
+	// protocol.ResultDeleted is the answer to "did I release the key I was
+	// holding?" — a release acknowledged but not durable is a key that comes
+	// back after a restart, still holding a value its owner was told was gone.
 	if perr := f.persistClaimDelete(s, claimed, k); perr != nil {
 		return sm.Result{}, perr
 	}

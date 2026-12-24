@@ -21,7 +21,7 @@ import (
 // MoveReplicaNodeSource lists every node holding a replica of a tenant, as
 // the decimal node IDs volume-pool node reports are keyed by. The tenant
 // layer's half of a move's admit step (AdmitTenantMove) asks it for the
-// nodes that must each report the destination pool ready (decision Q3).
+// nodes that must each report the destination pool ready.
 type MoveReplicaNodeSource interface {
 	MoveReplicaNodes(ctx context.Context, tenantID string) ([]string, error)
 }

@@ -1255,7 +1255,7 @@ func (s *TenantService) volumeRegisterError(_ context.Context, id, op string, re
 // TenantInfo.
 //
 // The target pool is cfg.volumePool when set, otherwise the tenant's
-// default pool (the first entry of its AllowedVolumePools, decision D1 in
+// default pool (the first entry of its AllowedVolumePools; see
 // docs/volume-pools/architecture.md); with neither set, creation is
 // refused -- fail-closed, matching
 // quota.Entitlements.AllowsVolumePool's own posture.
@@ -1858,15 +1858,14 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 	if err := s.refuseIfDatabasesRemain(ctx, tenantID); err != nil && !undoWithoutHome(s.logger, info, tomb, err) {
 		return err
 	}
-	// A tenant whose volume move is running is refused (decision Q10),
-	// before any tombstone or teardown: the move worker still owns its data
-	// and barrier. The refusal is a conditional transition in the
-	// replicated volume catalog, not a read: fenceMoves marks the
-	// assignment retiring in the same transaction that proves no journal
-	// exists, and AdmitMove refuses a retiring assignment, so a move cannot
-	// be admitted between this check and the teardown. The mark is never
-	// lifted: a delete that fails later is re-issued, and moves stay
-	// refused meanwhile.
+	// A tenant whose volume move is running is refused before any tombstone
+	// or teardown: the move worker still owns its data and barrier. The
+	// refusal is a conditional transition in the replicated volume catalog,
+	// not a read: fenceMoves marks the assignment retiring in the same
+	// transaction that proves no journal exists, and AdmitMove refuses a
+	// retiring assignment, so a move cannot be admitted between this check
+	// and the teardown. The mark is never lifted: a delete that fails later
+	// is re-issued, and moves stay refused meanwhile.
 	if err := s.fenceMoves(ctx, tenantID); err != nil {
 		return err
 	}

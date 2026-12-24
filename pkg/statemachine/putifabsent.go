@@ -104,14 +104,14 @@ func (k *KVStateMachine) handlePutIfAbsent(payload []byte, revision uint64) (sm.
 		return sm.Result{Value: kv.ResultNotStored}, nil
 	}
 
-	// DURABLE, not the backend's ordinary Put (owner ruling 2026-09-03,
-	// go-qrdb#216). kv.ResultStored is the answer to "did I win the claim?",
-	// and on a backend that persists in the background the answer was being
-	// given before the bytes reached disk: a restart left the key absent and a
-	// second caller won the same claim. Backend.PutDurable returns only once
-	// the write has taken effect and returns the failure instead of logging
-	// it. handlePut below keeps Put, deliberately — "your write is queued" and
-	// "your claim succeeded" are different promises.
+	// DURABLE, not the backend's ordinary Put (go-qrdb#216). kv.ResultStored
+	// is the answer to "did I win the claim?", and on a backend that persists
+	// in the background the answer was being given before the bytes reached
+	// disk: a restart left the key absent and a second caller won the same
+	// claim. Backend.PutDurable returns only once the write has taken effect
+	// and returns the failure instead of logging it. handlePut below keeps
+	// Put, deliberately — "your write is queued" and "your claim succeeded"
+	// are different promises.
 	if perr := k.putKey(key, value, true); perr != nil {
 		return sm.Result{}, &StorageError{Op: "put_if_absent", Inner: perr}
 	}
@@ -178,15 +178,14 @@ func (f *FastStateMachine) handlePutIfAbsent(payload []byte, revision uint64) (s
 		return sm.Result{Value: kv.ResultNotStored}, nil
 	}
 
-	// SYNCHRONOUS, unlike Put and Delete (owner ruling 2026-08-23,
-	// go-qrdb#94). kv.ResultStored is the answer to "did I win the claim?" —
-	// the identity index uses it to decide that a role id, tenant id or
-	// single-use token belongs to this caller and to nobody else. A claim
-	// acknowledged but not durable is two holders after a restart, the exact
-	// outcome the guard exists to prevent. Put and Delete keep their
-	// asynchronous contract: "your write is queued" and "your claim
-	// succeeded" are different promises, and only the second is worth a disk
-	// wait on the apply path.
+	// SYNCHRONOUS, unlike Put and Delete (go-qrdb#94). kv.ResultStored is
+	// the answer to "did I win the claim?" — the identity index uses it to
+	// decide that a role id, tenant id or single-use token belongs to this
+	// caller and to nobody else. A claim acknowledged but not durable is two
+	// holders after a restart, the exact outcome the guard exists to
+	// prevent. Put and Delete keep their asynchronous contract: "your write
+	// is queued" and "your claim succeeded" are different promises, and only
+	// the second is worth a disk wait on the apply path.
 	if err := f.persistClaim(s, claimed, k, ownedValue, "put_if_absent_set"); err != nil {
 		return sm.Result{}, err
 	}

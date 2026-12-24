@@ -27,12 +27,12 @@ const (
 	StatusDisabled Status = "disabled"
 
 	// StatusProvisioning is a tenant whose record has committed but whose
-	// first Admin principal is not bound yet (ruling 1876, item 436, Q3 b).
-	// It is not active, so auth refuses every principal of it. Only
-	// CreateTenant leaves it, by activating the record once the binder
-	// succeeds or undoing the create when it fails; a record left in it by
-	// a create that never finished is undone by ReconcileProvisioning. No
-	// status change sets it or leaves it.
+	// first Admin principal is not bound yet. It is not active, so auth
+	// refuses every principal of it. Only CreateTenant leaves it, by
+	// activating the record once the binder succeeds or undoing the create
+	// when it fails; a record left in it by a create that never finished is
+	// undone by ReconcileProvisioning. No status change sets it or leaves
+	// it.
 	StatusProvisioning Status = "provisioning"
 )
 
