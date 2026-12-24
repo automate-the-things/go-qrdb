@@ -15,6 +15,9 @@
 package planner
 
 import (
+	"cmp"
+	"math"
+	"math/big"
 	"reflect"
 	"strings"
 )
@@ -96,10 +99,10 @@ func (e *EntityEvaluator) matchPredicate(v reflect.Value, pred Predicate) bool {
 
 	switch pred.Op {
 	case OpEq:
-		return reflect.DeepEqual(fieldVal, pred.Value)
+		return equalValues(fieldVal, pred.Value)
 
 	case OpNeq:
-		return !reflect.DeepEqual(fieldVal, pred.Value)
+		return !equalValues(fieldVal, pred.Value)
 
 	case OpGt:
 		return compareValues(fieldVal, pred.Value) > 0
@@ -127,7 +130,7 @@ func (e *EntityEvaluator) matchPredicate(v reflect.Value, pred Predicate) bool {
 
 	case OpIn:
 		for _, candidate := range pred.Values {
-			if reflect.DeepEqual(fieldVal, candidate) {
+			if equalValues(fieldVal, candidate) {
 				return true
 			}
 		}
@@ -137,67 +140,77 @@ func (e *EntityEvaluator) matchPredicate(v reflect.Value, pred Predicate) bool {
 	return false
 }
 
+// equalValues reports whether a and b are equal: numbers by value, whatever
+// their types, and everything else by reflect.DeepEqual. NaN equals nothing.
+func equalValues(a, b interface{}) bool {
+	if c, ordered, ok := compareNumbers(a, b); ok {
+		return ordered && c == 0
+	}
+	return reflect.DeepEqual(a, b)
+}
+
 // compareValues compares two values of compatible types and returns:
 //
 //	-1 if a < b
 //	 0 if a == b
 //	+1 if a > b
 //
-// Supported types are int64, uint64, float64, and string.
-// Mixed-type comparisons where both values can be coerced to float64 are
-// handled via float64 promotion. Incomparable or unrecognized types return 0.
+// Two strings compare as text and two numbers of any type by value.
+// Incomparable or unrecognized types, and NaN, return 0.
 func compareValues(a, b interface{}) int {
-	// Try string comparison first since it does not require numeric promotion.
 	as, aIsStr := a.(string)
 	bs, bIsStr := b.(string)
 	if aIsStr && bIsStr {
 		return strings.Compare(as, bs)
 	}
 
-	af, aOk := toFloat64(a)
-	bf, bOk := toFloat64(b)
-	if !aOk || !bOk {
-		return 0
-	}
+	c, _, _ := compareNumbers(a, b)
+	return c
+}
 
+// compareNumbers compares a and b by value without rounding, so two integers
+// above 2^53 that differ never compare as equal. ok is false when either is
+// not an integer or floating-point number; ordered is false when either is
+// NaN. The comparison is 0 in both cases.
+func compareNumbers(a, b interface{}) (c int, ordered, ok bool) {
+	av, bv := reflect.ValueOf(a), reflect.ValueOf(b)
+	if !isNumber(av) || !isNumber(bv) {
+		return 0, false, false
+	}
 	switch {
-	case af < bf:
-		return -1
-	case af > bf:
-		return 1
+	case isNaN(av) || isNaN(bv):
+		return 0, false, true
+	case av.CanInt() && bv.CanInt():
+		return cmp.Compare(av.Int(), bv.Int()), true, true
+	case av.CanUint() && bv.CanUint():
+		return cmp.Compare(av.Uint(), bv.Uint()), true, true
+	case av.CanFloat() && bv.CanFloat():
+		return cmp.Compare(av.Float(), bv.Float()), true, true
 	default:
-		return 0
+		return exactFloat(av).Cmp(exactFloat(bv)), true, true
 	}
 }
 
-// toFloat64 converts numeric types to float64 for ordered comparison.
-// Returns (value, true) on success, (0, false) for unsupported types.
-func toFloat64(v interface{}) (float64, bool) {
-	switch n := v.(type) {
-	case int:
-		return float64(n), true
-	case int8:
-		return float64(n), true
-	case int16:
-		return float64(n), true
-	case int32:
-		return float64(n), true
-	case int64:
-		return float64(n), true
-	case uint:
-		return float64(n), true
-	case uint8:
-		return float64(n), true
-	case uint16:
-		return float64(n), true
-	case uint32:
-		return float64(n), true
-	case uint64:
-		return float64(n), true
-	case float32:
-		return float64(n), true
-	case float64:
-		return n, true
+// isNumber reports whether v holds an integer or floating-point number.
+func isNumber(v reflect.Value) bool {
+	return v.CanInt() || v.CanUint() || v.CanFloat()
+}
+
+// isNaN reports whether v holds a floating-point NaN.
+func isNaN(v reflect.Value) bool {
+	return v.CanFloat() && math.IsNaN(v.Float())
+}
+
+// exactFloat returns the number v holds, which must not be NaN. The setters
+// pick a precision that holds the whole operand: 64 bits for an integer and
+// 53 for a float.
+func exactFloat(v reflect.Value) *big.Float {
+	switch {
+	case v.CanInt():
+		return new(big.Float).SetInt64(v.Int())
+	case v.CanUint():
+		return new(big.Float).SetUint64(v.Uint())
+	default:
+		return new(big.Float).SetFloat64(v.Float())
 	}
-	return 0, false
 }
