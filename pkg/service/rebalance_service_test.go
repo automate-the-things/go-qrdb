@@ -254,8 +254,8 @@ func TestRebalanceService_CreateRebalancePlan_MaxMoves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(plan.Moves) > 1 {
-		t.Fatalf("expected at most 1 move with MaxMoves=1, got %d", len(plan.Moves))
+	if len(plan.Moves) != 1 {
+		t.Fatalf("expected 1 move with MaxMoves=1, got %d", len(plan.Moves))
 	}
 }
 
@@ -319,41 +319,11 @@ func TestRebalanceService_ExecuteRebalance_EmptyPlan(t *testing.T) {
 }
 
 func TestRebalanceService_ExecuteRebalance_SuccessfulMove(t *testing.T) {
-	host := &mockHost{
-		getNodeHostInfoFn: func(_ quicraft.NodeHostInfoOption) *quicraft.NodeHostInfo {
-			return &quicraft.NodeHostInfo{
-				ShardInfoList: []quicraft.ShardInfo{
-					{
-						ShardID: testGenericShard,
-						Nodes: map[uint64]string{
-							1: "node1:9100",
-						},
-					},
-				},
-			}
-		},
-		requestAddNodeFn: func(_ context.Context, _ uint64, _ uint64, _ string) (*quicraft.RequestState, error) {
-			return newCompletedRequestState(quicraft.RequestResult{}), nil
-		},
-		staleReadFn: func(_ context.Context, _ uint64, _ interface{}) (interface{}, error) {
-			return map[string][]byte{}, nil
-		},
-	}
-
-	svc := NewRebalanceService(host)
-	plan := &RebalancePlanResult{
-		Moves: []RebalanceMovePlan{
-			{
-				ShardID:        testGenericShard,
-				FromNode:       "node1:9100",
-				ToNode:         "node2:9100",
-				EstimatedBytes: 1024,
-			},
-		},
+	svc := NewRebalanceService(newMovingHost())
+	result, err := svc.ExecuteRebalance(context.Background(), &RebalancePlanResult{
+		Moves:            []RebalanceMovePlan{moveOff(moveNode2)},
 		CurrentImbalance: 0.5,
-	}
-
-	result, err := svc.ExecuteRebalance(context.Background(), plan)
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -412,30 +382,13 @@ func TestRebalanceService_ExecuteRebalance_ShardNotFound(t *testing.T) {
 }
 
 func TestRebalanceService_ExecuteRebalance_AddNodeError(t *testing.T) {
-	host := &mockHost{
-		getNodeHostInfoFn: func(_ quicraft.NodeHostInfoOption) *quicraft.NodeHostInfo {
-			return &quicraft.NodeHostInfo{
-				ShardInfoList: []quicraft.ShardInfo{
-					{ShardID: testGenericShard, Nodes: map[uint64]string{1: "addr"}},
-				},
-			}
-		},
-		requestAddNodeFn: func(_ context.Context, _ uint64, _ uint64, _ string) (*quicraft.RequestState, error) {
-			return nil, errors.New("add node failed")
-		},
-		staleReadFn: func(_ context.Context, _ uint64, _ interface{}) (interface{}, error) {
-			return map[string][]byte{}, nil
-		},
-	}
+	host := newMovingHost()
+	host.failOp["observer"] = errors.New("add node failed")
 
 	svc := NewRebalanceService(host)
-	plan := &RebalancePlanResult{
-		Moves: []RebalanceMovePlan{
-			{ShardID: testGenericShard, FromNode: "a", ToNode: "b"},
-		},
-	}
-
-	result, err := svc.ExecuteRebalance(context.Background(), plan)
+	result, err := svc.ExecuteRebalance(context.Background(), &RebalancePlanResult{
+		Moves: []RebalanceMovePlan{moveOff(moveNode2)},
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -445,11 +398,10 @@ func TestRebalanceService_ExecuteRebalance_AddNodeError(t *testing.T) {
 	if result.MovesCompleted != 0 {
 		t.Fatalf("expected 0 completed moves, got %d", result.MovesCompleted)
 	}
-	// A generic shard move has no dedicated-group phase, so Step stays empty
-	// while the cause is still reported.
+	// A shared shard's move names the step it failed in, as a dedicated one does.
 	if len(result.Failures) != 1 || result.Failures[0].ShardID != testGenericShard ||
-		result.Failures[0].Step != "" || !strings.Contains(result.Failures[0].Error, "add node failed") {
-		t.Fatalf("failures = %+v, want one generic entry carrying the cause", result.Failures)
+		result.Failures[0].Step != "add-observer" || !strings.Contains(result.Failures[0].Error, "add node failed") {
+		t.Fatalf("failures = %+v, want one add-observer entry carrying the cause", result.Failures)
 	}
 }
 
@@ -728,9 +680,12 @@ func TestFormatUint64_Large(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // newMultiNodeHost creates a mockHost simulating a multi-node cluster
-// with an imbalanced shard distribution.
+// with an imbalanced shard distribution: node1 is the only listed voter of
+// three large shards, each of which has a second one on a node outside the view.
 func newMultiNodeHost() *mockHost {
+	members := &quicraft.Membership{Nodes: map[uint64]string{1: "node1:9100", 3: "node3:9100"}}
 	return &mockHost{
+		memberships: map[uint64]*quicraft.Membership{2: members, 3: members},
 		getNodeHostInfoFn: func(_ quicraft.NodeHostInfoOption) *quicraft.NodeHostInfo {
 			return &quicraft.NodeHostInfo{
 				ShardInfoList: []quicraft.ShardInfo{
@@ -802,19 +757,20 @@ func genericMoveHost() *mockHost {
 // that on a clustered host a generic move commits the identity the system
 // shard committed for the destination host, found by its address.
 func TestRebalanceService_ExecuteRebalance_GenericMoveCommitsHostIdentity(t *testing.T) {
-	host := genericMoveHost()
+	host := newMovingHost()
+	host.m.Observers[5] = "node5:9100"
+	host.m.Witnesses[6] = "node6:9100"
+	host.m.Removed[7] = struct{}{}
 	svc := NewRebalanceService(host)
-	result, err := svc.ExecuteRebalance(context.Background(), &RebalancePlanResult{Moves: []RebalanceMovePlan{
-		{ShardID: testGenericShard, FromNode: "node1:9100", ToNode: "node2:9100"},
-	}})
+	result, err := svc.ExecuteRebalance(context.Background(), &RebalancePlanResult{Moves: []RebalanceMovePlan{moveOff(moveNode2)}})
 	if err != nil || result.MovesCompleted != 1 || result.MovesFailed != 0 {
 		t.Fatalf("ExecuteRebalance = (%+v, %v), want one completed move", result, err)
 	}
-	if len(host.addedIdentities) != 1 || host.addedIdentities[0] != identityTwo {
-		t.Fatalf("committed identities %v, want [%q] (node2's)", host.addedIdentities, identityTwo)
+	if host.m.Nodes[8] != moveNode4 {
+		t.Fatalf("voters %v, want replica 8 on node4: past every voter, observer, witness and removed ID", host.m.Nodes)
 	}
-	if len(host.addedReplicaIDs) != 1 || host.addedReplicaIDs[0] != 8 {
-		t.Fatalf("added replica IDs %v, want [8]: past every voter, observer, witness and removed ID", host.addedReplicaIDs)
+	if host.m.Identities[8] != identityFour {
+		t.Fatalf("committed identity %q, want %q (node4's)", host.m.Identities[8], identityFour)
 	}
 }
 
@@ -864,7 +820,7 @@ func TestRebalanceService_ExecuteRebalance_RefusalsAreTypedAndLogged(t *testing.
 			svc := NewRebalanceService(host)
 			logs := rebalanceLog(svc)
 
-			err := svc.(*RebalanceService).moveGenericShard(context.Background(),
+			_, err := svc.(*RebalanceService).moveGenericShard(context.Background(),
 				host.NodeHostInfo(quicraft.NodeHostInfoOption{}), tc.move)
 			if !errors.As(err, tc.wantErr) {
 				t.Fatalf("moveGenericShard = %v, want %T", err, tc.wantErr)
@@ -874,8 +830,8 @@ func TestRebalanceService_ExecuteRebalance_RefusalsAreTypedAndLogged(t *testing.
 			if err != nil || result.MovesFailed != 1 || result.MovesCompleted != 0 {
 				t.Fatalf("ExecuteRebalance = (%+v, %v), want one failed move", result, err)
 			}
-			if len(host.addedIdentities) != 0 {
-				t.Fatalf("a refused move must propose nothing, proposed %v", host.addedIdentities)
+			if len(host.addedIdentities) != 0 || len(host.addedObserverIdentities) != 0 {
+				t.Fatalf("a refused move must propose nothing, proposed %v %v", host.addedIdentities, host.addedObserverIdentities)
 			}
 			if !strings.Contains(logs.String(), "rebalance: move refused") || !strings.Contains(logs.String(), tc.inLog) {
 				t.Fatalf("the refusal must be logged with its cause, log = %q", logs.String())
@@ -890,11 +846,11 @@ func TestRebalanceService_ExecuteRebalance_RefusalsAreTypedAndLogged(t *testing.
 func TestRebalanceService_MoveGenericShard_RefusedWithJoinAttestationGate(t *testing.T) {
 	host := genericMoveHost()
 	svc := NewRebalanceService(host, WithRebalanceJoinAttestation(mustJoinGate(t, cluster.JoinAttestationConfig{}))).(*RebalanceService)
-	err := svc.moveGenericShard(context.Background(), host.NodeHostInfo(quicraft.NodeHostInfoOption{}),
+	_, err := svc.moveGenericShard(context.Background(), host.NodeHostInfo(quicraft.NodeHostInfoOption{}),
 		RebalanceMovePlan{ShardID: testGenericShard, FromNode: "node1:9100", ToNode: "node2:9100"})
 	requireJoinReason(t, err, cluster.JoinAttestationMissing)
-	if len(host.addedIdentities) != 0 || len(host.addedReplicaIDs) != 0 {
-		t.Fatalf("a refused move must propose nothing, proposed %v %v", host.addedIdentities, host.addedReplicaIDs)
+	if len(host.addedIdentities) != 0 || len(host.addedObserverIdentities) != 0 {
+		t.Fatalf("a refused move must propose nothing, proposed %v %v", host.addedIdentities, host.addedObserverIdentities)
 	}
 }
 
@@ -944,14 +900,14 @@ func TestRebalanceService_MoveGenericShard_UnreadableMembership(t *testing.T) {
 	host := genericMoveHost()
 	host.membershipErr = errors.New("no leader")
 	svc := NewRebalanceService(host).(*RebalanceService)
-	err := svc.moveGenericShard(context.Background(), host.NodeHostInfo(quicraft.NodeHostInfoOption{}),
+	_, err := svc.moveGenericShard(context.Background(), host.NodeHostInfo(quicraft.NodeHostInfoOption{}),
 		RebalanceMovePlan{ShardID: testGenericShard, FromNode: "node1:9100", ToNode: "node2:9100"})
 	var readErr *cluster.MembershipReadError
 	if !errors.As(err, &readErr) || readErr.ShardID != testGenericShard {
 		t.Fatalf("moveGenericShard = %v, want *cluster.MembershipReadError for shard %d", err, testGenericShard)
 	}
-	if len(host.addedIdentities) != 0 {
-		t.Fatalf("an unreadable membership must propose nothing, proposed %v", host.addedIdentities)
+	if len(host.addedIdentities) != 0 || len(host.addedObserverIdentities) != 0 {
+		t.Fatalf("an unreadable membership must propose nothing, proposed %v %v", host.addedIdentities, host.addedObserverIdentities)
 	}
 }
 

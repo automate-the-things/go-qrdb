@@ -24,7 +24,8 @@ import (
 )
 
 // Tenant DEK keyring handlers. Frames carry the gRPC protobuf messages; the
-// tenant scoping is service.DEKServicer's.
+// tenant scoping, and the routing of a key_name to a named key, are
+// service.DEKServicer's.
 
 // handleDEKStatus serves "dek.Status".
 func (s *Server) handleDEKStatus(ctx context.Context, payload []byte) ([]byte, error) {
@@ -32,7 +33,7 @@ func (s *Server) handleDEKStatus(ctx context.Context, payload []byte) ([]byte, e
 	if err := proto.Unmarshal(payload, &req); err != nil {
 		return nil, &UnmarshalError{Err: err}
 	}
-	st, err := s.dekSvc.Status(ctx, req.GetTenantId())
+	st, err := s.dekSvc.Status(ctx, req.GetTenantId(), req.GetKeyName())
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +46,7 @@ func (s *Server) handleDEKRotate(ctx context.Context, payload []byte) ([]byte, e
 	if err := proto.Unmarshal(payload, &req); err != nil {
 		return nil, &UnmarshalError{Err: err}
 	}
-	st, err := s.dekSvc.Rotate(ctx, req.GetTenantId())
+	st, err := s.dekSvc.Rotate(ctx, req.GetTenantId(), req.GetKeyName())
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +72,7 @@ func (s *Server) handleDEKEncrypt(ctx context.Context, payload []byte) ([]byte, 
 	if err := proto.Unmarshal(payload, &req); err != nil {
 		return nil, &UnmarshalError{Err: err}
 	}
-	sealed, err := s.dekSvc.Encrypt(ctx, req.GetTenantId(), req.GetPlaintext(), req.GetAad())
+	sealed, err := s.dekSvc.Encrypt(ctx, req.GetTenantId(), req.GetKeyName(), req.GetPlaintext(), req.GetAad())
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +85,7 @@ func (s *Server) handleDEKDecrypt(ctx context.Context, payload []byte) ([]byte, 
 	if err := proto.Unmarshal(payload, &req); err != nil {
 		return nil, &UnmarshalError{Err: err}
 	}
-	opened, err := s.dekSvc.Decrypt(ctx, req.GetTenantId(), req.GetCiphertext(), req.GetAad())
+	opened, err := s.dekSvc.Decrypt(ctx, req.GetTenantId(), req.GetKeyName(), req.GetCiphertext(), req.GetAad())
 	if err != nil {
 		return nil, err
 	}
@@ -130,6 +131,32 @@ func (s *Server) handleDEKListKeys(ctx context.Context, payload []byte) ([]byte,
 		return nil, err
 	}
 	return marshalDEK(dekwire.ListKeysProto(keys))
+}
+
+// handleDEKDisableKey serves "dek.DisableKey".
+func (s *Server) handleDEKDisableKey(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.TenantDEKKeyRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	st, err := s.dekSvc.DisableKey(ctx, req.GetTenantId(), req.GetKeyName())
+	if err != nil {
+		return nil, err
+	}
+	return marshalDEK(dekwire.StatusProto(st))
+}
+
+// handleDEKDestroyKey serves "dek.DestroyKey".
+func (s *Server) handleDEKDestroyKey(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.TenantDEKKeyRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	st, err := s.dekSvc.DestroyKey(ctx, req.GetTenantId(), req.GetKeyName())
+	if err != nil {
+		return nil, err
+	}
+	return marshalDEK(dekwire.StatusProto(st))
 }
 
 // marshalDEK encodes a keyring response frame.
