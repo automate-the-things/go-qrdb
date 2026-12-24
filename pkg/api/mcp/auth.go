@@ -21,7 +21,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"strconv"
 
@@ -29,6 +28,7 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"google.golang.org/grpc/codes"
 
+	"github.com/jeremyhahn/go-qrdb/internal/mcptool"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -430,30 +430,19 @@ func authzToolError(err error) *mcpgo.CallToolResult {
 	return toolErrorResult("", code, "authorization denied: "+err.Error())
 }
 
-// limitPublicTool applies the rate-limit dimension publicverbs.Table
-// declares for a public tool before it is served without authentication.
-// AuthorizeMCP admits a public tool before authorize() runs, so without
-// this the verb's policy (admin:health for qrdb_health) would never be
-// drawn on. It mirrors QUIC's limitPublic: the bucket is keyed by the
-// caller's source address (host part), and a refusal is answered as the
-// rate-limited tool error authzToolError produces. Tools that are not
-// public, or whose RateLimit is empty, pass.
-func limitPublicTool(ctx context.Context, m *authmw.AuthMiddleware, tools *authmw.MCPToolRegistry, toolName string) error {
-	if m == nil || !tools.IsPublic(toolName) {
-		return nil
-	}
+// admissionTool is what AuthorizeMCP needs to know about the named tool
+// besides its permission: the module method it is derived from, and the
+// rate-limit policy publicverbs.Table declares for a built-in public tool
+// (admin:health for qrdb_health), which a public call draws on.
+func (s *Server) admissionTool(name string) mcptool.Tool {
+	tool := mcptool.Tool{Method: s.toolMethods[name]}
 	for _, v := range publicverbs.Verbs {
-		names := publicverbs.Table[v]
-		if names.MCP != toolName || names.RateLimit == "" {
-			continue
+		if names := publicverbs.Table[v]; names.MCP == name {
+			tool.PublicPolicy = names.RateLimit
+			break
 		}
-		source, _ := auth.RemoteAddrFromContext(ctx)
-		if host, _, err := net.SplitHostPort(source); err == nil {
-			source = host
-		}
-		return m.CheckLoginRateLimit(ctx, "", source, names.RateLimit)
 	}
-	return nil
+	return tool
 }
 
 // authorizeTenantBarrierOp authorizes a per-tenant barrier tool invocation
@@ -521,8 +510,8 @@ func (s *Server) authorizeTenantBarrierSealedOp(ctx context.Context, tenantID st
 // defers the wipe of the SO factor bound for the request before anything can
 // return, so a call refused here, or by any gate below it, never leaves the
 // sealed SO PIN live. It then refuses every call while the middleware the
-// server admits through carries a method rate-limit rule (methodRuleVerdict):
-// MCP would admit every call without charging the rule (#2632). On this
+// server admits through carries a method rate-limit rule this server refuses
+// (methodRuleVerdict): no call it admits would be charged to the rule (#2632). On this
 // server's own mcp-go server refuseForMethodRule refuses such a call first;
 // this gate refuses it in the chain SealedWindowTools hands a host. It sits above the
 // awaiting-admin-credential gate, so a call that gate would answer with its
@@ -562,13 +551,9 @@ func (s *Server) toolAuthzMiddleware() mcpserver.ToolHandlerMiddleware {
 				return next(ctx, req)
 			}
 			if s.authMW != nil {
-				if err := s.authMW.AuthorizeMCP(ctx, s.toolPerms, req.Params.Name); err != nil {
-					slog.Warn("mcp: tool call denied",
-						"tool", req.Params.Name, "error", err)
-					return authzToolError(err), nil
-				}
-				if err := limitPublicTool(ctx, s.authMW, s.toolPerms, req.Params.Name); err != nil {
-					slog.Warn("mcp: public tool call rate limited",
+				admitCtx := mcptool.NewContext(ctx, s.admissionTool(req.Params.Name))
+				if err := s.authMW.AuthorizeMCP(admitCtx, s.toolPerms, req.Params.Name); err != nil {
+					slog.Warn("mcp: tool call refused",
 						"tool", req.Params.Name, "error", err)
 					return authzToolError(err), nil
 				}

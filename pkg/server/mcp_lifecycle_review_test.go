@@ -162,7 +162,7 @@ func TestStart_RefusedSecondStartKeepsServedMCPOptionListener(t *testing.T) {
 		WithCeremonyCA(testServerCA),
 		WithAuthMiddleware(authmw.New(allowAll{})),
 		WithModule(healthModule{}),
-		WithMCPServerOptions(mcpapi.WithListener(mcpLn), middleware))
+		WithMCPServerOptions(mcpapi.WithServiceModules(nil), mcpapi.WithListener(mcpLn), middleware))
 	if err := srv.Start(); err != nil {
 		t.Fatalf("first Start: %v", err)
 	}

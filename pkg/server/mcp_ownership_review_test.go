@@ -75,7 +75,7 @@ func TestStart_RefusedSecondStartKeepsRunningRESTListenerAndLimiter(t *testing.T
 		WithAuthMiddleware(authmw.New(allowAll{})),
 		WithModule(healthModule{}),
 		WithRESTListener(restLn),
-		WithMCPServerOptions(middleware))
+		WithMCPServerOptions(mcpapi.WithServiceModules(nil), middleware))
 	if err := srv.Start(); err != nil {
 		t.Fatalf("first Start: %v", err)
 	}
@@ -251,7 +251,7 @@ func TestStart_RefusedSecondStartKeepsServedOpaqueMCPOptionListener(t *testing.T
 		WithCeremonyCA(testServerCA),
 		WithAuthMiddleware(authmw.New(allowAll{})),
 		WithModule(healthModule{}),
-		WithMCPServerOptions(mcpapi.WithListener(stateListener{st: &listenerState{ln: inner}}), middleware))
+		WithMCPServerOptions(mcpapi.WithListener(stateListener{st: &listenerState{ln: inner}}), mcpapi.WithServiceModules(nil), middleware))
 	if err := srv.Start(); err != nil {
 		t.Fatalf("first Start: %v", err)
 	}

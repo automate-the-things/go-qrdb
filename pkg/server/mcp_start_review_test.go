@@ -75,7 +75,7 @@ func TestStart_RetryAfterMethodRuleRefusalRefusesClosedMCPOptionListener(t *test
 		WithCeremonyCA(testServerCA),
 		WithAuthMiddleware(authmw.New(allowAll{})),
 		WithModule(healthModule{}),
-		WithMCPServerOptions(mcpapi.WithListener(mcpLn), middleware))
+		WithMCPServerOptions(mcpapi.WithServiceModules(nil), mcpapi.WithListener(mcpLn), middleware))
 
 	var refusal *ratelimit.UnenforcedMethodRuleError
 	if err := srv.Start(); !errors.As(err, &refusal) {

@@ -27,8 +27,8 @@ import (
 
 // TestNewMCPServer_RefusesMethodRule: a standalone MCP listener started with
 // a middleware carrying a method rate-limit rule refuses to start, naming the
-// rule and the MCP listener, and releases its listener: MCP never charges a
-// method rule, so the rule would be accepted and ignored (#2632).
+// rule and the MCP listener, and releases its listener: it serves no
+// module, so the rule would be accepted and ignored (#2632).
 func TestNewMCPServer_RefusesMethodRule(t *testing.T) {
 	const method = "/acme.widgets.v1.WidgetService/GetWidget"
 	policies := ratelimit.NewRegistry()

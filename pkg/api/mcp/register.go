@@ -38,6 +38,10 @@ type serverTool struct {
 	Tool    mcp.Tool
 	Perm    permission.Permission
 	Handler mcpserver.ToolHandlerFunc
+	// Method is the full gRPC method name of the module method the tool is
+	// derived from, which a method rate-limit rule names; empty for a tool
+	// registered by hand.
+	Method string
 }
 
 // addTools registers each tool on the underlying mcp-go server and declares
@@ -48,6 +52,12 @@ type serverTool struct {
 func (s *Server) addTools(tools ...serverTool) {
 	for _, t := range tools {
 		s.toolPerms.Register(t.Tool.Name, t.Perm)
+		if t.Method != "" {
+			if s.toolMethods == nil {
+				s.toolMethods = make(map[string]string)
+			}
+			s.toolMethods[t.Tool.Name] = t.Method
+		}
 		s.mcpSrv.AddTool(t.Tool, t.Handler)
 	}
 }

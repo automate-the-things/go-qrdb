@@ -29,6 +29,7 @@ import (
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
+	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -87,7 +88,12 @@ func TestNewStandaloneNode_MCPMethodRuleRefusalStopsRateLimiter(t *testing.T) {
 
 	before := tokenBucketReapers()
 	n, err := NewStandaloneNode(context.Background(), cfg,
-		[]server.ServerOption{server.WithModule(methodRuleHealthModule{})},
+		[]server.ServerOption{
+			server.WithModule(methodRuleHealthModule{}),
+			server.WithTLS(selfSignedTLSConfig(t)),
+			// The MCP listener serves no module, so it cannot enforce the rule.
+			server.WithMCPServerOptions(mcpapi.WithServiceModules(nil)),
+		},
 		WithRateLimitPolicies(policies))
 	if n != nil {
 		t.Cleanup(func() { _ = n.Close() })

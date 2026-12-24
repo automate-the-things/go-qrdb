@@ -15,9 +15,9 @@
 // Package mcpstart carries the MCP listener's start-time method-rule refusal
 // from pkg/api/mcp to the node (pkg/server) without making it part of
 // pkg/api/mcp's public API. The node builds its MCP server before any of its
-// listeners opens and runs the refusal on that server, so a method rule MCP
-// would never charge stops the node before REST, gRPC, QUIC or Unix serves a
-// call (#2632). pkg/api/mcp registers the refusal when it is initialised.
+// listeners opens and runs the refusal on that server, so a method rule
+// that listener refuses stops the node before REST, gRPC, QUIC or Unix serves
+// a call (#2632). pkg/api/mcp registers the refusal when it is initialised.
 package mcpstart
 
 import "net"

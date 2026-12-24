@@ -19,23 +19,28 @@ import (
 	"net"
 	"slices"
 
+	"google.golang.org/grpc"
+
 	"github.com/jeremyhahn/go-qrdb/internal/builtinmethod"
 	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
+	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 )
 
-// unenforcedMethodRuleError returns the refusal of a method rate-limit rule
-// in limits, the registry of the middleware this listener admits through,
-// and nil when it declares none. MCP authorizes a tool call through AuthorizeMCP, which never
-// charges a method rule's bucket, so a rule on it would be accepted and then
-// ignored on every call. The listener checks the middleware it was actually
-// given -- by the node, by WithAuthMiddleware in a WithMCPServerOptions
-// option, or by an embedder starting the server on its own -- so no rule
-// escapes the check. NewServer runs it as the options are applied, before
-// any tool handler exists. The rules are frozen as they are read
-// (ratelimit.Registry.FreezeMethods), so none joins after it (#2632).
-func unenforcedMethodRuleError(limits *ratelimit.Registry) error {
+// unenforcedMethodRuleError returns the refusal of a method rate-limit rule in
+// limits, the registry of the middleware a listener serving modules admits
+// through, and nil when it takes every rule limits declares. A tool derived
+// from a module method is admitted under the method's name (AuthorizeMCP), so
+// a rule naming a method one of the modules registers is taken. A rule on any
+// other name is refused: no call of the listener would be charged to it. The
+// listener checks the middleware it was actually given -- by the node, by
+// WithAuthMiddleware in a WithMCPServerOptions option, or by an embedder
+// starting the server on its own -- so no rule escapes the check. NewServer
+// runs it as the options are applied, before any tool handler exists. The
+// rules are frozen as they are read (ratelimit.Registry.FreezeMethods), so
+// none joins after it (#2632).
+func unenforcedMethodRuleError(limits *ratelimit.Registry, modules ...apimodule.ServiceModule) error {
 	rules := limits.FreezeMethods()
 	if len(rules) == 0 {
 		return nil
@@ -52,7 +57,40 @@ func unenforcedMethodRuleError(limits *ratelimit.Registry) error {
 			return err
 		}
 	}
-	return &ratelimit.UnenforcedMethodRuleError{Method: methods[0], Transport: string(authmw.TransportMCP)}
+	served := moduleMethods(modules)
+	for _, method := range methods {
+		if _, ok := served[method]; !ok {
+			return &ratelimit.UnenforcedMethodRuleError{Method: method, Transport: string(authmw.TransportMCP)}
+		}
+	}
+	return nil
+}
+
+// moduleMethods returns the full names of the methods modules register
+// through RegisterGRPC and RegisterQUIC. A streaming method, and one a module
+// registers for QUIC alone, counts though it has no tool: the listener serves
+// no call of it that could escape its rule.
+func moduleMethods(modules []apimodule.ServiceModule) methodNames {
+	names := make(methodNames)
+	for _, m := range modules {
+		m.RegisterGRPC(names)
+		m.RegisterQUIC(names)
+	}
+	return names
+}
+
+// methodNames is a grpc.ServiceRegistrar that records the full name of every
+// method and stream it is handed, and serves nothing.
+type methodNames map[string]struct{}
+
+// RegisterService implements grpc.ServiceRegistrar.
+func (n methodNames) RegisterService(desc *grpc.ServiceDesc, _ any) {
+	for _, m := range desc.Methods {
+		n["/"+desc.ServiceName+"/"+m.MethodName] = struct{}{}
+	}
+	for _, st := range desc.Streams {
+		n["/"+desc.ServiceName+"/"+st.StreamName] = struct{}{}
+	}
 }
 
 // methodRuleVerdict is the refusal of a method rate-limit rule on the
@@ -73,7 +111,7 @@ func unenforcedMethodRuleError(limits *ratelimit.Registry) error {
 func (s *Server) methodRuleVerdict() error {
 	mw := s.authMW
 	if mw != s.methodRuleMW {
-		if err := unenforcedMethodRuleError(mw.RateLimitPolicies()); err != nil {
+		if err := unenforcedMethodRuleError(mw.RateLimitPolicies(), s.modules...); err != nil {
 			return err
 		}
 		return replacedMiddlewareError{}
@@ -87,7 +125,7 @@ func (s *Server) methodRuleVerdict() error {
 	defer s.methodRuleMu.Unlock()
 	if limits != s.methodRuleLimits {
 		s.methodRuleLimits = limits
-		s.methodRuleErr = unenforcedMethodRuleError(limits)
+		s.methodRuleErr = unenforcedMethodRuleError(limits, s.modules...)
 	}
 	return s.methodRuleErr
 }
