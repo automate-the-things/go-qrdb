@@ -249,6 +249,7 @@ var operationPermissions = map[string]permission.Permission{
 	"TenantDEKListKeys":   permission.DEKList,
 	"TenantDEKDisableKey": permission.DEKDisable,
 	"TenantDEKDestroyKey": permission.DEKDestroy,
+	"TenantDEKRewrapKey":  permission.DEKRewrapKey,
 	"TenantDEKRotate":     permission.DEKRotate,
 	"TenantDEKStatus":     permission.DEKStatus,
 

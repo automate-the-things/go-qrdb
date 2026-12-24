@@ -542,6 +542,7 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		{"GET", "/v1/dek/keys", permission.DEKList},
 		{"POST", "/v1/dek/keys/disable", permission.DEKDisable},
 		{"POST", "/v1/dek/keys/destroy", permission.DEKDestroy},
+		{"POST", "/v1/dek/rewrap-key", permission.DEKRewrapKey},
 		{"POST", "/v1/abac/policies", permission.ABACPoliciesCreate},
 		{"GET", "/v1/abac/policies", permission.ABACPoliciesList},
 		{"GET", "/v1/abac/policies/{name}", permission.ABACPoliciesRead},

@@ -32,6 +32,14 @@ type TenantDEKRetireRequest struct {
 	Version  uint64 `json:"version"`
 }
 
+// TenantDEKRewrapKeyRequest names the key version to wrap again under the
+// currently configured wrapping key. An empty KeyName is the default keyring.
+type TenantDEKRewrapKeyRequest struct {
+	TenantID string `json:"tenant_id,omitempty"`
+	KeyName  string `json:"key_name,omitempty"`
+	Version  uint64 `json:"version"`
+}
+
 // TenantDEKVersion describes one keyring version.
 type TenantDEKVersion struct {
 	Version   uint64    `json:"version"`

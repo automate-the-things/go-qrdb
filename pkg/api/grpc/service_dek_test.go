@@ -459,6 +459,73 @@ func TestTenantDEKDisableKeyAndDestroyKey_ErrorClasses(t *testing.T) {
 	}
 }
 
+// TestTenantDEKRewrapKey replaces the wrapping of a key version over the RPC:
+// the key's ciphertexts still decrypt, the reply carries no key bytes, the
+// refusals keep their classes and the RPC has its own Admin-only permission.
+func TestTenantDEKRewrapKey(t *testing.T) {
+	s := newDEKServiceServer(t)
+	acme := tenant.WithTenantID(context.Background(), "acme")
+	globex := tenant.WithTenantID(context.Background(), "globex")
+	for _, name := range []string{"payments", "gone"} {
+		if _, err := s.TenantDEKCreateKey(acme, &pb.TenantDEKKeyRequest{KeyName: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.TenantDEKDestroyKey(acme, &pb.TenantDEKKeyRequest{KeyName: "gone"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"", "payments"} {
+		enc, err := s.TenantDEKEncrypt(acme, &pb.TenantDEKEncryptRequest{KeyName: name, Plaintext: []byte("card")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := s.TenantDEKRewrapKey(acme, &pb.TenantDEKRewrapKeyRequest{KeyName: name, Version: 1})
+		if err != nil || st.GetTenantId() != "acme" || st.GetKeyName() != name || st.GetCurrentVersion() != 1 || len(st.GetVersions()) != 1 {
+			t.Fatalf("TenantDEKRewrapKey(%q) = %v, %v; want acme's key at version 1", name, st, err)
+		}
+		dec, err := s.TenantDEKDecrypt(acme, &pb.TenantDEKDecryptRequest{KeyName: name, Ciphertext: enc.GetCiphertext()})
+		if err != nil || !bytes.Equal(dec.GetPlaintext(), []byte("card")) {
+			t.Fatalf("decrypt under %q after the rewrap = %v, %v; want the sealed value", name, dec, err)
+		}
+	}
+
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainSvc, err := service.NewDEKService(dekProviderOnly{keyring})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		srv  *qrdbServiceServer
+		ctx  context.Context
+		req  *pb.TenantDEKRewrapKeyRequest
+		want codes.Code
+	}{
+		"unknown name":    {s, acme, &pb.TenantDEKRewrapKeyRequest{KeyName: "nope", Version: 1}, codes.NotFound},
+		"unknown version": {s, acme, &pb.TenantDEKRewrapKeyRequest{KeyName: "payments", Version: 9}, codes.NotFound},
+		"no version":      {s, acme, &pb.TenantDEKRewrapKeyRequest{KeyName: "payments"}, codes.InvalidArgument},
+		"invalid name":    {s, acme, &pb.TenantDEKRewrapKeyRequest{KeyName: "../x", Version: 1}, codes.InvalidArgument},
+		"destroyed key":   {s, acme, &pb.TenantDEKRewrapKeyRequest{KeyName: "gone", Version: 1}, codes.FailedPrecondition},
+		"cross tenant":    {s, globex, &pb.TenantDEKRewrapKeyRequest{TenantId: "acme", KeyName: "payments", Version: 1}, codes.PermissionDenied},
+		"unsupported":     {&qrdbServiceServer{dekSvc: plainSvc}, acme, &pb.TenantDEKRewrapKeyRequest{Version: 1}, codes.Unimplemented},
+		"unconfigured":    {&qrdbServiceServer{}, acme, &pb.TenantDEKRewrapKeyRequest{Version: 1}, codes.Unimplemented},
+	} {
+		_, err := c.srv.TenantDEKRewrapKey(c.ctx, c.req)
+		if got := status.Code(err); got != c.want {
+			t.Errorf("%s: code %v (%v), want %v", name, got, err, c.want)
+		}
+	}
+
+	if got, ok := middleware.LookupGRPCFromDescriptor(pb.QRDBService_TenantDEKRewrapKey_FullMethodName); !ok || got != permission.DEKRewrapKey {
+		t.Errorf("TenantDEKRewrapKey permission = %q (found %v), want %q", got, ok, permission.DEKRewrapKey)
+	}
+	if permission.HasRoleGrant(permission.RoleOperator, permission.DEKRewrapKey) || !permission.HasRoleGrant(permission.RoleAdmin, permission.DEKRewrapKey) {
+		t.Errorf("%s must be held by Admin and not Operator", permission.DEKRewrapKey)
+	}
+}
+
 // TestTenantDEK_StatusRotateEncryptDecryptByKeyName drives the four existing
 // keyring RPCs with key_name set: each acts on that named key and leaves the
 // default keyring alone, the status response names the key, and the refusals

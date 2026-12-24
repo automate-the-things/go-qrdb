@@ -461,6 +461,101 @@ func TestHandleDEKDisableKeyAndDestroyKey_ErrorClasses(t *testing.T) {
 	}
 }
 
+// racingKeyWrapProvider runs race once, inside the next Wrap: between the
+// keyring's read of the record and its write.
+type racingKeyWrapProvider struct {
+	fakeDEKKeyWrapProvider
+	race func()
+}
+
+func (p *racingKeyWrapProvider) Wrap(ctx context.Context, keyRef string, key []byte) ([]byte, error) {
+	if race := p.race; race != nil {
+		p.race = nil
+		race()
+	}
+	return p.fakeDEKKeyWrapProvider.Wrap(ctx, keyRef, key)
+}
+
+// TestHandleDEKRewrapKey_LostGuardIs409 changes the record while a rewrap is
+// under way: the route answers 409 and leaves the other change in place, and
+// the same call then succeeds.
+func TestHandleDEKRewrapKey_LostGuardIs409(t *testing.T) {
+	kek := &racingKeyWrapProvider{}
+	reg := keywrap.NewRegistry()
+	if err := reg.Register(keywrap.SoftwareProviderID, func() (keywrap.Provider, error) { return kek, nil }); err != nil {
+		t.Fatal(err)
+	}
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(reg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := service.NewDEKService(keyring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(&mockKVService{}, newDefaultAdminSvc(), ":0", WithDEKService(svc))
+	dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/keys/create", transport.TenantDEKKeyRequest{KeyName: "payments"}), &transport.TenantDEKKey{})
+
+	kek.race = func() {
+		if _, err := keyring.RotateKey(context.Background(), "acme", "payments"); err != nil {
+			t.Errorf("racing rotate: %v", err)
+		}
+	}
+	body := transport.TenantDEKRewrapKeyRequest{KeyName: "payments", Version: 1}
+	if rec := dekDo(t, s, http.MethodPost, "/v1/dek/rewrap-key", body); rec.Code != http.StatusConflict {
+		t.Fatalf("rewrap of a record that changed: status %d (%s), want 409", rec.Code, rec.Body.String())
+	}
+	var st transport.TenantDEKStatusResponse
+	dekDecode(t, dekDo(t, s, http.MethodGet, "/v1/dek/status?key_name=payments", nil), &st)
+	if st.CurrentVersion != 2 || len(st.Versions) != 2 {
+		t.Fatalf("status after the lost rewrap = %+v, want the racing rotate's two versions", st)
+	}
+	dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/rewrap-key", body), &st)
+	if st.TenantID != "acme" || st.KeyName != "payments" || st.CurrentVersion != 2 {
+		t.Fatalf("second rewrap = %+v, want acme/payments still at version 2", st)
+	}
+}
+
+// TestHandleDEKRewrapKey_ErrorClasses checks the route's other refusals and
+// that it carries its own Admin-only permission.
+func TestHandleDEKRewrapKey_ErrorClasses(t *testing.T) {
+	s := newDEKServer(t)
+	for _, name := range []string{"payments", "gone"} {
+		dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/keys/create", transport.TenantDEKKeyRequest{KeyName: name}), &transport.TenantDEKKey{})
+	}
+	dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/keys/destroy", transport.TenantDEKKeyRequest{KeyName: "gone"}), &transport.TenantDEKStatusResponse{})
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainSvc, err := service.NewDEKService(struct{ dek.Provider }{keyring})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := NewServer(&mockKVService{}, newDefaultAdminSvc(), ":0", WithDEKService(plainSvc))
+	const path = "/v1/dek/rewrap-key"
+	for name, c := range map[string]struct {
+		srv  *Server
+		body any
+		want int
+	}{
+		"unknown name":    {s, transport.TenantDEKRewrapKeyRequest{KeyName: "nope", Version: 1}, http.StatusNotFound},
+		"unknown version": {s, transport.TenantDEKRewrapKeyRequest{KeyName: "payments", Version: 9}, http.StatusNotFound},
+		"no version":      {s, transport.TenantDEKRewrapKeyRequest{KeyName: "payments"}, http.StatusBadRequest},
+		"not an object":   {s, "payments", http.StatusBadRequest},
+		"cross tenant":    {s, transport.TenantDEKRewrapKeyRequest{TenantID: "globex", Version: 1}, http.StatusForbidden},
+		"destroyed key":   {s, transport.TenantDEKRewrapKeyRequest{KeyName: "gone", Version: 1}, http.StatusConflict},
+		"unsupported":     {plain, transport.TenantDEKRewrapKeyRequest{Version: 1}, http.StatusNotImplemented},
+	} {
+		if rec := dekDo(t, c.srv, http.MethodPost, path, c.body); rec.Code != c.want {
+			t.Errorf("%s: status %d (%s), want %d", name, rec.Code, rec.Body.String(), c.want)
+		}
+	}
+	if got, _, ok := s.routePerms.Lookup(http.MethodPost, path); !ok || got != permission.DEKRewrapKey {
+		t.Errorf("%s permission = %q (found %v), want %q", path, got, ok, permission.DEKRewrapKey)
+	}
+}
+
 // TestHandleDEK_StatusRotateEncryptDecryptByKeyName drives the four existing
 // keyring routes with key_name set -- the status route as a query parameter,
 // the others in the body -- and checks each acts on that named key only, and

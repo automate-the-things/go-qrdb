@@ -191,9 +191,39 @@ destroying one leaves the other untouched.
   fails the call (`*dek.StoreError`) rather than being left out, and it never
   holds or wipes a value a store's scan lends it.
 
-No service, API or CLI reaches named keys yet. When the service does, it
-answers `*dek.UnsupportedError` if the configured DEK provider does not
-implement named keys.
+The service answers `*dek.UnsupportedError` if the configured DEK provider
+does not implement named keys.
+
+### Replacing a wrapped key
+
+`RewrapKey` (`dek.KeyRewrapper`, implemented by `dek.Keyring`) moves one key
+version from the wrapping key its record names to the one configured now, so a
+wrapping key can be withdrawn without touching the data. It works on the
+default keyring (empty name) and on named keys:
+
+1. Read the record once.
+2. Unwrap the version's key under the provider ID and key reference the
+   record names for it.
+3. Wrap the same key under the configured provider ID and key reference.
+4. Write the record with one compare-and-swap against the bytes read.
+
+The data key does not change, so every ciphertext under the version still
+decrypts, and it never leaves the keyring: the result is the key's status.
+
+- **One write, no retry.** If the record changed after the read, nothing is
+  written and the call returns `*dek.ConcurrentUpdateError`. Of two concurrent
+  replacements one wins. The loser reads the status and calls again if needed.
+- **A failure changes nothing.** If unwrap or wrap fails, or the provider
+  returns an empty wrapped key, the record stays as it was.
+- **It always wraps again.** The keyring cannot tell whether the key behind a
+  reference has moved on, so it does not skip a version that already names the
+  configured reference. The caller chooses versions from the provider ID and
+  key reference in the status.
+- A disabled key can be rewrapped. A destroyed key is
+  `*dek.KeyDestroyedError`, a retired version `*dek.VersionRetiredError`, an
+  unknown version `*dek.UnknownVersionError` and an unknown name
+  `*dek.UnknownKeyError`.
+- A provider without `dek.KeyRewrapper` answers `*dek.UnsupportedError`.
 
 ### Tenant scoping
 

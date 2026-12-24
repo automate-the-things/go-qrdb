@@ -174,6 +174,36 @@ func TestEmbeddedDEK_DisableKeyAndDestroyKey(t *testing.T) {
 	}
 }
 
+// TestEmbeddedDEK_RewrapKey replaces a key version's wrapping in process,
+// directly and through the generic Request path.
+func TestEmbeddedDEK_RewrapKey(t *testing.T) {
+	tr := newDEKTransport(t)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	enc, err := tr.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{Plaintext: []byte("card")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nre *transport.NilRequestError
+	if err := second(tr.TenantDEKRewrapKey(ctx, nil)); !errors.As(err, &nre) {
+		t.Errorf("rewrap key(nil): %v, want NilRequestError", err)
+	}
+	if err := second(tr.TenantDEKRewrapKey(ctx, &transport.TenantDEKRewrapKeyRequest{TenantID: "globex", Version: 1})); !errors.Is(err, dek.ErrCrossTenant) {
+		t.Errorf("cross-tenant rewrap key: %v, want dek.ErrCrossTenant", err)
+	}
+	req := &transport.TenantDEKRewrapKeyRequest{Version: 1}
+	if st, err := tr.TenantDEKRewrapKey(ctx, req); err != nil || st.TenantID != "acme" || st.CurrentVersion != 1 {
+		t.Fatalf("TenantDEKRewrapKey = %+v, %v; want acme's keyring at version 1", st, err)
+	}
+	var st *transport.TenantDEKStatusResponse
+	if err := tr.Request(ctx, "TenantDEKRewrapKey", req, &st); err != nil || st == nil || st.CurrentVersion != 1 {
+		t.Fatalf("Request(TenantDEKRewrapKey) = %+v, %v; want version 1", st, err)
+	}
+	dec, err := tr.TenantDEKDecrypt(ctx, &transport.TenantDEKDecryptRequest{Ciphertext: enc.Ciphertext})
+	if err != nil || string(dec.Plaintext) != "card" {
+		t.Fatalf("decrypt after the rewrap = %+v, %v; want the sealed value", dec, err)
+	}
+}
+
 func second[T any](_ T, err error) error { return err }
 
 func TestEmbeddedDEK_NilServiceNilRequestAndClosed(t *testing.T) {
