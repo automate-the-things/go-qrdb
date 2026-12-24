@@ -69,6 +69,24 @@ func (e *moduleToolNameCollisionError) Error() string {
 	return fmt.Sprintf("mcp: module %q method %s: tool name %q is already registered", e.Module, e.FullMethod, e.Tool)
 }
 
+// maxDerivedToolName is the longest derived tool name, in characters: MCP
+// clients refuse or truncate a longer one.
+const maxDerivedToolName = 64
+
+// moduleToolNameTooLongError is the construction-time refusal of a derived
+// tool whose name is over maxDerivedToolName characters. NewServer panics
+// with it rather than list a tool a client cannot call.
+type moduleToolNameTooLongError struct {
+	Module     string
+	FullMethod string
+	Tool       string
+}
+
+func (e *moduleToolNameTooLongError) Error() string {
+	return fmt.Sprintf("mcp: module %q method %s: tool name %q is %d characters, over the limit of %d",
+		e.Module, e.FullMethod, e.Tool, len(e.Tool), maxDerivedToolName)
+}
+
 // moduleMethodRequestTypeError reports a module method handler that asked
 // the derived tool to decode its request into a value that is not a
 // protobuf message: the module's grpc.ServiceDesc does not match its
@@ -152,7 +170,7 @@ func (r *moduleToolRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) 
 }
 
 // deriveTool builds the tool of one unary method, panicking with a typed
-// error when the method cannot be derived or its name is taken.
+// error when the method cannot be derived or its name is too long or taken.
 func (r *moduleToolRegistrar) deriveTool(fullMethod string, impl any, md grpc.MethodDesc) serverTool {
 	method, err := lookupMethodDescriptor(fullMethod)
 	if err != nil {
@@ -169,6 +187,9 @@ func (r *moduleToolRegistrar) deriveTool(fullMethod string, impl any, md grpc.Me
 		})
 	}
 	name := derivedToolName(fullMethod)
+	if len(name) > maxDerivedToolName {
+		panic(&moduleToolNameTooLongError{Module: r.module.Name(), FullMethod: fullMethod, Tool: name})
+	}
 	if r.s.mcpSrv.GetTool(name) != nil {
 		panic(&moduleToolNameCollisionError{Module: r.module.Name(), FullMethod: fullMethod, Tool: name})
 	}
