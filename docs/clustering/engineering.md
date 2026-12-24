@@ -518,10 +518,13 @@ func HostMembership(h ShardMembershipReader) MembershipSource
   `configChangeIndex` and run through `Gate.ProposeBound`, which holds one
   per-node lock from the `CheckConfigBinding` recheck until the add commits or
   is refused; `ErrStaleConfigChange` or `*StaleConfigurationError` re-admits
-  once. go-quicraft v0.24.3-alpha compares `configChangeIndex` in
-  `Host.requestConfigChange` before queuing but not on the Raft worker, and
-  skips index 0; it accepts a config change only on the shard leader and
-  refuses a second while one is uncommitted, so the lock serializes
+  once. go-quicraft v1.0.0-rc.2 compares `configChangeIndex` in
+  `Host.requestConfigChange` before queuing and again on the leader's Raft
+  worker before it appends the change (`handleLeaderPropose`), both with
+  `*StaleConfigChangeError`. It does not check index 0 unless the host sets
+  `WithBoundConfigChangeIndex`, which go-qrdb does not. It accepts a config
+  change only on the shard leader and refuses a second
+  (`ErrPendingConfigChange`) until the first is applied, so the lock serializes
   concurrent additions through the leader from recheck to commit, and the
   later one is refused with `*release.GapError` (REST 409). An add whose
   result times out ambiguously (go-quicraft's `*MaybeAppliedError`: it may
