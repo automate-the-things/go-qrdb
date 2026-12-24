@@ -150,6 +150,48 @@ func TestTenant_CLI_DatabaseQuota_PerProtocol(t *testing.T) {
 	}
 }
 
+// TestTenant_CLI_CollectionQuota_PerProtocol sets a tenant's collection limit
+// with `tenant update-quotas` and goes past it with `collection create`, in the
+// default database and in a named one: one limit holds for both, and dropping
+// a collection or the database it is in frees its slot.
+func TestTenant_CLI_CollectionQuota_PerProtocol(t *testing.T) {
+	t.Parallel()
+	node := startMultiProtocolNode(t)
+	for _, proto := range multiProtocols {
+		t.Run(proto.name, func(t *testing.T) {
+			tenantID := fmt.Sprintf("colq-%s-%d", proto.name, time.Now().UnixNano())
+			conn := tenantAdminConn(t, node, proto, tenantID)
+			if out, err := runCLIProto(t, node, proto, "tenant", "update-quotas", tenantID, "--max-collections", "2"); err != nil {
+				t.Fatalf("tenant update-quotas: %v\noutput: %s", err, out)
+			}
+			run := func(args ...string) {
+				t.Helper()
+				if out, err := runQRDB(t, node.cli, conn, args...); err != nil {
+					t.Fatalf("%v: %v\noutput: %s", args, err, out)
+				}
+			}
+			refused := func(args ...string) {
+				t.Helper()
+				out, err := runQRDB(t, node.cli, conn, args...)
+				if err == nil || !strings.Contains(strings.ToLower(out+err.Error()), "quota") {
+					t.Fatalf("%v past the limit = %v, want a quota refusal\noutput: %s", args, err, out)
+				}
+			}
+			run("database", "create", "app")
+			run("collection", "create", "one")
+			run("--database", "app", "collection", "create", "two")
+			refused("collection", "create", "three")
+			refused("--database", "app", "collection", "create", "three")
+			run("collection", "drop", "one")
+			run("collection", "create", "three")
+			refused("collection", "create", "four")
+			run("database", "drop", "app")
+			run("collection", "create", "four")
+			refused("collection", "create", "five")
+		})
+	}
+}
+
 // testTenantLifecycleOverProtocol exercises the full tenant lifecycle
 // command tree against a single protocol, using a tenant ID namespaced by
 // protocol name so the five protocol subtests -- which share one node and
