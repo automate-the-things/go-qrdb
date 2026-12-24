@@ -66,6 +66,24 @@ func TestEtcdServingGroup_FollowsStorePlacement(t *testing.T) {
 	}
 }
 
+// TestEtcdServingGroup_ReportsTheHomeGroup: a database in a raft home is served
+// by the home's group; a standalone home reports the system store's shard.
+func TestEtcdServingGroup_ReportsTheHomeGroup(t *testing.T) {
+	for name, raft := range map[string]bool{"standalone": false, "raft": true} {
+		t.Run(name, func(t *testing.T) {
+			n := newHomeNode(t, raft)
+			want := uint64(shard.ShardKV)
+			if raft {
+				want = n.home.ShardID
+			}
+			got, err := etcdServingGroup(n.registry(), homeTenant, "orders", 0)
+			if err != nil || got != want {
+				t.Errorf("etcdServingGroup = %d, %v; want %d", got, err, want)
+			}
+		})
+	}
+}
+
 func TestEtcdServingGroup_ResolveErrorIsReturned(t *testing.T) {
 	want := errors.New("tenant barrier sealed")
 	got, err := etcdServingGroup(&placedRegistry{err: want}, "acme", "orders", 1042)

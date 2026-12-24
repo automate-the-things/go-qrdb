@@ -12,7 +12,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
-	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -273,18 +272,16 @@ func TestHomeDatabase_UnopenableHomeRefuses(t *testing.T) {
 }
 
 // TestHomeDatabase_OwnedByHomeGroup: with a home group, its leader sweeps the
-// tenant's reclaim jobs and it is the group etcd reports; a standalone home
-// leaves both with the system store's shard.
+// tenant's reclaim jobs; a standalone home leaves them with the system store's
+// leader.
 func TestHomeDatabase_OwnedByHomeGroup(t *testing.T) {
 	for name, raft := range map[string]bool{"standalone": false, "raft": true} {
 		t.Run(name, func(t *testing.T) {
 			n := newHomeNode(t, raft)
 			reg := n.registry()
 			var leader reclaimShardLeader
-			group := uint64(shard.ShardKV)
 			if raft {
 				leader = n.srv.opts.raftBackend
-				group = n.home.ShardID
 			}
 			jobs := newReclaimStoreResolver(reg, leader, "")
 			entry := service.ReclaimIndexEntry{TenantID: homeTenant, Database: "orders", Placement: service.StorePlacementShared}
@@ -293,9 +290,6 @@ func TestHomeDatabase_OwnedByHomeGroup(t *testing.T) {
 			}
 			if !jobs.Owns(entry, true) {
 				t.Error("no node owns the job")
-			}
-			if got, err := etcdServingGroup(reg, homeTenant, "orders", 0); err != nil || got != group {
-				t.Errorf("etcdServingGroup = %d, %v; want %d", got, err, group)
 			}
 		})
 	}
