@@ -56,6 +56,23 @@ func TestNewStandaloneNode_CommitsEverySupportedFeatureToTheLedger(t *testing.T)
 	assert.ElementsMatch(t, got, again)
 }
 
+// TestStandalone_NoDataFeatureBeforeWrite: an embedded standalone node's
+// start records no data feature -- each is recorded by its first write --
+// so a data directory nothing wrote data to stays readable by a binary
+// built without that feature.
+func TestStandalone_NoDataFeatureBeforeWrite(t *testing.T) {
+	dataDir := t.TempDir()
+	n, err := NewStandaloneNode(context.Background(), unsealedStandaloneConfig(dataDir, string(database.BackendPebble)), nil)
+	require.NoError(t, err)
+	require.NoError(t, n.Close())
+
+	got, err := featuregate.ReadLedger(dataDir)
+	require.NoError(t, err)
+	for _, f := range got {
+		assert.False(t, featuregate.IsDataFeature(f), "start-up recorded data feature %s before any write", f)
+	}
+}
+
 // TestNewStandaloneNode_OlderBinaryRefusesTheDataDir: a data directory whose
 // ledger commits a feature this binary lacks, as a newer standalone build
 // leaves it, is refused with *featuregate.UnsupportedFeatureError naming the
