@@ -47,6 +47,14 @@ func NewHomeScope(svcs *DatabaseServices, barriers *seal.BarrierRegistry, hosts 
 		withTenantHostRegistry(hosts), withRaftBackendFactory(raft))}
 }
 
+// NewHomeScopeOfHolder is NewHomeScope on a node with no tenant-host registry,
+// whose homes are attached to holder.
+func NewHomeScopeOfHolder(svcs *DatabaseServices, barriers *seal.BarrierRegistry, holder *TenantHostRegistryHolder) *HomeScope {
+	h := NewHomeScope(svcs, barriers, nil, nil)
+	withTenantHomes(holder)(h.reg)
+	return h
+}
+
 // Lock returns the lock service of (tenantID, db).
 func (h *HomeScope) Lock(tenantID, db string) (service.LockServicer, error) {
 	return h.reg.LockService(tenantID, db)
@@ -191,7 +199,7 @@ func (h *HomeScope) resolver() *storeResolver {
 	resolver := &storeResolver{
 		tenantSvc:    h.reg.tenantSvc,
 		systemTenant: h.reg.systemTenant,
-		localHomes:   h.reg.tenantHosts,
+		localHomes:   homesAttachedTo(h.reg.tenantHomes, h.reg.tenantHosts),
 	}
 	if h.reg.raftBackend != nil {
 		resolver.barrier = h.reg.raftBackend

@@ -55,10 +55,46 @@ func (r *TenantHostRegistry) localHomeOpener() homestorage.Opener {
 	return opener
 }
 
+// localHomeOpener returns the opener of the node's standalone homes, attached
+// to the holder or to the registry it holds, or nil when the node has none.
+func (h *TenantHostRegistryHolder) localHomeOpener() homestorage.Opener {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	opener, ok := h.localHomes.(homestorage.Opener)
+	h.mu.Unlock()
+	if ok {
+		return opener
+	}
+	return h.Load().localHomeOpener()
+}
+
+// localHomeSource is what a node's standalone homes are attached to. A node
+// without tenant isolation has a holder and no registry in it.
+type localHomeSource interface {
+	tenant.HomeAdmission
+	localHomeOpener() homestorage.Opener
+}
+
+// Compile-time interface checks.
+var (
+	_ localHomeSource = (*TenantHostRegistry)(nil)
+	_ localHomeSource = (*TenantHostRegistryHolder)(nil)
+)
+
+// homesAttachedTo returns homes, or hosts when homes is nil.
+func homesAttachedTo(homes *TenantHostRegistryHolder, hosts *TenantHostRegistry) localHomeSource {
+	if homes != nil {
+		return homes
+	}
+	return hosts
+}
+
 // openLocalHome opens tenantID's standalone home for one operation, admitted
 // against the tenant's encryption migration, until release runs.
-func (r *TenantHostRegistry) openLocalHome(ctx context.Context, opener homestorage.Opener, tenantID string) (*homestorage.Services, func(), error) {
-	done, err := r.AdmitHome(tenantID)
+func openLocalHome(ctx context.Context, homes localHomeSource, opener homestorage.Opener, tenantID string) (*homestorage.Services, func(), error) {
+	done, err := homes.AdmitHome(tenantID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -84,11 +120,11 @@ type databaseHome struct {
 }
 
 // homeOf returns (tenantID, db)'s scope in the tenant's home store, or nil
-// when its locks and sequences stay with its data: the system tenant, a
-// tenant that is not barrier-isolated, and a node with no home stores. A home
-// that exists but cannot be reached is not nil: its operations fail rather
-// than fall back to the shared store, where a second holder could take a lock
-// already held in the home.
+// when its locks and sequences stay with its data: the system tenant, and a
+// tenant that is not barrier-isolated. A home that cannot be reached, or that
+// this node does not serve, is not nil: its operations fail rather than fall
+// back to the shared store, where a second holder could take a lock already
+// held in the home.
 func (r *restServiceRegistry) homeOf(tenantID, db string, info *tenant.TenantInfo, fence databaseFence) *databaseHome {
 	if info == nil || tenantID == r.systemTenant || info.EffectiveIsolationType() != tenant.IsolationBarrier {
 		return nil
@@ -99,10 +135,11 @@ func (r *restServiceRegistry) homeOf(tenantID, db string, info *tenant.TenantInf
 		fence:    fence,
 		wrap:     func(s *DatabaseServices) *DatabaseServices { return r.applyQuota(s, tenantID, info) },
 	}
-	if opener := r.tenantHosts.localHomeOpener(); opener != nil {
+	homes := homesAttachedTo(r.tenantHomes, r.tenantHosts)
+	if opener := homes.localHomeOpener(); opener != nil {
 		h.lockWait = localLockWait
 		h.open = func(ctx context.Context) (*DatabaseServices, func(), error) {
-			svcs, release, err := r.tenantHosts.openLocalHome(ctx, opener, tenantID)
+			svcs, release, err := openLocalHome(ctx, homes, opener, tenantID)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -113,10 +150,16 @@ func (r *restServiceRegistry) homeOf(tenantID, db string, info *tenant.TenantInf
 		return h
 	}
 	if r.raftBackend == nil {
-		return nil
+		h.open = func(context.Context) (*DatabaseServices, func(), error) {
+			return nil, nil, &tenant.TenantHomeUnavailableError{TenantID: tenantID, Err: tenant.ErrTenantHomeNotAttached}
+		}
+		return h
 	}
 	h.open = func(ctx context.Context) (*DatabaseServices, func(), error) {
 		svcs, err := r.raftBackend.Services(ctx, tenantID, database.TenantHomeName)
+		if errors.Is(err, ErrRaftDatabaseUnknown) {
+			err = &tenant.TenantHomeUnavailableError{TenantID: tenantID, Err: err}
+		}
 		return svcs, func() {}, err
 	}
 	return h
@@ -402,7 +445,7 @@ func (s *DatabaseServices) sequences() service.SequenceServicer {
 // localHomeKV is a standalone home's store as DROP DATABASE fences and
 // reclaims it: each call opens the home for that call alone.
 type localHomeKV struct {
-	hosts    *TenantHostRegistry
+	homes    localHomeSource
 	opener   homestorage.Opener
 	tenantID string
 }
@@ -412,7 +455,7 @@ var _ service.ReclaimKV = localHomeKV{}
 
 // homeKVCall runs op over the home's KV engine.
 func homeKVCall[T any](ctx context.Context, h localHomeKV, op func(service.KVServicer) (T, error)) (T, error) {
-	svcs, release, err := h.hosts.openLocalHome(ctx, h.opener, h.tenantID)
+	svcs, release, err := openLocalHome(ctx, h.homes, h.opener, h.tenantID)
 	if err != nil {
 		var zero T
 		return zero, err

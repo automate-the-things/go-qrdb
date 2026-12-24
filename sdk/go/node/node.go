@@ -5299,6 +5299,11 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	if n.tenantHosts != nil {
 		allOpts = append(allOpts, server.WithTenantHostRegistry(n.tenantHosts))
 	}
+	// A standalone node's tenant homes are attached to the holder, which a
+	// node without tenant isolation has too.
+	if n.tenantHostsHolder != nil {
+		allOpts = append(allOpts, server.WithTenantHomes(n.tenantHostsHolder))
+	}
 	// The seam that routes a volume-isolated tenant's DROP DATABASE
 	// reclamation to its dedicated per-tenant Host rather than the system
 	// store (go-qrdb#412). The reclaim service is already wired into the

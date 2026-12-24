@@ -66,6 +66,7 @@ type restServiceRegistry struct {
 	tenantSvc    tenant.TenantServicer
 	catalog      DatabaseCatalog
 	tenantHosts  *TenantHostRegistry
+	tenantHomes  *TenantHostRegistryHolder
 	raftBackend  *RaftBackendFactory
 	accountant   *quota.Accountant
 	systemTenant string
@@ -216,6 +217,14 @@ func WithSharedSQLDefaultDatabase(name string) RESTRegistryOption {
 func withTenantHostRegistry(reg *TenantHostRegistry) RESTRegistryOption {
 	return func(r *restServiceRegistry) {
 		r.tenantHosts = reg
+	}
+}
+
+// withTenantHomes sets the holder a standalone node's tenant homes are
+// attached to; without it they are read from the tenant host registry.
+func withTenantHomes(homes *TenantHostRegistryHolder) RESTRegistryOption {
+	return func(r *restServiceRegistry) {
+		r.tenantHomes = homes
 	}
 }
 

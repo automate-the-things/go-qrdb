@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -49,7 +50,7 @@ type storeResolver struct {
 	tenantSvc    tenant.TenantServicer
 	systemTenant string
 	// localHomes serves a barrier tenant's home on a standalone node.
-	localHomes *TenantHostRegistry
+	localHomes localHomeSource
 	// objstore reports whether the catalog records (tenantID, db) as a
 	// `backend: objstore` database. Such a database is served from its own
 	// object-storage engine under every isolation (resolveObjstoreDatabase),
@@ -245,7 +246,10 @@ func (r *storeResolver) FenceTarget(ctx context.Context, tenantID, db, incarnati
 // store, which checks the incarnation is live rather than reading a marker,
 // and answers false like every other isolation: no second marker.
 func (r *storeResolver) LogFenceTarget(ctx context.Context, tenantID, db, incarnation string) (service.FenceStore, bool, error) {
-	opener := r.localHomes.localHomeOpener()
+	var opener homestorage.Opener
+	if r.localHomes != nil {
+		opener = r.localHomes.localHomeOpener()
+	}
 	if r.tenantSvc == nil || (r.barrier == nil && opener == nil) || tenantID == "" || tenantID == r.systemTenant {
 		return service.FenceStore{}, false, nil
 	}
@@ -260,7 +264,7 @@ func (r *storeResolver) LogFenceTarget(ctx context.Context, tenantID, db, incarn
 		return service.FenceStore{}, false, nil
 	}
 	if opener != nil {
-		return service.FenceStore{KV: localHomeKV{hosts: r.localHomes, opener: opener, tenantID: tenantID}}, true, nil
+		return service.FenceStore{KV: localHomeKV{homes: r.localHomes, opener: opener, tenantID: tenantID}}, true, nil
 	}
 	svcs, err := r.barrier.Services(ctx, tenantID, database.TenantHomeName)
 	if errors.Is(err, ErrRaftDatabaseUnknown) {
