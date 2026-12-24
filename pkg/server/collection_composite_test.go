@@ -538,6 +538,11 @@ func TestCountTenantCollections(t *testing.T) {
 	if n, err := rr.countTenantCollections(ctx, "acme"); err != nil || n != 3 {
 		t.Fatalf("count = %d, %v; want 3", n, err)
 	}
+	// A recorded database that is registered too is counted once.
+	dbReg.Register("app", svcs)
+	if n, err := rr.countTenantCollections(ctx, "acme"); err != nil || n != 3 {
+		t.Fatalf("count with app registered = %d, %v; want 3", n, err)
+	}
 
 	svcs.KV = nil
 	if n, err := rr.countTenantCollections(ctx, "acme"); err != nil || n != 0 {
@@ -806,6 +811,7 @@ func TestQuotaMVCCService_RestoreRemovingADatabase(t *testing.T) {
 		want   int64
 	}{
 		{"removed", remove, stored, "", -(metaLen + imagePage)},
+		{"removed, target unreadable", remove, stored, "then:" + metaKey + "#1", 0},
 		{"removed, meta unreadable", remove, stored, "now:" + metaKey + "#2", 0},
 		{"removed, page unreadable", remove, stored, "now:" + page1 + "#1", 0},
 		{"reverted to nothing", revert, stored, "", -(metaLen + imagePage)},
@@ -935,7 +941,7 @@ func TestSQLiteAdmitGate_UnreadableMetaRefusesTheWrite(t *testing.T) {
 		"revision": {kv: &scriptedMeta{revErr: errStoreRead}, backend: &scriptedBackend{}},
 		"record": {kv: &scriptedMeta{get: func(string, int) (*service.KeyValue, error) { return nil, errStoreRead }},
 			backend: &scriptedBackend{}},
-		"backend revision": {backend: &scriptedBackend{revErr: errStoreRead}},
+		"backend revision": {backend: &scriptedBackend{revErr: errStoreRead, found: true}},
 		"backend record":   {backend: &scriptedBackend{getErr: errStoreRead}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1029,7 +1035,7 @@ func TestSQLiteAdmitGate_FailedComparesReleaseTheSlot(t *testing.T) {
 				switch {
 				case key != metaKey:
 					return nil, nil
-				case n > 1 && rereadErr != nil:
+				case n == 2 && rereadErr != nil:
 					return nil, rereadErr
 				}
 				return &service.KeyValue{CreateRevision: 3}, nil
@@ -1052,17 +1058,20 @@ func TestSQLiteAdmitGate_FailedComparesReleaseTheSlot(t *testing.T) {
 }
 
 // A failure branch that puts a live database's meta record needs the
-// entitlement, which the system tenant always has.
+// entitlement, which the system tenant always has. One that deletes it needs
+// none.
 func TestSQLiteAdmitGate_FailureBranchNeedsTheEntitlement(t *testing.T) {
 	success := []service.Op{metaPut(t, "app")}
-	failure := []service.Op{{Type: service.OpDelete, Key: []byte("k")}, metaPut(t, "app")}
+	drop := service.Op{Type: service.OpDelete, Key: []byte(imageMetaKey(t, "app"))}
 	for _, tc := range []struct {
 		name, tenantID string
+		failure        []service.Op
 		want           error
 		calls          int
 	}{
-		{"system tenant", tenantid.System, nil, 2},
-		{"no entitlement checker", lockTenantA, sqlitevfs.ErrNilAdmissionChecker, 1},
+		{"system tenant", tenantid.System, []service.Op{drop, metaPut(t, "app")}, nil, 2},
+		{"no entitlement checker", lockTenantA, []service.Op{drop, metaPut(t, "app")}, sqlitevfs.ErrNilAdmissionChecker, 1},
+		{"delete", lockTenantA, []service.Op{drop}, nil, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fakes := &admitFakes{}
@@ -1071,7 +1080,7 @@ func TestSQLiteAdmitGate_FailureBranchNeedsTheEntitlement(t *testing.T) {
 				backend: &scriptedBackend{found: true}, kv: liveMeta(t, "app", func(int) int64 { return 3 }),
 			}
 			script := &execScript{answers: []bool{false}}
-			if _, err := gate.run(t.Context(), nil, success, failure, script.exec); !errors.Is(err, tc.want) {
+			if _, err := gate.run(t.Context(), nil, success, tc.failure, script.exec); !errors.Is(err, tc.want) {
 				t.Fatalf("run = %v, want %v", err, tc.want)
 			}
 			if script.calls != tc.calls {
@@ -1322,6 +1331,8 @@ func TestRetentionScheduler_UnreadableStoreOrPolicyIsSkipped(t *testing.T) {
 	partial := &brokenTSStore{fakeTSStore: newFakeTSStore("cpu", "mem"), badPolicy: "cpu"}
 	s := newTestRetentionScheduler(time.Now, scheduledRetentionStore{name: "a", ts: unlisted}, scheduledRetentionStore{name: "b", ts: partial})
 	s.defaultRetention = time.Hour
+	var log bytes.Buffer
+	s.logger = slog.New(slog.NewTextHandler(&log, nil))
 	if n := s.passOnce(t.Context()); n != 1 {
 		t.Fatalf("swept %d metrics, want 1", n)
 	}
@@ -1330,6 +1341,9 @@ func TestRetentionScheduler_UnreadableStoreOrPolicyIsSkipped(t *testing.T) {
 	}
 	if got := partial.appliedCalls(); len(got) != 1 || got[0].Metric != "mem" {
 		t.Fatalf("swept %v, want mem alone", got)
+	}
+	if !strings.Contains(log.String(), "metric list unreadable") {
+		t.Fatalf("log %q does not report the store that cannot list its metrics", log.String())
 	}
 }
 
