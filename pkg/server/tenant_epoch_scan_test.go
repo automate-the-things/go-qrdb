@@ -18,14 +18,18 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/encfs"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
 // epochSet collects the epochs a source names.
@@ -269,6 +273,8 @@ func TestTenantEpochScan_UnattributableFile(t *testing.T) {
 		{"truncated header", "000001.sst", []byte("QENC"), errEpochScanUnknown},
 		{"short snapshot frame", filepath.Join(snap, database.SnapshotDataFile), append(short, 1, 2, 3), errEpochScanUnknown},
 		{"cut snapshot frame", filepath.Join(snap, database.SnapshotDataFile), cut, errEpochScanUnknown},
+		{"cut snapshot frame length", filepath.Join(snap, database.SnapshotDataFile), cut[:2], errEpochScanUnknown},
+		{"cut snapshot frame epoch", filepath.Join(snap, database.SnapshotDataFile), cut[:frameLengthSize+3], errEpochScanUnknown},
 		{"snapshot metadata outside a snapshot", snapshotMetaFile, []byte("meta"), errEpochScanUnknown},
 		{"host identity file outside the tenant host", "host.id", []byte("0123456789abcdef"), errEpochScanUnknown},
 		{"snapshot being received", filepath.Join("replica-1", ".import-1", database.SnapshotDataFile), nil, errEpochScanUnknown},
@@ -287,6 +293,23 @@ func TestTenantEpochScan_UnattributableFile(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("file that cannot be opened", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "000001.sst")
+		writePlain(t, path, []byte("not encrypted by the file layer"))
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatalf("Chmod: %v", err)
+		}
+		want := os.ErrPermission
+		if os.Geteuid() == 0 {
+			want = errEpochScanUnknown // root opens it, and finds no header
+		}
+		wantRefused(t, (&tenantEpochScan{roots: []string{dir}}).files, want)
+		wantRefused(t, func(_ context.Context, needed func(uint64)) error {
+			return scanFile(filepath.Join(dir, "gone.sst"), needed)
+		}, os.ErrNotExist)
+	})
 
 	t.Run("symbolic link", func(t *testing.T) {
 		dir := t.TempDir()
@@ -351,12 +374,13 @@ type fakeEpochHomes struct {
 	dir     string
 	records []byte
 	remote  bool
+	err     error
 }
 
 func (fakeEpochHomes) HoldHome(string) (string, func(), error) { return "", func() {}, nil }
 
 func (h fakeEpochHomes) HomeEpochPlace(string) (string, []byte, bool, error) {
-	return h.dir, h.records, h.remote, nil
+	return h.dir, h.records, h.remote, h.err
 }
 
 // silentHomes cannot say where a home is.
@@ -597,4 +621,371 @@ func TestTenantEpochScan_StoppedHost(t *testing.T) {
 	if _, err := f.runAll(appDatabase); err == nil {
 		t.Fatal("the scan passed over the stores of a stopped tenant host")
 	}
+}
+
+// openScanBarrier opens the software-keyed barrier kept in backend: a new one
+// is initialized, an existing one is unsealed as a restart does.
+func openScanBarrier(t *testing.T, backend seal.StorageBackend, restart bool) *seal.StorageBarrier {
+	t.Helper()
+	ctx := context.Background()
+	strategy, err := seal.NewSoftwareStrategy(ctx, []byte("epoch-scan-test"))
+	if err != nil {
+		t.Fatalf("NewSoftwareStrategy: %v", err)
+	}
+	b, err := seal.NewStorageBarrier(volTestLogger(), backend, seal.BarrierConfig{RootKeyPath: "t/root-key"}, strategy)
+	if err != nil {
+		t.Fatalf("NewStorageBarrier: %v", err)
+	}
+	open := b.Initialize
+	if restart {
+		open = b.Unseal
+	}
+	if err := open(ctx, seal.Credentials{}); err != nil {
+		t.Fatalf("open barrier (restart %v): %v", restart, err)
+	}
+	return b
+}
+
+// wantRefused fails unless source returns want and so keeps every key: it is
+// given to a barrier with one old epoch that nothing names, which the barrier
+// retires as soon as the source is left out.
+func wantRefused(t *testing.T, source seal.EpochSource, want error) {
+	t.Helper()
+	ctx := context.Background()
+	backend := seal.NewMemoryBackend()
+	b := openScanBarrier(t, backend, false)
+	old, err := b.Encrypt([]byte("record"))
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+	if err := b.Seal(); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	b = openScanBarrier(t, backend, true)
+
+	if retired, err := b.RetireUnreferencedEpochs(ctx, source); retired != 0 || !errors.Is(err, want) {
+		t.Errorf("retire = (%d, %v); want (0, %v)", retired, err, want)
+	}
+	if _, err := b.Decrypt(old); err != nil {
+		t.Errorf("a refused scan lost an epoch: %v", err)
+	}
+	if retired, err := b.RetireUnreferencedEpochs(ctx); retired != 1 || err != nil {
+		t.Errorf("retire without the source = (%d, %v); want (1, nil)", retired, err)
+	}
+}
+
+// fixedDataRoot is a tenant directory that gives one answer for every tenant.
+type fixedDataRoot struct {
+	root string
+	err  error
+}
+
+func (d fixedDataRoot) dataRootOf(context.Context, string) (string, error) { return d.root, d.err }
+
+func (fixedDataRoot) isVolumeTenant(context.Context, string) (bool, error) { return true, nil }
+
+// TestTenantEpochScan_StandaloneNode proves the scan of a node with standalone
+// homes and no raft shards: it names what the home and the data root hold, and
+// refuses a tenant whose stores it cannot locate.
+func TestTenantEpochScan_StandaloneNode(t *testing.T) {
+	reg := newVolumePooledRegistry(t)
+	_, tb := registerVolumeTenant(t, reg, epochScanTenant)
+	root, home := t.TempDir(), t.TempDir()
+	inRoot := tb.Barrier().EpochBarrier().CurrentEpoch()
+	writeEncrypted(t, tb.Barrier(), filepath.Join(root, "000001.sst"))
+	inHome := rotateEpoch(t, tb)
+	writeEncrypted(t, tb.Barrier(), filepath.Join(home, "000001.sst"))
+
+	none := func(context.Context, string) ([]tenantDatabasePlace, error) { return nil, nil }
+	errLookup := errors.New("lookup")
+	for _, tc := range []struct {
+		name    string
+		tenant  string
+		tenants fixedDataRoot
+		homeErr error
+		epochs  []uint64
+		want    error
+	}{
+		{name: "placed", tenant: epochScanTenant, tenants: fixedDataRoot{root: root}, epochs: []uint64{inRoot, inHome}},
+		{name: "not on a volume pool", tenant: epochScanTenant, tenants: fixedDataRoot{err: &volume.AssignmentNotFoundError{TenantID: epochScanTenant}}, epochs: []uint64{inHome}},
+		{name: "unknown tenant", tenant: "nobody", tenants: fixedDataRoot{root: root}, want: seal.ErrTenantNotFound},
+		{name: "data root lookup fails", tenant: epochScanTenant, tenants: fixedDataRoot{err: errLookup}, want: errLookup},
+		{name: "data root unset", tenant: epochScanTenant, want: ErrTenantDataRootUnset},
+		{name: "home lookup fails", tenant: epochScanTenant, tenants: fixedDataRoot{root: root}, homeErr: errLookup, want: errLookup},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hosts := NewTenantHostRegistry(reg, tc.tenants, volTestLogger())
+			hosts.SetLocalHomeHolder(fakeEpochHomes{dir: home, err: tc.homeErr})
+			sources, err := hosts.tenantEpochSources(context.Background(), tc.tenant, none)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("tenantEpochSources = %v; want %v", err, tc.want)
+			}
+			if tc.want != nil && sources != nil {
+				t.Fatalf("a refused scan returned %d sources", len(sources))
+			}
+			got := epochSet{}
+			for _, source := range sources {
+				for epoch := range readEpochs(t, source) {
+					got.add(epoch)
+				}
+			}
+			wantEpochs(t, tc.name, got, tc.epochs...)
+		})
+	}
+}
+
+// fakeWAL is a write-ahead log that gives fixed answers.
+type fakeWAL struct {
+	logdb.LogDB
+	floor  uint64
+	snap   string // path of the latest snapshot
+	err    error
+	onRead func()
+}
+
+func (w fakeWAL) MinLiveEpoch() (uint64, error) {
+	if w.onRead != nil {
+		w.onRead()
+	}
+	return w.floor, w.err
+}
+
+func (w fakeWAL) GetSnapshot(uint64, uint64) (logdb.Snapshot, error) {
+	return logdb.Snapshot{Filepath: w.snap}, w.err
+}
+
+// fakeShardScan returns a scan of one running raft shard whose dedicated log
+// is wal, and the factory that runs it. A nil wal is not registered.
+func fakeShardScan(t *testing.T, b *seal.StorageBarrier, wal logdb.LogDB) (*tenantEpochScan, *RaftBackendFactory) {
+	t.Helper()
+	mux, err := database.NewMultiplexLogDB(fakeWAL{}, nil)
+	if err != nil {
+		t.Fatalf("NewMultiplexLogDB: %v", err)
+	}
+	if wal != nil {
+		if err := mux.Register(epochScanShardID, wal, b.EpochBarrier()); err != nil {
+			t.Fatalf("Register: %v", err)
+		}
+	}
+	rs := &raftShard{tenantID: epochScanTenant, database: "app", shardID: epochScanShardID, replicaID: 1, dedicatedWAL: fakeWAL{}}
+	f := &RaftBackendFactory{walMux: mux, shards: map[raftShardKey]*raftShard{{tenantID: epochScanTenant, database: "app"}: rs}}
+	return &tenantEpochScan{tenantID: epochScanTenant, barrier: b, factory: f, shards: []*raftShard{rs}}, f
+}
+
+// TestTenantEpochScan_LogRefusals proves a write-ahead log that cannot answer
+// for its epochs or its snapshot is an error, and that an empty log is not.
+func TestTenantEpochScan_LogRefusals(t *testing.T) {
+	b := openScanBarrier(t, seal.NewMemoryBackend(), false)
+	errRead := errors.New("log read")
+	failing := fakeWAL{err: errRead}
+
+	t.Run("host log", func(t *testing.T) {
+		for _, tc := range []struct {
+			wal  logdb.LogDB
+			want error
+		}{
+			{struct{ logdb.LogDB }{fakeWAL{}}, errEpochScanUnknown},
+			{failing, errRead},
+		} {
+			wantRefused(t, (&tenantEpochScan{barrier: b, host: &tenantHost{logDB: tc.wal}}).hostWAL, tc.want)
+		}
+		empty := &tenantEpochScan{barrier: b, host: &tenantHost{logDB: fakeWAL{}}}
+		if got := readEpochs(t, empty.hostWAL); len(got) != 0 {
+			t.Errorf("an empty log named epochs %v", got)
+		}
+	})
+
+	t.Run("raft log", func(t *testing.T) {
+		s, _ := fakeShardScan(t, b, failing)
+		wantRefused(t, s.raftWALs, errRead)
+		s, _ = fakeShardScan(t, b, nil)
+		wantRefused(t, s.raftWALs, errEpochScanUnknown)
+		s, f := fakeShardScan(t, b, fakeWAL{})
+		f.walMux = nil
+		wantRefused(t, s.raftWALs, errEpochScanUnwired)
+	})
+
+	t.Run("raft snapshot", func(t *testing.T) {
+		s, _ := fakeShardScan(t, b, failing)
+		wantRefused(t, s.raftSnapshots, errRead)
+		s, _ = fakeShardScan(t, b, fakeWAL{snap: filepath.Join(t.TempDir(), "elsewhere")})
+		wantRefused(t, s.raftSnapshots, errEpochScanUnknown)
+		s, f := fakeShardScan(t, b, fakeWAL{})
+		f.walMux = nil
+		wantRefused(t, s.raftSnapshots, errEpochScanUnwired)
+	})
+
+	t.Run("shard stops while its log is read", func(t *testing.T) {
+		var f *RaftBackendFactory
+		s, f := fakeShardScan(t, b, fakeWAL{onRead: func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			clear(f.shards)
+		}})
+		wantRefused(t, s.raftWALs, errEpochScanChanged)
+	})
+
+	t.Run("shard starts while the log is read", func(t *testing.T) {
+		var f *RaftBackendFactory
+		s, f := fakeShardScan(t, b, fakeWAL{onRead: func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.starting = map[raftShardKey]*startingShard{{tenantID: epochScanTenant, database: "late"}: {}}
+		}})
+		wantRefused(t, s.raftWALs, errEpochScanChanged)
+	})
+}
+
+// TestTenantEpochScan_SettledShards proves the tenant's shards come in one
+// order, without another tenant's, and not while a restore has one stopped.
+func TestTenantEpochScan_SettledShards(t *testing.T) {
+	f := &RaftBackendFactory{shards: map[raftShardKey]*raftShard{}}
+	for _, key := range []raftShardKey{{epochScanTenant, "c"}, {epochScanTenant, "a"}, {"other", "b"}, {epochScanTenant, "d"}} {
+		f.shards[key] = &raftShard{tenantID: key.tenantID, database: key.database}
+	}
+	f.pendingRestore = map[uint64]raftShardKey{1: {"other", "z"}}
+	shards, err := f.settledShards(epochScanTenant)
+	if err != nil {
+		t.Fatalf("settledShards: %v", err)
+	}
+	var names []string
+	for _, rs := range shards {
+		names = append(names, rs.database)
+	}
+	if want := []string{"a", "c", "d"}; !slices.Equal(names, want) {
+		t.Fatalf("settledShards = %v; want %v", names, want)
+	}
+
+	f.pendingRestore[2] = raftShardKey{epochScanTenant, "z"}
+	s := &tenantEpochScan{tenantID: epochScanTenant, factory: f, shards: shards}
+	wantRefused(t, func(context.Context, func(uint64)) error { return s.sameShards() }, errEpochScanChanged)
+}
+
+// unreadableJournal is a barrier backend that cannot read a migration journal.
+type unreadableJournal struct {
+	seal.StorageBackend
+	err error
+}
+
+func (u unreadableJournal) Get(ctx context.Context, key string) ([]byte, error) {
+	if strings.HasSuffix(key, ".migration") {
+		return nil, u.err
+	}
+	return u.StorageBackend.Get(ctx, key)
+}
+
+// TestTenantEpochScan_Changed proves the closing check refuses a tenant that
+// was removed, given another barrier or stopped since the scan began, and one
+// whose migration journal cannot be read.
+func TestTenantEpochScan_Changed(t *testing.T) {
+	reg := newVolumePooledRegistry(t)
+	_, tb := registerVolumeTenant(t, reg, epochScanTenant)
+	scanOf := func(reg *seal.BarrierRegistry) *tenantEpochScan {
+		return &tenantEpochScan{registry: &TenantHostRegistry{barrierReg: reg}, tenantID: epochScanTenant, barrier: tb.Barrier()}
+	}
+	if got := readEpochs(t, scanOf(reg).unchanged); len(got) != 0 {
+		t.Fatalf("the check named epochs %v", got)
+	}
+
+	other := newVolumePooledRegistry(t)
+	wantRefused(t, scanOf(other).unchanged, seal.ErrTenantNotFound)
+	registerVolumeTenant(t, other, epochScanTenant)
+	wantRefused(t, scanOf(other).unchanged, errEpochScanChanged)
+
+	stopped := scanOf(reg)
+	stopped.host = &tenantHost{}
+	wantRefused(t, stopped.unchanged, errEpochScanChanged)
+
+	errJournal := errors.New("journal read")
+	unreadable := scanOf(reg)
+	unreadable.barrier = openScanBarrier(t, unreadableJournal{seal.NewMemoryBackend(), errJournal}, false)
+	wantRefused(t, unreadable.unchanged, errJournal)
+}
+
+// TestTenantEpochScan_TreeChanges proves what the file source does when the
+// tree changes under it: what is deleted is passed over and the rest is still
+// named, and a directory that is no longer one is an error, as is a context
+// that ends.
+func TestTenantEpochScan_TreeChanges(t *testing.T) {
+	b := openScanBarrier(t, seal.NewMemoryBackend(), false)
+	// tree holds a/1.sst, which is read first, then a/2.sst and b/3.sst.
+	tree := func(t *testing.T) string {
+		dir := t.TempDir()
+		for _, name := range []string{"a/1.sst", "a/2.sst", "b/3.sst"} {
+			writeEncrypted(t, b, filepath.Join(dir, name))
+		}
+		return dir
+	}
+	remove := func(t *testing.T, path string) {
+		if err := os.RemoveAll(path); err != nil {
+			t.Errorf("RemoveAll: %v", err)
+		}
+	}
+	replace := func(t *testing.T, path string) {
+		remove(t, path)
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Errorf("WriteFile: %v", err)
+		}
+	}
+	// filesWith runs change once, when the first file has been read.
+	filesWith := func(dir string, change func()) seal.EpochSource {
+		return func(ctx context.Context, needed func(uint64)) error {
+			changed := false
+			return (&tenantEpochScan{roots: []string{dir}}).files(ctx, func(epoch uint64) {
+				needed(epoch)
+				if !changed {
+					changed = true
+					change()
+				}
+			})
+		}
+	}
+
+	for _, gone := range []string{"a/2.sst", "b"} {
+		t.Run("deleted "+gone, func(t *testing.T) {
+			dir := tree(t)
+			late, err := b.EpochBarrier().Rotate(context.Background())
+			if err != nil {
+				t.Fatalf("Rotate: %v", err)
+			}
+			got := readEpochs(t, filesWith(dir, func() {
+				remove(t, filepath.Join(dir, gone))
+				writeEncrypted(t, b, filepath.Join(dir, "a", "0.sst"))
+			}))
+			wantEpochs(t, "file written behind the walk", got, late)
+		})
+	}
+	for _, path := range []string{"a", "b"} {
+		t.Run("directory replaced by a file "+path, func(t *testing.T) {
+			dir := tree(t)
+			wantRefused(t, filesWith(dir, func() { replace(t, filepath.Join(dir, path)) }), syscall.ENOTDIR)
+		})
+	}
+	t.Run("context ends", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		source := filesWith(tree(t), cancel)
+		wantRefused(t, func(_ context.Context, needed func(uint64)) error { return source(ctx, needed) }, context.Canceled)
+	})
+}
+
+// TestTenantEpochScan_ShardDirectories proves the files of every running shard
+// are read when several share a directory, and that one more shard's are
+// refused.
+func TestTenantEpochScan_ShardDirectories(t *testing.T) {
+	b := openScanBarrier(t, seal.NewMemoryBackend(), false)
+	dir := t.TempDir()
+	var want []uint64
+	for _, path := range []string{"shard-7/1.sst", "shard-9/1.sst", "shard-9/shard-9/1.sst"} {
+		want = append(want, b.EpochBarrier().CurrentEpoch())
+		writeEncrypted(t, b, filepath.Join(dir, path))
+		if _, err := b.EpochBarrier().Rotate(context.Background()); err != nil {
+			t.Fatalf("Rotate: %v", err)
+		}
+	}
+	s := &tenantEpochScan{roots: []string{dir}, shards: []*raftShard{{shardID: 7, dataDir: dir}, {shardID: 9, dataDir: dir}}}
+	wantEpochs(t, "shard directories", readEpochs(t, s.files), want...)
+
+	writeEncrypted(t, b, filepath.Join(dir, "shard-11", "1.sst"))
+	wantRefused(t, s.files, errEpochScanUnstarted)
 }
