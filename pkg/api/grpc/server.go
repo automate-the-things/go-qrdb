@@ -35,6 +35,7 @@ import (
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs"
@@ -201,6 +202,10 @@ type Server struct {
 	// to the *grpc.Server at construction. Set via WithServiceModules by
 	// the server orchestrator.
 	modules []apimodule.ServiceModule
+
+	// peerStanding tracks this listener's connections by peer; nil tracks
+	// nothing. See WithPeerStanding.
+	peerStanding *peerstanding.Registry
 
 	// preboundListener is a listener the embedder bound and handed over
 	// (WithListener, go-qrdb#374). When set, Start serves on it instead of
@@ -682,6 +687,13 @@ func WithAdminService(svc service.AdminServicer) ServerOption {
 	return func(s *Server) { s.adminSvc = svc }
 }
 
+// WithPeerStanding tracks every connection that presents a client certificate
+// in r, so that r.Close ends the open connections of one peer. A nil r tracks
+// nothing.
+func WithPeerStanding(r *peerstanding.Registry) ServerOption {
+	return func(s *Server) { s.peerStanding = r }
+}
+
 // WithServiceModules registers capability modules whose gRPC services are
 // attached to the server at construction.
 func WithServiceModules(mods []apimodule.ServiceModule) ServerOption {
@@ -810,7 +822,7 @@ func (s *Server) Start() error {
 	// the listener: grpc-go sets TCP_USER_TIMEOUT only on the *net.TCPConn it
 	// accepts.
 	creds := apimodule.ConnObserversOf(s.modules).Credentials(credentials.NewTLS(s.tls), apimodule.TransportGRPC)
-	serverOpts = append(serverOpts, grpc.Creds(creds))
+	serverOpts = append(serverOpts, grpc.Creds(s.peerStanding.Credentials(creds)))
 
 	s.server = grpc.NewServer(serverOpts...)
 

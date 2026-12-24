@@ -40,6 +40,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/builtinrule"
 	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	grpcapi "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 	quicapi "github.com/jeremyhahn/go-qrdb/pkg/api/quic"
@@ -294,6 +295,8 @@ type serverOptions struct {
 	// modules are capability modules a higher layer (e.g. go-xkms) registers via
 	// WithModule. Each is exposed across every transport by the start* methods.
 	modules []apimodule.ServiceModule
+	// peerStanding is WithPeerStanding's registry; nil tracks nothing.
+	peerStanding *peerstanding.Registry
 	// grpcWeb is WithGRPCWeb's gRPC-Web configuration, replacing the
 	// configuration file's server.grpc_web; nil when it was not given.
 	grpcWeb *config.GRPCWebConfig
@@ -567,6 +570,16 @@ func WithModule(m apimodule.ServiceModule) ServerOption {
 			}
 		}
 		o.modules = append(o.modules, m)
+	}
+}
+
+// WithPeerStanding tracks every connection of the REST (HTTP/1.1 and HTTP/2),
+// MCP, gRPC and Unix socket listeners that presents a client certificate in r,
+// so that r.Close ends the open connections of one peer. A nil r tracks
+// nothing.
+func WithPeerStanding(r *peerstanding.Registry) ServerOption {
+	return func(o *serverOptions) {
+		o.peerStanding = r
 	}
 }
 
@@ -2771,6 +2784,9 @@ func (s *Server) startREST() error {
 	if len(s.opts.modules) > 0 {
 		restOpts = append(restOpts, rest.WithServiceModules(s.opts.modules))
 	}
+	if s.opts.peerStanding != nil {
+		restOpts = append(restOpts, rest.WithPeerStanding(s.opts.peerStanding))
+	}
 	if s.opts.webTransportSet {
 		restOpts = append(restOpts, rest.WithWebTransportHandler(s.opts.webTransportPath, s.opts.webTransportHandler))
 	}
@@ -3077,6 +3093,9 @@ func (s *Server) startGRPC() error {
 
 	if len(s.opts.modules) > 0 {
 		grpcOpts = append(grpcOpts, grpcapi.WithServiceModules(s.opts.modules))
+	}
+	if s.opts.peerStanding != nil {
+		grpcOpts = append(grpcOpts, grpcapi.WithPeerStanding(s.opts.peerStanding))
 	}
 
 	s.grpcSrv = grpcapi.NewServer(s.kvSvc, s.adminSvc, addr, grpcOpts...)
@@ -3443,6 +3462,9 @@ func (s *Server) startUnix() error {
 	if len(s.opts.modules) > 0 {
 		unixOpts = append(unixOpts, unixapi.WithServiceModules(s.opts.modules))
 	}
+	if s.opts.peerStanding != nil {
+		unixOpts = append(unixOpts, unixapi.WithPeerStanding(s.opts.peerStanding))
+	}
 
 	s.unixSrv = unixapi.NewServer(s.kvSvc, s.adminSvc, s.config.Unix.SocketPath, unixOpts...)
 
@@ -3640,6 +3662,9 @@ func (s *Server) buildMCP() (*mcpapi.Server, error) {
 
 	if len(s.opts.modules) > 0 {
 		mcpOpts = append(mcpOpts, mcpapi.WithServiceModules(s.opts.modules))
+	}
+	if s.opts.peerStanding != nil {
+		mcpOpts = append(mcpOpts, mcpapi.WithPeerStanding(s.opts.peerStanding))
 	}
 	mcpOpts = append(mcpOpts, s.opts.mcpServerOpts...)
 
