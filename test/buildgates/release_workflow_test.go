@@ -97,8 +97,9 @@ var releaseOnPushTagSteps = map[string]bool{
 var releaseGateJobs = []string{"gate", "gate-sweeps", "gate-tags", "coverage", "coverage-merge"}
 
 // releasePublishNeeds are the jobs publish must need. coverage's legs are
-// reached through coverage-merge, which needs them and fails when one did.
-var releasePublishNeeds = []string{"validate", "gate", "gate-sweeps", "gate-tags", "coverage-merge", "image"}
+// reached through coverage-merge, which needs them and fails when one did;
+// the two reproducible legs through reproducible-compare, which needs both.
+var releasePublishNeeds = []string{"validate", "gate", "gate-sweeps", "gate-tags", "coverage-merge", "image", "reproducible-compare"}
 
 // releaseGateCommands is the ci.yml command each gate job must run.
 var releaseGateCommands = map[string][]string{
@@ -204,6 +205,30 @@ func releaseWorkflowDefects(src []byte) []string {
 		if job.Env["IMAGE"] != "ghcr.io/${{ github.repository_owner }}/go-qrdb" {
 			defects = append(defects, name+" must use the repository owner's GHCR image namespace")
 		}
+	}
+
+	// The pushed image is the one the two legs were found to agree on: each
+	// leg builds it, reproducible-compare compares the archives, and image
+	// copies leg a's archive without building or recompressing.
+	for _, leg := range []string{"reproducible-a", "reproducible-b"} {
+		if !strings.Contains(concatRuns(wf.Jobs[leg].Steps), "make docker-build-release BUILD_VERSION=") {
+			defects = append(defects, leg+" must build the image with make docker-build-release at the tag's version")
+		}
+	}
+	if !strings.Contains(concatRuns(wf.Jobs["reproducible-compare"].Steps), "make repro-compare-image ") {
+		defects = append(defects, "reproducible-compare must compare the two images with make repro-compare-image")
+	}
+	imageAfterCompare, imageFromLegA := false, false
+	for _, n := range wf.Jobs["image"].Needs {
+		imageAfterCompare = imageAfterCompare || n == "reproducible-compare"
+	}
+	for _, s := range wf.Jobs["image"].Steps {
+		imageFromLegA = imageFromLegA || s.With["name"] == "reproducible-image-a"
+	}
+	imageRuns := concatRuns(wf.Jobs["image"].Steps)
+	if !imageAfterCompare || !imageFromLegA || !strings.Contains(imageRuns, "skopeo copy --preserve-digests") ||
+		strings.Contains(imageRuns, "docker push") {
+		defects = append(defects, "image must need reproducible-compare and push leg a's archive with its digest kept")
 	}
 
 	if publish, ok := wf.Jobs["publish"]; !ok {
@@ -441,19 +466,44 @@ func TestTheReleaseGateSeesEachWayTheWorkflowCanDrift(t *testing.T) {
 			"contents: write",
 		},
 		"publish stops needing gate": {
-			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image]",
-			"needs: [validate, gate-sweeps, gate-tags, coverage-merge, image]",
+			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image, reproducible-compare]",
+			"needs: [validate, gate-sweeps, gate-tags, coverage-merge, image, reproducible-compare]",
 			"gate included",
 		},
 		"publish stops needing the coverage merge": {
-			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image]",
-			"needs: [validate, gate, gate-sweeps, gate-tags, image]",
+			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image, reproducible-compare]",
+			"needs: [validate, gate, gate-sweeps, gate-tags, image, reproducible-compare]",
 			"coverage-merge included",
 		},
 		"publish stops needing the image": {
-			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image]",
-			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge]",
+			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image, reproducible-compare]",
+			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, reproducible-compare]",
 			"image included",
+		},
+		"publish stops needing the comparison": {
+			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image, reproducible-compare]",
+			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image]",
+			"reproducible-compare included",
+		},
+		"a leg builds no image": {
+			" && make docker-build-release BUILD_VERSION=\"$REF\"",
+			"",
+			"reproducible-b must build the image",
+		},
+		"the images are not compared": {
+			"make repro-compare-image ",
+			"echo ",
+			"must compare the two images",
+		},
+		"the image is pushed before the comparison": {
+			"      - coverage-merge\n      - reproducible-compare\n",
+			"      - coverage-merge\n",
+			"image must need reproducible-compare",
+		},
+		"another leg's image is pushed": {
+			"          name: reproducible-image-a\n          path: dist-image\n\n      # The login",
+			"          name: reproducible-image-b\n          path: dist-image\n\n      # The login",
+			"push leg a's archive",
 		},
 		"publish hardcodes github.com": {
 			"\"${{ github.api_url }}/repos/${{ github.repository }}/releases\"",

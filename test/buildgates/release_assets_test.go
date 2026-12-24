@@ -270,6 +270,50 @@ func TestTheReleaseAssetCheckSeesEachWayDistCanDrift(t *testing.T) {
 	}
 }
 
+// fakeNpm stands in for npm in release-assets.sh sdk: pack builds dist/ under
+// the caller's umask, as the SDK's prepack does, and packs it keeping each
+// file's mode, as npm pack does.
+const fakeNpm = `#!/bin/sh
+set -eu
+[ "$1" = pack ] || exit 0
+mkdir -p dist
+echo built >dist/index.js
+tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
+	--transform='s|^|package/|' -cf - dist/index.js | gzip -n >"$3/sdk.tgz"
+echo sdk.tgz
+`
+
+// TestTheSDKPackageDoesNotDependOnTheUmask packs the SDK as the two
+// reproducible legs do, under umask 022 and 027 (#2783): the bytes must be the
+// same.
+func TestTheSDKPackageDoesNotDependOnTheUmask(t *testing.T) {
+	script := filepath.Join(repoRoot(t), "scripts", "release-assets.sh")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte(fakeNpm), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pack := func(umask string) []byte {
+		t.Helper()
+		dir, sdk := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(sdk, "package.json"), []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", `umask "$1"; shift; exec sh "$@"`, "sh", umask, script, "sdk", dir, "1.2.3-alpha", sdk)
+		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("sdk under umask %s: %v\n%s", umask, err, out)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "go-qrdb-sdk-1.2.3-alpha.tgz"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if !bytes.Equal(pack("022"), pack("027")) {
+		t.Fatal("the SDK package differs between umask 022 and 027")
+	}
+}
+
 // TestTheMakefileChecksTheReleaseAssetNames pins the make target release.yml
 // relies on: release-assets ends in release-assets-check, which runs the
 // script's check.
@@ -294,19 +338,44 @@ func TestTheMakefileChecksTheReleaseAssetNames(t *testing.T) {
 // pinnedUses is an action reference pinned to a full commit SHA.
 var pinnedUses = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40}$`)
 
-// TestTheReleaseWorkflowPublishesTheAssets covers the workflow half: the
-// publish job builds and checks the assets and takes the pre-release flag
-// from the script; only the image job may write packages; every action is
-// pinned by SHA.
+// TestTheReleaseWorkflowPublishesTheAssets covers the workflow half: both
+// reproducible legs build the assets and write their facts; the publish job
+// takes leg a's build, checks it and takes the pre-release flag from the
+// script; only the image job may write packages; every action is pinned by
+// SHA.
 func TestTheReleaseWorkflowPublishesTheAssets(t *testing.T) {
 	wf := parseReleaseWorkflow(t)
+	for _, leg := range []string{"reproducible-a", "reproducible-b"} {
+		job, ok := wf.Jobs[leg]
+		if !ok {
+			t.Fatalf("no %s job", leg)
+		}
+		legRuns := concatRuns(job.Steps)
+		for _, want := range []string{"make release-assets BUILD_VERSION=", "make repro-facts"} {
+			if !strings.Contains(legRuns, want) {
+				t.Errorf("%s does not run %s", leg, want)
+			}
+		}
+	}
+	if !strings.Contains(concatRuns(wf.Jobs["reproducible-compare"].Steps), "make repro-compare") {
+		t.Error("reproducible-compare does not run make repro-compare")
+	}
 	publish, ok := wf.Jobs["publish"]
 	if !ok {
 		t.Fatal("no publish job")
 	}
+	fromLegA := false
+	for _, s := range publish.Steps {
+		if strings.HasPrefix(s.Uses, "actions/download-artifact@") && s.With["name"] == "reproducible-a" {
+			fromLegA = true
+		}
+	}
+	if !fromLegA {
+		t.Error("publish does not take leg a's assets (download-artifact reproducible-a)")
+	}
 	runs := concatRuns(publish.Steps)
 	for _, want := range []string{
-		`make release-assets BUILD_VERSION="${GITHUB_REF_NAME#v}"`,
+		`make release-assets-check BUILD_VERSION="${GITHUB_REF_NAME#v}"`,
 		`./scripts/release-assets.sh prerelease "${GITHUB_REF_NAME}"`,
 		`./scripts/release-assets.sh integrity`,
 		"for f in dist/*",
@@ -322,8 +391,15 @@ func TestTheReleaseWorkflowPublishesTheAssets(t *testing.T) {
 	if image.Permissions["packages"] != "write" {
 		t.Error("the image job must set permissions: packages: write to push to ghcr.io")
 	}
-	if !strings.Contains(concatRuns(image.Steps), `docker push "${IMAGE}:${VER}"`) {
-		t.Error("the image job does not push the tag's image")
+	// #2783: the image pushed is the archive the two legs' comparison passed,
+	// with its digest kept, never one the job builds.
+	push := `skopeo copy --preserve-digests --authfile "${DOCKER_CONFIG}/config.json" \` + "\n" +
+		`  "oci-archive:dist-image/qrdbd-image-${VER}.oci.tar" "docker://${IMAGE}:${VER}"`
+	if !strings.Contains(concatRuns(image.Steps), push) {
+		t.Error("the image job does not push the tag's compared image")
+	}
+	if strings.Contains(concatRuns(image.Steps), "docker-build") {
+		t.Error("the image job builds an image; it must push the one that was compared")
 	}
 	// A registry path is lower case, and the owner namespace may not be.
 	if !strings.Contains(concatRuns(image.Steps), `IMAGE="${IMAGE,,}"`) {

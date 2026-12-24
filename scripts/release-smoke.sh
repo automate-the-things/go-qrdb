@@ -22,7 +22,9 @@
 #
 # must exist and be executable, and `<file> version` must exit 0 and print a
 # "<name> v<version>" line on stdout: the first stdout line of that form, and
-# its last field must equal v<version> exactly. The plain variant runs with GODEBUG unset; the -fips
+# its last field must equal v<version> exactly. A "  built:  <date>" line must
+# carry RS_BUILT, the commit's time (docs/release/architecture.md "Reproducible
+# builds"). The plain variant runs with GODEBUG unset; the -fips
 # variant runs with GODEBUG=fips140=only, so the Go FIPS 140-3 module's
 # integrity self-test runs at init on the platform that ships it.
 #
@@ -40,6 +42,7 @@
 # Environment (the Makefile's release-smoke passes all of them):
 #   RS_DIR       artifact directory (RELEASE_DIR)
 #   RS_VERSION   BUILD_VERSION in the artifact names
+#   RS_BUILT     BUILD_DATE, the build date the artifacts must print
 #   RS_PLATFORM  goos/goarch of the artifacts, the host's
 #   RS_BINARIES  space-separated binary names (SERVER_BINARY CLIENT_BINARY)
 #   GO           go toolchain (default go), asked for the host platform
@@ -52,6 +55,7 @@ set -euo pipefail
 me=release-smoke
 dir=${RS_DIR:?RS_DIR is not set}
 ver=${RS_VERSION:?RS_VERSION is not set}
+built=${RS_BUILT:?RS_BUILT is not set}
 platform=${RS_PLATFORM-}
 binaries=${RS_BINARIES:?RS_BINARIES is not set}
 GO=${GO:-go}
@@ -118,6 +122,8 @@ for b in $binaries; do
 			finding "$name" "no version line; last output: $(tail -n 5 "$out" | tr '\n' '|')"
 		elif [ "${line##* }" != "$want" ]; then
 			finding "$name" "version printed '$line', want $want"
+		elif ! grep -qxF -- "  built:  $built" "$out"; then
+			finding "$name" "version printed '$(grep '^  built:' "$out" || echo 'no built line')', want '  built:  $built'"
 		fi
 	done
 done

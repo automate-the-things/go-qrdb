@@ -24,7 +24,7 @@ limitations under the License.
 | File | Holds |
 |---|---|
 | `Makefile` — `release-alpha` | the release recipe, run by hand: explicit version, lockstep audit, CHANGELOG reconciliation, standalone resolution of each nested module, duplicate-tag check, signed annotated tags, one atomic push, and a probe that asks the remote what it holds when a push reports failure |
-| `.github/workflows/release.yml` | the Release workflow: `push: tags: ["v*"]` and `workflow_dispatch:` (no inputs; a tag ref only), `validate`, the gate jobs (`gate`, `gate-sweeps`, `gate-tags`, the `coverage` legs and `coverage-merge`), `image` (`ghcr.io/${{ github.repository_owner }}/go-qrdb`) and `publish`, no bot secret of any kind |
+| `.github/workflows/release.yml` | the Release workflow: `push: tags: ["v*"]` and `workflow_dispatch:` (no inputs; a tag ref only), `validate`, the gate jobs (`gate`, `gate-sweeps`, `gate-tags`, the `coverage` legs and `coverage-merge`), `reproducible-a`, `reproducible-b` and `reproducible-compare`, `image` (pushes leg a's compared archive to `ghcr.io/${{ github.repository_owner }}/go-qrdb`) and `publish`, no bot secret of any kind |
 | `.github/workflows/release-on-push.yml` | one `-alpha` tag per green push to `main` (#2815): `workflow_run` of CI on `main`, success and push only; creates no tag on a commit a `v*` tag already names; next version from the highest `v*` tag, VERSION the floor; root and lockstep module tags in one atomic push, no force; then `gh workflow run release.yml --ref <tag>`, up to five tries, unless the tag has a release or a Release run under way; a re-run does the same for a tag the workflow pushed itself (#2923) |
 | `scripts/check-tag-lockstep.sh`, `scripts/lockstep-modules.sh`, `lockstep-baseline` | the lockstep audit and the module-set derivation both the publisher and the auditor read |
 | `scripts/check-version-reconciled.sh` | VERSION/CHANGELOG/tag reconciliation, run by `release-alpha`, by the Release Lockstep workflow, and by `validate` above |
@@ -704,7 +704,7 @@ test on arm64 or runs a shipped binary. Three steps close that gap:
   architecture, the commit, the date and each target's result.
 - `make release-smoke PLATFORM=linux/arm64` (`scripts/release-smoke.sh`)
   runs the four published arm64 binaries natively from `dist/`: `<file>
-  version` must exit 0 and print the build's version, the plain ones with
+  version` must exit 0 and print the build's version and the commit's time, the plain ones with
   `GODEBUG` unset and the FIPS ones under `GODEBUG=fips140=only`, so the Go
   FIPS module's integrity self-test runs on arm64. `make integration-test`
   runs binaries the harness builds from source with cgo, and

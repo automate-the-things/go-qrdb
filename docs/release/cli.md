@@ -78,7 +78,8 @@ Both end with `make check-release-artifacts`
 its name says before anything publishes: the file exists for every binary,
 platform and variant; the `GOOS`/`GOARCH` that `go version -m` reads out of
 it and the ELF header's machine (62 amd64, 183 arm64) match the name; it was
-built with `CGO_ENABLED=0`, `-trimpath` and every release build tag; the
+built with `CGO_ENABLED=0`, `-trimpath` and every release build tag, and
+records no VCS state (`-buildvcs=false`); the
 `-fips` variant records `GOFIPS140=latest` and the plain one no `GOFIPS140`.
 `release-artifacts` also requires `SHA256SUMS` to list exactly those
 artifacts and every checksum to verify; `release-cross` checks its one
@@ -91,7 +92,7 @@ the check against real fixture builds.
 runs the artifacts of one platform natively from `dist/`: for each binary
 and variant the file must exist and be executable, and `<file> version` must
 exit 0 and print a `<name> v<VERSION>` version line whose last field is
-exactly `v<VERSION>`. The plain variant runs with `GODEBUG` unset,
+exactly `v<VERSION>`, and a `built:` line with the commit's time in UTC. The plain variant runs with `GODEBUG` unset,
 the `-fips` one under `GODEBUG=fips140=only`, so the FIPS module's
 self-test runs. `PLATFORM` must be the host's (exit 2 otherwise); neither
 `release-cross` nor `release-artifacts` calls it, since they cross-build.
@@ -105,6 +106,38 @@ stub `GO` and shell-script artifacts, and builds nothing.
 | `PLATFORM` | *(required by `release-cross` and `release-smoke`)* | the one platform `release-cross` builds and `release-smoke` runs (the host's) |
 | `PLATFORMS` | `$(RELEASE_PLATFORMS)` | the platforms `check-release-artifacts` checks |
 | `CRA_SUMS` | `1` | `check-release-artifacts` also checks `SHA256SUMS` (`0` skips it) |
+| `SOURCE_DATE_EPOCH` | the commit's time (`git log -1 --format=%ct`) | Unix time stamped as the build date (`built:` in `qrdbd version` and `qrdb version`) and as every server tarball entry's mtime; anything but digits is refused |
+
+## `make repro-facts` / `make repro-compare REPRO_A=<dir> REPRO_B=<dir>`
+
+`repro-compare` (`scripts/repro-compare.sh`) fails when two builds of one
+commit gave different release assets: a file in one directory and not the
+other, a file whose SHA-256 differs, or a file holding the checkout path,
+home directory, user name or host name of the job that built it. Every
+finding prints one line naming the file; the target fails after reporting
+them all. Each build records its own four values with `make repro-facts`,
+which writes `dist.facts` beside `dist/`; copy the two together. A directory
+that is missing or empty, or one without complete facts, is refused (exit 2).
+
+A user name can be an ordinary word of the program, so a value counts as the
+builder's unless the other build had a different one and its copy of the file
+holds the same word. Run the two builds in different paths, under different
+users and on different hosts: a value they share cannot be told apart, and a
+file holding it fails. `make test-repro-compare` (a lint gate) pins this.
+
+## `make docker-build-release` / `make repro-compare-image REPRO_A=<archive> REPRO_B=<archive>`
+
+`docker-build-release` loads the image into the daemon as `qrdbd:<version>`
+and writes the same build to `dist-image/qrdbd-image-<version>.oci.tar`
+(`RELEASE_IMAGE_DIR` replaces the directory). It builds on the buildx builder
+`BUILDX_BUILDER` names, which must use the `docker-container` driver; unset,
+it creates one on a BuildKit pinned by digest and keeps it for later builds.
+Image digests are comparable between builds on one BuildKit version.
+
+`repro-compare-image` fails when the two archives do not hold the same image,
+with one line for each layer that differs, naming its position and the
+Dockerfile instruction that made it, and one for the config. An archive that
+cannot be read is refused (exit 2).
 
 ## `make test-cross PLATFORM=<goos>/<goarch>`
 
