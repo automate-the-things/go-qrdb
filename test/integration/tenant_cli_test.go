@@ -130,10 +130,10 @@ func TestTenant_CLI_DatabaseQuota_PerProtocol(t *testing.T) {
 			if out, err := runCLIProto(t, node, proto, "tenant", "update-quotas", tenantID, "--max-databases", "1"); err != nil {
 				t.Fatalf("tenant update-quotas: %v\noutput: %s", err, out)
 			}
-			if out, err := runQRDB(t, node.cli, conn, "database", "create", "one"); err != nil {
+			if out, err := runQRDB(t, node.cli, conn, "database", "create", "one", "--backend", "pebble"); err != nil {
 				t.Fatalf("database create one: %v\noutput: %s", err, out)
 			}
-			out, err := runQRDB(t, node.cli, conn, "database", "create", "two")
+			out, err := runQRDB(t, node.cli, conn, "database", "create", "two", "--backend", "pebble")
 			if err == nil || !strings.Contains(strings.ToLower(out+err.Error()), "quota") {
 				t.Fatalf("database create past the limit = %v, want a quota refusal\noutput: %s", err, out)
 			}
@@ -143,7 +143,7 @@ func TestTenant_CLI_DatabaseQuota_PerProtocol(t *testing.T) {
 			if out, err := runQRDB(t, node.cli, conn, "database", "drop", "one"); err != nil {
 				t.Fatalf("database drop one: %v\noutput: %s", err, out)
 			}
-			if out, err := runQRDB(t, node.cli, conn, "database", "create", "two"); err != nil {
+			if out, err := runQRDB(t, node.cli, conn, "database", "create", "two", "--backend", "pebble"); err != nil {
 				t.Fatalf("database create after the drop: %v\noutput: %s", err, out)
 			}
 		})
