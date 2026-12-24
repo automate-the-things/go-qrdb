@@ -255,7 +255,26 @@ which publishes, has no such group.
 "CI green" above means `ci-gate` on the commit's **push to `main`**, which
 always runs the full tier. CI runs in five tiers; a docs-only pull request
 skips the web and code tiers, a web-only pull request skips the code tier,
-and the nightly tier carries the soak:
+and the nightly tier carries the soak. A pull request under the merge queue
+also leaves most of these jobs to the queue's own run (#3044):
+
+| Event | Suite | Jobs that run |
+|---|---|---|
+| `pull_request`, merge queue on, no `ci:full` | short | `preflight`, `toolchain`, `lint` (with `make fmt-check`), `coverage` (the unit tests of the touched packages and their importers), `image` (the build), `gitleaks`, `signatures`, `row`, `code-review-tests`; `test-typescript` when the SDK changed and `clusterproof-soak` when the cluster proof's own files changed |
+| `pull_request` with `ci:full` | full | every job but `soak`, `clusterproof-soak` (unless the cluster proof's own files changed) and `publish`; the integration jobs only when a changed file matches `INTEGRATION_PATTERN` |
+| `pull_request`, merge queue off, no `ci:full` | PR, web and code tiers | every job but the full, nightly and publish ones |
+| `merge_group` | full | every job but `row`, `soak`, `clusterproof-soak` and `publish`, on every package |
+| push to `main` | full | as `merge_group`, plus `publish`; the test jobs skip when a green `merge_group` run proved the same commit |
+| schedule, `workflow_dispatch` on `main` | nightly | the full tier, `soak` and `clusterproof-soak` |
+
+The jobs a short run leaves to the queue are `lint-gates`, `lint-sweeps`,
+`integration-image`, `coverage-merge`, `test-clusterproof`, `coverage-fts`,
+`test-tags`, `integration-cluster` and `template-harness`. `ci-gate` names
+them in `queue_runs` and accepts their skip on a short run alone;
+`test/buildgates/ci_pr_gate_test.go` holds that list and the jobs' `if:`
+equal. A short run is never the proof that lets a `merge_group` run skip its
+fast jobs; a `ci:full` run of the same tree may be. The tiers below say which
+jobs a run selects before that rule:
 
 | Tier | When | Jobs |
 |---|---|---|
@@ -287,7 +306,8 @@ skipped because the run did not select the full tier, a job tagged
 `nightly` that was skipped because the run was not a dispatch, and a job
 tagged `code` that was skipped because the `preflight` job said the pull request
 is docs-only or web-only (its DOCS_ONLY or WEB_ONLY is `true`), and a job
-tagged `web` that was skipped on a docs-only pull request. In a run that
+tagged `web` that was skipped on a docs-only pull request. A short pull request
+run (#3044) adds the jobs `queue_runs` names. In a run that
 selected the tier a skipped job fails it, and an unreadable DOCS_ONLY or
 WEB_ONLY fails the gate. The pull-request trigger has no
 `labeled` type, because a label-triggered run would cancel the PR's run in
@@ -428,8 +448,9 @@ needs `preflight` and `docker-build`, and is skipped; the web tier's
 `if: needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.toolchain_image != ''`
 and is skipped too. The gates that read `docs/` --
 `check-publication-bound`, `check-integration-feature-coverage` and
-`check-no-alias-language` -- run in `make lint-gates` (the last two through `check-action-pins`, which runs all of `test/buildgates`), so a docs-only pull
-request runs every one of them in the `lint-gates` job. `preflight` decides nothing off a pull request
+`check-no-alias-language` -- run in `make lint-gates` (the last two through `check-action-pins`, which runs all of `test/buildgates`), so the
+`lint-gates` job runs every one of them for a docs-only pull request, in the
+`merge_group` run when the pull request's own run is short (#3044). `preflight` decides nothing off a pull request
 or under `ci:full`: those runs are never docs-only.
 
 A pull request that is not docs-only and whose every changed file is
@@ -509,7 +530,7 @@ carrying its literal feature: each leg runs
 `make integration-test IT_FEATURE=<feature>` in that `integration` image,
 prints a PASS/FAIL line with its seconds and fails the leg if it failed. The
 legs together with `integration-cluster`'s two legs (the code-tier legs that
-run the multi-node suites on every pull request, #1749) name every feature of
+run the multi-node suites, #1749; in the merge queue's run when the pull request's is short) name every feature of
 `make -s print-integration-features` once; each leg has its own 120-minute
 limit, far above the longest feature, `barrier-seal`, at about 580 s, and the
 legs run in parallel, so the job takes as long as its slowest feature

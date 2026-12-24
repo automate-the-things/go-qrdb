@@ -1,0 +1,3 @@
+Changed:
+
+- CI: a pull request under the merge queue without the label `ci:full` runs the format check, lint, the build, the unit tests of the packages it touches and the cheap checks. The merge queue's own run executes the full suite once, with every job it ran before (#3044). `CI Gate` stays required on both runs: it accepts a job left to the queue only on such a pull request run and only by name. A short run never counts as the proof that lets a queue run skip its jobs, and that proof now also requires the vet and analyzer sweeps to have passed. Label a pull request `ci:full` to run everything on it.

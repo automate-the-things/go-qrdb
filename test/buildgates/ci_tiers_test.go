@@ -32,6 +32,11 @@ package buildgates
 // every event but a docs-only pull request, and the gate passes its skip
 // only when DOCS_ONLY is true.
 //
+// A pull request run under the merge queue without `ci:full` is short
+// (#3044): the jobs whose `if:` ends in queueClause skip on it whatever their
+// tier, the gate excuses them by name when SHORT_PR is true, and the
+// merge_group run runs them (ci_pr_gate_test.go).
+//
 // Every property below is one edit from going false without anything else
 // noticing:
 //
@@ -432,8 +437,9 @@ type ciWorkflow struct {
 }
 
 // tierCondition is a job's `if:` as the tier checks read it: without the
-// draft skip, which is not a tier.
+// draft skip and the merge queue clause (#3044), which are not tiers.
 func tierCondition(cond string) string {
+	cond, _ = withoutQueueClause(cond)
 	c, _ := withoutPRProvenSkip(withoutDraftSkip(cond))
 	if c == "("+heldSkipCondition+")" || c == heldSkipCondition ||
 		c == "("+proofSkipCondition+")" || c == proofSkipCondition ||
@@ -498,7 +504,8 @@ func prProvenProblems(wf ciWorkflow, env map[string]string, checks map[string]ga
 	}
 	names := slices.Sorted(maps.Keys(wf.Jobs))
 	for _, name := range names {
-		_, skips := withoutPRProvenSkip(withoutDraftSkip(wf.Jobs[name].If))
+		cond, _ := withoutQueueClause(wf.Jobs[name].If)
+		_, skips := withoutPRProvenSkip(withoutDraftSkip(cond))
 		if !skips {
 			continue
 		}
@@ -775,6 +782,15 @@ func ciTierProblems(wf ciWorkflow) []string {
 			}
 			cond := tierCondition(job.If)
 			switch {
+			case name == imageBuildJob && cond == imageBuildIf:
+				// #3044: builds on a short pull request without the
+				// integration image, and needs it on every other run.
+				for _, dep := range []string{codeTierToolchainJob, codeTierImageJob} {
+					if !slices.Contains(needsList(job.Needs), dep) {
+						problems = append(problems, "code-tier job "+name+" does not need "+dep+
+							": its `if:` would read no result of it")
+					}
+				}
 			case name == codeTierImageJob:
 				// mf2192a: the integration image build itself skips where
 				// the code tier does, on preflight's outputs alone.

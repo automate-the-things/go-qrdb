@@ -8,7 +8,7 @@ toolchain image. The step's script is read out of ci.yml and run with bash -e
 (as Actions runs it) against a stub `go`:
 
   H0  the job's shape: hosted on github.com, needs preflight only, runs where
-      the image job runs, the flag set, the masks first, Go from go.mod
+      the image job runs but on a short pull request run (#3044), the flag set, the masks first, Go from go.mod
       through a pinned setup-go, no toolchain image, a read-only token; in CI Gate's needs
       with a `code` check line; TEMPLATE_HARNESS_TEST in the workflow env.
   H1  TEMPLATE_HARNESS_TEST empty: red, and the ::error names it.
@@ -69,8 +69,12 @@ def shape(text, job):
     check("runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}" in job,
           "H0 the job runs on a hosted ubuntu-latest runner on github.com")
     check("needs: [preflight]\n" in job, "H0 the job needs preflight only")
-    check("if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}" in job,
-          "H0 the job runs where the image job runs (verdict run, not docs-only)")
+    # CUSTOMIZE (go-qrdb, #3044): a short pull request run leaves the job to
+    # the merge queue; test/buildgates/ci_pr_gate_test.go holds that clause.
+    check("if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && "
+          "(github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || "
+          "contains(github.event.pull_request.labels.*.name, 'ci:full')) }}" in job,
+          "H0 the job runs on verdict run, not docs-only, and not on a short pull request run")
     check(re.search(r"\n    env:\n      CI_REQUIRE_PYTHON3: '1'\n", job) is not None,
           "H0 CI_REQUIRE_PYTHON3=1 is set for the whole job")
     check(re.search(r"actions/setup-go@[0-9a-f]{40} # v[\d.]+\n\s+with:\n\s+go-version-file: go.mod\n", job) is not None,
