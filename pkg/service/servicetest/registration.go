@@ -45,7 +45,7 @@ const (
 	RegistrationUnknownTenant = "nosuchtenant"
 	// RegistrationSystemTenant is the system tenant. Its record says
 	// registration_mode open, so a refusal can only come from the rule that
-	// the system tenant is always invite-only (ruling 1873 item 461).
+	// the system tenant is always invite-only.
 	RegistrationSystemTenant = tenantid.System
 )
 

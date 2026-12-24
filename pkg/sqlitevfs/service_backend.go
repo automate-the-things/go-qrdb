@@ -54,8 +54,7 @@ var _ LockServiceLocker = (service.LockServicer)(nil)
 // supplies the database's services already wrapped for its namespace,
 // hard confinement and quota; ServiceBackend adds no key rewriting.
 //
-// Each call takes the caller's context (owner point o3, decided by convention
-// under ruling 109).
+// Each call takes the caller's context.
 type ServiceBackend struct {
 	kv           ServiceKV
 	txn          ServiceTxn
