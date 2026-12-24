@@ -114,6 +114,18 @@ func kekKeyring(t *testing.T, stores *tenantStores, configured keywrap.Provider,
 // keyRef; empty keeps the default.
 func kekKeyringRef(t *testing.T, stores *tenantStores, keyRef string, configured keywrap.Provider, others ...keywrap.Provider) *Keyring {
 	t.Helper()
+	var refFunc func(string) string
+	if keyRef != "" {
+		refFunc = func(string) string { return keyRef }
+	}
+	return kekKeyringRefFunc(t, stores, refFunc, configured, others...)
+}
+
+// kekKeyringRefFunc is kekKeyringRef with the key-reference function itself:
+// nil keeps the default reference, and a function that returns "" is
+// configured as given.
+func kekKeyringRefFunc(t *testing.T, stores *tenantStores, refFunc func(string) string, configured keywrap.Provider, others ...keywrap.Provider) *Keyring {
+	t.Helper()
 	r := keywrap.NewRegistry()
 	for _, p := range append([]keywrap.Provider{configured}, others...) {
 		if err := r.Register(p.ProviderID(), func() (keywrap.Provider, error) { return p, nil }); err != nil {
@@ -121,8 +133,8 @@ func kekKeyringRef(t *testing.T, stores *tenantStores, keyRef string, configured
 		}
 	}
 	opts := []KeyringOption{WithKeyWrapRegistry(r), WithProviderID(configured.ProviderID())}
-	if keyRef != "" {
-		opts = append(opts, WithKeyRef(func(string) string { return keyRef }))
+	if refFunc != nil {
+		opts = append(opts, WithKeyRef(refFunc))
 	}
 	k, err := NewKeyring(stores, opts...)
 	if err != nil {
@@ -674,20 +686,23 @@ func (p *countingKEK) Unwrap(ctx context.Context, keyRef string, wrapped []byte)
 
 func TestRewrapKey_RefusesADestinationTheRecordCannotHold(t *testing.T) {
 	for name, tc := range map[string]struct {
-		id, keyRef string
-		reason     string
+		id      string
+		refFunc func(string) string
+		reason  string
 	}{
-		"key reference is not UTF-8": {"kek-new", "tenant-\xff", "UTF-8"},
-		"provider ID is not UTF-8":   {"kek-\xff", "acme-new", "UTF-8"},
+		"key reference is not UTF-8": {"kek-new", func(string) string { return "tenant-\xff" }, "UTF-8"},
+		"provider ID is not UTF-8":   {"kek-\xff", func(string) string { return "acme-new" }, "UTF-8"},
+		"empty key reference":        {"kek-new", func(string) string { return "" }, "empty key reference"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			stores, kekOld := newTenantStores(), &recordingKEK{id: "kek-old"}
+			stores, kekOld := newTenantStores(), &countingKEK{recordingKEK: recordingKEK{id: "kek-old"}}
 			minted := kekKeyring(t, stores, kekOld)
 			sealed := mustEncryptUnder(t, minted, "", "kept")
 			before := bytes.Clone(rawRecord(t, stores, "acme", ""))
+			oldCalls := kekOld.calls
 
 			kekNew := &countingKEK{recordingKEK: recordingKEK{id: tc.id}}
-			st, err := kekKeyringRef(t, stores, tc.keyRef, kekNew, kekOld).RewrapKey(context.Background(), "acme", "", 1)
+			st, err := kekKeyringRefFunc(t, stores, tc.refFunc, kekNew, kekOld).RewrapKey(context.Background(), "acme", "", 1)
 			var failed *KeyWrapFailedError
 			if !errors.As(err, &failed) || st != nil {
 				t.Fatalf("RewrapKey = %+v, %v; want *KeyWrapFailedError", st, err)
@@ -695,8 +710,13 @@ func TestRewrapKey_RefusesADestinationTheRecordCannotHold(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.reason) {
 				t.Errorf("error %q does not say %q", err, tc.reason)
 			}
+			// Refused before either provider is called: the source provider
+			// never unwraps the key for a destination already known bad.
 			if kekNew.calls != 0 {
-				t.Errorf("the provider saw %d calls, want none", kekNew.calls)
+				t.Errorf("the destination provider saw %d calls, want none", kekNew.calls)
+			}
+			if kekOld.calls != oldCalls {
+				t.Errorf("the source provider saw %d calls during the refused rewrap, want none", kekOld.calls-oldCalls)
 			}
 			if !bytes.Equal(before, rawRecord(t, stores, "acme", "")) {
 				t.Fatal("a refused rewrap changed the record")
