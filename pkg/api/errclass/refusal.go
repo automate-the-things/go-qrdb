@@ -147,11 +147,16 @@ func PlacementPolicyWireError(err error) error {
 
 // placementPolicyWire returns the transport's typed error for the
 // placement-policy refusal err wraps and the reason that names it on the
-// wire, or nil.
+// wire, or nil. A corrupt stored record is none: it wraps the *PolicyError
+// its verification met, which is the server's damage, not a refusal of the
+// caller's policy.
 func placementPolicyWire(err error) (interface {
 	error
 	Metadata() map[string]string
 }, string) {
+	if _, ok := errors.AsType[*placementpolicy.CorruptRecordError](err); ok {
+		return nil, ""
+	}
 	if e, ok := errors.AsType[*placementpolicy.PolicyError](err); ok {
 		return &transport.PlacementPolicyRefusedError{Tenant: e.Tenant, Epoch: e.Epoch, Reason: string(e.Reason)},
 			transport.ReasonPlacementPolicyRefused

@@ -17,6 +17,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -53,6 +54,12 @@ func (t *Transport) GetTenantPlacementPolicy(ctx context.Context, tenantID strin
 func (t *Transport) callPlacementPolicy(ctx context.Context, method, tool, tenantID string, args map[string]any) (*transport.TenantPlacementPolicy, error) {
 	text, err := t.callTool(ctx, tool, args)
 	if err != nil {
+		// A *transport.RequestError from callTool carries the status, the
+		// typed refusal and the retry delay; a second wrapper would hide
+		// them from errors.As.
+		if reqErr := (*transport.RequestError)(nil); errors.As(err, &reqErr) {
+			return nil, err
+		}
 		return nil, &transport.RequestError{Method: method, Err: err}
 	}
 	var out mcpTenantPlacementPolicy

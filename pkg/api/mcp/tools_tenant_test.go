@@ -970,15 +970,24 @@ func TestWithTenantService_ToolsRegistered(t *testing.T) {
 // test sets.
 type fakePlacementPolicies struct {
 	setErr error
+	// stored, when set, is the record Set answers with: a retry's stored
+	// policy, not the one submitted.
+	stored *placementpolicy.Policy
 	set    []placementpolicy.Policy
 	policy placementpolicy.Policy
 	found  bool
 	getErr error
 }
 
-func (f *fakePlacementPolicies) Set(_ context.Context, p placementpolicy.Policy) error {
+func (f *fakePlacementPolicies) Set(_ context.Context, p placementpolicy.Policy) (placementpolicy.Policy, error) {
 	f.set = append(f.set, p)
-	return f.setErr
+	if f.setErr != nil {
+		return placementpolicy.Policy{}, f.setErr
+	}
+	if f.stored != nil {
+		return *f.stored, nil
+	}
+	return p, nil
 }
 
 func (f *fakePlacementPolicies) Get(_ context.Context, _ string) (placementpolicy.Policy, bool, error) {
@@ -1017,6 +1026,32 @@ func TestPlacementPolicyTools_NoService(t *testing.T) {
 		map[string]any{"id": "acme"}))
 	if !errors.As(err, &snc) {
 		t.Fatalf("get without a service: got %v, want *ServiceNotConfiguredError", err)
+	}
+}
+
+// TestHandleTenantCreate_PlacementPolicyType: a placement policy sent as a
+// JSON object, a number or an empty string is refused before the tenant is
+// onboarded -- never read as an omitted policy, which would create the
+// tenant unrestricted. A string argument of the wrong type is refused alike.
+func TestHandleTenantCreate_PlacementPolicyType(t *testing.T) {
+	ctx := context.Background()
+	for name, args := range map[string]map[string]any{
+		"policy object": {"placement_policy": map[string]any{"tenant": "acme", "epoch": 1}},
+		"policy number": {"placement_policy": 7},
+		"policy empty":  {"placement_policy": ""},
+		"admin object":  {"admin_csr_pem": map[string]any{"pem": "x"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onboarding := &fakeTenantOnboarding{tenants: newMockTenantService()}
+			args["id"], args["name"] = "acme", "Acme"
+			res, err := handleTenantCreate(onboarding)(ctx, buildCallToolRequest(t, "qrdb_tenant_create", args))
+			if err != nil || res == nil || !res.IsError {
+				t.Fatalf("got %v, %v; want an error result", res, err)
+			}
+			if onboarding.gotReq != nil {
+				t.Fatalf("the tenant was onboarded with %+v", onboarding.gotReq)
+			}
+		})
 	}
 }
 
@@ -1068,6 +1103,17 @@ func TestHandleTenantSetPlacementPolicy(t *testing.T) {
 		var got *placementpolicy.EpochConflictError
 		if !errors.As(err, &got) {
 			t.Fatalf("got %v, want the service's *EpochConflictError", err)
+		}
+	})
+	t.Run("retry answers with the stored record", func(t *testing.T) {
+		stored := placementpolicy.Policy{Tenant: "acme", Epoch: 1, IssuedAt: 7, Nodes: []string{"node-a"}, Signature: []byte("stored")}
+		text, isErr, err := call(&fakePlacementPolicies{stored: &stored}, map[string]any{"policy": placementPolicyJSON(t, "acme")})
+		if err != nil || isErr {
+			t.Fatalf("got isError=%v err=%v", isErr, err)
+		}
+		p, err := placementpolicy.Parse(decodePlacementPolicyResult(t, text).Policy)
+		if err != nil || p.IssuedAt != 7 || string(p.Signature) != "stored" {
+			t.Fatalf("answered %+v, %v; want the stored record", p, err)
 		}
 	})
 	t.Run("recorded", func(t *testing.T) {

@@ -19,13 +19,16 @@ import (
 	"crypto"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"log/slog"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
+	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
 	"github.com/jeremyhahn/go-qrdb/pkg/clock"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
@@ -135,6 +138,105 @@ func (b *BarrierInit) anchors(ctx context.Context, barrier clusterseal.Barrier) 
 	return a, nil
 }
 
+// onboardingPins pins a tenant's first admin at its create and, unlike the
+// Pins every reader holds, releases the pin when that create is undone: an
+// undone tenant's id can be created again, with another admin.
+type onboardingPins struct {
+	*barrierinit.Pins
+	kv barrierinit.KV
+}
+
+// UnpinFirstAdmin releases b's pin when it is thumbprint: the guarded write
+// leaves an empty value, which reads as no pin.
+func (p onboardingPins) UnpinFirstAdmin(ctx context.Context, b clusterseal.Barrier, thumbprint string) error {
+	pinned, err := p.FirstAdmin(ctx, b)
+	if err != nil || pinned != thumbprint {
+		return err
+	}
+	key := barrierinit.AnchorPrefix + string(b)
+	raw, found, err := p.kv.Get(ctx, key)
+	if err != nil || !found {
+		return err
+	}
+	_, err = p.kv.PutIf(ctx, key, raw, nil)
+	return err
+}
+
+// tenantRecordReclaimer deletes a deleted tenant's keyspace and then the two
+// records the cluster keeps about the tenant outside that keyspace: its first
+// admin's pin and its placement policy. The tenant service runs it once the
+// tenant's record is gone and before its id can be created again, for an
+// operator's delete and for the undo of a create alike, so neither record is
+// left to a later tenant of the same id. A record it cannot release fails the
+// reclamation, and the delete is issued again to finish it.
+type tenantRecordReclaimer struct {
+	tenant.KeyspaceReclaimer
+	kv barrierinit.KV
+}
+
+// ReclaimTenantKeyspace implements tenant.KeyspaceReclaimer.
+func (r tenantRecordReclaimer) ReclaimTenantKeyspace(ctx context.Context, tenantID string) error {
+	if err := r.KeyspaceReclaimer.ReclaimTenantKeyspace(ctx, tenantID); err != nil {
+		return err
+	}
+	for _, key := range []string{
+		barrierinit.AnchorPrefix + string(clusterseal.TenantBarrier(tenantID)),
+		placementpolicy.Prefix + tenantID,
+	} {
+		if err := r.release(ctx, key); err != nil {
+			return &tenantRecordReleaseError{key: key, err: err}
+		}
+	}
+	return nil
+}
+
+// release leaves key with an empty value, which its readers take for no
+// record. A record already released, or never written, needs no write.
+func (r tenantRecordReclaimer) release(ctx context.Context, key string) error {
+	raw, found, err := r.kv.Get(ctx, key)
+	if err != nil || !found || len(raw) == 0 {
+		return err
+	}
+	stored, err := r.kv.PutIf(ctx, key, raw, nil)
+	if err != nil || stored {
+		return err
+	}
+	// Another pass of the same delete may have released it first.
+	raw, found, err = r.kv.Get(ctx, key)
+	if err != nil || !found || len(raw) == 0 {
+		return err
+	}
+	return errTenantRecordChanged
+}
+
+// errTenantRecordChanged is the release of a record that was written while it
+// was being released.
+var errTenantRecordChanged = errors.New("the record changed while it was released")
+
+// tenantRecordReleaseError is a deleted tenant's record that could not be
+// released.
+type tenantRecordReleaseError struct {
+	key string
+	err error
+}
+
+// Error implements error.
+func (e *tenantRecordReleaseError) Error() string {
+	return "lifecycle: release deleted tenant's record " + strconv.Quote(e.key) + ": " + e.err.Error()
+}
+
+// Unwrap returns the store's error.
+func (e *tenantRecordReleaseError) Unwrap() error { return e.err }
+
+// tenantReclaimer is what n's tenant service deletes a tenant's data through:
+// keyspace, and the tenant's cluster records when n keeps any.
+func (n *Node) tenantReclaimer(keyspace tenant.KeyspaceReclaimer) tenant.KeyspaceReclaimer {
+	if n.BarrierInit == nil {
+		return keyspace
+	}
+	return tenantRecordReclaimer{KeyspaceReclaimer: keyspace, kv: n.BarrierInit.KV}
+}
+
 // newBarrierInit returns the records over kv, the system store, verifying
 // and signing statements at the time on clk (nil is the real clock).
 func newBarrierInit(kv service.KVServicer, clk clock.Clock) *BarrierInit {
@@ -219,27 +321,94 @@ func (t tenantInitBook) TenantInit(ctx context.Context, tenantID string) (tenant
 // placementPolicies is the tenants' signed placement policies over the same
 // system store and anchors as their barrier init statements: a policy
 // verifies against the tenant barrier's signers, at this node's time, with
-// the cluster's allowed algorithms. Nothing is recorded until required
-// returns nil (featuregate.ServingSetPlacement). A named set is counted
-// against the committed member identities of host's cluster
+// the cluster's allowed algorithms. Epoch 1 is the pinned first admin's; a
+// later one is signed under a certificate of the tenant's own CA, which
+// tenantCA returns. Nothing is recorded until required returns nil
+// (featuregate.ServingSetPlacement). A policy is counted against the
+// committed member identities of host's cluster
 // (service.ClusterMemberIdentities), never its Raft addresses.
-func (b *BarrierInit) placementPolicies(host service.MemberIdentityHost, required func() error) *placementpolicy.Service {
+func (b *BarrierInit) placementPolicies(host service.MemberIdentityHost, required func() error, tenantCA tenantCAPool) *placementpolicy.Service {
 	anchors := func(ctx context.Context, tenantID string) (barrierinit.Anchors, error) {
-		return b.anchors(ctx, clusterseal.TenantBarrier(tenantID))
+		a, err := b.anchors(ctx, clusterseal.TenantBarrier(tenantID))
+		if err != nil {
+			return barrierinit.Anchors{}, err
+		}
+		if a.CA, err = tenantCA(ctx, tenantID); err != nil {
+			return barrierinit.Anchors{}, err
+		}
+		return a, nil
 	}
+	// No composer's seam reaches this service, so a policy with a selector or
+	// one that requires attestation admits no node here and is refused: the
+	// tenant is never told a policy holds that no node can satisfy.
 	return placementpolicy.NewService(placementpolicy.NewBook(b.KV, required), anchors,
 		placementpolicy.DefaultAlgorithms(), func(ctx context.Context) ([]string, error) {
 			return service.ClusterMemberIdentities(ctx, host)
-		}, b.now)
+		}, nil, nil, b.now)
 }
 
-// featureRequired is the activation check of f for host: nil on a host that
-// gates nothing, otherwise one that refuses with *feature.NotActiveError
-// until the cluster has activated f.
+// tenantCAPool returns the public CA certificates that certify a tenant's
+// principals, nil when the tenant has none.
+type tenantCAPool func(ctx context.Context, tenantID string) (*x509.CertPool, error)
+
+// tenantCA is the tenantCAPool over n's trust sources: tenantID's own CA, as
+// the certificate provider publishes it, and the trust anchors registered for
+// tenantID. It reads certificates only, and creates no CA for a tenant that
+// has none. No other tenant's CA, nor the cluster's, is ever in the pool. The
+// sources are read at each call: n composes them after its tenant services.
+func (n *Node) tenantCA(ctx context.Context, tenantID string) (*x509.CertPool, error) {
+	pool, found := x509.NewCertPool(), false
+	if src, ok := n.CertProv.(clienttrust.CertSource); ok {
+		issuers, err := src.CACertPEMs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, raw := range issuers {
+			block, _ := pem.Decode(raw)
+			if block == nil {
+				continue
+			}
+			issuer, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				continue // no key it certifies verifies against it
+			}
+			own, err := src.IsTenantIssuer(ctx, tenantID, issuer)
+			if err != nil {
+				return nil, err
+			}
+			if own {
+				pool.AddCert(issuer)
+				found = true
+			}
+		}
+	}
+	if n.TrustAnchors != nil {
+		bundle, err := n.TrustAnchors.CABundle(ctx, tenantID)
+		if err != nil {
+			return nil, err
+		}
+		if pool.AppendCertsFromPEM(bundle) {
+			found = true
+		}
+	}
+	if !found {
+		return nil, nil
+	}
+	return pool, nil
+}
+
+// featureRequired is the activation check of f for host: one that refuses
+// with *feature.NotActiveError until the cluster has activated f. A host that
+// gates nothing (a standalone node, whose groups hold only this binary) has f
+// exactly when this build supports it: nil then, and otherwise a check that
+// always refuses.
 func featureRequired(host service.Host, f feature.Feature) func() error {
 	gated, ok := host.(service.FeatureGatedHost)
 	if !ok {
-		return nil
+		if slices.Contains(featuregate.Supported(), f) {
+			return nil
+		}
+		return func() error { return &feature.NotActiveError{Feature: f} }
 	}
 	return func() error {
 		if gated.FeatureEnabled(0, f) {

@@ -2,9 +2,17 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -235,6 +243,36 @@ func TestProvisionTenant_PrefixAdminBoundBeforeReturn(t *testing.T) {
 	}
 }
 
+// csrKeySigner is an admin signer that, as a CA does, certifies the CSR's own
+// key: the first admin is pinned by that key before its certificate exists.
+type csrKeySigner struct{}
+
+func (csrKeySigner) SignAdminCSR(_ context.Context, _, username string, csrPEM []byte) ([]byte, error) {
+	block, _ := pem.Decode(csrPEM)
+	if block == nil {
+		return nil, errors.New("CSR: no PEM block")
+	}
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: username},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, csr.PublicKey, key)
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
+}
+
 func TestProvisionTenant_BehindBarrierRecordsPendingAndPinAtCreate(t *testing.T) {
 	ctx := context.Background()
 	tenants := newWatchedTenants(t)
@@ -254,7 +292,7 @@ func TestProvisionTenant_BehindBarrierRecordsPendingAndPinAtCreate(t *testing.T)
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: tenants, Users: users, Roles: &fakeRoles{},
-		PendingAdminSigner: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
+		PendingAdminSigner: csrKeySigner{}, Binder: &fakeBinder{},
 		PendingAdmins: pending, BarrierAnchors: pins,
 		Logger: discardLogger(), TrustDomain: onboardingTrustDomain,
 	})
