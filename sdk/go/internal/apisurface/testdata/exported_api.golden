@@ -12212,6 +12212,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.ImportFile	met
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.IndexCreate	method (*T)(ctx context.Context, name string, fieldName string, config github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexConfig) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.IndexDrop	method (*T)(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.IndexList	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexListResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.IndexPage	method (*T)(ctx context.Context, req github.com/jeremyhahn/go-qrdb/pkg/index.IndexPageRequest) (*github.com/jeremyhahn/go-qrdb/pkg/index.Page, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.IndexQuery	method (*T)(ctx context.Context, indexName string, value string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexQueryResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.IndexScan	method (*T)(ctx context.Context, indexName string, start *string, end *string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexScanResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.InsertDocument	method (*T)(ctx context.Context, req github.com/jeremyhahn/go-qrdb/sdk/go/transport.InsertDocumentRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.InsertDocumentResponse, error)

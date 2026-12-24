@@ -704,6 +704,7 @@ var requestHandlers = map[string]requestHandler{
 	"IndexDrop":                          handleIndexDrop,
 	"IndexQuery":                         handleIndexQuery,
 	"IndexScan":                          handleIndexScan,
+	"IndexPage":                          handleIndexPage,
 	"IndexList":                          handleIndexList,
 }
 
