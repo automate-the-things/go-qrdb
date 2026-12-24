@@ -52,6 +52,10 @@ type shardMigrTarget struct {
 	key    raftShardKey
 	smDir  string // {dataDir}/shard-{shardID} — encfs Pebble under the tenant barrier
 	walDir string // {dataDir}/wal — dedicated WAL, or "" for a shared-WAL (Route A) shard
+	vecDir string // {dataDir}/vector-{shardID} — where a home group's vectors are
+
+	// hasVectors reports that vecDir exists; Quiesce sets it.
+	hasVectors bool
 }
 
 // tenantStartedShards snapshots every locally-started dedicated raft shard owned
@@ -72,8 +76,9 @@ func (f *RaftBackendFactory) tenantStartedShards(tenantID string) []shardMigrTar
 			continue
 		}
 		t := shardMigrTarget{
-			key:   k,
-			smDir: filepath.Join(rs.dataDir, fmt.Sprintf("shard-%d", rs.shardID)),
+			key:    k,
+			smDir:  filepath.Join(rs.dataDir, fmt.Sprintf("shard-%d", rs.shardID)),
+			vecDir: rs.vectorStoreDir(),
 		}
 		if rs.dedicatedWAL != nil {
 			t.walDir = filepath.Join(rs.dataDir, dedicatedWALSubdir)
@@ -81,6 +86,15 @@ func (f *RaftBackendFactory) tenantStartedShards(tenantID string) []shardMigrTar
 		out = append(out, t)
 	}
 	return out
+}
+
+// dirExists reports whether dir is a directory; an absent one is not an error.
+func dirExists(dir string) (bool, error) {
+	info, err := os.Stat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil && info.IsDir(), err
 }
 
 // tenantShardRecode is the share of a tenant barrier's encryption migration
@@ -138,6 +152,22 @@ func (r *tenantShardRecode) StoreDirs() []string {
 	return dirs
 }
 
+// VectorDirs returns the directory of every quiesced shard's vector store,
+// for the migration journal and its swap. A store is created on its first use,
+// so they are known only once Quiesce has stopped the shards.
+func (r *tenantShardRecode) VectorDirs() []string {
+	if r == nil {
+		return nil
+	}
+	var dirs []string
+	for _, s := range r.shards {
+		if s.hasVectors {
+			dirs = append(dirs, s.vecDir)
+		}
+	}
+	return dirs
+}
+
 // Quiesce stops every shard, releasing its state-machine Pebble lock and
 // closing its dedicated WAL. The tenant barrier is untouched. A shard stopped
 // here starts again in Release, whether or not every stop succeeded.
@@ -146,8 +176,12 @@ func (r *tenantShardRecode) Quiesce() error {
 		return nil
 	}
 	r.quiesced = true
-	for _, s := range r.shards {
-		if err := r.f.Close(s.key.tenantID, s.key.database); err != nil {
+	for i, s := range r.shards {
+		err := r.f.Close(s.key.tenantID, s.key.database)
+		if err == nil {
+			r.shards[i].hasVectors, err = dirExists(s.vecDir)
+		}
+		if err != nil {
 			return &RaftBackendError{TenantID: s.key.tenantID, Database: s.key.database, Op: "migrate-quiesce", Err: err}
 		}
 	}
@@ -174,6 +208,13 @@ func (r *tenantShardRecode) Copy(ctx context.Context, source, target *seal.Stora
 		if _, err := recode(ctx, s.smDir, srcEnc, smKeyed, dstEnc); err != nil {
 			return &RaftBackendError{TenantID: r.tenantID, Database: s.key.database, Op: "migrate-recode-sm", Err: err}
 		}
+		if s.hasVectors {
+			vecKeyed := s.vecDir + database.KeyedDirSuffix
+			_ = os.RemoveAll(vecKeyed)
+			if _, err := recode(ctx, s.vecDir, srcEnc, vecKeyed, dstEnc); err != nil {
+				return &RaftBackendError{TenantID: r.tenantID, Database: s.key.database, Op: "migrate-recode-vectors", Err: err}
+			}
+		}
 		if s.walDir == "" {
 			continue
 		}
@@ -191,7 +232,7 @@ func (r *tenantShardRecode) Copy(ctx context.Context, source, target *seal.Stora
 	return nil
 }
 
-// Verify proves every staged state machine holds exactly its source's records.
+// Verify proves every staged state machine and vector store holds exactly its source's records.
 // A WAL is proven by the shard's start in Release, which replays it into the
 // keyed state machine.
 func (r *tenantShardRecode) Verify(ctx context.Context, source, target *seal.StorageBarrier) error {
@@ -202,6 +243,12 @@ func (r *tenantShardRecode) Verify(ctx context.Context, source, target *seal.Sto
 	for _, s := range r.shards {
 		if err := database.VerifyReencryptedStore(ctx, s.smDir, srcEnc, s.smDir+database.KeyedDirSuffix, dstEnc); err != nil {
 			return &RaftBackendError{TenantID: r.tenantID, Database: s.key.database, Op: "migrate-verify-sm", Err: err}
+		}
+		if !s.hasVectors {
+			continue
+		}
+		if err := database.VerifyReencryptedStore(ctx, s.vecDir, srcEnc, s.vecDir+database.KeyedDirSuffix, dstEnc); err != nil {
+			return &RaftBackendError{TenantID: r.tenantID, Database: s.key.database, Op: "migrate-verify-vectors", Err: err}
 		}
 	}
 	return nil
@@ -379,6 +426,8 @@ func (f *RaftBackendFactory) MigrateTenantEncryption(ctx context.Context, tenant
 		err = qerr
 		return err
 	}
+
+	j.StoreDirs = append(j.StoreDirs, shards.VectorDirs()...)
 
 	recode := database.ReencryptPebbleStore
 	if opts.Mechanism == seal.MechanismInPlace {

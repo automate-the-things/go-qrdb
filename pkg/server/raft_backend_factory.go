@@ -30,11 +30,13 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb/waldb"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homevector"
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/logger"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -146,6 +148,10 @@ type raftShard struct {
 	lessor    *lease.Lessor
 	services  *DatabaseServices
 	cancel    context.CancelFunc
+
+	// vectors is this node's vector store of a tenant's home group
+	// (vectorStoreDir), closed with the shard; nil for any other shard.
+	vectors *homevector.Store
 
 	// dedicatedWAL is the per-tenant-KEY WAL store registered in the shared
 	// host's multiplex for this shard (4d Option C), or nil when the shard uses
@@ -719,6 +725,36 @@ func (f *RaftBackendFactory) stopTenantShards(tenantID string, sb *seal.StorageB
 	return errors.Join(errs...)
 }
 
+// vectorStoreDir is the directory, under the shard's data directory, of a home
+// group's vector store on this node. It is outside the state machine's
+// directory, which a snapshot replaces.
+func (rs *raftShard) vectorStoreDir() string {
+	return filepath.Join(rs.dataDir, "vector-"+strconv.FormatUint(rs.shardID, 10))
+}
+
+// attachVectors gives the home group rs its vector store on this node, opened
+// on its first use and encrypted under the tenant's barrier b.
+func (f *RaftBackendFactory) attachVectors(rs *raftShard, b *seal.StorageBarrier) error {
+	log, err := logger.NewWithHandler(f.logger.Handler(), logger.LogConfig{})
+	if err != nil {
+		return &RaftBackendError{TenantID: rs.tenantID, Database: rs.database, Op: "vectors", Err: err}
+	}
+	rs.vectors = homevector.New(homevector.Config{
+		Dir:     rs.vectorStoreDir(),
+		Barrier: b,
+		Logger:  logger.NewAdapter(log),
+		Options: []service.VectorServiceOption{service.WithFeatureGates(f.adapter)},
+	})
+	rs.services.Vector = homevector.NewService(func(context.Context) (service.VectorServicer, func(), error) {
+		svc, err := rs.vectors.Open()
+		if err != nil {
+			return nil, nil, &RaftBackendError{TenantID: rs.tenantID, Database: rs.database, Op: "open-vectors", Err: err}
+		}
+		return svc, func() {}, nil
+	})
+	return nil
+}
+
 func (f *RaftBackendFactory) retireShard(rs *raftShard) {
 	if err := f.stopShard(rs); err != nil {
 		f.logger.Warn("failed to stop a dropped incarnation's shard",
@@ -727,7 +763,7 @@ func (f *RaftBackendFactory) retireShard(rs *raftShard) {
 		return
 	}
 	smDir := filepath.Join(rs.dataDir, "shard-"+strconv.FormatUint(rs.shardID, 10))
-	if err := os.RemoveAll(smDir); err != nil {
+	if err := errors.Join(os.RemoveAll(smDir), os.RemoveAll(rs.vectorStoreDir())); err != nil {
 		f.logger.Warn("failed to remove a dropped incarnation's shard data",
 			slog.String("tenant", rs.tenantID), slog.String("database", rs.database),
 			slog.Uint64("shard_id", rs.shardID), slog.Any("error", err))
@@ -743,11 +779,10 @@ func (f *RaftBackendFactory) retireShard(rs *raftShard) {
 // fence guard into the database's own shard, which refuses them at apply
 // time. It exists for the vector view's check-before-write fence
 // (databaseFence), built unconditionally by resolve's IsolationRaft branch
-// for symmetry with every other branch -- but RaftBackendFactory.services
-// never populates DatabaseServices.Vector, so no dedicated-raft database
-// ever actually resolves a vector handle for this check to run against.
-// This function is kept for that symmetry and because a future Vector field
-// on this path is plausible, not because it is reachable today.
+// for symmetry with every other branch -- but only a tenant's home group has
+// a vector service (attachVectors), and that branch serves every other
+// shard, so no database of its resolves a vector handle for this check to
+// run against. The home group's databases are fenced by databaseView's.
 //
 // A database this factory has never resolved at all reports no refusal:
 // there is nothing cached to check staleness against, and the NEXT
@@ -1457,6 +1492,12 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 		hadPlacement:    plan.hadPlacement,
 	}
 	rs.services.Name = db
+	if db == database.TenantHomeName {
+		if err := f.attachVectors(rs, tb.Barrier()); err != nil {
+			cancel()
+			return nil, errors.Join(err, f.host.StopShard(shardID))
+		}
+	}
 
 	// Leader-side lease-expiry sweeper. The gate re-checks each tick so it is
 	// correct across elections: only the current leader proposes revocations.
@@ -1772,8 +1813,15 @@ func (f *RaftBackendFactory) stopShard(rs *raftShard) error {
 	if rs.cancel != nil {
 		rs.cancel()
 	}
+	// The vectors' compactions and index rebuilds stop, and their store
+	// closes, whether or not the shard stops: nothing of either outlives the
+	// tenant's key.
+	var verr error
+	if err := rs.vectors.Close(); err != nil {
+		verr = &RaftBackendError{TenantID: rs.tenantID, Database: rs.database, Op: "close-vectors", Err: err}
+	}
 	if err := f.host.StopShard(rs.shardID); err != nil {
-		return &RaftBackendError{TenantID: rs.tenantID, Database: rs.database, Op: "stop-shard", Err: err}
+		return errors.Join(&RaftBackendError{TenantID: rs.tenantID, Database: rs.database, Op: "stop-shard", Err: err}, verr)
 	}
 	if rs.dedicatedWAL != nil && f.walMux != nil {
 		if detached, ok := f.walMux.Unregister(rs.shardID); ok && detached != nil {
@@ -1789,7 +1837,7 @@ func (f *RaftBackendFactory) stopShard(rs *raftShard) error {
 		slog.String("database", rs.database),
 		slog.Uint64("shard_id", rs.shardID),
 		slog.Bool("dedicated_wal", rs.dedicatedWAL != nil))
-	return nil
+	return verr
 }
 
 // shardOwner returns the (tenantID, database) pair owning the locally started

@@ -48,9 +48,14 @@ func (r *restServiceRegistry) homeServices(tenantID string, info *tenant.TenantI
 	return svcs, nil
 }
 
+// clusterPolicySetter is a vector service that refuses a creation the
+// cluster's isolation policy forbids.
+type clusterPolicySetter interface {
+	SetClusterIsolationPolicyReader(tenant.ClusterIsolationPolicyReader)
+}
+
 // databaseView returns (tenant, db)'s composite view of the tenant's home,
-// or of shared when the tenant has none. The vector service is always
-// shared's: a home has no vector store yet.
+// its vectors included, or of shared when the tenant has none.
 func (r *restServiceRegistry) databaseView(shared *DatabaseServices, tenantID, db string, info *tenant.TenantInfo, fence databaseFence) (*DatabaseServices, error) {
 	home, err := r.homeServices(tenantID, info)
 	if err != nil {
@@ -59,8 +64,12 @@ func (r *restServiceRegistry) databaseView(shared *DatabaseServices, tenantID, d
 	if home == nil {
 		return r.applyComposite(shared, tenantID, db, fence), nil
 	}
+	if v, ok := home.Vector.(clusterPolicySetter); ok {
+		if policy, ok := r.tenantSvc.(tenant.ClusterIsolationPolicyReader); ok {
+			v.SetClusterIsolationPolicyReader(policy)
+		}
+	}
 	view := r.applyComposite(home, tenantID, db, fence)
-	view.Vector = fence.apply(&DatabaseServices{Vector: shared.Vector}, tenant.ComposeNamespace(tenantID, db), true).Vector
 	return r.homeCollections(view, tenantID, db, info, fence), nil
 }
 
