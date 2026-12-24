@@ -199,37 +199,30 @@ jobs:
       - name: Coverage gate
         run: make coverage-merge
 
-  # The container image, from the repository Dockerfile, at the tag's version.
-  # This job alone may write packages.
+  # The container image, from the repository Dockerfile, at the tag's version:
+  # leg a's archive, once reproducible-compare found leg b's image the same,
+  # copied to the registry byte for byte. This job alone may write packages.
   image:
-    name: Build and push the container image
+    name: Push the container image
     needs:
       - validate
       - gate
       - gate-sweeps
       - gate-tags
       - coverage-merge
+      - reproducible-compare
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/go-qrdb
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
-          persist-credentials: false
-
-      # The same build as ci.yml's cluster-proof job, at the tag's version.
-      - name: Build the release image
-        run: |
-          set -eu
-          make docker-build-release BUILD_VERSION="${GITHUB_REF_NAME#v}"
-
-      # #2061: no cache address in the image's history or config.
-      - name: Check the release image's history and config
-        run: scripts/ci-image-history.sh "qrdbd:${GITHUB_REF_NAME#v}"
+          name: reproducible-image-a
+          path: dist-image
 
       # The login lives in a config this step creates and deletes.
       - name: Push the image to ghcr.io
@@ -244,8 +237,10 @@ jobs:
           export DOCKER_CONFIG
           trap 'rm -rf "${DOCKER_CONFIG}"' EXIT
           printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
-          docker tag "qrdbd:${VER}" "${IMAGE}:${VER}"
-          docker push "${IMAGE}:${VER}"
+          # Pushing from the daemon would compress the layers again; this
+          # keeps the digest that was compared.
+          skopeo copy --preserve-digests --authfile "${DOCKER_CONFIG}/config.json" \
+            "oci-archive:dist-image/qrdbd-image-${VER}.oci.tar" "docker://${IMAGE}:${VER}"
           docker logout ghcr.io
 
   # Reproducible builds (docs/plans/2783.md): the release's assets are built
@@ -254,13 +249,14 @@ jobs:
   # b checks out at another path and builds as another user with another
   # HOME, umask 027 and TZ JST-9. Each writes dist.facts (`make repro-facts`)
   # as the user that built, and reproducible-compare runs `make repro-compare`
-  # on the two. publish attaches leg a's assets. No Go cache: neither leg
+  # on the two, `make repro-compare-image` on their images. image pushes leg
+  # a's image and publish attaches leg a's assets. No Go cache: neither leg
   # reuses a compile.
   reproducible-a:
     name: Reproducible build (leg a)
     needs: [validate]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -284,6 +280,18 @@ jobs:
           umask 022
           make release-assets BUILD_VERSION="${GITHUB_REF_NAME#v}"
           make repro-facts
+          make docker-build-release BUILD_VERSION="${GITHUB_REF_NAME#v}"
+
+      # #2061: no cache address in the image's history or config.
+      - name: Check the release image's history and config
+        run: scripts/ci-image-history.sh "qrdbd:${GITHUB_REF_NAME#v}"
+
+      - name: Upload the leg's image
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: reproducible-image-a
+          path: dist-image
+          if-no-files-found: error
 
       - name: Upload the leg's assets and facts
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -298,7 +306,7 @@ jobs:
     name: Reproducible build (leg b)
     needs: [validate]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -322,16 +330,24 @@ jobs:
           set -eu
           b=/var/tmp/repro-b
           sudo mkdir -p "$b"
-          sudo useradd --create-home --home-dir "$b/home" repro-b
+          # In the docker group: it builds the image too.
+          sudo useradd --create-home --home-dir "$b/home" --groups docker repro-b
           sudo cp -a repro-b/go-qrdb "$b/go-qrdb"
           sudo chown -R repro-b:repro-b "$b/go-qrdb"
           # The job's environment (the Go settings among it) but its own
           # HOME; sudo resets PATH, so it is passed again.
           sudo --preserve-env -u repro-b env PATH="$PATH" HOME="$b/home" \
             TZ=JST-9 REF="${GITHUB_REF_NAME#v}" \
-            bash -c 'cd /var/tmp/repro-b/go-qrdb && umask 027 && make release-assets BUILD_VERSION="$REF" && make repro-facts'
-          sudo cp -a "$b/go-qrdb/dist" "$b/go-qrdb/dist.facts" repro-b/go-qrdb/
-          sudo chown -R "$(id -u):$(id -g)" repro-b/go-qrdb/dist repro-b/go-qrdb/dist.facts
+            bash -c 'cd /var/tmp/repro-b/go-qrdb && umask 027 && make release-assets BUILD_VERSION="$REF" && make repro-facts && make docker-build-release BUILD_VERSION="$REF"'
+          sudo cp -a "$b/go-qrdb/dist" "$b/go-qrdb/dist.facts" "$b/go-qrdb/dist-image" repro-b/go-qrdb/
+          sudo chown -R "$(id -u):$(id -g)" repro-b/go-qrdb/dist repro-b/go-qrdb/dist.facts repro-b/go-qrdb/dist-image
+
+      - name: Upload the leg's image
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: reproducible-image-b
+          path: repro-b/go-qrdb/dist-image
+          if-no-files-found: error
 
       - name: Upload the leg's assets and facts
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -367,6 +383,17 @@ jobs:
 
       - name: Compare the two builds
         run: make repro-compare REPRO_A=repro/a/dist REPRO_B=repro/b/dist
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: reproducible-image-*
+          path: repro
+
+      # The two image archives hold one image digest; a finding names the layer.
+      - name: Compare the two images
+        run: |
+          f="qrdbd-image-${GITHUB_REF_NAME#v}.oci.tar"
+          make repro-compare-image REPRO_A="repro/reproducible-image-a/$f" REPRO_B="repro/reproducible-image-b/$f"
 
   # The GitHub release: a pre-release for an -alpha tag, published with no
   # manual step (owner ruling 2015). Its assets are exactly the ones

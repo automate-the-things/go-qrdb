@@ -2770,15 +2770,42 @@ test-deps-check:
 
 # Docker
 
-# docker-build-release builds the release image with the module-credential prelude.
+# docker-build-release builds the release image with the module-credential
+# prelude, loads it into the daemon as qrdbd:$(BUILD_VERSION) and writes the
+# same build to $(RELEASE_IMAGE_ARCHIVE), an OCI archive. Its stamps, created
+# time and layer times are the commit's (docs/plans/2783.md); no provenance,
+# which records the build's own time. The OCI output needs a docker-container
+# builder: BUILDX_BUILDER when set, else one this target creates once, on the
+# pinned BuildKit, whose version decides the layers' compressed bytes.
+RELEASE_IMAGE_DIR      ?= dist-image
+RELEASE_IMAGE_ARCHIVE   = $(RELEASE_IMAGE_DIR)/qrdbd-image-$(BUILD_VERSION).oci.tar
+RELEASE_BUILDKIT       := moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+RELEASE_BUILDER        := qrdb-release-v0.35.2
+
 .PHONY: docker-build-release
 docker-build-release:
 	@$(stage-gomodauth) \
-	DOCKER_BUILDKIT=1 docker buildx build --load \
+	builder="$${BUILDX_BUILDER:-}"; \
+	if [ -z "$$builder" ]; then \
+	  builder=$(RELEASE_BUILDER); \
+	  docker buildx inspect "$$builder" >/dev/null 2>&1 || \
+	    docker buildx create --name "$$builder" --driver docker-container --driver-opt image=$(RELEASE_BUILDKIT) >/dev/null; \
+	fi; \
+	mkdir -p '$(RELEASE_IMAGE_DIR)'; \
+	docker buildx build --builder "$$builder" \
+	  --provenance=false --sbom=false \
+	  --output type=docker,rewrite-timestamp=true \
+	  --output 'type=oci,dest=$(RELEASE_IMAGE_ARCHIVE),rewrite-timestamp=true' \
 	  --secret id=gomodauth,env=GOMODAUTH \
-	  $(DEVCACHE_APT_SECRET) \
 	  --build-arg BUILD_VERSION=$(BUILD_VERSION) \
+	  --build-arg GIT_COMMIT=$(GIT_COMMIT) \
+	  --build-arg SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
 	  -t qrdbd:$(BUILD_VERSION) .
+
+# repro-compare-image fails when two archives of docker-build-release hold different images, naming every differing layer: make repro-compare-image REPRO_A=<archive> REPRO_B=<archive>
+.PHONY: repro-compare-image
+repro-compare-image:
+	@./scripts/repro-compare.sh compare-image '$(REPRO_A)' '$(REPRO_B)'
 
 .PHONY: docker-run-release
 docker-run-release:

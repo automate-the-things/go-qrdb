@@ -38,7 +38,7 @@ points to.
 
 `release.yml` exposes two indirect side effects a caller can observe: its
 `image` job pushes `ghcr.io/<repository owner>/go-qrdb:<version>` (the owner
-lower-cased), and once its `validate` and `gate` jobs pass, `publish` calls
+lower-cased) after `reproducible-compare` passed, and once its `validate` and `gate` jobs pass, `publish` calls
 the forge's own releases API
 (`POST {{ github.api_url }}/repos/{owner}/{repo}/releases`) with the matching
 `CHANGELOG.md` section as the release body (or, for an `-alpha` tag with no
