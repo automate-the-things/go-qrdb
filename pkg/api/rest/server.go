@@ -3006,6 +3006,8 @@ func (s *Server) registerRoutes() {
 	s.routeIf(dekOn, http.MethodPost, "/v1/dek/rewrap", permission.DEKRewrap, s.handleDEKRewrap)
 	s.routeIf(dekOn, http.MethodPost, "/v1/dek/keys/create", permission.DEKCreate, s.handleDEKCreateKey)
 	s.routeIf(dekOn, http.MethodGet, "/v1/dek/keys", permission.DEKList, s.handleDEKListKeys)
+	s.routeIf(dekOn, http.MethodPost, "/v1/dek/keys/disable", permission.DEKDisable, s.handleDEKDisableKey)
+	s.routeIf(dekOn, http.MethodPost, "/v1/dek/keys/destroy", permission.DEKDestroy, s.handleDEKDestroyKey)
 
 	// ABAC policy routes. Every route acts on the caller's own tenant.
 	policyOn := s.policySvc != nil
