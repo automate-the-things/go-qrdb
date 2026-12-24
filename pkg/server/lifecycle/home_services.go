@@ -17,10 +17,19 @@ package lifecycle
 
 import (
 	"context"
+	"sync"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/watch"
+	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
 // homeServiceSource gives the server the raw engines of each tenant's
@@ -33,6 +42,21 @@ type homeServiceSource struct {
 	// gate admits each operation as it admits the home store's, so an
 	// encryption migration fences and drains both; nil admits every one.
 	gate tenant.HomeAdmission
+	// limits are the node's per-store limits, which each home's engines
+	// enforce as the shared store's do.
+	limits homeLimits
+	// leased holds each tenant's HomeServices bundle: the caches built over
+	// it are keyed by its address.
+	leased sync.Map // tenant ID -> *server.DatabaseServices
+}
+
+// homeLimits are the options of the services a tenant's databases use in its
+// standalone home; set by BuildServices.
+type homeLimits struct {
+	kv         []service.KVServiceOption
+	index      []service.IndexServiceOption
+	batch      []service.BatchServiceOption
+	timeSeries []service.TimeSeriesServiceOption
 }
 
 // OpenHomeServices opens tenantID's home over its registered barrier for one
@@ -40,6 +64,15 @@ type homeServiceSource struct {
 // the home is open, and the release the operation calls when it ends. A
 // sealed tenant is refused.
 func (s *homeServiceSource) OpenHomeServices(ctx context.Context, tenantID string) (*server.DatabaseServices, func(), error) {
+	home, release, err := s.open(ctx, tenantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return home.bundle, release, nil
+}
+
+// open is OpenHomeServices returning the open home itself.
+func (s *homeServiceSource) open(ctx context.Context, tenantID string) (*LocalTenantHome, func(), error) {
 	tb, err := s.registry.GetTenant(tenantID)
 	if err != nil {
 		return nil, nil, err
@@ -58,10 +91,155 @@ func (s *homeServiceSource) OpenHomeServices(ctx context.Context, tenantID strin
 		admitted()
 		return nil, nil, err
 	}
-	return home.bundle, func() {
+	return home, func() {
 		closeLease()
 		admitted()
 	}, nil
+}
+
+// HomeServices returns the engines tenantID's databases are served from: the
+// home's, opened for each call and released when it ends, so a caller may
+// hold them for longer than the home stays open. Every call is refused while
+// the tenant is sealed. The pointer is the same for the life of the node.
+func (s *homeServiceSource) HomeServices(tenantID string) (*server.DatabaseServices, error) {
+	if svcs, ok := s.leased.Load(tenantID); ok {
+		return svcs.(*server.DatabaseServices), nil
+	}
+	if _, err := s.registry.GetTenant(tenantID); err != nil {
+		return nil, err
+	}
+	host := &leasedHomeHost{src: s, tenantID: tenantID}
+	svcs, _ := s.leased.LoadOrStore(tenantID, &server.DatabaseServices{
+		Name:        database.TenantHomeName,
+		KV:          service.NewKVService(host, 0, s.limits.kv...),
+		MVCC:        service.NewMVCCKVService(host, 0),
+		Batch:       service.NewBatchService(host, 0, s.limits.batch...),
+		Transaction: service.NewTransactionService(host, 0),
+		Lease:       service.NewLeaseService(host, 0),
+		Index:       service.NewIndexService(host, 0, s.limits.index...),
+		TimeSeries:  service.NewTimeSeriesService(host, 0, s.limits.timeSeries...),
+		Watch:       &leasedHomeWatch{host},
+	})
+	return svcs.(*server.DatabaseServices), nil
+}
+
+// leasedHomeHost is the service.Host of a tenant's standalone home. The home
+// closes when the tenant seals, so every call opens it and releases it.
+type leasedHomeHost struct {
+	src      *homeServiceSource
+	tenantID string
+}
+
+// Compile-time interface checks.
+var (
+	_ service.Host          = (*leasedHomeHost)(nil)
+	_ service.WatchServicer = (*leasedHomeWatch)(nil)
+)
+
+// inLeasedHome runs fn over h's home, open for the call.
+func inLeasedHome[T any](ctx context.Context, h *leasedHomeHost, fn func(*LocalTenantHome) (T, error)) (T, error) {
+	home, release, err := h.src.open(ctx, h.tenantID)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	defer release()
+	return fn(home)
+}
+
+// ID implements service.Host.
+func (h *leasedHomeHost) ID() string { return database.TenantHomeName }
+
+// RaftAddress implements service.Host: a standalone home has none.
+func (h *leasedHomeHost) RaftAddress() string { return "" }
+
+// NodeIdentity implements service.Host: a standalone home has none.
+func (h *leasedHomeHost) NodeIdentity() string { return "" }
+
+// SyncPropose implements service.Host.
+func (h *leasedHomeHost) SyncPropose(ctx context.Context, shardID uint64, cmd []byte) (sm.Result, error) {
+	return inLeasedHome(ctx, h, func(home *LocalTenantHome) (sm.Result, error) { return home.host.SyncPropose(ctx, shardID, cmd) })
+}
+
+// SyncRead implements service.Host.
+func (h *leasedHomeHost) SyncRead(ctx context.Context, shardID uint64, query interface{}) (interface{}, error) {
+	return inLeasedHome(ctx, h, func(home *LocalTenantHome) (interface{}, error) { return home.host.SyncRead(ctx, shardID, query) })
+}
+
+// ProposeWithMode implements service.Host.
+func (h *leasedHomeHost) ProposeWithMode(ctx context.Context, shardID uint64, cmd []byte, mode writemode.Mode) (sm.Result, error) {
+	return inLeasedHome(ctx, h, func(home *LocalTenantHome) (sm.Result, error) {
+		return home.host.ProposeWithMode(ctx, shardID, cmd, mode)
+	})
+}
+
+// StaleRead implements service.Host.
+func (h *leasedHomeHost) StaleRead(ctx context.Context, shardID uint64, query interface{}) (interface{}, error) {
+	return inLeasedHome(ctx, h, func(home *LocalTenantHome) (interface{}, error) { return home.host.StaleRead(ctx, shardID, query) })
+}
+
+// ReadWithConsistency implements service.Host.
+func (h *leasedHomeHost) ReadWithConsistency(ctx context.Context, shardID uint64, query interface{}, opts consistency.ReadOptions) (interface{}, error) {
+	return inLeasedHome(ctx, h, func(home *LocalTenantHome) (interface{}, error) {
+		return home.host.ReadWithConsistency(ctx, shardID, query, opts)
+	})
+}
+
+// FollowerRead implements service.Host.
+func (h *leasedHomeHost) FollowerRead(ctx context.Context, shardID uint64, query interface{}) (interface{}, error) {
+	return inLeasedHome(ctx, h, func(home *LocalTenantHome) (interface{}, error) { return home.host.FollowerRead(ctx, shardID, query) })
+}
+
+// LeaderID implements service.Host.
+func (h *leasedHomeHost) LeaderID(shardID uint64) (id uint64, known bool, err error) {
+	id, err = inLeasedHome(context.Background(), h, func(home *LocalTenantHome) (uint64, error) {
+		var lerr error
+		id, known, lerr = home.host.LeaderID(shardID)
+		return id, lerr
+	})
+	return id, known, err
+}
+
+// ShardInfo reports the home's store as its own leader (service.ShardLeader).
+func (h *leasedHomeHost) ShardInfo(shardID uint64) (*quicraft.ShardInfo, error) {
+	return inLeasedHome(context.Background(), h, func(home *LocalTenantHome) (*quicraft.ShardInfo, error) { return home.host.ShardInfo(shardID) })
+}
+
+// Close implements service.Host. LocalTenantHomes closes the home.
+func (h *leasedHomeHost) Close() error { return nil }
+
+// leasedHomeWatch is the watch service of a tenant's standalone home. A
+// watch holds no lease: it ends when the home closes.
+type leasedHomeWatch struct {
+	host *leasedHomeHost
+}
+
+// Watch implements service.WatchServicer.
+func (w *leasedHomeWatch) Watch(ctx context.Context, key string, opts ...watch.WatchOption) (watch.Watcher, error) {
+	return inLeasedHome(ctx, w.host, func(home *LocalTenantHome) (watch.Watcher, error) {
+		return home.services.Watch.Watch(ctx, key, opts...)
+	})
+}
+
+// WatchPrefix implements service.WatchServicer.
+func (w *leasedHomeWatch) WatchPrefix(ctx context.Context, prefix string, opts ...watch.WatchOption) (watch.Watcher, error) {
+	return inLeasedHome(ctx, w.host, func(home *LocalTenantHome) (watch.Watcher, error) {
+		return home.services.Watch.WatchPrefix(ctx, prefix, opts...)
+	})
+}
+
+// WatchEntity implements service.WatchServicer.
+func (w *leasedHomeWatch) WatchEntity(ctx context.Context, req *service.WatchEntityRequest) (<-chan service.WatchEntityEvent, error) {
+	return inLeasedHome(ctx, w.host, func(home *LocalTenantHome) (<-chan service.WatchEntityEvent, error) {
+		return home.services.Watch.WatchEntity(ctx, req)
+	})
+}
+
+// WatchEntityType implements service.WatchServicer.
+func (w *leasedHomeWatch) WatchEntityType(ctx context.Context, req *service.WatchEntityTypeRequest) (<-chan service.WatchEntityEvent, error) {
+	return inLeasedHome(ctx, w.host, func(home *LocalTenantHome) (<-chan service.WatchEntityEvent, error) {
+		return home.services.Watch.WatchEntityType(ctx, req)
+	})
 }
 
 // OpenHomes returns the tenants whose homes are open now.

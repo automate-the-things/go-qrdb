@@ -185,6 +185,7 @@ func (r *retentionScheduler) logWriteRefusal(metric string, err error, store str
 //     shard (reported by that bundle's MVCC service, which is bound to the
 //     same shard);
 //   - each started volume tenant's Host, which is node-local;
+//   - each standalone tenant home open on the node;
 //   - each started raft group's time-series service, gated by leadership
 //     of the group.
 //
@@ -219,6 +220,9 @@ func (s *Server) retentionStores(ctx context.Context) []scheduledRetentionStore 
 			}
 		}
 	}
+	s.standaloneHomes(func(tenantID string, svcs *DatabaseServices) {
+		add("tenant home "+tenantID, svcs.TimeSeries, nil, false)
+	})
 	if s.opts.raftBackend != nil {
 		for _, shard := range s.opts.raftBackend.ListStarted() {
 			svcs, err := s.opts.raftBackend.Services(ctx, shard.TenantID, shard.Database)

@@ -20,6 +20,7 @@ import (
 	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -34,7 +35,8 @@ import (
 // included -- rather than through a second routing table that can disagree:
 //
 //   - StorePlacementShared: the replicated shared store, reachable from every
-//     node, swept by the system shard's leader.
+//     node, swept by the system shard's leader. An isolated tenant's job is
+//     in its home instead, and with a home group is swept by its leader.
 //   - StorePlacementNode: a store on one node only (a volume-isolated tenant's
 //     Host, a database with its own encrypting store), swept by the node that
 //     published it -- no other node can reach it.
@@ -78,7 +80,10 @@ func newReclaimStoreResolver(reg reclaimRegistry, shards reclaimShardLeader, ori
 // entry. A placement not listed here has no owner: an entry this build does
 // not understand is left alone rather than guessed at.
 var reclaimOwnership = map[service.StorePlacement]func(r *reclaimStoreResolver, e service.ReclaimIndexEntry, systemLeader bool) bool{
-	service.StorePlacementShared: func(_ *reclaimStoreResolver, _ service.ReclaimIndexEntry, systemLeader bool) bool {
+	service.StorePlacementShared: func(r *reclaimStoreResolver, e service.ReclaimIndexEntry, systemLeader bool) bool {
+		if homes, ok := r.reg.(homeGroupResolver); ok && r.shards != nil && homes.inHomeGroup(e.TenantID) {
+			return r.shards.LeadsDatabase(e.TenantID, database.TenantHomeName)
+		}
 		return systemLeader
 	},
 	service.StorePlacementNode: func(r *reclaimStoreResolver, e service.ReclaimIndexEntry, _ bool) bool {

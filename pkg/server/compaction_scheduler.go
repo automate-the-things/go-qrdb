@@ -242,6 +242,7 @@ func (c *compactionScheduler) logWriteRefusal(what string, err error, attrs []an
 //
 //   - each shared bundle's store, gated by leadership of its shard;
 //   - each started volume tenant's Host, which is node-local;
+//   - each standalone tenant home open on the node;
 //   - each started raft group, gated by leadership of the group.
 //
 // A store that keeps no MVCC history holds no compaction table and is left
@@ -279,6 +280,9 @@ func (s *Server) compactionStores(ctx context.Context) []scheduledStore {
 			}
 		}
 	}
+	s.standaloneHomes(func(tenantID string, svcs *DatabaseServices) {
+		add("tenant home "+tenantID, svcs.MVCC, false)
+	})
 	if s.opts.raftBackend != nil {
 		for _, shard := range s.opts.raftBackend.ListStarted() {
 			svcs, err := s.opts.raftBackend.Services(ctx, shard.TenantID, shard.Database)
