@@ -139,6 +139,7 @@ func serveEtcdSource(t *testing.T, opts ...grpc.DialOption) (func() (*clientv3.C
 		etcd.WithTLS(ca.TLS(t, "source-node")),
 		etcd.WithRequestAuthorizer(admitAll{}),
 		etcd.WithMVCC(scopedMVCC{MVCCKVServicer: mvcc, prefix: etcdScope}),
+		etcd.WithTransaction(service.NewTransactionService(host, 1)),
 		etcd.WithWatch(service.NewWatchService(hub)),
 	)
 	if err := srv.Start(); err != nil {
