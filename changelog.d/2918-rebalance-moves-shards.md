@@ -1,0 +1,4 @@
+Fixed:
+
+- **Rebalance moves shared shards instead of adding replicas (#2918).** A move adds the target as an observer, waits for it to catch up, promotes it, and only then removes the source, so the replica count stays as it was. A failed move names its phase and leaves the source a voter. The move runs on the shard's leader, and a shard with a single voter is refused. The new replica must be started on the target while the move runs, and a node removed from a shard cannot hold that shard again.
+- **Rebalance plans honour `target_balance` (#2918).** The plan stops once every node is within that percentage of the mean load; `0` still means as balanced as possible, and a value outside 0-100 is refused as an invalid argument. A plan no longer names the system shard or a target that already holds a replica of the shard.
