@@ -14,13 +14,33 @@
 
 package clusterkeys
 
-import "errors"
+import (
+	"errors"
+	"strconv"
+)
 
 // keyDeliveryChannel names the key-delivery channel in a *release.GapError:
 // the receiver checks the envelope's announced release against its own
 // with release.Check under this name, and the sender reports a refusal on a
 // release gap under it (SPEC rolling upgrades, clauses (2)-(3)).
 const keyDeliveryChannel = "key-delivery"
+
+// AttestedTenantBlobRefusedError refuses an owner-sealed blob for a tenant
+// whose placement policy requires attestation: such a blob is never shipped,
+// to any node (SPEC row serving-set-placement). The sender returns it before
+// it contacts the node.
+type AttestedTenantBlobRefusedError struct {
+	// Tenant is the tenant whose policy requires attestation.
+	Tenant string
+	// Node is the replica's node the blob was for.
+	Node string
+}
+
+// Error implements error.
+func (e *AttestedTenantBlobRefusedError) Error() string {
+	return "clusterkeys: owner-sealed blob of tenant " + strconv.Quote(e.Tenant) + " not delivered to node " +
+		strconv.Quote(e.Node) + ": the tenant's placement policy requires attestation"
+}
 
 // Sentinel errors for the cluster-peer key transport layer.
 // Callers match these with errors.Is.
