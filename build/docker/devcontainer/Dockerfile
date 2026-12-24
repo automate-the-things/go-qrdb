@@ -58,6 +58,7 @@ COPY sdk/go/go.mod sdk/go/go.sum sdk/go/
 COPY sdk/go/gorm/conformance/go.mod sdk/go/gorm/conformance/go.sum sdk/go/gorm/conformance/
 COPY test/clusterproof/go.mod test/clusterproof/go.sum test/clusterproof/
 COPY test/etcdconformance/go.mod test/etcdconformance/go.sum test/etcdconformance/
+COPY test/etcdconformance/storage/go.mod test/etcdconformance/storage/go.sum test/etcdconformance/storage/
 COPY test/performance/cmd/kvcompare/go.mod test/performance/cmd/kvcompare/go.sum test/performance/cmd/kvcompare/
 COPY test/performance/etcd-benchmark/go.mod test/performance/etcd-benchmark/go.sum test/performance/etcd-benchmark/
 COPY test/performance/qrdb/go.mod test/performance/qrdb/go.sum test/performance/qrdb/
@@ -76,7 +77,7 @@ RUN --mount=type=secret,id=goproxy --mount=type=secret,id=gomodauth \
     else \
       echo "==> go mod download: no module credentials mounted; github.com/jeremyhahn/* resolves from the public proxy only"; \
     fi; \
-    for m in . sdk/go sdk/go/gorm/conformance test/clusterproof test/etcdconformance \
+    for m in . sdk/go sdk/go/gorm/conformance test/clusterproof test/etcdconformance test/etcdconformance/storage \
         test/performance/cmd/kvcompare test/performance/etcd-benchmark \
         test/performance/qrdb test/performance/tikv test/vanguardprobe; do \
       echo "==> go mod download ($m)"; \
@@ -88,7 +89,7 @@ RUN --mount=type=secret,id=goproxy \
     GOPROXY=https://proxy.golang.org; \
     if [ -s /run/secrets/goproxy ]; then GOPROXY=$(cat /run/secrets/goproxy); fi; \
     export GOPROXY; \
-    for m in . sdk/go sdk/go/gorm/conformance test/clusterproof test/etcdconformance \
+    for m in . sdk/go sdk/go/gorm/conformance test/clusterproof test/etcdconformance test/etcdconformance/storage \
         test/performance/cmd/kvcompare test/performance/etcd-benchmark \
         test/performance/qrdb test/performance/tikv test/vanguardprobe; do \
       (cd "$m" && go mod verify); \

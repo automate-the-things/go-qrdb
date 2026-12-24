@@ -34,7 +34,7 @@ func (s *store) CorruptTransformer() func() { return s.transformer.swap(corrupt)
 
 var minorHelpers = slices.Concat(until137Helpers, []helper{
 	{"WatchWithUnsafeDelete", func(ctx context.Context, t *testing.T, s *store) {
-		allowUnsafeDeletion(t, s)
+		setUnsafeDeletion(t, s, true)
 		storagetesting.RunTestWatchWithUnsafeDelete(ctx, t, s.unsafeDeletion())
 	}},
 })

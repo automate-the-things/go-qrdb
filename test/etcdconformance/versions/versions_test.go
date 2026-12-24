@@ -17,10 +17,16 @@
 package versions
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/mod/modfile"
 )
 
 const commit = "0123456789abcdef0123456789abcdef01234567"
@@ -83,6 +89,120 @@ func TestFile_ThreeNewestMinorsNoneBelow136(t *testing.T) {
 	}
 	if _, err := Parse([]byte(`{"minors": [], "extra": 1}`)); err == nil || !strings.Contains(err.Error(), "extra") {
 		t.Errorf("Parse of an unknown field = %v, want it refused", err)
+	}
+}
+
+// storageModfiles checks that the storage module in dir has, for every minor
+// of f and for no other, a modfile requiring that minor's API server and etcd
+// client, and that its go.mod is the newest minor's.
+func storageModfiles(dir string, f File) error {
+	var want []string
+	for _, e := range f.Minors {
+		name := filepath.Join(dir, "k8s", e.Minor+".mod")
+		want = append(want, name, strings.TrimSuffix(name, "mod")+"sum")
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return fmt.Errorf("kubernetes %s has no modfile: %w", e.Minor, err)
+		}
+		mod, err := modfile.Parse(name, data, nil)
+		if err != nil {
+			return err
+		}
+		got := map[string]string{}
+		for _, r := range mod.Require {
+			got[r.Mod.Path] = r.Mod.Version
+		}
+		for path, version := range map[string]string{"k8s.io/apiserver": e.APIServer, "go.etcd.io/etcd/client/v3": e.EtcdClient} {
+			if got[path] != version {
+				return fmt.Errorf("%s requires %s %q, the versions file pins %s", name, path, got[path], version)
+			}
+		}
+	}
+	have, err := filepath.Glob(filepath.Join(dir, "k8s", "*"))
+	if err != nil {
+		return err
+	}
+	slices.Sort(want)
+	if !slices.Equal(have, want) {
+		return fmt.Errorf("the modfiles are %v, want %v", have, want)
+	}
+	newest := filepath.Join(dir, "k8s", f.Minors[len(f.Minors)-1].Minor)
+	for _, ext := range []string{".mod", ".sum"} {
+		a, err := os.ReadFile(newest + ext)
+		if err != nil {
+			return err
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "go"+ext))
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(a, b) {
+			return fmt.Errorf("go%s differs from the newest minor's %s", ext, newest+ext)
+		}
+	}
+	return nil
+}
+
+func TestFile_EveryMinorHasAStorageModfile(t *testing.T) {
+	const storage = "../storage"
+	f, err := Load("../versions.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storageModfiles(storage, f); err != nil {
+		t.Fatal(err)
+	}
+
+	newest := f.Minors[len(f.Minors)-1]
+	for name, tc := range map[string]struct {
+		edit func(t *testing.T, dir string)
+		want string
+	}{
+		"no modfile": {func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, "k8s", newest.Minor+".mod")); err != nil {
+				t.Fatal(err)
+			}
+		}, "has no modfile"},
+		"another API server": {func(t *testing.T, dir string) {
+			rewrite(t, filepath.Join(dir, "k8s", newest.Minor+".mod"), "k8s.io/apiserver "+newest.APIServer, "k8s.io/apiserver v0.0.1")
+		}, "requires k8s.io/apiserver"},
+		"another etcd client": {func(t *testing.T, dir string) {
+			rewrite(t, filepath.Join(dir, "k8s", newest.Minor+".mod"), "client/v3 "+newest.EtcdClient, "client/v3 v3.0.1")
+		}, "requires go.etcd.io/etcd/client/v3"},
+		"a dropped minor's modfile": {func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "k8s", "1.35.mod"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "the modfiles are"},
+		"go.mod behind the newest minor": {func(t *testing.T, dir string) {
+			rewrite(t, filepath.Join(dir, "go.mod"), newest.APIServer, "v0.0.1")
+		}, "go.mod differs"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.CopyFS(dir, os.DirFS(storage)); err != nil {
+				t.Fatal(err)
+			}
+			tc.edit(t, dir)
+			if err := storageModfiles(dir, f); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("storageModfiles = %v, want an error containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func rewrite(t *testing.T, path, from, to string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := bytes.ReplaceAll(data, []byte(from), []byte(to))
+	if bytes.Equal(edited, data) {
+		t.Fatalf("%s does not contain %q", path, from)
+	}
+	if err := os.WriteFile(path, edited, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

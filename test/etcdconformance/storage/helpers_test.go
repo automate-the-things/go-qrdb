@@ -54,17 +54,21 @@ func TestStorageHelpers(t *testing.T) {
 	}
 }
 
-// allowUnsafeDeletion turns on the feature gate the corrupt-object helpers are
-// written for. The store reads it when it opens, so it is opened again.
-func allowUnsafeDeletion(t *testing.T, s *store) {
+// setUnsafeDeletion sets the feature gate the corrupt-object helpers are
+// written for: its default differs between minors. The store reads it when it
+// opens, so it is opened again.
+func setUnsafeDeletion(t *testing.T, s *store, on bool) {
 	t.Helper()
-	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.AllowUnsafeMalformedObjectDeletion, true)
+	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.AllowUnsafeMalformedObjectDeletion, on)
 	s.Interface = s.open(t)
 }
 
 // helpers are the calls every minor compiles; minorHelpers, in the files
 // tagged by minor, are the ones whose signature differs.
 var helpers = []helper{
+	// First, because it watches from revision 1: the helpers after it compact.
+	{"WatchSemantics", func(ctx context.Context, t *testing.T, s *store) { storagetesting.RunWatchSemantics(ctx, t, s) }},
+
 	{"ClusterScopedWatch", func(ctx context.Context, t *testing.T, s *store) { storagetesting.RunTestClusterScopedWatch(ctx, t, s) }},
 	{"CompactRevision", func(ctx context.Context, t *testing.T, s *store) {
 		storagetesting.RunTestCompactRevision(ctx, t, s, s.increaseRV, s.compact)
@@ -197,7 +201,6 @@ var helpers = []helper{
 	{"WatchSemanticInitialEventsExtended", func(ctx context.Context, t *testing.T, s *store) {
 		storagetesting.RunWatchSemanticInitialEventsExtended(ctx, t, s)
 	}},
-	{"WatchSemantics", func(ctx context.Context, t *testing.T, s *store) { storagetesting.RunWatchSemantics(ctx, t, s) }},
 }
 
 // requestProgress asks for a progress notification on the store's watch stream

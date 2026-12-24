@@ -176,6 +176,12 @@ case "$rc:$out" in
 *"no declared tag set names etcdconformance"*) ok "no declared etcdconformance rung is refused" ;;
 *) bad "no declared etcdconformance rung is refused" "rc=$rc out=$out" ;;
 esac
+out=$(VET_MODULES_ROOT="$TMP/e" TAG_SETS="$EC_DECLARED" GORM_TAGS=gt "$UNDER_TEST" --tags-for "$TMP/e/test/etcdconformance/storage" 2>&1)
+case "$out" in
+"min,etcdconformance
+min,etcdconformance,etcdconformance_cluster") ok "its storage module maps to the same rungs" ;;
+*) bad "its storage module maps to the same rungs" "got: $out" ;;
+esac
 
 # THE ONE THAT MATTERS: an unrecognised module is refused, not guessed at. A
 # wrong tag set prints "matched no packages", which is indistinguishable from

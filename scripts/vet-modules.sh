@@ -110,10 +110,11 @@ tags_for() {
 		[ -n "$_cp" ] || die "vet-modules: no declared tag set names clusterproof" \
 		    "  $1 compiles only under that tag; SUPPORTED_TAG_SETS must declare a rung for it."
 		printf '%s\n' $_cp ;;
-	"$ROOT"/test/etcdconformance)
+	"$ROOT"/test/etcdconformance|"$ROOT"/test/etcdconformance/storage)
 		# The etcd conformance harness (#2209) follows the cluster proof
 		# module's rule: every file is behind the etcdconformance tag, so each
-		# declared rung naming that tag vets it, and no other does.
+		# declared rung naming that tag vets it, and no other does. Its
+		# storage module is swept as its go.mod, the newest Kubernetes minor.
 		_ec=
 		for _s in $TAG_SETS; do
 			case ",$_s," in *,etcdconformance,*) _ec="$_ec $_s" ;; esac

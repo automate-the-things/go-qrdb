@@ -70,19 +70,26 @@ func TestStorageHelpers_EveryUpstreamHelperIsRun(t *testing.T) {
 }
 
 // upstream is every exported Run function of the helper package the minor's
-// modfile pins.
+// modfile pins, but for its RunBenchmark functions: they measure, and assert
+// nothing about the server.
 func upstream(t *testing.T, minor string) map[string]bool {
 	t.Helper()
-	cmd := exec.Command("go", "list", "-modfile=k8s/"+minor+".mod", "-f", "{{.Dir}}", upstreamHelpers)
+	const module = "k8s.io/apiserver"
+	cmd := exec.Command("go", "mod", "download", "-modfile=k8s/"+minor+".mod", "-json", module)
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("locate %s: %v", upstreamHelpers, err)
+	var mod struct{ Dir string }
+	if err == nil {
+		err = json.Unmarshal(out, &mod)
+	}
+	if err != nil || mod.Dir == "" {
+		t.Fatalf("locate %s: %v\n%s", module, err, out)
 	}
 	names := map[string]bool{}
-	for _, f := range parse(t, strings.TrimSpace(string(out)), func(name string) bool { return !strings.HasSuffix(name, "_test.go") }) {
+	for _, f := range parse(t, filepath.Join(mod.Dir, strings.TrimPrefix(upstreamHelpers, module)), func(name string) bool { return !strings.HasSuffix(name, "_test.go") }) {
 		for _, d := range f.Decls {
-			if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && strings.HasPrefix(fn.Name.Name, "Run") {
+			fn, ok := d.(*ast.FuncDecl)
+			if ok && fn.Recv == nil && strings.HasPrefix(fn.Name.Name, "Run") && !strings.HasPrefix(fn.Name.Name, "RunBenchmark") {
 				names[fn.Name.Name] = true
 			}
 		}

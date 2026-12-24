@@ -10,12 +10,12 @@ module github.com/jeremyhahn/go-qrdb/test/etcdconformance/storage
 go 1.27.5
 
 require (
-	go.etcd.io/etcd/client/v3 v3.6.8
-	google.golang.org/grpc v1.79.3
-	k8s.io/apimachinery v0.36.8
-	k8s.io/apiserver v0.36.8
-	k8s.io/component-base v0.36.8
-	k8s.io/utils v0.0.0-20260210185600-b8788abfbbc2
+	go.etcd.io/etcd/client/v3 v3.6.8 // held at k8s.io/apiserver's requirement
+	google.golang.org/grpc v1.79.3 // held at k8s.io/apiserver's requirement
+	k8s.io/apimachinery v0.36.8 // held at the minor in ../versions.json
+	k8s.io/apiserver v0.36.8 // held at the minor in ../versions.json
+	k8s.io/component-base v0.36.8 // held at the minor in ../versions.json
+	k8s.io/utils v0.0.0-20260210185600-b8788abfbbc2 // held at k8s.io/apiserver's requirement
 )
 
 require (

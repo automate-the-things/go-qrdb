@@ -55,26 +55,27 @@ func (s *store) setFailing() func(bool) {
 
 var from137Helpers = []helper{
 	{"DeleteExpectedTransformOrDecodeError", func(ctx context.Context, t *testing.T, s *store) {
-		allowUnsafeDeletion(t, s)
+		setUnsafeDeletion(t, s, true)
 		storagetesting.RunTestDeleteExpectedTransformOrDecodeError(ctx, t, s, s.setFailing())
 	}},
 	{"DeleteWithConflictAndMissingExpectedTransformOrDecodeError", func(ctx context.Context, t *testing.T, s *store) {
-		allowUnsafeDeletion(t, s)
+		setUnsafeDeletion(t, s, true)
 		storagetesting.RunTestDeleteWithConflictAndMissingExpectedTransformOrDecodeError(ctx, t, s, s.setFailing())
 	}},
 	{"DeleteWithSuggestionAndMissingExpectedTransformOrDecodeError", func(ctx context.Context, t *testing.T, s *store) {
-		allowUnsafeDeletion(t, s)
+		setUnsafeDeletion(t, s, true)
 		storagetesting.RunTestDeleteWithSuggestionAndMissingExpectedTransformOrDecodeError(ctx, t, s)
 	}},
 	{"GetListWithErrorAggregation", func(ctx context.Context, t *testing.T, s *store) {
-		allowUnsafeDeletion(t, s)
-		storagetesting.RunTestGetListWithErrorAggregation(ctx, t, s, corruptErr())
+		setUnsafeDeletion(t, s, true)
+		storagetesting.RunTestGetListWithErrorAggregation(ctx, t, s.unsafeDeletion(), corruptErr())
 	}},
 	{"GetListWithoutErrorAggregation", func(ctx context.Context, t *testing.T, s *store) {
+		setUnsafeDeletion(t, s, false)
 		storagetesting.RunTestGetListWithoutErrorAggregation(ctx, t, s, corruptErr())
 	}},
 	{"WatchWithUnsafeDelete", func(ctx context.Context, t *testing.T, s *store) {
-		allowUnsafeDeletion(t, s)
+		setUnsafeDeletion(t, s, true)
 		storagetesting.RunTestWatchWithUnsafeDelete(ctx, t, s.unsafeDeletion(), corruptErr())
 	}},
 }
