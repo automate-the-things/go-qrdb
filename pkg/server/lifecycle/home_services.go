@@ -47,9 +47,10 @@ type homeServiceSource struct {
 	// limits are the node's per-store limits, which each home's engines
 	// enforce as the shared store's do.
 	limits homeLimits
-	// leased holds each tenant's HomeServices bundle: the caches built over
-	// it are keyed by its address.
-	leased sync.Map // tenant ID -> *server.DatabaseServices
+	// leased holds each tenant's HomeServices bundle by tenant ID, under
+	// leasedMu: the caches built over it are keyed by its address.
+	leasedMu sync.Mutex
+	leased   map[string]*server.DatabaseServices
 }
 
 // homeLimits are the options of the services a tenant's databases use in its
@@ -155,14 +156,16 @@ func (s *homeServiceSource) admit(ctx context.Context, tenantID string, lease fu
 // hold them for longer than the home stays open. Every call is refused while
 // the tenant is sealed. The pointer is the same for the life of the node.
 func (s *homeServiceSource) HomeServices(tenantID string) (*server.DatabaseServices, error) {
-	if svcs, ok := s.leased.Load(tenantID); ok {
-		return svcs.(*server.DatabaseServices), nil
+	s.leasedMu.Lock()
+	defer s.leasedMu.Unlock()
+	if svcs, ok := s.leased[tenantID]; ok {
+		return svcs, nil
 	}
 	if _, err := s.registry.GetTenant(tenantID); err != nil {
 		return nil, err
 	}
 	host := &leasedHomeHost{src: s, tenantID: tenantID}
-	svcs, _ := s.leased.LoadOrStore(tenantID, &server.DatabaseServices{
+	svcs := &server.DatabaseServices{
 		Name:        database.TenantHomeName,
 		KV:          service.NewKVService(host, 0, s.limits.kv...),
 		MVCC:        service.NewMVCCKVService(host, 0),
@@ -173,8 +176,12 @@ func (s *homeServiceSource) HomeServices(tenantID string) (*server.DatabaseServi
 		TimeSeries:  service.NewTimeSeriesService(host, 0, s.limits.timeSeries...),
 		Watch:       &leasedHomeWatch{host},
 		Vector:      homevector.NewService(host.openVectors),
-	})
-	return svcs.(*server.DatabaseServices), nil
+	}
+	if s.leased == nil {
+		s.leased = make(map[string]*server.DatabaseServices)
+	}
+	s.leased[tenantID] = svcs
+	return svcs, nil
 }
 
 // SweepServices returns the engines the node's schedulers sweep in tenantID's
