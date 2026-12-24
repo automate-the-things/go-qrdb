@@ -1045,6 +1045,10 @@ const (
 	DEKDisable Permission = "dek:disable"
 	// DEKDestroy destroys a named key's key, every version of it.
 	DEKDestroy Permission = "dek:destroy"
+	// DEKRewrapKey wraps a key version again under the currently configured
+	// wrapping key. It is key management: DEKRewrap, which re-encrypts a
+	// ciphertext, is crypto-use.
+	DEKRewrapKey Permission = "dek:rewrap-key"
 )
 
 // IndexList grants listing of secondary index names (a read, distinct from
@@ -1482,7 +1486,7 @@ var categories = []Category{
 		Group: "Security Services",
 		Permissions: []Permission{
 			DEKEncrypt, DEKDecrypt, DEKRewrap, DEKRotate, DEKRetire, DEKStatus,
-			DEKCreate, DEKList, DEKDisable, DEKDestroy,
+			DEKCreate, DEKList, DEKDisable, DEKDestroy, DEKRewrapKey,
 		},
 	},
 	{

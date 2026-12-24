@@ -36,9 +36,10 @@ import (
 //   GET  /v1/dek/keys[?tenant_id=]    -> ListKeys
 //   POST /v1/dek/keys/disable         -> DisableKey
 //   POST /v1/dek/keys/destroy         -> DestroyKey
+//   POST /v1/dek/rewrap-key           -> RewrapKey
 //
 // Every route acts on the caller's tenant; service.DEKServicer refuses any
-// other with 403. Status, rotate, encrypt and decrypt take an optional
+// other with 403. Status, rotate, encrypt, decrypt and rewrap-key take an optional
 // key_name naming one of the tenant's named keys; without it they act on the
 // tenant's default keyring. Byte fields travel base64-encoded in JSON.
 // ---------------------------------------------------------------------------
@@ -166,6 +167,20 @@ func (s *Server) handleDEKDestroyKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st, err := s.dekSvc.DestroyKey(r.Context(), req.TenantID, req.KeyName)
+	if err != nil {
+		writeDEKError(w, err)
+		return
+	}
+	writeJSON(w, dekwire.Status(st))
+}
+
+// handleDEKRewrapKey handles POST /v1/dek/rewrap-key.
+func (s *Server) handleDEKRewrapKey(w http.ResponseWriter, r *http.Request) {
+	var req transport.TenantDEKRewrapKeyRequest
+	if !decodeDEKBody(w, r, &req) {
+		return
+	}
+	st, err := s.dekSvc.RewrapKey(r.Context(), req.TenantID, req.KeyName, req.Version)
 	if err != nil {
 		writeDEKError(w, err)
 		return

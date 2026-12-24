@@ -344,6 +344,48 @@ func TestDEKService_DisableKeyAndDestroyKeyAreTenantScoped(t *testing.T) {
 	}
 }
 
+// TestDEKService_RewrapKeyIsTenantScoped replaces the wrapping of a key as
+// its own tenant, and refuses every other tenant's call, the system tenant's
+// included.
+func TestDEKService_RewrapKeyIsTenantScoped(t *testing.T) {
+	svc := newTestDEKService(t)
+	acme := asTenant("acme")
+	if _, err := svc.CreateKey(acme, "", "payments"); err != nil {
+		t.Fatal(err)
+	}
+	sealed := map[string]*dek.Sealed{}
+	for _, name := range []string{"", "payments"} {
+		var err error
+		if sealed[name], err = svc.Encrypt(acme, "", name, []byte("card"), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, caller := range []string{"globex", tenantid.System} {
+		for _, name := range []string{"", "payments"} {
+			var ct *dek.CrossTenantError
+			_, err := svc.RewrapKey(asTenant(caller), "acme", name, 1)
+			if !errors.As(err, &ct) || ct.CallerTenant != caller || ct.RequestedTenant != "acme" {
+				t.Errorf("RewrapKey(acme, %q) as %s: err = %v, want *dek.CrossTenantError", name, caller, err)
+			}
+		}
+	}
+	// Naming no tenant reaches the caller's own keyring, not acme's.
+	if _, err := svc.RewrapKey(asTenant("globex"), "", "payments", 1); !errors.Is(err, dek.ErrUnknownKey) {
+		t.Errorf("RewrapKey(payments) as globex: err = %v, want dek.ErrUnknownKey", err)
+	}
+
+	for _, name := range []string{"", "payments"} {
+		st, err := svc.RewrapKey(acme, "", name, 1)
+		if err != nil || st.TenantID != "acme" || st.KeyName != name || st.Current != 1 {
+			t.Fatalf("RewrapKey(%q) = %+v, %v; want acme's key at version 1", name, st, err)
+		}
+		if got, err := svc.Decrypt(acme, "", name, sealed[name].Ciphertext, nil); err != nil || !bytes.Equal(got.Plaintext, []byte("card")) {
+			t.Fatalf("Decrypt(%q) after RewrapKey = %+v, %v; want the sealed value", name, got, err)
+		}
+	}
+}
+
 // TestDEKService_KeyNameRoutesToTheNamedKeyAndEmptyToTheDefault drives
 // Status, Rotate, Encrypt and Decrypt with and without a key name over a real
 // keyring: the empty name acts on the tenant's default keyring and leaves
@@ -505,5 +547,26 @@ func TestDEKService_NamedKeysOnADeviceWithoutThemAreUnsupported(t *testing.T) {
 	// The default keyring keeps working on such a device.
 	if _, err := svc.Encrypt(ctx, "", "", []byte("v"), nil); err != nil {
 		t.Fatalf("default-keyring Encrypt on a provider without named keys: %v", err)
+	}
+}
+
+// TestDEKService_RewrapKeyOnADeviceWithoutItIsUnsupported: a device that
+// cannot replace a wrapping says so, for the default keyring too, after the
+// tenant check.
+func TestDEKService_RewrapKeyOnADeviceWithoutItIsUnsupported(t *testing.T) {
+	svc, err := NewDEKService(providerOnly{newTestDEKService(t).provider})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := asTenant("acme")
+	for _, name := range []string{"", "payments"} {
+		var unsupported *dek.UnsupportedError
+		if _, err := svc.RewrapKey(ctx, "", name, 1); !errors.As(err, &unsupported) || unsupported.Op != "RewrapKey" || !errors.Is(err, dek.ErrUnsupported) {
+			t.Errorf("RewrapKey(%q): err = %v, want *dek.UnsupportedError for RewrapKey", name, err)
+		}
+	}
+	var ct *dek.CrossTenantError
+	if _, err := svc.RewrapKey(ctx, "globex", "", 1); !errors.As(err, &ct) {
+		t.Fatalf("cross-tenant RewrapKey: err = %v, want *dek.CrossTenantError", err)
 	}
 }

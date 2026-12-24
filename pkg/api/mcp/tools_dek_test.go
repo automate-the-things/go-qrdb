@@ -364,6 +364,72 @@ func TestMCPDEKDisableKeyAndDestroyKey(t *testing.T) {
 	refused("disable of a destroyed key", handleDEKDisableKey(svc), name)
 }
 
+// TestMCPDEKRewrapKey replaces the wrapping of a key version through the
+// tool: the key's ciphertexts still decrypt, the refusals keep their codes
+// and the tool has its own Admin-only permission.
+func TestMCPDEKRewrapKey(t *testing.T) {
+	const tool = "qrdb_dek_rewrap_key"
+	svc := newTestDEKService(t)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	if err := dekCall(t, ctx, handleDEKCreateKey(svc), map[string]any{"key_name": "payments"}, &transport.TenantDEKKey{}); err != nil {
+		t.Fatal(err)
+	}
+	card := base64.StdEncoding.EncodeToString([]byte("card"))
+	for _, name := range []string{"", "payments"} {
+		var enc transport.TenantDEKEncryptResponse
+		if err := dekCall(t, ctx, handleDEKEncrypt(svc), map[string]any{"key_name": name, "plaintext": card}, &enc); err != nil {
+			t.Fatal(err)
+		}
+		var st transport.TenantDEKStatusResponse
+		if err := dekCall(t, ctx, handleDEKRewrapKey(svc), map[string]any{"key_name": name, "version": 1}, &st); err != nil ||
+			st.TenantID != "acme" || st.KeyName != name || st.CurrentVersion != 1 {
+			t.Fatalf("%s(%q) = %+v, %v; want acme's key at version 1", tool, name, st, err)
+		}
+		var dec transport.TenantDEKDecryptResponse
+		sealed := base64.StdEncoding.EncodeToString(enc.Ciphertext)
+		if err := dekCall(t, ctx, handleDEKDecrypt(svc), map[string]any{"key_name": name, "ciphertext": sealed}, &dec); err != nil || string(dec.Plaintext) != "card" {
+			t.Fatalf("decrypt under %q after the rewrap = %q, %v; want the sealed value", name, dec.Plaintext, err)
+		}
+	}
+
+	keyring, err := dek.NewKeyring(dekTestStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := service.NewDEKService(struct{ dek.Provider }{keyring})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for refusal, r := range map[string]struct {
+		svc  service.DEKServicer
+		args map[string]any
+		want wire.Code
+	}{
+		"unknown name":    {svc, map[string]any{"key_name": "nope", "version": 1}, wire.CodeNotFound},
+		"unknown version": {svc, map[string]any{"key_name": "payments", "version": 9}, wire.CodeNotFound},
+		"missing version": {svc, map[string]any{"key_name": "payments"}, wire.CodeInvalidArgument},
+		"cross tenant":    {svc, map[string]any{"tenant_id": "globex", "version": 1}, wire.CodePermissionDenied},
+		"unsupported":     {plain, map[string]any{"version": 1}, wire.CodeUnimplemented},
+	} {
+		err := dekCall(t, ctx, handleDEKRewrapKey(r.svc), r.args, &transport.TenantDEKStatusResponse{})
+		if code := ServiceErrorCode(err); code != r.want {
+			t.Errorf("%s: code %v (err %v), want %v", refusal, code, err, r.want)
+		}
+	}
+	found := false
+	for _, st := range dekTools(svc) {
+		if st.Tool.Name == tool {
+			found = true
+			if st.Perm != permission.DEKRewrapKey {
+				t.Errorf("%s permission = %q, want %q", tool, st.Perm, permission.DEKRewrapKey)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("%s is not registered", tool)
+	}
+}
+
 // TestMCPDEK_StatusRotateEncryptDecryptByKeyName drives the four existing
 // keyring tools with key_name set: each acts on that named key and leaves the
 // default keyring alone, the status result names the key, the refusals keep

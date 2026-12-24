@@ -77,6 +77,14 @@ type DEKServicer interface {
 	// and returns the status of the tombstone it leaves; the name stays
 	// taken. It is irreversible. An empty keyName is *dek.InvalidInputError.
 	DestroyKey(ctx context.Context, tenantID, keyName string) (*dek.Status, error)
+
+	// RewrapKey wraps the key of one version of the named key keyName, or of
+	// the default keyring when keyName is empty, again under the currently
+	// configured wrapping key and returns the key's status. The key does not
+	// change, so its ciphertexts still decrypt. A replacement that loses to a
+	// concurrent change is *dek.ConcurrentUpdateError; a provider that is no
+	// dek.KeyRewrapper answers *dek.UnsupportedError.
+	RewrapKey(ctx context.Context, tenantID, keyName string, version uint64) (*dek.Status, error)
 }
 
 // DEKService implements DEKServicer over a dek.Provider: the software
@@ -241,6 +249,19 @@ func (s *DEKService) DestroyKey(ctx context.Context, tenantID, keyName string) (
 		return nil, err
 	}
 	return np.DestroyKey(ctx, t, keyName)
+}
+
+// RewrapKey implements DEKServicer.
+func (s *DEKService) RewrapKey(ctx context.Context, tenantID, keyName string, version uint64) (*dek.Status, error) {
+	t, err := dekTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	kr, ok := s.provider.(dek.KeyRewrapper)
+	if !ok {
+		return nil, &dek.UnsupportedError{Op: "RewrapKey"}
+	}
+	return kr.RewrapKey(ctx, t, keyName, version)
 }
 
 // named returns the provider's named-key interface. A composer's device that

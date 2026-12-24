@@ -159,6 +159,19 @@ func (s *Server) handleDEKDestroyKey(ctx context.Context, payload []byte) ([]byt
 	return marshalDEK(dekwire.StatusProto(st))
 }
 
+// handleDEKRewrapKey serves "dek.RewrapKey".
+func (s *Server) handleDEKRewrapKey(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.TenantDEKRewrapKeyRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	st, err := s.dekSvc.RewrapKey(ctx, req.GetTenantId(), req.GetKeyName(), req.GetVersion())
+	if err != nil {
+		return nil, err
+	}
+	return marshalDEK(dekwire.StatusProto(st))
+}
+
 // marshalDEK encodes a keyring response frame.
 func marshalDEK(m proto.Message) ([]byte, error) {
 	resp, err := proto.Marshal(m)
