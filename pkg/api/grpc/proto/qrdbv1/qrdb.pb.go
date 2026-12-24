@@ -7645,7 +7645,7 @@ type CapabilitiesResponse struct {
 	// support whose configuration names at least one embedding provider.
 	Rag bool `protobuf:"varint,22,opt,name=rag,proto3" json:"rag,omitempty"`
 	// active_features lists the gated cluster features activated on every
-	// member (docs/rolling-upgrades/engineering.md, Q5): an SDK sends a
+	// member (docs/rolling-upgrades/engineering.md): an SDK sends a
 	// request field that needs a gated feature only when it is listed here.
 	ActiveFeatures []string `protobuf:"bytes,23,rep,name=active_features,json=activeFeatures,proto3" json:"active_features,omitempty"`
 	unknownFields  protoimpl.UnknownFields
@@ -24133,7 +24133,7 @@ type TenantQuotas struct {
 	// may grant a dedicated WAL. -1 = unlimited; 0 = default (no dedicated WAL).
 	MaxDedicatedWalGroups int64 `protobuf:"varint,16,opt,name=max_dedicated_wal_groups,json=maxDedicatedWalGroups,proto3" json:"max_dedicated_wal_groups,omitempty"`
 	// max_sqlite_databases caps the number of SQLite databases a tenant may
-	// hold in the sqlite-vfs page store (Q5 A; a soft bound, counted at
+	// hold in the sqlite-vfs page store (a soft bound, counted at
 	// admission). -1 = unlimited; 0 = default (unlimited).
 	MaxSqliteDatabases int64 `protobuf:"varint,17,opt,name=max_sqlite_databases,json=maxSqliteDatabases,proto3" json:"max_sqlite_databases,omitempty"`
 	unknownFields      protoimpl.UnknownFields
@@ -24310,7 +24310,7 @@ type TenantEntitlements struct {
 	// the tenant's default pool. Fail-closed: empty entitles no pool.
 	AllowedVolumePools []string `protobuf:"bytes,7,rep,name=allowed_volume_pools,json=allowedVolumePools,proto3" json:"allowed_volume_pools,omitempty"`
 	// allow_sqlite_vfs permits a tenant to create SQLite databases in the
-	// sqlite-vfs page store (the sqlite-vfs entitlement, Q5 A). Fail-closed:
+	// sqlite-vfs page store (the sqlite-vfs entitlement). Fail-closed:
 	// false refuses every new SQLite database.
 	AllowSqliteVfs bool `protobuf:"varint,8,opt,name=allow_sqlite_vfs,json=allowSqliteVfs,proto3" json:"allow_sqlite_vfs,omitempty"`
 	unknownFields  protoimpl.UnknownFields
@@ -26455,8 +26455,7 @@ type VolumePoolMoveTenantRequest struct {
 	ToPool string                 `protobuf:"bytes,2,opt,name=to_pool,json=toPool,proto3" json:"to_pool,omitempty"`
 	// allow_unencrypted_destination is the operator's explicit flag to
 	// move a tenant from an encrypted (Lockable) pool to an unencrypted one,
-	// dropping its at-rest encryption; the drop is audited fail-closed
-	// (decision Q9, ruling 1234).
+	// dropping its at-rest encryption; the drop is audited fail-closed.
 	AllowUnencryptedDestination bool `protobuf:"varint,3,opt,name=allow_unencrypted_destination,json=allowUnencryptedDestination,proto3" json:"allow_unencrypted_destination,omitempty"`
 	unknownFields               protoimpl.UnknownFields
 	sizeCache                   protoimpl.SizeCache

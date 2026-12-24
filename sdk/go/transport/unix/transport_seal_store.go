@@ -20,7 +20,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// The seal-store verbs are embedded-only (ruling 1234,
+// The seal-store verbs are embedded-only (see
 // transport.EmbeddedOnlyOperations): the unix socket counts as remote
 // (embedded-only means in-process only) and refuses each with
 // *transport.EmbeddedOnlyError and no I/O. Seal and unseal stay on this

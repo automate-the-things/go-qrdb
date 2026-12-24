@@ -1301,7 +1301,7 @@ type CredentialLifecycleClient interface {
 // ---------------------------------------------------------------------------
 
 // SealStoreClient manages the node's sealed named-secret store. It is embedded only; every
-// remote transport refuses each verb with *EmbeddedOnlyError (ruling 1234, EmbeddedOnlyOperations).
+// remote transport refuses each verb with *EmbeddedOnlyError (see EmbeddedOnlyOperations).
 // On the embedded transport each call requires seal:store_manage.
 type SealStoreClient interface {
 	// SealStorePut stores a secret in the seal store.

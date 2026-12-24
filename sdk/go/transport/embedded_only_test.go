@@ -24,7 +24,7 @@ import (
 
 // TestEmbeddedOnlyOperations_MatchSealStoreClient pins the named exclusion
 // to the SealStoreClient method set: a new seal-store verb cannot reach a
-// remote transport without being listed (ruling 1234).
+// remote transport without being listed.
 func TestEmbeddedOnlyOperations_MatchSealStoreClient(t *testing.T) {
 	iface := reflect.TypeOf((*SealStoreClient)(nil)).Elem()
 	methods := make([]string, 0, iface.NumMethod())

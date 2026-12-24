@@ -24,7 +24,7 @@ import (
 // This file is the embedded transport's half of the identity surface (users
 // and roles). Every CRUD operation on a user or role record is authorized
 // against the CALLER'S OWN (ambient) tenant, the same entry check every
-// network transport's route middleware makes (owner ruling: a RoleBinding
+// network transport's route middleware makes (a RoleBinding
 // names only its holder's own tenant, so nothing is left for a per-request
 // target lookup to find -- see pkg/user.NormalizeRoleBindings and
 // pkg/auth/middleware/role_assignment.go).

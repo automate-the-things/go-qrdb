@@ -90,8 +90,7 @@ func (t *Transport) CeremonyInitialize(ctx context.Context, req *transport.Cerem
 		// (WithReplicaForwarding), forward the identical request to the
 		// leader over QUIC, the same way a database-scoped embedded call
 		// forwards a per-database refusal, rather than returning the
-		// node's own refusal to the embedder (node parity, owner ruling
-		// 2026-10-06).
+		// node's own refusal to the embedder (node parity).
 		var notLeader *service.AdminCredentialNotLeaderError
 		if errors.As(err, &notLeader) {
 			if remote, ok := t.forwardAdminTo(ctx, notLeader, notLeader.LeaderAddress); ok {

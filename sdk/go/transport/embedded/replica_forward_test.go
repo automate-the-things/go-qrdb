@@ -295,7 +295,7 @@ func TestForwardingScope_ReScopingKeepsForwarding(t *testing.T) {
 }
 
 // TestTransport_CeremonyInitialize_ForwardsOnAdminCredentialNotLeaderError is
-// the node-parity regression guard (owner ruling 2026-10-06): the admin-
+// the node-parity regression guard: the admin-
 // credential step of CeremonyInitialize must run on the system shard's
 // leader (service.CeremonyServiceWithLeaderGate); when this embedding is
 // configured with a caller and forwarder (WithReplicaForwarding), it

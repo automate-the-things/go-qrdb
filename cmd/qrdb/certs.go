@@ -34,7 +34,7 @@ import (
 //
 // The "certs" command group itself was removed (renamed to "ca" per
 // docs/certificate-authority/cli.md, and the orphaned "certs"
-// aggregator deleted outright per the no-backward-compatibility ruling); this
+// aggregator deleted outright, with no compatibility alias); this
 // builder, and the enroll/csr/export/revoke/list builders below it, remain
 // the canonical implementation newCACmd wraps.
 func newCertsIssueCmd() *cobra.Command {

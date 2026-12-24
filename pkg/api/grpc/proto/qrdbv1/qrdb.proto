@@ -2856,7 +2856,7 @@ message CapabilitiesResponse {
     // support whose configuration names at least one embedding provider.
     bool rag = 22;
     // active_features lists the gated cluster features activated on every
-    // member (docs/rolling-upgrades/engineering.md, Q5): an SDK sends a
+    // member (docs/rolling-upgrades/engineering.md): an SDK sends a
     // request field that needs a gated feature only when it is listed here.
     repeated string active_features = 23;
 }
@@ -4332,7 +4332,7 @@ message ListDocumentsResponse {
 // DatabaseCreateRequest contains parameters for creating a new database.
 message DatabaseCreateRequest {
     reserved 2;
-    reserved "engine"; // removed in v0.45 (OD-13): every database serves every engine.
+    reserved "engine"; // removed in v0.45: every database serves every engine.
     string name = 1;
     string backend = 3;
     string data_dir = 4;
@@ -4368,7 +4368,7 @@ message DatabaseListResponse {
 // DatabaseInfoResponse holds runtime information about a database.
 message DatabaseInfoResponse {
     reserved 2;
-    reserved "engine"; // removed in v0.45 (OD-13): every database serves every engine.
+    reserved "engine"; // removed in v0.45: every database serves every engine.
     string name = 1;
     string backend = 3;
     string status = 4;
@@ -5236,7 +5236,7 @@ message TenantQuotas {
     // may grant a dedicated WAL. -1 = unlimited; 0 = default (no dedicated WAL).
     int64 max_dedicated_wal_groups = 16;
     // max_sqlite_databases caps the number of SQLite databases a tenant may
-    // hold in the sqlite-vfs page store (Q5 A; a soft bound, counted at
+    // hold in the sqlite-vfs page store (a soft bound, counted at
     // admission). -1 = unlimited; 0 = default (unlimited).
     int64 max_sqlite_databases = 17;
 }
@@ -5261,7 +5261,7 @@ message TenantEntitlements {
     // the tenant's default pool. Fail-closed: empty entitles no pool.
     repeated string allowed_volume_pools    = 7;
     // allow_sqlite_vfs permits a tenant to create SQLite databases in the
-    // sqlite-vfs page store (the sqlite-vfs entitlement, Q5 A). Fail-closed:
+    // sqlite-vfs page store (the sqlite-vfs entitlement). Fail-closed:
     // false refuses every new SQLite database.
     bool allow_sqlite_vfs                   = 8;
 }
@@ -5606,8 +5606,7 @@ message VolumePoolMoveTenantRequest {
     string to_pool = 2;
     // allow_unencrypted_destination is the operator's explicit flag to
     // move a tenant from an encrypted (Lockable) pool to an unencrypted one,
-    // dropping its at-rest encryption; the drop is audited fail-closed
-    // (decision Q9, ruling 1234).
+    // dropping its at-rest encryption; the drop is audited fail-closed.
     bool   allow_unencrypted_destination = 3;
 }
 

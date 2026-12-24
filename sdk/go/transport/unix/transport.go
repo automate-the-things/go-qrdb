@@ -245,7 +245,7 @@ func (t *Transport) ensureClient() error {
 //
 // Connect confirms the connection with a health check, and Health is a
 // no-login verb on every transport (pkg/api/publicverbs), so Connect
-// succeeds for a caller holding no credential (ruling 264(b)). Such a
+// succeeds for a caller holding no credential. Such a
 // caller is refused with Unauthenticated at its first call that needs an
 // identity, not here.
 func (t *Transport) Connect(ctx context.Context) error {

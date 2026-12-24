@@ -103,13 +103,13 @@ func TestIsCompletionCmd_RejectsNonRootAnchoredCompletion(t *testing.T) {
 	}
 }
 
-// TestRootCmd_NoSealStoreCommand guards ruling 1234: seal-store data is
-// embedded-only and the shipped CLI links no in-process node, so a
+// TestRootCmd_NoSealStoreCommand guards that seal-store data is
+// embedded-only: the shipped CLI links no in-process node, so a
 // `qrdb seal-store` group could never succeed in any build. It must not exist.
 func TestRootCmd_NoSealStoreCommand(t *testing.T) {
 	for _, c := range newRootCmd().Commands() {
 		if c.Name() == "seal-store" {
-			t.Fatalf("root command has a %q subcommand; seal-store data is embedded-only (ruling 1234) and no CLI build can serve it", c.Name())
+			t.Fatalf("root command has a %q subcommand; seal-store data is embedded-only and no CLI build can serve it", c.Name())
 		}
 	}
 }

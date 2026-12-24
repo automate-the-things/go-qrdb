@@ -601,7 +601,7 @@ var databaseRules = []rule{
 	// caller can restore.
 	as(&database.SharedStoreBarrierUnsupportedError{}, Unprocessable),
 	as(&database.BarrierOffDataPathError{}, Unprocessable),
-	// A backend the tenant's isolation cannot hold (OD-7: an objstore or
+	// A backend the tenant's isolation cannot hold (an objstore or
 	// file backend names its data outside a volume- or raft-isolated
 	// tenant's root): the request's choice against the tenant's
 	// configuration, refused on its content, not a fault.
@@ -904,8 +904,7 @@ var backupRules = []rule{
 	// *BackupShardNotFoundError) -- see docs/key-wrapping/api.md.
 	as(&service.BackupVerificationFailedError{}, InvalidArgument),
 	// The backup's stored metadata and its artifact disagree about
-	// encryption -- a downgrade attempt (go-qrdb security review,
-	// backup-encrypt-default #B2) -- or the authenticated manifest's own
+	// encryption -- a downgrade attempt -- or the authenticated manifest's own
 	// backup ID/destination/provider does not match the metadata it was
 	// read alongside.
 	as(&service.BackupMetadataMismatchError{}, InvalidArgument),
@@ -1113,7 +1112,7 @@ var volumeRules = []rule{
 	// abort or cancel: a state conflict.
 	as(&volume.MoveConflictError{}, FailedPrecondition),
 	// An encrypted to unencrypted move without the operator's audited
-	// allow_unencrypted_destination flag (Q9, ruling 1234), and a flagged
+	// allow_unencrypted_destination flag, and a flagged
 	// drop with no audit sink wired.
 	as(&volume.MoveToUnencryptedPoolError{}, FailedPrecondition),
 	as(&volume.MoveEncryptionDropUnauditedError{}, FailedPrecondition),
@@ -1125,7 +1124,7 @@ var volumeRules = []rule{
 	// A copy's destination manifest differs from the source's: a defect.
 	as(&volume.ManifestMismatchError{}, Internal),
 	// This node cannot open or resolve the pool: a missing mount, an absent
-	// device, or a Lockable volume that failed to unlock (decision D6).
+	// device, or a Lockable volume that failed to unlock.
 	as(&volume.PoolUnavailableError{}, Unavailable),
 	// The node barrier is sealed: a write the node would propose is refused.
 	as(&volume.NodeSealedError{}, Unavailable),

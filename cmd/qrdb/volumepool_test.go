@@ -368,15 +368,14 @@ func TestVolumePoolMoves(t *testing.T) {
 	if _, err := executeVolumePoolCmd(t, svc, "table", "move-tenant", "t1"); err == nil {
 		t.Fatal("move-tenant without --to: want an error")
 	}
-	var q9 *volume.MoveToUnencryptedPoolError
-	if _, err := executeVolumePoolCmd(t, svc, "table", "move-tenant", "t1", "--to", "plain"); !errors.As(err, &q9) {
+	var unencrypted *volume.MoveToUnencryptedPoolError
+	if _, err := executeVolumePoolCmd(t, svc, "table", "move-tenant", "t1", "--to", "plain"); !errors.As(err, &unencrypted) {
 		t.Fatalf("err = %v, want MoveToUnencryptedPoolError", err)
 	}
 	if got.AllowUnencryptedDestination {
 		t.Fatalf("move-tenant without --allow-unencrypted-destination sent the flag: %+v", got)
 	}
-	// Ruling 1234: the flag reaches the request and the dropped encryption
-	// prints.
+	// The flag reaches the request and the dropped encryption prints.
 	out, err = executeVolumePoolCmd(t, svc, "table", "move-tenant", "t1", "--to", "plain", "--allow-unencrypted-destination")
 	if err != nil {
 		t.Fatalf("move-tenant --allow-unencrypted-destination: %v", err)
