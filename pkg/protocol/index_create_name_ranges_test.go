@@ -15,6 +15,7 @@
 package protocol
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 )
@@ -72,5 +73,54 @@ func TestIndexCreateOpts_NameRangesRefusedByAnEarlierDecoder(t *testing.T) {
 	}
 	if _, _, _, err := DecodeIndexCreateOpts(cmd[1:]); err != nil {
 		t.Fatalf("this decoder refuses a NameRanges create: %v", err)
+	}
+}
+
+// The rebuild refusal round-trips in its own bit of the flags byte, which the
+// decoder released with NameRanges refuses, and setting it changes nothing
+// else in the command (go-qrdb#2825).
+func TestIndexCreateOpts_NameRangesRebuildRoundTrip(t *testing.T) {
+	const released = IndexCreateFlagRescope | IndexCreateFlagKeyOrder | IndexCreateFlagKeyOrderRecord |
+		IndexCreateFlagKeyOrderUnique | IndexCreateFlagNameRanges | IndexCreateFlagUniqueStrict
+	if IndexCreateFlagNameRangesRebuild&released != 0 {
+		t.Fatalf("IndexCreateFlagNameRangesRebuild %#x reuses a released bit (%#x)", IndexCreateFlagNameRangesRebuild, released)
+	}
+	for _, in := range []IndexCreateOptions{
+		{NameRanges: true},
+		{Owner: "o", MaxIndexes: 7, NameRanges: true},
+		{Owner: "o", Unique: true, Rescope: true, KeyOrder: true, Catalog: true, KeyOrderRecord: true, KeyOrderUnique: true, UniqueStrict: true, NameRanges: true},
+	} {
+		without, err := EncodeIndexCreateOpts("idx", "f", in)
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		if without[len(without)-1]&^released != 0 {
+			t.Fatalf("%+v: flags byte %#x carries a bit no release knows", in, without[len(without)-1])
+		}
+		if _, _, opts, err := DecodeIndexCreateOpts(without[1:]); err != nil || opts != in {
+			t.Fatalf("decode = (%+v, %v), want %+v", opts, err, in)
+		}
+		in.NameRangesRebuild = true
+		cmd, err := EncodeIndexCreateOpts("idx", "f", in)
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		without[len(without)-1] |= IndexCreateFlagNameRangesRebuild
+		if !bytes.Equal(cmd, without) {
+			t.Fatalf("%+v encodes as %x, want %x", in, cmd, without)
+		}
+		if _, _, opts, err := DecodeIndexCreateOpts(cmd[1:]); err != nil || opts != in {
+			t.Fatalf("decode = (%+v, %v), want %+v", opts, err, in)
+		}
+	}
+
+	// Alone, it still carries the cap and the flags byte.
+	in := IndexCreateOptions{NameRangesRebuild: true}
+	cmd, err := EncodeIndexCreateOpts("idx", "f", in)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if _, _, opts, err := DecodeIndexCreateOpts(cmd[1:]); err != nil || opts != in {
+		t.Fatalf("decode = (%+v, %v), want %+v", opts, err, in)
 	}
 }
