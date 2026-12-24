@@ -790,7 +790,7 @@ test-clusterproof:
 # Unit tests of the etcd conformance harness, a separate module under the etcdconformance tag.
 .PHONY: test-etcdconformance
 test-etcdconformance:
-	cd test/etcdconformance && $(GOTEST) -tags "$(MIN_TAGS),etcdconformance" ./...
+	cd test/etcdconformance && $(GOTEST) -tags "$(MIN_TAGS),etcdconformance,clusterproof" ./...
 
 # The conformance harness command, run in its module; arguments are paths from there.
 ETCD_CONFORMANCE_RUN = cd test/etcdconformance && $(GO) run -tags "$(MIN_TAGS),etcdconformance" ./cmd/etcdconformance
@@ -843,6 +843,19 @@ etcd-conformance-cluster:
 	set -a && . "$(abspath $(ETCD_CONFORMANCE_DIR))/etcd.env" && set +a && \
 		cd test/etcdconformance && $(GOTEST) -tags "$(MIN_TAGS),etcdconformance,etcdconformance_cluster" \
 		-run '^TestCluster_' ./cluster/
+
+# The `linearizability` suite: the cluster proof's workload and checker through the etcd listener for
+# PROOF_DURATION while the leader is killed; the evidence bundle is ETCD_CONFORMANCE_BUNDLE, which must not exist.
+ETCD_CONFORMANCE_BUNDLE ?= build/etcd-conformance/evidence
+.PHONY: etcd-conformance-linearizability
+etcd-conformance-linearizability:
+	set -a && . "$(abspath $(ETCD_CONFORMANCE_DIR))/etcd.env" && set +a && \
+		cd test/etcdconformance && PROOF_NODES="$(CLUSTERPROOF_CI_NODES)" PROOF_NEMESIS=kill-leader PROOF_SEAL=none \
+		PROOF_TARGETS="$(abspath $(ETCD_CONFORMANCE_DIR))/targets.json" \
+		PROOF_WORKLOAD="$(abspath $(ETCD_CONFORMANCE_DIR))/workload.json" \
+		PROOF_BUNDLE="$(abspath $(ETCD_CONFORMANCE_BUNDLE))" PROOF_DURATION="$(or $(PROOF_DURATION),5m)" \
+		$(GOTEST) -tags "$(MIN_TAGS),etcdconformance,etcdconformance_cluster,clusterproof" \
+		-run '^TestLinearizability_' ./linearizability/
 
 # Unit tests of the synthetic N+1 release behind the test-only qrdb_upgrade_probe tag (docs/rolling-upgrades/engineering.md).
 UPGRADE_PROBE_PKGS := ./pkg/service ./pkg/store ./pkg/cluster/featuregate ./pkg/api/quic/wire
@@ -2402,7 +2415,7 @@ vet:
 	$(GOVET) $(TAG_FLAG) ./...
 
 # Supported build-tag combinations
-SUPPORTED_TAG_SETS := $(MIN_TAGS) $(MIN_TAGS),integration $(MIN_TAGS),clusterproof $(MIN_TAGS),clusterproof,clusterproof_container $(MIN_TAGS),etcdconformance $(MIN_TAGS),etcdconformance,etcdconformance_cluster $(LINT_TAGS) $(LINT_TAGS),integration $(LINT_TAGS),qrdb_fts $(NOMYSQL_TAGS) $(NOMYSQL_TAGS),integration $(NOPGSQL_TAGS) $(NOPGSQL_TAGS),integration $(NOSQLFAMILY_TAGS) $(NOSQLFAMILY_TAGS),integration $(NOETCD_TAGS) $(NOETCD_TAGS),integration
+SUPPORTED_TAG_SETS := $(MIN_TAGS) $(MIN_TAGS),integration $(MIN_TAGS),clusterproof $(MIN_TAGS),clusterproof,clusterproof_container $(MIN_TAGS),etcdconformance,clusterproof $(MIN_TAGS),etcdconformance,etcdconformance_cluster,clusterproof $(LINT_TAGS) $(LINT_TAGS),integration $(LINT_TAGS),qrdb_fts $(NOMYSQL_TAGS) $(NOMYSQL_TAGS),integration $(NOPGSQL_TAGS) $(NOPGSQL_TAGS),integration $(NOSQLFAMILY_TAGS) $(NOSQLFAMILY_TAGS),integration $(NOETCD_TAGS) $(NOETCD_TAGS),integration
 
 # TEST_TAGS_SETS is the subset of SUPPORTED_TAG_SETS that `make test-tags` runs.
 # CI runs it in the legs TEST_TAGS_LEGS, one job each (ci.yml's test-tags

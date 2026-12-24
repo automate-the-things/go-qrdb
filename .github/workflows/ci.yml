@@ -741,7 +741,7 @@ env:
   CONFORMANCE_PATTERN: '^(scripts/etcd-conformance\.sh|test/etcdconformance/|test/clusterproof/)'
   # #2209: the suites etcd-conformance runs for each pinned Kubernetes minor,
   # comma-separated; etcd-conformance-result expects a report of each.
-  CONFORMANCE_SUITES: versions,cluster
+  CONFORMANCE_SUITES: versions,cluster,linearizability
   # v1.84.0 (Tenant Agent order, ruling 1894): under the merge queue
   # (CI_MERGE_QUEUE `true`) a pull request runs the `code` jobs only when a
   # changed file matches this extended regex; the merge_group run, a push to
@@ -4945,7 +4945,7 @@ jobs:
 
   test-etcdconformance:
     name: Unit [make test-etcdconformance]
-    # DS-8233: minimal tags (codec_json,raft,etcdconformance): no go-mysql-server, so no ICU; -race needs only gcc.
+    # DS-8233: minimal tags (codec_json,raft,etcdconformance,clusterproof): no go-mysql-server, so no ICU; -race needs only gcc.
     # On the self-hosted bigdisk pool (no Docker daemon) for a push to main
     # and a same-repository PR; hosted otherwise. Hosted steps keep the
     # toolchain image; the pool runs the same target natively.
@@ -6633,6 +6633,25 @@ jobs:
           mkdir -p build/etcd-conformance
           make etcd-conformance-cluster ETCD_CONFORMANCE_DIR="$ETCD_CONFORMANCE_DIR" | tee build/etcd-conformance/suite.out
 
+      # Five minutes of load through the etcd listeners while the leader is
+      # killed and restarted.
+      - name: make etcd-conformance-linearizability
+        id: linearizability
+        if: matrix.suite == 'linearizability'
+        run: |
+          set -o pipefail
+          mkdir -p build/etcd-conformance
+          make etcd-conformance-linearizability ETCD_CONFORMANCE_DIR="$ETCD_CONFORMANCE_DIR" | tee build/etcd-conformance/suite.out
+
+      # The evidence of a failed run too: it is what the failure is read from.
+      - name: Upload the evidence bundle
+        if: ${{ always() && matrix.suite == 'linearizability' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: etcd-conformance-evidence-${{ matrix.minor }}
+          path: build/etcd-conformance/evidence
+          if-no-files-found: ${{ steps.linearizability.outcome == 'success' && 'error' || 'warn' }}
+
       # A leg that writes no report is `missing` in the result, and fails it.
       - name: Write the leg's report
         if: ${{ !cancelled() }}
@@ -6641,16 +6660,18 @@ jobs:
           SUITE: ${{ matrix.suite }}
           VERSIONS: ${{ steps.versions.outcome }}
           CLUSTER: ${{ steps.cluster.outcome }}
+          LINEARIZABILITY: ${{ steps.linearizability.outcome }}
         run: |
           verdict=failed; passed=0; failed=1
-          # The `versions` suite passes on the versions check alone; the
-          # `cluster` suite on that check and its tests, counted from go test.
+          # The `versions` suite passes on the versions check alone; every
+          # other on that check and its tests, counted from go test.
           if [ "$SUITE" = versions ] && [ "$VERSIONS" = success ]; then
             verdict=passed; passed=1; failed=0
-          elif [ "$SUITE" = cluster ] && [ -f build/etcd-conformance/suite.out ]; then
+          elif [ "$SUITE" != versions ] && [ -f build/etcd-conformance/suite.out ]; then
+            case $SUITE in cluster) ran=$CLUSTER ;; linearizability) ran=$LINEARIZABILITY ;; *) ran=unknown ;; esac
             passed=$(grep -c -- '^--- PASS' build/etcd-conformance/suite.out || true)
             failed=$(grep -c -- '^--- FAIL' build/etcd-conformance/suite.out || true)
-            if [ "$VERSIONS" = success ] && [ "$CLUSTER" = success ] && [ "$passed" -gt 0 ] && [ "$failed" -eq 0 ]; then
+            if [ "$VERSIONS" = success ] && [ "$ran" = success ] && [ "$passed" -gt 0 ] && [ "$failed" -eq 0 ]; then
               verdict=passed
             elif [ "$failed" -eq 0 ]; then
               failed=1
