@@ -1420,13 +1420,19 @@ func (r *restServiceRegistry) LockService(tenantID, db string) (service.LockServ
 	if err != nil {
 		return nil, err
 	}
-	if svcs.home != nil {
-		return homeLocks{home: svcs.home}, nil
+	var data service.LockServicer
+	if svcs.Transaction != nil && svcs.Lease != nil && svcs.Watch != nil && svcs.MVCC != nil {
+		if data, err = service.NewLockService(svcs.Transaction, svcs.Lease, svcs.Watch, svcs.MVCC, nil); err != nil {
+			return nil, err
+		}
 	}
-	if svcs.Transaction == nil || svcs.Lease == nil || svcs.Watch == nil || svcs.MVCC == nil {
+	if svcs.home != nil {
+		return homeLocks{home: svcs.home, data: data}, nil
+	}
+	if data == nil {
 		return nil, notImplemented("lock", "")
 	}
-	return service.NewLockService(svcs.Transaction, svcs.Lease, svcs.Watch, svcs.MVCC, nil)
+	return data, nil
 }
 
 // CollectionService returns the CollectionServicer for the given (tenant, db)

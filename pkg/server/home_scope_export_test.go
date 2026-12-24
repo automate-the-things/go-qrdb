@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -40,6 +41,7 @@ type HomeScope struct {
 func NewHomeScope(svcs *DatabaseServices, barriers *seal.BarrierRegistry, hosts *TenantHostRegistry, raft *RaftBackendFactory) *HomeScope {
 	dbs := NewDatabaseServiceRegistry("default")
 	dbs.Register("default", svcs)
+	dbs.Register(lockTestDB, svcs)
 	return &HomeScope{reg: newRESTRegistry(dbs, barriers, "system",
 		WithTenantServicer(&isolationTenantServicer{isolation: tenant.IsolationBarrier}),
 		withTenantHostRegistry(hosts), withRaftBackendFactory(raft))}
@@ -68,6 +70,43 @@ func (h *HomeScope) Incarnation(t *testing.T, tenantID, db, incarnation string) 
 		t.Fatal("homeOf = nil, want the tenant's home")
 	}
 	return homeLocks{home: home}, homeSequences{home: home}
+}
+
+// CommitAndRestoreSQLite commits a SQLite file of tenantID twice under its
+// writer lock and restores the first commit, as `qrdb sqlite` does: each
+// compares the writer lock's record in the transaction that writes the pages.
+func (h *HomeScope) CommitAndRestoreSQLite(t *testing.T, tenantID string) {
+	t.Helper()
+	w := newWiringStore(t, h.reg, tenantID, "writer-1")
+	first := w.commitPages(t, 0x11, 0x22)
+	w.commitPages(t, 0x33, 0x44)
+	w.assertPages(t, 0x33, 0x44)
+
+	key, err := sqlitevfs.WriterLockKey(wiringDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locks := lockSvcFor(t, h.reg, tenantID)
+	held, err := locks.Lock(t.Context(), key, "writer-2", lockTTL, false)
+	if err != nil {
+		t.Fatalf("Lock(%s): %v", key, err)
+	}
+	listed, err := locks.List(t.Context(), "sqlite/")
+	if err != nil || len(listed) != 1 || listed[0].Key != key {
+		t.Fatalf("List under a held writer lock = %v, %v, want %s", listed, err, key)
+	}
+	res, err := restoreScope(t, h.reg, tenantID, "sqlite/", first, false)
+	if err != nil || res.Conflicted == 0 || res.Applied != 0 {
+		t.Fatalf("restore under a held writer lock = %+v, %v, want a conflict", res, err)
+	}
+	if err := locks.Unlock(t.Context(), key, held.FencingToken); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+	res, err = restoreScope(t, h.reg, tenantID, "sqlite/", first, false)
+	if err != nil || res.Conflicted != 0 || res.Applied == 0 {
+		t.Fatalf("restore = %+v, %v, want it applied", res, err)
+	}
+	newWiringStore(t, h.reg, tenantID, "writer-3").assertPages(t, 0x11, 0x22)
 }
 
 // HasData reports what the isolation-change probe answers for tenantID.
