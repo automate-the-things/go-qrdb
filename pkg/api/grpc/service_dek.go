@@ -137,3 +137,29 @@ func (s *qrdbServiceServer) TenantDEKListKeys(ctx context.Context, req *pb.Tenan
 	}
 	return dekwire.ListKeysProto(keys), nil
 }
+
+// TenantDEKDisableKey disables a named key: encrypt, decrypt and rotate
+// under its name are refused from then on.
+func (s *qrdbServiceServer) TenantDEKDisableKey(ctx context.Context, req *pb.TenantDEKKeyRequest) (*pb.TenantDEKStatusResponse, error) {
+	if s.dekSvc == nil {
+		return nil, dekUnconfigured()
+	}
+	st, err := s.dekSvc.DisableKey(ctx, req.GetTenantId(), req.GetKeyName())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return dekwire.StatusProto(st), nil
+}
+
+// TenantDEKDestroyKey destroys the key of every version of a named key,
+// keeping its name taken.
+func (s *qrdbServiceServer) TenantDEKDestroyKey(ctx context.Context, req *pb.TenantDEKKeyRequest) (*pb.TenantDEKStatusResponse, error) {
+	if s.dekSvc == nil {
+		return nil, dekUnconfigured()
+	}
+	st, err := s.dekSvc.DestroyKey(ctx, req.GetTenantId(), req.GetKeyName())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return dekwire.StatusProto(st), nil
+}
