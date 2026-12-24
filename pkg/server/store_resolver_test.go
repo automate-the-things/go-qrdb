@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
+	"github.com/jeremyhahn/go-qrdb/internal/homevector"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -625,7 +626,8 @@ func TestStoreResolver_HomeLookups(t *testing.T) {
 func TestStoreResolver_StandaloneHome(t *testing.T) {
 	ctx := context.Background()
 	kv := newMockKVService()
-	homes := &fakeLocalHomes{svcs: &DatabaseServices{KV: kv}}
+	vectors := homevector.NewService(nil)
+	homes := &fakeLocalHomes{svcs: &DatabaseServices{KV: kv}, each: &DatabaseServices{Vector: vectors}}
 	reg := newVolumePooledRegistry(t)
 	homecoord.SetHomeServices(reg, homes)
 	r := &storeResolver{homes: reg, homesOnly: true, tenantSvc: &isolatedTenantServicer{isolation: tenant.IsolationBarrier}, systemTenant: tenantid.System}
@@ -636,6 +638,9 @@ func TestStoreResolver_StandaloneHome(t *testing.T) {
 	target, release, ok, err := r.HomeReclaimTarget(ctx, homeTenant)
 	if err != nil || !ok || target.KV != service.ReclaimKV(kv) {
 		t.Fatalf("HomeReclaimTarget = (%+v, %v, %v), want the home's engines", target, ok, err)
+	}
+	if target.Vector != service.ReclaimVector(vectors) {
+		t.Error("the reclaim does not use the vector service the databases write through")
 	}
 	if homes.held != 1 {
 		t.Errorf("the reclaim holds the home %d times, want 1", homes.held)
