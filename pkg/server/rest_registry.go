@@ -124,6 +124,11 @@ type restServiceRegistry struct {
 	// withSQLiteAdmission). nil when the tenant service checks no
 	// entitlements, provides no quotas or records no usage.
 	sqliteAdm *sqliteAdmission
+
+	// collectionMeter holds the collection services this registry builds to
+	// their tenant's collection limit. nil when the tenant service records
+	// no usage.
+	collectionMeter *collectionMeter
 }
 
 // withClusterSealRegistry makes the registry enforce cluster seals; see
@@ -186,6 +191,12 @@ func newRESTRegistry(
 		opt(r)
 	}
 	r.sqliteAdm = newSQLiteAdmission(r.tenantSvc)
+	r.collectionMeter = newCollectionMeter(r.tenantSvc, r.countTenantCollections)
+	r.collections.meter = r.collectionMeter
+	r.dedicatedStore.meter = r.collectionMeter
+	if r.raftBackend != nil {
+		r.raftBackend.collectionMeter.bind(r.collectionMeter)
+	}
 	return r
 }
 
