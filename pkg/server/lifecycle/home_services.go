@@ -86,7 +86,7 @@ func (s *homeServiceSource) open(ctx context.Context, tenantID string) (*LocalTe
 	if err != nil {
 		return nil, nil, err
 	}
-	home, closeLease, err := s.homes.openHome(tb, true)
+	home, closeLease, err := s.homes.openHome(ctx, tb, true)
 	if err != nil {
 		admitted()
 		return nil, nil, err
