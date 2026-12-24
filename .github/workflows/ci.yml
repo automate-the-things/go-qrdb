@@ -4742,8 +4742,6 @@ jobs:
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
 
-      # #1593: the LAN CI registry first, the artifact when the pull fails.
-
       - name: Download leg a
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
@@ -7671,7 +7669,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, integration-standalone-arm64, fips, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #2155: integration-standalone-arm64; #2694: lint-sweeps
+    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, integration-standalone-arm64, fips, reproducible-a, reproducible-b, reproducible-compare, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #2155: integration-standalone-arm64; #2694: lint-sweeps
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
