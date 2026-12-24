@@ -117,7 +117,6 @@ func TestStart_MethodRuleRefusedOnListenerThatIgnoresIt(t *testing.T) {
 	}{
 		{"rest", protocolFlags{rest: true, grpc: true}, authmw.TransportREST},
 		{"grpc", protocolFlags{grpc: true}, authmw.TransportGRPC},
-		{"quic", protocolFlags{quic: true}, authmw.TransportQUIC},
 		{"unix", protocolFlags{unix: true}, authmw.TransportUnix},
 		{"mcp", protocolFlags{mcp: true}, authmw.TransportMCP},
 	} {
@@ -129,6 +128,32 @@ func TestStart_MethodRuleRefusedOnListenerThatIgnoresIt(t *testing.T) {
 			}
 			requireNoListener(t, srv)
 		})
+	}
+}
+
+// publicHealthModule is healthModule with every method declared public, its
+// stream included: they carry no permission option, and QUIC registers no module method that is
+// neither permission-mapped nor public.
+type publicHealthModule struct{ healthModule }
+
+func (publicHealthModule) PublicGRPCMethods() []string {
+	return []string{
+		healthpb.Health_Check_FullMethodName,
+		healthpb.Health_List_FullMethodName,
+		healthpb.Health_Watch_FullMethodName,
+	}
+}
+
+// TestStart_MethodRuleAcceptedOnQUIC: QUIC admits every call through
+// AuthMiddleware.Admit, so a node whose only listener is QUIC starts with a
+// valid method rule.
+func TestStart_MethodRuleAcceptedOnQUIC(t *testing.T) {
+	srv, _, err := startMethodRuleNode(t, testConfigFull(t, protocolFlags{quic: true}, ""), healthpb.Health_Check_FullMethodName, publicHealthModule{})
+	if err != nil {
+		t.Fatalf("Start with a rule on %s and only QUIC enabled: %v", healthpb.Health_Check_FullMethodName, err)
+	}
+	if srv.QUICAddr() == "" {
+		t.Fatal("the QUIC listener did not open")
 	}
 }
 
