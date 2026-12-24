@@ -20,6 +20,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,8 +34,11 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/descriptorpb"
+	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
@@ -880,6 +884,462 @@ func TestInProcess_SOGatedMethod(t *testing.T) {
 			t.Errorf("the refused call reached the module")
 		}
 	}
+}
+
+// hookAuthorizer admits every caller and runs during first, inside Admit.
+type hookAuthorizer struct {
+	auth.NoopAuthorizer
+	during func()
+}
+
+func (a *hookAuthorizer) Authorize(ctx context.Context, id *auth.Identity, resource, action string) error {
+	a.during()
+	return a.NoopAuthorizer.Authorize(ctx, id, resource, action)
+}
+
+// switchProbe is a node a test seals.
+type switchProbe struct{ sealed atomic.Bool }
+
+func (p *switchProbe) IsSealed() bool { return p.sealed.Load() }
+
+// awaitingProbe is a node that awaits its admin credential.
+type awaitingProbe struct{}
+
+func (awaitingProbe) AwaitingAdminCredential() bool { return true }
+
+// callUnaryAndStream calls Get and List and returns the error of each.
+func callUnaryAndStream(ctx context.Context, conn grpc.ClientConnInterface) map[string]error {
+	_, listErr := listWidgets(ctx, conn, "w")
+	return map[string]error{
+		moduletest.GetMethod:  conn.Invoke(ctx, moduletest.GetMethod, moduletest.NewRequest("w"), moduletest.NewResponse()),
+		moduletest.ListMethod: listErr,
+	}
+}
+
+// TestInProcess_ClosedDuringAdmission: a call admitted while the connection
+// closes is refused, and leaves no seal subscription.
+func TestInProcess_ClosedDuringAdmission(t *testing.T) {
+	for _, method := range []string{moduletest.GetMethod, moduletest.ListMethod} {
+		t.Run(method, func(t *testing.T) {
+			var conn *embedded.ModuleConn
+			mw := authmw.New(&hookAuthorizer{during: func() { _ = conn.Close() }}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)))
+			streams := clusterseal.NewStreams()
+			mod := moduletest.New()
+			conn = newModuleConn(t, newInprocTransport(t, embedded.WithAuthMiddleware(mw), embedded.WithSealStreams(streams)), false, mod)
+			ctx := as(t.Context(), inprocReader)
+			var err error
+			if method == moduletest.GetMethod {
+				err = conn.Invoke(ctx, method, moduletest.NewRequest("w"), moduletest.NewResponse())
+			} else {
+				_, err = conn.NewStream(ctx, &grpc.StreamDesc{ServerStreams: true}, method)
+			}
+			var closed *transport.ClosedError
+			if !errors.As(err, &closed) || status.Code(err) != codes.Unavailable {
+				t.Errorf("error = %v, want Unavailable over *transport.ClosedError", err)
+			}
+			if n := mod.Calls(method); n != 0 {
+				t.Errorf("the refused call reached the module %d times", n)
+			}
+			if n := streams.Len(); n != 0 {
+				t.Errorf("%d seal subscriptions left", n)
+			}
+		})
+	}
+}
+
+// TestInProcess_SealedDuringAdmission: a seal that lands after a stream was
+// admitted refuses the stream before its handler starts.
+func TestInProcess_SealedDuringAdmission(t *testing.T) {
+	probe := &switchProbe{}
+	mw := authmw.New(&hookAuthorizer{during: func() { probe.sealed.Store(true) }}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)))
+	streams := clusterseal.NewStreams()
+	mod := moduletest.New()
+	conn := newModuleConn(t, newInprocTransport(t, embedded.WithAuthMiddleware(mw), embedded.WithSealStreams(streams), embedded.WithSealProbe(probe)), false, mod)
+	_, err := conn.NewStream(as(t.Context(), inprocReader), &grpc.StreamDesc{ServerStreams: true}, moduletest.ListMethod)
+	wantSealedStatus(t, err)
+	if n := mod.Calls(moduletest.ListMethod); n != 0 {
+		t.Errorf("the refused stream reached the module %d times", n)
+	}
+	if n := streams.Len(); n != 0 {
+		t.Errorf("%d seal subscriptions left", n)
+	}
+}
+
+// TestInProcess_GateRefusals: what the embedded transport's own gates refuse
+// does not reach the module.
+func TestInProcess_GateRefusals(t *testing.T) {
+	errNoCaller := errors.New("no caller here")
+	t.Run("context binder", func(t *testing.T) {
+		mod := moduletest.New()
+		tr := newInprocTransport(t, embedded.WithAuthMiddleware(inprocMiddleware(t)),
+			embedded.WithContextBinder(func(ctx context.Context) (context.Context, error) { return ctx, errNoCaller }))
+		for method, err := range callUnaryAndStream(as(t.Context(), inprocReader), newModuleConn(t, tr, false, mod)) {
+			if !errors.Is(err, errNoCaller) || status.Code(err) != codes.Unauthenticated || mod.Calls(method) != 0 {
+				t.Errorf("%s: %v after %d calls, want Unauthenticated over the binder's error", method, err, mod.Calls(method))
+			}
+		}
+	})
+	t.Run("awaiting admin credential", func(t *testing.T) {
+		mod := moduletest.New()
+		tr := newInprocTransport(t, embedded.WithAuthMiddleware(inprocMiddleware(t)), embedded.WithAwaitingAdminCredentialProbe(awaitingProbe{}))
+		for method, err := range callUnaryAndStream(as(t.Context(), inprocReader), newModuleConn(t, tr, false, mod)) {
+			var awaiting *authmw.AwaitingAdminCredentialError
+			if !errors.As(err, &awaiting) || status.Code(err) != codes.Unavailable || mod.Calls(method) != 0 {
+				t.Errorf("%s: %v after %d calls, want Unavailable over *AwaitingAdminCredentialError", method, err, mod.Calls(method))
+			}
+		}
+	})
+	t.Run("tenant service ceremony", func(t *testing.T) {
+		mod := moduletest.New()
+		conn := readerConn(t, publicPing{mod})
+		ctx := tenant.WithTenantID(auth.WithIdentity(t.Context(), auth.NewTenantServiceCeremony("svc", inprocTenant, nil)), inprocTenant)
+		ctx = auth.WithCeremonyCheck(ctx, func(context.Context) error { return nil })
+		for _, method := range []string{moduletest.PingMethod, moduletest.GetMethod} {
+			err := conn.Invoke(ctx, method, moduletest.NewRequest("w"), moduletest.NewResponse())
+			if !errors.Is(err, auth.ErrCeremonyOperationRefused) || mod.Calls(method) != 0 {
+				t.Errorf("%s: %v after %d calls, want ErrCeremonyOperationRefused", method, err, mod.Calls(method))
+			}
+		}
+	})
+}
+
+// registerBareService puts a service whose one method has no permission option
+// into the proto registry.
+var registerBareService = sync.OnceValue(func() error {
+	file, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{
+		Name:       proto.String("inproctest/v1/bare.proto"),
+		Package:    proto.String("inproctest.v1"),
+		Syntax:     proto.String("proto3"),
+		Dependency: []string{"google/protobuf/wrappers.proto"},
+		Service: []*descriptorpb.ServiceDescriptorProto{{
+			Name: proto.String("Bare"),
+			Method: []*descriptorpb.MethodDescriptorProto{{
+				Name:       proto.String("Get"),
+				InputType:  proto.String(".google.protobuf.StringValue"),
+				OutputType: proto.String(".google.protobuf.StringValue"),
+			}},
+		}},
+	}, protoregistry.GlobalFiles)
+	if err != nil {
+		return err
+	}
+	return protoregistry.GlobalFiles.RegisterFile(file)
+})
+
+// TestInProcess_NoPermissionOption: a method that declares no permission is
+// denied to every caller, whether or not its file is registered.
+func TestInProcess_NoPermissionOption(t *testing.T) {
+	if err := registerBareService(); err != nil {
+		t.Fatalf("register the service: %v", err)
+	}
+	for _, service := range []string{"inproctest.v1.Bare", "inproctest.v1.Unregistered"} {
+		calls := 0
+		mod := probeGet(func(_ context.Context, in *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			calls++
+			return in, nil
+		})
+		mod.service = service
+		mw := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)))
+		conn := newModuleConn(t, newInprocTransport(t, embedded.WithAuthMiddleware(mw)), false, mod)
+		err := conn.Invoke(as(t.Context(), inprocReader), "/"+service+"/Get", wrapperspb.String(""), &wrapperspb.StringValue{})
+		var none *authmw.NoPermissionError
+		if !errors.As(err, &none) || status.Code(err) != codes.PermissionDenied || calls != 0 {
+			t.Errorf("%s: %v after %d calls, want PermissionDenied over *NoPermissionError", service, err, calls)
+		}
+	}
+}
+
+// otherStringValue is an empty google.protobuf.StringValue of another Go type,
+// its value field of the given kind.
+func otherStringValue(t *testing.T, kind descriptorpb.FieldDescriptorProto_Type) *dynamicpb.Message {
+	t.Helper()
+	fdp := protodesc.ToFileDescriptorProto(wrapperspb.File_google_protobuf_wrappers_proto)
+	for _, m := range fdp.GetMessageType() {
+		if m.GetName() == "StringValue" {
+			m.Field[0].Type = kind.Enum()
+		}
+	}
+	file, err := protodesc.NewFile(fdp, nil)
+	if err != nil {
+		t.Fatalf("NewFile: %v", err)
+	}
+	return dynamicpb.NewMessage(file.Messages().ByName("StringValue"))
+}
+
+// TestInProcess_MessageTypes: one message in two Go types is carried through
+// its wire form; what cannot be carried is an Internal error.
+func TestInProcess_MessageTypes(t *testing.T) {
+	const (
+		asString = descriptorpb.FieldDescriptorProto_TYPE_STRING
+		asBytes  = descriptorpb.FieldDescriptorProto_TYPE_BYTES
+	)
+	answer := func(value string) *probeModule {
+		return probeGet(func(context.Context, *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			return wrapperspb.String(value), nil
+		})
+	}
+	ctx := as(t.Context(), inprocReader)
+
+	reply := otherStringValue(t, asString)
+	if err := readerConn(t, answer("ok")).Invoke(ctx, moduletest.GetMethod, wrapperspb.String(""), reply); err != nil {
+		t.Fatalf("a dynamic reply: %v", err)
+	}
+	if got := reply.Get(reply.Descriptor().Fields().Get(0)).String(); got != "ok" {
+		t.Errorf("dynamic reply = %q, want ok", got)
+	}
+
+	badRequest := otherStringValue(t, asBytes)
+	badRequest.Set(badRequest.Descriptor().Fields().Get(0), protoreflect.ValueOfBytes([]byte{0xff}))
+	for name, tc := range map[string]struct {
+		mod        *probeModule
+		args, resp any
+		want       string
+	}{
+		"request is no message":          {answer("ok"), "text", &wrapperspb.StringValue{}, "not a proto message"},
+		"reply is no message":            {answer("ok"), wrapperspb.String(""), nil, "not a proto message"},
+		"reply is another message":       {answer("ok"), wrapperspb.String(""), &wrapperspb.BoolValue{}, "want google.protobuf.BoolValue"},
+		"answer cannot be marshalled":    {answer("\xff"), wrapperspb.String(""), otherStringValue(t, asString), ": marshal google.protobuf.StringValue"},
+		"request cannot be unmarshalled": {answer("ok"), badRequest, &wrapperspb.StringValue{}, "unmarshal google.protobuf.StringValue"},
+	} {
+		err := readerConn(t, tc.mod).Invoke(ctx, moduletest.GetMethod, tc.args, tc.resp)
+		if status.Code(err) != codes.Internal || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want Internal naming %q", name, err, tc.want)
+		}
+	}
+}
+
+// TestInProcess_HeaderSentOnce: a header cannot change once it was sent.
+func TestInProcess_HeaderSentOnce(t *testing.T) {
+	conn := readerConn(t, probeGet(func(ctx context.Context, in *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+		if err := grpc.SendHeader(ctx, metadata.Pairs("h", "1")); err != nil {
+			return nil, err
+		}
+		for name, send := range map[string]func(context.Context, metadata.MD) error{"SetHeader": grpc.SetHeader, "SendHeader": grpc.SendHeader} {
+			if err := send(ctx, metadata.Pairs("h", "2")); status.Code(err) != codes.Internal {
+				t.Errorf("%s after the header was sent = %v, want Internal", name, err)
+			}
+		}
+		return in, nil
+	}))
+	var header metadata.MD
+	if err := conn.Invoke(as(t.Context(), inprocReader), moduletest.GetMethod, wrapperspb.String(""), &wrapperspb.StringValue{}, grpc.Header(&header)); err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got := header.Get("h"); len(got) != 1 || got[0] != "1" {
+		t.Errorf("header = %v, want the one sent", header)
+	}
+}
+
+// TestInProcess_HandlerErrorWithoutStatus: a handler's plain error gets the
+// code gRPC gives it.
+func TestInProcess_HandlerErrorWithoutStatus(t *testing.T) {
+	for want, handlerErr := range map[codes.Code]error{
+		codes.Unknown:          errors.New("plain"),
+		codes.DeadlineExceeded: context.DeadlineExceeded,
+	} {
+		ctx := as(t.Context(), inprocReader)
+		unary := readerConn(t, probeGet(func(context.Context, *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			return nil, handlerErr
+		}))
+		wantCode(t, unary.Invoke(ctx, moduletest.GetMethod, wrapperspb.String(""), &wrapperspb.StringValue{}), want)
+		_, err := listWidgets(ctx, readerConn(t, probeList(grpc.StreamDesc{ServerStreams: true, Handler: func(any, grpc.ServerStream) error { return handlerErr }})), "w")
+		wantCode(t, err, want)
+	}
+}
+
+// openProbe opens List on a module whose List is desc.
+func openProbe(t *testing.T, ctx context.Context, desc grpc.StreamDesc) grpc.ClientStream {
+	t.Helper()
+	stream, err := readerConn(t, probeList(desc)).NewStream(ctx, &desc, moduletest.ListMethod)
+	if err != nil {
+		t.Fatalf("NewStream: %v", err)
+	}
+	return stream
+}
+
+// TestInProcess_OneAnswer: a method that answers with one message must send
+// exactly one, and it counts only once the handler ended well.
+func TestInProcess_OneAnswer(t *testing.T) {
+	sends := func(n int, end error) grpc.StreamHandler {
+		return func(_ any, s grpc.ServerStream) error {
+			for range n {
+				if err := s.SendMsg(wrapperspb.String("answer")); err != nil {
+					return err
+				}
+			}
+			return end
+		}
+	}
+	for name, tc := range map[string]struct {
+		handler grpc.StreamHandler
+		into    proto.Message
+		want    codes.Code
+		message string
+	}{
+		"none":               {sends(0, nil), &wrapperspb.StringValue{}, codes.Internal, "no response"},
+		"two":                {sends(2, nil), &wrapperspb.StringValue{}, codes.Internal, "more than one response"},
+		"error":              {sends(0, status.Error(codes.Aborted, "lost")), &wrapperspb.StringValue{}, codes.Aborted, "lost"},
+		"answer, then error": {sends(1, status.Error(codes.Aborted, "lost")), &wrapperspb.StringValue{}, codes.Aborted, "lost"},
+		"another type":       {sends(1, nil), &wrapperspb.BoolValue{}, codes.Internal, "want google.protobuf.BoolValue"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stream := openProbe(t, as(t.Context(), inprocReader), grpc.StreamDesc{ClientStreams: true, Handler: tc.handler})
+			err := stream.RecvMsg(tc.into)
+			wantCode(t, err, tc.want)
+			if !strings.Contains(err.Error(), tc.message) {
+				t.Errorf("error = %v, want it to name %q", err, tc.message)
+			}
+		})
+	}
+}
+
+// TestInProcess_StreamBadMessage: a message a stream cannot carry is an
+// Internal error; on the caller's side it also ends the stream's handler.
+func TestInProcess_StreamBadMessage(t *testing.T) {
+	for name, use := range map[string]func(grpc.ClientStream) error{
+		"caller sends no message":           func(s grpc.ClientStream) error { return s.SendMsg("text") },
+		"caller reads into another message": func(s grpc.ClientStream) error { return s.RecvMsg(&wrapperspb.BoolValue{}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ended := make(chan struct{})
+			conn := readerConn(t, blockingList(ended))
+			stream, err := conn.NewStream(as(t.Context(), inprocReader), &grpc.StreamDesc{ServerStreams: true}, moduletest.ListMethod)
+			if err != nil {
+				t.Fatalf("NewStream: %v", err)
+			}
+			wantCode(t, use(stream), codes.Internal)
+			await(t, ended, "the handler to end")
+		})
+	}
+	t.Run("handler sends no message", func(t *testing.T) {
+		stream := openProbe(t, as(t.Context(), inprocReader), grpc.StreamDesc{ServerStreams: true, Handler: func(_ any, s grpc.ServerStream) error {
+			return s.SendMsg("text")
+		}})
+		wantCode(t, stream.RecvMsg(&wrapperspb.StringValue{}), codes.Internal)
+	})
+}
+
+// TestInProcess_StreamUsedAfterItsEnd: neither side of an ended stream blocks,
+// and each is told that it ended.
+func TestInProcess_StreamUsedAfterItsEnd(t *testing.T) {
+	msg := wrapperspb.String("late")
+	t.Run("handler returned", func(t *testing.T) {
+		var kept grpc.ServerStream
+		stream := openProbe(t, as(t.Context(), inprocReader), grpc.StreamDesc{ServerStreams: true, Handler: func(_ any, s grpc.ServerStream) error {
+			kept = s
+			return nil
+		}})
+		if err := stream.RecvMsg(&wrapperspb.StringValue{}); !errors.Is(err, io.EOF) {
+			t.Fatalf("RecvMsg = %v, want io.EOF", err)
+		}
+		if err := stream.SendMsg(msg); err != nil {
+			t.Errorf("caller's SendMsg on a method of one request = %v, want nil", err)
+		}
+		wantCode(t, kept.SendMsg(msg), codes.Canceled)
+		wantCode(t, kept.RecvMsg(&wrapperspb.StringValue{}), codes.Canceled)
+		await(t, kept.Context().Done(), "the handler's context to end")
+	})
+	t.Run("caller of a client stream", func(t *testing.T) {
+		stream := openProbe(t, as(t.Context(), inprocReader), grpc.StreamDesc{ClientStreams: true, Handler: func(any, grpc.ServerStream) error {
+			return status.Error(codes.Aborted, "lost")
+		}})
+		wantCode(t, stream.RecvMsg(&wrapperspb.StringValue{}), codes.Aborted)
+		if err := stream.SendMsg(msg); !errors.Is(err, io.EOF) {
+			t.Errorf("SendMsg = %v, want io.EOF", err)
+		}
+	})
+	t.Run("sender waiting for its reader", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(as(t.Context(), inprocReader))
+		defer cancel()
+		handlerErr := make(chan error, 1)
+		stream := openProbe(t, ctx, grpc.StreamDesc{ClientStreams: true, ServerStreams: true, Handler: func(_ any, s grpc.ServerStream) error {
+			for {
+				if err := s.SendMsg(msg); err != nil {
+					handlerErr <- err
+					return err
+				}
+			}
+		}})
+		if _, err := stream.Header(); err != nil {
+			t.Fatalf("Header: %v", err)
+		}
+		if md := stream.Trailer(); md != nil {
+			t.Errorf("trailer of a running stream = %v, want none", md)
+		}
+		time.AfterFunc(20*time.Millisecond, cancel)
+		var err error
+		for err == nil {
+			err = stream.SendMsg(msg)
+		}
+		if !errors.Is(err, io.EOF) {
+			t.Errorf("caller's SendMsg = %v, want io.EOF", err)
+		}
+		wantCode(t, <-handlerErr, codes.Canceled)
+	})
+}
+
+// TestInProcess_SealCauses: a stream a seal ends has the status of the reason.
+func TestInProcess_SealCauses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cause  error
+		sealed bool
+	}{
+		"cluster seal":              {&clusterseal.SealedError{}, true},
+		"tenant or database seal":   {&service.BarrierSealedError{TenantID: inprocTenant}, true},
+		"seal state unconfirmed":    {&clusterseal.SealStateUnconfirmedError{}, false},
+		"awaiting admin credential": {&authmw.AwaitingAdminCredentialError{}, false},
+		"unclassified":              {errors.New("cannot serve"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			streams := clusterseal.NewStreams()
+			conn := newModuleConn(t, newInprocTransport(t, embedded.WithAuthMiddleware(inprocMiddleware(t)), embedded.WithSealStreams(streams)), false, blockingList(make(chan struct{})))
+			stream := openList(t, as(t.Context(), inprocReader), conn)
+			streams.EndAll(tc.cause)
+			err := stream.RecvMsg(&wrapperspb.StringValue{})
+			if !errors.Is(err, tc.cause) {
+				t.Errorf("%v does not unwrap to its cause", err)
+			}
+			if tc.sealed {
+				wantSealedStatus(t, err)
+				return
+			}
+			wantCode(t, err, codes.Unavailable)
+			if got := status.Convert(err).Message(); got != tc.cause.Error() {
+				t.Errorf("message = %q, want %q", got, tc.cause.Error())
+			}
+		})
+	}
+}
+
+// TestInProcess_CloseDoesNotWaitForever: a handler that ignores its context
+// does not keep Close from returning.
+func TestInProcess_CloseDoesNotWaitForever(t *testing.T) {
+	t.Parallel()
+	started, release := make(chan struct{}), make(chan struct{})
+	conn := readerConn(t, probeGet(func(_ context.Context, in *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+		close(started)
+		<-release
+		return in, nil
+	}))
+	ctx := as(t.Context(), inprocReader)
+	result := make(chan error, 1)
+	go func() {
+		result <- conn.Invoke(ctx, moduletest.GetMethod, wrapperspb.String(""), &wrapperspb.StringValue{})
+	}()
+	await(t, started, "the handler to start")
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		_ = conn.Close()
+	}()
+	await(t, closed, "Close to give up on the handler")
+	select {
+	case err := <-result:
+		t.Errorf("the call ended (%v) before its handler was released", err)
+	default:
+	}
+	close(release)
+	<-result
 }
 
 // TestNewModuleConn_BadDeclarations: a declaration a listener refuses at start
