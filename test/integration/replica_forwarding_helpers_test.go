@@ -69,7 +69,21 @@ type fwdNode struct {
 	mcp      int
 	unix     string
 	stopped  bool
+
+	// proxies carry the node's API traffic when the cluster was started
+	// behind them.
+	proxies []*fwdLossyProxy
 }
+
+// loseAnswers makes every proxy of the node stop passing what the node sends
+// once applied reports true; keepAnswers passes everything again.
+func (n *fwdNode) loseAnswers(applied func() bool) {
+	for _, p := range n.proxies {
+		p.set(applied)
+	}
+}
+
+func (n *fwdNode) keepAnswers() { n.loseAnswers(nil) }
 
 // fwdCluster is a running cluster with one raft tenant.
 type fwdCluster struct {
@@ -120,7 +134,7 @@ func (c *fwdCluster) writerContext() context.Context {
 // callers.
 func startFwdCluster(t *testing.T, n int) *fwdCluster {
 	t.Helper()
-	return startFwdClusterWith(t, n, nil)
+	return startFwdClusterWith(t, n, nil, false)
 }
 
 // fwdEmbedded makes a node of the cluster an embedded node (sdk/go/node) in
@@ -130,9 +144,13 @@ type fwdEmbedded func(ca *testCA) []qrdbnode.NodeOption
 
 // startFwdClusterWith is startFwdCluster with the nodes embedded names built
 // in this process: the same configuration a qrdbd node runs with, its seal of
-// strategy none. It creates the tenant only once every node, embedded ones
+// strategy none. With behindProxies, each qrdbd node's API listeners bind
+// fwdProxiedHost and a fwdLossyProxy holds each address the node advertises, so
+// a test can lose the answers a node sends.
+//
+// It creates the tenant only once every node, embedded ones
 // included, reports guarded-writes and per-node-barrier-keys active.
-func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded) *fwdCluster {
+func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded, behindProxies bool) *fwdCluster {
 	t.Helper()
 	bin := buildBinary(t)
 	ca := generateTestCA(t)
@@ -191,8 +209,17 @@ func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded) *fwd
 			})
 			continue
 		}
+		host := qrdbconfig.DefaultServerHost
+		if behindProxies {
+			host = fwdProxiedHost
+			node.proxies = []*fwdLossyProxy{
+				startFwdTCPProxy(t, node.admin), startFwdTCPProxy(t, node.grpc), startFwdTCPProxy(t, node.mcp),
+				startFwdUDPProxy(t, node.quic),
+			}
+		}
 		node.cmd = spawnNode(t, bin, []string{
 			"start",
+			"--host", host,
 			"--config", writeIsolationRaftConfig(t, t.TempDir(), peerAdminURLs),
 			"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]),
 			"--raft-address", node.raftAddr,
@@ -330,7 +357,7 @@ func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded) *fwd
 	c.admin = qrdbdharness.HTTPSClient(ca.Pool, &adminTLSCert, 15*time.Second)
 	c.admin = seatTenantProvisioner(t, ca, adminPorts[c.creator], fwdTenantID, c.admin, false)
 	writerRole := c.createRole(t, base, "kv-writer", "databases:create", "databases:create_raft", "databases:read",
-		"databases:list", "databases:delete", "kv:put", "kv:get", "kv:delete", "watch:watch")
+		"databases:list", "databases:delete", "kv:put", "kv:get", "kv:delete", "watch:watch", "lease:grant", "lease:ttl")
 	listerRole := c.createRole(t, base, "db-lister", "databases:list")
 	// The certs below authenticate as CN=admin/CN=lister, OU=fwd-t1, signed
 	// by this suite's own harness CA (not the tenant's Key B login CA the
