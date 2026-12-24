@@ -141,6 +141,17 @@ func (h *HomeScope) ReclaimStore(ctx context.Context, tenantID, db string) (serv
 	return store.KV, ok, err
 }
 
+// RevokeLeases revokes the leases of (tenantID, db)'s locks in the home as a
+// drop does, under a guard on the marker holding value.
+func (h *HomeScope) RevokeLeases(t *testing.T, tenantID, db, value string) error {
+	t.Helper()
+	guard, err := service.DropFenceGuard(tenantID, db, value)
+	if err != nil {
+		t.Fatalf("DropFenceGuard: %v", err)
+	}
+	return h.resolver().RevokeHomeLeases(service.WithWriteGuard(t.Context(), guard), tenantID, db)
+}
+
 // Reclaimer returns the DROP DATABASE reclaim service over the shared store.
 func (h *HomeScope) Reclaimer(svcs *DatabaseServices) *service.KeyspaceReclaimService {
 	s := service.NewKeyspaceReclaimService(service.ReclaimTarget{KV: svcs.KV, Index: svcs.Index})
@@ -149,7 +160,7 @@ func (h *HomeScope) Reclaimer(svcs *DatabaseServices) *service.KeyspaceReclaimSe
 }
 
 // FaultyHomeReclaimer is Reclaimer over a home whose store can be made to
-// refuse deletes, or not to resolve at all.
+// refuse deletes or lease revocations, or not to resolve at all.
 func (h *HomeScope) FaultyHomeReclaimer(svcs *DatabaseServices, fault *HomeFault) *service.KeyspaceReclaimService {
 	s := service.NewKeyspaceReclaimService(service.ReclaimTarget{KV: svcs.KV, Index: svcs.Index})
 	s.SetStoreResolver(faultyHomeResolver{storeResolver: h.resolver(), fault: fault})
@@ -159,7 +170,7 @@ func (h *HomeScope) FaultyHomeReclaimer(svcs *DatabaseServices, fault *HomeFault
 // HomeFault is what fails in a home while a database is dropped; a nil error
 // fails nothing.
 type HomeFault struct {
-	Delete, LocksInHome error
+	Delete, LocksInHome, Revoke error
 }
 
 type faultyHomeResolver struct {
@@ -180,6 +191,13 @@ func (r faultyHomeResolver) LocksInHome(ctx context.Context, tenantID, db string
 		return false, r.fault.LocksInHome
 	}
 	return r.storeResolver.LocksInHome(ctx, tenantID, db)
+}
+
+func (r faultyHomeResolver) RevokeHomeLeases(ctx context.Context, tenantID, db string) error {
+	if r.fault.Revoke != nil {
+		return r.fault.Revoke
+	}
+	return r.storeResolver.RevokeHomeLeases(ctx, tenantID, db)
 }
 
 type faultyHomeKV struct {

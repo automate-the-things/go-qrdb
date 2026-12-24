@@ -355,9 +355,9 @@ func (s *KeyspaceReclaimService) ReclaimDatabaseKeyspace(ctx context.Context, te
 	if err != nil {
 		return err
 	}
-	keysInHome := false
+	var inHome homeLocksResolver // nil when the home holds only the log marker
 	if logKV != nil {
-		if keysInHome, err = s.locksInHome(unguarded, tenantID, db); err != nil {
+		if inHome, err = s.locksInHome(unguarded, tenantID, db); err != nil {
 			return err
 		}
 	}
@@ -399,14 +399,20 @@ func (s *KeyspaceReclaimService) ReclaimDatabaseKeyspace(ctx context.Context, te
 	if logKV == nil {
 		return nil
 	}
-	if !keysInHome {
+	if inHome == nil {
 		return started(ownLogTombstone(unguarded, logKV, tenantID, db, claim))
 	}
 	// The home holds the database's locks and named sequences beside the
 	// marker. They are deleted under the guard on this drop's tombstone
 	// there, for the reason the data's deletes are. Nothing else under the
-	// namespace is touched: the database's logs share the home.
-	if err := reclaimKeys(WithWriteGuard(unguarded, homeGuard), ReclaimTarget{KV: logKV}, homeKeyPrefixes(ns)); err != nil {
+	// namespace is touched: the database's logs share the home. The locks'
+	// leases go first: a lease outlives its lock's key, and its owner record
+	// is outside the namespace.
+	guardedHome := WithWriteGuard(unguarded, homeGuard)
+	if err := inHome.RevokeHomeLeases(guardedHome, tenantID, db); err != nil {
+		return started(err)
+	}
+	if err := reclaimKeys(guardedHome, ReclaimTarget{KV: logKV}, homeKeyPrefixes(ns)); err != nil {
 		return started(err)
 	}
 	return started(ownLogTombstone(unguarded, logKV, tenantID, db, claim))
@@ -417,20 +423,29 @@ func (s *KeyspaceReclaimService) ReclaimDatabaseKeyspace(ctx context.Context, te
 // implement it keeps only the log marker there.
 type homeLocksResolver interface {
 	LocksInHome(ctx context.Context, tenantID, db string) (bool, error)
+
+	// RevokeHomeLeases revokes every lease (tenantID, db)'s locks hold in the
+	// home, deleting the leases' owner records with them. Each revoke carries
+	// ctx's write guard.
+	RevokeHomeLeases(ctx context.Context, tenantID, db string) error
 }
 
-// locksInHome reports whether (tenantID, db) keeps its locks and named
-// sequences in the store LogFenceTarget names.
-func (s *KeyspaceReclaimService) locksInHome(ctx context.Context, tenantID, db string) (bool, error) {
+// locksInHome returns the resolver of the home (tenantID, db) keeps its locks
+// and named sequences in, the store LogFenceTarget names, or nil when it keeps
+// them with its data.
+func (s *KeyspaceReclaimService) locksInHome(ctx context.Context, tenantID, db string) (homeLocksResolver, error) {
 	r, ok := s.resolver.(homeLocksResolver)
 	if !ok {
-		return false, nil
+		return nil, nil
 	}
 	held, err := r.LocksInHome(ctx, tenantID, db)
 	if err != nil {
-		return false, &ReclaimStoreUnavailableError{TenantID: tenantID, Err: err}
+		return nil, &ReclaimStoreUnavailableError{TenantID: tenantID, Err: err}
 	}
-	return held, nil
+	if !held {
+		return nil, nil
+	}
+	return r, nil
 }
 
 // homeKeyPrefixes returns the ranges a database's locks and sequences occupy
