@@ -1,0 +1,3 @@
+# The manifest marks the module as a plugin; its schema is SPEC row plugin-contract's.
+id: example.reference
+version: 1.0.0

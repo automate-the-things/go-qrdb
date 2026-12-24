@@ -19,6 +19,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -140,5 +141,153 @@ func TestRun_UsageErrors(t *testing.T) {
 		if got := run(args, io.Discard, io.Discard); got != exitError {
 			t.Errorf("run(%q) = %d, want %d", args, got, exitError)
 		}
+	}
+}
+
+// errWrite is the error of a stdout that takes nothing.
+var errWrite = errors.New("stdout is closed")
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errWrite }
+
+// wantError runs args and checks that it exits with exitError and says want.
+func wantError(t *testing.T, stdout io.Writer, want string, args ...string) {
+	t.Helper()
+	var stderr bytes.Buffer
+	if got := run(args, stdout, &stderr); got != exitError {
+		t.Errorf("run(%q) = %d, want %d", args, got, exitError)
+	}
+	if !strings.Contains(stderr.String(), want) {
+		t.Errorf("run(%q) says %q, want it to contain %q", args, &stderr, want)
+	}
+}
+
+func TestRun_ErrorsNameTheCause(t *testing.T) {
+	const absent = "absent.json"
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"no command":                     {nil, usage},
+		"unknown command":                {[]string{"nope"}, usage},
+		"versions-check: unknown flag":   {[]string{"versions-check", "-nope"}, "flag provided but not defined: -nope"},
+		"versions-check: argument":       {[]string{"versions-check", "extra"}, `unexpected argument "extra"`},
+		"versions-check: no versions":    {[]string{"versions-check", "-versions", absent}, absent},
+		"versions-check: bad proxy URL":  {[]string{"versions-check", "-versions", versionsFile, "-proxy", "http://%zz"}, "invalid URL escape"},
+		"versions-check: no proxy there": {[]string{"versions-check", "-versions", versionsFile, "-proxy", "nope://proxy"}, "unsupported protocol scheme"},
+		"matrix: unknown suite":          {[]string{"matrix", "-suites", "nope"}, `unknown suite "nope"`},
+		"matrix: no versions":            {[]string{"matrix", "-suites", "cluster", "-versions", absent}, absent},
+		"up: unknown flag":               {[]string{"up", "-nope"}, "flag provided but not defined: -nope"},
+		"up: no nodes":                   {[]string{"up", "-env", absent, "-ca", absent, "-cert", absent, "-key", absent}, "all required"},
+		"up: no certificate files":       {[]string{"up", "-nodes", "192.0.2.11", "-env", absent, "-ca", absent, "-cert", absent, "-key", absent}, "open " + absent},
+		"result: unknown flag":           {[]string{"result", "-nope"}, "flag provided but not defined: -nope"},
+		"result: unknown suite":          {[]string{"result", "-suites", "nope"}, `unknown suite "nope"`},
+		"result: no versions":            {[]string{"result", "-suites", "cluster", "-versions", absent}, absent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			wantError(t, io.Discard, tc.want, tc.args...)
+		})
+	}
+}
+
+// An answer that is cut short or has no end is an error, never a short list
+// that the check would pass or fail on.
+func TestVersionsCheck_BadProxyAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer http.HandlerFunc
+		want   string
+	}{
+		"cut short": {func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			_, _ = io.WriteString(w, "v0.1.0")
+		}, io.ErrUnexpectedEOF.Error()},
+		"too long": {func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(bytes.Repeat([]byte("\n"), maxListBytes+1))
+		}, "the list is over"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.answer)
+			defer srv.Close()
+			wantError(t, io.Discard, tc.want, "versions-check", "-versions", versionsFile, "-proxy", srv.URL)
+		})
+	}
+}
+
+func TestResult_BadInput(t *testing.T) {
+	commit, digest := strings.Repeat("a", 40), "sha256:"+strings.Repeat("b", 64)
+	for name, tc := range map[string]struct {
+		commit string
+		// prepare changes the empty legs directory and returns the -out path.
+		prepare func(t *testing.T, legs string) string
+		want    string
+	}{
+		"a malformed report": {commit, func(t *testing.T, legs string) string {
+			if err := os.WriteFile(filepath.Join(legs, "bad.json"), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return filepath.Join(t.TempDir(), "result.json")
+		}, "bad.json: unexpected end of JSON input"},
+		"an unreadable report": {commit, func(t *testing.T, legs string) string {
+			if err := os.Mkdir(filepath.Join(legs, "dir.json"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return filepath.Join(t.TempDir(), "result.json")
+		}, "dir.json: is a directory"},
+		"a short commit": {"abc", func(t *testing.T, _ string) string {
+			return filepath.Join(t.TempDir(), "result.json")
+		}, `commit "abc" is not a full commit hash`},
+		"no directory for the result": {commit, func(t *testing.T, _ string) string {
+			return filepath.Join(t.TempDir(), "absent", "result.json")
+		}, "no such file or directory"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			legs := t.TempDir()
+			out := tc.prepare(t, legs)
+			wantError(t, io.Discard, tc.want, "result", "-versions", versionsFile, "-suites", "cluster",
+				"-legs", legs, "-commit", tc.commit, "-image-digest", digest, "-out", out)
+			if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a result was written: Stat = %v", err)
+			}
+		})
+	}
+}
+
+// A file that is no .json report is not read as a leg: the run is judged on
+// the legs alone, here none, so it did not pass.
+func TestResult_IgnoresOtherFiles(t *testing.T) {
+	legs := t.TempDir()
+	if err := os.WriteFile(filepath.Join(legs, "junit.xml"), []byte("<no json>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	got := run([]string{"result", "-versions", versionsFile, "-suites", "cluster", "-legs", legs,
+		"-commit", strings.Repeat("a", 40), "-image-digest", "sha256:" + strings.Repeat("b", 64),
+		"-out", filepath.Join(t.TempDir(), "result.json")}, io.Discard, &stderr)
+	if got != exitNotPassed || !strings.Contains(stderr.String(), "a leg failed or is missing") {
+		t.Errorf("exit %d, want %d: %s", got, exitNotPassed, &stderr)
+	}
+}
+
+// Output that cannot be written is an error of every command.
+func TestRun_FailingStdout(t *testing.T) {
+	f, err := versions.Load(versionsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		for _, e := range f.Minors {
+			_, _ = io.WriteString(w, e.APIServer+"\n")
+		}
+	}))
+	defer srv.Close()
+	for _, args := range [][]string{
+		{"versions-check", "-versions", versionsFile, "-proxy", srv.URL},
+		{"matrix", "-versions", versionsFile, "-suites", "cluster"},
+		{"result", "-versions", versionsFile, "-suites", "cluster", "-legs", t.TempDir(),
+			"-commit", strings.Repeat("a", 40), "-image-digest", "sha256:" + strings.Repeat("b", 64),
+			"-out", filepath.Join(t.TempDir(), "result.json")},
+	} {
+		wantError(t, failingWriter{}, errWrite.Error(), args...)
 	}
 }
