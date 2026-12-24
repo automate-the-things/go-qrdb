@@ -34,15 +34,15 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/jeremyhahn/go-codec v1.5.1-alpha
-	// go-enclave: v0.13.1-alpha, the newest tag (owner ruling 1978, #2299);
-	// go-quicraft v1.0.15-alpha, go-truststrap v0.7.1-alpha and go-objstore
-	// v0.9.2-alpha are built on older go-enclave tags and resolve to it by
-	// minimum version selection.
-	github.com/jeremyhahn/go-enclave v0.13.1-alpha
+	// go-enclave: held at v0.13.6-alpha, the version go-quicraft v1.0.36-alpha
+	// requires; this module does not run ahead of it (ruling 1979, #2991).
+	// go-truststrap v0.7.1-alpha and go-objstore v0.9.2-alpha are built on older
+	// go-enclave tags and resolve to it by minimum version selection.
+	github.com/jeremyhahn/go-enclave v0.13.6-alpha
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha
 	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.1-alpha
-	// go-quicraft: v1.0.15-alpha, the newest tag (owner ruling 1978, #2299).
-	github.com/jeremyhahn/go-quicraft v1.0.15-alpha
+	// go-quicraft: v1.0.36-alpha, the bump target of #2991 (ruling 1979).
+	github.com/jeremyhahn/go-quicraft v1.0.36-alpha
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
 	github.com/jeroenrinzema/psql-wire v0.20.0
 	github.com/mark3labs/mcp-go v1.7.0
@@ -61,9 +61,9 @@ require (
 	github.com/x448/float16 v0.8.4
 	go.etcd.io/etcd/api/v3 v3.7.4
 	go.etcd.io/etcd/client/v3 v3.7.4
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/mod v0.43.0
-	golang.org/x/net v0.64.0
+	golang.org/x/net v0.65.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
