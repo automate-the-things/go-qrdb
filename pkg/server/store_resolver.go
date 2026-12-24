@@ -20,7 +20,6 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
-	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -76,13 +75,15 @@ type raftFenceSource interface {
 	FenceServices(ctx context.Context, tenantID, db, incarnation string) (*DatabaseServices, error)
 }
 
-// homeFenceSource is the one method the resolver needs from
-// RaftBackendFactory for a barrier tenant: the engines of the tenant's home
-// group (database.TenantHomeName), the group the tenant's logs are proposed
-// to (service.LogGroupSource.TenantHomeGroup) and so the group whose state
-// machine evaluates their drop fence (OpGuarded).
+// homeFenceSource is what the resolver needs from RaftBackendFactory for a
+// barrier tenant: the engines of the tenant's home group
+// (database.TenantHomeName), and whether this node's replica of it is still
+// joining. That group is the one the tenant's logs are proposed to
+// (service.LogGroupSource.TenantHomeGroup), and so the one whose state machine
+// evaluates their drop fence (OpGuarded).
 type homeFenceSource interface {
 	Services(ctx context.Context, tenantID, db string) (*DatabaseServices, error)
+	IsShardJoining(shardID uint64) bool
 }
 
 // Compile-time check: the production source is the factory.
@@ -266,7 +267,7 @@ func (r *storeResolver) LogFenceTarget(ctx context.Context, tenantID, db, incarn
 	if opener != nil {
 		return service.FenceStore{KV: localHomeKV{homes: r.localHomes, opener: opener, tenantID: tenantID}}, true, nil
 	}
-	svcs, err := r.barrier.Services(ctx, tenantID, database.TenantHomeName)
+	svcs, err := openRaftHome(ctx, r.barrier, tenantID)
 	if errors.Is(err, ErrRaftDatabaseUnknown) {
 		return service.FenceStore{}, false, nil
 	}
@@ -321,7 +322,7 @@ func (r *storeResolver) homeLeaseEngines(ctx context.Context, tenantID string) (
 	if r.barrier == nil {
 		return nil, nil, nil, &tenant.TenantHomeUnavailableError{TenantID: tenantID, Err: tenant.ErrTenantHomeNotAttached}
 	}
-	svcs, err := r.barrier.Services(ctx, tenantID, database.TenantHomeName)
+	svcs, err := openRaftHome(ctx, r.barrier, tenantID)
 	if err != nil {
 		return nil, nil, nil, err
 	}

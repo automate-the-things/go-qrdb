@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -505,6 +506,100 @@ func TestRevokeHomeLeases_RefusedOnceSuperseded(t *testing.T) {
 		want := f.RefuseHome(homeTenant)
 		if f.standalone {
 			require.ErrorIs(t, f.RevokeLeases(t, homeTenant, "orders", "inc-2"), want)
+		}
+	})
+}
+
+// A replica that joins the home group late has an empty store until its first
+// snapshot. It answers nothing: no lock reads as free, no sequence starts
+// again, no tenant is taken for empty, and no drop is fenced there.
+func TestHomeScope_JoiningReplicaIsRefused(t *testing.T) {
+	barriers, _ := server.NewHomeScopeBarriers(t, homeTenant)
+	system, _ := newSystemServices(t, barriers)
+	h := server.NewHomeScope(system, barriers, nil, server.NewHomeScopeJoiningRaft(t, barriers, homeTenant))
+	ctx := context.Background()
+	locks, err := h.Lock(homeTenant, "")
+	require.NoError(t, err)
+	seqs, err := h.Sequence(homeTenant, "")
+	require.NoError(t, err)
+	leases, err := h.Lease(homeTenant, "")
+	require.NoError(t, err)
+	for name, call := range map[string]func() error{
+		"TryLock": func() error { _, err := locks.TryLock(ctx, "job", "worker-1", time.Minute, false); return err },
+		"Lock":    func() error { _, err := locks.Lock(ctx, "job", "worker-1", time.Minute, false); return err },
+		"Status":  func() error { _, err := locks.Status(ctx, "job"); return err },
+		"List":    func() error { _, err := locks.List(ctx, ""); return err },
+		"Leases":  func() error { _, err := leases.Leases(ctx); return err },
+		"Allocate": func() error {
+			_, _, err := seqs.Allocate(ctx, "shop", service.UserSequenceName("invoice"), 1)
+			return err
+		},
+		"Peek":    func() error { _, err := seqs.Peek(ctx, "shop", service.UserSequenceName("invoice")); return err },
+		"HasData": func() error { _, err := h.HasData(ctx, homeTenant); return err },
+		"fence":   func() error { _, _, err := h.ReclaimStore(ctx, homeTenant, "orders"); return err },
+		"revoke":  func() error { return h.RevokeLeases(t, homeTenant, "orders", "inc-1") },
+	} {
+		err := call()
+		var unavailable *tenant.TenantHomeUnavailableError
+		assert.ErrorAs(t, err, &unavailable, name)
+		assert.ErrorIs(t, err, server.ErrHomeJoining, name)
+	}
+	assert.Empty(t, matching(storeKeys(t, system.KV, system.MVCC), "__sys:lock/"))
+}
+
+// Two first writes of one database are both refused for the marker the home
+// does not hold yet, and one of them writes it. The other runs again too: it
+// is admitted by its own incarnation's marker, and still refused by the
+// marker of a drop or of a successor.
+func TestHomeScope_FirstWriteLosesMarkerRace(t *testing.T) {
+	failed := errors.New("marker not written")
+	for _, tc := range []struct {
+		name string
+		race server.MarkerRace
+		live bool
+	}{
+		{name: "same incarnation", race: server.MarkerRace{Won: "inc-1"}, live: true},
+		{name: "tombstone", race: server.MarkerRace{Won: "\x00dropped"}},
+		{name: "successor", race: server.MarkerRace{Won: "inc-2"}},
+		{name: "marker write fails", race: server.MarkerRace{Err: failed}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eachHomeScope(t, func(t *testing.T, f *homeScopeFixture) {
+				ctx := context.Background()
+				locks, _ := f.IncarnationInRace(t, homeTenant, "orders", "inc-1", tc.race)
+				_, lockErr := locks.TryLock(ctx, "job", "worker-1", time.Minute, false)
+				_, seqs := f.IncarnationInRace(t, homeTenant, "invoices", "inc-1", tc.race)
+				_, _, seqErr := seqs.Allocate(ctx, "invoices", service.UserSequenceName("invoice"), 1)
+				for _, err := range []error{lockErr, seqErr} {
+					if tc.live {
+						require.NoError(t, err)
+						continue
+					}
+					var dropping *database.DroppingError
+					require.ErrorAs(t, err, &dropping)
+					if tc.race.Err != nil {
+						require.ErrorIs(t, err, failed)
+					}
+				}
+			})
+		})
+	}
+}
+
+// Concurrent first writes of one live database all succeed.
+func TestHomeScope_ConcurrentFirstWrites(t *testing.T) {
+	eachHomeScope(t, func(t *testing.T, f *homeScopeFixture) {
+		locks, _ := f.Incarnation(t, homeTenant, "orders", "inc-1")
+		const writers = 8
+		errs := make(chan error, writers)
+		for i := range writers {
+			go func() {
+				_, err := locks.TryLock(context.Background(), "job-"+strconv.Itoa(i), "worker-1", time.Minute, false)
+				errs <- err
+			}()
+		}
+		for range writers {
+			assert.NoError(t, <-errs)
 		}
 	})
 }
