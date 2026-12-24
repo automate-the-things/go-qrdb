@@ -645,8 +645,34 @@ func TestHomeLocks_StaleIncarnationIsRefused(t *testing.T) {
 	})
 }
 
-// A node with no home stores keeps a barrier tenant's locks and sequences with
-// its data, whether it has no host registry or one no homes attached to.
+// A node without tenant isolation attaches its homes to a holder that has no
+// host registry: a barrier tenant's locks are in the home, and DROP DATABASE
+// finds them there.
+func TestHomeScope_HomesOfHolderWithoutRegistry(t *testing.T) {
+	ctx := context.Background()
+	barriers, _ := server.NewHomeScopeBarriers(t, homeTenant)
+	system, node := newSystemServices(t, barriers)
+	holder := &server.TenantHostRegistryHolder{}
+	require.True(t, lifecycle.AttachLocalTenantHomes(node, barriers, holder))
+	scope := server.NewHomeScopeOfHolder(system, barriers, holder)
+
+	locks, err := scope.Lock(homeTenant, "")
+	require.NoError(t, err)
+	_, err = locks.TryLock(ctx, "job", "worker-1", time.Minute, false)
+	require.NoError(t, err)
+	assert.Empty(t, matching(storeKeys(t, system.KV, system.MVCC), "__sys:lock/"))
+	home, ok, err := scope.ReclaimStore(ctx, homeTenant, "orders")
+	require.NoError(t, err)
+	require.True(t, ok)
+	keys, err := home.ListAll(ctx, "")
+	require.NoError(t, err)
+	assert.NotEmpty(t, matching(keys, "__sys:lock/job"))
+}
+
+// A node with no home stores refuses a barrier tenant's locks and sequences,
+// whether it has no host registry or one no homes attached to, and writes none
+// of them to the shared store. The isolation change is refused too: the probe
+// cannot tell what the home holds.
 func TestHomeScope_NodeWithoutHomes(t *testing.T) {
 	barriers, _ := server.NewHomeScopeBarriers(t, homeTenant)
 	for name, hosts := range map[string]*server.TenantHostRegistry{
@@ -659,15 +685,19 @@ func TestHomeScope_NodeWithoutHomes(t *testing.T) {
 			scope := server.NewHomeScope(system, barriers, hosts, nil)
 			locks, err := scope.Lock(homeTenant, "")
 			require.NoError(t, err)
+			var unavailable *tenant.TenantHomeUnavailableError
 			_, err = locks.TryLock(ctx, "job", "worker-1", time.Minute, false)
-			require.NoError(t, err)
+			require.ErrorAs(t, err, &unavailable)
+			require.ErrorIs(t, err, tenant.ErrTenantHomeNotAttached)
 			seqs, err := scope.Sequence(homeTenant, "")
 			require.NoError(t, err)
 			_, _, err = seqs.Allocate(ctx, "shop", service.UserSequenceName("invoice"), 1)
-			require.NoError(t, err)
+			require.ErrorAs(t, err, &unavailable)
+			_, err = scope.HasData(ctx, homeTenant)
+			require.ErrorAs(t, err, &unavailable)
 			keys := storeKeys(t, system.KV, system.MVCC)
-			assert.NotEmpty(t, matching(keys, "__sys:lock/job"))
-			assert.NotEmpty(t, matching(keys, "__usq:invoice"))
+			assert.Empty(t, matching(keys, "__sys:lock/job"))
+			assert.Empty(t, matching(keys, "__usq:invoice"))
 			_, ok, err := scope.ReclaimStore(ctx, homeTenant, "orders")
 			require.NoError(t, err)
 			assert.False(t, ok, "there is no home to reclaim from")
