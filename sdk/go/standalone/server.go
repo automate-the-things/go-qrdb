@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -478,6 +479,12 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	// server's own directory is marked (#658). A memory backend with no
 	// DataDir claims nothing.
 	if config.DataDir != "" {
+		// A binary that lacks a feature the directory's ledger records
+		// refuses it before the claim writes the marker; an unreadable
+		// ledger refuses too, and is never read as empty.
+		if err := featuregate.CheckLedger(config.DataDir); err != nil {
+			return nil, err
+		}
 		if err := lifecycle.ClaimRunMode(config.DataDir, capabilities.ModeStandalone); err != nil {
 			return nil, err
 		}
