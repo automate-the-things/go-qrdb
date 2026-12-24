@@ -1,0 +1,3 @@
+Added:
+
+- **etcd linearizability check under leader kills (#2209).** The conformance run gains a `linearizability` suite. It drives puts, gets, deletes and compare-and-swap transactions through every node's etcd listener while the leader of the etcd database is killed and restarted, and checks the history with the cluster proof's checker. The run fails if fewer than two leaders were killed, if a killed leader was not replaced, or if no write succeeded after a kill and before the next. CI uploads the evidence bundle of every run. `make etcd-conformance-linearizability` runs the suite against a cluster `make etcd-conformance-up` booted.
