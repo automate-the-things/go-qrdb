@@ -21,7 +21,13 @@
 # compared (no facts, incomplete facts, an empty or missing directory) is
 # refused.
 #
-# Usage: repro-compare_test.sh    (no network, no go toolchain needed)
+# Usage: repro-compare_test.sh             (no network, no go toolchain needed)
+#        repro-compare_test.sh put-back    (needs go; make test-repro-put-back)
+#
+# put-back runs the one case that takes real builds: qrdbd built twice with
+# the commit's time passes, and built twice with BUILD_DATE put back to the
+# clock fails naming the binary. A build that fails, go missing included,
+# fails the case.
 
 set -euo pipefail
 
@@ -82,6 +88,54 @@ q=qrdbd-1-linux-amd64
 c=qrdb-1-linux-amd64
 failed1="repro-compare: FAILED: 1 findings between a and b"
 okline="repro-compare: OK: 3 files are identical in a and b, and none holds its builder's checkout, home, user or host"
+
+# finish prints the totals and ends the script.
+finish() {
+	echo
+	echo "repro-compare_test.sh: ${pass} passed, ${fail} failed"
+	[ "$fail" -eq 0 ] || exit 1
+	exit 0
+}
+
+# build <dir> [BUILD_DATE=<time>] builds qrdbd for linux/amd64 into <dir>, as
+# a release does, at version 1: <dir>/$q.
+build() {
+	local dir="$1"
+	shift
+	rm -rf "$dir"
+	mkdir "$dir"
+	"${MAKE:-make}" --no-print-directory -C "$SCRIPT_DIR/.." repro-server \
+		PLATFORM=linux/amd64 RELEASE_DIR="$work/$dir" BUILD_VERSION=1 "$@" >out 2>&1 && return
+	bad "build $dir $*" "make repro-server failed"
+	finish
+}
+
+# put_back proves the comparison catches the clock stamp. Each pair is built
+# from one checkout with one toolchain, so BUILD_DATE is all that can differ;
+# the clock's two readings are fixed, so the case never waits for a second.
+put_back() {
+	setup
+	build a
+	build b
+	expect "two builds stamped with the commit's time pass" 0 "${okline/3 files/1 files}"
+
+	build a BUILD_DATE=2026-01-02T03:04:05Z
+	build b BUILD_DATE=2026-01-02T03:04:06Z
+	expect "two builds stamped from the clock fail naming the binary" 1 \
+		"repro-compare: $q: differs: sha256 $(sum "a/$q") in a, $(sum "b/$q") in b" "$failed1"
+}
+
+case "${1:-}" in
+'') ;;
+put-back)
+	put_back
+	finish
+	;;
+*)
+	echo "usage: repro-compare_test.sh [put-back]" >&2
+	exit 2
+	;;
+esac
 
 setup
 expect "identical builds pass, a user name that is a program word included" 0 "$okline"
@@ -177,6 +231,4 @@ printf '%s\n' "checkout=$work" home=/home/fixture "user=$(id -un)" "host=$(uname
 label="facts writes the builder's checkout, home, user and host beside the directory"
 if diff -u want a.facts >>out; then ok "$label"; else bad "$label" "a.facts differs (diff -u want got)"; fi
 
-echo
-echo "repro-compare_test.sh: ${pass} passed, ${fail} failed"
-[ "$fail" -eq 0 ] || exit 1
+finish

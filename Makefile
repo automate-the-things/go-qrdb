@@ -465,6 +465,18 @@ repro-compare:
 test-repro-compare:
 	@./scripts/repro-compare_test.sh
 
+# repro-server builds PLATFORM's plain $(SERVER_BINARY) alone, as release-artifacts does, into RELEASE_DIR.
+.PHONY: repro-server
+repro-server: CLIENT_BINARY :=
+repro-server:
+	$(call release-build,$(word 1,$(subst /, ,$(PLATFORM))),$(word 2,$(subst /, ,$(PLATFORM))),,off)
+
+# test-repro-put-back builds qrdbd with BUILD_DATE put back to the clock and passes only when repro-compare catches it.
+# It takes four real builds, so it is not in LINT_GATES; ci.yml's reproducible-compare runs it.
+.PHONY: test-repro-put-back
+test-repro-put-back:
+	@./scripts/repro-compare_test.sh put-back
+
 # TypeScript SDK build targets
 .PHONY: install-sdk
 install-sdk:
