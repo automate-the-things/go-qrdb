@@ -127,14 +127,21 @@ func TestNodeKeyspaceCompaction_OnEveryTransport(t *testing.T) {
 				<-windowPoll.C
 			}
 
-			// The system tenant sets it, and reads it back.
-			set, err := sysAdmin.SetNodeCompaction(sysCtx, policy)
+			// The system tenant sets it, and reads it back. The write is
+			// idempotent, so one refused as unavailable is made again.
+			_, setCtx := c.adminAs(t, tenantid.System)
+			set, err := repeatUnavailable(setCtx, func() (*transport.DatabaseCompactionConfig, error) {
+				return sysAdmin.SetNodeCompaction(setCtx, policy)
+			})
 			if err != nil {
 				t.Fatalf("%s: the system tenant sets the node-keyspace policy: %v", tk, err)
 			}
 			if set == nil || set.Mode != "revision" || set.RetainRevisions != 1 {
 				t.Fatalf("%s: SetNodeCompaction returned %+v; want the policy set", tk, set)
 			}
+			// What the setup waited out is not taken from the calls after it.
+			_, sysCtx = c.adminAs(t, tenantid.System)
+			ctx = c.rawNodeCtx(t)
 			if got, err := sysAdmin.NodeCompaction(sysCtx); err != nil || got == nil || got.RetainRevisions != 1 {
 				t.Fatalf("%s: NodeCompaction = %+v, %v; want the policy set", tk, got, err)
 			}

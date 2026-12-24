@@ -17,8 +17,14 @@ package conformance
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"sync"
 	"testing"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -53,19 +59,107 @@ func TestActivatePending_Matrix(t *testing.T) {
 			c.parallel(t)
 			client, ctx := c.bootClientGranting(t, activatePendingPermissions)
 			users := client.Users()
-			t.Run("concurrent-race", func(t *testing.T) { assertActivatePendingRace(t, subtestCtx(t, ctx), users) })
-			t.Run("disabled-refused", func(t *testing.T) { assertDisabledNotActivatedPending(t, subtestCtx(t, ctx), users) })
+			t.Run("concurrent-race", func(t *testing.T) { assertActivatePendingRace(t, ctx, users) })
+			t.Run("disabled-refused", func(t *testing.T) { assertDisabledNotActivatedPending(t, ctx, users) })
 		})
 	}
 }
 
-func createPendingAccount(t *testing.T, ctx context.Context, users transport.UserClient, name string) uint64 {
+// setupRetryInterval is the wait between two attempts of repeatUnavailable.
+const setupRetryInterval = 100 * time.Millisecond
+
+// refusedUnavailable reports whether err is the node answering that it cannot
+// serve the request now: REST's 503, or gRPC's Unavailable. A sealed node's
+// 503 is a typed error of its own and is not one.
+func refusedUnavailable(err error) bool {
+	var reqErr *transport.RequestError
+	if errors.As(err, &reqErr) && reqErr.StatusCode == http.StatusServiceUnavailable {
+		return true
+	}
+	st, ok := grpcStatusOf(err)
+	return ok && st.Code() == codes.Unavailable
+}
+
+// repeatUnavailable makes a test's setup write, and makes it again while the
+// node refuses it as unavailable -- a stalled disk outlasts the node's own
+// deadline on a loaded machine -- until ctx ends. Any other error is the
+// result at once. It is for setup only, never for the call under test, and a
+// refused write may have been applied, so write must bear being repeated.
+func repeatUnavailable[T any](ctx context.Context, write func() (T, error)) (T, error) {
+	tick := time.NewTicker(setupRetryInterval)
+	defer tick.Stop()
+	for {
+		v, err := write()
+		if err == nil || !refusedUnavailable(err) {
+			return v, err
+		}
+		select {
+		case <-ctx.Done():
+			return v, fmt.Errorf("unavailable until the setup's time limit: %w", err)
+		case <-tick.C:
+		}
+	}
+}
+
+func TestRepeatUnavailable(t *testing.T) {
+	rest503 := &transport.RequestError{Method: "CreateUser", StatusCode: http.StatusServiceUnavailable, Err: errors.New("deadline passed")}
+	grpcUnavailable := fmt.Errorf("transport: %w", status.Error(codes.Unavailable, "deadline passed"))
+	other := &transport.RequestError{Method: "CreateUser", StatusCode: http.StatusConflict, Err: errors.New("exists")}
+	sealed := &transport.BarrierSealedError{Message: "sealed"}
+
+	for name, tc := range map[string]struct {
+		answers []error
+		want    error
+	}{
+		"REST 503, then served":           {[]error{rest503, rest503, nil}, nil},
+		"gRPC Unavailable, then served":   {[]error{grpcUnavailable, nil}, nil},
+		"another error is not repeated":   {[]error{other}, other},
+		"another error ends the repeats":  {[]error{rest503, other}, other},
+		"a sealed node is not waited out": {[]error{sealed}, sealed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			got, err := repeatUnavailable(boundedCtx(t), func() (int, error) {
+				calls++
+				return calls, tc.answers[calls-1]
+			})
+			if !errors.Is(err, tc.want) || calls != len(tc.answers) || got != calls {
+				t.Fatalf("repeatUnavailable = %d, %v after %d calls; want %v after %d", got, err, calls, tc.want, len(tc.answers))
+			}
+		})
+	}
+
+	t.Run("the time limit ends the repeats", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(boundedCtx(t), 2*setupRetryInterval)
+		defer cancel()
+		if _, err := repeatUnavailable(ctx, func() (int, error) { return 0, rest503 }); !errors.Is(err, rest503) {
+			t.Fatalf("repeatUnavailable past its limit = %v; want the last refusal", err)
+		}
+	})
+}
+
+// createPendingAccount creates the account a subtest starts from, within a
+// time limit of its own, so a node that is slow to take it leaves the subtest
+// its whole budget. A create refused as unavailable may have been applied:
+// before creating again, the account is looked up.
+func createPendingAccount(t *testing.T, cell context.Context, users transport.UserClient, name string) uint64 {
 	t.Helper()
-	u, err := users.CreateUser(ctx, &transport.CreateUserRequest{
-		Username:             name,
-		TenantID:             tenantid.System,
-		WithoutEmailLoginKey: true,
-		Pending:              true,
+	ctx := subtestCtx(t, cell)
+	refused := false
+	u, err := repeatUnavailable(ctx, func() (*transport.User, error) {
+		if refused {
+			if u, err := users.GetUserByUsername(ctx, tenantid.System, name); err == nil {
+				return u, nil
+			}
+		}
+		u, err := users.CreateUser(ctx, &transport.CreateUserRequest{
+			Username:             name,
+			TenantID:             tenantid.System,
+			WithoutEmailLoginKey: true,
+			Pending:              true,
+		})
+		refused = err != nil
+		return u, err
 	})
 	if err != nil {
 		t.Fatalf("CreateUser(%s, pending): %v", name, err)
@@ -76,8 +170,9 @@ func createPendingAccount(t *testing.T, ctx context.Context, users transport.Use
 	return u.ID
 }
 
-func assertActivatePendingRace(t *testing.T, ctx context.Context, users transport.UserClient) {
-	id := createPendingAccount(t, ctx, users, "activate-pending-race")
+func assertActivatePendingRace(t *testing.T, cell context.Context, users transport.UserClient) {
+	id := createPendingAccount(t, cell, users, "activate-pending-race")
+	ctx := subtestCtx(t, cell)
 
 	var (
 		start sync.WaitGroup
@@ -129,8 +224,9 @@ func assertActivatePendingRace(t *testing.T, ctx context.Context, users transpor
 	}
 }
 
-func assertDisabledNotActivatedPending(t *testing.T, ctx context.Context, users transport.UserClient) {
-	id := createPendingAccount(t, ctx, users, "activate-pending-disabled")
+func assertDisabledNotActivatedPending(t *testing.T, cell context.Context, users transport.UserClient) {
+	id := createPendingAccount(t, cell, users, "activate-pending-disabled")
+	ctx := subtestCtx(t, cell)
 	if err := users.DisableUser(ctx, id); err != nil {
 		t.Fatalf("DisableUser(%d): %v", id, err)
 	}
