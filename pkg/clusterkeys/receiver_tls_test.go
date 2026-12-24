@@ -101,7 +101,7 @@ func newRealTLSFixture(t *testing.T) *realTLSFixture {
 	recv, err := clusterkeys.NewReceiver(
 		kd, followerReg, &staticPlacementGetter{p: p},
 		"cluster.local", "follower-node-1",
-		ca.pool, nil, follower.pem,
+		ca.pool, nil, nil, follower.pem,
 		newTestLogger(),
 	)
 	if err != nil {
@@ -162,7 +162,7 @@ func (f *realTLSFixture) nodeClient(t *testing.T, protos []string, forceH2 bool)
 func (f *realTLSFixture) sender(t *testing.T, client *http.Client) *clusterkeys.Sender {
 	t.Helper()
 	resolver := &staticURLResolver{raftAddr: "follower-node-1:9000", adminURL: f.srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, client, f.ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, client, f.ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
