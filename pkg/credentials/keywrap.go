@@ -19,11 +19,11 @@ import (
 )
 
 // The credential store encrypts every credential value under its own data
-// key (ruling 1362). The data key is kept in the store only wrapped, by a
-// KeyWrapper: the software strategy by default, a go-xkms hardware strategy
-// when the composition passes one through WithKeyWrapper. Encryption sits
-// under every credential operation as a Store decorator (sealedStore), so
-// values are ciphertext at rest whatever the barrier under the store does,
+// key. The data key is kept in the store only wrapped, by a KeyWrapper: the
+// software strategy by default, a go-xkms hardware strategy when the
+// composition passes one through WithKeyWrapper. Encryption sits under
+// every credential operation as a Store decorator (sealedStore), so values
+// are ciphertext at rest whatever the barrier under the store does,
 // seal.StrategyNone included. There is no second store.
 
 const (

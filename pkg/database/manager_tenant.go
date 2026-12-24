@@ -264,12 +264,11 @@ func (m *Manager) release(ctx context.Context, cat Catalog, key dbKey, db *Datab
 
 // logObjectsKeptOnRelease records the provider namespace an object-storage
 // database owned when release forgets it. release never reclaims or
-// releases that namespace (ruling 1888, QR-9c (a)): a record can be gone
-// because a drop finished, and also because the catalog was restored to an
-// earlier state, and a wrongly deleted database cannot be recovered while an
-// orphan can be cleaned up later. The line names the namespace -- provider,
-// tenant, database and incarnation -- and never a setting, credential or
-// key.
+// releases that namespace: a record can be gone because a drop finished, and
+// also because the catalog was restored to an earlier state, and a wrongly
+// deleted database cannot be recovered while an orphan can be cleaned up
+// later. The line names the namespace -- provider, tenant, database and
+// incarnation -- and never a setting, credential or key.
 func (m *Manager) logObjectsKeptOnRelease(key dbKey, db *Database) {
 	cfg := db.Config()
 	if !ownsObjectStorage(cfg) {
