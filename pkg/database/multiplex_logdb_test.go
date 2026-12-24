@@ -873,6 +873,83 @@ func TestMultiplexRealWAL_RoundTrip(t *testing.T) {
 	}
 }
 
+// TestMultiplexLogMemory proves the host's log memory limits see the bytes the
+// routed WALs hold: go-quicraft counts them only through
+// logdb.LogMemoryReporter, and reads a LogDB without it as holding 0.
+func TestMultiplexLogMemory(t *testing.T) {
+	const dedShard, plainShard = uint64(11), uint64(12)
+
+	sharedDB, err := waldb.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open shared waldb: %v", err)
+	}
+	m, err := NewMultiplexLogDB(sharedDB, nil)
+	if err != nil {
+		_ = sharedDB.Close()
+		t.Fatalf("new multiplex: %v", err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	dedDB, err := waldb.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open dedicated waldb: %v", err)
+	}
+	if err := m.Register(dedShard, dedDB, nil); err != nil {
+		_ = dedDB.Close()
+		t.Fatalf("register dedicated: %v", err)
+	}
+	// A WAL that does not report its memory counts as 0.
+	if err := m.Register(plainShard, &fakeLogDB{name: "plain"}, nil); err != nil {
+		t.Fatalf("register plain: %v", err)
+	}
+
+	rep, ok := any(m).(logdb.LogMemoryReporter)
+	if !ok {
+		t.Fatal("MultiplexLogDB does not implement logdb.LogMemoryReporter")
+	}
+	if got := rep.TotalLogMemory(); got != 0 {
+		t.Fatalf("TotalLogMemory of empty WALs = %d, want 0", got)
+	}
+
+	if err := m.SaveState([]logdb.Update{
+		{
+			ShardID: 1, ReplicaID: 1,
+			State:   logdb.State{Term: 1, Commit: 1},
+			Entries: []logdb.Entry{{Index: 1, Term: 1, Cmd: make([]byte, 100)}},
+		},
+		{
+			ShardID: dedShard, ReplicaID: 1,
+			State:   logdb.State{Term: 1, Commit: 1},
+			Entries: []logdb.Entry{{Index: 1, Term: 1, Cmd: make([]byte, 5000)}},
+		},
+	}); err != nil {
+		t.Fatalf("SaveState: %v", err)
+	}
+
+	// The per-entry overhead is the WAL's own; each must hold at least its
+	// payload, so neither expectation can be a vacuous 0.
+	wantShared, wantDed := sharedDB.LogMemory(1, 1), dedDB.LogMemory(dedShard, 1)
+	if wantShared < 100 || wantDed < 5000 {
+		t.Fatalf("WALs report %d and %d bytes, want at least 100 and 5000", wantShared, wantDed)
+	}
+	for _, tc := range []struct {
+		name  string
+		shard uint64
+		want  uint64
+	}{
+		{"shared", 1, wantShared},
+		{"dedicated", dedShard, wantDed},
+		{"not reporting", plainShard, 0},
+		{"unknown", 99, 0},
+	} {
+		if got := rep.LogMemory(tc.shard, 1); got != tc.want {
+			t.Errorf("LogMemory(%s shard) = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+	if got := rep.TotalLogMemory(); got != wantShared+wantDed {
+		t.Errorf("TotalLogMemory = %d, want %d", got, wantShared+wantDed)
+	}
+}
+
 // TestMultiplexConcurrentRegisterAndSave exercises the data plane concurrently
 // with control-plane register/unregister to surface races under -race.
 func TestMultiplexConcurrentRegisterAndSave(t *testing.T) {

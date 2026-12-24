@@ -506,14 +506,18 @@ omitted. Ignored for a single-node cluster.
 - When `listen_address` is empty, `raft_address` is used as the bind address.
 - Setting `snapshot_entries` to `0` uses go-quicraft's default of 100000
   entries; it does not disable snapshots. `18446744073709551615`
-  (go-quicraft's `SnapshotsDisabled`) disables automatic snapshots.
+  (go-quicraft's `SnapshotsDisabled`) disables automatic snapshots, except the
+  ones a set `max_in_mem_log_size` starts (below).
 - Setting `compaction_overhead` to `0` uses the system default of 5000 entries.
 - `snapshot_entries` must be greater than `compaction_overhead` when both are set.
 - `snapshot_entries` and `compaction_overhead` apply to every raft group the
   node starts: the system shard, each dedicated database shard, and each strict
   tenant's home group.
 - Setting `max_in_mem_log_size` or `max_total_in_mem_log_size` to `0` means no
-  limit, which is go-quicraft's default.
+  limit, which is go-quicraft's default. A set limit counts the entries not yet
+  saved and the entries the log store keeps in memory; a shard whose stored log
+  reaches half of `max_in_mem_log_size` takes a snapshot so the log can be
+  compacted. The gauge `quicraft_logdb_memory_bytes` reads the stored part.
 - go-quicraft's own `TransportConfig` (stream pool sizing, snapshot receive
   limits, and the inbound message-receive budget) has no field here:
   `buildHostConfig` sets only the mTLS material, so those knobs run at
