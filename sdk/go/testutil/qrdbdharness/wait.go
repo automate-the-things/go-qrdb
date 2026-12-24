@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 const (
@@ -55,27 +56,16 @@ const (
 // HTTPSClient returns an HTTP client that verifies the daemon's certificate
 // against pool and, when cert is non-nil, authenticates with it over mTLS.
 // A nil cert yields a client that can only reach public endpoints such as
-// /health.
+// /health. With a cert that holds no certificate, every request fails with the
+// *tlsconfig.OptionError that refused it.
 func HTTPSClient(pool *x509.CertPool, cert *tls.Certificate, timeout time.Duration) *http.Client {
-	tlsConfig := &tls.Config{
-		RootCAs:    pool,
-		MinVersion: tls.VersionTLS13,
-	}
-	if cert != nil {
-		// GetClientCertificate, not Certificates: crypto/tls's default
-		// getClientCertificate only offers a Certificates entry whose
-		// issuer appears in the server's CertificateRequest.AcceptableCAs,
-		// and silently sends NO certificate otherwise -- a server composed
-		// over pkg/clienttrust.Pool (go-qrdb#591's review, B2) deliberately
-		// advertises only its static baseline there, never a tenant's own
-		// Key B CA, so a harness client presenting one would otherwise be
-		// refused with no_peer_cert despite holding a certificate the
-		// server's VerifyConnection (out-of-band from AcceptableCAs) would
-		// actually trust. See sdk/go/transport.BuildTLSConfig's identical
-		// fix for the SDK's own transports.
-		tlsConfig.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-			return cert, nil
-		}
+	// The constructor presents cert whether or not the server names its issuer:
+	// a server composed over pkg/clienttrust.Pool advertises only its static
+	// baseline, never a tenant's own Key B CA, though its VerifyConnection
+	// trusts a certificate that CA issued.
+	tlsConfig, err := tlsconfig.Client(tlsconfig.ClientOptions{RootCAs: pool, Certificate: cert})
+	if err != nil {
+		return &http.Client{Timeout: timeout, Transport: refusedTransport{err: err}}
 	}
 	return &http.Client{
 		Timeout: timeout,
@@ -84,6 +74,18 @@ func HTTPSClient(pool *x509.CertPool, cert *tls.Certificate, timeout time.Durati
 			ForceAttemptHTTP2: true,
 		},
 	}
+}
+
+// refusedTransport fails every request with the error that refused the
+// client's TLS configuration.
+type refusedTransport struct{ err error }
+
+// RoundTrip implements http.RoundTripper.
+func (r refusedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+	return nil, r.err
 }
 
 // WaitForFile polls until path exists or the timeout expires.

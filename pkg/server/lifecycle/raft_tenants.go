@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // keySenderTimeout bounds one key delivery to a peer.
@@ -330,18 +331,20 @@ func composeKeySender(c RaftTenantClusterConfig, logger *slog.Logger) *clusterke
 		logger.Warn("clusterkeys: node identity has no signer, sender disabled")
 		return nil
 	}
+	tlsCfg, err := tlsconfig.Client(tlsconfig.ClientOptions{
+		Certificate: c.Identity,
+		RootCAs:     c.CACertPool,
+		// Key delivery negotiates its wire version by ALPN and
+		// runs HTTP/1.1 over the negotiated protocol.
+		NextProtos: slices.Clone(keydelivery.Protocols),
+	})
+	if err != nil {
+		logger.Warn("clusterkeys: sender TLS configuration refused, peer key distribution disabled", slog.Any("error", err))
+		return nil
+	}
 	client := &http.Client{
-		Timeout: keySenderTimeout,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{
-				Certificates: []tls.Certificate{*c.Identity},
-				RootCAs:      c.CACertPool,
-				MinVersion:   tls.VersionTLS13,
-				// Key delivery negotiates its wire version by ALPN and
-				// runs HTTP/1.1 over the negotiated protocol.
-				NextProtos: slices.Clone(keydelivery.Protocols),
-			},
-		},
+		Timeout:   keySenderTimeout,
+		Transport: &http.Transport{TLSClientConfig: tlsCfg},
 	}
 	var resolver clusterkeys.AdminURLResolver
 	if c.PeerAdmin != nil {

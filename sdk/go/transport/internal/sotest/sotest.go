@@ -53,6 +53,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/pinhook"
 )
@@ -502,16 +503,20 @@ func TLSPair(t *testing.T) (*tls.Config, *tls.Config) {
 	pool := x509.NewCertPool()
 	pool.AddCert(leaf)
 	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
-	server := &tls.Config{
+	server, err := tlsconfig.Server(tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{cert},
 		ClientAuth:   tls.RequireAnyClientCert,
-		MinVersion:   tls.VersionTLS13,
+	})
+	if err != nil {
+		t.Fatalf("sotest: server TLS configuration: %v", err)
 	}
-	client := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		RootCAs:      pool,
-		ServerName:   "localhost",
-		MinVersion:   tls.VersionTLS13,
+	client, err := tlsconfig.Client(tlsconfig.ClientOptions{
+		Certificate: &cert,
+		RootCAs:     pool,
+		ServerName:  "localhost",
+	})
+	if err != nil {
+		t.Fatalf("sotest: client TLS configuration: %v", err)
 	}
 	return server, client
 }
