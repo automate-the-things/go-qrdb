@@ -51,15 +51,53 @@ type Root struct {
 	Dir string
 	// Backend is the backend a store in Dir means.
 	Backend database.BackendType
+	// NotNodeStore reports an entry of Dir that is not part of a node
+	// store. Nil: every entry is.
+	NotNodeStore func(name string) bool
 }
 
 // Roots are the node store roots, in scan order. <dataDir>/objstore is the
-// local object-store provider's default bucket.
+// local object-store provider's default bucket, which the stores of
+// backend objstore databases share with the node store (row #1862): only an
+// entry the node store or the flat engine writes there is a node store.
 var Roots = []Root{
 	{Dir: "pebble", Backend: database.BackendPebble},
 	{Dir: "file", Backend: database.BackendFile},
 	{Dir: ObjstoreLSMDir, Backend: database.BackendObjstore},
-	{Dir: "objstore", Backend: database.BackendObjstore},
+	{Dir: "objstore", Backend: database.BackendObjstore, NotNodeStore: sharedBucketEntry},
+}
+
+// objstoreFormatMarker is the bucket-level format marker of
+// pkg/storage/objstore (formatMarkerName), written by every store in the
+// bucket, a database's included.
+const objstoreFormatMarker = "qrdb-objstore-format"
+
+// databaseStorePrefix and databaseInstanceLen name the bucket prefix of one
+// objstore database's store: "db-" and 16 random bytes in lowercase hex
+// (pkg/server/lifecycle objstoreDatabasePrefix, objstoreInstanceBytes).
+const (
+	databaseStorePrefix = "db-"
+	databaseInstanceLen = 32
+)
+
+// sharedBucketEntry reports a bucket entry that is not a node store: the
+// format marker (and a provider's sidecar of it) or a database store's
+// prefix. The node store's objects are under "lsm", the flat engine's under
+// "k/" and "h/"; neither is either name.
+func sharedBucketEntry(name string) bool {
+	if name == objstoreFormatMarker || strings.HasPrefix(name, objstoreFormatMarker+".") {
+		return true
+	}
+	instance, ok := strings.CutPrefix(name, databaseStorePrefix)
+	if !ok || len(instance) != databaseInstanceLen {
+		return false
+	}
+	for _, c := range instance {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // FindOther reports the backend of the first root of a backend other than
@@ -73,7 +111,7 @@ func FindOther(dataDir string, configured database.BackendType) (database.Backen
 		if root.Backend == configured {
 			continue
 		}
-		held, err := holdsStore(filepath.Join(dataDir, root.Dir))
+		held, err := holdsStore(filepath.Join(dataDir, root.Dir), root.NotNodeStore)
 		if err != nil {
 			return "", false, err
 		}
@@ -94,7 +132,7 @@ func Holds(dataDir string, backend database.BackendType) (bool, error) {
 		if root.Backend != backend {
 			continue
 		}
-		held, err := holdsStore(filepath.Join(dataDir, root.Dir))
+		held, err := holdsStore(filepath.Join(dataDir, root.Dir), root.NotNodeStore)
 		if err != nil || held {
 			return held, err
 		}
@@ -111,12 +149,12 @@ const rootOpenAttempts = 3
 var openRoot = os.Open
 
 // holdsStore reports whether dir exists and holds at least one entry.
-func holdsStore(dir string) (bool, error) {
+func holdsStore(dir string, notNodeStore func(string) bool) (bool, error) {
 	var openErr error
 	for attempt := 0; attempt < rootOpenAttempts; attempt++ {
 		f, err := openRoot(dir)
 		if err == nil {
-			return rootHasEntry(f)
+			return rootHasEntry(f, notNodeStore)
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return false, err
@@ -145,16 +183,22 @@ func holdsStore(dir string) (bool, error) {
 
 // rootHasEntry reports whether the opened root f lists at least one entry,
 // and closes f before it returns.
-func rootHasEntry(f *os.File) (bool, error) {
+func rootHasEntry(f *os.File, notNodeStore func(string) bool) (bool, error) {
 	defer func() { _ = f.Close() }()
-	names, err := f.Readdirnames(1)
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return false, nil
+	for {
+		names, err := f.Readdirnames(64)
+		for _, name := range names {
+			if notNodeStore == nil || !notNodeStore(name) {
+				return true, nil
+			}
 		}
-		return false, err
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return false, nil
+			}
+			return false, err
+		}
 	}
-	return len(names) > 0, nil
 }
 
 // UnresolvedRootError reports a store root entry that exists in the data

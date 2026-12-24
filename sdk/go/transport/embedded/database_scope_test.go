@@ -151,10 +151,10 @@ func TestCloneShared_CoversEveryField(t *testing.T) {
 	// nobody decided about.
 	copied := map[string]bool{}
 	for _, n := range []string{"kvSvc", "adminSvc", "mvccSvc", "txSvc", "batchSvc", "watchSvc", "countWatch", "leaseSvc", "life",
-		"indexSvc", "tsSvc", "vectorSvc", "userSvc", "roleSvc", "groupSvc", "certProv", "certEnroll", "invitations", "onboarding",
+		"indexSvc", "tsSvc", "vectorSvc", "userSvc", "roleSvc", "groupSvc", "certProv", "certEnroll", "invitations", "registration", "onboarding",
 		"dbSvc", "barrierSvc", "pinBackend", "holderActLimiter",
 		"dekSvc", "policySvc", "ceremonySvc", "ceremonyCA", "credentialSvc", "backupSvc", "rebalanceSvc", "embeddingSvc",
-		"ragSvc", "collectionSvc", "logSvc", "logDatabase", "registryDefault", "sealStoreSvc", "tenantSvc", "volumeSvc", "lockSvc",
+		"ragSvc", "collectionSvc", "logSvc", "logDatabase", "registryDefault", "sealStoreSvc", "tenantSvc", "placement", "volumeSvc", "lockSvc",
 		"authFactorSvc", "auditLogger", "replicatedAudit", "encMigrator", "registry", "rbacAuthz", "authMW", "binder", "userAuthFactorSvc",
 		"loginResolver", "sessionIssuer", "identityHydrator", "loginSessions", "poolManager", "poolStateStore",
 		"nowFunc", "standalone", "sealProbe", "awaitingAdminCredentialProbe", "sealStreams", "forwarding"} {

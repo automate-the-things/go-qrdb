@@ -50,8 +50,9 @@ type RebalancePlanRequest struct {
 	// DryRun when true generates the plan without executing it.
 	DryRun bool `json:"dry_run"`
 
-	// TargetBalance is the target balance percentage (0-100). A value of 0
-	// means perfectly balanced. Higher values allow more imbalance tolerance.
+	// TargetBalance is how far a node's load may be from the mean, in percent
+	// (0-100). The plan stops once every node is within it. 0 means as
+	// balanced as possible. A value outside 0-100 is refused.
 	TargetBalance float64 `json:"target_balance"`
 }
 
@@ -114,8 +115,8 @@ type RebalanceMoveFailure struct {
 	// ToNode is the move's destination node address.
 	ToNode string `json:"to_node"`
 
-	// Step names the phase of a dedicated-group move that failed; it is
-	// empty for a generic shard move.
+	// Step names the phase of the move that failed; it is empty for a move
+	// refused before it started.
 	Step string `json:"step,omitempty"`
 
 	// Error is the failure's message.

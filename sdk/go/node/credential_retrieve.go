@@ -18,11 +18,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
-	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secret"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // TenantScopedCredentialRetrieve returns the node's tenant-scoped
@@ -43,36 +40,30 @@ import (
 // an encryption migration); a call made while one is missing fails with the
 // same error and never falls back to the system store.
 func (n *Node) TenantScopedCredentialRetrieve(tenantIDFromCtx func(context.Context) (string, bool)) (secret.CredentialRetrieveFunc, error) {
-	if _, _, _, err := n.tenantScopedRetrieveParts(); err != nil {
+	if _, err := n.tenantScopedRetrieve(tenantIDFromCtx); err != nil {
 		return nil, err
 	}
 	return func(ctx context.Context, name string) (*secure.Buffer, error) {
-		registry, homes, system, err := n.tenantScopedRetrieveParts()
+		retrieve, err := n.tenantScopedRetrieve(tenantIDFromCtx)
 		if err != nil {
 			return nil, err
 		}
-		return secret.NewTenantScopedCredentialRetrieve(registry, homes, system, tenantIDFromCtx)(ctx, name)
+		return retrieve(ctx, name)
 	}, nil
 }
 
-// tenantScopedRetrieveParts reads the barrier registry, tenant home source
-// and core credential service TenantScopedCredentialRetrieve builds from.
-func (n *Node) tenantScopedRetrieveParts() (*seal.BarrierRegistry, tenant.HomeStoreSource, *credentials.CredentialService, error) {
+// tenantScopedRetrieve builds the retrieve from the node's current barrier
+// registry and services: lifecycle.Node.TenantScopedCredentialRetrieve adds
+// the attached tenant home source and the core credential service, which
+// the node's services never export.
+func (n *Node) tenantScopedRetrieve(tenantIDFromCtx func(context.Context) (string, bool)) (secret.CredentialRetrieveFunc, error) {
 	registry := n.BarrierRegistry()
 	if registry == nil {
-		return nil, nil, nil, fmt.Errorf("%w: no barrier registry (seal disabled or sealed)", secret.ErrTenantScopedRetrieveUnavailable)
+		return nil, fmt.Errorf("%w: no barrier registry (seal disabled or sealed)", secret.ErrTenantScopedRetrieveUnavailable)
 	}
 	svcs := n.Services()
 	if svcs == nil {
-		return nil, nil, nil, fmt.Errorf("%w: node services not built", secret.ErrTenantScopedRetrieveUnavailable)
+		return nil, fmt.Errorf("%w: node services not built", secret.ErrTenantScopedRetrieveUnavailable)
 	}
-	homes := svcs.TenantHomes()
-	if homes == nil {
-		return nil, nil, nil, fmt.Errorf("%w: no tenant home source attached", secret.ErrTenantScopedRetrieveUnavailable)
-	}
-	system := svcs.CredentialCore()
-	if system == nil {
-		return nil, nil, nil, fmt.Errorf("%w: no core credential service", secret.ErrTenantScopedRetrieveUnavailable)
-	}
-	return registry, homes, system, nil
+	return svcs.TenantScopedCredentialRetrieve(registry, tenantIDFromCtx)
 }

@@ -41,7 +41,9 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/spf13/cobra"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -63,6 +65,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
@@ -70,6 +73,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
@@ -172,22 +176,27 @@ type startFlags struct {
 	enableREST            bool
 	enableGRPC            bool
 	enableQUIC            bool
-	quicPort              int
-	enableUnix            bool
-	unixSocketPath        string
-	enableMCP             bool
-	mcpPort               int
-	mcpEndpoint           string
-	enableMySQL           bool
-	mysqlPort             int
-	enablePgSQL           bool
-	pgsqlPort             int
-	authEnabled           bool
-	separationOfDuties    bool
+	// disableHTTP3 is --enable-http3 inverted, so the zero value serves
+	// HTTP/3 like the flag's default and protocols.http3's: a startFlags
+	// built without the flag set keeps the REST port's UDP listener.
+	disableHTTP3       bool
+	quicPort           int
+	enableUnix         bool
+	unixSocketPath     string
+	enableMCP          bool
+	mcpPort            int
+	mcpEndpoint        string
+	enableMySQL        bool
+	mysqlPort          int
+	enablePgSQL        bool
+	pgsqlPort          int
+	authEnabled        bool
+	separationOfDuties bool
 
 	invitationTTL           string
 	pendingUserSweep        string
 	invitationRequireKeyPin bool
+	registrationMode        string
 	invitationRedeemLimit   qrdbconfig.InvitationRedeemLimitConfig
 	// revocationCacheTTL is the auth.revocation_cache_ttl duration string.
 	// Empty means the default. See qrdbconfig.AuthConfig.RevocationCacheTTL —
@@ -513,23 +522,13 @@ func resolveStartFlags(cmd *cobra.Command, f *startFlags) error {
 		if err := cfg.ValidateCapabilities(); err != nil {
 			return err
 		}
-		if err := objstore.RejectCredentialSettings(cfg.Storage.Objstore.Settings); err != nil {
-			return &qrdbconfig.ValidationError{
-				Field:  "storage.objstore.settings",
-				Reason: "carries a credential inline; reference it by file under storage.objstore.credentials",
-				Err:    err,
-			}
-		}
-		if d := cfg.Backup.Destination; d != nil {
-			if err := objstore.RejectCredentialSettings(d.Settings); err != nil {
-				return &qrdbconfig.ValidationError{
-					Field:  "backup.destination.settings",
-					Reason: "carries a credential inline; reference it by file under backup.destination.credentials",
-					Err:    err,
-				}
-			}
+		if err := rejectInlineObjstoreCredentials(cfg); err != nil {
+			return err
 		}
 		applyConfigToFlags(cmd, f, cfg)
+		if err := checkObjstoreSections(f); err != nil {
+			return err
+		}
 		if err := checkBackupRepository(f); err != nil {
 			return err
 		}
@@ -720,6 +719,7 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 	cmd.Flags().BoolVar(&f.enableGRPC, "enable-grpc", true, "Enable gRPC API server")
 	cmd.Flags().BoolVar(&f.enableQUIC, "enable-quic", false, "Enable native QUIC transport server")
 	cmd.Flags().IntVar(&f.quicPort, "quic-port", 63004, "Native QUIC transport server port")
+	cmd.Flags().VarPF(&negatedBoolFlag{p: &f.disableHTTP3}, "enable-http3", "", "Serve REST over HTTP/3 on the admin port (UDP) and advertise it with Alt-Svc; WebTransport needs it").NoOptDefVal = "true"
 	cmd.Flags().BoolVar(&f.enableUnix, "enable-unix", false, "Enable Unix socket server")
 	cmd.Flags().StringVar(&f.unixSocketPath, "unix-socket-path", "/var/run/qrdbd/qrdbd.sock", "Unix socket file path")
 	cmd.Flags().BoolVar(&f.enableMCP, "enable-mcp", false, "Enable MCP server")
@@ -777,6 +777,29 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 
 	return cmd, f
 }
+
+// negatedBoolFlag is a boolean flag stored inverted in *p: the flag true
+// leaves *p false. It lets an on-by-default flag (--enable-http3) live in a
+// startFlags field whose zero value means on.
+type negatedBoolFlag struct{ p *bool }
+
+func (v *negatedBoolFlag) String() string {
+	if v == nil || v.p == nil {
+		return "true"
+	}
+	return strconv.FormatBool(!*v.p)
+}
+
+func (v *negatedBoolFlag) Set(s string) error {
+	b, err := strconv.ParseBool(s)
+	if err != nil {
+		return err
+	}
+	*v.p = !b
+	return nil
+}
+
+func (v *negatedBoolFlag) Type() string { return "bool" }
 
 // applyConfigToFlags applies YAML configuration values to startFlags for
 // fields that were not explicitly set via CLI flags. CLI flags always take
@@ -918,6 +941,9 @@ func applyConfigToFlags(cmd *cobra.Command, f *startFlags, cfg *qrdbconfig.Confi
 	if !cmd.Flags().Changed("enable-quic") {
 		f.enableQUIC = cfg.Protocols.QUIC
 	}
+	if !cmd.Flags().Changed("enable-http3") {
+		f.disableHTTP3 = !cfg.Protocols.HTTP3Enabled()
+	}
 	if !cmd.Flags().Changed("quic-port") {
 		f.quicPort = cfg.Server.QUICPort
 	}
@@ -945,6 +971,7 @@ func applyConfigToFlags(cmd *cobra.Command, f *startFlags, cfg *qrdbconfig.Confi
 	f.invitationTTL = cfg.Auth.InvitationTTL
 	f.pendingUserSweep = cfg.Auth.PendingUserSweepInterval
 	f.invitationRequireKeyPin = cfg.Auth.InvitationRequireKeyPin
+	f.registrationMode = cfg.Auth.RegistrationMode
 	f.invitationRedeemLimit = cfg.Auth.InvitationRedeemLimit
 	f.revocationCacheTTL = cfg.Auth.RevocationCacheTTL
 	f.auditFailurePolicy = cfg.Auth.AuditFailurePolicy
@@ -1325,6 +1352,72 @@ func recordSecureMemoryWipe(err *error) {
 	}
 }
 
+// checkObjstoreSections refuses, at configuration load, an objstore section
+// the node would fail to open, with the typed refusal the open gives, as a
+// *config.ValidationError naming the key (lifecycle.CheckObjstoreConfig).
+// storage.objstore is checked in full only when it is the standalone node's
+// store (an empty provider is local); a section the node never opens does
+// not stop a start, and only an inline credential in it is refused. In raft
+// mode the node store is raft, so the provider seam is backup.destination,
+// checked in both modes whenever it is set.
+func checkObjstoreSections(f *startFlags) error {
+	storageInUse := false
+	if f.mode == capabilities.ModeStandalone {
+		// standaloneNodeBackend's own refusal is reported where the node
+		// store is chosen; here it only means the section is not opened.
+		backend, err := standaloneNodeBackend(f)
+		storageInUse = err == nil && backend == database.BackendObjstore
+	}
+	if storageInUse {
+		if err := lifecycle.CheckObjstoreConfig(lifecycle.ObjstoreStorageField, f.storageConfig.Objstore, "local"); err != nil {
+			return err
+		}
+	} else if err := objstore.RejectCredentialSettings(f.storageConfig.Objstore.Settings); err != nil {
+		return &qrdbconfig.ValidationError{
+			Field:  "storage.objstore.settings",
+			Reason: "carries a credential inline; reference it by file under storage.objstore.credentials",
+			Err:    err,
+		}
+	}
+	// A database's own objstore block is checked here too, so a credential
+	// reference its provider ignores is refused before any data dir or
+	// store is created, not when the store opens.
+	for i, db := range f.databases {
+		if db.Objstore == nil {
+			continue
+		}
+		field := "databases[" + strconv.Itoa(i) + "].objstore"
+		if err := lifecycle.CheckObjstoreConfig(field, *db.Objstore, ""); err != nil {
+			return err
+		}
+	}
+	if d := f.backupDestination; d != nil {
+		return lifecycle.CheckObjstoreConfig(lifecycle.ObjstoreBackupDestinationField, *d, "")
+	}
+	return nil
+}
+
+// standaloneNodeBackend returns the backend of a standalone node's store:
+// storage.backend alone selects it (empty = pebble); a databases[] entry's
+// backend records that database only and never picks the store. A standalone
+// node has no raft, so storage.backend "raft" and every databases[] entry
+// naming raft are refused with a *StandaloneRaftBackendError.
+func standaloneNodeBackend(f *startFlags) (database.BackendType, error) {
+	backend := database.BackendPebble
+	if f.storageConfig.Backend != "" {
+		backend = database.BackendType(f.storageConfig.Backend)
+	}
+	if backend == database.BackendRaft {
+		return "", &StandaloneRaftBackendError{}
+	}
+	for _, db := range f.databases {
+		if database.BackendType(db.Backend) == database.BackendRaft {
+			return "", &StandaloneRaftBackendError{Database: db.Name}
+		}
+	}
+	return backend, nil
+}
+
 // runStart executes the start command logic: load or generate TLS, build
 // config, create the host, start the shard, build service layer, create
 // the multi-protocol server, and block until a termination signal is
@@ -1355,27 +1448,6 @@ func recordSecureMemoryWipe(err *error) {
 // first (typically the RLIMIT-sized lazy default), which is exactly the
 // silent-budget-loss go-qrdb#114's review flagged (round 3) — so a mismatch
 // is fatal precisely because a MATCH is what makes the non-fatal case safe.
-// standaloneNodeBackend returns the backend of a standalone node's store:
-// storage.backend alone selects it (empty = pebble); a databases[] entry's
-// backend records that database only and never picks the store. A standalone
-// node has no raft, so storage.backend "raft" and every databases[] entry
-// naming raft are refused with a *StandaloneRaftBackendError.
-func standaloneNodeBackend(f *startFlags) (database.BackendType, error) {
-	backend := database.BackendPebble
-	if f.storageConfig.Backend != "" {
-		backend = database.BackendType(f.storageConfig.Backend)
-	}
-	if backend == database.BackendRaft {
-		return "", &StandaloneRaftBackendError{}
-	}
-	for _, db := range f.databases {
-		if database.BackendType(db.Backend) == database.BackendRaft {
-			return "", &StandaloneRaftBackendError{Database: db.Name}
-		}
-	}
-	return backend, nil
-}
-
 func runStart(f *startFlags) (err error) {
 	// Discovery/peer flag validation runs FIRST, before anything with a
 	// side effect -- the secure memory budget, TLS/bootstrap servers, and
@@ -1422,6 +1494,20 @@ func runStart(f *startFlags) (err error) {
 		return cerr
 	}
 	if err := capCheckCfg.ValidateCapabilities(); err != nil {
+		return err
+	}
+
+	// ONE user id generator for the process (useridgen.For): BuildServices'
+	// user stores take the same one for this replica id (Infra.ReplicaID
+	// below), and the bootstrap stores draw from it too. Two generators
+	// seeded with the same replica id gave two users one id when both created
+	// in the same millisecond (go-qrdb#2608). It is built here, before
+	// anything with a side effect: a replica id outside the Snowflake node
+	// range is refused before the data plane (Raft host or standalone
+	// storage) is opened, so the refusal leaves no listener or data-directory
+	// lock behind (go-qrdb#2628).
+	userIDGen, err := newNodeUserIDGenerator(f.replicaID)
+	if err != nil {
 		return err
 	}
 
@@ -1623,7 +1709,23 @@ func runStart(f *startFlags) (err error) {
 	if f.mode == capabilities.ModeStandalone {
 		dbDefaults.RunMode = database.RunModeStandalone
 	}
-	dbManager := database.NewManager(slog.Default(), f.dataDir, database.WithDefaults(dbDefaults))
+	// The node's "objstore" databases are served from its storage.objstore
+	// backend, sealed under the node encryptor built below once the seal
+	// subsystem exists. The opener resolves it at each open; every open runs
+	// after it is set (lifecycle.BuildServices opens the catalog, and the
+	// configured databases are provisioned after that).
+	var dbObjstoreEnc atomic.Pointer[atrest.Encryptor]
+	// A tenant's objstore database is sealed under its tenant key when the
+	// tenant is barrier-bound: the service node and barrier registry are
+	// built after this Manager (and again at each boot iteration), so the
+	// resolver reads them at each open and fails closed until both exist.
+	var dbObjstoreNode atomic.Pointer[lifecycle.Node]
+	var dbObjstoreBarriers atomic.Pointer[seal.BarrierRegistry]
+	dbManager := database.NewManager(slog.Default(), f.dataDir, database.WithDefaults(dbDefaults),
+		database.WithSealedNode(f.sealConfig.Enabled), database.WithBackendFactory(objstoredb.NewBackendFactory()),
+		database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(f.dataDir, f.storageConfig, dbObjstoreEnc.Load,
+			lifecycle.WithObjstoreTenantEncryptor(lifecycle.NewNodeObjstoreTenantEncryptor(f.dataDir,
+				dbObjstoreNode.Load, dbObjstoreBarriers.Load)))))
 	defer func() { _ = dbManager.Close() }()
 
 	// Use default database configs when no YAML config was provided.
@@ -1781,6 +1883,7 @@ func runStart(f *startFlags) (err error) {
 			if sealSub != nil && sealSub.BarrierRegistry != nil {
 				sealSub.BarrierRegistry.Attach(
 					seal.WithVolumeResolver(openVolumes),
+					seal.WithConfiguredVolumePools(len(f.storageConfig.VolumePools)),
 					seal.WithPerTenantRegistry(perTenantReg),
 				)
 				// The resolver/per-tenant-registry half of the wiring is
@@ -1806,6 +1909,7 @@ func runStart(f *startFlags) (err error) {
 				sealBarrierForEnc = sealSub.SealBarrier
 			}
 			enc := atrest.New(sealBarrierForEnc)
+			dbObjstoreEnc.Store(enc)
 
 			// Wire the same system barrier into the shared Raft LogDB/WAL so the
 			// replication log is encrypted at rest, not just the state-machine
@@ -1934,7 +2038,7 @@ func runStart(f *startFlags) (err error) {
 					return err
 				}
 				host = h
-				gate, gerr := raftbackend.NewFeatureGate(host, f.replicaID, shard.ShardKV)
+				gate, gerr := raftbackend.NewFeatureGate(host, f.replicaID, shard.ShardKV, f.dataDir, nil)
 				if gerr != nil {
 					_ = shutdownNode(host)
 					return gerr
@@ -2122,7 +2226,12 @@ func runStart(f *startFlags) (err error) {
 			}
 
 			adminSMFactory, adminShardCfg := adminShardDefaults(f)
-			svcNode, err := lifecycle.BuildServices(sigCtx, lifecycle.Infra{
+			svcNode, err := buildNodeServices(sigCtx, lifecycle.Infra{
+				// The replica id seeds BuildServices' user stores' id
+				// generator: useridgen.For(f.replicaID), the one userIDGen
+				// above is. Left zero, it resolved to replica 1, so on any
+				// other replica the two stores' ids could collide (#2628).
+				ReplicaID:            f.replicaID,
 				ClusterSealer:        clusterSeal,
 				ShardPauser:          sealPauser,
 				AuthMethodVocabulary: authMethods.IsAuthMethod,
@@ -2159,6 +2268,7 @@ func runStart(f *startFlags) (err error) {
 				ClusterTrustDomain:        f.clusterTrustDomain,
 				InvitationTTL:             f.invitationTTL,
 				InvitationRequireKeyPin:   f.invitationRequireKeyPin,
+				RegistrationMode:          f.registrationMode,
 				InvitationRedeemLimit:     f.invitationRedeemLimit,
 				MTLSBindingPolicy:         f.mtlsBindingPolicy,
 				SeparationOfDuties:        wiring.ResolveStrictSeparation(f.separationOfDuties),
@@ -2193,23 +2303,8 @@ func runStart(f *startFlags) (err error) {
 				_ = shutdownNode(nodeCloser)
 				return err
 			}
-			// FIPS-140 always tightens the cluster-wide isolation-policy
-			// floor to strict (pkg/tenant/isolation_policy.go); an operator
-			// may also raise it explicitly via the isolation-policy verb.
-			// Best-effort: the floor only ever tightens, so a failure here
-			// (e.g. a peer already moved it, or this node raced another to
-			// the first write) leaves the floor exactly as strict or
-			// stricter than this call asked for, never weaker.
-			if fips140.Enabled() {
-				if setter, ok := svcNode.Tenant.(interface {
-					SetClusterIsolationPolicy(ctx context.Context, next tenant.ClusterIsolationPolicy) error
-				}); ok {
-					if err := setter.SetClusterIsolationPolicy(sigCtx, tenant.ClusterIsolationPolicyStrict); err != nil {
-						slog.Warn("tenant isolation: could not confirm the cluster floor is strict under FIPS-140",
-							slog.Any("error", err))
-					}
-				}
-			}
+			dbObjstoreBarriers.Store(barrierRegistry)
+			dbObjstoreNode.Store(svcNode)
 			// The node's long-lived watchers (Key B cache eviction, undone
 			// tenant acknowledgement), composed in one place shared with
 			// sdk/go/node; see lifecycle.StartNodeWatchers. Unconditional --
@@ -2300,6 +2395,13 @@ func runStart(f *startFlags) (err error) {
 				}
 				return err
 			}
+			// Follow the database catalog only now that boot has opened
+			// the databases it provisions: the watch's first pass opens
+			// every recorded database, and node2's boot must not find its
+			// own system database mid-open by that pass (go-qrdb#2311).
+			if err := lifecycle.StartCatalogWatch(sigCtx, svcNode); err != nil {
+				slog.Warn("database catalog watch failed to start", slog.Any("error", err))
+			}
 
 			// Refuse to run under a cluster that has activated a feature this
 			// binary lacks, then advertise this binary's features and start
@@ -2311,8 +2413,9 @@ func runStart(f *startFlags) (err error) {
 			// the deferred close below runs after shutdownNode, against a
 			// closed host, and is only the backstop for an error return.
 			var gateCloser io.Closer = nopCloser{}
+			advertising := false
 			if host != nil {
-				gateCloser, err = startFeatureGate(bootCtx, featureGate, svcNode, rnode, nodeSeal)
+				gateCloser, advertising, err = startFeatureGate(bootCtx, featureGate, svcNode, rnode, nodeSeal)
 				if err != nil {
 					_ = shutdownNode(nodeCloser)
 					var unsupported *featuregate.UnsupportedFeatureError
@@ -2323,6 +2426,29 @@ func runStart(f *startFlags) (err error) {
 					return err
 				}
 				defer func() { _ = gateCloser.Close() }()
+			}
+
+			// The cluster isolation floor is settled before any listener is
+			// bound: under FIPS 140-3 the node refuses to start unless the
+			// floor is confirmed strict. See preBootOrder.
+			if err := (preBootOrder{
+				gate:            featureGate,
+				advertising:     advertising,
+				tenant:          svcNode.Tenant,
+				fips:            fipsEnabled(),
+				configuredFloor: f.tenantConfig.IsolationPolicy,
+				wait:            preBootWait,
+			}).run(bootCtx); err != nil {
+				_ = shutdownNode(nodeCloser)
+				var unsupported *featuregate.UnsupportedFeatureError
+				if sigCtx.Err() != nil && !errors.As(err, &unsupported) {
+					slog.Info("start order canceled by shutdown signal")
+					return nil
+				}
+				return err
+			}
+			if preBootOrderDone != nil {
+				preBootOrderDone(svcNode)
 			}
 
 			// Unpack the services that the rest of this function references by name.
@@ -2481,7 +2607,7 @@ func runStart(f *startFlags) (err error) {
 			// node path; the reaper below waits on the same check.
 			pendingTTLGate, pendingTTLOpt := daemonPendingTTLGate(svcHost)
 			userOpts = append(userOpts, pendingTTLOpt)
-			mgmtResult, err := bootstrapUserRoleStores(sigCtx, bootKVSvc, authKVSvc, txSvc, rnode, leaderWaitBudget(f), shard.ShardKV, f.replicaID, tenantSvcInst, strictSoD, bootBarriers, bootStrategy, complianceAudit, mtlsBindingPolicy, ceremonyCoreSvc, ceremonyCA, bundle.CACertPEM, soTrustSeamsOf(svcNode), userOpts...)
+			mgmtResult, err := bootstrapUserRoleStores(sigCtx, bootKVSvc, authKVSvc, txSvc, rnode, leaderWaitBudget(f), shard.ShardKV, userIDGen, tenantSvcInst, strictSoD, bootBarriers, bootStrategy, complianceAudit, mtlsBindingPolicy, ceremonyCoreSvc, ceremonyCA, bundle.CACertPEM, soTrustSeamsOf(svcNode), userOpts...)
 			if err != nil {
 				_ = shutdownNode(nodeCloser)
 				if sigCtx.Err() != nil {
@@ -2515,7 +2641,7 @@ func runStart(f *startFlags) (err error) {
 			// already initialized above and reused here.
 			var authResult *authBootstrapResult
 			if f.authEnabled {
-				authResult, err = bootstrapAuthEnforcement(sigCtx, mgmtResult, f.dataDir, rnode, complianceAudit, strictSoD, f.clusterTrustDomain, qrdbconfig.AuthABACConfig{Enabled: f.abacEnabled, PolicyDir: f.abacPolicyDir}, svcNode.CertProv, bundle.TrustPool(), svcNode.PendingAdmins, firstAdminPins(svcNode.BarrierInit), svcNode.CertTargets, f.revocationCacheTTL, f.auditFailurePolicy, f.mtlsBindingPolicy, awaitingAdminCredentialProbe, svcNode.Watch, f.unixPeerCredentials)
+				authResult, err = bootstrapAuthEnforcement(sigCtx, mgmtResult, f.dataDir, rnode, complianceAudit, strictSoD, f.clusterTrustDomain, qrdbconfig.AuthABACConfig{Enabled: f.abacEnabled, PolicyDir: f.abacPolicyDir}, svcNode.CertProv, bundle.TrustPool(), svcNode.PendingAdmins, pendingAdminCompleter(svcNode), firstAdminPins(svcNode.BarrierInit), svcNode.CertTargets, f.revocationCacheTTL, f.auditFailurePolicy, f.mtlsBindingPolicy, awaitingAdminCredentialProbe, svcNode.Watch, f.unixPeerCredentials)
 				if err != nil {
 					_ = shutdownNode(nodeCloser)
 					// Context cancellation from signal is a clean shutdown, not an error.
@@ -2652,6 +2778,7 @@ func runStart(f *startFlags) (err error) {
 			homesAttached := false
 			switch {
 			case standalone && barrierRegistry != nil:
+				homestorage.Set(svcNode, f.storageConfig)
 				homesAttached = lifecycle.AttachLocalTenantHomes(svcNode, barrierRegistry, tenantHostReg, mgmtResult.storeResolver)
 			case raftBackendReg != nil:
 				homesAttached = lifecycle.AttachTenantHomes(svcNode, raftBackendReg, mgmtResult.storeResolver)
@@ -3122,8 +3249,14 @@ func runStart(f *startFlags) (err error) {
 			if svcNode.TenantOnboarding != nil {
 				serverOpts = append(serverOpts, server.WithTenantOnboarding(svcNode.TenantOnboarding))
 			}
+			if svcNode.PlacementPolicy != nil {
+				serverOpts = append(serverOpts, server.WithPlacementPolicies(svcNode.PlacementPolicy))
+			}
 			if svcNode.Invitations != nil {
 				serverOpts = append(serverOpts, server.WithInvitations(svcNode.Invitations))
+			}
+			if svcNode.Registration != nil {
+				serverOpts = append(serverOpts, server.WithRegistration(svcNode.Registration))
 			}
 			if svcNode.Credential != nil {
 				serverOpts = append(serverOpts, server.WithCredentialService(svcNode.Credential))
@@ -3226,7 +3359,7 @@ func runStart(f *startFlags) (err error) {
 				serverOpts = append(serverOpts, server.WithRAG(svcNode.RAG))
 			}
 			if h := webUIHandler(); h != nil {
-				serverOpts = append(serverOpts, server.WithWebUI(h))
+				serverOpts = append(serverOpts, server.WithBundledWebUI(h))
 			}
 
 			// Build per-database service registry for multi-database routing.
@@ -3237,10 +3370,6 @@ func runStart(f *startFlags) (err error) {
 			dbRegistry.Register(lifecycle.SystemDatabase, svcNode.DatabaseServices(lifecycle.SystemDatabase, shard.ShardKV))
 			serverOpts = append(serverOpts, server.WithDatabaseServiceRegistry(dbRegistry))
 
-			if tenantSvcInst != nil {
-				applyIsolationFloor(bootCtx, tenantSvcInst, f.tenantConfig.IsolationPolicy)
-			}
-
 			// The sockets the sealed-window listener served on, if it ran;
 			// bound here otherwise.
 			handover, err := sockets.options(serverCfg)
@@ -3250,7 +3379,7 @@ func runStart(f *startFlags) (err error) {
 				return err
 			}
 			serverOpts = append(serverOpts, handover...)
-			serverOpts = append(serverOpts, server.WithVersion(version))
+			serverOpts = append(serverOpts, server.WithVersion(release.Version()))
 
 			srv := server.New(serverCfg, kvSvc, adminSvc, serverOpts...)
 			if err := srv.Start(); err != nil {
@@ -3365,9 +3494,15 @@ func runStart(f *startFlags) (err error) {
 				// Wait for an in-flight tenant move step before any store,
 				// server or host closes; the step resumes at the next start.
 				stopMoveWorker()
+				// End the node's own retrying work -- admin completions and
+				// the barrier-init watcher -- before any host closes, so it
+				// does not go on retrying through a closing host.
+				if svcNode != nil {
+					svcNode.StopWork()
+				}
 
 				if memberRecord != nil {
-					if err := memberRecord.Close(); err != nil {
+					if err := closeWithin(memberRecord, shutdownWithdrawBudget); err != nil {
 						slog.Error("member record close failed", slog.Any("error", err))
 					}
 				}
@@ -3612,6 +3747,7 @@ func buildServerConfig(f *startFlags) (*qrdbconfig.Config, error) {
 			REST:       f.enableREST,
 			GRPC:       f.enableGRPC,
 			QUIC:       f.enableQUIC,
+			HTTP3:      qrdbconfig.BoolPtr(!f.disableHTTP3),
 			Unix:       f.enableUnix,
 			MCP:        f.enableMCP,
 			MySQL:      f.enableMySQL,
@@ -3688,6 +3824,16 @@ func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, compl
 		"sm_backend", f.smBackend,
 		"discovery", f.discoveryMethod,
 	)
+
+	// A binary that lacks a feature this node has seen activated refuses
+	// here, before any shard starts: its state machine would refuse that
+	// feature's log entries as an absent capability and advance past them,
+	// and the replica would diverge (featuregate.LedgerFile). A standalone
+	// node then records every feature it supports as activated, so an older
+	// binary refuses its data directory the same way (checkFeatureLedger).
+	if err := checkFeatureLedger(f.dataDir, isSingleNode(f)); err != nil {
+		return nil, err
+	}
 
 	// Resolve the state machine factory. Use the pre-built factory if
 	// one was injected (e.g. with subsystem options), otherwise look
@@ -3884,7 +4030,7 @@ func startDynamicMembership(
 		// Features: a node that registers here before it is a member is admitted
 		// only if it advertises what the cluster's groups use (see
 		// featuregate.Gate.AdmitReplica).
-		cluster.Member{NodeID: f.replicaID, Address: f.raftAddress, APIEndpoints: endpoints, Features: featuregate.SupportedNames()},
+		cluster.Member{NodeID: f.replicaID, Address: f.raftAddress, APIEndpoints: endpoints, Features: featuregate.SupportedNames(), ReleaseVersion: release.Version()},
 		f.shardID,
 		cluster.MembershipConfig{MinQuorum: cluster.QuorumSize(minPeers)},
 		cluster.WithMembershipSealProbe(nodeSeal),
@@ -3960,7 +4106,7 @@ func startNodeAdvertiser(
 	if err != nil {
 		return nil, err
 	}
-	self := cluster.Member{NodeID: f.replicaID, Address: f.raftAddress, APIEndpoints: endpoints, Features: featuregate.SupportedNames()}
+	self := cluster.Member{NodeID: f.replicaID, Address: f.raftAddress, APIEndpoints: endpoints, Features: featuregate.SupportedNames(), ReleaseVersion: release.Version()}
 	pctx, cancel := context.WithCancel(ctx)
 	p := &memberRecordPublisher{cancel: cancel, done: make(chan struct{})}
 	go func() {
@@ -4482,17 +4628,34 @@ const (
 	pendingSystemSOClearAttempts = 60
 )
 
-func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc service.KVServicer, txSvc service.TransactionServicer, node raftNode, leaderWait time.Duration, shardID, replicaID uint64, tenantSvc tenant.TenantServicer, strictSoD bool, barriers *seal.BarrierRegistry, sealStrategy seal.StrategyID, auditLogger audit.AuditLogger, mtlsBindingPolicy auth.MTLSBindingPolicy, ceremonyCoreSvc *ceremony.CeremonyService, ceremonyCA ceremony.CeremonyCA, clientCACertPEM []byte, soTrust soTrustSeams, userOpts ...user.Option) (*mgmtBootstrapResult, error) {
-	// User IDs are Snowflake-assigned by the user store; map the Raft
-	// ReplicaID onto the Snowflake node field (zero maps to node 1 per the
-	// standalone convention).
-	idNode := replicaID
-	if idNode == 0 {
-		idNode = 1
-	}
-	userIDGen, err := dao.NewSnowflakeGenerator(idNode)
+// buildNodeServices is the lifecycle.BuildServices runStart composes the
+// node's services with; a seam so a test can read the lifecycle.Infra the
+// daemon wires (go-qrdb#2628).
+var buildNodeServices = lifecycle.BuildServices
+
+// errNoUserIDGenerator is bootstrapUserRoleStores' refusal of a nil
+// generator: the stores it builds cannot create a user without one.
+var errNoUserIDGenerator = errors.New("no user id generator")
+
+// newNodeUserIDGenerator returns the process's one user id generator for
+// replicaID (useridgen.For), the one lifecycle.BuildServices' user stores take
+// too. User IDs are Snowflake-assigned; the Raft ReplicaID maps onto the
+// Snowflake node field (zero maps to node 1 per the standalone convention).
+// Every user store in the process draws from this generator (go-qrdb#2608).
+func newNodeUserIDGenerator(replicaID uint64) (dao.IDGenerator, error) {
+	gen, err := useridgen.For(replicaID)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "user id generator", Err: err}
+	}
+	return gen, nil
+}
+
+func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc service.KVServicer, txSvc service.TransactionServicer, node raftNode, leaderWait time.Duration, shardID uint64, userIDGen dao.IDGenerator, tenantSvc tenant.TenantServicer, strictSoD bool, barriers *seal.BarrierRegistry, sealStrategy seal.StrategyID, auditLogger audit.AuditLogger, mtlsBindingPolicy auth.MTLSBindingPolicy, ceremonyCoreSvc *ceremony.CeremonyService, ceremonyCA ceremony.CeremonyCA, clientCACertPEM []byte, soTrust soTrustSeams, userOpts ...user.Option) (*mgmtBootstrapResult, error) {
+	// User IDs are Snowflake-assigned by the user store from the process's
+	// ONE generator (newNodeUserIDGenerator), the one lifecycle.BuildServices'
+	// stores use too: a second generator with the same node seed repeats ids.
+	if userIDGen == nil {
+		return nil, &AuthBootstrapError{Step: "user id generator", Err: errNoUserIDGenerator}
 	}
 
 	// A leader must be known before the capability probe below can mean
@@ -4581,7 +4744,11 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// this daemon writes is placed, including the ones firstboot seeds before
 	// a StoreResolver exists. A write path that skipped it would be the same
 	// divergence, one layer down.
-	bootIdentityIndex, err := tenant.NewIdentityIndex(bootStore)
+	//
+	// tenantSvc reads the tombstones: the index refuses a deletable tenant's
+	// claim once the tenant is torn down, and every deletable tenant's claim
+	// when there is no tenant service to ask.
+	bootIdentityIndex, err := tenant.NewIdentityIndex(bootStore, tenantSvc)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "boot placement index", Err: err}
 	}
@@ -4723,7 +4890,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// Same placement index, reached through the system tenant's confined
 	// runtime view: the plain services address the identical keys the boot
 	// services and the routed services do.
-	systemIdentityIndex, err := tenant.NewIdentityIndex(systemStore)
+	systemIdentityIndex, err := tenant.NewIdentityIndex(systemStore, tenantSvc)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "system placement index", Err: err}
 	}
@@ -4875,7 +5042,7 @@ func daemonPendingTTLGate(host service.Host) (func() error, user.Option) {
 // sdk/go/node.Node calls when wiring an embedded unified server — so a
 // daemon-run node and an embedded node (go-xkms xkmsd, go-quicbaas
 // quicbaasd) enforce authn/authz identically.
-func bootstrapAuthEnforcement(ctx context.Context, mgmt *mgmtBootstrapResult, dataDir string, node raftNode, complianceAudit audit.AuditLogger, strictSoD bool, clusterTrustDomain string, abacCfg qrdbconfig.AuthABACConfig, certProv cert.CertProvider, issuerVerifier auth.IssuerVerifier, pendingAdmins middleware.PendingTenantAdmins, pins middleware.FirstAdminPins, certTargets middleware.CertTargetGuard, revocationCacheTTL string, auditFailurePolicy string, mtlsBindingPolicy string, awaitingAdminCredentialProbe *firstboot.AwaitingAdminCredentialProbe, watchSvc firstboot.AdminRecordWatcher, peerCreds []auth.PeerCredentialMapping) (*authBootstrapResult, error) {
+func bootstrapAuthEnforcement(ctx context.Context, mgmt *mgmtBootstrapResult, dataDir string, node raftNode, complianceAudit audit.AuditLogger, strictSoD bool, clusterTrustDomain string, abacCfg qrdbconfig.AuthABACConfig, certProv cert.CertProvider, issuerVerifier auth.IssuerVerifier, pendingAdmins middleware.PendingTenantAdmins, pendingCompleter middleware.PendingAdminCompleter, pins middleware.FirstAdminPins, certTargets middleware.CertTargetGuard, revocationCacheTTL string, auditFailurePolicy string, mtlsBindingPolicy string, awaitingAdminCredentialProbe *firstboot.AwaitingAdminCredentialProbe, watchSvc firstboot.AdminRecordWatcher, peerCreds []auth.PeerCredentialMapping) (*authBootstrapResult, error) {
 	_ = node
 	var adminWatchWG sync.WaitGroup
 	// watchCtx is a child of ctx (sigCtx) with its OWN cancel
@@ -5072,6 +5239,9 @@ func bootstrapAuthEnforcement(ctx context.Context, mgmt *mgmtBootstrapResult, da
 		// init window of a dedicated tenant's barrier admits only the admin
 		// that tenant was onboarded with.
 		PendingTenantAdmins: pendingAdmins,
+		// A pending first admin presenting its onboarded certificate
+		// completes its account on that request (go-qrdb#1851).
+		PendingAdminCompleter: pendingCompleter,
 		// The first admin pinned for each barrier at onboarding: what that
 		// window admits on a node initializing after the record is consumed.
 		FirstAdminPins: pins,
@@ -5120,6 +5290,16 @@ func firstAdminPins(init *lifecycle.BarrierInit) middleware.FirstAdminPins {
 		return nil
 	}
 	return init
+}
+
+// pendingAdminCompleter is the node as the auth middleware's completer of a
+// pending first admin (go-qrdb#1851), nil when the node keeps no pending
+// admins to complete (a nil interface, never a typed nil).
+func pendingAdminCompleter(svcNode *lifecycle.Node) middleware.PendingAdminCompleter {
+	if svcNode == nil || svcNode.PendingAdmins == nil {
+		return nil
+	}
+	return svcNode
 }
 
 // soTrustSeams carries the node's trust-anchor registry and client-trust

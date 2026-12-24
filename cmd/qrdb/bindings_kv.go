@@ -158,3 +158,90 @@ func (b *KVBinding) Scan(database string, prefix string) (map[string]string, err
 	b.logger.Debug("Scan completed", "prefix", prefix, "count", len(result))
 	return result, nil
 }
+
+// PutWithMode stores a key-value pair with the named write mode ("sync",
+// "wal_durable" or "batched"); an unknown mode is refused before any write.
+func (b *KVBinding) PutWithMode(database string, key string, value string, mode string) error {
+	b.logger.Debug("PutWithMode called", "database", database, "key", key, "mode", mode)
+	wm, err := transport.ParseWriteMode(mode)
+	if err != nil {
+		return err
+	}
+	cl, err := scopedClient(b.conn, database)
+	if err != nil {
+		b.logger.Error("PutWithMode failed", "error", err)
+		return err
+	}
+	if err := cl.KV().Put(context.Background(), key, []byte(value), transport.WithWriteMode(wm)); err != nil {
+		b.logger.Error("PutWithMode failed", "key", key, "error", err)
+		return err
+	}
+	return nil
+}
+
+// GetWithConsistency reads a key at the named consistency level ("strong",
+// "linearizable" or "eventual"); an unknown level is refused before the read.
+func (b *KVBinding) GetWithConsistency(database string, key string, level string) (string, error) {
+	b.logger.Debug("GetWithConsistency called", "database", database, "key", key, "level", level)
+	cl, err := transport.ParseConsistencyLevel(level)
+	if err != nil {
+		return "", err
+	}
+	client, err := scopedClient(b.conn, database)
+	if err != nil {
+		b.logger.Error("GetWithConsistency failed", "error", err)
+		return "", err
+	}
+	val, err := client.KV().Get(context.Background(), key, transport.WithConsistency(cl))
+	if err != nil {
+		b.logger.Error("GetWithConsistency failed", "key", key, "error", err)
+		return "", err
+	}
+	return string(val), nil
+}
+
+// errGuardedKVUnsupported is the answer of PutIfAbsent and CompareAndSwap on a
+// connection whose transport does not carry the guarded write verbs.
+var errGuardedKVUnsupported = errors.New("kv: this connection's transport does not support put-if-absent or compare-and-swap; connect over REST, gRPC, QUIC, Unix or embedded")
+
+// PutIfAbsent stores value under key only when the key does not exist and
+// reports whether it stored.
+func (b *KVBinding) PutIfAbsent(database string, key string, value string) (bool, error) {
+	b.logger.Debug("PutIfAbsent called", "database", database, "key", key)
+	cl, err := scopedClient(b.conn, database)
+	if err != nil {
+		b.logger.Error("PutIfAbsent failed", "error", err)
+		return false, err
+	}
+	guarded, ok := cl.KV().(transport.GuardedKVClient)
+	if !ok {
+		return false, errGuardedKVUnsupported
+	}
+	stored, err := guarded.PutIfAbsent(context.Background(), key, []byte(value))
+	if err != nil {
+		b.logger.Error("PutIfAbsent failed", "key", key, "error", err)
+		return false, err
+	}
+	return stored, nil
+}
+
+// CompareAndSwap replaces key's value with next only when its stored value
+// equals expected, and reports whether it swapped. An absent key stays absent.
+func (b *KVBinding) CompareAndSwap(database string, key string, expected string, next string) (bool, error) {
+	b.logger.Debug("CompareAndSwap called", "database", database, "key", key)
+	cl, err := scopedClient(b.conn, database)
+	if err != nil {
+		b.logger.Error("CompareAndSwap failed", "error", err)
+		return false, err
+	}
+	guarded, ok := cl.KV().(transport.GuardedKVClient)
+	if !ok {
+		return false, errGuardedKVUnsupported
+	}
+	swapped, err := guarded.CompareAndSwap(context.Background(), key, []byte(expected), []byte(next))
+	if err != nil {
+		b.logger.Error("CompareAndSwap failed", "key", key, "error", err)
+		return false, err
+	}
+	return swapped, nil
+}

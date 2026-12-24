@@ -18,24 +18,7 @@ import { parsePrometheusText } from '../src/metrics.js';
 import { RestClient } from '../src/rest.js';
 import { TransportError } from '../src/errors.js';
 
-const EXPOSITION = [
-    '# HELP qrdb_requests_total Total requests.\\nSecond line with \\\\ backslash.',
-    '# TYPE qrdb_requests_total counter',
-    'qrdb_requests_total{method="GET",path="/kv/\\"a\\"\\\\b\\nc"} 1027 1395066363000',
-    'qrdb_requests_total{method="PUT"} 3',
-    '# a plain comment',
-    '# HELP qrdb_latency_seconds Request latency.',
-    '# TYPE qrdb_latency_seconds histogram',
-    'qrdb_latency_seconds_bucket{le="0.1"} 5',
-    'qrdb_latency_seconds_bucket{le="+Inf"} 7',
-    'qrdb_latency_seconds_sum 1.5e-1',
-    'qrdb_latency_seconds_count 7',
-    '# TYPE qrdb_temperature gauge',
-    'qrdb_temperature{zone="a", } NaN',
-    'qrdb_temperature{zone="b"} -Inf',
-    'go_goroutines 42',
-    '',
-].join('\n');
+import { EXPOSITION } from './metrics-exposition.js';
 
 describe('parsePrometheusText', () => {
     const families = parsePrometheusText(EXPOSITION);

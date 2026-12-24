@@ -25,11 +25,13 @@ import (
 	"log/slog"
 	"net"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	quicgo "github.com/quic-go/quic-go"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
@@ -47,6 +49,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -60,6 +63,14 @@ import (
 // It receives the request context and raw protobuf payload, returning
 // the serialized response payload or an error.
 type methodHandler func(ctx context.Context, payload []byte) ([]byte, error)
+
+// streamMethodHandler serves one server-streaming method on the request's own
+// QUIC stream: it writes each response message as a StatusOK frame tagged
+// with requestID, in the order the method sends them, and ends the call --
+// a FIN after the last message, or one error frame -- itself. A module's
+// server-streaming gRPC methods are projected onto this shape (see
+// projectGRPCServerStream).
+type streamMethodHandler func(ctx context.Context, stream servedStream, requestID uint64, payload []byte) uint16
 
 // Server is the native QUIC transport server for QRDB. It listens for
 // QUIC connections, accepts bidirectional streams, and dispatches
@@ -83,7 +94,9 @@ type Server struct {
 	certProv          cert.CertProvider
 	certEnroll        service.CertEnrollmentServicer
 	invitations       service.InvitationServicer
+	registration      service.RegistrationServicer
 	onboarding        service.TenantOnboardingServicer
+	placementPolicies placementpolicy.Servicer
 	collectionSvc     service.CollectionServicer
 	databaseSvc       service.DatabaseServicer
 	barrierSvc        service.BarrierServicer
@@ -108,8 +121,13 @@ type Server struct {
 	replicatedAudit   *service.OptInAuditLogger
 
 	// soGate is the SO dual-factor gate; nil leaves it off. See WithSOGate.
-	soGate            *authmw.SOGate
-	sealedWindowProbe sealedWindowProbe
+	soGate *authmw.SOGate
+	// moduleSOPINCarriers is soPINCarriers for derived module methods: the
+	// request descriptor of each SO-gated method a module registers, keyed
+	// by its full gRPC method name. Filled once at construction by
+	// moduleGRPCRegistrar; read-only after.
+	moduleSOPINCarriers map[string]protoreflect.MessageDescriptor
+	sealedWindowProbe   sealedWindowProbe
 	// sealedWindowListener is the boot-time sealed-window listener's probe,
 	// and selects that listener's gate. Nil for a regular listener.
 	sealedWindowListener sealedwindow.ListenerProbe
@@ -152,6 +170,13 @@ type Server struct {
 	// declares.
 	listener connlimit.QUICAcceptor
 	handlers map[string]methodHandler
+
+	// streamHandlers holds the server-streaming methods served on the
+	// request's own stream rather than as one unary reply: a module's
+	// projected server-streaming gRPC methods. Each is declared in
+	// methodPerms like a unary handler, and assertMethodsAuthorized walks
+	// this map too.
+	streamHandlers map[string]streamMethodHandler
 
 	// udpConn and transport are the socket and the quic-go Transport the
 	// listener runs on. Start creates them itself rather than through
@@ -454,9 +479,22 @@ func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitations = svc }
 }
 
+// WithRegistration configures the account registration service: the
+// public Register verb and the node default the tenant registration
+// read reports.
+func WithRegistration(svc service.RegistrationServicer) ServerOption {
+	return func(s *Server) { s.registration = svc }
+}
+
 // WithTenantOnboarding configures the service behind tenant.Create.
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(s *Server) { s.onboarding = svc }
+}
+
+// WithPlacementPolicies configures the service behind
+// SetTenantPlacementPolicy and GetTenantPlacementPolicy.
+func WithPlacementPolicies(svc placementpolicy.Servicer) ServerOption {
+	return func(s *Server) { s.placementPolicies = svc }
 }
 
 // WithCollectionService configures the QUIC server with a collection service.
@@ -752,9 +790,34 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 // and fail the handshake with "tls: server did not select an ALPN protocol"
 // (go-qrdb#560 review, B2-3).
 func quicOnlyTLSConfig(base *tls.Config) *tls.Config {
-	return clienttrust.ReassertListenerTLS(base, func(c *tls.Config) {
-		c.NextProtos = []string{wire.ProtocolV3}
+	cfg := clienttrust.ReassertListenerTLS(base, func(c *tls.Config) {
+		c.NextProtos = wire.Protocols()
 	})
+	// Observe every ClientHello so a peer refused for offering no
+	// protocol this release speaks (crypto/tls then ends the handshake
+	// with no_application_protocol, alert 120) is logged with both lists.
+	next := cfg.GetConfigForClient
+	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		if !slices.ContainsFunc(hello.SupportedProtos, wire.Accepts) {
+			slog.Warn("quic: refusing a peer that offers no supported ALPN protocol",
+				slog.Any("offered", hello.SupportedProtos),
+				slog.Any("supported", wire.Protocols()),
+				slog.String("remote", remoteAddrString(hello)))
+		}
+		if next == nil {
+			return nil, nil
+		}
+		return next(hello)
+	}
+	return cfg
+}
+
+// remoteAddrString names the ClientHello's peer for a log line.
+func remoteAddrString(hello *tls.ClientHelloInfo) string {
+	if hello.Conn == nil || hello.Conn.RemoteAddr() == nil {
+		return ""
+	}
+	return hello.Conn.RemoteAddr().String()
 }
 
 // Start begins listening for QUIC connections and serving requests.
@@ -856,7 +919,7 @@ const quicResponseAckTimeout = 2 * time.Second
 // wait. Bounded rather than indefinite: a client that never closes its stream
 // (a hung process, or a hostile one) must not be able to stall a handler, and
 // by extension Stop's streamWG drain, forever.
-func awaitStreamAck(stream *quicgo.Stream) {
+func awaitStreamAck(stream servedStream) {
 	_ = stream.SetReadDeadline(time.Now().Add(quicResponseAckTimeout))
 	var buf [16]byte
 	for {
@@ -877,7 +940,7 @@ func awaitStreamAck(stream *quicgo.Stream) {
 // immediately instead of after the wait. The handler's deferred Close is then
 // a no-op. A write failure is returned unchanged and skips the wait, since
 // nothing was sent for a peer to acknowledge.
-func (s *Server) writeResponse(stream *quicgo.Stream, requestID uint64, status uint16, payload []byte) error {
+func (s *Server) writeResponse(stream servedStream, requestID uint64, status uint16, payload []byte) error {
 	if err := wire.WriteResponse(stream, requestID, status, payload); err != nil {
 		return err
 	}
@@ -1087,16 +1150,22 @@ func (s *Server) handleConnection(conn *quicgo.Conn) {
 		s.streamWG.Add(1)
 		s.acceptClosingMu.Unlock()
 
-		go s.handleStream(conn, stream)
+		go s.handleStream(quicPeer{conn: conn}, quicStream{Stream: stream})
 	}
 }
 
 // handleStream reads a request frame from the stream, dispatches to the
 // handler, writes the response frame, and closes the stream.
-func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
+func (s *Server) handleStream(peer streamPeer, stream servedStream) {
 	defer s.wg.Done()
 	defer s.streamWG.Done()
 	defer func() { _ = stream.Close() }()
+
+	// requestID is declared before the recovery below so a handler that
+	// panics after the request frame was decoded -- a projected streaming
+	// method may already have sent OK frames tagged with it -- ends the call
+	// with an error frame under the same ID, not under zero.
+	var requestID uint64
 
 	// Recover from panics in handlers.
 	defer func() {
@@ -1106,15 +1175,23 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 				"stack", string(debug.Stack()),
 			)
 			st, body := errorFrameBody(wire.StatusError, wire.ErrorPayload{Message: internalErrorMessage})
-			_ = s.writeResponse(stream, 0, st, body)
+			if err := s.writeResponse(stream, requestID, st, body); err != nil {
+				// The deferred Close would otherwise end the stream with a
+				// clean FIN, which reads as a complete reply. Reset both
+				// halves instead.
+				slog.Debug("quic: panic response not delivered", "error", err)
+				stream.CancelWrite(0)
+				stream.CancelRead(0)
+			}
 		}
 	}()
 
-	method, database, requestID, payload, err := wire.ReadRequestLimited(stream, resolveMaxPayloadBytes(s.maxPayloadBytes))
+	method, database, reqID, payload, err := wire.ReadRequestLimited(stream, resolveMaxPayloadBytes(s.maxPayloadBytes))
 	if err != nil {
 		slog.Debug("quic: failed to read request", "error", err)
 		return
 	}
+	requestID = reqID
 
 	start := time.Now()
 
@@ -1122,7 +1199,7 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 	// anything -- the OnBehalf decode, the awaiting-admin and sealed-window
 	// gates, authentication -- does work on its behalf. Native QUIC carries
 	// no forwarding headers: the key is the connection's own remote address.
-	if err := s.clientLimit.Admit(conn.RemoteAddr(), nil); err != nil {
+	if err := s.clientLimit.Admit(peer.RemoteAddr(), nil); err != nil {
 		st, body := errorFrame(wire.StatusResourceExhausted, err)
 		_ = s.writeResponse(stream, requestID, st, body)
 		s.logRequest(method, requestID, st, start)
@@ -1151,7 +1228,7 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 	// only the database is sourced from the request frame. An empty database
 	// resolves to the implicit bootstrap database.
 	ctx := context.Background()
-	ctx = withConnectionState(ctx, conn, s.chainVerifier())
+	ctx = withConnectionState(ctx, peer, s.chainVerifier())
 	ctx = tenant.WithDatabase(ctx, database)
 
 	// The awaiting-admin-credential gate (go-qrdb#548 review item 3) runs
@@ -1192,9 +1269,9 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 		// routes. It draws its pre-authentication bucket instead (limitPublic).
 		if !sealedPath && s.authMW != nil && !s.methodPerms.IsPublic(method) {
 			if onBehalf != nil {
-				ctx, err = s.authenticateOnBehalf(ctx, conn, method, payload, onBehalf)
+				ctx, err = s.authenticateOnBehalf(ctx, peer, method, payload, onBehalf)
 			} else {
-				ctx, err = s.authenticate(ctx, conn)
+				ctx, err = s.authenticate(ctx, peer)
 			}
 			if err != nil {
 				st, body := errorFrame(authnStatus(err), err)
@@ -1226,7 +1303,7 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 		// the caller there is no SO to admit, so it fails closed rather than
 		// being skipped.
 		if !sealedPath && s.soGate != nil {
-			if soErr := s.enforceSOGate(ctx, conn, method, payload); soErr != nil {
+			if soErr := s.enforceSOGate(ctx, peer, method, payload); soErr != nil {
 				soStatus, body := errorFrame(authzStatus(soErr), soErr)
 				_ = s.writeResponse(stream, requestID, soStatus, body)
 				s.logRequest(method, requestID, soStatus, start)
@@ -1262,6 +1339,14 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 	if isWatchMethod(method) {
 		s.handleWatchStream(ctx, stream, requestID, method == watchPrefixMethodKey, payload)
 		s.logRequest(method, requestID, wire.StatusOK, start)
+		return
+	}
+
+	// A module's server-streaming method writes its messages as frames on
+	// this same stream, in order, and ends the call itself.
+	if streamHandler, ok := s.streamHandlers[method]; ok {
+		st := streamHandler(ctx, stream, requestID, payload)
+		s.logRequest(method, requestID, st, start)
 		return
 	}
 

@@ -314,6 +314,33 @@ the data by reading it out through the binary that wrote it and writing it
 in through this one, or start the store empty. The store must be dedicated to the engine:
 any object the engine did not write makes an unmarked store non-empty.
 
+**One owner per namespace.** A store opened with `WithOwner` also carries an
+owner marker object (`qrdb-objstore-owner`) beside the format marker, written
+on the first owned open and holding the owner's name. Each object-storage
+database opens its namespace as its own owner and the standalone node's store
+as `NodeStoreOwner`, so a second database configured onto the same bucket or
+path is refused at open (`NamespaceOwnedError`) instead of reading,
+overwriting or reclaiming the first one's objects, and no database opens the
+node's store (`NamespaceInUseError`). In one process a namespace is open by
+one owner at a time (`NamespaceInUseError`), and a `local` root nested in, or
+holding, another open engine's root is refused (`OverlappingRootError`). A
+namespace is identified by its provider and location settings in canonical
+form (`NamespaceKey`): a symlinked root and its target are one namespace, an
+S3 or Azure endpoint is compared in canonical form, and a GCS namespace is its
+bucket, not its project. The marker outlives `Reclaim`, so the namespace stays
+its owner's through a drop until the database's catalog record is gone; the
+drop then gives it up with `ReleaseOwner`, which deletes the marker only when
+it names that owner and nothing else remains, and a failed create gives its
+claim back with `ReleaseClaim`, which releases the namespace it claimed
+whole; a give-back that fails is retried later. An owned open of a namespace
+with no owner marker that holds anything besides the format marker is
+refused (`UnownedNamespaceError`) and writes nothing: data no owner recorded
+is never adopted, so every claim is on an empty namespace and its release
+never reclaims data the database did not write. The markers are written
+without a conditional put, so the guarantee holds within one process or
+cluster: one deployment per bucket or prefix, and no `local` root shared
+between nodes.
+
 ### Alternatives rejected
 
 - **One engine.** Rejected: memory is required for tests to be fast and
@@ -391,10 +418,39 @@ client into the `storage.Storage` interface for distributed mode. That makes the
 `storage.Storage` signature a cross-repo contract: changing it is a breaking change for
 go-xkms, not only for this repo.
 
-**go-quicbaas configures the object-storage provider per go-objstore backend**
-; `pkg/storage/objstore` is the seam, and go-qrdb
-designs no backend of its own. What the seam offers today and the open
-questions on what it still lacks are in
+**go-quicbaas configures the object-storage provider per go-objstore
+backend**; go-objstore supplies the backends, go-qrdb's storage API is the
+seam, and go-qrdb designs no backend of its own. The consumer's reach is
+`sdk/go/storage`, in process, with no go-objstore import
+([api.md](api.md)):
+
+| Operation | SDK name |
+|---|---|
+| List the providers this binary opens, with the credential files each reads | `ObjStoreProviders` (`ObjStoreProviderInfo`) |
+| Check a provider configuration without opening anything | `CheckObjStoreProvider` |
+| Open a provider by name, settings and credential files | `NewObjStoreStorage`, `WithObjStoreCredentialFiles` |
+| Read back the provider of an open store | `(*ObjStoreEngine).Provider` |
+| Register a provider go-objstore does not ship | `RegisterObjStoreProvider` |
+
+What is refused, and where. `CheckObjStoreProvider`, `NewObjStoreStorage` and
+the node's own open share one pre-open check, so each refusal is the same
+typed error wherever it is made: an empty provider; an archive tier
+(`ObjStoreArchiveTierUnsupportedError`); a credential inline in the settings
+(`ObjStoreCredentialSettingError`); a provider this binary does not open
+(`ObjStoreUnsupportedProviderError`); a credential file the provider does not
+read (`ObjStoreCredentialIgnoredError`); a key file without a secret file
+(`ErrObjStoreCredentialKeyWithoutSecret`). A node makes the same refusals
+while its configuration loads, for `backup.destination` and for the
+`storage.objstore` it opens, as a `config.ValidationError` naming the key
+([engineering.md](engineering.md), [cli.md](cli.md)). A missing or unreadable
+credential file and settings the backend rejects are refused at open only.
+
+A project above go-quicbaas reaches the provider only through the go-quicbaas
+SDK, never through go-qrdb. The consumer's open returns go-qrdb's key-value
+`Storage`, not a go-objstore blob interface, so row `object-storage-lsm` must
+keep an SDK opener that returns `Storage` on a named provider when it changes
+the layout behind `NewObjStoreStorage`. The owner's answers to the seam's
+questions (decided, rulings 1835 and 1888) are in
 [../decisions/object-storage-provider-seam.md](../decisions/object-storage-provider-seam.md).
 
 ## Trust boundaries
@@ -411,11 +467,18 @@ questions on what it still lacks are in
 - **An object-storage credential crosses into go-objstore as a handle, never
   as a value.** Configuration carries only file references
   (`storage.objstore.credentials.{key_file,secret_file}`); a credential in the
-  YAML is refused at load. `objstore.New` reads each owner-only file straight
-  into a go-enclave locked-memory handle through `pkg/secure`, passes the
-  handles as go-objstore's `common.Credentials`, and destroys them before it
-  returns: go-objstore copies the bytes out only inside `Credentials.Open`,
-  zeroizes them after configuring the provider, and keeps no handle. File
+  YAML is refused at load. `objstore.New` and `objstore.OpenStore` read each
+  owner-only file straight into a go-enclave locked-memory handle through
+  `pkg/secure`, pass the handles as go-objstore's `common.Credentials`, and
+  destroy them before they return: go-objstore copies the bytes out only
+  inside `Credentials.Open`, zeroizes them after configuring the provider, and
+  keeps no handle. Every opener goes through one of the two: the node-wide
+  store and a database without its own `objstore` block (`OpenStore`, the
+  node's credential files; `NewRemote` then gets the opened store and never a
+  credential), the backup destination, and the per-database opener
+  `objstoredb.Open` for a database's own `objstore` block (`New`, with that
+  block's `key_file` and `secret_file`, on create, reopen and the drop's
+  reclaim reopen). File
   references were chosen because the alternatives cannot hold this
   credential: an environment variable is readable through `/proc` and lands in
   an unzeroizable Go string, and `pkg/credentials` stores through a
@@ -451,11 +514,15 @@ the model itself:
   a hashed name (a key longer than about 500 bytes) cannot narrow a listing,
   so every hashed record is read for its key.
 - **It is outside the barrier.** The barrier's encrypting file system does
-  not reach a provider's objects, so the flat engine's objects are plaintext.
-- **It is refused where a database needs it.** A per-database `objstore`
-  backend is refused when the database opens
-  (`database.InvalidBackendError`), and `objstore` is refused as a Raft hot
-  apply path.
+  not reach a provider's objects, so the flat engine's objects are plaintext;
+  a sealed node refuses a database's `backend: objstore` with its own
+  `objstore` block (`database.SealedNodeBackendError`).
+- **It is refused as a Raft hot apply path.** A per-database `objstore`
+  backend with no `objstore` block no longer uses this engine: it opens the
+  LSM layout under a prefix of its own (phase 2 below). One with its own
+  `objstore` block opens the flat engine from its own provider, settings and
+  credential files (`openStorage` through the `objstoredb.Open` opener), but
+  `objstore` is refused as a Raft state machine.
 
 ### Direction this design proposes
 
@@ -562,7 +629,7 @@ option A; these are the questions adopting it raises. The
 decision record
 [../decisions/object-storage-lsm.md](../decisions/object-storage-lsm.md) lays
 out each one (OS-0 and OS-1 to OS-7) with its options, the recommendation, the
-go-objstore v0.9.1-alpha API each option relies on, and which are decided and
+go-objstore API each option relies on, and which are decided and
 which are still open for the owner's ruling.
 
 **OS-1 — Is Pebble v2's remote storage a stable, supported surface?**
@@ -698,8 +765,8 @@ already absorbs the common case (repeated reads of the same block range).
 
 **OS-7 — Lifting "objstore is refused as a hot apply path."**
 Today [engineering.md](engineering.md)'s error table refuses objstore as
-`raft.sm_storage` outright, and a database's `backend: objstore` is refused
-when the database opens. With Pebble's native atomic batch and WAL, an
+`raft.sm_storage` outright. A database's `backend: objstore` was refused when
+the database opened; that refusal is gone (see "Phase 2" below). With Pebble's native atomic batch and WAL, an
 `objstore`-backed store is the `pebble` engine, so the per-database refusal
 has nothing left to protect. Whether to also allow it as a Raft
 `sm_storage`/`state_storage` choice is a separate question with its own blast
@@ -809,8 +876,10 @@ encoded-name layout is refused at open (OS-5).
   neither a qrdb key type nor anything key-shaped — only object names.
 
 **Phase 2 — wire a database's `backend: objstore` as a non-replicated binding.**
-Remove the `database.InvalidBackendError` refusal at `openStorage` for
-`backend: objstore`; route it through `remotelsm.WithRemote` like any other
+The `database.InvalidBackendError` refusal at `openStorage` is gone (owner
+ruling 633(b)): `openStorage` opens the objstore engine directly with the
+credential handle, through the factory's `database.WithObjectStorage` opener
+(`objstoredb.Open`), so a lean embedder links no go-objstore. Phase 2 would instead route it through `remotelsm.WithRemote` like any other
 non-replicated binding. The surrounding binding resolution is the databases
 feature's ([../databases/architecture.md](../databases/architecture.md));
 this phase owns only the storage side.

@@ -41,7 +41,7 @@ func TestBootstrapAuthEnforcement_InvalidRevocationTTLFailsBoot(t *testing.T) {
 	node := &mockRaftNode{}
 	mgmt, err := bootstrapUserRoleStores(
 		context.Background(), mock, mock, tx, node, testLeaderWait,
-		1, 1, &mockTenantServicer{}, false, nil, "", nil,
+		1, testUserIDGen(t), &mockTenantServicer{}, false, nil, "", nil,
 		auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{},
 	)
 	require.NoError(t, err)
@@ -49,7 +49,7 @@ func TestBootstrapAuthEnforcement_InvalidRevocationTTLFailsBoot(t *testing.T) {
 	_, err = bootstrapAuthEnforcement(
 		context.Background(), mgmt, t.TempDir(), node,
 		audit.NewNoopLogger(), false, "", qrdbconfig.AuthABACConfig{},
-		nil, nil, nil, nil, nil, "not-a-duration", "", "",
+		nil, nil, nil, nil, nil, nil, "not-a-duration", "", "",
 		firstboot.NewAwaitingAdminCredentialProbe(), nil, nil,
 	)
 	require.Error(t, err)

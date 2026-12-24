@@ -21,6 +21,7 @@ package grpc
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"log/slog"
 	"net"
 	"runtime/debug"
@@ -51,6 +52,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -134,7 +136,9 @@ type Server struct {
 	certProv          cert.CertProvider
 	certEnroll        service.CertEnrollmentServicer
 	invitationSvc     service.InvitationServicer
+	registrationSvc   service.RegistrationServicer
 	onboarding        service.TenantOnboardingServicer
+	placementPolicies placementpolicy.Servicer
 	collectionSvc     service.CollectionServicer
 	backupSvc         service.BackupServicer
 	rebalanceSvc      service.RebalanceServicer
@@ -153,8 +157,11 @@ type Server struct {
 	// calls from other goroutines than Start's and Stop's.
 	serving  atomic.Pointer[grpc.Server]
 	listener net.Listener
-	tls      *tls.Config
-	tlsErr   error
+	// served is closed when the Serve goroutine Start began has returned;
+	// Stop waits for it.
+	served chan struct{}
+	tls    *tls.Config
+	tlsErr error
 
 	// registry, when set, resolves data-plane services per (tenant, database)
 	// scope. When nil the singleton service fields are used.
@@ -519,9 +526,21 @@ func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitationSvc = svc }
 }
 
+// WithRegistration configures the account registration service: the
+// public Register verb and the node default TenantGetRegistration reports.
+func WithRegistration(svc service.RegistrationServicer) ServerOption {
+	return func(s *Server) { s.registrationSvc = svc }
+}
+
 // WithTenantOnboarding configures the service behind TenantCreate.
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(s *Server) { s.onboarding = svc }
+}
+
+// WithPlacementPolicies configures the service behind
+// SetTenantPlacementPolicy and GetTenantPlacementPolicy.
+func WithPlacementPolicies(svc placementpolicy.Servicer) ServerOption {
+	return func(s *Server) { s.placementPolicies = svc }
 }
 
 // WithCollectionService configures the gRPC server with a collection service.
@@ -829,7 +848,9 @@ func (s *Server) Start() error {
 		certProv:          s.certProv,
 		certEnroll:        s.certEnroll,
 		invitationSvc:     s.invitationSvc,
+		registrationSvc:   s.registrationSvc,
 		onboarding:        s.onboarding,
+		placementPolicies: s.placementPolicies,
 		collectionSvc:     s.collectionSvc,
 		backupSvc:         s.backupSvc,
 		rebalanceSvc:      s.rebalanceSvc,
@@ -867,7 +888,10 @@ func (s *Server) Start() error {
 	slog.Info("gRPC server started", "addr", ln.Addr().String(), "proto", proto)
 
 	s.serving.Store(s.server)
+	served := make(chan struct{})
+	s.served = served
 	go func() {
+		defer close(served)
 		if serveErr := s.server.Serve(ln); serveErr != nil {
 			slog.Error("gRPC server error", "error", serveErr)
 		}
@@ -1049,6 +1073,20 @@ func (s *Server) Stop() {
 	}
 	s.serving.Store(nil)
 	s.server.GracefulStop()
+	// Start serves the listener on a goroutine, so a Stop that runs before
+	// that goroutine has registered it finds no listener for GracefulStop
+	// to close, and the port would still accept after Stop (#2830). Closing it
+	// here covers that; a listener already closed reports net.ErrClosed. That
+	// report can come while the Serve goroutine is still closing the socket,
+	// so Stop also waits for Serve to return.
+	if s.listener != nil {
+		if err := s.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			slog.Warn("gRPC listener close", "error", err)
+		}
+	}
+	if s.served != nil {
+		<-s.served
+	}
 	if s.forwarder != nil {
 		s.forwarder.Close()
 	}

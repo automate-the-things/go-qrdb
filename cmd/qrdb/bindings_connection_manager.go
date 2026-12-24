@@ -435,6 +435,18 @@ func (b *ConnectionManagerBinding) GetActiveProfileID() string {
 // ActiveClient returns the SDK client for the currently active connection.
 // Returns NotConnectedError when no active connection is set.
 func (b *ConnectionManagerBinding) ActiveClient() (*sdk.Client, error) {
+	conn, err := b.activeConnection()
+	if err != nil {
+		return nil, err
+	}
+	return conn.client, nil
+}
+
+// activeConnection loads the active profile ID and its connection once, so a
+// concurrent SetActive between two reads cannot pair one profile's checks
+// with another profile's client or server. It returns NotConnectedError when
+// no profile is active or the active one has no client.
+func (b *ConnectionManagerBinding) activeConnection() (*managedConnection, error) {
 	id := b.GetActiveProfileID()
 	if id == "" {
 		return nil, &NotConnectedError{}
@@ -447,7 +459,7 @@ func (b *ConnectionManagerBinding) ActiveClient() (*sdk.Client, error) {
 	if conn == nil || conn.client == nil {
 		return nil, &NotConnectedError{}
 	}
-	return conn.client, nil
+	return conn, nil
 }
 
 // ActiveRemoteClient returns the active connection's client only when that
@@ -456,20 +468,11 @@ func (b *ConnectionManagerBinding) ActiveClient() (*sdk.Client, error) {
 // verbs such as minting a cluster join token are refused there with
 // ErrRemoteConnectionRequired.
 func (b *ConnectionManagerBinding) ActiveRemoteClient() (*sdk.Client, error) {
-	// Load the active ID and its connection once, then validate and return
-	// that same object: a concurrent SetActive between two reads must not pair
-	// one profile's validation with another profile's client.
-	id := b.GetActiveProfileID()
-	if id == "" {
-		return nil, &NotConnectedError{}
-	}
-	v, ok := b.connections.Load(id)
-	if !ok {
-		return nil, &NotConnectedError{}
-	}
-	conn, _ := v.(*managedConnection)
-	if conn == nil || conn.client == nil {
-		return nil, &NotConnectedError{}
+	// One load of the active ID and its connection: the validation and the
+	// returned client belong to the same profile.
+	conn, err := b.activeConnection()
+	if err != nil {
+		return nil, err
 	}
 	if conn.server != nil || conn.profile.External == nil {
 		return nil, ErrRemoteConnectionRequired

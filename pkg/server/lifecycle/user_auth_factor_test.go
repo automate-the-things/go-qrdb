@@ -21,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
@@ -58,10 +59,10 @@ func TestBuildServices_UserAuthFactorIsTenantRouted(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix); err != nil {
+	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(acme): %v", err)
 	}
-	if _, err := node.Tenant.CreateTenant(ctx, "globex", "globex", tenant.IsolationPrefix); err != nil {
+	if _, err := node.Tenant.CreateTenant(ctx, "globex", "globex", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(globex): %v", err)
 	}
 

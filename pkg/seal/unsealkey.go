@@ -357,6 +357,17 @@ func openWrapped(aead cipher.AEAD, nonce, ciphertext, aad []byte) (*secure.Buffe
 // and works while the barrier is sealed. A missing blob, or one written before
 // holder rosters existed, is ErrHolderRosterMissing.
 func (b *StorageBarrier) loadWrapped(ctx context.Context, domain QuorumDomain) (*wrappedRootKey, *HolderRoster, []byte, error) {
+	if domain == DomainRecovery {
+		// Recovery keys a committed migration replaced open nothing: they
+		// count as absent until they are deleted.
+		replaced, err := b.recoveryKeysReplaced(ctx)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if replaced {
+			return nil, nil, nil, ErrHolderRosterMissing
+		}
+	}
 	exists, err := b.base.Exists(ctx, b.wrappedKeyPath(domain))
 	if err != nil {
 		return nil, nil, nil, err

@@ -114,13 +114,91 @@ type sqliteAdmitGate struct {
 	beforeRetry func()
 }
 
-// metaDatabase returns the database whose meta record key is, if it is one.
 // errSQLiteMetaLease refuses a put of a database's meta record that carries
 // a lease. The lease's expiry would delete the record past the drop
 // accounting (sqliteDropRelease, the gate's settle), leaving the database's
 // slot counted with no database behind it.
 var errSQLiteMetaLease = &service.CommandRejectedError{Message: "sqlitevfs admission: a database's meta record cannot carry a lease"}
 
+// errSQLiteUncountedWrite refuses a write the gate cannot account exactly: a
+// put or delete inside a nested transaction, or a ranged delete, that reaches
+// the SQLite keyspace. admit and record see only the top-level ops and the
+// keys they name, so a nested branch's meta put would skip admission, the
+// quota reservation and the lease refusal, and a ranged delete over several
+// meta records would drop databases record never counts. The VFS itself
+// writes neither shape; only a client transaction does.
+var errSQLiteUncountedWrite = &service.CommandRejectedError{Message: "sqlitevfs admission: nested transaction writes and ranged deletes cannot reach the SQLite keyspace"}
+
+// sqliteKeyRoot is the prefix of every key the SQLite VFS stores, and
+// sqliteKeyRootEnd the first key past them.
+var (
+	sqliteKeyRoot    = []byte("sqlite/")
+	sqliteKeyRootEnd = []byte("sqlite0")
+)
+
+// refuseUncountedSQLiteWrites returns errSQLiteUncountedWrite when an op set
+// holds a nested transaction writing a key of the SQLite keyspace, or a ranged
+// delete whose range overlaps it and does not exclude it.
+func refuseUncountedSQLiteWrites(opSets ...[]service.Op) error {
+	for _, ops := range opSets {
+		for _, op := range ops {
+			switch {
+			case op.Type == service.OpTxn && op.Txn != nil:
+				if nestedWritesSQLite(op.Txn.Success) || nestedWritesSQLite(op.Txn.Failure) {
+					return errSQLiteUncountedWrite
+				}
+			case op.Type == service.OpDelete && (len(op.RangeEnd) != 0 || op.OpenEnd):
+				// A delete excluding SQLite leaves every key a database
+				// owns in place (Op.ExcludeSQLite), so nothing it removes
+				// is the gate's to count.
+				if !op.ExcludeSQLite && writesSQLite(op) {
+					return errSQLiteUncountedWrite
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// nestedWritesSQLite reports whether a nested branch, at any depth, puts or
+// deletes a key of the SQLite keyspace.
+func nestedWritesSQLite(ops []service.Op) bool {
+	for _, op := range ops {
+		switch op.Type {
+		case service.OpTxn:
+			if op.Txn != nil && (nestedWritesSQLite(op.Txn.Success) || nestedWritesSQLite(op.Txn.Failure)) {
+				return true
+			}
+		case service.OpPut, service.OpDelete:
+			if writesSQLite(op) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// writesSQLite reports whether a put or delete reaches the SQLite keyspace:
+// its key is in it, or, for a ranged delete, [Key, RangeEnd) overlaps it. A
+// range end of a single zero byte is read as every key from Key on (the etcd
+// convention), and an inverted range end as naming Key alone.
+func writesSQLite(op service.Op) bool {
+	if bytes.HasPrefix(op.Key, sqliteKeyRoot) {
+		return true
+	}
+	if op.Type != service.OpDelete || (len(op.RangeEnd) == 0 && !op.OpenEnd) {
+		return false
+	}
+	if bytes.Compare(op.Key, sqliteKeyRootEnd) >= 0 {
+		return false
+	}
+	if op.OpenEnd || (len(op.RangeEnd) == 1 && op.RangeEnd[0] == 0) {
+		return true
+	}
+	return bytes.Compare(op.RangeEnd, sqliteKeyRoot) > 0 && bytes.Compare(op.RangeEnd, op.Key) > 0
+}
+
+// metaDatabase returns the database whose meta record key is, if it is one.
 func metaDatabase(key []byte) (string, bool) {
 	db, ok := sqlitevfs.DatabaseOfKey(key)
 	if !ok {
@@ -131,6 +209,18 @@ func metaDatabase(key []byte) (string, bool) {
 		return "", false
 	}
 	return db, true
+}
+
+// opMetaDatabase returns the database whose meta record a single-key put or
+// delete names. A ranged delete names no record: the ones reaching the SQLite
+// keyspace are refused (refuseUncountedSQLiteWrites) or exclude it
+// (Op.ExcludeSQLite), leaving every database's keys in place even when the
+// range starts at a live meta key, so none drops a database.
+func opMetaDatabase(op service.Op) (string, bool) {
+	if op.Type == service.OpDelete && (len(op.RangeEnd) != 0 || op.OpenEnd) {
+		return "", false
+	}
+	return metaDatabase(op.Key)
 }
 
 // admit admits every meta put of opSets and returns, for each database whose
@@ -150,7 +240,7 @@ func (g *sqliteAdmitGate) admit(ctx context.Context, opSets ...[]service.Op) (ma
 			if op.Type != service.OpPut && op.Type != service.OpDelete {
 				continue
 			}
-			db, ok := metaDatabase(op.Key)
+			db, ok := opMetaDatabase(op)
 			if !ok {
 				continue
 			}
@@ -262,7 +352,7 @@ func (g *sqliteAdmitGate) record(ctx context.Context, live map[string]bool, rese
 	live = g.liveBefore(ctx, live, applied, rev)
 	var created, dropped int64
 	for _, op := range applied {
-		db, ok := metaDatabase(op.Key)
+		db, ok := opMetaDatabase(op)
 		if !ok {
 			continue
 		}
@@ -271,9 +361,10 @@ func (g *sqliteAdmitGate) record(ctx context.Context, live map[string]bool, rese
 			live[db] = true
 			created++
 		case op.Type == service.OpDelete && live[db]:
-			// The executor deletes op.Key whatever the range end
-			// (MVCCEngine.executeDecodedOpWithNotify), so a delete naming
-			// the meta key drops the database even when it carries one.
+			// run refused every ranged delete reaching the SQLite
+			// keyspace (refuseUncountedSQLiteWrites) and opMetaDatabase
+			// skips the SQLite-excluding ones, so a delete naming a meta
+			// key here removes that one record alone.
 			live[db] = false
 			dropped++
 		}
@@ -312,7 +403,7 @@ func (g *sqliteAdmitGate) liveBefore(ctx context.Context, live map[string]bool, 
 	}
 	read := make(map[string]struct{})
 	for _, op := range applied {
-		db, ok := metaDatabase(op.Key)
+		db, ok := opMetaDatabase(op)
 		if !ok {
 			continue
 		}
@@ -375,6 +466,9 @@ func (g *sqliteAdmitGate) run(ctx context.Context, compares []service.Compare, s
 		if len(c.Key) == 0 {
 			return nil, refusedBeforeWrite(ErrEmptyCompareKey)
 		}
+	}
+	if err := refuseUncountedSQLiteWrites(successOps, failureOps); err != nil {
+		return nil, refusedBeforeWrite(err)
 	}
 	for attempt := 1; ; attempt++ {
 		live, fence, err := g.admit(ctx, successOps, failureOps)
@@ -504,6 +598,18 @@ func (g *sqliteAdmitGate) settle(ctx context.Context, live map[string]bool, rese
 	applied := failureOps
 	if resp.Succeeded {
 		applied = successOps
+	}
+	if resp.DeletedCounted && len(resp.Responses) == len(applied) {
+		// A delete that removed nothing drops no database, and an entry
+		// of such deletes alone stays at the revision before it.
+		kept := make([]service.Op, 0, len(applied))
+		for i, op := range applied {
+			if op.Type == service.OpDelete && resp.Responses[i].Deleted == 0 {
+				continue
+			}
+			kept = append(kept, op)
+		}
+		applied = kept
 	}
 	return resp, g.record(ctx, live, reserved, applied, resp.Revision)
 }

@@ -18,10 +18,13 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -102,27 +105,66 @@ func (t *Transport) watchSSE(ctx context.Context, key string, isPrefix bool, opt
 
 	reqURL := t.baseURL + "/watch?" + params.Encode()
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	// The stream lives as long as the caller's context, so it is never
+	// bound by the client's own Timeout: that timer, racing the caller's
+	// deadline, would end a bounded watch with "Client.Timeout ... while
+	// reading body" instead of the clean end the caller's deadline means.
+	// The client's Timeout still bounds the wait for the response headers.
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	httpReq, err := http.NewRequestWithContext(streamCtx, http.MethodGet, reqURL, nil)
 	if err != nil {
+		cancelStream()
 		return nil, &transport.RequestError{Method: "Watch", Err: err}
 	}
 	httpReq.Header.Set("Accept", "text/event-stream")
 
-	resp, err := t.client.Do(httpReq)
+	var headerTimedOut atomic.Bool
+	var headerTimer *time.Timer
+	if t.client.Timeout > 0 {
+		headerTimer = time.AfterFunc(t.client.Timeout, func() {
+			headerTimedOut.Store(true)
+			cancelStream()
+		})
+	}
+	streamClient := &http.Client{
+		Transport:     t.client.Transport,
+		CheckRedirect: t.client.CheckRedirect,
+		Jar:           t.client.Jar,
+	}
+	resp, err := streamClient.Do(httpReq)
+	if headerTimer != nil && !headerTimer.Stop() && headerTimedOut.Load() {
+		// The header wait outlived the client's Timeout: the stream's
+		// context is already canceled, so the watch cannot be used.
+		if err == nil {
+			_ = resp.Body.Close()
+			err = streamCtx.Err()
+		}
+		cancelStream()
+		return nil, &transport.RequestError{Method: "Watch", Err: fmt.Errorf("awaiting watch response headers (timeout %s): %w", t.client.Timeout, err)}
+	}
 	if err != nil {
+		cancelStream()
 		return nil, &transport.RequestError{Method: "Watch", Err: err}
 	}
 
 	if resp.StatusCode != http.StatusOK {
+		defer cancelStream()
 		defer func() { _ = resp.Body.Close() }()
 		return nil, transport.ClassifyWatchError(t.decodeErrorResponse("Watch", resp))
 	}
 
 	ch := make(chan transport.WatchResponse, 16)
-	go readSSEWatchResponses(ctx, resp, ch)
+	go func() {
+		defer cancelStream()
+		readSSEWatchResponses(ctx, resp, ch)
+	}()
 
 	return ch, nil
 }
+
+// maxSSEWatchLine bounds one SSE line of a watch stream: one revision's
+// events, which a transaction of many keys can make megabytes long.
+const maxSSEWatchLine = 256 << 20
 
 // readSSEWatchResponses reads SSE data frames from the HTTP response
 // body in a loop, decodes them as JSON watchWireResponse, and sends
@@ -134,6 +176,9 @@ func readSSEWatchResponses(ctx context.Context, resp *http.Response, ch chan<- t
 	defer func() { _ = resp.Body.Close() }()
 
 	scanner := bufio.NewScanner(resp.Body)
+	// One SSE line is one server response: every event of one revision, a
+	// transaction's included, so a line may be far past bufio's 64 KiB.
+	scanner.Buffer(make([]byte, 0, 64*1024), maxSSEWatchLine)
 
 	for {
 		select {
@@ -143,6 +188,14 @@ func readSSEWatchResponses(ctx context.Context, resp *http.Response, ch chan<- t
 		}
 
 		if !scanner.Scan() {
+			if err := scanner.Err(); err != nil && ctx.Err() == nil {
+				// A line past the limit, or a broken read: the watch ends
+				// with the reason, never silently mid-revision.
+				select {
+				case ch <- transport.WatchResponse{Canceled: true, CancelReason: "watch stream read: " + err.Error()}:
+				case <-ctx.Done():
+				}
+			}
 			return
 		}
 
@@ -157,9 +210,12 @@ func readSSEWatchResponses(ctx context.Context, resp *http.Response, ch chan<- t
 
 		var wireResp watchWireResponse
 		if err := json.Unmarshal([]byte(jsonData), &wireResp); err != nil {
-			ch <- transport.WatchResponse{
+			select {
+			case ch <- transport.WatchResponse{
 				Canceled:     true,
 				CancelReason: (&jsonDecodeError{Err: err}).Error(),
+			}:
+			case <-ctx.Done():
 			}
 			return
 		}

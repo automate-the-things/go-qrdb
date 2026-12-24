@@ -20,6 +20,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { RestClient } from '../src/rest.js';
+import type { TenantQuotas } from '../src/types.js';
 import { CertExportError, ConnectionChangedError, UnsupportedOptionError } from '../src/errors.js';
 
 // ---------------------------------------------------------------------------
@@ -401,6 +402,73 @@ describe('Bug 3 – index query parameter naming', () => {
         expect(url.searchParams.get('start')).toBe('aaa');
         expect(url.searchParams.get('end')).toBe('zzz');
         expect(url.searchParams.get('indexName')).toBeNull();
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Answers keyed by user data (indexed values, KV keys, SQL column names) keep
+// their keys as the server sent them: the snake_case to camelCase conversion
+// would rename them, and merge two that differ only by it (#2944).
+// ---------------------------------------------------------------------------
+
+describe('Inbound — answers keyed by user data keep their keys', () => {
+    beforeEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('index.scan returns each indexed value as sent', async () => {
+        const client = await connectedClient();
+        installMockFetch({ entries: { a_b: ['k1'], _x: ['k2'], a__b: ['k3'], cD: ['k4'] } });
+
+        const result = await client.index.scan('my-index', '', '');
+
+        expect(result.entries).toEqual([
+            { value: 'a_b', keys: ['k1'] },
+            { value: '_x', keys: ['k2'] },
+            { value: 'a__b', keys: ['k3'] },
+            { value: 'cD', keys: ['k4'] },
+        ]);
+    });
+
+    it('index.scan keeps a_b and aB as two entries, each with its own keys', async () => {
+        const client = await connectedClient();
+        installMockFetch({ entries: { a_b: ['k1', 'k2'], aB: ['k3'] } });
+
+        const result = await client.index.scan('my-index', '', '');
+
+        expect(result.entries).toEqual([
+            { value: 'a_b', keys: ['k1', 'k2'] },
+            { value: 'aB', keys: ['k3'] },
+        ]);
+    });
+
+    it('kv.scan returns each key as sent, a_b and aB as two pairs', async () => {
+        const client = await connectedClient();
+        // "MQ==", "Mg==" and "Mw==" are base64("1"), base64("2") and base64("3").
+        installMockFetch({ pairs: { a_b: 'MQ==', aB: 'Mg==', _x: 'Mw==' } });
+
+        const result = await client.kv.scan('');
+
+        expect(result).toEqual({ a_b: '1', aB: '2', _x: '3' });
+    });
+
+    it('sql.query keys each row by the column names as sent', async () => {
+        const client = await connectedClient();
+        installMockFetch({
+            columns: ['user_id', 'userId'],
+            rows: [{ user_id: '1', userId: '2' }],
+            rowCount: 1,
+            duration: '1ms',
+        });
+
+        const result = await client.sql.query('SELECT user_id, "userId" FROM t', 'app');
+
+        expect(result).toEqual({
+            columns: ['user_id', 'userId'],
+            rows: [{ user_id: '1', userId: '2' }],
+            rowCount: 1,
+            duration: '1ms',
+        });
     });
 });
 
@@ -1115,6 +1183,50 @@ describe('Outbound transform — tenants.create sends isolation_type', () => {
         expect(body['isolation_type']).toBe('prefix');
         expect(body['isolationType']).toBeUndefined();
     });
+
+    it('tenants.update sends description and metadata in PUT body, metadata keys as written', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ id: 't1', name: 'T' });
+
+        await client.tenants.update('t1', {
+            description: 'Billing tenant',
+            metadata: { costCenter: 'cc-1', cost_center: 'cc-2' },
+        });
+
+        expect(calls).toHaveLength(1);
+        expect(calls[0].method).toBe('PUT');
+        const body = calls[0].body as Record<string, unknown>;
+        expect(body['description']).toBe('Billing tenant');
+        expect(body['metadata']).toEqual({ costCenter: 'cc-1', cost_center: 'cc-2' });
+    });
+
+    it('tenants.update sends "" and {} to clear', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ id: 't1', name: 'T' });
+
+        await client.tenants.update('t1', { description: '', metadata: {} });
+
+        const body = calls[0].body as Record<string, unknown>;
+        expect(Object.keys(body)).toContain('description');
+        expect(body['description']).toBe('');
+        expect(Object.keys(body)).toContain('metadata');
+        expect(body['metadata']).toEqual({});
+    });
+
+    it('tenants.get keeps metadata keys as the server wrote them', async () => {
+        const client = await connectedClient();
+        installMockFetch({
+            id: 't1',
+            name: 'T',
+            description: 'd',
+            metadata: { cost_center: 'cc-2', costCenter: 'cc-1', 'team-name': 'ops' },
+        });
+
+        const resp = await client.tenants.get('t1');
+
+        expect(resp.tenant.description).toBe('d');
+        expect(resp.tenant.metadata).toEqual({ cost_center: 'cc-2', costCenter: 'cc-1', 'team-name': 'ops' });
+    });
 });
 
 describe('Outbound transform — tenants.barrierInit sends tenant_id', () => {
@@ -1193,6 +1305,56 @@ describe('Outbound transform — tenants.updateQuotas sends snake_case quota fie
         // camelCase originals must not appear.
         expect(body['maxDatabases']).toBeUndefined();
         expect(body['maxKeys']).toBeUndefined();
+    });
+});
+
+describe('tenants.updateQuotas round-trips every TenantQuotas field, max_sqlite_databases included (#2109)', () => {
+    beforeEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    // Every field of TenantQuotas with its REST wire name
+    // (setTenantQuotasRequest, pkg/api/rest/handlers_tenants.go). The
+    // real-backend round-trip spec sends all of them; max_sqlite_databases is
+    // field 17 (docs/multi-tenancy/engineering.md).
+    const fields: ReadonlyArray<readonly [string, string, number]> = [
+        ['maxDatabases', 'max_databases', 5],
+        ['maxRaftGroups', 'max_raft_groups', 3],
+        ['maxReplicasPerGroup', 'max_replicas_per_group', 4],
+        ['maxTotalReplicas', 'max_total_replicas', 9],
+        ['maxDedicatedWalGroups', 'max_dedicated_wal_groups', 2],
+        ['maxSqliteDatabases', 'max_sqlite_databases', 7],
+        ['maxCollections', 'max_collections', 10],
+        ['maxKeys', 'max_keys', 1000],
+        ['maxStorageBytes', 'max_storage_bytes', 500000],
+        ['maxDatabaseSizeBytes', 'max_database_size_bytes', 250000],
+        ['maxUsers', 'max_users', 20],
+        ['maxRoles', 'max_roles', 11],
+        ['maxCertificates', 'max_certificates', 50],
+        ['maxBackups', 'max_backups', 6],
+        ['maxVectorDims', 'max_vector_dims', 512],
+        ['maxTsMetrics', 'max_ts_metrics', 100],
+    ];
+
+    it('sends each field under its wire name and reads each back from the tenant', async () => {
+        const client = await connectedClient();
+        const quotas: Record<string, number> = {};
+        const wire: Record<string, number> = {};
+        for (const [sdk, json, v] of fields) {
+            quotas[sdk] = v;
+            wire[json] = v;
+        }
+        const calls = installMockFetch({ id: 'q1', name: 'Q One', status: 'active', quotas: wire });
+
+        const resp = await client.tenants.updateQuotas({
+            tenantId: 'q1',
+            quotas: quotas as unknown as TenantQuotas,
+        });
+
+        expect(calls).toHaveLength(1);
+        expect(calls[0].body).toEqual(wire);
+        expect(resp.tenant.quotas).toEqual(quotas);
+        expect(resp.tenant.quotas?.maxSqliteDatabases).toBe(7);
     });
 });
 
@@ -1790,6 +1952,83 @@ describe('Invitations — invite/redeem send literal camelCase fields', () => {
 // ---------------------------------------------------------------------------
 // Tenants: trust anchors and the admin-onboarding create response.
 // ---------------------------------------------------------------------------
+
+describe('Certs — delegation policies', () => {
+    beforeEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('putDelegationPolicy posts exactly {principal, scope, ttl} verbatim', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ tenantID: 'acme', principal: 'svc-ci', scope: ['kv:read'], ttl: '2h0m0s' });
+
+        const p = await client.certs.putDelegationPolicy({ principal: 'svc-ci', scope: ['kv:read'], ttl: '2h' });
+
+        expect(calls).toHaveLength(1);
+        expect(new URL(calls[0].url).pathname).toBe('/certs/delegate/policies');
+        expect(calls[0].method).toBe('POST');
+        expect(calls[0].body).toEqual({ principal: 'svc-ci', scope: ['kv:read'], ttl: '2h' });
+        expect(p).toEqual({ tenantID: 'acme', principal: 'svc-ci', scope: ['kv:read'], ttl: '2h0m0s' });
+    });
+
+    it('listDelegationPolicies GETs and decodes policies keeping tenantID', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({
+            policies: [{ tenantID: 'acme', principal: 'svc-ci', scope: ['kv:read', 'kv:write'], ttl: '1h0m0s' }],
+        });
+
+        const list = await client.certs.listDelegationPolicies();
+
+        expect(calls).toHaveLength(1);
+        expect(new URL(calls[0].url).pathname).toBe('/certs/delegate/policies');
+        expect(calls[0].method).toBe('GET');
+        expect(list).toEqual([{ tenantID: 'acme', principal: 'svc-ci', scope: ['kv:read', 'kv:write'], ttl: '1h0m0s' }]);
+    });
+
+    it('listDelegationPolicies returns [] for a tenant with no policies', async () => {
+        const client = await connectedClient();
+        installMockFetch({ policies: [] });
+
+        await expect(client.certs.listDelegationPolicies()).resolves.toEqual([]);
+    });
+
+    it('deleteDelegationPolicy path-escapes the principal and accepts 204', async () => {
+        const client = await connectedClient();
+        const calls: { url: string; method: string }[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            calls.push({ url: String(input), method: init?.method ?? 'GET' });
+            return new Response(null, { status: 204 });
+        }));
+
+        await client.certs.deleteDelegationPolicy('svc/ci bot');
+
+        expect(calls).toHaveLength(1);
+        expect(calls[0].method).toBe('DELETE');
+        expect(new URL(calls[0].url).pathname).toBe('/certs/delegate/policies/svc%2Fci%20bot');
+    });
+
+    it('a 403 on put throws an error carrying the server reason', async () => {
+        const client = await connectedClient();
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(
+            JSON.stringify({ error: 'service: delegation denied: system tenant cannot delegate' }),
+            { status: 403, headers: { 'Content-Type': 'application/json' } },
+        )));
+
+        const err = await client.certs.putDelegationPolicy({ principal: 'svc', scope: ['kv:read'] }).catch((e: unknown) => e);
+        expect(err).toMatchObject({ statusCode: 403 });
+        expect(String((err as Error).message)).toContain('delegation denied');
+    });
+
+    it.each([403, 501])('a %i on list throws and is never resolved to an empty list', async (status) => {
+        const client = await connectedClient();
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(
+            JSON.stringify({ error: 'refused' }),
+            { status, headers: { 'Content-Type': 'application/json' } },
+        )));
+
+        await expect(client.certs.listDelegationPolicies()).rejects.toMatchObject({ statusCode: status });
+    });
+});
 
 describe('Tenants — trust anchors', () => {
     beforeEach(() => {

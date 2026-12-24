@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secret"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -366,7 +367,7 @@ func TestAttachLocalTenantHomes_AttachesToEveryServedResolver(t *testing.T) {
 	reg := newHomeRegistry(t)
 	router := &homeRouterResolver{}
 	served := &homeRouterResolver{}
-	n := &Node{StoreResolver: router}
+	n := &Node{StoreResolver: router, homeBackend: database.BackendMemory}
 	if !AttachLocalTenantHomes(n, reg, nil, served, plainResolver{}, nil) {
 		t.Fatal("AttachLocalTenantHomes = false, want true")
 	}
@@ -398,7 +399,7 @@ func TestAttachLocalTenantHomes_CredentialStoreServesConditionalWrites(t *testin
 		t.Fatalf("Initialize: %v", err)
 	}
 	router := &homeRouterResolver{}
-	if !AttachLocalTenantHomes(&Node{StoreResolver: router}, reg, nil) {
+	if !AttachLocalTenantHomes(&Node{StoreResolver: router, homeBackend: database.BackendMemory}, reg, nil) {
 		t.Fatal("AttachLocalTenantHomes = false, want true")
 	}
 	homes, ok := router.src.(*tenant.LocalHomes)
@@ -433,6 +434,46 @@ func TestAttachLocalTenantHomes_CredentialStoreServesConditionalWrites(t *testin
 	}
 }
 
+// TestAttachLocalTenantHomes_AdmittedHomeRefusesUnsupportedIndexAtTheCall
+// pins that a standalone home store behind a home gate keeps the
+// kvstore.KVStore contract: an index definition the home's adapter cannot
+// serve is refused at RegisterEntityIndexes, with
+// kvstore.ErrIndexUnsupported, while the gate is fenced and without asking
+// it, and a definition it can serve is accepted.
+func TestAttachLocalTenantHomes_AdmittedHomeRefusesUnsupportedIndexAtTheCall(t *testing.T) {
+	ctx := context.Background()
+	reg := newHomeRegistry(t)
+	registerHomeTenant(t, reg, "vault")
+	router := &homeRouterResolver{}
+	gate := &refusingHomeGate{}
+	if !AttachLocalTenantHomes(&Node{StoreResolver: router, homeBackend: database.BackendMemory}, reg, gate) {
+		t.Fatal("AttachLocalTenantHomes = false, want true")
+	}
+	homes, ok := router.src.(*tenant.LocalHomes)
+	if !ok {
+		t.Fatalf("attached source = %T, want *tenant.LocalHomes", router.src)
+	}
+	store, err := homes.HomeStore(ctx, "vault")
+	if err != nil {
+		t.Fatalf("HomeStore: %v", err)
+	}
+
+	for name, defs := range map[string][]kvstore.EntityIndex{
+		"compound":          {{FieldNames: []string{"Team", "Name"}, JSONFieldNames: []string{"team", "name"}}},
+		"foreign namespace": {{FieldName: "Team", JSONFieldName: "team", IndexName: "other/db/member.Team", KeyPrefix: "vault/db/member/"}},
+	} {
+		if err := store.RegisterEntityIndexes("member", defs); !errors.Is(err, kvstore.ErrIndexUnsupported) {
+			t.Errorf("RegisterEntityIndexes(%s) = %v, want kvstore.ErrIndexUnsupported at the call", name, err)
+		}
+	}
+	if err := store.RegisterEntityIndexes("member", []kvstore.EntityIndex{{FieldName: "Team", JSONFieldName: "team"}}); err != nil {
+		t.Errorf("RegisterEntityIndexes(single field) = %v, want nil", err)
+	}
+	if len(gate.asked) != 0 {
+		t.Fatalf("registration asked the gate for %v, want no admission", gate.asked)
+	}
+}
+
 func TestAttachLocalTenantHomes_Refuses(t *testing.T) {
 	reg := newHomeRegistry(t)
 	tests := []struct {
@@ -440,8 +481,8 @@ func TestAttachLocalTenantHomes_Refuses(t *testing.T) {
 		node     *Node
 		registry *seal.BarrierRegistry
 	}{
-		{"no routing resolver", &Node{StoreResolver: plainResolver{}}, reg},
-		{"no registry", &Node{StoreResolver: &homeRouterResolver{}}, nil},
+		{"no routing resolver", &Node{StoreResolver: plainResolver{}, homeBackend: database.BackendMemory}, reg},
+		{"no registry", &Node{StoreResolver: &homeRouterResolver{}, homeBackend: database.BackendMemory}, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -542,13 +583,63 @@ func TestNode_TenantHomesNilUntilAttached(t *testing.T) {
 	}
 }
 
-func TestNode_CredentialCoreNilWithoutCore(t *testing.T) {
-	var nilNode *Node
-	if got := nilNode.CredentialCore(); got != nil {
-		t.Fatalf("nil node CredentialCore() = %v, want nil", got)
+// TestNode_TenantScopedCredentialRetrieve_MissingPartIsTyped proves the
+// builder refuses with the typed error when any part is missing, on a nil
+// node too, and returns no retrieve.
+func TestNode_TenantScopedCredentialRetrieve_MissingPartIsTyped(t *testing.T) {
+	registry := newCredentialOptionsRegistry(t)
+	core := newCredentialOptionsCore(t)
+	withHomes := func() *Node {
+		n := &Node{StoreResolver: &homeRouterResolver{}}
+		if !attachHomeSource(n, &homeSourceStub{id: 1}, nil) {
+			t.Fatal("attachHomeSource = false, want true")
+		}
+		return n
 	}
-	if got := (&Node{}).CredentialCore(); got != nil {
-		t.Fatalf("CredentialCore() without a core = %v, want nil", got)
+	var nilNode *Node
+	noCore := withHomes()
+	for name, tc := range map[string]struct {
+		node     *Node
+		registry *seal.BarrierRegistry
+	}{
+		"nil node":    {node: nilNode, registry: registry},
+		"no homes":    {node: &Node{credentialCore: core}, registry: registry},
+		"no registry": {node: withHomes(), registry: nil},
+		"no core":     {node: noCore, registry: registry},
+		"empty node":  {node: &Node{}, registry: registry},
+	} {
+		t.Run(name, func(t *testing.T) {
+			retrieve, err := tc.node.TenantScopedCredentialRetrieve(tc.registry, nil)
+			if !errors.Is(err, secret.ErrTenantScopedRetrieveUnavailable) {
+				t.Fatalf("err = %v, want ErrTenantScopedRetrieveUnavailable", err)
+			}
+			if retrieve != nil {
+				t.Fatal("retrieve != nil on a missing part")
+			}
+		})
+	}
+}
+
+// TestNode_TenantScopedCredentialRetrieve_ResolvesPartsPerCall proves the
+// retrieve reads the node's parts on every call: once a part is gone, a call
+// fails with the typed error instead of serving from a captured service.
+func TestNode_TenantScopedCredentialRetrieve_ResolvesPartsPerCall(t *testing.T) {
+	n := &Node{StoreResolver: &homeRouterResolver{}, credentialCore: newCredentialOptionsCore(t)}
+	if !attachHomeSource(n, &homeSourceStub{id: 1}, nil) {
+		t.Fatal("attachHomeSource = false, want true")
+	}
+	retrieve, err := n.TenantScopedCredentialRetrieve(newCredentialOptionsRegistry(t), nil)
+	if err != nil {
+		t.Fatalf("TenantScopedCredentialRetrieve: %v", err)
+	}
+	n.credentialCore = nil
+	buf, err := retrieve(context.Background(), "db-password")
+	if buf != nil {
+		buf.Destroy()
+		t.Fatal("retrieve served a credential without a core credential service")
+	}
+	if !errors.Is(err, secret.ErrTenantScopedRetrieveUnavailable) {
+		t.Fatalf("err = %v, want ErrTenantScopedRetrieveUnavailable", err)
 	}
 }
 

@@ -40,6 +40,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -207,6 +208,66 @@ func TestRollingAwayClassification(t *testing.T) {
 		if got := rollingAway(tc.r); got != tc.want {
 			t.Errorf("%s: rollingAway = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestRollingLeaderTermsAndHandersOn checks the log readers the coordinator
+// restart test judges a hand-on by: the terms a node led a shard at, and
+// which node handed an owner's turn on since a point in each log.
+func TestRollingLeaderTermsAndHandersOn(t *testing.T) {
+	log := strings.Join([]string{
+		`time=t level=INFO msg="became leader" shard=2 replica=1 term=9`,
+		`time=t level=INFO msg="became leader" shard=1 replica=1 term=4`,
+		`time=t level=INFO msg="leader lost" shard=1 replica=1 new_leader=2 term=5`,
+		`{"msg":"became leader","shard":1,"replica":1,"term":7}`,
+		`time=t level=INFO msg="became leader" shard=11 replica=1 term=8`,
+	}, "\n")
+	if got, want := leaderTermsIn(log, 1), []uint64{4, 7}; !slices.Equal(got, want) {
+		t.Errorf("leaderTermsIn(shard 1) = %v, want %v", got, want)
+	}
+	if got := leaderTermsIn(log, 3); len(got) != 0 {
+		t.Errorf("leaderTermsIn(shard 3) = %v, want none", got)
+	}
+
+	handOnLine := func(node string) string {
+		return `time=t level=INFO msg="cluster-migration step handed on" scope=system generation=1 node=` + node + " catch_up_index=12\n"
+	}
+	elected := func(shard, term int) string {
+		return fmt.Sprintf("time=t level=INFO msg=\"became leader\" shard=%d replica=2 term=%d\n", shard, term)
+	}
+	for _, tc := range []struct {
+		name string
+		log  string
+		term uint64
+		want bool
+	}{
+		{"elected later then handed on", elected(1, 7) + handOnLine("n2"), 6, true},
+		{"election in the log before at a later term", log + "\n" + handOnLine("n2"), 6, true},
+		{"elected at the coordinator's term", elected(1, 6) + handOnLine("n2"), 6, false},
+		{"elected at an earlier term", elected(1, 5) + handOnLine("n2"), 6, false},
+		{"elected for another shard", elected(2, 7) + handOnLine("n2"), 6, false},
+		{"election logged after the hand-on", handOnLine("n2") + elected(1, 7), 6, false},
+		{"elected, then another owner's hand-on, then the owner's", handOnLine("n3") + elected(1, 7) + handOnLine("n2"), 6, true},
+		{"elected, no hand-on of the owner", elected(1, 7) + handOnLine("n3"), 6, false},
+	} {
+		if got := ledBeforeHandOn(tc.log, 1, tc.term, "n2"); got != tc.want {
+			t.Errorf("%s: ledBeforeHandOn(shard 1, term %d, n2) = %v, want %v", tc.name, tc.term, got, tc.want)
+		}
+	}
+	logs := []*nodeLog{{}, {}, {}}
+	logs[0].buf.WriteString(handOnLine("n2"))
+	since := []int{logs[0].buf.Len(), 0, 0}
+	logs[0].buf.WriteString(handOnLine("n3"))
+	logs[1].buf.WriteString(handOnLine("n2"))
+	if got, want := handersOn(logsSince(logs, since), "n2"), []int{1}; !slices.Equal(got, want) {
+		t.Errorf("handersOn(n2) = %v, want %v: a hand-on before the point is not counted", got, want)
+	}
+	logs[2].buf.WriteString(handOnLine("n2"))
+	if got, want := handersOn(logsSince(logs, since), "n2"), []int{1, 2}; !slices.Equal(got, want) {
+		t.Errorf("handersOn(n2) = %v, want %v: every hand-on is counted", got, want)
+	}
+	if got := handersOn(logsSince(logs, since), "n1"); len(got) != 0 {
+		t.Errorf("handersOn(n1) = %v, want none", got)
 	}
 }
 
@@ -621,12 +682,43 @@ func TestClusterEnableEncryption_Rolling_RF3_CoordinatorRestart(t *testing.T) {
 		restartedAt[i] = len(l.String())
 	}
 	c.restart(t, coord)
-	out, err := runQRDB(t, cli, c.nodes[second].cliArgsFor(ca, c.adminCert, c.adminKey, multiProtocols[0]),
-		"admin", "member", "transfer-leadership", strconv.Itoa(coord+1), "--shard-id", "1")
-	if err != nil || !strings.Contains(out, "OK") {
-		t.Fatalf("qrdb admin member transfer-leadership %d: %v: %s", coord+1, err, out)
+	// A replica that has just restarted ignores a transfer request during its
+	// vote hold-down (go-quicraft v1.0.0-rc.2), and the request then answers
+	// the typed transfer timeout with leadership where it was; the operator
+	// asks again, and so does the test. Only that timeout is asked again: any
+	// other answer fails the test at once, so a transfer that breaks some
+	// other way is not retried into a pass.
+	var transferOut string
+	var transferErr error
+	if !pollUntil(90*time.Second, 250*time.Millisecond, func() bool {
+		transferOut, transferErr = runQRDB(t, cli, c.nodes[second].cliArgsFor(ca, c.adminCert, c.adminKey, multiProtocols[0]),
+			"admin", "member", "transfer-leadership", strconv.Itoa(coord+1), "--shard-id", "1")
+		if transferErr == nil && strings.Contains(transferOut, "OK") {
+			return true
+		}
+		if !leaderTransferTimedOut(transferOut, transferErr) {
+			t.Fatalf("qrdb admin member transfer-leadership %d answered other than OK or the transfer timeout: %v: %s",
+				coord+1, transferErr, transferOut)
+		}
+		return false
+	}) {
+		t.Fatalf("qrdb admin member transfer-leadership %d: %v: %s", coord+1, transferErr, transferOut)
 	}
 	waitForLeaderViaAdmin(t, ca, []int{adminPorts[coord]}, 60*time.Second)
+	// The term at which the restarted coordinator leads shard 1 again. A
+	// node other than the coordinator hands a turn on rightly only from a
+	// later term, once it has taken the shard over.
+	var coordTerm uint64
+	if !pollUntil(30*time.Second, 250*time.Millisecond, func() bool {
+		terms := leaderTermsIn(c.logs[coord].String()[restartedAt[coord]:], 1)
+		if len(terms) == 0 {
+			return false
+		}
+		coordTerm = terms[len(terms)-1]
+		return true
+	}) {
+		t.Fatalf("the restarted coordinator, node %d, logged no leadership of shard 1 within 30s", coord+1)
+	}
 
 	// Every node, over every transport: the record is where the restart
 	// found it.
@@ -649,29 +741,33 @@ func TestClusterEnableEncryption_Rolling_RF3_CoordinatorRestart(t *testing.T) {
 	}
 
 	// The restarted coordinator hands the second turn on once its owner is
-	// back, from the record, if it still leads. Raft keeps no leader in
-	// place: a leader that loses its quorum steps down, and the node elected
-	// then hands the turn on instead (Coordinator.Advance). So the hand-on is
-	// looked for in every node's log since the restart, and a node other
-	// than the coordinator may make it only once the coordinator has stepped
-	// down.
+	// back, from the record, if it still leads shard 1. Raft keeps no
+	// leader in place: leadership of the shard can move after the restart,
+	// and whichever node leads it then hands the turn on instead
+	// (Coordinator.Advance hands on only on the node that coordinates the
+	// shard). So the hand-on is looked for in every node's log since the
+	// restart: there is exactly one, made by the coordinator or by a node
+	// that became leader of shard 1, at a term later than the coordinator's,
+	// before it handed on. The hand-on and that election are read in order
+	// from the one snapshot the poll found the hand-on in, so an election
+	// logged after the hand-on does not excuse it.
 	migrate(2, second)
-	handedOnBy := -1
+	var handers []int
+	var snaps []string
 	if !pollUntil(60*time.Second, 250*time.Millisecond, func() bool {
-		for i, l := range c.logs {
-			if slices.ContainsFunc(handOnsInText(l.String()[restartedAt[i]:]), func(h handOn) bool { return h.node == secondID }) {
-				handedOnBy = i
-				return true
-			}
-		}
-		return false
+		snaps = logsSince(c.logs, restartedAt)
+		handers = handersOn(snaps, secondID)
+		return len(handers) > 0
 	}) {
 		t.Errorf("no node handed on %s's turn after the coordinator, node %d, restarted", secondID, coord+1)
-	} else if handedOnBy != coord {
-		if !steppedDown(c.logs[coord].String()[restartedAt[coord]:]) {
-			t.Errorf("node %d handed on %s's turn while the restarted coordinator, node %d, still led", handedOnBy+1, secondID, coord+1)
+	} else if len(handers) != 1 {
+		t.Errorf("%s's turn was handed on %d times after the restart (by node indexes %v), want once", secondID, len(handers), handers)
+	} else if by := handers[0]; by != coord {
+		if !ledBeforeHandOn(snaps[by], 1, coordTerm, secondID) {
+			t.Errorf("node %d handed on %s's turn before it led shard 1 after term %d, at which the restarted coordinator, node %d, led",
+				by+1, secondID, coordTerm, coord+1)
 		}
-		t.Logf("the restarted coordinator, node %d, stepped down; node %d handed on %s's turn", coord+1, handedOnBy+1, secondID)
+		t.Logf("leadership of shard 1 moved from the restarted coordinator, node %d (term %d); node %d handed on %s's turn", coord+1, coordTerm, by+1, secondID)
 	}
 
 	// The coordinator's own turn comes last. The restart cost it the
@@ -701,6 +797,62 @@ func TestClusterEnableEncryption_Rolling_RF3_CoordinatorRestart(t *testing.T) {
 		t.Errorf("hand-ons named owners %v, want three distinct", owners)
 	}
 }
+
+// leaderTransferTimedOut reports whether a transfer-leadership run answered
+// the typed transfer timeout (service.LeaderTransferTimeoutError, which the
+// CLI prints on every transport). The pattern is the typed error's own
+// message (leaderTransferTimeoutPattern), so it follows the error's wording
+// rather than a copy of it.
+func leaderTransferTimedOut(out string, err error) bool {
+	if leaderTransferTimeoutPattern.MatchString(out) {
+		return true
+	}
+	return err != nil && leaderTransferTimeoutPattern.MatchString(err.Error())
+}
+
+// TestLeaderTransferTimedOut_MatchesOnlyTheTypedError pins the retry test's
+// matcher: every rendering of the typed transfer timeout, in the output or
+// the error, is a timeout; any other failure, including one quoting part of
+// its wording, is not, so the retry never masks it.
+func TestLeaderTransferTimedOut_MatchesOnlyTheTypedError(t *testing.T) {
+	for _, e := range []*service.LeaderTransferTimeoutError{
+		{ShardID: 7, FromReplicaID: 1, ToReplicaID: 3, Timeout: 30 * time.Second},
+		{ShardID: 12, FromReplicaID: 2, Timeout: 1500 * time.Millisecond},
+		{ShardID: 1, FromReplicaID: 3, ToReplicaID: 2, Timeout: 2*time.Minute + 5*time.Second},
+	} {
+		if !leaderTransferTimedOut("Error: "+e.Error()+"\n", errors.New("exit status 1")) {
+			t.Fatalf("output %q not recognised as the transfer timeout", e.Error())
+		}
+		if !leaderTransferTimedOut("", fmt.Errorf("transfer: %w", e)) {
+			t.Fatalf("error %q not recognised as the transfer timeout", e.Error())
+		}
+	}
+	for _, out := range []string{
+		"",
+		"Error: service: shard 7: no raft leader known after 30s",
+		"Error: the transfer did not complete after the node stopped",
+		"Error: unknown shard 7",
+	} {
+		if leaderTransferTimedOut(out, errors.New("exit status 1")) {
+			t.Fatalf("%q taken for the transfer timeout", out)
+		}
+	}
+}
+
+// leaderTransferTimeoutPattern matches any message of
+// *service.LeaderTransferTimeoutError: one rendered with marker values, its
+// text quoted and each marker opened to the values a real one carries.
+var leaderTransferTimeoutPattern = func() *regexp.Regexp {
+	const shard, from, to, bound = 918273, 827364, 736455, 645546 * time.Millisecond
+	msg := regexp.QuoteMeta((&service.LeaderTransferTimeoutError{
+		ShardID: shard, FromReplicaID: from, ToReplicaID: to, Timeout: bound,
+	}).Error())
+	msg = strings.Replace(msg, strconv.Itoa(shard), `\d+`, 1)
+	msg = strings.Replace(msg, strconv.Itoa(from), `\d+`, 1)
+	msg = strings.Replace(msg, " to replica "+strconv.Itoa(to), `(?: to replica \d+)?`, 1)
+	msg = strings.Replace(msg, regexp.QuoteMeta(bound.String()), `[0-9][0-9a-zµ.]*`, 1)
+	return regexp.MustCompile(msg)
+}()
 
 // waitForAwaitingOwner waits for the one owner not in done whose log says it
 // awaits its own credential for the system-scope migration, and returns its
@@ -903,31 +1055,109 @@ func handOnsIn(logs []*nodeLog) []handOn {
 func handOnsInText(log string) []handOn {
 	var got []handOn
 	for _, line := range strings.Split(log, "\n") {
-		if !strings.Contains(line, "cluster-migration step handed on") {
-			continue
+		if h, ok := handOnInLine(line); ok {
+			got = append(got, h)
 		}
-		h := handOn{}
-		if m := handOnNodeRE.FindStringSubmatch(line); m != nil {
-			h.node = m[1]
-		}
-		if m := handOnIndexRE.FindStringSubmatch(line); m != nil {
-			h.catchUpIndex, _ = strconv.ParseUint(m[1], 10, 64)
-		}
-		got = append(got, h)
 	}
 	return got
 }
 
-// steppedDown reports whether a node's log records it giving up leadership
-// of the system shard, shard 1: quicraft logs "leader lost" on the leader
-// itself whenever it steps down, by a lost quorum or a transfer.
-func steppedDown(log string) bool {
+// handOnInLine parses one log line as a hand-on, reporting false for any
+// other line.
+func handOnInLine(line string) (handOn, bool) {
+	if !strings.Contains(line, "cluster-migration step handed on") {
+		return handOn{}, false
+	}
+	h := handOn{}
+	if m := handOnNodeRE.FindStringSubmatch(line); m != nil {
+		h.node = m[1]
+	}
+	if m := handOnIndexRE.FindStringSubmatch(line); m != nil {
+		h.catchUpIndex, _ = strconv.ParseUint(m[1], 10, 64)
+	}
+	return h, true
+}
+
+var (
+	leaderShardRE = regexp.MustCompile(`(?:^|[\s{,])"?shard"?[=:](\d+)(?:[\s,}]|$)`)
+	leaderTermRE  = regexp.MustCompile(`(?:^|[\s{,])"?term"?[=:](\d+)`)
+)
+
+// leaderTermsIn returns, in log order, the terms at which the node whose log
+// text this is became leader of shardID: quicraft logs "became leader", with
+// the shard and the term, on the node that takes a shard's leadership.
+func leaderTermsIn(log string, shardID uint64) []uint64 {
+	var got []uint64
 	for _, line := range strings.Split(log, "\n") {
-		if strings.Contains(line, `msg="leader lost"`) && strings.Contains(line, " shard=1 ") {
-			return true
+		if term, ok := leaderTermInLine(line, shardID); ok {
+			got = append(got, term)
+		}
+	}
+	return got
+}
+
+// leaderTermInLine parses one log line as the node becoming leader of
+// shardID and returns the term, reporting false for any other line.
+func leaderTermInLine(line string, shardID uint64) (uint64, bool) {
+	if !strings.Contains(line, "became leader") {
+		return 0, false
+	}
+	if m := leaderShardRE.FindStringSubmatch(line); m == nil || m[1] != strconv.FormatUint(shardID, 10) {
+		return 0, false
+	}
+	m := leaderTermRE.FindStringSubmatch(line)
+	if m == nil {
+		return 0, false
+	}
+	term, err := strconv.ParseUint(m[1], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return term, true
+}
+
+// ledBeforeHandOn reports whether a node's log text records it becoming
+// leader of shardID at a term later than term before it logs a hand-on of
+// owner's turn. It reads the one text in order, so an election logged after
+// the hand-on does not count: the node had yet to lead when it handed on.
+// A log with no hand-on of owner's turn reports false.
+func ledBeforeHandOn(log string, shardID, term uint64, owner string) bool {
+	led := false
+	for _, line := range strings.Split(log, "\n") {
+		if t, ok := leaderTermInLine(line, shardID); ok && t > term {
+			led = true
+			continue
+		}
+		if h, ok := handOnInLine(line); ok && h.node == owner {
+			return led
 		}
 	}
 	return false
+}
+
+// logsSince snapshots each node's log text from byte since[i] on, so that
+// every check made of one poll reads the same text.
+func logsSince(logs []*nodeLog, since []int) []string {
+	got := make([]string, len(logs))
+	for i, l := range logs {
+		got[i] = l.String()[since[i]:]
+	}
+	return got
+}
+
+// handersOn returns the index of the node whose log text logged each
+// hand-on of owner's turn: one entry per hand-on, so a turn handed on twice
+// shows twice.
+func handersOn(texts []string, owner string) []int {
+	var got []int
+	for i, text := range texts {
+		for _, h := range handOnsInText(text) {
+			if h.node == owner {
+				got = append(got, i)
+			}
+		}
+	}
+	return got
 }
 
 // waitForHandOns polls the node logs until they hold want hand-on lines and

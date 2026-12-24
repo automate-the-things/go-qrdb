@@ -1,6 +1,6 @@
 # Tenant DEK Keyring — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -17,9 +17,19 @@ the same protobuf messages.
 | Encrypt | `POST /v1/dek/encrypt` | `TenantDEKEncrypt` | `dek.Encrypt` | `qrdb_dek_encrypt` | `TenantDEKEncrypt` | `dek:encrypt` |
 | Decrypt | `POST /v1/dek/decrypt` | `TenantDEKDecrypt` | `dek.Decrypt` | `qrdb_dek_decrypt` | `TenantDEKDecrypt` | `dek:decrypt` |
 | Rewrap | `POST /v1/dek/rewrap` | `TenantDEKRewrap` | `dek.Rewrap` | `qrdb_dek_rewrap` | `TenantDEKRewrap` | `dek:rewrap` |
+| Create named key | `POST /v1/dek/keys/create` | `TenantDEKCreateKey` | `dek.CreateKey` | `qrdb_dek_create_key` | — (embedded `Transport.TenantDEKCreateKey`) | `dek:create` |
+| List named keys | `GET /v1/dek/keys` | `TenantDEKListKeys` | `dek.ListKeys` | `qrdb_dek_list_keys` | — (embedded `Transport.TenantDEKListKeys`) | `dek:list` |
+| Disable named key | `POST /v1/dek/keys/disable` | `TenantDEKDisableKey` | `dek.DisableKey` | `qrdb_dek_disable_key` | — (embedded `Transport.TenantDEKDisableKey`) | `dek:disable` |
+| Destroy named key | `POST /v1/dek/keys/destroy` | `TenantDEKDestroyKey` | `dek.DestroyKey` | `qrdb_dek_destroy_key` | — (embedded `Transport.TenantDEKDestroyKey`) | `dek:destroy` |
 
-Six capabilities on all six transports. Every handler routes through the same
-`service.DEKServicer`, so tenant scoping and behaviour cannot diverge.
+The first six capabilities are on all six transports. Every handler routes
+through the same `service.DEKServicer`, so tenant scoping and behaviour cannot
+diverge. The named-key verbs are not on `DEKClient` yet; the remote SDK
+transports gain them with the rest of the named-key lifecycle.
+
+`dek:create`, `dek:disable` and `dek:destroy` are held by Admin only, like
+`dek:rotate`. `dek:list` is held by Admin and Operator, like `dek:status`.
+None of them uses a key, so none is a duty of the Security Officer role.
 
 ## Tenant
 
@@ -28,6 +38,20 @@ parameter). It may only name the caller's own tenant; empty means the caller's
 tenant. Anything else is 403 / `PermissionDenied`, from the system tenant too.
 In process, bind the tenant with `sdk.ContextWithTenant`; an unbound context
 acts on the system tenant.
+
+## Key name
+
+Status, Rotate, Encrypt and Decrypt carry an optional `key_name` (REST status
+takes it as a query parameter, `GET /v1/dek/status?key_name=payments`; MCP
+takes it as an optional argument). Empty means the tenant's default keyring,
+exactly as before. Any other name acts on that named key of the caller's
+tenant, created with Create named key. Permissions do not change with the
+name. A named key's ciphertext does not decrypt under the default keyring or
+another name, and the reverse (400 / `INVALID_ARGUMENT`). Retire and Rewrap act
+on the default keyring only.
+
+The Go SDK request types carry `KeyName`. The embedded transport passes it;
+the remote SDK transports gain it with the rest of the named-key lifecycle.
 
 ## Schemas
 
@@ -61,7 +85,9 @@ Rewrap:
 ```
 
 Rotate (`{"tenant_id": ""}`), Retire (`{"version": 1}`) and Status all answer
-the status shape:
+the status shape. For a named key it also carries `key_name`, and
+`disabled_at` / `destroyed_at` once the key is disabled or destroyed. The
+default keyring's status never carries those three fields:
 
 ```json
 {"tenant_id": "acme", "algorithm": "AES-256-GCM", "current_version": 2,
@@ -70,9 +96,53 @@ the status shape:
    {"version": 2, "created_at": "2026-10-01T12:30:00Z", "provider_id": "software", "key_ref": "acme"}]}
 ```
 
+Create named key (`key_name` is 1 to 128 bytes of `[A-Za-z0-9._-]`, starting
+with a letter or digit) answers the key shape; List named keys
+(`GET /v1/dek/keys?tenant_id=acme`) answers the keys sorted by name. The
+tenant's default keyring is not a named key and is never listed; a tenant
+with no named key gets `{"keys": []}`.
+
+```json
+// create request
+{"tenant_id": "acme", "key_name": "payments"}
+// create response, and each entry of the list response's "keys"
+{"tenant_id": "acme", "name": "payments", "algorithm": "AES-256-GCM",
+ "current_version": 1, "created_at": "2026-12-22T12:00:00Z",
+ "provider_id": "software", "key_ref": "acme"}
+```
+
+`disabled_at` and `destroyed_at` appear once the key is disabled or
+destroyed. In protobuf the messages are `TenantDEKKey` and
+`TenantDEKListKeysResponse`, with times as `*_at_unix` seconds (0 when
+unset). Neither message has a field that can carry a key.
+
+Disable named key and Destroy named key take the same request as Create named
+key and answer the status shape. Neither can be undone:
+
+- **Disable** sets `disabled_at`. Encrypt, decrypt and rotate under the name
+  are refused from then on (409 / `FAILED_PRECONDITION`). Disabling a disabled
+  key succeeds and keeps the first time; a destroyed key is refused.
+- **Destroy** works on an enabled or a disabled key. It removes every
+  version's wrapped key, provider ID and key reference from the key's record
+  and sets `destroyed_at`. Data sealed under the key cannot be decrypted
+  through the API again. The name stays taken: status and list still show the
+  key, and creating it again is refused (409 / `ALREADY_EXISTS`). Destroying a
+  destroyed key succeeds.
+
+```json
+// disable or destroy request
+{"tenant_id": "acme", "key_name": "payments"}
+// destroy response
+{"tenant_id": "acme", "algorithm": "AES-256-GCM", "current_version": 1,
+ "versions": [{"version": 1, "created_at": "2026-12-22T12:00:00Z"}],
+ "key_name": "payments", "disabled_at": "2026-12-23T09:00:00Z",
+ "destroyed_at": "2026-12-23T09:05:00Z"}
+```
+
 `current_version` 0 with an empty `versions` list means the tenant has no
 keyring yet. In protobuf, times are `created_at_unix` / `retired_at_unix`
-seconds; `retired_at_unix` is 0 for a live version. `provider_id` and
+seconds, and the status response's `disabled_at_unix` / `destroyed_at_unix`
+are 0 when unset; `retired_at_unix` is 0 for a live version. `provider_id` and
 `key_ref` name the key-wrap KEK that wrapped each version's key, for
 audit — never the key itself; both are empty for a retired version (its
 wrapped key, provider ID and key reference are destroyed on retirement).
@@ -95,5 +165,10 @@ See [key-wrapping](../key-wrapping/architecture.md).
 | Stored keyring holds an unwrapped key per version (refused, never migrated) | 500 | `DATA_LOSS` |
 | No key directory configured for the built-in "software" key-wrap provider | 501 | `UNIMPLEMENTED` |
 | An unregistered key-wrap provider ID, a bad key reference, or a KEK authentication failure | 400 | `INVALID_ARGUMENT` |
+| Named key does not exist | 404 | `NOT_FOUND` |
+| Named key already exists (create) | 409 | `ALREADY_EXISTS` |
+| Named key disabled or destroyed | 409 | `FAILED_PRECONDITION` |
+| Invalid key name | 400 | `INVALID_ARGUMENT` |
+| The node's DEK provider has no named keys | 501 | `UNIMPLEMENTED` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
 | Service not configured | 404 (route absent) | `UNIMPLEMENTED` |

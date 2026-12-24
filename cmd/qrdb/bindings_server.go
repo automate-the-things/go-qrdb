@@ -26,10 +26,13 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/prometheus/common/expfmt"
+
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	quicraftsm "github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/wiring"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
@@ -220,6 +223,14 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 		b.logger.Error("StartEmbedded failed", "error", auditErr)
 		return &EmbeddedServerError{Op: "start", Err: auditErr}
 	}
+	dekKeyDir, dekDirErr := embeddedDEKKeyDir(cfg, dataDir)
+	if dekDirErr != nil {
+		if trail != nil {
+			_ = trail.Close()
+		}
+		b.logger.Error("StartEmbedded failed", "error", dekDirErr)
+		return &EmbeddedServerError{Op: "start", Err: dekDirErr}
+	}
 	started := false
 	defer func() {
 		if !started && trail != nil {
@@ -285,8 +296,17 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	// and drop fence from it, so a write resolved before DROP DATABASE is
 	// refused rather than landing after reclamation or in a same-named
 	// replacement.
+	// The embedded server has no storage.objstore section: an "objstore"
+	// database is served from the "local" provider under dataDir, sealed
+	// under the embedded barrier as its data-plane store is.
+	// A barrier-bound tenant's objstore database is sealed under its tenant
+	// key: the service node is built after this Manager, so the resolver
+	// reads it at each open and fails closed until it exists.
+	dbObjstoreEnc := atrest.New(embeddedBarrier)
+	var dbObjstoreNode atomic.Pointer[lifecycle.Node]
 	dbManager := database.NewManager(slog.Default(), dataDir,
-		database.WithDefaults(database.Defaults{RunMode: database.RunModeStandalone}))
+		database.WithDefaults(database.Defaults{RunMode: database.RunModeStandalone}),
+		database.WithObjstoreOpener(embeddedObjstoreOpener(dataDir, dbObjstoreEnc, dbObjstoreNode.Load, embeddedRegistry)))
 	b.dbManager = dbManager
 
 	// Build all services via the shared lifecycle package.
@@ -323,6 +343,7 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 		BarrierRegistry:        embeddedRegistry,
 		CredentialCoreSvc:      embeddedCred,
 		CeremonyDataDir:        embeddedCeremonyDir,
+		DEKKeyDir:              dekKeyDir,
 		PINBackend:             embeddedPIN,
 		AuditLogger:            trail,
 		CertKeyProviderFactory: b.certKeyProviderFactory,
@@ -342,6 +363,7 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 		}
 		return &EmbeddedServerError{Op: "start", Err: svcErr}
 	}
+	dbObjstoreNode.Store(svcNode)
 
 	kvSvc := svcNode.KV
 	adminSvc := svcNode.Admin
@@ -516,6 +538,20 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 // is the embedded barrier registry the node was built with (nil when the
 // barrier is unavailable); raftEnabled selects the shard the graph is served
 // by (zero for the engine-direct local backend).
+// embeddedObjstoreOpener is the embedded server's objstore database opener.
+// The embedded server has no storage.objstore section: an "objstore"
+// database is served from the "local" provider under dataDir. The system
+// tenant's stores are sealed under nodeEnc, as the data-plane store is; a
+// barrier-bound tenant's under its tenant key from barriers, its isolation
+// read from the service node node returns at each open (nil until the node
+// is built: such an open fails closed).
+func embeddedObjstoreOpener(dataDir string, nodeEnc *atrest.Encryptor, node func() *lifecycle.Node, barriers *seal.BarrierRegistry) *lifecycle.DatabaseObjstoreOpener {
+	return lifecycle.NewDatabaseObjstoreOpener(dataDir, qrdbconfig.StorageConfig{},
+		func() *atrest.Encryptor { return nodeEnc },
+		lifecycle.WithObjstoreTenantEncryptor(lifecycle.NewNodeObjstoreTenantEncryptor(dataDir, node,
+			func() *seal.BarrierRegistry { return barriers })))
+}
+
 func embeddedServiceRegistry(svcNode *lifecycle.Node, dbManager *database.Manager, barrierReg *seal.BarrierRegistry, raftEnabled bool) service.Registry {
 	var shardID uint64
 	if raftEnabled {
@@ -558,6 +594,35 @@ func embeddedClusterTrustDomain() string {
 // cannot be opened -- one a symbolic link would carry out of the data
 // directory among them -- with *EmbeddedAuditError: either way the server
 // does not start.
+// defaultEmbeddedDEKKeyDir is the tenant DEK key directory, relative to
+// the data directory, when EmbeddedConfig.DEKKeyDir is empty.
+const defaultEmbeddedDEKKeyDir = "dek-keys"
+
+// embeddedDEKKeyDir resolves cfg.DEKKeyDir inside dataDir, creating it
+// (0700) when missing, and returns its path for lifecycle.Infra.DEKKeyDir:
+// the tenant DEK keyring then wraps under the built-in "software" key-wrap
+// provider, as qrdbd's does with --dek-key-dir. The directory is created
+// through an os.Root on dataDir, so a symbolic link that resolves outside
+// refuses the start.
+func embeddedDEKKeyDir(cfg *EmbeddedConfig, dataDir string) (string, error) {
+	rel := cfg.DEKKeyDir
+	if rel == "" {
+		rel = defaultEmbeddedDEKKeyDir
+	}
+	if filepath.IsAbs(rel) || !filepath.IsLocal(rel) {
+		return "", &DEKKeyDirOutsideDataDirError{Path: cfg.DEKKeyDir}
+	}
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return "", &DEKKeyDirError{Path: filepath.Join(dataDir, rel), Err: err}
+	}
+	defer root.Close()
+	if err := root.MkdirAll(rel, 0o700); err != nil {
+		return "", &DEKKeyDirError{Path: filepath.Join(dataDir, rel), Err: err}
+	}
+	return filepath.Join(dataDir, rel), nil
+}
+
 func (b *EmbeddedServerBinding) openEmbeddedAudit(cfg *EmbeddedConfig) (audit.AuditLogger, error) {
 	if cfg.Audit == nil || !cfg.Audit.Enabled {
 		return nil, nil
@@ -581,6 +646,30 @@ func (b *EmbeddedServerBinding) openEmbeddedAudit(cfg *EmbeddedConfig) (audit.Au
 		return nil, &EmbeddedAuditError{Path: filepath.Join(dataDir, rel), Err: err}
 	}
 	return trail, nil
+}
+
+// metricsText gathers what a node serves on /metrics, through the same
+// gatherer (server.MetricsGatherer: the process registry and the shared Raft
+// registry), and returns it in the text exposition format.
+// It does not take b.mu: running is atomic and both registries are
+// process-wide and outlive the server, so a scrape never waits on a start or
+// stop and a scrape racing StopEmbedded returns either the text or the
+// not-running error. Unexported, so Wails binds no second metrics method.
+func (b *EmbeddedServerBinding) metricsText() (string, error) {
+	if !b.running.Load() {
+		return "", &EmbeddedServerError{Op: "metrics", Err: &NotRunningError{}}
+	}
+	families, err := server.MetricsGatherer().Gather()
+	if err != nil {
+		return "", &EmbeddedServerError{Op: "metrics", Err: err}
+	}
+	var out strings.Builder
+	for _, mf := range families {
+		if _, err := expfmt.MetricFamilyToText(&out, mf); err != nil {
+			return "", &EmbeddedServerError{Op: "metrics", Err: err}
+		}
+	}
+	return out.String(), nil
 }
 
 // StopEmbedded shuts down the embedded host or local backend, cancels
@@ -788,7 +877,15 @@ func (b *EmbeddedServerBinding) startLocalNode(cfg *EmbeddedConfig, hub *watch.H
 		opts := []engine.KVOption{
 			engine.WithKVWatchHub(hub),
 		}
-		sm = engine.NewKVEngine(stg, opts...)
+		kvEng := engine.NewKVEngine(stg, opts...)
+		// An engine that could not restore the index catalog storage records
+		// refuses every write and index read; the start reports it, as
+		// sdk.NewEmbeddedKVStore does, rather than serve a store whose index
+		// set storage does not hold.
+		if err := kvEng.Update(context.Background(), nil, nil); err != nil {
+			return nil, &SMOpenError{Backend: engineType, Err: err}
+		}
+		sm = kvEng
 
 	case "mvcc":
 		// The canonical raft-free composition, with a named lessor the

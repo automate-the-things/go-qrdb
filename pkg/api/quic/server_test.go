@@ -199,6 +199,7 @@ func TestBuildHandlers_RegistersAllMethods_NoExtras(t *testing.T) {
 		"admin.GetReplicaStates":  true,
 		"admin.GetNodeCompaction": true, "admin.SetNodeCompaction": true,
 		"admin.GetStateHashes":    true,
+		"admin.WithdrawFeature":   true,
 		"admin.MintJoinToken":     true,
 		"admin.AddObserverMember": true, "admin.ListPendingJoinRequests": true,
 		"admin.ApproveJoinRequest": true, "admin.RejectJoinRequest": true,
@@ -252,6 +253,7 @@ func TestBuildHandlers_RegistersAllMethods_NoExtras(t *testing.T) {
 		"user.RemoveCertBinding": true, "user.Update": true,
 		"user.Delete": true, "user.List": true, "user.Enable": true, "user.ActivatePending": true,
 		"user.Disable": true, "user.Suspend": true, "user.Unsuspend": true,
+		"user.Register": true,
 		// IAM group management
 		"group.Create": true, "group.Get": true, "group.GetByName": true,
 		"group.Update": true, "group.Delete": true, "group.List": true,
@@ -308,6 +310,10 @@ func TestBuildHandlers_RegistersAllMethods_NoExtras(t *testing.T) {
 		"tenant.Create": true, "tenant.Get": true, "tenant.List": true,
 		"tenant.Update": true, "tenant.Delete": true, "tenant.UpdateQuotas": true,
 		"tenant.UpdateEntitlements": true,
+		"tenant.SetRegistration":    true,
+		"tenant.GetRegistration":    true,
+		"tenant.SetPlacementPolicy": true,
+		"tenant.GetPlacementPolicy": true,
 		"tenant.ListDeleted":        true,
 		"tenant.ReconcileDeleted":   true,
 		// Volume pool management (docs/volume-pools/api.md)
@@ -538,6 +544,7 @@ func TestBuildHandlers_UserMethods(t *testing.T) {
 	userMethods := []string{
 		"user.Create", "user.Get", "user.GetByUsername", "user.GetByEmail", "user.Update", "user.Delete",
 		"user.List", "user.Enable", "user.Disable", "user.Suspend", "user.Unsuspend",
+		"user.Register",
 	}
 	for _, m := range userMethods {
 		if _, ok := srv.handlers[m]; !ok {

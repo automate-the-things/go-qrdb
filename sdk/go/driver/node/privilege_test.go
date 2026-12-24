@@ -24,6 +24,7 @@ import (
 	gomysql "github.com/go-sql-driver/mysql"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	qrdbdriver "github.com/jeremyhahn/go-qrdb/sdk/go/driver"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 )
@@ -108,7 +109,7 @@ func newPrivilegeFixture(t *testing.T, database string) *privilegeFixture {
 		t.Fatal("connector started no node")
 	}
 	if _, err := n.Services().Tenant.CreateTenant(context.Background(),
-		privilegeTenant, "Privilege Test", tenant.IsolationPrefix); err != nil {
+		privilegeTenant, "Privilege Test", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 

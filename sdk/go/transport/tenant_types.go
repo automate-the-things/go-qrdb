@@ -102,6 +102,11 @@ const (
 	// TenantStatusDisabled is a tenant taken out of service; its principals
 	// are refused until it is reactivated. It cannot move to suspended.
 	TenantStatusDisabled TenantStatus = "disabled"
+
+	// TenantStatusProvisioning is a tenant whose create committed but whose
+	// first Admin is not bound yet; its principals are refused until the
+	// create activates it. No status change sets or leaves it.
+	TenantStatusProvisioning TenantStatus = "provisioning"
 )
 
 // TenantInfo contains information about a tenant.
@@ -187,6 +192,10 @@ type CreateTenantRequest struct {
 	// returns, CreateTenant leaves it as is: the caller owns it and wipes it
 	// once the call returns.
 	SOPin Secret `json:"so_pin,omitempty"`
+	// PlacementPolicy is an optional signed placement policy at epoch 1 (the
+	// JSON of sdk.PlacementPolicy), signed by the first admin's key. It is
+	// checked before anything is created: an invalid one creates nothing.
+	PlacementPolicy []byte `json:"placement_policy,omitempty"`
 }
 
 // UpdateTenantRequest contains the mutable fields for updating a tenant.
@@ -616,6 +625,23 @@ type UpdateTenantEntitlementsResponse struct {
 	Tenant TenantInfo `json:"tenant"`
 }
 
+// SetTenantRegistrationRequest sets a tenant's account registration mode.
+type SetTenantRegistrationRequest struct {
+	TenantID string `json:"tenant_id"`
+	// Mode is invite_only, open, or inherit.
+	Mode string `json:"mode"`
+}
+
+// TenantRegistration is a tenant's registration mode as the server
+// reports it: the tenant's own value and the mode Register enforces.
+type TenantRegistration struct {
+	TenantID string `json:"tenant_id"`
+	// Mode is the tenant's own value: invite_only, open, or inherit.
+	Mode string `json:"mode"`
+	// Effective is the mode Register enforces: invite_only or open.
+	Effective string `json:"effective"`
+}
+
 // TenantBarrierUnsealRequest unseals a tenant barrier with its credential
 // (the passphrase or key it was initialized with). A Shamir tenant barrier
 // refuses it: M share holders unseal it through TenantBarrierQuorumSubmit.
@@ -680,6 +706,27 @@ type TenantBarrierStatusResponse struct {
 	// with the API endpoints it publishes: the nodes a barrier init fans out
 	// to, since each holds its own key. Empty on a standalone node.
 	Nodes []TenantBarrierNode `json:"nodes,omitempty"`
+
+	// KeyProvider is the last attempt to have the barrier's key provider
+	// release its key on the answering node. Nil when the barrier has no key
+	// provider or none was asked since the node started.
+	KeyProvider *TenantBarrierKeyProvider `json:"key_provider,omitempty"`
+}
+
+// TenantBarrierKeyProvider is the outcome of the last attempt to have a
+// tenant barrier's key provider release its key. It never carries the reason
+// a provider gives.
+type TenantBarrierKeyProvider struct {
+	// Outcome is "released", "refused" or "unavailable".
+	Outcome string `json:"outcome"`
+
+	// Custody is who holds the released key: "owner" or "platform". It is
+	// the custody of the last release, kept across a later refusal.
+	Custody string `json:"custody,omitempty"`
+
+	// AttemptedAt is when the provider was last asked, in UTC to the second;
+	// zero, and omitted, when no attempt is recorded (a marker's outcome).
+	AttemptedAt time.Time `json:"attempted_at,omitzero"`
 }
 
 // TenantBarrierNode is one node serving a tenant barrier. Endpoints maps a

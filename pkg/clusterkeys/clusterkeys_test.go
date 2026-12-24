@@ -40,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
@@ -262,7 +263,7 @@ func newTestReceiverFull(
 	recv, err := clusterkeys.NewReceiver(
 		kd, reg, placements,
 		"cluster.local", followerNodeID,
-		ca.pool, nil, follower.pem,
+		ca.pool, nil, nil, follower.pem,
 		newTestLogger(),
 	)
 	if err != nil {
@@ -359,7 +360,7 @@ func TestNewReceiver_NilKD(t *testing.T) {
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{}
 	_, _, followerCertPEM := simpleNodeCert(t)
-	_, err := clusterkeys.NewReceiver(nil, reg, placements, "cluster.local", "node-1", nil, nil, followerCertPEM, nil)
+	_, err := clusterkeys.NewReceiver(nil, reg, placements, "cluster.local", "node-1", nil, nil, nil, followerCertPEM, nil)
 	if !errors.Is(err, clusterkeys.ErrNilReceiver) {
 		t.Errorf("expected ErrNilReceiver, got %v", err)
 	}
@@ -369,7 +370,7 @@ func TestNewReceiver_NilRegistry(t *testing.T) {
 	kd := newTestKDReceiver(t, mustP256Key(t), "node-1")
 	placements := &staticPlacementGetter{}
 	_, _, certPEM := simpleNodeCert(t)
-	_, err := clusterkeys.NewReceiver(kd, nil, placements, "cluster.local", "node-1", nil, nil, certPEM, nil)
+	_, err := clusterkeys.NewReceiver(kd, nil, placements, "cluster.local", "node-1", nil, nil, nil, certPEM, nil)
 	if !errors.Is(err, clusterkeys.ErrNilRegistry) {
 		t.Errorf("expected ErrNilRegistry, got %v", err)
 	}
@@ -379,7 +380,7 @@ func TestNewReceiver_NilPlacements(t *testing.T) {
 	kd := newTestKDReceiver(t, mustP256Key(t), "node-1")
 	reg, _ := newTestRegistry(t)
 	_, _, certPEM := simpleNodeCert(t)
-	_, err := clusterkeys.NewReceiver(kd, reg, nil, "cluster.local", "node-1", nil, nil, certPEM, nil)
+	_, err := clusterkeys.NewReceiver(kd, reg, nil, "cluster.local", "node-1", nil, nil, nil, certPEM, nil)
 	if !errors.Is(err, clusterkeys.ErrNilPlacements) {
 		t.Errorf("expected ErrNilPlacements, got %v", err)
 	}
@@ -390,7 +391,7 @@ func TestNewReceiver_EmptySelfNodeID(t *testing.T) {
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{}
 	_, _, certPEM := simpleNodeCert(t)
-	_, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "", nil, nil, certPEM, nil)
+	_, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "", nil, nil, nil, certPEM, nil)
 	if !errors.Is(err, clusterkeys.ErrEmptySelfNodeID) {
 		t.Errorf("expected ErrEmptySelfNodeID, got %v", err)
 	}
@@ -400,7 +401,7 @@ func TestNewReceiver_EmptyDeliveryCertPEM(t *testing.T) {
 	kd := newTestKDReceiver(t, mustP256Key(t), "node-1")
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{}
-	_, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "node-1", nil, nil, nil, nil)
+	_, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "node-1", nil, nil, nil, nil, nil)
 	if !errors.Is(err, clusterkeys.ErrEmptyDeliveryCert) {
 		t.Errorf("expected ErrEmptyDeliveryCert, got %v", err)
 	}
@@ -411,7 +412,7 @@ func TestNewReceiver_NilLogger_UsesDefault(t *testing.T) {
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{}
 	_, _, certPEM := simpleNodeCert(t)
-	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "node-1", nil, nil, certPEM, nil)
+	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "node-1", nil, nil, nil, certPEM, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -422,7 +423,7 @@ func TestNewReceiver_NilLogger_UsesDefault(t *testing.T) {
 
 func TestNewSender_NilResolver(t *testing.T) {
 	ca := newTestCA(t)
-	_, err := clusterkeys.NewSender(nil, http.DefaultClient, ca.pool, "cluster.local", nil, newTestLogger())
+	_, err := clusterkeys.NewSender(nil, http.DefaultClient, ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if !errors.Is(err, clusterkeys.ErrNilResolver) {
 		t.Errorf("expected ErrNilResolver, got %v", err)
 	}
@@ -431,7 +432,7 @@ func TestNewSender_NilResolver(t *testing.T) {
 func TestNewSender_NilClient(t *testing.T) {
 	resolver := &staticURLResolver{}
 	ca := newTestCA(t)
-	_, err := clusterkeys.NewSender(resolver, nil, ca.pool, "cluster.local", nil, newTestLogger())
+	_, err := clusterkeys.NewSender(resolver, nil, ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if !errors.Is(err, clusterkeys.ErrNilClient) {
 		t.Errorf("expected ErrNilClient, got %v", err)
 	}
@@ -439,7 +440,7 @@ func TestNewSender_NilClient(t *testing.T) {
 
 func TestNewSender_NilCAPool(t *testing.T) {
 	resolver := &staticURLResolver{}
-	_, err := clusterkeys.NewSender(resolver, http.DefaultClient, nil, "cluster.local", nil, newTestLogger())
+	_, err := clusterkeys.NewSender(resolver, http.DefaultClient, nil, "cluster.local", nil, nil, newTestLogger())
 	if !errors.Is(err, clusterkeys.ErrNilCAPool) {
 		t.Errorf("expected ErrNilCAPool, got %v", err)
 	}
@@ -448,7 +449,7 @@ func TestNewSender_NilCAPool(t *testing.T) {
 func TestNewSender_EmptyTrustDomain(t *testing.T) {
 	resolver := &staticURLResolver{}
 	ca := newTestCA(t)
-	_, err := clusterkeys.NewSender(resolver, http.DefaultClient, ca.pool, "", nil, newTestLogger())
+	_, err := clusterkeys.NewSender(resolver, http.DefaultClient, ca.pool, "", nil, nil, newTestLogger())
 	if !errors.Is(err, clusterkeys.ErrEmptyTrustDomain) {
 		t.Errorf("expected ErrEmptyTrustDomain, got %v", err)
 	}
@@ -457,7 +458,7 @@ func TestNewSender_EmptyTrustDomain(t *testing.T) {
 func TestNewSender_NilLogger_UsesDefault(t *testing.T) {
 	resolver := &staticURLResolver{}
 	ca := newTestCA(t)
-	sender, err := clusterkeys.NewSender(resolver, http.DefaultClient, ca.pool, "cluster.local", nil, nil)
+	sender, err := clusterkeys.NewSender(resolver, http.DefaultClient, ca.pool, "cluster.local", nil, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -476,7 +477,7 @@ func TestNodeKeyHandler_ServesNodeCert(t *testing.T) {
 	kd := newTestKDReceiver(t, follower.key, "follower-node-1")
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{}
-	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1", ca.pool, nil, follower.pem, newTestLogger())
+	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1", ca.pool, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -502,7 +503,7 @@ func TestNodeKeyHandler_MethodNotAllowed(t *testing.T) {
 	kd := newTestKDReceiver(t, follower.key, "follower-node-1")
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{}
-	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1", nil, nil, follower.pem, newTestLogger())
+	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1", nil, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -527,7 +528,7 @@ func TestHandler_MethodNotAllowed(t *testing.T) {
 	kd := newTestKDReceiver(t, follower.key, "follower-node-1")
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{}
-	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1", nil, nil, follower.pem, newTestLogger())
+	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1", nil, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -748,6 +749,193 @@ func TestHandler_TamperedPayload(t *testing.T) {
 	}
 }
 
+// releaseGapFixture is a self-managed key delivery from a leader to a
+// follower whose sealing release and receiving release a test sets apart.
+type releaseGapFixture struct {
+	ctx         context.Context
+	srv         *httptest.Server
+	sender      *clusterkeys.Sender
+	leader      *seal.StorageBarrier
+	followerReg *seal.BarrierRegistry
+	replica     placement.Replica
+	meta        keydelivery.Meta
+}
+
+func newReleaseGapFixture(t *testing.T) *releaseGapFixture {
+	t.Helper()
+	ctx := context.Background()
+	leaderReg, leaderAlloc := newTestRegistry(t)
+	initTestSystemBarrier(t, leaderReg)
+	leaderBarrier := initLeaderTenant(t, leaderReg, leaderAlloc, "tenant-gap")
+
+	ca := newTestCA(t)
+	follower := newTestNodeCert(t, ca, "cluster.local", "follower-node-1")
+	followerDataRoot := t.TempDir()
+	p := newTestPlacement("tenant-gap", "db-main", 1, 2, "follower-node-1", followerDataRoot)
+	followerReg, followerAlloc := newTestRegistry(t)
+	initTestSystemBarrier(t, followerReg)
+	sealtest.ReserveVolumeTenant(t, followerAlloc, "tenant-gap")
+	_, srv := newTestReceiverFull(t, ca, follower, "follower-node-1", followerReg, &staticPlacementGetter{p: p})
+
+	resolver := &staticURLResolver{raftAddr: "follower-node-1:9000", adminURL: srv.URL}
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewSender: %v", err)
+	}
+	return &releaseGapFixture{
+		ctx:         ctx,
+		srv:         srv,
+		sender:      sender,
+		leader:      leaderBarrier,
+		followerReg: followerReg,
+		replica:     placement.Replica{ReplicaID: 2, NodeID: "follower-node-1", RaftAddr: "follower-node-1:9000", DataRoot: followerDataRoot},
+		meta: keydelivery.Meta{
+			TenantID:     "tenant-gap",
+			Database:     "db-main",
+			ShardID:      1,
+			ReplicaID:    2,
+			TargetNodeID: "follower-node-1",
+			Mode:         keydelivery.ModeSelfManaged,
+		},
+	}
+}
+
+// seal seals the leader's tenant blob for the follower under the release
+// in force when it is called.
+func (f *releaseGapFixture) seal(t *testing.T) []byte {
+	t.Helper()
+	blob, err := f.leader.ExportSealedBlob(f.ctx)
+	if err != nil {
+		t.Fatalf("ExportSealedBlob: %v", err)
+	}
+	env, err := f.sender.SealFor(f.ctx, f.replica, f.meta, blob)
+	if err != nil {
+		t.Fatalf("SealFor: %v", err)
+	}
+	body, err := json.Marshal(env)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	return body
+}
+
+// post sends a sealed envelope to the follower's key-delivery route and
+// returns the status and the decoded JSON body.
+func (f *releaseGapFixture) post(t *testing.T, body []byte) (int, map[string]string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(f.ctx, http.MethodPost, f.srv.URL+"/v1/cluster/keydelivery", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
+	resp, err := f.srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("POST keydelivery: %v", err)
+	}
+	defer resp.Body.Close()
+	out := map[string]string{}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+func (f *releaseGapFixture) imported() bool {
+	_, err := f.followerReg.GetTenant("tenant-gap")
+	return err == nil
+}
+
+// TestHandler_ReleaseGapRefusedBeforeOpen pins SPEC rolling upgrades clauses
+// (2)-(3) on the key-delivery channel: a receiver refuses an envelope whose
+// sender release is not adjacent with 409 naming its own release, before the
+// placement gate and Open, so nothing is imported and the replay nonce is
+// not consumed (the same envelope is accepted once the releases are
+// adjacent).
+func TestHandler_ReleaseGapRefusedBeforeOpen(t *testing.T) {
+	f := newReleaseGapFixture(t)
+	t.Cleanup(releasetest.Set("0.58.0-alpha"))
+	body := f.seal(t)
+
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
+	code, out := f.post(t, body)
+	if code != http.StatusConflict {
+		t.Fatalf("delivery across a release gap: status %d, want 409", code)
+	}
+	if out["release_version"] != "0.60.0-alpha" {
+		t.Fatalf("refusal release_version = %q, want 0.60.0-alpha", out["release_version"])
+	}
+	if f.imported() {
+		t.Fatal("a refused delivery must not import the tenant barrier")
+	}
+
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
+	if code, _ := f.post(t, body); code != http.StatusOK {
+		t.Fatalf("same envelope to an adjacent receiver: status %d, want 200 (nonce must not be consumed by the refusal)", code)
+	}
+	if !f.imported() {
+		t.Fatal("the accepted delivery must import the tenant barrier")
+	}
+}
+
+// TestHandler_EnvelopeWithoutReleaseRefused pins ruling 1354 on the
+// key-delivery channel: an envelope that announces no release, as one from a
+// sender built before the rolling-upgrades row carries none, is refused with
+// 409 naming the receiver's release before the placement gate and Open. No
+// fallback serves it, even though the receiver is adjacent to the release
+// the envelope was sealed under, and nothing is imported.
+func TestHandler_EnvelopeWithoutReleaseRefused(t *testing.T) {
+	f := newReleaseGapFixture(t)
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
+	sealed := f.seal(t)
+
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(sealed, &fields); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if _, ok := fields["release_version"]; !ok {
+		t.Fatalf("sealed envelope %s carries no release_version", sealed)
+	}
+	delete(fields, "release_version")
+	body, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	code, out := f.post(t, body)
+	if code != http.StatusConflict {
+		t.Fatalf("delivery without a sender release: status %d, want 409", code)
+	}
+	if out["release_version"] != "0.59.0-alpha" {
+		t.Fatalf("refusal release_version = %q, want 0.59.0-alpha", out["release_version"])
+	}
+	if f.imported() {
+		t.Fatal("a refused delivery must not import the tenant barrier")
+	}
+
+	// The same receiver accepts the envelope as sealed, release included.
+	if code, _ := f.post(t, sealed); code != http.StatusOK {
+		t.Fatalf("the sealed envelope: status %d, want 200", code)
+	}
+	if !f.imported() {
+		t.Fatal("the accepted delivery must import the tenant barrier")
+	}
+}
+
+// TestHandler_AdjacentReleaseAccepted pins that a sender one minor release
+// behind the receiver delivers.
+func TestHandler_AdjacentReleaseAccepted(t *testing.T) {
+	f := newReleaseGapFixture(t)
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
+	body := f.seal(t)
+
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
+	if code, out := f.post(t, body); code != http.StatusOK {
+		t.Fatalf("adjacent delivery: status %d (%v), want 200", code, out)
+	}
+	if !f.imported() {
+		t.Fatal("the adjacent delivery must import the tenant barrier")
+	}
+}
+
 // TestHandler_OversizedBody verifies that a request body exceeding
 // maxEnvelopeBytes (64 KiB) is rejected with 400. The body-size cap defends
 // this RBAC-exempt endpoint against unbounded-body OOM attacks.
@@ -798,7 +986,7 @@ func TestHandler_SelfManaged_RoundTrip(t *testing.T) {
 
 	// ---- Sender ----
 	resolver := &staticURLResolver{raftAddr: "follower-node-1:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -849,7 +1037,7 @@ func TestHandler_IdempotentDelivery(t *testing.T) {
 	_, srv := newTestReceiverFull(t, ca, follower, "follower-node-1", followerReg, &staticPlacementGetter{p: p})
 
 	resolver := &staticURLResolver{raftAddr: "follower-node-1:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -900,7 +1088,7 @@ func TestHandler_NoPeerCert_Refused(t *testing.T) {
 	var postCount atomic.Int64
 	kd := newTestKDReceiver(t, follower.key, "follower-node-1")
 	recv, err := clusterkeys.NewReceiver(kd, followerReg, &staticPlacementGetter{p: p},
-		"cluster.local", "follower-node-1", ca.pool, nil, follower.pem, newTestLogger())
+		"cluster.local", "follower-node-1", ca.pool, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -918,7 +1106,7 @@ func TestHandler_NoPeerCert_Refused(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	resolver := &staticURLResolver{raftAddr: "follower-node-1:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -960,7 +1148,7 @@ func TestHandler_EvilClusterNode_RejectedAtPlacement(t *testing.T) {
 	// Placement lookup returns an error — no entry for this tenant/database.
 	placements := &staticPlacementGetter{err: errors.New("no placement entry")}
 	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1",
-		ca.pool, nil, follower.pem, newTestLogger())
+		ca.pool, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -982,7 +1170,8 @@ func TestHandler_EvilClusterNode_RejectedAtPlacement(t *testing.T) {
 		},
 	})
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body))
-	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{evil.cert}}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{evil.cert}}
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
 
@@ -1002,7 +1191,7 @@ func TestHandler_InvalidPeerCert(t *testing.T) {
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{err: errors.New("should not reach")}
 	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1",
-		ca.pool, nil, follower.pem, newTestLogger())
+		ca.pool, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -1022,7 +1211,8 @@ func TestHandler_InvalidPeerCert(t *testing.T) {
 		},
 	})
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body))
-	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{rogue.cert}}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{rogue.cert}}
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
 
@@ -1057,7 +1247,7 @@ func TestSender_FetchNodeKey_NonP256(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1087,7 +1277,7 @@ func TestSender_FetchNodeKey_NonP256(t *testing.T) {
 func TestSender_Deliver_ResolveURLFails(t *testing.T) {
 	ca := newTestCA(t)
 	resolver := &staticURLResolver{raftAddr: "other-addr", adminURL: "http://irrelevant"}
-	sender, err := clusterkeys.NewSender(resolver, http.DefaultClient, ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, http.DefaultClient, ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1134,7 +1324,7 @@ func TestDistributeTenantKey_SkipsSelf(t *testing.T) {
 	var postCount atomic.Int64
 	kd := newTestKDReceiver(t, follower.key, "follower-node-1")
 	recv, err := clusterkeys.NewReceiver(kd, followerReg, &staticPlacementGetter{p: p},
-		"cluster.local", "follower-node-1", ca.pool, nil, follower.pem, newTestLogger())
+		"cluster.local", "follower-node-1", ca.pool, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -1148,7 +1338,7 @@ func TestDistributeTenantKey_SkipsSelf(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower-node-1:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1217,7 +1407,7 @@ func TestDistributeTenantKey_DeliversToFollowersConcurrently(t *testing.T) {
 		resolver[addr] = srv.URL
 		p.Replicas = append(p.Replicas, placement.Replica{ReplicaID: uint64(i + 2), NodeID: id, RaftAddr: addr})
 	}
-	sender, err := clusterkeys.NewSender(resolver, &http.Client{}, ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, &http.Client{}, ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1260,7 +1450,7 @@ func TestDistributeTenantKey_JoinsEveryFollowerError(t *testing.T) {
 			{ReplicaID: 4, NodeID: "accepting", RaftAddr: "accepting:9000"},
 		},
 	}
-	sender, err := clusterkeys.NewSender(resolver, &http.Client{}, ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, &http.Client{}, ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1325,7 +1515,7 @@ func TestDistributeTenantKey_OwnKeyOnEveryNode_ShipsNothing(t *testing.T) {
 					{ReplicaID: 2, NodeID: "follower", RaftAddr: "follower:9000"},
 				},
 			}
-			sender, err := clusterkeys.NewSender(mapURLResolver{"follower:9000": follower.URL}, &http.Client{}, ca.pool, "cluster.local", nil, newTestLogger())
+			sender, err := clusterkeys.NewSender(mapURLResolver{"follower:9000": follower.URL}, &http.Client{}, ca.pool, "cluster.local", nil, nil, newTestLogger())
 			if err != nil {
 				t.Fatalf("NewSender: %v", err)
 			}
@@ -1387,7 +1577,7 @@ func TestDistributeTenantKey_Shamir_ShipsNothing(t *testing.T) {
 					{ReplicaID: 2, NodeID: "follower", RaftAddr: "follower:9000"},
 				},
 			}
-			sender, err := clusterkeys.NewSender(mapURLResolver{"follower:9000": follower.URL}, &http.Client{}, ca.pool, "cluster.local", nil, newTestLogger())
+			sender, err := clusterkeys.NewSender(mapURLResolver{"follower:9000": follower.URL}, &http.Client{}, ca.pool, "cluster.local", nil, nil, newTestLogger())
 			if err != nil {
 				t.Fatalf("NewSender: %v", err)
 			}
@@ -1423,7 +1613,7 @@ func TestDistributeTenantKey_Uninitialized_ShipsNothing(t *testing.T) {
 			{ReplicaID: 2, NodeID: "follower", RaftAddr: "follower:9000"},
 		},
 	}
-	sender, err := clusterkeys.NewSender(mapURLResolver{"follower:9000": follower.URL}, &http.Client{}, ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(mapURLResolver{"follower:9000": follower.URL}, &http.Client{}, ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1469,7 +1659,7 @@ func TestSender_FetchNodeKey_MITMSelfSigned(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1513,7 +1703,7 @@ func TestSender_FetchNodeKey_WrongNodeSAN(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1556,7 +1746,7 @@ func TestSender_FetchNodeKey_NoSAN(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1630,7 +1820,7 @@ func newMinimalReceiver(t *testing.T, follower *testNodeBundle, caPool *x509.Cer
 	kd := newTestKDReceiver(t, follower.key, "follower-node-1")
 	reg, _ := newTestRegistry(t)
 	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1",
-		caPool, nil, follower.pem, newTestLogger())
+		caPool, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -1772,7 +1962,8 @@ func TestHandler_CertWithoutNodeSAN_401(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery",
 		strings.NewReader("{not valid json"))
-	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{notNode.cert}}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{notNode.cert}}
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
 
@@ -1791,7 +1982,7 @@ func TestHandler_TrustDomainMismatch(t *testing.T) {
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{err: errors.New("not reached")}
 	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1",
-		ca.pool, nil, follower.pem, newTestLogger())
+		ca.pool, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -1809,7 +2000,8 @@ func TestHandler_TrustDomainMismatch(t *testing.T) {
 		},
 	})
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body))
-	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{wrongDomain.cert}}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{wrongDomain.cert}}
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
 
@@ -1829,7 +2021,7 @@ func TestHandler_CorrectNodeSAN_Proceeds(t *testing.T) {
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{err: errors.New("will not reach")}
 	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1",
-		ca.pool, nil, follower.pem, newTestLogger())
+		ca.pool, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -1837,7 +2029,8 @@ func TestHandler_CorrectNodeSAN_Proceeds(t *testing.T) {
 	// follower.cert has spiffe://cluster.local/node/follower-node-1 — correct.
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery",
 		strings.NewReader("{bad json"))
-	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{follower.cert}}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{follower.cert}}
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
 
@@ -1883,7 +2076,7 @@ func TestHandler_SelfManaged_InvalidSealedBlob(t *testing.T) {
 	// Rebuild the receiver so it has the correct follower registry.
 	kd := newTestKDReceiver(t, follower.key, "follower-node-1")
 	fullRecv, err := clusterkeys.NewReceiver(kd, followerReg, &staticPlacementGetter{p: p},
-		"cluster.local", "follower-node-1", ca.pool, nil, follower.pem, newTestLogger())
+		"cluster.local", "follower-node-1", ca.pool, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -1905,7 +2098,7 @@ func TestSender_FetchNodeKey_NonOKStatus(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1934,7 +2127,7 @@ func TestSender_FetchNodeKey_InvalidPEM(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1967,7 +2160,7 @@ func TestSender_FetchNodeKey_BadCertDER(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -2008,7 +2201,7 @@ func TestSender_Deliver_PostNonOK(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -2036,7 +2229,7 @@ func TestSender_DeliverSelfManaged_UninitializedBarrier(t *testing.T) {
 
 	ca := newTestCA(t)
 	resolver := &staticURLResolver{raftAddr: "irrelevant:9000", adminURL: "http://127.0.0.1:0"}
-	sender, err := clusterkeys.NewSender(resolver, http.DefaultClient, ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, http.DefaultClient, ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}

@@ -26,7 +26,7 @@ and operational cost.
 
 | Mode (`IsolationType`) | Raft | Storage | At-rest crypto | What is isolated |
 |------------------------|------|---------|----------------|------------------|
-| **`prefix`** (default) | Shared system shard | Shared Pebble | Shared system barrier | Logical key prefix only |
+| **`prefix`** (default until the SPEC row tenant-isolated-by-default removes the type) | Shared system shard | Shared Pebble | Shared system barrier | Logical key prefix only |
 | **`barrier`** | Shared system shard | Dedicated Pebble for IAM data, from the volume pool | Per-tenant DEK (IAM data) | Key prefix + a per-tenant cryptographic barrier over the tenant's IAM data |
 | **`volume`** | Per-tenant single-node, transport-less Raft host | Dedicated filesystem `DataRoot` from the pool | Per-tenant DEK over all data, WAL included | Everything the tenant's databases hold |
 | **`raft`** | Dedicated Raft group per database | State-machine data under the tenant's `DataRoot`; raft log in the shared host LogDB | Per-tenant DEK over the SM data | Each database is its own Raft shard |
@@ -111,6 +111,35 @@ already holds the key for:
 
 The response carries the admin's certificate and its SPKI thumbprint — never a
 private key, because none was ever made on the server.
+
+The rule holds below the API too. `TenantServicer.CreateTenant` takes the
+admin steps as a first-admin binder (`tenant.WithFirstAdmin`), runs it once
+the record commits, and undoes the create if it fails. A create that names no
+binder is refused with `FirstAdminRequiredError` before anything is written,
+on every isolation, standalone and raft. The one exempt create is the
+node's internal create of a reserved tenant: the system tenant at first boot.
+
+**The commit-to-bind window.** Create and bind are two writes, not one. The
+tenant record commits first, then the binder writes the admin. Between the
+two, the tenant is visible (it is listed and `GetTenant` returns it) but has
+no admin yet. A create that binds a first admin therefore commits the record
+in the `provisioning` status, and auth refuses every principal of a
+`provisioning` tenant the same way it refuses a suspended or disabled one
+(`TenantNotActiveError`). The binder's success moves the record to `active`,
+and only then does `CreateTenant` return. No status change can set or leave
+`provisioning`. Only the create sets it, and only its activation or undo
+leaves it. The exempt `system` tenant has no binder and is created `active`.
+When the binder fails, the caller's request is cancelled or times out, or
+the activation is refused, the admin's credentials and then the record are
+undone. That undo runs on a context detached from the caller's deadline and
+bounded on its own, and the id is retired as for any undone create. A node
+crash inside the window leaves a `provisioning` record that no one can use.
+`ReconcileProvisioning` undoes it through the same `UndoCreateTenant` once
+it is older than `ProvisioningReconcileAge` (10 minutes). A younger record
+may belong to a create still in flight, so it is left alone. The reconcile
+runs at the start of `ReconcileDeletedTenants`, so at every node's boot and
+on every pass of that reconcile (ruling 1876, item 436, question 3 (b); see
+[docs/plans/1876.md](../plans/1876.md)).
 
 What happens next depends on where the tenant keeps its identity records
 (`tenant.IAMBehindTenantBarrier`):
@@ -780,6 +809,17 @@ committed meanwhile is kept rather than refused.
   with the principal and the target tenant, and an admitted read whose record
   cannot be written is refused. There is no cross-tenant create, update or
   delete of a role or user.
+- **An auth-off caller is the system tenant.** With authentication disabled,
+  a request runs as the `system` tenant, so its role and user create and list
+  calls name no tenant (or name `system`): the record lands in, and is listed
+  from, the system tenant. The tenant is named by `tenant_id` in a REST
+  create body and by the `tenantID` query parameter of `GET /users/list` and
+  `GET /roles/list`. A create body or list query naming any other tenant,
+  `default` included, is refused with `CrossTenantDeniedError` (403), as it
+  is for every ordinary tenant-scoped call (#2113). The one exception is an
+  authenticated system admin's `:cross` read or list described above, which
+  `AuthMiddleware.AuthorizeCrossTenantRead` admits for an `operator-access`
+  tenant; an auth-off request never takes that path.
 - **The home store, for every isolated tenant, in both modes.** Every
   `barrier`, `volume` and `raft` tenant has a home store, whatever its
   isolation policy: the policy decides what an operator may do, never where a
@@ -923,7 +963,7 @@ tenant keeps only what it cannot do without.
 | **tenant barrier** | The barrier over one tenant's data on one node. It is keyed by that node's **replica key**. |
 | **database barrier** | An optional per-database barrier, layered on the tenant barrier ([../databases/architecture.md](../databases/architecture.md)). |
 | **replica key** | A tenant root key that exists on exactly one node. Every node in a tenant's serving set has its own. |
-| **serving set** | The nodes holding the tenant's home group replicas. Only they hold the tenant's keys, data or identity records. Every database group of the tenant is placed inside it. |
+| **serving set** | The nodes holding the tenant's home group replicas. Only they hold the tenant's keys, data or identity records. Every database group of the tenant is placed inside it. This is the specified shape (SPEC rows strict-tenant-isolation and serving-set-placement); until they ship the home group spans the cluster ([Remaining work](engineering.md#remaining-work)). |
 | **tenant home group / home store** | The store that holds an isolated tenant's own records: in a cluster, the per-tenant replicated group (`raft`, `barrier` and `volume` tenants); on a standalone node, a store under the tenant's barrier. |
 | **tenant registry entry** | The tenant's record in the system tenant: what the platform needs, and nothing more. |
 | **strict tenant** | A tenant whose effective isolation policy is `strict` (see [The isolation policy](#the-isolation-policy)). |
@@ -982,6 +1022,9 @@ What the **tenant registry entry** holds:
 - plan (quotas and entitlements);
 - platform usage counters (databases, Raft groups, replicas, storage bytes,
   backups);
+- the tenant's trusted domains: each a normalized name, the tenant id and
+  whether it is suspended, and nothing else (see
+  [Trusted domains](#trusted-domains));
 - for a self-managed tenant not yet initialized only, the **pending first
   admin**: the username and the SPKI thumbprint from the creation CSR. It is
   deleted by initialization (see
@@ -1012,8 +1055,10 @@ shard, and the strict policy has nothing to say about it. The consequences:
 - Strict-only behaviour (the strict default for isolated tenants, the home
   moves) applies to isolated tenants, behind the cluster feature gate
   described in [Feature gate and upgrade](#feature-gate-and-upgrade).
-- The system tenant is the platform itself. It stays `prefix`, and the floor
-  does not apply to it.
+- The system tenant is the platform itself. Under the SPEC row
+  tenant-isolated-by-default it is isolated like every other tenant and
+  protected from them; until that row ships it is `prefix`, and the floor does
+  not apply to it.
 
 Which kind a create gets when the request names none is the default tenant
 type, an admin setting.
@@ -1042,7 +1087,9 @@ type, an admin setting.
 > - **Shared tenants have no keys of their own.** The shared Raft group is one
 >   more tenant with its own barrier, which the platform manages. **A shared
 >   tenant's data is readable by the platform.** A tenant that needs
->   confidentiality from the platform chooses an isolated type.
+>   confidentiality from the platform chooses an isolated type. The SPEC row
+>   tenant-isolated-by-default removes the shared type: every tenant then has
+>   keys of its own.
 > - **The serving set is the tenant's replica count,** a tenant quota the
 >   system owner or a system admin sets through the existing quota and
 >   entitlement records. A tenant admin cannot change its own.
@@ -1174,6 +1221,147 @@ entry; its ids are resolved in its own home store. The shared tenants'
 entries go with the index itself (status in
 [engineering.md](engineering.md#remaining-work)).
 
+### Trusted domains
+
+**Not built.** This is the design the SPEC row tenant-login-routing is built
+against.
+
+A trusted domain is a DNS name a tenant holds in the deployment. A tenant holds
+any number, and a name belongs to at most one tenant.
+
+| Field | Holds |
+|---|---|
+| name | The DNS name: lower case, in its ASCII form, no trailing dot. A wildcard is refused. |
+| tenant | The holder's id |
+| suspended | Whether the entry is suspended |
+
+An entry covers its name and every name under it. Nobody designates a name as
+host or subdomain: a tenant may use every name at or under a trusted domain it
+holds. A name under one is registered on its own only for different settings,
+a different DNS provider or a different tenant.
+
+A top-level domain is never a trusted domain, for anyone, the system Admin
+included, in every claim mode and with any proof. A top-level domain is a name
+of one domain component (`com`, `internal`) or a registry suffix (`co.uk`).
+Only the registry part of the public suffix list is refused, so `github.io` is
+a domain its owner can prove and hold.
+
+- **Where it is held.** With the tenant's registry entry, on every node,
+  readable before the tenant's barrier opens: sign-in and the relay resolve a
+  name to its tenant before anything of the tenant is unsealed. How an entry
+  was established (`admin`, `proof` or `grant`) and its evidence are kept in
+  the tenant's own store.
+- **No default.** No entry is marked or implied as a tenant's default. A
+  request that needs a domain and names none is refused with a typed error
+  that names the missing field, also for a tenant with exactly one entry.
+- **Overlap.** Where one tenant holds a domain and another a name under it,
+  the longer name wins.
+- **A miss fails closed.** An unowned name, a suspended entry and a failed
+  read are a miss. A failed read while registering is an error, never taken
+  as an unowned name.
+
+#### Who registers a name
+
+| Setting | Values | Meaning |
+|---|---|---|
+| `tenant.trusted_domains.claim` | `system-admin` (default), `tenant-admin`, `proof` | Who registers a name: the system Admin; the tenant's Admin, first come; or whoever proves control of the name. What the system Admin may do in every mode is under [The system Admin](#the-system-admin). |
+| `tenant.trusted_domains.on_tenant_delete` | `release` (default), `reserve` | Whether a deleted tenant's names are free, or stay held until the system Admin removes them. |
+| `tenant.trusted_domains.registry_lookup` | `off` (default), `on` | Whether the registry's answer is recorded with a transfer. It never decides one. |
+| `tenant.trusted_domains.recheck` | `off` (default), `suspend`, `release` | Whether an entry held by proof is checked again, and what a lost proof does. Set by the system Admin. |
+| `tenant.trusted_domains.recheck_interval` | a duration, default one day | How often an entry is checked. |
+| `tenant.trusted_domains.recheck_grace` | a duration, default seven days | How long validated negative answers must run before `suspend` or `release` acts. |
+
+A name another tenant holds, and a name under or above one:
+
+| Registering | With nothing | With the holder's grant | With a valid proof |
+|---|---|---|---|
+| A top-level domain | Refused | n/a | Refused |
+| The same name another tenant holds | Refused | n/a | Moves to the prover at once |
+| A name under another tenant's trusted domain | Refused | Allowed | Allowed; the longer name wins |
+| A name above another tenant's trusted domain | Refused | n/a | Allowed; the other tenant keeps its longer name while its own proof holds |
+
+#### Delegation
+
+The Admin of the tenant holding a trusted domain grants one name under it to
+one named tenant, and that tenant's Admin registers it. Neither does it alone,
+and both steps are audited in both tenants.
+
+- From then on sign-in and the one rule answer for the delegated tenant at and
+  under the name and refuse the granting tenant there.
+- The granting tenant may revoke. Revocation, or the granting tenant's own
+  name leaving it, removes the delegated name from the other tenant as any
+  name leaves, and transfers nothing.
+- A grant says whether the name may be delegated further. The default is no.
+- The mechanism is the same in every claim mode: in `proof` mode the DS record
+  of the name's zone in the parent zone is the proof, and in the other two the
+  grant is the authority.
+
+#### The system Admin
+
+The system Admin's reach is the system administrator's reach over tenants;
+trusted domains add no switch of their own.
+
+| The system Admin | When |
+|---|---|
+| Suspends and resumes an entry. A suspended entry routes no sign-in, fails the one rule and loses nothing. | Always |
+| Sets a name nobody holds, in `system-admin` mode or where the name's zone is unsigned and cannot be proven | Always |
+| Removes a name on tenant deletion, as `on_tenant_delete` says | Always |
+| Removes a name a tenant holds. Moving a name between tenants is this, then a set. | Only with the wider reach switched on, shown in the attestation manifest and audited in both tenants |
+| Grants a name under a tenant's domain | Never |
+
+#### Proof
+
+go-qrdb verifies no DNS. Proof is the injected seam `DomainProofVerifier`,
+empty in go-qrdb; the layer that owns DNS validation fills it. The verifier
+answers whether the claimant controls the name, from DNS validated with DNSSEC
+from the root.
+
+- No setting turns validation off. An unsigned zone is refused with a typed
+  error that names the fix; such a tenant gets its domain from the system
+  Admin.
+- `claim: proof` with no verifier wired is refused.
+- A valid proof for a name another tenant holds moves the entry at once, in
+  one replicated change, with no admin step and no hold. Both tenants' audit
+  logs record the transfer.
+
+#### The one rule
+
+A tenant may put a DNS name into its configuration only when the name is at or
+under one of its trusted domains. The check is one function exported in
+`sdk/go`. go-qrdb applies it to sign-in by host or email domain and to the
+relay by host; each layer above applies it to what it owns.
+
+#### Re-checking
+
+With `recheck` set to `suspend` or `release`, go-qrdb asks the verifier about
+each entry held by proof once per interval. Only a validated negative answer
+counts. A timeout, a server failure or an answer that fails validation counts
+for nothing and is reported.
+
+| Value | After the grace period of validated negative answers |
+|---|---|
+| `suspend` | The entry is a miss and stays the tenant's. Nothing is deleted. One good check restores it. |
+| `release` | The entry leaves the tenant. |
+
+#### When an entry leaves a tenant
+
+By transfer, by unregistering, by revocation of its grant, by the end of the
+name it was granted from, by removal by the system Admin, by
+`recheck: release`, or by tenant deletion under `release`.
+
+| What | Action |
+|---|---|
+| The entry, the claim, its evidence and the grants made under the name | Deleted |
+| Pending invitations for addresses at the domain | Revoked |
+| The tenant's users | Kept |
+| A kept user's email address at the domain | Marked unverified |
+
+A watch over the entries replays from a revision and reports added, removed,
+suspended and restored. A layer above removes what it owns for a removed
+name, and a layer that was down catches up from the revision it last saw.
+The catching up is one helper in `sdk/go` that every layer above puts its
+handlers on.
+
 ### Connecting through a node outside the serving set — layer-4 passthrough
 
 **Not built.** This is the design the passthrough is built against.
@@ -1202,6 +1390,11 @@ client --TLS ClientHello (SNI acme.<tenant-sni-suffix>)--> node X  (not serving 
   `<tenant>.<suffix>`, under one cluster-wide suffix, so:
   - a strict tenant's id must be a valid DNS label;
   - every node's server certificate carries `*.<suffix>`.
+
+  A tenant is also addressed by a name at or under one of its
+  [trusted domains](#trusted-domains). The relaying node resolves the name
+  from the entries it holds; a name no tenant holds and a suspended entry are
+  refused.
 
   The SDK and CLI set the SNI from the tenant they are configured for.
 - **The serving node binds the SNI to the certificate.** A client whose
@@ -1402,7 +1595,7 @@ form within its startup budget.
 
 | Setting | Where | Values | Who sets it |
 |---|---|---|---|
-| Cluster floor | `__sys:cluster/isolation_policy` | unset (read as `operator-access`), `operator-access`, `strict` | The config key `tenant.isolation_policy`, which each node applies at start through `TenantService.SetClusterIsolationPolicy`. A value the stored floor already holds is a no-op. A node in FIPS 140 mode tightens it to `strict` at start. |
+| Cluster floor | `__sys:cluster/isolation_policy` | unset (read as `operator-access`), `operator-access`, `strict` | The config key `tenant.isolation_policy`, which each node applies at start through `TenantService.SetClusterIsolationPolicy`, after its feature gate starts and before first boot. A value the stored floor already holds is a no-op. A change is refused with `feature.NotActiveError` until `lifecycle.IsolationFloorFeatures()` (`guarded-writes`) are active cluster-wide, in FIPS mode as well. A node in FIPS 140 mode forces it to `strict` and does not start (`lifecycle.IsolationFloorUnconfirmedError`) if it cannot confirm `strict` within `lifecycle.IsolationFloorWait` (30 s). |
 | Tenant policy | the tenant's registry entry (`isolation_policy`) | `inherit` (empty, the default) or `strict` | The Go API: `tenant.WithIsolationPolicy` at create, or a `TenantPatch.IsolationPolicy` on update. No transport or CLI verb sets it. |
 
 `tenant.EffectiveIsolationPolicy` is `strict` when either setting is `strict`.
@@ -1420,18 +1613,28 @@ refuses a namespace create from a caller acting as the system tenant
 (`service.WithClusterIsolationPolicyReader`). Nothing else reads the policy:
 authorization does not consult the effective policy.
 
+**Built: the system tenant has no lift into another tenant's IAM records.**
+`tenant.EffectiveTenant` (`pkg/tenant/context.go`) refuses a requested tenant
+that differs from the caller's, for a system-tenant caller as for any other,
+with `tenant.CrossTenantDeniedError` (HTTP 403). The role and user routing
+services (`pkg/role/routing.go`, `pkg/user/routing.go`) resolve every create,
+read and list through it, and `user.NormalizeRoleBindings` refuses a binding
+that names a tenant other than the holder's. A request with authentication
+off runs as the system tenant: to create or list roles and users it omits
+the tenant, or names `system`. A REST create names the tenant with the body
+field `tenant_id`; `GET /users/list` and `GET /roles/list` name it with the
+query parameter `tenantID` (a `tenant_id` query parameter is not read, so
+`/users/list?tenant_id=default` lists the system tenant's users). Naming
+any other tenant, `default` included, in either place is refused with
+`CrossTenantDeniedError` (403) (#2113). The one way across is the system admin's read-only
+`roles:*:cross` and `users:*:cross` path described under
+[Strict tenant isolation](#strict-tenant-isolation--design).
+
 **Not built: the rest of the design.**
 
 - **`ScopeSelf` loses its system lift.** The system tenant would be confined
   to its own tenant like every other, and `permission.ScopeSelfStrict` would
   fold into `ScopeSelf`.
-- **`tenant.EffectiveTenant` stops honouring a requested tenant from a
-  system-tenant caller**, refusing with `tenant.CrossTenantDeniedError` unless
-  the operation is cross-scope. `tenant.OwnTenant` (`sdk.OwnTenant`) already
-  gives a caller this rule: it is `EffectiveTenant` with no system-tenant
-  exception, a second function rather than a flag.
-- **Role bindings name the holder's own tenant only.** The system-tenant
-  exception in `user.NormalizeRoleBindings` would be removed.
 - **The platform plane** stays the `ScopeCross` permissions, which act on
   system-tenant records (registry, placement, pools, membership, node
   barriers, the platform audit trail) and are unaffected by the policy. The

@@ -1,19 +1,37 @@
 # Nothing here bind-mounts a host path; compose resolves paths on the host daemon.
+# The image every service runs: the integration stage of
+# build/docker/devcontainer/Dockerfile (make docker-build-it, or the image CI
+# loads), under the run's own tag. Nothing here builds an image.
 x-int-image: &int-image "${QRDB_INT_IMAGE:?QRDB_INT_IMAGE is unset, run this stack through make}"
 
-# The analyser pins the dev stages bake in, plus QRDB_BUILD_TAGS.
-x-scanner-pins: &scanner-pins
-  GOLANGCI_LINT_VERSION:
-  GOSEC_VERSION:
-  XTOOLS_VERSION:
-  XNET_VERSION:
-  GOVULNCHECK_VERSION:
-  TRIVY_VERSION:
-  QRDB_BUILD_TAGS:
-  GO_IMAGE:
-  TRIVY_IMAGE:
-
 services:
+  # Builds qrdbd and qrdb once per run, from the source in the image (the
+  # tree under test), with the Makefile's BUILD_TAGS, into the qrdb-bin
+  # volume the servers and the suite mount read-only. The make targets run
+  # it (`docker compose run --rm qrdb-bin`) before they bring the stack up.
+  qrdb-bin:
+    image: *int-image
+    pull_policy: never
+    network_mode: none
+    user: root
+    working_dir: /src
+    volumes:
+      - qrdb-bin:/opt/qrdb/bin
+    environment:
+      - QRDB_BUILD_TAGS=${QRDB_BUILD_TAGS:?QRDB_BUILD_TAGS is unset, run this stack through make}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        echo "Building qrdbd and qrdb (tags: $$QRDB_BUILD_TAGS)..."
+        CGO_ENABLED=1 go build -buildvcs=false -tags "$${QRDB_BUILD_TAGS}" \
+          -ldflags '-X main.version=test -X main.gitCommit=test -X main.buildDate=test' \
+          -o /opt/qrdb/bin/qrdbd ./cmd/qrdbd
+        CGO_ENABLED=1 go build -buildvcs=false -tags "$${QRDB_BUILD_TAGS}" \
+          -ldflags '-X main.version=test -X main.gitCommit=test -X main.buildDate=test' \
+          -o /opt/qrdb/bin/qrdb ./cmd/qrdb
+
   # The stack's network namespace holder.
   netns:
     image: *int-image
@@ -30,14 +48,8 @@ services:
 
   # qrdbd with every protocol enabled.
   qrdbd:
-    build:
-      context: ../../..
-      dockerfile: build/docker/devcontainer/Dockerfile
-      target: dev-integration
-      args: *scanner-pins
-      secrets:
-        - gomodauth
     image: *int-image
+    pull_policy: never
     # Ports 63001 (Raft), 63002 (REST), 63003 (gRPC), 63004 (QUIC API), 63005 (MCP), 63006 (Noise bootstrap).
     network_mode: "service:netns"
     # Required for QUIC UDP buffer settings
@@ -51,8 +63,9 @@ services:
       - qrdb-data:/data
       - qrdb-socket:/var/run/qrdbd
       - qrdb-backup-keys:/backup-keys
+      - qrdb-bin:/opt/qrdb/bin:ro
     environment:
-      - QRDB_CONFIG=/workspace/go-qrdb/test/integration/api/config.test.yaml
+      - QRDB_CONFIG=/src/test/integration/api/config.test.yaml
       - QRDB_LOG_LEVEL=debug
       - CGO_ENABLED=1
     healthcheck:
@@ -62,7 +75,7 @@ services:
       retries: 15
       start_period: 180s
     user: root
-    working_dir: /workspace/go-qrdb
+    working_dir: /src
     entrypoint:
       - /bin/sh
       - -c
@@ -72,15 +85,15 @@ services:
         echo 2500000 > /proc/sys/net/core/rmem_max 2>/dev/null || echo "Warning: Could not set rmem_max"
         echo 2500000 > /proc/sys/net/core/wmem_max 2>/dev/null || echo "Warning: Could not set wmem_max"
         # Create the data, key and volume directories; the dir volume provider does not create its mount point.
-        mkdir -p /var/run/qrdbd /data /data/volumes/default /app/build/bin /backup-keys /dek-keys
-        # qrdbd is built into the image; --backup-key-dir is the volume shared with the test container.
+        mkdir -p /var/run/qrdbd /data /data/volumes/default /backup-keys /dek-keys
+        # qrdbd comes from the qrdb-bin volume; --backup-key-dir is the volume shared with the test container.
         head -c 32 /dev/urandom > /dek-keys/system
         echo "Starting qrdbd server..."
-        /app/build/bin/qrdbd start --config /workspace/go-qrdb/test/integration/api/config.test.yaml --backup-key-dir /backup-keys --dek-key-dir /dek-keys &
+        /opt/qrdb/bin/qrdbd start --config /src/test/integration/api/config.test.yaml --backup-key-dir /backup-keys --dek-key-dir /dek-keys &
         QRDBD_PID=$!
         # Wait for the admin endpoint, then bootstrap the node.
         fail() { echo "bootstrap failed: $$1"; kill $$QRDBD_PID; exit 1; }
-        QRDB="/app/build/bin/qrdb --server https://localhost:63002 --transport rest --ca-file /data/raft/ca.pem --timeout 30s"
+        QRDB="/opt/qrdb/bin/qrdb --server https://localhost:63002 --transport rest --ca-file /data/raft/ca.pem --timeout 30s"
         ADMIN=/data/admin
         mkdir -p $$ADMIN
         echo "Waiting for the CA certificate..."
@@ -132,14 +145,8 @@ services:
 
   # qrdbd with the Shamir M-of-N seal.
   qrdbd-shamir:
-    build:
-      context: ../../..
-      dockerfile: build/docker/devcontainer/Dockerfile
-      target: dev-integration
-      args: *scanner-pins
-      secrets:
-        - gomodauth
     image: *int-image
+    pull_policy: never
     # Ports 64001 (Raft), 64002 (REST), 64003 (gRPC), 64004 (QUIC API), 64005 (MCP), 64006 (Noise bootstrap).
     network_mode: "service:netns"
     # Required for QUIC UDP buffer settings
@@ -152,8 +159,9 @@ services:
     volumes:
       - qrdb-shamir-data:/data
       - qrdb-shamir-socket:/var/run/qrdbd-shamir
+      - qrdb-bin:/opt/qrdb/bin:ro
     environment:
-      - QRDB_CONFIG=/workspace/go-qrdb/test/integration/api/config.test.shamir.yaml
+      - QRDB_CONFIG=/src/test/integration/api/config.test.shamir.yaml
       - QRDB_LOG_LEVEL=debug
       - CGO_ENABLED=1
     healthcheck:
@@ -163,7 +171,7 @@ services:
       retries: 15
       start_period: 180s
     user: root
-    working_dir: /workspace/go-qrdb
+    working_dir: /src
     entrypoint:
       - /bin/sh
       - -c
@@ -173,14 +181,14 @@ services:
         echo 2500000 > /proc/sys/net/core/rmem_max 2>/dev/null || echo "Warning: Could not set rmem_max"
         echo 2500000 > /proc/sys/net/core/wmem_max 2>/dev/null || echo "Warning: Could not set wmem_max"
         # Ensure directories exist
-        mkdir -p /var/run/qrdbd-shamir /data /app/build/bin
-        # qrdbd is built into the image; container start is a server start.
+        mkdir -p /var/run/qrdbd-shamir /data
+        # qrdbd comes from the qrdb-bin volume; container start is a server start.
         echo "Starting qrdbd (shamir) server..."
-        /app/build/bin/qrdbd start --config /workspace/go-qrdb/test/integration/api/config.test.shamir.yaml &
+        /opt/qrdb/bin/qrdbd start --config /src/test/integration/api/config.test.shamir.yaml &
         QRDBD_PID=$!
         # Bootstrap the Shamir barrier with `qrdb init` against the sealed-window listener.
         fail() { echo "bootstrap failed: $$1"; kill $$QRDBD_PID; exit 1; }
-        QRDB="/app/build/bin/qrdb --server https://localhost:64002 --transport rest --ca-file /data/raft/ca.pem --timeout 30s"
+        QRDB="/opt/qrdb/bin/qrdb --server https://localhost:64002 --transport rest --ca-file /data/raft/ca.pem --timeout 30s"
         ADMIN=/data/admin
         OFFDIR=/data/raft/officers
         echo "Waiting for the CA certificate..."
@@ -259,14 +267,8 @@ services:
 
   # Integration test runner
   integration-tests:
-    build:
-      context: ../../..
-      dockerfile: build/docker/devcontainer/Dockerfile
-      target: dev-integration
-      args: *scanner-pins
-      secrets:
-        - gomodauth
     image: *int-image
+    pull_policy: never
     privileged: true
     # The memlock ulimit states the locked-memory requirement.
     ulimits:
@@ -289,6 +291,7 @@ services:
       - qrdb-shamir-data:/data-shamir:ro
       - qrdb-backup-keys:/backup-keys
       - go-build-cache:/root/.cache/go-build
+      - qrdb-bin:/opt/qrdb/bin:ro
     environment:
       - CGO_ENABLED=1
       - QRDB_UNIX_SOCKET=/var/run/qrdbd/qrdbd.sock
@@ -296,7 +299,7 @@ services:
       - QRDB_GRPC_ADDR=127.0.0.1:63003
       - QRDB_MCP_ADDR=127.0.0.1:63005
       - QRDB_QUIC_ADDR=127.0.0.1:63004
-      - QRDB_CLI_BIN=/app/build/bin/qrdb
+      - QRDB_CLI_BIN=/opt/qrdb/bin/qrdb
       - QRDB_TLS_CA=/data/raft/ca.pem
       - QRDB_TLS_CERT=/data/admin/admin.crt
       - QRDB_TLS_KEY=/data/admin/admin.key
@@ -323,7 +326,7 @@ services:
       - INTEGRATION_PARALLEL=${INTEGRATION_PARALLEL:-}
       # go test's -timeout for the package.
       - INTEGRATION_GO_TIMEOUT=${INTEGRATION_GO_TIMEOUT:-100m}
-    working_dir: /workspace/go-qrdb
+    working_dir: /src
     network_mode: "service:netns"
     command: >
       sh -c "
@@ -352,8 +355,5 @@ volumes:
     driver: local
   go-build-cache:
     driver: local
-
-# The BuildKit secret that carries module credentials into `go mod download`.
-secrets:
-  gomodauth:
-    environment: GOMODAUTH
+  qrdb-bin:
+    driver: local

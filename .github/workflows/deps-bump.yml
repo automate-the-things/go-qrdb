@@ -9,6 +9,7 @@ permissions:
   contents: write
   pull-requests: write
   actions: write
+  packages: read   # mf2192a (#2192): pull main's published toolchain image
 
 # One bump at a time per repository; a newer run waits.
 concurrency:
@@ -117,7 +118,19 @@ jobs:
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
 
-      - name: Build the toolchain image
+      # mf2192a (#2192): main's published toolchain image, pulled read-only
+      # by the digest of its `<hash>-main` tag (scripts/ci-image-cache.sh),
+      # in place of a build. The base contains main, so a base that changes
+      # no toolchain input takes main's image; a miss (the base changes one,
+      # or the registry is unreachable) builds it, as before.
+      - name: Pull main's toolchain image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # packages: read
+        run: |
+          scripts/ci-image-cache.sh pull toolchain ||
+            echo "::notice title=toolchain-image::no published toolchain image for this content hash; this job builds it"
+
+      - name: Build the toolchain image (a no-op after a pull)
         run: |
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
             for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do

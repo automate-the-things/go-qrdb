@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clock/clocktest"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek/dektest"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
+	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -96,9 +97,9 @@ func TestWithDEKProvider_ServesTheTenantDEKServiceFromTheDevice(t *testing.T) {
 	n := newSeamNode(t, nil, WithDEKProvider(device))
 	ctx := context.Background()
 
-	sealed, err := n.Services().DEK.Encrypt(ctx, "", []byte("secret"), []byte("aad"))
+	sealed, err := n.Services().DEK.Encrypt(ctx, "", "", []byte("secret"), []byte("aad"))
 	require.NoError(t, err)
-	opened, err := n.Services().DEK.Decrypt(ctx, "", sealed.Ciphertext, []byte("aad"))
+	opened, err := n.Services().DEK.Decrypt(ctx, "", "", sealed.Ciphertext, []byte("aad"))
 	require.NoError(t, err)
 	require.Equal(t, []byte("secret"), opened.Plaintext)
 	require.NotEmpty(t, device.Ops(), "the request never reached the device")
@@ -109,8 +110,101 @@ func TestWithDEKProvider_ServesTheTenantDEKServiceFromTheDevice(t *testing.T) {
 // device in the test above served the same request.
 func TestWithDEKProvider_AbsentKeepsTheSoftwareKeyring(t *testing.T) {
 	n := newSeamNode(t, nil)
-	_, err := n.Services().DEK.Encrypt(context.Background(), "", []byte("secret"), nil)
+	_, err := n.Services().DEK.Encrypt(context.Background(), "", "", []byte("secret"), nil)
 	require.ErrorContains(t, err, `"software" key-wrap provider`)
+}
+
+// recordingKeyWrap is a keywrap.Provider a composer would register under its
+// own ID: it records the key reference of every Wrap and Unwrap and wraps by
+// XOR, so a round trip needs this provider and no key directory.
+type recordingKeyWrap struct {
+	id   string
+	mu   sync.Mutex
+	refs []string
+}
+
+func (p *recordingKeyWrap) ProviderID() string { return p.id }
+
+func (p *recordingKeyWrap) Wrap(_ context.Context, keyRef string, dek []byte) ([]byte, error) {
+	p.record(keyRef)
+	return xorKey(dek), nil
+}
+
+func (p *recordingKeyWrap) Unwrap(_ context.Context, keyRef string, wrapped []byte) ([]byte, error) {
+	p.record(keyRef)
+	return xorKey(wrapped), nil
+}
+
+func (p *recordingKeyWrap) record(keyRef string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refs = append(p.refs, keyRef)
+}
+
+func (p *recordingKeyWrap) seen() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.refs...)
+}
+
+func xorKey(in []byte) []byte {
+	out := make([]byte, len(in))
+	for i, b := range in {
+		out[i] = b ^ 0x5A
+	}
+	return out
+}
+
+var _ keywrap.Provider = (*recordingKeyWrap)(nil)
+
+// dekRoundTrip encrypts and decrypts through the node's embedded DEKClient
+// and returns the keyring's status afterwards.
+func dekRoundTrip(t *testing.T, n *Node) *transport.TenantDEKStatusResponse {
+	t.Helper()
+	ctx := context.Background()
+	dek := n.Client().DEK()
+	sealed, err := dek.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{Plaintext: []byte("secret"), AAD: []byte("aad")})
+	require.NoError(t, err)
+	opened, err := dek.TenantDEKDecrypt(ctx, &transport.TenantDEKDecryptRequest{Ciphertext: sealed.Ciphertext, AAD: []byte("aad")})
+	require.NoError(t, err)
+	require.Equal(t, []byte("secret"), opened.Plaintext)
+	status, err := dek.TenantDEKStatus(ctx, &transport.TenantDEKRequest{})
+	require.NoError(t, err)
+	require.Len(t, status.Versions, 1)
+	return status
+}
+
+// TestWithDEKProviderIDAndKeyRef_ReachTheKeyring: the software keyring wraps
+// under the provider and key reference the node options name. Status shows
+// both on the version, and the provider's Wrap saw that reference.
+func TestWithDEKProviderIDAndKeyRef_ReachTheKeyring(t *testing.T) {
+	kek := &recordingKeyWrap{id: "test-kek"}
+	n := newSeamNode(t, []server.ServerOption{server.WithKeyWrapProvider(kek)},
+		WithDEKProviderID("test-kek"),
+		WithDEKKeyRef(func(tenantID string) string { return "kek-for-" + tenantID }),
+	)
+
+	status := dekRoundTrip(t, n)
+	want := "kek-for-" + status.TenantID
+	require.Equal(t, "test-kek", status.Versions[0].ProviderID)
+	require.Equal(t, want, status.Versions[0].KeyRef)
+	require.Contains(t, kek.seen(), want, "the provider never wrapped under the configured key reference")
+	for _, ref := range kek.seen() {
+		require.Equal(t, want, ref)
+	}
+}
+
+// TestWithDEKKeyRef_AbsentKeepsTheTenantIDKeyRef: with a provider ID and no
+// key reference function the keyring wraps under the tenant ID, its default.
+func TestWithDEKKeyRef_AbsentKeepsTheTenantIDKeyRef(t *testing.T) {
+	kek := &recordingKeyWrap{id: "test-kek"}
+	n := newSeamNode(t, []server.ServerOption{server.WithKeyWrapProvider(kek)}, WithDEKProviderID("test-kek"))
+
+	status := dekRoundTrip(t, n)
+	require.NotEmpty(t, status.TenantID)
+	require.Equal(t, "test-kek", status.Versions[0].ProviderID)
+	require.Equal(t, status.TenantID, status.Versions[0].KeyRef)
+	require.Contains(t, kek.seen(), status.TenantID)
 }
 
 func TestWithBackupSink_ReachesTheBackupService(t *testing.T) {

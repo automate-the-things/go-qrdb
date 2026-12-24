@@ -38,6 +38,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/errorinfo"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/replicaconv"
@@ -301,6 +302,13 @@ func (t *Transport) probeHealth(ctx context.Context) error {
 		// The server answered with a typed refusal of the caller -- its
 		// credential, or its address under the client-address rate limit.
 		return mapGRPCError("Health", err)
+	case unconfirmedSealState(err):
+		// Still a failed connection, but one the caller can tell is worth a
+		// retry: the refusal stays in the chain.
+		return &transport.ConnectionError{
+			Address: t.config.Address,
+			Err:     &dialError{Err: mapGRPCError("Health", err)},
+		}
 	}
 	return &transport.ConnectionError{
 		Address: t.config.Address,
@@ -339,6 +347,16 @@ func reachableButUnauthorized(err error) bool {
 func reachableButSealed(err error) bool {
 	st, ok := status.FromError(err)
 	return ok && sealedinfo.Sealed(st)
+}
+
+// unconfirmedSealState reports whether err is the refusal of a node that
+// cannot confirm the cluster seal state (reason SEAL_STATE_UNCONFIRMED).
+func unconfirmedSealState(err error) bool {
+	if err == nil {
+		return false
+	}
+	_, ok := errors.AsType[*clusterseal.SealStateUnconfirmedError](mapGRPCError("Health", err))
+	return ok
 }
 
 // Request performs a generic gRPC request dispatch by method name.
@@ -660,8 +678,10 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 		PostgreSQL:  resp.GetPostgresql(),
 		Etcd:        resp.GetEtcd(),
 		FTS:         resp.GetFts(),
+		RAG:         resp.GetRag(),
 
 		UnencryptedAtRest: resp.GetUnencryptedAtRest(),
+		ActiveFeatures:    resp.GetActiveFeatures(),
 	}, nil
 }
 
@@ -978,6 +998,18 @@ func applyReadMetadata(ctx context.Context, opts ...transport.ReadOption) contex
 	}
 	if ro.AllowStale {
 		ctx = metadata.AppendToOutgoingContext(ctx, "x-qrdb-allow-stale", "true")
+	}
+	return ctx
+}
+
+// tsReadContext carries a follower read of a time-series request in the
+// x-qrdb-consistency metadata, where the server looks for it. The
+// time-series requests' proto ConsistencyLevel has no follower-read value --
+// protoConsistencyFromString sends UNSPECIFIED for it -- so without the
+// metadata the server never sees the level and serves its default read.
+func tsReadContext(ctx context.Context, level string) context.Context {
+	if l, err := transport.ParseConsistencyLevel(level); err == nil && l == transport.ConsistencyFollower {
+		return metadata.AppendToOutgoingContext(ctx, "x-qrdb-consistency", l.String())
 	}
 	return ctx
 }

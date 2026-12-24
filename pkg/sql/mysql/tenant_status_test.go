@@ -29,6 +29,7 @@ import (
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // A MySQL connection opened while its tenant was active is refused on its
@@ -38,7 +39,7 @@ import (
 func TestSessionBuilder_OpenSessionRefusedAfterTenantSuspended(t *testing.T) {
 	tenants, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.Default())
 	require.NoError(t, err)
-	_, err = tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix)
+	_, err = tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin())
 	require.NoError(t, err)
 
 	authn := &mockAuthenticator{identity: &auth.Identity{Subject: "alice", TenantID: "acme", Roles: []string{"admin"}}}

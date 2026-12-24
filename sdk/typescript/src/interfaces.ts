@@ -148,12 +148,19 @@ import type {
     UpdateRoleRequest,
     ListRolesRequest,
     ListRolesResponse,
+    AuthorizeRequest,
+    AuthorizeDecision,
     ListPermissionsResponse,
+    ReconcileRolesResponse,
+    ReconcileAllTenantsRolesResponse,
+    PermissionInfo,
 
     // Cert
     IssueCertRequest,
     EnrollCertRequest,
     EnrolledCert,
+    DelegationPolicy,
+    DelegationPolicyRequest,
     IssuedCertWithKey,
     ExportCertRequest,
     ExportCertResponse,
@@ -241,9 +248,13 @@ import type {
     UpdateTenantEntitlementsRequest,
     UpdateTenantEntitlementsResponse,
     TrustAnchorList,
+    TenantDEKStatus,
+    TenantDEKRewrapRequest,
+    TenantDEKRewrapResult,
 
     // Volume pool
     VolumePool,
+    ABACPolicy,
     VolumePoolDetail,
     ListVolumePoolsResponse,
     CreateVolumePoolRequest,
@@ -321,27 +332,73 @@ export interface ConnectionClient {
 // ---------------------------------------------------------------------------
 
 /**
+ * KVReadConsistency is a read's consistency level, as the server's
+ * `?consistency=` parameter names it: `strong` (full consensus),
+ * `linearizable` (ReadIndex, the default) or `eventual` (local, may be stale).
+ */
+export type KVReadConsistency = 'strong' | 'linearizable' | 'eventual';
+
+/**
+ * KVWriteMode is a write's durability mode, as the server's `?write_mode=`
+ * parameter names it: `sync` (committed through consensus, the default),
+ * `wal_durable` (local WAL only) or `batched` (amortised consensus).
+ */
+export type KVWriteMode = 'sync' | 'wal_durable' | 'batched';
+
+/** KVGetOptions configures {@link KVClient.get}. */
+export interface KVGetOptions {
+    /** Read consistency; absent means the server default (linearizable). */
+    readonly consistency?: KVReadConsistency;
+}
+
+/** KVPutOptions configures {@link KVClient.put}. */
+export interface KVPutOptions {
+    /** Write mode; absent means the server default (sync). */
+    readonly writeMode?: KVWriteMode;
+}
+
+/**
  * KVClient provides data-plane key-value operations. Values are
  * represented as strings; binary data should be base64-encoded by the
  * caller.
  */
 export interface KVClient {
     /**
-     * Stores a key-value pair through Raft consensus.
+     * Stores a key-value pair through Raft consensus, with the server's
+     * default write mode (sync) unless `options.writeMode` names another.
      *
      * @param key - The key to store.
      * @param value - The value to associate with the key.
      */
-    put(key: string, value: string): Promise<void>;
+    put(key: string, value: string, options?: KVPutOptions): Promise<void>;
 
     /**
-     * Retrieves a value by key with a linearizable read.
+     * Retrieves a value by key; a linearizable read unless
+     * `options.consistency` names another level.
      *
      * @param key - The key to retrieve.
      * @returns The stored value.
      * @throws {@link import('./errors.js').KeyNotFoundError} when the key does not exist.
      */
-    get(key: string): Promise<string>;
+    get(key: string, options?: KVGetOptions): Promise<string>;
+
+    /**
+     * Stores value under key only when the key does not exist, in one
+     * server-evaluated step (POST /kv/put-if-absent).
+     *
+     * @returns true when it stored, false when the key already existed.
+     */
+    putIfAbsent(key: string, value: string): Promise<boolean>;
+
+    /**
+     * Replaces key's value with next only when its stored value equals
+     * expected, in one server-evaluated step (POST /kv/compare-and-swap).
+     * An absent key stays absent: a swap is not a create.
+     *
+     * @returns true when it swapped, false when the value did not match or
+     * the key does not exist.
+     */
+    compareAndSwap(key: string, expected: string, next: string): Promise<boolean>;
 
     /**
      * Removes a key through Raft consensus.
@@ -514,8 +571,9 @@ export interface AdminClient {
 
     /**
      * Returns the node's Prometheus metrics, parsed from the text
-     * exposition format into metric families. Maps to GET /metrics. The
-     * desktop (Wails) binding rejects with NotImplementedError.
+     * exposition format into metric families. Maps to GET /metrics; on the
+     * desktop (Wails) to AdminBinding.Metrics, which reads the embedded
+     * server's registries or a remote REST profile's /metrics.
      */
     metrics(): Promise<MetricFamily[]>;
 }
@@ -1136,6 +1194,137 @@ export interface VectorClient {
     getCompactionProgress(req: GetCompactionProgressRequest): Promise<CompactionProgress>;
 }
 
+/** Request to ingest a document into a RAG namespace (POST /v1/rag/ingest). */
+export interface RAGIngestRequest {
+    /** Document identifier; ingesting the same id again replaces it. */
+    readonly documentId: string;
+    /** Document text to chunk and embed. */
+    readonly text: string;
+    /** Vector namespace the chunks are stored in; created on first use. */
+    readonly namespace: string;
+    /** Embedding model; blank means the server default. */
+    readonly model?: string;
+    /** Embedding provider; blank means the server default. */
+    readonly provider?: string;
+    /** Metadata stored with every chunk. Keys are sent as given. */
+    readonly metadata?: Readonly<Record<string, string>>;
+    /** Chunking strategy; blank means the server default. */
+    readonly chunkStrategy?: string;
+    /** Chunk size; zero means the server default. */
+    readonly chunkSize?: number;
+    /** Chunk overlap; zero means the server default. */
+    readonly chunkOverlap?: number;
+    /** Minimum chunk size; zero means the server default. */
+    readonly chunkMinSize?: number;
+}
+
+/** Result of a RAG ingest. */
+export interface RAGIngestResponse {
+    readonly documentId: string;
+    /** Number of chunks stored. */
+    readonly chunkCount: number;
+    readonly namespace: string;
+}
+
+/** Request for a semantic query (POST /v1/rag/query). */
+export interface RAGQueryRequest {
+    /** Query text, embedded with the same provider as the documents. */
+    readonly query: string;
+    readonly namespace: string;
+    /** Number of chunks to return; zero means the server default. */
+    readonly topK?: number;
+    readonly model?: string;
+    readonly provider?: string;
+    /** Exact-match metadata filter. Keys are sent as given. */
+    readonly filter?: Readonly<Record<string, string>>;
+}
+
+/** One retrieved chunk. */
+export interface RAGQueryResult {
+    readonly chunkText: string;
+    /** Raw score; its scale follows the namespace's distance metric. */
+    readonly score: number;
+    readonly documentId: string;
+    readonly chunkIndex: number;
+    readonly metadata?: Readonly<Record<string, string>>;
+}
+
+/** Result of a semantic query, in the server's ranking order. */
+export interface RAGQueryResponse {
+    readonly results: readonly RAGQueryResult[];
+}
+
+/** Request to delete a document and all its chunks. */
+export interface RAGDeleteDocumentRequest {
+    readonly documentId: string;
+    readonly namespace: string;
+}
+
+/** Result of a document delete. */
+export interface RAGDeleteDocumentResponse {
+    readonly documentId: string;
+    readonly chunksRemoved: number;
+}
+
+/** Request for one page of a namespace's documents (GET /v1/rag/documents). */
+export interface RAGListDocumentsRequest {
+    readonly namespace: string;
+    /** Page size; zero means the server default. */
+    readonly limit?: number;
+    /** Number of documents to skip. */
+    readonly offset?: number;
+}
+
+/** An ingested document. */
+export interface RAGDocumentInfo {
+    readonly id: string;
+    readonly namespace: string;
+    readonly chunkCount: number;
+    readonly metadata?: Readonly<Record<string, string>>;
+}
+
+/** One page of documents and the namespace's total document count. */
+export interface RAGListDocumentsResponse {
+    readonly documents: readonly RAGDocumentInfo[];
+    readonly total: number;
+}
+
+/**
+ * RAGClient ingests documents into a vector namespace and runs semantic
+ * queries over them (docs/rag/api.md). Every call is scoped to the client's
+ * database.
+ */
+export interface RAGClient {
+    /**
+     * Chunks, embeds and stores a document.
+     *
+     * @throws RAGIngestError on a refused document or an unknown provider.
+     * @throws DocumentTooLargeError when the document is over the server limit.
+     */
+    ingestDocument(req: RAGIngestRequest): Promise<RAGIngestResponse>;
+
+    /**
+     * Returns the chunks closest to the query, in the server's order.
+     *
+     * @throws NamespaceNotFoundError when the namespace does not exist.
+     */
+    query(req: RAGQueryRequest): Promise<RAGQueryResponse>;
+
+    /**
+     * Returns one page of a namespace's documents.
+     *
+     * @throws NotImplementedError when the server has no RAG service.
+     */
+    listDocuments(req: RAGListDocumentsRequest): Promise<RAGListDocumentsResponse>;
+
+    /**
+     * Deletes a document and all its chunks.
+     *
+     * @throws RAGDocumentNotFoundError when the document does not exist.
+     */
+    deleteDocument(req: RAGDeleteDocumentRequest): Promise<RAGDeleteDocumentResponse>;
+}
+
 // ---------------------------------------------------------------------------
 // User management operations
 // ---------------------------------------------------------------------------
@@ -1466,11 +1655,52 @@ export interface RoleClient {
     unassign(userId: string, roleId: string): Promise<void>;
 
     /**
+     * Asks the server whether an identity may perform an action on a
+     * resource. The decision is always the server's; the client never
+     * evaluates a permission itself.
+     *
+     * @param req - The identity (omitted = the caller), resource and action.
+     * @returns The decision: allowed, or denied with the server's reason.
+     * @throws When the server refuses the question (e.g. 401/403: asking
+     *   about another identity needs permissions:resolve in its tenant).
+     */
+    authorize(req: AuthorizeRequest): Promise<AuthorizeDecision>;
+
+    /**
      * Returns all available permission categories for UI rendering.
      *
      * @returns Permission categories grouped by logical area.
      */
     listPermissions(): Promise<ListPermissionsResponse>;
+
+    /**
+     * Converges one tenant's built-in roles with the server's build
+     * (`POST /roles/reconcile`). The server authorizes it (`roles:create`,
+     * and the strict posture's Security Officer check).
+     *
+     * @param tenantId - Tenant to reconcile; omitted means the caller's own tenant.
+     * @returns The roles that changed; an empty list means already in agreement.
+     */
+    reconcileBuiltIn(tenantId?: string): Promise<ReconcileRolesResponse>;
+
+    /**
+     * Converges the built-in roles of every live tenant in one pass
+     * (`POST /roles/reconcile/all-tenants`, `roles:reconcile_all`). Sealed and
+     * refusing tenants are skipped; a failed tenant is reported, not fatal.
+     *
+     * @returns Per-tenant reports plus the skipped and failed tenants.
+     */
+    reconcileBuiltInAllTenants(): Promise<ReconcileAllTenantsRolesResponse>;
+
+    /**
+     * Returns the authenticated caller's own effective permissions,
+     * wildcards expanded, each with its tenancy scope, sorted by name (Go
+     * RBACClient.ListOwnPermissions). Any authenticated caller may read its
+     * own grants; no permission beyond authentication is needed.
+     *
+     * @returns The caller's permissions; empty when it holds none.
+     */
+    listOwnPermissions(): Promise<PermissionInfo[]>;
 }
 
 // ---------------------------------------------------------------------------
@@ -1541,6 +1771,33 @@ export interface CertClient {
      * @returns Certificate records.
      */
     list(tenantId: string): Promise<ListCertsResponse>;
+
+    /**
+     * Creates or replaces a standing delegation policy on the caller's own
+     * tenant (`POST /certs/delegate/policies`, needs `certs:delegate`). The
+     * request carries no tenant: the server writes to the caller's tenant.
+     *
+     * @param req - Principal, scope, and optional TTL (Go duration).
+     * @returns The stored policy.
+     */
+    putDelegationPolicy(req: DelegationPolicyRequest): Promise<DelegationPolicy>;
+
+    /**
+     * Lists the caller's own tenant's standing delegation policies
+     * (`GET /certs/delegate/policies`). A refusal (denied, not configured)
+     * rejects; it is never resolved to an empty list.
+     *
+     * @returns The policies, empty when the tenant has none.
+     */
+    listDelegationPolicies(): Promise<DelegationPolicy[]>;
+
+    /**
+     * Deletes the caller's own tenant's delegation policy for a principal
+     * (`DELETE /certs/delegate/policies/{principal}`).
+     *
+     * @param principal - The policy's principal.
+     */
+    deleteDelegationPolicy(principal: string): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -1603,8 +1860,9 @@ export interface DatabaseClient {
     updateEtcd(name: string, etcd: DatabaseEtcdProtocolInfo): Promise<DatabaseInfo>;
 
     /**
-     * Seals a database's encryption barrier: its data is unreadable until
-     * the database is unsealed (POST /v1/databases/{name}/seal).
+     * Seals a database's encryption barrier (POST /v1/databases/{name}/seal):
+     * its data stays on disk but is unreadable until the database is
+     * unsealed. The node and every other database are unaffected.
      *
      * @param name - Database name.
      */
@@ -1616,7 +1874,8 @@ export interface DatabaseClient {
      * unsealed by a quorum of its holders from the qrdb CLI.
      *
      * @param name - Database name.
-     * @param secret - The database barrier passphrase.
+     * @param secret - The database barrier passphrase; empty for a strategy
+     *   that takes no secret.
      */
     unseal(name: string, secret: string): Promise<void>;
 
@@ -2375,6 +2634,40 @@ export interface TenantClient {
  * VolumePoolClient provides volume pool management: list, inspect, create,
  * update and delete a pool, and list a pool's assigned tenants.
  */
+/**
+ * ABACPolicyClient manages a tenant's ABAC policy documents
+ * (`/v1/abac/policies`). Documents travel verbatim: the client converts
+ * no keys, so `apiVersion` and the label, variable and match maps arrive
+ * as written. Every caller manages only its own tenant's policies: an
+ * empty `tenantId` is the caller's tenant, and any other tenant, the
+ * system tenant's callers included, is refused with PermissionDenied.
+ */
+export interface ABACPolicyClient {
+    /**
+     * Validates and stores a new policy; refuses a name the tenant holds.
+     *
+     * @returns The stored document.
+     */
+    create(policy: ABACPolicy): Promise<ABACPolicy>;
+
+    /** Returns one stored policy, or rejects with not found. */
+    get(name: string, tenantId?: string): Promise<ABACPolicy>;
+
+    /** Returns every policy the tenant holds, sorted by name. */
+    list(tenantId?: string): Promise<ABACPolicy[]>;
+
+    /**
+     * Replaces an existing policy's document, named by
+     * `policy.metadata.name`.
+     *
+     * @returns The stored document.
+     */
+    update(policy: ABACPolicy): Promise<ABACPolicy>;
+
+    /** Removes a policy, or rejects with not found. */
+    delete(name: string, tenantId?: string): Promise<void>;
+}
+
 export interface VolumePoolClient {
     /**
      * Lists every pool in the catalog with its capacity, reservation,
@@ -2640,6 +2933,47 @@ export interface RebalanceClient {
  * the wire (base64 or plain text, per the storing caller's convention);
  * this SDK never interprets or validates their contents.
  */
+/**
+ * DEKClient manages the caller tenant's data encryption keyring
+ * (docs/tenant-dek/api.md): its status, rotation, retirement of old versions
+ * and rewrapping of ciphertexts onto the current version. Every call acts on
+ * the caller's own tenant; naming another is refused (403). No call returns
+ * key material.
+ */
+export interface DEKClient {
+    /**
+     * Reads the keyring: its algorithm, current version and every version
+     * (`GET /v1/dek/status`, permission `dek:status`).
+     *
+     * @param tenantId - The caller's own tenant ID; omit for the caller's tenant.
+     */
+    status(tenantId?: string): Promise<TenantDEKStatus>;
+
+    /**
+     * Adds a key version and makes it current; earlier versions keep
+     * decrypting (`POST /v1/dek/rotate`, permission `dek:rotate`).
+     *
+     * @param tenantId - The caller's own tenant ID; omit for the caller's tenant.
+     */
+    rotate(tenantId?: string): Promise<TenantDEKStatus>;
+
+    /**
+     * Destroys an old version's key permanently. The current version is
+     * refused (409); rewrap every ciphertext under the version first
+     * (`POST /v1/dek/retire`, permission `dek:retire`).
+     *
+     * @param version - The key version to retire.
+     * @param tenantId - The caller's own tenant ID; omit for the caller's tenant.
+     */
+    retire(version: number, tenantId?: string): Promise<TenantDEKStatus>;
+
+    /**
+     * Re-seals a ciphertext under the current version without revealing the
+     * plaintext (`POST /v1/dek/rewrap`, permission `dek:rewrap`).
+     */
+    rewrap(req: TenantDEKRewrapRequest): Promise<TenantDEKRewrapResult>;
+}
+
 export interface CredentialClient {
     /**
      * Submits a credential value for the named credential, notifying any
@@ -3030,8 +3364,8 @@ export interface Client {
      * tenant. Every data-plane operation (KV, MVCC, transaction, batch, watch,
      * lease, lock, index, time-series, vector) on the returned client targets
      * that database; management and admin operations are unaffected and remain
-     * system-scoped. Passing an empty string or the `default` database name
-     * returns an unscoped client (the server uses `default` when no scope is
+     * system-scoped. Passing an empty string or the `system` database name
+     * returns an unscoped client (the server uses `system` when no scope is
      * selected).
      *
      * @param name - Target database name within the tenant.
@@ -3074,6 +3408,9 @@ export interface Client {
 
     /** Vector database operations (null when disabled). */
     readonly vector: VectorClient | null;
+
+    /** RAG ingestion and semantic retrieval (null when disabled). */
+    readonly rag: RAGClient | null;
 
     /** User management. */
     readonly users: UserClient;
@@ -3129,6 +3466,9 @@ export interface Client {
     /** Volume pool management (docs/volume-pools/api.md). */
     readonly volumePools: VolumePoolClient;
 
+    /** ABAC policy management (/v1/abac/policies). */
+    readonly abacPolicies: ABACPolicyClient;
+
     /** Cluster backup and restore operations. */
     readonly backups: BackupClient;
 
@@ -3137,6 +3477,9 @@ export interface Client {
 
     /** Named-credential submission, storage, and versioned rotation. */
     readonly credentials: CredentialClient;
+
+    /** The caller tenant's data encryption keyring (docs/tenant-dek/api.md). */
+    readonly dek: DEKClient;
 
     /** Compliance-grade audit event querying. */
     readonly audit: AuditQueryClient;

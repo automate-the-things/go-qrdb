@@ -1,0 +1,465 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package service_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/engine"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
+)
+
+// engineHost proposes every command to a real MVCC engine as the next
+// applied entry. Its cluster features are active unless inactive is set or
+// off names them.
+type engineHost struct {
+	service.Host
+	eng       *engine.MVCCEngine
+	index     uint64
+	inactive  bool
+	off       map[feature.Feature]bool
+	proposals int
+}
+
+func (h *engineHost) SyncPropose(ctx context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+	h.proposals++
+	h.index++
+	results := make([]sm.Result, 1)
+	if err := h.eng.Update(ctx, []sm.Entry{{Index: h.index, Cmd: cmd}}, results); err != nil {
+		return sm.Result{}, err
+	}
+	return results[0], nil
+}
+
+func (h *engineHost) ProposeWithMode(ctx context.Context, shardID uint64, cmd []byte, _ writemode.Mode) (sm.Result, error) {
+	return h.SyncPropose(ctx, shardID, cmd)
+}
+
+func (h *engineHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return !h.inactive && !h.off[f]
+}
+
+func newEngineTxn(t *testing.T) (service.TransactionServicer, *engineHost) {
+	t.Helper()
+	stg := memory.NewStorage()
+	eng, err := engine.NewMVCCEngine(stg, engine.WithMVCCLessor(lease.NewLessor()))
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = eng.Close(context.Background())
+		_ = stg.Close()
+	})
+	host := &engineHost{eng: eng}
+	return service.NewTransactionService(host, 1), host
+}
+
+func put(key, value string) service.Op {
+	return service.Op{Type: service.OpPut, Key: []byte(key), Value: []byte(value)}
+}
+
+func mustTxn(t *testing.T, svc service.TransactionServicer, compares []service.Compare, success, failure []service.Op) *service.TransactionResponse {
+	t.Helper()
+	resp, err := svc.Execute(context.Background(), compares, success, failure)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	return resp
+}
+
+func keysOf(kvs []*service.KeyValue) []string {
+	out := make([]string, len(kvs))
+	for i, kv := range kvs {
+		out[i] = string(kv.Key)
+	}
+	return out
+}
+
+func TestTransaction_RangedGet(t *testing.T) {
+	svc, _ := newEngineTxn(t)
+	seed := mustTxn(t, svc, nil, []service.Op{put("a", "1"), put("b", "2"), put("c", "3")}, nil)
+
+	resp := mustTxn(t, svc, nil, []service.Op{
+		{Type: service.OpGet, Key: []byte("a"), RangeEnd: []byte("c")},
+		put("b", "2b"),
+		{Type: service.OpGet, Key: []byte("a"), RangeEnd: []byte("z")},
+	}, nil)
+	first, last := resp.Responses[0], resp.Responses[2]
+	if got := keysOf(first.Kvs); first.Count != 2 || len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("ranged get [a, c) = %v (count %d), want a and b", got, first.Count)
+	}
+	if string(first.Kvs[1].Value) != "2" || string(last.Kvs[1].Value) != "2b" || last.Count != 3 {
+		t.Fatalf("reads = %+v / %+v, want the later read to see the branch's put", first, last)
+	}
+	if resp.Revision != seed.Revision+1 {
+		t.Fatalf("revision = %d, want %d", resp.Revision, seed.Revision+1)
+	}
+}
+
+func TestTransaction_DeleteRange(t *testing.T) {
+	svc, _ := newEngineTxn(t)
+	seed := mustTxn(t, svc, nil, []service.Op{put("k1", "1"), put("k2", "2"), put("k3", "3"), put("l", "4")}, nil)
+
+	resp := mustTxn(t, svc, nil, []service.Op{
+		{Type: service.OpDelete, Key: []byte("k"), RangeEnd: []byte("l"), PrevKV: true},
+		{Type: service.OpDelete, Key: []byte("absent")},
+		{Type: service.OpGet, Key: []byte("a"), RangeEnd: []byte("z")},
+	}, nil)
+	del := resp.Responses[0]
+	if got := keysOf(del.PrevKvs); del.Deleted != 3 || len(got) != 3 || got[0] != "k1" || got[2] != "k3" {
+		t.Fatalf("delete-range = deleted %d prev %v, want k1..k3", del.Deleted, got)
+	}
+	if resp.Responses[1].Deleted != 0 {
+		t.Fatalf("absent delete deleted %d, want 0", resp.Responses[1].Deleted)
+	}
+	if got := keysOf(resp.Responses[2].Kvs); len(got) != 1 || got[0] != "l" {
+		t.Fatalf("keys after the delete-range = %v, want only l", got)
+	}
+	if resp.Revision != seed.Revision+1 {
+		t.Fatalf("revision = %d, want one revision %d", resp.Revision, seed.Revision+1)
+	}
+}
+
+func TestTransaction_PutWithLease(t *testing.T) {
+	svc, host := newEngineTxn(t)
+	grant, err := host.SyncPropose(context.Background(), 1, mustBytes(t)(protocol.EncodeLeaseGrant(60)))
+	if err != nil {
+		t.Fatalf("lease grant: %v", err)
+	}
+	leaseID := int64(grant.Value)
+
+	resp := mustTxn(t, svc, nil, []service.Op{
+		{Type: service.OpPut, Key: []byte("lk"), Value: []byte("v"), LeaseID: leaseID, PrevKV: true},
+	}, nil)
+	if len(resp.Responses[0].PrevKvs) != 0 {
+		t.Fatalf("first put prev = %v, want none", resp.Responses[0].PrevKvs)
+	}
+	leased := []service.Compare{{Key: []byte("lk"), Target: service.CompareLease, Result: service.CompareEqual, Lease: leaseID}}
+	resp = mustTxn(t, svc, leased, []service.Op{
+		{Type: service.OpPut, Key: []byte("lk"), Value: []byte("v2"), PrevKV: true},
+		{Type: service.OpGet, Key: []byte("lk")},
+	}, nil)
+	if !resp.Succeeded {
+		t.Fatal("lease compare on the leased key failed")
+	}
+	if prev := resp.Responses[0].PrevKvs; len(prev) != 1 || prev[0].LeaseID != leaseID || string(prev[0].Value) != "v" {
+		t.Fatalf("prev = %+v, want v under lease %d", prev, leaseID)
+	}
+	if got := resp.Responses[1].Kvs; len(got) != 1 || got[0].LeaseID != 0 {
+		t.Fatalf("after a put without a lease = %+v, want lease 0", got)
+	}
+	resp = mustTxn(t, svc, leased, nil, nil)
+	if resp.Succeeded {
+		t.Fatal("lease compare held after the lease was dropped")
+	}
+}
+
+func TestTransaction_CompareRangeEnd(t *testing.T) {
+	svc, _ := newEngineTxn(t)
+	mustTxn(t, svc, nil, []service.Op{put("p/1", "x"), put("p/2", "x"), put("q", "y")}, nil)
+
+	allX := []service.Compare{{Key: []byte("p/"), RangeEnd: []byte("p0"), Target: service.CompareValue, Result: service.CompareEqual, Value: []byte("x")}}
+	if resp := mustTxn(t, svc, allX, nil, nil); !resp.Succeeded {
+		t.Fatal("every key in p/ holds x, compare failed")
+	}
+	mustTxn(t, svc, nil, []service.Op{put("p/3", "z")}, nil)
+	if resp := mustTxn(t, svc, allX, nil, nil); resp.Succeeded {
+		t.Fatal("p/3 holds z, compare over the range held")
+	}
+	// An empty range compares as one absent key: version 0.
+	empty := []service.Compare{{Key: []byte("r/"), RangeEnd: []byte("r0"), Target: service.CompareVersion, Result: service.CompareEqual, Version: 0}}
+	if resp := mustTxn(t, svc, empty, nil, nil); !resp.Succeeded {
+		t.Fatal("an empty range did not compare as an absent key")
+	}
+}
+
+func TestTransaction_Nested(t *testing.T) {
+	svc, host := newEngineTxn(t)
+	seed := mustTxn(t, svc, nil, []service.Op{put("a", "1")}, nil)
+
+	nested := service.Op{Type: service.OpTxn, Txn: &service.TxnOp{
+		// Decided before the outer branch's put of b: b is absent.
+		Compares: []service.Compare{{Key: []byte("b"), Target: service.CompareVersion, Result: service.CompareEqual, Version: 0}},
+		Success:  []service.Op{put("c", "3"), {Type: service.OpGet, Key: []byte("b")}},
+		Failure:  []service.Op{put("never", "x")},
+	}}
+	resp := mustTxn(t, svc, nil, []service.Op{put("b", "2"), nested}, nil)
+	inner := resp.Responses[1].Txn
+	if inner == nil || !inner.Succeeded || len(inner.Responses) != 2 {
+		t.Fatalf("nested = %+v, want its success branch", inner)
+	}
+	if got := inner.Responses[1].Kvs; len(got) != 1 || string(got[0].Value) != "2" || got[0].ModRevision != resp.Revision {
+		t.Fatalf("nested read = %+v, want b=2 at revision %d", got, resp.Revision)
+	}
+	if resp.Revision != seed.Revision+1 || inner.Revision != resp.Revision {
+		t.Fatalf("revisions = %d / %d, want both %d", resp.Revision, inner.Revision, seed.Revision+1)
+	}
+
+	// With the cluster gate inactive the nested op is refused unproposed.
+	host.inactive = true
+	before := host.proposals
+	_, err := svc.Execute(context.Background(), nil, []service.Op{nested}, nil)
+	var notActive *feature.NotActiveError
+	if !errors.As(err, &notActive) || host.proposals != before {
+		t.Fatalf("gate off: err = %v, %d proposals; want NotActiveError and none", err, host.proposals-before)
+	}
+}
+
+func mustBytes(t *testing.T) func([]byte, error) []byte {
+	return func(b []byte, err error) []byte {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		return b
+	}
+}
+
+// TestTransaction_UnheldLeaseOnlyInTheBranchThatRuns pins, through a real
+// MVCC engine, that a put naming a lease the store does not hold (the
+// negative sentinel the namespaced wrapper puts in place of an unowned
+// lease) is refused as *service.LeaseNotFoundError only when the branch that
+// runs carries it: a create-if-absent transaction on a key that exists runs
+// its failure branch, so an unheld lease on the unselected put changes
+// nothing, while the same lease in the selected branch refuses the whole
+// transaction with nothing applied.
+func TestTransaction_UnheldLeaseOnlyInTheBranchThatRuns(t *testing.T) {
+	svc, _ := newEngineTxn(t)
+	mustTxn(t, svc, nil, []service.Op{put("k", "v")}, nil)
+	absent := []service.Compare{{Key: []byte("k"), Target: service.CompareVersion, Result: service.CompareEqual}}
+	leased := service.Op{Type: service.OpPut, Key: []byte("k"), Value: []byte("new"), LeaseID: -1}
+	get := service.Op{Type: service.OpGet, Key: []byte("k")}
+
+	resp := mustTxn(t, svc, absent, []service.Op{leased}, []service.Op{get})
+	if resp.Succeeded || len(resp.Responses) != 1 || len(resp.Responses[0].Kvs) != 1 || string(resp.Responses[0].Kvs[0].Value) != "v" {
+		t.Fatalf("unheld lease in the unselected branch: succeeded %v responses %+v; want the failure branch's read of v", resp.Succeeded, resp.Responses)
+	}
+
+	_, err := svc.Execute(context.Background(), absent, []service.Op{get}, []service.Op{put("other", "x"), leased})
+	var notFound *service.LeaseNotFoundError
+	if !errors.As(err, &notFound) || notFound.LeaseID != -1 {
+		t.Fatalf("unheld lease in the selected branch: err = %v; want LeaseNotFoundError{-1}", err)
+	}
+	if got := mustTxn(t, svc, nil, []service.Op{{Type: service.OpGet, Key: []byte("other")}, get}, nil); len(got.Responses[0].Kvs) != 0 || string(got.Responses[1].Kvs[0].Value) != "v" {
+		t.Fatal("a refused transaction applied its branch's writes")
+	}
+}
+
+// TestTransaction_ReadOptions pins a transaction read's limit, keys-only,
+// count-only and open end, applied by the engine: the limit takes the first
+// keys in byte order (not the store's length-first order) while the count
+// counts every match, a staged put of the branch included; an open end reads
+// and deletes the keys past any finite bound; and the options are refused,
+// unproposed, until the cluster activates them.
+func TestTransaction_ReadOptions(t *testing.T) {
+	svc, host := newEngineTxn(t)
+	high := "\xff\xff\xff\xff\xff\xff\xff\xff\x01"
+	mustTxn(t, svc, nil, []service.Op{put("r/b", "22"), put("r/aa", "1"), put("r/c", "333"), put(high, "h")}, nil)
+	read := func(t *testing.T, op service.Op, before ...service.Op) service.OpResponse {
+		t.Helper()
+		resp := mustTxn(t, svc, nil, append(before, op), nil)
+		return resp.Responses[len(before)]
+	}
+	keysOf := func(kvs []*service.KeyValue) []string {
+		out := make([]string, len(kvs))
+		for i, kv := range kvs {
+			out[i] = string(kv.Key)
+		}
+		return out
+	}
+	rng := service.Op{Type: service.OpRange, Key: []byte("r/"), RangeEnd: []byte("r0")}
+
+	t.Run("limit", func(t *testing.T) {
+		op := rng
+		op.Limit = 2
+		got := read(t, op)
+		if k := keysOf(got.Kvs); len(k) != 2 || k[0] != "r/aa" || k[1] != "r/b" || got.Count != 3 {
+			t.Fatalf("limit 2 = %q count %d, want [r/aa r/b] count 3", k, got.Count)
+		}
+		if string(got.Kvs[0].Value) != "1" || string(got.Kvs[1].Value) != "22" {
+			t.Fatalf("limit 2 values = %q %q", got.Kvs[0].Value, got.Kvs[1].Value)
+		}
+	})
+	t.Run("limit sees the branch's staged put", func(t *testing.T) {
+		op := rng
+		op.Limit = 1
+		got := read(t, op, put("r/a", "0"))
+		if k := keysOf(got.Kvs); len(k) != 1 || k[0] != "r/a" || got.Count != 4 {
+			t.Fatalf("limit 1 after a put of r/a = %q count %d, want [r/a] count 4", k, got.Count)
+		}
+		mustTxn(t, svc, nil, []service.Op{{Type: service.OpDelete, Key: []byte("r/a")}}, nil)
+	})
+	t.Run("keys only", func(t *testing.T) {
+		op := rng
+		op.KeysOnly = true
+		got := read(t, op)
+		if len(got.Kvs) != 3 || got.Count != 3 {
+			t.Fatalf("keys only = %d kvs count %d, want 3 and 3", len(got.Kvs), got.Count)
+		}
+		for _, kv := range got.Kvs {
+			if len(kv.Value) != 0 || kv.ModRevision == 0 {
+				t.Fatalf("keys only answered %q = %q at mod revision %d", kv.Key, kv.Value, kv.ModRevision)
+			}
+		}
+	})
+	t.Run("count only", func(t *testing.T) {
+		op := rng
+		op.CountOnly = true
+		op.Limit = 1
+		if got := read(t, op); len(got.Kvs) != 0 || got.Count != 3 {
+			t.Fatalf("count only = %d kvs count %d, want none and 3", len(got.Kvs), got.Count)
+		}
+	})
+	t.Run("open end", func(t *testing.T) {
+		got := read(t, service.Op{Type: service.OpRange, Key: []byte("r/c"), RangeEnd: []byte{0}, OpenEnd: true})
+		if k := keysOf(got.Kvs); len(k) != 2 || got.Count != 2 || (k[0] != high && k[1] != high) {
+			t.Fatalf("open end from r/c = %q count %d, want r/c and the key past every finite bound", k, got.Count)
+		}
+		got = read(t, service.Op{Type: service.OpGet, Key: []byte("r/c"), RangeEnd: []byte{0}, OpenEnd: true, Limit: 1})
+		if k := keysOf(got.Kvs); len(k) != 1 || k[0] != "r/c" || got.Count != 2 {
+			t.Fatalf("open get limit 1 = %q count %d, want [r/c] count 2", k, got.Count)
+		}
+		del := mustTxn(t, svc, nil, []service.Op{{Type: service.OpDelete, Key: []byte("r/c"), RangeEnd: []byte{0}, OpenEnd: true}}, nil)
+		if d := del.Responses[0].Deleted; d != 2 {
+			t.Fatalf("open delete from r/c removed %d keys, want 2", d)
+		}
+		if got := read(t, service.Op{Type: service.OpGet, Key: []byte(high)}); len(got.Kvs) != 0 {
+			t.Fatal("open delete kept the key past every finite bound")
+		}
+	})
+	t.Run("gate off", func(t *testing.T) {
+		host.off = map[feature.Feature]bool{featuregate.EtcdTxnReadOptions: true}
+		defer func() { host.off = nil }()
+		before := host.proposals
+		op := rng
+		op.Limit = 1
+		_, err := svc.Execute(context.Background(), nil, []service.Op{op}, nil)
+		var notActive *feature.NotActiveError
+		if !errors.As(err, &notActive) || notActive.Feature != featuregate.EtcdTxnReadOptions || host.proposals != before {
+			t.Fatalf("gate off: err = %v, %d proposals; want NotActiveError(%s) and none", err, host.proposals-before, featuregate.EtcdTxnReadOptions)
+		}
+		if got := read(t, rng); len(got.Kvs) != 2 {
+			t.Fatalf("gate off: a read without options = %d kvs, want 2", len(got.Kvs))
+		}
+	})
+}
+
+// strictGateHost is an engineHost whose index-unique-strict feature is
+// active only once strict is set; every other feature is active. Its reads
+// go to the engine.
+type strictGateHost struct {
+	*engineHost
+	strict bool
+}
+
+func (h *strictGateHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return f != featuregate.IndexUniqueStrict || h.strict
+}
+
+func (h *strictGateHost) SyncRead(ctx context.Context, _ uint64, query interface{}) (interface{}, error) {
+	return h.eng.Lookup(ctx, query)
+}
+
+// newStrictGateIndexes builds an index service over a real MVCC engine with
+// index-unique-strict inactive, and seeds records through transactions.
+func newStrictGateIndexes(t *testing.T, records map[string]string) (service.IndexServicer, *strictGateHost) {
+	t.Helper()
+	txn, eh := newEngineTxn(t)
+	ops := make([]service.Op, 0, len(records))
+	for k, v := range records {
+		ops = append(ops, put(k, v))
+	}
+	mustTxn(t, txn, nil, ops, nil)
+	host := &strictGateHost{engineHost: eh}
+	return service.NewIndexService(host, 1), host
+}
+
+// A same-owner re-create with the API's default options (Unique false) of
+// a unique index a lenient create built is checked as a strict create once
+// index-unique-strict is enabled: the retained definition is unique, so a
+// duplicate the lenient build never read is refused (Codex round 11, PR
+// #2711).
+func TestIndexService_DefaultRecreateOfLenientUniqueIndexRefusesDuplicate(t *testing.T) {
+	svc, host := newStrictGateIndexes(t, map[string]string{
+		"user/1":     `{"email":"a@example.com"}`,
+		"\xffuser/9": `{"email":"a@example.com"}`,
+	})
+	ctx := context.Background()
+	if err := svc.CreateIndex(ctx, "by_email", "email", service.IndexConfig{Unique: true}); err != nil {
+		t.Fatalf("lenient unique create: %v", err)
+	}
+
+	host.strict = true
+	err := svc.CreateIndex(ctx, "by_email", "email", service.IndexConfig{})
+	if err == nil {
+		t.Fatal("default re-create over a duplicate succeeded, want the unique conflict refusal")
+	}
+	// The refusal leaves the lenient index as it was.
+	if got, want := queryKeys(t, svc, "a@example.com"), []string{"user/1"}; !slices.Equal(got, want) {
+		t.Fatalf("after the refused re-create, a@example.com = %q, want %q", got, want)
+	}
+}
+
+// The same default re-create without a duplicate rebuilds the index
+// strictly, so a record the lenient build never read is indexed.
+func TestIndexService_DefaultRecreateOfLenientUniqueIndexRepairsEntries(t *testing.T) {
+	svc, host := newStrictGateIndexes(t, map[string]string{
+		"user/1":     `{"email":"a@example.com"}`,
+		"\xffuser/9": `{"email":"z@example.com"}`,
+	})
+	ctx := context.Background()
+	if err := svc.CreateIndex(ctx, "by_email", "email", service.IndexConfig{Unique: true}); err != nil {
+		t.Fatalf("lenient unique create: %v", err)
+	}
+	if got := queryKeys(t, svc, "z@example.com"); len(got) != 0 {
+		t.Fatalf("lenient build indexed %v, want the 0xFF record left out", got)
+	}
+
+	host.strict = true
+	if err := svc.CreateIndex(ctx, "by_email", "email", service.IndexConfig{}); err != nil {
+		t.Fatalf("default re-create: %v", err)
+	}
+	if got, want := queryKeys(t, svc, "z@example.com"), []string{"\xffuser/9"}; !slices.Equal(got, want) {
+		t.Fatalf("after the default re-create, z@example.com = %q, want %q", got, want)
+	}
+	if got, want := queryKeys(t, svc, "a@example.com"), []string{"user/1"}; !slices.Equal(got, want) {
+		t.Fatalf("after the default re-create, a@example.com = %q, want %q", got, want)
+	}
+}
+
+func queryKeys(t *testing.T, svc service.IndexServicer, value string) []string {
+	t.Helper()
+	got, err := svc.Query(context.Background(), "by_email", []byte(value))
+	if err != nil {
+		t.Fatalf("Query %q: %v", value, err)
+	}
+	keys := make([]string, 0, len(got))
+	for _, k := range got {
+		keys = append(keys, string(k))
+	}
+	slices.Sort(keys)
+	return keys
+}

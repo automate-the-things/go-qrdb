@@ -24,6 +24,7 @@ import (
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -35,9 +36,13 @@ func TestAssignRole_GoesThroughTheRoleAssignmentGate(t *testing.T) {
 		name   string
 		roleID string
 		ok     bool
+		// scope: the refusal is *role.TenantAgentScopeError rather than
+		// *role.NotAssignableError (row #1877).
+		scope bool
 	}{
 		{name: "the user's own tenant's role", roleID: role.SystemRoleID(authtest.BindingTenant, role.RoleNameUser), ok: true},
 		{name: "another tenant's role", roleID: role.SystemRoleID(authtest.OtherTenant, role.RoleNameAdmin), ok: false},
+		{name: "the system tenant's tenant-agent role", roleID: role.SystemRoleID(tenantid.System, role.RoleNameTenantAgent), ok: false, scope: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -45,8 +50,13 @@ func TestAssignRole_GoesThroughTheRoleAssignmentGate(t *testing.T) {
 			tr := newAuthTransport(t, WithUserService(users), WithRoleService(authtest.BindingRoles(t)))
 			err := tr.AssignRole(context.Background(), authtest.UserInBindingTenant, tt.roleID)
 			var notAssignable *role.NotAssignableError
-			if tt.ok != (err == nil) || (!tt.ok && !errors.As(err, &notAssignable)) {
-				t.Fatalf("AssignRole = %v, want ok=%v (else *role.NotAssignableError)", err, tt.ok)
+			var scope *role.TenantAgentScopeError
+			refusedAsWanted := errors.As(err, &notAssignable)
+			if tt.scope {
+				refusedAsWanted = errors.As(err, &scope)
+			}
+			if tt.ok != (err == nil) || (!tt.ok && !refusedAsWanted) {
+				t.Fatalf("AssignRole = %v, want ok=%v (else *role.NotAssignableError, or *role.TenantAgentScopeError when scope=%v)", err, tt.ok, tt.scope)
 			}
 			if assigned := slices.Contains(users.User(authtest.UserInBindingTenant).RoleIDs, tt.roleID); assigned != tt.ok {
 				t.Fatalf("assigned = %v, want %v", assigned, tt.ok)

@@ -20,7 +20,7 @@ import (
 func undoneVolumeResidue(t *testing.T, svc *TenantService, store *seal.MemoryBackend, id string, acked ...string) *Tombstone {
 	t.Helper()
 	ctx := context.Background()
-	info, err := svc.CreateTenant(ctx, id, "Undone", IsolationVolume)
+	info, err := svc.CreateTenant(ctx, id, "Undone", IsolationVolume, testFirstAdmin())
 	require.NoError(t, err)
 	require.NoError(t, store.Delete(ctx, metadataPrefix+id))
 	return putUndone(t, store, info, acked...)
@@ -63,7 +63,7 @@ func TestReconcileUndone_OverlappingPassesAcknowledgeOnlyOnceBothEnd(t *testing.
 	mustReadAck(t, store.Get, "vund", "node-b")
 
 	// Released only now, the id's next tenant keeps its barrier.
-	_, err = svc.CreateTenant(ctx, "vund", "Next", IsolationVolume)
+	_, err = svc.CreateTenant(ctx, "vund", "Next", IsolationVolume, testFirstAdmin())
 	require.NoError(t, err)
 	_, err = reg.GetTenant("vund")
 	require.NoError(t, err, "the next tenant's barrier was destroyed")

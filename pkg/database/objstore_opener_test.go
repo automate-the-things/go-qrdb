@@ -82,7 +82,7 @@ func objstoreConfig(name string) DatabaseConfig {
 func TestOpenStorage_Objstore_UsesTheOpener(t *testing.T) {
 	opener := &fakeObjstoreOpener{}
 	dataDir := t.TempDir()
-	store, err := openStorage(objstoreConfig("orders"), dataDir, opener)
+	store, err := openStorage(objstoreConfig("orders"), dataDir, nil, opener)
 	require.NoError(t, err)
 	require.IsType(t, &closeRecordingStore{}, store)
 	require.Equal(t, []ObjstoreStore{{TenantID: "", Name: "orders", DataDir: dataDir}}, opener.opened)
@@ -91,7 +91,7 @@ func TestOpenStorage_Objstore_UsesTheOpener(t *testing.T) {
 
 func TestOpenStorage_Objstore_OpenerErrorWrapped(t *testing.T) {
 	cause := errors.New("bucket unreachable")
-	_, err := openStorage(objstoreConfig("orders"), t.TempDir(), &fakeObjstoreOpener{openErr: cause})
+	_, err := openStorage(objstoreConfig("orders"), t.TempDir(), nil, &fakeObjstoreOpener{openErr: cause})
 	var createErr *StorageCreateError
 	require.ErrorAs(t, err, &createErr)
 	require.Equal(t, string(BackendObjstore), createErr.Backend)
@@ -99,7 +99,7 @@ func TestOpenStorage_Objstore_OpenerErrorWrapped(t *testing.T) {
 }
 
 func TestOpenStorage_Objstore_NoOpenerRefused(t *testing.T) {
-	_, err := openStorage(objstoreConfig("orders"), t.TempDir(), nil)
+	_, err := openStorage(objstoreConfig("orders"), t.TempDir(), nil, nil)
 	var createErr *StorageCreateError
 	require.ErrorAs(t, err, &createErr)
 	var required *ObjstoreOpenerRequiredError

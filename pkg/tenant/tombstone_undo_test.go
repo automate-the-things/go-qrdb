@@ -54,7 +54,7 @@ func TestUndoCreateTenant_ActiveGateLeavesAnUndoneTombstone(t *testing.T) {
 	WithTenantUndoGate(undoActive)(svc)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix)
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
 	require.NoError(t, err)
 	require.NoError(t, svc.UndoCreateTenant(ctx, "acme"))
 
@@ -79,13 +79,13 @@ func TestUndoCreateTenant_InactiveGateRetiresTheId(t *testing.T) {
 			WithTenantUndoGate(gate)(svc)
 			ctx := context.Background()
 
-			_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix)
+			_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
 			require.NoError(t, err)
 			require.NoError(t, svc.UndoCreateTenant(ctx, "acme"))
 
 			assert.False(t, mustReadTombstone(t, store.Get, "acme").Undone())
 			var deleted *TenantDeletedError
-			_, err = svc.CreateTenant(ctx, "acme", "Acme Two", IsolationPrefix)
+			_, err = svc.CreateTenant(ctx, "acme", "Acme Two", IsolationPrefix, testFirstAdmin())
 			assert.True(t, errors.As(err, &deleted), "got %v", err)
 		})
 	}
@@ -116,7 +116,7 @@ func TestKVTenantService_UndoCreateTenant(t *testing.T) {
 			svcI.(interface{ SetTenantUndoGate(func() error) }).SetTenantUndoGate(tc.gate)
 			ctx := context.Background()
 
-			_, err = svcI.CreateTenant(ctx, "acme", "Acme", IsolationPrefix)
+			_, err = svcI.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
 			require.NoError(t, err)
 			require.NoError(t, svcI.(CreateUndoer).UndoCreateTenant(ctx, "acme"))
 			assert.Equal(t, tc.undone, mustReadTombstone(t, store.Get, "acme").Undone())
@@ -164,4 +164,25 @@ func TestTombstone_DeletionTombstoneIsRetired(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`{"id":"acme","deleted_at":"2026-01-02T03:04:05Z"}`), &legacy))
 	assert.Equal(t, TombstoneRetired, legacy.State)
 	assert.False(t, legacy.Undone())
+}
+
+// TestUndoAvailable_ReportsTheGate pins UndoAvailable's three answers: a
+// service built without the activation check says the undo is not wired
+// (so an undo would retire the id), and a wired check's answer is passed
+// through as it is, nil while the feature is active.
+func TestUndoAvailable_ReportsTheGate(t *testing.T) {
+	store := seal.NewMemoryBackend()
+	svc, _ := newTestServiceWithStore(t, store)
+
+	err := svc.UndoAvailable()
+	var notWired *UndoNotWiredError
+	require.ErrorAs(t, err, &notWired)
+	assert.Contains(t, err.Error(), "not wired")
+	assert.Contains(t, err.Error(), "retires the id")
+
+	WithTenantUndoGate(func() error { return errUndoInactive })(svc)
+	assert.ErrorIs(t, svc.UndoAvailable(), errUndoInactive)
+
+	WithTenantUndoGate(undoActive)(svc)
+	assert.NoError(t, svc.UndoAvailable())
 }

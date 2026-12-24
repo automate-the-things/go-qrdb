@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -56,12 +57,15 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clientlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
-	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
+	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -156,7 +160,9 @@ type Server struct {
 	certProv          cert.CertProvider
 	certEnrollment    service.CertEnrollmentServicer
 	invitations       service.InvitationServicer
+	registration      service.RegistrationServicer
 	tenantOnboarding  service.TenantOnboardingServicer
+	placementPolicies placementpolicy.Servicer
 	authMW            *authmw.AuthMiddleware
 	corsConfig        *CORSConfig
 	grpcWebConfig     grpcweb.Config
@@ -164,7 +170,10 @@ type Server struct {
 	webTransportPath  string
 	webTransportFunc  WebTransportHandler
 	webTransportErr   error
-	webTransport      *webTransportServer
+	// http3Disabled, set by WithHTTP3(false), makes Start bind the TCP
+	// listener alone: no UDP socket, no HTTP/3 server and no Alt-Svc.
+	http3Disabled bool
+	webTransport  *webTransportServer
 	// webTransportSettingsDeadline, when set, replaces the
 	// webTransportHandshakeTimeout timer of the client-SETTINGS wait.
 	webTransportSettingsDeadline <-chan time.Time
@@ -188,6 +197,9 @@ type Server struct {
 	addr          string
 	server        *http.Server
 	listener      net.Listener
+	// served is closed when the TCP Serve goroutine Start began has
+	// returned; Stop waits for it.
+	served chan struct{}
 
 	// preboundListener and preboundPacketConn are sockets the embedder bound
 	// and handed over (WithListener / WithPacketConn, go-qrdb#374). When set,
@@ -217,6 +229,25 @@ type Server struct {
 	// construction-time only.
 	routeOwners       map[string]string
 	registeringModule string
+
+	// derivedRoutes are the REST routes derived from modules' gRPC
+	// registrations (registerModuleRPCRoutes), checked once every built-in
+	// has registered by assertNoDerivedRouteOverlaps. Construction-time only.
+	derivedRoutes []derivedModuleRoute
+
+	// directRouteKeys are the RESTRouteKeys (method, or apimodule.AnyMethod,
+	// and pattern) of the routes modules registered straight on the router.
+	// The default-deny assertion holds each to exact permission coverage:
+	// the trailing-slash leniency it grants mounted patterns would let a
+	// direct "/a/" pass on a protected "/a" it is a different route from.
+	// Construction-time only.
+	directRouteKeys map[string]struct{}
+
+	// directRouteClaims are those routes as claimed, methods upper-cased
+	// (canonicalRouteMethod). The default-deny assertion checks each one's
+	// exact coverage itself, not only as chi.Walk reports it. Construction-
+	// time only.
+	directRouteClaims []apimodule.RouteClaim
 
 	// router is the top-level chi router carrying every route natively:
 	// capability-module routes (ServiceModule.RegisterHTTP) are registered
@@ -266,9 +297,9 @@ type Server struct {
 	// means this signing member cannot (no lease-capable store).
 	clusterJoinAdvertiser clusterenroll.FeatureAdvertiser
 
-	onEtcdUpdated func(tenantID, dbName string, cfg *database.EtcdConfig) error
-	webUI         http.Handler      // optional embedded web UI file server
-	auditLogger   audit.AuditLogger // optional compliance-grade audit logger
+	webUI       http.Handler      // optional embedded web UI file server
+	webUIPublic bool              // WithPublicWebUIBootstrap: the web UI's page and assets load without a credential
+	auditLogger audit.AuditLogger // optional compliance-grade audit logger
 
 	// replicatedAudit is the cluster-wide, per-tenant-opt-in replicated audit
 	// sink (docs/audit/architecture.md#cluster-wide-replicated-trail). Nil
@@ -470,6 +501,15 @@ func WithPacketConn(pc net.PacketConn) ServerOption {
 	return func(s *Server) { s.preboundPacketConn = pc }
 }
 
+// WithHTTP3 turns the HTTP/3 listener on or off; it is on by default. With
+// it off, Start binds the TCP listener only: no UDP socket is opened on the
+// REST port, no HTTP/3 server runs and no response carries Alt-Svc. A
+// WithPacketConn socket or a WebTransport handler (WebTransport is served
+// over HTTP/3) then fails Start with *HTTP3DisabledError.
+func WithHTTP3(enabled bool) ServerOption {
+	return func(s *Server) { s.http3Disabled = !enabled }
+}
+
 // WithTLS configures the server with TLS for HTTP/2 (via ALPN "h2")
 // and starts an HTTP/3 server on the same port via QUIC. The config is
 // cloned and pinned to a TLS 1.3 floor: an unset MinVersion is raised to
@@ -504,6 +544,58 @@ func WithTLS(cfg *tls.Config) ServerOption {
 			}
 		})
 	}
+}
+
+// keyDeliveryTLS returns base offering the key-delivery ALPN protocols
+// (keydelivery.Protocols) after its own entries, so a cluster peer negotiates
+// the key-delivery wire version on this listener (SPEC rolling upgrades
+// clause (2)) and a peer offering none of the listener's protocols is refused
+// with the no_application_protocol alert. A base with no ALPN list keeps
+// serving HTTP/1.1 to its other clients by offering "http/1.1" first: with
+// only the key-delivery protocols offered, a client offering h2 and http/1.1
+// would be refused by the handshake. net/http closes a connection whose
+// negotiated protocol has no TLSNextProto entry, so Start registers
+// keydelivery.ServeProtocols on the server, which serves it as HTTP/1.1.
+//
+// It composes through clienttrust.ReassertListenerTLS, as WithTLS's floor
+// does, so a connection that takes the Key B GetConfigForClient path offers
+// the same protocols.
+func keyDeliveryTLS(base *tls.Config) *tls.Config {
+	return clusterProtocolsTLS(base, keydelivery.Protocols)
+}
+
+// clusterProtocolsTLS returns base offering protos, ALPN identifiers of the
+// node-to-node channels this listener serves as HTTP/1.1 (key delivery,
+// cluster enrolment), after its own entries, exactly as keyDeliveryTLS
+// describes for the key-delivery ones.
+func clusterProtocolsTLS(base *tls.Config, protos []string) *tls.Config {
+	return clienttrust.ReassertListenerTLS(base, func(c *tls.Config) {
+		offered := slices.Clone(c.NextProtos)
+		if len(offered) == 0 {
+			offered = []string{"http/1.1"}
+		}
+		for _, p := range protos {
+			if !slices.Contains(offered, p) {
+				offered = append(offered, p)
+			}
+		}
+		c.NextProtos = offered
+	})
+}
+
+// clusterProtocols lists the ALPN identifiers of the node-to-node channels
+// this server serves: the key-delivery ones when it receives cluster keys
+// (WithClusterKeyReceiver), the enrolment ones when it signs joiners' CSRs
+// (WithClusterJoin). Empty when it serves neither.
+func (s *Server) clusterProtocols() []string {
+	var protos []string
+	if s.clusterKeyReceiver != nil {
+		protos = append(protos, keydelivery.Protocols...)
+	}
+	if s.clusterJoinProvider != nil {
+		protos = append(protos, clusterenroll.Protocols...)
+	}
+	return protos
 }
 
 // WithCACertPool sets the CA certificate pool used by the forwarding
@@ -633,15 +725,6 @@ func WithDatabaseService(svc service.DatabaseServicer) ServerOption {
 // registered.
 func WithSQLService(svc service.SQLServicer) ServerOption {
 	return func(s *Server) { s.sqlSvc = svc }
-}
-
-// WithOnEtcdUpdated registers a callback invoked after the etcd
-// configuration for a database is updated, with the tenant owning the
-// database: two tenants may each hold a database of the same name. The
-// orchestrator typically uses this to start or restart the etcd protocol
-// server.
-func WithOnEtcdUpdated(fn func(tenantID, dbName string, cfg *database.EtcdConfig) error) ServerOption {
-	return func(s *Server) { s.onEtcdUpdated = fn }
 }
 
 // WithCollectionService attaches a CollectionServicer for document
@@ -822,10 +905,23 @@ func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitations = svc }
 }
 
+// WithRegistration configures the account registration service: the
+// public Register verb and the node default the tenant registration
+// read reports.
+func WithRegistration(svc service.RegistrationServicer) ServerOption {
+	return func(s *Server) { s.registration = svc }
+}
+
 // WithTenantOnboarding attaches the service behind POST /v1/tenants: a tenant
 // is created with its first admin's login credential, or not at all.
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(s *Server) { s.tenantOnboarding = svc }
+}
+
+// WithPlacementPolicies attaches the service behind
+// PUT and GET /v1/tenants/{id}/placement-policy.
+func WithPlacementPolicies(svc placementpolicy.Servicer) ServerOption {
+	return func(s *Server) { s.placementPolicies = svc }
 }
 
 // WithAuthMiddleware attaches authentication and authorization middleware
@@ -942,8 +1038,28 @@ func WithAdminService(svc service.AdminServicer) ServerOption {
 // WithWebUI attaches an http.Handler that serves embedded web UI static
 // files. When set, any request that does not match an API route is forwarded
 // to this handler. The handler should serve index.html for SPA fallback.
+//
+// The fallback sits behind authentication like any other request: a caller
+// without a credential gets 401. Only WithPublicWebUIBootstrap makes the
+// page and its assets public, and only for the handler set before it:
+// options apply in order, and WithWebUI clears an earlier
+// WithPublicWebUIBootstrap, so a handler that replaces the bundled one stays
+// behind authentication.
 func WithWebUI(h http.Handler) ServerOption {
-	return func(s *Server) { s.webUI = h }
+	return func(s *Server) {
+		s.webUI = h
+		s.webUIPublic = false
+	}
+}
+
+// WithPublicWebUIBootstrap makes the web UI's page ("/", "/index.html"), icon
+// and bundle assets ("/assets/*") public routes for GET and HEAD, so a browser
+// without a credential loads the app and reaches invitation redemption from
+// it. It is for the bundled web UI only (qrdbd), whose files are static and
+// identical for every caller; a custom WithWebUI handler stays behind
+// authentication. It has no effect without WithWebUI.
+func WithPublicWebUIBootstrap() ServerOption {
+	return func(s *Server) { s.webUIPublic = true }
 }
 
 // WithAuditLogger attaches a compliance-grade AuditLogger to the REST server.
@@ -1210,17 +1326,51 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 			}
 		}
 		s.registeringModule = m.Name()
-		reg := apimodule.NewHTTPRegistrar(r, routeFn, s.public, optionalFn)
+		// A module's unary RegisterGRPC methods are served over REST from that
+		// registration (module-rest-derivation, #2355), each binding on its
+		// own: a route the module registers itself on the same HTTP method
+		// and pattern takes precedence over that binding alone.
+		own := &moduleOwnRoutes{}
+		countedRoute := func(method, pattern string, perm permission.Permission, h http.HandlerFunc) {
+			own.add(method, pattern)
+			routeFn(method, pattern, perm, h)
+		}
+		countedPublic := func(method, pattern string, h http.HandlerFunc) {
+			own.add(method, pattern)
+			s.public(method, pattern, h)
+		}
+		countedOptional := func(method, pattern string, h http.HandlerFunc) {
+			own.add(method, pattern)
+			optionalFn(method, pattern, h)
+		}
+		reg := apimodule.NewHTTPRegistrar(r, countedRoute, countedPublic, countedOptional)
 		m.RegisterHTTP(reg)
 		// Registration is validated once, below; nothing registered later
 		// would be, so later registration is refused outright.
 		reg.Freeze()
-		directRoutes[m.Name()] = reg.DirectRoutes()
+		// A claim records the method as the module spelled it; chi routes
+		// and walks it upper-cased, so every check below uses that spelling.
+		claims := reg.DirectRoutes()
+		for i := range claims {
+			claims[i].Method = canonicalRouteMethod(claims[i].Method)
+		}
+		directRoutes[m.Name()] = claims
+		for _, claim := range claims {
+			own.add(claim.Method, claim.Pattern)
+			if s.directRouteKeys == nil {
+				s.directRouteKeys = make(map[string]struct{})
+			}
+			s.directRouteKeys[authmw.RESTRouteKey(claim.Method, claim.Pattern)] = struct{}{}
+			s.directRouteClaims = append(s.directRouteClaims, claim)
+		}
+		s.registerModuleRPCRoutes(m, routeFn, own)
 	}
 	s.registeringModule = ""
 	s.registerRoutes()
+	s.registerWebUIBootstrap()
 	s.registerWebTransport()
 	s.assertNoDirectRouteCollisions(directRoutes)
+	s.assertNoDerivedRouteOverlaps()
 
 	// Requests matching no route fall through to the embedded web UI when
 	// configured (SPA fallback), otherwise 404.
@@ -1280,6 +1430,10 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	if s.authMW != nil {
 		handler = s.authMW.RESTMiddleware(s.routePerms, handler)
 	}
+	// A forward from a node outside the supported release or wire-version
+	// set is refused before authentication, so the check holds with
+	// authentication disabled (rolling-upgrades clauses (2) and (3)).
+	handler = forwardVersionGate(handler)
 	if s.sealedWindowProbe != nil {
 		handler = sealedWindowGate(s.sealedWindowProbe, nil, s.sealedWindowListener)(handler)
 	}
@@ -1358,6 +1512,12 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 		WriteTimeout: serverWriteTimeout,
 		IdleTimeout:  serverIdleTimeout,
 	}
+	if protos := s.clusterProtocols(); len(protos) > 0 {
+		// The listener offers the key-delivery and enrolment protocols
+		// (clusterProtocolsTLS); serve a connection that negotiated one as
+		// HTTP/1.1.
+		keydelivery.ServeHTTP1Protocols(s.server, protos...)
+	}
 
 	return s
 }
@@ -1398,6 +1558,14 @@ func (s *Server) Start() error {
 		s.closePrebound()
 		return s.webTransportErr
 	}
+	if s.http3Disabled && s.webTransportFunc != nil {
+		s.closePrebound()
+		return &HTTP3DisabledError{WebTransportPath: s.webTransportPath}
+	}
+	if s.http3Disabled && s.preboundPacketConn != nil {
+		s.closePrebound()
+		return &HTTP3DisabledError{PacketConn: true}
+	}
 	if s.caBootstrapSources > 1 {
 		s.closePrebound()
 		return &CABootstrapConflictError{}
@@ -1429,14 +1597,17 @@ func (s *Server) Start() error {
 	// accepted, which is exactly the #165 exposure and is invisible from
 	// configuration. Refuse to serve it. A pre-bound socket is held to the
 	// same rule, and to the same port, which is the one Alt-Svc advertises.
-	mismatch := sameBindHost(ln.Addr(), h3Conn.LocalAddr())
-	if mismatch == nil && portOfAddr(h3Conn.LocalAddr()) != portOfAddr(ln.Addr()) {
-		mismatch = &ListenerPortMismatchError{TCPPort: portOfAddr(ln.Addr()), UDPPort: portOfAddr(h3Conn.LocalAddr())}
-	}
-	if mismatch != nil {
-		_ = h3Conn.Close()
-		_ = ln.Close()
-		return mismatch
+	// With HTTP/3 off there is no UDP socket to hold to the rule.
+	if h3Conn != nil {
+		mismatch := sameBindHost(ln.Addr(), h3Conn.LocalAddr())
+		if mismatch == nil && portOfAddr(h3Conn.LocalAddr()) != portOfAddr(ln.Addr()) {
+			mismatch = &ListenerPortMismatchError{TCPPort: portOfAddr(ln.Addr()), UDPPort: portOfAddr(h3Conn.LocalAddr())}
+		}
+		if mismatch != nil {
+			_ = h3Conn.Close()
+			_ = ln.Close()
+			return mismatch
+		}
 	}
 
 	// Per-peer connection cap: without it, a single remote IP can open
@@ -1453,18 +1624,28 @@ func (s *Server) Start() error {
 	observers := apimodule.ConnObserversOf(s.modules)
 	ln = observers.Listener(ln, apimodule.TransportREST)
 
-	// Wrap listener with TLS (always configured; guarded above).
-	ln = tls.NewListener(ln, s.tlsConfig)
+	// Wrap listener with TLS (always configured; guarded above). A node
+	// that receives cluster keys also offers the key-delivery ALPN
+	// protocols, and one that signs joiners' CSRs the enrolment ones: their
+	// wire-version negotiation.
+	listenerTLS := s.tlsConfig
+	if protos := s.clusterProtocols(); len(protos) > 0 {
+		listenerTLS = clusterProtocolsTLS(listenerTLS, protos)
+	}
+	ln = tls.NewListener(ln, listenerTLS)
 	s.listener = ln
 
-	// Add Alt-Svc header middleware to advertise HTTP/3 availability.
-	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	altSvc := fmt.Sprintf(`h3=":%s"; ma=86400`, port)
-	origHandler := s.server.Handler
-	s.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Alt-Svc", altSvc)
-		origHandler.ServeHTTP(w, r)
-	})
+	// Add Alt-Svc header middleware to advertise HTTP/3 availability, only
+	// when an HTTP/3 listener will serve what it advertises.
+	if h3Conn != nil {
+		_, port, _ := net.SplitHostPort(ln.Addr().String())
+		altSvc := fmt.Sprintf(`h3=":%s"; ma=86400`, port)
+		origHandler := s.server.Handler
+		s.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Alt-Svc", altSvc)
+			origHandler.ServeHTTP(w, r)
+		})
+	}
 
 	proto := "HTTP"
 	if s.tlsConfig != nil {
@@ -1472,7 +1653,10 @@ func (s *Server) Start() error {
 	}
 	slog.Info("REST server started", "addr", ln.Addr().String(), "proto", proto)
 
+	served := make(chan struct{})
+	s.served = served
 	go func() {
+		defer close(served)
 		if serveErr := s.server.Serve(ln); serveErr != nil && serveErr != http.ErrServerClosed {
 			slog.Error("REST server error", "error", serveErr)
 		}
@@ -1592,6 +1776,17 @@ func http3QUICConfig(webTransport bool) *quicgo.Config {
 // ListenPair then redraws the pair rather than failing Start (go-qrdb#824).
 // On failure every socket this server was given or bound is closed.
 func (s *Server) bindSockets() (net.Listener, net.PacketConn, error) {
+	if s.http3Disabled {
+		// TCP only. Start has already refused a pre-bound packet conn.
+		if ln := s.preboundListener; ln != nil {
+			return ln, nil, nil
+		}
+		ln, err := net.Listen("tcp", s.addr)
+		if err != nil {
+			return nil, nil, &StartError{Addr: s.addr, Err: err}
+		}
+		return ln, nil, nil
+	}
 	if ln := s.preboundListener; ln != nil {
 		if s.preboundPacketConn != nil {
 			return ln, s.preboundPacketConn, nil
@@ -1735,6 +1930,20 @@ func (s *Server) Stop() {
 	if err := s.server.Shutdown(ctx); err != nil {
 		slog.Error("REST server shutdown error", "error", err)
 	}
+	// Start serves the listener on a goroutine, so a Stop that runs before
+	// that goroutine has registered it finds no listener for Shutdown
+	// to close, and the port would still accept after Stop (#2830). Closing it
+	// here covers that; a listener already closed reports net.ErrClosed. That
+	// report can come while the Serve goroutine is still closing the socket,
+	// so Stop also waits for Serve to return.
+	if s.listener != nil {
+		if err := s.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			slog.Warn("REST listener close", "error", err)
+		}
+	}
+	if s.served != nil {
+		<-s.served
+	}
 	slog.Info("REST server stopped")
 }
 
@@ -1770,6 +1979,57 @@ func (s *Server) routeIf(enabled bool, method, pattern string, perm permission.P
 	}
 	s.router.Method(method, pattern, h)
 	s.recordStaticRoute(method, pattern, h)
+}
+
+// registerWebUIBootstrap registers the GET and HEAD routes that load the
+// embedded web UI -- its page and the bundle's hashed assets -- as public
+// routes, when a web UI is configured with WithPublicWebUIBootstrap (the
+// bundled UI). They are public so a browser without a client certificate or
+// session can load the app and reach invitation redemption (the no-login
+// verb) from it; every API route still authenticates. A public route skips
+// authentication entirely, so a request that does present a credential is
+// served anonymous here: the files are static and identical for every
+// caller, and the app's API calls authenticate on their own routes. Each
+// path is spelled as a literal so test/buildgates' public-surface gate sees
+// and reviews it. Without the opt-in none of them is registered: a custom
+// WithWebUI handler is reached only through the authenticated not-found
+// fallback, and without a web UI "/" stays an authenticated 404. A route a
+// capability module already registered stays the module's.
+func (s *Server) registerWebUIBootstrap() {
+	if s.webUI == nil || !s.webUIPublic {
+		return
+	}
+	if s.webUIRouteFree(http.MethodGet, "/") {
+		s.public(http.MethodGet, "/", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodHead, "/") {
+		s.public(http.MethodHead, "/", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodGet, "/index.html") {
+		s.public(http.MethodGet, "/index.html", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodHead, "/index.html") {
+		s.public(http.MethodHead, "/index.html", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodGet, "/favicon.ico") {
+		s.public(http.MethodGet, "/favicon.ico", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodHead, "/favicon.ico") {
+		s.public(http.MethodHead, "/favicon.ico", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodGet, "/assets/*") {
+		s.public(http.MethodGet, "/assets/*", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodHead, "/assets/*") {
+		s.public(http.MethodHead, "/assets/*", s.webUI.ServeHTTP)
+	}
+}
+
+// webUIRouteFree reports whether no route is registered yet for method and
+// pattern.
+func (s *Server) webUIRouteFree(method, pattern string) bool {
+	_, taken := s.routeOwners[authmw.RESTRouteKey(method, pattern)]
+	return !taken
 }
 
 // public registers a route that is reachable WITHOUT authentication. The
@@ -1868,12 +2128,42 @@ func (s *Server) claimRoute(method, pattern string) {
 	key := authmw.RESTRouteKey(method, pattern)
 	claimant := s.routeClaimant()
 	if holder, taken := s.routeOwners[key]; taken {
-		panic(&RouteCollisionError{Method: method, Pattern: pattern, Claimant: claimant, Holder: holder})
+		collision := &RouteCollisionError{Method: method, Pattern: pattern, Claimant: claimant, Holder: holder}
+		if d, derived := s.derivedRouteAt(key); derived {
+			// A derived route answers for its method and template, as the
+			// overlap check does: the construction error names both.
+			panic(&ModuleHTTPRuleError{FullMethod: d.binding.FullMethod, Template: d.binding.Template,
+				Reason: fmt.Sprintf("module %s's route %s %s is exactly a route of %s: %v",
+					d.module, d.binding.HTTPMethod, d.binding.Pattern, otherRouteParty(d.module, claimant, holder), collision)})
+		}
+		panic(collision)
 	}
 	s.routeOwners[key] = claimant
 	if s.registeringModule != "" {
 		s.routePerms.RegisterModulePrefix(moduleRoutePrefix(pattern))
 	}
+}
+
+// derivedRouteAt reports the most recently derived module route whose route
+// key is key: the claimant, when a derived route is being claimed, else the
+// derived route that holds it.
+func (s *Server) derivedRouteAt(key string) (derivedModuleRoute, bool) {
+	for i := len(s.derivedRoutes) - 1; i >= 0; i-- {
+		d := s.derivedRoutes[i]
+		if authmw.RESTRouteKey(d.binding.HTTPMethod, d.binding.Pattern) == key {
+			return d, true
+		}
+	}
+	return derivedModuleRoute{}, false
+}
+
+// otherRouteParty names the side of a route collision that is not the
+// derived route's module: the built-in surface or another module.
+func otherRouteParty(module, claimant, holder string) string {
+	if claimant == "module "+module {
+		return holder
+	}
+	return claimant
 }
 
 // moduleRoutePrefix is the subtree a module route claims: the static segments
@@ -1997,7 +2287,31 @@ func (s *Server) allowedMethods(path string) string {
 // invariant enforced at construction time.
 func (s *Server) assertRoutesAuthorized() {
 	var missing []string
+	seen := make(map[string]struct{})
+	miss := func(route string) {
+		if _, dup := seen[route]; !dup {
+			seen[route] = struct{}{}
+			missing = append(missing, route)
+		}
+	}
+	// A module's direct claims are held to exact coverage as claimed, so a
+	// claim the walk below would not match to its key still has to be
+	// covered. A claim on every method is checked per method by the walk.
+	for _, claim := range s.directRouteClaims {
+		if claim.Method != apimodule.AnyMethod && !s.routePerms.Covered(claim.Method, claim.Pattern) {
+			miss(claim.Method + " " + claim.Pattern)
+		}
+	}
 	_ = chi.Walk(s.router, func(method, routePattern string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		// A route a module registered straight on the router is a pattern
+		// as registered, never a mount, so only its exact pattern's
+		// coverage counts: "/a/" and "/a" are different routes to chi.
+		if s.isDirectRoute(method, routePattern) {
+			if !s.routePerms.Covered(method, routePattern) {
+				miss(method + " " + routePattern)
+			}
+			return nil
+		}
 		// chi.Walk emits mounted patterns with a trailing slash; a route may
 		// be registered either with or without one, so accept both forms.
 		trimmed := routePattern
@@ -2005,7 +2319,7 @@ func (s *Server) assertRoutesAuthorized() {
 			trimmed = strings.TrimSuffix(trimmed, "/")
 		}
 		if !s.routePerms.Covered(method, routePattern) && !s.routePerms.Covered(method, trimmed) {
-			missing = append(missing, method+" "+trimmed)
+			miss(method + " " + trimmed)
 		}
 		return nil
 	})
@@ -2015,6 +2329,16 @@ func (s *Server) assertRoutesAuthorized() {
 			"rest: DEFAULT-DENY startup assertion failed: %d route(s) registered without a permission or explicit public/authenticated marker: %s",
 			len(missing), strings.Join(missing, ", ")))
 	}
+}
+
+// isDirectRoute reports whether a module registered method and pattern
+// straight on the router, on that method or on every method.
+func (s *Server) isDirectRoute(method, pattern string) bool {
+	if _, ok := s.directRouteKeys[authmw.RESTRouteKey(method, pattern)]; ok {
+		return true
+	}
+	_, ok := s.directRouteKeys[authmw.RESTRouteKey(apimodule.AnyMethod, pattern)]
+	return ok
 }
 
 // registerRoutes registers every built-in route natively on the chi router,
@@ -2048,6 +2372,7 @@ func (s *Server) registerRoutes() {
 	s.routeIf(adminOn, http.MethodGet, "/admin/node-compaction", permission.AdminNodeCompaction, s.handleGetNodeCompaction)
 	s.routeIf(adminOn, http.MethodPut, "/admin/node-compaction", permission.AdminNodeCompaction, s.handleSetNodeCompaction)
 	s.routeIf(adminOn, http.MethodGet, "/admin/state-hashes", permission.AdminStateHash, s.handleGetStateHashes)
+	s.routeIf(adminOn, http.MethodPost, "/admin/features/withdraw", permission.AdminFeatureWithdraw, s.handleWithdrawFeature)
 
 	// Admin per-shard path-param routes (always attached; the handler
 	// nil-checks the admin service).
@@ -2404,20 +2729,21 @@ func (s *Server) registerRoutes() {
 	// Volume pool management routes (docs/volume-pools/api.md). Tier 1:
 	// every capability here is also served on gRPC, Unix, QUIC, MCP and the
 	// embedded transport. Every permission is ScopeCross (system tenant
-	// only). Attached unconditionally so the router always returns a
-	// meaningful status (200/501) rather than 404; handlers return 501 when
-	// volumeSvc is nil.
-	s.route(http.MethodGet, "/v1/volume-pools/list", permission.VolumePoolList, s.handleListVolumePools)
-	s.route(http.MethodPost, "/v1/volume-pools", permission.VolumePoolCreate, s.handleCreateVolumePool)
-	s.route(http.MethodGet, "/v1/volume-pools/{pool}", permission.VolumePoolRead, s.handleVolumePoolByName)
-	s.route(http.MethodPut, "/v1/volume-pools/{pool}", permission.VolumePoolUpdate, s.handleVolumePoolByName)
-	s.route(http.MethodDelete, "/v1/volume-pools/{pool}", permission.VolumePoolDelete, s.handleVolumePoolByName)
-	s.route(http.MethodGet, "/v1/volume-pools/{pool}/tenants", permission.VolumePoolRead, s.handleVolumePoolByName)
+	// only). Registered only when a volume service is wired (a node
+	// without a volume-pool allocator has none), so an unconfigured volume
+	// service answers 404 like every other absent service.
+	volOn := s.volumeSvc != nil
+	s.routeIf(volOn, http.MethodGet, "/v1/volume-pools/list", permission.VolumePoolList, s.handleListVolumePools)
+	s.routeIf(volOn, http.MethodPost, "/v1/volume-pools", permission.VolumePoolCreate, s.handleCreateVolumePool)
+	s.routeIf(volOn, http.MethodGet, "/v1/volume-pools/{pool}", permission.VolumePoolRead, s.handleVolumePoolByName)
+	s.routeIf(volOn, http.MethodPut, "/v1/volume-pools/{pool}", permission.VolumePoolUpdate, s.handleVolumePoolByName)
+	s.routeIf(volOn, http.MethodDelete, "/v1/volume-pools/{pool}", permission.VolumePoolDelete, s.handleVolumePoolByName)
+	s.routeIf(volOn, http.MethodGet, "/v1/volume-pools/{pool}/tenants", permission.VolumePoolRead, s.handleVolumePoolByName)
 	// Tenant moves between pools (docs/decisions/volume-pool-tenant-moves.md):
 	// {pool} is the destination pool.
-	s.route(http.MethodPost, "/v1/volume-pools/{pool}/tenants/{tenant}/move", permission.VolumePoolMove, s.handleVolumePoolMoveTenant)
-	s.route(http.MethodGet, "/v1/tenants/{tenant}/volume-move", permission.VolumePoolRead, s.handleVolumeMove)
-	s.route(http.MethodDelete, "/v1/tenants/{tenant}/volume-move", permission.VolumePoolMove, s.handleVolumeMove)
+	s.routeIf(volOn, http.MethodPost, "/v1/volume-pools/{pool}/tenants/{tenant}/move", permission.VolumePoolMove, s.handleVolumePoolMoveTenant)
+	s.routeIf(volOn, http.MethodGet, "/v1/tenants/{tenant}/volume-move", permission.VolumePoolRead, s.handleVolumeMove)
+	s.routeIf(volOn, http.MethodDelete, "/v1/tenants/{tenant}/volume-move", permission.VolumePoolMove, s.handleVolumeMove)
 
 	// Tenant path-param routes, including the per-tenant barrier plane. The
 	// barrier sub-routes carry tenant-scoped (ScopeTenantOnly) permissions;
@@ -2439,6 +2765,14 @@ func (s *Server) registerRoutes() {
 	// permissions (ScopeCross), so a tenant Admin cannot raise its own limits.
 	s.route(http.MethodPost, "/v1/tenants/{id}/quotas", permission.TenantsSetQuotas, s.handleTenantByID)
 	s.route(http.MethodPatch, "/v1/tenants/{id}/entitlements", permission.TenantsSetEntitlements, s.handleTenantByID)
+	// A tenant's registration mode: a tenant Admin sets its own
+	// (tenants:set_registration is self-scoped); reads need tenants:read.
+	s.route(http.MethodGet, "/v1/tenants/{id}/registration", permission.TenantsRead, s.handleTenantByID)
+	s.route(http.MethodPut, "/v1/tenants/{id}/registration", permission.TenantsSetRegistration, s.handleTenantByID)
+	// A tenant's signed placement policy: setting it needs tenants:update and
+	// the signature of the tenant's own signer; reads need tenants:read.
+	s.route(http.MethodGet, "/v1/tenants/{id}/placement-policy", permission.TenantsRead, s.handleTenantByID)
+	s.route(http.MethodPut, "/v1/tenants/{id}/placement-policy", permission.TenantsUpdate, s.handleTenantByID)
 	// barrier/status, like barrier/init/{begin,complete} and barrier/unseal below, is
 	// IdentityGated at the ROUTE level: a self-managed dedicated-isolation
 	// tenant's IAM is encrypted behind its own barrier, so on a node where
@@ -2539,6 +2873,9 @@ func (s *Server) registerRoutes() {
 	invitationsOn := s.invitations != nil
 	s.routeIf(invitationsOn, http.MethodPost, "/users/invite", permission.UsersInvite, s.handleInviteUser)
 	s.publicVerb(invitationsOn, publicverbs.VerbInvitationRedeem, s.handleRedeemInvitation)
+	// Register is served on every node: one without a registration
+	// service is invite_only and refuses it like an invite_only tenant.
+	s.publicVerb(true, publicverbs.VerbRegister, s.handleRegister)
 
 	// CA bootstrap endpoint (public, no auth required: joining nodes fetch
 	// the trust anchor before they hold credentials).
@@ -2557,6 +2894,7 @@ func (s *Server) registerRoutes() {
 	// see WithClusterJoin.
 	if s.clusterJoinProvider != nil {
 		s.public(http.MethodPost, clusterenroll.JoinHTTPPath, s.handleClusterJoin)
+		s.public(http.MethodGet, clusterenroll.JoinReleaseHTTPPath, s.handleClusterJoinRelease)
 	}
 
 	// Cluster peer key-transport endpoints. Both routes are pre-exempt from
@@ -2652,6 +2990,11 @@ func (s *Server) registerRoutes() {
 	s.route(http.MethodGet, "/v1/credentials/{name}/versions", permission.CredentialsListVersions, s.handleCredentialByPath)
 	s.route(http.MethodGet, "/v1/credentials/{name}/versions/{version}", permission.CredentialsRetrieveVersion, s.handleCredentialByPath)
 	s.route(http.MethodGet, "/v1/credentials/{name}/value", permission.CredentialsRetrieve, s.handleCredentialByPath)
+	s.route(http.MethodPost, "/v1/credentials/{name}/soft-delete", permission.CredentialsDelete, s.handleCredentialByPath)
+	s.route(http.MethodPost, "/v1/credentials/{name}/undelete", permission.CredentialsDelete, s.handleCredentialByPath)
+	s.route(http.MethodPost, "/v1/credentials/{name}/destroy", permission.CredentialsDelete, s.handleCredentialByPath)
+	s.route(http.MethodPut, "/v1/credentials/{name}/metadata", permission.CredentialsStore, s.handleCredentialByPath)
+	s.route(http.MethodGet, "/v1/credentials/{name}/describe", permission.CredentialsListVersions, s.handleCredentialByPath)
 
 	// Tenant DEK keyring routes. Every route acts on the caller's own tenant.
 	dekOn := s.dekSvc != nil
@@ -2661,6 +3004,10 @@ func (s *Server) registerRoutes() {
 	s.routeIf(dekOn, http.MethodPost, "/v1/dek/encrypt", permission.DEKEncrypt, s.handleDEKEncrypt)
 	s.routeIf(dekOn, http.MethodPost, "/v1/dek/decrypt", permission.DEKDecrypt, s.handleDEKDecrypt)
 	s.routeIf(dekOn, http.MethodPost, "/v1/dek/rewrap", permission.DEKRewrap, s.handleDEKRewrap)
+	s.routeIf(dekOn, http.MethodPost, "/v1/dek/keys/create", permission.DEKCreate, s.handleDEKCreateKey)
+	s.routeIf(dekOn, http.MethodGet, "/v1/dek/keys", permission.DEKList, s.handleDEKListKeys)
+	s.routeIf(dekOn, http.MethodPost, "/v1/dek/keys/disable", permission.DEKDisable, s.handleDEKDisableKey)
+	s.routeIf(dekOn, http.MethodPost, "/v1/dek/keys/destroy", permission.DEKDestroy, s.handleDEKDestroyKey)
 
 	// ABAC policy routes. Every route acts on the caller's own tenant.
 	policyOn := s.policySvc != nil
@@ -2707,6 +3054,54 @@ func (s *Server) handleCABootstrap(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(bundle)
 }
 
+// refuseNoEnrolmentProtocol answers a connection that negotiated no
+// enrolment wire version with 426, naming this member's protocols and
+// release, and reports whether it did.
+func refuseNoEnrolmentProtocol(w http.ResponseWriter, r *http.Request) bool {
+	if r.TLS != nil && clusterenroll.Negotiated(r.TLS.NegotiatedProtocol) {
+		return false
+	}
+	negotiated := ""
+	if r.TLS != nil {
+		negotiated = r.TLS.NegotiatedProtocol
+	}
+	werr := &clusterkeys.WireVersionError{
+		Channel: clusterenroll.ProtocolChannel,
+		Local:   release.Version(),
+		Offered: slices.Clone(clusterenroll.Protocols),
+	}
+	slog.Warn("rest: cluster join refused: no enrolment wire version negotiated",
+		slog.String("negotiated", negotiated), slog.Any("error", werr))
+	w.Header().Set("Upgrade", strings.Join(clusterenroll.Protocols, ", "))
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUpgradeRequired)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error":           werr.Error(),
+		"protocols":       werr.Offered,
+		"release_version": werr.Local,
+	})
+	return true
+}
+
+// handleClusterJoinRelease answers the joiner's first request on the
+// SPKI/Direct enrolment transport with this member's release
+// (clusterenroll.JoinHello), so the joiner refuses a member outside its set
+// before it posts its token. The read is unauthenticated, so it is held to
+// the join route's per-source rate and lockout: past them it is refused 429
+// like a join attempt.
+func (s *Server) handleClusterJoinRelease(w http.ResponseWriter, r *http.Request) {
+	if refuseNoEnrolmentProtocol(w, r) {
+		return
+	}
+	if !clusterenroll.AllowJoinReleaseRead(clusterJoinSourceAddr(r)) {
+		http.Error(w, "too many join attempts", http.StatusTooManyRequests)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(clusterenroll.MemberHello())
+}
+
 // handleClusterJoin is the SPKI/Direct transport binding of member-side
 // CSR-sign join: it decodes the SAME clusterenroll.JoinRequest the Noise_NK
 // transport carries encrypted, and calls the SAME transport-agnostic core
@@ -2724,6 +3119,14 @@ func (s *Server) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 		// Unreachable through the router (the route is registered only
 		// when configured), but a direct call must not dereference nil.
 		http.Error(w, "cluster join not configured", http.StatusServiceUnavailable)
+		return
+	}
+
+	// A connection that negotiated no enrolment wire version (no TLS, no
+	// ALPN, or h2/http/1.1) speaks none this member knows: refuse it
+	// before reading the CSR. There is no fallback for a joiner without
+	// ALPN (ruling 1354).
+	if refuseNoEnrolmentProtocol(w, r) {
 		return
 	}
 
@@ -2759,9 +3162,14 @@ func (s *Server) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	if resp.Error != "" {
+	switch {
+	case resp.ReleaseVersion != "":
+		// A release gap (release.GapError): the joiner's binary, not its
+		// credentials, is refused.
+		w.WriteHeader(http.StatusConflict)
+	case resp.Error != "":
 		w.WriteHeader(http.StatusForbidden)
-	} else {
+	default:
 		w.WriteHeader(http.StatusOK)
 	}
 	_, _ = w.Write(respBody)

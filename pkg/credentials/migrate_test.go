@@ -533,11 +533,24 @@ func TestMigrateLegacy_CrashThenPeerDeletesAndRestores(t *testing.T) {
 	rerun := newMigratingService(t, legacy)
 	require.NoError(t, rerun.BindStore(ctx, shared))
 	assert.Equal(t, "again", retrieveString(t, rerun, "db"), "the credential stored after the delete is kept")
-	for _, key := range []string{metaKey("db"), versionKey("db", 1)} {
-		_, err := mem.Get(ctx, key)
-		assert.ErrorIs(t, err, seal.ErrSecretNotFound, "no legacy record is added at %s", key)
-	}
+	_, err := mem.Get(ctx, versionKey("db", 1))
+	assert.ErrorIs(t, err, seal.ErrSecretNotFound, "no legacy record is added at %s", versionKey("db", 1))
+	requireStoreOwnMeta(t, mem, "db")
 	assert.Empty(t, legacyKeys(t, legacy))
+}
+
+// requireStoreOwnMeta fails unless name's metadata record in store is the
+// one a single store writes (version 1, no history, no policy): nothing of a
+// legacy record is mixed into it.
+func requireStoreOwnMeta(t *testing.T, store Store, name string) {
+	t.Helper()
+	raw, err := store.Get(context.Background(), metaKey(name))
+	require.NoError(t, err, "the store writes its own metadata record")
+	var meta credentialMeta
+	require.NoError(t, json.Unmarshal(raw, &meta))
+	assert.Equal(t, uint64(1), meta.CurrentVersion, "the stored value is version 1")
+	assert.Empty(t, meta.History, "no legacy history is added")
+	assert.Nil(t, meta.Policy, "no legacy rotation policy is added")
 }
 
 // TestMigrateLegacy_CrashDeletingLegacy verifies a run interrupted while it
@@ -768,9 +781,9 @@ func TestResolveMigrationConflict_ImportRacingAcrossDerivedServices(t *testing.T
 	writeLegacy(t, legacyB, "db", "kept", "kept-old", nil)
 	require.NoError(t, newMigratingService(t, legacyA).BindStore(ctx, home))
 	parent := newUnboundServiceWith(t, WithAuditLogger(al))
-	first, err := parent.ForTenant(ctx, home, legacyB)
+	first, err := parent.ForTenant(ctx, "tenant-a", home, legacyB)
 	require.NoError(t, err)
-	second, err := parent.ForTenant(ctx, home, legacyB)
+	second, err := parent.ForTenant(ctx, "tenant-a", home, legacyB)
 	require.NoError(t, err)
 	for _, svc := range []*CredentialService{first, second} {
 		conflicts, err := svc.ListMigrationConflicts(ctx)
@@ -839,9 +852,9 @@ func TestResolveMigrationConflict_ImportRecordReadFailsAfterRefusedBatch(t *test
 	writeLegacy(t, legacyB, "db", "kept", "kept-old", nil)
 	require.NoError(t, newMigratingService(t, legacyA).BindStore(ctx, home))
 	parent := newUnboundServiceWith(t, WithAuditLogger(al))
-	first, err := parent.ForTenant(ctx, home, legacyB)
+	first, err := parent.ForTenant(ctx, "tenant-a", home, legacyB)
 	require.NoError(t, err)
-	second, err := parent.ForTenant(ctx, home, legacyB)
+	second, err := parent.ForTenant(ctx, "tenant-a", home, legacyB)
 	require.NoError(t, err)
 	imported := importKey("db", keptCopyDigest(t, second, "db"))
 
@@ -910,7 +923,7 @@ func TestMigrateLegacy_DeleteAfterCompletedMigrationSettlesALaterDifferingCopy(t
 			require.NoError(t, nodeA.DeleteCredential(ctx, "db"))
 
 			parent := newUnboundServiceWith(t)
-			nodeB, err := parent.ForTenant(ctx, home, legacyB)
+			nodeB, err := parent.ForTenant(ctx, "tenant-a", home, legacyB)
 			require.NoError(t, err)
 			conflicts, err := nodeB.ListMigrationConflicts(ctx)
 			require.NoError(t, err)
@@ -1180,8 +1193,7 @@ func TestMigrateLegacy_LiveWriteBetweenClaimAndInstall(t *testing.T) {
 	assert.Equal(t, "db", conflicts[0].Name)
 	assert.True(t, conflicts[0].Value)
 	assert.Equal(t, "fresh", retrieveString(t, svc, "db"), "the value stored meanwhile is kept")
-	_, err = mem.Get(ctx, metaKey("db"))
-	assert.ErrorIs(t, err, seal.ErrSecretNotFound, "no legacy metadata is added to the live credential")
+	requireStoreOwnMeta(t, mem, "db")
 	_, err = mem.Get(ctx, versionKey("db", 1))
 	assert.ErrorIs(t, err, seal.ErrSecretNotFound, "no legacy version is added to the live credential")
 	assert.Len(t, legacyKeys(t, legacy), 3, "the legacy copy is kept")

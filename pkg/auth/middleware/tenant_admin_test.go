@@ -25,6 +25,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
@@ -101,6 +102,26 @@ func TestAuthorizeTenantUpdate_DescriptiveFieldsNeedTenantsUpdateOnTheTarget(t *
 	}
 }
 
+func TestAuthorizeTenantUpdate_RegistrationModeNeedsTenantsSetRegistration(t *testing.T) {
+	m := builtInMiddleware(t)
+	patch := tenant.TenantPatch{RegistrationMode: tenant.RegistrationModeOpen}
+	admin := as(authtest.AdminIdentity("acme", "acme-admin"))
+	// Self-scoped: the tenant admin sets its own tenant's mode...
+	if err := m.AuthorizeTenantUpdate(admin, "acme", patch); err != nil {
+		t.Fatalf("acme admin setting acme's registration mode = %v, want nil", err)
+	}
+	// ...and no other tenant's.
+	err := m.AuthorizeTenantUpdate(admin, "globex", patch)
+	var denied *rbac.PermissionDeniedError
+	if !errors.As(err, &denied) || denied.Resource+":"+denied.Action != permission.TenantsSetRegistration.String() {
+		t.Fatalf("acme admin setting globex's registration mode = %v, want a tenants:set_registration denial", err)
+	}
+	// The system admin holds the :cross form.
+	if err := m.AuthorizeTenantUpdate(as(authtest.AdminIdentity(tenantid.System, "root")), "acme", patch); err != nil {
+		t.Fatalf("system admin setting acme's registration mode = %v, want nil", err)
+	}
+}
+
 func TestAuthorizeTenantUpdate_SystemAdminMayChangeIsolation(t *testing.T) {
 	m := builtInMiddleware(t)
 	ctx := as(authtest.AdminIdentity(tenantid.System, "root"))
@@ -152,6 +173,55 @@ func TestAuthorizeTenantTarget_TenantAdminRefusedOnAnotherTenant(t *testing.T) {
 		if err := m.AuthorizeTenantTarget(ctx, "acme", perm); err != nil {
 			t.Errorf("acme admin %s on acme = %v, want nil", perm, err)
 		}
+	}
+}
+
+// The enrollment setting is a tenant IAM record, not a registry entry: the
+// platform operator reaches another tenant's only under an effective
+// operator-access policy, and the refusal is audited.
+func TestAuthorizeTenantTarget_EnrollmentFollowsIsolationPolicy(t *testing.T) {
+	strict := operatorAccess()
+	strict.tenants["acme"] = tenant.TenantIsolationPolicyStrict
+	strictFloor := operatorAccess()
+	strictFloor.floor = tenant.ClusterIsolationPolicyStrict
+	unreadable := operatorAccess()
+	unreadable.getErr = errors.New("tenant read failed")
+	for name, tc := range map[string]struct {
+		opts   []Option
+		policy tenant.ClusterIsolationPolicy
+		cause  bool
+	}{
+		"tenant strict":     {[]Option{WithIsolationPolicyReader(strict)}, tenant.ClusterIsolationPolicyStrict, false},
+		"floor strict":      {[]Option{WithIsolationPolicyReader(strictFloor)}, tenant.ClusterIsolationPolicyStrict, false},
+		"tenant unreadable": {[]Option{WithIsolationPolicyReader(unreadable)}, "", true},
+		"no reader wired":   {nil, "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sink := &mockAuditLogger{}
+			m := builtInMiddleware(t, append(tc.opts, WithAuditLogger(sink))...)
+			err := m.AuthorizeTenantTarget(rootCtx(), "acme", permission.TenantsSetEnrollment)
+			wantIsolationRefusal(t, err, tc.policy, tc.cause)
+			if len(sink.entries) != 1 || sink.entries[0].Result != audit.ResultDenied {
+				t.Fatalf("audit entries = %+v, want one denial", sink.entries)
+			}
+			// The tenant's own Admin is not a cross-tenant caller, and the
+			// registry entry stays the operator's to administer.
+			if err := m.AuthorizeTenantTarget(as(authtest.AdminIdentity("acme", "acme-admin")), "acme", permission.TenantsSetEnrollment); err != nil {
+				t.Fatalf("acme admin on acme = %v, want nil", err)
+			}
+			if err := m.AuthorizeTenantTarget(rootCtx(), "acme", permission.TenantsSetRegistration); err != nil {
+				t.Fatalf("system admin tenants:set_registration on acme = %v, want nil", err)
+			}
+		})
+	}
+	m := builtInMiddleware(t, WithIsolationPolicyReader(strict))
+	if err := m.AuthorizeTenantTarget(rootCtx(), "globex", permission.TenantsSetEnrollment); err != nil {
+		t.Fatalf("system admin on operator-access globex = %v, want nil", err)
+	}
+	var iso *CrossTenantIsolationError
+	err := m.AuthorizeTenantTarget(as(authtest.AdminIdentity("globex", "globex-admin")), "acme", permission.TenantsSetEnrollment)
+	if err == nil || errors.As(err, &iso) {
+		t.Fatalf("globex admin on strict acme = %v, want a plain denial that says nothing of the policy", err)
 	}
 }
 

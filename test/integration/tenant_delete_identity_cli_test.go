@@ -11,6 +11,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -66,20 +68,16 @@ func TestTenantDelete_CLI_RemovesUsersAndRoles_PerProtocol(t *testing.T) {
 	}
 }
 
-func testTenantDeleteRemovesIdentities(t *testing.T, n *multiProtoNode, proto multiProtocol) {
+// seedTenantIdentities creates count roles and count users in tenantID as
+// its own admin (conn), named after tenantID.
+func seedTenantIdentities(t *testing.T, n *multiProtoNode, proto multiProtocol, conn []string, tenantID string, count int) seededTenantIdentities {
 	t.Helper()
-	base := fmt.Sprintf("tdi-%s-%d", proto.name, time.Now().UnixNano())
-	name := "Identity Teardown " + base
-	certPath, keyPath := createTenantWithAdminCert(t, n, proto, base, name, "prefix", false, base+"-admin")
-	own := tenantCLIArgsForProto(n, proto, certPath, keyPath)
-
-	// The tenant's own admin creates its roles and users.
 	seeded := seededTenantIdentities{}
-	for i := 1; i <= 2; i++ {
-		out, err := runQRDB(t, n.cli, own, "--output", "json", "roles", "create",
-			"--name", fmt.Sprintf("%s-role-%d", base, i), "--permissions", "users:read")
+	for i := 1; i <= count; i++ {
+		out, err := runQRDB(t, n.cli, conn, "--output", "json", "roles", "create",
+			"--name", fmt.Sprintf("%s-role-%d", tenantID, i), "--permissions", "users:read")
 		if err != nil {
-			t.Fatalf("[%s] roles create in %s: %v\noutput: %s", proto.name, base, err, out)
+			t.Fatalf("[%s] roles create in %s: %v\noutput: %s", proto.name, tenantID, err, out)
 		}
 		var r roleCLIJSON
 		if jerr := json.Unmarshal([]byte(out), &r); jerr != nil || r.ID == "" {
@@ -87,12 +85,12 @@ func testTenantDeleteRemovesIdentities(t *testing.T, n *multiProtoNode, proto mu
 		}
 		seeded.roles = append(seeded.roles, r)
 	}
-	for i := 1; i <= 2; i++ {
-		username := fmt.Sprintf("%s-user-%d", base, i)
-		out, err := runQRDB(t, n.cli, own, "--output", "json", "users", "create",
+	for i := 1; i <= count; i++ {
+		username := fmt.Sprintf("%s-user-%d", tenantID, i)
+		out, err := runQRDB(t, n.cli, conn, "--output", "json", "users", "create",
 			"--username", username, "--email", username+"@example.com")
 		if err != nil {
-			t.Fatalf("[%s] users create in %s: %v\noutput: %s", proto.name, base, err, out)
+			t.Fatalf("[%s] users create in %s: %v\noutput: %s", proto.name, tenantID, err, out)
 		}
 		var u deletedIdentityUserJSON
 		if jerr := json.Unmarshal([]byte(out), &u); jerr != nil || u.ID == 0 {
@@ -101,13 +99,40 @@ func testTenantDeleteRemovesIdentities(t *testing.T, n *multiProtoNode, proto mu
 		u.Username, u.Email = username, username+"@example.com"
 		seeded.users = append(seeded.users, u)
 	}
+	return seeded
+}
+
+func testTenantDeleteRemovesIdentities(t *testing.T, n *multiProtoNode, proto multiProtocol) {
+	t.Helper()
+	base := fmt.Sprintf("tdi-%s-%d", proto.name, time.Now().UnixNano())
+	name := "Identity Teardown " + base
+	certPath, keyPath := createTenantWithAdminCert(t, n, proto, base, name, "prefix", false, base+"-admin")
+	own := tenantCLIArgsForProto(n, proto, certPath, keyPath)
+
+	// The tenant's own admin creates its roles and users.
+	seeded := seedTenantIdentities(t, n, proto, own, base, 2)
 	assertTenantSees(t, n, proto, own, base, seeded, true)
+
+	// A second tenant with its own user and role, created BEFORE the delete:
+	// the teardown removes the deleted tenant's claims by its per-tenant
+	// entries only, so this tenant's identities still resolve by id after it
+	// (go-qrdb#1787).
+	keep := base + "-keep"
+	keepCert, keepKey := createTenantWithAdminCert(t, n, proto, keep, "Identity Survivor "+base, "prefix", false, keep+"-admin")
+	keepConn := tenantCLIArgsForProto(n, proto, keepCert, keepKey)
+	kept := seedTenantIdentities(t, n, proto, keepConn, keep, 1)
+	assertTenantSees(t, n, proto, keepConn, keep, kept, true)
 
 	// The system admin deletes the tenant; nobody pre-cleans its identities.
 	if out, err := runCLIProto(t, n, proto, "tenant", "delete", base); err != nil {
 		t.Fatalf("[%s] tenant delete %s: %v\noutput: %s", proto.name, base, err, out)
 	}
 	assertTenantIdentitiesGone(t, n, proto, base, seeded)
+	assertTenantSees(t, n, proto, keepConn, keep, kept, true)
+	assertClaimHeldBy(t, n, proto, keep, kept)
+	if out, err := runCLIProto(t, n, proto, "tenant", "delete", keep); err != nil {
+		t.Fatalf("[%s] tenant delete %s: %v\noutput: %s", proto.name, keep, err, out)
+	}
 
 	// A deleted id is never reused; a new tenant of the same name inherits
 	// none of the deleted tenant's users or roles.
@@ -117,6 +142,26 @@ func testTenantDeleteRemovesIdentities(t *testing.T, n *multiProtoNode, proto mu
 	assertTenantIdentitiesGone(t, n, proto, again, seeded)
 	if out, err := runCLIProto(t, n, proto, "tenant", "delete", again); err != nil {
 		t.Fatalf("[%s] tenant delete %s: %v\noutput: %s", proto.name, again, err, out)
+	}
+}
+
+// assertClaimHeldBy proves the survivor's user claim outlived the other
+// tenant's teardown. Its own by-id reads cannot: a by-id read whose claim is
+// missing falls back to the caller's tenant (tenant.OwningTenant), so they
+// pass with the claim gone. Enrolling a factor for a user id is routed by the
+// claim instead and refuses a caller in another tenant only while the claim
+// names the owner; with the claim gone the system admin's enrollment would be
+// routed to its own tenant rather than refused.
+func assertClaimHeldBy(t *testing.T, n *multiProtoNode, proto multiProtocol, owner string, seeded seededTenantIdentities) {
+	t.Helper()
+	for _, u := range seeded.users {
+		out, err := runCLIProto(t, n, proto, "--output", "json", "auth", "factor", "add",
+			"--user", fmt.Sprintf("%d", u.ID), "--type", "fido2", "--label", "claim-probe",
+			"--credential-hex", randomCredentialHex(t))
+		if err == nil || !strings.Contains(out, "in tenant "+owner) {
+			t.Fatalf("[%s] system admin enrolling a factor for %s's user %d: err=%v, want refused as %s's\noutput: %s",
+				proto.name, owner, u.ID, err, owner, out)
+		}
 	}
 }
 
@@ -265,7 +310,7 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 	client := n.Client()
 
 	const tenantID, tenantName = "tdi-embedded", "Identity Teardown Embedded"
-	if _, err := svc.Tenant.CreateTenant(sysCtx, tenantID, tenantName, tenant.IsolationPrefix); err != nil {
+	if _, err := svc.Tenant.CreateTenant(sysCtx, tenantID, tenantName, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	tenantCtx := tenant.WithTenantID(context.Background(), tenantID)
@@ -326,8 +371,58 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 	}
 	ownView(tenantCtx, tenantID, true, true)
 
+	// A second tenant with its own user and role, created BEFORE the delete:
+	// the teardown removes only the deleted tenant's claims, so these still
+	// resolve by id after it (go-qrdb#1787).
+	const keepID = "tdi-embedded-keep"
+	if _, err := svc.Tenant.CreateTenant(sysCtx, keepID, "Identity Survivor Embedded", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant keep: %v", err)
+	}
+	keepCtx := tenant.WithTenantID(context.Background(), keepID)
+	keptRole, err := svc.Role.CreateRole(keepCtx, &role.CreateRoleRequest{
+		Name: "tdi-keep-role", TenantID: keepID,
+		Permissions: []permission.Permission{permission.UsersRead},
+	})
+	if err != nil {
+		t.Fatalf("CreateRole keep: %v", err)
+	}
+	keptUser, err := svc.User.CreateUser(keepCtx, &user.CreateUserRequest{
+		Username: "tdi-keep-user", Email: "tdi-keep-user@example.com", TenantID: keepID,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser keep: %v", err)
+	}
+	keepResolves := func(when string) {
+		t.Helper()
+		if _, err := svc.Role.GetRole(keepCtx, keptRole.ID); err != nil {
+			t.Fatalf("[embedded] kept role %s by id %s: %v", keptRole.ID, when, err)
+		}
+		if _, err := svc.User.GetUser(keepCtx, keptUser.ID); err != nil {
+			t.Fatalf("[embedded] kept user %d by id %s: %v", keptUser.ID, when, err)
+		}
+		// By name in the tenant's own view as well. The system admin is not
+		// asked: it reaches no other tenant's record by id (owner ruling
+		// 2026-10-01), before the delete or after it.
+		if _, err := svc.Role.GetRoleByName(keepCtx, keepID, keptRole.Name); err != nil {
+			t.Fatalf("[embedded] kept role %s by name %s: %v", keptRole.Name, when, err)
+		}
+		if _, err := svc.User.GetUserByUsername(keepCtx, keepID, keptUser.Username); err != nil {
+			t.Fatalf("[embedded] kept user %s by name %s: %v", keptUser.Username, when, err)
+		}
+	}
+	keepResolves("before the delete")
+
 	if err := client.Tenants().DeleteTenant(adminCtx, tenantID); err != nil {
 		t.Fatalf("DeleteTenant: %v", err)
+	}
+	keepResolves("after the delete")
+	// The kept user's claim itself survived: its own by-id reads above pass
+	// without it (a missing claim falls back to the caller's tenant), but a
+	// factor enrollment for the id from another tenant is refused only while
+	// the claim names the owner (go-qrdb#1787).
+	var denied *tenant.CrossTenantDeniedError
+	if err := svc.UserAuthFactor.Add(sysCtx, keptUser.ID, &auth.AuthFactor{}); !errors.As(err, &denied) || denied.RequestedTenantID != keepID {
+		t.Fatalf("[embedded] system enrollment for kept user %d after the delete: %v, want refused as %s's", keptUser.ID, err, keepID)
 	}
 
 	notFound := func(what string, err error) {
@@ -361,7 +456,7 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 	ownView(tenantCtx, tenantID, true, false)
 
 	again := tenantID + "-again"
-	if _, err := svc.Tenant.CreateTenant(sysCtx, again, tenantName, tenant.IsolationPrefix); err != nil {
+	if _, err := svc.Tenant.CreateTenant(sysCtx, again, tenantName, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("re-CreateTenant: %v", err)
 	}
 	check(again, false)

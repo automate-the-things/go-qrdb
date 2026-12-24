@@ -74,6 +74,11 @@ type TokenBucketLimiter struct {
 	// a test decides exactly when a sweep happens instead of waiting for one.
 	ticks <-chan time.Time
 
+	// reapOnce starts the reaper at the first Allow (startReaper); Close
+	// spends it too, so a limiter closed before it charged anything never
+	// starts one. reaping records that it did, for Close to wait on done.
+	reapOnce  sync.Once
+	reaping   bool
 	stop      chan struct{}
 	done      chan struct{}
 	closeOnce sync.Once
@@ -128,9 +133,11 @@ func withClock(now func() time.Time) TokenBucketOption {
 	}
 }
 
-// NewTokenBucketLimiter constructs a TokenBucketLimiter and starts its
-// background idle-bucket reaper. Callers must call Close when the limiter is
-// no longer needed to stop the reaper goroutine.
+// NewTokenBucketLimiter constructs a TokenBucketLimiter. Its background
+// idle-bucket reaper starts at the first Allow, so a limiter that never
+// charges a request -- one built into a middleware whose server refused to
+// start, say -- runs no goroutine. Callers must call Close when the limiter
+// is no longer needed to stop the reaper goroutine (#2632).
 func NewTokenBucketLimiter(opts ...TokenBucketOption) *TokenBucketLimiter {
 	l := &TokenBucketLimiter{
 		idleTTL:       defaultIdleTTL,
@@ -142,17 +149,24 @@ func NewTokenBucketLimiter(opts ...TokenBucketOption) *TokenBucketLimiter {
 	for _, opt := range opts {
 		opt(l)
 	}
-	go l.reap()
 	return l
+}
+
+// startReaper starts the reaper goroutine. It runs once (reapOnce), at the
+// first Allow, unless Close ran first.
+func (l *TokenBucketLimiter) startReaper() {
+	l.reaping = true
+	go l.reap()
 }
 
 // Allow implements Limiter. It is lock-free: concurrent callers for
 // different keys never contend, and concurrent callers for the SAME key
 // retry their own compare-and-swap rather than blocking on one another.
 func (l *TokenBucketLimiter) Allow(key string, policy Policy) (allowed bool, retryAfter time.Duration) {
-	if policy.RatePerSecond <= 0 || policy.Burst <= 0 {
+	if !policy.valid() {
 		return false, 0
 	}
+	l.reapOnce.Do(l.startReaper)
 
 	slotAny, _ := l.buckets.LoadOrStore(key, new(atomic.Pointer[bucketState]))
 	slot, ok := slotAny.(*atomic.Pointer[bucketState])
@@ -210,12 +224,18 @@ func fullAt(tokens float64, nowNano int64, policy Policy) int64 {
 	return nowNano + int64(refill)
 }
 
-// Close stops the background reaper. Safe to call more than once; only the
-// first call has effect.
+// Close stops the background reaper, or keeps one from starting when no
+// Allow has run yet. Safe to call more than once; only the first call has
+// effect.
 func (l *TokenBucketLimiter) Close() error {
 	l.closeOnce.Do(func() {
+		// Spending reapOnce here means an Allow after Close starts no reaper;
+		// reaping is read after it, so it is the reaper's final state.
+		l.reapOnce.Do(func() {})
 		close(l.stop)
-		<-l.done
+		if l.reaping {
+			<-l.done
+		}
 	})
 	return nil
 }

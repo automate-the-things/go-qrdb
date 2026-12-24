@@ -154,6 +154,16 @@ func (s *quotaMVCCService) KeepsRevisionHistory() bool {
 	return !ok || r.KeepsRevisionHistory()
 }
 
+// HasLeader forwards to the wrapped view; a view that cannot say has none.
+func (s *quotaMVCCService) HasLeader() bool {
+	return service.ReportsLeader(s.mvcc)
+}
+
+// ReservesZeroNamespace forwards to the wrapped view.
+func (s *quotaMVCCService) ReservesZeroNamespace() bool {
+	return service.ReservesZeroNamespace(s.mvcc)
+}
+
 // CompactionPolicy forwards to the wrapped view: a policy is no storage.
 func (s *quotaMVCCService) CompactionPolicy(ctx context.Context) (*compaction.Policy, error) {
 	h, ok := s.mvcc.(service.CompactionPolicyHolder)

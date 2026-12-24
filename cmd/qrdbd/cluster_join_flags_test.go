@@ -30,6 +30,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
@@ -251,7 +252,12 @@ func TestBootstrapJoinFlags_SPKIDirectEndToEnd(t *testing.T) {
 		}
 		_, _ = w.Write(respBody)
 	})
-	srv := httptest.NewTLSServer(mux)
+	// The listener offers the enrolment protocols, as a member's REST
+	// listener does; JoinCSRHTTP offers nothing else.
+	srv := httptest.NewUnstartedServer(mux)
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: append([]string{"http/1.1"}, clusterenroll.Protocols...)}
+	clusterenroll.ServeProtocols(srv.Config)
+	srv.StartTLS()
 	t.Cleanup(srv.Close)
 
 	sum := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
@@ -326,7 +332,12 @@ func TestBootstrapJoinFlags_WrongTokenFileRefused(t *testing.T) {
 		}
 		_, _ = w.Write(respBody)
 	})
-	srv := httptest.NewTLSServer(mux)
+	// The listener offers the enrolment protocols, as a member's REST
+	// listener does; JoinCSRHTTP offers nothing else.
+	srv := httptest.NewUnstartedServer(mux)
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: append([]string{"http/1.1"}, clusterenroll.Protocols...)}
+	clusterenroll.ServeProtocols(srv.Config)
+	srv.StartTLS()
 	t.Cleanup(srv.Close)
 
 	sum := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)

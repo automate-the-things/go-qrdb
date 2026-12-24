@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // awaitReadIndexReady performs a warm-up linearizable read, waiting out the
@@ -75,7 +76,7 @@ func TestNode_TenantIsolation_EnableEncryption(t *testing.T) {
 
 	// Create the tenant.
 	_, err = n.Services().Tenant.CreateTenant(ctx, "beta", "Beta Inc",
-		tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true))
+		tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 	require.NoError(t, err)
 
 	// Get initial (none-strategy) tenant services and write data.
@@ -151,7 +152,7 @@ func TestNode_TenantIsolation_RestartSurvival(t *testing.T) {
 	createDefaultPool(t, n)
 
 	_, err = n.Services().Tenant.CreateTenant(ctx, "gamma", "Gamma LLC",
-		tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true))
+		tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 	require.NoError(t, err)
 
 	svc, err := n.tenantHosts.Services(ctx, "gamma")

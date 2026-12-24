@@ -14,7 +14,12 @@
 
 package service
 
-import "strconv"
+import (
+	"strconv"
+	"time"
+
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+)
 
 // ShardStatsError is returned when querying shard statistics fails.
 type ShardStatsError struct {
@@ -81,19 +86,23 @@ func (e *RebalancePlacementReadError) Unwrap() error {
 	return e.Err
 }
 
-// RebalanceMoveError is returned when a single dedicated-tenant shard MOVE
-// fails during ExecuteRebalance. It carries the shard, the tenant whose group
-// was being moved, the name of the step that failed, and the underlying cause.
+// RebalanceMoveError is returned when a single shard move fails during
+// ExecuteRebalance. It carries the shard, the tenant whose dedicated group was
+// being moved (empty for a shared shard), the name of the step that failed,
+// and the underlying cause.
 type RebalanceMoveError struct {
 	// ShardID is the Raft shard that was being moved.
 	ShardID uint64
 
-	// TenantID is the tenant whose dedicated Raft group was being moved.
+	// TenantID is the tenant whose dedicated Raft group was being moved. It is
+	// empty for a shared shard.
 	TenantID string
 
-	// Step names the move phase that failed: "leader-routing", "wait-leader",
-	// "find-source", "add-placement", "add-observer", "remove-placement", or
-	// "remove-node".
+	// Step names the move phase that failed. Both kinds of move use
+	// "leader-routing", "wait-leader", "find-source", "add-observer" and
+	// "remove-node". A dedicated group's move adds "dropping", "volume-move",
+	// "add-placement" and "remove-placement"; a shared shard's adds
+	// "leader-transfer", "catch-up" and "promote".
 	Step string
 
 	// Err is the underlying error that caused the step to fail.
@@ -102,17 +111,22 @@ type RebalanceMoveError struct {
 
 // Error returns a human-readable description of the MOVE failure.
 func (e *RebalanceMoveError) Error() string {
+	tenant := ""
+	if e.TenantID != "" {
+		tenant = " tenant " + e.TenantID
+	}
 	return "service: rebalance move shard " + strconv.FormatUint(e.ShardID, 10) +
-		" tenant " + e.TenantID + " failed at " + e.Step + ": " + e.Err.Error()
+		tenant + " failed at " + e.Step + ": " + e.Err.Error()
 }
 
 // Unwrap returns the underlying error for use with errors.Is and errors.As.
 func (e *RebalanceMoveError) Unwrap() error { return e.Err }
 
 // sourceReplicaNotFoundError is returned when the FromNode address in a
-// RebalanceMovePlan cannot be matched to any Replica in the Placement entry
-// for a dedicated-tenant shard. This is a programming-time configuration
-// error: the plan must name a node that currently hosts the shard.
+// RebalanceMovePlan names no replica the move could take away: no Replica in
+// the Placement entry of a dedicated-tenant shard, or no voter in the committed
+// membership of a shared one. The plan must name a node that currently hosts
+// the shard.
 type sourceReplicaNotFoundError struct {
 	ShardID  uint64
 	FromNode string
@@ -156,4 +170,65 @@ type RebalanceTargetHostsReplicaError struct {
 func (e *RebalanceTargetHostsReplicaError) Error() string {
 	return "service: rebalance refuses to add shard " + strconv.FormatUint(e.ShardID, 10) +
 		" to " + e.ToNode + ": it already hosts a replica of that shard"
+}
+
+// InvalidTargetBalanceError is returned by CreateRebalancePlan for a target
+// balance that is not a percentage from 0 to 100.
+type InvalidTargetBalanceError struct {
+	TargetBalance float64
+}
+
+// Error returns a human-readable description.
+func (e *InvalidTargetBalanceError) Error() string {
+	return "service: rebalance target balance " + strconv.FormatFloat(e.TargetBalance, 'g', -1, 64) +
+		" is not a percentage from 0 to 100"
+}
+
+// RebalanceSoleReplicaError is returned (and logged) for a planned move of a
+// shared shard whose source is its only voter. That voter is the leader, and a
+// leader that removes itself can strand the one replica left behind, so the
+// shard needs a second voter before its first can move.
+type RebalanceSoleReplicaError struct {
+	ShardID  uint64
+	FromNode string
+}
+
+// Error returns a human-readable description.
+func (e *RebalanceSoleReplicaError) Error() string {
+	return "service: rebalance refuses to move shard " + strconv.FormatUint(e.ShardID, 10) +
+		" off " + e.FromNode + ": it is the shard's only voter; add a second replica first"
+}
+
+// RebalanceCatchUpError is returned when the replica a shared shard's move
+// added did not catch up with the leader in time. The source replica is still
+// a voter.
+type RebalanceCatchUpError struct {
+	ShardID   uint64
+	ReplicaID uint64
+	ToNode    string
+	Waited    time.Duration
+}
+
+// Error returns a human-readable description.
+func (e *RebalanceCatchUpError) Error() string {
+	return "service: rebalance: replica " + strconv.FormatUint(e.ReplicaID, 10) + " of shard " +
+		strconv.FormatUint(e.ShardID, 10) + " on " + e.ToNode + " did not catch up within " +
+		e.Waited.String() + "; check that the replica is started on that node"
+}
+
+// moveMembershipChangedError is returned when a shared shard's membership no
+// longer holds a replica in the role the move left it in: something else
+// changed the membership while the move ran.
+type moveMembershipChangedError struct {
+	ShardID   uint64
+	ReplicaID uint64
+	Node      string
+	Role      quicraft.ReplicaRole
+}
+
+// Error returns a human-readable description.
+func (e *moveMembershipChangedError) Error() string {
+	return "rebalance: membership of shard " + strconv.FormatUint(e.ShardID, 10) +
+		" changed during the move: replica " + strconv.FormatUint(e.ReplicaID, 10) + " on " + e.Node +
+		" is no longer its " + string(e.Role)
 }

@@ -48,7 +48,7 @@ func assignmentExists(t *testing.T, reg *seal.BarrierRegistry, id string) bool {
 func TestReconcileDeletedTenants_CorruptLiveRecordAbortsThePass(t *testing.T) {
 	ctx := context.Background()
 	svc, reg, store := newReconcileService(t)
-	gone, err := svc.CreateTenant(ctx, "vgone", "Gone", IsolationVolume)
+	gone, err := svc.CreateTenant(ctx, "vgone", "Gone", IsolationVolume, testFirstAdmin())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestReconcileDeletedTenants_CorruptLiveRecordAbortsThePass(t *testing.T) {
 func TestReconcileDeletedTenants_UndecodableRecordForTheRetiredIdIsStillLive(t *testing.T) {
 	ctx := context.Background()
 	svc, reg, store := newReconcileService(t)
-	_, err := svc.CreateTenant(ctx, "vboth", "Both", IsolationVolume)
+	_, err := svc.CreateTenant(ctx, "vboth", "Both", IsolationVolume, testFirstAdmin())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestReconcileDeletedTenants_UndecodableRecordForTheRetiredIdIsStillLive(t *
 func TestReconcileDeletedTenants_FailedRemovalIsFinishedByTheNextPass(t *testing.T) {
 	ctx := context.Background()
 	svc, reg, store := newReconcileService(t)
-	gone, err := svc.CreateTenant(ctx, "vgone", "Gone", IsolationVolume)
+	gone, err := svc.CreateTenant(ctx, "vgone", "Gone", IsolationVolume, testFirstAdmin())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestReconcileDeletedTenants_FailedRemovalIsFinishedByTheNextPass(t *testing
 func TestReconcileDeletedTenants_PeerCreateDuringThePassIsHonoured(t *testing.T) {
 	ctx := context.Background()
 	svc, reg, store := newReconcileService(t)
-	gone, err := svc.CreateTenant(ctx, "vgone", "Gone", IsolationVolume)
+	gone, err := svc.CreateTenant(ctx, "vgone", "Gone", IsolationVolume, testFirstAdmin())
 	if err != nil {
 		t.Fatal(err)
 	}

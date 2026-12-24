@@ -20,8 +20,10 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -38,6 +40,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/importstage"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/index/pebbleindex"
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexbatch"
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/indexdef"
 	qrdbkv "github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
@@ -124,6 +128,59 @@ type PebbleStateMachine struct {
 	// index name (engine.IndexCreateValueType).
 	indexValueTypes map[string]index.IndexValueType
 
+	// indexConfigs holds the definition each index was built from, by index
+	// name, so an encoding-only rebuild keeps it (indexdef.RebuildOptions).
+	indexConfigs map[string]index.IndexConfig
+
+	// indexKeyOrderRecord marks, by index name, each index the last create
+	// carrying protocol.IndexCreateOptions.KeyOrderRecord built: a later
+	// create of that form over a marked index of its definition and
+	// encoding changes nothing, and one over an unmarked index rebuilds and
+	// records it. A create without the flag clears the mark. A restored
+	// index takes the mark from its catalog record.
+	indexKeyOrderRecord map[string]bool
+
+	// indexUniqueStrict marks, by index name, each unique value-ordered text
+	// index the last create carrying protocol.IndexCreateOptions.UniqueStrict
+	// built: that create refused duplicates, so the index holds an entry for
+	// every record in its scope. A revised create without the flag skips a
+	// duplicate its backfill meets, so the first strict create over an
+	// unmarked index of its definition and encoding checks the records and
+	// rebuilds it, refusing on a duplicate, rather than adopting it. Any other
+	// rebuild clears the mark. A restored index takes the mark from its
+	// catalog record.
+	indexUniqueStrict map[string]bool
+
+	// batchBound holds, by index name, the indexes a create bound to the
+	// running Update's apply batch (indexbatch.Bind), with the store-bound
+	// instance each is returned to when the Update commits; a failed Update
+	// restores the index each bound name served before it (unbindIndexes).
+	batchBound map[string]boundIndex
+	// updatePriors records, by name, the in-memory definition each index
+	// stood at before the running Update first changed it (notePrior): a
+	// drop, or the first bind of a create. nil marks a name that served no
+	// index. A failed Update restores each bound name from it
+	// (unbindIndexes); it is cleared when the Update ends.
+	updatePriors map[string]*priorIndex
+	// indexRestoreErr is set when a failed Update could not serve an index
+	// again under its prior definition (restorePriorIndex): the in-memory
+	// index set no longer matches committed storage, so every later Update
+	// is refused with it until the store is reopened and restoreIndexes
+	// rebuilds the set from storage.
+	indexRestoreErr error
+
+	// revisedRebuilds holds, for the running Update, the name of each index
+	// an entry of it creates by the value-ordered path of the revised form
+	// (bindRevisedRebuilds), so the index writes of the entries before that
+	// create are staged in the apply batch it commits atomically
+	// (go-qrdb#2677).
+	revisedRebuilds map[string]bool
+
+	// strictCleared holds, for the running Update, the name of each index
+	// whose strict mark a write that does not maintain indexes cleared
+	// (dropStrictMarks): a failed Update marks it again (unbindIndexes).
+	strictCleared map[string]bool
+
 	// ts is the time-series storage engine. Nil if not configured.
 	ts *timeseries.Storage
 	// reader is the database's storage view, built once by Open and
@@ -158,6 +215,10 @@ func NewPebbleStateMachine(opts *pebble.Options) *PebbleStateMachine {
 		indexScopes: make(map[string][]byte),
 
 		indexValueTypes: make(map[string]index.IndexValueType),
+		indexConfigs:    make(map[string]index.IndexConfig),
+
+		indexKeyOrderRecord: make(map[string]bool),
+		indexUniqueStrict:   make(map[string]bool),
 	}
 	s.updateHandlers = s.buildUpdateHandlers()
 	return s
@@ -167,7 +228,7 @@ func NewPebbleStateMachine(opts *pebble.Options) *PebbleStateMachine {
 // supported opcodes. Base KV opcodes (1-3) and extended protocol opcodes
 // (10+) are registered here for O(1) lookup during Update.
 func (s *PebbleStateMachine) buildUpdateHandlers() map[byte]pebbleUpdateHandler {
-	return map[byte]pebbleUpdateHandler{
+	handlers := map[byte]pebbleUpdateHandler{
 		// Base KV operations.
 		kv.OpPut:         pebbleHandlePut,
 		kv.OpGet:         pebbleHandleGet,
@@ -214,6 +275,10 @@ func (s *PebbleStateMachine) buildUpdateHandlers() map[byte]pebbleUpdateHandler 
 		protocol.OpTSDeleteSeries: s.pebbleHandleTSDeleteSeries,
 		protocol.OpTSSetRetention: s.pebbleHandleTSSetRetention,
 	}
+	// The rolling-upgrade matrix's synthetic N+1 command: present only in
+	// qrdb_upgrade_probe builds (upgrade_probe.go).
+	maps.Copy(handlers, upgradeProbeHandlers())
+	return handlers
 }
 
 // dispatch applies one complete, non-empty command into batch through the
@@ -583,6 +648,22 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 		return 0, &OpenError{Dir: initialDir, Err: err}
 	}
 
+	// The index definitions the catalog records come back the same way: a
+	// value-ordered index is read in the encoding its entries were written
+	// in, not lost until it is created again (go-qrdb#2601).
+	if err := s.restoreIndexes(); err != nil {
+		s.seals.Close()
+		_ = s.db.Close()
+		s.db = nil
+		s.ts = nil
+		s.reader = nil
+		return 0, &OpenError{Dir: initialDir, Err: err}
+	}
+	// The index set is now the one committed storage defines, which is what
+	// a failed restore refused Updates until (unbindIndexes): a reopen of the
+	// same instance serves Updates again, as a fresh instance would.
+	s.indexRestoreErr = nil
+
 	return lastApplied, nil
 }
 
@@ -595,6 +676,30 @@ func (s *PebbleStateMachine) restoreLessor(adm *pebbleStorage.Admission) error {
 		return nil
 	}
 	return s.lessor.Restore(s.reader.Admitted(adm))
+}
+
+// restoreLessorAfterFailure restores the lessor after a failed Update. Every
+// lessor change an entry makes -- a grant, revoke, keep-alive or checkpoint,
+// and the binding a put, delete or lease-detaching write records (bindLease)
+// -- is applied in memory as it is staged in the apply batch, and the failed
+// Update abandons the batch: the lessor is restored from committed storage
+// read for adm, so until the shard stops and a reopen restores every
+// in-memory table, the lessor holds the leases and bindings a replica that
+// never ran the failed Update holds. It is no promise that the Update can be
+// retried on this open store: the failed Update's other in-memory changes
+// are not all restored (unbindIndexes), so a failed Update stays fail-stop. A restore that fails is
+// recorded in indexRestoreErr, refusing every later Update until a reopen
+// restores the lessor. The CALLER MUST HOLD s.mu for writing.
+func (s *PebbleStateMachine) restoreLessorAfterFailure(failed bool, adm *pebbleStorage.Admission) error {
+	if !failed || s.lessor == nil {
+		return nil
+	}
+	if err := s.restoreLessor(adm); err != nil {
+		err = fmt.Errorf("pebble: restore the lease table after a failed Update: %w", err)
+		s.indexRestoreErr = errors.Join(s.indexRestoreErr, err)
+		return err
+	}
+	return nil
 }
 
 // restoreAuditChain rebuilds the attached replicated audit Chain, if any,
@@ -654,6 +759,9 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 	if s.db == nil {
 		return &NotOpenError{}
 	}
+	if s.indexRestoreErr != nil {
+		return fmt.Errorf("pebble: update refused until the store is reopened: %w", s.indexRestoreErr)
+	}
 	// One admission spans the update, from staging through the commit and
 	// a failed commit's resync: a seal refuses the update before anything
 	// is staged, or drains until the update has finished, so the resync
@@ -670,6 +778,24 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 	}()
 	s.applying = s.reader.Admitted(adm)
 	defer func() { s.applying = nil }()
+	// Declared after the resync above, so it runs first: the indexes bound
+	// to the batch are returned to the store, or, when the Update fails and
+	// the batch is abandoned, forgotten until a restart restores them.
+	defer func() {
+		if rerr := s.unbindIndexes(err != nil); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+	}()
+	// The lessor changes a failed Update made in memory -- a revoke, a grant,
+	// a put's binding -- were staged in the abandoned batch alone: the
+	// lessor is restored from committed storage, so it matches what a
+	// replica that never ran the failed Update holds until the shard stops
+	// and a reopen restores the rest (restoreLessorAfterFailure).
+	defer func() {
+		if rerr := s.restoreLessorAfterFailure(err != nil, adm); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+	}()
 	if updateAdmittedHook != nil {
 		updateAdmittedHook()
 	}
@@ -689,6 +815,7 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 	// would reach different states.
 	batch := s.db.NewIndexedBatch()
 	defer func() { _ = batch.Close() }()
+	s.bindRevisedRebuilds(batch, entries)
 
 	var lastIndex uint64
 	var notifications []pebbleNotification
@@ -1382,6 +1509,13 @@ func (s *PebbleStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader,
 		return &SnapshotError{Op: "recover", Err: err}
 	}
 
+	// The snapshot carried the index catalog with the entries it defines:
+	// an index instance this replica built at another text encoding is
+	// replaced by the recorded definition (go-qrdb#2601).
+	if err := s.restoreIndexes(); err != nil {
+		return &SnapshotError{Op: "recover", Err: err}
+	}
+
 	return nil
 }
 
@@ -1835,6 +1969,12 @@ func pebbleHandleMVCCPut(s *PebbleStateMachine, batch *pebble.Batch, payload []b
 		return sm.Result{}, nil, &WriteError{Err: err}
 	}
 
+	// The write does not maintain secondary indexes: a strict index over
+	// key loses its mark (dropStrictMarks).
+	if err := s.dropStrictMarks(batch, key); err != nil {
+		return sm.Result{}, nil, err
+	}
+
 	if err := s.bindLease(batch, key, leaseID); err != nil {
 		return sm.Result{}, nil, err
 	}
@@ -1885,6 +2025,12 @@ func pebbleHandleMVCCPutIfAbsent(s *PebbleStateMachine, batch *pebble.Batch, pay
 		return sm.Result{}, nil, &WriteError{Err: err}
 	}
 
+	// The write does not maintain secondary indexes: a strict index over
+	// key loses its mark (dropStrictMarks).
+	if err := s.dropStrictMarks(batch, key); err != nil {
+		return sm.Result{}, nil, err
+	}
+
 	if err := s.bindLease(batch, key, leaseID); err != nil {
 		return sm.Result{}, nil, err
 	}
@@ -1917,6 +2063,12 @@ func pebbleHandleMVCCDelete(s *PebbleStateMachine, batch *pebble.Batch, payload 
 
 	if err := batch.Delete(key, pebble.Sync); err != nil {
 		return sm.Result{}, nil, &WriteError{Err: err}
+	}
+
+	// The write does not maintain secondary indexes: a strict index over
+	// key loses its mark (dropStrictMarks).
+	if err := s.dropStrictMarks(batch, key); err != nil {
+		return sm.Result{}, nil, err
 	}
 
 	// Release the key from the lease it was bound to, if any.
@@ -2020,7 +2172,11 @@ func pebbleHandleTransaction(s *PebbleStateMachine, batch *pebble.Batch, payload
 	// Evaluate all compares against current state.
 	succeeded := true
 	for _, dc := range txn.Compares {
-		if !pebbleEvaluateCompare(s, batch, dc) {
+		holds, cerr := pebbleEvaluateCompare(s, batch, dc)
+		if cerr != nil {
+			return sm.Result{}, nil, cerr
+		}
+		if !holds {
 			succeeded = false
 			break
 		}
@@ -2068,12 +2224,21 @@ func pebbleHandleTransaction(s *PebbleStateMachine, batch *pebble.Batch, payload
 // are rejected up front by pebbleHandleTransaction and therefore never reach
 // this function. protocol.CompareHolds fails them closed rather than silently
 // comparing every key against revision 0 if one ever arrives by another path.
-func pebbleEvaluateCompare(s *PebbleStateMachine, batch *pebble.Batch, dc protocol.DecodedCompare) bool {
+func pebbleEvaluateCompare(s *PebbleStateMachine, batch *pebble.Batch, dc protocol.DecodedCompare) (bool, error) {
+	// Only a missing key reads as nil (version 0). Any other read error is a
+	// real fault and is returned: folding it into "absent" would let an
+	// absence guard pass on an occupied key and write over its holder, and
+	// because the fault is local to one replica, replicas whose read
+	// succeeded would take the other branch from the identical log.
 	val, err := s.getKeyInBatch(batch, dc.Key)
 	if err != nil {
+		var notFound *kv.KeyNotFoundError
+		if !errors.As(err, &notFound) {
+			return false, err
+		}
 		val = nil
 	}
-	return protocol.CompareHolds(dc, val)
+	return protocol.CompareHolds(dc, val), nil
 }
 
 // pebbleOpSupported reports whether pebbleExecuteOp can execute op. It is the
@@ -2238,6 +2403,8 @@ func pebbleHandleLeaseRevoke(s *PebbleStateMachine, batch *pebble.Batch, payload
 		}
 		return sm.Result{}, nil, revokeErr
 	}
+	// The lessor has dropped the lease in memory; a failed Update restores
+	// it from committed storage (restoreLessorAfterFailure).
 
 	// Delete all attached keys.
 	var notifs []pebbleNotification
@@ -2254,6 +2421,11 @@ func pebbleHandleLeaseRevoke(s *PebbleStateMachine, batch *pebble.Batch, payload
 		// would leave it on this replica while its peers delete it.
 		if delErr := batch.Delete(key, pebble.Sync); delErr != nil {
 			return sm.Result{}, nil, &WriteError{Err: delErr}
+		}
+		// The revoke does not maintain secondary indexes: a strict index
+		// over key loses its mark (dropStrictMarks).
+		if err := s.dropStrictMarks(batch, key); err != nil {
+			return sm.Result{}, nil, err
 		}
 
 		if s.hub != nil {
@@ -2560,11 +2732,17 @@ func countOpenImportSessionsIn(rd storage.Reader, tenantID string) (int, error) 
 
 // pebbleHandleIndexCreate creates a new secondary index backed by the
 // same PebbleDB instance.
-func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, _ *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
+func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batch *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
 	name, fieldName, opts, err := protocol.DecodeIndexCreateOpts(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
+	// record is the catalog record of the definition this create applies:
+	// the payload, unless the definition applied differs from the command
+	// (an encoding-only rebuild keeps the existing definition, a rebuild
+	// never moves an index off the ordered encoding).
+	record := payload
+	redefined := false
 	// The rescope check, the clear and the backfill below read the store, so
 	// the create holds the seal drain throughout and a sealed barrier refuses
 	// it before it reads or changes anything.
@@ -2583,10 +2761,40 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, _ *p
 	// from indexing another database's keys sharing this same shard.
 	scope := engine.ComposeIndexScope(name, opts.KeyPrefix)
 	existing, exists := s.indexes[name]
+	// rebound reports that an earlier entry of the same Update bound the
+	// name to the apply batch: the entries that create staged are in the
+	// batch alone, so this create clears and writes through it, and for a
+	// text index its rescope check and backfill read it (reboundView). A
+	// numeric create reads what it reads on the merge base, whatever bound
+	// the name before it.
+	// A binding bindRevisedRebuilds made ahead of a revised rebuild is not
+	// one: it stages the writes in the batch and reads the batch over
+	// committed storage, which holds what the unbound index wrote.
+	binding, rebound := s.batchBound[name]
+	rebound = rebound && !binding.early && batch != nil
+	reboundView := rebound && valueType != index.IndexValueTypeNumeric
+	// A create carrying KeyOrderRecord applies the revised rules: the
+	// one-way encoding upgrade that keeps the definition, and the
+	// value-ordered path below that stages the rebuild with its catalog
+	// record in the apply batch. A create without the flag applies the rules
+	// every member applied before the flag, whatever index it applies over,
+	// so a member that predates the flag reaches the same state. The
+	// catalog record carries the flag, so a restore knows the revised form
+	// built the index. The flag covers text indexes only: a numeric create
+	// carrying it applies the rules a create without it applies.
+	revised := opts.KeyOrderRecord && valueType != index.IndexValueTypeNumeric
 	// The shard's index cap is checked against the index set the create
 	// applies over, so every replica reaches the same verdict.
 	if index.CreateExceedsCap(exists, len(s.indexes), opts.MaxIndexes) {
 		return sm.Result{Data: protocol.EncodeLimitRefusal(protocol.LimitIndexes, opts.MaxIndexes)}, nil, nil
+	}
+	// A new index whose entries would share a key range with one the shard
+	// holds is refused before anything is written, for a command carrying
+	// protocol.IndexCreateOptions.NameRanges (go-qrdb#2753).
+	if !exists && opts.NameRanges {
+		if other, collides := index.NameRangeCollision(name, s.indexes); collides {
+			return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, index.NameRangeConflictMessage(name, other))}, nil, nil
+		}
 	}
 	if exists {
 		// A create naming an index ANOTHER owner holds is refused rather than
@@ -2608,11 +2816,79 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, _ *p
 		// featuregate.IndexRescope is enabled: one without it (an older
 		// proposer, a historical log) keeps the existing index and its
 		// original scope, as every replica of the merge base does.
-		if s.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(s.indexScopes[name], scope)) {
+		// A command asking for the ordered text encoding over an index stored
+		// at an older one (indexdef.TextEncodingUpgrade) rebuilds the index
+		// from its records, keeping its definition (indexdef.RebuildOptions).
+		// Any other rebuild keeps an ordered index ordered
+		// (indexdef.KeepTextEncoding).
+		definition, defined := s.indexConfigs[name]
+		sameDefinition := s.indexValueTypes[name] == valueType && (!opts.Rescope || bytes.Equal(s.indexScopes[name], scope))
+		// The first revised create over an index a create without the flag
+		// built rebuilds it as an upgrade does, so the index is recorded and
+		// marked; a revised create over a marked index of its definition and
+		// encoding changes nothing.
+		adopt := revised && defined && opts.KeyOrder && !opts.Numeric && !s.indexKeyOrderRecord[name]
+		// The first strict create over a unique index a create without
+		// UniqueStrict built -- whose backfill skipped any duplicate it met,
+		// before the feature activated or before a restart -- does not adopt
+		// it: it rebuilds it as an upgrade does, so the duplicate check below
+		// reads the records and refuses on a duplicate, leaving the index as
+		// it was, and a rebuild records and marks the index strict. The
+		// uniqueness is the retained definition's, not the command's: a
+		// same-definition re-create keeps the original's uniqueness
+		// (indexdef.RebuildOptions), so one asking for none -- the API
+		// default -- rebuilds a unique index as unique, and must check it.
+		tighten := revised && defined && opts.KeyOrder && !opts.Numeric && opts.UniqueStrict &&
+			(definition.Unique || definition.Type == index.IndexTypeUnique) && !s.indexUniqueStrict[name]
+		if sameDefinition && !adopt && !tighten && !indexdef.TextEncodingUpgrade(existing, defined, opts) {
 			return sm.Result{Value: 1}, nil, nil
 		}
+		if sameDefinition {
+			fieldName = s.indexFields[name]
+			opts = indexdef.RebuildOptions(definition, opts)
+			scope = s.indexScopes[name]
+			redefined = true
+		} else if kept := indexdef.KeepTextEncoding(existing, true, opts); kept.KeyOrder != opts.KeyOrder {
+			opts = kept
+			redefined = true
+		}
+		// A rebuild of an ordered text index the revised form built keeps
+		// that form whatever the command carries: a create without the flag
+		// proposed before featuregate.IndexKeyOrderRecord, or on a member yet
+		// to observe it, can commit after the revised create, and must not
+		// drop the mark or record the index without the flag (go-qrdb#2633).
+		// The marker is read from the existing index, as the engine does
+		// (MVCCEngine.handleIndexCreate).
+		if !revised && s.indexKeyOrderRecord[name] && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
+			opts.KeyOrderRecord = true
+			revised = true
+			redefined = true
+		}
+		// A rebuild of a unique index a strict create built keeps it strict
+		// the same way: a command without UniqueStrict, proposed before
+		// featuregate.IndexUniqueStrict was enabled, can commit after the
+		// strict create and must not clear the mark or record the index
+		// without the flag. The mark is replicated state, so every member
+		// applies this rule alike.
+		if s.indexUniqueStrict[name] && !opts.UniqueStrict && opts.Unique && opts.KeyOrder && valueType != index.IndexValueTypeNumeric {
+			opts.KeyOrderRecord = true
+			opts.UniqueStrict = true
+			revised = true
+			redefined = true
+		}
 		if opts.Rescope && opts.Unique && !bytes.Equal(s.indexScopes[name], scope) {
-			conflict, err := s.rescopeHasDuplicates(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+			// The check reads the view the backfill below reads: the apply
+			// batch for a key-order create of the revised form, or for a
+			// create of a name an earlier entry of the same Update bound to
+			// the batch, so a duplicate an earlier entry of the same Update
+			// staged refuses the rescope as it does on a member that applied
+			// that entry in its own Update; committed storage otherwise, as
+			// before the flag.
+			var view pebble.Reader = s.db
+			if reboundView || (revised && pebbleOrderedCreate(batch, opts)) {
+				view = batch
+			}
+			conflict, err := s.rescopeHasDuplicates(view, fieldName, scope, engine.UniqueCheckConfig(pebbleIndexConfig(name, opts), valueType, opts), opts.UniqueStrict)
 			if err != nil {
 				return sm.Result{}, nil, err
 			}
@@ -2620,6 +2896,34 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, _ *p
 				return engine.RescopeConflictResult(name), nil, nil
 			}
 		}
+	}
+
+	// A unique value-ordered create of the revised form carrying UniqueStrict
+	// or KeyOrderUnique (go-qrdb#2752, as both engines) is refused when the records its backfill reads -- the apply batch, so
+	// records earlier entries of the same Update staged count as they do on
+	// a member that applied them in their own Update -- already hold two
+	// equal values in its scope. The check runs before anything is staged
+	// or closed, and stages nothing itself, so the refusal leaves the
+	// existing index's definition, entries and catalog record as they were
+	// (go-qrdb#2675, go-qrdb#2676). A revised create without the flag applies the rules of the release before it:
+	// no refusal, and its backfill skips a violating entry.
+	// The service proposes UniqueStrict for every text create once the
+	// feature is enabled, since the uniqueness a same-owner re-create applies
+	// is the retained definition's (indexdef.RebuildOptions), not the
+	// request's. A create whose applied definition is not unique has no
+	// uniqueness to check, so it applies as one without the flag.
+	// The catalog record of such a create is encoded again without the
+	// flag (strictDropped), so no record a decoder from before the flag
+	// refuses is kept for an index the flag does not apply to.
+	strictDropped := opts.UniqueStrict && !opts.Unique
+	if !opts.Unique {
+		opts.UniqueStrict = false
+	}
+	ordered := revised && pebbleOrderedCreate(batch, opts)
+	if res, refused, err := s.revisedUniqueDuplicates(batch, name, fieldName, scope, valueType, opts, ordered); err != nil || refused {
+		return res, nil, err
+	}
+	if exists {
 		if err := existing.Close(); err != nil {
 			return sm.Result{}, nil, err
 		}
@@ -2633,16 +2937,8 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, _ *p
 	// index:"case_insensitive" definition became a case-SENSITIVE index and a
 	// lookup for "Alpha" over a stored "alpha" answered empty with a nil error
 	// (go-qrdb#34).
-	idx, idxErr := pebbleindex.NewWithConfig(s.db, name, index.IndexConfig{
-		Name:      name,
-		Unique:    opts.Unique,
-		Sparse:    opts.Sparse,
-		ValueType: valueType,
-		// A create builds the index now, at the current term encoding.
-		EncodingVersion: index.NumericEncodingVersion,
-		CaseSensitive:   !opts.CaseInsensitive,
-		Owner:           opts.Owner,
-	})
+	cfg := pebbleIndexConfig(name, opts)
+	idx, idxErr := pebbleindex.NewWithConfig(s.db, name, cfg)
 	if idxErr != nil {
 		return sm.Result{}, nil, idxErr
 	}
@@ -2650,19 +2946,102 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, _ *p
 	// Entries already stored under the name -- left by a create applied
 	// again over storage that outlived the in-memory index, possibly in an
 	// older term encoding -- are cleared before the backfill rebuilds them.
-	if err := idx.Clear(); err != nil {
+	// A value-ordered create of the revised form binds the index to the
+	// apply batch first, so the clear and the backfill are staged with the
+	// catalog record and a failed commit leaves none of them (go-qrdb#2633).
+	// So does any create of a name an earlier entry of the same Update bound
+	// to the batch: the entries that entry staged are in the batch alone, so
+	// a clear of committed storage would leave them, and its own writes must
+	// not land ahead of the batch's.
+	var live index.Index = idx
+	// A create in an Update that runs a revised rebuild later
+	// (bindRevisedRebuilds), of its own name or another's, stages its clear
+	// and entries in the batch too, so the rebuild's failed commit leaves
+	// none of them (go-qrdb#2677); it reads what it reads unbound.
+	early := !ordered && !rebound && batch != nil && len(s.revisedRebuilds) > 0
+	if ordered || rebound || early {
+		bound, ok := indexbatch.Bind(idx, batch)
+		if !ok {
+			return sm.Result{}, nil, &indexBindError{Name: name}
+		}
+		live = bound
+		s.bindIndex(name, bound, idx, early)
+	}
+	if err := live.Clear(); err != nil {
 		return sm.Result{}, nil, err
 	}
 
 	// The composed scope bounds maintenance on every subsequent write and
 	// this create's own backfill below.
-	s.indexes[name] = idx
+	s.indexes[name] = live
 	s.indexOwners[name] = opts.Owner
 	s.indexFields[name] = fieldName
 	s.indexScopes[name] = scope
 	s.indexValueTypes[name] = valueType
+	s.indexConfigs[name] = cfg
+	if revised {
+		s.indexKeyOrderRecord[name] = true
+	} else {
+		delete(s.indexKeyOrderRecord, name)
+	}
+	if ordered && opts.Unique && opts.UniqueStrict {
+		s.indexUniqueStrict[name] = true
+	} else {
+		delete(s.indexUniqueStrict, name)
+	}
 
-	s.backfillIndex(idx, fieldName, scope)
+	// A value-ordered text create of the revised form (opts.KeyOrder with
+	// opts.KeyOrderRecord, proposed only once every member applies it,
+	// featuregate.IndexKeyOrderRecord) backfills from the indexed apply
+	// batch into the index bound to it, so its entries include
+	// the records earlier entries of the same Update staged and commit with
+	// them. It records its definition, text encoding included, in the index
+	// catalog in the same batch, so a reopened store or a snapshot recovery
+	// restores the index at the encoding its entries were written in
+	// (restoreIndexes). Its backfill returns a scan or storage failure, so
+	// the Update fails and abandons the batch, and the shard stops on this
+	// replica rather than committing an incomplete index with its record; a
+	// restart restores the index from committed storage and replays the
+	// entry (unbindIndexes, restoreIndexes).
+	//
+	// A create without the flag applies what every member applied before
+	// it: a key-order create (featuregate.IndexKeyOrder) backfills from the
+	// apply batch and records its definition in it, and any other create
+	// reads committed storage and removes a record an earlier create under
+	// the name left, so no stale definition is restored.
+	if ordered || (!revised && opts.KeyOrder && batch != nil) {
+		if redefined || strictDropped {
+			rebuilt, err := indexdef.Record(name, fieldName, opts)
+			if err != nil {
+				return sm.Result{}, nil, err
+			}
+			record = rebuilt
+		}
+		if ordered {
+			if err := s.backfillIndexStrict(batch, live, fieldName, scope, opts.UniqueStrict); err != nil {
+				return sm.Result{}, nil, err
+			}
+		} else {
+			s.backfillIndex(batch, live, fieldName, scope)
+		}
+		if err := batch.Set(index.CatalogKey(name), record, nil); err != nil {
+			return sm.Result{}, nil, err
+		}
+		return sm.Result{Value: 1}, nil, nil
+	}
+	// A text create over a name bound to the batch reads it, as the index it
+	// rebuilds stages its entries there; a numeric create reads committed
+	// storage, as on the merge base.
+	var src pebble.Reader = s.db
+	if reboundView {
+		src = batch
+	}
+	s.backfillIndex(src, live, fieldName, scope)
+	if exists {
+		if err := deleteCatalogRecord(batch, name); err != nil {
+			return sm.Result{}, nil, err
+		}
+	}
 
 	return sm.Result{Value: 1}, nil, nil
 }
@@ -2671,7 +3050,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, _ *p
 // If the index does not exist the operation is a no-op; Raft state machine
 // handlers must be idempotent so that cleanup proposals (e.g. deferred test
 // teardown) do not return a fatal Apply error that would stall consensus.
-func (s *PebbleStateMachine) pebbleHandleIndexDrop(_ *PebbleStateMachine, _ *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
+func (s *PebbleStateMachine) pebbleHandleIndexDrop(_ *PebbleStateMachine, batch *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
 	name, dropOpts, err := protocol.DecodeIndexDropOpts(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
@@ -2693,13 +3072,417 @@ func (s *PebbleStateMachine) pebbleHandleIndexDrop(_ *PebbleStateMachine, _ *peb
 	if err := idx.Close(); err != nil {
 		return sm.Result{}, nil, err
 	}
+	// A value-ordered create recorded the definition in the index catalog;
+	// the drop removes it in the apply batch, so a reopened store or a
+	// snapshot recovery never restores the dropped index.
+	if err := deleteCatalogRecord(batch, name); err != nil {
+		return sm.Result{}, nil, err
+	}
+	s.forgetIndex(name)
+
+	return sm.Result{Value: 1}, nil, nil
+}
+
+// pebbleIndexConfig is the definition an index create applying opts builds
+// over the store, the same for the apply path and the restore path
+// (restoreIndexes).
+//
+// Sparse is carried on the config for fidelity with the command; no Index
+// implementation reads it. CaseSensitive is derived from the command instead
+// of left at its zero value: the handler used to discard the flag, so an
+// index:"case_insensitive" definition became a case-SENSITIVE index
+// (go-qrdb#34). A create builds the index at the current term encoding, and
+// its text entries at the encoding the command asks for, which it asks for
+// only once every replica can (featuregate.IndexKeyOrder).
+func pebbleIndexConfig(name string, opts protocol.IndexCreateOptions) index.IndexConfig {
+	return index.IndexConfig{
+		Name:            name,
+		Unique:          opts.Unique,
+		Sparse:          opts.Sparse,
+		ValueType:       engine.IndexCreateValueType(opts),
+		KeyPrefix:       opts.KeyPrefix,
+		EncodingVersion: index.NumericEncodingVersion,
+		TextEncoding:    engine.IndexCreateTextEncoding(opts),
+		CaseSensitive:   !opts.CaseInsensitive,
+		Owner:           opts.Owner,
+	}
+}
+
+// pebbleOrderedCreate reports whether a create of the revised form applying
+// opts takes the value-ordered path of pebbleHandleIndexCreate: a text
+// definition carrying the key-order flag, applied with an apply batch. Its uniqueness check,
+// clear and backfill read and write the batch and its definition is
+// recorded in it.
+func pebbleOrderedCreate(batch *pebble.Batch, opts protocol.IndexCreateOptions) bool {
+	return batch != nil && opts.KeyOrder && engine.IndexCreateValueType(opts) != index.IndexValueTypeNumeric
+}
+
+// boundIndex is an index a create bound to the apply batch and the
+// store-bound instance with the same definition it is returned to once the
+// Update commits.
+type boundIndex struct {
+	bound  index.Index
+	stored index.Index
+	// early marks a binding made only so the index writes ahead of a
+	// revised rebuild later in the Update are staged in the apply batch
+	// (bindRevisedRebuilds); a create over it reads what it reads over an
+	// index no earlier entry bound.
+	early bool
+	// prior is the definition the name served before the running Update
+	// first bound it, nil when the name served no index: a failed Update
+	// restores it (unbindIndexes).
+	prior *priorIndex
+}
+
+// notePrior records in updatePriors the in-memory definition name serves
+// now, or nil when it serves none, unless the running Update recorded one
+// for it already.
+func (s *PebbleStateMachine) notePrior(name string) {
+	if _, noted := s.updatePriors[name]; noted {
+		return
+	}
+	if s.updatePriors == nil {
+		s.updatePriors = make(map[string]*priorIndex)
+	}
+	if _, held := s.indexes[name]; !held {
+		s.updatePriors[name] = nil
+		return
+	}
+	s.updatePriors[name] = &priorIndex{
+		owner:          s.indexOwners[name],
+		field:          s.indexFields[name],
+		scope:          s.indexScopes[name],
+		valueType:      s.indexValueTypes[name],
+		cfg:            s.indexConfigs[name],
+		keyOrderRecord: s.indexKeyOrderRecord[name],
+		uniqueStrict:   s.indexUniqueStrict[name],
+	}
+}
+
+// priorIndex is the in-memory definition of an index as it stood before a
+// create of the running Update rebuilt it.
+type priorIndex struct {
+	owner          string
+	field          string
+	scope          []byte
+	valueType      index.IndexValueType
+	cfg            index.IndexConfig
+	keyOrderRecord bool
+	uniqueStrict   bool
+}
+
+// forgetIndex removes the index named name and its per-name state from
+// memory; it leaves its entries and catalog record as they are.
+func (s *PebbleStateMachine) forgetIndex(name string) {
+	// A drop applied in an Update is the Update's first change to the name
+	// when it comes first: a create a later entry binds restores, on
+	// failure, what the name served before the drop.
+	if s.applying != nil {
+		s.notePrior(name)
+	}
 	delete(s.indexes, name)
 	delete(s.indexOwners, name)
 	delete(s.indexFields, name)
 	delete(s.indexScopes, name)
 	delete(s.indexValueTypes, name)
+	delete(s.indexConfigs, name)
+	delete(s.indexKeyOrderRecord, name)
+	delete(s.indexUniqueStrict, name)
+}
 
-	return sm.Result{Value: 1}, nil, nil
+// bindIndex records that the index named name is served, for the rest of
+// the running Update, by bound: its writes, and those of every later entry
+// of the Update, are staged in the apply batch, and its reads -- a later
+// put's uniqueness check among them -- see the entries staged there.
+func (s *PebbleStateMachine) bindIndex(name string, bound, stored index.Index, early bool) {
+	if s.batchBound == nil {
+		s.batchBound = make(map[string]boundIndex)
+	}
+	b := boundIndex{bound: bound, stored: stored, early: early}
+	if earlier, ok := s.batchBound[name]; ok {
+		_ = earlier.stored.Close()
+	}
+	// The definition before the Update's first change to the name: an
+	// earlier drop or bind of the same Update noted it already.
+	s.notePrior(name)
+	b.prior = s.updatePriors[name]
+	s.batchBound[name] = b
+}
+
+// bindRevisedRebuilds binds to batch, before the first entry of the Update
+// applies, every index it holds when an entry of entries may rebuild one by
+// the value-ordered path of the revised form: a text create, top-level or wrapped in a guard,
+// that carries protocol.IndexCreateOptions.KeyOrderRecord or applies over an
+// index the revised form built, which pebbleHandleIndexCreate rebuilds by
+// that path even when the create names no key-order flag. The index writes
+// of the entries ahead of that create -- a put's maintenance of every index
+// over its key among them -- are then staged in the batch the rebuild commits atomically with its
+// clear, its backfill and its catalog record, so a failed commit leaves
+// none of them (go-qrdb#2677). A name no index holds yet is bound by the
+// earlier create that makes it (pebbleHandleIndexCreate).
+//
+// Binding changes only where the writes are staged: a bound index reads the
+// batch over committed storage, which holds every write an unbound one
+// made, so each entry reaches the result it reaches over an unbound index.
+// An index the binder refuses stays unbound; the create that names it
+// refuses it in turn.
+func (s *PebbleStateMachine) bindRevisedRebuilds(batch *pebble.Batch, entries []sm.Entry) {
+	s.revisedRebuilds = nil
+	if batch == nil {
+		return
+	}
+	for _, e := range entries {
+		payload, ok := pebbleIndexCreatePayload(e.Cmd)
+		if !ok {
+			continue
+		}
+		name, _, opts, err := protocol.DecodeIndexCreateOpts(payload)
+		if err != nil || engine.IndexCreateValueType(opts) == index.IndexValueTypeNumeric {
+			continue
+		}
+		if !opts.KeyOrderRecord && !s.indexKeyOrderRecord[name] {
+			continue
+		}
+		if s.revisedRebuilds == nil {
+			s.revisedRebuilds = make(map[string]bool)
+		}
+		s.revisedRebuilds[name] = true
+	}
+	if len(s.revisedRebuilds) == 0 {
+		return
+	}
+	// Every index is bound, not only those rebuilt: a write ahead of the
+	// rebuild maintains every index over its key, and an entry an unbound
+	// index wrote to committed storage would survive the rebuild's failed
+	// commit while the record write it serves was abandoned.
+	for name, stored := range s.indexes {
+		if _, bound := s.batchBound[name]; bound {
+			continue
+		}
+		bound, ok := indexbatch.Bind(stored, batch)
+		if !ok {
+			continue
+		}
+		s.indexes[name] = bound
+		s.bindIndex(name, bound, stored, true)
+	}
+}
+
+// pebbleIndexCreatePayload returns the index-create payload cmd applies,
+// top-level or as the inner command of an OpGuarded entry, and false when
+// cmd applies no index create. These are the only forms dispatch applies a
+// create in: OpBatch and OpTransaction carry put and delete operations alone
+// (pebbleOpSupported), and protocol.DecodeGuarded refuses a nested guard. A guard whose compares fail leaves the create unapplied; binding
+// it anyway changes only where the Update's index writes are staged.
+func pebbleIndexCreatePayload(cmd []byte) ([]byte, bool) {
+	if len(cmd) > 0 && cmd[0] == protocol.OpGuarded {
+		_, inner, err := protocol.DecodeGuarded(cmd[1:])
+		if err != nil {
+			return nil, false
+		}
+		cmd = inner
+	}
+	if len(cmd) == 0 || cmd[0] != protocol.OpIndexCreate {
+		return nil, false
+	}
+	return cmd[1:], true
+}
+
+// unbindIndexes ends the binding of every index bound to the apply batch of
+// the Update that is ending, so no index writes to a batch that has been
+// committed or abandoned. When the Update committed, each index still bound
+// is returned to its store-bound instance; one dropped after it was bound
+// stays dropped. When it failed, the batch and everything staged in it are
+// abandoned, and the name serves again the index it served before the
+// Update, under that index's definition, or none when it served none.
+// Only names bound to the batch are restored: an index the failed Update
+// dropped and no later entry re-bound, a create built outside the batch and
+// their key-order marks stay as the failed Update left them. A failed Update
+// is fail-stop -- the shard stops, and a reopen restores the index set from
+// committed storage (restoreIndexes) -- so this restore keeps reads of the
+// names it covers consistent until then, and promises no retry on this open
+// store.
+//
+// A prior index that cannot be opened again is returned, and recorded in
+// indexRestoreErr so every later Update is refused until a reopen restores
+// the index set from committed storage: carrying on would leave this
+// replica's index set different from the one storage and its peers hold.
+func (s *PebbleStateMachine) unbindIndexes(failed bool) error {
+	defer func() { s.updatePriors = nil }()
+	s.revisedRebuilds = nil
+	// The failed batch staged nothing, so the catalog record of an index a
+	// write cleared the strict mark of still carries it: the mark is set
+	// again. A name a create bound is restored from its prior below, noted
+	// before the mark was cleared.
+	for name := range s.strictCleared {
+		if _, bound := s.batchBound[name]; failed && !bound {
+			if _, held := s.indexes[name]; held {
+				s.indexUniqueStrict[name] = true
+			}
+		}
+	}
+	s.strictCleared = nil
+	var restoreErr error
+	for name, b := range s.batchBound {
+		delete(s.batchBound, name)
+		cur, held := s.indexes[name]
+		if !failed {
+			if held && cur == b.bound {
+				s.indexes[name] = b.stored
+			} else {
+				_ = b.stored.Close()
+			}
+			continue
+		}
+		if held {
+			_ = cur.Close()
+		}
+		_ = b.stored.Close()
+		s.forgetIndex(name)
+		// The failed batch staged nothing, so committed storage still holds
+		// the entries of the index the name served before the Update: it is
+		// served again under its prior definition, so until the shard stops
+		// and a reopen restores the index set, reads find the index a replica
+		// that never ran the failed Update holds -- an index without a catalog record included, whose
+		// definition nothing else keeps (go-qrdb#2660, go-qrdb#2675).
+		if b.prior != nil {
+			if err := s.restorePriorIndex(name, b.prior); err != nil {
+				restoreErr = errors.Join(restoreErr, err)
+			}
+		}
+	}
+	if restoreErr != nil {
+		s.indexRestoreErr = restoreErr
+	}
+	return restoreErr
+}
+
+// restorePriorIndex serves name again over committed storage under the
+// definition prior records.
+func (s *PebbleStateMachine) restorePriorIndex(name string, prior *priorIndex) error {
+	idx, err := restorePriorIndexOpen(s.db, name, prior.cfg)
+	if err != nil {
+		return fmt.Errorf("pebble: restore index %q after a failed Update: %w", name, err)
+	}
+	s.indexes[name] = idx
+	s.indexOwners[name] = prior.owner
+	s.indexFields[name] = prior.field
+	s.indexScopes[name] = prior.scope
+	s.indexValueTypes[name] = prior.valueType
+	s.indexConfigs[name] = prior.cfg
+	if prior.keyOrderRecord {
+		s.indexKeyOrderRecord[name] = true
+	}
+	if prior.uniqueStrict {
+		s.indexUniqueStrict[name] = true
+	}
+	return nil
+}
+
+// restorePriorIndexOpen opens the index restorePriorIndex serves again. A
+// variable so a test can fail it.
+var restorePriorIndexOpen = pebbleindex.NewWithConfig
+
+// deleteCatalogRecord removes the index-catalog record of the index named
+// name in batch, if the batch's view holds one. Only a key-order create
+// writes a record (pebbleHandleIndexCreate), so a store where none was ever
+// written stages nothing here, as a member that predates the record does.
+func deleteCatalogRecord(batch *pebble.Batch, name string) error {
+	if batch == nil {
+		return nil
+	}
+	key := index.CatalogKey(name)
+	_, closer, err := batch.Get(key)
+	if errors.Is(err, pebble.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := closer.Close(); err != nil {
+		return err
+	}
+	return batch.Delete(key, nil)
+}
+
+// restoreIndexes rebuilds the in-memory index set from the index catalog a
+// value-ordered create recorded (pebbleHandleIndexCreate): a reopened store
+// or a snapshot recovery replays no create, so without the record an index
+// would be lost, or served by an instance built for another text encoding
+// than its stored entries (go-qrdb#2601). Each recorded definition replaces
+// the instance held under its name; an instance whose index stores ordered
+// text entries but has no record is withdrawn, since the storage it reads no
+// longer defines it. Other instances -- built by creates that predate the
+// record -- are kept, as before the record existed.
+func (s *PebbleStateMachine) restoreIndexes() error {
+	start, end := index.CatalogRange()
+	iter, err := s.db.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
+	if err != nil {
+		return err
+	}
+	type restored struct {
+		name, fieldName string
+		opts            protocol.IndexCreateOptions
+	}
+	var defs []restored
+	for iter.First(); iter.Valid(); iter.Next() {
+		name, fieldName, opts, err := protocol.DecodeIndexCreateOpts(iter.Value())
+		if err != nil {
+			_ = iter.Close()
+			return err
+		}
+		defs = append(defs, restored{name: name, fieldName: fieldName, opts: opts})
+	}
+	if err := iter.Error(); err != nil {
+		_ = iter.Close()
+		return err
+	}
+	if err := iter.Close(); err != nil {
+		return err
+	}
+
+	recorded := make(map[string]bool, len(defs))
+	for _, d := range defs {
+		recorded[d.name] = true
+	}
+	for name, idx := range s.indexes {
+		if recorded[name] || index.TextEncodingOf(idx) != index.TextEncodingVersion {
+			continue
+		}
+		_ = idx.Close()
+		s.forgetIndex(name)
+	}
+	for _, d := range defs {
+		valueType := engine.IndexCreateValueType(d.opts)
+		cfg := pebbleIndexConfig(d.name, d.opts)
+		idx, err := pebbleindex.NewWithConfig(s.db, d.name, cfg)
+		if err != nil {
+			return err
+		}
+		if old, ok := s.indexes[d.name]; ok {
+			_ = old.Close()
+		}
+		s.indexes[d.name] = idx
+		s.indexOwners[d.name] = d.opts.Owner
+		s.indexFields[d.name] = d.fieldName
+		s.indexScopes[d.name] = engine.ComposeIndexScope(d.name, d.opts.KeyPrefix)
+		s.indexValueTypes[d.name] = valueType
+		s.indexConfigs[d.name] = cfg
+		// The flag covers text indexes only (pebbleHandleIndexCreate).
+		if d.opts.KeyOrderRecord && valueType != index.IndexValueTypeNumeric {
+			s.indexKeyOrderRecord[d.name] = true
+		} else {
+			delete(s.indexKeyOrderRecord, d.name)
+		}
+		// A strict create recorded the flag with its definition
+		// (pebbleHandleIndexCreate).
+		if d.opts.KeyOrderRecord && d.opts.KeyOrder && d.opts.Unique && d.opts.UniqueStrict && valueType != index.IndexValueTypeNumeric {
+			s.indexUniqueStrict[d.name] = true
+		} else {
+			delete(s.indexUniqueStrict, d.name)
+		}
+	}
+	return nil
 }
 
 // backfillIndex populates idx from every currently-stored key within scope
@@ -2709,9 +3492,9 @@ func (s *PebbleStateMachine) pebbleHandleIndexDrop(_ *PebbleStateMachine, _ *peb
 // index is left as complete as the backfill could make it -- mirroring
 // pkg/engine's BackfillIndex contract for the "mvcc"/engine-backed state
 // machines.
-func (s *PebbleStateMachine) backfillIndex(idx index.Index, fieldName string, scope []byte) {
+func (s *PebbleStateMachine) backfillIndex(src pebble.Reader, idx index.Index, fieldName string, scope []byte) {
 	start, end := pebbleBackfillRange(scope)
-	iter, err := s.db.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
+	iter, err := src.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
 	if err != nil {
 		slog.Warn("pebble: index backfill scan failed; index created without backfill",
 			"field", fieldName, "error", err)
@@ -2749,10 +3532,86 @@ func (s *PebbleStateMachine) backfillIndex(idx index.Index, fieldName string, sc
 	}
 }
 
-// rescopeHasDuplicates reports whether two keys of scope hold the same normalized value of fieldName, over the keys backfillIndex reads.
-func (s *PebbleStateMachine) rescopeHasDuplicates(fieldName string, scope []byte, cfg index.IndexConfig) (bool, error) {
-	start, end := pebbleBackfillRange(scope)
-	iter, err := s.db.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
+// backfillPutHook, when set by a test, runs before each entry
+// backfillIndexStrict puts; an error it returns is that put's error. Nil in
+// production.
+var backfillPutHook func(key []byte) error
+
+// backfillIndexStrict is backfillIndex for a value-ordered text create of
+// the revised form (pebbleHandleIndexCreate), whose index is bound to the
+// apply batch: a scan, value-read or storage failure of an entry's put ends
+// the backfill and is returned, so the create's Update fails and abandons
+// the batch instead of an incomplete index committing with its catalog
+// record and lastApplied; a restart replays the entry (unbindIndexes).
+// A unique violation -- two keys holding one value of a unique index -- is
+// returned too when uniqueStrict is set (protocol.IndexCreateOptions.
+// UniqueStrict): that create refused duplicates before staging, so one here
+// means the index would commit without an entry. Without it the later key
+// is left out, as backfillIndex leaves it and as the release before the
+// flag does, so every member applies the command alike.
+func (s *PebbleStateMachine) backfillIndexStrict(src pebble.Reader, idx index.Index, fieldName string, scope []byte, uniqueStrict bool) error {
+	start, end := pebbleStrictBackfillRange(scope, uniqueStrict)
+	iter, err := src.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
+	if err != nil {
+		return &ReadError{Key: string(start), Err: err}
+	}
+	defer func() { _ = iter.Close() }()
+
+	for iter.First(); iter.Valid(); iter.Next() {
+		key := iter.Key()
+		if statemachine.IsReservedKey(key) || !engine.KeyInScope(scope, key) {
+			continue
+		}
+		val, verr := iter.ValueAndErr()
+		if verr != nil {
+			return &ReadError{Key: string(key), Err: verr}
+		}
+		if len(val) == 0 {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(val, &fields) != nil {
+			continue
+		}
+		raw, exists := fields[fieldName]
+		if !exists {
+			continue
+		}
+		keyCopy := make([]byte, len(key))
+		copy(keyCopy, key)
+		if err := backfillPut(idx, keyCopy, engine.UnquoteJSON(raw)); err != nil {
+			var dup *index.UniqueViolationError
+			if uniqueStrict || !errors.As(err, &dup) {
+				return err
+			}
+			slog.Warn("pebble: index backfill entry failed; index built without this entry",
+				"field", fieldName, "key", string(keyCopy), "error", err)
+		}
+	}
+	if err := iter.Error(); err != nil {
+		return &ReadError{Key: string(start), Err: err}
+	}
+	return nil
+}
+
+// backfillPut puts one backfilled entry into idx, through backfillPutHook
+// first when a test set it.
+func backfillPut(idx index.Index, key, value []byte) error {
+	if backfillPutHook != nil {
+		if err := backfillPutHook(key); err != nil {
+			return err
+		}
+	}
+	return idx.Put(key, value)
+}
+
+// rescopeHasDuplicates reports whether two keys of scope hold the same
+// normalized value of fieldName, over the keys backfillIndex reads, or, for a
+// create carrying UniqueStrict (uniqueStrict), the keys backfillIndexStrict
+// reads (pebbleStrictBackfillRange).
+func (s *PebbleStateMachine) rescopeHasDuplicates(src pebble.Reader, fieldName string, scope []byte, cfg index.IndexConfig, uniqueStrict bool) (bool, error) {
+	start, end := pebbleStrictBackfillRange(scope, uniqueStrict)
+	iter, err := src.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
 	if err != nil {
 		return false, err
 	}
@@ -2775,6 +3634,32 @@ func (s *PebbleStateMachine) rescopeHasDuplicates(fieldName string, scope []byte
 	return false, iter.Error()
 }
 
+// revisedUniqueDuplicates refuses a unique value-ordered text create of the
+// revised form (ordered: revised and read through the apply batch, see
+// pebbleOrderedCreate) that carries protocol.IndexCreateOptions.KeyOrderUnique
+// or protocol.IndexCreateOptions.UniqueStrict when the records in its scope,
+// read through the apply batch its backfill reads, hold a value twice, as
+// both engines do (go-qrdb#2752, go-qrdb#2675, go-qrdb#2676). The refusal is
+// an application conflict answered before anything is cleared or written,
+// so the create leaves the index set and the catalog as they were. A create
+// without either flag -- every revised create of the release that
+// introduced KeyOrderRecord -- reports false, and its backfill skips the
+// second record of a duplicated value as that release does. Any other create
+// reports false.
+func (s *PebbleStateMachine) revisedUniqueDuplicates(batch *pebble.Batch, name, fieldName string, scope []byte, valueType index.IndexValueType, opts protocol.IndexCreateOptions, ordered bool) (sm.Result, bool, error) {
+	if !ordered || !opts.Unique || (!opts.KeyOrderUnique && !opts.UniqueStrict) {
+		return sm.Result{}, false, nil
+	}
+	conflict, err := s.rescopeHasDuplicates(batch, fieldName, scope, engine.UniqueCheckConfig(pebbleIndexConfig(name, opts), valueType, opts), opts.UniqueStrict)
+	if err != nil {
+		return sm.Result{}, false, fmt.Errorf("pebble: unique check of index %s: %w", name, err)
+	}
+	if !conflict {
+		return sm.Result{}, false, nil
+	}
+	return sm.Result{Data: indexdef.UniqueConflict(name)}, true, nil
+}
+
 // pebbleBackfillRange returns the [start, end) key range an index-create
 // backfill scans for scope. A scoped index reads only its own keyspace; an
 // unscoped one keeps the whole-keyspace range this engine has always used.
@@ -2786,6 +3671,47 @@ func pebbleBackfillRange(scope []byte) (start, end []byte) {
 		return scope, e
 	}
 	return scope, []byte{0xFF}
+}
+
+// pebbleStrictBackfillRange is pebbleBackfillRange for a create carrying
+// protocol.IndexCreateOptions.UniqueStrict (uniqueStrict): where
+// pebbleBackfillRange falls back to the single-byte 0xFF end -- an unscoped
+// index, or a scope with no exclusive end -- it ends instead just above the
+// longest key the scope can hold, scope followed by
+// protocol.MaxClientKeyLength+1 0xFF bytes (pebbleStrictScopeEnd), so the
+// duplicate check and the backfill read the keys that begin with 0xFF too,
+// as MVCCEngine's strict scan does (strictBackfillRange, keyspaceEnd). A
+// strict rebuild clears every entry first, and one that skipped those keys
+// would commit a strict index without the entries ordinary puts gave them.
+// The bound keeps the scan to client keys: every record this state machine
+// keeps for itself (the last-applied index, the lease, compaction, audit,
+// import-staging and index-catalog tables, and the internal namespaces of
+// service.IsInternalKey) begins below 0xFF and is not the zero-length key,
+// so the strict scan reads none the ordinary scan does not. Every other
+// create keeps pebbleBackfillRange, so a command a member without
+// featuregate.IndexUniqueStrict applies too applies as the release that
+// wrote it did. An unscoped strict create has no lower bound:
+// pebbleBackfillRange starts at 0x00, above the zero-length key a record can
+// be stored under, so the strict scan starts below it.
+func pebbleStrictBackfillRange(scope []byte, uniqueStrict bool) (start, end []byte) {
+	start, end = pebbleBackfillRange(scope)
+	if uniqueStrict && len(scope) == 0 {
+		start = nil
+	}
+	if uniqueStrict && bytes.Equal(end, []byte{0xFF}) {
+		end = pebbleStrictScopeEnd(scope)
+	}
+	return start, end
+}
+
+// pebbleStrictScopeEnd is the exclusive upper bound of every key scope can
+// hold: a key in scope is scope followed by at most
+// protocol.MaxClientKeyLength bytes of a client key, so it sorts below
+// scope followed by MaxClientKeyLength+1 0xFF bytes.
+func pebbleStrictScopeEnd(scope []byte) []byte {
+	end := make([]byte, 0, len(scope)+protocol.MaxClientKeyLength+1)
+	end = append(end, scope...)
+	return append(end, bytes.Repeat([]byte{0xFF}, protocol.MaxClientKeyLength+1)...)
 }
 
 // updateIndexesOnWrite maintains every registered secondary index for a
@@ -2904,6 +3830,72 @@ func (s *PebbleStateMachine) removeIndexesOnDelete(key, oldValue []byte) error {
 		}
 	}
 	return nil
+}
+
+// dropStrictMarks clears the strict mark (indexUniqueStrict) of every strict
+// index whose scope holds key, for a write that changes key without
+// maintaining secondary indexes: an MVCC-compatible put or delete, or a
+// lease revoke deleting the keys bound to the lease. The index may no longer
+// index every record in its scope, so the mark can no longer establish that
+// a same-definition strict create is safe to skip: the next strict create
+// rebuilds the index from its records and checks them for duplicates, as
+// over a lenient build (pebbleHandleIndexCreate). The catalog record is
+// rewritten without the flag in batch, so a reopened store or a snapshot
+// recovery restores the index unmarked too; a failed Update restores the
+// mark (unbindIndexes). The mark is replicated state and the writes that
+// clear it are committed commands, so every member clears it alike.
+func (s *PebbleStateMachine) dropStrictMarks(batch *pebble.Batch, key []byte) error {
+	for name := range s.indexUniqueStrict {
+		if !engine.KeyInScope(s.indexScopes[name], key) {
+			continue
+		}
+		if s.applying != nil {
+			s.notePrior(name)
+		}
+		if err := unmarkCatalogStrict(batch, name); err != nil {
+			return fmt.Errorf("pebble: clear the strict mark of index %q: %w", name, err)
+		}
+		delete(s.indexUniqueStrict, name)
+		if s.strictCleared == nil {
+			s.strictCleared = make(map[string]bool)
+		}
+		s.strictCleared[name] = true
+	}
+	return nil
+}
+
+// unmarkCatalogStrict rewrites the catalog record of the index named name in
+// batch without protocol.IndexCreateOptions.UniqueStrict. A batch whose view
+// holds no record stages nothing.
+func unmarkCatalogStrict(batch *pebble.Batch, name string) error {
+	if batch == nil {
+		return nil
+	}
+	key := index.CatalogKey(name)
+	raw, closer, err := batch.Get(key)
+	if errors.Is(err, pebble.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	payload := append([]byte(nil), raw...)
+	if err := closer.Close(); err != nil {
+		return err
+	}
+	recName, fieldName, opts, err := protocol.DecodeIndexCreateOpts(payload)
+	if err != nil {
+		return err
+	}
+	if !opts.UniqueStrict {
+		return nil
+	}
+	opts.UniqueStrict = false
+	record, err := indexdef.Record(recName, fieldName, opts)
+	if err != nil {
+		return err
+	}
+	return batch.Set(key, record, nil)
 }
 
 // ---------------------------------------------------------------------------
