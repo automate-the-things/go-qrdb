@@ -169,7 +169,7 @@ func TestManager_ListForTenant_ClearsAFenceRolledBackElsewhere(t *testing.T) {
 
 	// A's drop fences the record; B's list applies it.
 	dbA.SetDropping(true)
-	if err := a.claimDrop(ctx, dbA, "test-claim"); err != nil {
+	if _, err := a.claimDrop(ctx, dbA, "test-claim"); err != nil {
 		t.Fatalf("fence on A: %v", err)
 	}
 	if _, err := b.ListForTenant(ctx); err != nil {
@@ -225,7 +225,7 @@ func TestManager_ListForTenant_KeepsALocalDropsFence(t *testing.T) {
 	// A fence committed after the list's snapshot: the snapshot says no
 	// fence, the record now says fenced.
 	cat.afterList = func() {
-		if err := mgr.claimDrop(ctx, db, "test-claim"); err != nil {
+		if _, err := mgr.claimDrop(ctx, db, "test-claim"); err != nil {
 			t.Errorf("fence inside the list window: %v", err)
 		}
 	}

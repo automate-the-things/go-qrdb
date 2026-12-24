@@ -660,7 +660,8 @@ func TestManager_Drop_RetryAfterRestartCompletesTheDrop(t *testing.T) {
 	// Simulate the crash directly, rather than through a failing
 	// reclaimer: set the fence exactly as Drop's step 0 does and stop,
 	// never running reclaim, close, or Drop's own rollback.
-	require.NoError(t, mgr.claimDrop(context.Background(), db, "test-claim"))
+	_, err = mgr.claimDrop(context.Background(), db, "test-claim")
+	require.NoError(t, err)
 	db.SetDropping(true)
 
 	restarted := newCatalogManager(nil, dir)
@@ -697,7 +698,8 @@ func TestManager_DropForTenant_RetryAfterRestartCompletesTheDrop(t *testing.T) {
 		Name: "reports", Backend: BackendMemory, TenantID: "acme",
 	})
 	require.NoError(t, err)
-	require.NoError(t, mgr.claimDrop(context.Background(), db, "test-claim"))
+	_, err = mgr.claimDrop(context.Background(), db, "test-claim")
+	require.NoError(t, err)
 	db.SetDropping(true)
 
 	restarted := newCatalogManager(nil, dir)
@@ -774,7 +776,8 @@ func TestManager_UpdateMethods_RefuseWhileDropping(t *testing.T) {
 			// A drop fences in memory and in the catalog, which a
 			// tenant-scoped lookup revalidates against.
 			db.SetDropping(true)
-			require.NoError(t, mgr.claimDrop(context.Background(), db, "claim"))
+			_, err = mgr.claimDrop(context.Background(), db, "claim")
+			require.NoError(t, err)
 
 			err = tt.call(mgr)
 			var dropping *DroppingError
@@ -795,7 +798,8 @@ func TestManager_RewriteMeta_PreservesTheDropFence(t *testing.T) {
 	mgr := newCatalogManager(nil, dir)
 	db, err := mgr.Create(DatabaseConfig{Name: "reports", Backend: BackendMemory})
 	require.NoError(t, err)
-	require.NoError(t, mgr.claimDrop(context.Background(), db, "test-claim"))
+	_, err = mgr.claimDrop(context.Background(), db, "test-claim")
+	require.NoError(t, err)
 
 	err = mgr.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Replicas = 3 })
 	var refused *DroppingError

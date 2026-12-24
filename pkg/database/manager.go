@@ -1322,13 +1322,13 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	if err != nil {
 		return &DropError{Name: name, Err: err}
 	}
-	// A resumed drop of an object-storage database -- its record already
-	// fenced by an earlier attempt, on this node or another -- may have begun
-	// reclaiming the namespace's objects in step 2, which no rollback can
-	// restore. A failure in step 1 keeps it fenced (RolledBack false), so
-	// only a retry, never a write, follows it (go-qrdb#1599). A first drop
-	// has reclaimed nothing before step 2 and rolls the fence back.
-	keepFence := db.Dropping() && db.Config().Backend == BackendObjstore
+	// A resumed drop -- its record already fenced by an earlier attempt, on
+	// this node or another -- may have begun deleting the database's data,
+	// which no rollback can restore. A failure in step 1 keeps it fenced
+	// (RolledBack false), so only a retry, never a write, follows it
+	// (go-qrdb#1599). A first drop rolls the fence back until its own
+	// reclamation has started deleting (ReclaimStartedError).
+	keepFence := db.Dropping()
 	rollback := func() bool {
 		if keepFence {
 			return false
@@ -1340,10 +1340,12 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	// resolved handle refused, never reading incomplete data.
 	wasDropping := db.Dropping()
 	db.SetDropping(true)
-	if err := m.claimDrop(ctx, db, claim); err != nil {
+	resumed, err := m.claimDrop(ctx, db, claim)
+	if err != nil {
 		db.SetDropping(wasDropping)
 		return &LocalFenceError{Name: name, Err: err}
 	}
+	keepFence = keepFence || resumed
 
 	// 1. The data the database owns in a store it shares with others. The
 	//    store fence goes in first, in the same Raft group as that data, so
@@ -1371,6 +1373,8 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 		}
 		m.runDropFenced(ctx, db.TenantID(), name)
 		if err := m.reclaimer.ReclaimDatabaseKeyspace(ctx, db.TenantID(), name, db.Incarnation(), claim); err != nil {
+			var started *ReclaimStartedError
+			keepFence = keepFence || errors.As(err, &started)
 			rolledBack := rollback()
 			return &KeyspaceReclaimError{Name: name, TenantID: db.TenantID(), Err: err, RolledBack: rolledBack}
 		}
@@ -2013,15 +2017,6 @@ func (m *Manager) rewriteMeta(db *Database, set func(*DatabaseMeta)) error {
 	})
 }
 
-// claimDrop persists the drop fence to db's catalog record with claim as its
-// owner, which is what lets a restart mid-drop (see Open) tell a fenced
-// database apart from an ordinary open one across a crash. The claim is won
-// in the catalog: the swap takes over a fence an earlier drop left (a retry,
-// on this node or another, after a crash or a failed reclamation), and from
-// then on only this drop deletes the record or clears the fence. It does not touch db's in-memory
-// status -- Drop sets that itself, separately, so a failed reclamation can
-// restore the exact prior status (open or sealed) instead of always
-// falling back to StatusOpen.
 // tryClaim takes key's claim on this node's resources for the name -- its
 // entry, barrier and directory -- if no create, open, release or drop
 // teardown holds it, and returns the function that releases it.
@@ -2079,12 +2074,23 @@ func (m *Manager) awaitOpenClaim(ctx context.Context, key dbKey) (func(), error)
 	return nil, &AlreadyExistsError{Name: key.name}
 }
 
-func (m *Manager) claimDrop(ctx context.Context, db *Database, claim string) error {
-	return m.updateMeta(ctx, db, func(meta *DatabaseMeta) error {
+// claimDrop persists the drop fence to db's catalog record with claim as its
+// owner, which is what lets a restart mid-drop (see Open) tell a fenced
+// database apart from an ordinary open one across a crash. The claim is won
+// in the catalog: the swap takes over a fence an earlier drop left (a retry,
+// on this node or another, after a crash or a failed reclamation), and from
+// then on only this drop deletes the record or clears the fence. resumed
+// reports such a takeover: the earlier drop may have begun deleting the
+// database's data. claimDrop does not touch db's in-memory status -- Drop
+// sets that itself, separately.
+func (m *Manager) claimDrop(ctx context.Context, db *Database, claim string) (resumed bool, err error) {
+	err = m.updateMeta(ctx, db, func(meta *DatabaseMeta) error {
+		resumed = meta.Dropping && meta.DropClaim != claim
 		meta.Dropping = true
 		meta.DropClaim = claim
 		return nil
 	})
+	return resumed, err
 }
 
 // releaseDropClaim clears the durable fence claim set, in one swap that

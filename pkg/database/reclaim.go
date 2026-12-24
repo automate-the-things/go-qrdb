@@ -56,6 +56,10 @@ type KeyspaceReclaimer interface {
 	// *DropSupersededError. The guard names the tombstone of claim, the
 	// drop's own claim (see FenceDatabaseKeyspace), so a reclamation of a
 	// drop another drop has since taken over deletes nothing either.
+	//
+	// A failure once the deletes have started is *ReclaimStartedError: the
+	// drop then stays fenced until it is re-issued. Any other error means
+	// nothing was deleted, and the drop is rolled back.
 	ReclaimDatabaseKeyspace(ctx context.Context, tenantID, database, incarnation, claim string) error
 
 	// FenceDatabaseKeyspace fences incarnation of the (tenantID, database)
