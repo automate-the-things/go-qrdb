@@ -25,7 +25,6 @@ import (
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftproto "github.com/jeremyhahn/go-quicraft/pkg/proto"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
-	"go.etcd.io/etcd/api/v3/mvccpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -46,7 +45,9 @@ import (
 )
 
 // kvServer implements etcdserverpb.KVServer by delegating to qrdb's
-// MVCC and transaction service layers.
+// MVCC and transaction service layers. Every write is one transaction, so
+// both services are required: Server.Start refuses an MVCC service without a
+// transaction service.
 type kvServer struct {
 	pb.UnimplementedKVServer
 	mvccSvc   service.MVCCKVServicer
@@ -274,15 +275,6 @@ func (s *kvServer) Put(ctx context.Context, req *pb.PutRequest) (*pb.PutResponse
 	if !keepsRevisionHistory(s.mvccSvc) {
 		return nil, status.Error(codes.FailedPrecondition, (&RevisionHistoryRequiredError{}).Error())
 	}
-	if s.txSvc == nil {
-		// A server built without a transaction service still serves a
-		// plain put: one MVCC write, at one revision. Keeping the current
-		// value or lease needs the compare only a transaction gives.
-		if req.IgnoreValue || req.IgnoreLease {
-			return nil, status.Error(codes.Unimplemented, "put: ignore_value and ignore_lease need transactions, which are not available")
-		}
-		return s.putMVCC(ctx, req)
-	}
 	if !req.IgnoreValue && !req.IgnoreLease {
 		resp, _, err := s.putTxn(ctx, req, nil)
 		return resp, err
@@ -345,49 +337,10 @@ func (s *kvServer) putTxn(ctx context.Context, req *pb.PutRequest, cmp *pb.Compa
 	return resp.Responses[0].GetResponsePut(), true, nil
 }
 
-// putMVCC writes a plain put straight through the MVCC service, for a
-// server that has no transaction service. prev_kv is read just before the
-// write, so it is the key's previous entry unless another write lands in
-// between.
-func (s *kvServer) putMVCC(ctx context.Context, req *pb.PutRequest) (*pb.PutResponse, error) {
-	resp := &pb.PutResponse{}
-	if req.PrevKv {
-		cur, err := s.mvccSvc.GetRevision(ctx, string(req.Key))
-		if err == nil {
-			resp.PrevKv = kvToEtcd(cur)
-		} else {
-			var notFound interface{ KeyNotFound() string }
-			if !errors.As(err, &notFound) {
-				return nil, revisionStatus(ctx, "put", err)
-			}
-		}
-	}
-	written, err := s.mvccSvc.PutWithLease(ctx, string(req.Key), req.Value, req.Lease)
-	var readBack *service.ReadError
-	if errors.As(err, &readBack) {
-		// The put is applied; reading its revision back is what failed.
-		return nil, appliedWriteStatus(ctx, "put", err)
-	}
-	if err != nil {
-		return nil, revisionStatus(ctx, "put", err)
-	}
-	resp.Header = responseHeader(s.clusterID, s.memberID, written.ModRevision, 0)
-	return resp, nil
-}
-
 // DeleteRange handles etcd DeleteRange requests.
 func (s *kvServer) DeleteRange(ctx context.Context, req *pb.DeleteRangeRequest) (*pb.DeleteRangeResponse, error) {
 	if len(req.Key) == 0 {
 		return nil, rpctypes.ErrGRPCEmptyKey
-	}
-	if s.txSvc == nil {
-		// Without a transaction service a single key is still deleted
-		// through the MVCC service; a range in one entry needs a
-		// transaction.
-		if len(req.RangeEnd) != 0 {
-			return nil, status.Error(codes.Unimplemented, "delete range: a key range needs transactions, which are not available")
-		}
-		return s.deleteMVCC(ctx, req)
 	}
 	// A delete is a one-op transaction: the engine deletes every live key in
 	// the range in one entry at one revision and answers how many it
@@ -400,37 +353,6 @@ func (s *kvServer) DeleteRange(ctx context.Context, req *pb.DeleteRangeRequest) 
 		return nil, err
 	}
 	return resp.Responses[0].GetResponseDeleteRange(), nil
-}
-
-// deleteMVCC deletes one key straight through the MVCC service, for a
-// server that has no transaction service. An absent key writes nothing and
-// answers 0 deleted, as the transaction path does.
-func (s *kvServer) deleteMVCC(ctx context.Context, req *pb.DeleteRangeRequest) (*pb.DeleteRangeResponse, error) {
-	resp := &pb.DeleteRangeResponse{}
-	cur, err := s.mvccSvc.GetRevision(ctx, string(req.Key))
-	if err != nil {
-		var notFound interface{ KeyNotFound() string }
-		if !errors.As(err, &notFound) {
-			return nil, revisionStatus(ctx, "delete", err)
-		}
-	} else {
-		if err := s.mvccSvc.Delete(ctx, string(req.Key)); err != nil {
-			return nil, revisionStatus(ctx, "delete", err)
-		}
-		resp.Deleted = 1
-		if req.PrevKv {
-			resp.PrevKvs = []*mvccpb.KeyValue{kvToEtcd(cur)}
-		}
-	}
-	rev, err := s.mvccSvc.CurrentRevision(ctx)
-	if err != nil {
-		if resp.Deleted > 0 {
-			return nil, appliedWriteStatus(ctx, "delete", err)
-		}
-		return nil, revisionStatus(ctx, "delete", err)
-	}
-	resp.Header = responseHeader(s.clusterID, s.memberID, rev, 0)
-	return resp, nil
 }
 
 // Txn handles etcd Txn (transaction) requests. The whole request is one
@@ -455,9 +377,6 @@ func (s *kvServer) deleteMVCC(ctx context.Context, req *pb.DeleteRangeRequest) (
 // over the empty intersection below it reads as an absent key, and a put
 // below it is refused as InvalidArgument.
 func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse, error) {
-	if s.txSvc == nil {
-		return nil, status.Error(codes.Unimplemented, "transactions not available")
-	}
 	if len(req.Compare) > maxTxnOps || len(req.Success) > maxTxnOps || len(req.Failure) > maxTxnOps {
 		return nil, rpctypes.ErrGRPCTooManyOps
 	}
@@ -1347,17 +1266,6 @@ func revisionStatus(ctx context.Context, op string, err error) error {
 		return status.Error(codes.Unavailable, op+": "+err.Error())
 	}
 	return status.Error(codes.Internal, op+": "+err.Error())
-}
-
-// appliedWriteStatus answers a read that failed after the write it belongs to
-// was applied. It is revisionStatus, except that ResourceExhausted, which
-// tells a client its write was refused, becomes etcd's request timeout.
-func appliedWriteStatus(ctx context.Context, op string, err error) error {
-	st := revisionStatus(ctx, op, err)
-	if status.Code(st) == codes.ResourceExhausted {
-		return rpctypes.ErrGRPCTimeout
-	}
-	return st
 }
 
 func isCanceled(err error) bool {

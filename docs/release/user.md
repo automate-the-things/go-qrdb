@@ -123,6 +123,28 @@ and signed tags.
    logs, repair the cause, and release the next PATCH version. Never move or
    delete a tag.
 
+## When a tag has no release
+
+If a "Release on push" run fails after it pushed its tags, the version is
+tagged but has no release, and the next push to `main` takes the next version.
+Re-run the failed run. It creates no new tag: it starts the Release workflow
+for the tag it already pushed, and does nothing if that tag has a release or a
+Release run is queued or in progress.
+
+If the run can no longer be re-run, start the Release workflow by hand. First
+check that the tag has no release and no Release run under way, because a hand
+dispatch does not check:
+
+```
+gh release view v0.59.2-alpha
+gh run list --workflow release.yml --branch v0.59.2-alpha
+gh workflow run release.yml --ref v0.59.2-alpha
+```
+
+`--ref` must name the root `v*` tag; a dispatch on a branch fails in `validate`.
+If the Release run itself started and failed, see
+[When the Release workflow refuses](#when-the-release-workflow-refuses).
+
 ## When `release-alpha` refuses
 
 Every refusal before the push leaves nothing behind, so fixing the cause and
