@@ -29,6 +29,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -4894,6 +4895,12 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "system placement index", Err: err}
 	}
+	// The boot stores above stay unmetered: first boot is never refused.
+	userQuota, roleQuota, err := lifecycle.IdentityQuotaOptions(tenantSvc, slog.Default())
+	if err != nil {
+		return nil, &AuthBootstrapError{Step: "user and role quotas", Err: err}
+	}
+	userOpts = append(slices.Clone(userOpts), userQuota)
 	userSvc, err := user.NewStore(systemStore, userIDGen, append([]user.Option{
 		user.WithAuditLogger(auditLogger), user.WithIdentityIndex(systemIdentityIndex), user.WithAtomicIdentity()}, userOpts...)...)
 	if err != nil {
@@ -4908,7 +4915,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 		return nil, &AuthBootstrapError{Step: "group role holder revoker", Err: err}
 	}
 	roleSvc, err := role.NewStore(systemStore,
-		role.WithAuditLogger(auditLogger), role.WithIdentityIndex(systemIdentityIndex), role.WithAtomicIdentity(),
+		role.WithAuditLogger(auditLogger), role.WithIdentityIndex(systemIdentityIndex), role.WithAtomicIdentity(), roleQuota,
 		role.WithHolderRevoker(role.HolderRevokers(holders, groupHolders)))
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "role store", Err: err}
@@ -4956,7 +4963,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 		if rgErr != nil {
 			return nil, &AuthBootstrapError{Step: "routed group role holder revoker", Err: rgErr}
 		}
-		routedRoles, rrErr := role.NewRoutingService(resolver, role.WithAuditLogger(auditLogger),
+		routedRoles, rrErr := role.NewRoutingService(resolver, role.WithAuditLogger(auditLogger), roleQuota,
 			role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
 		if rrErr != nil {
 			return nil, &AuthBootstrapError{Step: "routed role store", Err: rrErr}

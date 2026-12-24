@@ -150,6 +150,36 @@ func TestTenant_CLI_DatabaseQuota_PerProtocol(t *testing.T) {
 	}
 }
 
+// TestTenant_CLI_UserAndRoleQuota_PerProtocol sets a tenant's user and role
+// limits with `tenant update-quotas` and goes past both as the tenant's own
+// admin, whose account takes the one user slot.
+func TestTenant_CLI_UserAndRoleQuota_PerProtocol(t *testing.T) {
+	t.Parallel()
+	node := startMultiProtocolNode(t)
+	for _, proto := range multiProtocols {
+		t.Run(proto.name, func(t *testing.T) {
+			tenantID := fmt.Sprintf("urq-%s-%d", proto.name, time.Now().UnixNano())
+			conn := tenantAdminConn(t, node, proto, tenantID)
+			if out, err := runCLIProto(t, node, proto, "tenant", "update-quotas", tenantID, "--max-users", "1", "--max-roles", "1"); err != nil {
+				t.Fatalf("tenant update-quotas: %v\noutput: %s", err, out)
+			}
+			refused := func(args ...string) {
+				t.Helper()
+				out, err := runQRDB(t, node.cli, conn, args...)
+				if err == nil || !strings.Contains(strings.ToLower(out+err.Error()), "quota") {
+					t.Fatalf("%v past the limit = %v, want a quota refusal\noutput: %s", args, err, out)
+				}
+			}
+			refused("users", "create", "--username", "over-"+tenantID, "--without-email-login-key")
+			runRoleCLI(t, node, proto, conn, "create", "--name", "one-"+tenantID, "--permissions", "users:read")
+			refused("roles", "create", "--name", "two-"+tenantID, "--permissions", "users:read")
+			if names := roleNamesIn(t, node, proto, conn, tenantID); stringSliceContains(names, "two-"+tenantID) {
+				t.Fatalf("[%s] the refused role exists: %v", proto.name, names)
+			}
+		})
+	}
+}
+
 // testTenantLifecycleOverProtocol exercises the full tenant lifecycle
 // command tree against a single protocol, using a tenant ID namespaced by
 // protocol name so the five protocol subtests -- which share one node and
