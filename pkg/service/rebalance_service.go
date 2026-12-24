@@ -891,6 +891,7 @@ func (s *RebalanceService) routeGenericMove(ctx context.Context, m *quicraft.Mem
 				return id, ok, err
 			},
 			func(id uint64) bool { return id != sourceID },
+			func() { _ = s.host.RequestLeaderTransfer(ctx, shardID, target) },
 			&LeaderTransferTimeoutError{ShardID: shardID, FromReplicaID: sourceID, ToReplicaID: target, Timeout: defaultLeaderTransferWaitTimeout})
 		if err != nil {
 			return "leader-transfer", err
