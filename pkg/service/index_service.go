@@ -264,6 +264,24 @@ func (s *IndexService) Scan(ctx context.Context, indexName string, start, end []
 	return entries, nil
 }
 
+// Page returns one page of the specified index via a linearizable read. The
+// limit is checked before the read, so a page outside the maximum costs none.
+func (s *IndexService) Page(ctx context.Context, req index.IndexPageRequest) (*index.Page, error) {
+	if err := index.ValidatePageLimit(req.Limit); err != nil {
+		return nil, err
+	}
+	result, err := s.host.SyncRead(ctx, s.shardID, req)
+	if err != nil {
+		return nil, s.translateReadError(err)
+	}
+
+	page, ok := result.(*index.Page)
+	if !ok || page == nil {
+		return nil, &unexpectedResultTypeError{}
+	}
+	return page, nil
+}
+
 // ListIndexes returns the names of all registered indexes via a linearizable read.
 func (s *IndexService) ListIndexes(ctx context.Context) ([]string, error) {
 	result, err := s.host.SyncRead(ctx, s.shardID, IndexListRequest{})
