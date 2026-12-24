@@ -159,7 +159,20 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 		}
 		releaseHome()
 	}()
-	hasHome := homeDir != ""
+	// homeDirs are the home's stores: its engine's, and beside it the vectors',
+	// which exists once the tenant has written one.
+	var homeDirs []string
+	if homeDir != "" {
+		homeDirs = append(homeDirs, homeDir)
+		vecDir := filepath.Join(filepath.Dir(homeDir), "vector")
+		hasVectors, serr := dirExists(vecDir)
+		if serr != nil {
+			return &TenantHostError{TenantID: tenantID, Op: "migrate-home-vectors", Err: serr}
+		}
+		if hasVectors {
+			homeDirs = append(homeDirs, vecDir)
+		}
+	}
 
 	// Mint the keyed target over the tenant barrier's exact backend + config.
 	var target *seal.StorageBarrier
@@ -206,9 +219,7 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 	// ride the smDir swap; the shards' are staged in the shared host tree and
 	// recorded as the copy stages them.
 	j.StoreDirs = append([]string{smDir, walDir}, shards.StoreDirs()...)
-	if hasHome {
-		j.StoreDirs = append(j.StoreDirs, homeDir)
-	}
+	j.StoreDirs = append(j.StoreDirs, homeDirs...)
 	// The tenant's verifiable logs -- entries, tree state and signing keys --
 	// sit in the barrier's own backend, in their own keyspace
 	// (service.BarrierLogKeyspace) beside the root key and this journal: they
@@ -253,6 +264,7 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-quiesce-shards", Err: qerr}
 		return err
 	}
+	j.StoreDirs = append(j.StoreDirs, shards.VectorDirs()...)
 	if cerr := r.Close(tenantID); cerr != nil {
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-quiesce", Err: cerr}
 		return err
@@ -293,10 +305,10 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-recode-sm", Err: cerr}
 		return err
 	}
-	if hasHome {
-		homeKeyed := homeDir + database.KeyedDirSuffix
+	for _, dir := range homeDirs {
+		homeKeyed := dir + database.KeyedDirSuffix
 		_ = os.RemoveAll(homeKeyed)
-		if _, cerr := recode(ctx, homeDir, srcEnc, homeKeyed, dstEnc); cerr != nil {
+		if _, cerr := recode(ctx, dir, srcEnc, homeKeyed, dstEnc); cerr != nil {
 			err = &TenantHostError{TenantID: tenantID, Op: "migrate-recode-home", Err: cerr}
 			return err
 		}
@@ -342,8 +354,8 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-verify-sm", Err: verr}
 		return err
 	}
-	if hasHome {
-		if verr := database.VerifyReencryptedStore(ctx, homeDir, srcEnc, homeDir+database.KeyedDirSuffix, dstEnc); verr != nil {
+	for _, dir := range homeDirs {
+		if verr := database.VerifyReencryptedStore(ctx, dir, srcEnc, dir+database.KeyedDirSuffix, dstEnc); verr != nil {
 			err = &TenantHostError{TenantID: tenantID, Op: "migrate-verify-home", Err: verr}
 			return err
 		}
