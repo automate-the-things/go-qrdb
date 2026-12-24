@@ -222,12 +222,15 @@ func (f *replicaForwarder) call(ctx context.Context, endpoint string, caller *au
 // shard that refused it. Unlike forward it is not a placement-based retry
 // across a replica set -- a leader is one node, not a set to retry across --
 // it is the single hop a leader-only write's own refusal (see
-// service.LeaderAddress) already names by address. It resolves that address through the SAME member records
-// forward's Locator reads, opens an MCP session to the leader's MCP
-// endpoint exactly as forward does, and relays its result. forwarded is
-// false whenever the call was not sent (no resolvable leader, or a
-// transport failure before any request reached it), and the caller falls
-// back to its own refusal.
+// service.LeaderAddress) already names by address. It resolves that address
+// through the SAME member records forward's Locator reads, opens an MCP
+// session to the leader's MCP endpoint exactly as forward does, and relays
+// its result. forwarded is false whenever the call was not sent -- no
+// resolvable leader, no session, or a failure before the call's headers were
+// written -- and the caller falls back to its own refusal. Once they were
+// written the leader may have applied the call, so a failure from there on is
+// a *replicaforward.SendError and never the refusal, which would invite
+// making the call again.
 func (f *replicaForwarder) forwardToLeader(ctx context.Context, req mcpgo.CallToolRequest, leaderAddr string) (*mcpgo.CallToolResult, error, bool) {
 	if leaderAddr == "" {
 		slog.Warn("admin forwarding: refusal names no leader")
@@ -254,24 +257,13 @@ func (f *replicaForwarder) forwardToLeader(ctx context.Context, req mcpgo.CallTo
 		return nil, nil, false
 	}
 
-	rt := &onBehalfTransport{base: f.base, caller: caller, key: f.key, nodeID: f.nodeID}
-	cli := newForwardClient(endpoint, rt)
-	defer func() { _ = cli.Close() }()
-	if err := cli.Start(ctx); err != nil {
-		slog.Warn("admin forwarding: could not connect to the leader", "leader_raft_addr", leaderAddr, "endpoint", endpoint, "error", err)
-		return nil, nil, false
-	}
-	if _, err := cli.Initialize(ctx, mcpgo.InitializeRequest{Params: mcpgo.InitializeParams{
-		ProtocolVersion: mcpgo.LATEST_PROTOCOL_VERSION,
-		ClientInfo:      mcpgo.Implementation{Name: mcpForwardClientName, Version: "1"},
-	}}); err != nil {
-		slog.Warn("admin forwarding: could not open a session with the leader", "leader_raft_addr", leaderAddr, "endpoint", endpoint, "error", err)
-		return nil, nil, false
-	}
-	res, err := cli.CallTool(ctx, mcpgo.CallToolRequest{Params: req.Params})
+	res, sent, err := f.call(ctx, endpoint, caller, req)
 	if err != nil {
-		slog.Warn("admin forwarding: the leader's tool call failed", "leader_raft_addr", leaderAddr, "endpoint", endpoint, "error", err)
-		return nil, nil, false
+		slog.Warn("admin forwarding: the leader's tool call failed", "leader_raft_addr", leaderAddr, "endpoint", endpoint, "sent", sent, "error", err)
+		if !sent {
+			return nil, nil, false
+		}
+		return nil, &replicaforward.SendError{Protocol: cluster.APIProtocolMCP, Target: endpoint, Err: err}, true
 	}
 	return res, nil, true
 }

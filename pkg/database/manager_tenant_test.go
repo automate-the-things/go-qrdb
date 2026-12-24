@@ -394,6 +394,76 @@ func TestManager_UpdateEtcdForTenant(t *testing.T) {
 	}
 }
 
+// TestManager_ProtocolAndEtcdUpdatesAreSeparate: an update of the MySQL or
+// PostgreSQL setting leaves the etcd setting as it was, in memory and in the
+// catalog record, and never reaches the etcd observer; an etcd update sets
+// and clears etcd alone.
+func TestManager_ProtocolAndEtcdUpdatesAreSeparate(t *testing.T) {
+	const name = "separate-db"
+	ctx := tenantContext("tenant-a")
+	etcd := &EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:2379", AdvertiseClientURLs: []string{"https://db.example:2379"}}
+
+	updates := map[string]func(*Manager, ProtocolConfig) error{
+		"UpdateProtocol": func(m *Manager, p ProtocolConfig) error { return m.UpdateProtocol(name, p) },
+		"UpdateProtocolForTenant": func(m *Manager, p ProtocolConfig) error {
+			return m.UpdateProtocolForTenant(ctx, name, p)
+		},
+	}
+	for verb, update := range updates {
+		t.Run(verb, func(t *testing.T) {
+			mgr := newTestManager(t)
+			defer func() { _ = mgr.Close() }()
+			cfg := validMemoryConfig(name)
+			cfg.Backend = BackendRaft
+			if _, err := mgr.CreateForTenant(ctx, cfg); err != nil {
+				t.Fatalf("CreateForTenant() error = %v", err)
+			}
+			notified := 0
+			mgr.SetEtcdObserver(func(_, _ string, _ *EtcdConfig) error {
+				notified++
+				return nil
+			})
+			assertProtocol := func(step string, want ProtocolConfig, wantNotified int) {
+				t.Helper()
+				db, err := mgr.Get(name)
+				if err != nil {
+					t.Fatalf("%s: Get() error = %v", step, err)
+				}
+				if got := db.ProtocolConfig(); !sameProtocol(got, want) {
+					t.Fatalf("%s: ProtocolConfig() = %+v (etcd %+v), want %+v (etcd %+v)", step, got, got.Etcd, want, want.Etcd)
+				}
+				if got := catalogRecord(t, mgr, "tenant-a", name).Protocol; !sameProtocol(got, want) {
+					t.Fatalf("%s: catalog protocol = %+v (etcd %+v), want %+v (etcd %+v)", step, got, got.Etcd, want, want.Etcd)
+				}
+				if notified != wantNotified {
+					t.Fatalf("%s: etcd observer called %d times, want %d", step, notified, wantNotified)
+				}
+			}
+
+			if err := mgr.UpdateEtcdForTenant(ctx, name, etcd); err != nil {
+				t.Fatalf("UpdateEtcdForTenant() error = %v", err)
+			}
+			assertProtocol("etcd set", ProtocolConfig{Etcd: etcd}, 1)
+
+			if err := update(mgr, ProtocolConfig{MySQL: true, PostgreSQL: true}); err != nil {
+				t.Fatalf("%s(on) error = %v", verb, err)
+			}
+			assertProtocol("protocols on", ProtocolConfig{MySQL: true, PostgreSQL: true, Etcd: etcd}, 1)
+
+			// An etcd setting handed to this verb is not applied either.
+			if err := update(mgr, ProtocolConfig{PostgreSQL: true, Etcd: &EtcdConfig{}}); err != nil {
+				t.Fatalf("%s(mysql off) error = %v", verb, err)
+			}
+			assertProtocol("mysql off", ProtocolConfig{PostgreSQL: true, Etcd: etcd}, 1)
+
+			if err := mgr.UpdateEtcdForTenant(ctx, name, nil); err != nil {
+				t.Fatalf("UpdateEtcdForTenant(nil) error = %v", err)
+			}
+			assertProtocol("etcd cleared", ProtocolConfig{PostgreSQL: true}, 2)
+		})
+	}
+}
+
 func TestManager_UpdateEtcdForTenant_CrossTenantDenied(t *testing.T) {
 	mgr := newTestManager(t)
 	defer func() { _ = mgr.Close() }()

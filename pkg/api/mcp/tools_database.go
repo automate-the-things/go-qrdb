@@ -341,7 +341,7 @@ func handleDatabaseDrop(dbSvc service.DatabaseServicer) mcpserver.ToolHandlerFun
 // toolDatabaseUpdateProtocol defines the qrdb_database_update_protocol tool schema.
 func toolDatabaseUpdateProtocol() mcp.Tool {
 	return mcp.NewTool("qrdb_database_update_protocol",
-		mcp.WithDescription("Update the wire protocol configuration for a database."),
+		mcp.WithDescription("Set the MySQL and PostgreSQL wire protocols of a database. The etcd setting is not changed; qrdb_database_update_etcd changes it."),
 		mcp.WithString("name",
 			mcp.Required(),
 			mcp.Description("The database name to update."),
