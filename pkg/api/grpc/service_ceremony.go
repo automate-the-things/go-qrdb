@@ -62,9 +62,9 @@ func (s *qrdbServiceServer) CeremonyInitialize(ctx context.Context, req *pb.Cere
 		// leader (service.CeremonyServiceWithLeaderGate); a follower
 		// forwards the identical request through the SAME
 		// ReplicaForwarder the generic per-database path uses, rather
-		// than answering its own refusal (node parity, owner ruling
-		// 2026-10-06). Unix shares this handler and gains the fix the
-		// same way: it registers its own ReplicaForwarder via
+		// than answering its own refusal, so a client may send the
+		// request to any node. Unix shares this handler and gains the
+		// fix the same way: it registers its own ReplicaForwarder via
 		// WithRegisterReplicaForwarding.
 		var notLeader *service.AdminCredentialNotLeaderError
 		if errors.As(err, &notLeader) && s.replicaForwarder != nil {

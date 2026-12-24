@@ -1836,9 +1836,9 @@ func runStart(f *startFlags) (err error) {
 			// through a fresh volume.Registry. A Lockable volume (e.g. go-xkms's
 			// luks2 provider) is Tracked on sealSub.VolumeLifecycle HERE, before
 			// the sealed-window unseal below: VolumeLifecycle's OnUnsealed observer
-			// was registered before sealSub.BarrierRegistry's own (decision D6), so
-			// "unlock before stores open" holds by construction order, but only if
-			// the Lockable is tracked before unseal actually runs. The replicated
+			// was registered before sealSub.BarrierRegistry's own, so "unlock
+			// before stores open" holds by construction order, but only if the
+			// Lockable is tracked before unseal actually runs. The replicated
 			// catalog (volume.Catalog) backing WithVolumeAllocator cannot be built
 			// yet -- it needs the replicated KV service, which does not exist until
 			// after the data-plane host comes up -- so that attach happens later,
@@ -1850,11 +1850,11 @@ func runStart(f *startFlags) (err error) {
 			}
 			openVolumes, volumePoolRows := lifecycle.OpenConfiguredVolumes(sigCtx, nodeID, f.storageConfig.VolumePools, volumeRegistry, slog.Default())
 			defer lifecycle.CloseOpenedVolumes(context.Background(), volumePoolRows, slog.Default())
-			// Owner ruling 2026-10-06: a volume pool that fails to open at
-			// boot fails qrdbd start outright by default, naming every
-			// inaccessible volume and the reason — it does not serve with
-			// missing data. --allow-degraded-volume-boot (or its config-file
-			// equivalent storage.allow_degraded_volume_boot) is the explicit,
+			// A volume pool that fails to open at boot fails qrdbd start
+			// outright by default, naming every inaccessible volume and the
+			// reason — it does not serve with missing data.
+			// --allow-degraded-volume-boot (or its config-file equivalent
+			// storage.allow_degraded_volume_boot) is the explicit,
 			// operator-chosen opt-in to start every volume and database this
 			// node CAN open and skip the rest; OpenConfiguredVolumes has
 			// already logged each failure at ERROR and recorded it in
@@ -5071,8 +5071,7 @@ func bootstrapAuthEnforcement(ctx context.Context, mgmt *mgmtBootstrapResult, da
 	// as the ONE guarded adapter over this daemon's runtime KVServicer, and
 	// a second adapter instance over the identical underlying service would
 	// be the exact duplication the guarded-adapter wiring is meant to avoid
-	// (go-qrdb#555 owner ruling: "one canonical construction; nothing
-	// duplicated"). It already satisfies kvstore.GuardedBatchKVStore
+	// (go-qrdb#555). It already satisfies kvstore.GuardedBatchKVStore
 	// (go-qrdb#21) for the same reason it does there.
 	runtimeStore := mgmt.legacyFactorStore
 
@@ -5146,17 +5145,16 @@ func bootstrapAuthEnforcement(ctx context.Context, mgmt *mgmtBootstrapResult, da
 	//
 	// Under "required", a bootstrap admin that still cannot log in by
 	// certificate after that bounded wait no longer aborts the boot
-	// (go-qrdb#548 review item 3, reversing the earlier ruling: a node that
-	// started would admit nobody able to repair it). Instead it boots into
-	// "awaiting admin credential": every listener starts, but
-	// awaitingAdminCredentialProbe makes every transport serve ONLY
-	// ceremony status and ceremony-initialize (CeremonyServiceWithAdminRebind's
-	// admin-credential retry) until a certificate binds -- at which point
-	// the SAME probe reports not-awaiting and every transport serves
-	// normally, with no restart. That retry is otherwise unreachable: the
-	// daemon wires no CertBinder into first boot's OWN CA/Signer path, so a
-	// fresh node under "required" has no other way to bind a certificate
-	// than `qrdb init` against the leader.
+	// (go-qrdb#548). It used to, because a node that started would admit nobody
+	// able to repair it. Now it boots into "awaiting admin credential": every
+	// listener starts, but awaitingAdminCredentialProbe makes every transport
+	// serve ONLY ceremony status and ceremony-initialize
+	// (CeremonyServiceWithAdminRebind's admin-credential retry) until a
+	// certificate binds -- at which point the SAME probe reports not-awaiting
+	// and every transport serves normally, with no restart. That retry is
+	// otherwise unreachable: the daemon wires no CertBinder into first boot's
+	// OWN CA/Signer path, so a fresh node under "required" has no other way to
+	// bind a certificate than `qrdb init` against the leader.
 	bindingPolicy, err := auth.ParseMTLSBindingPolicy(mtlsBindingPolicy)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "auth.mtls_binding_policy", Err: err}

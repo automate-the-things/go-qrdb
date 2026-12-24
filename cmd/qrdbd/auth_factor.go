@@ -46,11 +46,11 @@ var ErrNoTenantStoreResolverForAuthFactors = errors.New("qrdbd: auth factor serv
 //
 // There is no legacy-record migration, unlike buildUserAuthFactorServiceOption:
 // this repository is pre-release alpha and carries no migration guarantee
-// across the cutover (owner ruling, go-qrdb#464). Records a previous build
-// wrote at the flat "__sys:authfactor/{id}" key are left exactly where they
-// are, inert — a resolved store confines every key under "{tenant}/", so they
-// are not reachable through the routed service for any tenant, the system
-// tenant included. An operator who needs them re-runs the custodian enrolment
+// across the cutover (go-qrdb#464). Records a previous build wrote at the flat
+// "__sys:authfactor/{id}" key are left exactly where they are, inert — a
+// resolved store confines every key under "{tenant}/", so they are not
+// reachable through the routed service for any tenant, the system tenant
+// included. An operator who needs them re-runs the custodian enrolment
 // ceremony. See docs/auth-factors/engineering.md.
 //
 // Returns an error when no resolver is available or the service construction
