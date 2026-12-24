@@ -142,7 +142,7 @@ func (c *Cluster) startArgv(n Node, image string, identities map[uint64]string) 
 	if c.inv.CPUs != "" {
 		argv = append(argv, "--cpus", c.inv.CPUs)
 	}
-	return append(argv,
+	argv = append(argv,
 		"-v", n.TLSDir+":"+tlsMount+":ro",
 		"-v", n.Data+":"+dataMount,
 		image,
@@ -162,6 +162,10 @@ func (c *Cluster) startArgv(n Node, image string, identities map[uint64]string) 
 		"--tls-cert-file", tlsMount+"/node.pem",
 		"--tls-key-file", tlsMount+"/node-key.pem",
 	)
+	if c.inv.StateMachine != "" {
+		argv = append(argv, "--sm", c.inv.StateMachine)
+	}
+	return argv
 }
 
 // Logs returns the last tail lines n's container logged.

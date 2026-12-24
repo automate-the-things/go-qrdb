@@ -76,6 +76,10 @@ type Inventory struct {
 	// CPUs caps each node container's CPUs, in docker's --cpus form ("1",
 	// "0.5"). Empty leaves it uncapped.
 	CPUs string `json:"cpus,omitempty"`
+	// StateMachine is the node's --sm, the state machine type every node
+	// runs. Empty leaves the image's default. The etcd listener needs mvcc,
+	// the only type that keeps revisions.
+	StateMachine string `json:"state_machine,omitempty"`
 	// Credentials are the harness's TLS files: the CA every node's
 	// certificate chains to, and the bootstrap admin certificate first boot
 	// binds and every admin call presents. The key file is only handed to
@@ -137,6 +141,10 @@ var nodeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 // b, k, m or g unit.
 var memoryLimit = regexp.MustCompile(`^[1-9][0-9]*[bkmgBKMG]?$`)
 
+// stateMachine is a --sm value: a lower-case state machine type name. The
+// node refuses a type it does not know at start.
+var stateMachine = regexp.MustCompile(`^[a-z][a-z0-9]{0,31}$`)
+
 // validCPUs reports whether s is a positive number, docker's --cpus form.
 func validCPUs(s string) bool {
 	f, err := strconv.ParseFloat(s, 64)
@@ -186,6 +194,8 @@ func (inv Inventory) Validate() error {
 		return &ConfigError{Field: "memory", Reason: "a positive size in docker's --memory form, e.g. 3g or 512m"}
 	case inv.CPUs != "" && !validCPUs(inv.CPUs):
 		return &ConfigError{Field: "cpus", Reason: "a positive number in docker's --cpus form, e.g. 1 or 0.5"}
+	case inv.StateMachine != "" && !stateMachine.MatchString(inv.StateMachine):
+		return &ConfigError{Field: "state_machine", Reason: "a state machine type such as mvcc, lower-case letters and digits"}
 	}
 	names := make(map[string]bool, len(inv.Nodes))
 	ids := make(map[uint64]bool, len(inv.Nodes))

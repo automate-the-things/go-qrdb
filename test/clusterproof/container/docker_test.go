@@ -190,6 +190,48 @@ func TestStartPinsLeaseReads(t *testing.T) {
 	}
 }
 
+
+// TestStartArgv_StateMachine pins that the inventory's state machine reaches
+// every node's start as --sm, after the image and its command, and that an
+// inventory without one passes no --sm, leaving the image's default.
+func TestStartArgv_StateMachine(t *testing.T) {
+	for _, sm := range []string{"", "mvcc"} {
+		inv := testInventory(t)
+		inv.StateMachine = sm
+		r := &fakeRunner{}
+		if err := newTestCluster(t, inv, r).Start(context.Background(), identities(inv)); err != nil {
+			t.Fatal(err)
+		}
+		if len(r.runs) != len(inv.Nodes) {
+			t.Fatalf("state machine %q: %d runs, want %d", sm, len(r.runs), len(inv.Nodes))
+		}
+		for i, run := range r.runs {
+			at := slices.Index(run, "--sm")
+			switch {
+			case sm == "" && at >= 0:
+				t.Errorf("node %d passes --sm with none configured:\n%s", i+1, strings.Join(run, " "))
+			case sm != "" && (at < 0 || at+1 >= len(run) || run[at+1] != sm):
+				t.Errorf("node %d start argv lacks --sm %s:\n%s", i+1, sm, strings.Join(run, " "))
+			case sm != "" && at < slices.Index(run, "start"):
+				t.Errorf("node %d passes --sm to docker, not to qrdbd:\n%s", i+1, strings.Join(run, " "))
+			}
+		}
+	}
+}
+
+// TestInventoryStateMachineValidates pins that a state machine that is not a
+// type name is refused before any container starts.
+func TestInventoryStateMachineValidates(t *testing.T) {
+	for _, sm := range []string{"MVCC", "mvcc --data-dir /", "-sm", "m v"} {
+		inv := testInventory(t)
+		inv.StateMachine = sm
+		var ce *ConfigError
+		if err := inv.Validate(); !errors.As(err, &ce) || ce.Field != "state_machine" {
+			t.Errorf("state machine %q: err = %v, want ConfigError on state_machine", sm, err)
+		}
+	}
+}
+
 func TestStartRefuses(t *testing.T) {
 	inv := testInventory(t)
 	r := &fakeRunner{}
