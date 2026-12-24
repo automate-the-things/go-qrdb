@@ -270,6 +270,50 @@ func TestTheReleaseAssetCheckSeesEachWayDistCanDrift(t *testing.T) {
 	}
 }
 
+// fakeNpm stands in for npm in release-assets.sh sdk: pack builds dist/ under
+// the caller's umask, as the SDK's prepack does, and packs it keeping each
+// file's mode, as npm pack does.
+const fakeNpm = `#!/bin/sh
+set -eu
+[ "$1" = pack ] || exit 0
+mkdir -p dist
+echo built >dist/index.js
+tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
+	--transform='s|^|package/|' -cf - dist/index.js | gzip -n >"$3/sdk.tgz"
+echo sdk.tgz
+`
+
+// TestTheSDKPackageDoesNotDependOnTheUmask packs the SDK as the two
+// reproducible legs do, under umask 022 and 027 (#2783): the bytes must be the
+// same.
+func TestTheSDKPackageDoesNotDependOnTheUmask(t *testing.T) {
+	script := filepath.Join(repoRoot(t), "scripts", "release-assets.sh")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte(fakeNpm), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pack := func(umask string) []byte {
+		t.Helper()
+		dir, sdk := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(sdk, "package.json"), []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", `umask "$1"; shift; exec sh "$@"`, "sh", umask, script, "sdk", dir, "1.2.3-alpha", sdk)
+		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("sdk under umask %s: %v\n%s", umask, err, out)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "go-qrdb-sdk-1.2.3-alpha.tgz"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if !bytes.Equal(pack("022"), pack("027")) {
+		t.Fatal("the SDK package differs between umask 022 and 027")
+	}
+}
+
 // TestTheMakefileChecksTheReleaseAssetNames pins the make target release.yml
 // relies on: release-assets ends in release-assets-check, which runs the
 // script's check.

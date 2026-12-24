@@ -175,7 +175,10 @@ sdk() {
 	# Put package.json back however this ends: the version is set for the
 	# pack alone and never committed.
 	trap 'cp "$saved" "$sdkdir/package.json"; rm -f "$saved"' EXIT
+	# npm pack keeps the group and other bits of the files prepack builds, so
+	# the builder's umask would change the tarball's bytes (#2783).
 	(
+		umask 022
 		cd "$sdkdir"
 		npm ci --no-audit --no-fund
 		npm pkg set version="$ver"
