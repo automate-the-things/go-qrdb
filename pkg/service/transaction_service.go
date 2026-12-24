@@ -81,6 +81,9 @@ func (s *TransactionService) Execute(ctx context.Context, compares []Compare, su
 	if err := s.refuseInactiveReads(successOps, failureOps); err != nil {
 		return nil, err
 	}
+	if err := sqlOpsWriteAllowed(s.host, s.shardID, successOps, failureOps); err != nil {
+		return nil, err
+	}
 	cmd, err := s.encodeTransactionCommand(compares, successOps, failureOps)
 	if err != nil {
 		return nil, &EncodeRequestError{Err: err}
@@ -111,6 +114,9 @@ func (s *TransactionService) ExecuteWithMode(ctx context.Context, compares []Com
 		return nil, err
 	}
 	if err := s.refuseInactiveReads(successOps, failureOps); err != nil {
+		return nil, err
+	}
+	if err := sqlOpsWriteAllowed(s.host, s.shardID, successOps, failureOps); err != nil {
 		return nil, err
 	}
 	cmd, err := s.encodeTransactionCommand(compares, successOps, failureOps)
