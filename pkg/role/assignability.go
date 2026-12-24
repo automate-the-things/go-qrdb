@@ -97,8 +97,8 @@ func validateAssignable(ctx context.Context, svc RoleServicer, authz auth.Author
 		return &NotAssignableError{RoleID: roleID, TenantID: tenantID}
 	}
 	if IsBuiltIn(r) {
-		// Ruling 1876, item 436: a tenant-agent without Admin assigns no
-		// built-in role, to another account or to itself.
+		// A tenant-agent without Admin assigns no built-in role, to
+		// another account or to itself.
 		if err := refuseTenantAgentBuiltIn(ctx, svc, r, tenantID); err != nil {
 			return err
 		}
@@ -115,10 +115,10 @@ func validateAssignable(ctx context.Context, svc RoleServicer, authz auth.Author
 }
 
 // HoldsTenantAgentWithoutAdmin reports whether roleIDs grant, in tenantID,
-// the built-in tenant-agent role and not the built-in Admin role (ruling
-// 1876, item 436). Such a caller assigns and removes custom roles only;
-// every built-in role is refused it with *TenantAgentBuiltInRoleError.
-// A resolver failure is returned, and callers deny on it.
+// the built-in tenant-agent role and not the built-in Admin role. Such a
+// caller assigns and removes custom roles only; every built-in role is
+// refused it with *TenantAgentBuiltInRoleError. A resolver failure is
+// returned, and callers deny on it.
 func HoldsTenantAgentWithoutAdmin(ctx context.Context, svc NameResolver, tenantID string, roleIDs []string) (bool, error) {
 	// The tenant-agent role has only its canonical id (it postdates the
 	// legacy role identifiers), so a caller without that id holds no

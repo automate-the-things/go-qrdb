@@ -1209,7 +1209,7 @@ func (s *kvRoleStore) ResolvePermissions(ctx context.Context, roleIDs []string) 
 //  5. Auditor — read-only audit and state visibility
 //
 // Every tenant other than the system tenant also carries tenant-agent (row
-// #1877), the role of a Tenant Agent principal: not a FIPS role, read and
+// #1877), the role of a tenant-agent principal: not a FIPS role, read and
 // data grants only, assignable only within its own tenant.
 //
 // There is no custodian role. A key custodian is a share holder, and a share

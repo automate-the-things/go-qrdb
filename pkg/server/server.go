@@ -1510,10 +1510,10 @@ func WithFactorRegistry(reg *authfactors.FactorRegistry) ServerOption {
 // cluster CA (Key A) has its own, separate injection point.
 //
 // f MUST resolve its own key per tenant -- per-tenant keys are REQUIRED, not
-// merely supported (owner ruling, go-qrdb#591's review) -- exactly as
-// cakey.ProviderFactory's own doc comment requires; a factory that returns
-// the same Provider for every tenant defeats the issuer-tenant binding
-// pkg/clienttrust.Pool.VerifyIssuer enforces.
+// merely supported (go-qrdb#591) -- exactly as cakey.ProviderFactory's own
+// doc comment requires; a factory that returns the same Provider for every
+// tenant defeats the issuer-tenant binding pkg/clienttrust.Pool.VerifyIssuer
+// enforces.
 //
 // The CertProvider that consumes this is constructed during
 // lifecycle.BuildServices — strictly BEFORE server.New runs — so, like
@@ -2753,7 +2753,7 @@ func (s *Server) startREST() error {
 	// resolved from config here rather than taken as a ServerOption so that an
 	// embedder driving pkg/server directly cannot end up with the two gates on
 	// different postures by setting the YAML key and forgetting the option --
-	// which is the split the ruling exists to remove. An unrecognised value
+	// which is the split that reading one key removes. An unrecognised value
 	// fails the start for the same reason it fails the daemon's boot: a node
 	// that cannot tell which posture was asked for must not choose one.
 	auditFailure, err := audit.ParseFailurePolicy(s.config.Auth.AuditFailurePolicy)
