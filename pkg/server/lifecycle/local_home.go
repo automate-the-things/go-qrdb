@@ -29,12 +29,14 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
+	"github.com/jeremyhahn/go-qrdb/internal/homevector"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/logger"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -53,6 +55,10 @@ const localHomesDir = "tenant-homes"
 // localHomeObjstorePrefix is the bucket prefix, under the node's objstore
 // namespace, of each tenant's home on an objstore node.
 const localHomeObjstorePrefix = "tenant-homes"
+
+// homeVectorDir is the directory of a home's vector store, beside its engine's
+// in the home's directory.
+const homeVectorDir = "vector"
 
 // LocalTenantHome is one isolated tenant's standalone home: a store whose
 // files are encrypted as a whole under the tenant's barrier, the engine over
@@ -79,6 +85,8 @@ type LocalTenantHome struct {
 	// built over it are keyed by its address (homeServiceSource).
 	bundle *server.DatabaseServices
 	store  tenant.HomeKVStore
+	// vectors is the home's vector store, opened on its first use.
+	vectors *homevector.Store
 	// memory is set on a memory home: its records live only in this
 	// process, so close returns them encrypted under the tenant's barrier
 	// (sealMemory) and LocalTenantHomes restores them at the next open over
@@ -194,11 +202,14 @@ func (h *LocalTenantHome) close(deadline <-chan time.Time) ([]byte, error) {
 			return h.abandon(idle)
 		}
 	}
-	// The sweeper is stopped within the same deadline: a revoke it is
-	// running may wait on the store even when no caller holds a lease, and
-	// the seal must not wait on it past the drain timeout.
+	// The sweeper, and the vector compactions and index rebuilds running in
+	// the background, are stopped within the same deadline: a revoke or a
+	// rebuild may wait on the store even when no caller holds a lease, and
+	// the seal must not wait on it past the drain timeout. release reports
+	// what stopping the vectors returned.
 	stopped := make(chan struct{})
 	go func() {
+		_ = h.vectors.Stop()
 		h.stopExp()
 		close(stopped)
 	}()
@@ -232,14 +243,15 @@ func (h *LocalTenantHome) abandon(wait <-chan struct{}) ([]byte, error) {
 		sealed, serr = h.sealMemory()
 	}
 	go func() {
+		_ = h.vectors.Stop()
 		<-wait
 		_ = h.release()
 	}()
 	return sealed, errors.Join(&LocalTenantHomeError{TenantID: h.tenantID, Err: ErrLocalHomeDrainTimeout}, serr)
 }
 
-// release stops the lease sweeper and closes the watch hub, the engine and
-// the store, once; later calls return the first's error. No operation is
+// release stops the lease sweeper and closes the vectors, the watch hub, the
+// engine and the store, once; later calls return the first's error. No operation is
 // leased on the home when it runs. It closes released when it ends.
 func (h *LocalTenantHome) release() error {
 	h.releaseOnce.Do(func() {
@@ -247,7 +259,7 @@ func (h *LocalTenantHome) release() error {
 		if h.hub != nil {
 			h.hub.Close()
 		}
-		var errs []error
+		errs := []error{h.vectors.Close()}
 		if h.host != nil {
 			errs = append(errs, h.host.Close())
 		}
@@ -302,6 +314,9 @@ type LocalTenantHomes struct {
 	maxIndexes int
 	registry   *seal.BarrierRegistry
 	logger     *slog.Logger
+	// vectorOpts are the options of each home's vector service; set before
+	// the first home opens.
+	vectorOpts []service.VectorServiceOption
 
 	mu    sync.Mutex
 	homes map[string]*LocalTenantHome
@@ -321,6 +336,9 @@ type LocalTenantHomes struct {
 	// mem holds each tenant's memory home records across a close (memory
 	// backend only), encrypted under the tenant's barrier.
 	mem map[string][]byte
+	// memVectors holds the files of each tenant's memory home vector store
+	// across a close, encrypted under the tenant's barrier as mem's are.
+	memVectors map[string]*homevector.Memory
 	// retired is the barrier of each tenant whose home RetireTenantHome
 	// reclaimed: no home is opened over it again. An open queued before the
 	// retire (openInBackground, from the tenant's last unseal) that runs
@@ -417,6 +435,7 @@ func NewLocalTenantHomes(cfg LocalTenantHomesConfig) (*LocalTenantHomes, error) 
 		sealing:    map[string]*seal.StorageBarrier{},
 		closing:    map[string]*LocalTenantHome{},
 		mem:        map[string][]byte{},
+		memVectors: map[string]*homevector.Memory{},
 		retired:    map[string]*seal.StorageBarrier{},
 		reopen:     map[string]struct{}{},
 		pool:       homePool{limit: limit, idle: defaultHomeIdle, waiting: map[string]struct{}{}},
@@ -1008,6 +1027,7 @@ func (l *LocalTenantHomes) Close() error {
 	l.closes.Wait()
 	l.mu.Lock()
 	clear(l.mem)
+	clear(l.memVectors)
 	l.mu.Unlock()
 	l.releaseCaches()
 	return errors.Join(errs...)
@@ -1099,12 +1119,34 @@ func (l *LocalTenantHomes) open(tb *seal.TenantBarrier) (*LocalTenantHome, error
 			Transaction: svcs.Transaction, Lease: svcs.Lease, Watch: svcs.Watch,
 		},
 		store:    store,
+		vectors:  l.homeVectors(id, tb.Barrier()),
 		memory:   memory,
 		writes:   writes,
 		gen:      localHomeGen.Add(1),
 		released: make(chan struct{}),
 		lastUsed: time.Now(),
 	}, nil
+}
+
+// homeVectors returns the vector store of tenantID's home, encrypted under
+// b, for the home to open on its first use of a vector. On an objstore node
+// it is in the home's local directory. The caller holds l.mu.
+func (l *LocalTenantHomes) homeVectors(tenantID string, b *seal.StorageBarrier) *homevector.Store {
+	cfg := homevector.Config{
+		Dir:     filepath.Join(l.HomeDir(tenantID), homeVectorDir),
+		Barrier: b,
+		Logger:  logger.NewAdapter(newMinimalLogger(l.logger)),
+		Options: l.vectorOpts,
+	}
+	if l.backend == database.BackendMemory {
+		if l.memVectors[tenantID] == nil {
+			l.memVectors[tenantID] = &homevector.Memory{}
+		}
+		cfg.Memory = l.memVectors[tenantID]
+	} else {
+		cfg.Caches = l.cachesLocked().Apply
+	}
+	return homevector.New(cfg)
 }
 
 // localHomeGen numbers the homes every LocalTenantHomes opens
@@ -1282,6 +1324,7 @@ func (l *LocalTenantHomes) RetireTenantHome(ctx context.Context, tenantID string
 	}
 	l.mu.Lock()
 	delete(l.mem, tenantID)
+	delete(l.memVectors, tenantID)
 	l.mu.Unlock()
 	if err != nil {
 		return &LocalTenantHomeError{TenantID: tenantID, Err: err}

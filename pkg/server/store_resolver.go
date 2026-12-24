@@ -229,9 +229,9 @@ func (r *storeResolver) FenceTarget(ctx context.Context, tenantID, db, incarnati
 		return service.FenceStore{KV: svcs.KV, PerDatabase: true}, true, nil
 	default:
 		// Prefix and barrier isolation: the system-store marker decides
-		// which drop owns the name, and guards the vectors, which stay on
-		// the node. A barrier tenant's data and logs are fenced in its
-		// home, by LogFenceTarget.
+		// which drop owns the name, and guards the vectors, which are local
+		// to the node in a barrier tenant's home too. A barrier tenant's
+		// data and logs are fenced in its home, by LogFenceTarget.
 		return service.FenceStore{}, false, nil
 	}
 }
@@ -287,8 +287,19 @@ func (r *storeResolver) HomeReclaimTarget(ctx context.Context, tenantID string) 
 	if err != nil {
 		return service.ReclaimTarget{}, nil, false, err
 	}
+	// A standalone home's vectors are reclaimed through the service its
+	// databases write them through: the two exclude each other by its locks.
+	vectors := svcs.Vector
+	if local := homeSourceOf(r.homes); local != nil {
+		each, err := local.HomeServices(tenantID)
+		if err != nil {
+			release()
+			return service.ReclaimTarget{}, nil, false, err
+		}
+		vectors = each.Vector
+	}
 	homeCompaction, _ := svcs.MVCC.(service.CompactionStateStore)
-	return service.ReclaimTarget{KV: svcs.KV, Index: svcs.Index, Compaction: homeCompaction}, release, true, nil
+	return service.ReclaimTarget{KV: svcs.KV, Index: svcs.Index, Vector: vectors, Compaction: homeCompaction}, release, true, nil
 }
 
 // homeOf returns the opener of tenantID's home, or nil for a tenant that is

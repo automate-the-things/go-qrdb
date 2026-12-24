@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
+	"github.com/jeremyhahn/go-qrdb/internal/homevector"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -58,6 +59,7 @@ type homeLimits struct {
 	index      []service.IndexServiceOption
 	batch      []service.BatchServiceOption
 	timeSeries []service.TimeSeriesServiceOption
+	vector     []service.VectorServiceOption
 }
 
 // OpenHomeServices opens tenantID's home over its registered barrier for one
@@ -148,6 +150,7 @@ func (s *homeServiceSource) HomeServices(tenantID string) (*server.DatabaseServi
 		Index:       service.NewIndexService(host, 0, s.limits.index...),
 		TimeSeries:  service.NewTimeSeriesService(host, 0, s.limits.timeSeries...),
 		Watch:       &leasedHomeWatch{host},
+		Vector:      homevector.NewService(host.openVectors),
 	})
 	return svcs.(*server.DatabaseServices), nil
 }
@@ -193,6 +196,20 @@ func inLeasedHome[T any](ctx context.Context, h *leasedHomeHost, fn func(*LocalT
 	}
 	defer release()
 	return fn(home)
+}
+
+// openVectors opens h's home and its vector service for one call.
+func (h *leasedHomeHost) openVectors(ctx context.Context) (service.VectorServicer, func(), error) {
+	home, release, err := h.src.open(ctx, h.tenantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	svc, err := home.vectors.Open()
+	if err != nil {
+		release()
+		return nil, nil, &LocalTenantHomeError{TenantID: h.tenantID, Err: err}
+	}
+	return svc, release, nil
 }
 
 // ID implements service.Host.

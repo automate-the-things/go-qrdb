@@ -1437,6 +1437,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if gates, ok := infra.Host.(service.FeatureGatedHost); ok {
 		vectorOpts = append(vectorOpts, service.WithFeatureGates(gates))
 	}
+	n.homeLimits.vector = vectorOpts
 	vectorSvc, err := service.NewVectorService(
 		vectorStorage,
 		vectorLog,

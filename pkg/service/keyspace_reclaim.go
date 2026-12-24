@@ -373,7 +373,7 @@ func (s *KeyspaceReclaimService) ReclaimDatabaseKeyspace(ctx context.Context, te
 	if err := ownLogTombstone(unguarded, logKV, tenantID, db, claim); err != nil {
 		return err
 	}
-	return supersededDrop(s.reclaimHome(ctx, tenantID, ns, incarnation), tenantID, db)
+	return supersededDrop(s.reclaimHome(ctx, tenantID, ns, incarnation, stillFenced), tenantID, db)
 }
 
 // homeReclaimer is the optional StoreResolver capability of a node that keeps
@@ -386,12 +386,14 @@ type homeReclaimer interface {
 }
 
 // reclaimHome deletes the database whose namespace is ns from the tenant's
-// home: its keys, indexes and the compaction record incarnation set. ctx
-// carries the drop's guard, which the home evaluates against its own marker.
+// home: its keys, indexes, vectors and the compaction record incarnation set.
+// ctx carries the drop's guard, which the home evaluates against its own
+// marker; stillFenced is the check the vectors, which no state machine
+// guards, are deleted under.
 // The home also holds the tenant's identity records, directly under
 // "<tenant>/"; the first segment of each has a ':', which no database name
 // can hold, so ns never covers one.
-func (s *KeyspaceReclaimService) reclaimHome(ctx context.Context, tenantID, ns, incarnation string) error {
+func (s *KeyspaceReclaimService) reclaimHome(ctx context.Context, tenantID, ns, incarnation string, stillFenced func(context.Context) error) error {
 	homes, ok := s.resolver.(homeReclaimer)
 	if !ok {
 		return nil
@@ -404,7 +406,7 @@ func (s *KeyspaceReclaimService) reclaimHome(ctx context.Context, tenantID, ns, 
 		return nil
 	}
 	defer release()
-	if err := s.reclaim(ctx, target, NamespacedKeyPrefixes(ns), DatabaseIndexNamePrefixes(ns), "", nil); err != nil {
+	if err := s.reclaim(ctx, target, NamespacedKeyPrefixes(ns), DatabaseIndexNamePrefixes(ns), ns, stillFenced); err != nil {
 		return err
 	}
 	return clearCompactionRecords(ctx, target.Compaction, func(scope string, st *compaction.State) bool {
