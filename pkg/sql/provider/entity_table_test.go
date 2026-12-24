@@ -172,6 +172,10 @@ func (m *entityMockIndexServicer) Scan(ctx context.Context, indexName string, st
 	return nil, nil
 }
 
+func (m *entityMockIndexServicer) Page(_ context.Context, req index.IndexPageRequest) (*index.Page, error) {
+	return nil, &index.PageUnsupportedError{IndexName: req.IndexName}
+}
+
 func (m *entityMockIndexServicer) ListIndexes(ctx context.Context) ([]string, error) {
 	if m.listFn != nil {
 		return m.listFn(ctx)

@@ -697,6 +697,72 @@ func TestIndexService_MissingIndex_IsIndexNotFound(t *testing.T) {
 	}
 }
 
+// TestIndexService_Page_LimitRefusedBeforeRead pins that a limit outside
+// 1..MaxPageLimit is refused by type and costs no read.
+func TestIndexService_Page_LimitRefusedBeforeRead(t *testing.T) {
+	reads := 0
+	host := &mockHost{
+		syncReadFn: func(context.Context, uint64, interface{}) (interface{}, error) {
+			reads++
+			return &index.Page{}, nil
+		},
+	}
+	svc := NewIndexService(host, 1)
+	for _, limit := range []int{-1, 0, index.MaxPageLimit + 1} {
+		_, err := svc.Page(context.Background(), index.IndexPageRequest{IndexName: "idx", Limit: limit})
+		var le *index.PageLimitError
+		if !errors.As(err, &le) || le.Limit != limit || le.Max != index.MaxPageLimit {
+			t.Errorf("limit %d: err = %v (%T), want *index.PageLimitError", limit, err, err)
+		}
+	}
+	if reads != 0 {
+		t.Fatalf("a refused limit read the host %d times", reads)
+	}
+	for _, limit := range []int{1, index.MaxPageLimit} {
+		if _, err := svc.Page(context.Background(), index.IndexPageRequest{IndexName: "idx", Limit: limit}); err != nil {
+			t.Errorf("limit %d: %v", limit, err)
+		}
+	}
+	if reads != 2 {
+		t.Fatalf("two accepted limits read the host %d times, want 2", reads)
+	}
+}
+
+// TestIndexService_Page_ErrorsKeepTheirType pins that a caller finds each
+// page refusal, and a missing index, by type through the service.
+func TestIndexService_Page_ErrorsKeepTheirType(t *testing.T) {
+	page := func(result interface{}, readErr error) error {
+		svc := NewIndexService(&mockHost{
+			syncReadFn: func(context.Context, uint64, interface{}) (interface{}, error) { return result, readErr },
+		}, 1)
+		_, err := svc.Page(context.Background(), index.IndexPageRequest{IndexName: "idx", Limit: 1})
+		return err
+	}
+
+	var le *index.PageLimitError
+	if err := page(nil, &index.PageLimitError{Limit: 1, Max: 0}); !errors.As(err, &le) {
+		t.Errorf("limit: got %T: %v", err, err)
+	}
+	var pos *index.InvalidPagePositionError
+	if err := page(nil, &index.InvalidPagePositionError{IndexName: "idx"}); !errors.As(err, &pos) || pos.IndexName != "idx" {
+		t.Errorf("position: got %T: %v", err, err)
+	}
+	var uns *index.PageUnsupportedError
+	if err := page(nil, &index.PageUnsupportedError{IndexName: "idx", Reason: "why"}); !errors.As(err, &uns) || uns.Reason != "why" {
+		t.Errorf("unsupported: got %T: %v", err, err)
+	}
+	var inf *IndexNotFoundError
+	if err := page(nil, &index.NotFoundError{Name: "idx"}); !errors.As(err, &inf) || inf.Name != "idx" {
+		t.Errorf("missing index: got %T: %v", err, err)
+	}
+	var urt *unexpectedResultTypeError
+	for _, result := range []interface{}{nil, "page", (*index.Page)(nil)} {
+		if err := page(result, nil); !errors.As(err, &urt) {
+			t.Errorf("result %T: got %T: %v", result, err, err)
+		}
+	}
+}
+
 func TestIndexService_Scan_NotLeader(t *testing.T) {
 	host := &mockHost{
 		syncReadFn: func(_ context.Context, _ uint64, _ interface{}) (interface{}, error) {

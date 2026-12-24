@@ -66,6 +66,10 @@ func (m *mockIndexService) Scan(_ context.Context, _ string, _, _ []byte) (map[s
 	return result, nil
 }
 
+func (m *mockIndexService) Page(_ context.Context, req index.IndexPageRequest) (*index.Page, error) {
+	return nil, &index.PageUnsupportedError{IndexName: req.IndexName}
+}
+
 func (m *mockIndexService) ListIndexes(_ context.Context) ([]string, error) {
 	return m.names, nil
 }

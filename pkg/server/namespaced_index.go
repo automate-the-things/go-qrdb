@@ -17,6 +17,8 @@ package server
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -25,7 +27,7 @@ import (
 // namespacedIndexService wraps an IndexServicer so that index names are
 // transparently prefixed with the composite (tenant, db) namespace (isolating
 // each database's index catalog) and stripped from listings. The entry keys
-// returned by Query and Scan are the keys of the indexed documents, which are
+// returned by Query, Scan and Page are the keys of the indexed documents, which are
 // stored under the same namespace prefix when written through the namespaced
 // KV/MVCC services, so those returned keys also have the prefix stripped.
 type namespacedIndexService struct {
@@ -118,6 +120,45 @@ func (s *namespacedIndexService) Scan(ctx context.Context, indexName string, sta
 		out[value] = s.stripByteSlices(keys)
 	}
 	return out, nil
+}
+
+// Page returns one page of the prefixed index, with the namespace prefix
+// stripped from the entry keys. The position is passed through both ways as
+// the index issued it: it names the prefixed index, so another database's
+// index of the same name refuses it.
+func (s *namespacedIndexService) Page(ctx context.Context, req index.IndexPageRequest) (*index.Page, error) {
+	name := req.IndexName
+	req.IndexName = s.prefix + name
+	page, err := s.inner.Page(ctx, req)
+	if err != nil {
+		return nil, s.unscopePageError(err, name)
+	}
+	out := &index.Page{Position: page.Position, More: page.More}
+	if page.Entries != nil {
+		out.Entries = make([]index.PageEntry, len(page.Entries))
+	}
+	for i, e := range page.Entries {
+		out.Entries[i] = index.PageEntry{Value: e.Value, Key: stripBytePrefix(e.Key, s.prefix)}
+	}
+	return out, nil
+}
+
+// unscopePageError reports a page refusal under the name the caller used. A
+// reason may quote another index of the namespace, whose name loses the
+// prefix too. The refusal is returned without the error that wrapped it,
+// whose text holds the prefixed name.
+func (s *namespacedIndexService) unscopePageError(err error, name string) error {
+	var pos *index.InvalidPagePositionError
+	if errors.As(err, &pos) {
+		return &index.InvalidPagePositionError{IndexName: name}
+	}
+	var uns *index.PageUnsupportedError
+	if errors.As(err, &uns) {
+		// Reasons quote index names with %q, so match the prefix as quoted.
+		quoted := strings.TrimSuffix(strconv.Quote(s.prefix), `"`)
+		return &index.PageUnsupportedError{IndexName: name, Reason: strings.ReplaceAll(uns.Reason, quoted, `"`)}
+	}
+	return s.unscopeNotFound(err, name)
 }
 
 // ListIndexes returns the names of all indexes within the namespace, with the
