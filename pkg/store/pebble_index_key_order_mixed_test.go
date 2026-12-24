@@ -64,6 +64,11 @@ func (g *keyOrderGroup) SyncPropose(_ context.Context, _ uint64, cmd []byte) (sm
 	return g.apply(sm.Entry{Cmd: cmd}), nil
 }
 
+// SyncRead answers from the first member, as the leader of the group.
+func (g *keyOrderGroup) SyncRead(ctx context.Context, _ uint64, query interface{}) (interface{}, error) {
+	return g.members[0].Lookup(ctx, query)
+}
+
 // apply appends e to the log and applies it on every member, returning the
 // first member's result.
 func (g *keyOrderGroup) apply(e sm.Entry) sm.Result {

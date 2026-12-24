@@ -41,6 +41,14 @@ type catalogGatedHost struct {
 func newCatalogGatedHost(t *testing.T, active bool) *catalogGatedHost {
 	t.Helper()
 	h := &catalogGatedHost{active: active}
+	// The shard holds no index yet.
+	h.syncReadFn = func(_ context.Context, _ uint64, query interface{}) (interface{}, error) {
+		scan, ok := query.(IndexScanRequest)
+		if !ok {
+			t.Fatalf("CreateIndex read %T; want an index scan alone", query)
+		}
+		return nil, &index.NotFoundError{Name: scan.IndexName}
+	}
 	h.syncProposeFn = func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
 		_, _, opts, err := protocol.DecodeIndexCreateOpts(cmd[1:])
 		if err != nil {
