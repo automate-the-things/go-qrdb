@@ -16,10 +16,9 @@ package main
 
 import (
 	"bytes"
+	"runtime/debug"
 	"strings"
 	"testing"
-
-	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 )
 
 // runVersion returns what `qrdb version` prints and the version the desktop
@@ -46,11 +45,27 @@ func setVersionStamp(t *testing.T, v string) {
 	version = v
 }
 
-// With no link stamp the version is pkg/release's, which reads the Go build
+// setBuildInfo stands in for the Go build info of a binary whose main module
+// is path at version v.
+func setBuildInfo(t *testing.T, path, v string) {
+	t.Helper()
+	setBuildInfoReader(t, func() (*debug.BuildInfo, bool) {
+		return &debug.BuildInfo{Main: debug.Module{Path: path, Version: v}}, true
+	})
+}
+
+func setBuildInfoReader(t *testing.T, read func() (*debug.BuildInfo, bool)) {
+	t.Helper()
+	saved := readCLIBuildInfo
+	t.Cleanup(func() { readCLIBuildInfo = saved })
+	readCLIBuildInfo = read
+}
+
+// With no link stamp the version is the main module's, from the Go build
 // info (#2930).
-func TestVersion_UnstampedUsesRelease(t *testing.T) {
+func TestVersion_UnstampedUsesBuildInfo(t *testing.T) {
 	setVersionStamp(t, "dev")
-	t.Cleanup(releasetest.Set("9.8.7-alpha"))
+	setBuildInfo(t, cliModulePath, "v9.8.7-alpha")
 
 	out, bound := runVersion(t)
 	if !strings.Contains(out, "QRDB CLI v9.8.7-alpha\n") {
@@ -64,10 +79,44 @@ func TestVersion_UnstampedUsesRelease(t *testing.T) {
 // The link stamp wins over the build info.
 func TestVersion_StampWins(t *testing.T) {
 	setVersionStamp(t, "1.2.3")
-	t.Cleanup(releasetest.Set("9.8.7-alpha"))
+	setBuildInfo(t, cliModulePath, "v9.8.7-alpha")
 
 	out, bound := runVersion(t)
 	if !strings.Contains(out, "QRDB CLI v1.2.3\n") || bound != "1.2.3" {
 		t.Errorf("printed %q, binding %q; want the stamp 1.2.3", out, bound)
+	}
+}
+
+func TestBuildVersion_BuildInfo(t *testing.T) {
+	setVersionStamp(t, "dev")
+	for _, tc := range []struct {
+		name, path, version, want string
+	}{
+		{"release", cliModulePath, "v1.2.3", "1.2.3"},
+		{"build metadata", cliModulePath, "v1.2.3-rc.1+build.5", "1.2.3-rc.1+build.5"},
+		{"empty", cliModulePath, "", "dev"},
+		{"devel", cliModulePath, "(devel)", "dev"},
+		{"pseudo-version", cliModulePath, "v0.59.2-0.20261224010203-d06fa62a2912", "dev"},
+		{"dirty release", cliModulePath, "v1.2.3+dirty", "dev"},
+		{"dirty pseudo-version", cliModulePath, "v0.59.2-0.20261224010203-d06fa62a2912+dirty", "dev"},
+		{"short version", cliModulePath, "v1.2", "dev"},
+		{"leading zero", cliModulePath, "v1.02.3", "dev"},
+		{"unparsable", cliModulePath, "vnext", "dev"},
+		{"another main module", "example.com/app", "v1.2.3", "dev"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setBuildInfo(t, tc.path, tc.version)
+			if got := buildVersion(); got != tc.want {
+				t.Errorf("buildVersion() = %q for %s@%s, want %q", got, tc.path, tc.version, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildVersion_NoBuildInfo(t *testing.T) {
+	setVersionStamp(t, "dev")
+	setBuildInfoReader(t, func() (*debug.BuildInfo, bool) { return nil, false })
+	if got := buildVersion(); got != "dev" {
+		t.Errorf("buildVersion() = %q with no build info, want dev", got)
 	}
 }

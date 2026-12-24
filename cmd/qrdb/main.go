@@ -28,7 +28,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/secure"
 )
@@ -39,7 +38,7 @@ import (
 //
 // Read the version through buildVersion, which falls back when it is unset.
 var (
-	version   = release.Dev
+	version   = "dev"
 	gitCommit = "unknown"
 	buildDate = "unknown"
 )
