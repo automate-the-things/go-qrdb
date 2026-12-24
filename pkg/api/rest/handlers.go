@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // apiRequestTimeout bounds every KV, admin, cert, role, and user endpoint so
@@ -1398,14 +1399,16 @@ func kvsToResponse(kvs []*kv.KeyValue) []*kvResponse {
 
 // fetchJSON issues an HTTP GET to the given URL and decodes the JSON
 // response into dst. The caCertPool is used to verify the server's TLS
-// certificate; when nil the system pool is used.
+// certificate; when nil the system pool is used. The first of clientCerts, if
+// any, is the client certificate; one that holds no certificate is refused.
 func fetchJSON(url string, dst any, caCertPool *x509.CertPool, clientCerts ...tls.Certificate) error {
-	tlsCfg := &tls.Config{
-		RootCAs:    caCertPool,
-		MinVersion: tls.VersionTLS13,
-	}
+	opts := tlsconfig.ClientOptions{RootCAs: caCertPool}
 	if len(clientCerts) > 0 {
-		tlsCfg.Certificates = clientCerts
+		opts.Certificate = &clientCerts[0]
+	}
+	tlsCfg, err := tlsconfig.Client(opts)
+	if err != nil {
+		return &FetchError{URL: url, Err: err}
 	}
 	client := &http.Client{
 		Timeout: 5 * time.Second,

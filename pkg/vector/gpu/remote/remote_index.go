@@ -30,6 +30,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/interfaces"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	proto "github.com/jeremyhahn/go-qrdb/pkg/vector/gpu/remote/proto"
 )
 
@@ -194,10 +195,13 @@ func (r *RemoteGPUIndex) callContext() (context.Context, context.CancelFunc) {
 }
 
 // buildDialOptions constructs gRPC dial options from Config.
-// mTLS is enabled when TLSCert, TLSKey, and TLSCA are all non-empty.
+// TLS is enabled when any of TLSCert, TLSKey and TLSCA is set. TLSCert and
+// TLSKey are the client certificate and need each other.
 // When all TLS fields are empty the connection is insecure.
 func buildDialOptions(config *Config) ([]grpc.DialOption, error) {
-	hasCert := config.TLSCert != "" && config.TLSKey != ""
+	// Either one asks for a client certificate: half a pair fails to load
+	// below, it never means a connection without one.
+	hasCert := config.TLSCert != "" || config.TLSKey != ""
 	hasCA := config.TLSCA != ""
 
 	if !hasCert && !hasCA {
@@ -206,16 +210,14 @@ func buildDialOptions(config *Config) ([]grpc.DialOption, error) {
 		}, nil
 	}
 
-	tlsCfg := &tls.Config{
-		MinVersion: tls.VersionTLS13,
-	}
+	var opts tlsconfig.ClientOptions
 
 	if hasCert {
 		cert, err := tls.LoadX509KeyPair(config.TLSCert, config.TLSKey)
 		if err != nil {
 			return nil, &TLSConfigError{Op: "load client key pair", Cause: err}
 		}
-		tlsCfg.Certificates = []tls.Certificate{cert}
+		opts.Certificate = &cert
 	}
 
 	if hasCA {
@@ -227,7 +229,12 @@ func buildDialOptions(config *Config) ([]grpc.DialOption, error) {
 		if !pool.AppendCertsFromPEM(caPEM) {
 			return nil, &CACertParseError{Path: config.TLSCA}
 		}
-		tlsCfg.RootCAs = pool
+		opts.RootCAs = pool
+	}
+
+	tlsCfg, err := tlsconfig.Client(opts)
+	if err != nil {
+		return nil, &TLSConfigError{Op: "build client configuration", Cause: err}
 	}
 
 	return []grpc.DialOption{

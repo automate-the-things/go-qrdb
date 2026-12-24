@@ -42,6 +42,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	sdktransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -74,18 +75,26 @@ type replicaForwarder struct {
 // signs the caller assertion.
 func newReplicaForwarder(cfg replicaforward.Config, nodeTLS *tls.Config) *replicaForwarder {
 	key, nodeID := forward.NodeIdentity(nodeTLS)
+	opts := tlsconfig.ClientOptions{RootCAs: cfg.RootCAs, GetClientCertificate: nodeTLS.GetClientCertificate}
+	if opts.GetClientCertificate == nil && len(nodeTLS.Certificates) > 0 {
+		// The first, whose key signs the assertion: the target checks the
+		// signature against the certificate presented here.
+		opts.Certificate = &nodeTLS.Certificates[0]
+	}
+	clientTLS, err := tlsconfig.Client(opts)
+	if err != nil {
+		// Without a signing key nothing is forwarded (forward.SignCaller):
+		// the caller is answered the refusal, over no connection at all.
+		slog.Error("replicaforward: forwarding is off: no client TLS configuration", "protocol", cluster.APIProtocolMCP, "error", err)
+		key = nil
+	}
 	connect := cfg.ConnectTimeout()
 	return &replicaForwarder{
 		cfg:    cfg,
 		key:    key,
 		nodeID: nodeID,
 		base: &http.Transport{
-			TLSClientConfig: &tls.Config{
-				RootCAs:              cfg.RootCAs,
-				Certificates:         nodeTLS.Certificates,
-				GetClientCertificate: nodeTLS.GetClientCertificate,
-				MinVersion:           tls.VersionTLS13,
-			},
+			TLSClientConfig:     clientTLS,
 			ForceAttemptHTTP2:   true,
 			DialContext:         (&net.Dialer{Timeout: connect}).DialContext,
 			TLSHandshakeTimeout: connect,

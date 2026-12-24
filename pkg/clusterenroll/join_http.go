@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-truststrap/pkg/spkipin"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // JoinHTTPPath is the REST path of the SPKI/Direct member-side CSR-sign
@@ -193,38 +194,45 @@ func checkMemberReleaseHTTP(ctx context.Context, client *http.Client, serverURL 
 
 // buildJoinHTTPClient builds an *http.Client trusting opts.ServerURL exactly
 // as the matching anchor-fetch method would: SPKI-pinned when opts.SPKIPin
-// is set, the system trust store (Direct) otherwise.
+// is set, the system trust store (Direct) otherwise. Either way a member that
+// cannot speak TLS 1.3 is refused.
 func buildJoinHTTPClient(opts *JoinHTTPClientOptions) (*http.Client, error) {
-	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
 	proxy := http.ProxyFromEnvironment
+	// Direct: crypto/tls verifies the chain against the system trust store,
+	// and there is nothing to add to it.
+	verifyPin := func(tls.ConnectionState) error { return nil }
 	if opts.SPKIPin != "" {
+		// Only the pin check is taken from it: its version floor is TLS 1.2,
+		// and go-qrdb dials with TLS 1.3 alone.
 		pinned, err := spkipin.NewPinnedTLSConfig(opts.SPKIPin)
 		if err != nil {
 			return nil, &FetchError{Method: "join-http", Err: err}
 		}
-		tlsConfig, proxy = pinned, nil
+		verifyPin, proxy = pinned.VerifyConnection, nil
 	}
-	// The joiner offers the enrolment wire versions only (Protocols): a
-	// member that speaks none of them refuses the handshake, and no
-	// h2/http/1.1 fallback is offered (ruling 1354). A transport with its
-	// own TLSClientConfig adds no h2 of its own.
-	tlsConfig.NextProtos = joinNextProtos()
-	// Offering is not enough: a member with ALPN disabled completes the
-	// handshake with no protocol selected, and its legacy route could
-	// consume the token. The handshake fails, before the CSR and token
-	// are sent, unless the member selected an enrolment protocol; any
-	// certificate or pin verification already configured still runs.
-	verify := tlsConfig.VerifyConnection
-	tlsConfig.VerifyConnection = func(cs tls.ConnectionState) error {
-		if verify != nil {
-			if err := verify(cs); err != nil {
+	tlsConfig, err := tlsconfig.Client(tlsconfig.ClientOptions{
+		// The joiner offers the enrolment wire versions only (Protocols): a
+		// member that speaks none of them refuses the handshake, and no
+		// h2/http/1.1 fallback is offered (ruling 1354). A transport with its
+		// own TLSClientConfig adds no h2 of its own.
+		NextProtos:            joinNextProtos(),
+		SkipChainVerification: opts.SPKIPin != "",
+		// Offering is not enough: a member with ALPN disabled completes the
+		// handshake with no protocol selected, and its legacy route could
+		// consume the token. The handshake fails, before the CSR and token
+		// are sent, unless the member selected an enrolment protocol.
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if err := verifyPin(cs); err != nil {
 				return err
 			}
-		}
-		if !slices.Contains(Protocols, cs.NegotiatedProtocol) {
-			return errNoEnrolmentProtocol
-		}
-		return nil
+			if !slices.Contains(Protocols, cs.NegotiatedProtocol) {
+				return errNoEnrolmentProtocol
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		return nil, &FetchError{Method: "join-http", Err: err}
 	}
 	return &http.Client{
 		Timeout:   opts.timeout(),

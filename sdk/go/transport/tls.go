@@ -19,6 +19,8 @@ import (
 	"crypto/x509"
 	"os"
 	"slices"
+
+	"github.com/jeremyhahn/go-qrdb/sdk/go/tlsconfig"
 )
 
 // CAFileReadError is returned when a CA certificate file cannot be read.
@@ -100,9 +102,10 @@ type TLSBuildOptions struct {
 // BuildTLSConfig constructs a client *tls.Config shared by all SDK
 // transports. Precedence: a Custom config wins over the file-based
 // fields; when Custom is nil and Enabled is false the result is nil.
-// File-based configs enforce TLS 1.3 as the minimum version. All
+// File-based configs come from tlsconfig.Client, whose floor is TLS 1.3. All
 // failures are returned as *TLSError wrapping a typed cause
-// (*CAFileReadError, *CAParseError, or *CertificateLoadError).
+// (*CAFileReadError, *CAParseError, *CertificateLoadError, or
+// *tlsconfig.OptionError).
 //
 // A Custom config carrying exactly one static Certificates entry, and no
 // GetClientCertificate of its own, has that one certificate wrapped in a
@@ -146,10 +149,7 @@ func BuildTLSConfig(opts TLSBuildOptions) (*tls.Config, error) {
 		return nil, nil
 	}
 
-	tlsCfg := &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		NextProtos: opts.NextProtos,
-	}
+	client := tlsconfig.ClientOptions{NextProtos: opts.NextProtos}
 
 	// Load CA certificate pool.
 	if opts.CAFile != "" {
@@ -157,35 +157,33 @@ func BuildTLSConfig(opts TLSBuildOptions) (*tls.Config, error) {
 		if err != nil {
 			return nil, &TLSError{Err: err}
 		}
-		tlsCfg.RootCAs = pool
+		client.RootCAs = pool
 	}
 
 	// Load client certificate for mTLS.
 	//
-	// GetClientCertificate, not Certificates, carries it: crypto/tls's
-	// default getClientCertificate (handshake_client.go) only offers an
-	// entry from Certificates whose issuer appears in the server's
-	// CertificateRequest.AcceptableCAs, and silently sends NO certificate
-	// at all otherwise -- never surfacing an error the caller could act
-	// on. A server composed over pkg/clienttrust.Pool (go-qrdb#591's
-	// review, B2) deliberately advertises only its static baseline there,
-	// NEVER a tenant's own Key B CA, to keep the CertificateRequest message
-	// under the TLS 64 KiB limit at scale; verification of a presented
-	// certificate against the full widened pool happens out-of-band in
-	// VerifyConnection, which the client cannot see from AcceptableCAs.
-	// Unconditionally returning this cert is therefore correct, not merely
-	// permissive: the one certificate a caller configured is the one it
-	// means to present, on every server this SDK talks to.
+	// The constructor presents it whenever the server asks for a certificate,
+	// whether or not the server names its issuer. A server composed over
+	// pkg/clienttrust.Pool (go-qrdb#591's review, B2) deliberately advertises
+	// only its static baseline there, NEVER a tenant's own Key B CA, to keep
+	// the CertificateRequest message under the TLS 64 KiB limit at scale;
+	// verification of a presented certificate against the full widened pool
+	// happens out-of-band in VerifyConnection, which the client cannot see
+	// from AcceptableCAs. Presenting it unconditionally is therefore correct,
+	// not merely permissive: the one certificate a caller configured is the
+	// one it means to present, on every server this SDK talks to.
 	if opts.CertFile != "" && opts.KeyFile != "" {
 		cert, err := tls.LoadX509KeyPair(opts.CertFile, opts.KeyFile)
 		if err != nil {
 			return nil, &TLSError{Err: &CertificateLoadError{Err: err}}
 		}
-		tlsCfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-			return &cert, nil
-		}
+		client.Certificate = &cert
 	}
 
+	tlsCfg, err := tlsconfig.Client(client)
+	if err != nil {
+		return nil, &TLSError{Err: err}
+	}
 	return tlsCfg, nil
 }
 
