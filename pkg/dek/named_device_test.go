@@ -270,3 +270,58 @@ func TestDeviceResponsesShareNoTimestamps(t *testing.T) {
 		}
 	}
 }
+
+// TestEmptyTenantRefusedOnBothProviders runs every default and named
+// operation with an empty tenant ID against the keyring and the device: both
+// refuse each with *dek.InvalidInputError naming the tenant ID, and the
+// device keeps no key for the empty tenant (finding 3, review of #2799).
+func TestEmptyTenantRefusedOnBothProviders(t *testing.T) {
+	providers := map[string]interface {
+		dek.Provider
+		dek.NamedProvider
+	}{
+		"keyring": newSoftwareKeyring(t),
+		"device":  dektest.New(),
+	}
+	for pname, p := range providers {
+		t.Run(pname, func(t *testing.T) {
+			ctx := context.Background()
+			ct := []byte("ciphertext")
+			calls := map[string]func() error{
+				"Status":  func() error { _, err := p.Status(ctx, ""); return err },
+				"Rotate":  func() error { _, err := p.Rotate(ctx, ""); return err },
+				"Retire":  func() error { _, err := p.Retire(ctx, "", 1); return err },
+				"Encrypt": func() error { _, err := p.Encrypt(ctx, "", []byte("x"), nil); return err },
+				"Decrypt": func() error { _, err := p.Decrypt(ctx, "", ct, nil); return err },
+				"Rewrap":  func() error { _, err := p.Rewrap(ctx, "", ct, nil); return err },
+				"CreateKey": func() error {
+					_, err := p.CreateKey(ctx, "", "orders")
+					return err
+				},
+				"KeyStatus":  func() error { _, err := p.KeyStatus(ctx, "", "orders"); return err },
+				"ListKeys":   func() error { _, err := p.ListKeys(ctx, ""); return err },
+				"RotateKey":  func() error { _, err := p.RotateKey(ctx, "", "orders"); return err },
+				"DisableKey": func() error { _, err := p.DisableKey(ctx, "", "orders"); return err },
+				"DestroyKey": func() error { _, err := p.DestroyKey(ctx, "", "orders"); return err },
+				"EncryptKey": func() error {
+					_, err := p.EncryptKey(ctx, "", "orders", []byte("x"), nil)
+					return err
+				},
+				"DecryptKey": func() error {
+					_, err := p.DecryptKey(ctx, "", "orders", ct, nil)
+					return err
+				},
+			}
+			for op, call := range calls {
+				err := call()
+				var invalid *dek.InvalidInputError
+				if !errors.As(err, &invalid) || invalid.Field != "tenant ID" {
+					t.Errorf("%s with the empty tenant: err = %v, want *InvalidInputError on the tenant ID", op, err)
+				}
+			}
+			if _, err := p.Retire(ctx, "acme", 0); !errors.Is(err, dek.ErrInvalidInput) {
+				t.Errorf("Retire of version 0: err = %v, want ErrInvalidInput", err)
+			}
+		})
+	}
+}

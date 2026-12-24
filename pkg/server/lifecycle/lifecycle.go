@@ -2439,6 +2439,7 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		n.hostRoleSeeder.tenants = tenantSvcInst
 		barrierInit.selfInit = tenantSvcInst
 		barrierInit.tenants = tenantSvcInst
+		barrierInit.members = infra.Host
 		n.BarrierInit = barrierInit
 		n.PlacementPolicy = barrierInit.placementPolicies(infra.Host, servingSetPlacementRequired(infra.Host))
 

@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"google.golang.org/genproto/googleapis/api/annotations"
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -122,6 +124,7 @@ func ruleTestService(t *testing.T, rules map[string]*annotations.HttpRule) proto
 				ruleField("total", 2, i32, "", false),
 				ruleOneofField(ruleField("label", 3, str, "", false)),
 				ruleOneofField(ruleField("found", 4, msg, ".widget.v1.Widget", false)),
+				ruleField("main_widget", 5, msg, ".widget.v1.Widget", false),
 			}, OneofDecl: []*descriptorpb.OneofDescriptorProto{{Name: proto.String("outcome")}}},
 		},
 		Service: []*descriptorpb.ServiceDescriptorProto{svc},
@@ -297,11 +300,11 @@ func TestModuleRESTRule_BodyFieldAndResponseBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := b.encodeResponse(resp)
-	if err != nil || strings.ReplaceAll(string(out), " ", "") != `{"displayName":"Big"}` {
+	if err != nil || strings.ReplaceAll(string(out), " ", "") != `{"display_name":"Big"}` {
 		t.Fatalf("response body = %s, err %v; want the widget field alone", out, err)
 	}
 	whole, err := mustBindings(t, ruleTestMethod(t, nil))[0].encodeResponse(resp)
-	if err != nil || strings.ReplaceAll(string(whole), " ", "") != `{"widget":{"displayName":"Big"},"total":3}` {
+	if err != nil || strings.ReplaceAll(string(whole), " ", "") != `{"widget":{"display_name":"Big"},"total":3}` {
 		t.Fatalf("default response = %s, err %v; want the whole message", whole, err)
 	}
 }
@@ -314,8 +317,8 @@ func TestModuleRESTRule_ResponseBodyOneofMember(t *testing.T) {
 		{"label", `{"label":""}`, `""`},
 		{"label", `{"found":{"displayName":"w"}}`, `null`},
 		{"label", `{}`, `null`},
-		{"found", `{"found":{"displayName":"w"}}`, `{"displayName":"w"}`},
-		{"found", `{"found":{}}`, `{"displayName":""}`},
+		{"found", `{"found":{"displayName":"w"}}`, `{"display_name":"w"}`},
+		{"found", `{"found":{}}`, `{"display_name":""}`},
 		{"found", `{"label":"hi"}`, `null`},
 	} {
 		md := ruleTestMethod(t, &annotations.HttpRule{
@@ -330,6 +333,51 @@ func TestModuleRESTRule_ResponseBodyOneofMember(t *testing.T) {
 		out, err := b.encodeResponse(resp)
 		if err != nil || strings.ReplaceAll(string(out), " ", "") != tc.want {
 			t.Fatalf("response_body %s of %s = %s, err %v; want %s", tc.field, tc.resp, out, err, tc.want)
+		}
+	}
+}
+
+// A derived route answers with the proto field names, at every depth, for
+// the whole response and for a response_body projection, and takes a request
+// body under either the proto or the JSON names.
+func TestModuleRESTRule_ResponseCarriesProtoFieldNames(t *testing.T) {
+	for _, tc := range []struct {
+		name, responseBody, want string
+	}{
+		{"whole response", "", `{"main_widget":{"display_name":"Big"}}`},
+		{"response_body projection", "main_widget", `{"display_name":"Big"}`},
+	} {
+		for _, body := range []string{`{"widget":{"display_name":"Big"}}`, `{"widget":{"displayName":"Big"}}`} {
+			t.Run(tc.name+" "+body, func(t *testing.T) {
+				md := ruleTestMethod(t, &annotations.HttpRule{
+					Pattern:      &annotations.HttpRule_Post{Post: "/v1/widgets"},
+					Body:         "*",
+					ResponseBody: tc.responseBody,
+				})
+				b := mustBindings(t, md)[0]
+				gm := grpc.MethodDesc{
+					MethodName: "M",
+					Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+						in := dynamicpb.NewMessage(md.Input())
+						if err := dec(in); err != nil {
+							return nil, err
+						}
+						sent := in.Get(md.Input().Fields().ByName("widget")).Message()
+						out := dynamicpb.NewMessage(md.Output())
+						widget := out.Mutable(md.Output().Fields().ByName("main_widget")).Message()
+						name := widget.Descriptor().Fields().ByName("display_name")
+						widget.Set(name, sent.Get(sent.Descriptor().Fields().ByName("display_name")))
+						return out, nil
+					},
+				}
+				r := chi.NewRouter()
+				r.Method(b.HTTPMethod, b.Pattern, moduleRPCHandler(b, nil, gm))
+				rec := httptest.NewRecorder()
+				r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/widgets", strings.NewReader(body)))
+				if got := strings.ReplaceAll(rec.Body.String(), " ", ""); rec.Code != http.StatusOK || got != tc.want {
+					t.Fatalf("POST /v1/widgets = %d %s, want 200 %s", rec.Code, got, tc.want)
+				}
+			})
 		}
 	}
 }
@@ -463,6 +511,7 @@ func ruleProto2Method(t *testing.T, rule *annotations.HttpRule, input, output st
 			{Name: proto.String("Req2"), Field: []*descriptorpb.FieldDescriptorProto{
 				req(ruleField("id", 1, str, "", false)),
 				ruleField("note", 2, str, "", false),
+				ruleField("label", 3, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, ".google.protobuf.StringValue", false),
 			}},
 			{Name: proto.String("Resp2"), Field: []*descriptorpb.FieldDescriptorProto{
 				req(ruleField("id", 1, str, "", false)),
@@ -553,6 +602,38 @@ func TestModuleRESTRule_WildcardBodyNamingAPathFieldIsRefused(t *testing.T) {
 	got, err := serveBinding(t, b, http.MethodPut, "/v1/numbers/4/7", `{"inner":{"note":"n"},"size":"2"}`)
 	if err != nil || jsonOf(t, got) != `{"size":"2","inner":{"note":"n","count":7},"number":4}` {
 		t.Fatalf("disjoint body and path: request %s, err %v", jsonOf(t, got), err)
+	}
+}
+
+// A path variable inside a message whose JSON form is not an object of its
+// fields (here google.protobuf.StringValue, whose JSON is its value) is
+// supplied by a wildcard body that gives that message in any form; the path
+// must not silently replace the body's value.
+func TestModuleRESTRule_WildcardBodyGivingAPathFieldsWrapperIsRefused(t *testing.T) {
+	nested := mustBindings(t, ruleProto2Method(t, &annotations.HttpRule{
+		Pattern: &annotations.HttpRule_Put{Put: "/v2/r/{id}/{label.value}"}, Body: "*"},
+		".widget.v2.Req2", ".widget.v2.Resp2"))[0]
+	for _, body := range []string{`{"label":"other"}`, `{"label":""}`, `{"label":null}`} {
+		got, err := serveBinding(t, nested, http.MethodPut, "/v2/r/a/path", body)
+		if !isRequestError(err) || jsonOf(t, got) != "{}" {
+			t.Fatalf("body %s with path-bound label.value: request %s, err %v; want refusal before the module", body, jsonOf(t, got), err)
+		}
+	}
+	got, err := serveBinding(t, nested, http.MethodPut, "/v2/r/a/path", `{"note":"n"}`)
+	if err != nil || jsonOf(t, got) != `{"id":"a","note":"n","label":"path"}` {
+		t.Fatalf("disjoint body and path: request %s, err %v", jsonOf(t, got), err)
+	}
+
+	whole := mustBindings(t, ruleProto2Method(t, &annotations.HttpRule{
+		Pattern: &annotations.HttpRule_Put{Put: "/v2/s/{value}"}, Body: "*"},
+		".google.protobuf.StringValue", ".google.protobuf.StringValue"))[0]
+	got, err = serveBinding(t, whole, http.MethodPut, "/v2/s/path", `"other"`)
+	if !isRequestError(err) || jsonOf(t, got) != `""` {
+		t.Fatalf("StringValue body with path-bound value: request %s, err %v; want refusal before the module", jsonOf(t, got), err)
+	}
+	got, err = serveBinding(t, whole, http.MethodPut, "/v2/s/path", "")
+	if err != nil || jsonOf(t, got) != `"path"` {
+		t.Fatalf("no body, path-bound value: request %s, err %v", jsonOf(t, got), err)
 	}
 }
 

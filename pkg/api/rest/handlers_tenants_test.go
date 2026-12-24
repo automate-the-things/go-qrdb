@@ -1219,6 +1219,9 @@ func TestMapTenantError_AllCodes(t *testing.T) {
 		// An isolation change to barrier whose selected pool will not resolve
 		// (a locked volume) answers that pool's error, as UpdateTenant wraps it.
 		{"barrier pool unavailable on update", fmt.Errorf("tenant: barrier pool for t: %w", &volume.PoolUnavailableError{Pool: "a", NodeID: "n1"}), http.StatusServiceUnavailable},
+		// The same pool's failure with a cause, as the registry renders it
+		// for a caller (the message names only pool and node): still the 503.
+		{"barrier pool unavailable on update, cause redacted", fmt.Errorf("tenant: barrier pool for t: %w", &seal.PlacementPoolUnavailableError{Pool: "a", NodeID: "n1", Err: &volume.PoolUnavailableError{Pool: "a", NodeID: "n1", Err: errSentinel}}), http.StatusServiceUnavailable},
 		// A node configured with no storage.volume_pools refuses the change
 		// for a tenant the catalog already placed as for one it has not; one
 		// that skipped the tenant's pool at boot answers that pool's 503
@@ -1230,6 +1233,9 @@ func TestMapTenantError_AllCodes(t *testing.T) {
 		// No pool on the node resolves (every volume locked): the refusal
 		// keeps each pool's 503 cause, and is still the configuration's 422.
 		{"no volume pool resolves on update, cause kept", fmt.Errorf("tenant: barrier pool for t: %w", &seal.PoolsUnresolvedError{Pools: []string{"a"}, Err: fmt.Errorf("pool %q: %w", "a", &volume.PoolUnavailableError{Pool: "a", NodeID: "n1"})}), http.StatusUnprocessableEntity},
+		// A pool's cause that is itself a seal error (a sealed or failed
+		// unseal) must not outrank the refusal it explains.
+		{"no volume pool resolves on update, sealed cause kept", fmt.Errorf("tenant: barrier pool for t: %w", &seal.PoolsUnresolvedError{Pools: []string{"a", "b"}, Err: errors.Join(&volume.PoolUnavailableError{Pool: "a", Err: seal.ErrSealed}, &volume.PoolUnavailableError{Pool: "b", Err: seal.ErrUnsealFailed})}), http.StatusUnprocessableEntity},
 		{"barrier pool not in the catalog on update", fmt.Errorf("tenant: barrier pool for t: %w", fmt.Errorf("%w: pool %q is open on this node but has no catalog record (%v)", seal.ErrPoolNotConfigured, "a", &volume.PoolNotFoundError{Pool: "a"})), http.StatusUnprocessableEntity},
 		{"already exists", tenant.ErrTenantAlreadyExists, http.StatusConflict},
 		{"not found", tenant.ErrTenantNotFound, http.StatusNotFound},

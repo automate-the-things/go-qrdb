@@ -134,7 +134,12 @@ bucket keyed by **client address**, configured once per node as
   that does reach them is charged exactly once. A refused gRPC-Web request
   gets the REST listener's 429 with Retry-After.
 - **The key.** An IPv4 address, or an IPv6 `/64` prefix, so one host cannot
-  mint fresh buckets from its own subnet. A Unix-socket peer has no IP
+  mint fresh buckets from its own subnet. A peer at a scoped (link-local)
+  address is keyed by its `/64` on the link it arrived on, `fe80::%2/64`:
+  the zone is written as the interface index, so a link named `eth0` or `2`
+  is one bucket and `fe80::1` on two links is two; a zone name this host has
+  no interface of is kept as written. A client a trusted proxy forwards for
+  is keyed without a zone (#2669). A Unix-socket peer has no IP
   address and is keyed by the socket, so every local caller shares one
   bucket, separate from every network address's. That is the design, not a
   missing key: a Unix socket carries no client address to tell its callers

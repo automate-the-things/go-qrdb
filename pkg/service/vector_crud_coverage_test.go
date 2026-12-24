@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"math"
-	"strings"
 	"testing"
 	"time"
 
@@ -1771,79 +1770,57 @@ func containsControlBytes(s string) bool {
 	return false
 }
 
-// TestVectorCountMetric_LabelsAreLogicalAndTenantOnCreate verifies that after
-// CreateNamespace the qrdb_vector_vector_count gauge is emitted with
-// {namespace=<logical>, tenant=<tenantID>} and contains no control bytes.
-func TestVectorCountMetric_LabelsAreLogicalAndTenantOnCreate(t *testing.T) {
+// TestVectorCountMetric_TenantTotalOnly verifies that the
+// qrdb_vector_vector_count gauge carries the tenant alone, never a namespace
+// name, and holds the tenant's total as namespaces gain vectors and are
+// created and deleted beside each other.
+func TestVectorCountMetric_TenantTotalOnly(t *testing.T) {
 	reg := isolatedRegistry(t)
-
-	storage := newMockVectorStorage()
-	logger := newMockLogger()
-
-	svc, err := NewVectorService(storage, logger)
-	require.NoError(t, err)
-
-	ctx := tenant.WithTenantID(context.Background(), "acme")
-	_, err = svc.CreateNamespace(ctx, &CreateNamespaceRequest{
-		Namespace: "embeddings",
-		Dimension: 4,
-	})
-	require.NoError(t, err)
-
-	mf := gatherGaugeVec(t, reg, "qrdb_vector_vector_count")
-	require.NotNil(t, mf, "qrdb_vector_vector_count metric family must be present")
-	require.NotEmpty(t, mf.GetMetric())
-
-	m := mf.GetMetric()[0]
-	ns := labelValue(m, "namespace")
-	ten := labelValue(m, "tenant")
-
-	assert.Equal(t, "embeddings", ns, "namespace label must be the logical name")
-	assert.Equal(t, "acme", ten, "tenant label must be the tenant ID")
-	assert.False(t, containsControlBytes(ns), "namespace label must not contain control bytes")
-	assert.False(t, containsControlBytes(ten), "tenant label must not contain control bytes")
-	assert.False(t, strings.ContainsRune(ns, '\x1f'), "namespace label must not contain the scoping separator")
-}
-
-// TestVectorCountMetric_LabelsAreLogicalAndTenantOnUpsert verifies that after
-// UpsertVector the counter is incremented and carries the correct two-label set.
-func TestVectorCountMetric_LabelsAreLogicalAndTenantOnUpsert(t *testing.T) {
-	reg := isolatedRegistry(t)
-
-	storage := newMockVectorStorage()
-	logger := newMockLogger()
-
-	svc, err := NewVectorService(storage, logger)
+	svc, err := NewVectorService(newMockVectorStorage(), newMockLogger())
 	require.NoError(t, err)
 
 	ctx := tenant.WithTenantID(context.Background(), "tenant-x")
-	_, err = svc.CreateNamespace(ctx, &CreateNamespaceRequest{
-		Namespace: "vecs",
-		Dimension: 2,
-	})
-	require.NoError(t, err)
-
-	_, err = svc.UpsertVector(ctx, &UpsertVectorRequest{
-		Namespace: "vecs",
-		ID:        42,
-		Vector:    []float32{1.0, 2.0},
-	})
-	require.NoError(t, err)
-
-	mf := gatherGaugeVec(t, reg, "qrdb_vector_vector_count")
-	require.NotNil(t, mf)
-
-	found := false
-	for _, m := range mf.GetMetric() {
-		ns := labelValue(m, "namespace")
-		ten := labelValue(m, "tenant")
-		if ns == "vecs" && ten == "tenant-x" {
-			found = true
-			assert.False(t, containsControlBytes(ns), "namespace label must not contain control bytes")
-			assert.False(t, containsControlBytes(ten), "tenant label must not contain control bytes")
-		}
+	other := tenant.WithTenantID(context.Background(), "tenant-y")
+	create := func(ctx context.Context, ns string) {
+		t.Helper()
+		_, cerr := svc.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: ns, Dimension: 2})
+		require.NoError(t, cerr)
 	}
-	assert.True(t, found, "expected metric with {namespace=vecs, tenant=tenant-x}")
+	upsert := func(ctx context.Context, ns string, id uint64) {
+		t.Helper()
+		_, uerr := svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: ns, ID: id, Vector: []float32{1, 2}})
+		require.NoError(t, uerr)
+	}
+	counts := func() map[string]float64 {
+		t.Helper()
+		mf := gatherGaugeVec(t, reg, "qrdb_vector_vector_count")
+		require.NotNil(t, mf)
+		got := map[string]float64{}
+		for _, m := range mf.GetMetric() {
+			require.Len(t, m.GetLabel(), 1, "the tenant is the only label")
+			got[labelValue(m, "tenant")] = m.GetGauge().GetValue()
+		}
+		return got
+	}
+
+	create(ctx, "payroll")
+	upsert(ctx, "payroll", 1)
+	upsert(ctx, "payroll", 2)
+	create(ctx, "claims")
+	assert.Equal(t, map[string]float64{"tenant-x": 2}, counts(), "a new empty namespace leaves the total")
+	upsert(ctx, "claims", 1)
+	create(other, "payroll")
+	upsert(other, "payroll", 1)
+	assert.Equal(t, map[string]float64{"tenant-x": 3, "tenant-y": 1}, counts())
+
+	_, err = svc.DeleteVector(ctx, &DeleteVectorRequest{Namespace: "payroll", ID: 1})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{"tenant-x": 2, "tenant-y": 1}, counts())
+
+	_, err = svc.DeleteNamespace(ctx, &DeleteNamespaceRequest{Namespace: "payroll"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{"tenant-x": 1, "tenant-y": 1}, counts(),
+		"a deleted namespace takes only its own vectors")
 }
 
 // TestVectorCountMetric_SystemTenantLabel verifies that namespaces created
@@ -1870,38 +1847,8 @@ func TestVectorCountMetric_SystemTenantLabel(t *testing.T) {
 	require.NotEmpty(t, mf.GetMetric())
 
 	m := mf.GetMetric()[0]
-	ns := labelValue(m, "namespace")
 	ten := labelValue(m, "tenant")
 
-	assert.Equal(t, "global", ns)
 	assert.Equal(t, tenantid.System, ten, "system tenant must appear as its canonical ID, not empty string")
-	assert.False(t, containsControlBytes(ns))
 	assert.False(t, containsControlBytes(ten))
-}
-
-// TestNamespaceMetricLabels_NoControlBytes verifies that namespaceMetricLabels
-// never returns label values containing control characters regardless of input.
-func TestNamespaceMetricLabels_NoControlBytes(t *testing.T) {
-	cases := []struct {
-		physical      string
-		wantNamespace string
-		wantTenant    string
-	}{
-		{"alice\x1fembeddings", "embeddings", "alice"},
-		{"\x1fglobal", "global", tenantid.System},
-		{"tenant-b\x1fmy-vecs", "my-vecs", "tenant-b"},
-		// Legacy unscoped name (no separator) falls through to system.
-		{"legacy-ns", "legacy-ns", tenantid.System},
-	}
-
-	for _, tc := range cases {
-		labels := namespaceMetricLabels(tc.physical)
-		ns := labels["namespace"]
-		ten := labels["tenant"]
-
-		assert.Equal(t, tc.wantNamespace, ns, "physical=%q", tc.physical)
-		assert.Equal(t, tc.wantTenant, ten, "physical=%q", tc.physical)
-		assert.False(t, containsControlBytes(ns), "namespace must be control-byte-free for physical=%q", tc.physical)
-		assert.False(t, containsControlBytes(ten), "tenant must be control-byte-free for physical=%q", tc.physical)
-	}
 }

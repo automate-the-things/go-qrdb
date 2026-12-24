@@ -245,11 +245,10 @@ func TestStartBarrierInitWatcher_InitializesAPlacedTenantFromItsClaimedStatement
 	}
 }
 
-// newSignedBarrierInit returns barrier init records over a fresh system store
+// newOwnedBarrierInit returns barrier init records over a fresh system store
 // in which tenantID's first admin is pinned, the self-initializer they deliver
-// to, and that admin's signed epoch-1 statement for the none strategy,
-// unclaimed.
-func newSignedBarrierInit(t *testing.T, tenantID string) (*BarrierInit, *signallingSelfIniter, []byte) {
+// to, and that admin's key.
+func newOwnedBarrierInit(t *testing.T, tenantID string) (*BarrierInit, *signallingSelfIniter, *ecdsa.PrivateKey) {
 	t.Helper()
 	ctx := context.Background()
 	stg := memory.NewStorage()
@@ -269,6 +268,14 @@ func newSignedBarrierInit(t *testing.T, tenantID string) (*BarrierInit, *signall
 	if err := bi.Anchors.PinFirstAdmin(ctx, clusterseal.TenantBarrier(tenantID), thumbprint); err != nil {
 		t.Fatalf("PinFirstAdmin: %v", err)
 	}
+	return bi, self, owner
+}
+
+// newSignedBarrierInit is newOwnedBarrierInit with the first admin's signed
+// epoch-1 statement for the none strategy, unclaimed.
+func newSignedBarrierInit(t *testing.T, tenantID string) (*BarrierInit, *signallingSelfIniter, []byte) {
+	t.Helper()
+	bi, self, owner := newOwnedBarrierInit(t, tenantID)
 	signed, err := barrierinit.Sign(owner, barrierinit.InitStatement{
 		Barrier: clusterseal.TenantBarrier(tenantID), Epoch: 1, IssuedAt: platformNow.Unix(), StrategyID: seal.StrategyNone,
 	})

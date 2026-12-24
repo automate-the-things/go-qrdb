@@ -1600,6 +1600,33 @@ service QRDBService {
         option (qrdb.v1.permission) = "dek:rewrap";
     }
 
+    // TenantDEKCreateKey creates a named key at version 1 beside the caller's
+    // default keyring. A taken name is AlreadyExists; a DEK provider without
+    // named keys is Unimplemented. Never returns key material.
+    rpc TenantDEKCreateKey(TenantDEKKeyRequest) returns (TenantDEKKey) {
+        option (qrdb.v1.permission) = "dek:create";
+    }
+
+    // TenantDEKListKeys lists the caller's named keys, sorted by name. The
+    // default keyring is not listed. Never returns key material.
+    rpc TenantDEKListKeys(TenantDEKRequest) returns (TenantDEKListKeysResponse) {
+        option (qrdb.v1.permission) = "dek:list";
+    }
+
+    // TenantDEKDisableKey disables the caller's named key key_name: from then
+    // on encrypt, decrypt and rotate under that name are FailedPrecondition.
+    // There is no enable. Answers the key's status, never key material.
+    rpc TenantDEKDisableKey(TenantDEKKeyRequest) returns (TenantDEKStatusResponse) {
+        option (qrdb.v1.permission) = "dek:disable";
+    }
+
+    // TenantDEKDestroyKey destroys the key of every version of the caller's
+    // named key key_name; what it sealed can never be decrypted again. The
+    // name stays taken. Answers the tombstone's status, never key material.
+    rpc TenantDEKDestroyKey(TenantDEKKeyRequest) returns (TenantDEKStatusResponse) {
+        option (qrdb.v1.permission) = "dek:destroy";
+    }
+
     // -----------------------------------------------------------------------
     // ABAC policy operations
     //
@@ -5709,9 +5736,12 @@ message RegisterResponse {
 // ===========================================================================
 
 // TenantDEKRequest names the tenant a keyring call acts on. Empty means the
-// caller's own tenant, which is also the only tenant accepted.
+// caller's own tenant, which is also the only tenant accepted. key_name, on
+// status and rotate, names one of the tenant's named keys; empty means the
+// tenant's default keyring.
 message TenantDEKRequest {
     string tenant_id = 1;
+    string key_name  = 2;
 }
 
 // TenantDEKRetireRequest names the key version to retire.
@@ -5732,20 +5762,28 @@ message TenantDEKVersion {
     string key_ref         = 5;
 }
 
-// TenantDEKStatusResponse describes a tenant's keyring. current_version 0
-// means the tenant has no keyring yet.
+// TenantDEKStatusResponse describes a tenant's default keyring or one of its
+// named keys. current_version 0 means the tenant has no default keyring yet.
+// key_name is empty for the default keyring; disabled_at_unix and
+// destroyed_at_unix are 0 until a named key is disabled or destroyed.
 message TenantDEKStatusResponse {
-    string                    tenant_id       = 1;
-    string                    algorithm       = 2;
-    uint64                    current_version = 3;
-    repeated TenantDEKVersion versions        = 4;
+    string                    tenant_id         = 1;
+    string                    algorithm         = 2;
+    uint64                    current_version   = 3;
+    repeated TenantDEKVersion versions          = 4;
+    string                    key_name          = 5;
+    int64                     disabled_at_unix  = 6;
+    int64                     destroyed_at_unix = 7;
 }
 
 // TenantDEKEncryptRequest carries data to seal and its associated data.
+// key_name names the named key to seal under; empty means the tenant's
+// default keyring.
 message TenantDEKEncryptRequest {
     string tenant_id = 1;
     bytes  plaintext = 2;
     bytes  aad       = 3;
+    string key_name  = 4;
 }
 
 // TenantDEKEncryptResponse carries the opaque ciphertext and its version.
@@ -5755,10 +5793,13 @@ message TenantDEKEncryptResponse {
 }
 
 // TenantDEKDecryptRequest carries a ciphertext and its associated data.
+// key_name names the named key it was sealed under; empty means the tenant's
+// default keyring.
 message TenantDEKDecryptRequest {
     string tenant_id  = 1;
     bytes  ciphertext = 2;
     bytes  aad        = 3;
+    string key_name   = 4;
 }
 
 // TenantDEKDecryptResponse carries the plaintext and the version it was
@@ -5780,6 +5821,36 @@ message TenantDEKRewrapResponse {
     bytes  ciphertext   = 1;
     uint64 from_version = 2;
     uint64 to_version   = 3;
+}
+
+// TenantDEKKeyRequest names one of the caller's named keys. key_name is 1 to
+// 128 bytes of [A-Za-z0-9._-], starting with a letter or digit.
+message TenantDEKKeyRequest {
+    string tenant_id = 1;
+    string key_name  = 2;
+}
+
+// TenantDEKKey describes one named key: its name, current version and state.
+// provider_id and key_ref name the KEK (pkg/keywrap) that wrapped the current
+// version's key, for audit -- never the key itself; both are empty once the
+// key is destroyed. disabled_at_unix and destroyed_at_unix are 0 until the
+// key is disabled or destroyed.
+message TenantDEKKey {
+    string tenant_id         = 1;
+    string name              = 2;
+    string algorithm         = 3;
+    uint64 current_version   = 4;
+    int64  created_at_unix   = 5;
+    int64  disabled_at_unix  = 6;
+    int64  destroyed_at_unix = 7;
+    string provider_id       = 8;
+    string key_ref           = 9;
+}
+
+// TenantDEKListKeysResponse lists the caller's named keys, sorted by name.
+// Each key names its tenant.
+message TenantDEKListKeysResponse {
+    repeated TenantDEKKey keys = 1;
 }
 
 // ABACPolicy is one ABAC policy document, field for field the document the
@@ -6244,8 +6315,8 @@ message RebalanceMoveFailure {
     uint64 shard_id  = 1;
     string from_node = 2;
     string to_node   = 3;
-    // step is the dedicated-group move phase that failed; empty for a
-    // generic shard move.
+    // step is the move phase that failed; empty for a move refused before
+    // it started.
     string step      = 4;
     string error     = 5;
 }
