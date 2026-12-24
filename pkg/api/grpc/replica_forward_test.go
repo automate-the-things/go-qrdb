@@ -474,6 +474,37 @@ func TestReplicaForwardGRPC_AReconnectingReplicaIsWaitedOn(t *testing.T) {
 	}
 }
 
+// TestReplicaForwardGRPC_ASlowHandshakeIsNotCutOff: a replica on a loaded
+// host takes longer over its handshake than the first reconnect delay. The
+// forwarder gives the attempt its whole connection budget. An attempt bounded
+// by the reconnect delay instead is closed by the forwarder itself, and one
+// that completes just as that bound passes is closed after it was reported
+// ready, with the request already on it: the forward then fails with "use of
+// closed network connection" and is not retried, because the request may have
+// been served.
+func TestReplicaForwardGRPC_ASlowHandshakeIsNotCutOff(t *testing.T) {
+	ca := replicaforwardtest.NewCA(t)
+	var offered atomic.Int32
+	slow := ca.TLS(t, "node-1").Clone()
+	slow.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		offered.Add(1)
+		time.Sleep(4 * replicaforward.ReconnectBaseDelay)
+		return nil, nil
+	}
+	b := startTargetTLS(t, slow, "node-1", "raft-b")
+	c := newFwdCluster(t, ca, 30*time.Second, b)
+
+	if _, err := c.client.Put(callerCtx(), &pb.PutRequest{Key: "k", Value: []byte("v")}); err != nil {
+		t.Fatalf("Put = %v; want the slow replica to serve it", err)
+	}
+	if n := offered.Load(); n != 1 {
+		t.Fatalf("handshakes offered = %d; want the first one waited out", n)
+	}
+	if n := b.calls.Load(); n != 1 {
+		t.Fatalf("replica calls = %d; want 1", n)
+	}
+}
+
 func TestReplicaForwardGRPC_RefusesWhatItCannotForward(t *testing.T) {
 	for name, tc := range map[string]struct {
 		ctx    context.Context
