@@ -16,8 +16,14 @@ package server
 
 import (
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
+	"net/netip"
+	"os"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -181,14 +187,70 @@ func TestStart_RefusedSecondStartKeepsServedMCPOptionListener(t *testing.T) {
 	_ = conn.Close()
 }
 
-// requireRefused fails the test while anything still accepts on addr.
-func requireRefused(t *testing.T, what, addr string) {
+// listeningSocket is one listening TCP socket at an IPv4 address. Where the
+// kernel's socket table can be read, inode names that very socket, so another
+// process or test that takes the port once it is free is not mistaken for it.
+type listeningSocket struct {
+	addr  string
+	inode string
+}
+
+// findListeningSocket returns the socket listening on addr. It is called
+// before Stop, while the server under test holds the port.
+func findListeningSocket(t *testing.T, addr string) listeningSocket {
 	t.Helper()
-	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if runtime.GOOS != "linux" {
+		return listeningSocket{addr: addr}
+	}
+	inode := listeningInode(t, addr)
+	if inode == "" {
+		t.Fatalf("no socket is listening on %s before Stop", addr)
+	}
+	return listeningSocket{addr: addr, inode: inode}
+}
+
+// requireClosed fails the test while the socket still listens.
+func (s listeningSocket) requireClosed(t *testing.T, what string) {
+	t.Helper()
+	if s.inode != "" {
+		if listeningInode(t, s.addr) == s.inode {
+			t.Fatalf("%s %s still listens after Stop: its MCP server leaked", what, s.addr)
+		}
+		return
+	}
+	conn, err := net.DialTimeout("tcp", s.addr, 2*time.Second)
 	if err == nil {
 		_ = conn.Close()
-		t.Fatalf("%s %s still accepts after Stop: its MCP server leaked", what, addr)
+		t.Fatalf("%s %s still accepts after Stop: its MCP server leaked", what, s.addr)
 	}
+}
+
+// listeningInode returns the inode of the socket listening on the IPv4
+// address addr, from the kernel's socket table, or "" when there is none.
+func listeningInode(t *testing.T, addr string) string {
+	t.Helper()
+	ap, err := netip.ParseAddrPort(addr)
+	if err != nil || !ap.Addr().Is4() {
+		t.Fatalf("listener address %q is not an IPv4 address and port (%v)", addr, err)
+	}
+	table, err := os.ReadFile("/proc/net/tcp")
+	if err != nil {
+		t.Fatalf("read the socket table: %v", err)
+	}
+	// The table prints the address as one integer in host byte order.
+	ip := ap.Addr().As4()
+	local := fmt.Sprintf("%08X:%04X", binary.NativeEndian.Uint32(ip[:]), ap.Port())
+	const (
+		localField, stateField, inodeField = 1, 3, 9
+		stateListen                        = "0A"
+	)
+	for _, line := range strings.Split(string(table), "\n") {
+		f := strings.Fields(line)
+		if len(f) > inodeField && f[localField] == local && f[stateField] == stateListen {
+			return f[inodeField]
+		}
+	}
+	return ""
 }
 
 // TestStart_SecondStartRefusedWhileMCPServes: a second Start on an MCP-only
@@ -240,12 +302,13 @@ func TestStart_SecondStartRefusedWhileMCPServes(t *testing.T) {
 				t.Fatalf("the first Start's MCP server after the refused second Start: handshake: %v", err)
 			}
 			_ = conn.Close()
+			served := findListeningSocket(t, addr)
 			stopWithin(t, srv, 30*time.Second)
 			if tc.prebound {
 				requireAccepts(t, mcpLn)
 				return
 			}
-			requireRefused(t, "the first Start's MCP listener", addr)
+			served.requireClosed(t, "the first Start's MCP listener")
 		})
 	}
 	t.Run("concurrent", func(t *testing.T) {
@@ -275,12 +338,13 @@ func TestStart_SecondStartRefusedWhileMCPServes(t *testing.T) {
 					t.Fatalf("round %d: concurrent Start = %T(%v), want nil or *mcp.StartError: an MCP server is serving", round, err, err)
 				}
 			}
-			addr := srv.MCPAddr()
-			stopWithin(t, srv, 30*time.Second)
 			if started != 1 {
+				stopWithin(t, srv, 30*time.Second)
 				t.Fatalf("round %d: %d of two racing Starts bound an MCP server, want exactly one", round, started)
 			}
-			requireRefused(t, "the started MCP listener", addr)
+			served := findListeningSocket(t, srv.MCPAddr())
+			stopWithin(t, srv, 30*time.Second)
+			served.requireClosed(t, "the started MCP listener")
 		}
 	})
 }
