@@ -97,7 +97,7 @@ func TestTenantBarrierQuorum_DeliversTheInitStatementFirst(t *testing.T) {
 	const tenantID = "acme"
 	svc := newHolderTenantService(t)
 	ctx := tenantAdminCtx(tenantID)
-	if _, err := svc.CreateTenant(context.Background(), tenantID, "Acme", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), tenantID, "Acme", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	holders := []*tenantHolder{newTenantHolder(t, "alice"), newTenantHolder(t, "bob")}
@@ -120,7 +120,7 @@ func TestTenantBarrierQuorum_RefusedWhenDeliveryFails(t *testing.T) {
 	const tenantID = "acme"
 	svc := newHolderTenantService(t)
 	ctx := tenantAdminCtx(tenantID)
-	if _, err := svc.CreateTenant(context.Background(), tenantID, "Acme", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), tenantID, "Acme", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	unreadable := errors.New("init record unreadable")

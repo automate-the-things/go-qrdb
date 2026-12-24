@@ -72,9 +72,11 @@ func devcontainerArgs(raw []byte) (map[string]string, error) {
 
 // devcontainerPinsDefects runs .devcontainer.json's initializeCommand in root
 // with env and checks that the compose files VS Code merges hand the
-// devcontainer build the GO_IMAGE and TRIVY_IMAGE that scripts/tool-pins.sh
-// pins. Compose merges build.args per key with the later file winning, so the
-// merged value is the base compose.yaml arg overridden by the overlay's.
+// devcontainer build the GO_IMAGE that scripts/tool-pins.sh pins. Compose
+// merges build.args per key with the later file winning, so the merged value is
+// the base compose.yaml arg overridden by the overlay's. The Dockerfile builds
+// trivy from source and reads no TRIVY_IMAGE (#2556), so neither file may pass
+// one: it would be a copy of the pin that nothing reads.
 func devcontainerPinsDefects(root string, env []string) ([]string, error) {
 	raw, err := os.ReadFile(filepath.Join(root, ".devcontainer.json"))
 	if err != nil {
@@ -102,7 +104,7 @@ func devcontainerPinsDefects(root string, env []string) ([]string, error) {
 		return nil, err
 	}
 	want := map[string]string{}
-	for _, key := range []string{"GO_IMAGE", "TRIVY_IMAGE"} {
+	for _, key := range []string{"GO_IMAGE"} {
 		m := regexp.MustCompile(`(?m)^` + key + `=(\S+)$`).FindSubmatch(pins)
 		if m == nil {
 			return nil, fmt.Errorf("scripts/tool-pins.sh pins no %s", key)
@@ -151,10 +153,13 @@ func devcontainerPinsDefects(root string, env []string) ([]string, error) {
 			merged[k] = v
 		}
 	}
-	for _, key := range []string{"GO_IMAGE", "TRIVY_IMAGE"} {
+	for _, key := range []string{"GO_IMAGE"} {
 		if got := merged[key]; got != want[key] {
 			defects = append(defects, fmt.Sprintf("merged %s + %s services.devcontainer.build.args %s is %q, want %q from scripts/tool-pins.sh", devcontainerCompose, devcontainerPinsOverlay, key, got, want[key]))
 		}
+	}
+	if got, ok := merged["TRIVY_IMAGE"]; ok {
+		defects = append(defects, fmt.Sprintf("merged %s + %s services.devcontainer.build.args passes TRIVY_IMAGE %q, which the Dockerfile no longer reads (trivy is built from source)", devcontainerCompose, devcontainerPinsOverlay, got))
 	}
 	return defects, nil
 }
@@ -217,9 +222,10 @@ func TestDevcontainerPinsDefectsFixtures(t *testing.T) {
 		"no initializeCommand": {".devcontainer.json", "\t\"initializeCommand\": \"sh scripts/devcontainer-pins.sh\",\n", "", true},
 		"overlay not in dockerComposeFile": {".devcontainer.json",
 			`, "build/docker/devcontainer/compose.pins.yaml"`, "", true},
-		"script drops TRIVY_IMAGE": {"scripts/devcontainer-pins.sh", "        TRIVY_IMAGE: \"${TRIVY_IMAGE}\"\n", "", true},
-		"script drops GO_IMAGE":    {"scripts/devcontainer-pins.sh", "        GO_IMAGE: \"${GO_IMAGE}\"\n", "", true},
-		"unmutated":                {wantDefect: false},
+		"script passes TRIVY_IMAGE":  {"scripts/devcontainer-pins.sh", "        GO_IMAGE: \"${GO_IMAGE}\"\n", "        GO_IMAGE: \"${GO_IMAGE}\"\n        TRIVY_IMAGE: \"${TRIVY_IMAGE}\"\n", true},
+		"compose passes TRIVY_IMAGE": {"build/docker/devcontainer/compose.yaml", "  GO_IMAGE:\n", "  GO_IMAGE:\n  TRIVY_IMAGE:\n", true},
+		"script drops GO_IMAGE":      {"scripts/devcontainer-pins.sh", "        GO_IMAGE: \"${GO_IMAGE}\"\n", "", true},
+		"unmutated":                  {wantDefect: false},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

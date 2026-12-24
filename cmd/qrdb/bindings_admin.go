@@ -267,6 +267,51 @@ func (b *AdminBinding) StateHashes(shardIDs []uint64) (*transport.StateHashesRes
 	return resp, nil
 }
 
+// Metrics returns the connected node's Prometheus metrics in the text
+// exposition format, as GET /metrics serves them; the frontend parses it with
+// the TypeScript SDK's parsePrometheusText. On an embedded profile it gathers
+// the process's own registries (the desktop process owns the embedded
+// server); on a remote profile it reads through the connection's transport.
+// A transport that does not implement transport.MetricsReader yields a
+// *transport.CapabilityUnsupportedError.
+func (b *AdminBinding) Metrics() (string, error) {
+	b.logger.Debug("Metrics called")
+	text, err := b.metricsText()
+	if err != nil {
+		b.logger.Error("Metrics failed", "error", err)
+		return "", err
+	}
+	b.logger.Debug("Metrics completed")
+	return text, nil
+}
+
+// metricsText resolves the active connection once: its embedded server when
+// it has one, else its client's transport.
+func (b *AdminBinding) metricsText() (string, error) {
+	var cl *sdk.Client
+	if b.conn.manager != nil {
+		conn, err := b.conn.manager.activeConnection()
+		if err != nil {
+			return "", err
+		}
+		if conn.server != nil {
+			return conn.server.metricsText()
+		}
+		cl = conn.client
+	} else {
+		loaded, err := b.conn.loadClient()
+		if err != nil {
+			return "", err
+		}
+		cl = loaded
+	}
+	reader, ok := cl.Admin().(transport.MetricsReader)
+	if !ok {
+		return "", &transport.CapabilityUnsupportedError{Message: "the connected transport cannot read node metrics; connect over REST"}
+	}
+	return reader.MetricsText(context.Background())
+}
+
 // RequestSnapshot triggers an asynchronous snapshot for the specified shard.
 func (b *AdminBinding) RequestSnapshot(shardID uint64) error {
 	b.logger.Debug("RequestSnapshot called", "shardID", shardID)

@@ -57,6 +57,7 @@ type vecMockStorage struct {
 	compactFn            func(ctx context.Context, namespace string) error
 	cleanupTombstonesFn  func(ctx context.Context, olderThan time.Duration) error
 	closeFn              func() error
+	updateNamespaceFn    func(ctx context.Context, namespace string, update *vector.NamespaceUpdate) error
 }
 
 func newVecMockStorage() *vecMockStorage {
@@ -132,6 +133,9 @@ func (m *vecMockStorage) ScanNamespace(ctx context.Context, namespace string, op
 }
 
 func (m *vecMockStorage) UpdateNamespace(ctx context.Context, namespace string, update *vector.NamespaceUpdate) error {
+	if m.updateNamespaceFn != nil {
+		return m.updateNamespaceFn(ctx, namespace, update)
+	}
 	return nil
 }
 

@@ -88,8 +88,9 @@ type mcpTenantBarrierStatus struct {
 
 	ClusterSeal *transport.ClusterSeal `json:"cluster_seal,omitempty"`
 
-	KeyFingerprint string                        `json:"key_fingerprint,omitempty"`
-	Nodes          []transport.TenantBarrierNode `json:"nodes,omitempty"`
+	KeyFingerprint string                              `json:"key_fingerprint,omitempty"`
+	Nodes          []transport.TenantBarrierNode       `json:"nodes,omitempty"`
+	KeyProvider    *transport.TenantBarrierKeyProvider `json:"key_provider,omitempty"`
 }
 
 // CreateTenant creates a new tenant by calling the qrdb_tenant_create MCP tool.
@@ -129,6 +130,7 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 		"so_cert_pem":       req.SOCertPEM,
 		"so_chain_pem":      req.SOChainPEM,
 		"so_pin":            string(req.SOPin),
+		"placement_policy":  string(req.PlacementPolicy),
 	} {
 		if value != "" {
 			args[name] = value
@@ -427,6 +429,39 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 	return &transport.UpdateTenantEntitlementsResponse{Tenant: mcpTenantInfoToTransport(&info)}, nil
 }
 
+// SetTenantRegistration sets a tenant's account registration mode
+// (qrdb_tenant_set_registration).
+func (t *Transport) SetTenantRegistration(ctx context.Context, req *transport.SetTenantRegistrationRequest) (*transport.TenantRegistration, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantRegistration", Err: &transport.NilRequestError{}}
+	}
+	return t.callRegistration(ctx, "SetTenantRegistration", "qrdb_tenant_set_registration", map[string]any{"id": req.TenantID, "mode": req.Mode})
+}
+
+// GetTenantRegistration reads a tenant's account registration mode
+// (qrdb_tenant_get_registration).
+func (t *Transport) GetTenantRegistration(ctx context.Context, tenantID string) (*transport.TenantRegistration, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	return t.callRegistration(ctx, "GetTenantRegistration", "qrdb_tenant_get_registration", map[string]any{"id": tenantID})
+}
+
+func (t *Transport) callRegistration(ctx context.Context, method, tool string, args map[string]any) (*transport.TenantRegistration, error) {
+	text, err := t.callTool(ctx, tool, args)
+	if err != nil {
+		return nil, &transport.RequestError{Method: method, Err: err}
+	}
+	var out transport.TenantRegistration
+	if jsonErr := json.Unmarshal([]byte(text), &out); jsonErr != nil {
+		return nil, &transport.RequestError{Method: method, Err: &jsonDecodeError{Err: jsonErr}}
+	}
+	return &out, nil
+}
+
 // TenantBarrierInit initializes a per-tenant barrier through the
 // qrdb_tenant_barrier_init_begin and qrdb_tenant_barrier_init_complete MCP
 // tools, proving possession of req.Signer's key. Both calls run on a client
@@ -710,6 +745,7 @@ func (t *Transport) TenantBarrierStatus(ctx context.Context, req *transport.Tena
 		ClusterSeal:     raw.ClusterSeal,
 		KeyFingerprint:  raw.KeyFingerprint,
 		Nodes:           raw.Nodes,
+		KeyProvider:     raw.KeyProvider,
 	}, nil
 }
 

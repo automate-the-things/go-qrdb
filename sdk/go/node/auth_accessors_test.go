@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
@@ -62,7 +63,7 @@ func TestNode_AuthMiddlewareAndAuthorizer_ModuleTargetAuth(t *testing.T) {
 
 	svcNode := n.Services()
 	ctx := context.Background()
-	_, err := svcNode.Tenant.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix)
+	_, err := svcNode.Tenant.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin())
 	require.NoError(t, err)
 
 	// CreateTenant already seeds acme's canonical built-in Admin role under

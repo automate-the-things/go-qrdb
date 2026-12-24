@@ -245,8 +245,9 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 	// watches fail closed) rather than replaying over a closed store. A
 	// failed Open closes the database through the storage, under its gate,
 	// so a replay already reading gets storage.ClosedError, not a panic
-	// (#2022); the storage's Close unregisters the seal watch's lease again,
-	// which is a no-op after closeSeals.
+	// (#2022), and an iterator a replay holds open across that Close reports
+	// storage.ClosedError (#2036); the storage's Close also closes the seal
+	// watch it was built with, unregistering its quiesce lease.
 	opened := false
 	defer func() {
 		if !opened && s.hub != nil {
@@ -285,7 +286,6 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 	if s.enableTimeSeries {
 		ts, tsErr := timeseries.New(s.storage)
 		if tsErr != nil {
-			closeSeals(seals)
 			_ = s.storage.Close()
 			s.db = nil
 			s.storage = nil
@@ -296,7 +296,6 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 
 	e, err := engine.NewMVCCEngine(s.storage, engineOpts...)
 	if err != nil {
-		closeSeals(seals)
 		_ = s.storage.Close()
 		s.db = nil
 		s.storage = nil
@@ -307,7 +306,6 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 	lastApplied, err := s.readLastApplied()
 	if err != nil {
 		_ = e.Close(context.Background())
-		closeSeals(seals)
 		_ = s.storage.Close()
 		s.db = nil
 		s.storage = nil
@@ -320,7 +318,6 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 	}
 	if err := s.publishView(nil); err != nil {
 		_ = e.Close(context.Background())
-		closeSeals(seals)
 		_ = s.storage.Close()
 		s.db = nil
 		s.storage = nil
@@ -439,11 +436,6 @@ func (s *MVCCStateMachine) commitAdmitted(entries []sm.Entry, results []sm.Resul
 	}
 	return s.commit(entries, results, adm)
 }
-
-// closeSeals closes the seal watch of an Open that fails, unregistering its
-// quiesce lease. It is a variable so a test can see each failed Open close
-// the watch it attached.
-var closeSeals = func(w *pebbleStorage.SealWatch) { w.Close() }
 
 // openPublishHook, when set by a test, runs in Open just before the first
 // read view is published.
@@ -579,7 +571,7 @@ func (s *MVCCStateMachine) publish(b committedBatch, adm *pebbleStorage.Admissio
 	}
 	s.setView(v)
 	s.engine.Store().MarkCommitted(b.rev)
-	s.engine.DeliverNotifications(b.notifications)
+	s.engine.DeliverNotifications(b.rev, b.notifications)
 	if b.applyVectors != nil {
 		b.applyVectors()
 	}
@@ -930,7 +922,55 @@ func admittedSnapshot(snap storage.Snapshot, adm *pebbleStorage.Admission) stora
 // RecoverFromSnapshot restores the database state from the reader, replacing
 // all existing data. After recovery, the engine is re-created to reflect the
 // restored revision and compacted markers.
+// snapshotRecoveredSubs are the functions OnSnapshotRecovered registered,
+// keyed by a registration of their own so each unsubscribes exactly itself.
+var (
+	snapshotRecoveredMu   sync.Mutex
+	snapshotRecoveredSubs = map[*func()]struct{}{}
+)
+
+// OnSnapshotRecovered registers fn to run after every RecoverFromSnapshot of
+// an MVCCStateMachine in this process that succeeded, and returns a function
+// that unregisters it. A recovery replaces the store's records without a
+// watch event for any of them, so a watcher that acts on records (the
+// database catalog watch) runs a full pass of its own when fn runs. fn runs
+// on the recovering goroutine, after the state machine's lock is released,
+// and must not block.
+func OnSnapshotRecovered(fn func()) (stop func()) {
+	ref := &fn
+	snapshotRecoveredMu.Lock()
+	snapshotRecoveredSubs[ref] = struct{}{}
+	snapshotRecoveredMu.Unlock()
+	return func() {
+		snapshotRecoveredMu.Lock()
+		delete(snapshotRecoveredSubs, ref)
+		snapshotRecoveredMu.Unlock()
+	}
+}
+
+// notifySnapshotRecovered runs every function OnSnapshotRecovered registered.
+func notifySnapshotRecovered() {
+	snapshotRecoveredMu.Lock()
+	fns := make([]func(), 0, len(snapshotRecoveredSubs))
+	for ref := range snapshotRecoveredSubs {
+		fns = append(fns, *ref)
+	}
+	snapshotRecoveredMu.Unlock()
+	for _, fn := range fns {
+		fn()
+	}
+}
+
 func (s *MVCCStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, stopper <-chan struct{}) error {
+	// Deferred first, so it runs after s.mu is released: a recovery that
+	// replaced the store's records tells every subscriber (see
+	// OnSnapshotRecovered), none of which saw a watch event for them.
+	recovered := false
+	defer func() {
+		if recovered {
+			notifySnapshotRecovered()
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -954,7 +994,6 @@ func (s *MVCCStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, s
 	// committed replacement attaches its own. A recovery that fails after
 	// this point keeps history unavailable, so a start-revision watch fails
 	// closed instead of syncing past events it never delivered.
-	recovered := false
 	if s.hub != nil {
 		s.hub.SetHistory(nil)
 	}

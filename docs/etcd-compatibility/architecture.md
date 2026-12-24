@@ -10,7 +10,9 @@
 
 A large amount of existing software — `etcdctl`, `clientv3`, and above all
 `kube-apiserver` — speaks etcd v3 and nothing else. Asking those to adopt a new
-protocol is not a realistic migration path.
+protocol is not a realistic migration path. `kube-apiserver` is the target
+client: it is supported once the SPEC row etcd-kubernetes-conformance passes
+([api.md](api.md#kubernetes)).
 
 ## Shape chosen
 
@@ -21,7 +23,7 @@ the node's per-(tenant, database) service registry for the database's owning
 tenant, exactly as every other transport resolves a request.
 
 ```
-etcdctl/kube-apiserver --> etcd gRPC server --> service registry --> qrdb service layer --> Raft
+etcd v3 client         --> etcd gRPC server --> service registry --> qrdb service layer --> Raft
                            (per-database)       (tenant, database)
 ```
 
@@ -50,7 +52,7 @@ watches or leases; on the shared shard they do share one revision sequence.
 
 - **A single global etcd facade over the whole store.** Rejected: one facade
   would serve every tenant's and every database's keys to one etcd client, and
-  a compaction driven by one `kube-apiserver` would truncate history every
+  a compaction driven by one client would truncate history every
   other consumer depended on. A listener per database confines keys, watches,
   leases and compaction to that database; on the shared shard its revisions
   stay store-global, and its compaction floor is its own.
@@ -112,7 +114,7 @@ dropped or whose tenant barrier is sealed is refused on the next request: the
 listener re-resolves the database on every RPC.
 
 `Compact` compacts the database's own history, on the shared shard as on a
-dedicated one: a `kube-apiserver` compacting its database never discards
+dedicated one: a client compacting its database never discards
 another database's or another tenant's revisions. Watches and leases resolve
 through the same scoped services, so events and lease-attached keys never cross
 databases.

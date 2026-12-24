@@ -42,6 +42,9 @@ type mockKVService struct {
 	getErr  error
 	delErr  error
 	listErr error
+	// onGetWithConsistency, when set, receives the read options each
+	// GetWithConsistency call carries.
+	onGetWithConsistency func(consistency.ReadOptions)
 }
 
 func newMockKVService() *mockKVService {
@@ -166,7 +169,10 @@ func (m *mockKVService) DeleteWithMode(_ context.Context, key string, _ writemod
 	return nil
 }
 
-func (m *mockKVService) GetWithConsistency(ctx context.Context, key string, _ consistency.ReadOptions) ([]byte, error) {
+func (m *mockKVService) GetWithConsistency(ctx context.Context, key string, opts consistency.ReadOptions) ([]byte, error) {
+	if m.onGetWithConsistency != nil {
+		m.onGetWithConsistency(opts)
+	}
 	return m.Get(ctx, key)
 }
 
@@ -1048,6 +1054,25 @@ func TestGRPC_Capabilities(t *testing.T) {
 	}
 	if resp.GetVector() {
 		t.Fatal("expected Vector=false")
+	}
+}
+
+// TestGRPC_Capabilities_RAG: the response carries rag as the node reports
+// it, both ways, so a client hides its RAG view on a node without it.
+func TestGRPC_Capabilities_RAG(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		adminSvc := newMockAdminService()
+		adminSvc.capsResult = &capabilities.Capabilities{KV: true, Vector: want, RAG: want}
+		client, cleanup := startTestServer(t, newMockKVService(), adminSvc)
+
+		resp, err := client.Capabilities(context.Background(), &pb.CapabilitiesRequest{})
+		cleanup()
+		if err != nil {
+			t.Fatalf("Capabilities (rag=%v): %v", want, err)
+		}
+		if got := resp.GetRag(); got != want {
+			t.Fatalf("rag = %v, want %v", got, want)
+		}
 	}
 }
 

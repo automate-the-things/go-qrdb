@@ -56,6 +56,10 @@ type tenantRecordUpdater interface {
 	checkTenantUpdate(ctx context.Context, info *TenantInfo, patch TenantPatch) error
 
 	beginStatusChange(ctx context.Context, tenantID string, from, to Status) (func(error), error)
+
+	// fencePlacementChange moves tenantID's identity fence after an update
+	// moved it off a placement that takes identity claims.
+	fencePlacementChange(ctx context.Context, tenantID string) error
 }
 
 // tenantRecordMutation applies one write to info, the tenant record as
@@ -131,11 +135,18 @@ func swapTenantRecord(ctx context.Context, r tenantRecordReader, swapper tenantR
 // when the committed status no longer permits it, and only a patch that sets
 // the status begins a status audit.
 func updateTenantRecord(ctx context.Context, u tenantRecordUpdater, swapper tenantRecordSwapper, tenantID string, patch TenantPatch) (*TenantInfo, error) {
-	return swapTenantRecord(ctx, u, swapper, tenantID, func(info *TenantInfo) (func(error), error) {
+	// leavesClaims is set by the attempt that reaches the store when the
+	// patch moves the tenant from a placement that takes identity claims to
+	// one that takes none. Each attempt recomputes it from the record it
+	// read.
+	leavesClaims := false
+	info, err := swapTenantRecord(ctx, u, swapper, tenantID, func(info *TenantInfo) (func(error), error) {
+		leavesClaims = false
 		if err := u.checkTenantUpdate(ctx, info, patch); err != nil {
 			return nil, err
 		}
 		fromStatus := info.Status
+		fromIsolation := info.EffectiveIsolationType()
 		if err := applyStatus(info, patch); err != nil {
 			return nil, err
 		}
@@ -149,8 +160,24 @@ func updateTenantRecord(ctx context.Context, u tenantRecordUpdater, swapper tena
 			info.Name = patch.Name
 		}
 		applyDescriptive(info, patch)
-		return u.beginStatusChange(ctx, tenantID, fromStatus, info.Status)
+		applyRegistrationMode(info, patch.RegistrationMode)
+		settle, err := u.beginStatusChange(ctx, tenantID, fromStatus, info.Status)
+		if err != nil {
+			return nil, err
+		}
+		leavesClaims = !IAMBehindTenantBarrier(fromIsolation) && IAMBehindTenantBarrier(info.EffectiveIsolationType())
+		return settle, nil
 	})
+	if leavesClaims {
+		// After the commit, and also after a commit error that may have
+		// landed: a create that read the fence under the old placement
+		// passed its placement check before this commit, so moving the
+		// fence now refuses its batch (fencePlacementChange).
+		if ferr := u.fencePlacementChange(ctx, tenantID); ferr != nil {
+			return nil, errors.Join(err, ferr)
+		}
+	}
+	return info, err
 }
 
 // replaceQuotas and replaceEntitlements are UpdateQuotas' and

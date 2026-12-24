@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -110,10 +111,14 @@ type Transport struct {
 	certProv    cert.CertProvider
 	certEnroll  service.CertEnrollmentServicer
 	invitations service.InvitationServicer
-	onboarding  service.TenantOnboardingServicer
-	dbSvc       service.DatabaseServicer
-	barrierSvc  service.BarrierServicer
-	pinBackend  pin.PINBackend
+	// registration is the public Register verb and the node default
+	// registration mode; nil reports invite_only.
+	registration service.RegistrationServicer
+	onboarding   service.TenantOnboardingServicer
+	placement    placementpolicy.Servicer
+	dbSvc        service.DatabaseServicer
+	barrierSvc   service.BarrierServicer
+	pinBackend   pin.PINBackend
 
 	// holderActLimiter throttles a share holder's claim begin and complete
 	// made with no identity on the context; see WithHolderActLimiter.
@@ -386,11 +391,27 @@ func WithInvitations(svc service.InvitationServicer) Option {
 	}
 }
 
+// WithRegistration installs the account registration service: the public
+// Register verb and the node default GetTenantRegistrationMode reports.
+func WithRegistration(svc service.RegistrationServicer) Option {
+	return func(t *Transport) {
+		t.registration = svc
+	}
+}
+
 // WithTenantOnboarding sets the tenant-create service
 // (lifecycle.Node.TenantOnboarding).
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) Option {
 	return func(t *Transport) {
 		t.onboarding = svc
+	}
+}
+
+// WithPlacementPolicies sets the tenants' placement policy service
+// (lifecycle.Node.PlacementPolicy).
+func WithPlacementPolicies(svc placementpolicy.Servicer) Option {
+	return func(t *Transport) {
+		t.placement = svc
 	}
 }
 
@@ -647,6 +668,10 @@ var requestHandlers = map[string]requestHandler{
 	"TenantDEKEncrypt":                   dekRequestHandler("TenantDEKEncrypt", (*Transport).TenantDEKEncrypt),
 	"TenantDEKDecrypt":                   dekRequestHandler("TenantDEKDecrypt", (*Transport).TenantDEKDecrypt),
 	"TenantDEKRewrap":                    dekRequestHandler("TenantDEKRewrap", (*Transport).TenantDEKRewrap),
+	"TenantDEKCreateKey":                 dekRequestHandler("TenantDEKCreateKey", (*Transport).TenantDEKCreateKey),
+	"TenantDEKListKeys":                  dekRequestHandler("TenantDEKListKeys", (*Transport).TenantDEKListKeys),
+	"TenantDEKDisableKey":                dekRequestHandler("TenantDEKDisableKey", (*Transport).TenantDEKDisableKey),
+	"TenantDEKDestroyKey":                dekRequestHandler("TenantDEKDestroyKey", (*Transport).TenantDEKDestroyKey),
 	"BarrierInitialize":                  handleBarrierInitialize,
 	"BarrierUnseal":                      handleBarrierUnseal,
 	"BarrierSeal":                        handleBarrierSeal,
@@ -670,6 +695,11 @@ var requestHandlers = map[string]requestHandler{
 	"CredentialResolveMigrationConflict": handleCredentialResolveMigrationConflict,
 	"CredentialListVersions":             handleCredentialListVersions,
 	"CredentialGCExpired":                handleCredentialGCExpired,
+	"CredentialSoftDelete":               handleCredentialSoftDelete,
+	"CredentialUndelete":                 handleCredentialUndelete,
+	"CredentialDestroyVersions":          handleCredentialDestroyVersions,
+	"CredentialSetMetadata":              handleCredentialSetMetadata,
+	"CredentialDescribe":                 handleCredentialDescribe,
 	"IndexCreate":                        handleIndexCreate,
 	"IndexDrop":                          handleIndexDrop,
 	"IndexQuery":                         handleIndexQuery,
@@ -1298,8 +1328,10 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 		PostgreSQL:  caps.PostgreSQL,
 		Etcd:        caps.Etcd,
 		FTS:         caps.FTS,
+		RAG:         caps.RAG,
 
 		UnencryptedAtRest: caps.UnencryptedAtRest,
+		ActiveFeatures:    caps.ActiveFeatures,
 	}, nil
 }
 

@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
@@ -93,22 +94,22 @@ func TestBuildServices_DEKProviderReplacesTheKeyring(t *testing.T) {
 		t.Fatal("DEK is nil although a provider was injected")
 	}
 	ctx := context.Background()
-	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix); err != nil {
+	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	acme := tenant.WithTenantID(ctx, "acme")
-	sealed, err := node.DEK.Encrypt(acme, "", []byte("s3cret"), []byte("aad"))
+	sealed, err := node.DEK.Encrypt(acme, "", "", []byte("s3cret"), []byte("aad"))
 	if err != nil {
 		t.Fatalf("Encrypt: %v", err)
 	}
-	opened, err := node.DEK.Decrypt(acme, "", sealed.Ciphertext, []byte("aad"))
+	opened, err := node.DEK.Decrypt(acme, "", "", sealed.Ciphertext, []byte("aad"))
 	if err != nil || !bytes.Equal(opened.Plaintext, []byte("s3cret")) {
 		t.Fatalf("Decrypt = %v, %v", opened, err)
 	}
 	if len(device.Ops()) == 0 {
 		t.Fatal("the requests never reached the device")
 	}
-	if _, err := node.DEK.Status(tenant.WithTenantID(ctx, "globex"), "acme"); !errors.Is(err, dek.ErrCrossTenant) {
+	if _, err := node.DEK.Status(tenant.WithTenantID(ctx, "globex"), "acme", ""); !errors.Is(err, dek.ErrCrossTenant) {
 		t.Fatalf("cross-tenant over a device: %v, want ErrCrossTenant", err)
 	}
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // ---------------------------------------------------------------------------
@@ -45,7 +46,7 @@ import (
 // resolver, plus the shared store beneath it so a test can assert on physical
 // keys.
 type factorTenantHarness struct {
-	shared  *kvstore.MemoryKVStore
+	shared  *kvstoretest.GuardedMemoryStore
 	tenants tenant.TenantServicer
 	res     tenant.StoreResolver
 	svc     UserAuthFactorServicer
@@ -55,13 +56,13 @@ type factorTenantHarness struct {
 // tenants.
 func newFactorTenantHarness(t *testing.T, tenantIDs ...string) *factorTenantHarness {
 	t.Helper()
-	shared := kvstore.NewMemoryKVStore()
+	shared := kvstoretest.NewGuardedMemoryStore()
 	tenants, err := tenant.NewKVTenantService(shared, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 	for _, id := range tenantIDs {
-		if _, err := tenants.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix); err != nil {
+		if _, err := tenants.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}
@@ -324,6 +325,12 @@ type sealedResolver struct{}
 
 func (sealedResolver) Resolve(context.Context, string) (kvstore.KVStore, error) {
 	return nil, tenant.ErrTenantSealed
+}
+
+// InHome makes sealedResolver a tenant.HomeLocator, which the identity index
+// requires (go-qrdb#1787), and refuses as Resolve does.
+func (sealedResolver) InHome(context.Context, string) (bool, error) {
+	return false, tenant.ErrTenantSealed
 }
 
 // TestRoutedFactorServiceFailsClosedOnSealedTenant asserts a resolver refusal

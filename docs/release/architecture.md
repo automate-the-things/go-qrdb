@@ -46,11 +46,17 @@ tested together. A release whose tags point at different commits, or that
 lacks one of them, is *skewed*. `go get` can resolve a skewed release, and
 once a consumer has recorded it in `go.sum` nobody can take it back.
 
+This equality is about module tags: which `go-qrdb` and `sdk/go` versions a consumer builds together. Whether two running `qrdbd` releases may share one cluster during an upgrade is a different rule, the adjacency rule of [rolling upgrades](../rolling-upgrades/engineering.md#adjacent-releases), and every node-to-node channel refuses a release outside it with a typed error.
+
 ## Who creates a tag
 
 **The project agent, by hand, with `make release-alpha`**, any time CI is
-green on `main` (handbook release-versioning.md §1a, the "Alpha" row). There
-is no release bot, no bot secret and no workflow that creates a tag:
+green on `main` (handbook release-versioning.md §1a, the "Alpha" row), and
+**`.github/workflows/release-on-push.yml`, on every push to `main` whose CI
+run succeeded** (owner ruling 2123, #2815; see
+[Release on push](#release-on-push) below). There is no release bot and no
+bot secret; release-on-push.yml uses the run's own token, and no other
+workflow creates a tag. The hand path:
 
 ```
  release PR (VERSION + CHANGELOG)  ──review──▶  main  ──CI green──▶
@@ -91,9 +97,13 @@ is no release bot, no bot secret and no workflow that creates a tag:
 
 `.github/workflows/release.yml` triggers on `push: tags: ["v*"]` — the root
 tag only, since the lockstep tags (`sdk/go/v*`, `sdk/go/gorm/conformance/v*`)
-do not themselves start with `v`. It does not create anything; it validates
-what the operator just published and, once validated, publishes the release
-notes and the release binaries:
+do not themselves start with `v` — and on `workflow_dispatch:` with no
+inputs, which release-on-push.yml uses for the tag it pushed; a dispatch on
+a ref that is not a tag fails `validate`. It does not create anything; it
+validates what was just published and, once validated, publishes the
+release notes, the release binaries and the image
+(`ghcr.io/<repository owner>/go-qrdb:<version>`, the owner from
+`github.repository_owner`, lower-cased):
 
 1. **`validate`** — re-derives the facts `release-alpha` already checked
    locally, against what the server now holds: the tag is a well-formed
@@ -117,6 +127,55 @@ notes and the release binaries:
    release notes through the forge's own releases API, and attaches every
    artifact to that release through the release's own `upload_url`. The
    artifacts are built first, so a build failure publishes nothing.
+
+## Release on push
+
+`.github/workflows/release-on-push.yml` cuts one `-alpha` tag per green push
+to `main` and hands it to the Release workflow:
+
+1. It runs on `workflow_run` of the `CI` workflow (`types: [completed]`,
+   `branches: [main]`), and its one job proceeds only when that run's
+   `conclusion` is `success` and its `event` is `push`. A failed CI run, or a
+   CI run for a pull request, publishes nothing.
+2. It checks out the run's `head_sha`, the commit CI passed, with full
+   history and every tag. If a `v*` tag already names that commit, it creates
+   none: a commit is not tagged twice. A hand `release-alpha` cut ends the run
+   there, because that push started the Release workflow itself. A tag whose
+   tagger is `github-actions[bot]` is one this workflow pushed; the run skips
+   steps 3 and 4 and takes that tag to step 5.
+3. The version is the highest `v*` tag
+   (`git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -1`,
+   so `v0.60.0` sorts above `v0.60.0-alpha` and `v0.59.10` above `v0.59.9`)
+   with PATCH bumped and `-alpha` appended. `VERSION` at the commit is the
+   floor: when it names a higher X.Y.Z, the tag is that version's `-alpha`,
+   because `validate` refuses a tag below VERSION. A version therefore never
+   goes below the last tag, and an `-alpha` tag above VERSION is what
+   release-versioning.md §1a allows. There is no `+metadata` form: Go module
+   versions carry none.
+4. It creates the root tag and one tag per lockstep module
+   (`scripts/lockstep-modules.sh`: `sdk/go/<tag>`,
+   `sdk/go/gorm/conformance/<tag>`), annotated, by `github-actions[bot]`, on
+   that commit; runs `scripts/check-tag-lockstep.sh`; and pushes them in one
+   `git push --atomic`, without force. A tag the remote already holds fails
+   the whole push; no tag is ever moved.
+5. It runs `gh workflow run release.yml --ref <tag>`: a tag pushed with the
+   workflow token starts no workflow by itself. It dispatches nothing when a
+   Release run for the tag is queued or in progress, or the tag has a release.
+   A failed call is tried up to five times, 20 seconds apart, with the same
+   check before each try, so a call that failed after GitHub accepted it does
+   not start a second Release run. When a check cannot be read it dispatches
+   nothing and tries again; a run that ends with neither a release nor a
+   dispatched run fails. The job's permissions are `contents: write` (the
+   tags) and `actions: write` (the dispatch).
+
+A re-run therefore finishes what the first run left: for a tag that was pushed
+but not dispatched, or whose Release run ended without a release, it dispatches
+the Release workflow for that same tag. It creates no tag and moves none.
+
+`concurrency: {group: release-on-push, cancel-in-progress: false}` runs one
+at a time and cancels none in progress, so two pushes never choose one
+version; a run still pending when a newer push's run arrives is replaced by
+it, and the newer commit's tag covers both.
 
 ## Release artifacts
 
@@ -152,8 +211,10 @@ qrdbd and the headless qrdb CLI twice:
   into a second FIPS binary. The enforcement level stays the operator's
   `GODEBUG` ([seal/fips140-mode.md](../seal/fips140-mode.md)).
 - **Integrity is `SHA256SUMS`,** over every binary, attached with them. The
-  release carries no separate signature; the signed tag is the provenance of
-  the tree the binaries were built from.
+  release carries no separate signature; the tag is the provenance of the
+  tree the binaries were built from: signed by the operator for a
+  `release-alpha` cut, annotated by `github-actions[bot]` after a green CI
+  run for a release-on-push cut.
 - **Every artifact is checked before it publishes.** `make
   check-release-artifacts` runs last in both `release-artifacts` and
   `release-cross`: each binary x platform x variant exists, its recorded
@@ -198,7 +259,7 @@ and the nightly tier carries the soak:
 
 | Tier | When | Jobs |
 |---|---|---|
-| PR | every run | `preflight` (the changed-file diff, then the architecture gates), `docker-build` (the devcontainer images), `lint` (`make lint`, then `make deps-check`), `lint-gates` (`make lint-gates`), `ci-gate` |
+| PR | every run | `preflight` (the changed-file diff, then the architecture gates), `docker-build` (the devcontainer images), `lint` (`make lint`, then `make deps-check`), `lint-gates` (`make lint-gates`), `code-review-tests` (code-review.yml's template tests, beside `docker-build`), `ci-gate` |
 | Web | every run but a docs-only pull request | `test-typescript` (the TypeScript SDK and the desktop frontend) |
 | Code | every run but a docs-only or a web-only pull request | `image` (the build), the unit-suite jobs `coverage` (`make coverage-leg`, a matrix over `COVER_LEGS`) and `coverage-merge` (`make coverage-merge`, the repo-wide gate), `test-clusterproof`, `coverage-fts`, `test-tags`, `integration-cluster` (the multi-node suites `clustering` and `cluster-verification`, three self-spawned nodes forming a Raft cluster, #1749) |
 | Full | every event but a `workflow_dispatch` off main: a push to `main`, the schedule, and every non-draft pull request that is neither docs-only nor web-only (ci-template v1.41, ruling 742 (2)) | the PR, web and code tiers, plus the linux/arm64 release cross-build (plain and FIPS), security and the trivy image scan in `image`, `integration-standalone`, `integration-features` (six shards of the features `integration-cluster` does not run) and `fips` (the whole unit suite under FIPS 140-3, as six parallel shards) |
@@ -273,7 +334,7 @@ the longest rather than on their sum.
 `make coverage` stays one repo-wide gate, run as legs and a merge. Measured
 at 84.8 minutes on the fleet, it would plan at about 340 on a hosted runner,
 so the `coverage` job is a matrix over the Makefile's `COVER_LEGS`, the same
-twelve `UNIT_LEGS` the unit suites partition into: each leg runs `make coverage-leg
+seventeen `UNIT_LEGS` the unit suites partition into: each leg runs `make coverage-leg
 COVER_LEG=<leg>` under a 180-minute limit and uploads its profile as the
 artifact `coverage-leg-<leg>`. `coverage-merge` needs every leg, downloads
 the profiles into `coverage/` and runs `make coverage-merge`, which merges
@@ -315,15 +376,15 @@ unit suite, without `-race` (ci-template v1.80: the coverage legs already run
 every package under race); it is sharded, never narrowed (Tenant 12:55Z
 review of #1902). It is a full-tier job.
 
-`fips` is a matrix of six parallel shards, each under a 120-minute limit.
+`fips` is a matrix of five parallel shards, each under a 120-minute limit.
 Each shard runs `make test-fips-leg FIPS_LEG=<shard>`; the Makefile's
-`FIPS_LEGS` (`shard-1` to `shard-6`) is the one list of them, and
-`make -s print-fips-packages` deals every package of `make test` and
-`make test-sdk` round-robin over them in a fixed sorted order
-(docs/seal/fips140-mode.md, "Scope").
+`FIPS_LEGS` (`make -s print-fips-legs`; the shard `make -s print-fips-build-leg` prints (`shard-1`) also builds every package against the FIPS module (`go build ./...`) before its tests) is the one list of them, and
+`make -s print-fips-leg-packages` deals every package of `make test` and
+`make test-sdk` over them by measured time (docs/seal/fips140-mode.md,
+"Scope").
 `test/buildgates/fips_legs_test.go` fails when the shards' union is not both
-suites or misses a unit leg's package, a package is in two shards, a shard is
-empty, the matrix is not `FIPS_LEGS`, the step runs `-race`, or a shard lacks
+suites or misses a unit leg's package, a package or split leg is in two
+shards, a split package lacks one of its split legs, a shard is empty, the matrix is not `FIPS_LEGS`, the step runs `-race`, or a shard lacks
 its own limit, exceeds 350 minutes, or has a per-package budget other than its
 limit less 5 minutes. `ci-gate` needs
 `fips`, whose result is every leg's: one failed leg fails it.
@@ -367,25 +428,24 @@ needs `preflight` and `docker-build`, and is skipped; the web tier's
 `if: needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.toolchain_image != ''`
 and is skipped too. The gates that read `docs/` --
 `check-publication-bound`, `check-integration-feature-coverage` and
-`check-no-alias-language` -- are in `make lint-gates`, so a docs-only pull
+`check-no-alias-language` -- run in `make lint-gates` (the last two through `check-action-pins`, which runs all of `test/buildgates`), so a docs-only pull
 request runs every one of them in the `lint-gates` job. `preflight` decides nothing off a pull request
 or under `ci:full`: those runs are never docs-only.
 
 A pull request that is not docs-only and whose every changed file is
-markdown, under `docs/`, under `cmd/qrdb/frontend/` or under
-`sdk/typescript/` (`WEB_ONLY_PATTERN`) is web-only, unless a changed file
-matches `WEB_GO_PATTERN`: the TypeScript files a Go test reads (the Wails and
-REST clients `sdk/typescript/src/wails.ts` and `rest.ts`, the wire fixtures
-under `sdk/typescript/test/fixtures/` and the Wails mock
-`cmd/qrdb/frontend/e2e/fixtures/wails-mock.ts`;
+markdown, under `docs/` or under `sdk/typescript/` (`WEB_ONLY_PATTERN`) is
+web-only, unless a changed file matches `WEB_GO_PATTERN`: the TypeScript
+files a Go test reads (the Wails and REST clients `sdk/typescript/src/wails.ts`
+and `rest.ts` and the wire fixtures under `sdk/typescript/test/fixtures/`;
 `test/buildgates/ci_web_only_test.go` fails when a Go test reads another).
 An empty pattern, a failed diff, an empty list, a run off a pull request and
 `ci:full` all leave web-only false. A web-only run is the docs-only run plus
-`test-typescript`, which builds and tests the SDK and the frontend:
+`test-typescript`, which builds and tests the SDK:
 `docker-build` builds the toolchain image alone and outputs an empty
 `it_image`, `lint` skips its gosec step, and the code and full jobs skip. No
-CI Go job embeds a frontend build (`GO_BUILD_TAGS` holds neither `desktop`
-nor `qrdbd_webui`), so a frontend change cannot break one.
+CI Go job embeds a front end build (`GO_BUILD_TAGS` holds neither `desktop`
+nor `qrdbd_webui`; the console front end lives in the qrdb-console
+repository).
 
 The `ci:full` label selects no tier (ci-template v1.41): every non-draft pull
 request already runs the full tier. ci.yml reads it into `CI_FULL_LABEL`, and
@@ -448,8 +508,8 @@ carrying its literal feature: each leg runs
 `make integration-test-features IT_FEATURES_IN=image`, which runs
 `make integration-test IT_FEATURE=<feature>` in that `integration` image,
 prints a PASS/FAIL line with its seconds and fails the leg if it failed. The
-legs together with `integration-cluster`'s one list (the code-tier leg that
-runs the multi-node suites on every pull request, #1749) name every feature of
+legs together with `integration-cluster`'s two legs (the code-tier legs that
+run the multi-node suites on every pull request, #1749) name every feature of
 `make -s print-integration-features` once; each leg has its own 120-minute
 limit, far above the longest feature, `barrier-seal`, at about 580 s, and the
 legs run in parallel, so the job takes as long as its slowest feature

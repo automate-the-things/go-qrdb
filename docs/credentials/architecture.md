@@ -296,9 +296,17 @@ policy, value or rotation claim written through one node is the same record on
 every node. The store is built by `credentials.CredentialService.ForTenant`,
 which shares the node-wide store's audit logger. **The tenant barrier is read
 once, as the migration source:** records it holds under the old
-`credentials/` layout move into the home store (`MigrateLegacy`) before the
-first verb is served, once per barrier, and a failed migration refuses the
-verb. A later call on a migrated barrier writes nothing; a failed migration
+`credentials/` layout move into the home store (`MigrateLegacy`) on the first
+operation that reads or writes the tenant's credentials, once per barrier, and
+a failed migration refuses that operation with its error. The migration is
+deferred, not run when the store is resolved: a call that reads or writes no
+credential runs none (`CredentialStrategy` returns the configured strategy
+while the migration is pending), and a lifecycle call (soft delete, undelete,
+destroy, metadata) that the strategy, the `credential-sealed-values` gate or
+its own input validation refuses is refused before the migration and writes
+no migration record. A hard delete on a tenant whose migration is pending
+migrates first, so the deleted record does not come back. The tests and the
+call order are in [engineering.md](engineering.md#exported-surface). A later call on a migrated barrier writes nothing; a failed migration
 is retried on the next call, and a tenant barrier sealed while it is read
 fails the migration and the store move with `seal.ErrSealed`.
 So a tenant's credential operations land in the same audit trail.
@@ -312,7 +320,7 @@ A tenant's store is refused, never substituted, in four cases:
 
 | Tenant | Result |
 |---|---|
-| On the shared system barrier (`prefix` isolation) | `CapabilityUnsupportedError`: the tenant has no dedicated barrier to keep a credential store under |
+| On the shared system barrier (`prefix` isolation) | `NoTenantCredentialStoreError` (FailedPrecondition): the tenant has no dedicated barrier to keep a credential store under |
 | With a dedicated barrier that is sealed | `BarrierSealedError` |
 | On a node with no barrier registry bound | `CapabilityUnsupportedError`: tenant credential stores are not bound |
 | On a node whose tenant home stores are not attached yet | `CapabilityUnsupportedError`: tenant home stores are not attached; the node-local barrier is never used as the store instead |
@@ -427,7 +435,8 @@ rotation first stages its new value in a batch that also names the staged
 version in the metadata, and commits only while the record still carries its
 claim and still names that version; a manual rotation or a stored value that
 lands in between clears the name, and the scheduled rotation then writes
-nothing. Storing a value goes through the same batch, guarded on the metadata.
+nothing. Storing a value goes through the same batch, guarded on the metadata record
+and the current value, and takes the next version.
 The store must therefore offer the guarded batch
 (`kvstore.MultiGuardedBatchKVStore`); one that does not is refused with
 `ErrStoreNotAtomic`.

@@ -38,7 +38,7 @@ func TestBootIdentityServices_StrictHolderCheckNeedsNoQuorum(t *testing.T) {
 		}
 	}
 	survivor := nodes[0]
-	svcNode := survivor.Services()
+	svcNode := survivor.svcNode.Load() // pre-admission graph: no quorum, so the release check never admits this node
 	if svcNode == nil {
 		t.Fatal("survivor has no services")
 	}
@@ -77,7 +77,7 @@ func TestBootIdentityServices_StrictHolderCheckSeesPersistedConflict(t *testing.
 		t.Fatalf("NewClusteredNode: %v", err)
 	}
 	n := nodes[0]
-	svcNode := n.Services()
+	svcNode := n.svcNode.Load() // pre-admission graph: no quorum, so the release check never admits this node
 	if svcNode == nil {
 		t.Fatal("node has no services")
 	}

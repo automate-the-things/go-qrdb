@@ -679,6 +679,31 @@ func TestHandleCapabilities_Success(t *testing.T) {
 	}
 }
 
+// TestHandleCapabilities_RAG: the response carries rag as the node reports
+// it, both ways, so a client hides its RAG view on a node without it.
+func TestHandleCapabilities_RAG(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		adminSvc := &mockAdminService{
+			capabilitiesFn: func(_ context.Context) (*capabilities.Capabilities, error) {
+				return &capabilities.Capabilities{KV: true, Vector: want, RAG: want}, nil
+			},
+		}
+		srv := newTestServer(&mockKVService{}, adminSvc)
+
+		resp, err := srv.handleCapabilities(context.Background(), nil)
+		if err != nil {
+			t.Fatalf("handleCapabilities (rag=%v): %v", want, err)
+		}
+		var capsResp pb.CapabilitiesResponse
+		if err := proto.Unmarshal(resp, &capsResp); err != nil {
+			t.Fatalf("unmarshal CapabilitiesResponse: %v", err)
+		}
+		if got := capsResp.GetRag(); got != want {
+			t.Fatalf("rag = %v, want %v", got, want)
+		}
+	}
+}
+
 func TestHandleCapabilities_ServiceError(t *testing.T) {
 	svcErr := &testError{msg: "capabilities failed"}
 	adminSvc := &mockAdminService{

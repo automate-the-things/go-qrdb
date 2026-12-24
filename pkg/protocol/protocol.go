@@ -830,11 +830,105 @@ type IndexCreateOptions struct {
 	// opened over storage that outlived it restores no such index until it
 	// is created again under the feature.
 	Catalog bool
+
+	// KeyOrder builds a text index at index.TextEncodingVersion, its entries
+	// in value order (index.EncodeTextValue). Without it a text index is
+	// built at encoding 0, the raw value, as every command written before the
+	// flag meant. A flagged re-create of an index stored at an older text
+	// encoding rebuilds the index from its records, keeping the existing
+	// definition. The comparison is one-way: a create without the flag
+	// never moves an existing index off the encoding it records, since a
+	// command proposed before activation can commit after a flagged one.
+	// The proposer sets it only once featuregate.IndexKeyOrder is enabled
+	// for the group, so no replica writes the new encoding before every
+	// replica can, and only together with Catalog, so the definition that
+	// says how to read the entries commits with them. The catalog record is
+	// the create payload, so it records the encoding too.
+	KeyOrder bool
+
+	// KeyOrderRecord is the revised form of a key-order create
+	// (docs/secondary-indexes/engineering.md). An index a create carrying it
+	// builds -- or one a later create rebuilds over such an index -- follows
+	// the revised rebuild rules: a re-create moves it to the ordered encoding
+	// only one way and keeps its definition, a create without Catalog never
+	// builds ordered entries an engine could not read back, and the Pebble
+	// state machine stages the rebuilt entries with the catalog record in
+	// the apply batch. A create without it applies the rules every create
+	// applied before the flag, so a member that predates it and one that
+	// has it apply the same command alike. A binary from before the flag
+	// refuses it, so the proposer sets it, together with KeyOrder and
+	// Catalog, only once featuregate.IndexKeyOrderRecord is enabled for the
+	// group. The catalog record carries it, so a reopened engine knows an
+	// index it restores was built by the revised form.
+	KeyOrderRecord bool
+
+	// KeyOrderUnique is the revision of the revised form that refuses a
+	// unique create over records holding a value twice. A unique text create
+	// carrying it together with KeyOrderRecord is refused as an application
+	// conflict when the records in its scope hold a value twice, before
+	// anything is cleared or written. A KeyOrderRecord create without it
+	// applies as the release that introduced KeyOrderRecord applies it: the
+	// backfill skips the second record of a duplicated value, so a member of
+	// that release and one of this release reach the same state from the
+	// same command. A binary from before the flag refuses it, so the
+	// proposer sets it, together with KeyOrderRecord, only once
+	// featuregate.IndexKeyOrderUnique is enabled for the group. It changes
+	// nothing for a create that is not a unique text create of the revised
+	// form.
+	KeyOrderUnique bool
+
+	// UniqueStrict is the strict unique form of a revised create
+	// (KeyOrderRecord): a unique value-ordered create carrying it is refused
+	// with a conflict, before it stages anything, when the records its
+	// backfill reads already hold two equal values in its scope, and its
+	// backfill fails rather than skip an entry a unique violation refuses.
+	// A revised create without it applies the rules of the release before
+	// the flag -- a create carrying KeyOrderUnique is refused over duplicate
+	// values, any other backfill skips the violating entry and the index
+	// commits without it -- so a member that predates the flag and one
+	// that has it apply the same command alike, a historical log included.
+	// A binary from before the flag refuses it, so the proposer sets it,
+	// together with KeyOrderRecord, only once featuregate.IndexUniqueStrict
+	// is enabled for the group.
+	UniqueStrict bool
+
+	// NameRanges refuses a create of a new index whose entries would share
+	// a key range with an index the shard already holds: index entries are
+	// keyed "idx:" + name + ":" + value, so the range of an index "a"
+	// contains every entry of an index "a:b", and neither can tell the
+	// other's entries from its own (go-qrdb#2753). A create carrying it,
+	// naming an index the shard does not hold, is refused as an application
+	// conflict when an index the shard holds is named name + ":" + anything,
+	// or name is that index's name + ":" + anything. A binary from before
+	// the flag refuses it, so the proposer sets it only once
+	// featuregate.IndexNameRanges is enabled for the group; a create without
+	// it applies as before on every member.
+	NameRanges bool
 }
 
 // IndexCreateFlagRescope is the bit of the OpIndexCreate flags trailer that
 // carries IndexCreateOptions.Rescope.
 const IndexCreateFlagRescope byte = 0x01
+
+// IndexCreateFlagKeyOrder is the bit of the OpIndexCreate flags trailer that
+// carries IndexCreateOptions.KeyOrder.
+const IndexCreateFlagKeyOrder byte = 0x02
+
+// IndexCreateFlagKeyOrderRecord is the bit of the OpIndexCreate flags trailer
+// that carries IndexCreateOptions.KeyOrderRecord.
+const IndexCreateFlagKeyOrderRecord byte = 0x04
+
+// IndexCreateFlagKeyOrderUnique is the bit of the OpIndexCreate flags trailer
+// that carries IndexCreateOptions.KeyOrderUnique.
+const IndexCreateFlagKeyOrderUnique byte = 0x08
+
+// IndexCreateFlagNameRanges is the bit of the OpIndexCreate flags trailer
+// that carries IndexCreateOptions.NameRanges.
+const IndexCreateFlagNameRanges byte = 0x10
+
+// IndexCreateFlagUniqueStrict is the bit of the OpIndexCreate flags trailer
+// that carries IndexCreateOptions.UniqueStrict.
+const IndexCreateFlagUniqueStrict byte = 0x20
 
 // IndexDropOptions carries the properties an OpIndexDrop command encodes.
 // The zero value is an UNCONDITIONAL drop, which is what every drop command
@@ -963,11 +1057,34 @@ func EncodeIndexCreateOpts(name, fieldName string, opts IndexCreateOptions) ([]b
 	// ends at the owner, as it did before the cap existed. A rescope create
 	// always carries the cap (zero when uncapped) followed by one flags
 	// byte; without Rescope the payload is the one written before the flag.
-	if opts.MaxIndexes > 0 || opts.Rescope {
+	// A KeyOrder, KeyOrderRecord, KeyOrderUnique, UniqueStrict or NameRanges create
+	// carries the same flags byte, so a create with none of the flags is
+	// byte for byte the payload written before any existed.
+	flagged := opts.Rescope || opts.KeyOrder || opts.KeyOrderRecord || opts.KeyOrderUnique || opts.UniqueStrict || opts.NameRanges
+	if opts.MaxIndexes > 0 || flagged {
 		buf = binary.LittleEndian.AppendUint32(buf, opts.MaxIndexes)
 	}
-	if opts.Rescope {
-		buf = append(buf, IndexCreateFlagRescope)
+	if flagged {
+		var trailer byte
+		if opts.Rescope {
+			trailer |= IndexCreateFlagRescope
+		}
+		if opts.KeyOrder {
+			trailer |= IndexCreateFlagKeyOrder
+		}
+		if opts.KeyOrderRecord {
+			trailer |= IndexCreateFlagKeyOrderRecord
+		}
+		if opts.KeyOrderUnique {
+			trailer |= IndexCreateFlagKeyOrderUnique
+		}
+		if opts.UniqueStrict {
+			trailer |= IndexCreateFlagUniqueStrict
+		}
+		if opts.NameRanges {
+			trailer |= IndexCreateFlagNameRanges
+		}
+		buf = append(buf, trailer)
 	}
 
 	return buf, nil
@@ -1886,10 +2003,15 @@ func DecodeIndexCreateOpts(payload []byte) (name, fieldName string, opts IndexCr
 	opts.MaxIndexes = binary.LittleEndian.Uint32(payload[off:])
 	if rest == 5 {
 		flags := payload[off+4]
-		if flags&^IndexCreateFlagRescope != 0 {
+		if flags&^(IndexCreateFlagRescope|IndexCreateFlagKeyOrder|IndexCreateFlagKeyOrderRecord|IndexCreateFlagKeyOrderUnique|IndexCreateFlagUniqueStrict|IndexCreateFlagNameRanges) != 0 {
 			return "", "", IndexCreateOptions{}, &InvalidCommandError{Reason: "index create: unknown flags"}
 		}
 		opts.Rescope = flags&IndexCreateFlagRescope != 0
+		opts.KeyOrder = flags&IndexCreateFlagKeyOrder != 0
+		opts.KeyOrderRecord = flags&IndexCreateFlagKeyOrderRecord != 0
+		opts.KeyOrderUnique = flags&IndexCreateFlagKeyOrderUnique != 0
+		opts.UniqueStrict = flags&IndexCreateFlagUniqueStrict != 0
+		opts.NameRanges = flags&IndexCreateFlagNameRanges != 0
 	}
 	return name, fieldName, opts, nil
 }
@@ -2024,6 +2146,15 @@ type DecodedOp struct {
 	Value    []byte
 	RangeEnd []byte
 	LeaseID  int64
+	// Flags are the op's flags (OpFlagPrevKV) in an extended transaction
+	// (CmdFlagTxnExtended), 0 otherwise.
+	Flags byte
+	// Read are the ReadOptions of an op flagged OpFlagReadOptions, the
+	// zero value otherwise.
+	Read ReadOptions
+	// Txn is the nested transaction of an OpMVCCTxn in an extended
+	// transaction, nil otherwise.
+	Txn *DecodedTransaction
 }
 
 // DecodeOp decodes a single operation from its binary representation.
@@ -2096,6 +2227,11 @@ type DecodedCompare struct {
 	Version        int64
 	CreateRevision int64
 	ModRevision    int64
+	// RangeEnd and Lease are an extended transaction's compare extension
+	// (EncodeCompareExt): the end of the compared range, nil for one key,
+	// and the operand of a CompareTargetLease compare.
+	RangeEnd []byte
+	Lease    int64
 }
 
 // DecodeCompare decodes a single compare from its binary representation.
@@ -2225,6 +2361,14 @@ func preallocSize(count int) int {
 
 // DecodeTransaction decodes a full transaction payload.
 func DecodeTransaction(payload []byte) (DecodedTransaction, error) {
+	return decodeTransaction(payload, 0, 0)
+}
+
+// decodeTransaction decodes a transaction payload. At depth 0 it is an
+// entry's payload, ending in the entry's flag trailer; deeper, it is a nested
+// transaction's (EncodeNestedTxn), which carries no trailer and is applied
+// under inherited, its entry's flags.
+func decodeTransaction(payload []byte, inherited byte, depth int) (DecodedTransaction, error) {
 	off := 0
 
 	if off+frameSize > len(payload) {
@@ -2238,6 +2382,7 @@ func DecodeTransaction(payload []byte) (DecodedTransaction, error) {
 	off += frameSize
 
 	compares := make([]DecodedCompare, 0, preallocSize(compareCount))
+	compareRests := make([][]byte, 0, preallocSize(compareCount))
 	for i := 0; i < compareCount; i++ {
 		if off+frameSize > len(payload) {
 			return DecodedTransaction{}, &InvalidCommandError{Reason: "txn: truncated compare length"}
@@ -2248,66 +2393,83 @@ func DecodeTransaction(payload []byte) (DecodedTransaction, error) {
 		if lerr != nil {
 			return DecodedTransaction{}, lerr
 		}
-		c, _, err := DecodeCompare(payload[off : off+cLen])
+		frame := payload[off : off+cLen]
+		c, used, err := DecodeCompare(frame)
 		if err != nil {
 			return DecodedTransaction{}, err
 		}
 		compares = append(compares, c)
+		compareRests = append(compareRests, frame[used:])
 		off += cLen
 	}
 
-	decodeOps := func(label string) ([]DecodedOp, error) {
+	decodeOps := func(label string) ([]DecodedOp, [][]byte, error) {
 		if off+frameSize > len(payload) {
-			return nil, &InvalidCommandError{Reason: "txn: missing " + label + " count"}
+			return nil, nil, &InvalidCommandError{Reason: "txn: missing " + label + " count"}
 		}
 		count, cerr := decodeCount(binary.LittleEndian.Uint32(payload[off:]),
 			len(payload)-off-frameSize, "txn: "+label)
 		if cerr != nil {
-			return nil, cerr
+			return nil, nil, cerr
 		}
 		off += frameSize
 		ops := make([]DecodedOp, 0, preallocSize(count))
+		rests := make([][]byte, 0, preallocSize(count))
 		for i := 0; i < count; i++ {
 			if off+frameSize > len(payload) {
-				return nil, &InvalidCommandError{Reason: "txn: truncated " + label + " op length"}
+				return nil, nil, &InvalidCommandError{Reason: "txn: truncated " + label + " op length"}
 			}
 			rawLen := binary.LittleEndian.Uint32(payload[off:])
 			off += frameSize
 			oLen, lerr := decodeLen(rawLen, len(payload)-off, "txn: "+label+" op exceeds payload")
 			if lerr != nil {
-				return nil, lerr
+				return nil, nil, lerr
 			}
-			op, _, err := DecodeOp(payload[off : off+oLen])
+			frame := payload[off : off+oLen]
+			op, used, err := DecodeOp(frame)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			ops = append(ops, op)
+			rests = append(rests, frame[used:])
 			off += oLen
 		}
-		return ops, nil
+		return ops, rests, nil
 	}
 
-	successOps, err := decodeOps("success")
+	successOps, successRests, err := decodeOps("success")
 	if err != nil {
 		return DecodedTransaction{}, err
 	}
 
-	failureOps, err := decodeOps("failure")
+	failureOps, failureRests, err := decodeOps("failure")
 	if err != nil {
 		return DecodedTransaction{}, err
 	}
 
-	flags, err := decodeFlagTrailer(payload[off:], "txn")
-	if err != nil {
-		return DecodedTransaction{}, err
+	flags := inherited
+	if depth == 0 {
+		if flags, err = decodeFlagTrailer(payload[off:], "txn"); err != nil {
+			return DecodedTransaction{}, err
+		}
+	} else if off != len(payload) {
+		return DecodedTransaction{}, &InvalidCommandError{Reason: "txn: trailing bytes after nested transaction"}
 	}
 
-	return DecodedTransaction{
+	dt := DecodedTransaction{
 		Compares:   compares,
 		SuccessOps: successOps,
 		FailureOps: failureOps,
 		Flags:      flags,
-	}, nil
+	}
+	// Only an extended transaction reads the frames' extensions; any other
+	// ignores what follows a frame's fields, as it always has.
+	if flags&CmdFlagTxnExtended != 0 {
+		if err := applyTxnExt(&dt, compareRests, successRests, failureRests, depth); err != nil {
+			return DecodedTransaction{}, err
+		}
+	}
+	return dt, nil
 }
 
 // decodeFlagTrailer reads the optional one-byte flag trailer after a

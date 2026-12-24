@@ -97,7 +97,6 @@ var WithGRPCWeb          = qrdbserver.WithGRPCWeb
 type ServiceModule                = apimodule.ServiceModule
 type BaseModule                   = apimodule.BaseModule
 type ModuleHTTPRegistrar          = apimodule.HTTPRegistrar
-type ModuleMCPToolPermissioner    = apimodule.MCPToolPermissioner
 type ModuleGRPCPublicMethodLister = apimodule.GRPCPublicMethodLister
 type ModuleMCPPublicToolLister    = apimodule.MCPPublicToolLister
 type ModuleAuthFallback           = apimodule.ModuleAuthFallback
@@ -192,26 +191,84 @@ no permission is checked, and a holder identity is still refused. HTTP/3
 serves the same router and middleware. `sdkserver.NewModuleHTTPRegistrar` takes the
 optional registration function as its fourth argument.
 
-`RegisterQUIC` takes the identical `grpc.ServiceRegistrar` type `RegisterGRPC`
-does; a module usually implements it by calling the same generated
-`pb.Register<X>Server(reg, impl)`, or simply `func (m *M) RegisterQUIC(r
-grpc.ServiceRegistrar) { m.RegisterGRPC(r) }`. The QUIC server supplies a
+QUIC is derived from `RegisterGRPC`: the QUIC server calls the module's
+`RegisterGRPC` with its own registrar, so a module that implements only
+`RegisterGRPC` answers on QUIC. `RegisterQUIC` takes the identical
+`grpc.ServiceRegistrar` type and is an addition, not a requirement: the QUIC
+server calls it next on the same registrar, which skips every method
+`RegisterGRPC` already registered for that module, so a module whose
+`RegisterQUIC` delegates (`func (m *M) RegisterQUIC(r grpc.ServiceRegistrar) {
+m.RegisterGRPC(r) }`) registers each method once. The QUIC server supplies a
 registrar that PROJECTS the resulting `grpc.ServiceDesc` onto the native
 frame protocol: each unary method's frame key is its full gRPC method name
 (`/package.Service/Method`, identical to `grpc.UnaryServerInfo.FullMethod`),
 its permission comes from the same `(qrdb.v1.permission)` proto descriptor
 option `LookupGRPCFromDescriptor` resolves for gRPC and unix, and its payload
 is decoded/encoded with the request/response messages the generated
-`MethodDesc.Handler` already expects. Streaming methods
-(`grpc.ServiceDesc.Streams`) are not projected — logged, not fatal.
+`MethodDesc.Handler` already expects. A server-streaming method
+(`grpc.StreamDesc` with `ServerStreams` and not `ClientStreams`) is served on
+the request's stream: its messages are `OK` frames in send order, a FIN ends
+the call, an error ends it with one error frame, and its context is cancelled
+when the client goes or `Stop` begins. Client-streaming and bidirectional
+methods are not projected — logged, not fatal.
+
+The MCP server reads the same `RegisterGRPC` registration (it calls the
+hook once more with its own registrar) and derives one tool per unary
+method: the tool name is the full method name with `/` and `.` mapped to
+`_` (`pkg.v1.Service/Get` → `pkg_v1_Service_Get`), the input schema is a
+JSON Schema of the request message (protojson field names), the
+permission is the method's `(qrdb.v1.permission)` option, and a call
+decodes its arguments with protojson into the request message, runs the
+generated `MethodDesc.Handler` and answers the response as protojson text.
+Each message below the request is defined once under `$defs` and
+referenced with `$ref`, so recursive and shared messages keep their
+schema; a proto2 required field is `required` and two members of one
+oneof are refused. A request message whose protojson form is not an
+object (a `Timestamp`, a `ListValue`) is taken as `{"value": <request>}`;
+a `google.protobuf.Value` request is not wrapped, its arguments object is
+the Value, so `{"value": 5}` stays an object.
+A 64-bit integer is a strict base-10 string (digits, a leading `-` only
+for a signed kind, within 64 bits), checked through `Any` and nested
+messages to a depth of 100; a JSON number, an exponent, a `+` or an
+extension key there is invalid_argument, since protojson would accept a
+lossy value. Arguments that are not an object, an explicit `null` among
+them, are invalid_argument; an omitted member is the empty request. A
+method declared public through `GRPCPublicMethodLister` is derived too,
+under `identity:public` when it has no option; it is anonymous when
+`PublicMCPTools()` lists it and otherwise serves any authenticated caller. Every module's `RegisterMCP` runs before any
+tool is derived, so a hand-registered tool under a derived name fails
+construction in either module order. There is no second MCP permission
+table; a module that still implements `MCPToolPermissions()` has it
+ignored, except that a tool it maps to a data permission is refused as
+public.
+
+For a module whose `RegisterHTTP` registers no route of its own, the REST
+server reads the same registration too and derives each unary method's routes
+(`pkg/api/rest/module_rpc_routes.go`): the routes its `google.api.http` rule
+names (the rule and its `additional_bindings`), or, without a rule,
+`POST /<package.Service>/<Method>` with the whole request as its body. The
+request message is transcoded from path variables, query parameters and the
+body with protojson; the response is the message, or its `response_body`
+field, as protojson. Each route is registered under the method's
+`(qrdb.v1.permission)` option, through the same registration helper (and
+`ModuleAuthFallback`) as a `Handle` route, or as public for a method in
+`PublicGRPCMethods()`. A request that does not fit its rule answers 400 and
+never reaches the handler; a gRPC status the handler returns answers the
+HTTP status of its class, with its `ErrorInfo` and `RetryInfo` details.
+Each binding is derived on its own: a route the module registers itself
+(`Handle`, `HandlePublic`, `HandleOptional` or a direct route) on the same
+HTTP method and pattern, path-variable names aside, takes precedence over
+that binding alone, and the method's other bindings and the module's other
+methods keep their derived routes. A module-RPC error answer carries its
+`ErrorInfo` reason as `code`; one from a domain other than qrdb's carries
+that `domain` too, and one with no domain carries no `code`, so the REST
+replica forwarder acts only on qrdb's own `NOT_A_REPLICA`, as the gRPC
+forwarder does. Streaming methods get no route. So a method with no REST
+code is reachable over REST and denied without its permission.
 
 Optional extensions:
 
 ```go
-type MCPToolPermissioner interface {
-	MCPToolPermissions() map[string]permission.Permission
-}
-
 type GRPCPublicMethodLister interface {
 	PublicGRPCMethods() []string   // "/package.Service/Method"
 }
@@ -269,12 +326,16 @@ request.
 
 ## Invariants
 
-- **`RegisterGRPC` is invoked once per gRPC-wire transport** — gRPC *and* unix.
-  A module registering side effects there will see them twice.
-- **`RegisterQUIC` is invoked once, at QUIC server construction**, with a
-  registrar that projects unary methods onto the frame dispatch table — it is
-  NOT the same `*grpc.Server` `RegisterGRPC` receives, so a module that keys
-  state off the registrar identity will see two different objects.
+- **`RegisterGRPC` is invoked once per gRPC-wire transport** — gRPC *and* unix
+  — and once more by each server that derives from it (MCP and QUIC). A module
+  registering side effects there will see them several times.
+- **`RegisterGRPC` and then `RegisterQUIC` are invoked once each, at QUIC
+  server construction**, with one registrar that projects unary methods onto
+  the frame dispatch table — it is NOT the same `*grpc.Server` the gRPC
+  transport's `RegisterGRPC` call receives, so a module that keys state off
+  the registrar identity will see different objects. A method `RegisterQUIC`
+  registers that the same module's `RegisterGRPC` already registered is
+  skipped; the same method from two modules fails construction.
 - **`Start` runs after all transports register and before any accepts
   traffic**; `Stop` runs LIFO with the server's own stop.
 - **`BaseModule` does not implement `Name`**, forcing every module to supply its
@@ -288,23 +349,39 @@ request.
   `github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1`. That file is the one
   copy; qrdb's own `qrdb.proto` imports it by the same path. See
   [api.md](api.md#authorization).
-- **A `RegisterQUIC` method whose descriptor carries no `(qrdb.v1.permission)`
-  option fails QUIC server construction** — the same default-deny startup
+- **A unary `RegisterGRPC` or `RegisterQUIC` method whose descriptor carries no
+  `(qrdb.v1.permission)` option, and that is not in `PublicGRPCMethods()`,
+  fails QUIC server construction** — the same default-deny startup
   assertion an undeclared REST route or QUIC built-in method fails, just
   reached through the proto descriptor lookup instead of a missing literal.
-- **An MCP tool registered via `RegisterMCP` without a matching
-  `MCPToolPermissions()` entry stays fail-closed** on an authenticated server.
-  Use `permission.IdentityGated` for tools whose authorization the module's own
-  handler performs.
+- **A unary `RegisterGRPC` method with no `(qrdb.v1.permission)` option that
+  is not in `PublicGRPCMethods()` fails MCP server construction**, as it fails
+  QUIC; so does a derived tool name another tool already holds.
+- **The same method fails REST server construction**
+  (`*rest.ModuleMethodDescriptorError`), so a REST-only deployment never
+  starts with the endpoint missing. A service whose
+  descriptor is not in the protobuf registry, a `google.api.http` rule the
+  server cannot serve, and a derived route that another module or a built-in
+  holds or overlaps fail REST server construction
+  (`*rest.ModuleHTTPRuleError`).
+- **An MCP tool registered by hand via `RegisterMCP` declares no permission
+  and stays fail-closed** on an authenticated server: declare the capability
+  as a proto method instead, or list it in `PublicMCPTools()` when it reaches
+  no data.
 - **`PublicGRPCMethods()` bypasses both authentication and authorization** for
   the named methods, symmetric with `HandlePublic`. **A malformed method name is
   rejected at registration**, so a typo fails startup loudly rather than
   silently leaving the method auth-gated. **The native QUIC projection reads
-  the same list**: a declared-public method registered through `RegisterQUIC`
-  is served to a caller with no client certificate (the listener verifies a
+  the same list**: a declared-public method registered through `RegisterGRPC` or
+  `RegisterQUIC` is served to a caller with no client certificate (the listener verifies a
   certificate if given), so one declaration is the public set on gRPC, unix
   and QUIC. As on gRPC, the declaration wins over a `(qrdb.v1.permission)`
-  option the method also carries.
+  option the method also carries, except a Security Officer permission: QUIC
+  refuses a public declaration on an SO-gated method at construction, since
+  the gRPC SO interceptor still enforces it. A derived SO-gated method reads
+  the SO PIN from its request's `so_pin` field, the only carrier a QUIC frame
+  has, and construction refuses a gated request without one; a full method
+  name longer than the QUIC frame limit (256 bytes) also fails construction.
 - **`ModuleAuthFallback` may establish identity, never authority.** A returned
   identity is finalized and authorized by the host's single enrichment and
   authorizer path: **roles come from the store, never from the token**, and the
@@ -463,7 +540,7 @@ admin credential, the tools that gate admits are listed as well.
 | unix | **gRPC over a UDS** — same service definitions as gRPC |
 | REST | HTTP/JSON, chi router |
 | gRPC | HTTP/2 |
-| QUIC | method/frame dispatch — module unary RPCs are reached via `RegisterQUIC` projection |
+| QUIC | method/frame dispatch — module unary RPCs are reached via the projection of `RegisterGRPC` (and `RegisterQUIC`) |
 | MCP | Model Context Protocol tools |
 
 ### gRPC-Web
@@ -528,7 +605,9 @@ The contract is the SPEC row `webtransport-session` ([SPEC.md](../SPEC.md)).
 `docs/reference/draft-ietf-webtrans-http3-16.txt`) on the HTTP/3 listener
 through `internal/webtransport`, a patched copy of
 `github.com/quic-go/webtransport-go` v0.13.0 that is a package of the go-qrdb
-module (its README.md lists the patches):
+module and the shipped library for alpha (ruling 1957); its README.md lists the
+patches, and its "Upstream watch" section records the upstream release last
+read against them:
 
 ```go
 type WebTransportSession = webtransport.Session
@@ -602,7 +681,8 @@ Invariants:
   to close; the handler's own `CancelRead` or `CancelWrite` also ends that
   wait. Opening a stream at the peer's limit while the session's capsule queue
   is full closes the session with H3_EXCESSIVE_LOAD instead of blocking.
-  `internal/webtransport/README.md` lists the patches.
+  `internal/webtransport/README.md` lists the patches, and its "Upstream
+  watch" records upstream.
 - **Same-origin by default.** `CheckOrigin` is left nil, so webtransport-go
   applies its default: a request carrying an `Origin` header must match the
   request's host. The REST authentication chain is the access control.
@@ -640,7 +720,7 @@ over the same services, not a seventh transport.
 | A module registering after its `RegisterHTTP` returned | `*apimodule.RegistrationClosedError` panic | **yes** |
 | A module calling `Mount`, `Route`, `NotFound`, `MethodNotAllowed` or `Use` on the registrar's router | `*apimodule.UnsupportedRouterMethodError` panics at construction | **yes** |
 | An unmatched request under a module's route prefix | 404 from the REST middleware; never reaches the router's fallback | **yes** |
-| MCP tool with no `MCPToolPermissions()` entry | fail-closed at call time | **yes** |
+| MCP tool registered by hand (no method descriptor) | fail-closed at call time | **yes** |
 | Client offering 0-RTT early data on a resumed session, on the native QUIC listener or REST's HTTP/3 listener | refused. Neither listener allows 0-RTT, because early data is replayable, so the client completes a full handshake before any request is accepted. HTTP/3 sets this through an explicit `QUICConfig`, because quic-go's `http3.Server` allows 0-RTT by default | **yes** |
 | MCP request no authenticator accepts, with authentication configured | 401 at the HTTP layer before the MCP layer reads the body, with `WWW-Authenticate` when `mcp.WithBearerChallenge` is set | **yes** |
 | MCP request whose credential the node could not finish checking -- a tenant user lookup that overran its budget, an unreachable revocation source, a rate limit | the status REST answers (`authmw.HTTPStatus`): 503 or 429, with `Retry-After` when the error names a delay, and no `WWW-Authenticate`. It is never 401: an MCP client treats 401 at `initialize` as terminal, and the credential was never judged | **yes** |

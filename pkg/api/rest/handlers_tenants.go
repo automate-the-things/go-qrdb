@@ -88,6 +88,10 @@ type createTenantRequest struct {
 	SOChainPEM string `json:"so_chain_pem,omitempty"`
 	// SOPin is the SO's second factor (auth.so_dual_factor).
 	SOPin string `json:"so_pin,omitempty"`
+	// PlacementPolicy is an optional signed placement policy at epoch 1, the
+	// JSON of placementpolicy.Policy signed by the admin's key, base64 in
+	// the body. An invalid one creates nothing.
+	PlacementPolicy []byte `json:"placement_policy,omitempty"`
 }
 
 // createTenantResponse is the 201 body of POST /v1/tenants: the tenant, its
@@ -272,6 +276,13 @@ type listTenantsResponse struct {
 // Tenant handlers
 // ---------------------------------------------------------------------------
 
+// tenantCreateWriteBound is how long past its arrival a tenant create may
+// take to answer: the service's onboarding deadline
+// (service.DefaultTenantOnboardingTimeout; qrdbd does not override it), the
+// 5 s on which the service settles the onboarding's audit outcome after it,
+// and 5 s to write the answer, as tenantBarrierInitBound leaves.
+const tenantCreateWriteBound = service.DefaultTenantOnboardingTimeout + 10*time.Second
+
 // handleCreateTenant handles POST /v1/tenants -- creates a new tenant.
 func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 	if s.tenantSvc == nil {
@@ -291,7 +302,10 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Onboarding is bounded by the service's own deadline, the same on every
-	// transport.
+	// transport, which is longer than the server's WriteTimeout: the
+	// handler's write deadline is moved past it so a slow onboarding is
+	// answered (503, undone) rather than reset.
+	extendWriteDeadline(w, r, tenantCreateWriteBound)
 	result, err := s.tenantOnboarding.OnboardTenant(r.Context(), &service.OnboardTenantRequest{
 		ID:                req.ID,
 		Name:              req.Name,
@@ -308,6 +322,7 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 		SOCertPEM:         []byte(req.SOCertPEM),
 		SOChainPEM:        []byte(req.SOChainPEM),
 		SOPIN:             []byte(req.SOPin),
+		PlacementPolicy:   req.PlacementPolicy,
 	})
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
@@ -431,6 +446,8 @@ func (s *Server) handleReconcileDeletedTenants(w http.ResponseWriter, r *http.Re
 //   - DELETE /v1/tenants/{id}                                                -> delete tenant
 //   - PUT    /v1/tenants/{id}                                                -> update tenant
 //   - POST   /v1/tenants/{id}/quotas                                         -> set tenant quotas
+//   - PUT    /v1/tenants/{id}/placement-policy                               -> set the signed placement policy
+//   - GET    /v1/tenants/{id}/placement-policy                               -> the current placement policy
 //   - POST   /v1/tenants/{id}/barrier/init/begin                             -> tenant barrier init nonce
 //   - POST   /v1/tenants/{id}/barrier/init/complete                          -> initialize tenant barrier
 //   - POST   /v1/tenants/{id}/barrier/signed-init/begin                      -> tenant barrier init statement to sign
@@ -467,6 +484,26 @@ func (s *Server) handleTenantByID(w http.ResponseWriter, r *http.Request) {
 		}
 		if id, found := strings.CutSuffix(suffix, "/barrier/officers"); found && id != "" {
 			s.handleTenantBarrierOfficerList(w, r, id)
+			return
+		}
+		if id, found := strings.CutSuffix(suffix, "/registration"); found && id != "" {
+			s.handleGetTenantRegistration(w, r, id)
+			return
+		}
+		if id, found := strings.CutSuffix(suffix, "/placement-policy"); found && id != "" {
+			s.handleGetTenantPlacementPolicy(w, r, id)
+			return
+		}
+	}
+
+	// PUT /v1/tenants/{id}/registration.
+	if r.Method == http.MethodPut {
+		if id, found := strings.CutSuffix(suffix, "/registration"); found && id != "" {
+			s.handleSetTenantRegistration(w, r, id)
+			return
+		}
+		if id, found := strings.CutSuffix(suffix, "/placement-policy"); found && id != "" {
+			s.handleSetTenantPlacementPolicy(w, r, id)
 			return
 		}
 	}
@@ -755,6 +792,55 @@ func (s *Server) handleSetTenantEntitlements(w http.ResponseWriter, r *http.Requ
 	}
 
 	writeJSON(w, tenantToResponse(info))
+}
+
+// setTenantRegistrationRequest is the JSON payload for
+// PUT /v1/tenants/{id}/registration.
+type setTenantRegistrationRequest struct {
+	// Mode is invite_only, open, or inherit.
+	Mode string `json:"mode"`
+}
+
+// handleSetTenantRegistration handles PUT /v1/tenants/{id}/registration --
+// sets the tenant's account registration mode through the guarded tenant
+// update (tenants:set_registration on the target).
+func (s *Server) handleSetTenantRegistration(w http.ResponseWriter, r *http.Request, id string) {
+	var req setTenantRegistrationRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
+		return
+	}
+	if req.Mode == "" {
+		writeErrorJSON(w, http.StatusBadRequest, &MissingParameterError{Param: "mode"})
+		return
+	}
+	patch := tenant.TenantPatch{RegistrationMode: tenant.RegistrationMode(req.Mode)}
+	ctx := r.Context()
+	if !s.authorizeTenantUpdate(ctx, w, id, patch) {
+		return
+	}
+	info, err := s.tenantSvc.UpdateTenant(ctx, id, patch)
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	writeJSON(w, tenant.DescribeRegistration(info, service.RegistrationNodeDefault(s.registration)))
+}
+
+// handleGetTenantRegistration handles GET /v1/tenants/{id}/registration --
+// the tenant's own registration mode and the effective mode Register
+// enforces (tenants:read on the target).
+func (s *Server) handleGetTenantRegistration(w http.ResponseWriter, r *http.Request, id string) {
+	ctx := r.Context()
+	if !s.authorizeTenantTarget(ctx, w, id, permission.TenantsRead) {
+		return
+	}
+	info, err := s.tenantSvc.GetTenant(ctx, id)
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	writeJSON(w, tenant.DescribeRegistration(info, service.RegistrationNodeDefault(s.registration)))
 }
 
 // authorizeTenantBarrierOp enforces the tenant-scoped authorization gate for

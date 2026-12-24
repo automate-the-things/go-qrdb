@@ -16,12 +16,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
 
@@ -33,9 +36,15 @@ import (
 // wired to mock batch service.
 func newTestBatchBinding(t *testing.T) *BatchBinding {
 	t.Helper()
+	return newTestBatchBindingWith(t, &mockBatchService{})
+}
+
+// newTestBatchBindingWith builds a connected BatchBinding over an embedded
+// transport whose batch service is batchSvc.
+func newTestBatchBindingWith(t *testing.T, batchSvc *mockBatchService) *BatchBinding {
+	t.Helper()
 	kvSvc := newMockKVService()
 	adminSvc := newMockAdminService()
-	batchSvc := &mockBatchService{}
 	trans, err := embedded.New(
 		kvSvc,
 		adminSvc,
@@ -55,6 +64,31 @@ func newTestBatchBinding(t *testing.T) *BatchBinding {
 	conn := NewConnectionBinding(log)
 	conn.SetClient(cl)
 	return NewBatchBinding(log, conn)
+}
+
+// TestBatchBinding_Execute_CarriesRevision proves the desktop path of row
+// #1881: BatchBinding.Execute returns the revision the batch committed at,
+// and the Wails IPC JSON holds it under "revision", the field WailsClient
+// reads.
+func TestBatchBinding_Execute_CarriesRevision(t *testing.T) {
+	b := newTestBatchBindingWith(t, &mockBatchService{revision: 42})
+	resp, err := b.Execute("", []WailsOp{{Type: transport.OpPut, Key: "k", Value: "v"}})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if resp.Revision != 42 {
+		t.Fatalf("Revision = %d, want 42", resp.Revision)
+	}
+	if len(resp.Responses) != 1 || !resp.Responses[0].Succeeded {
+		t.Fatalf("Responses = %+v, want one succeeded op", resp.Responses)
+	}
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	if !strings.Contains(string(raw), `"revision":42`) {
+		t.Fatalf("IPC JSON %s lacks \"revision\":42", raw)
+	}
 }
 
 // newBatchBindingNoConn returns a BatchBinding with no active client.

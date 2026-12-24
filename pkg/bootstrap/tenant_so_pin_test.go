@@ -70,7 +70,7 @@ func TestProvisionTenant_SO_PINDestroyedWhenTheCommitFails(t *testing.T) {
 
 func TestProvisionTenant_SO_PINDestroyedOnARefusalBeforeThePlan(t *testing.T) {
 	so := soConfig(t)
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{TenantID: "acme", SO: so}, Dependencies{})
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme", SO: so}, Dependencies{})
 	if !errors.As(err, new(*MissingLoggerError)) {
 		t.Fatalf("err = %v, want *MissingLoggerError", err)
 	}
@@ -82,7 +82,7 @@ func TestProvisionTenant_SO_PINDestroyedOnARefusalBeforeThePlan(t *testing.T) {
 func TestPlanSO_RefusesADestroyedPIN(t *testing.T) {
 	so := soConfig(t)
 	so.PIN.Destroy()
-	_, err := planSO(TenantProvisionConfig{TenantID: "acme", SO: so}, Dependencies{SOPINs: &fakeSOPINs{}}, AdminEnrollCert, "admin", &adminPlan{}, false)
+	_, err := planSO(TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme", SO: so}, Dependencies{SOPINs: &fakeSOPINs{}}, AdminEnrollCert, "admin", &adminPlan{}, false)
 	if !isIncomplete("so_pin")(err) {
 		t.Fatalf("planSO(destroyed PIN) = %v, want the so_pin refusal", err)
 	}
@@ -90,7 +90,7 @@ func TestPlanSO_RefusesADestroyedPIN(t *testing.T) {
 
 func TestCommitSOPIN_PassesThePINAndWrapsAFailure(t *testing.T) {
 	pins := &fakeSOPINs{}
-	cfg := TenantProvisionConfig{TenantID: "acme"}
+	cfg := TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme"}
 	if err := commitSOPIN(context.Background(), cfg, Dependencies{SOPINs: pins}, sealedPIN(t, "pin-a")); err != nil {
 		t.Fatalf("commitSOPIN: %v", err)
 	}

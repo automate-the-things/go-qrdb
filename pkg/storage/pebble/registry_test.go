@@ -390,7 +390,11 @@ func TestPerTenantRegistry_CloseStorageFailure(t *testing.T) {
 	reg := pebblestore.NewPerTenantRegistry()
 	t.Cleanup(func() { _ = reg.CloseAll(context.Background()) })
 	s, dir := openRealTenant(t, reg, "alpha")
-	_ = s.NewIterator(nil) // leaked on purpose: PebbleDB.Close reports it
+	// Leaked on purpose: Close releases open iterators, but PebbleDB.Close
+	// still reports a snapshot the caller left open.
+	if _, err := s.Snapshot(); err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
 
 	err := reg.Close(context.Background(), "alpha")
 	var closeErr *pebblestore.CloseError
@@ -416,7 +420,11 @@ func TestPerTenantRegistry_CloseAllStorageFailure(t *testing.T) {
 	reg := pebblestore.NewPerTenantRegistry()
 	bad, badDir := openRealTenant(t, reg, "bad")
 	good, _ := openRealTenant(t, reg, "good")
-	_ = bad.NewIterator(nil) // leaked on purpose: PebbleDB.Close reports it
+	// Leaked on purpose: Close releases open iterators, but PebbleDB.Close
+	// still reports a snapshot the caller left open.
+	if _, err := bad.Snapshot(); err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
 
 	err := reg.CloseAll(context.Background())
 	var closeErr *pebblestore.CloseError

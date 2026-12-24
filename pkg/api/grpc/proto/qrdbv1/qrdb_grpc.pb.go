@@ -132,6 +132,7 @@ const (
 	QRDBService_GetNodeCompaction_FullMethodName                  = "/qrdb.v1.QRDBService/GetNodeCompaction"
 	QRDBService_SetNodeCompaction_FullMethodName                  = "/qrdb.v1.QRDBService/SetNodeCompaction"
 	QRDBService_GetStateHashes_FullMethodName                     = "/qrdb.v1.QRDBService/GetStateHashes"
+	QRDBService_WithdrawFeature_FullMethodName                    = "/qrdb.v1.QRDBService/WithdrawFeature"
 	QRDBService_MintJoinToken_FullMethodName                      = "/qrdb.v1.QRDBService/MintJoinToken"
 	QRDBService_AddObserverMember_FullMethodName                  = "/qrdb.v1.QRDBService/AddObserverMember"
 	QRDBService_ListPendingJoinRequests_FullMethodName            = "/qrdb.v1.QRDBService/ListPendingJoinRequests"
@@ -191,6 +192,7 @@ const (
 	QRDBService_ListCerts_FullMethodName                          = "/qrdb.v1.QRDBService/ListCerts"
 	QRDBService_InviteUser_FullMethodName                         = "/qrdb.v1.QRDBService/InviteUser"
 	QRDBService_RedeemInvitation_FullMethodName                   = "/qrdb.v1.QRDBService/RedeemInvitation"
+	QRDBService_Register_FullMethodName                           = "/qrdb.v1.QRDBService/Register"
 	QRDBService_CreateCollection_FullMethodName                   = "/qrdb.v1.QRDBService/CreateCollection"
 	QRDBService_GetCollectionInfo_FullMethodName                  = "/qrdb.v1.QRDBService/GetCollectionInfo"
 	QRDBService_ListCollections_FullMethodName                    = "/qrdb.v1.QRDBService/ListCollections"
@@ -241,9 +243,13 @@ const (
 	QRDBService_TenantGet_FullMethodName                          = "/qrdb.v1.QRDBService/TenantGet"
 	QRDBService_TenantList_FullMethodName                         = "/qrdb.v1.QRDBService/TenantList"
 	QRDBService_TenantUpdate_FullMethodName                       = "/qrdb.v1.QRDBService/TenantUpdate"
+	QRDBService_SetTenantPlacementPolicy_FullMethodName           = "/qrdb.v1.QRDBService/SetTenantPlacementPolicy"
+	QRDBService_GetTenantPlacementPolicy_FullMethodName           = "/qrdb.v1.QRDBService/GetTenantPlacementPolicy"
 	QRDBService_TenantDelete_FullMethodName                       = "/qrdb.v1.QRDBService/TenantDelete"
 	QRDBService_TenantUpdateQuotas_FullMethodName                 = "/qrdb.v1.QRDBService/TenantUpdateQuotas"
 	QRDBService_TenantUpdateEntitlements_FullMethodName           = "/qrdb.v1.QRDBService/TenantUpdateEntitlements"
+	QRDBService_TenantSetRegistration_FullMethodName              = "/qrdb.v1.QRDBService/TenantSetRegistration"
+	QRDBService_TenantGetRegistration_FullMethodName              = "/qrdb.v1.QRDBService/TenantGetRegistration"
 	QRDBService_TenantListDeleted_FullMethodName                  = "/qrdb.v1.QRDBService/TenantListDeleted"
 	QRDBService_TenantReconcileDeleted_FullMethodName             = "/qrdb.v1.QRDBService/TenantReconcileDeleted"
 	QRDBService_VolumePoolList_FullMethodName                     = "/qrdb.v1.QRDBService/VolumePoolList"
@@ -267,6 +273,11 @@ const (
 	QRDBService_CredentialRetrieveVersion_FullMethodName          = "/qrdb.v1.QRDBService/CredentialRetrieveVersion"
 	QRDBService_CredentialListVersions_FullMethodName             = "/qrdb.v1.QRDBService/CredentialListVersions"
 	QRDBService_CredentialGCExpired_FullMethodName                = "/qrdb.v1.QRDBService/CredentialGCExpired"
+	QRDBService_CredentialSoftDelete_FullMethodName               = "/qrdb.v1.QRDBService/CredentialSoftDelete"
+	QRDBService_CredentialUndelete_FullMethodName                 = "/qrdb.v1.QRDBService/CredentialUndelete"
+	QRDBService_CredentialDestroyVersions_FullMethodName          = "/qrdb.v1.QRDBService/CredentialDestroyVersions"
+	QRDBService_CredentialSetMetadata_FullMethodName              = "/qrdb.v1.QRDBService/CredentialSetMetadata"
+	QRDBService_CredentialDescribe_FullMethodName                 = "/qrdb.v1.QRDBService/CredentialDescribe"
 	QRDBService_CredentialStore_FullMethodName                    = "/qrdb.v1.QRDBService/CredentialStore"
 	QRDBService_CredentialRetrieve_FullMethodName                 = "/qrdb.v1.QRDBService/CredentialRetrieve"
 	QRDBService_TenantDEKStatus_FullMethodName                    = "/qrdb.v1.QRDBService/TenantDEKStatus"
@@ -275,6 +286,10 @@ const (
 	QRDBService_TenantDEKEncrypt_FullMethodName                   = "/qrdb.v1.QRDBService/TenantDEKEncrypt"
 	QRDBService_TenantDEKDecrypt_FullMethodName                   = "/qrdb.v1.QRDBService/TenantDEKDecrypt"
 	QRDBService_TenantDEKRewrap_FullMethodName                    = "/qrdb.v1.QRDBService/TenantDEKRewrap"
+	QRDBService_TenantDEKCreateKey_FullMethodName                 = "/qrdb.v1.QRDBService/TenantDEKCreateKey"
+	QRDBService_TenantDEKListKeys_FullMethodName                  = "/qrdb.v1.QRDBService/TenantDEKListKeys"
+	QRDBService_TenantDEKDisableKey_FullMethodName                = "/qrdb.v1.QRDBService/TenantDEKDisableKey"
+	QRDBService_TenantDEKDestroyKey_FullMethodName                = "/qrdb.v1.QRDBService/TenantDEKDestroyKey"
 	QRDBService_CreateABACPolicy_FullMethodName                   = "/qrdb.v1.QRDBService/CreateABACPolicy"
 	QRDBService_GetABACPolicy_FullMethodName                      = "/qrdb.v1.QRDBService/GetABACPolicy"
 	QRDBService_ListABACPolicies_FullMethodName                   = "/qrdb.v1.QRDBService/ListABACPolicies"
@@ -564,6 +579,14 @@ type QRDBServiceClient interface {
 	// that index, read locally with no proposal. admin:state_hash is
 	// ScopeCross: system tenant only.
 	GetStateHashes(ctx context.Context, in *GetStateHashesRequest, opts ...grpc.CallOption) (*GetStateHashesResponse, error)
+	// WithdrawFeature withdraws a cluster feature's activation that has not
+	// committed, on behalf of the answering node's system-shard replica, so
+	// the cluster can roll back to a release without it. A committed
+	// activation is refused with FAILED_PRECONDITION, a feature the node's
+	// binary does not gate with INVALID_ARGUMENT, each carrying its
+	// structured-refusal reason. admin:feature_withdraw is ScopeCross:
+	// system tenant only.
+	WithdrawFeature(ctx context.Context, in *WithdrawFeatureRequest, opts ...grpc.CallOption) (*WithdrawFeatureResponse, error)
 	// MintJoinToken mints a single-use, identity-bound member-side CSR join
 	// token (see pkg/clusterenroll.MintJoinToken). ScopeCross, platform-only:
 	// no built-in role carries cluster:join_token by default.
@@ -754,6 +777,10 @@ type QRDBServiceClient interface {
 	// (TestGRPCPermissions_EveryMethodMapped) accounts for this RPC rather
 	// than treating it the same as a forgotten annotation.
 	RedeemInvitation(ctx context.Context, in *RedeemInvitationRequest, opts ...grpc.CallOption) (*EnrolledCertResponse, error)
+	// Register is PUBLIC: a caller with no account asks for one in an open
+	// tenant. RegistrationService enforces the tenant's registration mode;
+	// an invite_only, unknown or inactive tenant refuses with one error.
+	Register(ctx context.Context, in *RegisterRequest, opts ...grpc.CallOption) (*RegisterResponse, error)
 	// CreateCollection creates a new document collection in a database.
 	CreateCollection(ctx context.Context, in *CreateCollectionRequest, opts ...grpc.CallOption) (*CollectionInfoResponse, error)
 	// GetCollectionInfo returns metadata about a specific collection.
@@ -876,6 +903,14 @@ type QRDBServiceClient interface {
 	TenantList(ctx context.Context, in *TenantListRequest, opts ...grpc.CallOption) (*TenantListResponse, error)
 	// TenantUpdate applies a partial update to an existing tenant.
 	TenantUpdate(ctx context.Context, in *TenantUpdateRequest, opts ...grpc.CallOption) (*TenantResponse, error)
+	// SetTenantPlacementPolicy records a tenant's signed placement policy
+	// (docs/plans/2210.md). Epoch 1 is claimed once; a later epoch replaces
+	// the current one only when it is the next. The signature is checked
+	// against the tenant's pinned signers before anything is written.
+	SetTenantPlacementPolicy(ctx context.Context, in *SetTenantPlacementPolicyRequest, opts ...grpc.CallOption) (*TenantPlacementPolicyResponse, error)
+	// GetTenantPlacementPolicy returns a tenant's current signed placement
+	// policy, or found=false when it has none.
+	GetTenantPlacementPolicy(ctx context.Context, in *GetTenantPlacementPolicyRequest, opts ...grpc.CallOption) (*TenantPlacementPolicyResponse, error)
 	// TenantDelete removes a tenant and its metadata.
 	TenantDelete(ctx context.Context, in *TenantDeleteRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// TenantUpdateQuotas sets the resource quotas for a tenant. Quotas are
@@ -884,6 +919,13 @@ type QRDBServiceClient interface {
 	TenantUpdateQuotas(ctx context.Context, in *TenantUpdateQuotasRequest, opts ...grpc.CallOption) (*TenantResponse, error)
 	// TenantUpdateEntitlements sets the feature entitlements for a tenant.
 	TenantUpdateEntitlements(ctx context.Context, in *TenantUpdateEntitlementsRequest, opts ...grpc.CallOption) (*TenantResponse, error)
+	// TenantSetRegistration sets a tenant's account registration mode:
+	// invite_only, open, or inherit (follow auth.registration_mode). A
+	// tenant Admin may set its own tenant; the system tenant is never open.
+	TenantSetRegistration(ctx context.Context, in *TenantSetRegistrationRequest, opts ...grpc.CallOption) (*TenantRegistrationResponse, error)
+	// TenantGetRegistration reports a tenant's own registration mode and
+	// the effective mode Register enforces.
+	TenantGetRegistration(ctx context.Context, in *TenantGetRegistrationRequest, opts ...grpc.CallOption) (*TenantRegistrationResponse, error)
 	// TenantListDeleted pages through retired tenant ids with their deletion
 	// records, in ascending id order. A deleted tenant id is retired
 	// permanently; this is how an operator enumerates which ids can never be
@@ -958,6 +1000,21 @@ type QRDBServiceClient interface {
 	// CredentialGCExpired reaps historical versions whose grace period has
 	// elapsed. Returns the count reaped.
 	CredentialGCExpired(ctx context.Context, in *CredentialGCRequest, opts ...grpc.CallOption) (*CredentialGCResponse, error)
+	// CredentialSoftDelete marks a credential deleted and keeps every
+	// version. Reads of a deleted credential are FAILED_PRECONDITION.
+	CredentialSoftDelete(ctx context.Context, in *CredentialSoftDeleteRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// CredentialUndelete makes a soft-deleted credential live again.
+	CredentialUndelete(ctx context.Context, in *CredentialUndeleteRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// CredentialDestroyVersions wipes the data of the named versions, or of
+	// every retained version when none is named, and keeps their numbers as
+	// tombstones.
+	CredentialDestroyVersions(ctx context.Context, in *CredentialDestroyVersionsRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// CredentialSetMetadata replaces a credential's metadata. An empty map
+	// clears it.
+	CredentialSetMetadata(ctx context.Context, in *CredentialSetMetadataRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// CredentialDescribe returns a credential's current version, delete and
+	// destroy state and metadata. No value is returned.
+	CredentialDescribe(ctx context.Context, in *CredentialDescribeRequest, opts ...grpc.CallOption) (*CredentialDescribeResponse, error)
 	// CredentialStore persists a credential value under the given name.
 	CredentialStore(ctx context.Context, in *CredentialStoreRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// CredentialRetrieve returns the credential value for the given name. For
@@ -981,6 +1038,21 @@ type QRDBServiceClient interface {
 	// TenantDEKRewrap re-seals a ciphertext under the current key version
 	// without returning its plaintext.
 	TenantDEKRewrap(ctx context.Context, in *TenantDEKRewrapRequest, opts ...grpc.CallOption) (*TenantDEKRewrapResponse, error)
+	// TenantDEKCreateKey creates a named key at version 1 beside the caller's
+	// default keyring. A taken name is AlreadyExists; a DEK provider without
+	// named keys is Unimplemented. Never returns key material.
+	TenantDEKCreateKey(ctx context.Context, in *TenantDEKKeyRequest, opts ...grpc.CallOption) (*TenantDEKKey, error)
+	// TenantDEKListKeys lists the caller's named keys, sorted by name. The
+	// default keyring is not listed. Never returns key material.
+	TenantDEKListKeys(ctx context.Context, in *TenantDEKRequest, opts ...grpc.CallOption) (*TenantDEKListKeysResponse, error)
+	// TenantDEKDisableKey disables the caller's named key key_name: from then
+	// on encrypt, decrypt and rotate under that name are FailedPrecondition.
+	// There is no enable. Answers the key's status, never key material.
+	TenantDEKDisableKey(ctx context.Context, in *TenantDEKKeyRequest, opts ...grpc.CallOption) (*TenantDEKStatusResponse, error)
+	// TenantDEKDestroyKey destroys the key of every version of the caller's
+	// named key key_name; what it sealed can never be decrypted again. The
+	// name stays taken. Answers the tombstone's status, never key material.
+	TenantDEKDestroyKey(ctx context.Context, in *TenantDEKKeyRequest, opts ...grpc.CallOption) (*TenantDEKStatusResponse, error)
 	// CreateABACPolicy validates, compiles and stores a new policy. A name
 	// the tenant already holds is AlreadyExists.
 	CreateABACPolicy(ctx context.Context, in *ABACPolicy, opts ...grpc.CallOption) (*ABACPolicy, error)
@@ -2069,6 +2141,16 @@ func (c *qRDBServiceClient) GetStateHashes(ctx context.Context, in *GetStateHash
 	return out, nil
 }
 
+func (c *qRDBServiceClient) WithdrawFeature(ctx context.Context, in *WithdrawFeatureRequest, opts ...grpc.CallOption) (*WithdrawFeatureResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(WithdrawFeatureResponse)
+	err := c.cc.Invoke(ctx, QRDBService_WithdrawFeature_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *qRDBServiceClient) MintJoinToken(ctx context.Context, in *MintJoinTokenRequest, opts ...grpc.CallOption) (*MintJoinTokenResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(MintJoinTokenResponse)
@@ -2659,6 +2741,16 @@ func (c *qRDBServiceClient) RedeemInvitation(ctx context.Context, in *RedeemInvi
 	return out, nil
 }
 
+func (c *qRDBServiceClient) Register(ctx context.Context, in *RegisterRequest, opts ...grpc.CallOption) (*RegisterResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RegisterResponse)
+	err := c.cc.Invoke(ctx, QRDBService_Register_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *qRDBServiceClient) CreateCollection(ctx context.Context, in *CreateCollectionRequest, opts ...grpc.CallOption) (*CollectionInfoResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(CollectionInfoResponse)
@@ -3159,6 +3251,26 @@ func (c *qRDBServiceClient) TenantUpdate(ctx context.Context, in *TenantUpdateRe
 	return out, nil
 }
 
+func (c *qRDBServiceClient) SetTenantPlacementPolicy(ctx context.Context, in *SetTenantPlacementPolicyRequest, opts ...grpc.CallOption) (*TenantPlacementPolicyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantPlacementPolicyResponse)
+	err := c.cc.Invoke(ctx, QRDBService_SetTenantPlacementPolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) GetTenantPlacementPolicy(ctx context.Context, in *GetTenantPlacementPolicyRequest, opts ...grpc.CallOption) (*TenantPlacementPolicyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantPlacementPolicyResponse)
+	err := c.cc.Invoke(ctx, QRDBService_GetTenantPlacementPolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *qRDBServiceClient) TenantDelete(ctx context.Context, in *TenantDeleteRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(emptypb.Empty)
@@ -3183,6 +3295,26 @@ func (c *qRDBServiceClient) TenantUpdateEntitlements(ctx context.Context, in *Te
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(TenantResponse)
 	err := c.cc.Invoke(ctx, QRDBService_TenantUpdateEntitlements_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) TenantSetRegistration(ctx context.Context, in *TenantSetRegistrationRequest, opts ...grpc.CallOption) (*TenantRegistrationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantRegistrationResponse)
+	err := c.cc.Invoke(ctx, QRDBService_TenantSetRegistration_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) TenantGetRegistration(ctx context.Context, in *TenantGetRegistrationRequest, opts ...grpc.CallOption) (*TenantRegistrationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantRegistrationResponse)
+	err := c.cc.Invoke(ctx, QRDBService_TenantGetRegistration_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -3419,6 +3551,56 @@ func (c *qRDBServiceClient) CredentialGCExpired(ctx context.Context, in *Credent
 	return out, nil
 }
 
+func (c *qRDBServiceClient) CredentialSoftDelete(ctx context.Context, in *CredentialSoftDeleteRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, QRDBService_CredentialSoftDelete_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) CredentialUndelete(ctx context.Context, in *CredentialUndeleteRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, QRDBService_CredentialUndelete_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) CredentialDestroyVersions(ctx context.Context, in *CredentialDestroyVersionsRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, QRDBService_CredentialDestroyVersions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) CredentialSetMetadata(ctx context.Context, in *CredentialSetMetadataRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, QRDBService_CredentialSetMetadata_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) CredentialDescribe(ctx context.Context, in *CredentialDescribeRequest, opts ...grpc.CallOption) (*CredentialDescribeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CredentialDescribeResponse)
+	err := c.cc.Invoke(ctx, QRDBService_CredentialDescribe_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *qRDBServiceClient) CredentialStore(ctx context.Context, in *CredentialStoreRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(emptypb.Empty)
@@ -3493,6 +3675,46 @@ func (c *qRDBServiceClient) TenantDEKRewrap(ctx context.Context, in *TenantDEKRe
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(TenantDEKRewrapResponse)
 	err := c.cc.Invoke(ctx, QRDBService_TenantDEKRewrap_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) TenantDEKCreateKey(ctx context.Context, in *TenantDEKKeyRequest, opts ...grpc.CallOption) (*TenantDEKKey, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantDEKKey)
+	err := c.cc.Invoke(ctx, QRDBService_TenantDEKCreateKey_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) TenantDEKListKeys(ctx context.Context, in *TenantDEKRequest, opts ...grpc.CallOption) (*TenantDEKListKeysResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantDEKListKeysResponse)
+	err := c.cc.Invoke(ctx, QRDBService_TenantDEKListKeys_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) TenantDEKDisableKey(ctx context.Context, in *TenantDEKKeyRequest, opts ...grpc.CallOption) (*TenantDEKStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantDEKStatusResponse)
+	err := c.cc.Invoke(ctx, QRDBService_TenantDEKDisableKey_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) TenantDEKDestroyKey(ctx context.Context, in *TenantDEKKeyRequest, opts ...grpc.CallOption) (*TenantDEKStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantDEKStatusResponse)
+	err := c.cc.Invoke(ctx, QRDBService_TenantDEKDestroyKey_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -4110,6 +4332,14 @@ type QRDBServiceServer interface {
 	// that index, read locally with no proposal. admin:state_hash is
 	// ScopeCross: system tenant only.
 	GetStateHashes(context.Context, *GetStateHashesRequest) (*GetStateHashesResponse, error)
+	// WithdrawFeature withdraws a cluster feature's activation that has not
+	// committed, on behalf of the answering node's system-shard replica, so
+	// the cluster can roll back to a release without it. A committed
+	// activation is refused with FAILED_PRECONDITION, a feature the node's
+	// binary does not gate with INVALID_ARGUMENT, each carrying its
+	// structured-refusal reason. admin:feature_withdraw is ScopeCross:
+	// system tenant only.
+	WithdrawFeature(context.Context, *WithdrawFeatureRequest) (*WithdrawFeatureResponse, error)
 	// MintJoinToken mints a single-use, identity-bound member-side CSR join
 	// token (see pkg/clusterenroll.MintJoinToken). ScopeCross, platform-only:
 	// no built-in role carries cluster:join_token by default.
@@ -4300,6 +4530,10 @@ type QRDBServiceServer interface {
 	// (TestGRPCPermissions_EveryMethodMapped) accounts for this RPC rather
 	// than treating it the same as a forgotten annotation.
 	RedeemInvitation(context.Context, *RedeemInvitationRequest) (*EnrolledCertResponse, error)
+	// Register is PUBLIC: a caller with no account asks for one in an open
+	// tenant. RegistrationService enforces the tenant's registration mode;
+	// an invite_only, unknown or inactive tenant refuses with one error.
+	Register(context.Context, *RegisterRequest) (*RegisterResponse, error)
 	// CreateCollection creates a new document collection in a database.
 	CreateCollection(context.Context, *CreateCollectionRequest) (*CollectionInfoResponse, error)
 	// GetCollectionInfo returns metadata about a specific collection.
@@ -4422,6 +4656,14 @@ type QRDBServiceServer interface {
 	TenantList(context.Context, *TenantListRequest) (*TenantListResponse, error)
 	// TenantUpdate applies a partial update to an existing tenant.
 	TenantUpdate(context.Context, *TenantUpdateRequest) (*TenantResponse, error)
+	// SetTenantPlacementPolicy records a tenant's signed placement policy
+	// (docs/plans/2210.md). Epoch 1 is claimed once; a later epoch replaces
+	// the current one only when it is the next. The signature is checked
+	// against the tenant's pinned signers before anything is written.
+	SetTenantPlacementPolicy(context.Context, *SetTenantPlacementPolicyRequest) (*TenantPlacementPolicyResponse, error)
+	// GetTenantPlacementPolicy returns a tenant's current signed placement
+	// policy, or found=false when it has none.
+	GetTenantPlacementPolicy(context.Context, *GetTenantPlacementPolicyRequest) (*TenantPlacementPolicyResponse, error)
 	// TenantDelete removes a tenant and its metadata.
 	TenantDelete(context.Context, *TenantDeleteRequest) (*emptypb.Empty, error)
 	// TenantUpdateQuotas sets the resource quotas for a tenant. Quotas are
@@ -4430,6 +4672,13 @@ type QRDBServiceServer interface {
 	TenantUpdateQuotas(context.Context, *TenantUpdateQuotasRequest) (*TenantResponse, error)
 	// TenantUpdateEntitlements sets the feature entitlements for a tenant.
 	TenantUpdateEntitlements(context.Context, *TenantUpdateEntitlementsRequest) (*TenantResponse, error)
+	// TenantSetRegistration sets a tenant's account registration mode:
+	// invite_only, open, or inherit (follow auth.registration_mode). A
+	// tenant Admin may set its own tenant; the system tenant is never open.
+	TenantSetRegistration(context.Context, *TenantSetRegistrationRequest) (*TenantRegistrationResponse, error)
+	// TenantGetRegistration reports a tenant's own registration mode and
+	// the effective mode Register enforces.
+	TenantGetRegistration(context.Context, *TenantGetRegistrationRequest) (*TenantRegistrationResponse, error)
 	// TenantListDeleted pages through retired tenant ids with their deletion
 	// records, in ascending id order. A deleted tenant id is retired
 	// permanently; this is how an operator enumerates which ids can never be
@@ -4504,6 +4753,21 @@ type QRDBServiceServer interface {
 	// CredentialGCExpired reaps historical versions whose grace period has
 	// elapsed. Returns the count reaped.
 	CredentialGCExpired(context.Context, *CredentialGCRequest) (*CredentialGCResponse, error)
+	// CredentialSoftDelete marks a credential deleted and keeps every
+	// version. Reads of a deleted credential are FAILED_PRECONDITION.
+	CredentialSoftDelete(context.Context, *CredentialSoftDeleteRequest) (*emptypb.Empty, error)
+	// CredentialUndelete makes a soft-deleted credential live again.
+	CredentialUndelete(context.Context, *CredentialUndeleteRequest) (*emptypb.Empty, error)
+	// CredentialDestroyVersions wipes the data of the named versions, or of
+	// every retained version when none is named, and keeps their numbers as
+	// tombstones.
+	CredentialDestroyVersions(context.Context, *CredentialDestroyVersionsRequest) (*emptypb.Empty, error)
+	// CredentialSetMetadata replaces a credential's metadata. An empty map
+	// clears it.
+	CredentialSetMetadata(context.Context, *CredentialSetMetadataRequest) (*emptypb.Empty, error)
+	// CredentialDescribe returns a credential's current version, delete and
+	// destroy state and metadata. No value is returned.
+	CredentialDescribe(context.Context, *CredentialDescribeRequest) (*CredentialDescribeResponse, error)
 	// CredentialStore persists a credential value under the given name.
 	CredentialStore(context.Context, *CredentialStoreRequest) (*emptypb.Empty, error)
 	// CredentialRetrieve returns the credential value for the given name. For
@@ -4527,6 +4791,21 @@ type QRDBServiceServer interface {
 	// TenantDEKRewrap re-seals a ciphertext under the current key version
 	// without returning its plaintext.
 	TenantDEKRewrap(context.Context, *TenantDEKRewrapRequest) (*TenantDEKRewrapResponse, error)
+	// TenantDEKCreateKey creates a named key at version 1 beside the caller's
+	// default keyring. A taken name is AlreadyExists; a DEK provider without
+	// named keys is Unimplemented. Never returns key material.
+	TenantDEKCreateKey(context.Context, *TenantDEKKeyRequest) (*TenantDEKKey, error)
+	// TenantDEKListKeys lists the caller's named keys, sorted by name. The
+	// default keyring is not listed. Never returns key material.
+	TenantDEKListKeys(context.Context, *TenantDEKRequest) (*TenantDEKListKeysResponse, error)
+	// TenantDEKDisableKey disables the caller's named key key_name: from then
+	// on encrypt, decrypt and rotate under that name are FailedPrecondition.
+	// There is no enable. Answers the key's status, never key material.
+	TenantDEKDisableKey(context.Context, *TenantDEKKeyRequest) (*TenantDEKStatusResponse, error)
+	// TenantDEKDestroyKey destroys the key of every version of the caller's
+	// named key key_name; what it sealed can never be decrypted again. The
+	// name stays taken. Answers the tombstone's status, never key material.
+	TenantDEKDestroyKey(context.Context, *TenantDEKKeyRequest) (*TenantDEKStatusResponse, error)
 	// CreateABACPolicy validates, compiles and stores a new policy. A name
 	// the tenant already holds is AlreadyExists.
 	CreateABACPolicy(context.Context, *ABACPolicy) (*ABACPolicy, error)
@@ -4920,6 +5199,9 @@ func (UnimplementedQRDBServiceServer) SetNodeCompaction(context.Context, *SetNod
 func (UnimplementedQRDBServiceServer) GetStateHashes(context.Context, *GetStateHashesRequest) (*GetStateHashesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetStateHashes not implemented")
 }
+func (UnimplementedQRDBServiceServer) WithdrawFeature(context.Context, *WithdrawFeatureRequest) (*WithdrawFeatureResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method WithdrawFeature not implemented")
+}
 func (UnimplementedQRDBServiceServer) MintJoinToken(context.Context, *MintJoinTokenRequest) (*MintJoinTokenResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method MintJoinToken not implemented")
 }
@@ -5097,6 +5379,9 @@ func (UnimplementedQRDBServiceServer) InviteUser(context.Context, *InviteUserReq
 func (UnimplementedQRDBServiceServer) RedeemInvitation(context.Context, *RedeemInvitationRequest) (*EnrolledCertResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RedeemInvitation not implemented")
 }
+func (UnimplementedQRDBServiceServer) Register(context.Context, *RegisterRequest) (*RegisterResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Register not implemented")
+}
 func (UnimplementedQRDBServiceServer) CreateCollection(context.Context, *CreateCollectionRequest) (*CollectionInfoResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CreateCollection not implemented")
 }
@@ -5247,6 +5532,12 @@ func (UnimplementedQRDBServiceServer) TenantList(context.Context, *TenantListReq
 func (UnimplementedQRDBServiceServer) TenantUpdate(context.Context, *TenantUpdateRequest) (*TenantResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TenantUpdate not implemented")
 }
+func (UnimplementedQRDBServiceServer) SetTenantPlacementPolicy(context.Context, *SetTenantPlacementPolicyRequest) (*TenantPlacementPolicyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetTenantPlacementPolicy not implemented")
+}
+func (UnimplementedQRDBServiceServer) GetTenantPlacementPolicy(context.Context, *GetTenantPlacementPolicyRequest) (*TenantPlacementPolicyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetTenantPlacementPolicy not implemented")
+}
 func (UnimplementedQRDBServiceServer) TenantDelete(context.Context, *TenantDeleteRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method TenantDelete not implemented")
 }
@@ -5255,6 +5546,12 @@ func (UnimplementedQRDBServiceServer) TenantUpdateQuotas(context.Context, *Tenan
 }
 func (UnimplementedQRDBServiceServer) TenantUpdateEntitlements(context.Context, *TenantUpdateEntitlementsRequest) (*TenantResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TenantUpdateEntitlements not implemented")
+}
+func (UnimplementedQRDBServiceServer) TenantSetRegistration(context.Context, *TenantSetRegistrationRequest) (*TenantRegistrationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TenantSetRegistration not implemented")
+}
+func (UnimplementedQRDBServiceServer) TenantGetRegistration(context.Context, *TenantGetRegistrationRequest) (*TenantRegistrationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TenantGetRegistration not implemented")
 }
 func (UnimplementedQRDBServiceServer) TenantListDeleted(context.Context, *TenantListDeletedRequest) (*TenantListDeletedResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TenantListDeleted not implemented")
@@ -5325,6 +5622,21 @@ func (UnimplementedQRDBServiceServer) CredentialListVersions(context.Context, *C
 func (UnimplementedQRDBServiceServer) CredentialGCExpired(context.Context, *CredentialGCRequest) (*CredentialGCResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CredentialGCExpired not implemented")
 }
+func (UnimplementedQRDBServiceServer) CredentialSoftDelete(context.Context, *CredentialSoftDeleteRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method CredentialSoftDelete not implemented")
+}
+func (UnimplementedQRDBServiceServer) CredentialUndelete(context.Context, *CredentialUndeleteRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method CredentialUndelete not implemented")
+}
+func (UnimplementedQRDBServiceServer) CredentialDestroyVersions(context.Context, *CredentialDestroyVersionsRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method CredentialDestroyVersions not implemented")
+}
+func (UnimplementedQRDBServiceServer) CredentialSetMetadata(context.Context, *CredentialSetMetadataRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method CredentialSetMetadata not implemented")
+}
+func (UnimplementedQRDBServiceServer) CredentialDescribe(context.Context, *CredentialDescribeRequest) (*CredentialDescribeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CredentialDescribe not implemented")
+}
 func (UnimplementedQRDBServiceServer) CredentialStore(context.Context, *CredentialStoreRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method CredentialStore not implemented")
 }
@@ -5348,6 +5660,18 @@ func (UnimplementedQRDBServiceServer) TenantDEKDecrypt(context.Context, *TenantD
 }
 func (UnimplementedQRDBServiceServer) TenantDEKRewrap(context.Context, *TenantDEKRewrapRequest) (*TenantDEKRewrapResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TenantDEKRewrap not implemented")
+}
+func (UnimplementedQRDBServiceServer) TenantDEKCreateKey(context.Context, *TenantDEKKeyRequest) (*TenantDEKKey, error) {
+	return nil, status.Error(codes.Unimplemented, "method TenantDEKCreateKey not implemented")
+}
+func (UnimplementedQRDBServiceServer) TenantDEKListKeys(context.Context, *TenantDEKRequest) (*TenantDEKListKeysResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TenantDEKListKeys not implemented")
+}
+func (UnimplementedQRDBServiceServer) TenantDEKDisableKey(context.Context, *TenantDEKKeyRequest) (*TenantDEKStatusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TenantDEKDisableKey not implemented")
+}
+func (UnimplementedQRDBServiceServer) TenantDEKDestroyKey(context.Context, *TenantDEKKeyRequest) (*TenantDEKStatusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TenantDEKDestroyKey not implemented")
 }
 func (UnimplementedQRDBServiceServer) CreateABACPolicy(context.Context, *ABACPolicy) (*ABACPolicy, error) {
 	return nil, status.Error(codes.Unimplemented, "method CreateABACPolicy not implemented")
@@ -7235,6 +7559,24 @@ func _QRDBService_GetStateHashes_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _QRDBService_WithdrawFeature_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(WithdrawFeatureRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).WithdrawFeature(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_WithdrawFeature_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).WithdrawFeature(ctx, req.(*WithdrawFeatureRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _QRDBService_MintJoinToken_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(MintJoinTokenRequest)
 	if err := dec(in); err != nil {
@@ -8297,6 +8639,24 @@ func _QRDBService_RedeemInvitation_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _QRDBService_Register_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RegisterRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).Register(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_Register_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).Register(ctx, req.(*RegisterRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _QRDBService_CreateCollection_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CreateCollectionRequest)
 	if err := dec(in); err != nil {
@@ -9197,6 +9557,42 @@ func _QRDBService_TenantUpdate_Handler(srv interface{}, ctx context.Context, dec
 	return interceptor(ctx, in, info, handler)
 }
 
+func _QRDBService_SetTenantPlacementPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetTenantPlacementPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).SetTenantPlacementPolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_SetTenantPlacementPolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).SetTenantPlacementPolicy(ctx, req.(*SetTenantPlacementPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_GetTenantPlacementPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetTenantPlacementPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).GetTenantPlacementPolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_GetTenantPlacementPolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).GetTenantPlacementPolicy(ctx, req.(*GetTenantPlacementPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _QRDBService_TenantDelete_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(TenantDeleteRequest)
 	if err := dec(in); err != nil {
@@ -9247,6 +9643,42 @@ func _QRDBService_TenantUpdateEntitlements_Handler(srv interface{}, ctx context.
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(QRDBServiceServer).TenantUpdateEntitlements(ctx, req.(*TenantUpdateEntitlementsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_TenantSetRegistration_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TenantSetRegistrationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).TenantSetRegistration(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_TenantSetRegistration_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).TenantSetRegistration(ctx, req.(*TenantSetRegistrationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_TenantGetRegistration_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TenantGetRegistrationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).TenantGetRegistration(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_TenantGetRegistration_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).TenantGetRegistration(ctx, req.(*TenantGetRegistrationRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -9665,6 +10097,96 @@ func _QRDBService_CredentialGCExpired_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _QRDBService_CredentialSoftDelete_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CredentialSoftDeleteRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).CredentialSoftDelete(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_CredentialSoftDelete_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).CredentialSoftDelete(ctx, req.(*CredentialSoftDeleteRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_CredentialUndelete_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CredentialUndeleteRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).CredentialUndelete(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_CredentialUndelete_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).CredentialUndelete(ctx, req.(*CredentialUndeleteRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_CredentialDestroyVersions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CredentialDestroyVersionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).CredentialDestroyVersions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_CredentialDestroyVersions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).CredentialDestroyVersions(ctx, req.(*CredentialDestroyVersionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_CredentialSetMetadata_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CredentialSetMetadataRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).CredentialSetMetadata(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_CredentialSetMetadata_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).CredentialSetMetadata(ctx, req.(*CredentialSetMetadataRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_CredentialDescribe_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CredentialDescribeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).CredentialDescribe(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_CredentialDescribe_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).CredentialDescribe(ctx, req.(*CredentialDescribeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _QRDBService_CredentialStore_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CredentialStoreRequest)
 	if err := dec(in); err != nil {
@@ -9805,6 +10327,78 @@ func _QRDBService_TenantDEKRewrap_Handler(srv interface{}, ctx context.Context, 
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(QRDBServiceServer).TenantDEKRewrap(ctx, req.(*TenantDEKRewrapRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_TenantDEKCreateKey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TenantDEKKeyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).TenantDEKCreateKey(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_TenantDEKCreateKey_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).TenantDEKCreateKey(ctx, req.(*TenantDEKKeyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_TenantDEKListKeys_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TenantDEKRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).TenantDEKListKeys(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_TenantDEKListKeys_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).TenantDEKListKeys(ctx, req.(*TenantDEKRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_TenantDEKDisableKey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TenantDEKKeyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).TenantDEKDisableKey(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_TenantDEKDisableKey_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).TenantDEKDisableKey(ctx, req.(*TenantDEKKeyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_TenantDEKDestroyKey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TenantDEKKeyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).TenantDEKDestroyKey(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_TenantDEKDestroyKey_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).TenantDEKDestroyKey(ctx, req.(*TenantDEKKeyRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -10853,6 +11447,10 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _QRDBService_GetStateHashes_Handler,
 		},
 		{
+			MethodName: "WithdrawFeature",
+			Handler:    _QRDBService_WithdrawFeature_Handler,
+		},
+		{
 			MethodName: "MintJoinToken",
 			Handler:    _QRDBService_MintJoinToken_Handler,
 		},
@@ -11089,6 +11687,10 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _QRDBService_RedeemInvitation_Handler,
 		},
 		{
+			MethodName: "Register",
+			Handler:    _QRDBService_Register_Handler,
+		},
+		{
 			MethodName: "CreateCollection",
 			Handler:    _QRDBService_CreateCollection_Handler,
 		},
@@ -11289,6 +11891,14 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _QRDBService_TenantUpdate_Handler,
 		},
 		{
+			MethodName: "SetTenantPlacementPolicy",
+			Handler:    _QRDBService_SetTenantPlacementPolicy_Handler,
+		},
+		{
+			MethodName: "GetTenantPlacementPolicy",
+			Handler:    _QRDBService_GetTenantPlacementPolicy_Handler,
+		},
+		{
 			MethodName: "TenantDelete",
 			Handler:    _QRDBService_TenantDelete_Handler,
 		},
@@ -11299,6 +11909,14 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "TenantUpdateEntitlements",
 			Handler:    _QRDBService_TenantUpdateEntitlements_Handler,
+		},
+		{
+			MethodName: "TenantSetRegistration",
+			Handler:    _QRDBService_TenantSetRegistration_Handler,
+		},
+		{
+			MethodName: "TenantGetRegistration",
+			Handler:    _QRDBService_TenantGetRegistration_Handler,
 		},
 		{
 			MethodName: "TenantListDeleted",
@@ -11393,6 +12011,26 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _QRDBService_CredentialGCExpired_Handler,
 		},
 		{
+			MethodName: "CredentialSoftDelete",
+			Handler:    _QRDBService_CredentialSoftDelete_Handler,
+		},
+		{
+			MethodName: "CredentialUndelete",
+			Handler:    _QRDBService_CredentialUndelete_Handler,
+		},
+		{
+			MethodName: "CredentialDestroyVersions",
+			Handler:    _QRDBService_CredentialDestroyVersions_Handler,
+		},
+		{
+			MethodName: "CredentialSetMetadata",
+			Handler:    _QRDBService_CredentialSetMetadata_Handler,
+		},
+		{
+			MethodName: "CredentialDescribe",
+			Handler:    _QRDBService_CredentialDescribe_Handler,
+		},
+		{
 			MethodName: "CredentialStore",
 			Handler:    _QRDBService_CredentialStore_Handler,
 		},
@@ -11423,6 +12061,22 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "TenantDEKRewrap",
 			Handler:    _QRDBService_TenantDEKRewrap_Handler,
+		},
+		{
+			MethodName: "TenantDEKCreateKey",
+			Handler:    _QRDBService_TenantDEKCreateKey_Handler,
+		},
+		{
+			MethodName: "TenantDEKListKeys",
+			Handler:    _QRDBService_TenantDEKListKeys_Handler,
+		},
+		{
+			MethodName: "TenantDEKDisableKey",
+			Handler:    _QRDBService_TenantDEKDisableKey_Handler,
+		},
+		{
+			MethodName: "TenantDEKDestroyKey",
+			Handler:    _QRDBService_TenantDEKDestroyKey_Handler,
 		},
 		{
 			MethodName: "CreateABACPolicy",

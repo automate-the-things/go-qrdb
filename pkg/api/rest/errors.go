@@ -247,6 +247,25 @@ func (e *InvalidWebTransportHandlerError) Error() string {
 	return "rest: WebTransport path " + strconv.Quote(e.Path) + " is not an absolute path"
 }
 
+// HTTP3DisabledError is returned by Start when WithHTTP3(false) is combined
+// with something only the HTTP/3 listener serves: a WebTransport handler
+// (WebTransport runs over HTTP/3) or a pre-bound HTTP/3 socket
+// (WithPacketConn).
+type HTTP3DisabledError struct {
+	// WebTransportPath is the path of the WebTransport handler, when that
+	// is what needed HTTP/3.
+	WebTransportPath string
+	// PacketConn is set when a pre-bound HTTP/3 socket was supplied.
+	PacketConn bool
+}
+
+func (e *HTTP3DisabledError) Error() string {
+	if e.PacketConn {
+		return "rest: an HTTP/3 socket was supplied but HTTP/3 is disabled"
+	}
+	return "rest: WebTransport on path " + strconv.Quote(e.WebTransportPath) + " needs HTTP/3, which is disabled"
+}
+
 // WebTransportUnauthenticatedError refuses a WebTransport CONNECT that reached
 // the session route with no authenticated caller.
 type WebTransportUnauthenticatedError struct{}

@@ -25,9 +25,11 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // errProviderRefused stops a barrier init once the provider has been asked:
@@ -68,18 +70,13 @@ func newStandaloneHost() *backend.LocalBackend {
 // newHomeRegistry returns a barrier registry over an uninitialized in-memory
 // system barrier: enough to build a TenantService, which reads the registry
 // only when a tenant resolves.
+// newHomeRegistry returns a barrier registry over an initialized, unsealed
+// in-memory system barrier, as a serving node's is: the TenantService keeps
+// its key-reference markers there (node-local, docs/plans/2574.md slice 1)
+// and reads them before any key provider is asked.
 func newHomeRegistry(t *testing.T) *seal.BarrierRegistry {
 	t.Helper()
-	strategy, err := seal.NewSoftwareStrategy(context.Background(), []byte("home-registry-passphrase"))
-	if err != nil {
-		t.Fatalf("NewSoftwareStrategy: %v", err)
-	}
-	system, err := seal.NewStorageBarrier(slog.Default(), seal.NewMemoryBackend(),
-		seal.BarrierConfig{RootKeyPath: "root-key"}, strategy)
-	if err != nil {
-		t.Fatalf("NewStorageBarrier: %v", err)
-	}
-	reg, err := seal.NewBarrierRegistry(slog.Default(), system)
+	reg, err := seal.NewBarrierRegistry(slog.Default(), sealtest.UnsealedBarrier(t))
 	if err != nil {
 		t.Fatalf("NewBarrierRegistry: %v", err)
 	}
@@ -96,7 +93,7 @@ func initThroughOpts(t *testing.T, infra Infra, strategy seal.StrategyID) error 
 		t.Fatalf("NewTenantService: %v", err)
 	}
 	ctx := context.Background()
-	if _, err := svc.CreateTenant(ctx, "acme", "acme", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "acme", "", tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.UpdateEntitlements(ctx, "acme", &quota.Entitlements{AllowedBarrierModes: []string{string(strategy)}}); err != nil {

@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -26,6 +27,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -34,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
@@ -71,6 +74,10 @@ type Sender struct {
 	// who revokes a compromised node still watches the leader HPKE-seal that
 	// node's next tenant root key to it.
 	revocation auth.RevocationChecker
+
+	// admission asks the tenant's placement policy whether the target may
+	// hold the tenant's key, before the target is contacted.
+	admission replicaAdmission
 }
 
 // NewSender constructs a Sender. The provided http.Client should be configured
@@ -85,7 +92,11 @@ type Sender struct {
 // enforced", and it is a parameter so the choice is stated rather than
 // defaulted. A leader that skips it will HPKE-seal a tenant root key to a node
 // whose certificate the operator has already withdrawn.
-func NewSender(resolver AdminURLResolver, client *http.Client, caPool *x509.CertPool, pinnedTrustDomain string, revocation auth.RevocationChecker, logger *slog.Logger) (*Sender, error) {
+//
+// admission is a parameter for the same reason: it decides whether a target
+// may serve the tenant (SPEC row serving-set-placement), and nil is "not
+// enforced", the posture of a node that holds no tenant placement policies.
+func NewSender(resolver AdminURLResolver, client *http.Client, caPool *x509.CertPool, pinnedTrustDomain string, revocation auth.RevocationChecker, admission replicaAdmission, logger *slog.Logger) (*Sender, error) {
 	if resolver == nil {
 		return nil, ErrNilResolver
 	}
@@ -107,6 +118,7 @@ func NewSender(resolver AdminURLResolver, client *http.Client, caPool *x509.Cert
 		caPool:            caPool,
 		pinnedTrustDomain: pinnedTrustDomain,
 		revocation:        revocation,
+		admission:         admission,
 		logger:            logger,
 	}, nil
 }
@@ -125,6 +137,11 @@ func (s *Sender) fetchNodeKey(ctx context.Context, adminURL, expectedNodeID stri
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
+		// The node-key fetch is the delivery's first connection, so a
+		// recipient speaking no common key-delivery protocol refuses it.
+		if refusal := s.protocolRefusal(expectedNodeID, err); refusal != nil {
+			return nil, refusal
+		}
 		return nil, errors.Join(ErrNodeKeyFetch, err)
 	}
 	defer resp.Body.Close()
@@ -190,9 +207,17 @@ func (s *Sender) fetchNodeKey(ctx context.Context, adminURL, expectedNodeID stri
 // for callers that persist the per-recipient envelope themselves — e.g. a
 // cluster-migration coordinator embedding it in a replicated record — rather than
 // POSTing it. The same recipient-authentication that protects Deliver applies, so
-// the sealed credential is bound to the genuine target node. The caller owns
-// plaintext and must wipe it after SealFor returns.
+// the sealed credential is bound to the genuine target node.
+//
+// A target the tenant's placement policy refuses is sealed nothing, even when
+// placement still names it, and a tenant whose policy requires attestation
+// never has its owner-sealed blob sealed to any node
+// (*AttestedTenantBlobRefusedError). Both are decided before the target is
+// contacted. The caller owns plaintext and must wipe it after SealFor returns.
 func (s *Sender) SealFor(ctx context.Context, target placement.Replica, meta keydelivery.Meta, plaintext []byte) (*keydelivery.Envelope, error) {
+	if err := admitDelivery(ctx, s.admission, target, meta); err != nil {
+		return nil, err
+	}
 	adminURL := s.resolver.ResolveAdminURL(target.RaftAddr)
 	if adminURL == "" {
 		return nil, ErrResolveURL
@@ -230,15 +255,154 @@ func (s *Sender) Deliver(ctx context.Context, target placement.Replica, meta key
 		return errors.Join(ErrDelivery, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	resp, err := s.client.Do(req)
 	if err != nil {
+		if refusal := s.protocolRefusal(target.NodeID, err); refusal != nil {
+			return refusal
+		}
 		return errors.Join(ErrDelivery, err)
 	}
 	defer resp.Body.Close()
+	// 409: the envelope's release is not adjacent (a release gap); 426: the
+	// connection negotiated no key-delivery wire version (a wire-version
+	// refusal, whatever the two releases are).
+	if resp.StatusCode == http.StatusConflict {
+		return deliveryConflict(resp.Body)
+	}
+	if resp.StatusCode == http.StatusUpgradeRequired {
+		return s.wireVersionRefusal(target.NodeID, resp.Body)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return ErrDelivery
 	}
 	return nil
+}
+
+// maxRefusalBytes bounds the refusal body Deliver reads from a receiver.
+const maxRefusalBytes = 4 << 10
+
+// deliveryConflict turns a receiver's 409 into the sender's error: a
+// *release.GapError (joined with ErrDelivery) naming both releases when the
+// receiver refused on a release gap (it carries its release_version only
+// then), else ErrDelivery.
+func deliveryConflict(body io.Reader) error {
+	var refusal struct {
+		ReleaseVersion string `json:"release_version"`
+	}
+	if err := json.NewDecoder(io.LimitReader(body, maxRefusalBytes)).Decode(&refusal); err != nil ||
+		refusal.ReleaseVersion == "" {
+		return ErrDelivery
+	}
+	return errors.Join(ErrDelivery, &release.GapError{
+		Channel: keyDeliveryChannel,
+		Local:   release.Version(),
+		Peer:    refusal.ReleaseVersion,
+	})
+}
+
+// WireVersionError refuses a node-to-node channel on which the two nodes
+// share no wire version (SPEC row rolling-upgrades, clauses (2) and (3)). It
+// is not a release gap: the two releases may be adjacent while the channel
+// shares no wire version. It names the wire versions on both sides and the
+// peer's release.
+//
+// Key delivery (channel "key-delivery") returns it to the sender when the
+// recipient's handshake ends with the no_application_protocol alert or the
+// recipient answers 426. Replica forwarding (channel "replica-forwarding")
+// returns it on the receiving node when the signed on-behalf assertion names
+// a forwarding wire version this node does not speak, or none
+// (pkg/auth/middleware); there the peer is the forwarder.
+type WireVersionError struct {
+	// Channel is the refused node-to-node channel: "key-delivery" or
+	// "replica-forwarding".
+	Channel string
+	// Local is this node's release.
+	Local string
+	// Peer is the peer's release; empty when it named none.
+	Peer string
+	// Offered lists the channel's wire versions this node speaks.
+	Offered []string
+	// PeerProtocols lists the channel's wire versions the peer speaks;
+	// empty when it named none.
+	PeerProtocols []string
+}
+
+// Error names the channel, both sides' wire versions and both releases.
+func (e *WireVersionError) Error() string {
+	peer := e.Peer
+	if peer == "" {
+		peer = "unknown"
+	}
+	peerProtocols := strings.Join(e.PeerProtocols, ", ")
+	if peerProtocols == "" {
+		peerProtocols = "unknown"
+	}
+	return "clusterkeys: " + e.Channel + ": no common wire version: this node (release " + e.Local +
+		") speaks [" + strings.Join(e.Offered, ", ") + "], the peer (release " + peer +
+		") speaks [" + peerProtocols + "]"
+}
+
+// protocolRefusal returns the typed key-delivery refusal when err is the
+// recipient's handshake ending with the no_application_protocol alert: the
+// recipient speaks none of the key-delivery wire versions this node offered
+// (keydelivery.Protocols). That is the condition a 426 reports after a
+// handshake that negotiated h2 or http/1.1, so it is the same refusal:
+// ErrDelivery joined with a *WireVersionError for the key-delivery channel,
+// not a release gap (the two releases may be adjacent). The alert carries
+// neither the recipient's release nor its wire versions, so both are
+// unknown. Any other err returns nil. The refusal is final: nothing retries
+// it.
+func (s *Sender) protocolRefusal(nodeID string, err error) error {
+	if !noApplicationProtocol(err) {
+		return nil
+	}
+	werr := &WireVersionError{
+		Channel: keyDeliveryChannel,
+		Local:   release.Version(),
+		Offered: append([]string(nil), keydelivery.Protocols...),
+	}
+	s.logger.Warn("clusterkeys: key delivery refused by the recipient's handshake: no common key-delivery wire version",
+		slog.String("target", nodeID),
+		slog.String("error", werr.Error()),
+		slog.String("handshake_error", err.Error()))
+	return errors.Join(ErrDelivery, werr)
+}
+
+// wireVersionRefusal maps a 426 answer to a delivery (the connection
+// negotiated no key-delivery wire version) to ErrDelivery joined with a
+// *WireVersionError naming the wire versions and releases the recipient
+// reported. A body it cannot read still yields the typed refusal.
+func (s *Sender) wireVersionRefusal(nodeID string, body io.Reader) error {
+	var refusal struct {
+		Protocols      []string `json:"protocols"`
+		ReleaseVersion string   `json:"release_version"`
+	}
+	_ = json.NewDecoder(io.LimitReader(body, maxRefusalBytes)).Decode(&refusal)
+	werr := &WireVersionError{
+		Channel:       keyDeliveryChannel,
+		Local:         release.Version(),
+		Peer:          refusal.ReleaseVersion,
+		Offered:       append([]string(nil), keydelivery.Protocols...),
+		PeerProtocols: refusal.Protocols,
+	}
+	s.logger.Warn("clusterkeys: key delivery refused by the recipient: no common key-delivery wire version",
+		slog.String("target", nodeID),
+		slog.String("error", werr.Error()))
+	return errors.Join(ErrDelivery, werr)
+}
+
+// noApplicationProtocol reports whether err is a TLS handshake the
+// recipient ended with the no_application_protocol alert (120, RFC 7301
+// section 3.2). crypto/tls surfaces a received alert as an unexported type
+// over TCP and as tls.AlertError over QUIC, so the alert's text is matched
+// when the typed form is absent.
+func noApplicationProtocol(err error) bool {
+	var alert tls.AlertError
+	if errors.As(err, &alert) {
+		return alert == tls.AlertError(120)
+	}
+	return strings.Contains(err.Error(), "no application protocol")
 }
 
 // ownKeyOnEveryNode is the strategies whose barrier every serving node
@@ -258,8 +422,10 @@ var ownKeyOnEveryNode = map[seal.StrategyID]bool{
 // DistributeTenantKey ships the owner-sealed tenant barrier blob to every
 // follower replica in p (skipping selfNodeID), verbatim: no plaintext root key
 // ever transits. A barrier whose every node holds its own key is not shipped
-// at all; see ownKeyOnEveryNode. All replicas are attempted, concurrently;
-// errors are accumulated via errors.Join.
+// at all; see ownKeyOnEveryNode. A replica the tenant's placement policy
+// refuses gets nothing (SealFor), and its refusal does not hold back the
+// others. All replicas are attempted, concurrently; errors are accumulated
+// via errors.Join.
 func (s *Sender) DistributeTenantKey(
 	ctx context.Context,
 	p *placement.Placement,

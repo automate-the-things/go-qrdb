@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -117,7 +118,7 @@ func TestReattachVolumeTenants_FreshRegistryReRegisters(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	if _, err := fx.svc.CreateTenant(ctx, "vfresh", "Fresh", tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true)); err != nil {
+	if _, err := fx.svc.CreateTenant(ctx, "vfresh", "Fresh", tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -176,7 +177,7 @@ func TestReattachRaftTenants_FreshRegistryReRegisters(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	if _, err := fx.svc.CreateTenant(ctx, "rfresh", "Fresh Raft", tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(true)); err != nil {
+	if _, err := fx.svc.CreateTenant(ctx, "rfresh", "Fresh Raft", tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	rtDataRoot, err := reg1.LocalTenantDataRoot(ctx, "rfresh")

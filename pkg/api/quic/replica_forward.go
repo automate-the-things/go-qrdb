@@ -19,8 +19,10 @@ import (
 	"crypto"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -30,8 +32,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 )
 
@@ -123,7 +127,7 @@ func NewFrameForwarder(cfg replicaforward.Config, nodeTLS *tls.Config) *FrameFor
 			RootCAs:              cfg.RootCAs,
 			Certificates:         nodeTLS.Certificates,
 			GetClientCertificate: nodeTLS.GetClientCertificate,
-			NextProtos:           []string{wire.ProtocolV3},
+			NextProtos:           wire.Protocols(),
 			MinVersion:           tls.VersionTLS13,
 		},
 		conns: map[string]*targetConn{},
@@ -164,24 +168,17 @@ func (f *FrameForwarder) Forward(ctx context.Context, caller *auth.Identity, met
 		body   []byte
 	)
 	send := func(ctx context.Context, t replicaforward.Target) (replicaforward.Result, error) {
-		stream, ok := f.stream(ctx, t.Endpoint)
-		if !ok {
+		stream, err := f.stream(ctx, t.Endpoint)
+		if err != nil {
+			var refused *clusterkeys.WireVersionError
+			if errors.As(err, &refused) {
+				return replicaforward.Result{}, refused
+			}
 			return replicaforward.Result{Outcome: replicaforward.Unreachable}, nil
 		}
-		if dl, ok := ctx.Deadline(); ok {
-			_ = stream.SetDeadline(dl)
-		}
-		if err := wire.WriteRequest(stream, wire.MethodOnBehalf, database, 1, envelope); err != nil {
-			stream.CancelRead(0)
-			stream.CancelWrite(0)
-			return replicaforward.Result{}, &replicaforward.SendError{Protocol: cluster.APIProtocolQUIC, Target: t.Endpoint, Err: err}
-		}
-		_, st, b, err := wire.ReadResponse(stream)
-		// Closing the write side after reading the whole frame is this
-		// protocol's acknowledgement that the answer arrived.
-		_ = stream.Close()
+		st, b, err := exchange(ctx, stream, t.Endpoint, database, envelope)
 		if err != nil {
-			return replicaforward.Result{}, &replicaforward.SendError{Protocol: cluster.APIProtocolQUIC, Target: t.Endpoint, Err: err}
+			return replicaforward.Result{}, err
 		}
 		if res, refused := classifyQUICAnswer(st, b); refused {
 			return res, nil
@@ -207,11 +204,14 @@ func (f *FrameForwarder) Forward(ctx context.Context, caller *auth.Identity, met
 // leaderAddr of the shard that refused it. Unlike Forward it is not a
 // placement-based retry across a replica set -- a leader is one node, not a
 // set to retry across -- it is the single hop a leader-only write's own
-// refusal (see service.LeaderAddress) already names by address. It resolves that address through the SAME member records Forward's
-// Locator reads, signs the identical on-behalf assertion, and relays the
-// leader's answer. forwarded is false whenever the write was not sent (no
-// forwarder, unresolvable leader, or a transport failure before any request
-// reached it), and the caller falls back to its own refusal.
+// refusal (see service.LeaderAddress) already names by address. It resolves
+// that address through the SAME member records Forward's Locator reads, signs
+// the identical on-behalf assertion, and relays the leader's answer.
+// forwarded is false whenever the write was not sent -- the leader could not
+// be resolved, or no stream to it opened -- and the caller falls back to its
+// own refusal. Once the stream is open the leader may have applied the write,
+// so a failure from there on is that failure's frame, unavailable or deadline
+// exceeded, and never the refusal, which would invite sending it again.
 func (f *FrameForwarder) ForwardToLeader(ctx context.Context, caller *auth.Identity, method, database string, payload []byte, leaderAddr string) (uint16, []byte, bool) {
 	if leaderAddr == "" {
 		slog.Warn("admin forwarding: refusal names no leader", "method", method)
@@ -244,89 +244,171 @@ func (f *FrameForwarder) ForwardToLeader(ctx context.Context, caller *auth.Ident
 		return 0, nil, false
 	}
 
-	stream, ok := f.stream(fctx, endpoint)
-	if !ok {
-		slog.Warn("admin forwarding: could not connect to leader", "leader_raft_addr", leaderAddr, "endpoint", endpoint)
+	stream, err := f.stream(fctx, endpoint)
+	if err != nil {
+		slog.Warn("admin forwarding: could not connect to leader", "leader_raft_addr", leaderAddr, "endpoint", endpoint, "error", err)
 		return 0, nil, false
 	}
-	if dl, ok := fctx.Deadline(); ok {
+	st, b, err := exchange(fctx, stream, endpoint, database, envelope)
+	if err != nil {
+		slog.Warn("admin forwarding: the leader's answer was lost", "leader_raft_addr", leaderAddr, "endpoint", endpoint, "error", err)
+		st, b = mapServiceError(err)
+	}
+	return st, b, true
+}
+
+// exchange sends envelope on stream, an open stream to endpoint, and returns
+// the status and payload of the answer. Any failure is a
+// *replicaforward.SendError: the target may have applied the request.
+func exchange(ctx context.Context, stream *quicgo.Stream, endpoint, database string, envelope []byte) (uint16, []byte, error) {
+	if dl, ok := ctx.Deadline(); ok {
 		_ = stream.SetDeadline(dl)
 	}
 	if err := wire.WriteRequest(stream, wire.MethodOnBehalf, database, 1, envelope); err != nil {
 		stream.CancelRead(0)
 		stream.CancelWrite(0)
-		slog.Warn("admin forwarding: could not send to leader", "leader_raft_addr", leaderAddr, "endpoint", endpoint, "error", err)
-		return 0, nil, false
+		return 0, nil, sendFailure(ctx, endpoint, err)
 	}
 	_, st, b, err := wire.ReadResponse(stream)
 	// Closing the write side after reading the whole frame is this
 	// protocol's acknowledgement that the answer arrived.
 	_ = stream.Close()
 	if err != nil {
-		slog.Warn("admin forwarding: could not read the leader's answer", "leader_raft_addr", leaderAddr, "endpoint", endpoint, "error", err)
-		return 0, nil, false
+		stream.CancelRead(0)
+		return 0, nil, sendFailure(ctx, endpoint, err)
 	}
-	return st, b, true
+	return st, b, nil
+}
+
+// sendFailure is err, met after the request to endpoint may have been sent. A
+// stream reports the deadline exchange set on it as os.ErrDeadlineExceeded,
+// and can do so just before ctx's own timer fires; either is the forward's
+// deadline, so the error carries context.DeadlineExceeded and is answered as
+// deadline exceeded.
+func sendFailure(ctx context.Context, endpoint string, err error) *replicaforward.SendError {
+	if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("%w: %w", context.DeadlineExceeded, err)
+	}
+	return &replicaforward.SendError{Protocol: cluster.APIProtocolQUIC, Target: endpoint, Err: err}
 }
 
 // stream opens a request stream to endpoint, dialing when there is no live
-// connection. It returns false when none could be opened: the request then
-// never left this node.
-func (f *FrameForwarder) stream(ctx context.Context, endpoint string) (*quicgo.Stream, bool) {
+// connection. It returns an error when none could be opened: the request then
+// never left this node. The connection is shared, so one that failed is
+// dropped, but one this caller only stopped waiting on is left to the others.
+func (f *FrameForwarder) stream(ctx context.Context, endpoint string) (*quicgo.Stream, error) {
 	if cc, ok := f.cached(endpoint); ok {
-		if s, err := cc.conn.OpenStreamSync(ctx); err == nil {
-			return s, true
+		s, err := f.open(ctx, endpoint, cc)
+		if err == nil || ctx.Err() != nil {
+			return s, err
 		}
-		f.drop(endpoint, cc)
 	}
-	cc, ok := f.dial(ctx, endpoint)
-	if !ok || !f.keep(endpoint, cc) {
-		return nil, false
+	dialed, err := f.dial(ctx, endpoint)
+	if err != nil {
+		return nil, err
 	}
+	cc, ok := f.keep(endpoint, dialed)
+	if !ok {
+		return nil, errForwardUnreached
+	}
+	return f.open(ctx, endpoint, cc)
+}
+
+// open opens a stream on cc, endpoint's connection. It drops cc when the
+// connection is what failed, and leaves it open when ctx ended first: other
+// requests may be running on it.
+func (f *FrameForwarder) open(ctx context.Context, endpoint string, cc *targetConn) (*quicgo.Stream, error) {
 	s, err := cc.conn.OpenStreamSync(ctx)
 	if err != nil {
-		f.drop(endpoint, cc)
-		return nil, false
+		if ctx.Err() == nil {
+			f.drop(endpoint, cc)
+		}
+		return nil, err
 	}
-	return s, true
+	return s, nil
 }
 
 // dial opens a connection to endpoint, within the connection budget
 // (Config.ConnectTimeout) so a target that never answers the handshake leaves
 // time for the one retry. A handshake that fails, as a restarting or loaded
 // target's does, is made again on the reconnect schedule until one passes.
-func (f *FrameForwarder) dial(ctx context.Context, endpoint string) (*targetConn, bool) {
+func (f *FrameForwarder) dial(ctx context.Context, endpoint string) (*targetConn, error) {
 	connect := f.cfg.ConnectTimeout()
 	dctx, cancel := context.WithTimeout(ctx, connect)
 	defer cancel()
-	var cc *targetConn
+	var (
+		cc      *targetConn
+		refused *clusterkeys.WireVersionError
+	)
 	reached := replicaforward.Reconnect(dctx, connect, func() bool {
-		var ok bool
-		cc, ok = f.dialOnce(dctx, endpoint)
-		return ok
+		c, err := f.dialOnce(dctx, endpoint)
+		if errors.As(err, &refused) {
+			// No common wire version: another attempt meets the same
+			// alert, so stop retrying.
+			return true
+		}
+		cc = c
+		return err == nil
 	})
-	return cc, reached
+	if refused != nil {
+		return nil, refused
+	}
+	if !reached || cc == nil {
+		return nil, errForwardUnreached
+	}
+	return cc, nil
 }
+
+// errForwardUnreached reports that no QUIC connection to the target was
+// established within the connect timeout.
+var errForwardUnreached = errors.New("replica forwarding: target unreachable")
 
 // dialOnce makes one handshake with endpoint, over a socket of its own
 // connected to it.
-func (f *FrameForwarder) dialOnce(ctx context.Context, endpoint string) (*targetConn, bool) {
+func (f *FrameForwarder) dialOnce(ctx context.Context, endpoint string) (*targetConn, error) {
 	raddr, err := net.ResolveUDPAddr("udp", endpoint)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	udp, err := net.DialUDP("udp", nil, raddr)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	tr := &quicgo.Transport{Conn: connectedPacketConn{udp: udp}}
 	conn, err := tr.Dial(ctx, raddr, f.clientTLS, &quicgo.Config{MaxIdleTimeout: 30 * time.Second, KeepAlivePeriod: forwardKeepAlive})
 	if err != nil {
 		_ = tr.Close()
 		_ = udp.Close()
-		return nil, false
+		if refused := alpnRefusal(err, f.clientTLS.NextProtos); refused != nil {
+			slog.Warn("replica forwarding: peer refused every QUIC wire version this node offers",
+				"endpoint", endpoint, "error", refused.Error())
+			return nil, refused
+		}
+		return nil, err
 	}
-	return &targetConn{conn: conn, tr: tr, udp: udp}, true
+	return &targetConn{conn: conn, tr: tr, udp: udp}, nil
+}
+
+// quicNoApplicationProtocol is the QUIC transport error a TLS
+// no_application_protocol alert (120) becomes: 0x100 + 120 (RFC 9001
+// section 4.8).
+const quicNoApplicationProtocol = quicgo.TransportErrorCode(0x100 + 120)
+
+// alpnRefusal maps a handshake that the peer ended with the
+// no_application_protocol alert to the typed wire-version refusal (SPEC row
+// rolling-upgrades clause (3)), channel "quic", naming the identifiers this
+// node offered and its release. The alert names neither the peer's
+// identifiers nor its release, so both stay empty. Any other error is nil.
+func alpnRefusal(err error, offered []string) *clusterkeys.WireVersionError {
+	var te *quicgo.TransportError
+	if !errors.As(err, &te) || te.ErrorCode != quicNoApplicationProtocol {
+		return nil
+	}
+	return &clusterkeys.WireVersionError{
+		Channel: "quic",
+		Local:   release.Version(),
+		Offered: append([]string(nil), offered...),
+	}
 }
 
 // cached returns the live connection to endpoint.
@@ -340,20 +422,27 @@ func (f *FrameForwarder) cached(endpoint string) (*targetConn, bool) {
 	return cc, true
 }
 
-// keep records cc as endpoint's connection, replacing any other. A closed
-// forwarder keeps nothing and closes cc.
-func (f *FrameForwarder) keep(endpoint string, cc *targetConn) bool {
+// keep offers cc, just dialed, as endpoint's connection and returns the one to
+// use. Concurrent first forwards each dial; the first to finish is kept, and a
+// later one is closed unused, since requests may be running on the first. Only
+// a dead connection is replaced. A closed forwarder keeps nothing and closes
+// cc.
+func (f *FrameForwarder) keep(endpoint string, cc *targetConn) (*targetConn, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.closed {
 		cc.close("listener stopped")
-		return false
+		return nil, false
 	}
 	if old, ok := f.conns[endpoint]; ok && old != cc {
+		if old.conn.Context().Err() == nil {
+			cc.close("not needed")
+			return old, true
+		}
 		old.close("replaced")
 	}
 	f.conns[endpoint] = cc
-	return true
+	return cc, true
 }
 
 // drop closes cc and forgets it, if it is still endpoint's connection.

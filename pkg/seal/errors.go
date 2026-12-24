@@ -11,6 +11,8 @@ package seal
 import (
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 
 	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
 )
@@ -135,6 +137,11 @@ var (
 	// ErrMigrationInProgress is returned when a migration is started while a
 	// prior migration journal is still present in a non-terminal phase.
 	ErrMigrationInProgress = errors.New("qrdb/seal: an encryption migration is already in progress")
+
+	// ErrMigrationStagingOutstanding is returned by BeginMigration when the
+	// previous migration failed and its journal still records staging copies
+	// its rollback could not remove: the journal is kept until they are.
+	ErrMigrationStagingOutstanding = errors.New("qrdb/seal: a failed encryption migration still records staging copies to remove")
 
 	// ErrMigrationRecordMismatch is returned when a barrier record a migration
 	// re-encrypted into its staging keyspace is missing there or does not
@@ -608,6 +615,68 @@ func (e *DataRootOutsideLocalRootsError) Error() string {
 // Unwrap returns why the path could not be resolved, if that is the reason.
 func (e *DataRootOutsideLocalRootsError) Unwrap() error { return e.Err }
 
+// PoolsUnresolvedError refuses a barrier registration, or an isolation change
+// to barrier, on a node none of whose open volume pools resolves (every
+// volume locked, say): no pool can hold the tenant's barrier, the node's
+// configuration refuses it. It is ErrPoolNotConfigured (errors.Is), and
+// Err keeps why each pool failed, joined, so neither the refusal nor its
+// cause is lost (go-qrdb#2108). Error() names only the pools, never Err's
+// message: a resolver's failure can embed a node-local mount path (an
+// os.PathError), and REST and gRPC put Error() on the wire. Err stays
+// reachable through Unwrap, and the registry logs it locally.
+type PoolsUnresolvedError struct {
+	// Pools names the pools this node lists, none of which resolved.
+	Pools []string
+	// Err is each pool's own resolution failure, joined.
+	Err error
+}
+
+// Error returns a human-readable description.
+func (e *PoolsUnresolvedError) Error() string {
+	msg := ErrPoolNotConfigured.Error() + ": no volume pool on this node resolves"
+	if len(e.Pools) > 0 {
+		named := make([]string, len(e.Pools))
+		for i, pool := range e.Pools {
+			named[i] = "pool " + strconv.Quote(pool)
+		}
+		msg += " (" + strings.Join(named, ", ") + ")"
+	}
+	return msg
+}
+
+// Unwrap returns ErrPoolNotConfigured and, when set, the pools' own failures.
+func (e *PoolsUnresolvedError) Unwrap() []error {
+	if e.Err == nil {
+		return []error{ErrPoolNotConfigured}
+	}
+	return []error{ErrPoolNotConfigured, e.Err}
+}
+
+// PlacementPoolUnavailableError is a tenant's placement pool that will not
+// resolve on this node, as the registry answers it to a caller: Error()
+// names only the pool and the node, never the resolver's cause, which can
+// embed a node-local mount path (an os.PathError) that REST and gRPC would
+// otherwise put on the wire. Err is the resolver's own error, the
+// *volume.PoolUnavailableError with its cause, kept through Unwrap so the
+// refusal still classifies as that pool's 503 and the cause reaches the
+// server log (go-qrdb#2108).
+type PlacementPoolUnavailableError struct {
+	// Pool names the pool that did not resolve.
+	Pool string
+	// NodeID names the node it did not resolve on.
+	NodeID string
+	// Err is the resolver's error, cause included.
+	Err error
+}
+
+// Error returns a human-readable description naming the pool and node only.
+func (e *PlacementPoolUnavailableError) Error() string {
+	return "volume: pool " + strconv.Quote(e.Pool) + " is unavailable on node " + strconv.Quote(e.NodeID)
+}
+
+// Unwrap returns the resolver's error.
+func (e *PlacementPoolUnavailableError) Unwrap() error { return e.Err }
+
 // TenantPathIsSymlinkError refuses a tenant directory operation (create,
 // open, reattach or delete) because the tenant's path under its pool root
 // is a symlink, or its fully symlink-resolved location does not land
@@ -617,7 +686,10 @@ func (e *DataRootOutsideLocalRootsError) Unwrap() error { return e.Err }
 // an operator (or a compromised writer) can reach; without this check, a
 // symlink planted there could redirect create/open/reattach/delete outside
 // the pool entirely, or onto a sibling tenant's directory (so deleting
-// tenant A, for instance, actually deletes tenant B). Error() never
+// tenant A, for instance, actually deletes tenant B). Admission of a barrier
+// registration (AdmitRegistration) refuses with it,
+// too, a path that exists and is not a directory (a regular file, say),
+// which registration could never open as the tenant's directory. Error() never
 // includes the resolved path -- only the tenant id -- so a wire response
 // built on this error carries no node-local filesystem detail; the path is
 // available to the local log via Path.
@@ -634,7 +706,7 @@ type TenantPathIsSymlinkError struct {
 // never the node-local path or Err's message (an os.PathError's message
 // embeds the very path this type exists to keep off the wire).
 func (e *TenantPathIsSymlinkError) Error() string {
-	return "qrdb/seal: tenant " + e.TenantID + "'s directory is a symlink or resolves outside its pool"
+	return "qrdb/seal: tenant " + e.TenantID + "'s directory is a symlink, resolves outside its pool, or is not a directory"
 }
 
 // Unwrap returns why the path could not be resolved, if that is the reason.

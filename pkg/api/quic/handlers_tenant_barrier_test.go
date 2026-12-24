@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // ---------------------------------------------------------------------------
@@ -785,7 +786,7 @@ func (e *extMockQUICTenantService) TenantBarrierShareClaimComplete(ctx context.C
 // Delegation pass-through for all other TenantServicer methods.
 
 func (e *extMockQUICTenantService) CreateTenant(ctx context.Context, id, name string, iso tenant.IsolationType, _ ...tenant.CreateTenantOption) (*tenant.TenantInfo, error) {
-	return e.mockTenantService.CreateTenant(ctx, id, name, iso)
+	return e.mockTenantService.CreateTenant(ctx, id, name, iso, tenanttest.FirstAdmin())
 }
 func (e *extMockQUICTenantService) GetTenant(ctx context.Context, id string) (*tenant.TenantInfo, error) {
 	return e.mockTenantService.GetTenant(ctx, id)
@@ -846,4 +847,50 @@ func (e *extMockQUICTenantService) GetQuotaUsage(ctx context.Context, id string,
 type tenantSvcWithUnsealShare struct {
 	tenant.TenantServicer
 	*extMockQUICTenantService
+}
+
+// keyProviderOutcomes are the two outcomes a key provider can give besides a
+// release, and the key_provider object each must read as on the wire.
+var keyProviderOutcomes = []struct {
+	status tenant.BarrierKeyProviderStatus
+	wire   map[string]any
+}{
+	{
+		status: tenant.BarrierKeyProviderStatus{Outcome: "refused", Custody: "owner", AttemptedAt: time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)},
+		wire:   map[string]any{"outcome": "refused", "custody": "owner", "attempted_at": "2026-12-17T09:30:00Z"},
+	},
+	{
+		status: tenant.BarrierKeyProviderStatus{Outcome: "unavailable", AttemptedAt: time.Date(2026, 12, 17, 9, 31, 0, 0, time.UTC)},
+		wire:   map[string]any{"outcome": "unavailable", "attempted_at": "2026-12-17T09:31:00Z"},
+	},
+}
+
+// TestHandleTenantBarrierStatus_KeyProvider pins that both outcomes of the
+// key provider's last attempt are on the wire as key_provider, the same as on
+// every other transport.
+func TestHandleTenantBarrierStatus_KeyProvider(t *testing.T) {
+	for _, tc := range keyProviderOutcomes {
+		t.Run(tc.status.Outcome, func(t *testing.T) {
+			kp := tc.status
+			svc := &mockTenantService{
+				barrierStatusFn: func(_ context.Context, id string) (*tenant.TenantBarrierStatus, error) {
+					return &tenant.TenantBarrierStatus{TenantID: id, Sealed: true, Initialized: true, KeyProvider: &kp}, nil
+				},
+			}
+			srv := newTestServer(&mockKVService{}, &mockAdminService{}, WithTenantService(svc))
+			payload, _ := json.Marshal(quicTenantBarrierStatusRequest{TenantID: "acme"})
+
+			resp, err := srv.handleTenantBarrierStatus(context.Background(), payload)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(resp, &got); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if !reflect.DeepEqual(got["key_provider"], tc.wire) {
+				t.Fatalf("key_provider = %#v, want %#v", got["key_provider"], tc.wire)
+			}
+		})
+	}
 }

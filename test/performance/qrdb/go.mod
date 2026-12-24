@@ -1,6 +1,6 @@
 module github.com/jeremyhahn/go-qrdb/test/performance/qrdb
 
-go 1.27.4
+go 1.27.5
 
 require (
 	// go-qrdb: held at v0.7.0-alpha. ./Dockerfile, the only build of this
@@ -14,8 +14,8 @@ require (
 	// Moving it to the newest tag is pending the same build.
 	github.com/jeremyhahn/go-qrdb/sdk/go v0.7.0-alpha
 	// go-quicraft/test/performance: the newest tag, in lockstep with the root
-	// module's go-quicraft (#944).
-	github.com/jeremyhahn/go-quicraft/test/performance v0.24.3-alpha
+	// module's go-quicraft (owner ruling 1978, #2299).
+	github.com/jeremyhahn/go-quicraft/test/performance v1.0.0-rc.2
 	github.com/quic-go/quic-go v0.66.0
 	google.golang.org/grpc v1.85.0
 )
@@ -23,8 +23,8 @@ require (
 require (
 	github.com/quic-go/qpack v0.6.0 // indirect
 	go.uber.org/mock v0.6.0 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261019180522-ce908d29299b // indirect

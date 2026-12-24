@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"maps"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -135,9 +136,15 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 		SOChainPEM:        []byte(req.SOChainPEM),
 		// OnboardTenant wipes SOPIN (secure.NewSecret), also on failure; a
 		// copy leaves the caller's PIN as is, as CreateTenantRequest says.
-		SOPIN: bytes.Clone(req.SOPin),
+		SOPIN:           bytes.Clone(req.SOPin),
+		PlacementPolicy: req.PlacementPolicy,
 	})
 	if err != nil {
+		// A refused placement policy is the typed refusal every remote
+		// transport rebuilds.
+		if w := errclass.PlacementPolicyWireError(err); w != nil {
+			return nil, w
+		}
 		// An undone id a serving node has not yet released names its retry
 		// delay, as the remote transports carry it.
 		return nil, delayed("CreateTenant", err)
@@ -535,6 +542,60 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 	return &transport.UpdateTenantEntitlementsResponse{
 		Tenant: mapTenantInfo(info),
 	}, nil
+}
+
+// SetTenantRegistration sets a tenant's account registration mode through
+// the guarded tenant update: tenants:set_registration on the named tenant,
+// as AuthorizeTenantUpdate enforces it on every network transport.
+func (t *Transport) SetTenantRegistration(ctx context.Context, req *transport.SetTenantRegistrationRequest) (*transport.TenantRegistration, error) {
+	ctx, err := t.admit(ctx, "SetTenantRegistration")
+	if err != nil {
+		return nil, err
+	}
+	if t.tenantSvc == nil {
+		return nil, &NilServiceError{Service: "TenantServicer"}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantRegistration", Err: &transport.NilRequestError{}}
+	}
+	mode, err := tenant.ParseRegistrationMode(req.Mode)
+	if err != nil {
+		return nil, &transport.RequestError{Method: "SetTenantRegistration", Err: err}
+	}
+	patch := tenant.TenantPatch{RegistrationMode: mode}
+	if err := t.authorizeTenantUpdate(ctx, req.TenantID, patch); err != nil {
+		return nil, err
+	}
+	info, err := t.tenantSvc.UpdateTenant(ctx, req.TenantID, patch)
+	if err != nil {
+		return nil, err
+	}
+	return t.describeRegistration(info), nil
+}
+
+// GetTenantRegistration reads a tenant's account registration mode
+// (tenants:read on the named tenant).
+func (t *Transport) GetTenantRegistration(ctx context.Context, tenantID string) (*transport.TenantRegistration, error) {
+	ctx, err := t.admit(ctx, "GetTenantRegistration")
+	if err != nil {
+		return nil, err
+	}
+	if t.tenantSvc == nil {
+		return nil, &NilServiceError{Service: "TenantServicer"}
+	}
+	if err := t.authorizeTenantTarget(ctx, tenantID, permission.TenantsRead); err != nil {
+		return nil, err
+	}
+	info, err := t.tenantSvc.GetTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return t.describeRegistration(info), nil
+}
+
+func (t *Transport) describeRegistration(info *tenant.TenantInfo) *transport.TenantRegistration {
+	r := tenant.DescribeRegistration(info, service.RegistrationNodeDefault(t.registration))
+	return &transport.TenantRegistration{TenantID: r.TenantID, Mode: string(r.Mode), Effective: string(r.Effective)}
 }
 
 // DeleteTenant deletes a tenant by delegating to the TenantServicer.

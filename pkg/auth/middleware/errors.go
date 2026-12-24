@@ -53,9 +53,12 @@ func (e *UserDisabledError) Error() string {
 }
 
 // TenantNotActiveError is returned when an authenticated principal's tenant is
-// not active: a system administrator suspended or disabled it, or its record
-// carries no known status. The credentials are valid; the tenant is out of
-// service until a system administrator reactivates it.
+// not active: a system administrator suspended or disabled it, it is still
+// provisioning (its create committed but its first Admin is not bound yet;
+// Status "provisioning"), or its record carries no known status. The
+// credentials are valid; the tenant is out of service until a system
+// administrator reactivates it, or, for a provisioning tenant, until its
+// create activates it.
 type TenantNotActiveError struct {
 	TenantID string
 
@@ -398,6 +401,10 @@ type RateLimitedError struct {
 	// Permission is the operation the caller was throttled on.
 	Permission permission.Permission
 
+	// Method is the full method name when the exhausted bucket is the one a
+	// method rule declares, and empty when it is the permission's.
+	Method string
+
 	// Subject and TenantID identify the caller whose bucket was exhausted.
 	Subject  string
 	TenantID string
@@ -409,8 +416,12 @@ type RateLimitedError struct {
 
 // Error returns a human-readable description of the refusal.
 func (e *RateLimitedError) Error() string {
+	on := e.Permission.String()
+	if e.Method != "" {
+		on = "method " + e.Method
+	}
 	return "auth/middleware: rate limit exceeded for " + e.Subject + " in tenant " + e.TenantID +
-		" on " + e.Permission.String() + "; retry after " + e.RetryAfter.String()
+		" on " + on + "; retry after " + e.RetryAfter.String()
 }
 
 // CertSerialUnresolvableError reports that a revocation could not be

@@ -46,6 +46,7 @@ protocols:
   rest: true
   grpc: true
   quic: false
+  http3: true
   unix: false
   mcp: false
   mysql: false
@@ -158,6 +159,11 @@ auth:
   # most 7 days -- a token redeemable longer than that is a standing
   # credential, not an invitation.
   invitation_ttl: "24h"
+  # Node default account registration mode: "invite_only" (default) or
+  # "open" (an unauthenticated caller may create their own account with
+  # `qrdb register`). A tenant may set its own; the system tenant is always
+  # invite_only.
+  registration_mode: "invite_only"
   # Refuse any invitation not pinned to the invited user's key. Off by
   # default; compliance profiles that must never issue a bearer-only token
   # turn it on.
@@ -349,6 +355,7 @@ Controls which API protocols are enabled.
 | `rest` | bool | `true`  | `--enable-rest` | Enable the HTTP/REST admin and KV API |
 | `grpc` | bool | `true`  | `--enable-grpc` | Enable the gRPC KV service      |
 | `quic` | bool | `false` | `--enable-quic` | Enable the native QUIC transport |
+| `http3` | bool | `true` | `--enable-http3` | Serve REST over HTTP/3 on the REST port (UDP) and advertise it with `Alt-Svc`. `false` makes the REST port TCP only: no UDP listener and no `Alt-Svc` header. WebTransport is served over HTTP/3 and needs it. Env override: `QRDB_PROTOCOLS_HTTP3` |
 | `unix` | bool | `false` | `--enable-unix` | Enable the gRPC-over-Unix-socket service |
 | `mcp`  | bool | `false` | `--enable-mcp`  | Enable the Model Context Protocol service |
 | `mysql` | bool | `false` | `--enable-mysql` | Enable the MySQL wire protocol server; requires build tag `qrdb_mysql` |
@@ -562,6 +569,7 @@ Configures the underlying storage backend.
 | `cache_size`     | int64  | `0`      | no       | PebbleDB block cache size in bytes                |
 | `wal_dir`        | string | `""`     | no       | Separate directory for the PebbleDB WAL           |
 | `max_open_files` | int    | `0`      | no       | Maximum number of open files for PebbleDB         |
+| `max_open_homes` | int    | `0`      | no       | Most tenant homes a standalone node keeps open    |
 | `volume_pools`   | []VolumePoolConfig | `[]` | no | Map of this node's local mounts to catalog pool names; see [volume-pools](volume-pools/user.md#2-map-it-on-each-node) |
 | `allow_degraded_volume_boot` | bool | `false` | no | Start even when a `volume_pools` entry fails to open, skipping only that pool's databases (`--allow-degraded-volume-boot`) |
 | `objstore`       | ObjstoreConfig | — | no | Object-storage backend settings, used when a backend is `objstore`; see [storage-engines](storage-engines/engineering.md#configuration) |
@@ -571,6 +579,7 @@ Configures the underlying storage backend.
 - `backend`, when non-empty, must be one of: `pebble`, `memory`, `file`, `objstore`.
 - `cache_size` must not be negative (>= 0).
 - `max_open_files` must not be negative (>= 0).
+- `max_open_homes` must not be negative (>= 0).
 - `objstore.settings` must not carry a credential (`secret_key`, `access_key_id`, `account_key`, `sas_token`, `session_token` and their spellings): the provider credential is referenced by file under `objstore.credentials`.
 - `objstore.settings` and `volume_pools[].options` keys pass to the provider exactly as written (go-objstore's `forcePathStyle` stays camelCase); two keys in one map that differ only in case are refused.
 - `objstore.credentials.key_file` requires `objstore.credentials.secret_file`.
@@ -595,6 +604,16 @@ Configures the underlying storage backend.
 
 - Setting `cache_size` to `0` uses the PebbleDB default cache size.
 - Setting `max_open_files` to `0` uses the PebbleDB default file limit.
+- On a standalone node each tenant has a home store of its own. All homes
+  share one block cache of `cache_size` and one budget of `max_open_files`,
+  apart from the node's own store, which has a cache and files of the same
+  sizes. At most `max_open_homes` homes are open (`0` is 128); one that no
+  request, lease or watch has used for five minutes, or whose place another
+  tenant needs, is closed and opened again on its next use. When every open
+  home is in use, a request to another tenant fails as unavailable until one
+  is free, so set the limit above the number of tenants that hold leases or
+  watches at the same time. Each open home holds about ten files outside the
+  shared table cache. The limit does not apply to the `memory` backend.
 - When `wal_dir` is empty, the WAL is stored in the default data directory. Placing the WAL on a separate disk can improve write throughput by isolating sequential WAL writes from random SSTable I/O. A standalone node with a `wal_dir` outside its Pebble store cannot take an at-rest encryption migration: the migration is refused before it starts (see `docs/barrier-seal/engineering.md`, "What a system-scope migration re-encrypts").
 - **`backend` selects the standalone node store, and nothing else does.** The first `databases[]` entry's `backend` no longer selects it: a file that named its store only there now opens `pebble` (or the `backend` set here). A `databases[]` entry naming `raft` is refused in standalone mode.
 - **A node refuses another backend's store.** Before it creates or opens anything, a standalone node checks its data directory's node store roots (`pebble/`, `file/`, `objstore-lsm/`, `objstore/`). When a non-empty root of another backend than `backend` holds a store, start fails with `StoreBackendMismatchError`, which names the directory, the backend found and the one configured; the store is left as it was. `memory` refuses over a persistent store too. The way out: set `storage.backend` to the backend the directory holds.
@@ -872,6 +891,7 @@ Configures authentication and role-based access control (RBAC).
 | `mtls_binding_policy` | string | `"required"` | no     | N/A                | **Whether every certificate login must present an enrolled key** (`"required"`, the default) or only accounts that enrolled one are held to it (`"enrolled"`). See the note below |
 | `invitation_ttl`   | string | `"24h"`     | no       | N/A                | How long a `users:invite` token stays redeemable. Positive, at most 7 days |
 | `invitation_require_key_pin` | bool | `false` | no   | N/A                | Refuse any invitation not pinned to the invited user's key            |
+| `registration_mode` | string | `"invite_only"` | no | N/A                | **Node default account registration mode.** `"invite_only"` admits no unauthenticated account creation; `"open"` lets a caller with no credential create their own account (`qrdb register`, the public `Register` verb), which gets only the tenant's built-in `user` role. A tenant may set its own mode (`qrdb tenant registration set <tenant> invite_only\|open\|inherit`, permission `tenants:set_registration`); one that does not inherits this default. The system tenant is always `"invite_only"`. See [identity-rbac/registration.md](identity-rbac/registration.md) |
 | `invitation_redeem_limit` | object | see below | no  | N/A                | `per_source`/`per_tenant` token-bucket throttles for invitation redemption, each `{rate_per_second, burst}` |
 | `so_dual_factor`   | bool   | `false`     | no       | N/A                | Require the Security Officer PIN (`X-QRDB-SO-PIN` header) on SO-gated REST routes; needs an SO authenticator wired (`server.WithSOAuthenticator`) |
 | `peer_admin_urls`  | list   | `[]`        | no       | N/A                | Peer admin HTTPS base URLs for cluster key delivery, each `{raft_addr, admin_url}`; a peer not listed is reached on its Raft host at the local `admin_port` |
@@ -909,6 +929,10 @@ Configures authentication and role-based access control (RBAC).
   posture on a typo.
 - `invitation_ttl` must be a positive Go duration string of at most 7 days
   (168h); empty means `"24h"`.
+- `registration_mode` must be `"invite_only"`, `"open"`, or empty (empty
+  means `"invite_only"`). Any other value, `inherit` included (it is a
+  per-tenant setting only), fails validation with a `*ValidationError` on
+  `auth.registration_mode`.
 - `invitation_redeem_limit.{per_source,per_tenant}.{rate_per_second,burst}`
   must each be non-negative and finite; a zero field takes its documented
   default rather than disabling the bucket.
@@ -1376,7 +1400,8 @@ transport:
 - Zero resolves each field to its default; a negative `max_message_bytes`
   is refused at config validation rather than silently disabling the cap.
 - `client_rate_limit` keys an IPv4 client by its address and an IPv6 client
-  by its `/64` prefix; every Unix-socket caller shares one bucket. A refused
+  by its `/64` prefix (a link-local client by its `/64` on the interface it
+  arrived on); every Unix-socket caller shares one bucket. A refused
   request gets 429 with `Retry-After` (REST, MCP), `ResourceExhausted` with
   RetryInfo (gRPC, Unix) or `RESOURCE_EXHAUSTED` (QUIC). The MySQL and
   PostgreSQL listeners charge a client once at connection and once per

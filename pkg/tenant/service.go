@@ -19,9 +19,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -41,6 +43,12 @@ import (
 // Legacy deployments with keys stored under the old "tenants/" prefix would
 // need a one-time migration; no in-place migration is performed here.
 const metadataPrefix = "__sys:tenants/"
+
+// MetadataKey is the shared-store key of tenant id's metadata record: the
+// key GetTenant reads and tenant deletion (or an undone create) removes.
+func MetadataKey(id string) string {
+	return metadataPrefix + id
+}
 
 // IsolationType controls the data isolation strategy for a tenant.
 // Both modes provide separate keyspaces; the difference is whether
@@ -129,6 +137,13 @@ type TenantInfo struct {
 	// before the field existed decodes with it empty and fails closed.
 	Status Status `json:"status,omitempty"`
 
+	// RegistrationMode is the tenant's own account registration mode,
+	// invite_only or open; empty means the tenant inherits the node
+	// default (auth.registration_mode). EffectiveRegistrationMode resolves
+	// the mode that governs Register. A record written before the field
+	// existed decodes with it empty and inherits.
+	RegistrationMode RegistrationMode `json:"registration_mode,omitempty"`
+
 	// Refusal is set, by ListTenants only, on a tenant this node will not
 	// serve: its volume pool or catalog Assignment does not resolve on this
 	// node (e.g. the pool failed to open, or the Assignment is missing or
@@ -159,6 +174,11 @@ type createTenantConfig struct {
 	// default: the cluster floor alone decides the tenant's effective
 	// policy.
 	isolationPolicy TenantIsolationPolicy
+
+	// firstAdmin binds the new tenant's first Admin principal once the
+	// record has committed (WithFirstAdmin). CreateTenant refuses a create
+	// with none unless FirstAdminExempt holds (requireFirstAdmin).
+	firstAdmin FirstAdminBinder
 }
 
 // WithIsolationPolicy opts the new tenant into TenantIsolationPolicyStrict
@@ -248,6 +268,13 @@ type TenantPatch struct {
 	// with *InvalidStatusError, a move the table does not allow with
 	// *StatusTransitionError.
 	Status *Status
+
+	// RegistrationMode, when non-empty, sets the tenant's account
+	// registration mode: invite_only or open stores that value, inherit
+	// clears it so the tenant follows the node default. Any other value is
+	// ErrInvalidRegistrationMode; open on the system tenant is
+	// ErrSystemTenantRegistrationOpen.
+	RegistrationMode RegistrationMode
 }
 
 // TenantServicer defines the interface for tenant lifecycle management
@@ -460,6 +487,32 @@ type TenantBarrierStatus struct {
 	// the API endpoints a client fans a barrier init out to. Empty where the
 	// node cannot list them, or serves the barrier alone.
 	Nodes []BarrierNode `json:"nodes,omitempty"`
+
+	// KeyProvider is the outcome of this node's last request to the barrier
+	// key provider for a barrier whose owner named a key reference. Nil for
+	// any other barrier, and until this node has asked since it started.
+	KeyProvider *BarrierKeyProviderStatus `json:"key_provider,omitempty"`
+}
+
+// BarrierKeyProviderStatus is how this node's last request to the barrier key
+// provider ended. It never carries the reason a provider gives for a refusal:
+// that goes to the node's log only.
+type BarrierKeyProviderStatus struct {
+	// Outcome is a seal.BarrierKeyOutcome: "released", "refused" or
+	// "unavailable". Two more say the barrier's key-reference marker keeps
+	// it sealed without the provider being asked: "statement-missing" (the
+	// stored init statement is gone or names other terms) and
+	// "marker-unreadable" (the marker cannot be read); Custody and
+	// AttemptedAt then stay those of the last provider attempt, if any.
+	Outcome string `json:"outcome"`
+
+	// Custody is who can release the key (seal.Custody) as the provider
+	// declared at its last release. Empty until a release.
+	Custody string `json:"custody,omitempty"`
+
+	// AttemptedAt is when the last provider request was made, in UTC, to
+	// the second; zero, and omitted, when no request was made.
+	AttemptedAt time.Time `json:"attempted_at,omitzero"`
 }
 
 // TenantBarrierInitResult reports the outcome of a per-tenant barrier
@@ -536,8 +589,16 @@ type TenantService struct {
 	// keyProvider resolves the strategy that seals this node's key for a
 	// tenant barrier; see WithBarrierKeyProvider. Never nil.
 	keyProvider seal.BarrierKeyProvider
+	// keyRefMarkers is this node's own system store, the registry's system
+	// barrier (node-local, never replicated), which holds the key-reference
+	// markers (barrier_key_ref_marker.go). store is replicated tenant
+	// metadata in a cluster and must never hold one.
+	keyRefMarkers seal.StorageBackend
 	// nodeID names this node to keyProvider; see WithNodeID.
-	nodeID        string
+	nodeID string
+	// keyAttempts holds the outcome of the last provider request per tenant
+	// barrier with a key reference, for TenantBarrierStatus.
+	keyAttempts   barrierKeyAttempts
 	holderDeps    *ceremony.HolderDeps
 	defaultQuotas *quota.Quotas
 	defaultEnts   *quota.Entitlements
@@ -575,6 +636,9 @@ type TenantService struct {
 	// tenantUndoGate decides whether an undone create may release its id;
 	// see WithTenantUndoGate.
 	tenantUndoGate
+	// isolationFloorGate decides whether the cluster isolation floor may
+	// change; see WithIsolationFloorGate.
+	isolationFloorGate
 	// undoAckHolds withholds this node's acknowledgement of an undone id
 	// while rollbackRegistration destroys what a create provisioned for it.
 	undoAckHolds undoAckHolds
@@ -908,6 +972,7 @@ func NewTenantService(
 	svc := &TenantService{
 		store:            store,
 		registry:         registry,
+		keyRefMarkers:    registry.SystemBarrier(),
 		tenantCeremonies: ceremony.NewScopedCeremonyRegistry(),
 		removeAll:        registry.RemoveDataRoot,
 		logger:           logger,
@@ -933,6 +998,9 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	}
 	if name == "" {
 		return nil, ErrEmptyTenantName
+	}
+	if err := requireFirstAdmin(ctx, id, cfg.firstAdmin); err != nil {
+		return nil, err
 	}
 	if err := validateReservedTenantID(ctx, id); err != nil {
 		return nil, err
@@ -1088,7 +1156,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		BarrierAutoUnseal: cfg.barrierAutoUnseal,
 		IsolationPolicy:   cfg.isolationPolicy,
 		CreatedAt:         now,
-		Status:            StatusActive,
+		Status:            initialStatus(cfg.firstAdmin),
 		UpdatedAt:         now,
 	}
 	// A volume tenant runs exactly one local Raft group (its per-tenant Host),
@@ -1120,6 +1188,13 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	// The platform's init statement is claimed only now: every node reads the
 	// custody choice it is trusted by from the record just committed.
 	if err := s.claimPlatformInit(ctx, info); err != nil {
+		// The create has committed: as before binding a first admin below,
+		// its hold on the id's acknowledgement is released first, so the
+		// undo acknowledges its own cleanup at once.
+		if unhold != nil {
+			s.reconcileDeferred(ctx, id, unhold())
+			unhold = nil
+		}
 		s.undoCommittedCreate(ctx, id, err)
 		return nil, err
 	}
@@ -1149,6 +1224,17 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 			s.logger.Error("tenant created but seeding its built-in roles failed; retry with `roles reconcile`",
 				slog.String("tenant_id", id), slog.Any("error", seedErr))
 		}
+	}
+
+	// The create has committed: its hold on the id's acknowledgement is
+	// released before the first admin is bound, so an undo of this create
+	// below acknowledges its own cleanup at once.
+	if unhold != nil {
+		s.reconcileDeferred(ctx, id, unhold())
+		unhold = nil
+	}
+	if err := bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.activate); err != nil {
+		return nil, err
 	}
 
 	return info, nil
@@ -1314,18 +1400,45 @@ func (s *TenantService) rollbackHeld(ctx context.Context, id string, isolationTy
 }
 
 // undoCommittedCreate undoes a create whose record committed but whose
-// platform init statement could not be claimed, so the id is free for the
-// create to be retried rather than left as a tenant no other node can serve.
-// This create won the id, so its barrier and the records naming it are
-// destroyed outright; then the record goes, without a tombstone, since the id
-// was never handed out. Each failure is logged: the caller reports cause.
+// platform init statement could not be claimed, rather than leave a tenant no
+// other node can serve. The record was visible from its commit, so a host
+// reconcile (the in-process built-in role seeder) may already have committed
+// roles and identity-index claims under the id. The undo is therefore
+// UndoCreateTenant's fenced teardown, as for a first admin that could not be
+// bound: the undone tombstone commits first, refusing every tombstone-guarded
+// write after it, then the barrier, the keyspace and the identity claims are
+// reclaimed, and the id is released for the create to be retried only once
+// every node has acknowledged that cleanup (while the tenant-undo feature is
+// not active, the id is retired as DeleteTenant retires it). It runs on a
+// context detached from the caller's deadline, as bindFirstAdmin's undo does.
+//
+// A teardown refused before its fence committed leaves the tenant intact; the
+// create is then undone as before the fence existed (barrier destroyed,
+// record removed with no tombstone) rather than left half-provisioned. Each
+// failure is logged: the caller reports cause.
 func (s *TenantService) undoCommittedCreate(ctx context.Context, id string, cause error) {
-	ctx = context.WithoutCancel(ctx)
-	if err := s.registry.DestroyTenant(ctx, id); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
+	undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), firstAdminUndoTimeout)
+	defer cancel()
+	undoErr := s.UndoCreateTenant(undoCtx, id)
+	if undoErr == nil {
+		s.logger.Warn("tenant create undone: its platform init statement could not be claimed",
+			slog.String("tenant_id", id), slog.Any("cause", cause))
+		return
+	}
+	if _, tombstoned, err := s.deletedAt(undoCtx, id); err != nil || tombstoned {
+		// The fence committed (or cannot be read): the id is retired or
+		// undone, and a re-issued delete resumes the teardown.
+		s.logger.Error("tenant create undone after its init statement failed; teardown left to a re-issued delete",
+			slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", undoErr))
+		return
+	}
+	s.logger.Error("tenant create undo refused before its fence; removing the record unfenced",
+		slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", undoErr))
+	if err := s.registry.DestroyTenant(undoCtx, id); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
 		s.logger.Warn("tenant create undone after its init statement failed; barrier residue not fully destroyed",
 			slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", err))
 	}
-	if err := s.store.Delete(ctx, metadataPrefix+id); err != nil {
+	if err := s.store.Delete(undoCtx, metadataPrefix+id); err != nil {
 		s.logger.Warn("tenant create undone after its init statement failed; record not removed",
 			slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", err))
 	}
@@ -1380,17 +1493,45 @@ func (s *TenantService) barrierPlacementPool(ctx context.Context, id string) (st
 	return assignment.Pool, nil
 }
 
+// requireBarrierPool refuses an isolation change of tenant id to barrier
+// unless this node could register the tenant's barrier, judged writing
+// nothing by seal.AdmitRegistration: a node with no
+// registry, no local pool, or none of whose pools resolves answers
+// seal.ErrPoolNotConfigured (the last as *seal.PoolsUnresolvedError, which
+// keeps each pool's own failure), a node with no per-tenant Pebble registry
+// seal.ErrPerTenantRegistryNotConfigured, and a placement the registration
+// would refuse its own error (go-qrdb#2108).
+func (s *TenantService) requireBarrierPool(ctx context.Context, id string) error {
+	if s.registry == nil {
+		return seal.ErrPoolNotConfigured
+	}
+	if err := seal.AdmitRegistration(ctx, s.registry, id); err != nil {
+		return fmt.Errorf("tenant: barrier pool for %s: %w", id, err)
+	}
+	return nil
+}
+
 // UpdateTenant applies a partial update to an existing tenant. Non-empty
 // patch fields replace the corresponding stored value. When
 // patch.IsolationType differs from the current value, the caller is expected
 // to have already verified that the tenant has no data (the REST handler
 // enforces this gate and returns 409 Conflict when data exists).
+//
+// A change to IsolationBarrier from another isolation type, on a node whose
+// barrier registry could not place the tenant's barrier, is refused with
+// seal.ErrPoolNotConfigured or the selected pool's own error, nothing
+// written: CreateTenant refuses a barrier tenant there for the same reason
+// (go-qrdb#2108). A patch that keeps barrier is not a change and is not
+// checked.
 func (s *TenantService) UpdateTenant(ctx context.Context, tenantID string, patch TenantPatch) (*TenantInfo, error) {
 	if tenantID == "" {
 		return nil, ErrEmptyTenantID
 	}
 
 	if err := validateDescriptive(patch); err != nil {
+		return nil, err
+	}
+	if err := validateRegistrationMode(tenantID, patch.RegistrationMode); err != nil {
 		return nil, err
 	}
 
@@ -1408,12 +1549,23 @@ func (s *TenantService) UpdateTenant(ctx context.Context, tenantID string, patch
 
 // GetTenant retrieves tenant metadata by ID from the storage backend.
 func (s *TenantService) GetTenant(ctx context.Context, tenantID string) (*TenantInfo, error) {
+	_, info, err := s.GetTenantRecord(ctx, tenantID)
+	return info, err
+}
+
+// GetTenantRecord is GetTenant that also returns the stored bytes of the
+// tenant's record (the shared-store value under MetadataKey) that the
+// returned info was decoded from and its local-resolution check judged. A
+// caller that guards later writes on the record not changing guards on these
+// bytes, so the record it writes under is exactly the one this lookup
+// checked, never a replacement committed after it.
+func (s *TenantService) GetTenantRecord(ctx context.Context, tenantID string) ([]byte, *TenantInfo, error) {
 	if tenantID == "" {
-		return nil, ErrEmptyTenantID
+		return nil, nil, ErrEmptyTenantID
 	}
-	_, info, err := s.readTenantRecord(ctx, tenantID)
+	data, info, err := s.readTenantRecord(ctx, tenantID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// A single Get must show the same refusal ListTenants already does:
@@ -1426,7 +1578,7 @@ func (s *TenantService) GetTenant(ctx context.Context, tenantID string) (*Tenant
 			slog.Any("error", rerr))
 	}
 
-	return info, nil
+	return data, info, nil
 }
 
 // readTenantRecord returns the stored bytes of tenantID's record and their
@@ -1453,6 +1605,11 @@ func (s *TenantService) checkTenantUpdate(ctx context.Context, info *TenantInfo,
 	if patch.IsolationType != "" && patch.IsolationType != info.EffectiveIsolationType() {
 		if err := s.admitIsolated(patch.IsolationType); err != nil {
 			return err
+		}
+		if patch.IsolationType == IsolationBarrier {
+			if err := s.requireBarrierPool(ctx, info.ID); err != nil {
+				return err
+			}
 		}
 	}
 	if err := s.checkIsolationChange(ctx, info, patch); err != nil {
@@ -1693,8 +1850,12 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 		return err
 	}
 
+	// The tombstone the fence writes; an undone create's decides the
+	// bottom-up refusal below too.
+	tomb := mint(info, time.Now().UTC())
+
 	// 1. Bottom-up refusal.
-	if err := s.refuseIfDatabasesRemain(ctx, tenantID); err != nil {
+	if err := s.refuseIfDatabasesRemain(ctx, tenantID); err != nil && !undoWithoutHome(s.logger, info, tomb, err) {
 		return err
 	}
 	// A tenant whose volume move is running is refused (decision Q10),
@@ -1714,7 +1875,7 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 	//          leaves the tenant intact and the error says only that.
 	//          The tombstone carries the deletion record, counted while the
 	//          tenant's own store still exists.
-	ts, err := s.stampDeletion(ctx, tenantID, mint(info, time.Now().UTC()))
+	ts, err := s.stampDeletion(ctx, tenantID, tomb)
 	if err != nil {
 		return err
 	}
@@ -1826,11 +1987,19 @@ func (s *TenantService) finishTeardown(ctx context.Context, tenantID string) err
 	// 4b. Not-found is success: the registry may never have held this tenant
 	//    (registration failed, or this is a node that never attached it), and
 	//    the delete must stay re-issuable.
+	//    Destroyed, and the provider record cleared, under the init lock a
+	//    watcher's self-init holds from recording its answer to registering
+	//    the barrier: the record is deleted above, so a self-init after this
+	//    finds the tenant gone and registers nothing.
+	unlockInit := s.lockInit(tenantID)
+	s.keyAttempts.forget(tenantID)
 	if err := s.registry.DestroyTenant(ctx, tenantID); err != nil {
 		if !errors.Is(err, seal.ErrTenantNotFound) {
+			unlockInit()
 			return &TeardownError{TenantID: tenantID, Err: &BarrierError{TenantID: tenantID, Op: "destroy", Err: err}}
 		}
 	}
+	unlockInit()
 
 	// Clean up any active tenant ceremony service (destroys pending share
 	// enclaves and releases challenge state).
@@ -1845,7 +2014,7 @@ func (s *TenantService) finishTeardown(ctx context.Context, tenantID string) err
 	//     the system namespace, outside the prefix step 5 reclaims, and a
 	//     claim left behind keeps routing a by-id read of the deleted
 	//     tenant's users and roles (go-qrdb#1783).
-	if _, err := s.releaseIdentities(ctx, tenantID); err != nil {
+	if err := s.releaseIdentities(ctx, tenantID); err != nil {
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
 
@@ -2268,16 +2437,26 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 		return nil, err
 	}
 
+	var initOpts tenantBarrierInitOptions
+	for _, o := range opts {
+		o(&initOpts)
+	}
+	// No built-in strategy honors a key reference: an init naming one with a
+	// reference is refused before anything is prepared or claimed.
+	if err := seal.CheckKeyRef(string(clusterseal.TenantBarrier(tenantID)), strategyID, initOpts.keyRef); err != nil {
+		return nil, &BarrierError{TenantID: tenantID, Op: "strategy", Err: err}
+	}
+	// A key reference is kept only by a claimed, verified statement: an init
+	// naming one without it is refused before any provider is asked.
+	if err := s.requireDurableKeyRef(tenantID, initOpts.statement, initOpts.keyRef); err != nil {
+		return nil, err
+	}
+
 	// Governance: the tenant must be entitled to the requested barrier mode.
 	// Dedicated modes (none/passphrase/shamir/hardware) are gated by
 	// AllowedBarrierModes; the shared system-barrier option by SystemBarrierQuota.
 	if err := s.CheckBarrierMode(ctx, tenantID, strategyID); err != nil {
 		return nil, err
-	}
-
-	var initOpts tenantBarrierInitOptions
-	for _, o := range opts {
-		o(&initOpts)
 	}
 
 	// Shamir takes a dedicated path: it cannot be resolved through the
@@ -2286,6 +2465,8 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 	// It is admitted by the owner's init statement exactly like every other
 	// strategy.
 	if strategyID == seal.StrategyShamir {
+		// completeTenantShamir clears the provider record once the barrier
+		// is keyed; preparing a split clears nothing.
 		return s.tenantBarrierInitShamir(ctx, tenantID, threshold, shares, roster, initOpts)
 	}
 
@@ -2303,9 +2484,13 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 		return nil, err
 	}
 
-	resolved, err := s.resolveStrategy(ctx, tenantID, strategyID, initOpts.keyRef, 1)
+	// The provider's answer is recorded only once this init has committed: a
+	// rejected init configures no barrier and must not replace the status of
+	// the one that is active.
+	resolved, attempt, err := s.resolveStrategy(ctx, tenantID, strategyID, initOpts.keyRef, 1)
+	defer s.keyAttempts.abandon(attempt)
 	if err != nil {
-		return nil, err
+		return nil, s.failedOwnerAnswer(ctx, tenantID, attempt, err)
 	}
 	strategy := resolved.Strategy
 
@@ -2335,7 +2520,35 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 	// keeps this node's watcher from initializing the barrier the statement
 	// just announced underneath this call.
 	defer s.lockInit(tenantID)()
+	// Every answer is committed under this lock. A release a newer attempt
+	// (a watcher's refusal, say) superseded while the provider was asked
+	// claims, registers and initializes nothing.
+	ownerConfig := barrierKeyConfig{strategy: strategyID, keyRef: initOpts.keyRef, epoch: 1}
+	// A tenant retired while its provider was asked is answered as retired,
+	// before any superseded answer (retirement clears the provider record
+	// under this lock).
+	if attempt != nil {
+		if liveErr := s.liveTenant(ctx, tenantID); liveErr != nil {
+			s.keyAttempts.abandon(attempt)
+			return nil, liveErr
+		}
+	}
+	if !s.keyAttempts.current(attempt) {
+		return nil, s.supersededAnswer(tenantID, attempt, &ownerConfig,
+			&BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized})
+	}
+	// A barrier this node already keyed is refused before anything names
+	// this init's terms: an init the registry would refuse below writes no
+	// marker and claims no first statement binding the barrier to a key it
+	// was never keyed with.
+	probed, err := s.requireUninitialized(ctx, tenantID, strategy)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.claimInit(ctx, info, initOpts.statement, strategyID, initOpts.keyRef); err != nil {
+		if probed {
+			s.releaseProbedBarrier(ctx, tenantID)
+		}
 		return nil, err
 	}
 
@@ -2376,7 +2589,23 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 		initErr = s.registry.InitializeTenant(ctx, tenantID, creds)
 	}
 	if initErr != nil {
-		return nil, &BarrierError{TenantID: tenantID, Op: "initialize", Err: initErr}
+		// A typed outcome the released strategy answers while keying the
+		// barrier is the provider's answer: recorded, and sanitized.
+		return nil, s.keyUseFailure(tenantID, "initialize", attempt, initErr)
+	}
+	// The barrier now runs this configuration: its release replaces whatever
+	// was recorded for an earlier one, and one without a key reference
+	// clears it.
+	if attempt == nil {
+		s.keyAttempts.forget(tenantID)
+	} else if !s.keyAttempts.commit(attempt) {
+		// Only a clearing (the tenant's teardown) can land between the check
+		// above and here: the release is not published, and the caller is
+		// told so -- as retired when the tenant is gone.
+		if liveErr := s.liveTenant(ctx, tenantID); liveErr != nil {
+			return nil, liveErr
+		}
+		return nil, s.supersededAnswer(tenantID, attempt, nil, nil)
 	}
 
 	s.logger.Info("tenant barrier initialized",
@@ -2445,6 +2674,13 @@ func (s *TenantService) tenantBarrierInitShamir(
 	if len(initOpts.statement) > 0 || initOpts.shamirSplit != nil {
 		return s.completeTenantShamir(ctx, info, initOpts)
 	}
+	// A marker a referenced init left binds the barrier to that init's
+	// terms: the completion refuses a Shamir statement under it, so the
+	// prepare refuses before it registers a barrier, an officer or a share
+	// that completion could never key.
+	if _, err := s.markKeyRef(ctx, tenantID, seal.StrategyShamir, ""); err != nil {
+		return nil, err
+	}
 
 	tb, lookupErr := s.registry.GetTenant(tenantID)
 	if lookupErr != nil {
@@ -2459,6 +2695,13 @@ func (s *TenantService) tenantBarrierInitShamir(
 		tb, lookupErr = s.registry.GetTenant(tenantID)
 		if lookupErr != nil {
 			return nil, &BarrierError{TenantID: tenantID, Op: "initialize", Err: lookupErr}
+		}
+		// A barrier this node held no registry entry for may still keep a
+		// root key in its pooled store (a restart, or a release): it refuses
+		// the prepare, which then leaves it unregistered again.
+		if err := requireNoRootKey(ctx, tenantID, tb); err != nil {
+			s.releaseProbedBarrier(ctx, tenantID)
+			return nil, err
 		}
 	} else {
 		// The tenant's barrier shell was already registered -- typically by
@@ -2475,6 +2718,11 @@ func (s *TenantService) tenantBarrierInitShamir(
 		// AGAINST completely unchanged.
 		if initAt := tb.Barrier().Status().InitializedAt; !initAt.IsZero() {
 			return nil, &BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized}
+		}
+		// A cold barrier whose metadata is missing reports no
+		// initialization time; its root key record still refuses.
+		if err := requireNoRootKey(ctx, tenantID, tb); err != nil {
+			return nil, err
 		}
 		// Honor this EXPLICIT --strategy shamir choice over whatever the
 		// shell carries, exactly like the passphrase/none path above does
@@ -2577,10 +2825,20 @@ func (s *TenantService) completeTenantShamir(ctx context.Context, info *TenantIn
 			return nil, &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
 		}
 	}
+	// A key-reference marker binds every completion, with a statement or
+	// without one and with or without a book: a barrier marked for a
+	// reference is never keyed under the holder roster, and a marker that
+	// cannot be read keys nothing.
+	if _, err := s.markKeyRef(ctx, tenantID, seal.StrategyShamir, ""); err != nil {
+		return nil, err
+	}
 	if s.initBook != nil {
 		switch {
 		case len(initOpts.statement) > 0:
 			if err := s.initBook.ClaimTenantShamirInit(ctx, tenantID, prepared, initOpts.statement); err != nil {
+				return nil, err
+			}
+			if err := s.requireFirstInitTerms(ctx, tenantID, seal.StrategyShamir, ""); err != nil {
 				return nil, err
 			}
 			s.logger.Info("tenant barrier init statement claimed",
@@ -2588,11 +2846,20 @@ func (s *TenantService) completeTenantShamir(ctx context.Context, info *TenantIn
 				slog.String("strategy", string(seal.StrategyShamir)))
 		case info.IsolationType == IsolationRaft:
 			return nil, &InitStatementRequiredError{TenantID: tenantID}
+		default:
+			if err := s.requireNoInitStatement(ctx, tenantID); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := tb.Barrier().CompleteShamir(ctx, prepared.Roster, prepared.UnsealKeyCheck); err != nil {
 		return nil, &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
 	}
+	// The barrier now runs a Shamir configuration, which asks no key
+	// provider: nothing recorded for an earlier configuration describes it.
+	// Cleared here, under the init lock, once the init has committed, never
+	// when a split is only prepared.
+	s.keyAttempts.forget(tenantID)
 
 	s.logger.Info("tenant shamir barrier initialized",
 		slog.String("tenant_id", tenantID),
@@ -2627,29 +2894,574 @@ func (s *TenantService) completeTenantShamir(ctx context.Context, info *TenantIn
 // resolveStrategy asks the BarrierKeyProvider for the strategy that seals this
 // node's key for tenantID's barrier at epoch. A strategy the provider does not
 // know is InvalidStrategyError, naming what it does know; any other provider
-// failure is a BarrierError carrying the cause.
-func (s *TenantService) resolveStrategy(ctx context.Context, tenantID string, id seal.StrategyID, keyRef string, epoch uint64) (seal.BarrierKeyStrategy, error) {
-	resolved, err := s.keyProvider.BarrierStrategy(ctx, seal.BarrierKeyRequest{
+// failure is a BarrierError carrying the cause, except that a refusal and an
+// unavailable provider carry only their outcome and the barrier
+// (providerFailure). For a barrier with a key reference the strategy must keep
+// the key in protected memory (seal.BarrierKeyStrategy.CheckProtected), and a
+// release, a refusal and an unavailable provider come back as a keyAttempt
+// for the caller to commit to TenantBarrierStatus once the configuration it
+// was asked for is the barrier's (nil when there is no key reference or the
+// answer is none of the outcomes). The caller settles a returned attempt
+// exactly once, by commit or abandon. A built-in strategy named with a key
+// reference is refused with *seal.KeyRefNotHonoredError before the provider
+// is asked (seal.CheckKeyRef).
+func (s *TenantService) resolveStrategy(ctx context.Context, tenantID string, id seal.StrategyID, keyRef string, epoch uint64) (seal.BarrierKeyStrategy, *keyAttempt, error) {
+	req := seal.BarrierKeyRequest{
 		Barrier:    string(clusterseal.TenantBarrier(tenantID)),
 		NodeID:     s.nodeID,
 		StrategyID: id,
 		KeyRef:     keyRef,
 		Epoch:      epoch,
-	})
-	var notRegistered *seal.StrategyNotRegisteredError
-	switch {
-	case errors.As(err, &notRegistered):
-		available := make([]string, len(notRegistered.Available))
-		for i, n := range notRegistered.Available {
-			available[i] = string(n)
-		}
-		return seal.BarrierKeyStrategy{}, &InvalidStrategyError{Strategy: string(id), Available: available}
-	case err != nil:
-		return seal.BarrierKeyStrategy{}, &BarrierError{TenantID: tenantID, Op: "strategy", Err: err}
-	case resolved.Strategy == nil:
-		return seal.BarrierKeyStrategy{}, &BarrierError{TenantID: tenantID, Op: "strategy", Err: ErrNilBarrierStrategy}
 	}
-	return resolved, nil
+	// A key-reference marker that names other terms, or cannot be read,
+	// refuses the request before any provider is asked.
+	if err := s.matchKeyRefMarker(ctx, tenantID, id, keyRef); err != nil {
+		return seal.BarrierKeyStrategy{}, nil, err
+	}
+	// A built-in strategy is bound to no key reference: one named with a
+	// reference is refused before any provider is asked.
+	if err := seal.CheckKeyRef(req.Barrier, id, keyRef); err != nil {
+		return seal.BarrierKeyStrategy{}, nil, &BarrierError{TenantID: tenantID, Op: "strategy", Err: err}
+	}
+	// The attempt's order and time are taken before the provider is asked, so
+	// an answer that arrives late cannot pass for one asked after it.
+	var attempt *keyAttempt
+	if keyRef != "" {
+		attempt = s.keyAttempts.begin(tenantID, barrierKeyConfig{strategy: id, keyRef: keyRef, epoch: epoch})
+	}
+	resolved, err := s.keyProvider.BarrierStrategy(ctx, req)
+	// A provider outcome is read before any cause it wraps: an outage whose
+	// cause names the provider's strategies is an outage, recorded as one,
+	// and none of what it wraps reaches the caller.
+	if outcome, ok := seal.BarrierKeyOutcomeOf(err); err != nil && ok {
+		return seal.BarrierKeyStrategy{}, attempt.answer(outcome, seal.CustodyNone),
+			&BarrierError{TenantID: tenantID, Op: "strategy", Err: s.providerFailure(tenantID, req.Barrier, err)}
+	}
+	if err == nil && resolved.Strategy == nil {
+		err = ErrNilBarrierStrategy
+	}
+	if err == nil {
+		err = resolved.CheckProtected(req)
+	}
+	if err == nil && keyRef != "" {
+		err = checkResolvedStrategy(req.Barrier, id, resolved.Strategy.ID(), keyRef)
+	}
+	if err == nil && keyRef != "" && resolved.Credential != seal.CredentialNone {
+		// A referenced strategy takes no credential from a caller: one that
+		// asks for a passphrase or shares would seal under what the caller
+		// sends, not under the key the reference names (plan 2574 slice 1).
+		// Refused before anything is claimed or keyed. The barrier refuses
+		// to open under what the provider answered, so the attempt is
+		// recorded as a refusal: a re-resolution of a configuration that was
+		// released before shows the refusal and its time, not the earlier
+		// release (docs/SPEC.md, barrier-key-provider).
+		return seal.BarrierKeyStrategy{}, attempt.answer(seal.BarrierKeyRefused, seal.CustodyNone),
+			&BarrierError{TenantID: tenantID, Op: "strategy", Err: &seal.KeyRefNotHonoredError{Barrier: req.Barrier, Strategy: id}}
+	}
+	if err != nil {
+		// None of the outcomes: nothing is recorded for this attempt.
+		s.keyAttempts.abandon(attempt)
+		var notRegistered *seal.StrategyNotRegisteredError
+		if errors.As(err, &notRegistered) {
+			available := make([]string, len(notRegistered.Available))
+			for i, n := range notRegistered.Available {
+				available[i] = string(n)
+			}
+			return seal.BarrierKeyStrategy{}, nil, &InvalidStrategyError{Strategy: string(id), Available: available}
+		}
+		return seal.BarrierKeyStrategy{}, nil, &BarrierError{TenantID: tenantID, Op: "strategy", Err: err}
+	}
+	return resolved, attempt.answer(seal.BarrierKeyReleased, resolved.Custody), nil
+}
+
+// checkResolvedStrategy checks the strategy a provider returned for a
+// barrier with a key reference where it is selected, not only the one asked
+// for: a built-in strategy (none above all, which passes CheckProtected)
+// honors no reference, and any strategy but the signed one would wrap the
+// barrier's key under terms its owner never signed.
+func checkResolvedStrategy(barrier string, requested, resolved seal.StrategyID, keyRef string) error {
+	if err := seal.CheckKeyRef(barrier, resolved, keyRef); err != nil {
+		return err
+	}
+	if resolved != requested {
+		return &strategyMismatchError{barrier: barrier, requested: requested, resolved: resolved}
+	}
+	return nil
+}
+
+// strategyMismatchError reports a provider that answered a request for one
+// strategy with another.
+type strategyMismatchError struct {
+	barrier             string
+	requested, resolved seal.StrategyID
+}
+
+// Error returns a human-readable description.
+func (e *strategyMismatchError) Error() string {
+	return fmt.Sprintf("tenant: the key provider answered barrier %q's strategy %q with %q", e.barrier, e.requested, e.resolved)
+}
+
+// providerFailure logs what the key provider answered for tenantID's barrier
+// and returns what a caller may see. A refusal or an unavailable provider
+// becomes a fresh typed error naming only the outcome and the barrier: the
+// provider's reason and the failure behind an outage stay in this node's log,
+// out of every client answer and out of reach of errors.As (docs/SPEC.md,
+// barrier-key-provider). Any other failure is returned as it is.
+func (s *TenantService) providerFailure(tenantID, barrier string, err error) error {
+	outcome, ok := seal.BarrierKeyOutcomeOf(err)
+	if !ok {
+		return err
+	}
+	if outcome == seal.BarrierKeyRefused {
+		reason := ""
+		var refused *seal.BarrierKeyRefusedError
+		if errors.As(err, &refused) {
+			reason = refused.Reason
+		}
+		s.logger.Warn("tenant barrier key release refused",
+			slog.String("tenant_id", tenantID), slog.String("reason", reason), slog.Any("error", err))
+		return &seal.BarrierKeyRefusedError{Barrier: barrier}
+	}
+	// The outage's text names only its barrier, so its cause is logged
+	// on its own.
+	var cause error
+	var down *seal.BarrierKeyUnavailableError
+	if errors.As(err, &down) {
+		cause = down.Err
+	}
+	s.logger.Warn("tenant barrier key provider unavailable",
+		slog.String("tenant_id", tenantID), slog.Any("error", err), slog.Any("cause", cause))
+	return &seal.BarrierKeyUnavailableError{Barrier: barrier}
+}
+
+// supersededAnswer is what a request for tenantID's barrier answers once att,
+// its provider attempt, has been superseded -- by a newer attempt, a changed
+// statement or a clearing -- so the strategy it was answered with goes
+// unused (docs/plans/2697.md, R4, R6, R7). stated is the configuration the
+// barrier's verified statement names now (the owner's own configuration for
+// an owner init; nil when nothing is stated). The record answers only when
+// it supersedes att and was decided for stated: its refusal then; or, when
+// it is a release for att's own configuration, repeated, what the same call
+// repeated on a barrier that release opened or initialized answers, while
+// the barrier is still so. A refusal recorded before att, or for terms the
+// statement no longer names, decided nothing for the current statement:
+// the answer is then an unavailable provider, to be asked again. None names
+// more than the barrier. The init lock is held.
+func (s *TenantService) supersededAnswer(tenantID string, att *keyAttempt, stated *barrierKeyConfig, repeated error) error {
+	barrier := string(clusterseal.TenantBarrier(tenantID))
+	rec, ok := s.keyAttempts.record(tenantID)
+	decided := ok && att != nil && stated != nil && rec.config == *stated && s.keyAttempts.supersedes(rec, true, att)
+	switch {
+	case decided && rec.status.Outcome == string(seal.BarrierKeyRefused):
+		return &BarrierError{TenantID: tenantID, Op: "strategy", Err: &seal.BarrierKeyRefusedError{Barrier: barrier}}
+	case decided && rec.status.Outcome == string(seal.BarrierKeyReleased) && rec.config == att.config &&
+		s.repeatedHolds(tenantID, repeated):
+		return repeated
+	}
+	return &BarrierError{TenantID: tenantID, Op: "strategy", Err: &seal.BarrierKeyUnavailableError{Barrier: barrier}}
+}
+
+// keyProviderStatus is the key provider outcome tenantID's status reports:
+// the last one recorded, and only while the barrier's verified statement
+// names the strategy, key reference and epoch that outcome answered. A
+// statement that names no key reference, another one, or a later epoch not
+// yet asked about -- or no statement at all -- has no recorded outcome, so
+// none is reported (docs/SPEC.md, barrier-key-provider): a record kept from
+// an earlier configuration describes nothing the barrier runs. Nor is one
+// reported while the statement cannot be read or verified: a record is
+// reported only once its strategy, reference and epoch verify. A
+// composition with no init book leaves the record as it is.
+func (s *TenantService) keyProviderStatus(ctx context.Context, tenantID string) *BarrierKeyProviderStatus {
+	if marked, decided := s.keyRefMarkerStatus(ctx, tenantID); decided {
+		return marked
+	}
+	rec, ok := s.keyAttempts.record(tenantID)
+	if !ok {
+		return nil
+	}
+	if s.initBook != nil {
+		// A statement that cannot be read or verified confirms nothing: the
+		// record is not reported until its configuration verifies again.
+		terms, found, err := s.initBook.TenantInit(ctx, tenantID)
+		if err != nil || !found || rec.config != (barrierKeyConfig{strategy: terms.StrategyID, keyRef: terms.KeyRef, epoch: terms.Epoch}) {
+			return nil
+		}
+	}
+	st := rec.status
+	return &st
+}
+
+// repeatedHolds reports whether tenantID's barrier is in the state a
+// repeated request answering repeated finds: open for ErrAlreadyUnsealed,
+// initialized otherwise. A release is no proof the newer request finished:
+// it may have failed after it, or found the barrier initialized and left it
+// sealed, so the request whose work is still undone is asked again.
+func (s *TenantService) repeatedHolds(tenantID string, repeated error) bool {
+	st, err := s.registry.TenantStatus(tenantID)
+	if err != nil || st.InitializedAt.IsZero() {
+		return false
+	}
+	return !errors.Is(repeated, seal.ErrAlreadyUnsealed) || !st.Sealed
+}
+
+// keyUseFailure is what a request answers when the strategy its provider
+// released fails while it keys or opens tenantID's barrier (op). A typed
+// outcome (a refusal or an outage the strategy reports as it uses the key)
+// is the provider's answer as one from BarrierStrategy is: recorded for att
+// and returned through providerFailure, so neither the reason nor the cause
+// reaches a caller. Any other failure is wrapped as it is. The init lock is
+// held.
+func (s *TenantService) keyUseFailure(tenantID, op string, att *keyAttempt, err error) error {
+	outcome, ok := seal.BarrierKeyOutcomeOf(err)
+	if !ok {
+		return &BarrierError{TenantID: tenantID, Op: op, Err: err}
+	}
+	s.keyAttempts.fail(att, outcome)
+	return &BarrierError{TenantID: tenantID, Op: op,
+		Err: s.providerFailure(tenantID, string(clusterseal.TenantBarrier(tenantID)), err)}
+}
+
+// liveTenant reports, under tenantID's init lock, whether the tenant still
+// has a live record. Retirement takes the same lock to clear the provider
+// record, so a request that finds the tenant gone registers nothing, and one
+// that registered first is torn down by the retirement after it. A tenant
+// found gone is cleared again.
+func (s *TenantService) liveTenant(ctx context.Context, tenantID string) error {
+	if _, err := s.GetTenant(ctx, tenantID); err != nil {
+		if errors.Is(err, ErrTenantNotFound) {
+			s.keyAttempts.forget(tenantID)
+		}
+		return err
+	}
+	return nil
+}
+
+// failedOwnerAnswer is what an owner init answers when resolving its
+// strategy failed with err. A provider that was asked (att is its attempt)
+// may have answered after the tenant was retired: under the init lock, where
+// retirement clears the provider record, a tenant found gone answers as
+// retired whatever the provider said -- a refusal or an outage included
+// (docs/plans/2697.md, R8). Otherwise err is the answer.
+func (s *TenantService) failedOwnerAnswer(ctx context.Context, tenantID string, att *keyAttempt, err error) error {
+	if att == nil {
+		return err
+	}
+	defer s.lockInit(tenantID)()
+	if liveErr := s.liveTenant(ctx, tenantID); liveErr != nil {
+		return liveErr
+	}
+	return err
+}
+
+// requireUninitialized refuses an owner init of tenantID once this node's
+// registered barrier for it is initialized, with the
+// seal.ErrAlreadyInitialized the registry answers such an init. The
+// barrier's own root key record decides, not its initialization metadata: a
+// cold barrier whose metadata is missing or unreadable reports no
+// initialization time, but its root key still refuses the init, and this
+// check refuses it before a marker or a statement names the init's terms. A
+// failure to read the record refuses the init. A barrier not registered here
+// is not thereby unkeyed -- a restart, or a release, drops the registry
+// entry while the pooled store keeps the root key -- so it is registered
+// over its pooled store with strategy, as the init registers it, and its
+// record read the same way; probed reports that this check registered it,
+// and a refused barrier it registered is released again. The caller holds
+// tenantID's init lock.
+func (s *TenantService) requireUninitialized(ctx context.Context, tenantID string, strategy seal.SealingStrategy) (probed bool, err error) {
+	refused := &BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized}
+	if st, err := s.registry.TenantStatus(tenantID); err == nil && !st.InitializedAt.IsZero() {
+		return false, refused
+	}
+	tb, err := s.registry.GetTenant(tenantID)
+	switch {
+	case errors.Is(err, seal.ErrTenantNotFound):
+		if tb, err = s.registry.RegisterTenantPooledWithStrategy(ctx, tenantID, strategy); err != nil {
+			return false, &BarrierError{TenantID: tenantID, Op: "register", Err: err}
+		}
+		probed = true
+	case err != nil:
+		return false, &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
+	}
+	if err := requireNoRootKey(ctx, tenantID, tb); err != nil {
+		if probed {
+			s.releaseProbedBarrier(ctx, tenantID)
+		}
+		return false, err
+	}
+	return probed, nil
+}
+
+// requireNoRootKey refuses with seal.ErrAlreadyInitialized when tb's store
+// holds a root key record. ExportSealedBlob reads the record, sealed or not:
+// ErrNotInitialized is its absence, any other error a read failure that
+// refuses as well.
+func requireNoRootKey(ctx context.Context, tenantID string, tb *seal.TenantBarrier) error {
+	_, err := tb.Barrier().ExportSealedBlob(ctx)
+	switch {
+	case errors.Is(err, seal.ErrNotInitialized):
+		return nil
+	case err != nil:
+		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
+	default:
+		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized}
+	}
+}
+
+// releaseProbedBarrier releases tenantID's barrier, registered here only to
+// read its root key record, for an init that was then refused: a refused
+// init leaves no barrier registered. A release that fails is logged; the
+// barrier then stays registered, sealed and unkeyed by this init.
+func (s *TenantService) releaseProbedBarrier(ctx context.Context, tenantID string) {
+	if err := s.registry.ReleaseTenant(ctx, tenantID); err != nil {
+		s.logger.Warn("tenant barrier registered for a refused init not released",
+			slog.String("tenant_id", tenantID), slog.Any("error", err))
+	}
+}
+
+// keyAttemptOrder is when a provider was asked: its place among every
+// attempt on this node and the time, in UTC to the second, it began.
+type keyAttemptOrder struct {
+	seq uint64
+	at  time.Time
+}
+
+// barrierKeyConfig is the barrier configuration a provider was asked about.
+type barrierKeyConfig struct {
+	strategy seal.StrategyID
+	keyRef   string
+	epoch    uint64
+}
+
+// keyAttempt is one provider request for a tenant barrier's configuration
+// and, once answered, its outcome: a release (with the custody it declared),
+// a refusal or an unavailable provider. A refusal's reason is logged, never
+// recorded. An attempt with no outcome records nothing.
+type keyAttempt struct {
+	tenantID string
+	config   barrierKeyConfig
+	order    keyAttemptOrder
+	outcome  seal.BarrierKeyOutcome
+	custody  seal.Custody
+	// settled is set, under barrierKeyAttempts.mu, by the commit or abandon
+	// that settles the attempt.
+	settled bool
+}
+
+// answer records what the provider answered att and returns att; a nil att
+// stays nil.
+func (att *keyAttempt) answer(outcome seal.BarrierKeyOutcome, custody seal.Custody) *keyAttempt {
+	if att == nil {
+		return nil
+	}
+	att.outcome, att.custody = outcome, custody
+	return att
+}
+
+// keyAttemptRecord is the last committed answer for a tenant barrier and
+// the configuration it answered, or (cleared) the point after which only a
+// newer attempt may be recorded. seq is the order of whichever was last.
+type keyAttemptRecord struct {
+	config  barrierKeyConfig
+	status  BarrierKeyProviderStatus
+	seq     uint64
+	cleared bool
+}
+
+// barrierKeyAttempts is the last provider outcome per tenant barrier with a
+// key reference, for the configuration that barrier runs. Every attempt and
+// every clearing takes the next seq, so an answer that completes after a
+// newer one, or after the record was cleared, is not recorded. A clearing is
+// kept only while an attempt begun before it is unsettled: a tenant with no
+// attempt in flight and nothing recorded has no entry. Safe for concurrent
+// use; the zero value is ready.
+type barrierKeyAttempts struct {
+	mu      sync.Mutex
+	seq     uint64
+	last    map[string]keyAttemptRecord
+	pending map[string]int
+}
+
+// begin orders an attempt about to ask the provider about config for
+// tenantID's barrier. The caller settles it exactly once, by commit or
+// abandon.
+func (a *barrierKeyAttempts) begin(tenantID string, config barrierKeyConfig) *keyAttempt {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.seq++
+	if a.pending == nil {
+		a.pending = make(map[string]int)
+	}
+	a.pending[tenantID]++
+	return &keyAttempt{
+		tenantID: tenantID,
+		config:   config,
+		order:    keyAttemptOrder{seq: a.seq, at: time.Now().UTC().Truncate(time.Second)},
+	}
+}
+
+// commit settles att, records its outcome as its barrier's last, and
+// reports whether att is still the newest attempt for its barrier: no newer
+// attempt has been recorded, and the record has not been cleared, since att
+// began, and no answer for a later epoch has been recorded at all. A superseded attempt records nothing, and the strategy it was
+// answered with must not be used. A nil att is current; one with no outcome
+// is settled and records nothing. An answer for the configuration already
+// recorded keeps the custody of its last release when it is a failure; an
+// answer for another configuration replaces the record outright. Committing
+// a settled attempt records nothing and reports it superseded.
+func (a *barrierKeyAttempts) commit(att *keyAttempt) bool {
+	if att == nil {
+		return true
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if att.settled {
+		return false
+	}
+	defer a.settle(att)
+	rec, ok := a.last[att.tenantID]
+	if a.supersedes(rec, ok, att) {
+		return false
+	}
+	if att.outcome == "" {
+		return true
+	}
+	if a.last == nil {
+		a.last = make(map[string]keyAttemptRecord)
+	}
+	if !ok || rec.cleared || rec.config != att.config {
+		rec = keyAttemptRecord{config: att.config}
+	}
+	rec.seq = att.order.seq
+	rec.status.Outcome = string(att.outcome)
+	rec.status.AttemptedAt = att.order.at
+	if att.outcome == seal.BarrierKeyReleased {
+		rec.status.Custody = att.custody.String()
+	}
+	a.last[att.tenantID] = rec
+	return true
+}
+
+// current reports, without settling att, whether att is still the newest
+// attempt for its barrier: what commit would report now. A nil att is
+// current; a settled one is not.
+func (a *barrierKeyAttempts) current(att *keyAttempt) bool {
+	if att == nil {
+		return true
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if att.settled {
+		return false
+	}
+	rec, ok := a.last[att.tenantID]
+	return !a.supersedes(rec, ok, att)
+}
+
+// supersedes reports whether rec, att's barrier's record (ok when present),
+// supersedes att: it was recorded or cleared after att began, or it answers
+// a later epoch of the barrier's signed configuration than att asked about,
+// however late that attempt was ordered. It reads rec and att alone, so
+// a.mu need not be held.
+func (a *barrierKeyAttempts) supersedes(rec keyAttemptRecord, ok bool, att *keyAttempt) bool {
+	if !ok {
+		return false
+	}
+	return rec.seq > att.order.seq || (!rec.cleared && rec.config.epoch > att.config.epoch)
+}
+
+// record returns the last committed answer for tenantID's barrier and the
+// configuration it answered; ok is false when nothing is recorded or the
+// record was cleared.
+func (a *barrierKeyAttempts) record(tenantID string) (keyAttemptRecord, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rec, ok := a.last[tenantID]
+	if !ok || rec.cleared {
+		return keyAttemptRecord{}, false
+	}
+	return rec, true
+}
+
+// fail records outcome, a refusal or an outage the strategy att released
+// answered as it was used, as att's final outcome. An unsettled att is
+// committed with it; a committed one replaces its own release only while
+// that release is still the record (no newer attempt or clearing since).
+// A nil att records nothing.
+func (a *barrierKeyAttempts) fail(att *keyAttempt, outcome seal.BarrierKeyOutcome) {
+	if att == nil {
+		return
+	}
+	a.mu.Lock()
+	settled := att.settled
+	a.mu.Unlock()
+	if !settled {
+		att.outcome, att.custody = outcome, seal.CustodyNone
+		a.commit(att)
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rec, ok := a.last[att.tenantID]
+	if !ok || rec.cleared || rec.seq != att.order.seq {
+		return
+	}
+	rec.status.Outcome = string(outcome)
+	a.last[att.tenantID] = rec
+}
+
+// abandon settles att without recording it. A nil or settled att is left
+// alone.
+func (a *barrierKeyAttempts) abandon(att *keyAttempt) {
+	if att == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !att.settled {
+		a.settle(att)
+	}
+}
+
+// settle marks att settled and, once its barrier has no attempt in flight,
+// drops a clearing that no longer has an attempt to hold back. a.mu is held.
+func (a *barrierKeyAttempts) settle(att *keyAttempt) {
+	att.settled = true
+	if a.pending[att.tenantID]--; a.pending[att.tenantID] > 0 {
+		return
+	}
+	delete(a.pending, att.tenantID)
+	if rec, ok := a.last[att.tenantID]; ok && rec.cleared {
+		delete(a.last, att.tenantID)
+	}
+}
+
+// forget clears what is recorded for tenantID, and any attempt begun before
+// now: its barrier now runs a configuration without a key reference, or is
+// gone. Only while such an attempt is in flight is the clearing kept.
+func (a *barrierKeyAttempts) forget(tenantID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.seq++
+	if a.pending[tenantID] == 0 {
+		delete(a.last, tenantID)
+		return
+	}
+	if a.last == nil {
+		a.last = make(map[string]keyAttemptRecord)
+	}
+	a.last[tenantID] = keyAttemptRecord{seq: a.seq, cleared: true}
+}
+
+// status returns a copy of tenantID's last outcome, or nil when none.
+func (a *barrierKeyAttempts) status(tenantID string) *BarrierKeyProviderStatus {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rec, ok := a.last[tenantID]
+	if !ok || rec.cleared {
+		return nil
+	}
+	st := rec.status
+	return &st
 }
 
 // TenantBarrierUnseal unseals the per-tenant barrier using the
@@ -2763,6 +3575,7 @@ func (s *TenantService) TenantBarrierStatus(ctx context.Context, tenantID string
 			Sealed:      true,
 			Initialized: false,
 			ClusterSeal: clusterseal.ReportOf(s.sealer, clusterseal.TenantBarrier(tenantID)),
+			KeyProvider: s.keyProviderStatus(ctx, tenantID),
 		}
 		s.reportServingNodes(ctx, status)
 		return status, nil
@@ -2782,6 +3595,7 @@ func (s *TenantService) TenantBarrierStatus(ctx context.Context, tenantID string
 		ShamirThreshold: st.ShamirThreshold,
 		ShamirTotal:     st.ShamirTotal,
 		ClusterSeal:     clusterseal.ReportOf(s.sealer, clusterseal.TenantBarrier(tenantID)),
+		KeyProvider:     s.keyProviderStatus(ctx, tenantID),
 	}
 	if status.Initialized && !status.Sealed {
 		s.notifyBarrierReady(ctx, tenantID)

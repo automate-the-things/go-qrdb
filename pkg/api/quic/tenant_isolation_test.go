@@ -163,6 +163,47 @@ func TestTenantIsolation_TenantAdminServedOnItsOwnTenant(t *testing.T) {
 	wantStatus(t, "acme admin renaming acme", status, wire.StatusOK)
 }
 
+// TestTenantRegistration_SetThenGet drives tenant.SetRegistration and
+// tenant.GetRegistration through the authorizing server: acme's admin opens
+// acme's registration and reads it back; a server built without the
+// registration service resolves "inherit" to invite_only.
+func TestTenantRegistration_SetThenGet(t *testing.T) {
+	f := newIsolationFixture(t)
+	status, body := f.call(t, "tenant.GetRegistration", &pb.TenantGetRegistrationRequest{Id: "acme"})
+	wantStatus(t, "acme admin reads acme's registration", status, wire.StatusOK)
+	var got pb.TenantRegistrationResponse
+	if err := proto.Unmarshal(body, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got.GetMode() != string(tenant.RegistrationModeInherit) || got.GetEffective() != string(tenant.RegistrationModeInviteOnly) {
+		t.Fatalf("initial registration = %v, want inherit/invite_only", &got)
+	}
+
+	status, body = f.call(t, "tenant.SetRegistration", &pb.TenantSetRegistrationRequest{Id: "acme", Mode: string(tenant.RegistrationModeOpen)})
+	wantStatus(t, "acme admin opens acme's registration", status, wire.StatusOK)
+	if err := proto.Unmarshal(body, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got.GetTenantId() != "acme" || got.GetMode() != string(tenant.RegistrationModeOpen) || got.GetEffective() != string(tenant.RegistrationModeOpen) {
+		t.Fatalf("after set = %v, want acme open/open", &got)
+	}
+
+	status, _ = f.call(t, "tenant.SetRegistration", &pb.TenantSetRegistrationRequest{Id: "acme"})
+	wantStatus(t, "set with no mode", status, wire.StatusInvalidArgument)
+}
+
+// TestTenantRegistration_TenantAdminCannotSetAnotherTenants proves the
+// self-scoped tenants:set_registration does not reach globex.
+func TestTenantRegistration_TenantAdminCannotSetAnotherTenants(t *testing.T) {
+	f := newIsolationFixture(t)
+	status, _ := f.call(t, "tenant.SetRegistration", &pb.TenantSetRegistrationRequest{Id: "globex", Mode: string(tenant.RegistrationModeOpen)})
+	wantStatus(t, "acme admin opening globex", status, wire.StatusPermissionDenied)
+	f.unchanged(t, "globex")
+	if got, err := f.tenants.GetTenant(t.Context(), "globex"); err != nil || got.RegistrationMode != "" {
+		t.Fatalf("globex after a refused frame: mode %q, err %v", got.RegistrationMode, err)
+	}
+}
+
 func TestTenantIsolation_PlatformOperatorSetsAPlanAndCreates(t *testing.T) {
 	f := newIsolationFixture(t)
 	f.operator()

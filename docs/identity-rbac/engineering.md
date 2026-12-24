@@ -1158,6 +1158,18 @@ and before the role service. It returns nil outside strict separation, where
 `AuthFailureUnauthorized` (403 / `PermissionDenied`); a role store that cannot
 answer `holdsAdmin` is `SORoleUnresolvedError` (503), never an admission.
 
+**First boot order.** First boot runs only after the cluster isolation floor
+is settled:
+
+| Entry | Order | Floor wanted | Refusal |
+|---|---|---|---|
+| `qrdbd start` | feature gate (`startFeatureGate`), `preBootOrder.run` (wait for `lifecycle.IsolationFloorFeatures()` with `Gate.WaitActivated`, then `lifecycle.EnsureIsolationFloor`), first boot, serve | `tenant.isolation_policy`; `strict` in FIPS mode (`lifecycle.ResolveIsolationFloor`) | FIPS: exits non-zero with `*lifecycle.IsolationFloorUnconfirmedError` past `lifecycle.IsolationFloorWait`, before it serves; otherwise the write goes on in the background |
+| `Node.FirstBoot`, `Node.FirstBootWithCeremony` (`sdk/go/node`) | `Node.ensureIsolationFloor` (the same wait and write, under the same bound), then first boot | `strict` in FIPS mode, none otherwise | returns `*lifecycle.IsolationFloorUnconfirmedError`; first boot does not run |
+
+An embedder calling neither FirstBoot entry runs no floor step. Joiners and
+restarts read the stored floor: a floor already at the wanted value ends the
+step at once, with no wait on the gate.
+
 The resolved posture is recorded and its changes are audited.
 `wiring.RecordSeparationPosture` compares the posture
 `ResolveStrictSeparation` gives with the replicated system record
@@ -1195,7 +1207,9 @@ The gate's refusals are typed, and every transport renders them through the
 one classification table (`pkg/api/errclass`), not a mapper of its own. A role
 that does not exist is `*role.ReferenceError` (it wraps the lookup's
 `*role.RoleNotFoundError`) and a role that may not be granted where it is
-being granted is `*role.NotAssignableError`; both are `InvalidArgument` (400),
+being granted is `*role.NotAssignableError`; the `system` tenant's
+`tenant-agent` id, which names no role, is refused before it is resolved with
+`*role.TenantAgentScopeError` (row #1877). All three are `InvalidArgument` (400),
 DELIBERATELY not the `NotFound` a missing user gets: `UpdateUser` is a
 single-subject method whose id names the USER, and the SDK's not-found
 reconstruction rebuilds `transport.UserNotFoundError` from that id whenever
@@ -1203,7 +1217,40 @@ the status means "not found", so a bad ROLE reference reported that way would
 name the wrong subject as missing. The `ReferenceError` row sits above the
 `RoleNotFoundError` row for exactly that reason. `*role.ServiceRequiredError`
 is `Unimplemented` (501): a composition fault, not a caller error. A target
-user the gate cannot find is the ordinary `*user.UserNotFoundError`.
+user the gate cannot find is the ordinary `*user.UserNotFoundError`. A
+built-in role assigned or unassigned by a caller holding `tenant-agent` and
+not `admin` (row #1877 slice 3, ruling 1876, item 436 (c)) is
+`*role.TenantAgentBuiltInRoleError`, `PermissionDenied` (403) unlike the
+`InvalidArgument` trio above: the role exists and is assignable, the caller
+lacks the authority. `validateAssignable` raises it on assignment and
+`AuthMiddleware.AuthorizeRoleUnassignment` on removal.
+
+The `tenant-agent` grant set lives in one place,
+`permission.registerTenantAgentGrants`, and three tests pin it: the golden
+sets in `pkg/permission/role_grant_test.go` and
+`pkg/role/builtin_grants_equivalence_test.go`, and
+`TestTenantAgentGrants_SubsetOfAdminOperatorOrAuditor`, which keeps every
+grant one the tenant's Admin, Operator or Auditor holds (owner ruling 1888,
+QR-10b). It holds the users, roles, permissions
+and groups reads (`users:read`, `users:list`, `roles:read`, `roles:list`,
+`permissions:list`, `groups:read`, `groups:list`), `roles:assign` and
+`roles:unassign`, `audit:read`, `audit:query` and `audit:stream`, and the data families: KV
+and the MVCC reads, `transaction:execute`, `batch:execute`,
+`databases:read` and `databases:list`, watch, leases with
+`mvcc:put_with_lease`, `index:query` and `index:scan`, time series
+`write`, `write_batch`, `query`, `aggregate`, `write_point`, `rich_query`,
+`get_retention` and `list_metrics` (the last four ruling 1888, which also
+grants them to the built-in Operator in `registerOperatorGrants`), the vector data
+permissions and the vector namespace list and info, index stats and
+progress reads (row #1877 slice 4, ruling 1873, item 464). SQL data statements
+are authorized as `kv:range`, so they need no grant of their own.
+`TestTenantAgentGrants_HoldNoneOfTheRefusedPermissions` pins what it never
+holds: schema (index, vector namespace and database create, update, drop),
+compaction, rebuild and `mvcc:restore`, `timeseries:set_retention` and
+`timeseries:delete_series`, `secrets:*`, `credentials:*`, `audit:delete`,
+`audit:verify_replicated` and the broker data-plane families. A stored
+record from an older build gains the slice 4 set on reconcile
+(`TestReconcileBuiltInRoles_TenantAgentGainsSlice4DataGrants`).
 
 `pkg/auth/rbac.RBACAuthorizer.Authorize` consumes `RoleBindings` on the READ
 side. `finalizeIdentity` clears `auth.Identity.RoleBindings` and

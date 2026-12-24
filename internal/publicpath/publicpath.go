@@ -19,6 +19,8 @@
 // refuse it.
 package publicpath
 
+import "sort"
+
 // paths is the built-in pre-authentication allowlist. See the comment at its
 // use in the REST authentication middleware for why each path is public.
 var paths = map[string]struct{}{
@@ -33,4 +35,15 @@ var paths = map[string]struct{}{
 func Is(path string) bool {
 	_, ok := paths[path]
 	return ok
+}
+
+// Paths returns the built-in pre-authentication allowlist, sorted. It exists
+// so a registration can refuse a route that could match one of them.
+func Paths() []string {
+	out := make([]string, 0, len(paths))
+	for p := range paths {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
 }
