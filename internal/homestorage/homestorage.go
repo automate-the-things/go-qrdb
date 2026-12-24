@@ -17,7 +17,8 @@
 // homes lifecycle.AttachLocalTenantHomes opens, inside the module only: the
 // daemon and the embedded node record it on their lifecycle node before
 // they attach the homes, and neither lifecycle.Infra nor the attachment's
-// exported signature names it.
+// exported signature names it. It also names the engines of an open home
+// that the lifecycle package lends to the service registry (Opener).
 package homestorage
 
 import (

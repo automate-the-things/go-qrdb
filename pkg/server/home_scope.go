@@ -20,7 +20,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/internal/homeservices"
+	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -41,13 +41,13 @@ const localLockWait = time.Second
 
 // localHomeOpener returns the opener of the node's standalone homes, or nil
 // when the node has none.
-func (r *TenantHostRegistry) localHomeOpener() homeservices.Opener {
+func (r *TenantHostRegistry) localHomeOpener() homestorage.Opener {
 	if r == nil {
 		return nil
 	}
 	r.localHomesMu.Lock()
 	defer r.localHomesMu.Unlock()
-	opener, ok := r.localHomes.(homeservices.Opener)
+	opener, ok := r.localHomes.(homestorage.Opener)
 	if !ok {
 		return nil
 	}
@@ -56,7 +56,7 @@ func (r *TenantHostRegistry) localHomeOpener() homeservices.Opener {
 
 // openLocalHome opens tenantID's standalone home for one operation, admitted
 // against the tenant's encryption migration, until release runs.
-func (r *TenantHostRegistry) openLocalHome(ctx context.Context, opener homeservices.Opener, tenantID string) (*homeservices.Services, func(), error) {
+func (r *TenantHostRegistry) openLocalHome(ctx context.Context, opener homestorage.Opener, tenantID string) (*homestorage.Services, func(), error) {
 	done, err := r.AdmitHome(tenantID)
 	if err != nil {
 		return nil, nil, err
@@ -353,7 +353,7 @@ func (s *DatabaseServices) sequences() service.SequenceServicer {
 // reclaims it: each call opens the home for that call alone.
 type localHomeKV struct {
 	hosts    *TenantHostRegistry
-	opener   homeservices.Opener
+	opener   homestorage.Opener
 	tenantID string
 }
 
