@@ -59,10 +59,11 @@ var webOnlySkipJobs = []string{
 }
 
 // webOnlyRunJobs are the jobs whose `if:` must never read web_only: a
-// web-only pull request runs them as any other does (soak and
-// clusterproof-soak have their own selection).
+// web-only pull request runs them as any other does (soak,
+// clusterproof-soak and the etcd conformance jobs have their own selection).
 var webOnlyRunJobs = []string{
 	"preflight", "row", "toolchain", "publish", "lint", "lint-gates", "test-typescript", "signatures", "soak", "clusterproof-soak",
+	"etcd-conformance", "etcd-conformance-result",
 	"template-harness", "code-review-tests",
 }
 
