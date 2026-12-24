@@ -24,6 +24,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -135,5 +136,76 @@ func TestReplicaForwardMCP_NotLeaderNamingAnUnknownLeaderIsTheAnswer(t *testing.
 	}
 	if n := leader.calls.Load(); n != 0 {
 		t.Fatalf("an unresolvable leader was forwarded to (%d leader calls)", n)
+	}
+}
+
+// newMCPFollowerOf starts a follower whose KV refuses every write naming
+// leader, the one member it can resolve.
+func newMCPFollowerOf(t *testing.T, ca *replicaforwardtest.CA, timeout time.Duration, leader *mcpTarget) *mcpFwdCluster {
+	t.Helper()
+	members := replicaforwardtest.Members{{NodeID: 3, Address: "raft-leader", APIEndpoints: map[cluster.APIProtocol]string{cluster.APIProtocolMCP: leader.endpoint()}}}
+	return newMCPIngress(t, ca, timeout, members, &service.NotLeaderError{ShardID: 1, LeaderID: 3, LeaderAddress: "raft-leader"})
+}
+
+// TestReplicaForwardMCP_ALostLeaderAnswerIsNotTheRefusal: the leader took the
+// call and its answer never came. The write may have been applied, so the
+// follower answers the failure, once, with no NOT_LEADER reason and no leader
+// hint, which would tell the caller to make the call again.
+func TestReplicaForwardMCP_ALostLeaderAnswerIsNotTheRefusal(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lose    func(t *testing.T, leader *mcpTarget)
+		timeout time.Duration
+		want    wire.Code
+	}{
+		"connection dropped": {
+			lose: func(_ *testing.T, leader *mcpTarget) {
+				drop := leader.srv.httpSrv.Close
+				leader.setAnswer(func(context.Context) error { return drop() })
+			},
+			timeout: 20 * time.Second,
+			want:    wire.CodeUnavailable,
+		},
+		"deadline passed": {
+			lose: func(t *testing.T, leader *mcpTarget) {
+				hold := make(chan struct{})
+				t.Cleanup(func() { close(hold) })
+				leader.setAnswer(func(context.Context) error { <-hold; return nil })
+			},
+			timeout: time.Second,
+			want:    wire.CodeDeadlineExceeded,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ca := replicaforwardtest.NewCA(t)
+			leader := startMCPTarget(t, ca, "node-3", "raft-leader")
+			tc.lose(t, leader)
+			c := newMCPFollowerOf(t, ca, tc.timeout, leader)
+			c.awaitConnected(t, leader)
+
+			res := putCall(t, c.client)
+			p, ok := wire.DecodeErrorPayload(res.StructuredContent)
+			if !res.IsError || !ok || p.Code != tc.want {
+				t.Fatalf("result %+v (%+v); want code %d", res, p, tc.want)
+			}
+			if p.Reason != "" || replicaforward.LeaderRaftAddr(p.Metadata) != "" {
+				t.Fatalf("result %+v; want no refusal reason and no leader hint", p)
+			}
+			if n := leader.calls.Load(); n != 1 {
+				t.Fatalf("the leader was sent the call %d times; want once", n)
+			}
+		})
+	}
+}
+
+// TestReplicaForwardMCP_AnUnreachableLeaderIsTheRefusal: nothing was sent, so
+// the follower's own refusal, naming the leader, is the answer.
+func TestReplicaForwardMCP_AnUnreachableLeaderIsTheRefusal(t *testing.T) {
+	ca := replicaforwardtest.NewCA(t)
+	c := newMCPFollowerOf(t, ca, 200*time.Millisecond, &mcpTarget{raftAddr: replicaforwardtest.ClosedAddr(t)})
+
+	res := putCall(t, c.client)
+	p, ok := wire.DecodeErrorPayload(res.StructuredContent)
+	if !res.IsError || !ok || p.Reason != replicaforward.ReasonNotLeader || replicaforward.LeaderRaftAddr(p.Metadata) != "raft-leader" {
+		t.Fatalf("result %+v (%+v); want the NOT_LEADER refusal naming the leader", res, p)
 	}
 }

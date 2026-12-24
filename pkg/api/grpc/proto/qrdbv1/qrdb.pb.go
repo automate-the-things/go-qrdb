@@ -31591,8 +31591,8 @@ type RebalanceMoveFailure struct {
 	ShardId  uint64                 `protobuf:"varint,1,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
 	FromNode string                 `protobuf:"bytes,2,opt,name=from_node,json=fromNode,proto3" json:"from_node,omitempty"`
 	ToNode   string                 `protobuf:"bytes,3,opt,name=to_node,json=toNode,proto3" json:"to_node,omitempty"`
-	// step is the dedicated-group move phase that failed; empty for a
-	// generic shard move.
+	// step is the move phase that failed; empty for a move refused before
+	// it started.
 	Step          string `protobuf:"bytes,4,opt,name=step,proto3" json:"step,omitempty"`
 	Error         string `protobuf:"bytes,5,opt,name=error,proto3" json:"error,omitempty"`
 	unknownFields protoimpl.UnknownFields
