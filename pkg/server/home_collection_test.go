@@ -300,12 +300,14 @@ func (n *homeNode) homeKeys(t *testing.T, part string) []string {
 	for key := range work {
 		keys = append(keys, key)
 	}
-	metrics, err := n.home.TimeSeries.ListMetricsWithConsistency(context.Background(), "", 0,
-		consistency.ReadOptions{Consistency: consistency.Strong})
-	if err != nil {
-		t.Fatalf("home ListMetrics: %v", err)
+	if timeSeriesCompiled {
+		metrics, err := n.home.TimeSeries.ListMetricsWithConsistency(context.Background(), "", 0,
+			consistency.ReadOptions{Consistency: consistency.Strong})
+		if err != nil {
+			t.Fatalf("home ListMetrics: %v", err)
+		}
+		keys = append(keys, metrics...)
 	}
-	keys = append(keys, metrics...)
 	var out []string
 	for _, key := range keys {
 		if strings.Contains(key, part) {
