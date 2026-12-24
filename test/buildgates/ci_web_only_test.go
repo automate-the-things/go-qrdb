@@ -51,7 +51,7 @@ const webOnlyRead = "needs.preflight.outputs.web_only != 'true'"
 // webOnlySkipJobs are the jobs in ci-gate's needs a web-only pull request
 // skips: every Go, integration, coverage and fips job.
 var webOnlySkipJobs = []string{
-	"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags",
+	"image", "coverage", "coverage-merge", "test-clusterproof", "test-etcdconformance", "coverage-fts", "test-tags",
 	"integration-cluster", "integration-standalone", "integration-features", "fips",
 	"integration-image",
 	// #2694: the whole-tree vet and secure-analyzer sweeps.
