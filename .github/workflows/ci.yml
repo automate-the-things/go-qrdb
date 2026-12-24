@@ -4678,7 +4678,7 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && !github.event.pull_request.draft }}   # the legs'
     needs: [preflight, toolchain, reproducible-a, reproducible-b]
-    timeout-minutes: 15
+    timeout-minutes: 30   # the comparison, then a cold build of qrdbd and three more links
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -4712,6 +4712,17 @@ jobs:
       # none holding its builder's checkout, home, user or host.
       - name: Compare the two builds
         run: make repro-compare REPRO_A=repro/a/dist REPRO_B=repro/b/dist
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          cache: false
+          go-version: ${{ env.GO_VERSION }}
+
+      # The comparison catches what the row removed: qrdbd built twice with
+      # BUILD_DATE from the clock must fail it, and with the commit's time
+      # pass it. No Go toolchain fails the step.
+      - name: Put the clock stamp back and see the comparison fail
+        run: make test-repro-put-back
 
   # CUSTOMIZE (go-qrdb, ruling 211, DS-7377): `make coverage` is ONE
   # repo-wide gate, measured in legs. Each leg is
