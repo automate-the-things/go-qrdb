@@ -792,6 +792,26 @@ test-clusterproof:
 test-etcdconformance:
 	cd test/etcdconformance && $(GOTEST) -tags "$(MIN_TAGS),etcdconformance" ./...
 
+# The conformance harness command, run in its module; arguments are paths from there.
+ETCD_CONFORMANCE_RUN = cd test/etcdconformance && $(GO) run -tags "$(MIN_TAGS),etcdconformance" ./cmd/etcdconformance
+
+# Fail unless versions.json pins the newest stable Kubernetes minors and tags the module proxy serves (network).
+.PHONY: etcd-conformance-versions-check
+etcd-conformance-versions-check:
+	$(ETCD_CONFORMANCE_RUN) versions-check
+
+# Assemble the legs' reports in ETCD_CONFORMANCE_LEGS into result.json and print the summary; fail unless every leg passed.
+# ETCD_CONFORMANCE_DIGEST is the image under test, empty for a run of the versions suite alone.
+ETCD_CONFORMANCE_LEGS ?= build/etcd-conformance/legs
+ETCD_CONFORMANCE_OUT ?= build/etcd-conformance/result.json
+ETCD_CONFORMANCE_SUITES ?= versions
+ETCD_CONFORMANCE_COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null)
+ETCD_CONFORMANCE_DIGEST ?=
+.PHONY: etcd-conformance-result
+etcd-conformance-result:
+	@$(ETCD_CONFORMANCE_RUN) result -suites "$(ETCD_CONFORMANCE_SUITES)" -legs "$(abspath $(ETCD_CONFORMANCE_LEGS))" \
+		-commit "$(ETCD_CONFORMANCE_COMMIT)" -image-digest "$(ETCD_CONFORMANCE_DIGEST)" -out "$(abspath $(ETCD_CONFORMANCE_OUT))"
+
 # Unit tests of the synthetic N+1 release behind the test-only qrdb_upgrade_probe tag (docs/rolling-upgrades/engineering.md).
 UPGRADE_PROBE_PKGS := ./pkg/service ./pkg/store ./pkg/cluster/featuregate ./pkg/api/quic/wire
 # With GO_TEST_PKGS set, the probe runs only the probe packages it names, and nothing when it names none.

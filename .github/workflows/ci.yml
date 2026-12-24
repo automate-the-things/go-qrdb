@@ -737,6 +737,11 @@ env:
   WEB_GO_PATTERN: '^(sdk/typescript/src/(wails|rest)\.ts$|sdk/typescript/test/fixtures/)'
   # #1619: a PR changing any file that matches this runs clusterproof-soak.
   CLUSTERPROOF_PATTERN: '^(scripts/cluster-proof-ci\.sh|test/clusterproof/)'
+  # #2209: a PR changing any file that matches this runs etcd-conformance.
+  CONFORMANCE_PATTERN: '^(scripts/etcd-conformance\.sh|test/etcdconformance/|test/clusterproof/)'
+  # #2209: the suites etcd-conformance runs for each pinned Kubernetes minor,
+  # comma-separated; etcd-conformance-result expects a report of each.
+  CONFORMANCE_SUITES: versions
   # v1.84.0 (Tenant Agent order, ruling 1894): under the merge queue
   # (CI_MERGE_QUEUE `true`) a pull request runs the `code` jobs only when a
   # changed file matches this extended regex; the merge_group run, a push to
@@ -927,6 +932,10 @@ jobs:
       gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum
       web_only: ${{ steps.diff.outputs.web_only }}
       clusterproof: ${{ steps.diff.outputs.clusterproof }}
+      # #2209: etcd-conformance's path selection on a PR, and its matrix.
+      conformance: ${{ steps.diff.outputs.conformance }}
+      conformance_minors: ${{ steps.conformance.outputs.minors }}
+      conformance_suites: ${{ steps.conformance.outputs.suites }}
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
       code_paths: ${{ steps.diff.outputs.code_paths }}   # v1.84.0: false only on a PR under the merge queue that changes no CODE_PATTERN file
       components: ${{ steps.diff.outputs.components }}   # v1.86.0: ",all," or the CI_COMPONENTS the PR touches (",go," for the root module)
@@ -2558,6 +2567,32 @@ jobs:
           fi
           echo "clusterproof: $clusterproof"
           echo "clusterproof=$clusterproof" >> "$GITHUB_OUTPUT"
+          # #2209: likewise for the etcd conformance run.
+          conformance=false
+          if [ "$EVENT" = pull_request ]; then
+            if cf_files=$(git diff --name-only --no-renames "$BASE...$HEAD"); then
+              if printf '%s\n' "$cf_files" | grep -qE "$CONFORMANCE_PATTERN"; then
+                conformance=true
+              fi
+            else
+              echo "::warning::git diff --name-only --no-renames $BASE...$HEAD failed; etcd-conformance runs (fail closed)"
+              conformance=true
+            fi
+          fi
+          echo "conformance: $conformance"
+          echo "conformance=$conformance" >> "$GITHUB_OUTPUT"
+
+      # #2209: etcd-conformance's matrix, read from the pinned minors, so a
+      # change to versions.json is the only edit a new minor needs.
+      - name: Read the etcd conformance matrix
+        id: conformance
+        if: ${{ steps.guard.outputs.verdict != 'held' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.diff.outputs.conformance == 'true') }}
+        run: |
+          minors=$(jq -ce '[.minors[].minor] | select(length > 0)' test/etcdconformance/versions.json)
+          suites=$(jq -cne --arg list "$CONFORMANCE_SUITES" '$list | split(",") | select(length > 0)')
+          echo "etcd conformance: minors $minors, suites $suites"
+          echo "minors=$minors" >> "$GITHUB_OUTPUT"
+          echo "suites=$suites" >> "$GITHUB_OUTPUT"
 
       - name: No direct go-objstore import outside the storage seam
         if: ${{ steps.guard.outputs.verdict != 'held' && steps.diff.outputs.docs_only != 'true' }}   # v1.67
@@ -6466,6 +6501,130 @@ jobs:
           scripts/cluster-proof-ci.sh down "$CLUSTERPROOF_CI_DIR"
           rm -f "$RUNNER_TEMP/gomodauth.env"
 
+  # #2209: the etcd conformance run, one leg per pinned Kubernetes minor and
+  # suite. Every leg first checks that versions.json pins the minors and tags
+  # the module proxy serves today, so a stale pin fails the nightly run. The
+  # `versions` suite is that check alone: it boots no image.
+  etcd-conformance:
+    name: Conformance [etcd ${{ matrix.suite }}, Kubernetes ${{ matrix.minor }}]
+    # A PR that changes a file CONFORMANCE_PATTERN matches (preflight's
+    # conformance output) runs it too, so a change to the harness is proven
+    # on its own PR.
+    if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && needs.preflight.outputs.conformance == 'true')) && !github.event.pull_request.draft }}   # ruling 214
+    needs: [preflight]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        minor: ${{ fromJSON(needs.preflight.outputs.conformance_minors) }}
+        suite: ${{ fromJSON(needs.preflight.outputs.conformance_suites) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          cache: ${{ runner.environment != 'self-hosted' }}
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: make etcd-conformance-versions-check
+        id: versions
+        run: make etcd-conformance-versions-check
+
+      # A leg that writes no report is `missing` in the result, and fails it.
+      - name: Write the leg's report
+        if: ${{ !cancelled() }}
+        env:
+          MINOR: ${{ matrix.minor }}
+          SUITE: ${{ matrix.suite }}
+          VERSIONS: ${{ steps.versions.outcome }}
+        run: |
+          verdict=failed; passed=0; failed=1
+          # Only the `versions` suite passes on the versions check alone.
+          if [ "$SUITE" = versions ] && [ "$VERSIONS" = success ]; then
+            verdict=passed; passed=1; failed=0
+          fi
+          mkdir -p build/etcd-conformance/legs
+          jq -n --arg minor "$MINOR" --arg suite "$SUITE" --arg verdict "$verdict" \
+            --argjson passed "$passed" --argjson failed "$failed" \
+            '{minor: $minor, suite: $suite, verdict: $verdict, tests: {passed: $passed, failed: $failed, skipped: 0}}' \
+            | tee "build/etcd-conformance/legs/$MINOR-$SUITE.json"
+          [ "$verdict" = passed ]
+
+      - name: Upload the leg's report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: etcd-conformance-leg-${{ matrix.minor }}-${{ matrix.suite }}
+          path: build/etcd-conformance/legs/*.json
+          if-no-files-found: error
+
+  # #2209: the published result of the conformance run. It runs after a failed
+  # leg too (`!cancelled()`), names every leg in the job summary and in
+  # result.json, and passes only when every expected leg reported a pass.
+  etcd-conformance-result:
+    name: Conformance [etcd result]
+    if: ${{ (!cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && needs.preflight.outputs.conformance == 'true'))) && !github.event.pull_request.draft }}   # ruling 214
+    needs: [preflight, etcd-conformance]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          cache: ${{ runner.environment != 'self-hosted' }}
+          go-version: ${{ env.GO_VERSION }}
+
+      # No leg may have uploaded a report: the directory is then empty and
+      # every leg is missing.
+      - name: Make the reports' directory
+        run: mkdir -p build/etcd-conformance/legs
+
+      - name: Download every leg's report
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: etcd-conformance-leg-*
+          path: build/etcd-conformance/legs
+          merge-multiple: true
+
+      - name: make etcd-conformance-result
+        run: |
+          set -o pipefail
+          make --no-print-directory etcd-conformance-result \
+            ETCD_CONFORMANCE_COMMIT="$GITHUB_SHA" ETCD_CONFORMANCE_SUITES="$CONFORMANCE_SUITES" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: etcd-conformance-result
+          path: build/etcd-conformance/result.json
+          if-no-files-found: error
+
   # Ruling 640: the daily dependency bump. deps-bump.yml has only
   # workflow_dispatch (ci.yml's nightly is the one scheduler, rulings 135,
   # 216(1) and 633), so the nightly schedule run on main dispatches it. A
@@ -7031,7 +7190,7 @@ jobs:
     # (RESULT_*: ${{ needs.<job>.result }}), tagged to match its tier: pr,
     # code (every event but a docs-only PR, DS-3160), full or nightly. A matrix
     # job is ONE entry: needs.<job>.result is the aggregate over its legs.
-    needs: [preflight, row, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, test-etcdconformance, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, code-review-tests, gitleaks]
+    needs: [preflight, row, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, test-etcdconformance, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, etcd-conformance, etcd-conformance-result, signatures, template-harness, code-review-tests, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -7081,6 +7240,8 @@ jobs:
           RESULT_FIPS: ${{ needs.fips.result }}
           RESULT_SOAK: ${{ needs.soak.result }}
           RESULT_CLUSTERPROOF_SOAK: ${{ needs.clusterproof-soak.result }}
+          RESULT_ETCD_CONFORMANCE: ${{ needs.etcd-conformance.result }}
+          RESULT_ETCD_CONFORMANCE_RESULT: ${{ needs.etcd-conformance-result.result }}
           RESULT_SIGNATURES: ${{ needs.signatures.result }}
           RESULT_TEMPLATE_HARNESS: ${{ needs.template-harness.result }}   # v1.78
           RESULT_CODE_REVIEW_TESTS: ${{ needs.code-review-tests.result }}
@@ -7117,6 +7278,9 @@ jobs:
           # `clusterproof` job's skip is excused only when neither it nor
           # NIGHTLY selects the job.
           CLUSTERPROOF: ${{ needs.preflight.outputs.clusterproof }}
+          # #2209: preflight's conformance output, read the same way for the
+          # `conformance` jobs.
+          CONFORMANCE: ${{ needs.preflight.outputs.conformance }}
           # v1.72: a push to main proven by a green merge_group run on the
           # same commit skips its test jobs; non-nightly skips pass on it.
           VERDICT: ${{ needs.preflight.outputs.verdict }}
@@ -7135,11 +7299,12 @@ jobs:
             exit 1
           fi
           BAD=0
-          echo "full tier selected: ${FULL_TIER}; nightly selected: ${NIGHTLY}; docs-only pull request: ${DOCS_ONLY}; web-only pull request: ${WEB_ONLY}; cluster proof selected: ${CLUSTERPROOF}"
+          echo "full tier selected: ${FULL_TIER}; nightly selected: ${NIGHTLY}; docs-only pull request: ${DOCS_ONLY}; web-only pull request: ${WEB_ONLY}; cluster proof selected: ${CLUSTERPROOF}; etcd conformance selected: ${CONFORMANCE}"
           # CUSTOMIZE (go-qrdb): an unreadable FULL_TIER, NIGHTLY, DOCS_ONLY,
-          # WEB_ONLY or CLUSTERPROOF cannot say which skips to excuse, so it
-          # fails closed. DOCS_ONLY, WEB_ONLY and CLUSTERPROOF are empty only
-          # when preflight did not succeed, which fails the gate too.
+          # WEB_ONLY, CLUSTERPROOF or CONFORMANCE cannot say which skips to
+          # excuse, so it fails closed. DOCS_ONLY, WEB_ONLY, CLUSTERPROOF and
+          # CONFORMANCE are empty only when preflight did not succeed, which
+          # fails the gate too.
           case "${DOCS_ONLY}" in
             true|false) ;;
             *) echo "FAIL: DOCS_ONLY is unreadable ('${DOCS_ONLY}')"; BAD=1;;
@@ -7164,7 +7329,11 @@ jobs:
             true|false) ;;
             *) echo "FAIL: CLUSTERPROOF is unreadable ('${CLUSTERPROOF}')"; BAD=1;;
           esac
-          check() { # <job> <result> <pr|code|web|full|pull|nightly|clusterproof>
+          case "${CONFORMANCE}" in
+            true|false) ;;
+            *) echo "FAIL: CONFORMANCE is unreadable ('${CONFORMANCE}')"; BAD=1;;
+          esac
+          check() { # <job> <result> <pr|code|web|full|pull|nightly|clusterproof|conformance>
             case "$2" in
               success) echo "OK   $1";;
               skipped)
@@ -7182,6 +7351,8 @@ jobs:
                   echo "SKIP $1 (nightly and dispatch only)"
                 elif [ "$3" = clusterproof ] && [ "${NIGHTLY}" != true ] && [ "${CLUSTERPROOF}" != true ]; then
                   echo "SKIP $1 (nightly, dispatch or a PR changing the cluster proof only)"
+                elif [ "$3" = conformance ] && [ "${NIGHTLY}" != true ] && [ "${CONFORMANCE}" != true ]; then
+                  echo "SKIP $1 (nightly, dispatch or a PR changing the etcd conformance harness only)"
                 elif [ "$3" = code ] && { [ "${DOCS_ONLY}" = true ] || [ "${WEB_ONLY}" = true ]; }; then
                   echo "SKIP $1 (docs-only or web-only pull request)"
                 elif [ "$3" = code ] && [ "${PULL}" = true ] && [ "${CODE_SEL:-}" = false ]; then
@@ -7201,7 +7372,8 @@ jobs:
           # CUSTOMIZE: one line per job in needs above. A job gated to the
           # full tier by its `if:` is marked full, one gated to schedule and
           # workflow_dispatch is nightly, one gated to schedule, dispatch or
-          # preflight's clusterproof selection (#1619) is clusterproof, one
+          # preflight's clusterproof selection (#1619) is clusterproof, one gated
+          # the same way to its conformance selection (#2209) is conformance, one
           # skipped on a docs-only or a web-only PR (go-qrdb, DS-3160) is code,
           # one skipped on a docs-only PR alone (test-typescript, owner order
           # via Tenant Agent 20:53Z 11-30) is web; every other job is pr.
@@ -7229,6 +7401,8 @@ jobs:
           check fips "$RESULT_FIPS" full
           check soak "$RESULT_SOAK" nightly
           check clusterproof-soak "$RESULT_CLUSTERPROOF_SOAK" clusterproof
+          check etcd-conformance "$RESULT_ETCD_CONFORMANCE" conformance
+          check etcd-conformance-result "$RESULT_ETCD_CONFORMANCE_RESULT" conformance
           check signatures "$RESULT_SIGNATURES" pr
           check template-harness "$RESULT_TEMPLATE_HARNESS" code   # v1.78
           check code-review-tests "$RESULT_CODE_REVIEW_TESTS" pr
@@ -7373,7 +7547,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, test-etcdconformance, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, integration-standalone-arm64, fips, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #2155: integration-standalone-arm64; #2694: lint-sweeps
+    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, test-etcdconformance, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, integration-standalone-arm64, fips, test-typescript, soak, clusterproof-soak, etcd-conformance, etcd-conformance-result, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #2155: integration-standalone-arm64; #2694: lint-sweeps
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write

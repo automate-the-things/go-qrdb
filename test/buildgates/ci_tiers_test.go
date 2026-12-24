@@ -136,6 +136,12 @@ const (
 	// preflight select it, and a run on the PR must succeed like any other.
 	nightlyOrPathIf = "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && needs.preflight.outputs.clusterproof == 'true')"
 
+	// conformanceIf is the `if:` of etcd-conformance (#2209), nightlyOrPathIf
+	// on preflight's conformance output; conformanceResultIf is its result
+	// job's, which also runs after a failed leg, to publish the failure.
+	conformanceIf       = "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && needs.preflight.outputs.conformance == 'true')"
+	conformanceResultIf = "!cancelled() && (" + conformanceIf + ")"
+
 	// codeTierIf is the `if:` of every code-tier job (DS-3160), spelled
 	// exactly so: every event but a docs-only pull request. docs_only is
 	// false off pull_request and on ci:full, so a code job runs on main,
@@ -188,6 +194,10 @@ const (
 	// job's clusterproof output, true on a PR that selects the cluster proof.
 	clusterproofGateEnv = "${{ needs.preflight.outputs.clusterproof }}"
 
+	// conformanceGateEnv is ci-gate's CONFORMANCE (#2209): preflight's
+	// conformance output, true on a PR that selects the etcd conformance run.
+	conformanceGateEnv = "${{ needs.preflight.outputs.conformance }}"
+
 	// changesJob decides whether a pull request is docs-only; every code
 	// job needs it, or its `if:` reads nothing.
 	changesJob = "preflight"
@@ -198,6 +208,7 @@ const (
 	tierFull         = "full"
 	tierNightly      = "nightly"
 	tierClusterproof = "clusterproof"
+	tierConformance  = "conformance"
 	// tierPull (ci-template v1.55) is a job that runs on a ready pull
 	// request only, the Row job: CI Gate excuses its skip off pull_request.
 	tierPull = "pull"
@@ -339,6 +350,8 @@ var scheduleAllowed = map[string]bool{
 // request changes and skips only on a docs-only one. clusterproof-soak
 // (#1619) is its own clusterproof tier: the nightly events run it, and so
 // does a pull request preflight selects, whose skip the gate must not excuse.
+// The etcd conformance jobs (#2209) are the conformance tier, selected the
+// same way by their own preflight output.
 var (
 	prTierJobs           = []string{changesJob, "lint", "lint-gates", "code-review-tests"}
 	webTierJobs          = []string{"test-typescript"}
@@ -346,6 +359,14 @@ var (
 	fullTierJobs         = []string{"integration-standalone", featureJob, fipsJob}
 	nightlyTierJobs      = []string{"soak"}
 	clusterproofTierJobs = []string{"clusterproof-soak"}
+	conformanceTierJobs  = []string{conformanceJob, conformanceResultJob}
+)
+
+// conformanceJob is the etcd conformance matrix (#2209), conformanceResultJob
+// the job that publishes its verdicts.
+const (
+	conformanceJob       = "etcd-conformance"
+	conformanceResultJob = "etcd-conformance-result"
 )
 
 // fipsJob runs the unit suites under GODEBUG=fips140=only (#20,
@@ -662,6 +683,10 @@ func ciTierProblems(wf ciWorkflow) []string {
 		problems = append(problems, ciGateJob+"'s CLUSTERPROOF is "+strconv.Quote(got)+", not "+clusterproofGateEnv+
 			": the gate would excuse a skipped clusterproof soak preflight selected")
 	}
+	if got := env["CONFORMANCE"]; got != conformanceGateEnv {
+		problems = append(problems, ciGateJob+"'s CONFORMANCE is "+strconv.Quote(got)+", not "+conformanceGateEnv+
+			": the gate would excuse a skipped etcd conformance run preflight selected")
+	}
 	if got := env["DOCS_ONLY"]; got != codeTierGateEnv {
 		problems = append(problems, ciGateJob+"'s DOCS_ONLY is "+strconv.Quote(got)+", not "+codeTierGateEnv+
 			": the gate would excuse skips the code jobs' `if:` does not produce")
@@ -868,6 +893,26 @@ func ciTierProblems(wf ciWorkflow) []string {
 				problems = append(problems, "job "+name+" is a PR-tier or full-tier job tagged clusterproof: it would "+
 					"stop gating pull requests or main")
 			}
+		case tierConformance:
+			want := conformanceIf
+			if name == conformanceResultJob {
+				want = conformanceResultIf
+			}
+			if got := tierCondition(job.If); got != want {
+				problems = append(problems, "job "+name+" is tagged conformance in "+ciGateJob+
+					" but its `if:` is "+strconv.Quote(got)+", not "+strconv.Quote(want))
+			}
+			if !slices.Contains(needsList(job.Needs), changesJob) {
+				problems = append(problems, "conformance-tier job "+name+" does not need "+changesJob+
+					": its `if:` would read no conformance output")
+			}
+			if name == conformanceResultJob && !slices.Contains(needsList(job.Needs), conformanceJob) {
+				problems = append(problems, "job "+name+" does not need "+conformanceJob+": it would publish before the legs report")
+			}
+			if slices.Contains(prTierJobs, name) || fullTierJob(name) {
+				problems = append(problems, "job "+name+" is a PR-tier or full-tier job tagged conformance: it would "+
+					"stop gating pull requests or main")
+			}
 		case tierPublish:
 			if !strings.Contains(job.If, publishTierIf) {
 				problems = append(problems, "job "+name+" is tagged publish in "+ciGateJob+
@@ -881,7 +926,7 @@ func ciTierProblems(wf ciWorkflow) []string {
 			}
 		default:
 			problems = append(problems, "job "+name+"'s check line in "+ciGateJob+" has tier "+
-				strconv.Quote(c.tier)+"; want pr, code, web, full, pull, nightly, clusterproof or publish")
+				strconv.Quote(c.tier)+"; want pr, code, web, full, pull, nightly, clusterproof, conformance or publish")
 		}
 	}
 
@@ -899,9 +944,9 @@ func ciTierProblems(wf ciWorkflow) []string {
 	// web-tier job no code, full or nightly one and a code-tier job no full
 	// or nightly one.
 	narrower := map[string][]string{
-		tierPR:   {tierWeb, tierCode, tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
-		tierWeb:  {tierCode, tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
-		tierCode: {tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
+		tierPR:   {tierWeb, tierCode, tierFull, tierPull, tierNightly, tierClusterproof, tierConformance, tierPublish},
+		tierWeb:  {tierCode, tierFull, tierPull, tierNightly, tierClusterproof, tierConformance, tierPublish},
+		tierCode: {tierFull, tierPull, tierNightly, tierClusterproof, tierConformance, tierPublish},
 	}
 	for _, name := range names {
 		for _, dep := range needsList(wf.Jobs[name].Needs) {
@@ -963,7 +1008,7 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 			len(webTierJobs), len(fullTierJobs), len(nightlyTierJobs), len(clusterproofTierJobs))
 	}
 	for tier, names := range map[string][]string{tierPR: prTierJobs, tierCode: codeTierJobs, tierWeb: webTierJobs, tierFull: fullTierJobs,
-		tierNightly: nightlyTierJobs, tierClusterproof: clusterproofTierJobs} {
+		tierNightly: nightlyTierJobs, tierClusterproof: clusterproofTierJobs, tierConformance: conformanceTierJobs} {
 		for _, name := range names {
 			if _, found := wf.Jobs[name]; !found {
 				t.Errorf("%s-tier job %s is not in ci.yml", tier, name)
@@ -1031,9 +1076,19 @@ jobs:
     needs: [preflight]
     steps:
       - run: make cp-x
+  etcd-conformance:
+    if: ` + conformanceIf + `
+    needs: [preflight]
+    steps:
+      - run: make cf-x
+  etcd-conformance-result:
+    if: ${{ ` + conformanceResultIf + ` }}
+    needs: [preflight, etcd-conformance]
+    steps:
+      - run: make cf-result
   ci-gate:
     if: always()
-    needs: [test-typescript, cp-x, build, fips, preflight, test-tags, integration-x, soak-x]
+    needs: [test-typescript, cp-x, etcd-conformance, etcd-conformance-result, build, fips, preflight, test-tags, integration-x, soak-x]
     steps:
       - env:
           RESULT_BUILD: ${{ needs.build.result }}
@@ -1044,11 +1099,14 @@ jobs:
           RESULT_INTEGRATION_X: ${{ needs.integration-x.result }}
           RESULT_SOAK_X: ${{ needs.soak-x.result }}
           RESULT_CP_X: ${{ needs.cp-x.result }}
+          RESULT_CF: ${{ needs.etcd-conformance.result }}
+          RESULT_CF_RESULT: ${{ needs.etcd-conformance-result.result }}
           FULL_TIER: ` + fullTierGateEnv + `
           NIGHTLY: ` + nightlyIf + `
           DOCS_ONLY: ` + codeTierGateEnv + `
           WEB_ONLY: ` + webOnlyGateEnv + `
           CLUSTERPROOF: ` + clusterproofGateEnv + `
+          CONFORMANCE: ` + conformanceGateEnv + `
         run: |
           check() { :; }
           check build "$RESULT_BUILD" pr
@@ -1059,6 +1117,8 @@ jobs:
           check fips "$RESULT_FIPS" full
           check soak-x "$RESULT_SOAK_X" nightly
           check cp-x "$RESULT_CP_X" clusterproof
+          check etcd-conformance "$RESULT_CF" conformance
+          check etcd-conformance-result "$RESULT_CF_RESULT" conformance
 `
 
 // TestCITierProblems_CanFail proves each check in ciTierProblems reddens on
@@ -1185,6 +1245,24 @@ func TestCITierProblems_CanFail(t *testing.T) {
 			"clusterproof-tier job cp-x does not need preflight"},
 		"pr job needs a clusterproof job": {replace("  build:\n    steps:", "  build:\n    needs: [cp-x]\n    steps:"),
 			"pr-tier job build needs clusterproof-tier job cp-x"},
+		// The conformance tier (#2209).
+		"CONFORMANCE differs": {replace("CONFORMANCE: "+conformanceGateEnv, "CONFORMANCE: "+clusterproofGateEnv),
+			"'s CONFORMANCE is "},
+		"CONFORMANCE missing": {replace("          CONFORMANCE: "+conformanceGateEnv+"\n", ""),
+			"'s CONFORMANCE is \"\""},
+		"conformance job tagged nightly": {replace(`"$RESULT_CF" conformance`, `"$RESULT_CF" nightly`),
+			"job etcd-conformance is tagged nightly in " + ciGateJob + " but its `if:`"},
+		"conformance job with the cluster proof if": {replace("    if: "+conformanceIf+"\n", "    if: "+nightlyOrPathIf+"\n"),
+			"job etcd-conformance is tagged conformance in " + ciGateJob + " but its `if:`"},
+		"conformance result that a failed leg skips": {replace("    if: ${{ "+conformanceResultIf+" }}\n", "    if: "+conformanceIf+"\n"),
+			"job etcd-conformance-result is tagged conformance in " + ciGateJob + " but its `if:`"},
+		"conformance job not needing preflight": {replace("    if: "+conformanceIf+"\n    needs: [preflight]",
+			"    if: "+conformanceIf+"\n    needs: [build]"),
+			"conformance-tier job etcd-conformance does not need preflight"},
+		"conformance result not needing the legs": {replace("    needs: [preflight, etcd-conformance]", "    needs: [preflight]"),
+			"job etcd-conformance-result does not need etcd-conformance"},
+		"pr job needs a conformance job": {replace("  build:\n    steps:", "  build:\n    needs: [etcd-conformance]\n    steps:"),
+			"pr-tier job build needs conformance-tier job etcd-conformance"},
 		"code job tagged pr": {replace(`"$RESULT_TEST_TAGS" code`, `"$RESULT_TEST_TAGS" pr`),
 			"is a code-tier job tagged pr"},
 		"pr job tagged code": {replace(`"$RESULT_PREFLIGHT" pr`, `"$RESULT_PREFLIGHT" code`),
@@ -1282,9 +1360,10 @@ func runGate(t *testing.T, run string, env map[string]string, results map[string
 	// PULL (v1.55) defaults to a pull request run and WEB_ONLY to a PR that
 	// is not web-only; an extra PULL=... or WEB_ONLY=... after them wins, as
 	// exec keeps the last value of a duplicate key. INTEGRATION_SEL (v1.76)
-	// defaults to a run whose diff matches INTEGRATION_PATTERN.
+	// defaults to a run whose diff matches INTEGRATION_PATTERN, CONFORMANCE
+	// (#2209) to one that does not select the etcd conformance run.
 	vars := []string{"PATH=" + os.Getenv("PATH"), "FULL_TIER=" + fullTier, "NIGHTLY=" + nightly, "DOCS_ONLY=" + docsOnly,
-		"CLUSTERPROOF=" + clusterproof, "PULL=true", "INTEGRATION_SEL=true", "WEB_ONLY=false"}
+		"CLUSTERPROOF=" + clusterproof, "CONFORMANCE=false", "PULL=true", "INTEGRATION_SEL=true", "WEB_ONLY=false"}
 	vars = append(vars, extra...)
 	for k, v := range env {
 		m := needsResult.FindStringSubmatch(v)
@@ -1322,7 +1401,7 @@ func TestCIGateScriptHonoursTheTiers(t *testing.T) {
 		t.Fatalf("ci.yml has no %s step defining check()", ciGateJob)
 	}
 	checks := gateChecks(run)
-	var full, pr, code, web, nightly, selected []string
+	var full, pr, code, web, nightly, selected, conformance []string
 	for name, c := range checks {
 		switch c.tier {
 		case tierFull:
@@ -1337,11 +1416,13 @@ func TestCIGateScriptHonoursTheTiers(t *testing.T) {
 			nightly = append(nightly, name)
 		case tierClusterproof:
 			selected = append(selected, name)
+		case tierConformance:
+			conformance = append(conformance, name)
 		}
 	}
-	if len(full) == 0 || len(pr) == 0 || len(code) == 0 || len(web) == 0 || len(nightly) == 0 || len(selected) == 0 {
-		t.Fatalf("%s has %d full, %d pr, %d code, %d web, %d nightly and %d clusterproof check lines; this test needs all six",
-			ciGateJob, len(full), len(pr), len(code), len(web), len(nightly), len(selected))
+	if len(full) == 0 || len(pr) == 0 || len(code) == 0 || len(web) == 0 || len(nightly) == 0 || len(selected) == 0 || len(conformance) == 0 {
+		t.Fatalf("%s has %d full, %d pr, %d code, %d web, %d nightly, %d clusterproof and %d conformance check lines; this test needs all seven",
+			ciGateJob, len(full), len(pr), len(code), len(web), len(nightly), len(selected), len(conformance))
 	}
 	sort.Strings(full)
 	sort.Strings(pr)
@@ -1349,6 +1430,7 @@ func TestCIGateScriptHonoursTheTiers(t *testing.T) {
 	sort.Strings(web)
 	sort.Strings(nightly)
 	sort.Strings(selected)
+	sort.Strings(conformance)
 	// The per-feature matrix reaches the gate as one result: the runner
 	// aggregates its legs into needs.<job>.result, which is failure when any
 	// leg fails and cancelled when a leg is cancelled. The cases below that
@@ -1379,6 +1461,9 @@ func TestCIGateScriptHonoursTheTiers(t *testing.T) {
 			m[j] = r
 		}
 		for j, r := range all(selected, result) {
+			m[j] = r
+		}
+		for j, r := range all(conformance, result) {
 			m[j] = r
 		}
 		return m
@@ -1471,6 +1556,38 @@ func TestCIGateScriptHonoursTheTiers(t *testing.T) {
 			}
 			if !tc.wantExit && exit != 0 {
 				t.Fatalf("%s failed with exit %d; want it to pass", ciGateJob, exit)
+			}
+		})
+	}
+
+	// The conformance tier (#2209) is selected the same way, by CONFORMANCE.
+	allConformance := func(result string) map[string]string { return all(conformance, result) }
+	cfCases := []struct {
+		name        string
+		results     map[string]string
+		nightly     string
+		conformance string
+		wantExit    bool
+	}{
+		{"conformance skipped on a plain PR", allConformance("skipped"), "false", "false", false},
+		{"conformance skipped on a PR that selects it", allConformance("skipped"), "false", "true", true},
+		{"conformance succeeded on a PR that selects it", nil, "false", "true", false},
+		{"conformance skipped on a dispatch", allConformance("skipped"), "true", "false", true},
+		{"only the result skipped on a dispatch", map[string]string{conformanceResultJob: "skipped"}, "true", "false", true},
+		{"a conformance leg failed on a dispatch", map[string]string{conformanceJob: "failure"}, "true", "false", true},
+		{"the conformance result failed on a dispatch", map[string]string{conformanceResultJob: "failure"}, "true", "false", true},
+		{"conformance cancelled on a PR that selects it", allConformance("cancelled"), "false", "true", true},
+		{"conformance failed on a plain PR", allConformance("failure"), "false", "false", true},
+		{"CONFORMANCE unreadable", nil, "false", "", true},
+		{"CONFORMANCE not a boolean", allConformance("skipped"), "false", "maybe", true},
+		{"a conformance selection excuses the cluster proof's skip", allSelected("skipped"), "false", "true", false},
+		{"a conformance selection excuses no code skip", all(code, "skipped"), "false", "true", true},
+	}
+	for _, tc := range cfCases {
+		t.Run(tc.name, func(t *testing.T) {
+			exit := runGate(t, run, env, tc.results, "true", tc.nightly, "false", "false", "CONFORMANCE="+tc.conformance)
+			if (exit != 0) != tc.wantExit {
+				t.Fatalf("%s exits %d; want a failure = %v", ciGateJob, exit, tc.wantExit)
 			}
 		})
 	}
