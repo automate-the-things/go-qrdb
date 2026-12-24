@@ -18,6 +18,8 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -126,6 +128,55 @@ func TestAttachLocalTenantHomes_PublishesHomeServices(t *testing.T) {
 	if gate.held != 0 {
 		t.Errorf("refused opens left the gate holding %d operations", gate.held)
 	}
+}
+
+// TestHomeServices_StoreCannotOpen: a home whose store cannot be opened
+// refuses the operation with the tenant's typed error, gives the admission
+// back and leaves no home open; the next operation opens it once the store
+// can be opened.
+func TestHomeServices_StoreCannotOpen(t *testing.T) {
+	ctx := context.Background()
+	f := encryptedHomeFixture(t)
+	gate := &closableGate{}
+	homes, err := NewLocalTenantHomes(LocalTenantHomesConfig{Backend: database.BackendPebble, DataDir: f.dataDir, Registry: f.reg})
+	if err != nil {
+		t.Fatalf("NewLocalTenantHomes: %v", err)
+	}
+	t.Cleanup(func() { _ = homes.Close() })
+	src := &homeServiceSource{homes: homes, registry: f.reg, gate: gate}
+	f.addTenant(t, "acme")
+	// A file stands where the home's directory goes.
+	dir := homes.HomeDir("acme")
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	var homeErr *LocalTenantHomeError
+	_, release, err := src.OpenHomeServices(ctx, "acme")
+	if err == nil {
+		release()
+	}
+	if !errors.As(err, &homeErr) || homeErr.TenantID != "acme" {
+		t.Fatalf("OpenHomeServices = %v, want a LocalTenantHomeError of acme", err)
+	}
+	if gate.held != 0 {
+		t.Errorf("the gate holds %d operations after the refusal", gate.held)
+	}
+	if open := src.OpenHomes(); len(open) != 0 {
+		t.Errorf("OpenHomes = %v after the refusal, want none", open)
+	}
+
+	if err := os.Remove(dir); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	_, release, err = src.OpenHomeServices(ctx, "acme")
+	if err != nil {
+		t.Fatalf("OpenHomeServices once the directory can be made: %v", err)
+	}
+	release()
 }
 
 // TestHomeServices_PeekLeavesTheHomeIdle: a peek reads an open home and holds
