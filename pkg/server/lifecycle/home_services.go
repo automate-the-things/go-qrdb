@@ -18,6 +18,7 @@ package lifecycle
 import (
 	"context"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -40,6 +41,22 @@ type homeServiceSource struct {
 // the home is open, and the release the operation calls when it ends. A
 // sealed tenant is refused.
 func (s *homeServiceSource) OpenHomeServices(ctx context.Context, tenantID string) (*server.DatabaseServices, func(), error) {
+	return s.withHome(ctx, tenantID, func(tb *seal.TenantBarrier) (*LocalTenantHome, func(), error) {
+		return s.homes.openHome(ctx, tb, true)
+	})
+}
+
+// PeekHomeServices is OpenHomeServices for a periodic look into tenantID's
+// home: it does not count as a use of the home, which the pool therefore
+// still closes when nothing else uses it, and it refuses a home that is not
+// open rather than opening it.
+func (s *homeServiceSource) PeekHomeServices(ctx context.Context, tenantID string) (*server.DatabaseServices, func(), error) {
+	return s.withHome(ctx, tenantID, s.homes.peekHome)
+}
+
+// withHome admits one operation on tenantID's home through the gate and
+// returns the engines of the home open leases, and the release of both.
+func (s *homeServiceSource) withHome(ctx context.Context, tenantID string, open func(*seal.TenantBarrier) (*LocalTenantHome, func(), error)) (*server.DatabaseServices, func(), error) {
 	tb, err := s.registry.GetTenant(tenantID)
 	if err != nil {
 		return nil, nil, err
@@ -53,7 +70,7 @@ func (s *homeServiceSource) OpenHomeServices(ctx context.Context, tenantID strin
 	if err != nil {
 		return nil, nil, err
 	}
-	home, closeLease, err := s.homes.openHome(ctx, tb, true)
+	home, closeLease, err := open(tb)
 	if err != nil {
 		admitted()
 		return nil, nil, err
@@ -62,6 +79,22 @@ func (s *homeServiceSource) OpenHomeServices(ctx context.Context, tenantID strin
 		closeLease()
 		admitted()
 	}, nil
+}
+
+// peekHome holds the home open over tb without counting as a use of it. It
+// fails with homecoord.ErrHomeUnavailable when no home is open over tb.
+func (l *LocalTenantHomes) peekHome(tb *seal.TenantBarrier) (*LocalTenantHome, func(), error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	h, ok := l.homes[tb.TenantID()]
+	if !ok || h.barrier != tb || l.sealingOver(h.tenantID, tb.Barrier()) {
+		return nil, nil, &LocalTenantHomeError{TenantID: tb.TenantID(), Err: homecoord.ErrHomeUnavailable}
+	}
+	release, err := h.hold(false)
+	if err != nil {
+		return nil, nil, err
+	}
+	return h, release, nil
 }
 
 // OpenHomes returns the tenants whose homes are open now.
