@@ -15,20 +15,30 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
+	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
+	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
 // recordingIndexService is an IndexServicer that records the index names it is
@@ -651,4 +661,728 @@ func TestCollectionDropRelease(t *testing.T) {
 		hook.PrepareDrop(ctx, "acme", "app")(ctx)(ctx)
 		wantCollectionUsage(t, store, 3)
 	})
+}
+
+var errStoreRead = errors.New("store read failed")
+
+// imageMVCC is a restorePricingMVCC whose keys have a current value and one
+// at the restore's target revision. failOn names the reads that fail, as
+// "now:<key>#<n>" or "then:<key>#<n>" for the n-th read of that key.
+type imageMVCC struct {
+	*restorePricingMVCC
+	now, then map[string][]byte
+	failOn    string
+	reads     map[string]int
+}
+
+func (m *imageMVCC) read(when, key string, values map[string][]byte) (*service.KeyValue, error) {
+	id := when + ":" + key
+	m.reads[id]++
+	if m.failOn == fmt.Sprintf("%s#%d", id, m.reads[id]) {
+		return nil, errStoreRead
+	}
+	value, ok := values[key]
+	if !ok {
+		// Absence with no error is what a service without the typed
+		// not-found error answers.
+		return nil, nil
+	}
+	return &service.KeyValue{Key: []byte(key), Value: value}, nil
+}
+
+func (m *imageMVCC) GetRevision(_ context.Context, key string) (*service.KeyValue, error) {
+	return m.read("now", key, m.now)
+}
+
+func (m *imageMVCC) GetAtRevision(_ context.Context, key string, _ int64) (*service.KeyValue, error) {
+	return m.read("then", key, m.then)
+}
+
+const (
+	imagePage = 512
+	imageRev  = 5
+	// imageBase is what the tenant stores before the restore.
+	imageBase = 100_000
+)
+
+func imageMeta(t *testing.T, pages uint32) []byte {
+	t.Helper()
+	b, err := sqlitevfs.Meta{FormatVersion: sqlitevfs.FormatVersion, PageSize: imagePage, PageCount: pages}.MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary: %v", err)
+	}
+	return b
+}
+
+func imageMetaKey(t *testing.T, db string) string {
+	t.Helper()
+	key, err := sqlitevfs.MetaKey(db)
+	if err != nil {
+		t.Fatalf("MetaKey(%s): %v", db, err)
+	}
+	return string(key)
+}
+
+func imagePageKey(t *testing.T, n uint32) string {
+	t.Helper()
+	key, err := sqlitevfs.PageKey("app", n)
+	if err != nil {
+		t.Fatalf("PageKey(%d): %v", n, err)
+	}
+	return string(key)
+}
+
+// restoreUsage restores inner's plan and returns the tenant's usage after it.
+func restoreUsage(t *testing.T, inner *imageMVCC) int64 {
+	t.Helper()
+	acct, _ := newTestAccountant(t, nil)
+	acct.SetBase("acme", imageBase)
+	svc := newQuotaMVCCService(inner, acct, "acme", 10*imageBase)
+	if _, err := svc.RestoreToRevision(t.Context(), &service.RestoreRevisionRequest{Revision: imageRev, Prefix: "sqlite/"}); err != nil {
+		t.Fatalf("RestoreToRevision: %v", err)
+	}
+	return acct.Usage("acme") - imageBase
+}
+
+// A database whose pages can all be read is billed the net change of its
+// restore. When any read of the pricing fails it is billed its whole image and
+// credited nothing, so the restore never slips past the limit.
+func TestQuotaMVCCService_UnreadableDatabaseIsBilledWhole(t *testing.T) {
+	metaKey := imageMetaKey(t, "app")
+	page := func(n uint32) string { return imagePageKey(t, n) }
+	fill := func(b byte) []byte { return bytes.Repeat([]byte{b}, imagePage) }
+	metaLen := int64(len(imageMeta(t, 3)))
+	plan := []service.RestoreKeyChange{
+		{Key: metaKey, Action: service.RestoreActionRevert, ToRevision: imageRev, ValueBytes: metaLen},
+		{Key: page(1), Action: service.RestoreActionRevert, ToRevision: imageRev, ValueBytes: imagePage},
+		{Key: page(2), Action: service.RestoreActionRevert, ToRevision: imageRev, ValueBytes: imagePage},
+		{Key: page(3), Action: service.RestoreActionRevert, ToRevision: imageRev, ValueBytes: imagePage},
+	}
+	whole := metaLen + 3*imagePage
+
+	for _, tc := range []struct {
+		name, failOn string
+		want         int64
+	}{
+		// Page 2 is rewritten in place, page 3 is absent on both sides and
+		// page 4 is truncated.
+		{"readable", "", -imagePage},
+		{"target meta", "then:" + metaKey + "#1", whole},
+		{"current meta", "now:" + metaKey + "#1", whole},
+		{"replaced meta", "now:" + metaKey + "#2", whole},
+		{"target page", "then:" + page(1) + "#1", whole},
+		{"current page", "now:" + page(2) + "#1", whole},
+		{"truncated page", "now:" + page(4) + "#1", whole},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := restoreUsage(t, &imageMVCC{
+				restorePricingMVCC: newRestorePricingMVCC(plan),
+				now:                map[string][]byte{metaKey: imageMeta(t, 4), page(1): fill('a'), page(2): fill('c'), page(4): fill('d')},
+				then:               map[string][]byte{metaKey: imageMeta(t, 3), page(1): fill('a'), page(2): fill('b')},
+				failOn:             tc.failOn,
+				reads:              map[string]int{},
+			})
+			if got != tc.want {
+				t.Fatalf("usage moved by %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// A restore to a revision before the database existed removes it: the bytes it
+// held are credited, unless one of them cannot be read.
+func TestQuotaMVCCService_RestoreRemovingADatabase(t *testing.T) {
+	metaKey, page1 := imageMetaKey(t, "app"), imagePageKey(t, 1)
+	metaLen := int64(len(imageMeta(t, 1)))
+	remove := []service.RestoreKeyChange{{Key: metaKey, Action: service.RestoreActionDelete}}
+	revert := []service.RestoreKeyChange{{Key: metaKey, Action: service.RestoreActionRevert, ToRevision: imageRev, ValueBytes: metaLen}}
+	stored := map[string][]byte{metaKey: imageMeta(t, 1), page1: bytes.Repeat([]byte{'a'}, imagePage)}
+
+	for _, tc := range []struct {
+		name   string
+		plan   []service.RestoreKeyChange
+		now    map[string][]byte
+		failOn string
+		want   int64
+	}{
+		{"removed", remove, stored, "", -(metaLen + imagePage)},
+		{"removed, meta unreadable", remove, stored, "now:" + metaKey + "#2", 0},
+		{"removed, page unreadable", remove, stored, "now:" + page1 + "#1", 0},
+		{"reverted to nothing", revert, stored, "", -(metaLen + imagePage)},
+		{"reverted to nothing, page unreadable", revert, stored, "now:" + page1 + "#1", metaLen},
+		{"absent on both sides", revert, nil, "", 0},
+		{"current meta corrupt", revert, map[string][]byte{metaKey: []byte("x")}, "", metaLen},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := restoreUsage(t, &imageMVCC{
+				restorePricingMVCC: newRestorePricingMVCC(tc.plan), now: tc.now, failOn: tc.failOn, reads: map[string]int{},
+			})
+			if got != tc.want {
+				t.Fatalf("usage moved by %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// A database whose restore conflicted removed nothing, so nothing is credited
+// for it and its share of the reservation is given back.
+func TestQuotaMVCCService_ConflictedDatabaseIsNotCredited(t *testing.T) {
+	metaKey, page1 := imageMetaKey(t, "app"), imagePageKey(t, 1)
+	inner := newRestorePricingMVCC([]service.RestoreKeyChange{{Key: metaKey, Action: service.RestoreActionDelete}})
+	inner.conflicts = inner.plan
+	got := restoreUsage(t, &imageMVCC{
+		restorePricingMVCC: inner,
+		now:                map[string][]byte{metaKey: imageMeta(t, 1), page1: make([]byte, imagePage)},
+		reads:              map[string]int{},
+	})
+	if got != 0 {
+		t.Fatalf("usage moved by %d, want 0", got)
+	}
+}
+
+func TestQuotaMVCCService_LeasedPutWithModeRefusedOverLimit(t *testing.T) {
+	acct, _ := newTestAccountant(t, nil)
+	inner := newMVCCRec()
+	svc := newQuotaMVCCService(inner, acct, "acme", 3)
+	_, err := svc.PutWithLeaseAndMode(t.Context(), "k", []byte("four"), 1, writemode.Sync)
+	var exceeded *quota.ExceededError
+	if !errors.As(err, &exceeded) {
+		t.Fatalf("PutWithLeaseAndMode over the limit = %v, want quota.ExceededError", err)
+	}
+	if inner.lastKey != "" {
+		t.Fatalf("the refused put of %q reached the store", inner.lastKey)
+	}
+}
+
+// scriptedMeta is the KV the SQLite gate reads meta records through. get
+// answers the n-th read of a key; a nil get holds no record.
+type scriptedMeta struct {
+	sqlitevfs.ServiceKV
+	revErr error
+	get    func(key string, n int) (*service.KeyValue, error)
+	reads  map[string]int
+}
+
+func (k *scriptedMeta) CurrentRevision(context.Context) (int64, error) { return 5, k.revErr }
+
+func (k *scriptedMeta) GetAtRevision(_ context.Context, key string, _ int64) (*service.KeyValue, error) {
+	if k.get == nil {
+		return nil, nil
+	}
+	if k.reads == nil {
+		k.reads = map[string]int{}
+	}
+	k.reads[key]++
+	return k.get(key, k.reads[key])
+}
+
+// scriptedBackend is the page-store side of the gate.
+type scriptedBackend struct {
+	sqlitevfs.Backend
+	found          bool
+	revErr, getErr error
+	gets           int
+}
+
+func (b *scriptedBackend) Revision(context.Context) (int64, error) { return 5, b.revErr }
+
+func (b *scriptedBackend) GetAt(context.Context, []byte, int64) ([]byte, bool, error) {
+	b.gets++
+	return nil, b.found, b.getErr
+}
+
+// liveMeta answers every read of db's meta record with a live record whose
+// create revision createRev gives, and holds no other record.
+func liveMeta(t *testing.T, db string, createRev func(n int) int64) *scriptedMeta {
+	t.Helper()
+	metaKey := imageMetaKey(t, db)
+	return &scriptedMeta{get: func(key string, n int) (*service.KeyValue, error) {
+		if key != metaKey {
+			return nil, nil
+		}
+		return &service.KeyValue{Key: []byte(key), CreateRevision: createRev(n)}, nil
+	}}
+}
+
+func metaPut(t *testing.T, db string) service.Op {
+	t.Helper()
+	return service.Op{Type: service.OpPut, Key: []byte(imageMetaKey(t, db)), Value: []byte("m")}
+}
+
+// execScript answers a gate's executions in turn, repeating the last one.
+type execScript struct {
+	answers []bool // Succeeded of each response
+	calls   int
+}
+
+func (e *execScript) exec(_ []service.Compare, _, _ []service.Op) (*service.TransactionResponse, error) {
+	ok := e.answers[e.calls%len(e.answers)]
+	e.calls++
+	return &service.TransactionResponse{Succeeded: ok, Revision: 9}, nil
+}
+
+func wantSlots(t *testing.T, fakes *admitFakes, want int64) {
+	t.Helper()
+	if got, _ := fakes.counts(); got != want {
+		t.Fatalf("sqlite_databases usage = %d, want %d", got, want)
+	}
+}
+
+// A write whose database cannot be looked up is refused before it is
+// proposed, and holds no slot.
+func TestSQLiteAdmitGate_UnreadableMetaRefusesTheWrite(t *testing.T) {
+	for name, gate := range map[string]*sqliteAdmitGate{
+		"revision": {kv: &scriptedMeta{revErr: errStoreRead}, backend: &scriptedBackend{}},
+		"record": {kv: &scriptedMeta{get: func(string, int) (*service.KeyValue, error) { return nil, errStoreRead }},
+			backend: &scriptedBackend{}},
+		"backend revision": {backend: &scriptedBackend{revErr: errStoreRead}},
+		"backend record":   {backend: &scriptedBackend{getErr: errStoreRead}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakes := &admitFakes{allowed: true}
+			gate.adm, gate.tenantID = fakes.admission(), lockTenantA
+			script := &execScript{answers: []bool{true}}
+			_, err := gate.run(t.Context(), nil, []service.Op{metaPut(t, "app")}, nil, script.exec)
+			if !errors.Is(err, errStoreRead) || !errors.Is(err, service.ErrNotStored) {
+				t.Fatalf("run = %v, want the read error, marked not stored", err)
+			}
+			if script.calls != 0 {
+				t.Fatal("the refused write was proposed")
+			}
+			wantSlots(t, fakes, 0)
+		})
+	}
+}
+
+// Two puts of one new meta record in a transaction create one database.
+func TestSQLiteAdmitGate_RepeatedPutTakesOneSlot(t *testing.T) {
+	for name, kv := range map[string]sqlitevfs.ServiceKV{"kv": &scriptedMeta{}, "backend": nil} {
+		t.Run(name, func(t *testing.T) {
+			fakes := &admitFakes{allowed: true, max: 1}
+			backend := &scriptedBackend{}
+			gate := &sqliteAdmitGate{adm: fakes.admission(), tenantID: lockTenantA, backend: backend, kv: kv}
+			ops := []service.Op{metaPut(t, "app"), metaPut(t, "app")}
+			if _, err := gate.run(t.Context(), nil, ops, nil, (&execScript{answers: []bool{true}}).exec); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			wantSlots(t, fakes, 1)
+			if _, checks := fakes.counts(); checks != 2 {
+				t.Fatalf("admission made %d checks, want 2 (entitlement and cap, once)", checks)
+			}
+		})
+	}
+}
+
+// A write whose database, or whose compares, keep changing under it ends in a
+// conflict after a bounded number of attempts, with no slot held.
+func TestSQLiteAdmitGate_EndlessChangeIsAConflict(t *testing.T) {
+	plain := []service.Op{{Type: service.OpPut, Key: []byte("k"), Value: []byte("v")}}
+	for _, tc := range []struct {
+		name      string
+		createRev func(n int) int64
+		answers   []bool
+		failure   []service.Op
+		perTry    int
+	}{
+		{"database re-created", func(n int) int64 { return int64(n) }, []bool{false}, nil, 1},
+		{"compares flip", func(int) int64 { return 3 }, []bool{false, true}, plain, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ops := []service.Op{metaPut(t, "app"), metaPut(t, "other")}
+			fakes := &admitFakes{allowed: true}
+			gate := &sqliteAdmitGate{adm: fakes.admission(), tenantID: lockTenantA, backend: &scriptedBackend{}, kv: liveMeta(t, "app", tc.createRev)}
+			script := &execScript{answers: tc.answers}
+			_, err := gate.run(t.Context(), nil, ops, tc.failure, script.exec)
+			var conflict *service.CommandConflictError
+			if !errors.As(err, &conflict) || !errors.Is(err, service.ErrNotStored) {
+				t.Fatalf("run = %v, want a conflict marked not stored", err)
+			}
+			if want := sqliteAdmitAttempts * tc.perTry; script.calls != want {
+				t.Fatalf("proposed %d times, want %d", script.calls, want)
+			}
+			wantSlots(t, fakes, 0)
+
+			// A slot that cannot be given back stops the retries.
+			gate.adm = &sqliteAdmission{ents: fakes, lim: fakes, usage: failingDecrement{fakes}}
+			gate.kv = liveMeta(t, "app", tc.createRev)
+			script = &execScript{answers: tc.answers}
+			if _, err := gate.run(t.Context(), nil, ops, tc.failure, script.exec); !errors.Is(err, errRecordUsage) {
+				t.Fatalf("run with a failing release = %v, want %v", err, errRecordUsage)
+			}
+			if script.calls != tc.perTry {
+				t.Fatalf("proposed %d times after a failed release, want %d", script.calls, tc.perTry)
+			}
+		})
+	}
+}
+
+// When the caller's compares fail and the fence cannot be read again, the
+// write is refused; with the fence held and no failure branch, the answer is
+// the failed transaction. Both give the slot of the other database back.
+func TestSQLiteAdmitGate_FailedComparesReleaseTheSlot(t *testing.T) {
+	ops := []service.Op{metaPut(t, "app"), metaPut(t, "other")}
+	metaKey := imageMetaKey(t, "app")
+	for name, rereadErr := range map[string]error{"fence held": nil, "fence unreadable": errStoreRead} {
+		t.Run(name, func(t *testing.T) {
+			fakes := &admitFakes{allowed: true}
+			kv := &scriptedMeta{get: func(key string, n int) (*service.KeyValue, error) {
+				switch {
+				case key != metaKey:
+					return nil, nil
+				case n > 1 && rereadErr != nil:
+					return nil, rereadErr
+				}
+				return &service.KeyValue{CreateRevision: 3}, nil
+			}}
+			gate := &sqliteAdmitGate{adm: fakes.admission(), tenantID: lockTenantA, backend: &scriptedBackend{}, kv: kv}
+			script := &execScript{answers: []bool{false}}
+			resp, err := gate.run(t.Context(), nil, ops, nil, script.exec)
+			if !errors.Is(err, rereadErr) {
+				t.Fatalf("run = %v, want %v", err, rereadErr)
+			}
+			if rereadErr == nil && (resp == nil || resp.Succeeded) {
+				t.Fatalf("response = %+v, want the failed transaction", resp)
+			}
+			if script.calls != 1 {
+				t.Fatalf("proposed %d times, want 1", script.calls)
+			}
+			wantSlots(t, fakes, 0)
+		})
+	}
+}
+
+// A failure branch that puts a live database's meta record needs the
+// entitlement, which the system tenant always has.
+func TestSQLiteAdmitGate_FailureBranchNeedsTheEntitlement(t *testing.T) {
+	success := []service.Op{metaPut(t, "app")}
+	failure := []service.Op{{Type: service.OpDelete, Key: []byte("k")}, metaPut(t, "app")}
+	for _, tc := range []struct {
+		name, tenantID string
+		want           error
+		calls          int
+	}{
+		{"system tenant", tenantid.System, nil, 2},
+		{"no entitlement checker", lockTenantA, sqlitevfs.ErrNilAdmissionChecker, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakes := &admitFakes{}
+			gate := &sqliteAdmitGate{
+				adm: &sqliteAdmission{lim: fakes, usage: fakes}, tenantID: tc.tenantID,
+				backend: &scriptedBackend{found: true}, kv: liveMeta(t, "app", func(int) int64 { return 3 }),
+			}
+			script := &execScript{answers: []bool{false}}
+			if _, err := gate.run(t.Context(), nil, success, failure, script.exec); !errors.Is(err, tc.want) {
+				t.Fatalf("run = %v, want %v", err, tc.want)
+			}
+			if script.calls != tc.calls {
+				t.Fatalf("proposed %d times, want %d", script.calls, tc.calls)
+			}
+		})
+	}
+}
+
+// A transaction service that proposed nothing holds no slot.
+func TestSQLiteAdmitGate_NothingProposedReleasesTheSlot(t *testing.T) {
+	fakes := &admitFakes{allowed: true}
+	gate := &sqliteAdmitGate{adm: fakes.admission(), tenantID: lockTenantA, backend: &scriptedBackend{}, kv: &scriptedMeta{}}
+	resp, err := gate.run(t.Context(), nil, []service.Op{metaPut(t, "app")}, nil,
+		func([]service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error) {
+			return nil, nil
+		})
+	if resp != nil || err != nil {
+		t.Fatalf("run = %+v, %v; want nothing", resp, err)
+	}
+	wantSlots(t, fakes, 0)
+}
+
+// A database dropped between admission and apply is created again by the
+// write: it is counted from the state the write applied over, or, when that
+// state cannot be read, from the one admission saw.
+func TestSQLiteAdmitGate_RecreatedDatabaseIsCounted(t *testing.T) {
+	ops := []service.Op{metaPut(t, "app"), metaPut(t, "app")}
+	run := func(adm *sqliteAdmission, backend *scriptedBackend) error {
+		gate := &sqliteAdmitGate{adm: adm, tenantID: lockTenantA, backend: backend, kv: liveMeta(t, "app", func(int) int64 { return 3 })}
+		_, err := gate.run(t.Context(), nil, ops, nil, (&execScript{answers: []bool{true}}).exec)
+		return err
+	}
+
+	fakes := &admitFakes{allowed: true}
+	backend := &scriptedBackend{}
+	if err := run(fakes.admission(), backend); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	wantSlots(t, fakes, 1)
+	if backend.gets != 1 {
+		t.Fatalf("read the state before the write %d times, want 1", backend.gets)
+	}
+
+	fakes = &admitFakes{allowed: true}
+	if err := run(fakes.admission(), &scriptedBackend{getErr: errStoreRead}); err != nil {
+		t.Fatalf("run with an unreadable prior state: %v", err)
+	}
+	wantSlots(t, fakes, 0)
+
+	err := run(&sqliteAdmission{ents: fakes, lim: fakes, usage: failingUsage{fakes}}, &scriptedBackend{})
+	var committed *sqliteCommittedUsageError
+	if !errors.As(err, &committed) || !errors.Is(err, errRecordUsage) || committed.Created != 1 {
+		t.Fatalf("run with a failing recorder = %v, want a committed-usage error for one database", err)
+	}
+	if errors.Is(err, service.ErrNotStored) || !strings.Contains(err.Error(), "1 created") {
+		t.Fatalf("error %q must say the write was committed", err)
+	}
+}
+
+// modeTxn records the durability a transaction was forwarded with.
+type modeTxn struct {
+	service.TransactionServicer
+	modes []writemode.Mode
+}
+
+func (m *modeTxn) ExecuteWithMode(_ context.Context, _ []service.Compare, _, _ []service.Op, mode writemode.Mode) (*service.TransactionResponse, error) {
+	m.modes = append(m.modes, mode)
+	return &service.TransactionResponse{Succeeded: true, Revision: 9}, nil
+}
+
+func TestSQLiteAdmitTxn_ExecuteWithModeIsGated(t *testing.T) {
+	fakes := &admitFakes{allowed: true, max: 1}
+	inner := &modeTxn{}
+	txn := &sqliteAdmitTxn{TransactionServicer: inner, gate: &sqliteAdmitGate{
+		adm: fakes.admission(), tenantID: lockTenantA, backend: &scriptedBackend{}, kv: &scriptedMeta{},
+	}}
+	mode := writemode.WALDurable
+	if _, err := txn.ExecuteWithMode(t.Context(), nil, []service.Op{metaPut(t, "app")}, nil, mode); err != nil {
+		t.Fatalf("ExecuteWithMode: %v", err)
+	}
+	wantSlots(t, fakes, 1)
+	_, err := txn.ExecuteWithMode(t.Context(), nil, []service.Op{metaPut(t, "other")}, nil, mode)
+	var exceeded *quota.ExceededError
+	if !errors.As(err, &exceeded) {
+		t.Fatalf("create past the cap = %v, want quota.ExceededError", err)
+	}
+	if !slices.Equal(inner.modes, []writemode.Mode{mode}) {
+		t.Fatalf("forwarded modes = %v, want the admitted write's alone", inner.modes)
+	}
+}
+
+// The gate is found through the storage-byte wrapper; an ungated store has
+// none, and dropping it releases nothing.
+func TestSQLiteGateOf(t *testing.T) {
+	acct, _ := newTestAccountant(t, nil)
+	gate := &sqliteAdmitGate{}
+	if got := sqliteGateOf(newQuotaMVCCService(&sqliteRestoreMVCC{gate: gate}, acct, "acme", 1)); got != gate {
+		t.Fatalf("gate behind the storage quota = %p, want %p", got, gate)
+	}
+	ungated := newQuotaMVCCService(newMVCCRec(), acct, "acme", 1)
+	if got := sqliteGateOf(ungated); got != nil {
+		t.Fatalf("gate of an ungated store = %p, want none", got)
+	}
+	if got := sqliteGateOf(nil); got != nil {
+		t.Fatalf("gate of no store = %p, want none", got)
+	}
+	hook := sqliteDropRelease{adm: (&admitFakes{}).admission(), mvcc: func(string, string) (service.MVCCKVServicer, error) { return ungated, nil }}
+	if step := hook.PrepareDrop(t.Context(), "acme", "db"); step != nil {
+		t.Fatal("dropping an ungated database returned a release step")
+	}
+}
+
+func TestTenantRecordQuotas(t *testing.T) {
+	store := newCountingTenantStore(4)
+	store.add(&tenant.TenantInfo{ID: "bare"})
+	quotas := tenantRecordQuotas{svc: store}
+	if got, err := quotas.Quotas(t.Context(), "acme"); err != nil || got.MaxCollections != 4 {
+		t.Fatalf("Quotas(acme) = %+v, %v; want the record's limits", got, err)
+	}
+	if got, err := quotas.Quotas(t.Context(), "bare"); err != nil || got == nil || got.MaxCollections != 0 {
+		t.Fatalf("Quotas(bare) = %+v, %v; want no limits", got, err)
+	}
+	if _, err := quotas.Quotas(t.Context(), "ghost"); err == nil {
+		t.Fatal("Quotas of an unknown tenant succeeded")
+	}
+}
+
+// updatingVectors answers UpdateNamespace and records what it was asked.
+type updatingVectors struct {
+	service.VectorServicer
+	asked string
+	err   error
+}
+
+func (u *updatingVectors) UpdateNamespace(_ context.Context, req *service.UpdateNamespaceRequest) (*service.UpdateNamespaceResponse, error) {
+	u.asked = req.Namespace
+	if u.err != nil {
+		return nil, u.err
+	}
+	return &service.UpdateNamespaceResponse{Namespace: req.Namespace, Success: true}, nil
+}
+
+func TestNamespacedVectorService_UpdateNamespaceIsScoped(t *testing.T) {
+	inner := &updatingVectors{}
+	svc := newNamespacedVectorService(inner, "acme/db/")
+	req := &service.UpdateNamespaceRequest{Namespace: "docs"}
+	resp, err := svc.UpdateNamespace(t.Context(), req)
+	if err != nil || resp.Namespace != "docs" || !resp.Success {
+		t.Fatalf("UpdateNamespace = %+v, %v; want docs", resp, err)
+	}
+	if inner.asked != "acme/db/docs" || req.Namespace != "docs" {
+		t.Fatalf("inner asked for %q, caller's request now %q", inner.asked, req.Namespace)
+	}
+	inner.err = errStoreRead
+	if resp, err := svc.UpdateNamespace(t.Context(), req); !errors.Is(err, errStoreRead) || resp != nil {
+		t.Fatalf("failed UpdateNamespace = %+v, %v; want %v", resp, err, errStoreRead)
+	}
+}
+
+// brokenSchedStore is a schedStore whose reads or compactions fail.
+type brokenSchedStore struct {
+	*schedStore
+	statesErr, revisionErr, compactErr error
+}
+
+func (b *brokenSchedStore) CompactionStates(ctx context.Context) (map[string]*compaction.State, error) {
+	if b.statesErr != nil {
+		return nil, b.statesErr
+	}
+	return b.schedStore.CompactionStates(ctx)
+}
+
+func (b *brokenSchedStore) CurrentRevision(ctx context.Context) (int64, error) {
+	if b.revisionErr != nil {
+		return 0, b.revisionErr
+	}
+	return b.schedStore.CurrentRevision(ctx)
+}
+
+func (b *brokenSchedStore) CompactNodeKeyspace(ctx context.Context, revision int64) error {
+	if b.compactErr != nil {
+		return b.compactErr
+	}
+	return b.schedStore.CompactNodeKeyspace(ctx, revision)
+}
+
+// A store whose policies cannot be run is logged and skipped; the pass goes on
+// to the next store.
+func TestCompactionScheduler_AFailingStoreDoesNotStopOthers(t *testing.T) {
+	newStore := func() *schedStore {
+		store := newSchedStore(100)
+		store.bind(compaction.NodeScope, "", "", "", &compaction.Policy{Mode: compaction.Revision, RetainRevisions: 10})
+		return store
+	}
+	for name, tc := range map[string]struct {
+		store compactionStore
+		log   string
+	}{
+		"table unreadable":    {&brokenSchedStore{schedStore: newStore(), statesErr: errStoreRead}, "compaction table unreadable"},
+		"revision unreadable": {&brokenSchedStore{schedStore: newStore(), revisionErr: errStoreRead}, "current revision unavailable"},
+		"compaction fails":    {&brokenSchedStore{schedStore: newStore(), compactErr: errStoreRead}, "compaction failed"},
+		// The node keyspace is only compacted by a store that can tell it
+		// from a database's.
+		"no node compaction": {struct{ compactionStore }{newStore()}, "compaction failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			healthy := newStore()
+			s := newTestScheduler(time.Now, scheduledStore{name: "broken", store: tc.store}, scheduledStore{name: "healthy", store: healthy})
+			var log bytes.Buffer
+			s.logger = slog.New(slog.NewTextHandler(&log, nil))
+			if n := s.passOnce(t.Context()); n != 1 || len(healthy.calls()) != 1 {
+				t.Fatalf("pass compacted %d, healthy store %v; want the healthy store alone", n, healthy.calls())
+			}
+			if !strings.Contains(log.String(), tc.log) || !strings.Contains(log.String(), "store=broken") {
+				t.Fatalf("log %q does not report %q for the broken store", log.String(), tc.log)
+			}
+		})
+	}
+}
+
+// brokenTSStore is a fakeTSStore that cannot list its metrics, or cannot read
+// the policy of one.
+type brokenTSStore struct {
+	*fakeTSStore
+	listErr   error
+	badPolicy string
+}
+
+func (b *brokenTSStore) ListMetrics(prefix string, limit int) ([]string, error) {
+	if b.listErr != nil {
+		return nil, b.listErr
+	}
+	return b.fakeTSStore.ListMetrics(prefix, limit)
+}
+
+func (b *brokenTSStore) GetRetentionPolicy(metric string) (*timeseries.RetentionPolicy, error) {
+	if metric == b.badPolicy {
+		return nil, errStoreRead
+	}
+	return b.fakeTSStore.GetRetentionPolicy(metric)
+}
+
+// A store that cannot list its metrics is skipped, and so is a metric whose
+// policy cannot be read: the default retention must not stand in for it.
+func TestRetentionScheduler_UnreadableStoreOrPolicyIsSkipped(t *testing.T) {
+	unlisted := &brokenTSStore{fakeTSStore: newFakeTSStore("cpu"), listErr: errStoreRead}
+	partial := &brokenTSStore{fakeTSStore: newFakeTSStore("cpu", "mem"), badPolicy: "cpu"}
+	s := newTestRetentionScheduler(time.Now, scheduledRetentionStore{name: "a", ts: unlisted}, scheduledRetentionStore{name: "b", ts: partial})
+	s.defaultRetention = time.Hour
+	if n := s.passOnce(t.Context()); n != 1 {
+		t.Fatalf("swept %d metrics, want 1", n)
+	}
+	if got := unlisted.appliedCalls(); len(got) != 0 {
+		t.Fatalf("swept %v in a store that cannot list its metrics", got)
+	}
+	if got := partial.appliedCalls(); len(got) != 1 || got[0].Metric != "mem" {
+		t.Fatalf("swept %v, want mem alone", got)
+	}
+}
+
+// unlistedTenants is a tenant service whose tenants cannot be listed.
+type unlistedTenants struct{ countingTenantStore }
+
+func (unlistedTenants) ListTenants(context.Context) ([]tenant.TenantInfo, error) {
+	return nil, errStoreRead
+}
+
+// The sweep covers the system tenant once and every registered tenant.
+func TestServer_PendingSweepTenants(t *testing.T) {
+	store := newCountingTenantStore(1)
+	store.add(&tenant.TenantInfo{ID: tenantid.System})
+	srv := New(testConfig(t, false, false), newMockKVService(), &mockAdminService{})
+	srv.opts.tenantSvc = store
+	got, err := srv.pendingSweepTenants(t.Context())
+	if want := []string{tenantid.System, "acme"}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("pendingSweepTenants = %v, %v; want %v", got, err, want)
+	}
+	srv.opts.tenantSvc = unlistedTenants{store}
+	if got, err := srv.pendingSweepTenants(t.Context()); !errors.Is(err, errStoreRead) || !slices.Equal(got, []string{tenantid.System}) {
+		t.Fatalf("pendingSweepTenants with an unlistable registry = %v, %v; want the system tenant and %v", got, err, errStoreRead)
+	}
+}
+
+// Without injected ticks the reaper sweeps on its own interval.
+func TestServer_PendingUserReaperSweepsOnItsInterval(t *testing.T) {
+	users := newPendingReaperUsers(t)
+	u, err := users.CreateUser(t.Context(), &user.CreateUserRequest{
+		Username: "pam", Email: "pam@example.com", TenantID: tenantid.System, Pending: true, PendingTTL: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	later := time.Now().UTC().Add(time.Hour)
+	srv := New(testConfig(t, false, false), newMockKVService(), &mockAdminService{},
+		WithUserService(users),
+		WithPendingUserReaper(time.Millisecond, nil),
+		withPendingUserTicks(nil, func() time.Time { return later }),
+	)
+	srv.startPendingUserReaper()
+	t.Cleanup(func() {
+		srv.stopPendingUserReaper()
+		srv.wg.Wait()
+	})
+	var notFound *user.UserNotFoundError
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(time.Millisecond) {
+		if _, err := users.GetUser(t.Context(), u.ID); errors.As(err, &notFound) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the expired pending user was never swept")
+		}
+	}
 }
