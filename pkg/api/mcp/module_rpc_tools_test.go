@@ -56,13 +56,19 @@ import (
 // PublicService (Ping, no option, declared public by the module) and
 // BareService (Get, no option, not public) and EmptyService (Ping takes
 // google.protobuf.Empty, kv:get) and ScalarService (At takes a
-// google.protobuf.Timestamp, Count a google.protobuf.ListValue, kv:get).
+// google.protobuf.Timestamp, Count a google.protobuf.ListValue, kv:get) and
+// LimitService (kv:get), whose two methods derive tool names of exactly 64
+// and 65 characters.
 const (
 	widgetGet   = "/mcpderive.v1.WidgetService/Get"
 	widgetWatch = "/mcpderive.v1.WidgetService/Watch"
 	publicPing  = "/mcpderive.v1.PublicService/Ping"
 	bareGet     = "/mcpderive.v1.BareService/Get"
 	widgetTool  = "mcpderive_v1_WidgetService_Get"
+
+	limitService  = "mcpderive.v1.LimitService"
+	limitMethod64 = "GetTheWidgetWhoseToolNameIsAtTheLimitX"
+	limitMethod65 = limitMethod64 + "X"
 )
 
 var mcpDeriveFile = registerMCPDeriveFile()
@@ -145,6 +151,9 @@ func registerMCPDeriveFile() protoreflect.FileDescriptor {
 			}},
 			{Name: proto.String("PublicService"), Method: []*descriptorpb.MethodDescriptorProto{method("Ping", nil, false)}},
 			{Name: proto.String("BareService"), Method: []*descriptorpb.MethodDescriptorProto{method("Get", nil, false)}},
+			{Name: proto.String("LimitService"), Method: []*descriptorpb.MethodDescriptorProto{
+				method(limitMethod64, permitted, false), method(limitMethod65, permitted, false),
+			}},
 			{Name: proto.String("EmptyService"), Method: []*descriptorpb.MethodDescriptorProto{{
 				Name: proto.String("Ping"), InputType: proto.String(".google.protobuf.Empty"),
 				OutputType: proto.String(".google.protobuf.Empty"), Options: permitted,
@@ -1044,6 +1053,38 @@ func TestModuleRPCTool_CrossModuleCollisionFailsConstruction(t *testing.T) {
 				t.Fatalf("construction recovered %v; want *moduleToolNameCollisionError of the derived module", got)
 			}
 		})
+	}
+}
+
+// TestModuleRPCTool_NameOverLimitFailsConstruction proves a derived tool
+// name of 65 characters fails construction with the typed error naming the
+// module, the method and the tool, and one of exactly 64 is served.
+func TestModuleRPCTool_NameOverLimitFailsConstruction(t *testing.T) {
+	atLimit, over := "mcpderive_v1_LimitService_"+limitMethod64, "mcpderive_v1_LimitService_"+limitMethod65
+	if len(atLimit) != 64 || len(over) != 65 {
+		t.Fatalf("test tool names are %d and %d characters; want 64 and 65", len(atLimit), len(over))
+	}
+
+	s := NewServer(newMockKVService(), newMockAdminService(), ":0", WithServiceModules([]apimodule.ServiceModule{
+		&grpcOnlyModule{descs: []*grpc.ServiceDesc{serviceDesc(limitService, limitMethod64)}},
+	}))
+	if _, ok := listedTools(t, s)[atLimit]; !ok {
+		t.Errorf("tools/list omits %s, a name of exactly 64 characters", atLimit)
+	}
+
+	got := constructionPanic(t, &grpcOnlyModule{descs: []*grpc.ServiceDesc{serviceDesc(limitService, limitMethod65)}})
+	var lerr *moduleToolNameTooLongError
+	if err, ok := got.(error); !ok || !errors.As(err, &lerr) {
+		t.Fatalf("construction recovered %v; want *moduleToolNameTooLongError", got)
+	}
+	want := moduleToolNameTooLongError{Module: "grpc-only", FullMethod: "/" + limitService + "/" + limitMethod65, Tool: over}
+	if *lerr != want {
+		t.Errorf("error = %+v; want %+v", *lerr, want)
+	}
+	for _, part := range []string{want.Module, want.FullMethod, want.Tool} {
+		if !strings.Contains(lerr.Error(), part) {
+			t.Errorf("error text %q does not name %q", lerr.Error(), part)
+		}
 	}
 }
 

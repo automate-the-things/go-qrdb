@@ -136,8 +136,14 @@ func TestDEKService_NamedKeysReachTheDevice(t *testing.T) {
 	if st, err := svc.Status(asTenant("acme"), "", ""); err != nil || st.KeyName != "" {
 		t.Fatalf("default Status = %+v, %v; want the default keyring", st, err)
 	}
+	if st, err := svc.DisableKey(asTenant("acme"), "", "payments"); err != nil || st.DisabledAt == nil {
+		t.Fatalf("DisableKey(payments) = %+v, %v; want a disabled key", st, err)
+	}
+	if st, err := svc.DestroyKey(asTenant("acme"), "", "payments"); err != nil || st.DestroyedAt == nil {
+		t.Fatalf("DestroyKey(payments) = %+v, %v; want a destroyed key", st, err)
+	}
 	ops := device.Ops()
-	want := []string{"create-key:acme", "list-keys:acme", "encrypt-key:acme", "decrypt-key:acme", "rotate-key:acme", "key-status:acme", "status:acme"}
+	want := []string{"create-key:acme", "list-keys:acme", "encrypt-key:acme", "decrypt-key:acme", "rotate-key:acme", "key-status:acme", "status:acme", "disable-key:acme", "destroy-key:acme"}
 	if strings.Join(ops, " ") != strings.Join(want, " ") {
 		t.Fatalf("device ops = %v, want %v", ops, want)
 	}
@@ -150,6 +156,12 @@ func TestDEKService_NamedKeysReachTheDevice(t *testing.T) {
 		}
 		if _, err := svc.ListKeys(asTenant(caller), "acme"); !errors.As(err, &ct) {
 			t.Fatalf("%s ListKeys: err = %v, want *dek.CrossTenantError", caller, err)
+		}
+		if _, err := svc.DisableKey(asTenant(caller), "acme", "payments"); !errors.As(err, &ct) {
+			t.Fatalf("%s DisableKey: err = %v, want *dek.CrossTenantError", caller, err)
+		}
+		if _, err := svc.DestroyKey(asTenant(caller), "acme", "payments"); !errors.As(err, &ct) {
+			t.Fatalf("%s DestroyKey: err = %v, want *dek.CrossTenantError", caller, err)
 		}
 	}
 	if after := len(device.Ops()); after != len(ops) {

@@ -90,7 +90,7 @@ var goldenAdminPermissions = []permission.Permission{
 	permission.KeysList, permission.KeysGet,
 	permission.KeysWrap, permission.KeysUnwrap,
 	permission.DEKRotate, permission.DEKRewrap, permission.DEKRetire, permission.DEKStatus,
-	permission.DEKCreate, permission.DEKList,
+	permission.DEKCreate, permission.DEKList, permission.DEKDisable, permission.DEKDestroy,
 	permission.KeysImport, permission.KeysExport,
 	permission.EscrowCreate, permission.EscrowRecover, permission.EscrowList, permission.EscrowRevoke,
 	permission.CertsIssue, permission.CertsEnroll, permission.CertsDelegate, permission.CertsRevoke,

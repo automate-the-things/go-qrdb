@@ -639,7 +639,9 @@ func TestAll_TotalCount(t *testing.T) {
 	// + 2 tenants:set_enrollment (ScopeSelf) and
 	//   tenants:set_enrollment:cross (ScopeCross), enrollment.ek_required
 	//   (row iam-ek-required, #2165) = 438 total.
-	const expectedTotal = 438
+	// + 2 dek:disable and dek:destroy, a tenant's named data-encryption keys
+	//   (ScopeSelf; row dek-named-lifecycle, #2560) = 440 total.
+	const expectedTotal = 440
 	all := All()
 	if len(all) != expectedTotal {
 		t.Fatalf("All() count: got %d, want %d", len(all), expectedTotal)

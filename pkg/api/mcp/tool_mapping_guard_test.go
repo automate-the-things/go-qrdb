@@ -303,6 +303,8 @@ var expectedToolPerms = map[string]permission.Permission{
 	"qrdb_dek_rewrap":                            permission.DEKRewrap,
 	"qrdb_dek_create_key":                        permission.DEKCreate,
 	"qrdb_dek_list_keys":                         permission.DEKList,
+	"qrdb_dek_disable_key":                       permission.DEKDisable,
+	"qrdb_dek_destroy_key":                       permission.DEKDestroy,
 	"qrdb_vlog_create":                           permission.VlogCreate,
 	"qrdb_vlog_list":                             permission.VlogList,
 	"qrdb_vlog_append":                           permission.VlogAppend,

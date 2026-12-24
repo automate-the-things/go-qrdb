@@ -669,6 +669,8 @@ var requestHandlers = map[string]requestHandler{
 	"TenantDEKRewrap":                    dekRequestHandler("TenantDEKRewrap", (*Transport).TenantDEKRewrap),
 	"TenantDEKCreateKey":                 dekRequestHandler("TenantDEKCreateKey", (*Transport).TenantDEKCreateKey),
 	"TenantDEKListKeys":                  dekRequestHandler("TenantDEKListKeys", (*Transport).TenantDEKListKeys),
+	"TenantDEKDisableKey":                dekRequestHandler("TenantDEKDisableKey", (*Transport).TenantDEKDisableKey),
+	"TenantDEKDestroyKey":                dekRequestHandler("TenantDEKDestroyKey", (*Transport).TenantDEKDestroyKey),
 	"BarrierInitialize":                  handleBarrierInitialize,
 	"BarrierUnseal":                      handleBarrierUnseal,
 	"BarrierSeal":                        handleBarrierSeal,
