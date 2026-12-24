@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
+
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 )
@@ -21,7 +23,8 @@ type Transport struct {
 	Config *Config
 
 	// TLSClientConfig is the TLS client config used when dialing the QUIC connection.
-	// It must set the h3 ALPN.
+	// It must set the h3 ALPN. If nil, pkg/tlsconfig builds one that verifies the
+	// server against the system trust store.
 	TLSClientConfig *tls.Config
 
 	// QUICConfig is the QUIC config used when dialing the QUIC connection.
@@ -73,7 +76,11 @@ func (d *Transport) Dial(ctx context.Context, urlStr string, reqHdr http.Header)
 
 	tlsConf := d.TLSClientConfig
 	if tlsConf == nil {
-		tlsConf = &tls.Config{}
+		var err error
+		tlsConf, err = tlsconfig.Client(tlsconfig.ClientOptions{NextProtos: []string{http3.NextProtoH3}})
+		if err != nil {
+			return nil, nil, err
+		}
 	} else {
 		tlsConf = tlsConf.Clone()
 	}
