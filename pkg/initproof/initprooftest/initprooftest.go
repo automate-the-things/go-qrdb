@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // Conn is the two ends of one completed TLS 1.3 handshake.
@@ -75,23 +76,25 @@ func Dial(t testing.TB, client tls.Certificate) *Conn {
 	roots := x509.NewCertPool()
 	roots.AddCert(srvCert)
 
-	var clientCerts []tls.Certificate
+	clientOpts := tlsconfig.ClientOptions{RootCAs: roots, ServerName: "node.test"}
 	if len(client.Certificate) > 0 {
-		clientCerts = []tls.Certificate{client}
+		clientOpts.Certificate = &client
+	}
+	clientCfg, err := tlsconfig.Client(clientOpts)
+	if err != nil {
+		t.Fatalf("initprooftest: client TLS configuration: %v", err)
+	}
+	serverCfg, err := tlsconfig.Server(tlsconfig.ServerOptions{
+		Certificates: []tls.Certificate{{Certificate: [][]byte{srvDER}, PrivateKey: srvKey}},
+		ClientAuth:   tls.RequestClientCert,
+	})
+	if err != nil {
+		t.Fatalf("initprooftest: server TLS configuration: %v", err)
 	}
 	cConn, sConn := net.Pipe()
 	t.Cleanup(func() { _ = cConn.Close(); _ = sConn.Close() })
-	srv := tls.Server(sConn, &tls.Config{
-		Certificates: []tls.Certificate{{Certificate: [][]byte{srvDER}, PrivateKey: srvKey}},
-		ClientAuth:   tls.RequestClientCert,
-		MinVersion:   tls.VersionTLS13,
-	})
-	cli := tls.Client(cConn, &tls.Config{
-		Certificates: clientCerts,
-		RootCAs:      roots,
-		ServerName:   "node.test",
-		MinVersion:   tls.VersionTLS13,
-	})
+	srv := tls.Server(sConn, serverCfg)
+	cli := tls.Client(cConn, clientCfg)
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Handshake() }()
 	if err := cli.Handshake(); err != nil {

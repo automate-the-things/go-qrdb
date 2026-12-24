@@ -26,6 +26,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // shortTimeout keeps the negative-path waiters fast: it is several poll
@@ -94,6 +96,21 @@ func TestHTTPSClient(t *testing.T) {
 				t.Errorf("GetClientCertificate set = %v, want %v", hasGetClientCert, tc.wantGetClientCertificate)
 			}
 		})
+	}
+}
+
+// TestHTTPSClientRefusesEmptyCertificate proves that a client asked to present
+// a certificate it does not have sends nothing, rather than connect without it.
+func TestHTTPSClientRefusesEmptyCertificate(t *testing.T) {
+	client := HTTPSClient(nil, &tls.Certificate{}, shortTimeout)
+	resp, err := client.Post("https://127.0.0.1:0/health", "text/plain", strings.NewReader("x"))
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("the request was sent")
+	}
+	var optErr *tlsconfig.OptionError
+	if !errors.As(err, &optErr) || optErr.Option != "Certificate" {
+		t.Fatalf("err = %v, want *tlsconfig.OptionError for Certificate", err)
 	}
 }
 

@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // TrustDomain is the SPIFFE trust domain of the certificates CA issues.
@@ -112,13 +113,16 @@ func (ca *CA) TLS(t testing.TB, nodeID string) *tls.Config {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &tls.Config{
+	cfg, err := tlsconfig.Server(tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
-		RootCAs:      ca.Pool,
 		ClientCAs:    ca.Pool,
 		ClientAuth:   tls.RequireAndVerifyClientCert,
-		MinVersion:   tls.VersionTLS13,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
+	cfg.RootCAs = ca.Pool
+	return cfg
 }
 
 // Members is a fixed set of member records.
