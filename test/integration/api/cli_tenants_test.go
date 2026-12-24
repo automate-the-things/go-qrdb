@@ -159,7 +159,7 @@ func TestRESTTenantRoutes_NonFourOhFour(t *testing.T) {
 
 	client := &http.Client{
 		Timeout:   5 * time.Second,
-		Transport: tlsTransport(cfg),
+		Transport: tlsTransport(t, cfg),
 	}
 
 	ts := testTimestamp()
@@ -316,7 +316,7 @@ func TestRESTUserRoutes_AuthDisabled(t *testing.T) {
 	// for the Raft SyncRead pipeline to warm up.
 	probeClient := &http.Client{
 		Timeout:   2 * time.Second,
-		Transport: tlsTransport(cfg),
+		Transport: tlsTransport(t, cfg),
 	}
 
 	// assertRouteRegistered sends one HTTP request and confirms the route is
@@ -450,7 +450,7 @@ func TestRESTTenantCRUD_KVBacked(t *testing.T) {
 
 	client := &http.Client{
 		Timeout:   10 * time.Second,
-		Transport: tlsTransport(cfg),
+		Transport: tlsTransport(t, cfg),
 	}
 
 	ts := testTimestamp()
@@ -543,8 +543,9 @@ func TestRESTTenantCRUD_KVBacked(t *testing.T) {
 // tlsTransport returns an *http.Transport with the test CA pool loaded.
 // Client certificates are attached when QRDB_TLS_CERT and QRDB_TLS_KEY
 // are set in the environment.
-func tlsTransport(cfg *TestConfig) *http.Transport {
+func tlsTransport(t *testing.T, cfg *TestConfig) *http.Transport {
+	t.Helper()
 	return &http.Transport{
-		TLSClientConfig: loadClientTLSConfig(cfg),
+		TLSClientConfig: loadClientTLSConfig(t, cfg),
 	}
 }

@@ -28,6 +28,7 @@ import (
 	quicgo "github.com/quic-go/quic-go"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // TestConfig holds configuration for integration tests.
@@ -121,20 +122,24 @@ func loadCACertPool(caFile string) *x509.CertPool {
 }
 
 // loadClientTLSConfig returns a tls.Config with the CA cert pool and, when
-// available, a client certificate for mTLS authentication. The CA cert pool
-// is required: set QRDB_TLS_CA_CERT to the server's CA PEM path so TLS
-// verification succeeds. InsecureSkipVerify is not supported.
-func loadClientTLSConfig(cfg *TestConfig) *tls.Config {
-	caPool := loadCACertPool(cfg.TLSCACert)
-	tlsCfg := &tls.Config{
-		RootCAs:    caPool,
-		MinVersion: tls.VersionTLS13,
-	}
+// one is configured, a client certificate for mTLS authentication. The CA
+// cert pool is required: set QRDB_TLS_CA_CERT to the server's CA PEM path so
+// TLS verification succeeds. InsecureSkipVerify is not supported. A
+// configured certificate that cannot be loaded fails the test here, rather
+// than later as an unauthenticated request.
+func loadClientTLSConfig(t *testing.T, cfg *TestConfig) *tls.Config {
+	t.Helper()
+	opts := tlsconfig.ClientOptions{RootCAs: loadCACertPool(cfg.TLSCACert)}
 	if cfg.TLSCert != "" && cfg.TLSKey != "" {
 		cert, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey)
-		if err == nil {
-			tlsCfg.Certificates = []tls.Certificate{cert}
+		if err != nil {
+			t.Fatalf("load client certificate: %v", err)
 		}
+		opts.Certificate = &cert
+	}
+	tlsCfg, err := tlsconfig.Client(opts)
+	if err != nil {
+		t.Fatalf("build client TLS configuration: %v", err)
 	}
 	return tlsCfg
 }
@@ -212,10 +217,9 @@ func logProbeFailure(t *testing.T, protocol, addr string, err error) {
 // InsecureSkipVerify is not supported.
 func isServerAvailable(t *testing.T, cfg *TestConfig) bool {
 	t.Helper()
-	caPool := loadCACertPool(cfg.TLSCACert)
-	tlsCfg := &tls.Config{
-		RootCAs:    caPool,
-		MinVersion: tls.VersionTLS13,
+	tlsCfg, err := tlsconfig.Client(tlsconfig.ClientOptions{RootCAs: loadCACertPool(cfg.TLSCACert)})
+	if err != nil {
+		t.Fatalf("build client TLS configuration: %v", err)
 	}
 	client := &http.Client{
 		Timeout:   probeTimeout,
@@ -428,7 +432,7 @@ func (cfg *TestConfig) IsProtocolAvailable(t *testing.T, protocol ProtocolType) 
 func isQUICServerAvailable(t *testing.T, cfg *TestConfig) bool {
 	t.Helper()
 
-	tlsCfg := loadClientTLSConfig(cfg)
+	tlsCfg := loadClientTLSConfig(t, cfg)
 	tlsCfg.NextProtos = []string{wire.ProtocolV3}
 
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)

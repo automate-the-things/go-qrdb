@@ -34,12 +34,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
@@ -656,8 +658,11 @@ func fwdEmbeddedOptions(t *testing.T, ca *testCA, certPath, keyPath string, extr
 		qrdbnode.WithNoSyncWrites(),
 	}, extra(ca)...)
 	serverOpts := []server.ServerOption{
-		server.WithTLS(&tls.Config{Certificates: []tls.Certificate{pair}, ClientCAs: ca.Pool, RootCAs: ca.Pool,
-			ClientAuth: tls.VerifyClientCertIfGiven, MinVersion: tls.VersionTLS13}),
+		server.WithTLS(tlstest.Listener(t, ca.Pool, tlsconfig.ServerOptions{
+			Certificates: []tls.Certificate{pair},
+			ClientCAs:    ca.Pool,
+			ClientAuth:   tls.VerifyClientCertIfGiven,
+		})),
 		server.WithCACertPool(ca.Pool),
 	}
 	return opts, serverOpts

@@ -38,11 +38,12 @@ import (
 // embedHTTPClient returns an mTLS-authenticated HTTP client for the REST API.
 // Embedding/RAG endpoints are authenticated, so the admin client certificate
 // is required (same pattern as TestRESTPutGetDelete).
-func embedHTTPClient(cfg *TestConfig) *http.Client {
+func embedHTTPClient(t *testing.T, cfg *TestConfig) *http.Client {
+	t.Helper()
 	return &http.Client{
 		Timeout: 90 * time.Second, // embedding round-trips through Ollama can be slow
 		Transport: &http.Transport{
-			TLSClientConfig: loadClientTLSConfig(cfg),
+			TLSClientConfig: loadClientTLSConfig(t, cfg),
 		},
 	}
 }
@@ -60,7 +61,7 @@ func postJSON(t *testing.T, cfg *TestConfig, path string, body, out any) int {
 	assertNoError(t, err, "build POST request")
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := embedHTTPClient(cfg).Do(req)
+	resp, err := embedHTTPClient(t, cfg).Do(req)
 	assertNoError(t, err, fmt.Sprintf("POST %s", path))
 	defer resp.Body.Close()
 
@@ -104,7 +105,7 @@ func getJSON(t *testing.T, cfg *TestConfig, path string, out any) int {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.RESTBaseURL+path, nil)
 	assertNoError(t, err, "build GET request")
 
-	resp, err := embedHTTPClient(cfg).Do(req)
+	resp, err := embedHTTPClient(t, cfg).Do(req)
 	assertNoError(t, err, fmt.Sprintf("GET %s", path))
 	defer resp.Body.Close()
 
