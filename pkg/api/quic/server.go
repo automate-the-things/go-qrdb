@@ -70,7 +70,7 @@ type methodHandler func(ctx context.Context, payload []byte) ([]byte, error)
 // a FIN after the last message, or one error frame -- itself. A module's
 // server-streaming gRPC methods are projected onto this shape (see
 // projectGRPCServerStream).
-type streamMethodHandler func(ctx context.Context, stream *quicgo.Stream, requestID uint64, payload []byte) uint16
+type streamMethodHandler func(ctx context.Context, stream servedStream, requestID uint64, payload []byte) uint16
 
 // Server is the native QUIC transport server for QRDB. It listens for
 // QUIC connections, accepts bidirectional streams, and dispatches
@@ -919,7 +919,7 @@ const quicResponseAckTimeout = 2 * time.Second
 // wait. Bounded rather than indefinite: a client that never closes its stream
 // (a hung process, or a hostile one) must not be able to stall a handler, and
 // by extension Stop's streamWG drain, forever.
-func awaitStreamAck(stream *quicgo.Stream) {
+func awaitStreamAck(stream servedStream) {
 	_ = stream.SetReadDeadline(time.Now().Add(quicResponseAckTimeout))
 	var buf [16]byte
 	for {
@@ -940,7 +940,7 @@ func awaitStreamAck(stream *quicgo.Stream) {
 // immediately instead of after the wait. The handler's deferred Close is then
 // a no-op. A write failure is returned unchanged and skips the wait, since
 // nothing was sent for a peer to acknowledge.
-func (s *Server) writeResponse(stream *quicgo.Stream, requestID uint64, status uint16, payload []byte) error {
+func (s *Server) writeResponse(stream servedStream, requestID uint64, status uint16, payload []byte) error {
 	if err := wire.WriteResponse(stream, requestID, status, payload); err != nil {
 		return err
 	}
@@ -1150,13 +1150,13 @@ func (s *Server) handleConnection(conn *quicgo.Conn) {
 		s.streamWG.Add(1)
 		s.acceptClosingMu.Unlock()
 
-		go s.handleStream(conn, stream)
+		go s.handleStream(quicPeer{conn: conn}, quicStream{Stream: stream})
 	}
 }
 
 // handleStream reads a request frame from the stream, dispatches to the
 // handler, writes the response frame, and closes the stream.
-func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
+func (s *Server) handleStream(peer streamPeer, stream servedStream) {
 	defer s.wg.Done()
 	defer s.streamWG.Done()
 	defer func() { _ = stream.Close() }()
@@ -1199,7 +1199,7 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 	// anything -- the OnBehalf decode, the awaiting-admin and sealed-window
 	// gates, authentication -- does work on its behalf. Native QUIC carries
 	// no forwarding headers: the key is the connection's own remote address.
-	if err := s.clientLimit.Admit(conn.RemoteAddr(), nil); err != nil {
+	if err := s.clientLimit.Admit(peer.RemoteAddr(), nil); err != nil {
 		st, body := errorFrame(wire.StatusResourceExhausted, err)
 		_ = s.writeResponse(stream, requestID, st, body)
 		s.logRequest(method, requestID, st, start)
@@ -1228,7 +1228,7 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 	// only the database is sourced from the request frame. An empty database
 	// resolves to the implicit bootstrap database.
 	ctx := context.Background()
-	ctx = withConnectionState(ctx, conn, s.chainVerifier())
+	ctx = withConnectionState(ctx, peer, s.chainVerifier())
 	ctx = tenant.WithDatabase(ctx, database)
 
 	// The awaiting-admin-credential gate (go-qrdb#548 review item 3) runs
@@ -1269,9 +1269,9 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 		// routes. It draws its pre-authentication bucket instead (limitPublic).
 		if !sealedPath && s.authMW != nil && !s.methodPerms.IsPublic(method) {
 			if onBehalf != nil {
-				ctx, err = s.authenticateOnBehalf(ctx, conn, method, payload, onBehalf)
+				ctx, err = s.authenticateOnBehalf(ctx, peer, method, payload, onBehalf)
 			} else {
-				ctx, err = s.authenticate(ctx, conn)
+				ctx, err = s.authenticate(ctx, peer)
 			}
 			if err != nil {
 				st, body := errorFrame(authnStatus(err), err)
@@ -1303,7 +1303,7 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 		// the caller there is no SO to admit, so it fails closed rather than
 		// being skipped.
 		if !sealedPath && s.soGate != nil {
-			if soErr := s.enforceSOGate(ctx, conn, method, payload); soErr != nil {
+			if soErr := s.enforceSOGate(ctx, peer, method, payload); soErr != nil {
 				soStatus, body := errorFrame(authzStatus(soErr), soErr)
 				_ = s.writeResponse(stream, requestID, soStatus, body)
 				s.logRequest(method, requestID, soStatus, start)
