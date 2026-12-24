@@ -68,7 +68,13 @@ var (
 // Register adds one or more permissions to the global registry. It is safe
 // for concurrent use and is typically called from init() functions in
 // feature-gated files.
+//
+// It panics if a permission's resource starts with "ext.": that prefix is
+// reserved for permissions registered at run time. A refused call registers
+// nothing.
 func Register(perms ...Permission) {
+	assertNotReserved(perms)
+
 	mu.Lock()
 	defer mu.Unlock()
 	for _, p := range perms {

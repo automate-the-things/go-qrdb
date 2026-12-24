@@ -159,7 +159,12 @@ func assertSOGrantable(p Permission) {
 // time or bootstrap-time programmer error with no reasonable recovery — the
 // same posture Go's standard library takes for MustCompile-style invariant
 // violations discovered before main() runs.
+//
+// Like Register, it panics on a permission inside the reserved "ext." prefix,
+// for every role.
 func RegisterRoleGrant(role string, perms ...Permission) {
+	assertNotReserved(perms)
+
 	if role == RoleSO {
 		for _, p := range perms {
 			assertSOGrantable(p)
