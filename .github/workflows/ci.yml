@@ -741,7 +741,7 @@ env:
   CONFORMANCE_PATTERN: '^(scripts/etcd-conformance\.sh|test/etcdconformance/|test/clusterproof/)'
   # #2209: the suites etcd-conformance runs for each pinned Kubernetes minor,
   # comma-separated; etcd-conformance-result expects a report of each.
-  CONFORMANCE_SUITES: versions,cluster,storage
+  CONFORMANCE_SUITES: versions,cluster,storage,compaction
   # v1.84.0 (Tenant Agent order, ruling 1894): under the merge queue
   # (CI_MERGE_QUEUE `true`) a pull request runs the `code` jobs only when a
   # changed file matches this extended regex; the merge_group run, a push to
@@ -6644,6 +6644,18 @@ jobs:
           mkdir -p build/etcd-conformance
           make etcd-conformance-storage K8S_MINOR="$MINOR" ETCD_CONFORMANCE_DIR="$ETCD_CONFORMANCE_DIR" | tee build/etcd-conformance/suite.out
 
+      # The API server's compaction cycle, raced with the minor's own client
+      # and compactor.
+      - name: make etcd-conformance-compaction
+        id: compaction
+        if: matrix.suite == 'compaction'
+        env:
+          MINOR: ${{ matrix.minor }}
+        run: |
+          set -o pipefail
+          mkdir -p build/etcd-conformance
+          make etcd-conformance-compaction K8S_MINOR="$MINOR" ETCD_CONFORMANCE_DIR="$ETCD_CONFORMANCE_DIR" | tee build/etcd-conformance/suite.out
+
       # A leg that writes no report is `missing` in the result, and fails it.
       - name: Write the leg's report
         if: ${{ !cancelled() }}
@@ -6653,14 +6665,17 @@ jobs:
           VERSIONS: ${{ steps.versions.outcome }}
           CLUSTER: ${{ steps.cluster.outcome }}
           STORAGE: ${{ steps.storage.outcome }}
+          COMPACTION: ${{ steps.compaction.outcome }}
         run: |
           verdict=failed; passed=0; failed=1
           # The `versions` suite passes on the versions check alone; the
           # others on that check and their tests, counted from go test. The
-          # `storage` suite is one test with a subtest per upstream helper.
+          # `storage` suite is one test with a subtest per upstream helper, the
+          # `compaction` suite two with a subtest per way of racing.
           case $SUITE in
             cluster) ran=$CLUSTER; at='^--- ' ;;
             storage) ran=$STORAGE; at='^    --- ' ;;
+            compaction) ran=$COMPACTION; at='^    --- ' ;;
             *) ran=; at= ;;
           esac
           if [ "$SUITE" = versions ] && [ "$VERSIONS" = success ]; then

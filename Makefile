@@ -855,6 +855,15 @@ etcd-conformance-storage:
 		-tags "$(MIN_TAGS),etcdconformance,etcdconformance_cluster,k8s_$(subst .,_,$(K8S_MINOR))" \
 		-run '^TestStorageHelpers$$' .
 
+# The `compaction` suite: the API server's compaction cycle raced on every node, with K8S_MINOR's client and compactor.
+.PHONY: etcd-conformance-compaction
+etcd-conformance-compaction:
+	@test -n "$(K8S_MINOR)" || { echo "etcd-conformance-compaction: set K8S_MINOR to a minor of test/etcdconformance/versions.json" >&2; exit 2; }
+	set -a && . "$(abspath $(ETCD_CONFORMANCE_DIR))/etcd.env" && set +a && \
+		cd test/etcdconformance/storage && $(GOTEST) -modfile="k8s/$(K8S_MINOR).mod" \
+		-tags "$(MIN_TAGS),etcdconformance,etcdconformance_cluster,k8s_$(subst .,_,$(K8S_MINOR))" \
+		-run '^TestCompaction_' .
+
 # Unit tests of the synthetic N+1 release behind the test-only qrdb_upgrade_probe tag (docs/rolling-upgrades/engineering.md).
 UPGRADE_PROBE_PKGS := ./pkg/service ./pkg/store ./pkg/cluster/featuregate ./pkg/api/quic/wire
 # With GO_TEST_PKGS set, the probe runs only the probe packages it names, and nothing when it names none.

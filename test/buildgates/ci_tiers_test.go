@@ -1022,6 +1022,45 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 	}
 }
 
+// TestConformanceSuitesAreRunAndReported holds etcd-conformance (#2209) to the
+// suites the workflow names: each but `versions`, which is the pin check
+// alone, has a step of its own that runs its make target, and the report step
+// reads that step's outcome. A suite without them would be a leg that runs no
+// test.
+func TestConformanceSuitesAreRunAndReported(t *testing.T) {
+	wf := readCIWorkflow(t)
+	var suites []string
+	for suite := range strings.SplitSeq(wf.Env["CONFORMANCE_SUITES"], ",") {
+		if suite != "versions" {
+			suites = append(suites, suite)
+		}
+	}
+	for _, want := range []string{"cluster", "storage", "compaction"} {
+		if !slices.Contains(suites, want) {
+			t.Errorf("CONFORMANCE_SUITES %q lacks %s", wf.Env["CONFORMANCE_SUITES"], want)
+		}
+	}
+	steps := wf.Jobs[conformanceJob].Steps
+	for _, suite := range suites {
+		ran, reported := false, false
+		outcome := "${{ steps." + suite + ".outcome }}"
+		for _, s := range steps {
+			if s.If == "matrix.suite == '"+suite+"'" && strings.Contains(s.Run, "make etcd-conformance-"+suite+" ") {
+				ran = true
+			}
+			if name := strings.ToUpper(suite); s.Env[name] == outcome && strings.Contains(s.Run, suite+") ran=$"+name+";") {
+				reported = true
+			}
+		}
+		if !ran {
+			t.Errorf("no step of %s runs make etcd-conformance-%s for suite %s", conformanceJob, suite, suite)
+		}
+		if !reported {
+			t.Errorf("the report step of %s does not read the outcome of suite %s", conformanceJob, suite)
+		}
+	}
+}
+
 // tierFixture is a minimal ci.yml with one job per tier, wired correctly.
 // Each case of TestCITierProblems_CanFail breaks exactly one property.
 const tierFixture = `
