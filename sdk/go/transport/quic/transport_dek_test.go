@@ -105,7 +105,7 @@ func startDEKServer(t *testing.T) *Transport {
 		if err := proto.Unmarshal(p, &in); err != nil {
 			return wire.StatusInvalidArgument, []byte(err.Error())
 		}
-		s, err := svc.Encrypt(ctx, in.GetTenantId(), in.GetPlaintext(), in.GetAad())
+		s, err := svc.Encrypt(ctx, in.GetTenantId(), in.GetKeyName(), in.GetPlaintext(), in.GetAad())
 		if err != nil {
 			return reply(nil, err)
 		}
@@ -116,7 +116,7 @@ func startDEKServer(t *testing.T) *Transport {
 		if err := proto.Unmarshal(p, &in); err != nil {
 			return wire.StatusInvalidArgument, []byte(err.Error())
 		}
-		o, err := svc.Decrypt(ctx, in.GetTenantId(), in.GetCiphertext(), in.GetAad())
+		o, err := svc.Decrypt(ctx, in.GetTenantId(), in.GetKeyName(), in.GetCiphertext(), in.GetAad())
 		if err != nil {
 			return reply(nil, err)
 		}
@@ -135,7 +135,7 @@ func startDEKServer(t *testing.T) *Transport {
 	})
 	statusResponder := func(op func(*pb.TenantDEKRetireRequest) (*dek.Status, error)) wireResponder {
 		return func(p []byte) (uint16, []byte) {
-			var in pb.TenantDEKRetireRequest // field-compatible with TenantDEKRequest
+			var in pb.TenantDEKRetireRequest // shares tenant_id (field 1) with TenantDEKRequest; status and rotate here act on the default keyring
 			if err := proto.Unmarshal(p, &in); err != nil {
 				return wire.StatusInvalidArgument, []byte(err.Error())
 			}
@@ -147,10 +147,10 @@ func startDEKServer(t *testing.T) *Transport {
 		}
 	}
 	srv.SetResponder("dek.Status", statusResponder(func(in *pb.TenantDEKRetireRequest) (*dek.Status, error) {
-		return svc.Status(ctx, in.GetTenantId())
+		return svc.Status(ctx, in.GetTenantId(), "")
 	}))
 	srv.SetResponder("dek.Rotate", statusResponder(func(in *pb.TenantDEKRetireRequest) (*dek.Status, error) {
-		return svc.Rotate(ctx, in.GetTenantId())
+		return svc.Rotate(ctx, in.GetTenantId(), "")
 	}))
 	srv.SetResponder("dek.Retire", statusResponder(func(in *pb.TenantDEKRetireRequest) (*dek.Status, error) {
 		return svc.Retire(ctx, in.GetTenantId(), in.GetVersion())
