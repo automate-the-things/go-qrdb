@@ -29,6 +29,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 
 	"github.com/jeremyhahn/go-qrdb/internal/publicpath"
+	"github.com/jeremyhahn/go-qrdb/internal/restroutemethod"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -62,7 +63,8 @@ func (c *moduleServiceCapture) RegisterService(desc *grpc.ServiceDesc, impl any)
 // cannot authorize it, and a missing endpoint must not wait to be found as a
 // 404. A binding whose HTTP method and pattern the module registered itself
 // (own) is left to that route; the method's other bindings, and every other
-// method, are still derived.
+// method, are still derived. Each route carries its method's full name, so
+// admission charges the rate-limit rule that names the method (#2357).
 // A service whose descriptor is not in the protobuf registry, or a rule
 // that cannot be served, fails construction with *ModuleHTTPRuleError, and
 // so, once the built-ins have registered, does a route that overlaps a
@@ -99,15 +101,19 @@ func (s *Server) registerModuleRPCRoutes(m apimodule.ServiceModule, routeFn func
 			}
 			for _, b := range bindings {
 				if own.holds(b.HTTPMethod, b.Pattern) {
+					// The module's own route serves this binding of the
+					// method, so a rule on the method covers it too.
+					restroutemethod.Set(s.routePerms, b.HTTPMethod, b.Pattern, fullMethod, perm)
 					continue
 				}
 				s.derivedRoutes = append(s.derivedRoutes, derivedModuleRoute{module: m.Name(), binding: b})
 				h := moduleRPCHandler(b, svc.impl, gm)
 				if isPublic {
 					s.public(b.HTTPMethod, b.Pattern, h)
-					continue
+				} else {
+					routeFn(b.HTTPMethod, b.Pattern, perm, h)
 				}
-				routeFn(b.HTTPMethod, b.Pattern, perm, h)
+				restroutemethod.Set(s.routePerms, b.HTTPMethod, b.Pattern, fullMethod, perm)
 			}
 		}
 	}

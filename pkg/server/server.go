@@ -2327,7 +2327,9 @@ func (s *Server) checkMethodRateLimitRules() error {
 // adapter joins this set in the slice that wires it (plan 2357, slices 3 to
 // 6); until then a method rule on a node with that listener enabled is
 // refused at start rather than accepted and ignored (#2612).
-var methodRuleTransports = map[authmw.Transport]bool{}
+var methodRuleTransports = map[authmw.Transport]bool{
+	authmw.TransportREST: true,
+}
 
 // methodRuleUnenforcedTransport names the first enabled listener, in start
 // order, that does not enforce method rules.

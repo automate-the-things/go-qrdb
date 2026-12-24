@@ -15,10 +15,10 @@
 package middleware
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -27,7 +27,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
-	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 )
 
@@ -119,8 +118,18 @@ func (m *AuthMiddleware) RESTMiddleware(routes *RESTRouteRegistry, next http.Han
 		// every other route, so an invalid credential is refused exactly
 		// as it would be on an authenticated route, never downgraded to
 		// anonymous.
-		if _, kind, ok := routes.Lookup(r.Method, r.URL.Path); ok &&
-			(kind == RESTRoutePublic || (kind == RESTRouteOptional && !presentsCredential(r))) {
+		//
+		// A route that serves a module method is throttled by source address
+		// first, under the rules that name the method and its permission. A
+		// built-in no-login verb draws its bucket in the REST server, which
+		// also serves it on the sealed-window paths that skip this
+		// middleware.
+		if entry, ok := routes.lookupEntry(r.Method, r.URL.Path); ok &&
+			(entry.kind == RESTRoutePublic || (entry.kind == RESTRouteOptional && !presentsCredential(r))) {
+			if err := m.admitRESTBySource(ctx, r, entry); err != nil {
+				writeAdmissionRefusal(w, err)
+				return
+			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
@@ -214,7 +223,7 @@ func (m *AuthMiddleware) RESTMiddleware(routes *RESTRouteRegistry, next http.Han
 		// matches with chi's own trie, so templated routes ("/users/{id}") and
 		// most-specific-wins resolution come from the router, not a parallel
 		// pattern table.
-		perm, kind, ok := routes.Lookup(r.Method, r.URL.Path)
+		entry, ok := routes.lookupEntry(r.Method, r.URL.Path)
 		if !ok {
 			// DEFAULT-DENY: the path belongs to a registered API route but the
 			// method carries no registered permission (e.g. a wrong-method
@@ -261,7 +270,7 @@ func (m *AuthMiddleware) RESTMiddleware(routes *RESTRouteRegistry, next http.Han
 			return
 		}
 
-		switch kind {
+		switch entry.kind {
 		case RESTRoutePublic, RESTRouteAuthenticated, RESTRouteOptional:
 			// Public routes normally short-circuit above; authenticated-only
 			// routes (/metrics), and optional routes whose caller presented
@@ -277,22 +286,25 @@ func (m *AuthMiddleware) RESTMiddleware(routes *RESTRouteRegistry, next http.Han
 				WriteJSONError(w, mapHTTPAuthError(err), err.Error())
 				return
 			}
+			if err := m.admitRESTBySource(ctx, r, entry); err != nil {
+				writeAdmissionRefusal(w, err)
+				return
+			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 
-		// Authorize the action (permission.IdentityGated short-circuits inside
-		// authorize: possession of an authenticated identity is the middleware
+		// Admit the call (permission.IdentityGated short-circuits inside
+		// Admit: possession of an authenticated identity is the middleware
 		// requirement and the handler enforces the real binding check). It is
 		// authorized in the caller's own tenant; a route that acts on a tenant
 		// its request names re-checks there itself (AuthorizeTenantTarget).
-		if authzErr := m.authorize(ctx, identity, perm); authzErr != nil {
-			code := mapHTTPAuthError(authzErr)
-			// Must be set before writeJSONError's WriteHeader call --
-			// net/http silently drops headers set after the status line has
-			// gone out.
-			setRetryAfterHeader(w, authzErr)
-			WriteJSONError(w, code, authzErr.Error())
+		if err := m.Admit(ctx, Call{
+			Method:     entry.callMethod(r.Method),
+			Transport:  TransportREST,
+			Permission: entry.perm,
+		}); err != nil {
+			writeAdmissionRefusal(w, err)
 			return
 		}
 
@@ -341,31 +353,30 @@ func setRetryAfterHeader(w http.ResponseWriter, err error) {
 	w.Header().Set("Retry-After", strconv.FormatInt(RetryAfterSeconds(delay), 10))
 }
 
-// LimitPublicHTTP draws perm's pre-authentication bucket for a no-login
-// REST route (publicverbs.Names.RateLimit) before its handler runs, the REST
-// counterpart of QUIC's limitPublic and gRPC's
-// PublicRateLimitUnaryInterceptor. A public route runs no authentication,
-// so the caller's source host is the only identity there is; the port is
-// dropped so a caller cannot reset its bucket by reconnecting. On refusal it
-// writes the 429 (with Retry-After) and returns false; a nil receiver, an
-// unwired limiter or an undeclared policy admits the request.
-func (m *AuthMiddleware) LimitPublicHTTP(w http.ResponseWriter, r *http.Request, perm permission.Permission) bool {
-	if m == nil {
-		return true
+// admitRESTBySource admits a request on a route that declares no permission.
+// One that serves a module method is throttled by source address, under the
+// rules that name the method and its permission, whether or not the caller
+// presented a credential: a rule on the method is never silently ignored. Any
+// other route is admitted.
+func (m *AuthMiddleware) admitRESTBySource(ctx context.Context, r *http.Request, entry restRouteEntry) error {
+	if entry.rpcMethod == "" {
+		return nil
 	}
-	source, ok := auth.RemoteAddrFromContext(r.Context())
-	if !ok {
-		source = r.RemoteAddr
-	}
-	if host, _, err := net.SplitHostPort(source); err == nil {
-		source = host
-	}
-	if err := m.CheckLoginRateLimit(r.Context(), "", source, perm); err != nil {
-		setRetryAfterHeader(w, err)
-		WriteJSONError(w, mapHTTPAuthError(err), err.Error())
-		return false
-	}
-	return true
+	return m.Admit(ctx, Call{
+		Method:     entry.rpcMethod,
+		Transport:  TransportREST,
+		Permission: entry.publicPolicy,
+		Public:     true,
+		Source:     r.RemoteAddr,
+	})
+}
+
+// writeAdmissionRefusal answers a request Admit refused: the refusal's HTTP
+// status, a Retry-After header when it names a delay, and the JSON error body.
+// The header goes first: net/http silently drops one set after the status.
+func writeAdmissionRefusal(w http.ResponseWriter, err error) {
+	setRetryAfterHeader(w, err)
+	WriteJSONError(w, mapHTTPAuthError(err), err.Error())
 }
 
 // restErrorResponse is the JSON payload for auth error responses.

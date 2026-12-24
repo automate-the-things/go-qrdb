@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,8 +29,10 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 )
@@ -195,6 +198,17 @@ func (m overrideEchoModule) RegisterHTTP(r *apimodule.HTTPRegistrar) {
 	})
 }
 
+// optionalEchoModule is grpcOnlyModule with an own route that replaces Get's
+// GET /v1/echo/{id} and takes a login without requiring one.
+type optionalEchoModule struct{ grpcOnlyModule }
+
+func (m optionalEchoModule) RegisterHTTP(r *apimodule.HTTPRegistrar) {
+	r.HandleOptional(http.MethodGet, "/v1/echo/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		m.hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	})
+}
+
 // A module's own route takes precedence over the derived binding on its
 // HTTP method and pattern, and over no other: Get's other binding, and its
 // unrelated RPC, keep their derived routes.
@@ -323,6 +337,97 @@ func TestModuleRPCRoutes_DeclaredPublicMethodServesAnonymouslyBesideAProtectedOn
 	}
 	if rec := serveAuthorized(srv, "/v1/echo/x", "Bearer good"); rec.Code != http.StatusOK || hits.Load() != 2 {
 		t.Fatalf("authenticated GET /v1/echo/x = %d %s (calls %d), want 200", rec.Code, rec.Body.String(), hits.Load())
+	}
+}
+
+// TestModuleRPCRoute_MethodRuleAnswers429WithRetryAfter: a rate-limit rule
+// that names a module method holds every REST route serving that method, the
+// module's own replacement for a derived one included, and no other method. A
+// refused call answers 429 with Retry-After and does not reach the module
+// (#2357).
+func TestModuleRPCRoute_MethodRuleAnswers429WithRetryAfter(t *testing.T) {
+	const get, bare = "/restderive.v1.Echo/Get", "/restderive.v1.Echo/Bare"
+	type call struct{ method, path, auth, source string }
+	good := func(method, path string) call { return call{method, path, "Bearer good", "192.0.2.1:1000"} }
+	put := good(http.MethodPost, "/restderive.v1.Echo/Put")
+	echo := grpcOnlyModule{svc: rpcRouteTestService(t), hits: &atomic.Int32{}}
+	bareEcho := echo
+	bareEcho.bare = true
+
+	for name, tc := range map[string]struct {
+		mod           apimodule.ServiceModule
+		rule          string
+		first, second call
+		stillAdmitted call
+	}{
+		"both bindings of one method share its bucket": {
+			mod: echo, rule: get,
+			first: good(http.MethodGet, "/v1/echo/x"), second: good(http.MethodGet, "/v1/echo/y/again"),
+			stillAdmitted: put,
+		},
+		"the module's own route for the method": {
+			mod: overrideEchoModule{echo, "/v1/echo/{key}"}, rule: get,
+			first: good(http.MethodGet, "/v1/echo/x"), second: good(http.MethodGet, "/v1/echo/x"),
+			stillAdmitted: put,
+		},
+		"the module's own optional-login route, with and without a login": {
+			mod: optionalEchoModule{echo}, rule: get,
+			first:         call{http.MethodGet, "/v1/echo/x", "", "192.0.2.1:1000"},
+			second:        good(http.MethodGet, "/v1/echo/x"),
+			stillAdmitted: put,
+		},
+		"a public method by source address, not port": {
+			mod: publicEchoModule{bareEcho}, rule: bare,
+			first:         call{http.MethodPost, bare, "", "192.0.2.1:1000"},
+			second:        call{http.MethodPost, bare, "", "192.0.2.1:2000"},
+			stillAdmitted: call{http.MethodPost, bare, "", "192.0.2.2:1000"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			limiter := ratelimit.NewTokenBucketLimiter()
+			t.Cleanup(func() { _ = limiter.Close() })
+			policies := ratelimit.NewRegistry()
+			policies.RegisterMethod(tc.rule, ratelimit.Policy{RatePerSecond: 0.01, Burst: 1})
+			mw := authmw.New(allowAllAuthorizer{},
+				authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
+				authmw.WithAuthenticator(bearerAuthenticator{}),
+				authmw.WithRateLimiter(limiter),
+				authmw.WithRateLimitPolicies(policies))
+			srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0",
+				WithAuthMiddleware(mw), WithServiceModules([]apimodule.ServiceModule{tc.mod}))
+			serve := func(c call) *httptest.ResponseRecorder {
+				body := ""
+				if c.method == http.MethodPost {
+					body = `{"id":"x"}`
+				}
+				req := httptest.NewRequest(c.method, c.path, strings.NewReader(body))
+				req.RemoteAddr = c.source
+				if c.auth != "" {
+					req.Header.Set("Authorization", c.auth)
+				}
+				rec := httptest.NewRecorder()
+				srv.server.Handler.ServeHTTP(rec, req)
+				return rec
+			}
+
+			if rec := serve(tc.first); rec.Code != http.StatusOK {
+				t.Fatalf("first call = %d %s, want 200", rec.Code, rec.Body.String())
+			}
+			before := echo.hits.Load()
+			rec := serve(tc.second)
+			if rec.Code != http.StatusTooManyRequests {
+				t.Fatalf("second call = %d %s, want 429", rec.Code, rec.Body.String())
+			}
+			if secs, err := strconv.Atoi(rec.Header().Get("Retry-After")); err != nil || secs < 1 {
+				t.Fatalf("Retry-After = %q, want at least one whole second", rec.Header().Get("Retry-After"))
+			}
+			if n := echo.hits.Load(); n != before {
+				t.Fatalf("the throttled call reached the module (%d calls, want %d)", n, before)
+			}
+			if rec := serve(tc.stillAdmitted); rec.Code != http.StatusOK {
+				t.Fatalf("call outside the exhausted bucket = %d %s, want 200", rec.Code, rec.Body.String())
+			}
+		})
 	}
 }
 
