@@ -48,8 +48,11 @@ type indexRegistryHost struct {
 
 func newIndexRegistryHost(names ...string) *indexRegistryHost {
 	h := &indexRegistryHost{names: names}
-	h.syncReadFn = func(context.Context, uint64, interface{}) (interface{}, error) {
+	h.syncReadFn = func(_ context.Context, _ uint64, query interface{}) (interface{}, error) {
 		h.reads.Add(1)
+		if scan, ok := query.(IndexScanRequest); ok {
+			return h.scan(scan)
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		return slices.Clone(h.names), nil
@@ -77,6 +80,17 @@ func newIndexRegistryHost(names ...string) *indexRegistryHost {
 		return sm.Result{Value: 1}, nil
 	}
 	return h
+}
+
+// scan answers an index scan as the engines do for an index holding no
+// entries: a name in names is a text index, any other is not found.
+func (h *indexRegistryHost) scan(req IndexScanRequest) (interface{}, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !slices.Contains(h.names, req.IndexName) {
+		return nil, &index.NotFoundError{Name: req.IndexName}
+	}
+	return map[string][][]byte{}, nil
 }
 
 func (h *indexRegistryHost) count() int {

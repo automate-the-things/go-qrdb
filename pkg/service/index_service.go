@@ -78,6 +78,11 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 	// (go-qrdb#34).
 	keyOrder := s.catalogEnabled() && s.featureEnabled(featuregate.IndexKeyOrder)
 	keyOrderRecord := keyOrder && s.featureEnabled(featuregate.IndexKeyOrderRecord)
+	if !keyOrder {
+		if err := s.checkValueTypeKept(ctx, name, config.ValueType); err != nil {
+			return err
+		}
+	}
 	cmd, err := protocol.EncodeIndexCreateOpts(name, fieldName, protocol.IndexCreateOptions{
 		Unique:          config.Unique,
 		Sparse:          config.Sparse,
@@ -101,12 +106,14 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 		// key-order form: a create without KeyOrder backfills from
 		// committed storage, so a rescope sharing an Update with the delete
 		// of a record it covers indexes the deleted record, where a replica
-		// that applies the two in separate Updates does not. That form
-		// stays applied as before when replayed, but is never proposed to
-		// change a scope; until the shard supports the key-order create a
-		// scope-changing re-create keeps the existing index, as an older
-		// replica does.
-		Rescope: indexRescope(s.host, s.shardID) && keyOrder,
+		// that applies the two in separate Updates does not. A unique
+		// rescope also needs the form whose duplicate check reads the apply
+		// batch (rescopeCheckReadsBatch). The other forms stay applied as
+		// before when replayed, but are never proposed to change a scope;
+		// until the shard supports the form a scope-changing re-create
+		// keeps the existing index, as an older replica does.
+		Rescope: indexRescope(s.host, s.shardID) && keyOrder &&
+			(!config.Unique || rescopeCheckReadsBatch(config, keyOrderRecord)),
 		// The definition goes into the replicated index catalog only once
 		// every member of the group writes it (featuregate.IndexCatalog).
 		Catalog: s.catalogEnabled(),
@@ -163,6 +170,59 @@ func indexRescope(host Host, shardID uint64) bool {
 		return false
 	}
 	return true
+}
+
+// rescopeCheckReadsBatch reports whether the duplicate check of a unique
+// rescope of config reads the records its backfill reads, the apply batch, on
+// every state machine. On the Pebble state machine only the revised
+// key-order form's does, and that form covers text indexes alone: any other
+// unique rescope checks committed storage, so whether it is refused would
+// depend on how the entries before it were grouped into Updates.
+func rescopeCheckReadsBatch(config IndexConfig, keyOrderRecord bool) bool {
+	return keyOrderRecord && config.ValueType != index.IndexValueTypeNumeric
+}
+
+// valueTypeProbeBound is a scan bound no numeric index can parse, so a scan
+// with it tells a numeric index from a text one.
+const valueTypeProbeBound = "x"
+
+// checkValueTypeKept refuses, with *feature.NotActiveError, a create without
+// the key-order form that names an index of the other value type. Such a
+// create rebuilds the index, at whatever scope it asks for and without the
+// rescope flag, from committed storage: a rebuild sharing an Update with the
+// delete of a record it covers would index the deleted record on one replica
+// and not on another that applies the two in separate Updates. A create of a
+// name no index holds, or of an index of the same value type, passes.
+//
+// The type is read ahead of the proposal, so a create of the name through
+// another node that commits in between is not seen: only the command could
+// carry that condition to the apply path.
+func (s *IndexService) checkValueTypeKept(ctx context.Context, name string, want index.IndexValueType) error {
+	bound := []byte(valueTypeProbeBound)
+	result, err := s.host.SyncRead(ctx, s.shardID, IndexScanRequest{IndexName: name, Start: bound, End: bound})
+	numeric := false
+	if err != nil {
+		var missing *index.NotFoundError
+		var unconfigured *statemachine.ServiceNotConfiguredError
+		if errors.As(err, &missing) || errors.As(err, &unconfigured) {
+			// No index to rebuild; the proposal reports a missing subsystem.
+			return nil
+		}
+		var unparsed *index.InvalidNumericBoundError
+		if numeric = errors.As(err, &unparsed); !numeric {
+			return s.translateReadError(err)
+		}
+	} else if _, ok := result.(map[string][][]byte); !ok {
+		return &unexpectedResultTypeError{}
+	}
+	if numeric == (want == index.IndexValueTypeNumeric) {
+		return nil
+	}
+	missing := featuregate.IndexKeyOrder
+	if !s.catalogEnabled() {
+		missing = featuregate.IndexCatalog
+	}
+	return &feature.NotActiveError{Feature: missing, ShardID: s.shardID}
 }
 
 // featureEnabled reports whether a command proposed now may rely on f: on a
