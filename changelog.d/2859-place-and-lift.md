@@ -1,0 +1,3 @@
+Added:
+
+- **Placing and lifting a hold (#2859).** A registered source places a hold on a target and lifts its own; it cannot lift another source's, and no call lifts every hold on a target. Placing a hold that stands and lifting one that does not succeed and change nothing. An unregistered kind or source, and a caller the source's rule refuses, are refused before the store is read or written. Each placing and lifting is audited as `hold.place` or `hold.lift`, before it takes effect and with its outcome; under the fail-closed audit policy, one that cannot be recorded is refused. No transport serves it, and nothing in the server places a hold yet.
