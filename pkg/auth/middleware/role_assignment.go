@@ -35,10 +35,11 @@ import (
 // authority through the generic UpdateUser call rather than through a
 // dedicated AssignRole/UnassignRole RPC, so they are gated behind the SAME
 // permission.RolesAssign the RBAC model already defines for granting roles
-// (owner ruling, go-qrdb#192/#197) — a caller who cannot grant a role
-// directly must not reach the same effect by editing a user's RoleIDs,
+// (go-qrdb#192, go-qrdb#197) — a caller who cannot grant a role directly
+// must not reach the same effect by editing a user's RoleIDs,
 // RoleBindings, or Attributes. All three fields share one gate rather than
-// three, on the owner's explicit instruction.
+// three, because each of them can change what the user is authorized to
+// do.
 //
 // The target tenant is resolved by READING THE EXISTING RECORD (userSvc.
 // GetUser(ctx, userID).TenantID), never trusted from the caller's ambient
@@ -52,10 +53,9 @@ import (
 // the wrong basis entirely.
 //
 // Every entry in roleIDs, and every RoleBinding, is validated against the
-// resolved target tenant. A RoleBinding may name only the user's own tenant
-// (owner ruling, superseding the cross-tenant part of go-qrdb#192): nobody
-// administers another tenant's users or roles, even through an explicit
-// binding, so a binding naming any other tenant is refused with
+// resolved target tenant. A RoleBinding may name only the user's own
+// tenant: nobody administers another tenant's users or roles, even through
+// an explicit binding, so a binding naming any other tenant is refused with
 // *user.RoleBindingTenantError -- after the roles:assign check, so a caller
 // refused that learns nothing about the binding. The store applies the same
 // rule (user.NormalizeRoleBindings); refusing here as well gives every
@@ -180,10 +180,9 @@ func (m *AuthMiddleware) AuthorizeRoleUnassignment(ctx context.Context, userSvc 
 // refuseTenantAgentBuiltInRemoval refuses, with
 // *role.TenantAgentBuiltInRoleError, the removal of a built-in role of target
 // (any role under its canonical id: Admin, SO, Operator, User, Auditor, Owner,
-// tenant-agent) by a caller that holds tenant-agent and not Admin in target
-// (ruling 1876, item 436), from any account, the tenant's first admin and the
-// caller itself included. A caller holding Admin, and a context with no
-// principal, are unchanged.
+// tenant-agent) by a caller that holds tenant-agent and not Admin in target,
+// from any account, the tenant's first admin and the caller itself included. A
+// caller holding Admin, and a context with no principal, are unchanged.
 func (m *AuthMiddleware) refuseTenantAgentBuiltInRemoval(ctx context.Context, target, roleID string) error {
 	identity := auth.IdentityFromContext(ctx)
 	if identity == nil {
@@ -425,8 +424,8 @@ func (m *AuthMiddleware) authorizeRolesAssign(ctx context.Context, target string
 //
 // Under the same posture no account holds the SO role together with the
 // Admin role of its tenant -- the system Admin for a system-tenant account,
-// the tenant Admin otherwise (go-qrdb#1128, owner ruling 132). Any write that
-// changes the account's roles and leaves it holding both is refused with
+// the tenant Admin otherwise (go-qrdb#1128). Any write that changes the
+// account's roles and leaves it holding both is refused with
 // *auth.SORoleConflictError, whoever the caller, and a caller that holds both
 // itself is no separate SO (requireSeparateSO).
 //
@@ -465,12 +464,12 @@ func (m *AuthMiddleware) authorizeSORoleChange(ctx context.Context, target strin
 // AuthorizeSOExclusive admits an SO-exclusive operation -- roles:create and
 // the built-in role reconcile, which share that permission -- under strict
 // separation of duties only for a separate SO of the tenant the operation
-// acts on (go-qrdb#1128, owner ruling 132). requestedTenantID is the tenant
-// the request names, empty for the caller's own, resolved as the role
-// service resolves it (tenant.EffectiveTenant); op names the operation in
-// that resolution's refusal. The route's own permission check still runs
-// first and decides alone under the standard posture, where the Admin
-// creates roles and runs the reconcile as before.
+// acts on (go-qrdb#1128). requestedTenantID is the tenant the request
+// names, empty for the caller's own, resolved as the role service resolves
+// it (tenant.EffectiveTenant); op names the operation in that resolution's
+// refusal. The route's own permission check still runs first and decides
+// alone under the standard posture, where the Admin creates roles and runs
+// the reconcile as before.
 //
 // The refusals are requireSeparateSO's. A nil m authorizes nothing.
 func (m *AuthMiddleware) AuthorizeSOExclusive(ctx context.Context, requestedTenantID, op string) error {

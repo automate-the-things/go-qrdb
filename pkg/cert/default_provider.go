@@ -121,12 +121,12 @@ func WithMaxTTL(d time.Duration) ProviderOption {
 // f MUST resolve a DIFFERENT Provider -- its own key -- for each distinct
 // tenantID, exactly as the built-in default does (its own storage prefix
 // and Subject per tenant): per-tenant keys are REQUIRED, not merely
-// supported (owner ruling, go-qrdb#591's review). A factory that returns
-// the SAME Provider for every tenant makes IsTenantIssuer's binding
-// vacuous -- see cakey.ProviderFactory's own doc comment for exactly why --
-// which is also why this package deliberately offers no adapter from a
-// single bare cakey.Provider into a ProviderFactory: that shortcut is the
-// defect this option replaces, not a convenience it preserves.
+// supported (go-qrdb#591). A factory that returns the SAME Provider for
+// every tenant makes IsTenantIssuer's binding vacuous -- see
+// cakey.ProviderFactory's own doc comment for exactly why -- which is also
+// why this package deliberately offers no adapter from a single bare
+// cakey.Provider into a ProviderFactory: that shortcut is the defect this
+// option replaces, not a convenience it preserves.
 //
 // A nil f is refused by NewDefaultProvider's caller indirectly: passing a
 // nil factory here is equivalent to not calling this option at all (the
@@ -232,9 +232,8 @@ func WithTrustDomain(trustDomain string) ProviderOption {
 // persisted through kvStore exactly like the cluster CA (Key A) -- the
 // replicated system store, with no additional per-node barrier wrap of its
 // own; the barrier gates only whether this provider will touch key material
-// at all (IsSealed), per the owner's CA-at-rest ruling -- or one resolved
-// per tenant from an injected cakey.ProviderFactory, see
-// WithKeyProviderFactory) and calling its Signer.
+// at all (IsSealed) -- or one resolved per tenant from an injected
+// cakey.ProviderFactory, see WithKeyProviderFactory) and calling its Signer.
 type DefaultCertProvider struct {
 	// heldCAs is the set of login CA certificates (by SHA-256 of their DER)
 	// this provider has cached; a certificate not yet in it fires onNewCA.

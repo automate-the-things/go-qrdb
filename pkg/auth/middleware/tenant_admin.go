@@ -54,11 +54,11 @@ func (m *AuthMiddleware) AuthorizeTenantUpdate(ctx context.Context, tenantID str
 	// tenants:update gates the display name (and a no-op/empty patch, as a
 	// baseline). A pure isolation-type change needs tenants:set_isolation
 	// ONLY, and a pure status change tenants:set_status ONLY: the
-	// system-tenant lift tenants:update relied on for these cases was removed
-	// (owner ruling, 2026-10-01), and both are platform-operator, ScopeCross
-	// permissions that decide on their own without needing the self-scope
-	// permission alongside them. A tenant admin holds tenants:update on its
-	// own tenant, so neither may ride the baseline.
+	// system-tenant lift tenants:update relied on for these cases was
+	// removed, and both are platform-operator, ScopeCross permissions that
+	// decide on their own without needing the self-scope permission alongside
+	// them. A tenant admin holds tenants:update on its own tenant, so neither
+	// may ride the baseline.
 	// A registration-mode change needs tenants:set_registration (self-scoped:
 	// a tenant admin holds it on its own tenant), never the baseline alone.
 	if patch.Name != "" || patch.Description != nil || patch.Metadata != nil || (patch.IsolationType == "" && patch.Status == nil && patch.RegistrationMode == "") {
@@ -153,8 +153,7 @@ var crossTenantReadPermission = map[permission.Permission]permission.Permission{
 //
 // A granted read reaches only a tenant whose effective isolation policy is
 // operator-access (checkCrossReadIsolation): a strict tenant, or one whose
-// policy cannot be resolved, is refused with *CrossTenantIsolationError
-// (owner question 363 decides whether strict tenants are ever readable).
+// policy cannot be resolved, is refused with *CrossTenantIsolationError.
 // Tenant ids are compared in tenantid.Normalize form on both sides.
 //
 // A nil middleware means auth is disabled: ctx is returned unchanged, so
