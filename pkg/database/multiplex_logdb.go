@@ -303,6 +303,36 @@ func (m *MultiplexLogDB) Compact(shardID, replicaID uint64) error {
 	return m.routeFor(shardID).Compact(shardID, replicaID)
 }
 
+var _ logdb.LogMemoryReporter = (*MultiplexLogDB)(nil)
+
+// LogMemory returns the bytes of the replica's log entries held in memory by
+// the WAL that owns the shard, or 0 when that WAL does not report them. The
+// host's log memory limits count these bytes, so a node with a barrier limits
+// its log as a node without one does.
+func (m *MultiplexLogDB) LogMemory(shardID, replicaID uint64) uint64 {
+	if r, ok := m.routeFor(shardID).(logdb.LogMemoryReporter); ok {
+		return r.LogMemory(shardID, replicaID)
+	}
+	return 0
+}
+
+// TotalLogMemory returns the bytes of log entries held in memory by the shared
+// WAL and every dedicated WAL. A WAL that does not report them counts as 0.
+func (m *MultiplexLogDB) TotalLogMemory() uint64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var total uint64
+	if r, ok := m.shared.db.(logdb.LogMemoryReporter); ok {
+		total = r.TotalLogMemory()
+	}
+	for _, route := range m.dedicated {
+		if r, ok := route.db.(logdb.LogMemoryReporter); ok {
+			total += r.TotalLogMemory()
+		}
+	}
+	return total
+}
+
 // SaveSnapshot dispatches to the WAL that owns the node's shard.
 func (m *MultiplexLogDB) SaveSnapshot(shardID, replicaID uint64, snapshot logdb.Snapshot) error {
 	return m.routeFor(shardID).SaveSnapshot(shardID, replicaID, snapshot)

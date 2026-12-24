@@ -863,12 +863,13 @@ type RaftConfig struct {
 	// a snapshot for follower catch-up.
 	CompactionOverhead uint64 `yaml:"compaction_overhead"`
 
-	// MaxInMemLogSize limits the in-memory Raft log size per shard
-	// in bytes. 0 uses the default.
+	// MaxInMemLogSize limits the Raft log bytes a shard holds in memory,
+	// both the entries not yet saved and those the log store keeps. A shard
+	// at half the limit takes a snapshot to free log. 0 means no limit.
 	MaxInMemLogSize uint64 `yaml:"max_in_mem_log_size"`
 
-	// MaxTotalInMemLogSize limits the total in-memory Raft log size
-	// across all shards in bytes. 0 uses the default.
+	// MaxTotalInMemLogSize limits the Raft log bytes held in memory across
+	// all shards, counted as for MaxInMemLogSize. 0 means no limit.
 	MaxTotalInMemLogSize uint64 `yaml:"max_total_in_mem_log_size"`
 
 	// SMType selects the state machine backend: "pebble" or "memory".
