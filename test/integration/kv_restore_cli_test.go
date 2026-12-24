@@ -445,7 +445,7 @@ func testKVRestoreLifecycleOverProtocol(t *testing.T, node *multiProtoNode, prot
 		}
 	})
 
-	t.Run("guard_revision_at_compaction_floor", func(t *testing.T) {
+	t.Run("guard_revision_below_compaction_floor", func(t *testing.T) {
 		key := prefix + "compaction-floor"
 		if out, err := runCLIProto(t, node, proto, "kv", "put", key, "v1"); err != nil {
 			t.Fatalf("[%s] seed put %s: %v\noutput: %s", proto.name, key, err, out)
@@ -461,7 +461,7 @@ func testKVRestoreLifecycleOverProtocol(t *testing.T, node *multiProtoNode, prot
 
 		out, err := runCLIProto(t, node, proto, "kv", "restore", "--revision", strconv.FormatInt(revV1, 10), "--keys", key)
 		if err == nil {
-			t.Fatalf("[%s] kv restore --revision %d (at/below the compaction floor %d) succeeded, want RevisionCompactedError (output: %s)",
+			t.Fatalf("[%s] kv restore --revision %d (below the compaction floor %d) succeeded, want RevisionCompactedError (output: %s)",
 				proto.name, revV1, floorRevision, out)
 		}
 	})

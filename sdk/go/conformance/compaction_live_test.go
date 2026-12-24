@@ -15,17 +15,18 @@
 package conformance
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // TestCompaction_KeepsTheValueLiveAtTheFloorOnEveryTransport: etcd's
-// compaction contract, which a client listing at a revision above the
-// compaction point relies on -- every read above the floor answers as it did
-// before the compaction. A key written before the floor and again after it
-// still reads its pre-floor value at a revision between the two; a key
-// deleted at or below the floor and written again reads its new value.
+// compaction contract, which a client listing at the compaction point or above
+// it relies on -- every read at the floor or above it answers as it did before
+// the compaction. A key written before the floor and again after it
+// still reads its pre-floor value at the floor and at a revision between the
+// two; a key deleted at or below the floor and written again is absent at both.
 func TestCompaction_KeepsTheValueLiveAtTheFloorOnEveryTransport(t *testing.T) {
 	for _, tk := range transportKinds {
 		t.Run(string(tk), func(t *testing.T) {
@@ -59,28 +60,32 @@ func TestCompaction_KeepsTheValueLiveAtTheFloorOnEveryTransport(t *testing.T) {
 				t.Fatalf("%s: Compact(%d): %v", tk, floor, err)
 			}
 
-			want := map[string]string{"r/k": "v2", "r/x": "x1", "r/y": "y1"}
-			for key, v := range want {
-				kv, err := h.mvcc.GetAtRevision(h.ctx, key, between)
-				if err != nil || string(kv.Value) != v {
-					t.Fatalf("%s: GetAtRevision(%s, %d) after compacting to %d = %v, %v; want %s",
-						tk, key, between, floor, kv, err, v)
+			for rev, want := range map[int64]map[string]string{
+				floor:   {"r/k": "v2", "r/x": "x1"},
+				between: {"r/k": "v2", "r/x": "x1", "r/y": "y1"},
+			} {
+				for key, v := range want {
+					kv, err := h.mvcc.GetAtRevision(h.ctx, key, rev)
+					if err != nil || string(kv.Value) != v {
+						t.Fatalf("%s: GetAtRevision(%s, %d) after compacting to %d = %v, %v; want %s",
+							tk, key, rev, floor, kv, err, v)
+					}
 				}
-			}
-			if kv, err := h.mvcc.GetAtRevision(h.ctx, "r/gone", between); err == nil {
-				t.Fatalf("%s: gone at %d = %v; it was deleted before the floor", tk, between, kv)
-			}
+				if kv, err := h.mvcc.GetAtRevision(h.ctx, "r/gone", rev); err == nil {
+					t.Fatalf("%s: gone at %d = %v; it was deleted before the floor", tk, rev, kv)
+				}
 
-			resp, err := h.mvcc.Range(h.ctx, []byte("r/"), []byte("r0"), transport.RangeOptions{Revision: between})
-			if err != nil {
-				t.Fatalf("%s: Range at %d: %v", tk, between, err)
-			}
-			got := map[string]string{}
-			for _, kv := range resp.Kvs {
-				got[string(kv.Key)] = string(kv.Value)
-			}
-			if len(got) != len(want) || got["r/k"] != "v2" || got["r/x"] != "x1" || got["r/y"] != "y1" {
-				t.Fatalf("%s: Range at %d after compacting to %d = %v, want %v", tk, between, floor, got, want)
+				resp, err := h.mvcc.Range(h.ctx, []byte("r/"), []byte("r0"), transport.RangeOptions{Revision: rev})
+				if err != nil {
+					t.Fatalf("%s: Range at %d: %v", tk, rev, err)
+				}
+				got := map[string]string{}
+				for _, kv := range resp.Kvs {
+					got[string(kv.Key)] = string(kv.Value)
+				}
+				if !maps.Equal(got, want) {
+					t.Fatalf("%s: Range at %d after compacting to %d = %v, want %v", tk, rev, floor, got, want)
+				}
 			}
 		})
 	}

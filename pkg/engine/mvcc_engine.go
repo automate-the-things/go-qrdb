@@ -5100,7 +5100,9 @@ func (e *MVCCEngine) scanChanges(r storage.Reader, rev int64, q service.MVCCScan
 
 	// The change log of a compacted keyspace is gone at and below its floor,
 	// so a window starting there would report an incomplete set of changed
-	// keys as if it were complete. Refuse it, as a historical read is refused.
+	// keys as if it were complete. Refuse it. A read
+	// at the floor is answered -- the keys' state there is kept -- but which
+	// keys changed at it is no longer recorded.
 	if floor := e.store.CompactedRevisionForPrefix(q.Prefix); q.StartRevision <= floor {
 		return nil, &mvcc.RevisionCompactedError{Requested: q.StartRevision, Compacted: floor}
 	}

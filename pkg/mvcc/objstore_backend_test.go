@@ -204,8 +204,11 @@ func TestObjstoreBackend_Compaction(t *testing.T) {
 		t.Fatalf("versions after compaction = %d, want 2 (rev 3 and rev 5)", n)
 	}
 	var compacted *RevisionCompactedError
-	if _, err := s.GetAtRevision([]byte("c/k"), 3); !errors.As(err, &compacted) {
-		t.Fatalf("read at the floor: err = %v, want RevisionCompactedError", err)
+	if _, err := s.GetAtRevision([]byte("c/k"), 2); !errors.As(err, &compacted) {
+		t.Fatalf("read below the floor: err = %v, want RevisionCompactedError", err)
+	}
+	if kv, err := s.GetAtRevision([]byte("c/k"), 3); err != nil || string(kv.Value) != "3" {
+		t.Fatalf("read at the floor = %+v, %v; want value 3", kv, err)
 	}
 	if kv, err := s.GetAtRevision([]byte("c/k"), 4); err != nil || string(kv.Value) != "3" {
 		t.Fatalf("read above the floor = %+v, %v; want value 3, live at the floor", kv, err)

@@ -18,7 +18,6 @@ package etcd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"testing"
 
@@ -106,7 +105,7 @@ func TestStatus_SizeStoreOrderAcrossPages(t *testing.T) {
 
 // TestStatus_SizeAfterCompactToCurrent checks that Status answers after the
 // store is compacted to its current revision: a read pinned to that revision
-// is refused, so the walk sizes the live snapshot instead.
+// is still answered.
 func TestStatus_SizeAfterCompactToCurrent(t *testing.T) {
 	m := newStoreMVCC(t)
 	want := mixedKeys(t, m)
@@ -114,9 +113,8 @@ func TestStatus_SizeAfterCompactToCurrent(t *testing.T) {
 	if err := m.st.CompactPrefix([]byte{}, rev); err != nil {
 		t.Fatalf("CompactPrefix to %d: %v", rev, err)
 	}
-	var compacted *mvcc.RevisionCompactedError
-	if _, _, _, err := m.st.Range([]byte{0}, []byte{0xff}, service.WithRevision(rev)); !errors.As(err, &compacted) {
-		t.Fatalf("pinned read at the compacted revision: err = %v, want RevisionCompactedError", err)
+	if _, _, _, err := m.st.Range([]byte{0}, []byte{0xff}, service.WithRevision(rev)); err != nil {
+		t.Fatalf("pinned read at the compacted revision: %v", err)
 	}
 
 	resp := storeStatus(t, m)

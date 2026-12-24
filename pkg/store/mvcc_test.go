@@ -2003,22 +2003,19 @@ func TestMVCCStateMachine_LookupRangeQueryCompactedRevision(t *testing.T) {
 		mvccPutEntry(2, []byte("b"), []byte("2"), 0),
 	})
 	applyMVCCEntries(t, s, []sm.Entry{
-		mvccCompactEntry(3, 1),
+		mvccCompactEntry(3, 2),
 	})
 
-	// Range at compacted revision should return an error.
+	// A Range below the compacted revision is refused, and the refusal reaches
+	// the caller through Lookup.
 	_, err := s.Lookup(context.Background(), service.MVCCRangeQuery{
 		Start:    []byte("a"),
 		End:      []byte("c"),
 		Revision: 1,
 	})
-	if err != nil {
-		// The MVCC store Range returns an error for compacted revisions.
-		// Verify we get the error propagated through MVCCStateMachine.
-		var rce *mvcc.RevisionCompactedError
-		if !errors.As(err, &rce) {
-			t.Fatalf("expected *RevisionCompactedError, got %T: %v", err, err)
-		}
+	var rce *mvcc.RevisionCompactedError
+	if !errors.As(err, &rce) {
+		t.Fatalf("expected *RevisionCompactedError, got %T: %v", err, err)
 	}
 }
 
@@ -2362,12 +2359,11 @@ func TestMVCCStateMachine_CompactThenGetAtRevision(t *testing.T) {
 		mvccPutEntry(3, []byte("key"), []byte("v3"), 0),
 	})
 
-	// Compact revision 1.
 	applyMVCCEntries(t, s, []sm.Entry{
-		mvccCompactEntry(4, 1),
+		mvccCompactEntry(4, 2),
 	})
 
-	// Reading at revision 1 should fail (compacted).
+	// Reading below the compacted revision fails.
 	_, err := s.Lookup(context.Background(), service.MVCCGetAtRevisionQuery{
 		Key:      []byte("key"),
 		Revision: 1,
@@ -2376,7 +2372,7 @@ func TestMVCCStateMachine_CompactThenGetAtRevision(t *testing.T) {
 		t.Fatal("expected error reading compacted revision")
 	}
 
-	// Reading at revision 2 should still work.
+	// Reading at the compacted revision answers the state there.
 	val, err := s.Lookup(context.Background(), service.MVCCGetAtRevisionQuery{
 		Key:      []byte("key"),
 		Revision: 2,

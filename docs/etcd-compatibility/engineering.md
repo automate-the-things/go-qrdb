@@ -89,11 +89,13 @@ records to etcd `mvccpb.KeyValue` and builds the etcd response header.
   from etcd.
 - **A `Watch` from a compacted revision is etcd's compacted watch.** A start
   revision at or below the database's compaction floor is answered as etcd
-  answers it: the watch is created, then cancelled by a response whose
+  answers a compacted one: the watch is created, then cancelled by a response whose
   `CompactRevision` is the floor, which an etcd client reports as
-  `rpctypes.ErrCompacted` -- `kube-apiserver`'s reflector relists on it. The
-  same response ends a watch whose replay compaction overtook. The floor is
-  the watched range's own (`watch.CompactedError`), never another database's.
+  `rpctypes.ErrCompacted` -- `kube-apiserver`'s reflector relists on it. etcd
+  itself accepts a start revision equal to the floor; here compaction deletes
+  the change log at the floor, so its events cannot be replayed and the watch
+  is refused rather than started without them. The same response ends a watch
+  whose replay compaction overtook. The floor is the watched range's own (`watch.CompactedError`), never another database's.
 - **A refused create is etcd's failed create.** Any other refusal -- an empty
   key, a permission or scope refusal from the watch service -- is `Created` and
   `Canceled` with watch ID `-1` and the reason, which the client returns as the
@@ -114,7 +116,7 @@ records to etcd `mvccpb.KeyValue` and builds the etcd response header.
 | Any RPC without a permission mapping, including `Auth.*` | `PERMISSION_DENIED` | **yes** — no fallback to password auth |
 | Database sealed or dropped after the listener started | `UNAVAILABLE` / `NOT_FOUND` on the next RPC, and open streams end with it | **yes** |
 | Missing permission for the mapped operation | permission denied on the RPC | **yes** |
-| Compacted revision requested | etcd's compacted-revision error; a `Watch` is created then cancelled with `CompactRevision` set to the floor | **yes** |
+| Compacted revision requested | a read below the floor: etcd's compacted-revision error (a read at the floor is answered, as etcd answers it); a `Watch` is created then cancelled with `CompactRevision` set to the floor | **yes** |
 | `Compact` to a revision already compacted, or above the current one | `ErrGRPCCompacted` / `ErrGRPCFutureRev`; nothing changes | **yes** |
 | Barrier sealed | requests refused | **yes** |
 | The state machine keeps no MVCC revision history (the default `pebble`) | the server refuses to start (`etcd.RevisionHistoryRequiredError`); a `Put` that reaches one is `FailedPrecondition`, never revision 0 | **yes** |

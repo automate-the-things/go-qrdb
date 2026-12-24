@@ -271,8 +271,9 @@ func (s *Store) GetFrom(r storage.Reader, key []byte) (*service.KeyValue, error)
 }
 
 // GetAtRevision retrieves the value of a key at a specific revision.
-// Returns RevisionCompactedError if the revision is at or below the
-// compaction floor covering key, or RevisionNotFoundError if no version
+// Returns RevisionCompactedError if the revision is below the
+// compaction floor covering key (a read at the floor itself is answered, as
+// etcd answers it: compaction keeps every key's state at the floor), or RevisionNotFoundError if no version
 // exists at or before the requested revision.
 func (s *Store) GetAtRevision(key []byte, revision int64) (*service.KeyValue, error) {
 	return s.GetAtRevisionFrom(s.storage, key, revision)
@@ -281,7 +282,7 @@ func (s *Store) GetAtRevision(key []byte, revision int64) (*service.KeyValue, er
 // GetAtRevisionFrom is GetAtRevision read through r.
 func (s *Store) GetAtRevisionFrom(r storage.Reader, key []byte, revision int64) (*service.KeyValue, error) {
 	compacted := s.CompactedRevisionForKey(key)
-	if revision > 0 && revision <= compacted {
+	if revision > 0 && revision < compacted {
 		return nil, &RevisionCompactedError{
 			Requested: revision,
 			Compacted: compacted,
@@ -306,14 +307,15 @@ func (s *Store) GetAtRevisionFrom(r storage.Reader, key []byte, revision int64) 
 // refusedAfterRead re-checks the compaction floor covering [start, end) (the
 // single key start when end is nil) after a read at revision, and returns the
 // *RevisionCompactedError the read must answer when a compaction moved the
-// floor to or past revision while it ran. A compaction publishes its floor
+// floor past revision while it ran. A floor moved exactly to revision refuses
+// nothing: what that compaction deleted is not the state at revision. A compaction publishes its floor
 // before its deletions become visible, so a read that observed a deletion
 // observes the floor here.
 func (s *Store) refusedAfterRead(start, end []byte, revision int64) error {
 	if revision <= 0 {
 		return nil
 	}
-	if floor := s.rangeFloor(start, end); revision <= floor {
+	if floor := s.rangeFloor(start, end); revision < floor {
 		return &RevisionCompactedError{Requested: revision, Compacted: floor}
 	}
 	return nil
@@ -455,7 +457,7 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 	targetRev := currentRev
 	if ro.Revision > 0 {
 		compacted := s.rangeFloor(start, end)
-		if ro.Revision <= compacted {
+		if ro.Revision < compacted {
 			return nil, 0, 0, &RevisionCompactedError{
 				Requested: ro.Revision,
 				Compacted: compacted,

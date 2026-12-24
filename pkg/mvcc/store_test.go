@@ -273,7 +273,7 @@ func TestGetAtRevision_CompactedRevision(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	if err := s.CompactPrefix(nil, 1); err != nil {
+	if err := s.CompactPrefix(nil, 2); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
 	_, err = s.GetAtRevision([]byte("key"), 1)
@@ -694,7 +694,7 @@ func TestRange_WithRevision_Compacted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	if err := s.CompactPrefix(nil, 1); err != nil {
+	if err := s.CompactPrefix(nil, 2); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
 	_, _, _, err = s.Range([]byte("key"), nil, service.WithRevision(1))
@@ -1150,7 +1150,7 @@ func TestRange_StartEnd_CompactedRevision(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	if err := s.CompactPrefix(nil, 1); err != nil {
+	if err := s.CompactPrefix(nil, 2); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
 	_, _, _, err = s.Range([]byte("a"), []byte("c"), service.WithRevision(1))

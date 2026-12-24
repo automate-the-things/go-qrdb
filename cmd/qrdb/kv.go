@@ -389,8 +389,9 @@ func newKVCompactCmd() *cobra.Command {
 		Use:   "compact",
 		Short: "Compact this database's MVCC history",
 		Long: "Discards the MVCC history of the database the command is scoped to (--database, or the\n" +
-			"server default) at or below --revision. Only that database is compacted: another\n" +
-			"database's history, and another tenant's, is untouched.",
+			"server default) older than --revision; the state at --revision stays readable. Only\n" +
+			"that database is compacted: another database's history, and another tenant's, is\n" +
+			"untouched.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := client.MVCC().Compact(cmd.Context(), revision); err != nil {
@@ -401,7 +402,7 @@ func newKVCompactCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().Int64Var(&revision, "revision", 0, "Compact this database's history at or below this store revision")
+	cmd.Flags().Int64Var(&revision, "revision", 0, "Compact this database's history older than this store revision")
 	_ = cmd.MarkFlagRequired("revision")
 
 	return cmd

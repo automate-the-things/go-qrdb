@@ -1292,8 +1292,8 @@ func keepsRevisionHistory(svc service.MVCCKVServicer) bool {
 
 // revisionStatus answers a revision refusal with etcd's own gRPC error, so an
 // etcd client -- kube-apiserver's compactor and its watch-cache relist among
-// them -- reads it exactly as it would from etcd: a revision at or below the
-// database's compaction floor is rpctypes.ErrGRPCCompacted, and a compaction
+// them -- reads it exactly as it would from etcd: a revision the
+// database has compacted is rpctypes.ErrGRPCCompacted, and a compaction
 // above the current revision rpctypes.ErrGRPCFutureRev. A compaction before
 // the cluster activated the feature it needs (feature.NotActiveError) is
 // codes.Unavailable: it clears once every node runs a supporting release, and
