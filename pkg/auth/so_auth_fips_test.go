@@ -10,7 +10,10 @@ package auth
 
 import (
 	"crypto/fips140"
+	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/kdf"
 )
 
 // wantFIPS folds the build-time FIPS module state into the expectation: a
@@ -57,8 +60,8 @@ func TestFIPSEnabled_GOFIPS140Values(t *testing.T) {
 }
 
 // TestHashPIN_GOFIPS140Off_UsesArgon2id checks that the FIPS predicate
-// actually drives KDF selection: GOFIPS140=off must yield an Argon2id record
-// ('A' tag), which verifyPIN still accepts.
+// actually drives KDF selection: GOFIPS140=off must yield an Argon2id
+// record, which verifyPIN still accepts.
 func TestHashPIN_GOFIPS140Off_UsesArgon2id(t *testing.T) {
 	t.Setenv("GOFIPS140", "off")
 
@@ -67,12 +70,12 @@ func TestHashPIN_GOFIPS140Off_UsesArgon2id(t *testing.T) {
 		t.Fatalf("hashPIN: %v", err)
 	}
 
-	wantTag := byte('A')
+	want := kdf.VersionArgon2id
 	if wantFIPS(false) {
-		wantTag = 'P'
+		want = kdf.VersionPBKDF2SHA256
 	}
-	if record[0] != wantTag {
-		t.Fatalf("hashPIN with GOFIPS140=off: got KDF tag %q, want %q", record[0], wantTag)
+	if !strings.HasPrefix(record, want+":") {
+		t.Fatalf("hashPIN with GOFIPS140=off: got record %q, want KDF %q", record, want)
 	}
 	if err := verifyPIN([]byte("gofips140-off-pin"), record); err != nil {
 		t.Fatalf("verifyPIN: %v", err)
