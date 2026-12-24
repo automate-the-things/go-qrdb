@@ -16,8 +16,17 @@ CLIENT_BINARY := qrdb
 COVER_DIR     := coverage
 # The build stamp is BUILD_VERSION so that VERSION stays the release-alpha argument.
 BUILD_VERSION := $(shell cat VERSION 2>/dev/null || echo "0.0.1-alpha")
-GIT_COMMIT    := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
-BUILD_DATE    := $(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
+# The full hash: a short one's length depends on the clone's object count.
+GIT_COMMIT    := $(shell git rev-parse HEAD 2>/dev/null || echo "unknown")
+# The build's one time source is the commit's time, never the clock, so two builds of a commit are identical (#2783).
+# SOURCE_DATE_EPOCH in the environment replaces it (reproducible-builds.org); BUILD_DATE is that time in UTC.
+SOURCE_DATE_EPOCH ?= $(shell git log -1 --no-show-signature --format=%ct HEAD 2>/dev/null)
+SOURCE_DATE_EPOCH := $(SOURCE_DATE_EPOCH)
+BUILD_DATE    := $(shell e='$(SOURCE_DATE_EPOCH)'; case "$$e" in ('') echo unknown ;; (*[!0-9]*) ;; \
+	(*) date -u -d "@$$e" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -r "$$e" '+%Y-%m-%dT%H:%M:%SZ' ;; esac)
+ifeq ($(BUILD_DATE),)
+$(error SOURCE_DATE_EPOCH='$(SOURCE_DATE_EPOCH)' is not a Unix time in seconds)
+endif
 LDFLAGS       := -X main.version=$(BUILD_VERSION) -X github.com/jeremyhahn/go-qrdb/pkg/release.version=$(BUILD_VERSION) -X main.gitCommit=$(GIT_COMMIT) -X main.buildDate=$(BUILD_DATE)
 
 # Pinned tool versions, shared with the CI image's toolchain stage.
@@ -327,9 +336,10 @@ RELEASE_FIPS_MODULE := latest
 RELEASE_TAGS        := $(strip $(BUILD_TAGS) gms_pure_go)
 
 # release-build builds qrdbd and qrdb for $(1)=GOOS $(2)=GOARCH with suffix $(3) and GOFIPS140=$(4).
+# -buildvcs=false: the version stamps are the only commit facts, so a dirty or differently cloned checkout changes no byte.
 release-build = for cmd in $(SERVER_BINARY) $(CLIENT_BINARY); do \
 	GOOS=$(1) GOARCH=$(2) GOFIPS140=$(4) CGO_ENABLED=0 \
-	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -tags "$(RELEASE_TAGS)" \
+	$(GO) build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -tags "$(RELEASE_TAGS)" \
 	-o $(RELEASE_DIR)/$$cmd-$(BUILD_VERSION)-$(1)-$(2)$(3) ./cmd/$$cmd || exit 1; \
 	done
 
@@ -397,8 +407,6 @@ check-release-artifacts:
 # platform, the TypeScript SDK's go-qrdb-sdk-<version>.tgz, and a .sha256 beside
 # each. release.yml runs `make release-assets BUILD_VERSION=<the tag's version>`.
 RELEASE_ASSETS_SH := ./scripts/release-assets.sh
-# The tagged commit's time: the mtime of every server tarball entry.
-RELEASE_EPOCH = $(shell git log -1 --format=%ct HEAD)
 
 .PHONY: release-assets release-server-tarballs release-sdk-pack release-sums release-assets-check
 release-assets:
@@ -409,8 +417,9 @@ release-assets:
 	@$(MAKE) --no-print-directory release-assets-check
 
 # release-server-tarballs packs each platform's plain qrdbd and qrdb, the standalone memory configuration and LICENSE.
+# Every tarball entry's mtime is SOURCE_DATE_EPOCH, the commit's time.
 release-server-tarballs:
-	$(RELEASE_ASSETS_SH) server $(RELEASE_DIR) $(BUILD_VERSION) $(RELEASE_EPOCH) $(RELEASE_PLATFORMS)
+	$(RELEASE_ASSETS_SH) server $(RELEASE_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' $(RELEASE_PLATFORMS)
 
 # release-sdk-pack npm-packs sdk/typescript, built, at BUILD_VERSION; package.json is restored after.
 release-sdk-pack:
@@ -424,10 +433,10 @@ release-sums:
 release-assets-check:
 	$(RELEASE_ASSETS_SH) check $(RELEASE_DIR) $(BUILD_VERSION) $(RELEASE_PLATFORMS)
 
-# release-smoke runs every artifact of the host PLATFORM and checks its version, the -fips variant under GODEBUG=fips140=only.
+# release-smoke runs every artifact of the host PLATFORM and checks its version and build date, the -fips variant under GODEBUG=fips140=only.
 .PHONY: release-smoke
 release-smoke:
-	@RS_DIR='$(RELEASE_DIR)' RS_VERSION='$(BUILD_VERSION)' RS_PLATFORM='$(PLATFORM)' \
+	@RS_DIR='$(RELEASE_DIR)' RS_VERSION='$(BUILD_VERSION)' RS_BUILT='$(BUILD_DATE)' RS_PLATFORM='$(PLATFORM)' \
 		RS_BINARIES='$(SERVER_BINARY) $(CLIENT_BINARY)' GO='$(GO)' \
 		./scripts/release-smoke.sh
 
@@ -440,6 +449,21 @@ test-release-smoke:
 .PHONY: test-check-release-artifacts
 test-check-release-artifacts:
 	@GO='$(GO)' ./scripts/check-release-artifacts_test.sh
+
+# repro-facts records the builder of RELEASE_DIR beside it, for repro-compare: the checkout, home, user and host no asset may hold.
+.PHONY: repro-facts
+repro-facts:
+	@./scripts/repro-compare.sh facts $(RELEASE_DIR)
+
+# repro-compare fails when two builds of one commit differ, naming every file: make repro-compare REPRO_A=<dir> REPRO_B=<dir>
+.PHONY: repro-compare
+repro-compare:
+	@./scripts/repro-compare.sh compare '$(REPRO_A)' '$(REPRO_B)'
+
+# test-repro-compare tests repro-compare against fixture directories.
+.PHONY: test-repro-compare
+test-repro-compare:
+	@./scripts/repro-compare_test.sh
 
 # TypeScript SDK build targets
 .PHONY: install-sdk
@@ -2098,7 +2122,7 @@ LINT_GATES_gates      := test-require-tool check-bundled-gosec test-bundled-gose
 	test-touched-features test-touched-packages test-lint-scope \
 	check-iface-sweep-findings test-iface-sweep-findings check-artifact-paths \
 	test-artifact-paths check-generated check-mod-tidy test-mod-tidy test-vet-modules test-test-tags \
-	test-release-alpha test-test-cross test-check-release-artifacts test-release-smoke fmt vet vet-sdk lint-sdk
+	test-release-alpha test-test-cross test-check-release-artifacts test-release-smoke test-repro-compare fmt vet vet-sdk lint-sdk
 LINT_GATES  := $(foreach l,$(LINT_GATES_LEGS),$(LINT_GATES_$(l)))
 LINT_SWEEPS := vet-tags secure-analyzer
 
