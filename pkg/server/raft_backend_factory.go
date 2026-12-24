@@ -659,6 +659,36 @@ func (f *RaftBackendFactory) forgetIfCached(key raftShardKey, rs *raftShard) boo
 	return true
 }
 
+// vectorStoreDir is the directory, under the shard's data directory, of a home
+// group's vector store on this node. It is outside the state machine's
+// directory, which a snapshot replaces.
+func (rs *raftShard) vectorStoreDir() string {
+	return filepath.Join(rs.dataDir, "vector-"+strconv.FormatUint(rs.shardID, 10))
+}
+
+// attachVectors gives the home group rs its vector store on this node, opened
+// on its first use and encrypted under the tenant's barrier b.
+func (f *RaftBackendFactory) attachVectors(rs *raftShard, b *seal.StorageBarrier) error {
+	log, err := logger.NewWithHandler(f.logger.Handler(), logger.LogConfig{})
+	if err != nil {
+		return &RaftBackendError{TenantID: rs.tenantID, Database: rs.database, Op: "vectors", Err: err}
+	}
+	rs.vectors = homevector.New(homevector.Config{
+		Dir:     rs.vectorStoreDir(),
+		Barrier: b,
+		Logger:  logger.NewAdapter(log),
+		Options: []service.VectorServiceOption{service.WithFeatureGates(f.adapter)},
+	})
+	rs.services.Vector = homevector.NewService(func(context.Context) (service.VectorServicer, func(), error) {
+		svc, err := rs.vectors.Open()
+		if err != nil {
+			return nil, nil, &RaftBackendError{TenantID: rs.tenantID, Database: rs.database, Op: "open-vectors", Err: err}
+		}
+		return svc, func() {}, nil
+	})
+	return nil
+}
+
 // retireShard stops a shard evicted from the cache and removes its own
 // state-machine directory. It MUST be called without f.mu: stopping waits on
 // the Raft host. The database's data directory is shared by every
@@ -723,36 +753,6 @@ func (f *RaftBackendFactory) stopTenantShards(tenantID string, sb *seal.StorageB
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// vectorStoreDir is the directory, under the shard's data directory, of a home
-// group's vector store on this node. It is outside the state machine's
-// directory, which a snapshot replaces.
-func (rs *raftShard) vectorStoreDir() string {
-	return filepath.Join(rs.dataDir, "vector-"+strconv.FormatUint(rs.shardID, 10))
-}
-
-// attachVectors gives the home group rs its vector store on this node, opened
-// on its first use and encrypted under the tenant's barrier b.
-func (f *RaftBackendFactory) attachVectors(rs *raftShard, b *seal.StorageBarrier) error {
-	log, err := logger.NewWithHandler(f.logger.Handler(), logger.LogConfig{})
-	if err != nil {
-		return &RaftBackendError{TenantID: rs.tenantID, Database: rs.database, Op: "vectors", Err: err}
-	}
-	rs.vectors = homevector.New(homevector.Config{
-		Dir:     rs.vectorStoreDir(),
-		Barrier: b,
-		Logger:  logger.NewAdapter(log),
-		Options: []service.VectorServiceOption{service.WithFeatureGates(f.adapter)},
-	})
-	rs.services.Vector = homevector.NewService(func(context.Context) (service.VectorServicer, func(), error) {
-		svc, err := rs.vectors.Open()
-		if err != nil {
-			return nil, nil, &RaftBackendError{TenantID: rs.tenantID, Database: rs.database, Op: "open-vectors", Err: err}
-		}
-		return svc, func() {}, nil
-	})
-	return nil
 }
 
 func (f *RaftBackendFactory) retireShard(rs *raftShard) {
