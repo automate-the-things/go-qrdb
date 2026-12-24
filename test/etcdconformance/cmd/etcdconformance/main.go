@@ -20,6 +20,7 @@
 //	matrix          print the run's legs as a GitHub Actions matrix
 //	result          assemble result.json from the legs' reports
 //	up              create the etcd-enabled database on the booted cluster
+//	forward         serve the cluster's etcd listener in plaintext on loopback
 //
 // It exits 0 on success, 1 when the check or the run did not pass, and 2 on
 // any error.
@@ -32,13 +33,17 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/test/etcdconformance/cluster"
+	"github.com/jeremyhahn/go-qrdb/test/etcdconformance/forward"
 	"github.com/jeremyhahn/go-qrdb/test/etcdconformance/result"
 	"github.com/jeremyhahn/go-qrdb/test/etcdconformance/versions"
 )
@@ -51,7 +56,7 @@ const (
 )
 
 const (
-	usage        = "usage: etcdconformance versions-check|matrix|result|up [flags]"
+	usage        = "usage: etcdconformance versions-check|matrix|result|up|forward [flags]"
 	proxyTimeout = time.Minute
 	// maxListBytes bounds the proxy's version list.
 	maxListBytes = 4 << 20
@@ -70,6 +75,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"matrix":         matrix,
 		"result":         buildResult,
 		"up":             up,
+		"forward":        forwardPlaintext,
 	}
 	if len(args) == 0 || commands[args[0]] == nil {
 		_, _ = fmt.Fprintln(stderr, usage)
@@ -268,4 +274,31 @@ func up(args []string, stdout, stderr io.Writer) error {
 	}
 	_, err = fmt.Fprintf(stdout, "etcd listener of %s serving on %s\n", opts.Database, strings.Join(c.Endpoints, ", "))
 	return err
+}
+
+// forwardPlaintext serves the cluster the environment names (cluster.FromEnv)
+// in plaintext on a loopback address, prints that address as an etcd endpoint,
+// and ends on an interrupt or a termination signal.
+func forwardPlaintext(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("forward", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	listen := fs.String("listen", "127.0.0.1:0", "the loopback host:port to serve on; port 0 picks a free one")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	c, err := cluster.FromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	f, err := forward.Start(ctx, *listen, c, log.New(stderr, "etcdconformance forward: ", 0).Printf)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(stdout, "http://%s\n", f.Addr()); err != nil {
+		return errors.Join(err, f.Close())
+	}
+	<-ctx.Done()
+	return f.Close()
 }
