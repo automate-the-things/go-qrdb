@@ -19,6 +19,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	dberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 )
 
 func TestErrorMessagesNameTheBarrierAndUnwrap(t *testing.T) {
@@ -45,6 +47,22 @@ func TestErrorMessagesNameTheBarrierAndUnwrap(t *testing.T) {
 		if got := errors.Is(tc.err, cause); got != tc.unwraps {
 			t.Errorf("%T unwraps to the cause = %v, want %v", tc.err, got, tc.unwraps)
 		}
+	}
+}
+
+func TestSealStateUnconfirmedReadsAsRetryableUnavailable(t *testing.T) {
+	err := errors.Join(errors.New("stream ended"), &SealStateUnconfirmedError{})
+	if !dberrors.IsRetryable(err) || dberrors.Code(err) != dberrors.ErrUnavailable {
+		t.Errorf("IsRetryable = %v, Code = %v, want true and the unavailable code", dberrors.IsRetryable(err), dberrors.Code(err))
+	}
+	if _, ok := errors.AsType[*SealStateUnconfirmedError](err); !ok {
+		t.Error("the concrete type no longer matches")
+	}
+	if _, ok := errors.AsType[*SealedError](err); ok {
+		t.Error("an unconfirmed state matched *SealedError")
+	}
+	if held := (&SealedError{Barrier: NodeBarrier()}); dberrors.IsRetryable(held) {
+		t.Error("a held barrier reads as retryable")
 	}
 }
 
