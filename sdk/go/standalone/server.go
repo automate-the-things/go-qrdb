@@ -553,7 +553,15 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	}
 
 	// Create local backend (implements service.Host).
-	srv.localBackend = backend.NewLocalBackend(sm)
+	// Over a data directory it commits each data feature to the directory's
+	// activation ledger before the feature's first write, so a binary built
+	// without the feature's tag refuses the directory only once it holds
+	// that data. A memory backend with no DataDir records nothing.
+	if config.DataDir != "" {
+		srv.localBackend = backend.NewLocalBackendWithLedger(sm, config.DataDir)
+	} else {
+		srv.localBackend = backend.NewLocalBackend(sm)
+	}
 
 	// Create core services. These are UN-namespaced: no composite (tenant,
 	// db) prefix sits in front of them the way pkg/server's registry

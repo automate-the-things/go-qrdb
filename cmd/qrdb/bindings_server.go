@@ -43,6 +43,7 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
@@ -268,7 +269,7 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 			return &EmbeddedServerError{Op: "start", Err: err}
 		}
 		smFactory, shardCfg = createFn, baseShardCfg
-		svcHost = &hostAdapter{Host: host}
+		svcHost = &ledgerHost{hostAdapter: &hostAdapter{Host: host}, ledger: featuregate.NewDataLedger(dataDir)}
 		b.host = host
 	} else {
 		lb, err := b.startLocalNode(cfg, hub)
@@ -911,7 +912,10 @@ func (b *EmbeddedServerBinding) startLocalNode(cfg *EmbeddedConfig, hub *watch.H
 		return nil, &UnknownEngineError{Engine: engineType}
 	}
 
-	return backend.NewLocalBackend(sm), nil
+	// Each data feature is committed to the data directory's activation
+	// ledger before its first write, so a binary built without the feature's
+	// tag refuses the directory once it holds that data.
+	return backend.NewLocalBackendWithLedger(sm, dataDir), nil
 }
 
 // localBackendType maps the binding's storage backend name onto the database
@@ -973,6 +977,26 @@ func (b *EmbeddedServerBinding) createStorage(cfg *EmbeddedConfig, dataDir strin
 	default:
 		return nil, &UnknownBackendError{Backend: backendName}
 	}
+}
+
+// ledgerHost is the raft node's service host over the data directory of
+// ledger. The embedded raft host has no transport and no feature gate, so its
+// groups hold only this process: it commits each data feature to the
+// directory's activation ledger before the feature's first write.
+type ledgerHost struct {
+	*hostAdapter
+	ledger *featuregate.DataLedger
+}
+
+// FeatureEnabled reports true: every replica of the group runs this binary.
+// The vector service records through a host only when the host answers it.
+func (h *ledgerHost) FeatureEnabled(uint64, feature.Feature) bool { return true }
+
+// RecordDataFeature commits the data feature f to the activation ledger and
+// returns once the record is durable; a service calls it before the first
+// write of f's data and refuses the write with the error it returns.
+func (h *ledgerHost) RecordDataFeature(_ uint64, f feature.Feature) error {
+	return h.ledger.Record(f)
 }
 
 // startRaftNode creates a single-node Raft host, starts a shard, and
