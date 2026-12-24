@@ -459,9 +459,6 @@ func TestBuildServerConfig(t *testing.T) {
 	if cfg.TLS.ClientAuth != "require_and_verify" {
 		t.Fatalf("TLS.ClientAuth = %q, want %q", cfg.TLS.ClientAuth, "require_and_verify")
 	}
-	if cfg.TLS.MinVersion != "TLS1.3" {
-		t.Fatalf("TLS.MinVersion = %q, want %q", cfg.TLS.MinVersion, "TLS1.3")
-	}
 	if cfg.Logging.Level != "warn" {
 		t.Fatalf("Logging.Level = %q, want %q", cfg.Logging.Level, "warn")
 	}
@@ -2261,7 +2258,6 @@ raft:
 tls:
   enabled: false
   client_auth: "require_and_verify"
-  min_version: "TLS1.3"
 logging:
   level: "info"
   format: "text"

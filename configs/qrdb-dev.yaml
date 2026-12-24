@@ -26,7 +26,6 @@ storage:
 tls:
   enabled: false
   client_auth: "require_and_verify"
-  min_version: "TLS1.3"
 
 logging:
   level: "debug"
