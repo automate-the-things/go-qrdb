@@ -284,6 +284,50 @@ func (r *storeResolver) LocksInHome(ctx context.Context, tenantID, db string) (b
 	return err == nil && !objstore, err
 }
 
+// RevokeHomeLeases revokes the leases of (tenantID, db)'s locks in the
+// tenant's home. The home's lessor deletes a lease's owner record with it. A
+// lease that expired since it was listed is revoked already.
+func (r *storeResolver) RevokeHomeLeases(ctx context.Context, tenantID, db string) error {
+	leases, mvcc, release, err := r.homeLeaseEngines(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	owned, err := newNamespacedLeaseService(leases, mvcc, tenant.ComposeNamespace(tenantID, db)).Leases(ctx)
+	if err != nil {
+		return err
+	}
+	for _, l := range owned {
+		var gone *service.LeaseNotFoundError
+		if err := leases.Revoke(ctx, l.ID); err != nil && !errors.As(err, &gone) {
+			return err
+		}
+	}
+	return nil
+}
+
+// homeLeaseEngines returns the lease and MVCC engines of tenantID's home, a
+// standalone one held open until release runs.
+func (r *storeResolver) homeLeaseEngines(ctx context.Context, tenantID string) (service.LeaseServicer, service.MVCCKVServicer, func(), error) {
+	if r.localHomes != nil {
+		if opener := r.localHomes.localHomeOpener(); opener != nil {
+			svcs, release, err := openLocalHome(ctx, r.localHomes, opener, tenantID)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			return svcs.Lease, svcs.MVCC, release, nil
+		}
+	}
+	if r.barrier == nil {
+		return nil, nil, nil, &tenant.TenantHomeUnavailableError{TenantID: tenantID, Err: tenant.ErrTenantHomeNotAttached}
+	}
+	svcs, err := r.barrier.Services(ctx, tenantID, database.TenantHomeName)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return svcs.Lease, svcs.MVCC, func() {}, nil
+}
+
 // isNilTenantServices reports whether the source is absent, including the
 // typed-nil case a *TenantHostRegistry stored in the interface produces when
 // the server was configured without one.

@@ -44,10 +44,14 @@ const homeTenant = "acme"
 // homeScopeFixture is a node serving homeTenant, a barrier tenant.
 type homeScopeFixture struct {
 	*server.HomeScope
-	system   *server.DatabaseServices
-	barriers *seal.BarrierRegistry
+	// standalone reports that the home is a local store, not a Raft group.
+	standalone bool
+	system     *server.DatabaseServices
+	barriers   *seal.BarrierRegistry
 	// homeKeys lists every key of the tenant's home.
 	homeKeys func(t *testing.T) []string
+	// homeLeases lists every lease of the tenant's home.
+	homeLeases func(t *testing.T) []*lease.Lease
 }
 
 // newSystemServices returns the shared store's services over a node, and the
@@ -89,14 +93,23 @@ func newStandaloneHomeScope(t *testing.T) *homeScopeFixture {
 	require.True(t, lifecycle.AttachLocalTenantHomes(node, barriers, holder))
 	require.NotNil(t, holder.opener, "the attached homes serve their engines")
 	return &homeScopeFixture{
-		HomeScope: server.NewHomeScope(system, barriers, hosts, nil),
-		system:    system,
-		barriers:  barriers,
+		HomeScope:  server.NewHomeScope(system, barriers, hosts, nil),
+		standalone: true,
+		system:     system,
+		barriers:   barriers,
 		homeKeys: func(t *testing.T) []string {
 			svcs, release, err := holder.opener.OpenHomeServices(context.Background(), homeTenant)
 			require.NoError(t, err)
 			defer release()
 			return storeKeys(t, svcs.KV, svcs.MVCC)
+		},
+		homeLeases: func(t *testing.T) []*lease.Lease {
+			svcs, release, err := holder.opener.OpenHomeServices(context.Background(), homeTenant)
+			require.NoError(t, err)
+			defer release()
+			leases, err := svcs.Lease.Leases(context.Background())
+			require.NoError(t, err)
+			return leases
 		},
 	}
 }
@@ -126,6 +139,13 @@ func newRaftHomeScope(t *testing.T) *homeScopeFixture {
 			svcs, err := raft.Services(context.Background(), homeTenant, database.TenantHomeName)
 			require.NoError(t, err)
 			return storeKeys(t, svcs.KV, svcs.MVCC)
+		},
+		homeLeases: func(t *testing.T) []*lease.Lease {
+			svcs, err := raft.Services(context.Background(), homeTenant, database.TenantHomeName)
+			require.NoError(t, err)
+			leases, err := svcs.Lease.Leases(context.Background())
+			require.NoError(t, err)
+			return leases
 		},
 	}
 }
@@ -281,7 +301,7 @@ func TestHomeLocksAndSequences_DroppedWithDatabase(t *testing.T) {
 		_, _, err = seqs.Allocate(ctx, "orders", service.UserSequenceName("invoice"), 1)
 		require.NoError(t, err)
 		kept, _ := f.Incarnation(t, homeTenant, "other", "inc-9")
-		_, err = kept.Lock(ctx, "kept", "worker-1", time.Minute, false)
+		other, err := kept.Lock(ctx, "kept", "worker-1", time.Minute, false)
 		require.NoError(t, err)
 
 		// The database's marker in the shared store, as its create wrote it.
@@ -301,6 +321,11 @@ func TestHomeLocksAndSequences_DroppedWithDatabase(t *testing.T) {
 		assert.Empty(t, matching(home, homeTenant+"/orders/__sys:lock/"))
 		assert.Empty(t, matching(home, homeTenant+"/orders/__seq:"))
 		assert.NotEmpty(t, matching(home, "__sys:lock/kept"), "another database's lock stays")
+		assert.Empty(t, matching(home, "__sys:lease-owner/"+homeTenant+"/orders/"))
+		assert.NotEmpty(t, matching(home, "__sys:lease-owner/"+homeTenant+"/other/"))
+		left := f.homeLeases(t)
+		require.Len(t, left, 1, "only the other database's lease is alive")
+		assert.Equal(t, other.LeaseID, left[0].ID)
 	})
 }
 
@@ -319,8 +344,10 @@ func TestDropDatabase_HomeFailure(t *testing.T) {
 		require.NoError(t, err)
 		row := homeTenant + "/orders/row"
 		require.NoError(t, f.system.KV.Put(ctx, row, []byte("v")))
-		locks, _ := f.Incarnation(t, homeTenant, "orders", db.Incarnation())
+		locks, seqs := f.Incarnation(t, homeTenant, "orders", db.Incarnation())
 		_, err = locks.TryLock(ctx, "job", "worker-1", time.Minute, false)
+		require.NoError(t, err)
+		_, _, err = seqs.Allocate(ctx, "orders", service.UserSequenceName("invoice"), 1)
 		require.NoError(t, err)
 
 		fault.LocksInHome = failed
@@ -336,8 +363,9 @@ func TestDropDatabase_HomeFailure(t *testing.T) {
 		_, err = locks.TryLock(ctx, "next", "worker-1", time.Minute, false)
 		require.NoError(t, err, "the database serves again")
 
-		fault = server.HomeFault{Delete: failed}
-		for range 2 { // the retry fails the same way and rolls nothing back either
+		// A retry that fails, at the same step or a later one, rolls nothing
+		// back either.
+		for _, fault = range []server.HomeFault{{Revoke: failed}, {Delete: failed}, {Delete: failed}} {
 			err = mgr.DropForTenant(ctx, "orders")
 			require.ErrorIs(t, err, failed)
 			var started *database.ReclaimStartedError
@@ -356,9 +384,33 @@ func TestDropDatabase_HomeFailure(t *testing.T) {
 		fault = server.HomeFault{}
 		require.NoError(t, mgr.DropForTenant(ctx, "orders"))
 		assert.Empty(t, matching(f.homeKeys(t), homeTenant+"/orders/__sys:lock/"))
+		assert.Empty(t, matching(f.homeKeys(t), homeTenant+"/orders/__seq:"))
+		assert.Empty(t, f.homeLeases(t))
 		var gone *database.NotFoundError
 		_, err = mgr.GetForTenant(ctx, "orders")
 		require.ErrorAs(t, err, &gone)
+	})
+}
+
+// The drop revokes lock leases under its own fence: once the name is created
+// again, the old drop revokes none of the successor's.
+func TestRevokeHomeLeases_RefusedOnceSuperseded(t *testing.T) {
+	eachHomeScope(t, func(t *testing.T, f *homeScopeFixture) {
+		ctx := context.Background()
+		locks, _ := f.Incarnation(t, homeTenant, "orders", "inc-2")
+		_, err := locks.TryLock(ctx, "job", "worker-1", time.Minute, false)
+		require.NoError(t, err)
+
+		var dropping *database.DroppingError
+		require.ErrorAs(t, f.RevokeLeases(t, homeTenant, "orders", "inc-1"), &dropping)
+		assert.Len(t, f.homeLeases(t), 1)
+		require.NoError(t, f.RevokeLeases(t, homeTenant, "orders", "inc-2"))
+		assert.Empty(t, f.homeLeases(t))
+
+		want := f.RefuseHome(homeTenant)
+		if f.standalone {
+			require.ErrorIs(t, f.RevokeLeases(t, homeTenant, "orders", "inc-2"), want)
+		}
 	})
 }
 
