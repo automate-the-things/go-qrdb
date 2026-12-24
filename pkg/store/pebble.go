@@ -3994,6 +3994,24 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 				return engine.RescopeConflictResult(name), nil, nil
 			}
 		}
+		// A numeric create carrying KeyOrderRecord is proposed without
+		// Rescope, and the revised check below covers text alone, so one
+		// that changes both the value type and the scope of the index is
+		// checked here: a unique rebuild over two records of the new scope
+		// holding one value is refused as a unique rescope is, before
+		// anything is cleared. The check reads what the backfill reads. A
+		// create without KeyOrderRecord applies the rules it always applied:
+		// its backfill leaves the second record out.
+		if !opts.Rescope && opts.KeyOrderRecord && opts.Unique && valueType == index.IndexValueTypeNumeric &&
+			s.indexValueTypes[name] != valueType && !bytes.Equal(s.indexScopes[name], scope) {
+			conflict, err := s.rescopeHasDuplicates(s.createSource(batch, opts), fieldName, scope, engine.UniqueCheckConfig(pebbleIndexConfig(name, opts), valueType, opts), false)
+			if err != nil {
+				return sm.Result{}, nil, err
+			}
+			if conflict {
+				return engine.RescopeConflictResult(name), nil, nil
+			}
+		}
 	}
 
 	// A unique value-ordered create of the revised form carrying UniqueStrict

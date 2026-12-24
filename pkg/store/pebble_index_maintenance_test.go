@@ -351,6 +351,64 @@ func TestPebbleStateMachine_IndexCreate_RescopeOverDuplicatesIsRefused(t *testin
 	want("after rescope", "b@x", "txmember/1")
 }
 
+// TestPebbleStateMachine_IndexCreate_TypeAndScopeChangeOverDuplicates checks
+// a unique numeric create that changes both the value type and the scope of
+// an index, over two records of the new scope holding one number: the
+// revised form is refused and leaves the index as it was, also when the
+// second record is staged earlier in the same Update, and the form without
+// KeyOrderRecord still rebuilds the index without the second record.
+func TestPebbleStateMachine_IndexCreate_TypeAndScopeChangeOverDuplicates(t *testing.T) {
+	revised := protocol.IndexCreateOptions{Unique: true, Numeric: true, KeyPrefix: "new/", Catalog: true, KeyOrder: true, KeyOrderRecord: true, KeyOrderUnique: true}
+	old := protocol.IndexCreateOptions{Unique: true, Numeric: true, KeyPrefix: "new/"}
+	for name, tc := range map[string]struct {
+		opts             protocol.IndexCreateOptions
+		sameUpdate, fail bool
+	}{
+		"revised":                 {opts: revised, fail: true},
+		"revised, one Update":     {opts: revised, sameUpdate: true, fail: true},
+		"without the record form": {opts: old},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := openExtendedStore(t)
+			if _, err := applyAll(t, s, 1,
+				createCmd("by_n", "n", protocol.IndexCreateOptions{KeyPrefix: "old/"}),
+				putCmd("old/1", `{"n":"7"}`), putCmd("new/1", `{"n":"5"}`)); err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+			dup, create := putCmd("new/2", `{"n":"5.0"}`), createCmd("by_n", "n", tc.opts)
+			var res []sm.Result
+			var err error
+			if tc.sameUpdate {
+				res, err = applyAll(t, s, 10, dup, create)
+			} else {
+				if _, err = applyAll(t, s, 10, dup); err == nil {
+					res, err = applyAll(t, s, 11, create)
+				}
+			}
+			if err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			_, kind, refused := protocol.DecodeAppErrorKind(res[len(res)-1].Data)
+			if refused != tc.fail || (refused && kind != protocol.AppErrorConflict) {
+				t.Fatalf("create = %q; want a conflict: %v", res[len(res)-1].Data, tc.fail)
+			}
+			wantOld, wantNew := 0, 1
+			if tc.fail {
+				wantOld, wantNew = 1, 0
+			}
+			if got := indexKeys(t, s.indexes["by_n"], "7"); len(got) != wantOld {
+				t.Errorf("entries of the old scope = %q; want %d", got, wantOld)
+			}
+			if got := indexKeys(t, s.indexes["by_n"], "5"); len(got) != wantNew || (wantNew == 1 && got[0] != "new/1") {
+				t.Errorf("entries of the new scope = %q; want %d", got, wantNew)
+			}
+			if numeric := s.indexValueTypes["by_n"] == index.IndexValueTypeNumeric; numeric == tc.fail {
+				t.Errorf("index is numeric: %v; want %v", numeric, !tc.fail)
+			}
+		})
+	}
+}
+
 // A scoped re-create without the rescope flag keeps the existing index and
 // its original scope, as the merge base does: an older proposer or a
 // historical log replays the same on every replica.

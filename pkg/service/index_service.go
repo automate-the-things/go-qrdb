@@ -111,7 +111,9 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 		// batch (rescopeCheckReadsBatch). The other forms stay applied as
 		// before when replayed, but are never proposed to change a scope;
 		// until the shard supports the form a scope-changing re-create
-		// keeps the existing index, as an older replica does.
+		// keeps the existing index, as an older replica does. A unique
+		// numeric create that changes the value type as well still rebuilds
+		// at the new scope, and the apply path refuses it over duplicates.
 		Rescope: indexRescope(s.host, s.shardID) && keyOrder &&
 			(!config.Unique || rescopeCheckReadsBatch(config, keyOrderRecord)),
 		// The definition goes into the replicated index catalog only once
