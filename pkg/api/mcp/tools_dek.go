@@ -48,6 +48,8 @@ func dekTools(svc service.DEKServicer) []serverTool {
 		{Tool: toolDEKRewrap(), Perm: permission.DEKRewrap, Handler: handleDEKRewrap(svc)},
 		{Tool: toolDEKCreateKey(), Perm: permission.DEKCreate, Handler: handleDEKCreateKey(svc)},
 		{Tool: toolDEKListKeys(), Perm: permission.DEKList, Handler: handleDEKListKeys(svc)},
+		{Tool: toolDEKDisableKey(), Perm: permission.DEKDisable, Handler: handleDEKDisableKey(svc)},
+		{Tool: toolDEKDestroyKey(), Perm: permission.DEKDestroy, Handler: handleDEKDestroyKey(svc)},
 	}
 }
 
@@ -208,6 +210,42 @@ func handleDEKListKeys(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
 			return nil, &ToolError{Tool: "qrdb_dek_list_keys", Err: err}
 		}
 		return toolJSONResult("qrdb_dek_list_keys", dekwire.ListKeys(keys))
+	}
+}
+
+func toolDEKDisableKey() mcp.Tool {
+	return mcp.NewTool("qrdb_dek_disable_key",
+		mcp.WithDescription("Disable one of the caller's named tenant DEKs. Encrypt, decrypt and rotate under its name are refused from then on; there is no enable. Never returns key material."),
+		mcp.WithString("tenant_id", mcp.Description(dekTenantArg)),
+		mcp.WithString("key_name", mcp.Required(), mcp.Description("The named key to disable.")),
+	)
+}
+
+func handleDEKDisableKey(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		st, err := svc.DisableKey(ctx, mcp.ParseString(req, "tenant_id", ""), mcp.ParseString(req, "key_name", ""))
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_dek_disable_key", Err: err}
+		}
+		return toolJSONResult("qrdb_dek_disable_key", dekwire.Status(st))
+	}
+}
+
+func toolDEKDestroyKey() mcp.Tool {
+	return mcp.NewTool("qrdb_dek_destroy_key",
+		mcp.WithDescription("Destroy every version of one of the caller's named tenant DEKs. Irreversible: nothing it encrypted can be decrypted again, and the name stays taken. Never returns key material."),
+		mcp.WithString("tenant_id", mcp.Description(dekTenantArg)),
+		mcp.WithString("key_name", mcp.Required(), mcp.Description("The named key to destroy.")),
+	)
+}
+
+func handleDEKDestroyKey(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		st, err := svc.DestroyKey(ctx, mcp.ParseString(req, "tenant_id", ""), mcp.ParseString(req, "key_name", ""))
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_dek_destroy_key", Err: err}
+		}
+		return toolJSONResult("qrdb_dek_destroy_key", dekwire.Status(st))
 	}
 }
 
