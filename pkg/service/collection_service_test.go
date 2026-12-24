@@ -1440,6 +1440,76 @@ func TestCollectionService_CreateCollection_QuotaPasses(t *testing.T) {
 	}
 }
 
+// slotRecorder is a QuotaUsageRecorder holding one tenant's collection usage
+// to a limit.
+type slotRecorder struct{ used, limit int64 }
+
+func (r *slotRecorder) IncrementQuotaUsage(_ context.Context, tenantID string, _ quota.Resource, n int64) (*tenant.TenantInfo, error) {
+	if r.used+n > r.limit {
+		return nil, &tenant.QuotaExceededError{TenantID: tenantID, Current: r.used, Delta: n, Limit: r.limit}
+	}
+	r.used += n
+	return nil, nil
+}
+
+func (r *slotRecorder) DecrementQuotaUsage(_ context.Context, _ string, _ quota.Resource, n int64) (*tenant.TenantInfo, error) {
+	r.used -= n
+	return nil, nil
+}
+
+type failingWorkJournal struct{}
+
+func (failingWorkJournal) Record(context.Context, string, string) error {
+	return errors.New("journal refused")
+}
+
+// A create that reserved its slot and did not leave a collection gives the
+// slot back, wherever it stopped.
+func TestCollectionService_CreateCollection_AbandonedCreateReleasesItsSlot(t *testing.T) {
+	indexed := []IndexDefinition{{FieldName: "email"}}
+	tests := map[string]struct {
+		svc     *CollectionService
+		indexes []IndexDefinition
+	}{
+		"journal":  {svc: newTestCollectionService().WithWorkJournal(failingWorkJournal{})},
+		"metadata": {svc: NewCollectionService(newPutAlwaysFailKV())},
+		"index": {
+			svc:     NewCollectionServiceWithIndex(newResolvedKVSvc(), &failingIndexSvc{createErr: errors.New("index refused")}),
+			indexes: indexed,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			slots := &slotRecorder{used: 1, limit: 2}
+			svc := tc.svc.WithCollectionQuotaUsage(slots, nil)
+			ctx := tenant.WithTenantID(context.Background(), "acme")
+			_, err := svc.CreateCollection(ctx, &CreateCollectionRequest{Name: "c", Database: "mydb", Indexes: tc.indexes})
+			if err == nil {
+				t.Fatal("the create passed")
+			}
+			if slots.used != 1 {
+				t.Fatalf("usage = %d after the abandoned create, want 1", slots.used)
+			}
+		})
+	}
+}
+
+// The reservation itself refuses the create that lost the last slot to a
+// concurrent one, and nothing is written.
+func TestCollectionService_CreateCollection_LostReservationIsRefused(t *testing.T) {
+	kv := newResolvedKVSvc()
+	svc := NewCollectionService(kv).WithCollectionQuotaUsage(&slotRecorder{used: 2, limit: 2}, nil)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	_, err := svc.CreateCollection(ctx, &CreateCollectionRequest{Name: "c", Database: "mydb"})
+	exceeded, ok := errors.AsType[*quota.ExceededError](err)
+	if !ok || exceeded.Resource != quota.ResourceCollections || exceeded.TenantID != "acme" || exceeded.Limit != 2 {
+		t.Fatalf("err = %v, want a *quota.ExceededError for acme's collections", err)
+	}
+	if _, err := svc.GetCollectionInfo(ctx, "mydb", "c"); err == nil {
+		t.Fatal("the refused collection exists")
+	}
+}
+
 // Copyright 2026 Jeremy Hahn
 //
 // Licensed under the Apache License, Version 2.0 (the "License");

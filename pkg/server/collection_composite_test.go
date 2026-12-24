@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -287,5 +288,55 @@ func TestCompositeCollectionCacheIsSafeForConcurrentUse(t *testing.T) {
 		if got != first {
 			t.Fatal("concurrent callers got different collection services for one scope")
 		}
+	}
+}
+
+// usageTenantStore is fakeTenantStore with the usage read the meter's checker
+// makes.
+type usageTenantStore struct{ *fakeTenantStore }
+
+func (s usageTenantStore) GetQuotaUsage(ctx context.Context, id string, r quota.Resource) (int64, error) {
+	q, err := s.Quotas(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	return q.CurrentUsage(r)
+}
+
+// TestCollectionQuota_DedicatedRaftShard: a shard attached before any registry
+// exists holds its tenant's limit once the registry binds the meter.
+func TestCollectionQuota_DedicatedRaftShard(t *testing.T) {
+	f, reg, src := newRaftFactory(t)
+	ctx := tenant.WithTenantID(context.Background(), "rq")
+	dataRoot, _ := registerVolumeTenant(t, reg, "rq")
+	src.add("rq", "app", 1000, dataRoot)
+	if err := f.Attach(ctx, "rq", "app"); err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	store := newFakeTenantStore()
+	store.add(&tenant.TenantInfo{ID: "rq", IsolationType: tenant.IsolationRaft, Quotas: &quota.Quotas{MaxCollections: 1}})
+	rr := newRESTRegistry(NewDatabaseServiceRegistry("system"), reg, tenantid.System,
+		WithTenantServicer(usageTenantStore{store}), withRaftBackendFactory(f))
+	rr.catalog = raftCatalogStub{tenantID: "rq", db: "app"}
+
+	svc, err := rr.CollectionService("rq", "app")
+	if err != nil {
+		t.Fatalf("CollectionService: %v", err)
+	}
+	create := func(name string) error {
+		_, err := svc.CreateCollection(ctx, &service.CreateCollectionRequest{Database: "app", Name: name})
+		return err
+	}
+	if err := create("one"); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if exceeded, ok := errors.AsType[*quota.ExceededError](create("two")); !ok || exceeded.Resource != quota.ResourceCollections {
+		t.Fatal("a create past the limit was not refused with the quota error")
+	}
+	if err := svc.DropCollection(ctx, &service.DropCollectionRequest{Database: "app", Name: "one"}); err != nil {
+		t.Fatalf("drop: %v", err)
+	}
+	if err := create("two"); err != nil {
+		t.Fatalf("create after the drop: %v", err)
 	}
 }
