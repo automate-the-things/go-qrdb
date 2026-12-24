@@ -1404,7 +1404,7 @@ func TestLogService_KeyWrites_RefusedBeforeKeyFeatureActive(t *testing.T) {
 	inner, cmds := rotateHost(desc)
 	device := newHSMProvider()
 	svc, err := NewLogService(LogServiceConfig{
-		Resolver:  &fixedShardResolver{host: &featureHost{mockHost: inner, active: map[feature.Feature]bool{featuregate.VerifiableLog: true}}, shardID: 4},
+		Resolver:  &fixedShardResolver{host: &featureHost{mockHost: inner, active: map[feature.Feature]bool{featuregate.VerifiableLog: true, featuregate.VerifiableLogData: true}}, shardID: 4},
 		Databases: noDatabases(t),
 		Signers:   device,
 	})
@@ -3006,7 +3006,7 @@ func TestLogService_IncarnationWritesWaitForDropFeature(t *testing.T) {
 		}
 		return svc
 	}
-	mixed := newSvc(&featureHost{mockHost: g.host(t), active: map[feature.Feature]bool{featuregate.VerifiableLog: true, featuregate.VerifiableLogKeys: true}})
+	mixed := newSvc(&featureHost{mockHost: g.host(t), active: map[feature.Feature]bool{featuregate.VerifiableLog: true, featuregate.VerifiableLogKeys: true, featuregate.VerifiableLogData: true}})
 	upgraded := newSvc(&gatedHost{mockHost: g.host(t), enabled: map[uint64]bool{1: true}})
 	ctx := acmeCtx()
 	live := createAcmeLedger(t, mgr)
