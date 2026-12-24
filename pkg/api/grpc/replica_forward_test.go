@@ -58,6 +58,7 @@ type seenCall struct {
 // marks its answers served unless told it is something on the way.
 type fakeTarget struct {
 	pb.UnimplementedQRDBServiceServer
+	srv      *grpc.Server
 	addr     string
 	raftAddr string
 	calls    atomic.Int32
@@ -181,6 +182,13 @@ func grpcOnBehalfFromMD(md metadata.MD) (string, string, bool) {
 // the address.
 func serveGRPC(t *testing.T, tlsCfg *tls.Config, svc pb.QRDBServiceServer, chain ...grpc.UnaryServerInterceptor) string {
 	t.Helper()
+	_, addr := startGRPC(t, tlsCfg, svc, chain...)
+	return addr
+}
+
+// startGRPC is serveGRPC, returning the server too.
+func startGRPC(t *testing.T, tlsCfg *tls.Config, svc pb.QRDBServiceServer, chain ...grpc.UnaryServerInterceptor) (*grpc.Server, string) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +197,7 @@ func serveGRPC(t *testing.T, tlsCfg *tls.Config, svc pb.QRDBServiceServer, chain
 	pb.RegisterQRDBServiceServer(srv, svc)
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(srv.Stop)
-	return ln.Addr().String()
+	return srv, ln.Addr().String()
 }
 
 func startTarget(t *testing.T, ca *replicaforwardtest.CA, nodeID, raftAddr string) *fakeTarget {
@@ -202,7 +210,7 @@ func startTargetTLS(t *testing.T, tlsCfg *tls.Config, nodeID, raftAddr string) *
 	t.Helper()
 	ft := &fakeTarget{raftAddr: raftAddr}
 	served := servedByUnary(nodeID)
-	ft.addr = serveGRPC(t, tlsCfg, ft, ft.record,
+	ft.srv, ft.addr = startGRPC(t, tlsCfg, ft, ft.record,
 		func(ctx context.Context, req any, info *grpc.UnaryServerInfo, h grpc.UnaryHandler) (any, error) {
 			if ft.unmarked {
 				return h(ctx, req)
