@@ -80,7 +80,7 @@ func (n *Node) raftTenantClusterOptions(svcNode *lifecycle.Node, cfg *qrdbconfig
 // key of its own (neither WithClusterCAKeyProvider nor WithClusterCAMaterial)
 // -- the embedded counterpart of qrdbd's --tls-ca-file, --tls-cert-file and
 // --tls-key-file. Such a node holds no Key A, and the CA its identity was
-// issued under is the cluster CA (owner ruling 5).
+// issued under is the cluster CA.
 func (n *Node) byoTLS() bool {
 	return n.clusterIdentity != nil && n.clusterCAKeyProvider == nil && len(n.clusterCACertPEM) == 0
 }
