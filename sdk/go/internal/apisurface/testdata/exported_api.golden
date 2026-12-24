@@ -5004,6 +5004,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ServiceIndexServicer.CreateIndex	method(ctx
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceIndexServicer.DropIndex	method(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceIndexServicer.DropOwnedIndex	method(ctx context.Context, name string, owner string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceIndexServicer.ListIndexes	method(ctx context.Context) ([]string, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.ServiceIndexServicer.Page	method(ctx context.Context, req github.com/jeremyhahn/go-qrdb/pkg/index.IndexPageRequest) (*github.com/jeremyhahn/go-qrdb/pkg/index.Page, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceIndexServicer.Query	method(ctx context.Context, indexName string, value []byte) ([][]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceIndexServicer.Scan	method(ctx context.Context, indexName string, start []byte, end []byte) (map[string][][]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.ServicePrincipalPresentedError	type = github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.ServicePrincipalPresentedError
