@@ -15,9 +15,12 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -427,6 +430,122 @@ func TestMCPDEKRewrapKey(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("%s is not registered", tool)
+	}
+}
+
+// rewrapCountingDEK counts the RewrapKey calls that reach the service.
+type rewrapCountingDEK struct {
+	service.DEKServicer
+	calls int
+}
+
+func (c *rewrapCountingDEK) RewrapKey(ctx context.Context, tenantID, keyName string, version uint64) (*dek.Status, error) {
+	c.calls++
+	return c.DEKServicer.RewrapKey(ctx, tenantID, keyName, version)
+}
+
+// TestMCPDEKRewrapKey_RefusesAnInexactVersion: a version that is not a
+// positive, exactly representable whole number is refused before the service
+// is called, and the stored record keeps its bytes.
+func TestMCPDEKRewrapKey_RefusesAnInexactVersion(t *testing.T) {
+	stores := dekTestStores{}
+	keyring, err := dek.NewKeyring(stores, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner, err := service.NewDEKService(keyring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &rewrapCountingDEK{DEKServicer: inner}
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	if err := dekCall(t, ctx, handleDEKRotate(svc), map[string]any{}, &transport.TenantDEKStatusResponse{}); err != nil {
+		t.Fatal(err)
+	}
+	stored := func() []byte {
+		raw, err := stores["acme"].Get(ctx, "__sys:dek/keyring")
+		if err != nil || len(raw) == 0 {
+			t.Fatalf("stored record = %q, %v", raw, err)
+		}
+		return bytes.Clone(raw)
+	}
+	before := stored()
+
+	// The arguments are decoded from JSON, as on the wire.
+	for name, args := range map[string]string{
+		"fraction":            `{"version": 1.5}`,
+		"zero":                `{"version": 0}`,
+		"negative":            `{"version": -1}`,
+		"text":                `{"version": "1"}`,
+		"true":                `{"version": true}`,
+		"null":                `{"version": null}`,
+		"missing":             `{}`,
+		"2^53+1, rounded":     `{"version": 9007199254740993}`,
+		"beyond every uint64": `{"version": 1e300}`,
+	} {
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(args), &decoded); err != nil {
+			t.Fatal(err)
+		}
+		err := dekCall(t, ctx, handleDEKRewrapKey(svc), decoded, &transport.TenantDEKStatusResponse{})
+		if code := ServiceErrorCode(err); code != wire.CodeInvalidArgument {
+			t.Errorf("%s: code %v (err %v), want InvalidArgument", name, code, err)
+		}
+	}
+	if svc.calls != 0 {
+		t.Errorf("the service was called %d times, want 0", svc.calls)
+	}
+	if !bytes.Equal(before, stored()) {
+		t.Error("a refused version changed the stored record")
+	}
+
+	if err := dekCall(t, ctx, handleDEKRewrapKey(svc), map[string]any{"version": float64(1)}, &transport.TenantDEKStatusResponse{}); err != nil || svc.calls != 1 {
+		t.Fatalf("version 1: %v after %d service calls, want success after 1", err, svc.calls)
+	}
+}
+
+// leakingDEKKeyWrapProvider fails every Wrap after the first with an error
+// that quotes the key it was handed.
+type leakingDEKKeyWrapProvider struct {
+	fakeDEKKeyWrapProvider
+	wraps  int
+	leaked string
+}
+
+func (p *leakingDEKKeyWrapProvider) Wrap(ctx context.Context, keyRef string, key []byte) ([]byte, error) {
+	if p.wraps++; p.wraps == 1 {
+		return p.fakeDEKKeyWrapProvider.Wrap(ctx, keyRef, key)
+	}
+	p.leaked = base64.StdEncoding.EncodeToString(key)
+	return nil, errors.New("rejected input " + p.leaked)
+}
+
+// TestMCPDEKRewrapKey_ErrorTextCarriesNoKeyMaterial: what a key-wrap provider
+// says about a failed wrap does not reach the caller.
+func TestMCPDEKRewrapKey_ErrorTextCarriesNoKeyMaterial(t *testing.T) {
+	provider := &leakingDEKKeyWrapProvider{}
+	r := keywrap.NewRegistry()
+	if err := r.Register(keywrap.SoftwareProviderID, func() (keywrap.Provider, error) { return provider, nil }); err != nil {
+		t.Fatal(err)
+	}
+	keyring, err := dek.NewKeyring(dekTestStores{}, dek.WithKeyWrapRegistry(r))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := service.NewDEKService(keyring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	if err := dekCall(t, ctx, handleDEKRotate(svc), map[string]any{}, &transport.TenantDEKStatusResponse{}); err != nil {
+		t.Fatal(err)
+	}
+	err = dekCall(t, ctx, handleDEKRewrapKey(svc), map[string]any{"version": float64(1)}, &transport.TenantDEKStatusResponse{})
+	if !errors.Is(err, dek.ErrKeyWrapFailed) || provider.leaked == "" {
+		t.Fatalf("rewrap with a failing provider: %T, want ErrKeyWrapFailed from a provider that quoted the key", err)
+	}
+	if strings.Contains(err.Error(), provider.leaked) || strings.Contains(err.Error(), "rejected input") {
+		t.Error("the tool's error text carries the provider's error")
 	}
 }
 
