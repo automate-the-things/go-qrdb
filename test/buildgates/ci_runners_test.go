@@ -167,7 +167,7 @@ var reviewRunnerLabels = map[string]string{"codex": reviewJob, "qwen": "review-o
 // this repository (ci-template v1.80: nightly.yml calls scans.yml).
 const localWorkflowPrefix = "./.github/workflows/"
 
-var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "coverage-fts", "coverage", "test-tags", "fips"}
+var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "test-etcdconformance", "coverage-fts", "coverage", "test-tags", "fips"}
 
 // releaseLabel is the release pool's runner label, which no job may name.
 const releaseLabel = "release"

@@ -100,7 +100,7 @@ const (
 // artifact, so a job the parse stops seeing fails the gate.
 var digestConsumersWant = []string{
 	"coverage", "coverage-fts", "coverage-merge", "fips", "image", "integration-cluster", "integration-features",
-	"lint", "lint-gates", "publish", "soak", "test-clusterproof", "test-tags",
+	"lint", "lint-gates", "publish", "soak", "test-clusterproof", "test-etcdconformance", "test-tags",
 }
 
 // imageFamily is one CI image: the job that builds it, the artifact it

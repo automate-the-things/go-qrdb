@@ -1117,7 +1117,7 @@ jobs:
           # one did, 1 when none did, 2 when an annotation read failed); the
           # run that tested the tree with a selection ends the search, since
           # an older run of the same head is no newer proof.
-          FAST='Devcontainer image [lint]|Lint Gates [toolchain image]|Devcontainer image [build]|Unit [make coverage-leg |Unit [make coverage-merge]|Unit [make test-clusterproof]|Unit [make coverage-fts]|Unit [make test-tags]|Test (TypeScript SDK)|Integration (cluster)|Template Harness [hosted, python3]'
+          FAST='Devcontainer image [lint]|Lint Gates [toolchain image]|Devcontainer image [build]|Unit [make coverage-leg |Unit [make coverage-merge]|Unit [make test-clusterproof]|Unit [make test-etcdconformance]|Unit [make coverage-fts]|Unit [make test-tags]|Test (TypeScript SDK)|Integration (cluster)|Template Harness [hosted, python3]'
           # tree_of <token> <sha>: prints the commit's tree; 1 on a failed read.
           tree_of() {
             local tr
@@ -4908,6 +4908,104 @@ jobs:
           export GOPROXY="${DEVCACHE_GOPROXY:+$DEVCACHE_GOPROXY|}https://proxy.golang.org"
           make -k test-clusterproof GO_BUILD_TAGS="$GO_BUILD_TAGS"
 
+  test-etcdconformance:
+    name: Unit [make test-etcdconformance]
+    # DS-8233: minimal tags (codec_json,raft,etcdconformance): no go-mysql-server, so no ICU; -race needs only gcc.
+    # On the self-hosted bigdisk pool (no Docker daemon) for a push to main
+    # and a same-repository PR; hosted otherwise. Hosted steps keep the
+    # toolchain image; the pool runs the same target natively.
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
+    needs: [preflight, toolchain]
+    timeout-minutes: 20
+    env:
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887 (#2061): the native step reads the runner's
+      # DEVCACHE_GOPROXY, so its LAN address is masked before any step runs Go.
+      - name: Mask the LAN addresses
+        if: runner.environment == 'self-hosted'
+        run: scripts/ci-mask-lan.sh
+
+      # DS-8233: the pool's Go, the toolchain image's version.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: runner.environment == 'self-hosted'
+        with:
+          cache: ${{ runner.environment != 'self-hosted' }}
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Download the toolchain image
+        id: download_toolchain
+        if: ${{ runner.environment == 'github-hosted' }}
+        continue-on-error: true
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        with:
+          name: toolchain-image
+          path: ${{ runner.temp }}/toolchain-image
+
+      - name: Download the toolchain image (retry)
+        if: ${{ runner.environment == 'github-hosted' && steps.download_toolchain.outcome == 'failure' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        with:
+          name: toolchain-image
+          path: ${{ runner.temp }}/toolchain-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the toolchain image"
+          FIRST: ${{ steps.download_toolchain.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Load the toolchain image
+        if: runner.environment == 'github-hosted'
+        env:
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
+        run: |
+          scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
+          echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
+
+      - name: make test-etcdconformance
+        if: ${{ runner.environment == 'github-hosted' && !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-etcdconformance GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make test-etcdconformance (native, bigdisk)
+        if: runner.environment == 'self-hosted'
+        env:
+          # The image's settings: its own Go only, go.mod read-only, cgo on
+          # for -race. Modules (#2061): the runner's dev cache first, then
+          # the public proxy, never direct (scripts/in-toolchain-image.sh's
+          # list); the LAN mask step above hides the cache's address.
+          GOTOOLCHAIN: local
+          GOFLAGS: -mod=readonly
+          CGO_ENABLED: "1"
+        run: |
+          export GOPROXY="${DEVCACHE_GOPROXY:+$DEVCACHE_GOPROXY|}https://proxy.golang.org"
+          make -k test-etcdconformance GO_BUILD_TAGS="$GO_BUILD_TAGS"
+
   coverage-fts:
     name: Unit [make coverage-fts]
     # DS-8233: pkg/fts reaches only pebble/prometheus, no ICU; -race needs only gcc.
@@ -6933,7 +7031,7 @@ jobs:
     # (RESULT_*: ${{ needs.<job>.result }}), tagged to match its tier: pr,
     # code (every event but a docs-only PR, DS-3160), full or nightly. A matrix
     # job is ONE entry: needs.<job>.result is the aggregate over its legs.
-    needs: [preflight, row, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, code-review-tests, gitleaks]
+    needs: [preflight, row, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, test-etcdconformance, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, code-review-tests, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -6973,6 +7071,7 @@ jobs:
           RESULT_COVERAGE: ${{ needs.coverage.result }}
           RESULT_COVERAGE_MERGE: ${{ needs.coverage-merge.result }}
           RESULT_TEST_CLUSTERPROOF: ${{ needs.test-clusterproof.result }}
+          RESULT_TEST_ETCDCONFORMANCE: ${{ needs.test-etcdconformance.result }}
           RESULT_COVERAGE_FTS: ${{ needs.coverage-fts.result }}
           RESULT_TEST_TAGS: ${{ needs.test-tags.result }}
           RESULT_TEST_TYPESCRIPT: ${{ needs.test-typescript.result }}
@@ -7025,7 +7124,7 @@ jobs:
           # the queued PR recorded as tested (verdict `pr-proven`), these jobs skip and
           # their skip passes on the proving PR run. The full tier, the build
           # and every nightly or clusterproof rule are unchanged.
-          PR_PROVEN_JOBS: lint lint-gates lint-sweeps image coverage coverage-merge test-clusterproof coverage-fts test-tags test-typescript integration-cluster template-harness
+          PR_PROVEN_JOBS: lint lint-gates lint-sweeps image coverage coverage-merge test-clusterproof test-etcdconformance coverage-fts test-tags test-typescript integration-cluster template-harness
           PROOF: ${{ needs.preflight.outputs.proof }}   # v1.72
         run: |
           # v1.70: a held pull request run is `Report a held run (v1.70)`'s,
@@ -7120,6 +7219,7 @@ jobs:
           check coverage "$RESULT_COVERAGE" code
           check coverage-merge "$RESULT_COVERAGE_MERGE" code
           check test-clusterproof "$RESULT_TEST_CLUSTERPROOF" code
+          check test-etcdconformance "$RESULT_TEST_ETCDCONFORMANCE" code
           check coverage-fts "$RESULT_COVERAGE_FTS" code
           check test-tags "$RESULT_TEST_TAGS" code
           check test-typescript "$RESULT_TEST_TYPESCRIPT" web
@@ -7273,7 +7373,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, integration-standalone-arm64, fips, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #2155: integration-standalone-arm64; #2694: lint-sweeps
+    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, test-etcdconformance, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, integration-standalone-arm64, fips, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #2155: integration-standalone-arm64; #2694: lint-sweeps
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
