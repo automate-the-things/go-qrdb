@@ -487,3 +487,49 @@ func TestLocalHome_EnableEncryptionReencryptsVectors(t *testing.T) {
 		t.Errorf("the vectors are readable on disk after the migration: %v", hits)
 	}
 }
+
+// TestRaftHome_EnableEncryptionReencryptsVectors is
+// TestLocalHome_EnableEncryptionReencryptsVectors on a home group's shard.
+func TestRaftHome_EnableEncryptionReencryptsVectors(t *testing.T) {
+	ctx := context.Background()
+	n := &vectorNode{homeFixture: newHomeFixture(t, seal.NewNoneStrategy())}
+	n.addTenant(t, vecTenant)
+	f := n.raftHome(t)
+	home := func() service.VectorServicer {
+		t.Helper()
+		svcs, err := f.Services(ctx, vecTenant, database.TenantHomeName)
+		if err != nil {
+			t.Fatalf("Services: %v", err)
+		}
+		return svcs.Vector
+	}
+	svc := home()
+	if _, err := svc.CreateNamespace(ctx, &service.CreateNamespaceRequest{
+		Namespace: "docs", Dimension: 2, DistanceMetric: "L2", IndexType: "HNSW",
+	}); err != nil {
+		t.Fatalf("CreateNamespace: %v", err)
+	}
+	if _, err := svc.UpsertVector(ctx, &service.UpsertVectorRequest{
+		Namespace: "docs", ID: 7, Vector: []float32{1, 2}, Metadata: map[string]any{"note": vecMarker},
+	}); err != nil {
+		t.Fatalf("UpsertVector: %v", err)
+	}
+	if err := f.MigrateTenantEncryption(ctx, vecTenant, seal.MigrationOptions{
+		TargetStrategy: seal.StrategyPassphrase,
+		Mechanism:      seal.MechanismSwap,
+		Availability:   seal.AvailabilityQuiesced,
+		Credentials:    seal.MustCredentials(ctx, []byte("home-vectors-migrate")),
+	}); err != nil {
+		t.Fatalf("MigrateTenantEncryption: %v", err)
+	}
+	got, err := home().GetVector(ctx, &service.GetVectorRequest{Namespace: "docs", ID: 7, IncludeMetadata: true})
+	if err != nil || got.Metadata["note"] != vecMarker {
+		t.Errorf("GetVector after the migration = %+v, %v; want the stored vector", got, err)
+	}
+	if err := f.CloseAll(); err != nil {
+		t.Fatalf("CloseAll: %v", err)
+	}
+	if hits := filesContaining(t, []byte(vecMarker), n.homeDir); len(hits) != 0 {
+		t.Errorf("the vectors are readable on disk after the migration: %v", hits)
+	}
+}
