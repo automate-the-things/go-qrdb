@@ -417,12 +417,11 @@ func (s *CollectionService) CreateCollection(ctx context.Context, req *CreateCol
 		return nil, err
 	}
 
-	if s.quotaChecker != nil {
-		tenantID := tenant.FromContext(ctx)
-		if !tenantid.IsSystem(tenantID) {
-			if err := s.countCollections(ctx, tenantID); err != nil {
-				return nil, err
-			}
+	// The system tenant has no tenant record, so no limit to look up. Any other
+	// tenant whose limit cannot be read is refused.
+	if tenantID := tenant.FromContext(ctx); s.quotaChecker != nil && !tenantid.IsSystem(tenantID) {
+		if err := s.countCollections(ctx, tenantID); err != nil {
+			return nil, err
 		}
 		if err := s.quotaChecker.Check(ctx, tenantID, quota.ResourceCollections); err != nil {
 			return nil, err
