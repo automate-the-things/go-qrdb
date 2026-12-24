@@ -582,6 +582,7 @@ func (n *Node) teardownDataPlane() {
 	// revokes its lease, so it goes while that graph still serves; the
 	// rebuild starts a new Reporter over the new services.
 	n.stopVolumeReporter()
+	_ = n.closeModuleConn()
 	if client := n.client.Swap(nil); client != nil {
 		_ = client.Close()
 	}

@@ -1674,6 +1674,20 @@ func ResolveTLSConfig(opts ...ServerOption) *tls.Config {
 	return o.tlsConfig
 }
 
+// ResolveModules applies the given ServerOptions to a throwaway option set
+// and returns the capability modules passed via WithModule, in registration
+// order. sdk/go/node uses it to serve the same modules on the embedded
+// transport's in-process connection.
+func ResolveModules(opts ...ServerOption) []apimodule.ServiceModule {
+	o := &serverOptions{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(o)
+		}
+	}
+	return o.modules
+}
+
 // New creates a new multi-protocol server orchestrator. kvSvc and adminSvc may
 // be nil when only non-KV services (barrier, cert, auth) are needed; protocol
 // servers propagate their nil-service behaviour to callers as Unimplemented

@@ -542,6 +542,20 @@ module's own prefix, and keep its first static segment clear of the embedded web
 UI's paths: an unmatched request under a module's route prefix gets 404 rather
 than the web UI, so an overlapping prefix hides those web-UI paths.
 
+## Calling a module in process
+
+A Go program that runs the node (`sdk/go/node`) calls its modules without a
+network connection: `Node.ModuleConn()` is a `grpc.ClientConnInterface`, so the
+module's generated gRPC client works on it, and the module writes no code for
+it. The caller is the identity on the context (`auth.WithIdentity`). The call
+passes the same authentication, permission and rate-limit check as on a
+listener, and a refusal has the gRPC status a gRPC listener answers.
+`ModuleConn()` is nil while the node is sealed and after it closes.
+
+A method that needs the Security Officer is refused in process when
+`auth.so_dual_factor` is on, because the call has no protected channel to carry
+the PIN. Per-RPC credentials are refused too.
+
 ## Versioning
 
 Path versioning is inconsistent across features and that is the current state,
