@@ -617,6 +617,11 @@ retries it as it would `UNAVAILABLE` instead of treating the barrier as sealed:
 | PostgreSQL | SQLSTATE `57P03`, `sql/pgsql: seal state unconfirmed: …` (FATAL at startup, ERROR on a query) |
 | etcd | `UNAVAILABLE`, the `clusterseal` message |
 
+In the Go SDK, `sdk.IsRetryable(err)` is true for this refusal and
+`sdk.IsErrorCode(err, sdk.ErrUnavailable)` holds, embedded and over REST, gRPC,
+Unix, QUIC and MCP. A gRPC, Unix or QUIC `Connect` to such a node fails with a
+`ConnectionError` that answers the same way.
+
 Share-holder and quorum errors are classified in
 [../shamir-custody/api.md](../shamir-custody/api.md#error-classes).
 
