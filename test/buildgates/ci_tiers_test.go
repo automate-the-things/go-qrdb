@@ -359,12 +359,14 @@ var (
 	fullTierJobs         = []string{"integration-standalone", featureJob, fipsJob}
 	nightlyTierJobs      = []string{"soak"}
 	clusterproofTierJobs = []string{"clusterproof-soak"}
-	conformanceTierJobs  = []string{conformanceJob, conformanceResultJob}
+	conformanceTierJobs  = []string{conformanceImageJob, conformanceJob, conformanceResultJob}
 )
 
 // conformanceJob is the etcd conformance matrix (#2209), conformanceResultJob
-// the job that publishes its verdicts.
+// the job that publishes its verdicts and conformanceImageJob the one that
+// builds the image every leg loads.
 const (
+	conformanceImageJob  = "etcd-conformance-image"
 	conformanceJob       = "etcd-conformance"
 	conformanceResultJob = "etcd-conformance-result"
 )

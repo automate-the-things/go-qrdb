@@ -1,0 +1,3 @@
+Added:
+
+- **etcd conformance cluster (#2209).** `make etcd-conformance-up` boots three nodes on the mvcc state machine from an image built with the etcd listener. It creates one etcd-enabled database that every node serves, and writes the endpoints and the run's admin certificate to `etcd.env`. `make etcd-conformance-down` removes the cluster and throws away that certificate, its keys and the PINs. The conformance run gains a `cluster` suite that checks every node serves the database. Each run builds the image once and names its digest in the result. The node logs it uploads are redacted, so they hold no key, PIN or token.

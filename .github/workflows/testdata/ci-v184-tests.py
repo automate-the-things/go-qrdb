@@ -215,7 +215,7 @@ def run_gate(results, event, **kw):
 
 SKIPPED = {j: "skipped" for j, _ in codejobs}
 base = {"soak": "skipped", "clusterproof-soak": "skipped",
-        "etcd-conformance": "skipped", "etcd-conformance-result": "skipped"}
+        "etcd-conformance-image": "skipped", "etcd-conformance": "skipped", "etcd-conformance-result": "skipped"}
 rc, log = run_gate(dict(base, **SKIPPED), "pull_request", CODE_SEL="false", FULL_TIER="true", INTEGRATION_SEL="false")
 check(rc == 0 and "SKIP image (no changed file matches CODE_PATTERN" in log, "G1 PR, CODE_SEL false: skipped code and full jobs pass")
 rc, log = run_gate(dict(base, lint="skipped", **SKIPPED), "pull_request", CODE_SEL="false", INTEGRATION_SEL="false")
