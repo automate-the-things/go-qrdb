@@ -6623,6 +6623,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.IsSealed	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.IssuerVerifier	method (*T)() (github.com/jeremyhahn/go-qrdb/pkg/auth.IssuerVerifier, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.KVService	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/service.KVServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.MintDelegation	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/pkg/service.MintDelegationRequest) (*github.com/jeremyhahn/go-qrdb/pkg/service.IssuedDelegation, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.ModuleConn	method (*T)() google.golang.org/grpc.ClientConnInterface
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.RebalanceService	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/service.RebalanceServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.Refusal	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.Server	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/server.Server
@@ -12036,6 +12037,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.CeremonyAuthMiddlewareAb
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.CeremonyAuthMiddlewareAbsentError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.CeremonyAuthMiddlewareAbsentError.Method	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ContextBinder	type func(ctx context.Context) (context.Context, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.DuplicateModuleMethodError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.DuplicateModuleMethodError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.DuplicateModuleMethodError.Method	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.DuplicateModuleMethodError.Module	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorChallenger	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorChallenger.BeginChallenge	method(ctx context.Context, tenantID string, factorType github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorType, hint string) (challenge []byte, metadata map[string]string, expiresAt time.Time, err error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorVerifier	type interface
@@ -12070,7 +12075,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.MissingSessionIssuerErro
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.MissingSessionIssuerError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.MissingUserAuthFactorServiceError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.MissingUserAuthFactorServiceError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ModuleConn	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ModuleConn.Close	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ModuleConn.Invoke	method (*T)(ctx context.Context, method string, args any, reply any, opts ...google.golang.org/grpc.CallOption) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ModuleConn.NewStream	method (*T)(ctx context.Context, _ *google.golang.org/grpc.StreamDesc, method string, opts ...google.golang.org/grpc.CallOption) (google.golang.org/grpc.ClientStream, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.New	func(kvSvc github.com/jeremyhahn/go-qrdb/pkg/service.KVServicer, adminSvc github.com/jeremyhahn/go-qrdb/pkg/service.AdminServicer, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Option) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.NewModuleConn	func(t *github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport, modules []github.com/jeremyhahn/go-qrdb/pkg/apimodule.ServiceModule, soDualFactor bool) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ModuleConn, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.NilBoundContextError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.NilBoundContextError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.NilBoundContextError.Method	field string
@@ -12083,6 +12093,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.NilServiceError	type str
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.NilServiceError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.NilServiceError.Service	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Option	type func(*github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.PublicSOModuleMethodError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.PublicSOModuleMethodError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.PublicSOModuleMethodError.Method	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.PublicSOModuleMethodError.Module	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.PublicSOModuleMethodError.Permission	field github.com/jeremyhahn/go-qrdb/pkg/permission.Permission
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ReplicaForwarder	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ReplicaForwarder.Forward	method(ctx context.Context, caller *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity, method string, database string, payload []byte, refusal *github.com/jeremyhahn/go-qrdb/pkg/placement.NotAReplicaError) (status uint16, body []byte, forwarded bool)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ReplicaForwarder.ForwardToLeader	method(ctx context.Context, caller *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity, method string, database string, payload []byte, leaderAddr string) (status uint16, body []byte, forwarded bool)
