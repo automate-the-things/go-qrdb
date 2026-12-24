@@ -16,6 +16,8 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -78,6 +80,89 @@ func TestBuildServerConfig_CarriesMode(t *testing.T) {
 	assert.True(t, caps.Watch, "watch is served in both modes (go-qrdb#582)")
 	assert.False(t, caps.Cluster)
 	assert.True(t, caps.KV)
+}
+
+// capabilitiesFromYAML loads a config file as `qrdbd start --config` does,
+// applies it to the start flags and returns the profile the daemon reports.
+func capabilitiesFromYAML(t *testing.T, mode, yaml string) capabilities.Capabilities {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "qrdbd.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("mode: "+mode+"\nraft:\n  sm_type: mvcc\n"+yaml), 0o600))
+	cfg, err := qrdbconfig.Load(path)
+	require.NoError(t, err)
+
+	f := &startFlags{host: testBindHost}
+	applyConfigToFlags(newStartCmd(), f, cfg)
+	profile, err := nodeCapabilities(f)
+	require.NoError(t, err)
+	require.Equal(t, mode, profile.Mode)
+	return profile
+}
+
+// TestNodeCapabilities_RAG pins that the daemon reports RAG exactly when it
+// serves it: a vector build with an embedding provider configured
+// (go-qrdb#2929).
+func TestNodeCapabilities_RAG(t *testing.T) {
+	t.Parallel()
+
+	const provider = `embedding:
+  providers:
+    - name: default
+      base_url: http://127.0.0.1:1
+      model: m
+`
+	for _, mode := range []string{capabilities.ModeStandalone, capabilities.ModeRaft} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, capabilities.Has("vector"), capabilitiesFromYAML(t, mode, provider).RAG,
+				"with a provider, RAG must follow the vector build")
+			assert.False(t, capabilitiesFromYAML(t, mode, "").RAG, "RAG needs an embedding provider")
+		})
+	}
+}
+
+// TestNodeCapabilities_Lock pins that the daemon reports locks on only when it
+// reports transactions, lease and watch on, in both modes, and that each
+// section's enabled key reaches the report (go-qrdb#2929).
+func TestNodeCapabilities_Lock(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{capabilities.ModeStandalone, capabilities.ModeRaft} {
+		for _, tc := range []struct {
+			name, yaml               string
+			mvcc, lease, watch, lock bool
+		}{
+			{"defaults", "", true, true, true, true},
+			{"lease off", "lease:\n  enabled: false\n", true, false, true, false},
+			{"watch off", "watch:\n  enabled: false\n", true, true, false, false},
+			{"mvcc off", "mvcc:\n  enabled: false\n", false, true, true, true},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				caps := capabilitiesFromYAML(t, mode, tc.yaml)
+				assert.True(t, caps.Transaction, "transaction")
+				assert.Equal(t, tc.mvcc, caps.MVCC, "mvcc")
+				assert.Equal(t, tc.lease, caps.Lease, "lease")
+				assert.Equal(t, tc.watch, caps.Watch, "watch")
+				assert.Equal(t, tc.lock, caps.Lock, "lock")
+			})
+		}
+	}
+}
+
+// TestNodeCapabilities_Refusals pins that no profile is reported for flags the
+// node cannot start from.
+func TestNodeCapabilities_Refusals(t *testing.T) {
+	t.Parallel()
+
+	_, err := nodeCapabilities(&startFlags{mode: capabilities.ModeStandalone})
+	var noHost *MissingBindHostError
+	require.ErrorAs(t, err, &noHost)
+
+	_, err = nodeCapabilities(&startFlags{mode: capabilities.ModeRaft, host: testBindHost, smType: "no-such-sm"})
+	var unknown *UnknownSMError
+	require.ErrorAs(t, err, &unknown)
+	assert.Equal(t, "no-such-sm", unknown.Name)
 }
 
 // TestStandaloneErrors_MessagesNameTheRemedy pins the typed refusal texts.
