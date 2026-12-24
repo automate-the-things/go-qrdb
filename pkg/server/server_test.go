@@ -36,6 +36,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
@@ -53,6 +54,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/syncwatch"
 	"github.com/jeremyhahn/go-qrdb/pkg/syncwatch/syncwatchtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/trustanchor"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
@@ -1463,16 +1465,14 @@ func selfSignedTLSConfig(t *testing.T) *tls.Config {
 	pool := x509.NewCertPool()
 	pool.AddCert(parsedCert)
 
-	return &tls.Config{
+	return tlstest.Listener(t, pool, tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{
 			{
 				Certificate: [][]byte{certDER},
 				PrivateKey:  key,
 			},
 		},
-		RootCAs:    pool,
-		MinVersion: tls.VersionTLS13,
-	}
+	})
 }
 
 // ---------------------------------------------------------------------------

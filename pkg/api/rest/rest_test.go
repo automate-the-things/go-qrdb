@@ -38,11 +38,13 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -420,36 +422,29 @@ func TestServer_Start_NoTLS_FailsClosed(t *testing.T) {
 	}
 }
 
-// TestServer_Start_WeakTLS_Rejected verifies the REST transport enforces the
-// TLS 1.3 floor: an explicitly weaker MinVersion is rejected at Start rather
-// than silently negotiating a weaker handshake.
-func TestServer_Start_WeakTLS_Rejected(t *testing.T) {
-	cfg, _ := generateTestTLSConfig(t)
-	cfg.MinVersion = tls.VersionTLS12
-	srv := NewServer(&mockKVService{}, &mockAdminService{}, dualStackAddr(t), WithTLS(cfg))
-	err := srv.Start()
-	if err == nil {
-		srv.Stop()
-		t.Fatal("Start() with TLS 1.2 MinVersion returned nil; want *WeakTLSVersionError")
-	}
-	var weak *WeakTLSVersionError
-	if !errors.As(err, &weak) {
-		t.Fatalf("Start() error type = %T, want *WeakTLSVersionError", err)
-	}
-}
-
-// TestWithTLS_UnsetMinVersion_RaisedToTLS13 verifies WithTLS raises an unset
-// MinVersion to TLS 1.3 rather than leaving it at the crypto/tls default of
-// TLS 1.2.
-func TestWithTLS_UnsetMinVersion_RaisedToTLS13(t *testing.T) {
-	cfg, _ := generateTestTLSConfig(t)
-	cfg.MinVersion = 0
-	srv := NewServer(&mockKVService{}, &mockAdminService{}, "127.0.0.1:0", WithTLS(cfg))
-	if srv.tlsConfig == nil {
-		t.Fatal("tlsConfig nil after WithTLS with valid config")
-	}
-	if srv.tlsConfig.MinVersion != tls.VersionTLS13 {
-		t.Fatalf("MinVersion = %x, want TLS 1.3 (%x)", srv.tlsConfig.MinVersion, tls.VersionTLS13)
+// TestServer_Start_RefusesTLSNotBuiltByConstructor proves the REST listener starts on
+// nothing but a configuration the constructor of pkg/tlsconfig built: neither
+// a weaker floor, nor no floor, nor a hand-made TLS 1.3 literal is served.
+func TestServer_Start_RefusesTLSNotBuiltByConstructor(t *testing.T) {
+	built, _ := generateTestTLSConfig(t)
+	certs := built.Certificates
+	for name, cfg := range map[string]*tls.Config{
+		"a TLS 1.2 floor":             {Certificates: certs, MinVersion: tls.VersionTLS12},
+		"no floor":                    {Certificates: certs},
+		"a hand-made TLS 1.3 literal": {Certificates: certs, MinVersion: tls.VersionTLS13},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := NewServer(&mockKVService{}, &mockAdminService{}, dualStackAddr(t), WithTLS(cfg))
+			err := srv.Start()
+			if err == nil {
+				srv.Stop()
+				t.Fatal("Start served a configuration the constructor did not build")
+			}
+			var refused *tlsconfig.NotBuiltError
+			if !errors.As(err, &refused) {
+				t.Fatalf("Start = %T(%v), want *tlsconfig.NotBuiltError", err, err)
+			}
+		})
 	}
 }
 
@@ -2180,7 +2175,7 @@ func TestWriteErrorJSON(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestWithTLS_SetsConfig(t *testing.T) {
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13}
+	tlsCfg, _ := generateTestTLSConfig(t)
 	srv := NewServer(&mockKVService{}, &mockAdminService{}, "127.0.0.1:0", WithTLS(tlsCfg))
 	if srv.tlsConfig == nil {
 		t.Fatal("tlsConfig should not be nil after WithTLS")
@@ -2195,7 +2190,7 @@ func TestWithTLS_SetsConfig(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestWithLeaderForwarding_WithTLS(t *testing.T) {
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13}
+	tlsCfg, _ := generateTestTLSConfig(t)
 	reg := NewPeerAdminRegistry("63002")
 	srv := NewServer(&mockKVService{}, &mockAdminService{}, "127.0.0.1:0",
 		WithTLS(tlsCfg), WithLeaderForwarding(reg))
@@ -2626,11 +2621,10 @@ func generateTestTLSConfig(t *testing.T) (*tls.Config, *x509.CertPool) {
 	pool := x509.NewCertPool()
 	pool.AddCert(caCert)
 
-	tlsCfg := &tls.Config{
+	tlsCfg := tlstest.Listener(t, nil, tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{cert},
-		MinVersion:   tls.VersionTLS13,
 		NextProtos:   []string{"h3", "h2", "http/1.1"},
-	}
+	})
 
 	return tlsCfg, pool
 }

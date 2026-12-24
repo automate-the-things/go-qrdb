@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors"
@@ -358,6 +359,7 @@ func newHolderE2E(t *testing.T, tk transportKind) *holderE2E {
 	}
 	e.serverTLS.ClientCAs = e.pool
 	e.serverTLS.ClientAuth = tls.VerifyClientCertIfGiven
+	e.serverTLS = tlstest.Rebuild(t, e.serverTLS)
 
 	e.factors = authfactors.NewFactorRegistry()
 	if err := e.factors.Register(factortest.New(e2eFIDO, time.Minute)); err != nil {

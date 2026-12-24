@@ -34,10 +34,12 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -429,16 +431,14 @@ func testTLSConfig(t *testing.T) *tls.Config {
 	pool := x509.NewCertPool()
 	pool.AddCert(cert)
 
-	return &tls.Config{
+	return tlstest.Listener(t, pool, tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{
 			{
 				Certificate: [][]byte{certDER},
 				PrivateKey:  key,
 			},
 		},
-		RootCAs:    pool,
-		MinVersion: tls.VersionTLS13,
-	}
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -590,20 +590,28 @@ func TestServer_Start_NoTLS_FailsClosed(t *testing.T) {
 	}
 }
 
-// TestServer_Start_WeakTLS_Rejected verifies the MCP transport enforces the
-// TLS 1.3 floor: an explicitly weaker MinVersion is rejected at Start.
-func TestServer_Start_WeakTLS_Rejected(t *testing.T) {
-	cfg := testTLSConfig(t)
-	cfg.MinVersion = tls.VersionTLS12
-	s := NewServer(newMockKVService(), newMockAdminService(), ":0", WithTLS(cfg))
-	err := s.Start()
-	if err == nil {
-		s.Stop()
-		t.Fatal("Start() with TLS 1.2 MinVersion returned nil; want *WeakTLSVersionError")
-	}
-	var weak *WeakTLSVersionError
-	if !errors.As(err, &weak) {
-		t.Fatalf("Start() error type = %T, want *WeakTLSVersionError", err)
+// TestServer_Start_RefusesTLSNotBuiltByConstructor proves the MCP listener starts on
+// nothing but a configuration the constructor of pkg/tlsconfig built: neither
+// a weaker floor, nor no floor, nor a hand-made TLS 1.3 literal is served.
+func TestServer_Start_RefusesTLSNotBuiltByConstructor(t *testing.T) {
+	certs := testTLSConfig(t).Certificates
+	for name, cfg := range map[string]*tls.Config{
+		"a TLS 1.2 floor":             {Certificates: certs, MinVersion: tls.VersionTLS12},
+		"no floor":                    {Certificates: certs},
+		"a hand-made TLS 1.3 literal": {Certificates: certs, MinVersion: tls.VersionTLS13},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := NewServer(newMockKVService(), newMockAdminService(), "127.0.0.1:0", WithTLS(cfg))
+			err := srv.Start()
+			if err == nil {
+				srv.Stop()
+				t.Fatal("Start served a configuration the constructor did not build")
+			}
+			var refused *tlsconfig.NotBuiltError
+			if !errors.As(err, &refused) {
+				t.Fatalf("Start = %T(%v), want *tlsconfig.NotBuiltError", err, err)
+			}
+		})
 	}
 }
 

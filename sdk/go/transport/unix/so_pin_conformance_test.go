@@ -18,6 +18,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	unixserver "github.com/jeremyhahn/go-qrdb/pkg/api/unix"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/sotest"
@@ -31,7 +32,7 @@ func TestSOPINConformance(t *testing.T) {
 		t.Helper()
 		socketPath := tempSocketPath(t)
 		srv := unixserver.NewServer(newMockKVService(), newMockAdminService(), socketPath,
-			unixserver.WithTLS(f.ServerTLS), unixserver.WithAuthMiddleware(f.MW),
+			unixserver.WithTLS(tlstest.Rebuild(t, f.ServerTLS)), unixserver.WithAuthMiddleware(f.MW),
 			unixserver.WithBarrierService(f.Barrier), unixserver.WithPINBackend(f.PINs), unixserver.WithCeremonyService(f.Ceremony), unixserver.WithCeremonyCA(f.CA), unixserver.WithSOGate(f.Gate))
 		if err := srv.Start(); err != nil {
 			t.Fatalf("Start: %v", err)

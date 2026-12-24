@@ -60,16 +60,3 @@ type TLSNotConfiguredError struct{}
 func (e *TLSNotConfiguredError) Error() string {
 	return "unix: no TLS configured; the Unix transport is TLS-only, call WithTLS with a TLS 1.3+ config"
 }
-
-// WeakTLSVersionError is returned by Start when WithTLS was given a
-// *tls.Config whose MinVersion is explicitly set below TLS 1.3. The Unix
-// transport requires TLS 1.3, the minimum version this codebase supports for
-// the client-certificate identity model the auth middleware relies on.
-type WeakTLSVersionError struct {
-	MinVersion uint16
-}
-
-// Error returns a human-readable description.
-func (e *WeakTLSVersionError) Error() string {
-	return "unix: TLS MinVersion " + tlsVersionName(e.MinVersion) + " is below the required TLS 1.3"
-}

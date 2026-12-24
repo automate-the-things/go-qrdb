@@ -24,7 +24,7 @@ import (
 
 // These tests are ReassertListenerTLS's own proof, independent of any
 // transport. Every WithTLS (REST, gRPC, Unix, MCP) and QUIC's
-// quicOnlyTLSConfig compose with this ONE helper rather than hand-rolling
+// quicEndpoint compose with this ONE helper rather than hand-rolling
 // the same clone-and-rewrap; a defect here would reach every listener at
 // once (go-qrdb#560 review, B2-3).
 

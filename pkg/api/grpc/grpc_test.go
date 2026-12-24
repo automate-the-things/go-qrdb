@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -512,11 +513,10 @@ func TestServer_WithTLS(t *testing.T) {
 	}
 }
 
-// TestServer_WithTLS_ClonesAndDefaultsMinVersion proves WithTLS clones the
-// supplied config (never retaining the caller's pointer) and upgrades an
-// unset MinVersion to TLS 1.3 (Codex #8).
-func TestServer_WithTLS_ClonesAndDefaultsMinVersion(t *testing.T) {
-	cfg := &tls.Config{}
+// TestServer_WithTLS_Clones proves WithTLS clones the supplied config (never
+// retaining the caller's pointer) and keeps its TLS 1.3 floor (Codex #8).
+func TestServer_WithTLS_Clones(t *testing.T) {
+	cfg := testServerTLSConfig(t)
 	srv := NewServer(newMockKVService(), newMockAdminService(), "127.0.0.1:0", WithTLS(cfg))
 	if srv.tls == nil {
 		t.Fatal("expected tls field to be set")
@@ -539,11 +539,9 @@ func TestServer_WithTLS_ClonesAndDefaultsMinVersion(t *testing.T) {
 // connections that take this dynamic path; WithTLS must re-assert it.
 func TestServer_WithTLS_MinVersionFloorSurvivesDynamicTrustPoolHook(t *testing.T) {
 	keyBPool := &tls.Config{MinVersion: tls.VersionTLS12}
-	cfg := &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
-			return keyBPool, nil
-		},
+	cfg := testServerTLSConfig(t)
+	cfg.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		return keyBPool, nil
 	}
 	srv := NewServer(newMockKVService(), newMockAdminService(), "127.0.0.1:0", WithTLS(cfg))
 	if srv.tls == nil || srv.tls.GetConfigForClient == nil {
@@ -558,16 +556,28 @@ func TestServer_WithTLS_MinVersionFloorSurvivesDynamicTrustPoolHook(t *testing.T
 	}
 }
 
-// TestServer_WithTLS_RejectsWeakExplicitMinVersion proves an explicit
-// MinVersion below TLS 1.3 fails Start with a typed *WeakTLSVersionError
-// (Codex #8).
-func TestServer_WithTLS_RejectsWeakExplicitMinVersion(t *testing.T) {
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
-	srv := NewServer(newMockKVService(), newMockAdminService(), "127.0.0.1:0", WithTLS(cfg))
-	err := srv.Start()
-	var weakErr *WeakTLSVersionError
-	if !errors.As(err, &weakErr) {
-		t.Fatalf("expected *WeakTLSVersionError, got %T: %v", err, err)
+// TestServer_Start_RefusesTLSNotBuiltByConstructor proves the gRPC listener starts on
+// nothing but a configuration the constructor of pkg/tlsconfig built: neither
+// a weaker floor, nor no floor, nor a hand-made TLS 1.3 literal is served.
+func TestServer_Start_RefusesTLSNotBuiltByConstructor(t *testing.T) {
+	certs := testServerTLSConfig(t).Certificates
+	for name, cfg := range map[string]*tls.Config{
+		"a TLS 1.2 floor":             {Certificates: certs, MinVersion: tls.VersionTLS12},
+		"no floor":                    {Certificates: certs},
+		"a hand-made TLS 1.3 literal": {Certificates: certs, MinVersion: tls.VersionTLS13},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := NewServer(newMockKVService(), newMockAdminService(), "127.0.0.1:0", WithTLS(cfg))
+			err := srv.Start()
+			if err == nil {
+				srv.Stop()
+				t.Fatal("Start served a configuration the constructor did not build")
+			}
+			var refused *tlsconfig.NotBuiltError
+			if !errors.As(err, &refused) {
+				t.Fatalf("Start = %T(%v), want *tlsconfig.NotBuiltError", err, err)
+			}
+		})
 	}
 }
 

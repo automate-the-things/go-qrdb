@@ -20,6 +20,7 @@ import (
 	"crypto/x509"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -29,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -117,13 +119,13 @@ func bootKeyBLoginCell(t *testing.T, tk transportKind) (*node.Node, *x509.CertPo
 		t.Fatalf("server TLS cert: %v", err)
 	}
 
-	// Deliberately NO ClientCAs seeded here: pkg/clienttrust is the only thing
+	// Deliberately an EMPTY ClientCAs here: pkg/clienttrust is the only thing
 	// that can make a client certificate verify on this listener.
-	tlsCfg := &tls.Config{
+	tlsCfg := tlstest.Listener(t, nil, tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{serverCert},
+		ClientCAs:    x509.NewCertPool(),
 		ClientAuth:   tls.VerifyClientCertIfGiven,
-		MinVersion:   tls.VersionTLS13,
-	}
+	})
 
 	cfg := qrdbconfig.DefaultConfig()
 	cfg.Raft.DataDir = t.TempDir()

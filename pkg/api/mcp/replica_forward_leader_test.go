@@ -24,6 +24,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -52,7 +53,7 @@ func startMCPLeader(t *testing.T, ca *replicaforwardtest.CA) *mcpLeader {
 		return nil
 	}}
 	mw := authmw.New(&guardMCPAllowAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithUserService(authtest.NewBindingUsers()))
-	l.srv = NewServer(newMockKVService(), admin, "127.0.0.1:0", WithTLS(ca.TLS(t, "node-3")), WithAuthMiddleware(mw))
+	l.srv = NewServer(newMockKVService(), admin, "127.0.0.1:0", WithTLS(tlstest.Rebuild(t, ca.TLS(t, "node-3"))), WithAuthMiddleware(mw))
 	if err := l.srv.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +74,7 @@ func startMCPFollower(t *testing.T, ca *replicaforwardtest.CA, leader *mcpLeader
 	}}
 	caller := authtest.NewFixedAuthenticator(&auth.Identity{Subject: "alice", TenantID: authtest.BindingTenant})
 	mw := authmw.New(&guardMCPAllowAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(caller), authmw.WithUserService(authtest.NewBindingUsers()))
-	follower := NewServer(newMockKVService(), admin, "127.0.0.1:0", WithTLS(ca.TLS(t, "node-a")), WithAuthMiddleware(mw),
+	follower := NewServer(newMockKVService(), admin, "127.0.0.1:0", WithTLS(tlstest.Rebuild(t, ca.TLS(t, "node-a"))), WithAuthMiddleware(mw),
 		WithReplicaForwarding(replicaforward.Config{Locator: replicaforward.NewLocator(members, replicaforward.NewLeaderCache(), "raft-a", nil), RootCAs: ca.Pool, Timeout: 5 * time.Second}))
 	if err := follower.Start(); err != nil {
 		t.Fatal(err)

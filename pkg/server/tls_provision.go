@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // autoTLSCATimeout bounds resolving the ceremony CA's certificate for an
@@ -78,8 +79,7 @@ func (e *AutoTLSClientCAError) Unwrap() error { return e.Err }
 //
 //   - When the operator (or the daemon boot path) supplied an explicit TLS
 //     config via WithTLS, that config is used verbatim. The receiving
-//     transport's own WithTLS enforces the TLS 1.3 floor and rejects an
-//     explicitly weaker MinVersion.
+//     transport refuses one the constructor of pkg/tlsconfig did not build.
 //   - Otherwise, when a CeremonyCA is available, a server certificate is
 //     auto-provisioned from it (chained to the node's own CA) so the operator
 //     never has to configure TLS by hand. The leaf binds the WithServerTLSKey
@@ -106,7 +106,7 @@ func (s *Server) resolveTransportTLS(transport string, extraSANs ...string) (*tl
 		}
 		key = generated
 	}
-	cfg, err := ceremony.ServerTLSConfig(context.Background(), s.opts.ceremonyCA, key, extraSANs...)
+	leaf, err := ceremony.ServerTLSConfig(context.Background(), s.opts.ceremonyCA, key, extraSANs...)
 	if err != nil {
 		return nil, err
 	}
@@ -118,8 +118,14 @@ func (s *Server) resolveTransportTLS(transport string, extraSANs ...string) (*tl
 	if err != nil {
 		return nil, &AutoTLSClientCAError{Transport: transport, Err: err}
 	}
-	cfg.ClientAuth = ListenerClientAuth(false, clientCAs != nil)
-	cfg.ClientCAs = clientCAs
+	cfg, err := tlsconfig.Server(tlsconfig.ServerOptions{
+		Certificates: leaf.Certificates,
+		ClientAuth:   ListenerClientAuth(false, clientCAs != nil),
+		ClientCAs:    clientCAs,
+	})
+	if err != nil {
+		return nil, &ceremony.ServerTLSError{Err: err}
+	}
 	if s.opts.autoTLSClientTrust != nil {
 		s.opts.autoTLSClientTrust.Wire(cfg)
 	}

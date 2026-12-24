@@ -36,9 +36,11 @@ import (
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest"
@@ -281,7 +283,7 @@ func productionRESTMetrics(t *testing.T) func() string {
 		Protocols: qrdbconfig.ProtocolsConfig{REST: true},
 	}
 	srv := server.New(cfg, nil, nil,
-		server.WithTLS(&tls.Config{Certificates: certSrv.TLS.Certificates, MinVersion: tls.VersionTLS13}),
+		server.WithTLS(tlstest.Listener(t, nil, tlsconfig.ServerOptions{Certificates: certSrv.TLS.Certificates})),
 		server.WithRESTListener(ln))
 	if err := srv.Start(); err != nil {
 		_ = ln.Close()

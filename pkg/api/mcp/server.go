@@ -32,6 +32,7 @@ import (
 	"golang.org/x/net/netutil"
 
 	"github.com/jeremyhahn/go-qrdb/internal/listenerid"
+	"github.com/jeremyhahn/go-qrdb/internal/listenertls"
 	"github.com/jeremyhahn/go-qrdb/internal/methodrulecheck"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
@@ -42,7 +43,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/clientlimit"
-	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
@@ -306,35 +306,21 @@ func WithClientLimiter(l *clientlimit.Limiter) ServerOption {
 	return func(s *Server) { s.clientLimit = l }
 }
 
-// WithTLS configures the server with TLS. The config is cloned and pinned to
-// a TLS 1.3 floor: an unset MinVersion is raised to TLS 1.3, and an explicitly
-// weaker MinVersion is rejected (surfaced by Start as *WeakTLSVersionError)
-// rather than silently negotiating a weaker handshake. This mirrors the gRPC
-// and unix transports so the "TLS 1.3 only" posture holds on every transport.
-// A nil cfg leaves TLS unconfigured; because the transport is TLS-only, Start
-// then fails closed with *TLSNotConfiguredError.
+// WithTLS configures the server with TLS. cfg must come from the constructor
+// of pkg/tlsconfig: Start refuses any other with a *tlsconfig.NotBuiltError.
+// It is cloned, never mutated or retained. A nil cfg leaves TLS unconfigured;
+// because the transport is TLS-only, Start then fails closed with
+// *TLSNotConfiguredError.
 //
-// The floor is applied through clienttrust.ReassertListenerTLS rather than
-// a bare clone-and-mutate: when cfg already carries a GetConfigForClient
-// hook (installed by a shared *clienttrust.Pool across every client-facing
-// listener, to trust every tenant's Key B CA), a bare clone's MinVersion
-// change is lost on any connection that takes the hook's dynamic path --
-// tls.Config.Clone() copies the hook's closure, not its effect. Measured as
-// a TLS 1.2 downgrade on exactly that path (go-qrdb#560 review, B2-3).
+// A GetConfigForClient hook cfg carries (a shared *clienttrust.Pool installs
+// one, to trust every tenant's Key B CA) answers only configurations that
+// meet the same policy.
 func WithTLS(cfg *tls.Config) ServerOption {
 	return func(s *Server) {
 		if cfg == nil {
 			return
 		}
-		if cfg.MinVersion != 0 && cfg.MinVersion < tls.VersionTLS13 {
-			s.tlsErr = &WeakTLSVersionError{MinVersion: cfg.MinVersion}
-			return
-		}
-		s.tlsConfig = clienttrust.ReassertListenerTLS(cfg, func(c *tls.Config) {
-			if c.MinVersion < tls.VersionTLS13 {
-				c.MinVersion = tls.VersionTLS13
-			}
-		})
+		s.tlsConfig, s.tlsErr = listenertls.Accept(cfg)
 	}
 }
 
@@ -1143,7 +1129,7 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 // Streamable HTTP handler is mounted at /mcp. When TLS is configured,
 // the listener is wrapped with tls.NewListener.
 func (s *Server) Start() error {
-	// A WithTLS config with an explicitly weak MinVersion was rejected at
+	// A WithTLS config the constructor did not build was refused at
 	// option-application time; surface it now.
 	if s.tlsErr != nil {
 		s.closePrebound()

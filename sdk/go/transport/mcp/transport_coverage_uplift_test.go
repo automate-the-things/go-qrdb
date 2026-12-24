@@ -44,9 +44,11 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -125,13 +127,11 @@ func newTestTLSMaterial(t *testing.T) *testTLSMaterial {
 		caFile:   caPath,
 		certFile: certPath,
 		keyFile:  keyPath,
-		tlsCfg: &tls.Config{
+		tlsCfg: tlstest.Listener(t, pool, tlsconfig.ServerOptions{
 			Certificates: []tls.Certificate{
 				{Certificate: [][]byte{certDER}, PrivateKey: key},
 			},
-			RootCAs:    pool,
-			MinVersion: tls.VersionTLS13,
-		},
+		}),
 	}
 }
 

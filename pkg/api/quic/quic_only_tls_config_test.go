@@ -19,7 +19,10 @@ import (
 	"errors"
 	"testing"
 
+	quicgo "github.com/quic-go/quic-go"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // These tests close a regression pkg/clienttrust's dynamic client-auth trust
@@ -29,9 +32,33 @@ import (
 // Unix/MCP) would serve the wrong ALPN list and fail every handshake that
 // takes the dynamic path once a Key B login exists.
 
+// endpointTLS is the TLS configuration this listener serves for base.
+func endpointTLS(t *testing.T, base *tls.Config) *tls.Config {
+	t.Helper()
+	endpoint, err := quicEndpoint(base, &quicgo.Config{})
+	if err != nil {
+		t.Fatalf("quicEndpoint: %v", err)
+	}
+	if endpoint.Server.MinVersion != tls.VersionTLS13 || len(endpoint.Server.CurvePreferences) == 0 {
+		t.Fatalf("the listener's configuration does not meet the policy: %+v", endpoint.Server)
+	}
+	return endpoint.Server
+}
+
+// TestStart_RefusesWhatTheConstructorRefuses: the listener is built before a
+// socket is bound, and a policy that verifies clients against no pool fails.
+func TestStart_RefusesWhatTheConstructorRefuses(t *testing.T) {
+	srv := NewServer(nil, nil, "127.0.0.1:0", WithTLS(&tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, Certificates: []tls.Certificate{{}}}))
+	err := srv.Start()
+	var refused *tlsconfig.OptionError
+	if !errors.As(err, &refused) {
+		t.Fatalf("Start = %T(%v), want *tlsconfig.OptionError", err, err)
+	}
+}
+
 func TestQuicOnlyTLSConfig_PinsALPNWithNoDynamicHook(t *testing.T) {
-	base := &tls.Config{NextProtos: []string{"h3", "h2", "http/1.1"}}
-	got := quicOnlyTLSConfig(base)
+	base := &tls.Config{Certificates: []tls.Certificate{{}}, NextProtos: []string{"h3", "h2", "http/1.1"}}
+	got := endpointTLS(t, base)
 	if len(got.NextProtos) != 1 || got.NextProtos[0] != wire.ProtocolV3 {
 		t.Fatalf("NextProtos = %v, want [%s]", got.NextProtos, wire.ProtocolV3)
 	}
@@ -51,7 +78,7 @@ func TestQuicOnlyTLSConfig_WrapsDynamicHookAndReassertsALPN(t *testing.T) {
 		},
 	}
 
-	cfg := quicOnlyTLSConfig(base)
+	cfg := endpointTLS(t, base)
 	if cfg.GetConfigForClient == nil {
 		t.Fatal("expected the dynamic hook to be preserved (wrapped), not dropped")
 	}
@@ -79,7 +106,7 @@ func TestQuicOnlyTLSConfig_WrappedHookPropagatesErrors(t *testing.T) {
 			return nil, wantErr
 		},
 	}
-	cfg := quicOnlyTLSConfig(base)
+	cfg := endpointTLS(t, base)
 	_, err := cfg.GetConfigForClient(&tls.ClientHelloInfo{})
 	if err != wantErr {
 		t.Fatalf("expected the dynamic hook's error to propagate unchanged, got %v", err)
@@ -95,7 +122,7 @@ func TestQuicOnlyTLSConfig_WrappedHookNilConfigPassesThrough(t *testing.T) {
 			return nil, nil
 		},
 	}
-	cfg := quicOnlyTLSConfig(base)
+	cfg := endpointTLS(t, base)
 	got, err := cfg.GetConfigForClient(&tls.ClientHelloInfo{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

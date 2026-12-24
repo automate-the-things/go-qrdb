@@ -27,6 +27,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -40,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 )
 
 // TestServiceOptionsLandOnTheServer covers the option setters that had no
@@ -125,52 +127,26 @@ func TestStartRefusesWithoutTLS(t *testing.T) {
 	}
 }
 
-// TestStartRefusesTLSBelow13 covers the version floor. The client-certificate
-// identity model this transport relies on is only supported at TLS 1.3 here,
-// so an explicitly weaker MinVersion is refused rather than quietly accepted.
-func TestStartRefusesTLSBelow13(t *testing.T) {
-	weak := selfSignedTLSConfig(t)
-	weak.MinVersion = tls.VersionTLS12
-
-	srv := NewServer(newMockKVService(), &mockAdminService{}, "/tmp/test-weaktls.sock",
-		WithTLS(weak))
-
-	err := srv.Start()
-	if err == nil {
-		t.Fatal("Start must refuse a TLS config below 1.3")
-	}
-	var want *WeakTLSVersionError
-	if !errors.As(err, &want) {
-		t.Fatalf("error = %v (%T), want *WeakTLSVersionError", err, err)
-	}
-	if want.MinVersion != tls.VersionTLS12 {
-		t.Errorf("MinVersion = %#x, want %#x", want.MinVersion, tls.VersionTLS12)
-	}
-	if !strings.Contains(err.Error(), "TLS 1.2") {
-		t.Errorf("message %q does not name the offending version", err.Error())
-	}
-}
-
-// TestTLSVersionNameRendersEveryVersion covers the renderer used in those
-// messages. An operator reading "0x0303" instead of "TLS 1.2" has to look the
-// constant up, which is the whole reason this function exists.
-func TestTLSVersionNameRendersEveryVersion(t *testing.T) {
-	tests := []struct {
-		version uint16
-		want    string
-	}{
-		{tls.VersionTLS10, "TLS 1.0"},
-		{tls.VersionTLS11, "TLS 1.1"},
-		{tls.VersionTLS12, "TLS 1.2"},
-		{tls.VersionTLS13, "TLS 1.3"},
-		{0, "unset"},
-		{0x9999, "0x9999"},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.want, func(t *testing.T) {
-			if got := tlsVersionName(tc.version); got != tc.want {
-				t.Fatalf("tlsVersionName(%#x) = %q, want %q", tc.version, got, tc.want)
+// TestStartRefusesTLSNotBuiltByConstructor proves the Unix socket listener starts on
+// nothing but a configuration the constructor of pkg/tlsconfig built: neither
+// a weaker floor, nor no floor, nor a hand-made TLS 1.3 literal is served.
+func TestStartRefusesTLSNotBuiltByConstructor(t *testing.T) {
+	certs := selfSignedTLSConfig(t).Certificates
+	for name, cfg := range map[string]*tls.Config{
+		"a TLS 1.2 floor":             {Certificates: certs, MinVersion: tls.VersionTLS12},
+		"no floor":                    {Certificates: certs},
+		"a hand-made TLS 1.3 literal": {Certificates: certs, MinVersion: tls.VersionTLS13},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := NewServer(newMockKVService(), &mockAdminService{}, filepath.Join(t.TempDir(), "s.sock"), WithTLS(cfg))
+			err := srv.Start()
+			if err == nil {
+				srv.Stop()
+				t.Fatal("Start served a configuration the constructor did not build")
+			}
+			var refused *tlsconfig.NotBuiltError
+			if !errors.As(err, &refused) {
+				t.Fatalf("Start = %T(%v), want *tlsconfig.NotBuiltError", err, err)
 			}
 		})
 	}

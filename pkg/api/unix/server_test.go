@@ -39,6 +39,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
@@ -56,6 +57,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/trustanchor"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -945,16 +947,14 @@ func selfSignedTLSConfig(t *testing.T) *tls.Config {
 	pool := x509.NewCertPool()
 	pool.AddCert(parsedCert)
 
-	return &tls.Config{
+	return tlstest.Listener(t, pool, tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{
 			{
 				Certificate: [][]byte{certDER},
 				PrivateKey:  key,
 			},
 		},
-		RootCAs:    pool,
-		MinVersion: tls.VersionTLS13,
-	}
+	})
 }
 
 // TestWithTLS_Applied verifies the WithTLS option accepts nil as a no-op
@@ -975,7 +975,7 @@ func TestWithTLS_Applied(t *testing.T) {
 // pointer from the caller's config (WithTLS never mutates or retains the
 // caller's copy), so the fields are compared instead of pointer identity.
 func TestWithTLS_NonNil(t *testing.T) {
-	cfg := &tls.Config{MinVersion: tls.VersionTLS13}
+	cfg := selfSignedTLSConfig(t)
 	srv := NewServer(newMockKVService(), &mockAdminService{}, "/tmp/test-tls-nn.sock",
 		WithTLS(cfg),
 	)
@@ -990,34 +990,6 @@ func TestWithTLS_NonNil(t *testing.T) {
 	}
 }
 
-// TestWithTLS_DefaultsUnsetMinVersionToTLS13 verifies WithTLS upgrades an
-// unset MinVersion to TLS 1.3 rather than leaving the config's default
-// (which permits TLS 1.0+) in place.
-func TestWithTLS_DefaultsUnsetMinVersionToTLS13(t *testing.T) {
-	cfg := &tls.Config{}
-	srv := NewServer(newMockKVService(), &mockAdminService{}, "/tmp/test-tls-default.sock",
-		WithTLS(cfg),
-	)
-	if srv.tls == nil || srv.tls.MinVersion != tls.VersionTLS13 {
-		t.Fatalf("expected MinVersion upgraded to TLS 1.3, got %+v", srv.tls)
-	}
-}
-
-// TestWithTLS_RejectsWeakExplicitMinVersion verifies WithTLS records a
-// *WeakTLSVersionError (surfaced by Start) when the caller explicitly
-// configures a MinVersion below TLS 1.3.
-func TestWithTLS_RejectsWeakExplicitMinVersion(t *testing.T) {
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
-	srv := NewServer(newMockKVService(), &mockAdminService{}, "/tmp/test-tls-weak.sock",
-		WithTLS(cfg),
-	)
-	err := srv.Start()
-	var weakErr *WeakTLSVersionError
-	if !errors.As(err, &weakErr) {
-		t.Fatalf("expected *WeakTLSVersionError, got %T: %v", err, err)
-	}
-}
-
 // TestWithTLS_MinVersionFloorSurvivesDynamicTrustPoolHook is the TLS 1.2
 // downgrade proof (go-qrdb#560 review, B2-3): cfg already carries a
 // GetConfigForClient hook -- standing in for pkg/clienttrust.Pool.Wire,
@@ -1028,11 +1000,9 @@ func TestWithTLS_RejectsWeakExplicitMinVersion(t *testing.T) {
 // connections that take this dynamic path; WithTLS must re-assert it.
 func TestWithTLS_MinVersionFloorSurvivesDynamicTrustPoolHook(t *testing.T) {
 	keyBPool := &tls.Config{MinVersion: tls.VersionTLS12}
-	cfg := &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
-			return keyBPool, nil
-		},
+	cfg := selfSignedTLSConfig(t)
+	cfg.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		return keyBPool, nil
 	}
 	srv := NewServer(newMockKVService(), &mockAdminService{}, "/tmp/test-tls-dynamic.sock",
 		WithTLS(cfg),

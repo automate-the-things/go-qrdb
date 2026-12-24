@@ -1040,10 +1040,10 @@ func (p *Pool) verifyKeyBIssuer(ctx context.Context, tenantID string, issuer *x5
 // a CertProvider that does not implement CertSource.
 //
 // This hook does not reassert any OTHER field a listener-specific wrapper
-// tunes (REST/gRPC/Unix/MCP's TLS 1.3 floor, QUIC's exclusive ALPN
-// protocol): see ReassertListenerTLS, which every such wrapper must compose
-// with its own override, in that order, for its tuning to survive a
-// connection that takes this hook's widened-pool path.
+// tunes (REST's cluster protocols, QUIC's exclusive ALPN protocol): see
+// ReassertListenerTLS, which every such wrapper must compose with its own
+// override, in that order, for its tuning to survive a connection that takes
+// this hook's widened-pool path.
 //
 // The peer/Raft/enrollment transport must never call Wire on its own TLS
 // config: it is meant to trust the cluster CA (Key A) only, never Key B, so
@@ -1059,13 +1059,16 @@ func (p *Pool) verifyKeyBIssuer(ctx context.Context, tenantID string, issuer *x5
 // any, runs FIRST on every handshake, and its own returned config (when
 // non-nil) becomes the base Pool's OWN widening decision applies on top of,
 // so neither hook's effect is lost.
+//
+// The installed hook goes through the constructor of pkg/tlsconfig: an answer
+// that does not meet its policy is replaced by a clone that does.
 func (p *Pool) Wire(cfg *tls.Config) {
 	// Captured ONCE, here, for IsStaticallyTrusted's exemption -- see its
 	// own doc comment for why this must be a fixed, Wire-time snapshot
 	// rather than resampled per connection.
 	p.staticBase.Store(cfg.ClientCAs)
 	existing := cfg.GetConfigForClient
-	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+	cfg.GetConfigForClient = throughConstructor(func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 		base := cfg
 		if existing != nil {
 			got, err := existing(hello)
@@ -1077,7 +1080,7 @@ func (p *Pool) Wire(cfg *tls.Config) {
 			}
 		}
 		return p.configForClient(base), nil
-	}
+	})
 }
 
 // configForClient builds the per-connection config GetConfigForClient
