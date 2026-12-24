@@ -17,8 +17,12 @@
 package integration_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -265,5 +269,127 @@ func TestEtcdRangeDelete_DeleteRangeAndPut(t *testing.T) {
 	}
 	if _, err = cli.Put(ctx, "/l", "x", clientv3.WithIgnoreLease(), clientv3.WithLease(grant.ID)); !errors.Is(err, rpctypes.ErrLeaseProvided) {
 		t.Fatalf("ignore_lease with a lease: err = %v, want rpctypes.ErrLeaseProvided", err)
+	}
+}
+
+// TestEtcdRangeDelete_ConcurrentPutPrevKv: puts of distinct values race on
+// one key. Ordered by header revision, each put's prev_kv is exactly the value
+// and mod revision of the put before it, so no answer came from a read that
+// another put landed after.
+func TestEtcdRangeDelete_ConcurrentPutPrevKv(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	const writers, putsEach = 16, 8
+	type answer struct {
+		value string
+		resp  *clientv3.PutResponse
+	}
+	answers := make([][]answer, writers)
+	errs := make([]error, writers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for w := range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for n := range putsEach {
+				value := fmt.Sprintf("w%d-%d", w, n)
+				resp, err := cli.Put(ctx, "/race/put", value, clientv3.WithPrevKV())
+				if err != nil {
+					errs[w] = fmt.Errorf("put %s: %w", value, err)
+					return
+				}
+				answers[w] = append(answers[w], answer{value: value, resp: resp})
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		t.Fatal(err)
+	}
+
+	ordered := slices.Concat(answers...)
+	slices.SortFunc(ordered, func(a, b answer) int {
+		return cmp.Compare(a.resp.Header.Revision, b.resp.Header.Revision)
+	})
+	if first := ordered[0]; first.resp.PrevKv != nil {
+		t.Fatalf("first put %s at %d: prev_kv = %+v, want none", first.value, first.resp.Header.Revision, first.resp.PrevKv)
+	}
+	for n := 1; n < len(ordered); n++ {
+		before, got := ordered[n-1], ordered[n]
+		if got.resp.Header.Revision == before.resp.Header.Revision {
+			t.Fatalf("puts %s and %s both answered revision %d", before.value, got.value, got.resp.Header.Revision)
+		}
+		prev := got.resp.PrevKv
+		if prev == nil || string(prev.Value) != before.value || prev.ModRevision != before.resp.Header.Revision {
+			t.Fatalf("put %s at %d: prev_kv = %+v, want %s at %d",
+				got.value, got.resp.Header.Revision, prev, before.value, before.resp.Header.Revision)
+		}
+	}
+
+	last := ordered[len(ordered)-1]
+	cur, err := cli.Get(ctx, "/race/put")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if len(cur.Kvs) != 1 || string(cur.Kvs[0].Value) != last.value || cur.Kvs[0].ModRevision != last.resp.Header.Revision {
+		t.Fatalf("after the race the key is %+v, want %s at %d", cur.Kvs, last.value, last.resp.Header.Revision)
+	}
+}
+
+// TestEtcdRangeDelete_ConcurrentDeleteCountsOnce: two deletes race on one
+// live key, round after round. Exactly one of them answers 1, with the key's
+// last value as its prev_kv; the other answers 0 with none.
+func TestEtcdRangeDelete_ConcurrentDeleteCountsOnce(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	for round := range 32 {
+		value := fmt.Sprintf("v%d", round)
+		put, err := cli.Put(ctx, "/race/delete", value)
+		if err != nil {
+			t.Fatalf("round %d: Put: %v", round, err)
+		}
+		var (
+			resps [2]*clientv3.DeleteResponse
+			errs  [2]error
+			wg    sync.WaitGroup
+		)
+		start := make(chan struct{})
+		for d := range resps {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				resps[d], errs[d] = cli.Delete(ctx, "/race/delete", clientv3.WithPrevKV())
+			}()
+		}
+		close(start)
+		wg.Wait()
+		if err := errors.Join(errs[:]...); err != nil {
+			t.Fatalf("round %d: Delete: %v", round, err)
+		}
+
+		won, lost := resps[0], resps[1]
+		if won.Deleted == 0 {
+			won, lost = lost, won
+		}
+		if won.Deleted != 1 || lost.Deleted != 0 {
+			t.Fatalf("round %d: the deletes answered %d and %d, want exactly one 1", round, resps[0].Deleted, resps[1].Deleted)
+		}
+		if len(won.PrevKvs) != 1 || string(won.PrevKvs[0].Value) != value || won.PrevKvs[0].ModRevision != put.Header.Revision {
+			t.Fatalf("round %d: prev_kvs = %+v, want %s at %d", round, won.PrevKvs, value, put.Header.Revision)
+		}
+		if len(lost.PrevKvs) != 0 || lost.Header.Revision < won.Header.Revision {
+			t.Fatalf("round %d: the delete that removed nothing answered prev_kvs %+v at %d, want none at %d or later",
+				round, lost.PrevKvs, lost.Header.Revision, won.Header.Revision)
+		}
 	}
 }

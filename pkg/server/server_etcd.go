@@ -19,6 +19,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"google.golang.org/grpc/codes"
@@ -59,7 +60,7 @@ func startEtcd(s *Server, tenantID, dbName string, cfg *database.EtcdConfig) (Et
 // shard -- or the tenant's own store under volume and raft isolation -- and
 // nothing else. It refuses to start when that confinement or the node's
 // authentication is unavailable, rather than serve the raw store or an
-// unauthenticated port.
+// unauthenticated port, and when the database has no transaction service.
 //
 // db is the database the caller already resolved, or nil to have it looked
 // up here (GetOwned). A caller holding etcdMu passes it: GetOwned reconciles
@@ -127,21 +128,23 @@ func startEtcdOn(s *Server, tenantID, dbName string, db *database.Database, cfg 
 }
 
 // etcdScopedServices resolves the etcd listener's engines for (owner, db)
-// through reg. An engine the database does not serve (a capability refusal)
-// is left out, so the listener does not register that etcd service; any
-// other resolution error -- a sealed database, an unwired isolation backend
-// -- refuses the start.
+// through reg. MVCC and transactions are required: every etcd put and delete
+// takes its answer from one transaction entry, so a database without either
+// refuses the start. A watch or lease engine the database does not serve (a
+// capability refusal) is left out, so the listener does not register that
+// etcd service; any other resolution error -- a sealed database, an unwired
+// isolation backend -- refuses the start.
 func etcdScopedServices(reg service.Registry, owner, db string) ([]etcd.ServerOption, error) {
 	mvcc, err := reg.MVCCService(owner, db)
 	if err != nil {
 		return nil, err
 	}
 	opts := []etcd.ServerOption{etcd.WithMVCC(mvcc)}
-	if tx, err := reg.TransactionService(owner, db); err == nil {
-		opts = append(opts, etcd.WithTransaction(tx))
-	} else if !isCapabilityRefusal(err) {
-		return nil, err
+	tx, err := reg.TransactionService(owner, db)
+	if err != nil {
+		return nil, fmt.Errorf("etcd: transaction service of database %q: %w", db, err)
 	}
+	opts = append(opts, etcd.WithTransaction(tx))
 	if w, err := reg.WatchService(owner, db); err == nil {
 		opts = append(opts, etcd.WithWatch(w))
 	} else if !isCapabilityRefusal(err) {
