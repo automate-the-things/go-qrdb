@@ -94,7 +94,7 @@ func RetryAfter(err error) (time.Duration, bool) {
 		return 0, false
 	}
 	// A key provider's outcome names no delay of a cause it wraps.
-	if err = keyOutcomeEncoded(err); err == nil {
+	if err = keyOutcomeEncoded(wireView(err)); err == nil {
 		return 0, false
 	}
 	for _, rule := range retryAfterRules {

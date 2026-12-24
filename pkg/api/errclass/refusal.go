@@ -157,7 +157,7 @@ func placementPolicyWire(err error) (interface {
 // A key provider's outcome is encoded from the outcome alone
 // (keyOutcomeEncoded): no reason or metadata comes from a cause it wraps.
 func Refusal(err error) (reason string, md map[string]string, ok bool) {
-	if err = keyOutcomeEncoded(err); err == nil {
+	if err = keyOutcomeEncoded(wireView(err)); err == nil {
 		return "", nil, false
 	}
 	for _, encode := range refusals {
@@ -315,7 +315,7 @@ func barrierKeyRefusal(err error) (string, map[string]string, bool) {
 // error anywhere in the chain is redacted all the same. Any other error is
 // sent as err.Error().
 func Message(err error) string {
-	return sanitizedKeyOutcome(err).Error()
+	return sanitizedKeyOutcome(wireView(err)).Error()
 }
 
 // sanitizedKeyOutcome returns, for an error whose outermost key provider outcome is a
