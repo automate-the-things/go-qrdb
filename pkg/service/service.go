@@ -421,6 +421,9 @@ func NewKVService(host Host, shardID uint64, opts ...KVServiceOption) KVServicer
 // using the KV wire protocol and proposed to the shard's Raft group. The
 // value is stored verbatim; no codec transformation is applied.
 func (s *KVService) Put(ctx context.Context, key string, value []byte) error {
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
+		return err
+	}
 	cmd, err := kv.EncodePut([]byte(key), value)
 	if err != nil {
 		return &EncodeRequestError{Err: err}
@@ -453,6 +456,9 @@ func (s *KVService) Put(ctx context.Context, key string, value []byte) error {
 // kv.ResultNotStored rather than an error — so consensus is never stalled by
 // losing the race.
 func (s *KVService) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
+		return false, err
+	}
 	cmd, err := kv.EncodePutIfAbsent([]byte(key), value)
 	if err != nil {
 		return false, &EncodeRequestError{Err: err}
@@ -710,6 +716,9 @@ func (s *KVService) ScanStale(ctx context.Context, prefix string) (map[string][]
 // shard's Raft group via ProposeWithMode. The value is stored verbatim;
 // no codec transformation is applied.
 func (s *KVService) PutWithMode(ctx context.Context, key string, value []byte, mode writemode.Mode) error {
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
+		return err
+	}
 	cmd, err := kv.EncodePut([]byte(key), value)
 	if err != nil {
 		return &EncodeRequestError{Err: err}

@@ -18,6 +18,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
+	"strings"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -25,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -91,6 +94,81 @@ func dataFeatureRequired(host any, shardID uint64, f feature.Feature) error {
 		return &feature.NotActiveError{Feature: f, ShardID: shardID}
 	}
 	return nil
+}
+
+// sqlDataSupported reports whether this build has SQL (qrdb_sql). A build
+// without it has no SQL writer and no SQLData feature to record or wait for,
+// so a write of a key that only looks like SQL data is an ordinary one there.
+var sqlDataSupported = slices.Contains(featuregate.Supported(), featuregate.SQLData)
+
+// collectionSequencePrefix starts the name of every collection-owned sequence.
+const collectionSequencePrefix = "__collection:"
+
+// databaseCollationKey holds a SQL database's default collation; pkg/sql/provider
+// writes it.
+const databaseCollationKey = "__sys:db/collation"
+
+// sqlDataPrefixes are the key spaces that hold SQL schemas and rows: table
+// and view definitions, rows, index entries, generation counters.
+var sqlDataPrefixes = []string{
+	tableCatalogPrefix, viewCatalogPrefix, tableDataPrefix, tableIndexPrefix, tableGenerationPrefix,
+}
+
+// isSQLDataKey reports whether key holds SQL data, directly or inside a
+// "<tenant>/<database>/" namespace. A sequence counter does unless it is a
+// collection's, the one other owner of sequences.
+func isSQLDataKey(key string) bool {
+	if isUnscopedSQLDataKey(key) {
+		return true
+	}
+	ns, ok := tenantid.NamespaceOf([]byte(key))
+	return ok && isUnscopedSQLDataKey(key[len(ns):])
+}
+
+func isUnscopedSQLDataKey(key string) bool {
+	if !strings.HasPrefix(key, "__") {
+		return false
+	}
+	if seq, ok := strings.CutPrefix(key, tableSequencePrefix); ok {
+		return !strings.Contains(seq, ":"+collectionSequencePrefix)
+	}
+	return key == databaseCollationKey || slices.ContainsFunc(sqlDataPrefixes, func(p string) bool {
+		return strings.HasPrefix(key, p)
+	})
+}
+
+// sqlKeyWriteAllowed is dataFeatureRequired for a write of key: it asks for
+// featuregate.SQLData when key holds SQL data, and admits any other key. SQL
+// has no command of its own -- its schemas and rows are ordinary keys the KV,
+// MVCC and transaction services write -- so those services ask, and no SQL
+// writer above them can miss the check.
+func sqlKeyWriteAllowed(host any, shardID uint64, key string) error {
+	if !sqlDataSupported || !isSQLDataKey(key) {
+		return nil
+	}
+	return dataFeatureRequired(host, shardID, featuregate.SQLData)
+}
+
+// sqlOpsWriteAllowed is sqlKeyWriteAllowed for the writes of a transaction's
+// branches, nested transactions included. Compares and reads ask nothing.
+func sqlOpsWriteAllowed(host any, shardID uint64, branches ...[]Op) error {
+	if !sqlDataSupported || !slices.ContainsFunc(branches, writesSQLData) {
+		return nil
+	}
+	return dataFeatureRequired(host, shardID, featuregate.SQLData)
+}
+
+func writesSQLData(ops []Op) bool {
+	return slices.ContainsFunc(ops, func(op Op) bool {
+		switch op.Type {
+		case OpGet, OpRange:
+			return false
+		case OpTxn:
+			return op.Txn != nil && (writesSQLData(op.Txn.Success) || writesSQLData(op.Txn.Failure))
+		default:
+			return isSQLDataKey(string(op.Key))
+		}
+	})
 }
 
 // ReplicaAdmitter is implemented by a Host (or RaftHost) whose groups gate
