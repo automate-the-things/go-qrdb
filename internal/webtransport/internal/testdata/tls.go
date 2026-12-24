@@ -10,6 +10,8 @@ import (
 	"math/big"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
+
 	"github.com/quic-go/quic-go/http3"
 )
 
@@ -35,12 +37,15 @@ func init() {
 	}
 	CertPool = x509.NewCertPool()
 	CertPool.AddCert(ca)
-	TLSConf = &tls.Config{
+	TLSConf, err = tlsconfig.Server(tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{{
 			Certificate: [][]byte{leafCert.Raw},
 			PrivateKey:  leafPrivateKey,
 		}},
 		NextProtos: []string{http3.NextProtoH3},
+	})
+	if err != nil {
+		log.Fatal("failed to build the TLS configuration:", err)
 	}
 }
 
