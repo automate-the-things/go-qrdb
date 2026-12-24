@@ -18,11 +18,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 )
@@ -515,5 +518,277 @@ func TestRewrapKey_ReturnsNoKeyMaterial(t *testing.T) {
 		if !bytes.Equal(key, make([]byte, KeySize)) {
 			t.Errorf("unwrapped key %d was not wiped", i)
 		}
+	}
+}
+
+// inPlaceKEK wraps by overwriting the key it is handed and returns that very
+// slice, which keywrap.Provider does not forbid. It is deterministic.
+type inPlaceKEK struct{ id string }
+
+func (p inPlaceKEK) ProviderID() string { return p.id }
+
+func (p inPlaceKEK) Wrap(_ context.Context, _ string, key []byte) ([]byte, error) {
+	for i := range key {
+		key[i] ^= 0x5a
+	}
+	return key, nil
+}
+
+func (p inPlaceKEK) Unwrap(ctx context.Context, keyRef string, wrapped []byte) ([]byte, error) {
+	return p.Wrap(ctx, keyRef, bytes.Clone(wrapped))
+}
+
+func TestRewrapKey_AProviderThatWrapsInPlaceKeepsTheKey(t *testing.T) {
+	stores := newTenantStores()
+	kekOld, kekNew := &recordingKEK{id: "kek-old"}, inPlaceKEK{id: "kek-new"}
+	sealed := mustEncryptUnder(t, kekKeyring(t, stores, kekOld), "", "before")
+
+	k := kekKeyring(t, stores, kekNew, kekOld)
+	if _, err := k.RewrapKey(context.Background(), "acme", "", 1); err != nil {
+		t.Fatalf("RewrapKey: %v", err)
+	}
+	if v := storedRecord(t, stores, "acme", "").Versions[0]; bytes.Equal(v.WrappedKey, make([]byte, KeySize)) {
+		t.Error("the stored wrapping was wiped with the key buffer")
+	}
+	assertOpens(t, k, "", sealed, "before")
+}
+
+// deterministicKEK returns the same wrapping for the same key and reference.
+type deterministicKEK struct {
+	id     string
+	onWrap func()
+}
+
+func (p *deterministicKEK) ProviderID() string { return p.id }
+
+func (p *deterministicKEK) Wrap(ctx context.Context, keyRef string, key []byte) ([]byte, error) {
+	if p.onWrap != nil {
+		p.onWrap()
+	}
+	return inPlaceKEK{}.Wrap(ctx, keyRef, bytes.Clone(key))
+}
+
+func (p *deterministicKEK) Unwrap(ctx context.Context, keyRef string, wrapped []byte) ([]byte, error) {
+	return inPlaceKEK{}.Unwrap(ctx, keyRef, wrapped)
+}
+
+func TestRewrapKey_ADeterministicProviderStillHasOneWinner(t *testing.T) {
+	stores := newTenantStores()
+	kek := &deterministicKEK{id: "kek"}
+	k := kekKeyring(t, stores, kek)
+	sealed := mustEncryptUnder(t, k, "", "raced")
+	before := bytes.Clone(rawRecord(t, stores, "acme", ""))
+
+	// Both callers have read the record once both are inside Wrap.
+	var mu sync.Mutex
+	arrived, both := 0, make(chan struct{})
+	kek.onWrap = func() {
+		mu.Lock()
+		if arrived++; arrived == 2 {
+			close(both)
+		}
+		mu.Unlock()
+		<-both
+	}
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() { _, errs[i] = k.RewrapKey(context.Background(), "acme", "", 1) })
+	}
+	wg.Wait()
+
+	loser := errs[0]
+	if loser == nil {
+		loser = errs[1]
+	}
+	var lost *ConcurrentUpdateError
+	if (errs[0] == nil) == (errs[1] == nil) || !errors.As(loser, &lost) {
+		t.Fatalf("errors = %v; want one nil and one *ConcurrentUpdateError", errs)
+	}
+	if bytes.Equal(before, rawRecord(t, stores, "acme", "")) {
+		t.Error("the winning rewrap wrote the bytes it read")
+	}
+	assertOpens(t, k, "", sealed, "raced")
+}
+
+// TestRewrapKey_TheRevisionIsCompatibleBothWays: a record stored before the
+// revision existed is read and rewrapped, other changes keep the revision, and
+// a reader that does not know the field still decodes the record.
+func TestRewrapKey_TheRevisionIsCompatibleBothWays(t *testing.T) {
+	ctx := context.Background()
+	stores := newTenantStores()
+	k := kekKeyring(t, stores, &deterministicKEK{id: "kek"})
+	sealed := mustEncryptUnder(t, k, "", "kept")
+	if raw := rawRecord(t, stores, "acme", ""); bytes.Contains(raw, []byte(`"revision"`)) {
+		t.Fatalf("a record never rewrapped carries a revision: %s", raw)
+	}
+	for want := uint64(1); want <= 2; want++ {
+		if _, err := k.RewrapKey(ctx, "acme", "", 1); err != nil {
+			t.Fatalf("RewrapKey: %v", err)
+		}
+		if got := storedRecord(t, stores, "acme", "").Revision; got != want {
+			t.Fatalf("revision = %d, want %d", got, want)
+		}
+	}
+	if _, err := k.Rotate(ctx, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	rec := storedRecord(t, stores, "acme", "")
+	if rec.Revision != 2 || rec.Format != recordFormat {
+		t.Fatalf("after a rotate: revision %d, format %d; want 2 and %d", rec.Revision, rec.Format, recordFormat)
+	}
+	assertOpens(t, k, "", sealed, "kept")
+
+	// The record as a binary without the revision declares it.
+	var old struct {
+		Format      int             `json:"format"`
+		Current     uint64          `json:"current"`
+		Versions    []versionRecord `json:"versions"`
+		Name        string          `json:"name,omitempty"`
+		DisabledAt  *time.Time      `json:"disabled_at,omitempty"`
+		DestroyedAt *time.Time      `json:"destroyed_at,omitempty"`
+	}
+	if err := json.Unmarshal(rawRecord(t, stores, "acme", ""), &old); err != nil {
+		t.Fatalf("a reader without the revision: %v", err)
+	}
+	if old.Format != rec.Format || old.Current != rec.Current || !reflect.DeepEqual(old.Versions, rec.Versions) {
+		t.Fatalf("a reader without the revision sees %+v, want %+v", old, rec)
+	}
+}
+
+// countingKEK counts every call it receives.
+type countingKEK struct {
+	recordingKEK
+	calls int
+}
+
+func (p *countingKEK) Wrap(ctx context.Context, keyRef string, key []byte) ([]byte, error) {
+	p.calls++
+	return p.recordingKEK.Wrap(ctx, keyRef, key)
+}
+
+func (p *countingKEK) Unwrap(ctx context.Context, keyRef string, wrapped []byte) ([]byte, error) {
+	p.calls++
+	return p.recordingKEK.Unwrap(ctx, keyRef, wrapped)
+}
+
+func TestRewrapKey_RefusesADestinationTheRecordCannotHold(t *testing.T) {
+	for name, tc := range map[string]struct {
+		id, keyRef string
+		reason     string
+	}{
+		"key reference is not UTF-8": {"kek-new", "tenant-\xff", "UTF-8"},
+		"provider ID is not UTF-8":   {"kek-\xff", "acme-new", "UTF-8"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stores, kekOld := newTenantStores(), &recordingKEK{id: "kek-old"}
+			minted := kekKeyring(t, stores, kekOld)
+			sealed := mustEncryptUnder(t, minted, "", "kept")
+			before := bytes.Clone(rawRecord(t, stores, "acme", ""))
+
+			kekNew := &countingKEK{recordingKEK: recordingKEK{id: tc.id}}
+			st, err := kekKeyringRef(t, stores, tc.keyRef, kekNew, kekOld).RewrapKey(context.Background(), "acme", "", 1)
+			var failed *KeyWrapFailedError
+			if !errors.As(err, &failed) || st != nil {
+				t.Fatalf("RewrapKey = %+v, %v; want *KeyWrapFailedError", st, err)
+			}
+			if !strings.Contains(err.Error(), tc.reason) {
+				t.Errorf("error %q does not say %q", err, tc.reason)
+			}
+			if kekNew.calls != 0 {
+				t.Errorf("the provider saw %d calls, want none", kekNew.calls)
+			}
+			if !bytes.Equal(before, rawRecord(t, stores, "acme", "")) {
+				t.Fatal("a refused rewrap changed the record")
+			}
+			assertOpens(t, minted, "", sealed, "kept")
+		})
+	}
+}
+
+// leakError is a provider error whose text holds the key it was handed.
+type leakError struct{ key []byte }
+
+func (e *leakError) Error() string {
+	return "rejected input " + string(e.key) + " hex " + hex.EncodeToString(e.key) +
+		" base64 " + base64.StdEncoding.EncodeToString(e.key)
+}
+
+// Is matches errKEKDown.
+func (e *leakError) Is(target error) bool { return target == errKEKDown }
+
+// leakingKEK fails with a leakError in Wrap, in Unwrap, or in neither.
+type leakingKEK struct {
+	recordingKEK
+	leakWrap, leakUnwrap bool
+	leaked               []byte
+}
+
+func (p *leakingKEK) Wrap(ctx context.Context, keyRef string, key []byte) ([]byte, error) {
+	if p.leakWrap {
+		p.leaked = bytes.Clone(key)
+		return nil, &leakError{key: p.leaked}
+	}
+	return p.recordingKEK.Wrap(ctx, keyRef, key)
+}
+
+func (p *leakingKEK) Unwrap(ctx context.Context, keyRef string, wrapped []byte) ([]byte, error) {
+	key, err := p.recordingKEK.Unwrap(ctx, keyRef, wrapped)
+	if err == nil && p.leakUnwrap {
+		p.leaked = bytes.Clone(key)
+		return nil, &leakError{key: p.leaked}
+	}
+	return key, err
+}
+
+func TestKeyWrapFailedError_TextOmitsTheProvidersError(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		leakWrap, leakUnwrap bool
+		call                 func(*Keyring, *Sealed) error
+	}{
+		"rewrap, wrap fails": {leakWrap: true, call: func(k *Keyring, _ *Sealed) error {
+			_, err := k.RewrapKey(ctx, "acme", "", 1)
+			return err
+		}},
+		"rewrap, unwrap fails": {leakUnwrap: true, call: func(k *Keyring, _ *Sealed) error {
+			_, err := k.RewrapKey(ctx, "acme", "", 1)
+			return err
+		}},
+		"rotate": {leakWrap: true, call: func(k *Keyring, _ *Sealed) error {
+			_, err := k.Rotate(ctx, "acme")
+			return err
+		}},
+		"decrypt": {leakUnwrap: true, call: func(k *Keyring, sealed *Sealed) error {
+			_, err := k.Decrypt(ctx, "acme", sealed.Ciphertext, nil)
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stores, kek := newTenantStores(), &leakingKEK{recordingKEK: recordingKEK{id: "kek"}}
+			k := kekKeyring(t, stores, kek)
+			sealed := mustEncryptUnder(t, k, "", "secret")
+			kek.leakWrap, kek.leakUnwrap = tc.leakWrap, tc.leakUnwrap
+
+			err := tc.call(k, sealed)
+			var failed *KeyWrapFailedError
+			var cause *leakError
+			if !errors.As(err, &failed) || !errors.As(err, &cause) || !errors.Is(err, errKEKDown) || !errors.Is(err, ErrKeyWrapFailed) {
+				t.Fatalf("err = %T, want *KeyWrapFailedError that keeps the provider's error as its cause", err)
+			}
+			if len(kek.leaked) != KeySize {
+				t.Fatalf("the provider error held %d key bytes, want %d", len(kek.leaked), KeySize)
+			}
+			for form, secret := range map[string]string{
+				"raw":    string(kek.leaked),
+				"hex":    hex.EncodeToString(kek.leaked),
+				"base64": base64.StdEncoding.EncodeToString(kek.leaked),
+				"text":   "rejected input",
+			} {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("the error text carries the provider's error (%s)", form)
+				}
+			}
+		})
 	}
 }

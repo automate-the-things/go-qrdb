@@ -135,9 +135,11 @@ type NamedProvider interface {
 //
 //   - The key itself does not change: every ciphertext under the version
 //     still decrypts.
-//   - The replacement is guarded: of two concurrent replacements, or one
-//     that races any other change of the same key, one takes effect and the
-//     other fails with *ConcurrentUpdateError having changed nothing.
+//   - The replacement is guarded: a rewrap takes effect only if the key's
+//     record has not changed since the rewrap read it, and otherwise fails
+//     with *ConcurrentUpdateError having changed nothing. So of two rewraps
+//     that read the same record, one fails. This is promised for the rewrap
+//     alone: a change it races, such as a rotation, may retry and succeed.
 //   - A disabled key is rewrapped. A destroyed key, a retired version, an
 //     unknown version and an unknown key are refused with
 //     *KeyDestroyedError, *VersionRetiredError, *UnknownVersionError and
