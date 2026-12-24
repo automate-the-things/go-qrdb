@@ -16,6 +16,7 @@ package wiring
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"os"
 	"path/filepath"
@@ -26,6 +27,8 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/delegation"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -478,6 +481,98 @@ func TestBuildAuthMiddleware_DelegatedPrincipal(t *testing.T) {
 
 	ctx := auth.WithIdentity(context.Background(), adminIdentity())
 	require.NoError(t, mw.AuthorizeTenant(ctx, tenantid.System, permission.AdminStatus))
+}
+
+// oneLoginCA is the trust a node holds for one tenant's login CA.
+type oneLoginCA struct {
+	tenantID string
+	ca       *x509.Certificate
+}
+
+var _ auth.TenantIssuerVerifier = (*oneLoginCA)(nil)
+
+func (c *oneLoginCA) VerifyPeerChain(_ context.Context, leaf *x509.Certificate, _ []*x509.Certificate) ([]*x509.Certificate, error) {
+	roots := x509.NewCertPool()
+	roots.AddCert(c.ca)
+	chains, err := delegation.Verifiable(leaf).Verify(x509.VerifyOptions{
+		Roots:     roots,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return chains[0], nil
+}
+
+func (c *oneLoginCA) IsClusterCA(context.Context, *x509.Certificate) bool { return false }
+
+func (c *oneLoginCA) VerifyIssuer(ctx context.Context, tenantID string, chain []*x509.Certificate) error {
+	if len(chain) < 2 {
+		return &authtest.IssuerRefusedError{TenantID: tenantID}
+	}
+	return c.VerifyTenantIssuer(ctx, tenantID, chain[1])
+}
+
+func (c *oneLoginCA) VerifyTenantIssuer(_ context.Context, tenantID string, issuer *x509.Certificate) error {
+	if tenantID != c.tenantID || !issuer.Equal(c.ca) {
+		return &authtest.IssuerRefusedError{TenantID: tenantID}
+	}
+	return nil
+}
+
+// TestBuildAuthMiddleware_DelegatedPrincipals proves the configured lookup
+// reaches the authenticator and attaches the delegation verifier with no
+// DelegatedPrincipal named, is asked again at each call, and decides alone
+// when a DelegatedPrincipal is named beside it.
+func TestBuildAuthMiddleware_DelegatedPrincipals(t *testing.T) {
+	const principal = "billing"
+	d := authtest.NewDelegation(t, delegation.Grant{Tenant: "acme", Principal: principal, Scope: []string{string(permission.KVGet)}})
+	provider := newRevocationFixture(t, "alice", tenantid.System).provider
+
+	for name, tc := range map[string]struct {
+		named  string
+		listed string
+		admits bool
+	}{
+		"listed":                     {listed: principal, admits: true},
+		"not listed":                 {listed: "payroll"},
+		"listed beside another name": {named: "payroll", listed: principal, admits: true},
+		"named but not on the list":  {named: principal, listed: "payroll"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			listed := tc.listed
+			mw, err := BuildAuthMiddleware(AuthMiddlewareConfig{
+				Enabled:            true,
+				RoleService:        adminRoleService(),
+				UserService:        &fakeUserService{},
+				ClusterTrustDomain: authtest.ClientTrustDomain,
+				Tenants:            &fakeTenantGetter{tenants: map[string]bool{"acme": true}},
+				CertProvider:       provider,
+				IssuerVerifier:     &oneLoginCA{tenantID: "acme", ca: d.CA},
+				DelegatedPrincipal: tc.named,
+				DelegatedPrincipals: func(_ context.Context, p string) (bool, error) {
+					return p == listed, nil
+				},
+			})
+			require.NoError(t, err)
+
+			chain := []*x509.Certificate{d.Certificate}
+			_, id, err := mw.AuthenticateDelegation(context.Background(), chain)
+			if !tc.admits {
+				require.ErrorIs(t, err, auth.ErrForeignDelegationPrincipal)
+				var refused *auth.DelegationRefusedError
+				require.ErrorAs(t, err, &refused)
+				assert.Equal(t, "names principal "+principal, refused.Reason, "the authenticator, not a missing verifier, refuses")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, auth.ServicePrincipalSubjectPrefix+principal, id.Subject)
+
+			listed = ""
+			_, _, err = mw.AuthenticateDelegation(context.Background(), chain)
+			require.ErrorIs(t, err, auth.ErrForeignDelegationPrincipal)
+		})
+	}
 }
 
 // ReconcileBuiltInRoles satisfies role.RoleServicer; this double never drifts.

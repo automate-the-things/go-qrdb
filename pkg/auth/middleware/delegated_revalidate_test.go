@@ -82,6 +82,33 @@ func TestRevalidateDelegation_RevokedAfterAdmissionIsRefusedAtEveryDecision(t *t
 	}
 }
 
+// TestRevalidateDelegation_RemovedPrincipalRefusedAtTheNextDecision: a
+// principal taken off the node's accepted list after its identity was
+// admitted is refused at that identity's next decision.
+func TestRevalidateDelegation_RemovedPrincipalRefusedAtTheNextDecision(t *testing.T) {
+	d := authtest.NewDelegation(t, dlgGrant)
+	var removed atomic.Bool
+	accepts := func(_ context.Context, principal string) (bool, error) {
+		return principal == dlgPrincipal && !removed.Load(), nil
+	}
+	m := dlgMiddleware(t, &mockAuthenticator{name: "mtls", err: auth.ErrNoPeerCertificate},
+		WithAuditLogger(&mockAuditLogger{}), WithDelegationVerifier(d.NewAuthenticator(auth.WithDelegatedPrincipals(accepts))))
+	ctx, id, err := m.AuthenticateDelegation(context.Background(), []*x509.Certificate{d.Certificate})
+	if err != nil {
+		t.Fatalf("AuthenticateDelegation: %v", err)
+	}
+	if err := m.authorize(ctx, id, permission.KVGet); err != nil {
+		t.Fatalf("while listed = %v; want allowed", err)
+	}
+	removed.Store(true)
+	if err := m.authorize(ctx, id, permission.KVGet); !errors.Is(err, auth.ErrForeignDelegationPrincipal) {
+		t.Fatalf("authorize after the removal = %v; want auth.ErrForeignDelegationPrincipal", err)
+	}
+	if err := m.AuthorizeTenantTarget(ctx, "acme", permission.KVGet); !errors.Is(err, auth.ErrForeignDelegationPrincipal) {
+		t.Fatalf("AuthorizeTenantTarget after the removal = %v; want auth.ErrForeignDelegationPrincipal", err)
+	}
+}
+
 // TestRevalidateDelegation_NoVerifierRefusesADelegatedIdentity: a node that
 // accepts no delegations cannot vouch for one bound to the request by
 // anything else, so the decision is refused rather than served unverified;
