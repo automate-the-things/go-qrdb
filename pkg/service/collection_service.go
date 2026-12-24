@@ -111,15 +111,15 @@ type CollectionDropMeter interface {
 // document ID generation.
 type CollectionService struct {
 	kvSvc         kvService
-	indexSvc      indexService                 // optional; nil when indexes are not available
-	idGens        sync.Map                     // map[string]dao.IDGenerator keyed by collectionIDGenKey
-	dbCodecLookup func(database string) string // optional; returns per-database default codec name
-	quotaChecker  quota.Checker                // optional; nil skips quota enforcement
-	quotaUsage    QuotaUsageRecorder           // optional; see WithCollectionQuotaUsage
-	countHeld     CollectionCounter            // optional; see WithCollectionQuotaUsage
-	seqSvc        SequenceServicer             // optional; see WithSequenceService
-	journal       CollectionWorkJournal        // optional; see WithWorkJournal
-	now           func() time.Time             // lifecycle-state clock; time.Now outside tests
+	indexSvc      indexService                                 // optional; nil when indexes are not available
+	idGens        sync.Map                                     // map[string]dao.IDGenerator keyed by collectionIDGenKey
+	dbCodecLookup func(database string) string                 // optional; returns per-database default codec name
+	quotaChecker  quota.Checker                                // optional; nil skips quota enforcement
+	quotaUsage    QuotaUsageRecorder                           // optional; see WithCollectionQuotaUsage
+	countHeld     func(context.Context, string) (int64, error) // optional; see WithCollectionQuotaUsage
+	seqSvc        SequenceServicer                             // optional; see WithSequenceService
+	journal       CollectionWorkJournal                        // optional; see WithWorkJournal
+	now           func() time.Time                             // lifecycle-state clock; time.Now outside tests
 }
 
 // kvService is the minimal KV interface needed by CollectionService.
@@ -248,16 +248,13 @@ func (s *CollectionService) WithCollectionQuotaChecker(checker quota.Checker) *C
 	return s
 }
 
-// CollectionCounter returns how many collections a tenant holds across all
-// its databases.
-type CollectionCounter func(ctx context.Context, tenantID string) (int64, error)
-
 // WithCollectionQuotaUsage meters collections against the tenant's limit: a
 // create reserves its slot in the swap of the tenant record, and the removal
 // of the metadata -- by a drop, an unwound create or the sweeper -- gives it
-// back. count, when non-nil, counts collections created before they were
-// metered. A nil rec disables metering.
-func (s *CollectionService) WithCollectionQuotaUsage(rec QuotaUsageRecorder, count CollectionCounter) *CollectionService {
+// back. count, when non-nil, returns how many collections a tenant holds
+// across all its databases, so one created before it was metered holds its
+// slot. A nil rec disables metering.
+func (s *CollectionService) WithCollectionQuotaUsage(rec QuotaUsageRecorder, count func(ctx context.Context, tenantID string) (int64, error)) *CollectionService {
 	s.quotaUsage = rec
 	s.countHeld = count
 	return s

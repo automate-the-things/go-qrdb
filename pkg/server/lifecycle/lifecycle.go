@@ -1725,6 +1725,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			n.Database = service.NewDatabaseService(dbManager, dbOpts...)
 			wireLogReclaimer(n)
 		}
+		if err := meterCollections(n, log); err != nil {
+			return nil, err
+		}
 		// dbManager.Open warned for the barrier records it can classify
 		// alone; a volume- or raft-isolated tenant's needs the tenant
 		// service, which exists only now.
@@ -1978,6 +1981,37 @@ func buildPolicyService(resolver tenant.StoreResolver) (service.PolicyServicer, 
 		return nil, &PolicyServiceError{Err: err}
 	}
 	return svc, nil
+}
+
+// meterCollections holds the node's own collection service to the tenant's
+// collection limit. The service registry meters the ones it builds itself;
+// this one keys straight into the node's store, where a collection names no
+// tenant, so it counts the creates it makes and no earlier collection.
+func meterCollections(n *Node, log *slog.Logger) error {
+	collections, ok := n.Collection.(*service.CollectionService)
+	if !ok {
+		return nil
+	}
+	provider, ok := n.Tenant.(quota.QuotaProvider)
+	if !ok {
+		return nil
+	}
+	usage, ok := n.Tenant.(service.QuotaUsageRecorder)
+	if !ok {
+		return nil
+	}
+	checker, err := quota.NewService(provider, log)
+	if err != nil {
+		return err
+	}
+	checker.RegisterCounter(quota.ResourceCollections, func(ctx context.Context, tenantID string) (int64, error) {
+		return n.Tenant.GetQuotaUsage(ctx, tenantID, quota.ResourceCollections)
+	})
+	if err := checker.RequireCounters(quota.ResourceCollections); err != nil {
+		return err
+	}
+	collections.WithCollectionQuotaChecker(checker).WithCollectionQuotaUsage(usage, nil)
+	return nil
 }
 
 // buildDatabaseQuotaOpts derives the DatabaseService options that wire the

@@ -358,6 +358,10 @@ type RaftBackendFactory struct {
 	// become ready to lead (OnHomeLeaderReady). Unset, LeaderReady does
 	// nothing.
 	homeLeaderReady atomic.Pointer[func(tenantID string)]
+
+	// collectionMeter holds every shard's collection service to its tenant's
+	// collection limit once the server's first registry binds it.
+	collectionMeter lateCollectionMeter
 }
 
 // RaftBackendOption customizes a RaftBackendFactory.
@@ -1457,6 +1461,7 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 		hadPlacement:    plan.hadPlacement,
 	}
 	rs.services.Name = db
+	f.collectionMeter.apply(rs.services.Collection)
 
 	// Leader-side lease-expiry sweeper. The gate re-checks each tick so it is
 	// correct across elections: only the current leader proposes revocations.

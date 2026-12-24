@@ -1749,8 +1749,8 @@ func (s *Server) wireTenantReplicaHosts() {
 // backend out is checked as the backend it will get. Without authentication
 // there is no entry check to add to, and the service is left as it is.
 // wireSQLiteDropRelease installs on the database service the drop hook that
-// gives back the sqlite_databases slots of a dropped database (row #926). It
-// runs before the provisioning wrapper hides the service's setter, and is a
+// gives back the sqlite_databases slots of a dropped database (row #926) and
+// the slots of its collections. It runs before the provisioning wrapper hides the service's setter, and is a
 // no-op without a database registry or a tenant service.
 func (s *Server) wireSQLiteDropRelease() {
 	if s.opts.dbRegistry == nil {
@@ -1763,10 +1763,16 @@ func (s *Server) wireSQLiteDropRelease() {
 		return
 	}
 	reg := newRESTRegistry(s.opts.dbRegistry, s.opts.barrierRegistry, tenantid.System, s.restRegistryOptions()...)
-	if reg.sqliteAdm == nil {
-		return
+	var hook service.DatabaseDropHook
+	if reg.sqliteAdm != nil {
+		hook = sqliteDropRelease{adm: reg.sqliteAdm, mvcc: reg.MVCCService}
 	}
-	db.SetDropHook(sqliteDropRelease{adm: reg.sqliteAdm, mvcc: reg.MVCCService})
+	if reg.collectionMeter != nil {
+		hook = collectionDropRelease{meter: reg.collectionMeter, kv: reg.KVService, next: hook}
+	}
+	if hook != nil {
+		db.SetDropHook(hook)
+	}
 }
 
 func (s *Server) wireProvisioningAuthorization() {
