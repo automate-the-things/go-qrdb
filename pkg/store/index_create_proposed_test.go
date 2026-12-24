@@ -207,10 +207,13 @@ func TestIndexCreate_TypeAndScopeChangeNeedsTheKeyOrderForm(t *testing.T) {
 	}
 }
 
-// TestIndexCreate_KeptValueTypeIsProposedWithoutKeyOrder checks the refusal
-// is for a changed value type alone: a create of a new name, and a re-create
-// at the type the index holds, are proposed before the key-order form is
-// available.
+// TestIndexCreate_KeptValueTypeIsProposedWithoutKeyOrder checks what a
+// create proposes before the key-order form is available, read from the
+// Pebble state machine's index definition: a text create of a new name is
+// proposed; a re-create at the type the index holds is answered without a
+// proposal, as the apply path keeps such an index as it is; and a numeric
+// create of a new name waits for the feature, so no two outstanding creates
+// of one name can change its value type whichever commits first.
 func TestIndexCreate_KeptValueTypeIsProposedWithoutKeyOrder(t *testing.T) {
 	for _, had := range []bool{false, true} {
 		for _, numeric := range []bool{false, true} {
@@ -224,10 +227,49 @@ func TestIndexCreate_KeptValueTypeIsProposedWithoutKeyOrder(t *testing.T) {
 			if numeric {
 				cfg.ValueType = index.IndexValueTypeNumeric
 			}
-			if _, err := proposeCreate(t, s, nil, cfg); err != nil {
-				t.Errorf("index exists %v, numeric %v: CreateIndex = %v; want it proposed", had, numeric, err)
+			h := &proposalHost{state: s}
+			err := service.NewIndexService(h, 1).CreateIndex(context.Background(), "by_v", "v", cfg)
+			wantProposed := 0
+			switch {
+			case had:
+				if err != nil {
+					t.Errorf("index exists, numeric %v: re-create = %v; want it answered", numeric, err)
+				}
+			case numeric:
+				var inactive *feature.NotActiveError
+				if !errors.As(err, &inactive) {
+					t.Errorf("new numeric create = %v; want *feature.NotActiveError", err)
+				}
+			default:
+				wantProposed = 1
+				if err != nil {
+					t.Errorf("new text create = %v; want it proposed", err)
+				}
+			}
+			if len(h.proposed) != wantProposed {
+				t.Errorf("index exists %v, numeric %v: proposed %d commands; want %d", had, numeric, len(h.proposed), wantProposed)
 			}
 		}
+	}
+}
+
+// TestIndexCreate_OwnershipRefusedBeforeValueTypeWithoutKeyOrder checks a
+// create naming an index another owner holds as the other value type is
+// refused for its owner, as the apply path refuses it, not for the feature.
+func TestIndexCreate_OwnershipRefusedBeforeValueTypeWithoutKeyOrder(t *testing.T) {
+	s, _ := openIndexedSealable(t)
+	if _, err := applyAll(t, s, 2, createCmd("by_v", "v", protocol.IndexCreateOptions{Owner: "collection:x"})); err != nil {
+		t.Fatalf("setup Update: %v", err)
+	}
+	h := &proposalHost{state: s}
+	err := service.NewIndexService(h, 1).CreateIndex(context.Background(), "by_v", "v",
+		service.IndexConfig{ValueType: index.IndexValueTypeNumeric, Owner: "collection:y"})
+	var owned *index.OwnershipError
+	if !errors.As(err, &owned) || owned.Owner != "collection:x" {
+		t.Fatalf("CreateIndex = %v; want *index.OwnershipError naming collection:x", err)
+	}
+	if len(h.proposed) != 0 {
+		t.Fatalf("proposed %d commands; want none", len(h.proposed))
 	}
 }
 
