@@ -69,6 +69,26 @@ func TestStorageHelpers_EveryUpstreamHelperIsRun(t *testing.T) {
 	}
 }
 
+// TestReached_CountsOnlyWhatTheTestRuns holds the count to the lists
+// TestStorageHelpers runs: a helper called only from another list is not run.
+func TestReached_CountsOnlyWhatTheTestRuns(t *testing.T) {
+	src := `package storage
+import st "` + upstreamHelpers + `"
+var run = append(list, func() { st.RunListed() })
+var list = []func(){func() { nested() }}
+func nested() { st.RunNested() }
+var forgotten = []func(){func() { st.RunForgotten() }}
+func TestStorageHelpers() { for _, h := range run { h() } }
+`
+	f, err := parser.ParseFile(token.NewFileSet(), "src.go", src, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := slices.Sorted(maps.Keys(reached([]*ast.File{f}))), []string{"RunListed", "RunNested"}; !slices.Equal(got, want) {
+		t.Errorf("reached = %v, want %v", got, want)
+	}
+}
+
 // upstream is every exported Run function of the helper package the minor's
 // modfile pins, but for its RunBenchmark functions: they measure, and assert
 // nothing about the server.
@@ -97,39 +117,72 @@ func upstream(t *testing.T, minor string) map[string]bool {
 	return names
 }
 
-// calls is every function of the helper package this directory's files call
-// when built for minor against the cluster.
+// calls is every function of the helper package TestStorageHelpers calls when
+// built for minor against the cluster.
 func calls(t *testing.T, minor string) map[string]bool {
 	t.Helper()
 	ctx := build.Default
 	ctx.BuildTags = []string{"etcdconformance", "etcdconformance_cluster", "k8s_" + strings.ReplaceAll(minor, ".", "_")}
-	names := map[string]bool{}
-	for _, f := range parse(t, ".", func(name string) bool {
+	return reached(parse(t, ".", func(name string) bool {
 		match, err := ctx.MatchFile(".", name)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return match
-	}) {
+	}))
+}
+
+// reached is every function of the helper package that TestStorageHelpers
+// calls, itself or through the declarations of files it names. A call in a
+// list the test does not run is not counted.
+func reached(files []*ast.File) map[string]bool {
+	type decl struct {
+		node  ast.Node
+		alias string
+	}
+	decls := map[string][]decl{}
+	for _, f := range files {
 		alias := ""
 		for _, imp := range f.Imports {
 			if path, _ := strconv.Unquote(imp.Path.Value); path == upstreamHelpers && imp.Name != nil {
 				alias = imp.Name.Name
 			}
 		}
-		if alias == "" {
-			continue
-		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			if call, ok := n.(*ast.CallExpr); ok {
-				if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-					if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == alias {
-						names[sel.Sel.Name] = true
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				decls[d.Name.Name] = append(decls[d.Name.Name], decl{d, alias})
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					if v, ok := spec.(*ast.ValueSpec); ok {
+						for _, name := range v.Names {
+							decls[name.Name] = append(decls[name.Name], decl{v, alias})
+						}
 					}
 				}
 			}
-			return true
-		})
+		}
+	}
+	names := map[string]bool{}
+	for todo := []string{"TestStorageHelpers"}; len(todo) > 0; {
+		found := decls[todo[0]]
+		delete(decls, todo[0])
+		todo = todo[1:]
+		for _, d := range found {
+			ast.Inspect(d.node, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.Ident:
+					todo = append(todo, n.Name)
+				case *ast.CallExpr:
+					if sel, ok := n.Fun.(*ast.SelectorExpr); ok {
+						if pkg, ok := sel.X.(*ast.Ident); ok && d.alias != "" && pkg.Name == d.alias {
+							names[sel.Sel.Name] = true
+						}
+					}
+				}
+				return true
+			})
+		}
 	}
 	return names
 }
