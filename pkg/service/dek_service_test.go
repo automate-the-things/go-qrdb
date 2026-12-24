@@ -229,6 +229,121 @@ func TestDEKService_CreateKeyAndListKeysAreTenantScoped(t *testing.T) {
 	}
 }
 
+// TestDEKService_DisableKeyAndDestroyKeyAreTenantScoped disables and destroys
+// a named key as its own tenant: each verb acts on that key only -- not on
+// another key, the default keyring or the same name in another tenant -- and
+// another tenant's call, the system tenant's included, changes nothing.
+func TestDEKService_DisableKeyAndDestroyKeyAreTenantScoped(t *testing.T) {
+	svc := newTestDEKService(t)
+	acme, globex := asTenant("acme"), asTenant("globex")
+	for _, k := range []struct {
+		ctx  context.Context
+		name string
+	}{{acme, "payments"}, {acme, "audit"}, {globex, "payments"}} {
+		if _, err := svc.CreateKey(k.ctx, "", k.name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sealed, err := svc.Encrypt(acme, "", "payments", []byte("card"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// refusedElsewhere asserts neither verb reaches acme's key from another
+	// tenant.
+	refusedElsewhere := func(when string) {
+		t.Helper()
+		for _, caller := range []string{"globex", tenantid.System} {
+			checks := map[string]error{}
+			_, checks["disable"] = svc.DisableKey(asTenant(caller), "acme", "payments")
+			_, checks["destroy"] = svc.DestroyKey(asTenant(caller), "acme", "payments")
+			for op, err := range checks {
+				var ct *dek.CrossTenantError
+				if !errors.As(err, &ct) || ct.CallerTenant != caller || ct.RequestedTenant != "acme" {
+					t.Errorf("%s: %s as %s: err = %v, want *dek.CrossTenantError", when, op, caller, err)
+				}
+			}
+		}
+	}
+	// stillUsable asserts the keys the verbs were not aimed at still seal.
+	stillUsable := func(when string) {
+		t.Helper()
+		for who, k := range map[string]struct {
+			ctx  context.Context
+			name string
+		}{"acme/audit": {acme, "audit"}, "acme default": {acme, ""}, "globex/payments": {globex, "payments"}} {
+			if _, err := svc.Encrypt(k.ctx, "", k.name, []byte("v"), nil); err != nil {
+				t.Errorf("%s: Encrypt under %s: %v", when, who, err)
+			}
+		}
+	}
+
+	refusedElsewhere("enabled")
+	st, err := svc.Status(acme, "", "payments")
+	if err != nil || st.DisabledAt != nil || st.DestroyedAt != nil {
+		t.Fatalf("status after refused cross-tenant calls = %+v, %v; want an enabled key", st, err)
+	}
+
+	st, err = svc.DisableKey(acme, "", "payments")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.TenantID != "acme" || st.KeyName != "payments" || st.DisabledAt == nil || st.DestroyedAt != nil {
+		t.Fatalf("DisableKey status = %+v, want acme/payments disabled and not destroyed", st)
+	}
+	checks := map[string]error{}
+	_, checks["encrypt"] = svc.Encrypt(acme, "", "payments", []byte("v"), nil)
+	_, checks["decrypt"] = svc.Decrypt(acme, "", "payments", sealed.Ciphertext, nil)
+	_, checks["rotate"] = svc.Rotate(acme, "", "payments")
+	for op, err := range checks {
+		if !errors.Is(err, dek.ErrKeyDisabled) {
+			t.Errorf("%s under a disabled key: err = %v, want dek.ErrKeyDisabled", op, err)
+		}
+	}
+	stillUsable("after disable")
+
+	refusedElsewhere("disabled")
+	st, err = svc.Status(acme, "", "payments")
+	if err != nil || st.DestroyedAt != nil || len(st.Versions) != 1 || st.Versions[0].ProviderID == "" || st.Versions[0].KeyRef == "" {
+		t.Fatalf("status of the disabled key = %+v, %v; want its version intact", st, err)
+	}
+
+	// The caller may name its own tenant explicitly.
+	st, err = svc.DestroyKey(acme, "acme", "payments")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.TenantID != "acme" || st.KeyName != "payments" || st.DestroyedAt == nil || len(st.Versions) != 1 {
+		t.Fatalf("DestroyKey status = %+v, want the acme/payments tombstone", st)
+	}
+	for _, v := range st.Versions {
+		if v.ProviderID != "" || v.KeyRef != "" {
+			t.Errorf("destroyed version %d still names provider %q, key ref %q", v.Version, v.ProviderID, v.KeyRef)
+		}
+	}
+	if _, err := svc.Decrypt(acme, "", "payments", sealed.Ciphertext, nil); !errors.Is(err, dek.ErrKeyDestroyed) {
+		t.Errorf("Decrypt under a destroyed key: err = %v, want dek.ErrKeyDestroyed", err)
+	}
+	if _, err := svc.CreateKey(acme, "", "payments"); !errors.Is(err, dek.ErrKeyExists) {
+		t.Errorf("CreateKey over a tombstone: err = %v, want dek.ErrKeyExists", err)
+	}
+	stillUsable("after destroy")
+
+	// The key must exist and its name be valid.
+	for op, call := range map[string]func(context.Context, string, string) (*dek.Status, error){
+		"disable": svc.DisableKey, "destroy": svc.DestroyKey,
+	} {
+		if _, err := call(acme, "", "nope"); !errors.Is(err, dek.ErrUnknownKey) {
+			t.Errorf("%s of an unknown key: err = %v, want dek.ErrUnknownKey", op, err)
+		}
+		for _, name := range []string{"", "a/b"} {
+			if _, err := call(acme, "", name); !errors.Is(err, dek.ErrInvalidInput) {
+				t.Errorf("%s of key name %q: err = %v, want dek.ErrInvalidInput", op, name, err)
+			}
+		}
+	}
+}
+
 // TestDEKService_KeyNameRoutesToTheNamedKeyAndEmptyToTheDefault drives
 // Status, Rotate, Encrypt and Decrypt with and without a key name over a real
 // keyring: the empty name acts on the tenant's default keyring and leaves
@@ -368,6 +483,8 @@ func TestDEKService_NamedKeysOnADeviceWithoutThemAreUnsupported(t *testing.T) {
 	checks := map[string]error{}
 	_, checks["CreateKey"] = svc.CreateKey(ctx, "", "payments")
 	_, checks["ListKeys"] = svc.ListKeys(ctx, "")
+	_, checks["DisableKey"] = svc.DisableKey(ctx, "", "payments")
+	_, checks["DestroyKey"] = svc.DestroyKey(ctx, "", "payments")
 	// A key name on the crypto verbs needs the named-key interface too.
 	_, checks["KeyStatus"] = svc.Status(ctx, "", "payments")
 	_, checks["RotateKey"] = svc.Rotate(ctx, "", "payments")

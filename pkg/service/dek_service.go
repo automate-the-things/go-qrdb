@@ -66,6 +66,17 @@ type DEKServicer interface {
 	// ListKeys lists the caller's named keys, sorted by name; the default
 	// keyring is not among them. It never returns key material.
 	ListKeys(ctx context.Context, tenantID string) ([]dek.KeyInfo, error)
+
+	// DisableKey disables the named key keyName and returns its status. From
+	// then on Encrypt, Decrypt and Rotate under that name return
+	// *dek.KeyDisabledError. The default keyring cannot be disabled: an empty
+	// keyName is *dek.InvalidInputError.
+	DisableKey(ctx context.Context, tenantID, keyName string) (*dek.Status, error)
+
+	// DestroyKey destroys the key of every version of the named key keyName
+	// and returns the status of the tombstone it leaves; the name stays
+	// taken. It is irreversible. An empty keyName is *dek.InvalidInputError.
+	DestroyKey(ctx context.Context, tenantID, keyName string) (*dek.Status, error)
 }
 
 // DEKService implements DEKServicer over a dek.Provider: the software
@@ -204,6 +215,32 @@ func (s *DEKService) ListKeys(ctx context.Context, tenantID string) ([]dek.KeyIn
 		return nil, err
 	}
 	return np.ListKeys(ctx, t)
+}
+
+// DisableKey implements DEKServicer.
+func (s *DEKService) DisableKey(ctx context.Context, tenantID, keyName string) (*dek.Status, error) {
+	t, err := dekTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	np, err := s.named("DisableKey")
+	if err != nil {
+		return nil, err
+	}
+	return np.DisableKey(ctx, t, keyName)
+}
+
+// DestroyKey implements DEKServicer.
+func (s *DEKService) DestroyKey(ctx context.Context, tenantID, keyName string) (*dek.Status, error) {
+	t, err := dekTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	np, err := s.named("DestroyKey")
+	if err != nil {
+		return nil, err
+	}
+	return np.DestroyKey(ctx, t, keyName)
 }
 
 // named returns the provider's named-key interface. A composer's device that
