@@ -20,9 +20,11 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 )
 
@@ -30,6 +32,7 @@ import (
 // against.
 type homeServicesSource interface {
 	OpenHomeServices(ctx context.Context, tenantID string) (*server.DatabaseServices, func(), error)
+	PeekHomeServices(ctx context.Context, tenantID string) (*server.DatabaseServices, func(), error)
 	OpenHomes() []string
 }
 
@@ -122,6 +125,77 @@ func TestAttachLocalTenantHomes_PublishesHomeServices(t *testing.T) {
 	}
 	if gate.held != 0 {
 		t.Errorf("refused opens left the gate holding %d operations", gate.held)
+	}
+}
+
+// TestHomeServices_PeekLeavesTheHomeIdle: a peek reads an open home and holds
+// it while it runs, but the pool still closes the home as idle afterwards. A
+// peek never opens a home, and is refused by a closed gate, for an unknown
+// tenant, over another barrier and while the home closes.
+func TestHomeServices_PeekLeavesTheHomeIdle(t *testing.T) {
+	ctx := context.Background()
+	f := encryptedHomeFixture(t)
+	f.homes.pool.idle = time.Hour
+	gate := &closableGate{}
+	src := &homeServiceSource{homes: f.homes, registry: f.reg, gate: gate}
+	tb := f.addTenant(t, "acme")
+	f.putHome(t, "acme", "k", "v")
+	h := openHome(t, f.homes, tb)
+	old := time.Now().Add(-2 * time.Hour)
+	h.gateMu.Lock()
+	h.lastUsed = old
+	h.gateMu.Unlock()
+
+	svcs, release, err := src.PeekHomeServices(ctx, "acme")
+	if err != nil {
+		t.Fatalf("PeekHomeServices: %v", err)
+	}
+	if svcs != h.bundle {
+		t.Error("the peek returned other engines than the open home's")
+	}
+	f.homes.sweepIdle()
+	if !f.homeIsOpen("acme") {
+		t.Fatal("the pool closed a home a peek holds")
+	}
+	release()
+	if gate.held != 0 {
+		t.Errorf("the gate holds %d operations after the peek", gate.held)
+	}
+
+	gate.closed = true
+	if _, _, err := src.PeekHomeServices(ctx, "acme"); !errors.Is(err, errGateClosed) {
+		t.Errorf("peek past a closed gate = %v, want errGateClosed", err)
+	}
+	gate.closed = false
+	if _, _, err := src.PeekHomeServices(ctx, "nobody"); err == nil {
+		t.Error("an unknown tenant's home was peeked at")
+	}
+	if _, _, err := f.homes.peekHome(seal.WrapTenantBarrier("acme", tb.Barrier())); !errors.Is(err, homecoord.ErrHomeUnavailable) {
+		t.Errorf("peek over another barrier = %v, want ErrHomeUnavailable", err)
+	}
+	setClosing := func(closing bool) {
+		h.gateMu.Lock()
+		defer h.gateMu.Unlock()
+		h.closing = closing
+	}
+	setClosing(true)
+	if _, _, err := src.PeekHomeServices(ctx, "acme"); !errors.Is(err, ErrLocalHomeClosing) {
+		t.Errorf("peek at a closing home = %v, want ErrLocalHomeClosing", err)
+	}
+	setClosing(false)
+
+	f.homes.sweepIdle()
+	if f.homeIsOpen("acme") {
+		t.Fatal("the peek counted as a use: the idle home stayed open")
+	}
+	if _, _, err := src.PeekHomeServices(ctx, "acme"); !errors.Is(err, homecoord.ErrHomeUnavailable) {
+		t.Errorf("peek at a closed home = %v, want ErrHomeUnavailable", err)
+	}
+	if f.homeIsOpen("acme") {
+		t.Error("a peek opened the home")
+	}
+	if gate.held != 0 {
+		t.Errorf("refused peeks left the gate holding %d operations", gate.held)
 	}
 }
 

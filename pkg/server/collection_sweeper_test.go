@@ -228,6 +228,11 @@ func (h openHomeSet) OpenHomeServices(_ context.Context, tenantID string) (*Data
 	return h[tenantID], func() {}, nil
 }
 
+// PeekHomeServices implements localHomeSource.
+func (h openHomeSet) PeekHomeServices(ctx context.Context, tenantID string) (*DatabaseServices, func(), error) {
+	return h.OpenHomeServices(ctx, tenantID)
+}
+
 // OpenHomes implements localHomeSource.
 func (h openHomeSet) OpenHomes() []string {
 	ids := make([]string, 0, len(h))
