@@ -26123,10 +26123,13 @@ func (x *RegisterResponse) GetCertificate() *EnrolledCertResponse {
 }
 
 // TenantDEKRequest names the tenant a keyring call acts on. Empty means the
-// caller's own tenant, which is also the only tenant accepted.
+// caller's own tenant, which is also the only tenant accepted. key_name, on
+// status and rotate, names one of the tenant's named keys; empty means the
+// tenant's default keyring.
 type TenantDEKRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	KeyName       string                 `protobuf:"bytes,2,opt,name=key_name,json=keyName,proto3" json:"key_name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -26164,6 +26167,13 @@ func (*TenantDEKRequest) Descriptor() ([]byte, []int) {
 func (x *TenantDEKRequest) GetTenantId() string {
 	if x != nil {
 		return x.TenantId
+	}
+	return ""
+}
+
+func (x *TenantDEKRequest) GetKeyName() string {
+	if x != nil {
+		return x.KeyName
 	}
 	return ""
 }
@@ -26301,16 +26311,21 @@ func (x *TenantDEKVersion) GetKeyRef() string {
 	return ""
 }
 
-// TenantDEKStatusResponse describes a tenant's keyring. current_version 0
-// means the tenant has no keyring yet.
+// TenantDEKStatusResponse describes a tenant's default keyring or one of its
+// named keys. current_version 0 means the tenant has no default keyring yet.
+// key_name is empty for the default keyring; disabled_at_unix and
+// destroyed_at_unix are 0 until a named key is disabled or destroyed.
 type TenantDEKStatusResponse struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	TenantId       string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	Algorithm      string                 `protobuf:"bytes,2,opt,name=algorithm,proto3" json:"algorithm,omitempty"`
-	CurrentVersion uint64                 `protobuf:"varint,3,opt,name=current_version,json=currentVersion,proto3" json:"current_version,omitempty"`
-	Versions       []*TenantDEKVersion    `protobuf:"bytes,4,rep,name=versions,proto3" json:"versions,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	TenantId        string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	Algorithm       string                 `protobuf:"bytes,2,opt,name=algorithm,proto3" json:"algorithm,omitempty"`
+	CurrentVersion  uint64                 `protobuf:"varint,3,opt,name=current_version,json=currentVersion,proto3" json:"current_version,omitempty"`
+	Versions        []*TenantDEKVersion    `protobuf:"bytes,4,rep,name=versions,proto3" json:"versions,omitempty"`
+	KeyName         string                 `protobuf:"bytes,5,opt,name=key_name,json=keyName,proto3" json:"key_name,omitempty"`
+	DisabledAtUnix  int64                  `protobuf:"varint,6,opt,name=disabled_at_unix,json=disabledAtUnix,proto3" json:"disabled_at_unix,omitempty"`
+	DestroyedAtUnix int64                  `protobuf:"varint,7,opt,name=destroyed_at_unix,json=destroyedAtUnix,proto3" json:"destroyed_at_unix,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *TenantDEKStatusResponse) Reset() {
@@ -26371,12 +26386,36 @@ func (x *TenantDEKStatusResponse) GetVersions() []*TenantDEKVersion {
 	return nil
 }
 
+func (x *TenantDEKStatusResponse) GetKeyName() string {
+	if x != nil {
+		return x.KeyName
+	}
+	return ""
+}
+
+func (x *TenantDEKStatusResponse) GetDisabledAtUnix() int64 {
+	if x != nil {
+		return x.DisabledAtUnix
+	}
+	return 0
+}
+
+func (x *TenantDEKStatusResponse) GetDestroyedAtUnix() int64 {
+	if x != nil {
+		return x.DestroyedAtUnix
+	}
+	return 0
+}
+
 // TenantDEKEncryptRequest carries data to seal and its associated data.
+// key_name names the named key to seal under; empty means the tenant's
+// default keyring.
 type TenantDEKEncryptRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	Plaintext     []byte                 `protobuf:"bytes,2,opt,name=plaintext,proto3" json:"plaintext,omitempty"`
 	Aad           []byte                 `protobuf:"bytes,3,opt,name=aad,proto3" json:"aad,omitempty"`
+	KeyName       string                 `protobuf:"bytes,4,opt,name=key_name,json=keyName,proto3" json:"key_name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -26430,6 +26469,13 @@ func (x *TenantDEKEncryptRequest) GetAad() []byte {
 		return x.Aad
 	}
 	return nil
+}
+
+func (x *TenantDEKEncryptRequest) GetKeyName() string {
+	if x != nil {
+		return x.KeyName
+	}
+	return ""
 }
 
 // TenantDEKEncryptResponse carries the opaque ciphertext and its version.
@@ -26486,11 +26532,14 @@ func (x *TenantDEKEncryptResponse) GetVersion() uint64 {
 }
 
 // TenantDEKDecryptRequest carries a ciphertext and its associated data.
+// key_name names the named key it was sealed under; empty means the tenant's
+// default keyring.
 type TenantDEKDecryptRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	Ciphertext    []byte                 `protobuf:"bytes,2,opt,name=ciphertext,proto3" json:"ciphertext,omitempty"`
 	Aad           []byte                 `protobuf:"bytes,3,opt,name=aad,proto3" json:"aad,omitempty"`
+	KeyName       string                 `protobuf:"bytes,4,opt,name=key_name,json=keyName,proto3" json:"key_name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -26544,6 +26593,13 @@ func (x *TenantDEKDecryptRequest) GetAad() []byte {
 		return x.Aad
 	}
 	return nil
+}
+
+func (x *TenantDEKDecryptRequest) GetKeyName() string {
+	if x != nil {
+		return x.KeyName
+	}
+	return ""
 }
 
 // TenantDEKDecryptResponse carries the plaintext and the version it was
@@ -38864,9 +38920,10 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\busername\x18\x02 \x01(\tR\busername\x12\x1b\n" +
 	"\ttenant_id\x18\x03 \x01(\tR\btenantId\x12\x18\n" +
 	"\apending\x18\x04 \x01(\bR\apending\x12?\n" +
-	"\vcertificate\x18\x05 \x01(\v2\x1d.qrdb.v1.EnrolledCertResponseR\vcertificate\"/\n" +
+	"\vcertificate\x18\x05 \x01(\v2\x1d.qrdb.v1.EnrolledCertResponseR\vcertificate\"J\n" +
 	"\x10TenantDEKRequest\x12\x1b\n" +
-	"\ttenant_id\x18\x01 \x01(\tR\btenantId\"O\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x19\n" +
+	"\bkey_name\x18\x02 \x01(\tR\akeyName\"O\n" +
 	"\x16TenantDEKRetireRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\"\xb6\x01\n" +
@@ -38876,27 +38933,32 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x0fretired_at_unix\x18\x03 \x01(\x03R\rretiredAtUnix\x12\x1f\n" +
 	"\vprovider_id\x18\x04 \x01(\tR\n" +
 	"providerId\x12\x17\n" +
-	"\akey_ref\x18\x05 \x01(\tR\x06keyRef\"\xb4\x01\n" +
+	"\akey_ref\x18\x05 \x01(\tR\x06keyRef\"\xa5\x02\n" +
 	"\x17TenantDEKStatusResponse\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1c\n" +
 	"\talgorithm\x18\x02 \x01(\tR\talgorithm\x12'\n" +
 	"\x0fcurrent_version\x18\x03 \x01(\x04R\x0ecurrentVersion\x125\n" +
-	"\bversions\x18\x04 \x03(\v2\x19.qrdb.v1.TenantDEKVersionR\bversions\"f\n" +
+	"\bversions\x18\x04 \x03(\v2\x19.qrdb.v1.TenantDEKVersionR\bversions\x12\x19\n" +
+	"\bkey_name\x18\x05 \x01(\tR\akeyName\x12(\n" +
+	"\x10disabled_at_unix\x18\x06 \x01(\x03R\x0edisabledAtUnix\x12*\n" +
+	"\x11destroyed_at_unix\x18\a \x01(\x03R\x0fdestroyedAtUnix\"\x81\x01\n" +
 	"\x17TenantDEKEncryptRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1c\n" +
 	"\tplaintext\x18\x02 \x01(\fR\tplaintext\x12\x10\n" +
-	"\x03aad\x18\x03 \x01(\fR\x03aad\"T\n" +
+	"\x03aad\x18\x03 \x01(\fR\x03aad\x12\x19\n" +
+	"\bkey_name\x18\x04 \x01(\tR\akeyName\"T\n" +
 	"\x18TenantDEKEncryptResponse\x12\x1e\n" +
 	"\n" +
 	"ciphertext\x18\x01 \x01(\fR\n" +
 	"ciphertext\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x04R\aversion\"h\n" +
+	"\aversion\x18\x02 \x01(\x04R\aversion\"\x83\x01\n" +
 	"\x17TenantDEKDecryptRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1e\n" +
 	"\n" +
 	"ciphertext\x18\x02 \x01(\fR\n" +
 	"ciphertext\x12\x10\n" +
-	"\x03aad\x18\x03 \x01(\fR\x03aad\"R\n" +
+	"\x03aad\x18\x03 \x01(\fR\x03aad\x12\x19\n" +
+	"\bkey_name\x18\x04 \x01(\tR\akeyName\"R\n" +
 	"\x18TenantDEKDecryptResponse\x12\x1c\n" +
 	"\tplaintext\x18\x01 \x01(\fR\tplaintext\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\"g\n" +
@@ -39807,7 +39869,7 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x11VlogSignatureType\x12#\n" +
 	"\x1fVLOG_SIGNATURE_TYPE_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bVLOG_SIGNATURE_TYPE_ED25519\x10\x01\x12)\n" +
-	"%VLOG_SIGNATURE_TYPE_ECDSA_P256_SHA256\x10\x022\x97\xea\x01\n" +
+	"%VLOG_SIGNATURE_TYPE_ECDSA_P256_SHA256\x10\x022\xe7\xeb\x01\n" +
 	"\vQRDBService\x12<\n" +
 	"\x03Put\x12\x13.qrdb.v1.PutRequest\x1a\x14.qrdb.v1.PutResponse\"\n" +
 	"\xc2\xf3\x18\x06kv:put\x12<\n" +
@@ -40112,7 +40174,9 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"dek:rewrap\x12Y\n" +
 	"\x12TenantDEKCreateKey\x12\x1c.qrdb.v1.TenantDEKKeyRequest\x1a\x15.qrdb.v1.TenantDEKKey\"\x0e\xc2\xf3\x18\n" +
 	"dek:create\x12`\n" +
-	"\x11TenantDEKListKeys\x12\x19.qrdb.v1.TenantDEKRequest\x1a\".qrdb.v1.TenantDEKListKeysResponse\"\f\xc2\xf3\x18\bdek:list\x12V\n" +
+	"\x11TenantDEKListKeys\x12\x19.qrdb.v1.TenantDEKRequest\x1a\".qrdb.v1.TenantDEKListKeysResponse\"\f\xc2\xf3\x18\bdek:list\x12f\n" +
+	"\x13TenantDEKDisableKey\x12\x1c.qrdb.v1.TenantDEKKeyRequest\x1a .qrdb.v1.TenantDEKStatusResponse\"\x0f\xc2\xf3\x18\vdek:disable\x12f\n" +
+	"\x13TenantDEKDestroyKey\x12\x1c.qrdb.v1.TenantDEKKeyRequest\x1a .qrdb.v1.TenantDEKStatusResponse\"\x0f\xc2\xf3\x18\vdek:destroy\x12V\n" +
 	"\x10CreateABACPolicy\x12\x13.qrdb.v1.ABACPolicy\x1a\x13.qrdb.v1.ABACPolicy\"\x18\xc2\xf3\x18\x14abac_policies:create\x12X\n" +
 	"\rGetABACPolicy\x12\x1a.qrdb.v1.ABACPolicyRequest\x1a\x13.qrdb.v1.ABACPolicy\"\x16\xc2\xf3\x18\x12abac_policies:read\x12k\n" +
 	"\x10ListABACPolicies\x12\x1e.qrdb.v1.ABACPolicyListRequest\x1a\x1f.qrdb.v1.ABACPolicyListResponse\"\x16\xc2\xf3\x18\x12abac_policies:list\x12V\n" +
@@ -41323,396 +41387,400 @@ var file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_depIdxs = []int32{
 	410, // 492: qrdb.v1.QRDBService.TenantDEKRewrap:input_type -> qrdb.v1.TenantDEKRewrapRequest
 	412, // 493: qrdb.v1.QRDBService.TenantDEKCreateKey:input_type -> qrdb.v1.TenantDEKKeyRequest
 	402, // 494: qrdb.v1.QRDBService.TenantDEKListKeys:input_type -> qrdb.v1.TenantDEKRequest
-	415, // 495: qrdb.v1.QRDBService.CreateABACPolicy:input_type -> qrdb.v1.ABACPolicy
-	421, // 496: qrdb.v1.QRDBService.GetABACPolicy:input_type -> qrdb.v1.ABACPolicyRequest
-	422, // 497: qrdb.v1.QRDBService.ListABACPolicies:input_type -> qrdb.v1.ABACPolicyListRequest
-	415, // 498: qrdb.v1.QRDBService.UpdateABACPolicy:input_type -> qrdb.v1.ABACPolicy
-	421, // 499: qrdb.v1.QRDBService.DeleteABACPolicy:input_type -> qrdb.v1.ABACPolicyRequest
-	454, // 500: qrdb.v1.QRDBService.BackupCreate:input_type -> qrdb.v1.BackupCreateRequest
-	607, // 501: qrdb.v1.QRDBService.BackupList:input_type -> google.protobuf.Empty
-	457, // 502: qrdb.v1.QRDBService.BackupGet:input_type -> qrdb.v1.BackupGetRequest
-	458, // 503: qrdb.v1.QRDBService.BackupDelete:input_type -> qrdb.v1.BackupDeleteRequest
-	459, // 504: qrdb.v1.QRDBService.BackupRestore:input_type -> qrdb.v1.BackupRestoreRequest
-	462, // 505: qrdb.v1.QRDBService.BackupVerify:input_type -> qrdb.v1.BackupVerifyRequest
-	464, // 506: qrdb.v1.QRDBService.RebalanceGetShardStats:input_type -> qrdb.v1.RebalanceShardStatsRequest
-	466, // 507: qrdb.v1.QRDBService.RebalanceCreatePlan:input_type -> qrdb.v1.RebalancePlanRequest
-	468, // 508: qrdb.v1.QRDBService.RebalanceExecute:input_type -> qrdb.v1.RebalancePlan
-	607, // 509: qrdb.v1.QRDBService.RebalanceGetImbalanceReport:input_type -> google.protobuf.Empty
-	476, // 510: qrdb.v1.QRDBService.Embed:input_type -> qrdb.v1.EmbedRequest
-	478, // 511: qrdb.v1.QRDBService.BatchEmbed:input_type -> qrdb.v1.BatchEmbedRequest
-	480, // 512: qrdb.v1.QRDBService.ListEmbeddingModels:input_type -> qrdb.v1.ListEmbeddingModelsRequest
-	483, // 513: qrdb.v1.QRDBService.RAGIngestDocument:input_type -> qrdb.v1.RAGIngestDocumentRequest
-	485, // 514: qrdb.v1.QRDBService.RAGQuery:input_type -> qrdb.v1.RAGQueryRequest
-	488, // 515: qrdb.v1.QRDBService.RAGDeleteDocument:input_type -> qrdb.v1.RAGDeleteDocumentRequest
-	490, // 516: qrdb.v1.QRDBService.RAGListDocuments:input_type -> qrdb.v1.RAGListDocumentsRequest
-	493, // 517: qrdb.v1.QRDBService.DatabaseSeal:input_type -> qrdb.v1.DatabaseSealRequest
-	494, // 518: qrdb.v1.QRDBService.DatabaseUnseal:input_type -> qrdb.v1.DatabaseUnsealRequest
-	495, // 519: qrdb.v1.QRDBService.DatabaseBarrierStatus:input_type -> qrdb.v1.DatabaseBarrierStatusRequest
-	496, // 520: qrdb.v1.QRDBService.DatabaseBarrierOfficerRegister:input_type -> qrdb.v1.DatabaseBarrierOfficerRegisterRequest
-	497, // 521: qrdb.v1.QRDBService.DatabaseBarrierOfficerList:input_type -> qrdb.v1.DatabaseBarrierOfficerListRequest
-	498, // 522: qrdb.v1.QRDBService.DatabaseBarrierShamirInitialize:input_type -> qrdb.v1.DatabaseBarrierShamirInitializeRequest
-	499, // 523: qrdb.v1.QRDBService.DatabaseBarrierShareClaimBegin:input_type -> qrdb.v1.DatabaseBarrierShareClaimBeginRequest
-	500, // 524: qrdb.v1.QRDBService.DatabaseBarrierShareClaimComplete:input_type -> qrdb.v1.DatabaseBarrierShareClaimCompleteRequest
-	501, // 525: qrdb.v1.QRDBService.DatabaseBarrierQuorumBegin:input_type -> qrdb.v1.DatabaseBarrierQuorumBeginRequest
-	502, // 526: qrdb.v1.QRDBService.DatabaseBarrierQuorumSubmit:input_type -> qrdb.v1.DatabaseBarrierQuorumSubmitRequest
-	503, // 527: qrdb.v1.QRDBService.DatabaseBarrierRekeyStart:input_type -> qrdb.v1.DatabaseBarrierRekeyStartRequest
-	504, // 528: qrdb.v1.QRDBService.DatabaseBarrierOfficerRevoke:input_type -> qrdb.v1.DatabaseBarrierOfficerRevokeRequest
-	505, // 529: qrdb.v1.QRDBService.DatabaseBarrierOfficerUnenrol:input_type -> qrdb.v1.DatabaseBarrierOfficerUnenrolRequest
-	507, // 530: qrdb.v1.QRDBService.SQLQuery:input_type -> qrdb.v1.SQLQueryRequest
-	510, // 531: qrdb.v1.TenantBarrierService.InitBegin:input_type -> qrdb.v1.TenantBarrierInitBeginRequest
-	512, // 532: qrdb.v1.TenantBarrierService.InitComplete:input_type -> qrdb.v1.TenantBarrierInitRequest
-	514, // 533: qrdb.v1.TenantBarrierService.SignedInitBegin:input_type -> qrdb.v1.TenantBarrierSignedInitBeginRequest
-	516, // 534: qrdb.v1.TenantBarrierService.SignedInitComplete:input_type -> qrdb.v1.TenantBarrierSignedInitCompleteRequest
-	517, // 535: qrdb.v1.TenantBarrierService.Unseal:input_type -> qrdb.v1.TenantBarrierUnsealRequest
-	518, // 536: qrdb.v1.TenantBarrierService.Seal:input_type -> qrdb.v1.TenantBarrierSealRequest
-	519, // 537: qrdb.v1.TenantBarrierService.Status:input_type -> qrdb.v1.TenantBarrierStatusRequest
-	523, // 538: qrdb.v1.TenantBarrierService.OfficerRegister:input_type -> qrdb.v1.TenantBarrierOfficerRegisterRequest
-	525, // 539: qrdb.v1.TenantBarrierService.OfficerList:input_type -> qrdb.v1.TenantBarrierOfficerListRequest
-	531, // 540: qrdb.v1.TenantBarrierService.QuorumBegin:input_type -> qrdb.v1.TenantBarrierQuorumBeginRequest
-	532, // 541: qrdb.v1.TenantBarrierService.QuorumSubmit:input_type -> qrdb.v1.TenantBarrierQuorumSubmitRequest
-	533, // 542: qrdb.v1.TenantBarrierService.RekeyStart:input_type -> qrdb.v1.TenantBarrierRekeyStartRequest
-	534, // 543: qrdb.v1.TenantBarrierService.OfficerRevoke:input_type -> qrdb.v1.TenantBarrierOfficerRevokeRequest
-	527, // 544: qrdb.v1.TenantBarrierService.ShareClaimBegin:input_type -> qrdb.v1.TenantBarrierShareClaimBeginRequest
-	529, // 545: qrdb.v1.TenantBarrierService.ShareClaimComplete:input_type -> qrdb.v1.TenantBarrierShareClaimCompleteRequest
-	535, // 546: qrdb.v1.AuditService.Query:input_type -> qrdb.v1.AuditQueryRequest
-	538, // 547: qrdb.v1.AuditService.VerifyChain:input_type -> qrdb.v1.AuditVerifyChainRequest
-	540, // 548: qrdb.v1.AuditService.VerifyReplicatedChain:input_type -> qrdb.v1.AuditVerifyReplicatedChainRequest
-	542, // 549: qrdb.v1.AuthFactorService.EnrollFactor:input_type -> qrdb.v1.EnrollFactorRequest
-	544, // 550: qrdb.v1.AuthFactorService.ChallengeFactor:input_type -> qrdb.v1.ChallengeFactorRequest
-	546, // 551: qrdb.v1.AuthFactorService.VerifyFactor:input_type -> qrdb.v1.VerifyFactorRequest
-	547, // 552: qrdb.v1.AuthFactorService.ListFactors:input_type -> qrdb.v1.ListFactorsRequest
-	550, // 553: qrdb.v1.AuthFactorService.RevokeFactor:input_type -> qrdb.v1.RevokeFactorRequest
-	552, // 554: qrdb.v1.UserAuthFactorService.Add:input_type -> qrdb.v1.UserAuthFactorAddRequest
-	554, // 555: qrdb.v1.UserAuthFactorService.List:input_type -> qrdb.v1.UserAuthFactorListRequest
-	556, // 556: qrdb.v1.UserAuthFactorService.Get:input_type -> qrdb.v1.UserAuthFactorGetRequest
-	558, // 557: qrdb.v1.UserAuthFactorService.Remove:input_type -> qrdb.v1.UserAuthFactorRemoveRequest
-	560, // 558: qrdb.v1.UserAuthFactorService.Delete:input_type -> qrdb.v1.UserAuthFactorDeleteRequest
-	563, // 559: qrdb.v1.UserAuthFactorService.Rotate:input_type -> qrdb.v1.UserAuthFactorRotateRequest
-	565, // 560: qrdb.v1.UserAuthFactorService.Relabel:input_type -> qrdb.v1.UserAuthFactorRelabelRequest
-	567, // 561: qrdb.v1.UserAuthFactorService.Login:input_type -> qrdb.v1.UserAuthFactorLoginRequest
-	12,  // 562: qrdb.v1.QRDBService.Put:output_type -> qrdb.v1.PutResponse
-	14,  // 563: qrdb.v1.QRDBService.Get:output_type -> qrdb.v1.GetResponse
-	16,  // 564: qrdb.v1.QRDBService.Delete:output_type -> qrdb.v1.DeleteResponse
-	18,  // 565: qrdb.v1.QRDBService.PutIfAbsent:output_type -> qrdb.v1.PutIfAbsentResponse
-	20,  // 566: qrdb.v1.QRDBService.CompareAndDelete:output_type -> qrdb.v1.CompareAndDeleteResponse
-	22,  // 567: qrdb.v1.QRDBService.CompareAndSwap:output_type -> qrdb.v1.CompareAndSwapResponse
-	24,  // 568: qrdb.v1.QRDBService.List:output_type -> qrdb.v1.ListResponse
-	26,  // 569: qrdb.v1.QRDBService.Scan:output_type -> qrdb.v1.ScanResponse
-	29,  // 570: qrdb.v1.QRDBService.PutWithLease:output_type -> qrdb.v1.PutWithLeaseResponse
-	31,  // 571: qrdb.v1.QRDBService.GetRevision:output_type -> qrdb.v1.GetRevisionResponse
-	33,  // 572: qrdb.v1.QRDBService.GetAtRevision:output_type -> qrdb.v1.GetAtRevisionResponse
-	35,  // 573: qrdb.v1.QRDBService.Range:output_type -> qrdb.v1.RangeResponse
-	607, // 574: qrdb.v1.QRDBService.Compact:output_type -> google.protobuf.Empty
-	37,  // 575: qrdb.v1.QRDBService.CurrentRevision:output_type -> qrdb.v1.CurrentRevisionResponse
-	40,  // 576: qrdb.v1.QRDBService.RestoreToRevision:output_type -> qrdb.v1.RestoreRevisionResponse
-	42,  // 577: qrdb.v1.QRDBService.MovePrefix:output_type -> qrdb.v1.MovePrefixResponse
-	47,  // 578: qrdb.v1.QRDBService.Transaction:output_type -> qrdb.v1.TransactionResponse
-	49,  // 579: qrdb.v1.QRDBService.Batch:output_type -> qrdb.v1.BatchResponse
-	52,  // 580: qrdb.v1.QRDBService.ImportBegin:output_type -> qrdb.v1.ImportBeginResponse
-	54,  // 581: qrdb.v1.QRDBService.ImportAppend:output_type -> qrdb.v1.ImportAppendResponse
-	56,  // 582: qrdb.v1.QRDBService.ImportCommit:output_type -> qrdb.v1.ImportCommitResponse
-	58,  // 583: qrdb.v1.QRDBService.ImportAbort:output_type -> qrdb.v1.ImportAbortResponse
-	61,  // 584: qrdb.v1.QRDBService.Watch:output_type -> qrdb.v1.WatchResponse
-	64,  // 585: qrdb.v1.QRDBService.LeaseGrant:output_type -> qrdb.v1.LeaseGrantResponse
-	607, // 586: qrdb.v1.QRDBService.LeaseRevoke:output_type -> google.protobuf.Empty
-	67,  // 587: qrdb.v1.QRDBService.LeaseKeepAlive:output_type -> qrdb.v1.LeaseKeepAliveResponse
-	69,  // 588: qrdb.v1.QRDBService.LeaseTimeToLive:output_type -> qrdb.v1.LeaseTimeToLiveResponse
-	70,  // 589: qrdb.v1.QRDBService.LeaseList:output_type -> qrdb.v1.LeaseListResponse
-	73,  // 590: qrdb.v1.QRDBService.LockAcquire:output_type -> qrdb.v1.LockAcquireResponse
-	75,  // 591: qrdb.v1.QRDBService.LockTryLock:output_type -> qrdb.v1.LockTryLockResponse
-	607, // 592: qrdb.v1.QRDBService.LockRelease:output_type -> google.protobuf.Empty
-	78,  // 593: qrdb.v1.QRDBService.LockExtend:output_type -> qrdb.v1.LockExtendResponse
-	80,  // 594: qrdb.v1.QRDBService.LockStatus:output_type -> qrdb.v1.LockStatusResponse
-	82,  // 595: qrdb.v1.QRDBService.LockList:output_type -> qrdb.v1.LockListResponse
-	607, // 596: qrdb.v1.QRDBService.IndexCreate:output_type -> google.protobuf.Empty
-	607, // 597: qrdb.v1.QRDBService.IndexDrop:output_type -> google.protobuf.Empty
-	86,  // 598: qrdb.v1.QRDBService.IndexQuery:output_type -> qrdb.v1.IndexQueryResponse
-	89,  // 599: qrdb.v1.QRDBService.IndexScan:output_type -> qrdb.v1.IndexScanResponse
-	90,  // 600: qrdb.v1.QRDBService.IndexList:output_type -> qrdb.v1.IndexListResponse
-	607, // 601: qrdb.v1.QRDBService.TSWrite:output_type -> google.protobuf.Empty
-	607, // 602: qrdb.v1.QRDBService.TSWriteBatch:output_type -> google.protobuf.Empty
-	617, // 603: qrdb.v1.QRDBService.TSQuery:output_type -> qrdb.v1.TSQueryResponse
-	618, // 604: qrdb.v1.QRDBService.TSAggregate:output_type -> qrdb.v1.TSAggregateResponse
-	607, // 605: qrdb.v1.QRDBService.TSWritePoint:output_type -> google.protobuf.Empty
-	619, // 606: qrdb.v1.QRDBService.TSRichQuery:output_type -> qrdb.v1.TSRichQueryResponse
-	607, // 607: qrdb.v1.QRDBService.TSDeleteSeries:output_type -> google.protobuf.Empty
-	620, // 608: qrdb.v1.QRDBService.TSGetRetention:output_type -> qrdb.v1.TSRetentionPolicyResponse
-	607, // 609: qrdb.v1.QRDBService.TSSetRetention:output_type -> google.protobuf.Empty
-	621, // 610: qrdb.v1.QRDBService.TSListMetrics:output_type -> qrdb.v1.TSListMetricsResponse
-	121, // 611: qrdb.v1.QRDBService.VectorCreateNamespace:output_type -> qrdb.v1.VectorCreateNamespaceResponse
-	123, // 612: qrdb.v1.QRDBService.VectorUpdateNamespace:output_type -> qrdb.v1.VectorUpdateNamespaceResponse
-	607, // 613: qrdb.v1.QRDBService.VectorDeleteNamespace:output_type -> google.protobuf.Empty
-	126, // 614: qrdb.v1.QRDBService.VectorListNamespaces:output_type -> qrdb.v1.VectorListNamespacesResponse
-	128, // 615: qrdb.v1.QRDBService.VectorGetNamespaceInfo:output_type -> qrdb.v1.VectorNamespaceInfo
-	131, // 616: qrdb.v1.QRDBService.VectorUpsert:output_type -> qrdb.v1.VectorUpsertResponse
-	129, // 617: qrdb.v1.QRDBService.VectorGet:output_type -> qrdb.v1.VectorDataProto
-	607, // 618: qrdb.v1.QRDBService.VectorDelete:output_type -> google.protobuf.Empty
-	136, // 619: qrdb.v1.QRDBService.VectorBatchUpsert:output_type -> qrdb.v1.VectorBatchUpsertResponse
-	138, // 620: qrdb.v1.QRDBService.VectorBatchDelete:output_type -> qrdb.v1.VectorBatchDeleteResponse
-	140, // 621: qrdb.v1.QRDBService.VectorList:output_type -> qrdb.v1.VectorListResponse
-	607, // 622: qrdb.v1.QRDBService.VectorUpdateMetadata:output_type -> google.protobuf.Empty
-	144, // 623: qrdb.v1.QRDBService.VectorSearchSimilar:output_type -> qrdb.v1.VectorSearchSimilarResponse
-	146, // 624: qrdb.v1.QRDBService.VectorSearchByMetadata:output_type -> qrdb.v1.VectorSearchByMetadataResponse
-	148, // 625: qrdb.v1.QRDBService.VectorHybridSearch:output_type -> qrdb.v1.VectorHybridSearchResponse
-	144, // 626: qrdb.v1.QRDBService.VectorSearchByID:output_type -> qrdb.v1.VectorSearchSimilarResponse
-	151, // 627: qrdb.v1.QRDBService.VectorRebuildIndex:output_type -> qrdb.v1.VectorRebuildIndexResponse
-	153, // 628: qrdb.v1.QRDBService.VectorGetRebuildProgress:output_type -> qrdb.v1.VectorRebuildProgress
-	155, // 629: qrdb.v1.QRDBService.VectorGetIndexStats:output_type -> qrdb.v1.VectorIndexStats
-	157, // 630: qrdb.v1.QRDBService.VectorCompactNamespace:output_type -> qrdb.v1.VectorCompactNamespaceResponse
-	159, // 631: qrdb.v1.QRDBService.VectorGetCompactionProgress:output_type -> qrdb.v1.VectorCompactionProgress
-	163, // 632: qrdb.v1.QRDBService.VlogCreate:output_type -> qrdb.v1.VlogCreateResponse
-	165, // 633: qrdb.v1.QRDBService.VlogList:output_type -> qrdb.v1.VlogListResponse
-	167, // 634: qrdb.v1.QRDBService.VlogAppend:output_type -> qrdb.v1.VlogAppendResponse
-	170, // 635: qrdb.v1.QRDBService.VlogGet:output_type -> qrdb.v1.VlogGetResponse
-	172, // 636: qrdb.v1.QRDBService.VlogProveInclusion:output_type -> qrdb.v1.VlogInclusionProof
-	174, // 637: qrdb.v1.QRDBService.VlogProveConsistency:output_type -> qrdb.v1.VlogConsistencyProof
-	176, // 638: qrdb.v1.QRDBService.VlogHead:output_type -> qrdb.v1.VlogHeadResponse
-	179, // 639: qrdb.v1.QRDBService.VlogSignHead:output_type -> qrdb.v1.VlogSignHeadResponse
-	181, // 640: qrdb.v1.QRDBService.VlogExpireBodies:output_type -> qrdb.v1.VlogExpireBodiesResponse
-	183, // 641: qrdb.v1.QRDBService.VlogRotateKey:output_type -> qrdb.v1.VlogRotateKeyResponse
-	91,  // 642: qrdb.v1.QRDBService.Health:output_type -> qrdb.v1.HealthResponse
-	92,  // 643: qrdb.v1.QRDBService.Status:output_type -> qrdb.v1.StatusResponse
-	93,  // 644: qrdb.v1.QRDBService.Peers:output_type -> qrdb.v1.PeersResponse
-	607, // 645: qrdb.v1.QRDBService.AddMember:output_type -> google.protobuf.Empty
-	607, // 646: qrdb.v1.QRDBService.RemoveMember:output_type -> google.protobuf.Empty
-	607, // 647: qrdb.v1.QRDBService.PromoteMember:output_type -> google.protobuf.Empty
-	607, // 648: qrdb.v1.QRDBService.TransferLeadership:output_type -> google.protobuf.Empty
-	607, // 649: qrdb.v1.QRDBService.RequestSnapshot:output_type -> google.protobuf.Empty
-	607, // 650: qrdb.v1.QRDBService.Drain:output_type -> google.protobuf.Empty
-	110, // 651: qrdb.v1.QRDBService.Capabilities:output_type -> qrdb.v1.CapabilitiesResponse
-	607, // 652: qrdb.v1.QRDBService.StartShard:output_type -> google.protobuf.Empty
-	607, // 653: qrdb.v1.QRDBService.StopShard:output_type -> google.protobuf.Empty
-	114, // 654: qrdb.v1.QRDBService.GetShardState:output_type -> qrdb.v1.ShardStateResponse
-	115, // 655: qrdb.v1.QRDBService.GetTopology:output_type -> qrdb.v1.TopologyResponse
-	118, // 656: qrdb.v1.QRDBService.GetReplicaStates:output_type -> qrdb.v1.ReplicaStatesResponse
-	293, // 657: qrdb.v1.QRDBService.GetNodeCompaction:output_type -> qrdb.v1.NodeCompactionResponse
-	293, // 658: qrdb.v1.QRDBService.SetNodeCompaction:output_type -> qrdb.v1.NodeCompactionResponse
-	296, // 659: qrdb.v1.QRDBService.GetStateHashes:output_type -> qrdb.v1.GetStateHashesResponse
-	298, // 660: qrdb.v1.QRDBService.WithdrawFeature:output_type -> qrdb.v1.WithdrawFeatureResponse
-	102, // 661: qrdb.v1.QRDBService.MintJoinToken:output_type -> qrdb.v1.MintJoinTokenResponse
-	607, // 662: qrdb.v1.QRDBService.AddObserverMember:output_type -> google.protobuf.Empty
-	105, // 663: qrdb.v1.QRDBService.ListPendingJoinRequests:output_type -> qrdb.v1.ListPendingJoinRequestsResponse
-	607, // 664: qrdb.v1.QRDBService.ApproveJoinRequest:output_type -> google.protobuf.Empty
-	607, // 665: qrdb.v1.QRDBService.RejectJoinRequest:output_type -> google.protobuf.Empty
-	607, // 666: qrdb.v1.QRDBService.RetireJoinIdentity:output_type -> google.protobuf.Empty
-	200, // 667: qrdb.v1.QRDBService.CreateUser:output_type -> qrdb.v1.UserResponse
-	200, // 668: qrdb.v1.QRDBService.GetUser:output_type -> qrdb.v1.UserResponse
-	200, // 669: qrdb.v1.QRDBService.GetUserByUsername:output_type -> qrdb.v1.UserResponse
-	200, // 670: qrdb.v1.QRDBService.GetUserByEmail:output_type -> qrdb.v1.UserResponse
-	200, // 671: qrdb.v1.QRDBService.GetUserByCertThumbprint:output_type -> qrdb.v1.UserResponse
-	200, // 672: qrdb.v1.QRDBService.AddCertBinding:output_type -> qrdb.v1.UserResponse
-	200, // 673: qrdb.v1.QRDBService.ActivateWithCertBinding:output_type -> qrdb.v1.UserResponse
-	200, // 674: qrdb.v1.QRDBService.RemoveCertBinding:output_type -> qrdb.v1.UserResponse
-	200, // 675: qrdb.v1.QRDBService.UpdateUser:output_type -> qrdb.v1.UserResponse
-	607, // 676: qrdb.v1.QRDBService.DeleteUser:output_type -> google.protobuf.Empty
-	194, // 677: qrdb.v1.QRDBService.ListUsers:output_type -> qrdb.v1.ListUsersResponse
-	607, // 678: qrdb.v1.QRDBService.EnableUser:output_type -> google.protobuf.Empty
-	200, // 679: qrdb.v1.QRDBService.ActivatePending:output_type -> qrdb.v1.UserResponse
-	607, // 680: qrdb.v1.QRDBService.DisableUser:output_type -> google.protobuf.Empty
-	607, // 681: qrdb.v1.QRDBService.SuspendUser:output_type -> google.protobuf.Empty
-	607, // 682: qrdb.v1.QRDBService.UnsuspendUser:output_type -> google.protobuf.Empty
-	221, // 683: qrdb.v1.QRDBService.CreateRole:output_type -> qrdb.v1.RoleResponse
-	221, // 684: qrdb.v1.QRDBService.GetRole:output_type -> qrdb.v1.RoleResponse
-	221, // 685: qrdb.v1.QRDBService.GetRoleByName:output_type -> qrdb.v1.RoleResponse
-	221, // 686: qrdb.v1.QRDBService.UpdateRole:output_type -> qrdb.v1.RoleResponse
-	607, // 687: qrdb.v1.QRDBService.DeleteRole:output_type -> google.protobuf.Empty
-	218, // 688: qrdb.v1.QRDBService.ListRoles:output_type -> qrdb.v1.ListRolesResponse
-	233, // 689: qrdb.v1.QRDBService.CreateGroup:output_type -> qrdb.v1.GroupResponse
-	233, // 690: qrdb.v1.QRDBService.GetGroup:output_type -> qrdb.v1.GroupResponse
-	233, // 691: qrdb.v1.QRDBService.GetGroupByName:output_type -> qrdb.v1.GroupResponse
-	233, // 692: qrdb.v1.QRDBService.UpdateGroup:output_type -> qrdb.v1.GroupResponse
-	607, // 693: qrdb.v1.QRDBService.DeleteGroup:output_type -> google.protobuf.Empty
-	228, // 694: qrdb.v1.QRDBService.ListGroups:output_type -> qrdb.v1.ListGroupsResponse
-	607, // 695: qrdb.v1.QRDBService.AddGroupMember:output_type -> google.protobuf.Empty
-	607, // 696: qrdb.v1.QRDBService.RemoveGroupMember:output_type -> google.protobuf.Empty
-	231, // 697: qrdb.v1.QRDBService.ListGroupMembers:output_type -> qrdb.v1.ListGroupMembersResponse
-	607, // 698: qrdb.v1.QRDBService.AssignRole:output_type -> google.protobuf.Empty
-	607, // 699: qrdb.v1.QRDBService.UnassignRole:output_type -> google.protobuf.Empty
-	235, // 700: qrdb.v1.QRDBService.ListPermissions:output_type -> qrdb.v1.ListPermissionsResponse
-	208, // 701: qrdb.v1.QRDBService.ResolveRolePermissions:output_type -> qrdb.v1.ResolveRolePermissionsResponse
-	237, // 702: qrdb.v1.QRDBService.ListOwnPermissions:output_type -> qrdb.v1.ListOwnPermissionsResponse
-	238, // 703: qrdb.v1.QRDBService.ListPermissionCatalog:output_type -> qrdb.v1.ListPermissionCatalogResponse
-	241, // 704: qrdb.v1.QRDBService.Authorize:output_type -> qrdb.v1.AuthorizeResponse
-	211, // 705: qrdb.v1.QRDBService.ReconcileBuiltInRoles:output_type -> qrdb.v1.ReconcileBuiltInRolesResponse
-	214, // 706: qrdb.v1.QRDBService.ReconcileBuiltInRolesAllTenants:output_type -> qrdb.v1.ReconcileBuiltInRolesAllTenantsResponse
-	244, // 707: qrdb.v1.QRDBService.IssueCert:output_type -> qrdb.v1.EnrolledCertResponse
-	244, // 708: qrdb.v1.QRDBService.EnrollCert:output_type -> qrdb.v1.EnrolledCertResponse
-	252, // 709: qrdb.v1.QRDBService.IssueDelegation:output_type -> qrdb.v1.IssuedDelegationResponse
-	247, // 710: qrdb.v1.QRDBService.PutDelegationPolicy:output_type -> qrdb.v1.DelegationPolicy
-	249, // 711: qrdb.v1.QRDBService.ListDelegationPolicies:output_type -> qrdb.v1.ListDelegationPoliciesResponse
-	251, // 712: qrdb.v1.QRDBService.DeleteDelegationPolicy:output_type -> qrdb.v1.DeleteDelegationPolicyResponse
-	257, // 713: qrdb.v1.QRDBService.TrustAnchorAdd:output_type -> qrdb.v1.TrustAnchorListResponse
-	257, // 714: qrdb.v1.QRDBService.TrustAnchorList:output_type -> qrdb.v1.TrustAnchorListResponse
-	607, // 715: qrdb.v1.QRDBService.TrustAnchorRemove:output_type -> google.protobuf.Empty
-	259, // 716: qrdb.v1.QRDBService.RevokeCert:output_type -> qrdb.v1.RevokeCertResponse
-	262, // 717: qrdb.v1.QRDBService.ListCerts:output_type -> qrdb.v1.ListCertsResponse
-	264, // 718: qrdb.v1.QRDBService.InviteUser:output_type -> qrdb.v1.InvitationResponse
-	244, // 719: qrdb.v1.QRDBService.RedeemInvitation:output_type -> qrdb.v1.EnrolledCertResponse
-	401, // 720: qrdb.v1.QRDBService.Register:output_type -> qrdb.v1.RegisterResponse
-	271, // 721: qrdb.v1.QRDBService.CreateCollection:output_type -> qrdb.v1.CollectionInfoResponse
-	271, // 722: qrdb.v1.QRDBService.GetCollectionInfo:output_type -> qrdb.v1.CollectionInfoResponse
-	272, // 723: qrdb.v1.QRDBService.ListCollections:output_type -> qrdb.v1.ListCollectionsResponse
-	607, // 724: qrdb.v1.QRDBService.DropCollection:output_type -> google.protobuf.Empty
-	274, // 725: qrdb.v1.QRDBService.InsertDocument:output_type -> qrdb.v1.InsertDocumentResponse
-	276, // 726: qrdb.v1.QRDBService.GetDocument:output_type -> qrdb.v1.DocumentResponse
-	607, // 727: qrdb.v1.QRDBService.UpdateDocument:output_type -> google.protobuf.Empty
-	607, // 728: qrdb.v1.QRDBService.DeleteDocument:output_type -> google.protobuf.Empty
-	280, // 729: qrdb.v1.QRDBService.ListDocuments:output_type -> qrdb.v1.ListDocumentsResponse
-	285, // 730: qrdb.v1.QRDBService.DatabaseCreate:output_type -> qrdb.v1.DatabaseInfoResponse
-	285, // 731: qrdb.v1.QRDBService.DatabaseGet:output_type -> qrdb.v1.DatabaseInfoResponse
-	284, // 732: qrdb.v1.QRDBService.DatabaseList:output_type -> qrdb.v1.DatabaseListResponse
-	607, // 733: qrdb.v1.QRDBService.DatabaseDrop:output_type -> google.protobuf.Empty
-	285, // 734: qrdb.v1.QRDBService.DatabaseUpdateProtocol:output_type -> qrdb.v1.DatabaseInfoResponse
-	285, // 735: qrdb.v1.QRDBService.DatabaseUpdateEtcd:output_type -> qrdb.v1.DatabaseInfoResponse
-	285, // 736: qrdb.v1.QRDBService.DatabaseUpdateRaft:output_type -> qrdb.v1.DatabaseInfoResponse
-	285, // 737: qrdb.v1.QRDBService.DatabaseScale:output_type -> qrdb.v1.DatabaseInfoResponse
-	285, // 738: qrdb.v1.QRDBService.DatabaseUpdateBarrier:output_type -> qrdb.v1.DatabaseInfoResponse
-	285, // 739: qrdb.v1.QRDBService.DatabaseUpdateConnection:output_type -> qrdb.v1.DatabaseInfoResponse
-	285, // 740: qrdb.v1.QRDBService.DatabaseUpdateSQL:output_type -> qrdb.v1.DatabaseInfoResponse
-	285, // 741: qrdb.v1.QRDBService.DatabaseUpdateCompaction:output_type -> qrdb.v1.DatabaseInfoResponse
-	607, // 742: qrdb.v1.QRDBService.BarrierInitialize:output_type -> google.protobuf.Empty
-	607, // 743: qrdb.v1.QRDBService.BarrierUnseal:output_type -> google.protobuf.Empty
-	607, // 744: qrdb.v1.QRDBService.BarrierChangePassphrase:output_type -> google.protobuf.Empty
-	607, // 745: qrdb.v1.QRDBService.BarrierSeal:output_type -> google.protobuf.Empty
-	320, // 746: qrdb.v1.QRDBService.BarrierStatus:output_type -> qrdb.v1.BarrierStatusResponse
-	323, // 747: qrdb.v1.QRDBService.BarrierClusterUnseal:output_type -> qrdb.v1.ClusterSealState
-	328, // 748: qrdb.v1.QRDBService.BarrierShamirInitialize:output_type -> qrdb.v1.BarrierShamirOperationResponse
-	326, // 749: qrdb.v1.QRDBService.BarrierEnableEncryption:output_type -> qrdb.v1.BarrierEnableEncryptionResponse
-	335, // 750: qrdb.v1.QRDBService.BarrierOfficerRegister:output_type -> qrdb.v1.BarrierOfficerRegisterResponse
-	336, // 751: qrdb.v1.QRDBService.BarrierOfficerList:output_type -> qrdb.v1.BarrierOfficerListResponse
-	339, // 752: qrdb.v1.QRDBService.BarrierShareClaimBegin:output_type -> qrdb.v1.BarrierShareClaimBeginResponse
-	341, // 753: qrdb.v1.QRDBService.BarrierShareClaimComplete:output_type -> qrdb.v1.BarrierShareClaimCompleteResponse
-	335, // 754: qrdb.v1.QRDBService.BarrierRecoveryOfficerRegister:output_type -> qrdb.v1.BarrierOfficerRegisterResponse
-	339, // 755: qrdb.v1.QRDBService.BarrierRecoveryShareClaimBegin:output_type -> qrdb.v1.BarrierShareClaimBeginResponse
-	341, // 756: qrdb.v1.QRDBService.BarrierRecoveryShareClaimComplete:output_type -> qrdb.v1.BarrierShareClaimCompleteResponse
-	332, // 757: qrdb.v1.QRDBService.BarrierRecoveryGenerate:output_type -> qrdb.v1.BarrierRecoveryKeysResponse
-	607, // 758: qrdb.v1.QRDBService.BarrierRecoveryDelete:output_type -> google.protobuf.Empty
-	349, // 759: qrdb.v1.QRDBService.BarrierRecoveryStatus:output_type -> qrdb.v1.BarrierRecoveryStatusResponse
-	343, // 760: qrdb.v1.QRDBService.BarrierQuorumBegin:output_type -> qrdb.v1.BarrierQuorumChallenge
-	345, // 761: qrdb.v1.QRDBService.BarrierQuorumSubmit:output_type -> qrdb.v1.BarrierQuorumOutcome
-	348, // 762: qrdb.v1.QRDBService.BarrierRekeyStart:output_type -> qrdb.v1.BarrierQuorumRound
-	348, // 763: qrdb.v1.QRDBService.BarrierOfficerRevoke:output_type -> qrdb.v1.BarrierQuorumRound
-	353, // 764: qrdb.v1.QRDBService.CeremonyInitialize:output_type -> qrdb.v1.CeremonyInitializeResponse
-	354, // 765: qrdb.v1.QRDBService.CeremonyStatus:output_type -> qrdb.v1.CeremonyStatusResponse
-	356, // 766: qrdb.v1.QRDBService.CeremonySignCSR:output_type -> qrdb.v1.CeremonySignCSRResponse
-	365, // 767: qrdb.v1.QRDBService.TenantCreate:output_type -> qrdb.v1.TenantCreateResponse
-	360, // 768: qrdb.v1.QRDBService.TenantGet:output_type -> qrdb.v1.TenantResponse
-	369, // 769: qrdb.v1.QRDBService.TenantList:output_type -> qrdb.v1.TenantListResponse
-	360, // 770: qrdb.v1.QRDBService.TenantUpdate:output_type -> qrdb.v1.TenantResponse
-	364, // 771: qrdb.v1.QRDBService.SetTenantPlacementPolicy:output_type -> qrdb.v1.TenantPlacementPolicyResponse
-	364, // 772: qrdb.v1.QRDBService.GetTenantPlacementPolicy:output_type -> qrdb.v1.TenantPlacementPolicyResponse
-	607, // 773: qrdb.v1.QRDBService.TenantDelete:output_type -> google.protobuf.Empty
-	360, // 774: qrdb.v1.QRDBService.TenantUpdateQuotas:output_type -> qrdb.v1.TenantResponse
-	360, // 775: qrdb.v1.QRDBService.TenantUpdateEntitlements:output_type -> qrdb.v1.TenantResponse
-	399, // 776: qrdb.v1.QRDBService.TenantSetRegistration:output_type -> qrdb.v1.TenantRegistrationResponse
-	399, // 777: qrdb.v1.QRDBService.TenantGetRegistration:output_type -> qrdb.v1.TenantRegistrationResponse
-	372, // 778: qrdb.v1.QRDBService.TenantListDeleted:output_type -> qrdb.v1.TenantListDeletedResponse
-	375, // 779: qrdb.v1.QRDBService.TenantReconcileDeleted:output_type -> qrdb.v1.TenantReconcileDeletedResponse
-	380, // 780: qrdb.v1.QRDBService.VolumePoolList:output_type -> qrdb.v1.VolumePoolListResponse
-	379, // 781: qrdb.v1.QRDBService.VolumePoolGet:output_type -> qrdb.v1.VolumePoolDetail
-	377, // 782: qrdb.v1.QRDBService.VolumePoolCreate:output_type -> qrdb.v1.VolumePool
-	377, // 783: qrdb.v1.QRDBService.VolumePoolUpdate:output_type -> qrdb.v1.VolumePool
-	607, // 784: qrdb.v1.QRDBService.VolumePoolDelete:output_type -> google.protobuf.Empty
-	387, // 785: qrdb.v1.QRDBService.VolumePoolListTenants:output_type -> qrdb.v1.VolumePoolListTenantsResponse
-	391, // 786: qrdb.v1.QRDBService.VolumePoolMoveTenant:output_type -> qrdb.v1.VolumePoolMove
-	391, // 787: qrdb.v1.QRDBService.VolumePoolGetMove:output_type -> qrdb.v1.VolumePoolMove
-	391, // 788: qrdb.v1.QRDBService.VolumePoolCancelMove:output_type -> qrdb.v1.VolumePoolMove
-	607, // 789: qrdb.v1.QRDBService.CredentialSubmit:output_type -> google.protobuf.Empty
-	428, // 790: qrdb.v1.QRDBService.CredentialStrategy:output_type -> qrdb.v1.CredentialStrategyResponse
-	607, // 791: qrdb.v1.QRDBService.CredentialDelete:output_type -> google.protobuf.Empty
-	431, // 792: qrdb.v1.QRDBService.CredentialList:output_type -> qrdb.v1.CredentialListResponse
-	433, // 793: qrdb.v1.QRDBService.CredentialRotate:output_type -> qrdb.v1.CredentialRotateResponse
-	607, // 794: qrdb.v1.QRDBService.CredentialSetRotationPolicy:output_type -> google.protobuf.Empty
-	436, // 795: qrdb.v1.QRDBService.CredentialRotationPolicy:output_type -> qrdb.v1.CredentialRotationPolicyResponse
-	439, // 796: qrdb.v1.QRDBService.CredentialMigrationConflicts:output_type -> qrdb.v1.CredentialMigrationConflictsResponse
-	607, // 797: qrdb.v1.QRDBService.CredentialResolveMigrationConflict:output_type -> google.protobuf.Empty
-	442, // 798: qrdb.v1.QRDBService.CredentialRetrieveVersion:output_type -> qrdb.v1.CredentialRetrieveVersionResponse
-	445, // 799: qrdb.v1.QRDBService.CredentialListVersions:output_type -> qrdb.v1.CredentialListVersionsResponse
-	447, // 800: qrdb.v1.QRDBService.CredentialGCExpired:output_type -> qrdb.v1.CredentialGCResponse
-	607, // 801: qrdb.v1.QRDBService.CredentialSoftDelete:output_type -> google.protobuf.Empty
-	607, // 802: qrdb.v1.QRDBService.CredentialUndelete:output_type -> google.protobuf.Empty
-	607, // 803: qrdb.v1.QRDBService.CredentialDestroyVersions:output_type -> google.protobuf.Empty
-	607, // 804: qrdb.v1.QRDBService.CredentialSetMetadata:output_type -> google.protobuf.Empty
-	453, // 805: qrdb.v1.QRDBService.CredentialDescribe:output_type -> qrdb.v1.CredentialDescribeResponse
-	607, // 806: qrdb.v1.QRDBService.CredentialStore:output_type -> google.protobuf.Empty
-	427, // 807: qrdb.v1.QRDBService.CredentialRetrieve:output_type -> qrdb.v1.CredentialRetrieveResponse
-	405, // 808: qrdb.v1.QRDBService.TenantDEKStatus:output_type -> qrdb.v1.TenantDEKStatusResponse
-	405, // 809: qrdb.v1.QRDBService.TenantDEKRotate:output_type -> qrdb.v1.TenantDEKStatusResponse
-	405, // 810: qrdb.v1.QRDBService.TenantDEKRetire:output_type -> qrdb.v1.TenantDEKStatusResponse
-	407, // 811: qrdb.v1.QRDBService.TenantDEKEncrypt:output_type -> qrdb.v1.TenantDEKEncryptResponse
-	409, // 812: qrdb.v1.QRDBService.TenantDEKDecrypt:output_type -> qrdb.v1.TenantDEKDecryptResponse
-	411, // 813: qrdb.v1.QRDBService.TenantDEKRewrap:output_type -> qrdb.v1.TenantDEKRewrapResponse
-	413, // 814: qrdb.v1.QRDBService.TenantDEKCreateKey:output_type -> qrdb.v1.TenantDEKKey
-	414, // 815: qrdb.v1.QRDBService.TenantDEKListKeys:output_type -> qrdb.v1.TenantDEKListKeysResponse
-	415, // 816: qrdb.v1.QRDBService.CreateABACPolicy:output_type -> qrdb.v1.ABACPolicy
-	415, // 817: qrdb.v1.QRDBService.GetABACPolicy:output_type -> qrdb.v1.ABACPolicy
-	423, // 818: qrdb.v1.QRDBService.ListABACPolicies:output_type -> qrdb.v1.ABACPolicyListResponse
-	415, // 819: qrdb.v1.QRDBService.UpdateABACPolicy:output_type -> qrdb.v1.ABACPolicy
-	607, // 820: qrdb.v1.QRDBService.DeleteABACPolicy:output_type -> google.protobuf.Empty
-	455, // 821: qrdb.v1.QRDBService.BackupCreate:output_type -> qrdb.v1.BackupInfo
-	456, // 822: qrdb.v1.QRDBService.BackupList:output_type -> qrdb.v1.BackupListResponse
-	455, // 823: qrdb.v1.QRDBService.BackupGet:output_type -> qrdb.v1.BackupInfo
-	607, // 824: qrdb.v1.QRDBService.BackupDelete:output_type -> google.protobuf.Empty
-	461, // 825: qrdb.v1.QRDBService.BackupRestore:output_type -> qrdb.v1.BackupRestoreResponse
-	463, // 826: qrdb.v1.QRDBService.BackupVerify:output_type -> qrdb.v1.BackupVerifyResponse
-	465, // 827: qrdb.v1.QRDBService.RebalanceGetShardStats:output_type -> qrdb.v1.ShardStats
-	468, // 828: qrdb.v1.QRDBService.RebalanceCreatePlan:output_type -> qrdb.v1.RebalancePlan
-	469, // 829: qrdb.v1.QRDBService.RebalanceExecute:output_type -> qrdb.v1.RebalanceExecutionResponse
-	472, // 830: qrdb.v1.QRDBService.RebalanceGetImbalanceReport:output_type -> qrdb.v1.ImbalanceReport
-	477, // 831: qrdb.v1.QRDBService.Embed:output_type -> qrdb.v1.EmbedResponse
-	479, // 832: qrdb.v1.QRDBService.BatchEmbed:output_type -> qrdb.v1.BatchEmbedResponse
-	481, // 833: qrdb.v1.QRDBService.ListEmbeddingModels:output_type -> qrdb.v1.ListEmbeddingModelsResponse
-	484, // 834: qrdb.v1.QRDBService.RAGIngestDocument:output_type -> qrdb.v1.RAGIngestDocumentResponse
-	487, // 835: qrdb.v1.QRDBService.RAGQuery:output_type -> qrdb.v1.RAGQueryResponse
-	489, // 836: qrdb.v1.QRDBService.RAGDeleteDocument:output_type -> qrdb.v1.RAGDeleteDocumentResponse
-	492, // 837: qrdb.v1.QRDBService.RAGListDocuments:output_type -> qrdb.v1.RAGListDocumentsResponse
-	607, // 838: qrdb.v1.QRDBService.DatabaseSeal:output_type -> google.protobuf.Empty
-	607, // 839: qrdb.v1.QRDBService.DatabaseUnseal:output_type -> google.protobuf.Empty
-	506, // 840: qrdb.v1.QRDBService.DatabaseBarrierStatus:output_type -> qrdb.v1.DatabaseBarrierStatusResponse
-	335, // 841: qrdb.v1.QRDBService.DatabaseBarrierOfficerRegister:output_type -> qrdb.v1.BarrierOfficerRegisterResponse
-	336, // 842: qrdb.v1.QRDBService.DatabaseBarrierOfficerList:output_type -> qrdb.v1.BarrierOfficerListResponse
-	328, // 843: qrdb.v1.QRDBService.DatabaseBarrierShamirInitialize:output_type -> qrdb.v1.BarrierShamirOperationResponse
-	339, // 844: qrdb.v1.QRDBService.DatabaseBarrierShareClaimBegin:output_type -> qrdb.v1.BarrierShareClaimBeginResponse
-	341, // 845: qrdb.v1.QRDBService.DatabaseBarrierShareClaimComplete:output_type -> qrdb.v1.BarrierShareClaimCompleteResponse
-	343, // 846: qrdb.v1.QRDBService.DatabaseBarrierQuorumBegin:output_type -> qrdb.v1.BarrierQuorumChallenge
-	345, // 847: qrdb.v1.QRDBService.DatabaseBarrierQuorumSubmit:output_type -> qrdb.v1.BarrierQuorumOutcome
-	348, // 848: qrdb.v1.QRDBService.DatabaseBarrierRekeyStart:output_type -> qrdb.v1.BarrierQuorumRound
-	348, // 849: qrdb.v1.QRDBService.DatabaseBarrierOfficerRevoke:output_type -> qrdb.v1.BarrierQuorumRound
-	607, // 850: qrdb.v1.QRDBService.DatabaseBarrierOfficerUnenrol:output_type -> google.protobuf.Empty
-	509, // 851: qrdb.v1.QRDBService.SQLQuery:output_type -> qrdb.v1.SQLQueryResponse
-	511, // 852: qrdb.v1.TenantBarrierService.InitBegin:output_type -> qrdb.v1.TenantBarrierInitBeginResponse
-	513, // 853: qrdb.v1.TenantBarrierService.InitComplete:output_type -> qrdb.v1.TenantBarrierInitResponse
-	515, // 854: qrdb.v1.TenantBarrierService.SignedInitBegin:output_type -> qrdb.v1.TenantBarrierSignedInitBeginResponse
-	513, // 855: qrdb.v1.TenantBarrierService.SignedInitComplete:output_type -> qrdb.v1.TenantBarrierInitResponse
-	607, // 856: qrdb.v1.TenantBarrierService.Unseal:output_type -> google.protobuf.Empty
-	607, // 857: qrdb.v1.TenantBarrierService.Seal:output_type -> google.protobuf.Empty
-	520, // 858: qrdb.v1.TenantBarrierService.Status:output_type -> qrdb.v1.TenantBarrierStatusResponse
-	524, // 859: qrdb.v1.TenantBarrierService.OfficerRegister:output_type -> qrdb.v1.TenantBarrierOfficerRegisterResponse
-	526, // 860: qrdb.v1.TenantBarrierService.OfficerList:output_type -> qrdb.v1.TenantBarrierOfficerListResponse
-	343, // 861: qrdb.v1.TenantBarrierService.QuorumBegin:output_type -> qrdb.v1.BarrierQuorumChallenge
-	345, // 862: qrdb.v1.TenantBarrierService.QuorumSubmit:output_type -> qrdb.v1.BarrierQuorumOutcome
-	348, // 863: qrdb.v1.TenantBarrierService.RekeyStart:output_type -> qrdb.v1.BarrierQuorumRound
-	348, // 864: qrdb.v1.TenantBarrierService.OfficerRevoke:output_type -> qrdb.v1.BarrierQuorumRound
-	528, // 865: qrdb.v1.TenantBarrierService.ShareClaimBegin:output_type -> qrdb.v1.TenantBarrierShareClaimBeginResponse
-	530, // 866: qrdb.v1.TenantBarrierService.ShareClaimComplete:output_type -> qrdb.v1.TenantBarrierShareClaimCompleteResponse
-	536, // 867: qrdb.v1.AuditService.Query:output_type -> qrdb.v1.AuditQueryResponse
-	539, // 868: qrdb.v1.AuditService.VerifyChain:output_type -> qrdb.v1.AuditVerifyChainResponse
-	541, // 869: qrdb.v1.AuditService.VerifyReplicatedChain:output_type -> qrdb.v1.AuditVerifyReplicatedChainResponse
-	543, // 870: qrdb.v1.AuthFactorService.EnrollFactor:output_type -> qrdb.v1.EnrollFactorResponse
-	545, // 871: qrdb.v1.AuthFactorService.ChallengeFactor:output_type -> qrdb.v1.ChallengeFactorResponse
-	607, // 872: qrdb.v1.AuthFactorService.VerifyFactor:output_type -> google.protobuf.Empty
-	549, // 873: qrdb.v1.AuthFactorService.ListFactors:output_type -> qrdb.v1.ListFactorsResponse
-	607, // 874: qrdb.v1.AuthFactorService.RevokeFactor:output_type -> google.protobuf.Empty
-	553, // 875: qrdb.v1.UserAuthFactorService.Add:output_type -> qrdb.v1.UserAuthFactorAddResponse
-	555, // 876: qrdb.v1.UserAuthFactorService.List:output_type -> qrdb.v1.UserAuthFactorListResponse
-	557, // 877: qrdb.v1.UserAuthFactorService.Get:output_type -> qrdb.v1.UserAuthFactorGetResponse
-	559, // 878: qrdb.v1.UserAuthFactorService.Remove:output_type -> qrdb.v1.UserAuthFactorRemoveResponse
-	561, // 879: qrdb.v1.UserAuthFactorService.Delete:output_type -> qrdb.v1.UserAuthFactorDeleteResponse
-	564, // 880: qrdb.v1.UserAuthFactorService.Rotate:output_type -> qrdb.v1.UserAuthFactorRotateResponse
-	566, // 881: qrdb.v1.UserAuthFactorService.Relabel:output_type -> qrdb.v1.UserAuthFactorRelabelResponse
-	568, // 882: qrdb.v1.UserAuthFactorService.Login:output_type -> qrdb.v1.UserAuthFactorLoginResponse
-	562, // [562:883] is the sub-list for method output_type
-	241, // [241:562] is the sub-list for method input_type
+	412, // 495: qrdb.v1.QRDBService.TenantDEKDisableKey:input_type -> qrdb.v1.TenantDEKKeyRequest
+	412, // 496: qrdb.v1.QRDBService.TenantDEKDestroyKey:input_type -> qrdb.v1.TenantDEKKeyRequest
+	415, // 497: qrdb.v1.QRDBService.CreateABACPolicy:input_type -> qrdb.v1.ABACPolicy
+	421, // 498: qrdb.v1.QRDBService.GetABACPolicy:input_type -> qrdb.v1.ABACPolicyRequest
+	422, // 499: qrdb.v1.QRDBService.ListABACPolicies:input_type -> qrdb.v1.ABACPolicyListRequest
+	415, // 500: qrdb.v1.QRDBService.UpdateABACPolicy:input_type -> qrdb.v1.ABACPolicy
+	421, // 501: qrdb.v1.QRDBService.DeleteABACPolicy:input_type -> qrdb.v1.ABACPolicyRequest
+	454, // 502: qrdb.v1.QRDBService.BackupCreate:input_type -> qrdb.v1.BackupCreateRequest
+	607, // 503: qrdb.v1.QRDBService.BackupList:input_type -> google.protobuf.Empty
+	457, // 504: qrdb.v1.QRDBService.BackupGet:input_type -> qrdb.v1.BackupGetRequest
+	458, // 505: qrdb.v1.QRDBService.BackupDelete:input_type -> qrdb.v1.BackupDeleteRequest
+	459, // 506: qrdb.v1.QRDBService.BackupRestore:input_type -> qrdb.v1.BackupRestoreRequest
+	462, // 507: qrdb.v1.QRDBService.BackupVerify:input_type -> qrdb.v1.BackupVerifyRequest
+	464, // 508: qrdb.v1.QRDBService.RebalanceGetShardStats:input_type -> qrdb.v1.RebalanceShardStatsRequest
+	466, // 509: qrdb.v1.QRDBService.RebalanceCreatePlan:input_type -> qrdb.v1.RebalancePlanRequest
+	468, // 510: qrdb.v1.QRDBService.RebalanceExecute:input_type -> qrdb.v1.RebalancePlan
+	607, // 511: qrdb.v1.QRDBService.RebalanceGetImbalanceReport:input_type -> google.protobuf.Empty
+	476, // 512: qrdb.v1.QRDBService.Embed:input_type -> qrdb.v1.EmbedRequest
+	478, // 513: qrdb.v1.QRDBService.BatchEmbed:input_type -> qrdb.v1.BatchEmbedRequest
+	480, // 514: qrdb.v1.QRDBService.ListEmbeddingModels:input_type -> qrdb.v1.ListEmbeddingModelsRequest
+	483, // 515: qrdb.v1.QRDBService.RAGIngestDocument:input_type -> qrdb.v1.RAGIngestDocumentRequest
+	485, // 516: qrdb.v1.QRDBService.RAGQuery:input_type -> qrdb.v1.RAGQueryRequest
+	488, // 517: qrdb.v1.QRDBService.RAGDeleteDocument:input_type -> qrdb.v1.RAGDeleteDocumentRequest
+	490, // 518: qrdb.v1.QRDBService.RAGListDocuments:input_type -> qrdb.v1.RAGListDocumentsRequest
+	493, // 519: qrdb.v1.QRDBService.DatabaseSeal:input_type -> qrdb.v1.DatabaseSealRequest
+	494, // 520: qrdb.v1.QRDBService.DatabaseUnseal:input_type -> qrdb.v1.DatabaseUnsealRequest
+	495, // 521: qrdb.v1.QRDBService.DatabaseBarrierStatus:input_type -> qrdb.v1.DatabaseBarrierStatusRequest
+	496, // 522: qrdb.v1.QRDBService.DatabaseBarrierOfficerRegister:input_type -> qrdb.v1.DatabaseBarrierOfficerRegisterRequest
+	497, // 523: qrdb.v1.QRDBService.DatabaseBarrierOfficerList:input_type -> qrdb.v1.DatabaseBarrierOfficerListRequest
+	498, // 524: qrdb.v1.QRDBService.DatabaseBarrierShamirInitialize:input_type -> qrdb.v1.DatabaseBarrierShamirInitializeRequest
+	499, // 525: qrdb.v1.QRDBService.DatabaseBarrierShareClaimBegin:input_type -> qrdb.v1.DatabaseBarrierShareClaimBeginRequest
+	500, // 526: qrdb.v1.QRDBService.DatabaseBarrierShareClaimComplete:input_type -> qrdb.v1.DatabaseBarrierShareClaimCompleteRequest
+	501, // 527: qrdb.v1.QRDBService.DatabaseBarrierQuorumBegin:input_type -> qrdb.v1.DatabaseBarrierQuorumBeginRequest
+	502, // 528: qrdb.v1.QRDBService.DatabaseBarrierQuorumSubmit:input_type -> qrdb.v1.DatabaseBarrierQuorumSubmitRequest
+	503, // 529: qrdb.v1.QRDBService.DatabaseBarrierRekeyStart:input_type -> qrdb.v1.DatabaseBarrierRekeyStartRequest
+	504, // 530: qrdb.v1.QRDBService.DatabaseBarrierOfficerRevoke:input_type -> qrdb.v1.DatabaseBarrierOfficerRevokeRequest
+	505, // 531: qrdb.v1.QRDBService.DatabaseBarrierOfficerUnenrol:input_type -> qrdb.v1.DatabaseBarrierOfficerUnenrolRequest
+	507, // 532: qrdb.v1.QRDBService.SQLQuery:input_type -> qrdb.v1.SQLQueryRequest
+	510, // 533: qrdb.v1.TenantBarrierService.InitBegin:input_type -> qrdb.v1.TenantBarrierInitBeginRequest
+	512, // 534: qrdb.v1.TenantBarrierService.InitComplete:input_type -> qrdb.v1.TenantBarrierInitRequest
+	514, // 535: qrdb.v1.TenantBarrierService.SignedInitBegin:input_type -> qrdb.v1.TenantBarrierSignedInitBeginRequest
+	516, // 536: qrdb.v1.TenantBarrierService.SignedInitComplete:input_type -> qrdb.v1.TenantBarrierSignedInitCompleteRequest
+	517, // 537: qrdb.v1.TenantBarrierService.Unseal:input_type -> qrdb.v1.TenantBarrierUnsealRequest
+	518, // 538: qrdb.v1.TenantBarrierService.Seal:input_type -> qrdb.v1.TenantBarrierSealRequest
+	519, // 539: qrdb.v1.TenantBarrierService.Status:input_type -> qrdb.v1.TenantBarrierStatusRequest
+	523, // 540: qrdb.v1.TenantBarrierService.OfficerRegister:input_type -> qrdb.v1.TenantBarrierOfficerRegisterRequest
+	525, // 541: qrdb.v1.TenantBarrierService.OfficerList:input_type -> qrdb.v1.TenantBarrierOfficerListRequest
+	531, // 542: qrdb.v1.TenantBarrierService.QuorumBegin:input_type -> qrdb.v1.TenantBarrierQuorumBeginRequest
+	532, // 543: qrdb.v1.TenantBarrierService.QuorumSubmit:input_type -> qrdb.v1.TenantBarrierQuorumSubmitRequest
+	533, // 544: qrdb.v1.TenantBarrierService.RekeyStart:input_type -> qrdb.v1.TenantBarrierRekeyStartRequest
+	534, // 545: qrdb.v1.TenantBarrierService.OfficerRevoke:input_type -> qrdb.v1.TenantBarrierOfficerRevokeRequest
+	527, // 546: qrdb.v1.TenantBarrierService.ShareClaimBegin:input_type -> qrdb.v1.TenantBarrierShareClaimBeginRequest
+	529, // 547: qrdb.v1.TenantBarrierService.ShareClaimComplete:input_type -> qrdb.v1.TenantBarrierShareClaimCompleteRequest
+	535, // 548: qrdb.v1.AuditService.Query:input_type -> qrdb.v1.AuditQueryRequest
+	538, // 549: qrdb.v1.AuditService.VerifyChain:input_type -> qrdb.v1.AuditVerifyChainRequest
+	540, // 550: qrdb.v1.AuditService.VerifyReplicatedChain:input_type -> qrdb.v1.AuditVerifyReplicatedChainRequest
+	542, // 551: qrdb.v1.AuthFactorService.EnrollFactor:input_type -> qrdb.v1.EnrollFactorRequest
+	544, // 552: qrdb.v1.AuthFactorService.ChallengeFactor:input_type -> qrdb.v1.ChallengeFactorRequest
+	546, // 553: qrdb.v1.AuthFactorService.VerifyFactor:input_type -> qrdb.v1.VerifyFactorRequest
+	547, // 554: qrdb.v1.AuthFactorService.ListFactors:input_type -> qrdb.v1.ListFactorsRequest
+	550, // 555: qrdb.v1.AuthFactorService.RevokeFactor:input_type -> qrdb.v1.RevokeFactorRequest
+	552, // 556: qrdb.v1.UserAuthFactorService.Add:input_type -> qrdb.v1.UserAuthFactorAddRequest
+	554, // 557: qrdb.v1.UserAuthFactorService.List:input_type -> qrdb.v1.UserAuthFactorListRequest
+	556, // 558: qrdb.v1.UserAuthFactorService.Get:input_type -> qrdb.v1.UserAuthFactorGetRequest
+	558, // 559: qrdb.v1.UserAuthFactorService.Remove:input_type -> qrdb.v1.UserAuthFactorRemoveRequest
+	560, // 560: qrdb.v1.UserAuthFactorService.Delete:input_type -> qrdb.v1.UserAuthFactorDeleteRequest
+	563, // 561: qrdb.v1.UserAuthFactorService.Rotate:input_type -> qrdb.v1.UserAuthFactorRotateRequest
+	565, // 562: qrdb.v1.UserAuthFactorService.Relabel:input_type -> qrdb.v1.UserAuthFactorRelabelRequest
+	567, // 563: qrdb.v1.UserAuthFactorService.Login:input_type -> qrdb.v1.UserAuthFactorLoginRequest
+	12,  // 564: qrdb.v1.QRDBService.Put:output_type -> qrdb.v1.PutResponse
+	14,  // 565: qrdb.v1.QRDBService.Get:output_type -> qrdb.v1.GetResponse
+	16,  // 566: qrdb.v1.QRDBService.Delete:output_type -> qrdb.v1.DeleteResponse
+	18,  // 567: qrdb.v1.QRDBService.PutIfAbsent:output_type -> qrdb.v1.PutIfAbsentResponse
+	20,  // 568: qrdb.v1.QRDBService.CompareAndDelete:output_type -> qrdb.v1.CompareAndDeleteResponse
+	22,  // 569: qrdb.v1.QRDBService.CompareAndSwap:output_type -> qrdb.v1.CompareAndSwapResponse
+	24,  // 570: qrdb.v1.QRDBService.List:output_type -> qrdb.v1.ListResponse
+	26,  // 571: qrdb.v1.QRDBService.Scan:output_type -> qrdb.v1.ScanResponse
+	29,  // 572: qrdb.v1.QRDBService.PutWithLease:output_type -> qrdb.v1.PutWithLeaseResponse
+	31,  // 573: qrdb.v1.QRDBService.GetRevision:output_type -> qrdb.v1.GetRevisionResponse
+	33,  // 574: qrdb.v1.QRDBService.GetAtRevision:output_type -> qrdb.v1.GetAtRevisionResponse
+	35,  // 575: qrdb.v1.QRDBService.Range:output_type -> qrdb.v1.RangeResponse
+	607, // 576: qrdb.v1.QRDBService.Compact:output_type -> google.protobuf.Empty
+	37,  // 577: qrdb.v1.QRDBService.CurrentRevision:output_type -> qrdb.v1.CurrentRevisionResponse
+	40,  // 578: qrdb.v1.QRDBService.RestoreToRevision:output_type -> qrdb.v1.RestoreRevisionResponse
+	42,  // 579: qrdb.v1.QRDBService.MovePrefix:output_type -> qrdb.v1.MovePrefixResponse
+	47,  // 580: qrdb.v1.QRDBService.Transaction:output_type -> qrdb.v1.TransactionResponse
+	49,  // 581: qrdb.v1.QRDBService.Batch:output_type -> qrdb.v1.BatchResponse
+	52,  // 582: qrdb.v1.QRDBService.ImportBegin:output_type -> qrdb.v1.ImportBeginResponse
+	54,  // 583: qrdb.v1.QRDBService.ImportAppend:output_type -> qrdb.v1.ImportAppendResponse
+	56,  // 584: qrdb.v1.QRDBService.ImportCommit:output_type -> qrdb.v1.ImportCommitResponse
+	58,  // 585: qrdb.v1.QRDBService.ImportAbort:output_type -> qrdb.v1.ImportAbortResponse
+	61,  // 586: qrdb.v1.QRDBService.Watch:output_type -> qrdb.v1.WatchResponse
+	64,  // 587: qrdb.v1.QRDBService.LeaseGrant:output_type -> qrdb.v1.LeaseGrantResponse
+	607, // 588: qrdb.v1.QRDBService.LeaseRevoke:output_type -> google.protobuf.Empty
+	67,  // 589: qrdb.v1.QRDBService.LeaseKeepAlive:output_type -> qrdb.v1.LeaseKeepAliveResponse
+	69,  // 590: qrdb.v1.QRDBService.LeaseTimeToLive:output_type -> qrdb.v1.LeaseTimeToLiveResponse
+	70,  // 591: qrdb.v1.QRDBService.LeaseList:output_type -> qrdb.v1.LeaseListResponse
+	73,  // 592: qrdb.v1.QRDBService.LockAcquire:output_type -> qrdb.v1.LockAcquireResponse
+	75,  // 593: qrdb.v1.QRDBService.LockTryLock:output_type -> qrdb.v1.LockTryLockResponse
+	607, // 594: qrdb.v1.QRDBService.LockRelease:output_type -> google.protobuf.Empty
+	78,  // 595: qrdb.v1.QRDBService.LockExtend:output_type -> qrdb.v1.LockExtendResponse
+	80,  // 596: qrdb.v1.QRDBService.LockStatus:output_type -> qrdb.v1.LockStatusResponse
+	82,  // 597: qrdb.v1.QRDBService.LockList:output_type -> qrdb.v1.LockListResponse
+	607, // 598: qrdb.v1.QRDBService.IndexCreate:output_type -> google.protobuf.Empty
+	607, // 599: qrdb.v1.QRDBService.IndexDrop:output_type -> google.protobuf.Empty
+	86,  // 600: qrdb.v1.QRDBService.IndexQuery:output_type -> qrdb.v1.IndexQueryResponse
+	89,  // 601: qrdb.v1.QRDBService.IndexScan:output_type -> qrdb.v1.IndexScanResponse
+	90,  // 602: qrdb.v1.QRDBService.IndexList:output_type -> qrdb.v1.IndexListResponse
+	607, // 603: qrdb.v1.QRDBService.TSWrite:output_type -> google.protobuf.Empty
+	607, // 604: qrdb.v1.QRDBService.TSWriteBatch:output_type -> google.protobuf.Empty
+	617, // 605: qrdb.v1.QRDBService.TSQuery:output_type -> qrdb.v1.TSQueryResponse
+	618, // 606: qrdb.v1.QRDBService.TSAggregate:output_type -> qrdb.v1.TSAggregateResponse
+	607, // 607: qrdb.v1.QRDBService.TSWritePoint:output_type -> google.protobuf.Empty
+	619, // 608: qrdb.v1.QRDBService.TSRichQuery:output_type -> qrdb.v1.TSRichQueryResponse
+	607, // 609: qrdb.v1.QRDBService.TSDeleteSeries:output_type -> google.protobuf.Empty
+	620, // 610: qrdb.v1.QRDBService.TSGetRetention:output_type -> qrdb.v1.TSRetentionPolicyResponse
+	607, // 611: qrdb.v1.QRDBService.TSSetRetention:output_type -> google.protobuf.Empty
+	621, // 612: qrdb.v1.QRDBService.TSListMetrics:output_type -> qrdb.v1.TSListMetricsResponse
+	121, // 613: qrdb.v1.QRDBService.VectorCreateNamespace:output_type -> qrdb.v1.VectorCreateNamespaceResponse
+	123, // 614: qrdb.v1.QRDBService.VectorUpdateNamespace:output_type -> qrdb.v1.VectorUpdateNamespaceResponse
+	607, // 615: qrdb.v1.QRDBService.VectorDeleteNamespace:output_type -> google.protobuf.Empty
+	126, // 616: qrdb.v1.QRDBService.VectorListNamespaces:output_type -> qrdb.v1.VectorListNamespacesResponse
+	128, // 617: qrdb.v1.QRDBService.VectorGetNamespaceInfo:output_type -> qrdb.v1.VectorNamespaceInfo
+	131, // 618: qrdb.v1.QRDBService.VectorUpsert:output_type -> qrdb.v1.VectorUpsertResponse
+	129, // 619: qrdb.v1.QRDBService.VectorGet:output_type -> qrdb.v1.VectorDataProto
+	607, // 620: qrdb.v1.QRDBService.VectorDelete:output_type -> google.protobuf.Empty
+	136, // 621: qrdb.v1.QRDBService.VectorBatchUpsert:output_type -> qrdb.v1.VectorBatchUpsertResponse
+	138, // 622: qrdb.v1.QRDBService.VectorBatchDelete:output_type -> qrdb.v1.VectorBatchDeleteResponse
+	140, // 623: qrdb.v1.QRDBService.VectorList:output_type -> qrdb.v1.VectorListResponse
+	607, // 624: qrdb.v1.QRDBService.VectorUpdateMetadata:output_type -> google.protobuf.Empty
+	144, // 625: qrdb.v1.QRDBService.VectorSearchSimilar:output_type -> qrdb.v1.VectorSearchSimilarResponse
+	146, // 626: qrdb.v1.QRDBService.VectorSearchByMetadata:output_type -> qrdb.v1.VectorSearchByMetadataResponse
+	148, // 627: qrdb.v1.QRDBService.VectorHybridSearch:output_type -> qrdb.v1.VectorHybridSearchResponse
+	144, // 628: qrdb.v1.QRDBService.VectorSearchByID:output_type -> qrdb.v1.VectorSearchSimilarResponse
+	151, // 629: qrdb.v1.QRDBService.VectorRebuildIndex:output_type -> qrdb.v1.VectorRebuildIndexResponse
+	153, // 630: qrdb.v1.QRDBService.VectorGetRebuildProgress:output_type -> qrdb.v1.VectorRebuildProgress
+	155, // 631: qrdb.v1.QRDBService.VectorGetIndexStats:output_type -> qrdb.v1.VectorIndexStats
+	157, // 632: qrdb.v1.QRDBService.VectorCompactNamespace:output_type -> qrdb.v1.VectorCompactNamespaceResponse
+	159, // 633: qrdb.v1.QRDBService.VectorGetCompactionProgress:output_type -> qrdb.v1.VectorCompactionProgress
+	163, // 634: qrdb.v1.QRDBService.VlogCreate:output_type -> qrdb.v1.VlogCreateResponse
+	165, // 635: qrdb.v1.QRDBService.VlogList:output_type -> qrdb.v1.VlogListResponse
+	167, // 636: qrdb.v1.QRDBService.VlogAppend:output_type -> qrdb.v1.VlogAppendResponse
+	170, // 637: qrdb.v1.QRDBService.VlogGet:output_type -> qrdb.v1.VlogGetResponse
+	172, // 638: qrdb.v1.QRDBService.VlogProveInclusion:output_type -> qrdb.v1.VlogInclusionProof
+	174, // 639: qrdb.v1.QRDBService.VlogProveConsistency:output_type -> qrdb.v1.VlogConsistencyProof
+	176, // 640: qrdb.v1.QRDBService.VlogHead:output_type -> qrdb.v1.VlogHeadResponse
+	179, // 641: qrdb.v1.QRDBService.VlogSignHead:output_type -> qrdb.v1.VlogSignHeadResponse
+	181, // 642: qrdb.v1.QRDBService.VlogExpireBodies:output_type -> qrdb.v1.VlogExpireBodiesResponse
+	183, // 643: qrdb.v1.QRDBService.VlogRotateKey:output_type -> qrdb.v1.VlogRotateKeyResponse
+	91,  // 644: qrdb.v1.QRDBService.Health:output_type -> qrdb.v1.HealthResponse
+	92,  // 645: qrdb.v1.QRDBService.Status:output_type -> qrdb.v1.StatusResponse
+	93,  // 646: qrdb.v1.QRDBService.Peers:output_type -> qrdb.v1.PeersResponse
+	607, // 647: qrdb.v1.QRDBService.AddMember:output_type -> google.protobuf.Empty
+	607, // 648: qrdb.v1.QRDBService.RemoveMember:output_type -> google.protobuf.Empty
+	607, // 649: qrdb.v1.QRDBService.PromoteMember:output_type -> google.protobuf.Empty
+	607, // 650: qrdb.v1.QRDBService.TransferLeadership:output_type -> google.protobuf.Empty
+	607, // 651: qrdb.v1.QRDBService.RequestSnapshot:output_type -> google.protobuf.Empty
+	607, // 652: qrdb.v1.QRDBService.Drain:output_type -> google.protobuf.Empty
+	110, // 653: qrdb.v1.QRDBService.Capabilities:output_type -> qrdb.v1.CapabilitiesResponse
+	607, // 654: qrdb.v1.QRDBService.StartShard:output_type -> google.protobuf.Empty
+	607, // 655: qrdb.v1.QRDBService.StopShard:output_type -> google.protobuf.Empty
+	114, // 656: qrdb.v1.QRDBService.GetShardState:output_type -> qrdb.v1.ShardStateResponse
+	115, // 657: qrdb.v1.QRDBService.GetTopology:output_type -> qrdb.v1.TopologyResponse
+	118, // 658: qrdb.v1.QRDBService.GetReplicaStates:output_type -> qrdb.v1.ReplicaStatesResponse
+	293, // 659: qrdb.v1.QRDBService.GetNodeCompaction:output_type -> qrdb.v1.NodeCompactionResponse
+	293, // 660: qrdb.v1.QRDBService.SetNodeCompaction:output_type -> qrdb.v1.NodeCompactionResponse
+	296, // 661: qrdb.v1.QRDBService.GetStateHashes:output_type -> qrdb.v1.GetStateHashesResponse
+	298, // 662: qrdb.v1.QRDBService.WithdrawFeature:output_type -> qrdb.v1.WithdrawFeatureResponse
+	102, // 663: qrdb.v1.QRDBService.MintJoinToken:output_type -> qrdb.v1.MintJoinTokenResponse
+	607, // 664: qrdb.v1.QRDBService.AddObserverMember:output_type -> google.protobuf.Empty
+	105, // 665: qrdb.v1.QRDBService.ListPendingJoinRequests:output_type -> qrdb.v1.ListPendingJoinRequestsResponse
+	607, // 666: qrdb.v1.QRDBService.ApproveJoinRequest:output_type -> google.protobuf.Empty
+	607, // 667: qrdb.v1.QRDBService.RejectJoinRequest:output_type -> google.protobuf.Empty
+	607, // 668: qrdb.v1.QRDBService.RetireJoinIdentity:output_type -> google.protobuf.Empty
+	200, // 669: qrdb.v1.QRDBService.CreateUser:output_type -> qrdb.v1.UserResponse
+	200, // 670: qrdb.v1.QRDBService.GetUser:output_type -> qrdb.v1.UserResponse
+	200, // 671: qrdb.v1.QRDBService.GetUserByUsername:output_type -> qrdb.v1.UserResponse
+	200, // 672: qrdb.v1.QRDBService.GetUserByEmail:output_type -> qrdb.v1.UserResponse
+	200, // 673: qrdb.v1.QRDBService.GetUserByCertThumbprint:output_type -> qrdb.v1.UserResponse
+	200, // 674: qrdb.v1.QRDBService.AddCertBinding:output_type -> qrdb.v1.UserResponse
+	200, // 675: qrdb.v1.QRDBService.ActivateWithCertBinding:output_type -> qrdb.v1.UserResponse
+	200, // 676: qrdb.v1.QRDBService.RemoveCertBinding:output_type -> qrdb.v1.UserResponse
+	200, // 677: qrdb.v1.QRDBService.UpdateUser:output_type -> qrdb.v1.UserResponse
+	607, // 678: qrdb.v1.QRDBService.DeleteUser:output_type -> google.protobuf.Empty
+	194, // 679: qrdb.v1.QRDBService.ListUsers:output_type -> qrdb.v1.ListUsersResponse
+	607, // 680: qrdb.v1.QRDBService.EnableUser:output_type -> google.protobuf.Empty
+	200, // 681: qrdb.v1.QRDBService.ActivatePending:output_type -> qrdb.v1.UserResponse
+	607, // 682: qrdb.v1.QRDBService.DisableUser:output_type -> google.protobuf.Empty
+	607, // 683: qrdb.v1.QRDBService.SuspendUser:output_type -> google.protobuf.Empty
+	607, // 684: qrdb.v1.QRDBService.UnsuspendUser:output_type -> google.protobuf.Empty
+	221, // 685: qrdb.v1.QRDBService.CreateRole:output_type -> qrdb.v1.RoleResponse
+	221, // 686: qrdb.v1.QRDBService.GetRole:output_type -> qrdb.v1.RoleResponse
+	221, // 687: qrdb.v1.QRDBService.GetRoleByName:output_type -> qrdb.v1.RoleResponse
+	221, // 688: qrdb.v1.QRDBService.UpdateRole:output_type -> qrdb.v1.RoleResponse
+	607, // 689: qrdb.v1.QRDBService.DeleteRole:output_type -> google.protobuf.Empty
+	218, // 690: qrdb.v1.QRDBService.ListRoles:output_type -> qrdb.v1.ListRolesResponse
+	233, // 691: qrdb.v1.QRDBService.CreateGroup:output_type -> qrdb.v1.GroupResponse
+	233, // 692: qrdb.v1.QRDBService.GetGroup:output_type -> qrdb.v1.GroupResponse
+	233, // 693: qrdb.v1.QRDBService.GetGroupByName:output_type -> qrdb.v1.GroupResponse
+	233, // 694: qrdb.v1.QRDBService.UpdateGroup:output_type -> qrdb.v1.GroupResponse
+	607, // 695: qrdb.v1.QRDBService.DeleteGroup:output_type -> google.protobuf.Empty
+	228, // 696: qrdb.v1.QRDBService.ListGroups:output_type -> qrdb.v1.ListGroupsResponse
+	607, // 697: qrdb.v1.QRDBService.AddGroupMember:output_type -> google.protobuf.Empty
+	607, // 698: qrdb.v1.QRDBService.RemoveGroupMember:output_type -> google.protobuf.Empty
+	231, // 699: qrdb.v1.QRDBService.ListGroupMembers:output_type -> qrdb.v1.ListGroupMembersResponse
+	607, // 700: qrdb.v1.QRDBService.AssignRole:output_type -> google.protobuf.Empty
+	607, // 701: qrdb.v1.QRDBService.UnassignRole:output_type -> google.protobuf.Empty
+	235, // 702: qrdb.v1.QRDBService.ListPermissions:output_type -> qrdb.v1.ListPermissionsResponse
+	208, // 703: qrdb.v1.QRDBService.ResolveRolePermissions:output_type -> qrdb.v1.ResolveRolePermissionsResponse
+	237, // 704: qrdb.v1.QRDBService.ListOwnPermissions:output_type -> qrdb.v1.ListOwnPermissionsResponse
+	238, // 705: qrdb.v1.QRDBService.ListPermissionCatalog:output_type -> qrdb.v1.ListPermissionCatalogResponse
+	241, // 706: qrdb.v1.QRDBService.Authorize:output_type -> qrdb.v1.AuthorizeResponse
+	211, // 707: qrdb.v1.QRDBService.ReconcileBuiltInRoles:output_type -> qrdb.v1.ReconcileBuiltInRolesResponse
+	214, // 708: qrdb.v1.QRDBService.ReconcileBuiltInRolesAllTenants:output_type -> qrdb.v1.ReconcileBuiltInRolesAllTenantsResponse
+	244, // 709: qrdb.v1.QRDBService.IssueCert:output_type -> qrdb.v1.EnrolledCertResponse
+	244, // 710: qrdb.v1.QRDBService.EnrollCert:output_type -> qrdb.v1.EnrolledCertResponse
+	252, // 711: qrdb.v1.QRDBService.IssueDelegation:output_type -> qrdb.v1.IssuedDelegationResponse
+	247, // 712: qrdb.v1.QRDBService.PutDelegationPolicy:output_type -> qrdb.v1.DelegationPolicy
+	249, // 713: qrdb.v1.QRDBService.ListDelegationPolicies:output_type -> qrdb.v1.ListDelegationPoliciesResponse
+	251, // 714: qrdb.v1.QRDBService.DeleteDelegationPolicy:output_type -> qrdb.v1.DeleteDelegationPolicyResponse
+	257, // 715: qrdb.v1.QRDBService.TrustAnchorAdd:output_type -> qrdb.v1.TrustAnchorListResponse
+	257, // 716: qrdb.v1.QRDBService.TrustAnchorList:output_type -> qrdb.v1.TrustAnchorListResponse
+	607, // 717: qrdb.v1.QRDBService.TrustAnchorRemove:output_type -> google.protobuf.Empty
+	259, // 718: qrdb.v1.QRDBService.RevokeCert:output_type -> qrdb.v1.RevokeCertResponse
+	262, // 719: qrdb.v1.QRDBService.ListCerts:output_type -> qrdb.v1.ListCertsResponse
+	264, // 720: qrdb.v1.QRDBService.InviteUser:output_type -> qrdb.v1.InvitationResponse
+	244, // 721: qrdb.v1.QRDBService.RedeemInvitation:output_type -> qrdb.v1.EnrolledCertResponse
+	401, // 722: qrdb.v1.QRDBService.Register:output_type -> qrdb.v1.RegisterResponse
+	271, // 723: qrdb.v1.QRDBService.CreateCollection:output_type -> qrdb.v1.CollectionInfoResponse
+	271, // 724: qrdb.v1.QRDBService.GetCollectionInfo:output_type -> qrdb.v1.CollectionInfoResponse
+	272, // 725: qrdb.v1.QRDBService.ListCollections:output_type -> qrdb.v1.ListCollectionsResponse
+	607, // 726: qrdb.v1.QRDBService.DropCollection:output_type -> google.protobuf.Empty
+	274, // 727: qrdb.v1.QRDBService.InsertDocument:output_type -> qrdb.v1.InsertDocumentResponse
+	276, // 728: qrdb.v1.QRDBService.GetDocument:output_type -> qrdb.v1.DocumentResponse
+	607, // 729: qrdb.v1.QRDBService.UpdateDocument:output_type -> google.protobuf.Empty
+	607, // 730: qrdb.v1.QRDBService.DeleteDocument:output_type -> google.protobuf.Empty
+	280, // 731: qrdb.v1.QRDBService.ListDocuments:output_type -> qrdb.v1.ListDocumentsResponse
+	285, // 732: qrdb.v1.QRDBService.DatabaseCreate:output_type -> qrdb.v1.DatabaseInfoResponse
+	285, // 733: qrdb.v1.QRDBService.DatabaseGet:output_type -> qrdb.v1.DatabaseInfoResponse
+	284, // 734: qrdb.v1.QRDBService.DatabaseList:output_type -> qrdb.v1.DatabaseListResponse
+	607, // 735: qrdb.v1.QRDBService.DatabaseDrop:output_type -> google.protobuf.Empty
+	285, // 736: qrdb.v1.QRDBService.DatabaseUpdateProtocol:output_type -> qrdb.v1.DatabaseInfoResponse
+	285, // 737: qrdb.v1.QRDBService.DatabaseUpdateEtcd:output_type -> qrdb.v1.DatabaseInfoResponse
+	285, // 738: qrdb.v1.QRDBService.DatabaseUpdateRaft:output_type -> qrdb.v1.DatabaseInfoResponse
+	285, // 739: qrdb.v1.QRDBService.DatabaseScale:output_type -> qrdb.v1.DatabaseInfoResponse
+	285, // 740: qrdb.v1.QRDBService.DatabaseUpdateBarrier:output_type -> qrdb.v1.DatabaseInfoResponse
+	285, // 741: qrdb.v1.QRDBService.DatabaseUpdateConnection:output_type -> qrdb.v1.DatabaseInfoResponse
+	285, // 742: qrdb.v1.QRDBService.DatabaseUpdateSQL:output_type -> qrdb.v1.DatabaseInfoResponse
+	285, // 743: qrdb.v1.QRDBService.DatabaseUpdateCompaction:output_type -> qrdb.v1.DatabaseInfoResponse
+	607, // 744: qrdb.v1.QRDBService.BarrierInitialize:output_type -> google.protobuf.Empty
+	607, // 745: qrdb.v1.QRDBService.BarrierUnseal:output_type -> google.protobuf.Empty
+	607, // 746: qrdb.v1.QRDBService.BarrierChangePassphrase:output_type -> google.protobuf.Empty
+	607, // 747: qrdb.v1.QRDBService.BarrierSeal:output_type -> google.protobuf.Empty
+	320, // 748: qrdb.v1.QRDBService.BarrierStatus:output_type -> qrdb.v1.BarrierStatusResponse
+	323, // 749: qrdb.v1.QRDBService.BarrierClusterUnseal:output_type -> qrdb.v1.ClusterSealState
+	328, // 750: qrdb.v1.QRDBService.BarrierShamirInitialize:output_type -> qrdb.v1.BarrierShamirOperationResponse
+	326, // 751: qrdb.v1.QRDBService.BarrierEnableEncryption:output_type -> qrdb.v1.BarrierEnableEncryptionResponse
+	335, // 752: qrdb.v1.QRDBService.BarrierOfficerRegister:output_type -> qrdb.v1.BarrierOfficerRegisterResponse
+	336, // 753: qrdb.v1.QRDBService.BarrierOfficerList:output_type -> qrdb.v1.BarrierOfficerListResponse
+	339, // 754: qrdb.v1.QRDBService.BarrierShareClaimBegin:output_type -> qrdb.v1.BarrierShareClaimBeginResponse
+	341, // 755: qrdb.v1.QRDBService.BarrierShareClaimComplete:output_type -> qrdb.v1.BarrierShareClaimCompleteResponse
+	335, // 756: qrdb.v1.QRDBService.BarrierRecoveryOfficerRegister:output_type -> qrdb.v1.BarrierOfficerRegisterResponse
+	339, // 757: qrdb.v1.QRDBService.BarrierRecoveryShareClaimBegin:output_type -> qrdb.v1.BarrierShareClaimBeginResponse
+	341, // 758: qrdb.v1.QRDBService.BarrierRecoveryShareClaimComplete:output_type -> qrdb.v1.BarrierShareClaimCompleteResponse
+	332, // 759: qrdb.v1.QRDBService.BarrierRecoveryGenerate:output_type -> qrdb.v1.BarrierRecoveryKeysResponse
+	607, // 760: qrdb.v1.QRDBService.BarrierRecoveryDelete:output_type -> google.protobuf.Empty
+	349, // 761: qrdb.v1.QRDBService.BarrierRecoveryStatus:output_type -> qrdb.v1.BarrierRecoveryStatusResponse
+	343, // 762: qrdb.v1.QRDBService.BarrierQuorumBegin:output_type -> qrdb.v1.BarrierQuorumChallenge
+	345, // 763: qrdb.v1.QRDBService.BarrierQuorumSubmit:output_type -> qrdb.v1.BarrierQuorumOutcome
+	348, // 764: qrdb.v1.QRDBService.BarrierRekeyStart:output_type -> qrdb.v1.BarrierQuorumRound
+	348, // 765: qrdb.v1.QRDBService.BarrierOfficerRevoke:output_type -> qrdb.v1.BarrierQuorumRound
+	353, // 766: qrdb.v1.QRDBService.CeremonyInitialize:output_type -> qrdb.v1.CeremonyInitializeResponse
+	354, // 767: qrdb.v1.QRDBService.CeremonyStatus:output_type -> qrdb.v1.CeremonyStatusResponse
+	356, // 768: qrdb.v1.QRDBService.CeremonySignCSR:output_type -> qrdb.v1.CeremonySignCSRResponse
+	365, // 769: qrdb.v1.QRDBService.TenantCreate:output_type -> qrdb.v1.TenantCreateResponse
+	360, // 770: qrdb.v1.QRDBService.TenantGet:output_type -> qrdb.v1.TenantResponse
+	369, // 771: qrdb.v1.QRDBService.TenantList:output_type -> qrdb.v1.TenantListResponse
+	360, // 772: qrdb.v1.QRDBService.TenantUpdate:output_type -> qrdb.v1.TenantResponse
+	364, // 773: qrdb.v1.QRDBService.SetTenantPlacementPolicy:output_type -> qrdb.v1.TenantPlacementPolicyResponse
+	364, // 774: qrdb.v1.QRDBService.GetTenantPlacementPolicy:output_type -> qrdb.v1.TenantPlacementPolicyResponse
+	607, // 775: qrdb.v1.QRDBService.TenantDelete:output_type -> google.protobuf.Empty
+	360, // 776: qrdb.v1.QRDBService.TenantUpdateQuotas:output_type -> qrdb.v1.TenantResponse
+	360, // 777: qrdb.v1.QRDBService.TenantUpdateEntitlements:output_type -> qrdb.v1.TenantResponse
+	399, // 778: qrdb.v1.QRDBService.TenantSetRegistration:output_type -> qrdb.v1.TenantRegistrationResponse
+	399, // 779: qrdb.v1.QRDBService.TenantGetRegistration:output_type -> qrdb.v1.TenantRegistrationResponse
+	372, // 780: qrdb.v1.QRDBService.TenantListDeleted:output_type -> qrdb.v1.TenantListDeletedResponse
+	375, // 781: qrdb.v1.QRDBService.TenantReconcileDeleted:output_type -> qrdb.v1.TenantReconcileDeletedResponse
+	380, // 782: qrdb.v1.QRDBService.VolumePoolList:output_type -> qrdb.v1.VolumePoolListResponse
+	379, // 783: qrdb.v1.QRDBService.VolumePoolGet:output_type -> qrdb.v1.VolumePoolDetail
+	377, // 784: qrdb.v1.QRDBService.VolumePoolCreate:output_type -> qrdb.v1.VolumePool
+	377, // 785: qrdb.v1.QRDBService.VolumePoolUpdate:output_type -> qrdb.v1.VolumePool
+	607, // 786: qrdb.v1.QRDBService.VolumePoolDelete:output_type -> google.protobuf.Empty
+	387, // 787: qrdb.v1.QRDBService.VolumePoolListTenants:output_type -> qrdb.v1.VolumePoolListTenantsResponse
+	391, // 788: qrdb.v1.QRDBService.VolumePoolMoveTenant:output_type -> qrdb.v1.VolumePoolMove
+	391, // 789: qrdb.v1.QRDBService.VolumePoolGetMove:output_type -> qrdb.v1.VolumePoolMove
+	391, // 790: qrdb.v1.QRDBService.VolumePoolCancelMove:output_type -> qrdb.v1.VolumePoolMove
+	607, // 791: qrdb.v1.QRDBService.CredentialSubmit:output_type -> google.protobuf.Empty
+	428, // 792: qrdb.v1.QRDBService.CredentialStrategy:output_type -> qrdb.v1.CredentialStrategyResponse
+	607, // 793: qrdb.v1.QRDBService.CredentialDelete:output_type -> google.protobuf.Empty
+	431, // 794: qrdb.v1.QRDBService.CredentialList:output_type -> qrdb.v1.CredentialListResponse
+	433, // 795: qrdb.v1.QRDBService.CredentialRotate:output_type -> qrdb.v1.CredentialRotateResponse
+	607, // 796: qrdb.v1.QRDBService.CredentialSetRotationPolicy:output_type -> google.protobuf.Empty
+	436, // 797: qrdb.v1.QRDBService.CredentialRotationPolicy:output_type -> qrdb.v1.CredentialRotationPolicyResponse
+	439, // 798: qrdb.v1.QRDBService.CredentialMigrationConflicts:output_type -> qrdb.v1.CredentialMigrationConflictsResponse
+	607, // 799: qrdb.v1.QRDBService.CredentialResolveMigrationConflict:output_type -> google.protobuf.Empty
+	442, // 800: qrdb.v1.QRDBService.CredentialRetrieveVersion:output_type -> qrdb.v1.CredentialRetrieveVersionResponse
+	445, // 801: qrdb.v1.QRDBService.CredentialListVersions:output_type -> qrdb.v1.CredentialListVersionsResponse
+	447, // 802: qrdb.v1.QRDBService.CredentialGCExpired:output_type -> qrdb.v1.CredentialGCResponse
+	607, // 803: qrdb.v1.QRDBService.CredentialSoftDelete:output_type -> google.protobuf.Empty
+	607, // 804: qrdb.v1.QRDBService.CredentialUndelete:output_type -> google.protobuf.Empty
+	607, // 805: qrdb.v1.QRDBService.CredentialDestroyVersions:output_type -> google.protobuf.Empty
+	607, // 806: qrdb.v1.QRDBService.CredentialSetMetadata:output_type -> google.protobuf.Empty
+	453, // 807: qrdb.v1.QRDBService.CredentialDescribe:output_type -> qrdb.v1.CredentialDescribeResponse
+	607, // 808: qrdb.v1.QRDBService.CredentialStore:output_type -> google.protobuf.Empty
+	427, // 809: qrdb.v1.QRDBService.CredentialRetrieve:output_type -> qrdb.v1.CredentialRetrieveResponse
+	405, // 810: qrdb.v1.QRDBService.TenantDEKStatus:output_type -> qrdb.v1.TenantDEKStatusResponse
+	405, // 811: qrdb.v1.QRDBService.TenantDEKRotate:output_type -> qrdb.v1.TenantDEKStatusResponse
+	405, // 812: qrdb.v1.QRDBService.TenantDEKRetire:output_type -> qrdb.v1.TenantDEKStatusResponse
+	407, // 813: qrdb.v1.QRDBService.TenantDEKEncrypt:output_type -> qrdb.v1.TenantDEKEncryptResponse
+	409, // 814: qrdb.v1.QRDBService.TenantDEKDecrypt:output_type -> qrdb.v1.TenantDEKDecryptResponse
+	411, // 815: qrdb.v1.QRDBService.TenantDEKRewrap:output_type -> qrdb.v1.TenantDEKRewrapResponse
+	413, // 816: qrdb.v1.QRDBService.TenantDEKCreateKey:output_type -> qrdb.v1.TenantDEKKey
+	414, // 817: qrdb.v1.QRDBService.TenantDEKListKeys:output_type -> qrdb.v1.TenantDEKListKeysResponse
+	405, // 818: qrdb.v1.QRDBService.TenantDEKDisableKey:output_type -> qrdb.v1.TenantDEKStatusResponse
+	405, // 819: qrdb.v1.QRDBService.TenantDEKDestroyKey:output_type -> qrdb.v1.TenantDEKStatusResponse
+	415, // 820: qrdb.v1.QRDBService.CreateABACPolicy:output_type -> qrdb.v1.ABACPolicy
+	415, // 821: qrdb.v1.QRDBService.GetABACPolicy:output_type -> qrdb.v1.ABACPolicy
+	423, // 822: qrdb.v1.QRDBService.ListABACPolicies:output_type -> qrdb.v1.ABACPolicyListResponse
+	415, // 823: qrdb.v1.QRDBService.UpdateABACPolicy:output_type -> qrdb.v1.ABACPolicy
+	607, // 824: qrdb.v1.QRDBService.DeleteABACPolicy:output_type -> google.protobuf.Empty
+	455, // 825: qrdb.v1.QRDBService.BackupCreate:output_type -> qrdb.v1.BackupInfo
+	456, // 826: qrdb.v1.QRDBService.BackupList:output_type -> qrdb.v1.BackupListResponse
+	455, // 827: qrdb.v1.QRDBService.BackupGet:output_type -> qrdb.v1.BackupInfo
+	607, // 828: qrdb.v1.QRDBService.BackupDelete:output_type -> google.protobuf.Empty
+	461, // 829: qrdb.v1.QRDBService.BackupRestore:output_type -> qrdb.v1.BackupRestoreResponse
+	463, // 830: qrdb.v1.QRDBService.BackupVerify:output_type -> qrdb.v1.BackupVerifyResponse
+	465, // 831: qrdb.v1.QRDBService.RebalanceGetShardStats:output_type -> qrdb.v1.ShardStats
+	468, // 832: qrdb.v1.QRDBService.RebalanceCreatePlan:output_type -> qrdb.v1.RebalancePlan
+	469, // 833: qrdb.v1.QRDBService.RebalanceExecute:output_type -> qrdb.v1.RebalanceExecutionResponse
+	472, // 834: qrdb.v1.QRDBService.RebalanceGetImbalanceReport:output_type -> qrdb.v1.ImbalanceReport
+	477, // 835: qrdb.v1.QRDBService.Embed:output_type -> qrdb.v1.EmbedResponse
+	479, // 836: qrdb.v1.QRDBService.BatchEmbed:output_type -> qrdb.v1.BatchEmbedResponse
+	481, // 837: qrdb.v1.QRDBService.ListEmbeddingModels:output_type -> qrdb.v1.ListEmbeddingModelsResponse
+	484, // 838: qrdb.v1.QRDBService.RAGIngestDocument:output_type -> qrdb.v1.RAGIngestDocumentResponse
+	487, // 839: qrdb.v1.QRDBService.RAGQuery:output_type -> qrdb.v1.RAGQueryResponse
+	489, // 840: qrdb.v1.QRDBService.RAGDeleteDocument:output_type -> qrdb.v1.RAGDeleteDocumentResponse
+	492, // 841: qrdb.v1.QRDBService.RAGListDocuments:output_type -> qrdb.v1.RAGListDocumentsResponse
+	607, // 842: qrdb.v1.QRDBService.DatabaseSeal:output_type -> google.protobuf.Empty
+	607, // 843: qrdb.v1.QRDBService.DatabaseUnseal:output_type -> google.protobuf.Empty
+	506, // 844: qrdb.v1.QRDBService.DatabaseBarrierStatus:output_type -> qrdb.v1.DatabaseBarrierStatusResponse
+	335, // 845: qrdb.v1.QRDBService.DatabaseBarrierOfficerRegister:output_type -> qrdb.v1.BarrierOfficerRegisterResponse
+	336, // 846: qrdb.v1.QRDBService.DatabaseBarrierOfficerList:output_type -> qrdb.v1.BarrierOfficerListResponse
+	328, // 847: qrdb.v1.QRDBService.DatabaseBarrierShamirInitialize:output_type -> qrdb.v1.BarrierShamirOperationResponse
+	339, // 848: qrdb.v1.QRDBService.DatabaseBarrierShareClaimBegin:output_type -> qrdb.v1.BarrierShareClaimBeginResponse
+	341, // 849: qrdb.v1.QRDBService.DatabaseBarrierShareClaimComplete:output_type -> qrdb.v1.BarrierShareClaimCompleteResponse
+	343, // 850: qrdb.v1.QRDBService.DatabaseBarrierQuorumBegin:output_type -> qrdb.v1.BarrierQuorumChallenge
+	345, // 851: qrdb.v1.QRDBService.DatabaseBarrierQuorumSubmit:output_type -> qrdb.v1.BarrierQuorumOutcome
+	348, // 852: qrdb.v1.QRDBService.DatabaseBarrierRekeyStart:output_type -> qrdb.v1.BarrierQuorumRound
+	348, // 853: qrdb.v1.QRDBService.DatabaseBarrierOfficerRevoke:output_type -> qrdb.v1.BarrierQuorumRound
+	607, // 854: qrdb.v1.QRDBService.DatabaseBarrierOfficerUnenrol:output_type -> google.protobuf.Empty
+	509, // 855: qrdb.v1.QRDBService.SQLQuery:output_type -> qrdb.v1.SQLQueryResponse
+	511, // 856: qrdb.v1.TenantBarrierService.InitBegin:output_type -> qrdb.v1.TenantBarrierInitBeginResponse
+	513, // 857: qrdb.v1.TenantBarrierService.InitComplete:output_type -> qrdb.v1.TenantBarrierInitResponse
+	515, // 858: qrdb.v1.TenantBarrierService.SignedInitBegin:output_type -> qrdb.v1.TenantBarrierSignedInitBeginResponse
+	513, // 859: qrdb.v1.TenantBarrierService.SignedInitComplete:output_type -> qrdb.v1.TenantBarrierInitResponse
+	607, // 860: qrdb.v1.TenantBarrierService.Unseal:output_type -> google.protobuf.Empty
+	607, // 861: qrdb.v1.TenantBarrierService.Seal:output_type -> google.protobuf.Empty
+	520, // 862: qrdb.v1.TenantBarrierService.Status:output_type -> qrdb.v1.TenantBarrierStatusResponse
+	524, // 863: qrdb.v1.TenantBarrierService.OfficerRegister:output_type -> qrdb.v1.TenantBarrierOfficerRegisterResponse
+	526, // 864: qrdb.v1.TenantBarrierService.OfficerList:output_type -> qrdb.v1.TenantBarrierOfficerListResponse
+	343, // 865: qrdb.v1.TenantBarrierService.QuorumBegin:output_type -> qrdb.v1.BarrierQuorumChallenge
+	345, // 866: qrdb.v1.TenantBarrierService.QuorumSubmit:output_type -> qrdb.v1.BarrierQuorumOutcome
+	348, // 867: qrdb.v1.TenantBarrierService.RekeyStart:output_type -> qrdb.v1.BarrierQuorumRound
+	348, // 868: qrdb.v1.TenantBarrierService.OfficerRevoke:output_type -> qrdb.v1.BarrierQuorumRound
+	528, // 869: qrdb.v1.TenantBarrierService.ShareClaimBegin:output_type -> qrdb.v1.TenantBarrierShareClaimBeginResponse
+	530, // 870: qrdb.v1.TenantBarrierService.ShareClaimComplete:output_type -> qrdb.v1.TenantBarrierShareClaimCompleteResponse
+	536, // 871: qrdb.v1.AuditService.Query:output_type -> qrdb.v1.AuditQueryResponse
+	539, // 872: qrdb.v1.AuditService.VerifyChain:output_type -> qrdb.v1.AuditVerifyChainResponse
+	541, // 873: qrdb.v1.AuditService.VerifyReplicatedChain:output_type -> qrdb.v1.AuditVerifyReplicatedChainResponse
+	543, // 874: qrdb.v1.AuthFactorService.EnrollFactor:output_type -> qrdb.v1.EnrollFactorResponse
+	545, // 875: qrdb.v1.AuthFactorService.ChallengeFactor:output_type -> qrdb.v1.ChallengeFactorResponse
+	607, // 876: qrdb.v1.AuthFactorService.VerifyFactor:output_type -> google.protobuf.Empty
+	549, // 877: qrdb.v1.AuthFactorService.ListFactors:output_type -> qrdb.v1.ListFactorsResponse
+	607, // 878: qrdb.v1.AuthFactorService.RevokeFactor:output_type -> google.protobuf.Empty
+	553, // 879: qrdb.v1.UserAuthFactorService.Add:output_type -> qrdb.v1.UserAuthFactorAddResponse
+	555, // 880: qrdb.v1.UserAuthFactorService.List:output_type -> qrdb.v1.UserAuthFactorListResponse
+	557, // 881: qrdb.v1.UserAuthFactorService.Get:output_type -> qrdb.v1.UserAuthFactorGetResponse
+	559, // 882: qrdb.v1.UserAuthFactorService.Remove:output_type -> qrdb.v1.UserAuthFactorRemoveResponse
+	561, // 883: qrdb.v1.UserAuthFactorService.Delete:output_type -> qrdb.v1.UserAuthFactorDeleteResponse
+	564, // 884: qrdb.v1.UserAuthFactorService.Rotate:output_type -> qrdb.v1.UserAuthFactorRotateResponse
+	566, // 885: qrdb.v1.UserAuthFactorService.Relabel:output_type -> qrdb.v1.UserAuthFactorRelabelResponse
+	568, // 886: qrdb.v1.UserAuthFactorService.Login:output_type -> qrdb.v1.UserAuthFactorLoginResponse
+	564, // [564:887] is the sub-list for method output_type
+	241, // [241:564] is the sub-list for method input_type
 	241, // [241:241] is the sub-list for extension type_name
 	241, // [241:241] is the sub-list for extension extendee
 	0,   // [0:241] is the sub-list for field type_name
