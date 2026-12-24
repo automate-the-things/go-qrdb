@@ -215,7 +215,7 @@ const (
 	RoleNameAuditor = role.RoleNameAuditor
 	// RoleNameOwner is the standard-posture superuser role name.
 	RoleNameOwner = role.RoleNameOwner
-	// RoleNameTenantAgent is the Tenant Agent role name, built into every
+	// RoleNameTenantAgent is the tenant-agent role name, built into every
 	// non-system tenant.
 	RoleNameTenantAgent = role.RoleNameTenantAgent
 )

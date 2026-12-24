@@ -8,10 +8,10 @@ import (
 )
 
 // BuiltInRoleSeeder creates or reconciles a tenant's built-in role set on
-// behalf of the in-process host that built this node (owner ruling 1957),
-// without the host holding roles:create or security-officer rights. It is
-// handed out only by Node.BuiltInRoleSeeder, to the code that composed the
-// node: no network transport, route or tool reaches it, and the remote
+// behalf of the in-process host that built this node, without the host
+// holding roles:create or security-officer rights. It is handed out only
+// by Node.BuiltInRoleSeeder, to the code that composed the node: no
+// network transport, route or tool reaches it, and the remote
 // ReconcileBuiltInRoles keeps its permission checks unchanged.
 //
 // go-qrdb owns the definitions: the host names only the tenant. Each call

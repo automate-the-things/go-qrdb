@@ -1068,9 +1068,9 @@ type nodeSealSubsystem struct {
 	// unless the caller injects one through server.WithPINBackend.
 	pinBackend pin.PINBackend
 	// volumeLifecycle keeps this node's Lockable pool volumes in step with
-	// barrier's seal state (decision D6). It is built BEFORE barrierRegistry
-	// so its OnUnsealed observer -- which unlocks every tracked volume --
-	// runs before barrierRegistry's own OnUnsealed observer, which reopens
+	// barrier's seal state. It is built BEFORE barrierRegistry so its
+	// OnUnsealed observer -- which unlocks every tracked volume -- runs
+	// before barrierRegistry's own OnUnsealed observer, which reopens
 	// system-managed tenant stores on those volumes. Every Lockable volume
 	// this subsystem opens below is Tracked on it before returning.
 	volumeLifecycle *seal.VolumeLifecycle
@@ -1078,7 +1078,7 @@ type nodeSealSubsystem struct {
 	// completeClusteredBoot once BuildTenantInfra returns its Hosts field
 	// -- see volumeLifecycle's WithCloseStoresFunc closure, which reads
 	// this holder, not a captured registry, because the registry does not
-	// exist yet when volumeLifecycle is built (decision D6's build order).
+	// exist yet when volumeLifecycle is built.
 	tenantHostsHolder *server.TenantHostRegistryHolder
 	// volumeRegistry maps provider names to Providers for this node's
 	// configured volume pools (storage.volume_pools). Non-nil whenever at
@@ -1344,8 +1344,8 @@ type pendingClusteredBoot struct {
 //
 // Every data-plane transition runs under one lifecycle gate (lifecycleGate): the
 // boot Unseal completes, a system-scope EnableEncryption (tear down, re-key,
-// rebuild), and Close. The owner's ruling (go-qrdb#226) is that CLOSE BLOCKS on
-// an in-flight boot or migration and then tears down what it built, so:
+// rebuild), and Close. CLOSE BLOCKS (go-qrdb#226) on an in-flight boot or
+// migration and then tears down what it built, so:
 //
 //   - Close concurrent with Unseal: either the boot finishes first and Close
 //     tears it all down, or Close runs first and Unseal returns ErrNodeClosed.
@@ -1482,8 +1482,7 @@ type Node struct {
 	// (stored alongside tenantHosts below) -- see
 	// volumeLifecycle's WithCloseStoresFunc closure, which reads this
 	// holder, not tenantHosts directly, because the holder is wired into
-	// volumeLifecycle before tenantHosts exists (decision D6's build
-	// order).
+	// volumeLifecycle before tenantHosts exists.
 	tenantHostsHolder *server.TenantHostRegistryHolder
 	volumeRegistry    volume.Registry
 	// volumeCatalog is the catalog attachVolumeCatalog built; the tenant
@@ -3676,8 +3675,8 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	}
 	// A binary that lacks a feature this data directory has seen activated
 	// refuses it here, read-only and before anything is opened or claimed,
-	// with *featuregate.UnsupportedFeatureError naming the feature (owner
-	// decision QR-4c Q6, ruling 1888; rolling-upgrades clause (4)).
+	// with *featuregate.UnsupportedFeatureError naming the feature (SPEC
+	// row rolling-upgrades, clause (4)).
 	if cfg.Raft.DataDir != "" {
 		if err := featuregate.CheckLedger(cfg.Raft.DataDir); err != nil {
 			return nil, err
@@ -4392,7 +4391,7 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 		return nil, &StorageCreateError{Backend: "seal-credentials", Err: credErr}
 	}
 
-	// Build the volume lifecycle BEFORE the barrier registry (decision D6):
+	// Build the volume lifecycle BEFORE the barrier registry:
 	// VolumeLifecycle registers its OnUnsealed/OnSealing observers on
 	// barrier at construction, and StorageBarrier runs OnUnsealed observers
 	// in registration order, so building this first is what makes "unlock
@@ -4409,9 +4408,10 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	// WithCloseStoresFunc closure immediately after can capture the
 	// variable itself (Go closures capture variables, not a value frozen
 	// at definition time) even though BarrierRegistry is constructed
-	// AFTER VolumeLifecycle per decision D6's build order. No seal event
-	// can reach a subsystem still being constructed, so the closure is
-	// never actually invoked before barrierRegistry is assigned.
+	// AFTER VolumeLifecycle so its unlock observer runs first. No seal
+	// event can reach a subsystem still being constructed, so the
+	// closure is never actually invoked before barrierRegistry is
+	// assigned.
 	var barrierRegistry *seal.BarrierRegistry
 
 	// Security review item 4(a): the real close-before-lock implementation.
@@ -4441,14 +4441,14 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	// go-xkms) get per-tenant barrier isolation without requiring the
 	// daemon binary. A Lockable volume is Tracked on volumeLifecycle HERE,
 	// before any unseal attempt: volumeLifecycle's OnUnsealed observer was
-	// registered before barrierRegistry's own (decision D6), so "unlock
-	// before stores open" holds by construction order, but only if the
-	// Lockable is tracked before unseal actually runs. The replicated
-	// catalog backing seal.WithVolumeAllocator is attached later, by each
-	// node builder's own completeBoot (attachVolumeCatalog, called directly
-	// over the host before buildServices): it needs this node's own host,
-	// which does not exist until the data-plane construction further down
-	// each builder's boot sequence.
+	// registered before barrierRegistry's own, so "unlock before stores
+	// open" holds by construction order, but only if the Lockable is tracked
+	// before unseal actually runs. The replicated catalog backing
+	// seal.WithVolumeAllocator is attached later, by each node builder's own
+	// completeBoot (attachVolumeCatalog, called directly over the host
+	// before buildServices): it needs this node's own host, which does not
+	// exist until the data-plane construction further down each builder's
+	// boot sequence.
 	var extraVolumeProviders []volume.Provider
 	if nOpts != nil {
 		extraVolumeProviders = nOpts.volumeProviders
@@ -4907,13 +4907,13 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// otherwise, and an unrecognised value fails the node's start.
 	//
 	// Under "required", an EXISTING bootstrap admin that cannot log in by
-	// certificate no longer fails the node's start (go-qrdb#548 review item
-	// 3, reversing the earlier ruling, go-qrdb#517): the node boots into
-	// "awaiting admin credential" instead, via awaitingAdminCredentialProbe
-	// below, serving ONLY ceremony status and ceremony-initialize until a
-	// certificate binds. Node.FirstBoot still holds first-boot itself to
-	// the same policy -- an admin it CREATES unbound is first-boot's own
-	// repair loop to close, not this boot-time check's.
+	// certificate no longer fails the node's start (go-qrdb#548, which
+	// reverses go-qrdb#517): the node boots into "awaiting admin
+	// credential" instead, via awaitingAdminCredentialProbe below, serving
+	// ONLY ceremony status and ceremony-initialize until a certificate
+	// binds. Node.FirstBoot still holds first-boot itself to the same
+	// policy -- an admin it CREATES unbound is first-boot's own repair loop
+	// to close, not this boot-time check's.
 	bindingPolicy, err := auth.ParseMTLSBindingPolicy(cfg.Auth.MTLSBindingPolicy)
 	if err != nil {
 		return &AuthMiddlewareWiringError{Err: err}
@@ -5002,7 +5002,7 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// one fed the cluster CA and the provider for the auth-layer check,
 	// another fed them (or not) for the TLS-layer widening -- is exactly the
 	// drift that let Key B be trusted at the TLS layer without the binding
-	// being enforceable at the authentication layer, which B2-2 ruled out.
+	// being enforceable at the authentication layer.
 	//
 	// SetClusterCA/SetKeyBProvider are called unconditionally: a nil
 	// ceremony.CeremonyCA (no ceremony service, or one whose CA is not yet
@@ -5016,8 +5016,8 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// The cluster CA is what qrdbd resolves it to, through the same code:
 	// the node's own Key A when it holds one, else -- on operator-supplied
 	// TLS (byoTLS) -- the operator's peer CA, the anchor its cluster
-	// identity was issued under (owner ruling 5). Unresolvable is logged and
-	// leaves no cluster CA wired, as on qrdbd.
+	// identity was issued under. Unresolvable is logged and leaves no
+	// cluster CA wired, as on qrdbd.
 	var identityCA []byte
 	if n.clusterIdentity != nil {
 		identityCA = n.clusterIdentity.CACert
@@ -5348,9 +5348,9 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// authenticates on this node's client-facing listeners too
 	// (go-qrdb#560). This MUST be the SAME pool instance passed as
 	// IssuerVerifier above: a second, independently-constructed pool here
-	// is exactly the two-disconnected-pools drift B2-2 ruled out -- the TLS
-	// layer would widen ClientCAs from one pool's state while the
-	// authentication layer enforced the binding from another's. A node
+	// is exactly the two-disconnected-pools drift one shared pool prevents
+	// -- the TLS layer would widen ClientCAs from one pool's state while
+	// the authentication layer enforced the binding from another's. A node
 	// with no explicit WithTLS (relying on CeremonyCA auto-provisioning
 	// instead) hands the pool to the server, which wires it onto every
 	// configuration it auto-provisions (server.WithAutoTLSClientTrust), so
@@ -5440,14 +5440,14 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 		// the network transports do.
 		opts = append(opts, embedded.WithCeremonyService(ceremonySvc))
 	}
-	// The transaction/CAS family is served in EVERY mode (owner ruling
-	// 2026-08-23, go-qrdb#62). A standalone node is engine-direct and
-	// single-process, so a compare-and-swap there is already linearizable
-	// without consensus — consensus is what makes it linearizable across
-	// REPLICAS, and a standalone node has none. Withholding it left a
-	// consumer holding node.Client() with no compare-and-swap primitive at
-	// all, which is why go-xkms could not boot: its CA key store reaches
-	// PutIfAbsent on the first write of a fresh node.
+	// The transaction/CAS family is served in EVERY mode (go-qrdb#62). A
+	// standalone node is engine-direct and single-process, so a
+	// compare-and-swap there is already linearizable without consensus —
+	// consensus is what makes it linearizable across REPLICAS, and a
+	// standalone node has none. Withholding it left a consumer holding
+	// node.Client() with no compare-and-swap primitive at all, which is
+	// why go-xkms could not boot: its CA key store reaches PutIfAbsent on
+	// the first write of a fresh node.
 	opts = append(opts, embedded.WithTransactionService(svcNode.Transaction))
 	// MVCC, lease, watch and lock are served in both modes too
 	// (go-qrdb#582): a standalone node composes them over the same engine,
@@ -5521,10 +5521,10 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 		opts = append(opts, embedded.WithBarrierService(svcNode.Barrier))
 	}
 	// The seal store (named secrets sealed under the node barrier) is
-	// embedded-only (ruling 1234): no network transport serves its data, so
-	// it is wired only on the embedded transport: here for node.Client() and
-	// in the desktop build's embedded binding. Without it every SealStoreClient
-	// verb on node.Client() answered "SealStore must not be nil".
+	// embedded-only: no network transport serves its data, so it is wired only
+	// on the embedded transport: here for node.Client() and in the desktop
+	// build's embedded binding. Without it every SealStoreClient verb on
+	// node.Client() answered "SealStore must not be nil".
 	if barrier := n.barrier.Load(); barrier != nil {
 		sealStore, err := seal.NewSealStore(barrier, seal.SealStoreDefaultPrefix, slog.Default())
 		if err != nil {
@@ -5760,11 +5760,11 @@ func buildServerOpts(svcNode *lifecycle.Node, ceremonySvc service.CeremonyServic
 	// The transaction/CAS family is composed in BOTH modes. A standalone node
 	// is engine-direct and single-process, so a compare-and-swap there is
 	// already linearizable — consensus is what makes one linearizable across
-	// REPLICAS, and a standalone node has none (owner ruling 2026-08-23,
-	// go-qrdb#62). server.WithStandaloneMode deliberately does not gate this
-	// family, and its doc comment names the hazard of omitting it here:
-	// serving transactions on the in-process transport while the network
-	// transports refuse them puts #62's contradiction back one seam over.
+	// REPLICAS, and a standalone node has none (go-qrdb#62).
+	// server.WithStandaloneMode deliberately does not gate this family, and
+	// its doc comment names the hazard of omitting it here: serving
+	// transactions on the in-process transport while the network transports
+	// refuse them puts #62's contradiction back one seam over.
 	//
 	// It was omitted, and go-qrdb#121's conformance matrix measured the
 	// result: transactions worked on standalone over the embedded transport

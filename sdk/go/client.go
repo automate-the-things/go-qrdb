@@ -254,9 +254,9 @@ func (c *Client) Collections() transport.CollectionClient {
 }
 
 // SealStore returns a SealStoreClient for the node's sealed named-secret
-// store. The verbs are embedded-only (ruling 1234): on every remote
-// transport each returns *transport.EmbeddedOnlyError
-// (transport.ErrEmbeddedOnly); seal and unseal stay on Barrier().
+// store. The verbs are embedded-only: on every remote transport each
+// returns *transport.EmbeddedOnlyError (transport.ErrEmbeddedOnly); seal
+// and unseal stay on Barrier().
 func (c *Client) SealStore() transport.SealStoreClient {
 	return capability[transport.SealStoreClient](c, "SealStore")
 }
@@ -301,8 +301,7 @@ func (c *Client) Tenants() transport.TenantClient {
 // VolumePools returns a VolumePoolClient for volume pool management
 // (docs/volume-pools/api.md): list, inspect, create, update, delete a
 // pool, and list a pool's assigned tenants. Replaces the removed
-// in-process VolumePoolClient (decision D8); every transport implements
-// this one.
+// in-process VolumePoolClient; every transport implements this one.
 func (c *Client) VolumePools() transport.VolumePoolClient {
 	return capability[transport.VolumePoolClient](c, "VolumePools")
 }
