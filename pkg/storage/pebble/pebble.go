@@ -294,11 +294,42 @@ type OpenHook interface {
 }
 
 // WithOpenHook binds h around New's open of the database. WithOpenHook has
-// no effect on NewFromDB.
+// no effect on NewFromDB. Given more than once, the hooks run in the order
+// given.
 func WithOpenHook(h OpenHook) Option {
 	return func(s *PebbleStorage) {
+		if s.hook != nil {
+			s.hook = hookPair{s.hook, h}
+			return
+		}
 		s.hook = h
 	}
+}
+
+// hookPair runs two hooks as one: the first given runs first, and an error
+// from it ends the step.
+type hookPair [2]OpenHook
+
+// Validate implements OpenHook.
+func (p hookPair) Validate(config *Config) error {
+	if err := p[0].Validate(config); err != nil {
+		return err
+	}
+	return p[1].Validate(config)
+}
+
+// Apply implements OpenHook.
+func (p hookPair) Apply(o *pebble.Options) {
+	p[0].Apply(o)
+	p[1].Apply(o)
+}
+
+// AfterOpen implements OpenHook.
+func (p hookPair) AfterOpen(db *pebble.DB, fs vfs.FS, dir string) error {
+	if err := p[0].AfterOpen(db, fs, dir); err != nil {
+		return err
+	}
+	return p[1].AfterOpen(db, fs, dir)
 }
 
 func New(config *Config, opts ...Option) (*PebbleStorage, error) {
