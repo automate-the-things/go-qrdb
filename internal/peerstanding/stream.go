@@ -55,8 +55,9 @@ func (r *Registry) ConnState() func(net.Conn, http.ConnState) {
 			// does not read.
 			open.Store(conn, r.trackTLS(tlsConn.ConnectionState(), tlsConn.NetConn()))
 		case http.StateClosed, http.StateHijacked:
-			if untrack, ok := open.LoadAndDelete(conn); ok {
-				untrack.(func())()
+			tracked, _ := open.LoadAndDelete(conn)
+			if untrack, ok := tracked.(func()); ok {
+				untrack()
 			}
 		}
 	}
