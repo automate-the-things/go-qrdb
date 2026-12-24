@@ -1277,7 +1277,9 @@ func (s *CollectionService) InsertDocument(ctx context.Context, req *InsertDocum
 	return resp, nil
 }
 
-// GetDocument retrieves a document by ID from an ACTIVE collection.
+// GetDocument retrieves a document by ID from an ACTIVE collection. An absent
+// document is CollectionDocumentNotFoundError; a read that failed is returned
+// as that failure (see documentReadError).
 func (s *CollectionService) GetDocument(ctx context.Context, req *GetDocumentRequest) (*GetDocumentResponse, error) {
 	if err := validateCollectionRequest(req.Database, req.Collection); err != nil {
 		return nil, err
@@ -1300,12 +1302,8 @@ func (s *CollectionService) GetDocument(ctx context.Context, req *GetDocumentReq
 	} else {
 		data, err = s.kvSvc.Get(ctx, docKey)
 	}
-	if err != nil || data == nil {
-		return nil, &CollectionDocumentNotFoundError{
-			Database:   req.Database,
-			Collection: req.Collection,
-			ID:         req.ID,
-		}
+	if err := documentReadError(req.Database, req.Collection, req.ID, data, err); err != nil {
+		return nil, err
 	}
 
 	var entity dao.DynamicEntity
@@ -1344,12 +1342,8 @@ func (s *CollectionService) UpdateDocument(ctx context.Context, req *UpdateDocum
 	// Verify document exists.
 	docKey := collectionDocumentKey(info, req.ID)
 	existing, err := s.kvSvc.Get(ctx, docKey)
-	if err != nil || existing == nil {
-		return nil, &CollectionDocumentNotFoundError{
-			Database:   req.Database,
-			Collection: req.Collection,
-			ID:         req.ID,
-		}
+	if err := documentReadError(req.Database, req.Collection, req.ID, existing, err); err != nil {
+		return nil, err
 	}
 
 	// The document's identity comes from the request, never from the body:
@@ -1540,12 +1534,8 @@ func (s *CollectionService) DeleteDocument(ctx context.Context, req *DeleteDocum
 	}
 	docKey := collectionDocumentKey(info, req.ID)
 	existing, err := s.kvSvc.Get(ctx, docKey)
-	if err != nil || existing == nil {
-		return nil, &CollectionDocumentNotFoundError{
-			Database:   req.Database,
-			Collection: req.Collection,
-			ID:         req.ID,
-		}
+	if err := documentReadError(req.Database, req.Collection, req.ID, existing, err); err != nil {
+		return nil, err
 	}
 
 	if req.IfRevision != "" {
@@ -2172,9 +2162,7 @@ func (s *CollectionService) reserveExplicitDocumentID(ctx context.Context, info 
 // only charge every re-insert again.
 //
 // A write that FAILS is never read as an absent document: the error is
-// returned and the insert fails. This is deliberately stricter than
-// GetDocument, which treats any read failure as not-found because on a read
-// path there is nothing to destroy.
+// returned and the insert fails.
 func (s *CollectionService) storeNewDocument(ctx context.Context, info *CollectionInfo, req *InsertDocumentRequest, docKey string, docData []byte, id uint64, explicit bool, c dao.Codec[map[string]any]) (*InsertDocumentResponse, error) {
 	if !mayOverwrite(info.IDStrategy, explicit) {
 		stored, err := s.kvSvc.PutIfAbsent(ctx, docKey, docData)
@@ -2227,7 +2215,13 @@ func collectionIDGenKey(info *CollectionInfo) string {
 // SequenceServicer is configured, IDStrategyIncrement falls back to the
 // legacy process-local generator from getOrCreateIDGen -- see that
 // function's doc comment for why that fallback can produce duplicate IDs.
-func (s *CollectionService) nextDocumentID(ctx context.Context, info *CollectionInfo, entity dao.Entity) (uint64, error) {
+//
+// IDStrategyFieldHash needs the hash field: a document without it has no
+// natural key and is refused, because the generator answers 0 for it and every
+// such document would overwrite the last. A null value is present and hashes
+// like any other. Zero is never a document ID, so a hash that comes out as 0
+// is refused as well.
+func (s *CollectionService) nextDocumentID(ctx context.Context, info *CollectionInfo, entity *dao.DynamicEntity) (uint64, error) {
 	if info.IDStrategy == IDStrategyIncrement && s.seqSvc != nil {
 		id, _, err := s.seqSvc.Allocate(ctx, info.Database, collectionSequenceName(info), 1)
 		if err != nil {
@@ -2235,7 +2229,18 @@ func (s *CollectionService) nextDocumentID(ctx context.Context, info *Collection
 		}
 		return id, nil
 	}
-	return s.getOrCreateIDGen(info).NextID(entity), nil
+	if info.IDStrategy == IDStrategyFieldHash {
+		if _, ok := entity.Fields[info.FieldHash]; !ok {
+			return 0, &CollectionMissingFieldHashError{
+				reason: "the document has no " + strconv.Quote(info.FieldHash) + " field to derive its ID from",
+			}
+		}
+	}
+	id := s.getOrCreateIDGen(info).NextID(entity)
+	if id == 0 {
+		return 0, &CollectionInvalidDocumentIDError{}
+	}
+	return id, nil
 }
 
 // getOrCreateIDGen returns the cached ID generator for a collection,
@@ -2333,6 +2338,22 @@ func inferSQLType(v interface{}) string {
 	}
 }
 
+// documentReadError judges the outcome of reading one document's key: nil when
+// the document was read, CollectionDocumentNotFoundError when the store
+// answered that the key is absent, and otherwise the failure with its cause. A
+// read that failed says nothing about whether the document exists, so it is
+// never reported as not-found: a caller that acts on "absent" would write or
+// give up on the strength of an outage.
+func documentReadError(database, collection string, id uint64, data []byte, err error) error {
+	if err != nil && !isKeyNotFound(err) {
+		return &CollectionMetadataError{Op: "read-document", Err: err}
+	}
+	if err != nil || data == nil {
+		return &CollectionDocumentNotFoundError{Database: database, Collection: collection, ID: id}
+	}
+	return nil
+}
+
 // validateCollectionRequest validates that database and collection names
 // are non-empty.
 func validateCollectionRequest(database, name string) error {
@@ -2353,6 +2374,13 @@ func validateIDStrategy(strategy, fieldHash string) error {
 	case IDStrategyFieldHash:
 		if fieldHash == "" {
 			return &CollectionMissingFieldHashError{}
+		}
+		if fieldHash == DocumentIDField {
+			// The identity is never part of the hashed fields (see
+			// documentFields), so no document could be given an ID.
+			return &CollectionMissingFieldHashError{
+				reason: strconv.Quote(fieldHash) + " is the document's identity and cannot be the hash field",
+			}
 		}
 		return nil
 	default:

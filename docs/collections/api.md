@@ -69,7 +69,13 @@ not-found, rather than silently operating in a database nothing created.
 
 `id_strategy` is `unix_nano` (default), `increment`, or `field_hash`.
 `field_hash` is required when the strategy is `field_hash` and ignored
-otherwise. The strategy is immutable after creation.
+otherwise, and it cannot be `_id`. The strategy is immutable after creation.
+
+An insert into a `field_hash` collection must carry the hash field or an
+explicit `_id`; otherwise it is refused with 400 / `INVALID_ARGUMENT`, the
+message names the field, and nothing is stored. A `null` value is accepted, and
+all documents with a `null` hash field share one ID. Update takes the ID from
+the request, so changing the hash field does not change the document's ID.
 
 `indexes` declares the collection's secondary indexes. Each is named
 `{database}.{collection}.{field_name}`, created and owned by the collection, and
@@ -167,7 +173,8 @@ bounded by an operator action.
 | Success | 200 | `OK` |
 | Collection already exists | 409 | `ALREADY_EXISTS` — `service.CollectionAlreadyExistsError` |
 | Unknown collection | 404 | `NOT_FOUND` — never auto-created |
-| Unknown document ID | 404 | `NOT_FOUND` |
+| Unknown document ID | 404 | `NOT_FOUND` — only when the document is absent |
+| The document cannot be read on get, update or delete | the cause's status, else 500 | the cause's code, else `INTERNAL` — never `NOT_FOUND`; nothing is written |
 | Document verb on a `creating` or `dropping` collection | 409 | `FAILED_PRECONDITION` — `service.CollectionNotActiveError` |
 | Index definition with no `field_name`, or with no secondary-index service | 400 | `INVALID_ARGUMENT` — `service.CollectionInvalidIndexError` |
 | A declared index's name is held by another index | 409 | `FAILED_PRECONDITION` — `index.OwnershipError`; the create leaves nothing behind |
@@ -178,7 +185,8 @@ bounded by an operator action.
 | A write whose outcome is unknown (its fence or retraction failed) | 500 | `INTERNAL` — the document may be stored |
 | A create or drop lost a race to a concurrent one | 409 | `ABORTED` — `service.CollectionStateConflictError` |
 | Document write exceeds the tenant's storage quota | 429 | `RESOURCE_EXHAUSTED` — `quota.ExceededError` |
-| `field_hash` strategy without `field_hash`, or unknown strategy | 400 | `INVALID_ARGUMENT` |
+| `field_hash` strategy without `field_hash` or with `_id` as the field, or unknown strategy | 400 | `INVALID_ARGUMENT` |
+| Insert into a `field_hash` collection without the hash field and without `_id` | 400 | `INVALID_ARGUMENT` — `service.CollectionMissingFieldHashError` |
 | Malformed document JSON | 400 | `INVALID_ARGUMENT` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
 | Unknown tenant | 404 | `NOT_FOUND` — `service.TenantNotFoundError` |

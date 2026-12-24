@@ -1613,6 +1613,20 @@ service QRDBService {
         option (qrdb.v1.permission) = "dek:list";
     }
 
+    // TenantDEKDisableKey disables the caller's named key key_name: from then
+    // on encrypt, decrypt and rotate under that name are FailedPrecondition.
+    // There is no enable. Answers the key's status, never key material.
+    rpc TenantDEKDisableKey(TenantDEKKeyRequest) returns (TenantDEKStatusResponse) {
+        option (qrdb.v1.permission) = "dek:disable";
+    }
+
+    // TenantDEKDestroyKey destroys the key of every version of the caller's
+    // named key key_name; what it sealed can never be decrypted again. The
+    // name stays taken. Answers the tombstone's status, never key material.
+    rpc TenantDEKDestroyKey(TenantDEKKeyRequest) returns (TenantDEKStatusResponse) {
+        option (qrdb.v1.permission) = "dek:destroy";
+    }
+
     // -----------------------------------------------------------------------
     // ABAC policy operations
     //
@@ -6301,8 +6315,8 @@ message RebalanceMoveFailure {
     uint64 shard_id  = 1;
     string from_node = 2;
     string to_node   = 3;
-    // step is the dedicated-group move phase that failed; empty for a
-    // generic shard move.
+    // step is the move phase that failed; empty for a move refused before
+    // it started.
     string step      = 4;
     string error     = 5;
 }
