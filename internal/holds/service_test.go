@@ -1,0 +1,332 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package holds
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+)
+
+// failingSink refuses every audit record.
+type failingSink struct {
+	audit.AuditLogger
+	err error
+}
+
+func (f *failingSink) Emit(context.Context, audit.AuditEvent) error { return f.err }
+
+// countingKV counts the operations that reach the store.
+type countingKV struct {
+	kvstore.AtomicKVStore
+	calls int
+}
+
+func (c *countingKV) Get(ctx context.Context, key string) ([]byte, error) {
+	c.calls++
+	return c.AtomicKVStore.Get(ctx, key)
+}
+
+func (c *countingKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	c.calls++
+	return c.AtomicKVStore.PutIfAbsent(ctx, key, value)
+}
+
+func (c *countingKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	c.calls++
+	return c.AtomicKVStore.CompareAndDelete(ctx, key, expected)
+}
+
+var errNotYou = errors.New("not this subject")
+
+// onlySubject lets one subject act as a source.
+func onlySubject(subject string) ActRule {
+	return func(_ context.Context, id *auth.Identity) error {
+		if id.Subject != subject {
+			return errNotYou
+		}
+		return nil
+	}
+}
+
+func as(subject string) context.Context {
+	return auth.WithIdentity(context.Background(), &auth.Identity{Subject: subject})
+}
+
+// newTestService returns a service with the kind "tenant" and the sources
+// "billing", whose rule allows ada, and "abuse", whose rule allows bob.
+func newTestService(t *testing.T, kv kvstore.AtomicKVStore, sink audit.AuditLogger, policy audit.FailurePolicy) *Service {
+	t.Helper()
+	reg := NewRegistry()
+	if err := errors.Join(
+		reg.RegisterKind("tenant"),
+		reg.RegisterSource("billing", onlySubject("ada")),
+		reg.RegisterSource("abuse", onlySubject("bob")),
+	); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	s, err := NewService(reg, newTestStore(t, kv), sink, policy)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	return s
+}
+
+// requireChange checks the answer of a Place or a Lift that succeeds.
+func requireChange(t *testing.T, call string, changed bool, err error, want bool) {
+	t.Helper()
+	if err != nil || changed != want {
+		t.Fatalf("%s = %v, %v, want %v and no error", call, changed, err, want)
+	}
+}
+
+// requireEvents checks the events recorded since the last call and returns
+// the count to pass to the next.
+func requireEvents(t *testing.T, ring *audit.RingBuffer, seen int, want ...audit.AuditEvent) int {
+	t.Helper()
+	evs := ring.Snapshot()
+	if len(evs) != seen+len(want) {
+		t.Fatalf("recorded %d events, want %d", len(evs)-seen, len(want))
+	}
+	for i, w := range want {
+		got := evs[seen+i]
+		if got.Actor != w.Actor || got.Resource != "hold" || got.Action != w.Action ||
+			got.Outcome != w.Outcome || got.TenantID != "" || !maps.Equal(got.Attributes, w.Attributes) {
+			t.Fatalf("event %d = %+v, want %+v", i, got, w)
+		}
+	}
+	return len(evs)
+}
+
+func placeEvent(outcome string, extra map[string]any) audit.AuditEvent {
+	attrs := map[string]any{"kind": "tenant", "target": "acme", "source": "billing", "reason": "unpaid"}
+	maps.Copy(attrs, extra)
+	return audit.AuditEvent{Actor: "ada", Action: "hold.place", Outcome: outcome, Attributes: attrs}
+}
+
+func liftEvent(outcome string, extra map[string]any) audit.AuditEvent {
+	attrs := map[string]any{"kind": "tenant", "target": "acme", "source": "billing"}
+	maps.Copy(attrs, extra)
+	return audit.AuditEvent{Actor: "ada", Action: "hold.lift", Outcome: outcome, Attributes: attrs}
+}
+
+// Placing and lifting are each recorded before and after, and the second of
+// each succeeds, changes nothing and says so in its record.
+func TestService_PlacesAndLiftsOnce(t *testing.T) {
+	ring := audit.NewRingBuffer(16)
+	s := newTestService(t, kvstore.NewMemoryKVStore(), ring, audit.FailClosed)
+	ctx := as("ada")
+	id := ID{Kind: "tenant", Target: "acme", Source: "billing"}
+	did, didNot := map[string]any{"changed": true}, map[string]any{"changed": false}
+
+	before := time.Now()
+	changed, err := s.Place(ctx, id, "unpaid")
+	requireChange(t, "Place", changed, err, true)
+	placed, ok, err := s.store.Get(ctx, id)
+	if err != nil || !ok {
+		t.Fatalf("Get = %v, %v, want the hold", ok, err)
+	}
+	if placed.Reason != "unpaid" || placed.RequestedBy != "ada" {
+		t.Fatalf("placed %+v, want reason unpaid, asked by ada", placed)
+	}
+	if placed.PlacedAt.Before(before) || placed.PlacedAt.After(time.Now()) {
+		t.Fatalf("placed at %v, want the time of the call", placed.PlacedAt)
+	}
+	seen := requireEvents(t, ring, 0,
+		placeEvent(audit.OutcomePermitted, nil), placeEvent(audit.OutcomeSuccess, did))
+
+	changed, err = s.Place(ctx, id, "other")
+	requireChange(t, "a second Place", changed, err, false)
+	requireHold(t, s.store, placed)
+	other := map[string]any{"reason": "other"}
+	seen = requireEvents(t, ring, seen, placeEvent(audit.OutcomePermitted, other),
+		placeEvent(audit.OutcomeSuccess, map[string]any{"reason": "other", "changed": false}))
+
+	changed, err = s.Lift(ctx, id)
+	requireChange(t, "Lift", changed, err, true)
+	if _, ok, err := s.store.Get(ctx, id); ok || err != nil {
+		t.Fatalf("Get after Lift = %v, %v, want none", ok, err)
+	}
+	seen = requireEvents(t, ring, seen,
+		liftEvent(audit.OutcomePermitted, nil), liftEvent(audit.OutcomeSuccess, did))
+
+	changed, err = s.Lift(ctx, id)
+	requireChange(t, "a second Lift", changed, err, false)
+	requireEvents(t, ring, seen,
+		liftEvent(audit.OutcomePermitted, nil), liftEvent(audit.OutcomeSuccess, didNot))
+}
+
+func TestService_SourceLiftsOnlyItsOwn(t *testing.T) {
+	s := newTestService(t, kvstore.NewMemoryKVStore(), nil, audit.FailClosed)
+	billing := ID{Kind: "tenant", Target: "acme", Source: "billing"}
+	abuse := ID{Kind: "tenant", Target: "acme", Source: "abuse"}
+	changed, err := s.Place(as("ada"), billing, "unpaid")
+	requireChange(t, "Place for billing", changed, err, true)
+
+	// abuse holds nothing yet: lifting its own leaves billing's.
+	changed, err = s.Lift(as("bob"), abuse)
+	requireChange(t, "Lift of no hold", changed, err, false)
+	changed, err = s.Place(as("bob"), abuse, "spam")
+	requireChange(t, "Place for abuse", changed, err, true)
+
+	var notSource *NotSourceError
+	if changed, err := s.Lift(as("bob"), billing); changed || !errors.As(err, &notSource) || !errors.Is(err, errNotYou) {
+		t.Fatalf("Lift of another source's hold = %v, %v, want a NotSourceError", changed, err)
+	}
+	changed, err = s.Lift(as("bob"), abuse)
+	requireChange(t, "Lift for abuse", changed, err, true)
+	if _, ok, err := s.store.Get(context.Background(), billing); !ok || err != nil {
+		t.Fatalf("billing's hold after abuse lifted its own = %v, %v, want it standing", ok, err)
+	}
+}
+
+// A refused call reaches neither the store nor the audit trail, and is
+// refused alike whether or not the hold stands.
+func TestService_RefusesBeforeTheStore(t *testing.T) {
+	standing := ID{Kind: "tenant", Target: "acme", Source: "billing"}
+	isUnregistered := func(role NameRole, name string) func(error) bool {
+		return func(err error) bool {
+			var e *UnregisteredError
+			return errors.As(err, &e) && e.Role == role && e.Name == name
+		}
+	}
+	isNotSource := func(err error) bool { var e *NotSourceError; return errors.As(err, &e) }
+	isInvalid := func(err error) bool { var e *InvalidFieldError; return errors.As(err, &e) }
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		id   ID
+		want func(error) bool
+	}{
+		"unregistered kind":   {as("ada"), ID{Kind: "peer", Target: "acme", Source: "billing"}, isUnregistered(RoleKind, "peer")},
+		"unregistered source": {as("ada"), ID{Kind: "tenant", Target: "acme", Source: "legal"}, isUnregistered(RoleSource, "legal")},
+		"another's source":    {as("bob"), standing, isNotSource},
+		"another's, no hold":  {as("bob"), ID{Kind: "tenant", Target: "globex", Source: "billing"}, isNotSource},
+		"no identity":         {context.Background(), standing, isNotSource},
+		"no target":           {as("ada"), ID{Kind: "tenant", Source: "billing"}, isInvalid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ring := audit.NewRingBuffer(4)
+			kv := &countingKV{AtomicKVStore: kvstore.NewMemoryKVStore()}
+			s := newTestService(t, kv, ring, audit.FailClosed)
+			mustPut(t, s.store, testRecord("tenant", "acme", "billing"))
+			kv.calls = 0
+			if changed, err := s.Place(tc.ctx, tc.id, "unpaid"); changed || !tc.want(err) {
+				t.Errorf("Place = %v, %v, want the typed refusal", changed, err)
+			}
+			if changed, err := s.Lift(tc.ctx, tc.id); changed || !tc.want(err) {
+				t.Errorf("Lift = %v, %v, want the typed refusal", changed, err)
+			}
+			if kv.calls != 0 {
+				t.Errorf("a refused call reached the store %d times", kv.calls)
+			}
+			requireEvents(t, ring, 0)
+		})
+	}
+}
+
+// Under fail-closed a record that cannot be written refuses the call, and
+// nothing changes; under fail-open the call goes through.
+func TestService_AuditGateFollowsThePolicy(t *testing.T) {
+	ctx := as("ada")
+	id := ID{Kind: "tenant", Target: "acme", Source: "billing"}
+	sinkErr := errors.New("audit sink unavailable")
+	sink := &failingSink{err: sinkErr}
+	var gate *audit.GateError
+
+	closed := newTestService(t, kvstore.NewMemoryKVStore(), sink, audit.FailClosed)
+	if changed, err := closed.Place(ctx, id, "unpaid"); changed || !errors.As(err, &gate) || !errors.Is(err, sinkErr) {
+		t.Fatalf("fail-closed Place = %v, %v, want a GateError", changed, err)
+	}
+	if _, ok, err := closed.store.Get(ctx, id); ok || err != nil {
+		t.Fatalf("Get after a refused Place = %v, %v, want none", ok, err)
+	}
+	standing := testRecord("tenant", "acme", "billing")
+	mustPut(t, closed.store, standing)
+	if changed, err := closed.Lift(ctx, id); changed || !errors.As(err, &gate) {
+		t.Fatalf("fail-closed Lift = %v, %v, want a GateError", changed, err)
+	}
+	requireHold(t, closed.store, standing)
+
+	open := newTestService(t, kvstore.NewMemoryKVStore(), sink, audit.FailOpen)
+	changed, err := open.Place(ctx, id, "unpaid")
+	requireChange(t, "fail-open Place", changed, err, true)
+	changed, err = open.Lift(ctx, id)
+	requireChange(t, "fail-open Lift", changed, err, true)
+}
+
+// A change the store fails is returned and recorded as a failure.
+func TestService_RecordsAStoreFailure(t *testing.T) {
+	ring := audit.NewRingBuffer(8)
+	fault := errors.New("no quorum")
+	kv := &faultyKV{AtomicKVStore: kvstore.NewMemoryKVStore(), putErr: fault, getErr: fault}
+	s := newTestService(t, kv, ring, audit.FailClosed)
+	id := ID{Kind: "tenant", Target: "acme", Source: "billing"}
+	if changed, err := s.Place(as("ada"), id, "unpaid"); changed || !errors.Is(err, fault) {
+		t.Fatalf("Place = %v, %v, want the store's error", changed, err)
+	}
+	if changed, err := s.Lift(as("ada"), id); changed || !errors.Is(err, fault) {
+		t.Fatalf("Lift = %v, %v, want the store's error", changed, err)
+	}
+	const failed = audit.OutcomeFailure + ":store-failed"
+	requireEvents(t, ring, 0,
+		placeEvent(audit.OutcomePermitted, nil), placeEvent(failed, nil),
+		liftEvent(audit.OutcomePermitted, nil), liftEvent(failed, nil))
+}
+
+// The outcome is recorded on a context of its own: a caller that goes away
+// during the change does not lose the record of it.
+func TestService_RecordsTheOutcomeAfterCancellation(t *testing.T) {
+	ring := audit.NewRingBuffer(8)
+	sink := &contextSink{AuditLogger: ring}
+	ctx, cancel := context.WithCancel(as("ada"))
+	defer cancel()
+	kv := &faultyKV{AtomicKVStore: kvstore.NewMemoryKVStore(), beforeDelete: cancel}
+	s := newTestService(t, kv, sink, audit.FailClosed)
+	r := testRecord("tenant", "acme", "billing")
+	mustPut(t, s.store, r)
+	if _, err := s.Lift(ctx, r.ID); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("Lift: %v", err)
+	}
+	if n := len(ring.Snapshot()); n != 2 {
+		t.Fatalf("recorded %d events, want the permitted record and its outcome", n)
+	}
+}
+
+// contextSink refuses a record whose context has ended.
+type contextSink struct{ audit.AuditLogger }
+
+func (c *contextSink) Emit(ctx context.Context, ev audit.AuditEvent) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return c.AuditLogger.Emit(ctx, ev)
+}
+
+func TestNewService_RequiresRegistryAndStore(t *testing.T) {
+	var noRegistry *RegistryRequiredError
+	if _, err := NewService(nil, &Store{}, nil, audit.FailClosed); !errors.As(err, &noRegistry) || noRegistry.Error() == "" {
+		t.Errorf("NewService without a registry error = %v, want a RegistryRequiredError", err)
+	}
+	var noStore *StoreRequiredError
+	if _, err := NewService(NewRegistry(), nil, nil, audit.FailClosed); !errors.As(err, &noStore) {
+		t.Errorf("NewService without a store error = %v, want a StoreRequiredError", err)
+	}
+}
