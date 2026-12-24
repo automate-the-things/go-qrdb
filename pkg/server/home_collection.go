@@ -42,6 +42,11 @@ type localHomeSource interface {
 	// pointer is the same at every call.
 	HomeServices(tenantID string) (*DatabaseServices, error)
 
+	// SweepServices returns the MVCC and time-series engines of tenantID's
+	// home for the node's schedulers: their calls do not keep an idle home
+	// open, and are refused once it is closed.
+	SweepServices(tenantID string) *DatabaseServices
+
 	// OpenHomes returns the tenants whose homes are open on this node.
 	OpenHomes() []string
 }

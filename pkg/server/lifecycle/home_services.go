@@ -22,6 +22,7 @@ import (
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -77,7 +78,35 @@ func (s *homeServiceSource) open(ctx context.Context, tenantID string) (*LocalTe
 	if err != nil {
 		return nil, nil, err
 	}
+	return s.admit(ctx, tenantID, func() (*LocalTenantHome, func(), error) {
+		return s.homes.openHome(ctx, tb, true)
+	})
+}
+
+// visit is open for the node's own periodic work: it finds tenantID's home
+// only while it is open, and does not count as a use of it, so the pool still
+// closes a home no caller uses.
+func (s *homeServiceSource) visit(ctx context.Context, tenantID string) (*LocalTenantHome, func(), error) {
+	return s.admit(ctx, tenantID, func() (*LocalTenantHome, func(), error) {
+		s.homes.mu.Lock()
+		defer s.homes.mu.Unlock()
+		home := s.homes.homes[tenantID]
+		if home == nil {
+			return nil, nil, &LocalTenantHomeError{TenantID: tenantID, Err: homecoord.ErrHomeUnavailable}
+		}
+		release, err := home.enter(false)
+		if err != nil {
+			return nil, nil, err
+		}
+		return home, release, nil
+	})
+}
+
+// admit runs lease past the gate and returns its home, with a release that
+// ends the lease and then the admission.
+func (s *homeServiceSource) admit(ctx context.Context, tenantID string, lease func() (*LocalTenantHome, func(), error)) (*LocalTenantHome, func(), error) {
 	admitted := func() {}
+	var err error
 	if ca, ok := s.gate.(tenant.ContextHomeAdmission); ok {
 		admitted, err = ca.AdmitHomeContext(ctx, tenantID)
 	} else if s.gate != nil {
@@ -86,7 +115,7 @@ func (s *homeServiceSource) open(ctx context.Context, tenantID string) (*LocalTe
 	if err != nil {
 		return nil, nil, err
 	}
-	home, closeLease, err := s.homes.openHome(ctx, tb, true)
+	home, closeLease, err := lease()
 	if err != nil {
 		admitted()
 		return nil, nil, err
@@ -123,11 +152,26 @@ func (s *homeServiceSource) HomeServices(tenantID string) (*server.DatabaseServi
 	return svcs.(*server.DatabaseServices), nil
 }
 
+// SweepServices returns the engines the node's schedulers sweep in tenantID's
+// home. Their calls do not count as a use of the home, and are refused once
+// it is closed: they never open it.
+func (s *homeServiceSource) SweepServices(tenantID string) *server.DatabaseServices {
+	host := &leasedHomeHost{src: s, tenantID: tenantID, sweep: true}
+	return &server.DatabaseServices{
+		Name:       database.TenantHomeName,
+		MVCC:       service.NewMVCCKVService(host, 0),
+		TimeSeries: service.NewTimeSeriesService(host, 0, s.limits.timeSeries...),
+	}
+}
+
 // leasedHomeHost is the service.Host of a tenant's standalone home. The home
-// closes when the tenant seals, so every call opens it and releases it.
+// closes when the tenant seals or the home is idle, so every call opens it
+// and releases it.
 type leasedHomeHost struct {
 	src      *homeServiceSource
 	tenantID string
+	// sweep is set for the node's own periodic work (homeServiceSource.visit).
+	sweep bool
 }
 
 // Compile-time interface checks.
@@ -138,7 +182,11 @@ var (
 
 // inLeasedHome runs fn over h's home, open for the call.
 func inLeasedHome[T any](ctx context.Context, h *leasedHomeHost, fn func(*LocalTenantHome) (T, error)) (T, error) {
-	home, release, err := h.src.open(ctx, h.tenantID)
+	open := h.src.open
+	if h.sweep {
+		open = h.src.visit
+	}
+	home, release, err := open(ctx, h.tenantID)
 	if err != nil {
 		var zero T
 		return zero, err

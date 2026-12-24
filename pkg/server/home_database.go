@@ -101,8 +101,6 @@ func (s *Server) standaloneHomes(fn func(tenantID string, svcs *DatabaseServices
 		return
 	}
 	for _, id := range src.OpenHomes() {
-		if svcs, err := src.HomeServices(id); err == nil {
-			fn(id, svcs)
-		}
+		fn(id, src.SweepServices(id))
 	}
 }

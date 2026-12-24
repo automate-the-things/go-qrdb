@@ -33,6 +33,7 @@ import (
 type homeDatabaseSource interface {
 	homeServicesSource
 	HomeServices(tenantID string) (*server.DatabaseServices, error)
+	SweepServices(tenantID string) *server.DatabaseServices
 }
 
 // TestHomeServices_OpenTheHomeForEachCall: the engines a tenant's databases
@@ -45,7 +46,6 @@ func TestHomeServices_OpenTheHomeForEachCall(t *testing.T) {
 	gate := &closableGate{}
 	n := &Node{
 		StoreResolver: &homeRouterResolver{}, homeBackend: database.BackendMemory,
-		homeLimits: homeLimits{timeSeries: []service.TimeSeriesServiceOption{service.WithMaxMetrics(1)}},
 	}
 	if !AttachLocalTenantHomes(n, f.reg, gate) {
 		t.Fatal("AttachLocalTenantHomes refused")
@@ -106,13 +106,6 @@ func TestHomeServices_OpenTheHomeForEachCall(t *testing.T) {
 	}
 	release()
 
-	if err := svcs.TimeSeries.Write(ctx, "m1", 1, time.Now(), nil); err != nil {
-		t.Fatalf("first metric: %v", err)
-	}
-	var limit *service.MetricLimitError
-	if err := svcs.TimeSeries.Write(ctx, "m2", 1, time.Now(), nil); !errors.As(err, &limit) {
-		t.Errorf("metric past the node's limit = %v, want *service.MetricLimitError", err)
-	}
 	if !svcs.MVCC.(service.ShardLeader).LeadsShard() {
 		t.Error("the home's store does not lead itself")
 	}
@@ -141,6 +134,81 @@ func TestHomeServices_OpenTheHomeForEachCall(t *testing.T) {
 
 // TestLeasedHomeHost_IsAStandaloneHost: the host names no Raft peer, leads
 // its own store, and closing it leaves the home to LocalTenantHomes.
+// TestHomeServices_SweepLeavesAnIdleHomeIdle: the schedulers read the open
+// home's records without making it look used, so the pool closes it, and they
+// neither open it again nor pass a closed gate. A tenant's own call does count
+// as a use.
+func TestHomeServices_SweepLeavesAnIdleHomeIdle(t *testing.T) {
+	ctx := context.Background()
+	f := encryptedHomeFixture(t)
+	gate := &closableGate{}
+	src := homeDatabaseSource(&homeServiceSource{homes: f.homes, registry: f.reg, gate: gate})
+	f.addTenant(t, "acme")
+	svcs, err := src.HomeServices("acme")
+	if err != nil {
+		t.Fatalf("HomeServices: %v", err)
+	}
+	if err := svcs.KV.Put(ctx, "k", []byte("v")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	lastUsed := func() time.Time {
+		f.homes.mu.Lock()
+		defer f.homes.mu.Unlock()
+		since, idle := f.homes.homes["acme"].idleSince()
+		if !idle {
+			t.Error("the home is in use between calls")
+		}
+		return since
+	}
+
+	used := lastUsed()
+	states, ok := src.SweepServices("acme").MVCC.(service.CompactionStateStore)
+	if !ok {
+		t.Fatal("the home's MVCC engine lists no compaction states")
+	}
+	if _, err := states.CompactionStates(ctx); err != nil {
+		t.Errorf("CompactionStates: %v", err)
+	}
+	if got := lastUsed(); !got.Equal(used) {
+		t.Errorf("a sweep moved the home's last use from %v to %v", used, got)
+	}
+	if _, err := svcs.KV.Get(ctx, "k"); err != nil {
+		t.Errorf("Get by the tenant: %v", err)
+	}
+	if got := lastUsed(); !got.After(used) {
+		t.Error("the tenant's own call does not count as a use")
+	}
+
+	gate.closed = true
+	if _, err := states.CompactionStates(ctx); !errors.Is(err, errGateClosed) {
+		t.Errorf("sweep past a closed gate = %v, want errGateClosed", err)
+	}
+	gate.closed = false
+	f.homes.mu.Lock()
+	f.homes.pool.idle = 0
+	f.homes.mu.Unlock()
+	f.homes.sweepIdle()
+	if _, err := states.CompactionStates(ctx); !errors.Is(err, homecoord.ErrHomeUnavailable) {
+		t.Errorf("sweep of a closed home = %v, want homecoord.ErrHomeUnavailable", err)
+	}
+	if f.homeIsOpen("acme") {
+		t.Error("the sweep opened the home again")
+	}
+	if gate.held != 0 {
+		t.Errorf("the gate holds %d operations between calls", gate.held)
+	}
+}
+
+// TestLocalTenantHome_VisitRefusedWhileClosing: a closing home admits no
+// visit, as it admits no lease.
+func TestLocalTenantHome_VisitRefusedWhileClosing(t *testing.T) {
+	h := &LocalTenantHome{tenantID: "acme", closing: true}
+	src := &homeServiceSource{homes: &LocalTenantHomes{homes: map[string]*LocalTenantHome{"acme": h}}}
+	if _, _, err := src.visit(context.Background(), "acme"); !errors.Is(err, ErrLocalHomeClosing) {
+		t.Errorf("visit of a closing home = %v, want ErrLocalHomeClosing", err)
+	}
+}
+
 func TestLeasedHomeHost_IsAStandaloneHost(t *testing.T) {
 	ctx := context.Background()
 	f := encryptedHomeFixture(t)

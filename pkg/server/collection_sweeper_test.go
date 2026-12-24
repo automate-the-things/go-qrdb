@@ -236,6 +236,9 @@ func (h openHomeSet) HomeServices(tenantID string) (*DatabaseServices, error) {
 	return h[tenantID], nil
 }
 
+// SweepServices implements localHomeSource.
+func (h openHomeSet) SweepServices(tenantID string) *DatabaseServices { return h[tenantID] }
+
 // OpenHomes implements localHomeSource.
 func (h openHomeSet) OpenHomes() []string {
 	ids := make([]string, 0, len(h))
