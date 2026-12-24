@@ -1,0 +1,165 @@
+//go:build qrdb_sql
+
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package service_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync/atomic"
+	"testing"
+
+	"github.com/cockroachdb/pebble/v2"
+	"github.com/cockroachdb/pebble/v2/vfs"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/store"
+)
+
+// sqlLedgerSM is a real MVCC state machine that counts its applies, and those
+// that ran while the ledger under dir did not yet record sql-data.
+type sqlLedgerSM struct {
+	*store.MVCCStateMachine
+	dir                 string
+	applies, unrecorded atomic.Int64
+}
+
+func (m *sqlLedgerSM) Update(ctx context.Context, entries []sm.Entry, results []sm.Result) error {
+	recorded, err := featuregate.ReadLedger(m.dir)
+	if err != nil {
+		return err
+	}
+	m.applies.Add(1)
+	if !slices.Contains(recorded, featuregate.SQLData) {
+		m.unrecorded.Add(1)
+	}
+	return m.MVCCStateMachine.Update(ctx, entries, results)
+}
+
+// newSQLLedgerHost returns a single-process host that keeps its ledger in
+// ledgerDir, over a state machine that reads the ledger in readDir.
+func newSQLLedgerHost(t *testing.T, ledgerDir, readDir string) (*backend.LocalBackend, *sqlLedgerSM) {
+	t.Helper()
+	machine := store.NewMVCCStateMachine(&pebble.Options{FS: vfs.NewMem()})
+	if _, err := machine.Open(context.Background(), "/sql", make(chan struct{})); err != nil {
+		t.Fatalf("open state machine: %v", err)
+	}
+	probe := &sqlLedgerSM{MVCCStateMachine: machine, dir: readDir}
+	host := backend.NewLocalBackendWithLedger(probe, ledgerDir)
+	t.Cleanup(func() { _ = host.Close() })
+	return host, probe
+}
+
+func newSQLTables(host service.Host) *service.TableService {
+	mvcc := service.NewMVCCKVService(host, 1)
+	txn := service.NewTransactionService(host, 1)
+	return service.NewTableService(service.NewKVService(host, 1), mvcc, txn, service.NewSequenceService(mvcc, txn))
+}
+
+func createOrders(host service.Host) error {
+	_, err := newSQLTables(host).CreateTable(context.Background(), &service.CreateTableRequest{
+		Database:   "shop",
+		Name:       "orders",
+		Columns:    []service.ColumnDef{{Name: "id", Type: "bigint"}},
+		PrimaryKey: []service.PKColumn{{Name: "id"}},
+	})
+	return err
+}
+
+func sqlRecorded(t *testing.T, dir string) bool {
+	t.Helper()
+	recorded, err := featuregate.ReadLedger(dir)
+	if err != nil {
+		t.Fatalf("read ledger: %v", err)
+	}
+	return slices.Contains(recorded, featuregate.SQLData)
+}
+
+// A fresh directory's ledger names no sql-data until the first table is
+// created, whatever is read or written as plain KV before, and names it before
+// any part of that table is applied, so before the write is acknowledged.
+func TestSQLData_RecordedBeforeTheFirstTable(t *testing.T) {
+	dir := t.TempDir()
+	host, probe := newSQLLedgerHost(t, dir, dir)
+	ctx := context.Background()
+
+	if err := service.NewKVService(host, 1).Put(ctx, "plain", []byte("v")); err != nil {
+		t.Fatalf("plain Put: %v", err)
+	}
+	if _, err := newSQLTables(host).ListTables(ctx, "shop"); err != nil {
+		t.Fatalf("ListTables: %v", err)
+	}
+	if _, err := newSQLTables(host).GetTable(ctx, "shop", "orders"); err == nil {
+		t.Fatal("GetTable found a table nothing created")
+	}
+	if sqlRecorded(t, dir) {
+		t.Fatal("sql-data recorded before any SQL write")
+	}
+
+	plain := probe.applies.Load()
+	probe.unrecorded.Store(0)
+	if err := createOrders(host); err != nil {
+		t.Fatalf("CreateTable: %v", err)
+	}
+	if probe.applies.Load() == plain {
+		t.Fatal("CreateTable applied nothing")
+	}
+	if n := probe.unrecorded.Load(); n != 0 {
+		t.Fatalf("%d SQL applies ran before sql-data was recorded", n)
+	}
+	if !sqlRecorded(t, dir) {
+		t.Fatal("CreateTable acknowledged without sql-data recorded")
+	}
+}
+
+// The SQL engine writes rows through the transaction service, past
+// TableService: the first of those records sql-data as well.
+func TestSQLData_RecordedBeforeTheFirstRow(t *testing.T) {
+	dir := t.TempDir()
+	host, probe := newSQLLedgerHost(t, dir, dir)
+	row := service.Op{Type: service.OpPut, Key: []byte("acme/shop/__tbl:1:1"), Value: []byte("v")}
+	if _, err := service.NewTransactionService(host, 1).Execute(context.Background(), nil, []service.Op{row}, nil); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if probe.applies.Load() != 1 || probe.unrecorded.Load() != 0 || !sqlRecorded(t, dir) {
+		t.Fatalf("applies %d, unrecorded %d, recorded %v; want one apply with sql-data recorded",
+			probe.applies.Load(), probe.unrecorded.Load(), sqlRecorded(t, dir))
+	}
+}
+
+// A SQL write whose feature cannot be recorded is refused and applies nothing.
+func TestSQLData_FailedRecordRefusesTheWrite(t *testing.T) {
+	parent := t.TempDir()
+	notADir := filepath.Join(parent, "not-a-dir")
+	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host, probe := newSQLLedgerHost(t, notADir, parent)
+
+	var ledgerErr *featuregate.LedgerError
+	if err := createOrders(host); !errors.As(err, &ledgerErr) {
+		t.Fatalf("CreateTable err %v; want *featuregate.LedgerError", err)
+	}
+	if n := probe.applies.Load(); n != 0 {
+		t.Fatalf("%d applies; a refused SQL write must apply nothing", n)
+	}
+}

@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 )
@@ -151,6 +152,50 @@ func CheckLedger(dir string) error {
 // calls on one dir.
 func RecordCommitted(dir string, features ...feature.Feature) error {
 	return recordLedgerState(dir, true, features)
+}
+
+// DataLedger records the data features (IsDataFeature) written to one data
+// directory in its activation ledger, each the first time its data is
+// written: the seam of a node without a feature gate (SPEC row
+// feature-data-manifest). A gated node records a feature when its cluster
+// activates it instead. Record serialises its RecordCommitted calls on the
+// directory, so a DataLedger is the directory's one writer while the node
+// runs; it is safe for concurrent use.
+type DataLedger struct {
+	dir      string
+	mu       sync.Mutex
+	recorded sync.Map // feature.Feature -> struct{}, durable in the ledger
+}
+
+// NewDataLedger returns the DataLedger of the data directory dir.
+func NewDataLedger(dir string) *DataLedger {
+	return &DataLedger{dir: dir}
+}
+
+// Record commits f to the ledger and returns once the record is durable, so
+// a caller acknowledges no write of f's data before a binary that lacks f
+// refuses the directory (CheckLedger). After the first success it returns
+// at once. A feature this binary does not implement is refused with
+// *UnsupportedFeatureError and not recorded, since the binary would then
+// refuse its own directory; a failed record returns the *LedgerError, and
+// the caller refuses the write.
+func (l *DataLedger) Record(f feature.Feature) error {
+	if _, ok := l.recorded.Load(f); ok {
+		return nil
+	}
+	if !slices.Contains(supported, f) {
+		return &UnsupportedFeatureError{Feature: f}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, ok := l.recorded.Load(f); ok {
+		return nil
+	}
+	if err := RecordCommitted(l.dir, f); err != nil {
+		return err
+	}
+	l.recorded.Store(f, struct{}{})
+	return nil
 }
 
 // RecordPrepared records features as prepared in the ledger under dir,

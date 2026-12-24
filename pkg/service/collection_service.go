@@ -2196,7 +2196,7 @@ func (s *CollectionService) storeNewDocument(ctx context.Context, info *Collecti
 // incarnations keeps the unsuffixed "__collection:{name}" its counter already
 // has, so a legacy collection needs no migration.
 func collectionSequenceName(info *CollectionInfo) string {
-	return "__collection:" + info.Name + incarnationSuffix(info.Incarnation)
+	return collectionSequencePrefix + info.Name + incarnationSuffix(info.Incarnation)
 }
 
 // collectionIDGenKey is the idGens cache key of one incarnation's

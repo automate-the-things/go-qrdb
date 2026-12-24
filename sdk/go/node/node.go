@@ -2143,7 +2143,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 		return &EngineCreateError{Engine: "mvcc", Err: err}
 	}
 
-	localHost := backend.NewLocalBackend(smAdapter)
+	localHost := newLocalHost(smAdapter, pending.dataDir)
 
 	dbManager := n.newStandaloneDatabaseManager(pending.dataDir, pending.cfg)
 
@@ -2864,7 +2864,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 	// Closed to callers until the release check admits this node; set
 	// before any listener or caller client exists.
 	n.releasePending.Store(true)
-	hostAdapter := raftbackend.New(host, raftbackend.WithFeatureGate(gate))
+	hostAdapter := newRaftHostAdapter(host, gate, pending.cfg.Raft.DataDir)
 
 	// Attach the volume-pool catalog BEFORE buildServices: the TenantService
 	// it constructs needs the allocator at construction time. See
@@ -3758,12 +3758,13 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		}
 		// A standalone node has no cluster to activate a feature and uses
 		// every feature of its build from its first start (it runs no
-		// feature gate), so it commits each one to the activation ledger
+		// feature gate), so it commits each one but the data features
+		// (featuregate.StartupFeatures) to the activation ledger
 		// before its store opens, as a standalone qrdbd does
 		// (checkFeatureLedger): an older binary that lacks one of them then
 		// refuses this data directory above instead of reading what it
 		// cannot.
-		if err := featuregate.RecordCommitted(dataDir, featuregate.Supported()...); err != nil {
+		if err := featuregate.RecordCommitted(dataDir, featuregate.StartupFeatures()...); err != nil {
 			return nil, err
 		}
 	}
@@ -3838,7 +3839,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		return nil, &EngineCreateError{Engine: "mvcc", Err: err}
 	}
 
-	localHost := backend.NewLocalBackend(smAdapter)
+	localHost := newLocalHost(smAdapter, dataDir)
 
 	dbManager := n.newStandaloneDatabaseManager(dataDir, cfg)
 
@@ -4128,7 +4129,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	// Closed to callers until the release check admits this node; set
 	// before any listener or caller client exists.
 	n.releasePending.Store(true)
-	hostAdapter := raftbackend.New(host, raftbackend.WithFeatureGate(gate))
+	hostAdapter := newRaftHostAdapter(host, gate, cfg.Raft.DataDir)
 
 	// Pinned per instance, as the sealed path pins it: without it the node
 	// would report the process-global profile, not its own state machine's.
@@ -5941,6 +5942,33 @@ func resolveBackend(cfg *qrdbconfig.Config) (database.BackendType, string, error
 		}
 	}
 	return bt, dataDir, nil
+}
+
+// newLocalHost is a standalone node's host over smAdapter. Over a data
+// directory it commits each data feature to the directory's activation ledger
+// before the feature's first write (backend.NewLocalBackendWithLedger), so a
+// binary built without the feature's tag refuses the directory only once it
+// holds that data; the start-up recording leaves the data features out
+// (featuregate.StartupFeatures). An ephemeral node, with no directory,
+// records nothing.
+func newLocalHost(smAdapter backend.SMAdapter, dataDir string) *backend.LocalBackend {
+	if dataDir == "" {
+		return backend.NewLocalBackend(smAdapter)
+	}
+	return backend.NewLocalBackendWithLedger(smAdapter, dataDir)
+}
+
+// newRaftHostAdapter is the service host over a Raft host whose feature gate
+// is gate. A host with no gate -- no transport, so its groups hold only this
+// process -- commits each data feature to the activation ledger under dataDir
+// before the feature's first write (raftbackend.WithLedgerDir); a gated host
+// leaves the ledger to its gate.
+func newRaftHostAdapter(host *quicraft.Host, gate *featuregate.Gate, dataDir string) *raftbackend.HostAdapter {
+	opts := []raftbackend.Option{raftbackend.WithFeatureGate(gate)}
+	if dataDir != "" {
+		opts = append(opts, raftbackend.WithLedgerDir(dataDir))
+	}
+	return raftbackend.New(host, opts...)
 }
 
 // checkStandaloneNodeStore is the read-only backend check a seal-disabled

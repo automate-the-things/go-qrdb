@@ -16,7 +16,7 @@ package featuregate
 
 import "github.com/jeremyhahn/go-qrdb/pkg/feature"
 
-// Structured-refusal reasons of the withdrawal refusals. Every transport
+// Structured-refusal reasons of the feature gate's refusals. Every transport
 // carries the reason and its metadata beside the message, so a remote client
 // rebuilds the typed error and matches it with errors.As, as an in-process
 // caller does.
@@ -25,6 +25,8 @@ const (
 	ReasonWithdrawActivated = "FEATURE_WITHDRAW_ACTIVATED"
 	// ReasonUnknownFeature is the reason of an *UnknownFeatureError.
 	ReasonUnknownFeature = "FEATURE_UNKNOWN"
+	// ReasonUnsupportedFeature is the reason of an *UnsupportedFeatureError.
+	ReasonUnsupportedFeature = "FEATURE_UNSUPPORTED"
 )
 
 // refusalKeyFeature is the refusal metadata key of the feature named.
@@ -50,4 +52,15 @@ func (e *UnknownFeatureError) Metadata() map[string]string {
 // encoded.
 func UnknownFeatureFromMetadata(md map[string]string) *UnknownFeatureError {
 	return &UnknownFeatureError{Feature: feature.Feature(md[refusalKeyFeature])}
+}
+
+// Metadata encodes e as structured-refusal metadata.
+func (e *UnsupportedFeatureError) Metadata() map[string]string {
+	return map[string]string{refusalKeyFeature: string(e.Feature)}
+}
+
+// UnsupportedFeatureFromMetadata rebuilds the *UnsupportedFeatureError
+// Metadata encoded.
+func UnsupportedFeatureFromMetadata(md map[string]string) *UnsupportedFeatureError {
+	return &UnsupportedFeatureError{Feature: feature.Feature(md[refusalKeyFeature])}
 }

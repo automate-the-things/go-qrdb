@@ -424,6 +424,13 @@ func (s *logService) admit(ctx context.Context, id vlog.LogID, features []featur
 			return logGroup{}, &LogFeatureNotActiveError{TenantID: tenantID, ShardID: shardID, Feature: f}
 		}
 	}
+	// A log write is the data of featuregate.VerifiableLogData, recorded (or
+	// active on the group) before the write reaches storage.
+	if rt, ok := target.(raftTarget); ok {
+		if err := dataFeatureRequired(rt.host, rt.shardID, featuregate.VerifiableLogData); err != nil {
+			return logGroup{}, err
+		}
+	}
 	if bt, ok := target.(*barrierDatabaseTarget); ok && slices.Contains(features, featuregate.VerifiableLogKeys) &&
 		!bt.featureEnabled(featuregate.VerifiableLogSealed) {
 		return logGroup{}, bt.featureNotActive(featuregate.VerifiableLogSealed)

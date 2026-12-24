@@ -1560,6 +1560,15 @@ func runStart(f *startFlags) (err error) {
 		}
 	}
 
+	// A binary that lacks a feature the directory's ledger records refuses
+	// the directory before the run-mode claim, the first write under it: a
+	// ledger that cannot be read refuses too, and is never read as empty
+	// (featuregate.CheckLedger). The raft path checks again, and records,
+	// before its shards start (checkFeatureLedger).
+	if err := featuregate.CheckLedger(f.dataDir); err != nil {
+		return err
+	}
+
 	// The data directory must belong to this run mode before anything opens or writes into it.
 	if err := lifecycle.ClaimRunMode(f.dataDir, f.mode); err != nil {
 		return err
