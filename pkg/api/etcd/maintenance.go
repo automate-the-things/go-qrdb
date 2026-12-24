@@ -155,7 +155,7 @@ func (s *maintenanceServer) Status(ctx context.Context, _ *pb.StatusRequest) (*p
 	}
 	size, rev, err := s.databaseSize(ctx)
 	if err != nil {
-		return nil, revisionStatus("status", err)
+		return nil, revisionStatus(ctx, "status", err)
 	}
 	var leader uint64
 	if state.HasLeader {
