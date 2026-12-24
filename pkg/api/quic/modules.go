@@ -26,7 +26,6 @@ import (
 	"sync"
 	"time"
 
-	quicgo "github.com/quic-go/quic-go"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
@@ -363,7 +362,7 @@ func projectGRPCMethod(fullMethod string, impl any, md grpc.MethodDesc) methodHa
 // (runModuleStreamMethod).
 // The returned status is the one the call ended with, for the request log.
 func (s *Server) projectGRPCServerStream(fullMethod string, impl any, sd grpc.StreamDesc) streamMethodHandler {
-	return func(ctx context.Context, stream *quicgo.Stream, requestID uint64, payload []byte) uint16 {
+	return func(ctx context.Context, stream servedStream, requestID uint64, payload []byte) uint16 {
 		callCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		watchDone := make(chan struct{})
@@ -452,7 +451,7 @@ func runModuleStreamMethod(fullMethod string, h grpc.StreamHandler, impl any, ss
 // moduleStreamAbortCode is the application error code a module stream's
 // write side is reset with when the call's end cannot be delivered as a
 // frame. A reset, unlike a FIN, never reads as "every message arrived".
-const moduleStreamAbortCode quicgo.StreamErrorCode = 1
+const moduleStreamAbortCode = 1
 
 // moduleStreamEndWriteTimeout bounds the write of a module stream's terminal
 // error frame: a client that stopped reading must not hold the call, and
@@ -472,7 +471,7 @@ var errModuleStreamBroken = errors.New("an earlier message frame was not written
 // since no acknowledgement will be read on it: left open, a client that
 // keeps its request side open would hold the stream -- one of the
 // connection's limited stream slots -- after the call has ended.
-func abortModuleStream(stream *quicgo.Stream) {
+func abortModuleStream(stream servedStream) {
 	stream.CancelWrite(moduleStreamAbortCode)
 	stream.CancelRead(moduleStreamAbortCode)
 }
@@ -486,7 +485,7 @@ func abortModuleStream(stream *quicgo.Stream) {
 // the deferred Close in handleStream would otherwise send a clean FIN, and
 // a client that already read OK frames would take the partial result as
 // complete.
-func endModuleStreamWithError(stream *quicgo.Stream, requestID uint64, st uint16, body []byte) error {
+func endModuleStreamWithError(stream servedStream, requestID uint64, st uint16, body []byte) error {
 	if len(body) > wire.MaxPayloadSize {
 		st, body = errorFrameBody(st, wire.ErrorPayload{Message: moduleStreamErrorTooLargeMessage})
 	}
@@ -511,7 +510,7 @@ func endModuleStreamWithError(stream *quicgo.Stream, requestID uint64, st uint16
 type moduleServerStream struct {
 	ctx       context.Context
 	method    string
-	stream    *quicgo.Stream
+	stream    servedStream
 	requestID uint64
 	payload   []byte
 
