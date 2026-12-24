@@ -342,6 +342,7 @@ func (e *KVEngine) handleGuarded(payload []byte) (sm.Result, error) {
 //   - index.IndexScanRequest: range index scan
 //   - index.IndexPageRequest: one bounded page of an index (*index.Page)
 //   - index.IndexListRequest: list all index names
+//   - index.IndexDefinitionRequest: the owner and value type of the named index
 //
 // All other types return InvalidQueryError. While the engine's index set is
 // not known to match storage (restoreErr), every index query, scan, page and
@@ -349,7 +350,7 @@ func (e *KVEngine) handleGuarded(payload []byte) (sm.Result, error) {
 func (e *KVEngine) Lookup(_ context.Context, query interface{}) (interface{}, error) {
 	switch query.(type) {
 	case index.IndexQueryRequest, index.IndexScanRequest, index.IndexPageRequest, index.IndexListRequest,
-		index.CompoundIndexQueryRequest, index.CompoundIndexScanRequest:
+		index.IndexDefinitionRequest, index.CompoundIndexQueryRequest, index.CompoundIndexScanRequest:
 		// An index create, drop or registration changes the index maps
 		// under indexMu: an index read holds it for reading to its end.
 		e.indexMu.RLock()
@@ -385,6 +386,12 @@ func (e *KVEngine) Lookup(_ context.Context, query interface{}) (interface{}, er
 
 	case index.IndexListRequest:
 		return e.lookupIndexList()
+
+	case index.IndexDefinitionRequest:
+		if _, ok := e.indexes[q.IndexName]; !ok {
+			return nil, &index.NotFoundError{Name: q.IndexName}
+		}
+		return index.IndexDefinition{Owner: e.indexOwners[q.IndexName], ValueType: e.indexValueTypes[q.IndexName]}, nil
 
 	case index.CompoundIndexQueryRequest:
 		return e.lookupCompoundIndexQuery(q)

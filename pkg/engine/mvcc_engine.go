@@ -841,6 +841,7 @@ func (e *MVCCEngine) DeliverNotifications(rev int64, notifications []Notificatio
 //   - service.IndexScanRequest: returns map[string][]uint64
 //   - index.IndexPageRequest: returns *index.Page, reading at most Limit+1 entries
 //   - service.IndexListRequest: returns []string of index names
+//   - index.IndexDefinitionRequest: returns index.IndexDefinition of the named index
 //   - service.TSQueryRequest: returns time-series data points
 //   - service.TSAggregateRequest: returns aggregated results
 //   - service.TSRichQueryRequest: returns rich query results
@@ -1047,6 +1048,14 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 			return nil, err
 		}
 		return page, nil
+
+	case index.IndexDefinitionRequest:
+		e.indexMu.RLock()
+		defer e.indexMu.RUnlock()
+		if _, ok := e.readerIndexSet()[q.IndexName]; !ok {
+			return nil, &index.NotFoundError{Name: q.IndexName}
+		}
+		return index.IndexDefinition{Owner: e.indexOwners[q.IndexName], ValueType: e.indexValueTypes[q.IndexName]}, nil
 
 	case service.IndexListRequest:
 		e.indexMu.RLock()

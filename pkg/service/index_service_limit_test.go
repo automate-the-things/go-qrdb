@@ -53,6 +53,9 @@ func newIndexRegistryHost(names ...string) *indexRegistryHost {
 		if scan, ok := query.(IndexScanRequest); ok {
 			return h.scan(scan)
 		}
+		if def, ok := query.(IndexDefinitionRequest); ok {
+			return h.definition(def)
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		return slices.Clone(h.names), nil
@@ -91,6 +94,17 @@ func (h *indexRegistryHost) scan(req IndexScanRequest) (interface{}, error) {
 		return nil, &index.NotFoundError{Name: req.IndexName}
 	}
 	return map[string][][]byte{}, nil
+}
+
+// definition answers an index definition read as the engines do: a name in
+// names is a text index of the explicit index API, any other is not found.
+func (h *indexRegistryHost) definition(req IndexDefinitionRequest) (interface{}, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !slices.Contains(h.names, req.IndexName) {
+		return nil, &index.NotFoundError{Name: req.IndexName}
+	}
+	return index.IndexDefinition{ValueType: index.IndexValueTypeString}, nil
 }
 
 func (h *indexRegistryHost) count() int {
