@@ -53,7 +53,7 @@ type candidate struct {
 //  2. For each predicate, find the first index whose FieldName matches
 //     the predicate's Field, then derive the plan type and cost:
 //     - OpEq  → PlanIndexLookup (costUniqueLookup if unique, costIndexLookup otherwise)
-//     - OpIn  → PlanIndexLookup (treated as a set of point lookups; non-unique cost)
+//     - OpIn  → PlanIndexLookup (a set of point lookups, one per value; non-unique cost)
 //     - OpGt, OpGte, OpLt, OpLte, OpBetween, OpPrefix → PlanIndexScan
 //     - OpNeq, and OpPrefix over a numeric index → no index usable; skip
 //  3. Select the candidate with the lowest estimated cost whose cost is
@@ -249,13 +249,15 @@ func (p *Planner) planCompoundIndex(predicates []Predicate, indexes []IndexInfo)
 			pred := predicates[predIdx]
 
 			switch pred.Op {
-			case OpEq, OpIn:
+			case OpEq:
 				// Exact match on this field — extends the prefix.
 				exactValues = append(exactValues, pred.Value)
 				consumed[predIdx] = true
 				fieldsMatched++
-			case OpNeq:
-				break fieldLoop // Inequality cannot use index.
+			case OpNeq, OpIn:
+				// Inequality cannot use an index, and a compound lookup holds
+				// one value per field, so a set stays a post-filter.
+				break fieldLoop
 			default:
 				// Range operator (Gt, Gte, Lt, Lte, Between, Prefix) on
 				// this field. This is valid only as the LAST matched field.
@@ -353,7 +355,12 @@ func buildCandidate(pred Predicate, idx IndexInfo, predicateIdx int) *candidate 
 
 	switch pt {
 	case PlanIndexLookup:
-		plan.ExactValue = pred.Value
+		if pred.Op == OpIn {
+			// Never nil, so an empty set is not read as one nil value.
+			plan.ExactValues = append([]interface{}{}, pred.Values...)
+		} else {
+			plan.ExactValue = pred.Value
+		}
 	case PlanIndexScan:
 		applyRangeBounds(&plan, pred)
 	}

@@ -145,10 +145,28 @@ and `__collection:{collection}` its data already has, with no migration. All of 
   and JavaScript clients are first-class consumers here.
 - **The ID strategy is fixed at creation** and cannot be changed afterwards.
   `field_hash` requires `FieldHash` to be set; the request is refused without it.
+  `_id` cannot be the hash field: it is stripped before hashing, so creating
+  such a collection is refused too.
 - **`field_hash` is deterministic** — re-inserting the same document field value
   yields the same ID, which is what makes re-insertion idempotent rather than
   duplicating. It is the **only** case in which an insert may write over a
   stored document; see the two invariants below.
+- **A `field_hash` insert needs the hash field.** A document that carries
+  neither the field nor an explicit `_id` is refused with
+  `CollectionMissingFieldHashError`, which names the field, before anything is
+  stored. `dao.DynamicFieldHashGenerator` answers 0 for a missing field, and 0
+  is never a document ID, so `nextDocumentID` refuses a generated 0 on every
+  strategy. The rule covers inserts only:
+  - A `null` value is present and hashes like any other value, so all
+    documents whose hash field is `null` share one ID and the last insert
+    replaces the others. The SQL surface omits a `NULL` column from the
+    document, so there it counts as missing.
+  - `UpdateDocument` and `UpsertDocument` take the ID from the request.
+    Changing or dropping the hash field neither moves the document nor is
+    refused, so a stored document's ID need not match its present value.
+  - Earlier versions stored every document without the field under ID 0, each
+    overwriting the last. Such a document stays where it is; no verb accepts
+    ID 0, so dropping the collection is what removes it.
 - **An explicit `_id` reserves the collection's counter.** `InsertDocument`
   honours an `_id` carried in the document when it is a positive number, and on
   an `increment` collection it raises the sequence past that value
@@ -172,6 +190,11 @@ and `__collection:{collection}` its data already has, with no migration. All of 
   guarded upsert reads first, and a read that FAILS fails the insert
   (`CollectionMetadataError{Op: "check-document"}`) rather than being treated
   as absence.
+- **Not-found means absent.** `GetDocument`, `UpdateDocument` and
+  `DeleteDocument` answer `CollectionDocumentNotFoundError` only when the store
+  answered that the document is not there. A read that failed says nothing
+  about that, so it is returned as `CollectionMetadataError{Op:
+  "read-document"}` wrapping its cause, and update and delete write nothing.
 - **`UpdateDocument` replaces the whole document.** There is no partial update
   or merge. It is also the verb for "replace whatever is stored under this ID";
   `InsertDocument` is not, and will not do it. Its ID comes from the request,
@@ -426,7 +449,11 @@ and `__collection:{collection}` its data already has, with no migration. All of 
 | Operating on an unknown collection | not-found | **yes** — never auto-created |
 | `id_strategy: field_hash` without `field_hash` | invalid-argument | **yes** |
 | Unknown `id_strategy` value | invalid-argument | **yes** |
+| `field_hash: _id` | `service.CollectionMissingFieldHashError` — 400 / `INVALID_ARGUMENT`; nothing is created | **yes** |
+| Insert into a `field_hash` collection without the hash field and without an explicit `_id` | `service.CollectionMissingFieldHashError` naming the field — 400 / `INVALID_ARGUMENT`; nothing is stored | **yes** |
+| Insert whose hash comes out as 0 | `service.CollectionInvalidDocumentIDError` — 400 / `INVALID_ARGUMENT`; nothing is stored | **yes** |
 | Unknown document ID on get/update/delete | not-found | yes |
+| The document cannot be read on get/update/delete | `CollectionMetadataError{Op: "read-document"}` wrapping the cause, never not-found. The status is the cause's (a missing leader is 503 / `UNAVAILABLE`), else 500 / `INTERNAL`; nothing is written | **yes** |
 | Insert whose `_id` already names a stored document | `service.CollectionDocumentExistsError{Explicit: true}` — 409 / `AlreadyExists`; over SQL, MySQL 1062 / `SQLSTATE 23505` | **yes** |
 | SQL `INSERT` into a collection table whose `_id` is present but unreadable as an ID | `provider.InvalidKeyError`; nothing is stored | **yes** |
 | SQL `UPDATE ... SET _id = N` where N is taken | MySQL 1062; **both** documents survive | **yes** |
@@ -608,8 +635,9 @@ is passed to no reclamation.
 ## Test strategy
 
 - **Unit**: `pkg/service` collection service — create/info/list/drop, document
-  CRUD, each ID strategy (including `field_hash` determinism and the missing
-  `field_hash` refusal), and pagination token round-trip.
+  CRUD, each ID strategy (including `field_hash` determinism, the missing
+  `field_hash` refusal and the refusal of a document without the hash field),
+  a failed read on get, update and delete, and pagination token round-trip.
 - **Error tests** per function: happy path plus error path, per the repo rule.
 - **JSON round-trip test for the `id,string` encoding.**
 - **Integration**: collection parity across transports in the standalone stage.

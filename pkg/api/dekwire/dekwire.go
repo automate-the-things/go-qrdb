@@ -25,13 +25,18 @@ import (
 )
 
 // Status converts keyring status to its wire form. Versions is never nil, so
-// a tenant with no keyring encodes as an empty list rather than null.
+// a tenant with no keyring encodes as an empty list rather than null. The
+// named-key fields are copied as they are: empty and nil for the default
+// keyring, so its JSON carries none of them.
 func Status(st *dek.Status) *transport.TenantDEKStatusResponse {
 	out := &transport.TenantDEKStatusResponse{
 		TenantID:       st.TenantID,
 		Algorithm:      st.Algorithm,
 		CurrentVersion: st.Current,
 		Versions:       make([]transport.TenantDEKVersion, 0, len(st.Versions)),
+		KeyName:        st.KeyName,
+		DisabledAt:     st.DisabledAt,
+		DestroyedAt:    st.DestroyedAt,
 	}
 	for _, v := range st.Versions {
 		out.Versions = append(out.Versions, transport.TenantDEKVersion{
@@ -53,6 +58,13 @@ func StatusProto(st *dek.Status) *pb.TenantDEKStatusResponse {
 		Algorithm:      st.Algorithm,
 		CurrentVersion: st.Current,
 		Versions:       make([]*pb.TenantDEKVersion, 0, len(st.Versions)),
+		KeyName:        st.KeyName,
+	}
+	if st.DisabledAt != nil {
+		out.DisabledAtUnix = st.DisabledAt.Unix()
+	}
+	if st.DestroyedAt != nil {
+		out.DestroyedAtUnix = st.DestroyedAt.Unix()
 	}
 	for _, v := range st.Versions {
 		pv := &pb.TenantDEKVersion{
