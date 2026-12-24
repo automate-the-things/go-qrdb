@@ -42,7 +42,7 @@ func newWholeNodeFixture(t *testing.T) *wholeNodeFixture {
 	t.Helper()
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	strategy := seal.NewDeferredSoftwareStrategy()
+	strategy := cheapDeferredStrategy(t)
 	sys, err := seal.NewStorageBarrier(logger, seal.NewMemoryBackend(), seal.BarrierConfig{RootKeyPath: "sys/root"}, strategy)
 	if err != nil {
 		t.Fatal(err)
