@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"io"
 	"strings"
 	"testing"
 
@@ -54,7 +55,16 @@ func TestPebbleStateMachine_FailedRecoveryServesNothing(t *testing.T) {
 			_, err := applyAll(t, s, 30, putCmd("member/99", `{"badge":"99","team":"t"}`))
 			return err
 		},
-		"PrepareSnapshot": func() error { _, err := s.PrepareSnapshot(); return err },
+		// A prepared snapshot holds a Pebble snapshot until it is saved, so
+		// the call saves the one it prepares: the database closes with no
+		// snapshot left open.
+		"PrepareSnapshot": func() error {
+			snapCtx, err := s.PrepareSnapshot()
+			if err != nil {
+				return err
+			}
+			return s.SaveSnapshot(context.Background(), snapCtx, io.Discard, nil)
+		},
 		"GetHash":         func() error { _, err := s.GetHash(); return err },
 	}
 	failRecovery(t, s, snap)
@@ -75,6 +85,11 @@ func TestPebbleStateMachine_FailedRecoveryServesNothing(t *testing.T) {
 		if err := call(); err != nil {
 			t.Errorf("%s after the retried recovery: %v", name, err)
 		}
+	}
+	// Pebble refuses to close over a snapshot still open, so the close
+	// reports any the calls above leaked.
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close after the retried recovery: %v", err)
 	}
 }
 
