@@ -2376,6 +2376,14 @@ test-artifact-paths:
 check-generated:
 	cd sdk/go && GOWORK=off $(GO) run ./transport/embedded/internal/scopegen -check transport/embedded/database_scope_services.go -forward-check transport/embedded/replica_forward_methods.go
 
+# check-plugin-lock compares the go.mod and go.sum of the distribution in PLUGIN_DIST with its plugins.lock
+# (docs/plugin-lock/README.md). go-qrdb has no plugins; its tests check the reference distribution of test/plugin.
+PLUGIN_DIST ?=
+.PHONY: check-plugin-lock
+check-plugin-lock:
+	@[ -n '$(PLUGIN_DIST)' ] || { echo "ERROR: set PLUGIN_DIST to the distribution's directory" >&2; exit 1; }
+	cd $(SDK_DIR) && GOWORK=off $(GO) run ./plugin/lock/cmd/pluginlock check -dir '$(abspath $(PLUGIN_DIST))'
+
 .PHONY: vet
 vet:
 	$(GOVET) $(TAG_FLAG) ./...
