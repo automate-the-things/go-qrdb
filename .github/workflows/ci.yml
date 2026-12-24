@@ -4392,7 +4392,8 @@ jobs:
   # The binaries and the server tarballs build in the toolchain image; the
   # SDK package, the .sha256 files and the asset check run on the runner,
   # since the image carries no Node (test-typescript), under the leg's umask
-  # and time zone. Full tier and the toolchain image alone, as fips: a pull
+  # and time zone, and so does the qrdbd image (`make docker-build-release`),
+  # whose archives `make repro-compare-image` compares layer by layer. Full tier and the toolchain image alone, as fips: a pull
   # request not labelled ci:full runs none of the three; the merge queue and
   # main run all three, and CI Gate fails on any of them failed, cancelled or
   # skipped.
@@ -4401,7 +4402,7 @@ jobs:
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && !github.event.pull_request.draft }}   # fips's: full tier, toolchain image alone
     needs: [preflight, toolchain]
-    timeout-minutes: 60
+    timeout-minutes: 90   # the assets, then the image
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -4506,6 +4507,29 @@ jobs:
           umask 022
           make release-sdk-pack release-sums release-assets-check
 
+      # The qrdbd image (slice 4), built on the runner by BuildKit: its layers
+      # take the module cache, the build and the bases, beside the toolchain.
+      - name: Free the runner's disk for the image build
+        if: runner.environment == 'github-hosted'
+        run: |
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; the image build wants 16G"
+          [ "$avail" -ge 16 ] || sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Build the release image (leg a)
+        env:
+          TZ: UTC
+        run: |
+          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
+            for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+              if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+            done )
+          umask 022
+          rc=0
+          make docker-build-release MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" || rc=$?
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+          exit "$rc"
+
       - name: Upload the leg's assets and facts
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
@@ -4513,6 +4537,7 @@ jobs:
           path: |
             dist
             dist.facts
+            dist-image
           if-no-files-found: error
           retention-days: 3
 
@@ -4531,7 +4556,7 @@ jobs:
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && !github.event.pull_request.draft }}   # fips's: full tier, toolchain image alone
     needs: [preflight, toolchain]
-    timeout-minutes: 60
+    timeout-minutes: 90   # the assets, then the image
     defaults:
       run:
         working-directory: repro-b
@@ -4653,6 +4678,29 @@ jobs:
           umask 027
           make release-sdk-pack release-sums release-assets-check
 
+      # The qrdbd image (slice 4), built on the runner by BuildKit: its layers
+      # take the module cache, the build and the bases, beside the toolchain.
+      - name: Free the runner's disk for the image build
+        if: runner.environment == 'github-hosted'
+        run: |
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; the image build wants 16G"
+          [ "$avail" -ge 16 ] || sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Build the release image (leg b)
+        env:
+          TZ: JST-9
+        run: |
+          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
+            for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+              if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+            done )
+          umask 027
+          rc=0
+          make docker-build-release MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" || rc=$?
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+          exit "$rc"
+
       - name: Upload the leg's assets and facts
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
@@ -4660,6 +4708,7 @@ jobs:
           path: |
             repro-b/dist
             repro-b/dist.facts
+            repro-b/dist-image
           if-no-files-found: error
           retention-days: 3
 
@@ -4712,6 +4761,13 @@ jobs:
       # none holding its builder's checkout, home, user or host.
       - name: Compare the two builds
         run: make repro-compare REPRO_A=repro/a/dist REPRO_B=repro/b/dist
+
+      # The two image archives hold one image digest; a finding names the layer.
+      - name: Compare the two images
+        if: ${{ !cancelled() }}
+        run: |
+          f="dist-image/qrdbd-image-$(cat VERSION).oci.tar"
+          make repro-compare-image REPRO_A="repro/a/$f" REPRO_B="repro/b/$f"
 
   # CUSTOMIZE (go-qrdb, ruling 211, DS-7377): `make coverage` is ONE
   # repo-wide gate, measured in legs. Each leg is

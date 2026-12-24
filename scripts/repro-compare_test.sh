@@ -177,6 +177,99 @@ printf '%s\n' "checkout=$work" home=/home/fixture "user=$(id -un)" "host=$(uname
 label="facts writes the builder's checkout, home, user and host beside the directory"
 if diff -u want a.facts >>out; then ok "$label"; else bad "$label" "a.facts differs (diff -u want got)"; fi
 
+# add_blob <dir> puts stdin in the layout <dir> as a blob and prints its digest.
+add_blob() {
+	local sum
+	cat >blob.tmp
+	sum=$(sum blob.tmp)
+	mkdir -p "$1/blobs/sha256"
+	mv blob.tmp "$1/blobs/sha256/$sum"
+	echo "sha256:$sum"
+}
+
+# archive <name> <created> <layer>... writes <name>.tar, an OCI archive with
+# one layer per argument, made by "STEP <n>".
+archive() {
+	local name="$1" created="$2" layer config manifest n=0 layers='[]' history='[{"created_by":"ENV x","empty_layer":true}]'
+	shift 2
+	rm -rf layout "$name.tar"
+	mkdir layout
+	for layer in "$@"; do
+		n=$((n + 1))
+		layers=$(jq -c --arg d "$(printf '%s' "$layer" | add_blob layout)" '. + [{digest: $d}]' <<<"$layers")
+		history=$(jq -c --arg s "STEP $n" '. + [{created_by: $s}]' <<<"$history")
+	done
+	config=$(jq -nc --arg c "$created" --argjson h "$history" '{created: $c, history: $h}' | add_blob layout)
+	manifest=$(jq -nc --arg c "$config" --argjson l "$layers" '{config: {digest: $c}, layers: $l}' | add_blob layout)
+	jq -nc --arg m "$manifest" '{manifests: [{digest: $m}]}' >layout/index.json
+	tar -cf "$name.tar" -C layout .
+}
+
+# expect_image <label> <rc> <extended regex>... compares a.tar and b.tar: the
+# exit status, and one output line per regex, in order.
+expect_image() {
+	local label="$1" want_rc="$2" rc=0 line
+	shift 2
+	"$COMPARE" compare-image a.tar b.tar >out 2>&1 || rc=$?
+	if [ "$rc" -ne "$want_rc" ]; then
+		bad "$label" "exited $rc, want $want_rc"
+		return
+	fi
+	if [ "$(wc -l <out)" -ne "$#" ]; then
+		bad "$label" "want $# lines"
+		return
+	fi
+	while IFS= read -r line; do
+		if ! [[ "$line" =~ ^repro-compare:\ $1$ ]]; then
+			bad "$label" "'$line' does not match '$1'"
+			return
+		fi
+		shift
+	done <out
+	ok "$label"
+}
+
+d='sha256:[0-9a-f]{64}'
+archive a early base certs qrdbd
+archive b early base certs qrdbd
+touch -d @1 layout/index.json
+tar -cf b.tar -C layout .
+expect_image "archives of one image pass, the archive's own times aside" 0 "OK: a.tar and b.tar hold the same image, $d"
+
+archive b early base "certs of another day" qrdbd
+expect_image "a differing layer fails naming it and its instruction" 1 \
+	"layer 2 \(STEP 2\): differs: $d in a.tar, $d in b.tar" "FAILED: 1 findings between a.tar and b.tar"
+
+archive b early base "certs of another day" "another qrdbd"
+expect_image "every differing layer is named" 1 \
+	"layer 2 \(STEP 2\): differs: $d in a.tar, $d in b.tar" \
+	"layer 3 \(STEP 3\): differs: $d in a.tar, $d in b.tar" "FAILED: 2 findings between a.tar and b.tar"
+
+archive b late base certs qrdbd
+expect_image "another created time fails naming the config" 1 \
+	"config: differs: $d in a.tar, $d in b.tar" "FAILED: 1 findings between a.tar and b.tar"
+
+archive b early base certs
+expect_image "a missing layer fails naming it" 1 \
+	"layer 3 \(STEP 3\): missing from b.tar" "config: differs: .*" "FAILED: 2 findings between a.tar and b.tar"
+
+archive b early base certs qrdbd
+printf X >>"layout/blobs/sha256/$(printf certs | sha256sum | cut -d' ' -f1)"
+tar -cf b.tar -C layout .
+expect_image "a layer without its digest is refused" 2 ".*/b: blob $d does not have its digest"
+
+archive b early base certs qrdbd
+jq -c '.manifests += .manifests' layout/index.json >two.json
+mv two.json layout/index.json
+tar -cf b.tar -C layout .
+expect_image "an archive of two images is refused" 2 "b.tar is not an OCI archive of one image"
+
+echo text >b.tar
+expect_image "a file that is no archive is refused" 2 "b.tar is not a tar archive"
+
+rm b.tar
+expect_image "a missing archive is refused" 2 "b.tar is not a file"
+
 echo
 echo "repro-compare_test.sh: ${pass} passed, ${fail} failed"
 [ "$fail" -eq 0 ] || exit 1

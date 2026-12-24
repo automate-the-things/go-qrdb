@@ -204,7 +204,13 @@ qrdbd and the headless qrdb CLI twice:
   binary. Two builds of one commit with one toolchain therefore give the same
   `SHA256SUMS`, and `make repro-compare` names every file in which two builds
   differ or which holds its builder's path, home, user or host name
-  ([cli.md](cli.md)).
+  ([cli.md](cli.md)). The `qrdbd` image has the same stamps, both bases
+  pinned by digest, the CA bundle of the builder base instead of an
+  `apt-get install`, and its created and layer times set to the commit's;
+  the release pushes the archive `make repro-compare-image` found the same in
+  both builds. The image therefore carries the CA bundle alone, not the
+  `ca-certificates` or `openssl` packages: an image built on it that runs
+  `update-ca-certificates` installs `ca-certificates` first.
 - **Integrity is `SHA256SUMS`,** over every binary, attached with them. The
   release carries no separate signature; the tag is the provenance of the
   tree the binaries were built from: signed by the operator for a

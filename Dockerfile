@@ -12,8 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# The image is a function of the commit (docs/plans/2783.md): both bases are
+# pinned by the digest of the tag beside it, every stamp is a build argument,
+# and nothing in the runtime stage reads the clock or a package archive.
+
 # Stage 1: build
-FROM golang:1.27.5-bookworm AS builder
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS builder
 
 WORKDIR /build
 
@@ -43,39 +47,31 @@ ARG BUILD_TAGS="codec_json raft qrdb_ts qrdb_vector"
 # The release's version: release.yml passes the tag's, which an -alpha cut may
 # carry above VERSION (release-versioning.md §5); unset, VERSION names it.
 ARG BUILD_VERSION=""
-RUN CGO_ENABLED=1 go build \
+# The commit and its time in Unix seconds, as the Makefile's GIT_COMMIT and
+# SOURCE_DATE_EPOCH; unset, `qrdbd version` reports "unknown" for each.
+ARG GIT_COMMIT=""
+ARG SOURCE_DATE_EPOCH=""
+RUN set -eu; \
+    built=unknown; \
+    if [ -n "${SOURCE_DATE_EPOCH}" ]; then \
+      built=$(TZ=UTC0 bash -c 'printf "%(%Y-%m-%dT%H:%M:%SZ)T" "$1"' _ "${SOURCE_DATE_EPOCH}"); \
+    fi; \
+    CGO_ENABLED=1 go build -trimpath -buildvcs=false \
     -tags "${BUILD_TAGS}" \
-    -ldflags "-X github.com/jeremyhahn/go-qrdb/pkg/release.version=${BUILD_VERSION:-$(cat VERSION)} -X main.buildDate=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+    -ldflags "-X github.com/jeremyhahn/go-qrdb/pkg/release.version=${BUILD_VERSION:-$(cat VERSION)} -X main.gitCommit=${GIT_COMMIT:-unknown} -X main.buildDate=${built}" \
     -o /build/bin/qrdbd \
     ./cmd/qrdbd
 
 # Stage 2: runtime
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
-# Optional apt cache (#2061), as in build/docker/devcontainer/Dockerfile:
-# the address arrives as the devcache_apt BuildKit secret, which no layer and
-# no history entry keeps (a build argument's value is recorded in the
-# history). Used when set and reachable, its apt setting removed before the
-# layer ends; an absent or empty secret builds the same image from the
-# public mirrors. The image has no curl, so bash's /dev/tcp probes it. The
-# setting is written in apt's nested form ("Acquire { http { Proxy ...").
-RUN --mount=type=secret,id=devcache_apt \
-    set -eu; \
-    proxy=""; \
-    if [ -s /run/secrets/devcache_apt ]; then proxy=$(cat /run/secrets/devcache_apt); fi; \
-    if [ -n "$proxy" ]; then \
-        hp=${proxy#*://}; hp=${hp%%/*}; hp=${hp##*@}; \
-        h=${hp%:*}; p=${hp##*:}; [ "$p" != "$hp" ] || p=80; \
-        if timeout 3 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$h" "$p" 2>/dev/null; then \
-            printf 'Acquire { http { Proxy "%s"; }; };\n' "$proxy" > /etc/apt/apt.conf.d/01devcache; \
-        fi; \
-    fi; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates; \
-    rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01devcache
-
-COPY --from=builder /build/bin/qrdbd /app/qrdbd
-COPY --from=builder /build/configs/qrdb.yaml /etc/qrdb/qrdb.yaml
+# The CA bundle comes from the digest-pinned builder base, not from apt-get:
+# the Debian archive changes between two builds of one commit, and apt and
+# dpkg write the time into their logs. The modes are set here because a
+# checkout's umask would otherwise reach the layer.
+COPY --from=builder --chmod=0644 /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=builder --chmod=0755 /build/bin/qrdbd /app/qrdbd
+COPY --from=builder --chmod=0644 /build/configs/qrdb.yaml /etc/qrdb/qrdb.yaml
 
 # Raft transport, REST admin, gRPC, QUIC
 EXPOSE 63001 63002 63003 63004
