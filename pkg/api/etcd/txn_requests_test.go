@@ -341,7 +341,7 @@ func TestTxnRequests_WriteSetsMatchEtcd(t *testing.T) {
 		},
 	}
 	for name, reqs := range refused {
-		if _, err := txnBranch(reqs, allKeysStart, true); !errors.Is(err, rpctypes.ErrGRPCDuplicateKey) {
+		if _, err := txnBranch(reqs, allKeysStart, txnReadsOrdered); !errors.Is(err, rpctypes.ErrGRPCDuplicateKey) {
 			t.Errorf("%s: err = %v, want the duplicate-key error", name, err)
 		}
 	}
@@ -360,7 +360,7 @@ func TestTxnRequests_WriteSetsMatchEtcd(t *testing.T) {
 		},
 	}
 	for name, reqs := range allowed {
-		if _, err := txnBranch(reqs, allKeysStart, true); err != nil {
+		if _, err := txnBranch(reqs, allKeysStart, txnReadsOrdered); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

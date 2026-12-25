@@ -2801,6 +2801,14 @@ func (e *MVCCEngine) applyTxnPlan(s *mvcc.Store, lr *lease.Lessor, batch storage
 			answer.Txn = nested
 			wrote = wrote || nestedWrote
 		case step.op.Type == protocol.OpMVCCRange:
+			if step.op.Read.Ordered() && !step.op.Read.CountOnly {
+				read, matched, err := txnReadOrdered(s, batch, rev, step.op)
+				if err != nil {
+					return nil, false, err
+				}
+				answer.Kvs, answer.Count, answer.Deleted = read.Kvs, read.Count, matched
+				break
+			}
 			read, err := txnRead(s, batch, rev, step.op)
 			if err != nil {
 				return nil, false, err
@@ -2940,16 +2948,25 @@ func txnReadRefusal(s *mvcc.Store, batch storage.Batch, rev int64, ops []protoco
 }
 
 // txnStagedPuts is the puts a transaction branch has staged so far, ordered
-// by key: each key maps to the reply bytes of the entry its latest put
-// answers, service.TxnReplyKVBytes plus its key and value.
+// by key.
 type txnStagedPuts struct {
-	puts btree.Map[string, int64]
+	puts btree.Map[string, txnStagedPut]
 	// deletedKeys and deletedRanges are the deletes staged so far: a stored
 	// key one covers is gone, unless a later put staged it again (puts).
 	deletedKeys   map[string]struct{}
 	deletedRanges []txnDeletedRange
 	// visited counts the staged entries reads were charged, for the tests.
 	visited int
+}
+
+// txnStagedPut is what a branch's puts of one key leave: the reply bytes of
+// the entry the latest answers (service.TxnReplyKVBytes plus its key and
+// value), its value, and how many puts staged it since the last delete of
+// the key, each a version.
+type txnStagedPut struct {
+	bytes  int64
+	value  []byte
+	writes int64
 }
 
 // txnDeletedRange is a ranged delete a branch staged: [start, end), or every
@@ -2999,7 +3016,12 @@ func sqliteOwnedKey(key, namespace string) bool {
 func (p *txnStagedPuts) stage(op protocol.DecodedOp) {
 	switch op.Type {
 	case protocol.OpMVCCPut:
-		p.puts.Set(string(op.Key), service.TxnReplyKVBytes+int64(len(op.Key))+int64(len(op.Value)))
+		earlier, _ := p.puts.Get(string(op.Key))
+		p.puts.Set(string(op.Key), txnStagedPut{
+			bytes:  service.TxnReplyKVBytes + int64(len(op.Key)) + int64(len(op.Value)),
+			value:  op.Value,
+			writes: earlier.writes + 1,
+		})
 	case protocol.OpMVCCDelete:
 		if len(op.RangeEnd) == 0 && !op.Read.OpenEnd {
 			p.puts.Delete(string(op.Key))
@@ -3011,7 +3033,7 @@ func (p *txnStagedPuts) stage(op protocol.DecodedOp) {
 		}
 		d := newTxnDeletedRange(op)
 		var gone []string
-		p.puts.Ascend(d.start, func(key string, _ int64) bool {
+		p.puts.Ascend(d.start, func(key string, _ txnStagedPut) bool {
 			if !d.open && key >= d.end {
 				return false
 			}
@@ -3047,20 +3069,20 @@ func (p *txnStagedPuts) deleted(key string) bool {
 // as total passes service.MaxReplyBytes.
 func (p *txnStagedPuts) charge(read protocol.DecodedOp, total int64) int64 {
 	if len(read.RangeEnd) == 0 {
-		if n, ok := p.puts.Get(string(read.Key)); ok {
+		if put, ok := p.puts.Get(string(read.Key)); ok {
 			p.visited++
-			total += n
+			total += put.bytes
 		}
 		return total
 	}
 	toEnd := bytes.Equal(read.RangeEnd, []byte{0})
 	end := string(read.RangeEnd)
-	p.puts.Ascend(string(read.Key), func(key string, n int64) bool {
+	p.puts.Ascend(string(read.Key), func(key string, put txnStagedPut) bool {
 		if !toEnd && key >= end {
 			return false
 		}
 		p.visited++
-		total += n
+		total += put.bytes
 		return total <= service.MaxReplyBytes
 	})
 	return total
@@ -3071,11 +3093,15 @@ func (p *txnStagedPuts) charge(read protocol.DecodedOp, total int64) int64 {
 // a count-only read; for the rest, the first Limit keys in byte order of
 // those the read matches (stored and staged alike), each at its key alone
 // for a keys-only read, else at its key and value. A staged put is charged
-// at the entry it stages. It stops as soon as total passes
+// at the entry it stages. A read that sorts or bounds its keys is charged
+// the page it answers in its own order (chargeOrdered). It stops as soon as total passes
 // service.MaxReplyBytes.
 func (p *txnStagedPuts) chargeShaped(s *mvcc.Store, batch storage.Batch, rev int64, read protocol.DecodedOp, total int64) (int64, error) {
 	if read.Read.CountOnly {
 		return total, nil
+	}
+	if read.Read.Ordered() {
+		return p.chargeOrdered(s, batch, rev, read, total)
 	}
 	// The stored keys a staged delete removed are not read; the first
 	// Limit of the rest, with the staged puts, hold the first Limit of the
@@ -3092,11 +3118,12 @@ func (p *txnStagedPuts) chargeShaped(s *mvcc.Store, batch storage.Batch, rev int
 		cost[key] = -1
 		keys = append(keys, key)
 	}
-	p.ascendRead(read, func(key string, n int64) {
+	p.ascendRead(read, func(key string, put txnStagedPut) bool {
 		if _, ok := cost[key]; !ok {
 			keys = append(keys, key)
 		}
-		cost[key] = n
+		cost[key] = put.bytes
+		return true
 	})
 	sort.Strings(keys)
 	if read.Read.Limit > 0 && int64(len(keys)) > read.Read.Limit {
@@ -3108,13 +3135,8 @@ func (p *txnStagedPuts) chargeShaped(s *mvcc.Store, batch storage.Batch, rev int
 		case read.Read.KeysOnly:
 			n = service.TxnReplyKVBytes + int64(len(key))
 		case n < 0:
-			kvs, _, _, err := s.RangeInBatchAt(batch, rev, []byte(key), nil)
-			if err != nil {
+			if n, err = txnStoredEntryBytes(s, batch, rev, key); err != nil {
 				return total, err
-			}
-			n = service.TxnReplyKVBytes + int64(len(key))
-			if len(kvs) == 1 {
-				n += int64(len(kvs[0].Value))
 			}
 		}
 		total += n
@@ -3125,26 +3147,53 @@ func (p *txnStagedPuts) chargeShaped(s *mvcc.Store, batch storage.Batch, rev int
 	return total, nil
 }
 
+// txnStoredEntryBytes is the reply bytes of a stored key's entry, its value
+// included.
+func txnStoredEntryBytes(s *mvcc.Store, batch storage.Batch, rev int64, key string) (int64, error) {
+	kvs, _, _, err := s.RangeInBatchAt(batch, rev, []byte(key), nil)
+	if err != nil {
+		return 0, err
+	}
+	n := service.TxnReplyKVBytes + int64(len(key))
+	if len(kvs) == 1 {
+		n += int64(len(kvs[0].Value))
+	}
+	return n, nil
+}
+
 // ascendRead visits, in key order, the staged puts a read covers: its key
 // alone for a get, else [Key, RangeEnd), or every key from Key on for an open
-// end (protocol.ReadOptions.OpenEnd, or etcd's single 0x00 range end).
-func (p *txnStagedPuts) ascendRead(read protocol.DecodedOp, visit func(key string, n int64)) {
+// end (protocol.ReadOptions.OpenEnd, or etcd's single 0x00 range end). It
+// stops at the first visit that returns false.
+func (p *txnStagedPuts) ascendRead(read protocol.DecodedOp, visit func(key string, put txnStagedPut) bool) {
 	if len(read.RangeEnd) == 0 && !read.Read.OpenEnd {
-		if n, ok := p.puts.Get(string(read.Key)); ok {
+		if put, ok := p.puts.Get(string(read.Key)); ok {
 			p.visited++
-			visit(string(read.Key), n)
+			visit(string(read.Key), put)
 		}
 		return
 	}
 	end := string(read.RangeEnd)
-	p.puts.Ascend(string(read.Key), func(key string, n int64) bool {
+	p.puts.Ascend(string(read.Key), func(key string, put txnStagedPut) bool {
 		if !read.Read.OpenEnd && key >= end {
 			return false
 		}
 		p.visited++
-		visit(key, n)
-		return true
+		return visit(key, put)
 	})
+}
+
+// txnReadEnd is the exclusive end of the keys a read or delete carrying
+// options covers: nil through the end of the keyspace, and just past its key
+// for a single-key op.
+func txnReadEnd(op protocol.DecodedOp) []byte {
+	switch {
+	case op.Read.OpenEnd:
+		return nil
+	case len(op.RangeEnd) == 0:
+		return append(bytes.Clone(op.Key), 0)
+	}
+	return op.RangeEnd
 }
 
 // txnMatchKeys enumerates the live keys a transaction read or delete
@@ -3156,18 +3205,11 @@ func (p *txnStagedPuts) ascendRead(read protocol.DecodedOp, visit func(key strin
 // rest; the store visits a range by key length and then by bytes, so a
 // limit keeps the smallest keys seen so far.
 func txnMatchKeys(batch storage.Batch, op protocol.DecodedOp, limit int64, skip func(key string) bool) ([]string, int64, error) {
-	end := op.RangeEnd
-	switch {
-	case op.Read.OpenEnd:
-		end = nil
-	case len(end) == 0:
-		end = append(bytes.Clone(op.Key), 0)
-	}
 	iter := batch.NewIterator(&storage.IteratorOptions{LowerBound: mvcc.MetaLowerBound(), UpperBound: mvcc.MetaUpperBound()})
 	defer func() { _ = iter.Close() }()
 	var count int64
 	var page txnKeyHeap
-	err := mvcc.ForEachMetaKeyInRange(iter, op.Key, end, func(k []byte) bool {
+	err := mvcc.ForEachMetaKeyInRange(iter, op.Key, txnReadEnd(op), func(k []byte) bool {
 		if statemachine.IsReservedKey(k) || vector.IsForgedKey(k) {
 			return true
 		}
@@ -3233,19 +3275,29 @@ func txnReadShaped(s *mvcc.Store, batch storage.Batch, rev int64, op protocol.De
 	if op.Read.CountOnly {
 		return protocol.TxnReadResult{Count: count}, nil
 	}
+	kvs, err := txnReadKeys(s, batch, rev, keys, op.Read.KeysOnly)
+	if err != nil {
+		return protocol.TxnReadResult{}, err
+	}
+	return protocol.TxnReadResult{Kvs: kvs, Count: count}, nil
+}
+
+// txnReadKeys reads the entries of keys, in their order, without values for
+// keysOnly.
+func txnReadKeys(s *mvcc.Store, batch storage.Batch, rev int64, keys []string, keysOnly bool) ([]*service.KeyValue, error) {
 	var opts []service.RangeOption
-	if op.Read.KeysOnly {
+	if keysOnly {
 		opts = append(opts, service.WithKeysOnly())
 	}
 	kvs := make([]*service.KeyValue, 0, len(keys))
 	for _, key := range keys {
 		got, _, _, err := s.RangeInBatchAt(batch, rev, []byte(key), nil, opts...)
 		if err != nil {
-			return protocol.TxnReadResult{}, err
+			return nil, err
 		}
 		kvs = append(kvs, got...)
 	}
-	return protocol.TxnReadResult{Kvs: kvs, Count: count}, nil
+	return kvs, nil
 }
 
 // txnReadRefusalResult is the non-fatal refusal of a transaction whose reply
