@@ -435,7 +435,8 @@ function wrapBindings(
  * mapped by a wire module (AuthFactorBinding): fromSnake would also rename
  * free-form keys such as a factor's metadata. Also for documents whose keys
  * are the wire format itself (ABACPolicyBinding: policies carry apiVersion
- * and user-keyed label, variable and match maps).
+ * and user-keyed label, variable and match maps), and for answers keyed by
+ * the user's own names (KVBinding, SQLBinding).
  */
 function wrapErrors(
     b: Record<string, (...args: unknown[]) => Promise<unknown>>,
@@ -643,7 +644,8 @@ export class WailsClient implements Client {
 
     /** @inheritdoc */
     get kv(): KVClient {
-        const b = wrapBindings(getBindings().main.KVBinding);
+        // Not wrapBindings: a scan is keyed by the user's keys.
+        const b = wrapErrors(getBindings().main.KVBinding);
         // Every KV binding takes the scoped database first, as MVCC does, so
         // browsing, saves and lookups reach the same database; "" is the
         // connection's default database.
@@ -1739,7 +1741,9 @@ export class WailsClient implements Client {
 
     /** @inheritdoc */
     get sql(): SQLClient {
-        const b = wrapBindings(getBindings().main.SQLBinding);
+        // Not wrapBindings: a row is keyed by the user's column names, and the
+        // envelope (columns, rows, rowCount, duration) has no snake_case field.
+        const b = wrapErrors(getBindings().main.SQLBinding);
         return {
             query: async (query: string, database: string): Promise<SQLQueryResult> => {
                 return b.Execute(query, database) as Promise<SQLQueryResult>;
