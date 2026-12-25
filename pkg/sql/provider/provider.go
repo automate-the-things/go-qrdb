@@ -788,7 +788,11 @@ func (d *Database) GetTableInsensitive(ctx *sqle.Context, name string) (sqle.Tab
 		if err != nil {
 			return nil, false, err
 		}
-		tbl := NewEntityTable(kv, prefix, reg, d.indexSvc)
+		idx, err := d.entityIndexService(ctx)
+		if err != nil {
+			return nil, false, err
+		}
+		tbl := NewEntityTable(kv, prefix, reg, idx)
 		return d.maybeReadOnly(tbl), true, nil
 	}
 
@@ -897,6 +901,39 @@ func (d *Database) kvService(ctx *sqle.Context) (service.KVServicer, string, err
 		return nil, "", err
 	}
 	return kv, "", nil
+}
+
+// entityIndexService returns the index servicer the entity tables of this
+// session look their indexes up in, or a nil servicer with a nil error when
+// there is none and the tables are scanned.
+//
+// It covers the same scope as the servicer and prefix kvService returns. With
+// a registry it is resolved per (session tenant, database), so index names and
+// keys need no prefix; a database served without an index subsystem has none,
+// and any other refused resolution is returned. Without a registry the
+// provider-level servicer holds full names and keys, which the composed prefix
+// matches; a prescoped KV servicer has no such prefix to match them with, so
+// its entity tables have no index.
+func (d *Database) entityIndexService(ctx *sqle.Context) (index.IndexServicer, error) {
+	if d.indexSvc == nil {
+		return nil, nil
+	}
+	if d.registry == nil {
+		if d.prescopedKV {
+			return nil, nil
+		}
+		return d.indexSvc, nil
+	}
+	idx, err := d.registryFor(ctx).IndexService(d.sessionTenantID(ctx), d.name)
+	if err != nil {
+		var unsupported *service.CapabilityUnsupportedError
+		var notConfigured *service.SubsystemNotConfiguredError
+		if errors.As(err, &unsupported) || errors.As(err, &notConfigured) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return idx, nil
 }
 
 // namespacePrefix returns the composite key prefix used to scope KV and

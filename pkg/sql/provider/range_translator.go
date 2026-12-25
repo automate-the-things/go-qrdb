@@ -17,8 +17,10 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"strings"
 
 	sqle "github.com/dolthub/go-mysql-server/sql"
 
@@ -66,6 +68,87 @@ func translateRanges(ctx context.Context, svc indexQueryer, indexName string, ra
 		}
 	}
 	return allKeys, nil
+}
+
+// indexAnswersRange reports whether an entity field's index holds an entry for
+// every row in r. Three kinds of range it cannot answer:
+//
+//   - one that includes NULL, or every value: a nil field has no entry of its
+//     own;
+//   - one that includes the zero value ("" or 0): a record stored without the
+//     field, because it is omitted when empty or was added to the type later,
+//     reads as the zero value and has no entry;
+//   - on a case-insensitive index, one that is not a single value: the index
+//     orders the lower-cased values, the column the values as stored.
+//
+// numeric says the index orders its values as numbers.
+func indexAnswersRange(r sqle.Range, numeric, caseSensitive bool) bool {
+	mysqlRange, ok := r.(sqle.MySQLRange)
+	if !ok {
+		// translateRanges refuses it with the range's type.
+		return true
+	}
+	if len(mysqlRange) == 0 {
+		return false
+	}
+	expr := mysqlRange[0]
+	switch expr.Type() {
+	case sqle.RangeType_Empty:
+		return true
+	case sqle.RangeType_All, sqle.RangeType_EqualNull,
+		sqle.RangeType_LessThanOrNull, sqle.RangeType_LessOrEqualOrNull:
+		return false
+	}
+
+	zero := ""
+	if numeric {
+		zero = "0"
+	}
+	lower, ok := compareCutToZero(expr.LowerBound, zero, numeric)
+	if !ok {
+		return false
+	}
+	_, lowerInclusive := expr.LowerBound.(sqle.Below)
+	aboveZero := lower > 0 || (lower == 0 && !lowerInclusive)
+	if !aboveZero {
+		// The range starts at or below zero (or has no lower bound), so it
+		// holds zero unless it also ends below it.
+		upper, ok := compareCutToZero(expr.UpperBound, zero, numeric)
+		if !ok {
+			return false
+		}
+		_, upperInclusive := expr.UpperBound.(sqle.Above)
+		if !sqle.MySQLRangeCutIsBinding(expr.UpperBound) || upper > 0 || (upper == 0 && upperInclusive) {
+			return false
+		}
+	}
+	if caseSensitive || numeric {
+		return true
+	}
+	return expr.Type() == sqle.RangeType_ClosedClosed &&
+		fmt.Sprint(sqle.GetMySQLRangeCutKey(expr.LowerBound)) == fmt.Sprint(sqle.GetMySQLRangeCutKey(expr.UpperBound))
+}
+
+// compareCutToZero compares a range bound's value with the column's zero value
+// in the index's order. A bound without a value compares below it. It reports
+// false for a value the index cannot order.
+func compareCutToZero(cut sqle.MySQLRangeCut, zero string, numeric bool) (int, bool) {
+	if !sqle.MySQLRangeCutIsBinding(cut) {
+		return -1, true
+	}
+	text := fmt.Sprint(sqle.GetMySQLRangeCutKey(cut))
+	if !numeric {
+		return strings.Compare(text, zero), true
+	}
+	term, err := index.EncodeNumericValue(text)
+	if err != nil {
+		return 0, false
+	}
+	zeroTerm, err := index.EncodeNumericValue(zero)
+	if err != nil {
+		return 0, false
+	}
+	return bytes.Compare(term, zeroTerm), true
 }
 
 // translateMySQLRange translates a single MySQLRange to entity keys.

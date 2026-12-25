@@ -1513,7 +1513,7 @@ func belowUpper(ctx *sqle.Context, t sqle.Type, val any, colExpr sqle.MySQLRange
 
 // indexFieldTypeOf maps a go-mysql-server sql.Type to the coarse field-type
 // bucket qrdbIndex uses ("string", "uint64", "int64", "float64", "boolean"),
-// mirroring entity_table.go's entitySQLType/goKindToIndexType mapping.
+// mirroring entity_table.go's entitySQLType/sqlIndexType mapping.
 func indexFieldTypeOf(t sqle.Type) string {
 	switch t.Type() {
 	case sqltypes.Uint8, sqltypes.Uint16, sqltypes.Uint24, sqltypes.Uint32, sqltypes.Uint64,
