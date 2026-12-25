@@ -71,10 +71,9 @@ type SystemShardAuditResolver struct {
 	groups        LogGroupSource
 }
 
-// NewSystemShardAuditResolver returns the resolver the replicated audit
-// logger writes and reads each tenant's chain through: (host, shardID) for the
-// system tenant and logical-prefix tenants, and a barrier tenant's home store
-// through groups. A nil groups fails a barrier tenant closed with
+// NewSystemShardAuditResolver returns the audit-chain resolver of a node
+// without Raft home groups: (host, shardID) for the system tenant and
+// logical-prefix tenants, and a barrier tenant's home store through groups. A nil groups fails a barrier tenant closed with
 // *BarrierStoreUnavailableError, and a tenant id isolation has no metadata for
 // is refused with tenant.ErrTenantNotFound. isolation may be nil, in which
 // case every tenant is routed to the system shard -- the correct behavior for

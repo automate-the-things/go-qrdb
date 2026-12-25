@@ -1017,18 +1017,24 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// composition has one at all -- is already set, so the lookups pick it
 	// up automatically with no restart.
 	//
-	// The verifiable-log service reads a tenant's audit instance
-	// (system/audit) through the replicated audit logger's own resolver, so
-	// the trail is written and read in one store. A barrier tenant's is its
-	// home (auditGroups: its home group, or its standalone home), under its
-	// barrier: while that is sealed the chain cannot be read, and an event
-	// about the tenant is recorded on the system tenant's chain
-	// (service.ReplicatedLogger.Emit). The system tenant's and prefix tenants'
-	// are on the system shard, and a tenant with no metadata has none.
+	// The replicated audit logger and the verifiable-log service's audit
+	// route share one resolver, so an isolated tenant's audit instance
+	// (system/audit) is written and read in its home group, under its barrier
+	// (n.logGroups, attached with the home groups): a sealed tenant barrier
+	// refuses its audit appends and reads as it refuses its other writes, and
+	// the logger then records the event on the system tenant's chain
+	// (service.ReplicatedLogger.Emit). On a standalone node a barrier tenant's
+	// is in the engine of its standalone home. Prefix, system and unregistered
+	// tenants keep the system shard.
+	// logResolver routes a tenant's other logs.
 	n.logGroups = &logGroups{host: infra.Host}
 	logResolver := service.NewSystemShardLogResolver(infra.Host, shard.ShardKV, &nodeAuditIsolationLookup{node: n}, n.logGroups)
-	auditResolver := service.NewSystemShardAuditResolver(infra.Host, shard.ShardKV,
-		&nodeAuditHomeLookup{nodeAuditIsolationLookup{node: n}}, &auditGroups{groups: n.logGroups})
+	auditResolver := &homeAuditResolver{
+		host:      infra.Host,
+		shardID:   shard.ShardKV,
+		isolation: &nodeAuditIsolationLookup{node: n},
+		groups:    n.logGroups,
+	}
 	n.ReplicatedAudit = service.NewOptInAuditLogger(
 		service.NewReplicatedLogger(auditResolver),
 		&nodeAuditEntitlementLookup{node: n},
