@@ -2875,6 +2875,7 @@ func runStart(f *startFlags) (err error) {
 			// itself depends on svcNode.PlacementStore from BuildServices.
 			if raftBackendReg != nil && svcNode.Backup != nil {
 				service.SetShardRestarter(svcNode.Backup, raftBackendReg)
+				service.SetPlatformBackupGuard(svcNode.Backup, raftBackendReg, svcNode.Tenant)
 			}
 
 			// Storage-byte quota accountant (Phase 3). Enforces each non-system
