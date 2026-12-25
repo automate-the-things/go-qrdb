@@ -17,12 +17,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -223,22 +227,35 @@ func TestTSAggregateAllFunctions(t *testing.T) {
 
 func TestParseTags(t *testing.T) {
 	tests := []struct {
-		name  string
-		input []string
-		want  int
+		name    string
+		input   []string
+		want    int
+		refused string
 	}{
-		{"nil input", nil, 0},
-		{"empty input", []string{}, 0},
-		{"single valid tag", []string{"host=server1"}, 1},
-		{"multiple valid tags", []string{"host=server1", "dc=us-east"}, 2},
-		{"malformed tag without equals", []string{"noequalssign"}, 0},
-		{"mixed valid and malformed", []string{"host=server1", "noeq", "dc=west"}, 2},
-		{"value with equals", []string{"url=http://example.com?k=v"}, 1},
+		{"nil input", nil, 0, ""},
+		{"empty input", []string{}, 0, ""},
+		{"single valid tag", []string{"host=server1"}, 1, ""},
+		{"multiple valid tags", []string{"host=server1", "dc=us-east"}, 2, ""},
+		{"value with equals", []string{"url=http://example.com?k=v"}, 1, ""},
+		{"empty value", []string{"host="}, 1, ""},
+		{"no equals sign", []string{"noequalssign"}, 0, "noequalssign"},
+		{"mixed valid and malformed", []string{"host=server1", "noeq", "dc=west"}, 0, "noeq"},
+		{"empty key", []string{"=server1"}, 0, "=server1"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := parseTags(tt.input)
+			got, err := parseTags(tt.input)
+			if tt.refused != "" {
+				var invalid *InvalidFlagValueError
+				if !errors.As(err, &invalid) || invalid.Flag != "tag" || invalid.Value != tt.refused {
+					t.Fatalf("parseTags(%v) = %v, %v; want --tag %q refused", tt.input, got, err, tt.refused)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
 			if len(got) != tt.want {
 				t.Errorf("parseTags(%v) returned %d tags, want %d", tt.input, len(got), tt.want)
 			}
@@ -246,8 +263,66 @@ func TestParseTags(t *testing.T) {
 	}
 }
 
+// tagRecorder records the tags of the points and queries it is sent.
+type tagRecorder struct {
+	mockTimeSeriesService
+	calls int
+	tags  map[string]string
+}
+
+func (r *tagRecorder) Write(_ context.Context, _ string, _ float64, _ time.Time, tags map[string]string) error {
+	r.calls++
+	r.tags = tags
+	return nil
+}
+
+func (r *tagRecorder) Query(_ context.Context, _ string, _, _ time.Time, opts ...timeseries.TSQueryOption) ([]timeseries.DataPoint, error) {
+	r.calls++
+	r.tags = timeseries.ApplyTSQueryOptions(opts).Tags
+	return nil, nil
+}
+
+// TestTSTagFlag: write and query send every --tag whole, a comma in its value
+// included, and send nothing at all when one is not k=v.
+func TestTSTagFlag(t *testing.T) {
+	for name, args := range map[string][]string{
+		"write": {"ts", "write", "--metric", "m", "--value", "1"},
+		"query": {"ts", "query", "--metric", "m", "--start", "0", "--end", "9"},
+	} {
+		run := func(tags ...string) (*tagRecorder, error) {
+			rec := &tagRecorder{}
+			mvccSvc := newMockMVCCService()
+			opts := newAllServiceOpts(mvccSvc, &mockTransactionService{}, &mockBatchService{}, newMockWatchService(), &mockLeaseService{}, rec)
+			_, err := executeCommand(newTestRootCmdWithOpts(mvccSvc, newMockAdminService(), opts...), append(append([]string{}, args...), tags...)...)
+			return rec, err
+		}
+		t.Run(name+" keeps a comma", func(t *testing.T) {
+			rec, err := run("--tag", "url=a,b", "--tag", "host=h")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := map[string]string{"url": "a,b", "host": "h"}; !maps.Equal(rec.tags, want) {
+				t.Fatalf("tags sent = %v, want %v", rec.tags, want)
+			}
+		})
+		t.Run(name+" refuses a tag without a value", func(t *testing.T) {
+			rec, err := run("--tag", "host")
+			var invalid *InvalidFlagValueError
+			if !errors.As(err, &invalid) {
+				t.Errorf("err = %v, want InvalidFlagValueError", err)
+			}
+			if rec.calls != 0 {
+				t.Errorf("%d requests sent with tags %v, want none", rec.calls, rec.tags)
+			}
+		})
+	}
+}
+
 func TestParseTagsKeyValueCorrectness(t *testing.T) {
-	tags := parseTags([]string{"host=server1", "env=prod"})
+	tags, err := parseTags([]string{"host=server1", "env=prod"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(tags) != 2 {
 		t.Fatalf("expected 2 tags, got %d", len(tags))
 	}
@@ -266,7 +341,10 @@ func TestParseTagsKeyValueCorrectness(t *testing.T) {
 }
 
 func TestParseTagsValueContainingEquals(t *testing.T) {
-	tags := parseTags([]string{"filter=a=b=c"})
+	tags, err := parseTags([]string{"filter=a=b=c"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(tags) != 1 {
 		t.Fatalf("expected 1 tag, got %d", len(tags))
 	}
