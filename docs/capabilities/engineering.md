@@ -39,8 +39,15 @@ not available refuses at that feature's operation boundary, commonly with
 `config.Config.EffectiveCapabilities` is the config bridge. It applies the
 current mode, optional build tags and config booleans such as `mvcc.enabled`,
 `watch.enabled`, and `lease.enabled`. Cluster, backup, rebalance and etcd are
-raft-only. On a raft node `statemachine.NarrowCapabilities` then clears what
-the configured state machine does not serve.
+raft-only. `lock` is derived: it is true only when `transaction`, `lease` and
+`watch` all are. `rag` is true only in a vector build with at least one entry in
+`embedding.providers`. On a raft node `statemachine.NarrowCapabilities` then
+clears what the configured state machine does not serve, and derives `lock` again
+from what is left.
+
+The daemon computes its profile in `nodeCapabilities` (`cmd/qrdbd/start.go`),
+which gives `EffectiveCapabilities` the seal, database, embedding, mvcc,
+watch and lease sections the node was started with.
 
 `WireVersion` changes only with a breaking wire-schema change, in the same
 change, and only upward by one. `make check-proto-breaking`
@@ -58,6 +65,10 @@ Run `make test-pkg PKG=./pkg/capabilities` for unit coverage and
 `make integration-test-capabilities` for the feature target. The integration
 coverage row is `test/integration/COVERAGE.md`'s
 `[capabilities](../../docs/capabilities/)` row.
+
+`TestNodeCapabilities_*` in `cmd/qrdbd` pins the daemon's `rag` and `lock` from a
+configuration file, in both modes. `make integration-test-rag` checks `rag` over
+every CLI transport, on a node with an embedding provider and on one without.
 
 The wire version is tested by `pkg/capabilities` (Get before and after Seal, a
 Seal carrying another value is overwritten), one test per server transport

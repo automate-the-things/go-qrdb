@@ -14,6 +14,8 @@
 
 package dao
 
+import "reflect"
+
 // FilterOp represents comparison operators exposed to callers via
 // the fluent query API.
 type FilterOp uint8
@@ -191,7 +193,8 @@ func buildFilter(field string, op FilterOp, argCount int, args []interface{}) (*
 }
 
 // flattenInArg converts an IN argument to a slice of interface{}.
-// Supports []string, []int64, []uint64, []float64, and []interface{}.
+// A slice of any type is its elements, except that a []byte is one value;
+// anything else is a set of one.
 func flattenInArg(arg interface{}) []interface{} {
 	switch v := arg.(type) {
 	case []interface{}:
@@ -220,8 +223,18 @@ func flattenInArg(arg interface{}) []interface{} {
 			result[i] = n
 		}
 		return result
+	case []byte:
+		return []interface{}{v} // one binary value, not a list of numbers
 	default:
-		return []interface{}{arg}
+		rv := reflect.ValueOf(arg)
+		if rv.Kind() != reflect.Slice {
+			return []interface{}{arg}
+		}
+		result := make([]interface{}, rv.Len())
+		for i := range result {
+			result[i] = rv.Index(i).Interface()
+		}
+		return result
 	}
 }
 
