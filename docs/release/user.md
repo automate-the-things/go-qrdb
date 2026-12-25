@@ -192,6 +192,8 @@ Each release carries these files, `<v>` being `VERSION` (for example
 
 The FIPS artifact:
 Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+The certificate lists the configurations NIST tested. A platform outside them
+is not part of the validation.
 
 Every binary is statically linked (no cgo) and built with the default feature
 set (`make -s print-build-tags`) plus `gms_pure_go`. Because of that tag, the
