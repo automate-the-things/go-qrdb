@@ -169,6 +169,8 @@ qrdb database unseal secure --secret "$SECRET"
 | `--enabled` | bool | enable the encryption barrier |
 | `--disabled` | bool | disable it |
 
+One of the two is required; a call with neither is refused.
+
 ## Configuration verbs
 
 ### `qrdb database update-protocol <name>`
