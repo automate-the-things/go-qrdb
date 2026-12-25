@@ -64,8 +64,21 @@ const OpFlagPrevKV byte = 0x01
 // ReadOptions (EncodeReadOptions).
 const OpFlagReadOptions byte = 0x02
 
+// OpFlagKeepValue makes an OpMVCCPut keep the value its key holds when the
+// put runs, and OpFlagKeepLease the lease: the value at the entry, or the one
+// an earlier op of the entry gave the key. The op itself carries no value, or
+// no lease. Only a put in the branch that runs is resolved, and one whose key
+// is absent then refuses the whole transaction (EncodeTxnKeepRefusal). The
+// answer's Count of a put keeping its value is the bytes it kept. A replica
+// built before the flags refuses the op as unknown, so the proposer sets
+// them only under the etcd-txn-keep gate.
+const (
+	OpFlagKeepValue byte = 0x04
+	OpFlagKeepLease byte = 0x08
+)
+
 // opFlagsKnown is every op flag this build applies.
-const opFlagsKnown = OpFlagPrevKV | OpFlagReadOptions
+const opFlagsKnown = OpFlagPrevKV | OpFlagReadOptions | OpFlagKeepValue | OpFlagKeepLease
 
 // ReadOptions are an op's OpFlagReadOptions value. Limit, KeysOnly and
 // CountOnly shape an OpMVCCRange's answer: Limit keeps the first Limit keys
@@ -259,6 +272,9 @@ func applyTxnExt(dt *DecodedTransaction, compareRests, successRests, failureRest
 				return err
 			}
 			op.Flags = flags
+			if err := checkKeepFlags(op); err != nil {
+				return err
+			}
 			if flags&OpFlagReadOptions != 0 {
 				if err := applyReadOptions(op); err != nil {
 					return err
@@ -276,6 +292,22 @@ func applyTxnExt(dt *DecodedTransaction, compareRests, successRests, failureRest
 			}
 			op.Txn = &nested
 		}
+	}
+	return nil
+}
+
+// checkKeepFlags refuses a keep flag on an op that is not a put, and one
+// beside the value or lease it replaces.
+func checkKeepFlags(op *DecodedOp) error {
+	switch {
+	case op.Flags&(OpFlagKeepValue|OpFlagKeepLease) == 0:
+		return nil
+	case op.Type != OpMVCCPut:
+		return &InvalidCommandError{Reason: "txn: keep flag on an op that is not a put"}
+	case op.Flags&OpFlagKeepValue != 0 && len(op.Value) != 0:
+		return &InvalidCommandError{Reason: "txn: a value on a put that keeps its value"}
+	case op.Flags&OpFlagKeepLease != 0 && op.LeaseID != 0:
+		return &InvalidCommandError{Reason: "txn: a lease on a put that keeps its lease"}
 	}
 	return nil
 }
@@ -311,7 +343,7 @@ type TxnResult struct {
 // TxnOpResult is the answer to one op of an extended transaction.
 type TxnOpResult struct {
 	// Kvs and Count answer a read. A delete's Count is the value bytes it
-	// removed.
+	// removed; a put's, the value bytes it kept (OpFlagKeepValue).
 	Kvs   []*kv.KeyValue
 	Count int64
 	// Deleted is the number of keys a delete removed.
