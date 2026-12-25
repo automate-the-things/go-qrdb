@@ -160,6 +160,8 @@ func (m *ragMockVecSvc) GetCompactionProgress(_ context.Context, _ *GetCompactio
 type ragMockKVSvc struct {
 	kvStore map[string][]byte
 	scanFn  func(ctx context.Context, prefix string) (map[string][]byte, error)
+	// getErr fails every Get.
+	getErr error
 	// deleteErr fails every Delete.
 	deleteErr error
 }
@@ -199,6 +201,9 @@ func (m *ragMockKVSvc) CompareAndDelete(_ context.Context, key string, expected 
 }
 
 func (m *ragMockKVSvc) Get(_ context.Context, key string) ([]byte, error) {
+	if m.getErr != nil {
+		return nil, m.getErr
+	}
 	v, ok := m.kvStore[key]
 	if !ok {
 		return nil, &KeyNotFoundError{Key: key}
@@ -505,6 +510,33 @@ func TestRAGService_DeleteDocument_NotFound(t *testing.T) {
 	assert.IsType(t, &RAGDocumentNotFoundError{}, err)
 }
 
+// A store that wraps its absence, as the KV service does, still reads as a
+// missing document.
+func TestRAGService_DeleteDocument_WrappedNotFound(t *testing.T) {
+	svc, kv := newTestRAGService(nil, nil)
+	kv.getErr = &ReadError{Err: &KeyNotFoundError{Key: "rag:ns:doc1:meta"}}
+
+	_, err := svc.DeleteDocument(context.Background(), &DeleteRAGDocumentRequest{DocumentID: "doc1", Namespace: "ns"})
+	assert.IsType(t, &RAGDocumentNotFoundError{}, err)
+}
+
+// A record that cannot be read is not a missing document: the delete fails
+// with the cause and removes nothing.
+func TestRAGService_DeleteDocument_RecordReadError(t *testing.T) {
+	kv := newRAGMockKV()
+	ingestor := &ragMockIngestor{}
+	svc := NewRAGService(ingestor, &ragMockRetriever{}, newBoundRAGStore(kv))
+	putRAGDocMeta(t, kv)
+	kv.getErr = context.DeadlineExceeded
+
+	_, err := svc.DeleteDocument(context.Background(), &DeleteRAGDocumentRequest{DocumentID: "doc1", Namespace: "ns"})
+	var delErr *RAGDeleteError
+	require.ErrorAs(t, err, &delErr)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Empty(t, ingestor.removed)
+	assert.Contains(t, kv.kvStore, "rag:ns:doc1:meta")
+}
+
 func TestRAGService_ListDocuments_Success(t *testing.T) {
 	svc, kv := newTestRAGService(nil, nil)
 
@@ -540,6 +572,49 @@ func TestRAGService_ListDocuments_Pagination(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 5, resp.Total)
 	assert.Len(t, resp.Documents, 2)
+}
+
+// Walking the pages of an unchanged namespace returns each document once, in
+// document ID order. Each walk reads the store afresh, so an order taken from
+// a map would differ between pages.
+func TestRAGService_ListDocuments_PagesInOrder(t *testing.T) {
+	svc, kv := newTestRAGService(nil, nil)
+	want := []string{"a", "a-b", "d1", "d10", "d2", "d3", "d4"}
+	for _, id := range want {
+		raw, err := json.Marshal(ragDocumentMeta{ID: id, Namespace: "ns", ChunkCount: 1})
+		require.NoError(t, err)
+		kv.kvStore["rag:ns:"+id+":meta"] = raw
+	}
+
+	for range 20 {
+		var got []string
+		for offset := 0; offset < len(want); offset += 2 {
+			resp, err := svc.ListDocuments(context.Background(), &ListRAGDocumentsRequest{
+				Namespace: "ns", Limit: 2, Offset: offset,
+			})
+			require.NoError(t, err)
+			for _, d := range resp.Documents {
+				got = append(got, d.ID)
+			}
+		}
+		require.Equal(t, want, got)
+	}
+}
+
+// A record that cannot be decoded fails the list and is named, whichever page
+// is asked for.
+func TestRAGService_ListDocuments_UndecodableRecord(t *testing.T) {
+	svc, kv := newTestRAGService(nil, nil)
+	putRAGDocMeta(t, kv)
+	kv.kvStore["rag:ns:broken:meta"] = []byte("{not json")
+
+	resp, err := svc.ListDocuments(context.Background(), &ListRAGDocumentsRequest{Namespace: "ns", Limit: 1})
+	assert.Nil(t, resp)
+	var queryErr *RAGQueryError
+	require.ErrorAs(t, err, &queryErr)
+	var syntaxErr *json.SyntaxError
+	require.ErrorAs(t, err, &syntaxErr)
+	assert.Contains(t, err.Error(), `"broken"`)
 }
 
 func TestRAGService_ClosedService(t *testing.T) {
