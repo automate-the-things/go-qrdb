@@ -494,20 +494,41 @@ func (t *Transport) TSGetRetention(ctx context.Context, req *transport.TSGetRete
 	}, nil
 }
 
+// wholeSeconds converts the retention field named field from nanoseconds to
+// the whole seconds the MCP tool takes. A value the tool cannot carry exactly
+// is refused.
+func wholeSeconds(field string, ns int64) (int64, error) {
+	if ns < 0 || ns%int64(time.Second) != 0 {
+		return 0, &inexactSecondsError{Field: field, Value: time.Duration(ns)}
+	}
+	return ns / int64(time.Second), nil
+}
+
 // TSSetRetention sets the retention policy for a metric. Calls the
-// qrdb_ts_set_retention_policy MCP tool.
+// qrdb_ts_set_retention_policy MCP tool, whose arguments are whole seconds: a
+// duration or resolution that is negative or has a part of a second is
+// refused, never rounded.
 func (t *Transport) TSSetRetention(ctx context.Context, req *transport.TSSetRetentionRequest) error {
 	if t.closed.Load() {
 		return &transport.ClosedError{}
 	}
 
-	args := map[string]any{
-		"metric":           req.Metric,
-		"duration_seconds": req.Policy.DurationNs / int64(time.Second),
+	duration, err := wholeSeconds("duration", req.Policy.DurationNs)
+	if err != nil {
+		return &transport.RequestError{Method: "TSSetRetention", Err: err}
+	}
+	resolution, err := wholeSeconds("resolution", req.Policy.ResolutionNs)
+	if err != nil {
+		return &transport.RequestError{Method: "TSSetRetention", Err: err}
 	}
 
-	if req.Policy.ResolutionNs > 0 {
-		args["resolution_seconds"] = req.Policy.ResolutionNs / int64(time.Second)
+	args := map[string]any{
+		"metric":           req.Metric,
+		"duration_seconds": duration,
+	}
+
+	if resolution > 0 {
+		args["resolution_seconds"] = resolution
 	}
 
 	if req.Policy.Aggregation != transport.AggNone {

@@ -14,6 +14,8 @@
 
 package mcp
 
+import "time"
+
 // initializeError is returned when MCP protocol initialization fails.
 type initializeError struct {
 	Err error
@@ -54,6 +56,18 @@ type toolResultError struct {
 // Error returns a human-readable description.
 func (e *toolResultError) Error() string {
 	return "mcp transport: tool " + e.Tool + " returned error: " + e.Message
+}
+
+// inexactSecondsError is returned for a retention duration or resolution the
+// MCP tool, which takes whole seconds, cannot carry exactly.
+type inexactSecondsError struct {
+	Field string
+	Value time.Duration
+}
+
+// Error returns a human-readable description.
+func (e *inexactSecondsError) Error() string {
+	return "mcp transport: retention " + e.Field + " " + e.Value.String() + " is not a non-negative whole number of seconds"
 }
 
 // jsonDecodeError is returned when JSON response parsing fails.
