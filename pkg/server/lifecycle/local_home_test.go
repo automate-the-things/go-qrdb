@@ -26,11 +26,13 @@ import (
 	"testing"
 	"time"
 
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
@@ -580,5 +582,277 @@ func TestLocalHome_EnableEncryptionReencryptsHome(t *testing.T) {
 	}
 	if hits := filesContaining(t, []byte(marker), f.homes.HomeDir("vt")); len(hits) != 0 {
 		t.Fatalf("the home's files still hold the marker in plaintext after the migration: %v", hits)
+	}
+}
+
+// faultyHomeStorage is a home's store with injected failures: a set error
+// answers the call in place of the store's own answer. Close closes the
+// store under it before it reports closeErr.
+type faultyHomeStorage struct {
+	storage.Storage
+	listErr, getErr, closeErr error
+	noValue                   bool
+}
+
+func (s *faultyHomeStorage) List(prefix []byte) ([][]byte, error) {
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	return s.Storage.List(prefix)
+}
+
+func (s *faultyHomeStorage) Get(key []byte) ([]byte, error) {
+	if s.getErr != nil || s.noValue {
+		return nil, s.getErr
+	}
+	return s.Storage.Get(key)
+}
+
+func (s *faultyHomeStorage) Close() error {
+	return errors.Join(s.Storage.Close(), s.closeErr)
+}
+
+// newMemHomeStore returns an empty memory store.
+func newMemHomeStore(t *testing.T) storage.Storage {
+	t.Helper()
+	stg, err := NewLocalStorage(database.BackendMemory, "", nil, qrdbconfig.StorageConfig{})
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+	t.Cleanup(func() { _ = stg.Close() })
+	return stg
+}
+
+// TestEncodeMemHome_ReportsAnUnreadableStore: a store whose keys or values
+// cannot be read gives an error and no partial copy, and a key deleted
+// between the listing and its read is left out.
+func TestEncodeMemHome_ReportsAnUnreadableStore(t *testing.T) {
+	stg := newMemHomeStore(t)
+	if err := stg.Set([]byte("user/1"), []byte("alice")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	errRead := errors.New("store cannot be read")
+	for name, faulty := range map[string]*faultyHomeStorage{
+		"list": {Storage: stg, listErr: errRead},
+		"get":  {Storage: stg, getErr: errRead},
+	} {
+		if buf, err := encodeMemHome(faulty); !errors.Is(err, errRead) || buf != nil {
+			t.Errorf("encodeMemHome with a failing %s = %q, %v; want no copy and the store's error", name, buf, err)
+		}
+	}
+	buf, err := encodeMemHome(&faultyHomeStorage{Storage: stg, noValue: true})
+	if err != nil || !bytes.Equal(buf, []byte{memHomeFormat}) {
+		t.Fatalf("encodeMemHome of a key without a value = %q, %v; want the format byte alone", buf, err)
+	}
+}
+
+// TestRestoreMemHome_RefusesCorruptRecords: records that do not decode are
+// refused as corrupt, and a store that refuses a write fails the restore.
+func TestRestoreMemHome_RefusesCorruptRecords(t *testing.T) {
+	for name, plain := range map[string][]byte{
+		"unknown format":        {memHomeFormat + 1, 1, 'k', 1, 'v'},
+		"key past the end":      {memHomeFormat, 9, 'k'},
+		"unterminated length":   {memHomeFormat, 0x80},
+		"value missing":         {memHomeFormat, 1, 'k'},
+		"value past the end":    {memHomeFormat, 1, 'k', 9, 'v'},
+		"corrupt second record": {memHomeFormat, 1, 'k', 1, 'v', 5},
+	} {
+		if err := restoreMemHome(newMemHomeStore(t), plain); !errors.Is(err, errMemHomeCorrupt) {
+			t.Errorf("restoreMemHome(%s) = %v; want errMemHomeCorrupt", name, err)
+		}
+	}
+	errWrite := errors.New("store refused")
+	err := restoreMemHome(&fenceRecordingStorage{err: errWrite}, []byte{memHomeFormat, 1, 'k', 1, 'v'})
+	if !errors.Is(err, errWrite) {
+		t.Fatalf("restoreMemHome into a refusing store = %v; want the store's error", err)
+	}
+}
+
+// TestLocalHome_CorruptMemoryRecordsRefuseTheOpen: kept records that decrypt
+// under the tenant's barrier but do not decode refuse the open, rather than
+// opening an empty home in their place, and stay kept.
+func TestLocalHome_CorruptMemoryRecordsRefuseTheOpen(t *testing.T) {
+	f := encryptedHomeFixture(t)
+	mem := f.newHomesOn(t, database.BackendMemory)
+	tb := f.addTenant(t, "acme")
+	sealed, err := tb.Barrier().Encrypt([]byte{memHomeFormat, 9, 'k'})
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+	mem.mu.Lock()
+	mem.mem["acme"] = sealed
+	mem.mu.Unlock()
+	_, err = mem.openUnleased(tb)
+	var he *LocalTenantHomeError
+	if !errors.Is(err, errMemHomeCorrupt) || !errors.As(err, &he) || he.TenantID != "acme" {
+		t.Fatalf("open over corrupt records = %v; want errMemHomeCorrupt for acme", err)
+	}
+	mem.mu.Lock()
+	defer mem.mu.Unlock()
+	if !bytes.Equal(mem.mem["acme"], sealed) {
+		t.Fatal("a refused open dropped the kept records")
+	}
+	if _, open := mem.homes["acme"]; open {
+		t.Fatal("a refused open left a home open")
+	}
+}
+
+// TestLocalHome_UnreadableMemoryHomeKeepsNoOlderCopy: when a seal cannot
+// take a memory home's records, its hook reports it and an older copy is
+// dropped, so no later open restores records the home had since changed.
+func TestLocalHome_UnreadableMemoryHomeKeepsNoOlderCopy(t *testing.T) {
+	f := encryptedHomeFixture(t)
+	mem := f.newHomesOn(t, database.BackendMemory)
+	tb := f.addTenant(t, "acme")
+	h := openHome(t, mem, tb)
+	errRead := errors.New("store cannot be read")
+	h.stg = &faultyHomeStorage{Storage: h.stg, listErr: errRead}
+	mem.mu.Lock()
+	mem.mem["acme"] = []byte("older copy")
+	mem.mu.Unlock()
+
+	err := mem.closeOver("acme", tb.Barrier())
+	var he *LocalTenantHomeError
+	if !errors.Is(err, errRead) || !errors.As(err, &he) || he.TenantID != "acme" {
+		t.Fatalf("closeOver = %v; want the store's error for acme", err)
+	}
+	mem.mu.Lock()
+	defer mem.mu.Unlock()
+	if _, kept := mem.mem["acme"]; kept {
+		t.Fatal("an older copy of the records was kept")
+	}
+	if _, open := mem.homes["acme"]; open {
+		t.Fatal("the home is still open after its seal")
+	}
+}
+
+// TestLocalHome_FailedCloseRefusesHoldAndRetire: a home whose store does not
+// close cleanly is neither handed to an encryption migration nor deleted:
+// the hold is not taken, and the retire leaves the files for its retry.
+func TestLocalHome_FailedCloseRefusesHoldAndRetire(t *testing.T) {
+	ctx := context.Background()
+	f := encryptedHomeFixture(t)
+	tb := f.addTenant(t, "acme")
+	errClose := errors.New("store close failed")
+	failClose := func() {
+		t.Helper()
+		h := openHome(t, f.homes, tb)
+		h.stg = &faultyHomeStorage{Storage: h.stg, closeErr: errClose}
+	}
+
+	failClose()
+	if dir, unhold, err := f.homes.HoldHome("acme"); !errors.Is(err, errClose) || dir != "" || unhold != nil {
+		t.Fatalf("HoldHome over a failing close = %q, %v; want the close's error and no hold", dir, err)
+	}
+	// The refused hold holds nothing: the home opens again.
+	failClose()
+	if err := f.homes.RetireTenantHome(ctx, "acme"); !errors.Is(err, errClose) {
+		t.Fatalf("RetireTenantHome over a failing close = %v; want the close's error", err)
+	}
+	if _, err := os.Stat(f.homes.HomeDir("acme")); err != nil {
+		t.Fatalf("a failed retire touched the home's files: %v", err)
+	}
+	if err := f.homes.RetireTenantHome(ctx, "acme"); err != nil {
+		t.Fatalf("RetireTenantHome (retry): %v", err)
+	}
+	if _, err := os.Stat(f.homes.HomeDir("acme")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("home directory after the retry: stat = %v; want it removed", err)
+	}
+}
+
+// TestLocalHome_HoldRefusesAnUnreadableHome: a home whose directory cannot
+// be read as one is an error, never taken for a tenant without a home, and
+// is not held.
+func TestLocalHome_HoldRefusesAnUnreadableHome(t *testing.T) {
+	for _, tc := range []struct {
+		backend database.BackendType
+		path    func(home string) string
+	}{
+		{database.BackendPebble, func(home string) string { return filepath.Join(home, "pebble") }},
+		{database.BackendObjstore, func(home string) string { return home }},
+	} {
+		t.Run(string(tc.backend), func(t *testing.T) {
+			f := encryptedHomeFixture(t)
+			homes := f.newHomesOn(t, tc.backend)
+			f.addTenant(t, "acme")
+			path := tc.path(homes.HomeDir("acme"))
+			blockHome(t, path)
+			dir, unhold, err := homes.HoldHome("acme")
+			var pathErr *os.PathError
+			if !errors.As(err, &pathErr) || pathErr.Path != path || dir != "" || unhold != nil {
+				t.Fatalf("HoldHome = %q, %v; want a PathError naming %s and no hold", dir, err, path)
+			}
+			homes.mu.Lock()
+			defer homes.mu.Unlock()
+			if n := homes.held["acme"]; n != 0 {
+				t.Fatalf("a refused hold left the tenant held (%d)", n)
+			}
+		})
+	}
+}
+
+// TestLocalHome_RetireDropsMemoryRecords: retiring a memory home drops its
+// records, and no home opens over the retired barrier again.
+func TestLocalHome_RetireDropsMemoryRecords(t *testing.T) {
+	ctx := context.Background()
+	f := encryptedHomeFixture(t)
+	mem := f.newHomesOn(t, database.BackendMemory)
+	tb := f.addTenant(t, "acme")
+	if err := openHome(t, mem, tb).Store().Put(ctx, "user/1", []byte("alice")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if err := mem.RetireTenantHome(ctx, "acme"); err != nil {
+		t.Fatalf("RetireTenantHome: %v", err)
+	}
+	mem.mu.Lock()
+	_, kept := mem.mem["acme"]
+	mem.mu.Unlock()
+	if kept {
+		t.Fatal("the retired home's records were kept")
+	}
+	if _, err := mem.openUnleased(tb); !errors.Is(err, errLocalHomeRetired) {
+		t.Fatalf("open of a retired home = %v; want errLocalHomeRetired", err)
+	}
+}
+
+// TestLocalHome_BackgroundOpenSkipsUnknownTenantAndClosedHomes: a background
+// open of a tenant the registry does not hold opens nothing, and once the
+// homes are closed none is started.
+func TestLocalHome_BackgroundOpenSkipsUnknownTenantAndClosedHomes(t *testing.T) {
+	ctx := context.Background()
+	f := encryptedHomeFixture(t)
+	f.homes.openInBackground(ctx, "ghost")
+	f.homes.opens.Wait()
+	if f.homeIsOpen("ghost") {
+		t.Fatal("a home opened for a tenant that is not registered")
+	}
+	f.addTenant(t, "acme")
+	if err := f.homes.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	f.homes.openInBackground(ctx, "acme")
+	f.homes.opens.Wait()
+	if f.homeIsOpen("acme") {
+		t.Fatal("a background open ran after Close")
+	}
+}
+
+// TestSealDrainTimeout_FollowsTheBarrier: a home's close waits as long as
+// its barrier's own seal does: the configured timeout, or the default for
+// zero.
+func TestSealDrainTimeout_FollowsTheBarrier(t *testing.T) {
+	for configured, want := range map[time.Duration]time.Duration{
+		0:               seal.DefaultSealDrainTimeout,
+		3 * time.Second: 3 * time.Second,
+		-1:              -1,
+	} {
+		b, err := seal.NewStorageBarrier(slog.New(slog.DiscardHandler), seal.NewMemoryBackend(),
+			seal.BarrierConfig{RootKeyPath: "system/root-key", SealDrainTimeout: configured}, seal.NewNoneStrategy())
+		if err != nil {
+			t.Fatalf("NewStorageBarrier: %v", err)
+		}
+		if got := sealDrainTimeout(b); got != want {
+			t.Errorf("sealDrainTimeout(%v) = %v; want %v", configured, got, want)
+		}
 	}
 }
