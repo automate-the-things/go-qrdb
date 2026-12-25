@@ -547,9 +547,8 @@ parallel, each under its own `timeout-minutes: 120`, and
 `barrier-seal`, measures about 580 s on the self-hosted runners; planned at a
 4x slowdown on a 4-vCPU hosted runner that is under 40 minutes, inside the
 limit. `GOMAXPROCS` reaches `go test`, the harness's `go build` and every
-spawned qrdbd through the compose `integration` service, and the per-feature
-`go test` takes `-p 4`; a leg runs one
-package, so `-p` bounds only its build. The selection's per-package budget is
+spawned qrdbd through the compose `integration` service. The per-feature
+`go test` sets no `-p`. The selection's per-package budget is
 `GOTEST_TIMEOUT`, 30 minutes. A
 feature whose `features.mk` entry is empty is in no leg: it would run zero
 tests and pass. `fail-fast` is `false`, so one red leg does not cancel the
@@ -724,6 +723,15 @@ or runs a shipped binary. Three steps close that gap:
   step that executes what ships. A foreign binary cannot run natively, so it
   refuses a `PLATFORM` that is not the host's. `make test-release-smoke` (a
   lint gate) pins it with stub artifacts.
+- The release's SBOMs come from `scripts/sbom`, run by
+  `scripts/release-assets.sh`. `make sbom` writes one for each binary, tarball
+  and Go module into `dist/`; `make sbom-image` writes the image's into `bin/`
+  (`IMAGE_SBOM_DIR`), because the Release workflow builds the image in a job
+  of its own, which hands the file to the publish job. `make
+  release-assets-check` fails when an artifact has no SBOM, when an SBOM is
+  not CycloneDX, or when it names another build's SHA-256.
+  `test/buildgates/release_assets_test.go` pins those refusals, and that a new
+  `go.mod` gets an SBOM. They are not signed yet.
 
 ### Cluster stage, locally
 

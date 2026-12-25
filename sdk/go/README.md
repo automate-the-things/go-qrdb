@@ -51,7 +51,8 @@ Each accessor returns the client of one service.
 | Operations | `Admin`, `Cluster`, `Rebalance`, `Database`, `Tenants`, `VolumePools`, `Backup`, `Audit` |
 
 - `Coordination` and `CredentialLifecycle` also return an error.
-- `RAG` and `Embedding` need the build tag `qrdb_vector`.
+- `RAG` needs the build tag `qrdb_vector`. `Embedding` needs no tag. It returns
+  nil when the transport does not provide the service.
 - `SQL()` is never nil. On a transport without SQL its `Query` fails with
   `*transport.NotImplementedError`.
 - `Audit`, `RBAC` and `UserAuthFactors` return nil when the transport does not
@@ -306,8 +307,10 @@ func openSQL() (*sql.DB, error) {
 ## GORM
 
 Package `sdk/go/gorm`, tag `qrdb_sql`. `Open(dsn)` returns GORM's own MySQL
-dialector over an in-process scheme; any other scheme gives
-`*UnsupportedTransportError`. To reach a running server, use
+dialector over an in-process scheme. Use `node://`: `embedded://` is accepted
+but holds only keys and values, so `AutoMigrate` fails on it. A `rest://` or
+`grpc://` DSN gives `*UnsupportedTransportError`, and an unregistered scheme
+gives `*UnsupportedSchemeError`. To reach a running server, use
 `gorm.io/driver/mysql` against its MySQL port.
 
 The [conformance suite](gorm/conformance/README.md) runs GORM's upstream tests

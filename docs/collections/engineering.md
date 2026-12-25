@@ -448,7 +448,7 @@ and `__collection:{collection}` its data already has, with no migration. All of 
 | Creating a collection whose name contains `#` | `service.CollectionInvalidNameError` — 400 / `INVALID_ARGUMENT`; nothing is stored. An existing collection with such a name keeps working | **yes** |
 | Empty collection name, empty database name, or an empty document | `service.CollectionEmptyNameError`, `CollectionEmptyDatabaseError`, `CollectionEmptyDocumentError` — 400 / `INVALID_ARGUMENT`; nothing is stored | **yes** |
 | A storage codec the service does not accept | `service.CollectionInvalidCodecError` — 400 / `INVALID_ARGUMENT`; nothing is stored | **yes** |
-| A document ID that is not a valid `uint64` | `service.CollectionInvalidDocumentIDError` — 400 / `INVALID_ARGUMENT` | **yes** |
+| A document ID of 0 on get/update/delete | `service.CollectionInvalidDocumentIDError` — 400 / `INVALID_ARGUMENT` | **yes** |
 | Operating on an unknown collection | not-found | **yes** — never auto-created |
 | `id_strategy: field_hash` without `field_hash` | invalid-argument | **yes** |
 | Unknown `id_strategy` value | invalid-argument | **yes** |

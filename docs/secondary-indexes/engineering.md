@@ -567,7 +567,7 @@ err := indexService.CreateIndex(ctx, "qrdb.User.Email", "Email", service.IndexCo
     CaseSensitive: true,
 })
 if err != nil {
-    // e.g. service.IndexExistsError when the name is taken
+    // e.g. *index.OwnershipError when another owner holds the name
 }
 ```
 
@@ -923,7 +923,7 @@ the fields' `Indexed` and `Unique` flags, over the same index entries.
 
 ### Codecs
 
-Every codec is a `go-codec` codec reached through `dao.Codec[E]`: entity serialization is selected per DAO via `dao.WithCodec()`, and the collection service encodes documents with `dao.NewCodec[map[string]any]` for the collection's storage codec (one of `dao.DocumentCodecs()`).
+Every codec is a `go-codec` codec reached through `dao.Codec[E]`: entity serialization is selected per DAO via `dao.WithCodec()`, and the collection service encodes documents with `dao.NewDocumentCodec` for the collection's storage codec (one of `dao.DocumentCodecs()`).
 
 `dao.New()` stores `MarshalFunc` and `UnmarshalFunc` closures over its codec in
 the registration, so the `EntityTable` returns the same rows under any codec.

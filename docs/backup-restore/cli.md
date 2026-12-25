@@ -29,7 +29,7 @@ qrdb backup create --destination /backups/scratch --encryption none
 ```
 
 The command returns when the backup is complete. It captures every shard loaded
-on the serving node. Naming shards (`shard_ids`) and attaching `metadata` are
+on the serving node except those of tenants under strict isolation. Naming shards (`shard_ids`) and attaching `metadata` are
 API options with no CLI flag.
 
 The response carries the backup `id` and its `checksum`. Record both.

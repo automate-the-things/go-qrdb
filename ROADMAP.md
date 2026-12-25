@@ -126,7 +126,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **sdk-rbac-authorization-reexport** — sdk/go aliases for the surfaces a layer above authorizes its own requests with — [docs/identity-rbac/](docs/identity-rbac/), [docs/audit/](docs/audit/) — done
 - **barrier-passphrase-change** — a supported system-barrier passphrase change on every transport, the CLI, the TypeScript SDK and `Node.ChangePassphrase` — [#631](../../issues/631), [docs/barrier-seal/](docs/barrier-seal/) — done
 - **fsync-stall-leadership** — leadership survives a bounded follower WAL fsync stall; adopts go-quicraft's heartbeat-under-fsync seam — [docs/clustering/](docs/clustering/) — done
-- **lean-node-build** — opt-in `qrdb_*` tags for a lean embedded node — [#627](../../issues/627), [docs/run-modes/](docs/run-modes/) — done
 - **cluster-verification** — the qrdb-3-node-proven gate passes on the three-node cluster; cluster suites green on main — [#668](../../issues/668), [#671](../../issues/671), [#679](../../issues/679), [docs/cluster-verification/](docs/cluster-verification/) — done
 - **fips-140-3** — the FIPS 140-3 job (ci.yml `fips`) green and measured; clusterenroll on the P-256 handshake — [#618](../../issues/618), [#608](../../issues/608), [#20](../../issues/20), [#118](../../issues/118), [docs/barrier-seal/architecture.md](docs/barrier-seal/architecture.md#fips-140-3-mode), [docs/clustering/architecture.md](docs/clustering/architecture.md#member-side-csr-join-key-a-cluster-ca) — done
 - **tenant-delegation** — a tenant-controlled, revocable, audited delegation for an embedder's server-owned work in that tenant: a standing delegation policy, `Node.MintDelegation` and `Node.DelegatedContext`; consumer go-quicbaas #1814 — [#1187](../../issues/1187), [docs/identity-rbac/](docs/identity-rbac/), [docs/certificate-authority/](docs/certificate-authority/) — done
@@ -156,6 +155,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **webui-rag** — the RAG page ingests documents and runs semantic queries — [#1885](../../issues/1885), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **webui-tenant-dek** — the tenant keys page shows and rotates the DEK — [#1899](../../issues/1899), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **index-key-order** — text index entries are stored in value order — [#2569](../../issues/2569), [docs/secondary-indexes/](docs/secondary-indexes/) — done
+- **module-mcp-derivation** — MCP tools are generated from the method descriptor: name, schema and permission — [#2356](../../issues/2356) — done
 
 ## Now
 
@@ -180,10 +180,12 @@ The cluster engine and database system for every project in the stack: embedded,
 - **iam-ek-required** — a per-tenant IAM setting `enrollment.ek_required`, true by default, read and set on every transport; consumer go-xkms — [#2165](../../issues/2165), [docs/identity-rbac/](docs/identity-rbac/) — in progress
 - **rolling-upgrades** — mixed-version rolling upgrades between adjacent releases: wire-version negotiation, typed refusal of version gaps, a cross-release compatibility matrix (N to N+1 both ways, mid-upgrade cluster) — [#1628](../../issues/1628), PR [#1638](../../pull/1638), [docs/rolling-upgrades/](docs/rolling-upgrades/) — in progress
 - **public-surface-stability** — every public surface listed with its version; free to change until the version 1 release-candidate freeze, additive only after it; guards that fail the build on an incompatible change — in progress
+- **lean-node-build** — opt-in `qrdb_*` tags for a lean embedded node — [#627](../../issues/627), [#3119](../../issues/3119), [docs/run-modes/](docs/run-modes/) — in progress
 - **serving-set-placement** — every Raft group of a tenant has replicas only on the nodes its signed placement policy admits — [docs/serving-set-placement/](docs/serving-set-placement/) — in progress
+- **etcd-txn-requests** — the operations inside an etcd `Txn` answer as etcd's do: absent-key value compares fail, puts honour `ignore_value` and `ignore_lease` — [#2452](../../issues/2452) — in progress
+- **transaction-delete-credit** — a delete a transaction applies credits the tenant's storage-byte usage with the value bytes it removed, once — [#2452](../../issues/2452) — in progress
 - **module-single-descriptor** — a module registers one protobuf service descriptor; the host serves it on embedded, unix, gRPC, QUIC, REST and MCP from it, each in its own wire protocol, and reads permissions only from the proto option — [#2353](../../issues/2353), [docs/plans/2353.md](docs/plans/2353.md) — in progress
 - **module-rest-derivation** — REST routes for module methods come from HTTP annotations or a default route, with proto JSON bodies under the proto field names — [#2355](../../issues/2355), [#2597](../../issues/2597) — in progress
-- **module-mcp-derivation** — MCP tools are generated from the method descriptor: name, schema and permission — [#2356](../../issues/2356) — in progress
 - **module-shared-request-policy** — authentication, authorization, rate limiting and audit run through one transport-neutral pipeline keyed by method name — [#2357](../../issues/2357), [#2682](../../issues/2682), [docs/plans/2357.md](docs/plans/2357.md) — in progress
 
 ## Next
@@ -209,8 +211,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **dispersed-storage-backend** — the storage API offers the object store's dispersal engine as a backend option with the caller's key provider — [#2233](../../issues/2233) — open
 - **tenant-export-import** — export a tenant's databases to a signed, encrypted bundle and import it elsewhere on a chosen isolation rung — [#2236](../../issues/2236) — open
 - **idp-role-mapping** — tenant identity provider claim mappings set a federated user's roles through one bind call; groups and per-user role bindings are removed — [#2404](../../issues/2404), [docs/identity-rbac/](docs/identity-rbac/) — open
-- **etcd-txn-requests** — the operations inside an etcd `Txn` answer as etcd's do: absent-key value compares fail, puts honour `ignore_value` and `ignore_lease` — [#2452](../../issues/2452) — open
-- **transaction-delete-credit** — a delete a transaction applies credits the tenant's storage-byte usage with the value bytes it removed, once — [#2452](../../issues/2452) — open
 - **unified-login-ceremony** — one unauthenticated sign-in ceremony and one sign-up ceremony run by go-qrdb with no caller identity: the ceremony owns the pre-login read, the session issuer returns and renews a refresh credential, an invitation is redeemed with a first factor, and sign-up is a two-step registration ceremony; consumers go-xkms and go-quicbaas — [#2705](../../issues/2705), [#2706](../../issues/2706), [#2707](../../issues/2707), [#2708](../../issues/2708) — open
 - **second-factor-ceremony** — a second factor (`totp`, `recovery-code`) is asked for after the first proof and never instead of it: the sign-in ceremony gains the step, and replay and lockout are kept on the factor record; consumer go-xkms — [#2760](../../issues/2760), [docs/auth-factors/](docs/auth-factors/) — open
 - **abac-policy-paging-quota** — the ABAC policy list is paged and returns a total, and a tenant quota `max_abac_policies` caps a tenant's policies; consumer go-quicbaas — [#2761](../../issues/2761), [docs/identity-rbac/](docs/identity-rbac/) — open
@@ -230,6 +230,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **tenant-login-routing** — a tenant's trusted domains as one tenant attribute: any number per tenant, each name held by one tenant, no default, claimed by the system Admin, the tenant's Admin or proof, resolved before authentication, with the one rule, the re-check and the watch; seam `DomainProofVerifier` filled by go-xkms; consumers go-xkms and go-quicbaas — [#2733](../../issues/2733), [docs/plans/2733.md](docs/plans/2733.md), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **module-runtime-surface** — services added and removed while the node serves, from a descriptor set and a forwarder, each method with a permission; consumer go-quicbaas — [#2775](../../issues/2775) — open
 - **delegation-principals** — delegations accepted for each principal on a stored list; a scope may name a permission set by reference; consumer go-quicbaas — [#2776](../../issues/2776) — open
+- **service-principals** — a service is a principal record of kind service; a principal managed by its creator; an identifier never used again; no identity or grant in code — [#3011](../../issues/3011), [docs/plans/3011.md](docs/plans/3011.md) — open; slices 1, 2, 3, 5, 6 and 8 wait on nothing
 - **permission-namespaces** — permissions registered and removed under an owner's prefix at run time, replicated to every node; consumer go-quicbaas — [#2777](../../issues/2777) — open
 - **namespace-scoped-grants** — a grant confined to named databases or key prefixes, refused everywhere else; consumer go-quicbaas — [#2778](../../issues/2778) — open
 - **plugin-contract** — the manifest schema, `plugin.v1`, the Go SDK `sdk/go/plugin` and the in-process adapter; consumers go-xkms, go-quicbaas and go-trusted-platform — [#2779](../../issues/2779), [docs/plans/2779.md](docs/plans/2779.md) — open

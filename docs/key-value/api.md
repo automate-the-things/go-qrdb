@@ -12,9 +12,9 @@ Go call on the SDK client.
 
 | Capability | REST | gRPC / Unix (`qrdb.v1.QRDBService/`) | QUIC | MCP tool | Embedded | `scp` permission |
 |---|---|---|---|---|---|---|
-| Put | `PUT /kv/{key}` (also `PUT /kv`) | `Put` | `kv.Put` | `qrdb_put` | `Client.KV().Put` | `kv:put` |
-| Get | `GET /kv/{key}` (also `GET /kv`) | `Get` | `kv.Get` | `qrdb_get` | `Client.KV().Get` | `kv:get` |
-| Delete | `DELETE /kv/{key}` (also `DELETE /kv`) | `Delete` | `kv.Delete` | `qrdb_delete` | `Client.KV().Delete` | `kv:delete` |
+| Put | `PUT /kv/{key}` | `Put` | `kv.Put` | `qrdb_put` | `Client.KV().Put` | `kv:put` |
+| Get | `GET /kv/{key}` | `Get` | `kv.Get` | `qrdb_get` | `Client.KV().Get` | `kv:get` |
+| Delete | `DELETE /kv/{key}` | `Delete` | `kv.Delete` | `qrdb_delete` | `Client.KV().Delete` | `kv:delete` |
 | List keys | `GET /kv?prefix=` | `List` | `kv.List` | `qrdb_list` | `Client.KV().List` | `kv:list` |
 | Scan (keys + values) | `GET /kv/scan?prefix=` | `Scan` | `kv.Scan` | `qrdb_scan` | `Client.KV().Scan` | `kv:range` |
 | Exists | derived — client-side `Get` | derived | derived | derived | `Client.KV().Exists` | `kv:exists` |
@@ -254,7 +254,8 @@ The response is `{"revision": N}`, the revision of the move.
 | Condition | REST | gRPC / Unix | Error |
 |---|---|---|---|
 | Malformed request | 400 | `INVALID_ARGUMENT` | `PrefixMoveInvalidError` |
-| Key count differs from `expected_keys`, or a compare failed | 409 | `ALREADY_EXISTS` | `service.CommandConflictError` |
+| Key count differs from `expected_keys` | 409 | `ALREADY_EXISTS` | `service.CommandConflictError` |
+| A compare did not hold | 409 | `ABORTED` | `service.WriteGuardRefusedError` |
 | State machine cannot move a prefix | 501 | `UNIMPLEMENTED` | `PrefixMoveUnsupportedError` |
 
 ## Authentication and scoping
@@ -358,7 +359,7 @@ in `conflicts`, and the counts `applied`, `skipped` and `conflicted`. An
 
 | Condition | REST | gRPC / Unix | Notes |
 |---|---|---|---|
-| Success | 200; 204 for `PUT` and `DELETE` of a key | `OK` | |
+| Success | 200; 204 for `DELETE` of a key and for `PUT` without `lease-id` | `OK` | |
 | Key not found | 404 | `NOT_FOUND` | distinct from an empty value. QUIC answers `StatusNotFound`; the SDK reconstitutes `transport.KeyNotFoundError` from the status, never from the message |
 | Bad parameter (`at-revision` unparseable) | 400 | `INVALID_ARGUMENT` | REST does not reject an unknown sort value: an unknown `sort-target` falls back to `key` and an unknown `sort-order` to no ordering |
 | Revision above current | 400 | `INVALID_ARGUMENT` | fails closed, never approximated |

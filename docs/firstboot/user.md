@@ -42,17 +42,18 @@ the barrier is unsealed.
 
 ## Point the client at the node
 
-`qrdb` takes the node address with `--server`. The form of the address picks
-the transport:
+`qrdb` takes the node address with `--server`. The scheme of the address picks
+the transport. An address without a scheme uses `--transport`, which defaults to
+`unix`, so a bare `host:port` needs `--transport grpc`:
 
 | `--server` | Transport |
 |---|---|
-| `db.example.com:63003` | gRPC |
+| `grpc://db.example.com:63003` | gRPC |
 | `https://db.example.com:63002` | REST |
 | `unix:///var/run/qrdbd/qrdbd.sock` | Unix socket (the daemon needs `--enable-unix`) |
 
 ```bash
-qrdb --server db.example.com:63003 ceremony status
+qrdb --server grpc://db.example.com:63003 ceremony status
 ```
 
 The examples below omit `--server`; add it to each command unless you run the

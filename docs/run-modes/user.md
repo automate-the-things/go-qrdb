@@ -64,8 +64,8 @@ qrdbd start --mode raft --data-dir ./data \
   --replica-id 1 --raft-address 127.0.0.1:63001 --peers 1=127.0.0.1:63001
 ```
 
-`--mode raft`, `--replica-id 1`, `--raft-address 127.0.0.1:63001` and
-`--peers 1=127.0.0.1:63001` are the defaults, so
+`--mode raft`, `--replica-id 1` and `--raft-address 127.0.0.1:63001` are the
+defaults. With no `--peers` the server is a single-node group, so
 `qrdbd start --data-dir ./data` starts the same single-node raft server.
 
 Or start from a shipped config file:

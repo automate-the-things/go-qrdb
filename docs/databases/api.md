@@ -582,7 +582,7 @@ allow it `FailedPrecondition`.
 | Backend conflicts with the tenant's isolation (`objstore` for a volume- or raft-isolated tenant) | 422 | `FAILED_PRECONDITION` — `database.BackendIsolationConflictError` |
 | A non-replicated database held by another node, forwarded there, and the owner did not serve the request | 503 | `UNAVAILABLE` — `database.BindingOwnerUnavailableError`, naming the owner. QUIC and MCP return their Unavailable code; the PostgreSQL and MySQL wire protocols do not forward and return the `placement.NotAReplicaError` refusal, also Unavailable |
 | The cluster feature gate for a command is not yet open on every member (`cluster-shard-ids` for a raft create) | 503 | `UNAVAILABLE` — `feature.NotActiveError` |
-| Target: raft options on a non-raft backend | 400 | `INVALID_ARGUMENT` — `database.RaftOptionsRequireRaftBackendError` (mapped, but only the resolver returns it, and it is not on the create path) |
+| Target: raft options on a non-raft backend | 400 | `INVALID_ARGUMENT` — `database.RaftOptionsRequireRaftBackendError` (mapped; the resolver and an update of the Raft configuration return it, a create does not) |
 | Target: `backend: raft` on a standalone node | not yet mapped | `database.RaftBackendUnavailableError` (returned only by the resolver) |
 | Target: barrier on `backend: memory` | not yet mapped | `database.BarrierRequiresPersistentBackendError` (returned only by the resolver) |
 | Target: `data_dir` outside a volume/raft tenant's root | not yet mapped | `database.DataDirOutsideTenantRootError` (returned only by the resolver) |
