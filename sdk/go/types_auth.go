@@ -414,7 +414,8 @@ var HTTPAuthorizationFromContext = auth.HTTPAuthorizationFromContext
 
 // DPoPRequest is the RFC 9449 request metadata a proof-of-possession
 // authenticator verifies against: the raw DPoP header, and the HTTP method and
-// target URI (without query) the proof must be bound to.
+// target URI (the path as the client sent it, without query) the proof must be
+// bound to.
 type DPoPRequest = auth.DPoPRequest
 
 // DPoPRequestFromContext returns the request's DPoP metadata; the bool is
