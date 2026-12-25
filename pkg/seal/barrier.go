@@ -520,8 +520,17 @@ func (b *StorageBarrier) InitializeWithStrategy(ctx context.Context, strategy Se
 
 // initializeWithStrategy is the shared initialization core: it delegates to
 // the EpochBarrier with the chosen strategy, persists the sealed root key
-// blob under an existence CAS, and transitions to unsealed. Callers have
-// already verified the barrier is uninitialized and chosen the strategy.
+// blob under an existence CAS and the metadata after it, and transitions to
+// unsealed. Callers have already verified the barrier is uninitialized and
+// chosen the strategy.
+//
+// On an error the barrier is sealed and holds no key (discardEpochKey), so it
+// can be tried again in this process. When the root key was not stored, the
+// next initialization is a fresh one. When it was -- the metadata write failed,
+// or the store kept the root key and still reported an error -- the next
+// initialization answers ErrAlreadyInitialized and Unseal opens the barrier
+// with the same credentials. The stored root key is never deleted here:
+// another barrier over the same store may already have unsealed with it.
 func (b *StorageBarrier) initializeWithStrategy(ctx context.Context, strategy SealingStrategy, creds Credentials) error {
 	if b.rolledBack.Load() {
 		return ErrRestartRequired
@@ -541,40 +550,45 @@ func (b *StorageBarrier) initializeWithStrategy(ctx context.Context, strategy Se
 	sealed := b.barrier.SealedRootKeyData()
 	blob, err := json.Marshal(sealed)
 	if err != nil {
+		b.discardEpochKey()
 		return err
 	}
 	stored, err := b.base.PutIfAbsent(ctx, b.config.RootKeyPath, blob)
 	if err != nil {
+		b.discardEpochKey()
 		return err
 	}
 	if !stored {
 		// Another initializer won the race. Discard this call's root key and
-		// DEKs by sealing the epoch barrier — the loser must not come up
-		// unsealed with a root key that was never persisted.
-		if sealErr := b.barrier.Seal(); sealErr != nil {
-			b.logger.Error("failed to seal epoch barrier after lost initialization race",
-				slog.String("error", sealErr.Error()))
-		}
+		// DEKs — the loser must not come up unsealed with a root key that was
+		// never persisted.
+		b.discardEpochKey()
 		emitAudit(b.config.AuditLogger, "initialize", "barrier", b.config.RootKeyPath,
 			"deny", map[string]string{"error": ErrAlreadyInitialized.Error(), "strategy": string(strategy.ID())})
 		return ErrAlreadyInitialized
 	}
 
-	// Transition to unsealed.
+	// The root key is stored, so the barrier is initialized from here on,
+	// whatever happens to the metadata.
 	b.activeStrategy.Store(strategy.ID())
-	b.markUnsealed()
-	b.notifyUnsealed(ctx)
 	initAt := time.Now().UTC()
 	b.initializedAt.Store(initAt)
 
 	// Persist the initialization timestamp so that a warm-booted barrier
 	// (a fresh StorageBarrier constructed over the same store) reports a
-	// non-zero InitializedAt without having to unseal first.
+	// non-zero InitializedAt without having to unseal first. It is written
+	// before the transition to unsealed, so a failed write never leaves the
+	// barrier open behind an error.
 	if err := b.persistMetadata(ctx, barrierMetadata{InitializedAt: initAt}); err != nil {
+		b.discardEpochKey()
 		emitAudit(b.config.AuditLogger, "initialize", "barrier", b.config.RootKeyPath,
 			"deny", map[string]string{"error": err.Error(), "strategy": string(strategy.ID())})
 		return err
 	}
+
+	// Transition to unsealed.
+	b.markUnsealed()
+	b.notifyUnsealed(ctx)
 
 	emitAudit(b.config.AuditLogger, "initialize", "barrier", b.config.RootKeyPath,
 		"allow", map[string]string{"strategy": string(strategy.ID())})
@@ -584,6 +598,20 @@ func (b *StorageBarrier) initializeWithStrategy(ctx context.Context, strategy Se
 		slog.Bool("hardware_backed", strategy.HardwareBacked()))
 
 	return nil
+}
+
+// discardEpochKey drops the root key and DEKs of an initialization that did
+// not complete and returns the epoch barrier to uninitialized, so that this
+// process can initialize it again or unseal it from the stored root key.
+func (b *StorageBarrier) discardEpochKey() {
+	if err := b.barrier.Seal(); err != nil {
+		b.logger.Error("failed to seal epoch barrier after a failed initialization",
+			slog.String("error", err.Error()))
+	}
+	if err := b.barrier.Reset(); err != nil {
+		b.logger.Error("failed to reset epoch barrier after a failed initialization",
+			slog.String("error", err.Error()))
+	}
 }
 
 // Unseal loads the sealed root key blob from the backend, unseals it

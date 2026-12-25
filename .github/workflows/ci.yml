@@ -4389,10 +4389,14 @@ jobs:
   #      stage's Go build cache on;
   #   b: checkout /var/tmp/repro-b/go-qrdb, HOME /var/tmp/repro-b/home, uid
   #      65534 (nobody), umask 027, TZ JST-9, no Go build cache.
-  # The binaries and the server tarballs build in the toolchain image; the
-  # SDK package, the .sha256 files and the asset check run on the runner,
-  # since the image carries no Node (test-typescript), under the leg's umask
-  # and time zone. Full tier and the toolchain image alone, as fips: a pull
+  # The binaries and the server tarballs build in the toolchain image. The
+  # rest runs on the runner, under the leg's umask and time zone: the SDK
+  # package, since the image carries no Node (test-typescript); the SBOMs,
+  # since listing a module's whole graph reads go.mod files that neither the
+  # image's module cache nor a stage without a network has; the .sha256 files
+  # and the asset check. These jobs build no container image, so the file with the
+  # image's SBOM is a stand-in (`make sbom-image-standin`); release.yml's legs
+  # take the real one. Full tier and the toolchain image alone, as fips: a pull
   # request not labelled ci:full runs none of the three; the merge queue and
   # main run all three, and CI Gate fails on any of them failed, cancelled or
   # skipped.
@@ -4499,12 +4503,17 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Pack the SDK, write the .sha256 files and check the set (leg a)
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Pack the SDK, write the SBOMs and .sha256 files, check the set (leg a)
         env:
           TZ: UTC
         run: |
           umask 022
-          make release-sdk-pack release-sums release-assets-check
+          make release-sdk-pack sbom-image-standin sbom release-sums release-assets-check
 
       - name: Upload the leg's assets and facts
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -4643,7 +4652,12 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Pack the SDK, write the .sha256 files and check the set (leg b)
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Pack the SDK, write the SBOMs and .sha256 files, check the set (leg b)
         env:
           TZ: JST-9
         run: |
@@ -4651,7 +4665,7 @@ jobs:
           export HOME
           mkdir -p "$HOME"
           umask 027
-          make release-sdk-pack release-sums release-assets-check
+          make release-sdk-pack sbom-image-standin sbom release-sums release-assets-check
 
       - name: Upload the leg's assets and facts
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -4705,8 +4719,8 @@ jobs:
           name: reproducible-b
           path: repro/b
 
-      # Every binary, both server tarballs per platform, the SDK package,
-      # SHA256SUMS and every .sha256: the same names, the same bytes, and
+      # Every binary, both server tarballs per platform, the SDK package, every
+      # SBOM, SHA256SUMS and every .sha256: the same names, the same bytes, and
       # none holding its builder's checkout, home, user or host.
       - name: Compare the two builds
         run: make repro-compare REPRO_A=repro/a/dist REPRO_B=repro/b/dist
