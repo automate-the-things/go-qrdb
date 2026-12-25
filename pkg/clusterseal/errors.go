@@ -17,6 +17,8 @@ package clusterseal
 import (
 	"errors"
 	"strconv"
+
+	dberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 )
 
 // ErrInactive is returned by Seal and Clear before the cluster has activated
@@ -97,6 +99,18 @@ type SealStateUnconfirmedError struct{}
 
 func (e *SealStateUnconfirmedError) Error() string {
 	return "clusterseal: this node cannot confirm the cluster seal state; retry"
+}
+
+// As presents the refusal as a retryable *errors.QRDBError with the
+// unavailable code, so the SDK's IsRetryable and IsErrorCode answer for it
+// without the caller naming this type.
+func (e *SealStateUnconfirmedError) As(target any) bool {
+	qe, ok := target.(**dberrors.QRDBError)
+	if !ok {
+		return false
+	}
+	*qe = &dberrors.QRDBError{Code: dberrors.ErrUnavailable, Op: "seal.state", Err: e, Retry: true}
+	return true
 }
 
 // ConfigError reports an invalid Monitor configuration.

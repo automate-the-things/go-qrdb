@@ -1605,8 +1605,10 @@ func (m *Manager) rollbackDropFence(ctx context.Context, name string, db *Databa
 	return true
 }
 
-// UpdateProtocol updates the wire protocol configuration for a database.
-// It updates both the in-memory config and the catalog record.
+// UpdateProtocol updates the MySQL and PostgreSQL wire protocol settings of a
+// database, in the in-memory config and the catalog record. It leaves the etcd
+// setting and its listener as they are: protocol.Etcd is ignored, and
+// UpdateEtcd is the verb that changes it.
 func (m *Manager) UpdateProtocol(name string, protocol ProtocolConfig) error {
 	db, err := m.loadDatabase(name)
 	if err != nil {
@@ -1617,18 +1619,10 @@ func (m *Manager) UpdateProtocol(name string, protocol ProtocolConfig) error {
 
 // updateProtocol is UpdateProtocol on a resolved database.
 func (m *Manager) updateProtocol(db *Database, protocol ProtocolConfig) error {
-	prior := db.ProtocolConfig().Etcd
 	db.UpdateProtocol(protocol)
 
-	if err := m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Protocol = protocol }); err != nil {
+	if err := m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Protocol = meta.Protocol.withSQLProtocols(protocol) }); err != nil {
 		return err
-	}
-	// The protocol record carries the etcd setting too: replacing it with
-	// another setting moves the listener as UpdateEtcd would.
-	if !sameEtcd(prior, protocol.Etcd) {
-		if err := m.notifyEtcd(db.TenantID(), db.Name(), protocol.Etcd); err != nil {
-			return err
-		}
 	}
 
 	m.logger.Info("database protocol config updated",
@@ -1639,7 +1633,8 @@ func (m *Manager) updateProtocol(db *Database, protocol ProtocolConfig) error {
 }
 
 // UpdateEtcd updates the etcd wire protocol configuration for a database.
-// It updates both the in-memory config and the catalog record.
+// It updates both the in-memory config and the catalog record, and leaves the
+// MySQL and PostgreSQL settings as they are.
 func (m *Manager) UpdateEtcd(name string, etcd *EtcdConfig) error {
 	db, err := m.loadDatabase(name)
 	if err != nil {
