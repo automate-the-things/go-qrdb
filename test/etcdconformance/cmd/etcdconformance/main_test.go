@@ -340,19 +340,23 @@ func (s *standIn) admin(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// etcd answers Maintenance Status, a unary gRPC call, with an empty
-// StatusResponse: a five-byte frame header of no compression and no bytes.
+// etcd answers Maintenance Status and KV Txn, unary gRPC calls, with an empty
+// response: a five-byte frame header of no compression and no bytes. It records
+// the node each Status asked.
 func (s *standIn) etcd(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(io.Discard, r.Body)
 	w.Header().Set("Content-Type", "application/grpc")
-	if r.URL.Path != "/etcdserverpb.Maintenance/Status" {
+	switch r.URL.Path {
+	case "/etcdserverpb.Maintenance/Status":
+		host, _, _ := net.SplitHostPort(r.Host)
+		s.mu.Lock()
+		s.asked = append(s.asked, host)
+		s.mu.Unlock()
+	case "/etcdserverpb.KV/Txn":
+	default:
 		w.Header().Set("Grpc-Status", "12") // UNIMPLEMENTED
 		return
 	}
-	host, _, _ := net.SplitHostPort(r.Host)
-	s.mu.Lock()
-	s.asked = append(s.asked, host)
-	s.mu.Unlock()
 	_, _ = w.Write(make([]byte, 5))
 	w.Header().Set(http.TrailerPrefix+"Grpc-Status", "0")
 }

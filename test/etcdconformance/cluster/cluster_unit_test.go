@@ -144,8 +144,8 @@ func TestClient(t *testing.T) {
 	}
 }
 
-// rawCodec passes message bytes through, so the test's Maintenance server
-// needs no generated etcd type: no bytes are an empty StatusResponse.
+// rawCodec passes message bytes through, so the test's etcd server needs no
+// generated etcd type: no bytes are an empty StatusResponse or TxnResponse.
 type rawCodec struct{}
 
 func (rawCodec) Name() string                  { return "proto" }
@@ -155,9 +155,22 @@ func (rawCodec) Unmarshal(b []byte, v any) error {
 	return nil
 }
 
+// The two methods the test's etcd server has.
+const (
+	statusMethod = "/etcdserverpb.Maintenance/Status"
+	txnMethod    = "/etcdserverpb.KV/Txn"
+)
+
 // maintenance starts a gRPC server under mutual TLS whose only method is
 // etcd's Maintenance Status, answered by answer, and returns its port.
 func maintenance(t *testing.T, answer func(ctx context.Context) error) int {
+	t.Helper()
+	return etcdServer(t, map[string]func(context.Context) error{statusMethod: answer})
+}
+
+// etcdServer starts a gRPC server under mutual TLS that has the methods of
+// answers alone, each answered by its func, and returns its port.
+func etcdServer(t *testing.T, answers map[string]func(ctx context.Context) error) int {
 	t.Helper()
 	// Every httptest TLS server has the certificate upOptions writes as the CA.
 	certs := httptest.NewTLSServer(http.NotFoundHandler())
@@ -168,12 +181,14 @@ func maintenance(t *testing.T, answer func(ctx context.Context) error) int {
 		})),
 		grpc.ForceServerCodec(rawCodec{}),
 		grpc.UnknownServiceHandler(func(_ any, s grpc.ServerStream) error {
-			if m, _ := grpc.MethodFromServerStream(s); m != "/etcdserverpb.Maintenance/Status" {
+			m, _ := grpc.MethodFromServerStream(s)
+			answer, ok := answers[m]
+			if !ok {
 				return grpcstatus.Errorf(codes.Unimplemented, "unexpected method %s", m)
 			}
 			p, _ := peer.FromContext(s.Context())
-			info, ok := p.AuthInfo.(credentials.TLSInfo)
-			if !ok || info.State.PeerCertificates[0].Subject.CommonName != "admin" {
+			info, isTLS := p.AuthInfo.(credentials.TLSInfo)
+			if !isTLS || info.State.PeerCertificates[0].Subject.CommonName != "admin" {
 				return grpcstatus.Error(codes.Unauthenticated, "not the admin certificate")
 			}
 			var msg []byte
@@ -219,6 +234,41 @@ func TestStatus(t *testing.T) {
 			return sctx.Err()
 		})
 		wantErr(t, status(ctx, c, endpoint(port)), context.Canceled.Error())
+	})
+}
+
+func TestReady(t *testing.T) {
+	c := files(upOptions(t, &adminServer{}))
+	ok := func(context.Context) error { return nil }
+	ask := func(status, txn func(context.Context) error) error {
+		port := etcdServer(t, map[string]func(context.Context) error{statusMethod: status, txnMethod: txn})
+		return ready(t.Context(), c, "https://127.0.0.1:"+strconv.Itoa(port))
+	}
+
+	t.Run("answers both", func(t *testing.T) {
+		if err := ask(ok, ok); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("refuses the Txn", func(t *testing.T) {
+		err := ask(ok, func(context.Context) error {
+			return grpcstatus.Error(codes.Unavailable, "feature is not active yet")
+		})
+		wantErr(t, err, "feature is not active yet")
+	})
+	t.Run("refuses Status", func(t *testing.T) {
+		err := ask(func(context.Context) error {
+			return grpcstatus.Error(codes.FailedPrecondition, "database is closed")
+		}, func(context.Context) error {
+			t.Error("asked a Txn of a node that refused Status")
+			return nil
+		})
+		wantErr(t, err, "database is closed")
+	})
+	t.Run("bad files", func(t *testing.T) {
+		bad := c
+		bad.CAFile = bad.KeyFile
+		wantErr(t, ready(t.Context(), bad, "https://192.0.2.11:2379"), "holds no PEM certificate")
 	})
 }
 
@@ -274,22 +324,33 @@ func TestUp_EnableRefused(t *testing.T) {
 	wantErr(t, err, "status 404")
 }
 
-// TestUp_AsksStatusUntilItAnswers runs Up with its own Status call: the first
-// node's listener fails once and is asked again.
+// TestUp_AsksStatusUntilItAnswers runs Up with its own Status and Txn calls:
+// the first node's listener fails each once and is asked again.
 func TestUp_AsksStatusUntilItAnswers(t *testing.T) {
-	var calls atomic.Int32
+	var calls, txns atomic.Int32
 	opts := upOptions(t, &adminServer{createStatus: http.StatusCreated})
-	opts.EtcdPort = maintenance(t, func(context.Context) error {
-		if calls.Add(1) == 1 {
-			return grpcstatus.Error(codes.FailedPrecondition, "not serving yet")
-		}
-		return nil
+	opts.EtcdPort = etcdServer(t, map[string]func(context.Context) error{
+		statusMethod: func(context.Context) error {
+			if calls.Add(1) == 1 {
+				return grpcstatus.Error(codes.FailedPrecondition, "not serving yet")
+			}
+			return nil
+		},
+		txnMethod: func(context.Context) error {
+			if txns.Add(1) == 1 {
+				return grpcstatus.Error(codes.Unavailable, "feature is not active yet")
+			}
+			return nil
+		},
 	})
 	if _, err := Up(t.Context(), opts); err != nil {
 		t.Fatal(err)
 	}
-	if got := calls.Load(); got != 4 {
-		t.Fatalf("%d Status calls, want one per node and one repeated", got)
+	if got := calls.Load(); got != 5 {
+		t.Fatalf("%d Status calls, want one per node and one repeated after each refusal", got)
+	}
+	if got := txns.Load(); got != 4 {
+		t.Fatalf("%d Txn calls, want one per node and one repeated", got)
 	}
 }
 

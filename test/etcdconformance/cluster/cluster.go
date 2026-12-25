@@ -137,8 +137,8 @@ type Options struct {
 	CAFile, CertFile, KeyFile string
 	// Timeout bounds the create, the enable and the wait for every node.
 	Timeout time.Duration
-	// serving reports whether endpoint answers etcd's Status; nil is the
-	// upstream client's.
+	// serving reports whether endpoint serves etcd's Status and Txn; nil is
+	// ready.
 	serving func(ctx context.Context, c Config, endpoint string) error
 }
 
@@ -147,7 +147,7 @@ const retryEvery = 500 * time.Millisecond
 
 // Up creates opts.Database as a raft database, enables its etcd listener on
 // every address at opts.EtcdPort, and waits until every node answers etcd's
-// Status through it.
+// Status and a Txn through it.
 func Up(ctx context.Context, opts Options) (Config, error) {
 	if len(opts.Nodes) == 0 || opts.Database == "" || opts.AdminPort <= 0 || opts.EtcdPort <= 0 {
 		return Config{}, errors.New("nodes, database, admin port and etcd port are all required")
@@ -183,14 +183,14 @@ func Up(ctx context.Context, opts Options) (Config, error) {
 
 	serving := opts.serving
 	if serving == nil {
-		serving = status
+		serving = ready
 	}
 	for _, e := range c.Endpoints {
 		var last error
 		for last = serving(ctx, c, e); last != nil; last = serving(ctx, c, e) {
 			select {
 			case <-ctx.Done():
-				return Config{}, fmt.Errorf("etcd listener %s never answered Status: %w", e, last)
+				return Config{}, fmt.Errorf("etcd listener %s never answered Status and a Txn: %w", e, last)
 			case <-time.After(retryEvery):
 			}
 		}
@@ -234,6 +234,26 @@ func retry(ctx context.Context, opts Options, hc *http.Client, method, path stri
 		case <-time.After(retryEvery):
 		}
 	}
+}
+
+// ready reports whether endpoint answers etcd's Status and carries out a Txn.
+// A node answers Status before the cluster has activated the transaction
+// format, and refuses every Txn that writes as Unavailable until then. The Txn
+// asked here deletes a key that does not exist, so it changes no key and takes
+// no revision.
+func ready(ctx context.Context, c Config, endpoint string) error {
+	if err := status(ctx, c, endpoint); err != nil {
+		return err
+	}
+	cli, err := c.Client(endpoint)
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+	tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err = cli.Txn(tctx).Then(clientv3.OpDelete("/etcd-conformance/ready")).Commit()
+	return err
 }
 
 // status asks endpoint for etcd's Status with the upstream client.
