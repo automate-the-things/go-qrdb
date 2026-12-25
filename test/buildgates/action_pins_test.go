@@ -39,6 +39,11 @@ import (
 // directory that does not exist — which `os.ReadDir` would then report as a
 // fatal error rather than as a vacuous pass, but only because the floors below
 // exist to make that distinction.
+//
+// The tests of pkg/testutil/formatgolden and test/tools/nightlysignal hold
+// their own copies on purpose: a test helper cannot be imported from another
+// package's _test.go files, and sharing these few lines would take a new
+// exported name in pkg/testutil.
 func repoRoot(t *testing.T) string {
 	t.Helper()
 	dir, err := os.Getwd()

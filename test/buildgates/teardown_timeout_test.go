@@ -263,6 +263,7 @@ func teardownProblems(makefile string) []string {
 	return problems
 }
 
+// readMakefile returns the text of the repository's Makefile.
 func readMakefile(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
