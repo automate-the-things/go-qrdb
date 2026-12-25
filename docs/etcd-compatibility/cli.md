@@ -27,16 +27,19 @@ qrdb database update-etcd k8s --disabled
 | `--etcd-listen-addr` | string | `localhost:2379` | etcd gRPC listen address (loopback by default; set `:2379` or a routable address for remote clients) |
 | `--etcd-advertise-urls` | string list | (none) | Advertised client URLs for etcd endpoint discovery |
 
-`database update-etcd <name>` flags (none is required; `--enabled` and
-`--disabled` are mutually exclusive, and a call with neither disables the
-listener, as `--disabled` does):
+`database update-etcd <name>` flags (exactly one of `--enabled` and
+`--disabled` is required; a call with neither is refused and changes nothing):
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--enabled` | bool | `false` | Enable the etcd listener |
 | `--disabled` | bool | `false` | Disable the etcd listener |
-| `--listen-addr` | string | (none) | etcd gRPC listen address |
+| `--listen-addr` | string | (none) | etcd gRPC listen address; `--enabled` needs it |
 | `--advertise-urls` | string list | (none) | Advertised client URLs |
+
+The call replaces the whole etcd setting. `--enabled` without `--listen-addr`
+is refused by the server and the stored setting stays; `--disabled` without an
+address clears the stored address and URLs.
 
 Both verbs exit `0` on success and `1` on any error, which they print to
 stderr. On success they print the database: as `Name:`, `Backend:`, `Status:`
