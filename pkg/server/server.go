@@ -2328,7 +2328,9 @@ func (s *Server) checkMethodRateLimitRules() error {
 // 6); until then a method rule on a node with that listener enabled is
 // refused at start rather than accepted and ignored (#2612).
 var methodRuleTransports = map[authmw.Transport]bool{
+	authmw.TransportGRPC: true,
 	authmw.TransportQUIC: true,
+	authmw.TransportUnix: true,
 }
 
 // methodRuleUnenforcedTransport names the first enabled listener, in start
