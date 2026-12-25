@@ -50,6 +50,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -962,6 +963,238 @@ func TestInProcess_SealedDuringAdmission(t *testing.T) {
 	}
 	if n := streams.Len(); n != 0 {
 		t.Errorf("%d seal subscriptions left", n)
+	}
+}
+
+// scopeAuthorizer admits every caller and keeps the scope of each decision.
+type scopeAuthorizer struct {
+	auth.NoopAuthorizer
+	seen []string
+}
+
+func (a *scopeAuthorizer) Authorize(ctx context.Context, id *auth.Identity, resource, action string) error {
+	in, _ := metadata.FromIncomingContext(ctx)
+	a.seen = append(a.seen, tenant.FromContext(ctx)+"/"+tenant.DatabaseFromContext(ctx)+"/"+strings.Join(in.Get("k"), ","))
+	return a.NoopAuthorizer.Authorize(ctx, id, resource, action)
+}
+
+// TestInProcess_AdmittedUnderTheHandlersScope: admission decides on the
+// tenant, the database and the metadata the handler runs with, not on the
+// scope of a call the caller is itself serving.
+func TestInProcess_AdmittedUnderTheHandlersScope(t *testing.T) {
+	authz := &scopeAuthorizer{}
+	mw := authmw.New(authz, authmw.WithRoleResolver(authtest.BuiltInRoles(t)))
+	conn := newModuleConn(t, newInprocTransport(t, embedded.WithAuthMiddleware(mw)), false, moduletest.New())
+	ctx := tenant.WithDatabase(as(t.Context(), inprocReader), "outer")
+	ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("k", "outer"))
+	ctx = metadata.AppendToOutgoingContext(ctx, "k", "v", "x-qrdb-database", "orders")
+	for method, err := range callUnaryAndStream(ctx, conn) {
+		if err != nil {
+			t.Errorf("%s: %v", method, err)
+		}
+	}
+	if len(authz.seen) < 2 {
+		t.Fatalf("%d decisions, want one for each of the two calls", len(authz.seen))
+	}
+	for _, got := range authz.seen {
+		if want := inprocTenant + "/orders/v"; got != want {
+			t.Errorf("admission saw %q, want %q", got, want)
+		}
+	}
+}
+
+// TestInProcess_BinderSeesNoOutgoingMetadata: a context binder, which may
+// authenticate the caller, is not shown the call's outgoing metadata as if a
+// client had sent it.
+func TestInProcess_BinderSeesNoOutgoingMetadata(t *testing.T) {
+	bound := 0
+	tr := newInprocTransport(t, embedded.WithAuthMiddleware(inprocMiddleware(t)),
+		embedded.WithContextBinder(func(ctx context.Context) (context.Context, error) {
+			bound++
+			if in, _ := metadata.FromIncomingContext(ctx); len(in) != 0 {
+				t.Errorf("the binder saw incoming metadata %v", in)
+			}
+			return ctx, nil
+		}))
+	ctx := metadata.AppendToOutgoingContext(as(t.Context(), inprocReader), "k", "v")
+	for method, err := range callUnaryAndStream(ctx, newModuleConn(t, tr, false, moduletest.New())) {
+		if err != nil {
+			t.Errorf("%s: %v", method, err)
+		}
+	}
+	if bound != 2 {
+		t.Errorf("the binder ran %d times, want 2", bound)
+	}
+}
+
+// refusalRegistry is a service registry that refuses as refuse says.
+type refusalRegistry struct {
+	service.Registry
+	refuse func(tenantID, db string) error
+}
+
+func (r *refusalRegistry) StreamRefusal(tenantID, db string) error { return r.refuse(tenantID, db) }
+
+// sealedDatabase refuses the database db of every tenant.
+func sealedDatabase(db string) *refusalRegistry {
+	return &refusalRegistry{refuse: func(tenantID, got string) error {
+		if got == db {
+			return &service.BarrierSealedError{TenantID: tenantID}
+		}
+		return nil
+	}}
+}
+
+// TestInProcess_SealedDatabaseFromMetadata: a call that selects a sealed
+// database through its metadata is refused before it reaches the module, and
+// one that selects another database is served.
+func TestInProcess_SealedDatabaseFromMetadata(t *testing.T) {
+	for name, opts := range map[string][]embedded.Option{
+		"with seal streams":    {embedded.WithSealStreams(clusterseal.NewStreams())},
+		"without seal streams": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			mod := moduletest.New()
+			opts = append(opts, embedded.WithAuthMiddleware(inprocMiddleware(t)), embedded.WithServiceRegistry(sealedDatabase("vault")))
+			conn := newModuleConn(t, newInprocTransport(t, opts...), false, publicPing{mod})
+			calls := func(db string) map[string]error {
+				// The database already bound to the context is not the one
+				// the call selects.
+				ctx := tenant.WithDatabase(as(t.Context(), inprocReader), "orders")
+				ctx = metadata.AppendToOutgoingContext(ctx, "x-qrdb-database", db)
+				errs := callUnaryAndStream(ctx, conn)
+				errs[moduletest.PingMethod] = conn.Invoke(ctx, moduletest.PingMethod, moduletest.NewRequest("w"), moduletest.NewResponse())
+				return errs
+			}
+			for method, err := range calls("vault") {
+				wantSealedStatus(t, err)
+				var sealed *service.BarrierSealedError
+				if !errors.As(err, &sealed) {
+					t.Errorf("%s: %v does not unwrap to *service.BarrierSealedError", method, err)
+				}
+				if n := mod.Calls(method); n != 0 {
+					t.Errorf("%s reached the module %d times", method, n)
+				}
+			}
+			for method, err := range calls("orders") {
+				if err != nil || mod.Calls(method) != 1 {
+					t.Errorf("%s on an unsealed database: %v after %d calls, want one served", method, err, mod.Calls(method))
+				}
+			}
+		})
+	}
+}
+
+// TestInProcess_SealedTenant: a call of a sealed tenant is refused, and an
+// unclassified reason is Unavailable, not a failed authentication.
+func TestInProcess_SealedTenant(t *testing.T) {
+	errNotServing := errors.New("no server is running")
+	for name, tc := range map[string]struct {
+		cause  error
+		sealed bool
+	}{
+		"sealed":       {&service.BarrierSealedError{TenantID: inprocTenant}, true},
+		"unclassified": {errNotServing, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mod := moduletest.New()
+			reg := &refusalRegistry{refuse: func(tenantID, _ string) error {
+				if tenantID == inprocTenant {
+					return tc.cause
+				}
+				return nil
+			}}
+			conn := newModuleConn(t, newInprocTransport(t, embedded.WithAuthMiddleware(inprocMiddleware(t)), embedded.WithServiceRegistry(reg)), false, mod)
+			for method, err := range callUnaryAndStream(as(t.Context(), inprocReader), conn) {
+				wantCode(t, err, codes.Unavailable)
+				if tc.sealed {
+					wantSealedStatus(t, err)
+				}
+				if !errors.Is(err, tc.cause) || mod.Calls(method) != 0 {
+					t.Errorf("%s: %v after %d calls, want a refusal over its cause", method, err, mod.Calls(method))
+				}
+			}
+			// A caller without the permission learns nothing of the seal.
+			for method, err := range callUnaryAndStream(as(t.Context(), inprocStranger), conn) {
+				if status.Code(err) != codes.PermissionDenied {
+					t.Errorf("%s by a stranger: %v, want PermissionDenied", method, err)
+				}
+			}
+		})
+	}
+}
+
+// TestInProcess_SealedBeforeSubscription: a seal that lands after a stream
+// passed every check, and before it subscribed to the seals, refuses it.
+func TestInProcess_SealedBeforeSubscription(t *testing.T) {
+	asked := 0
+	reg := &refusalRegistry{refuse: func(tenantID, _ string) error {
+		if asked++; asked == 1 {
+			return nil
+		}
+		return &service.BarrierSealedError{TenantID: tenantID}
+	}}
+	streams := clusterseal.NewStreams()
+	mod := moduletest.New()
+	conn := newModuleConn(t, newInprocTransport(t, embedded.WithAuthMiddleware(inprocMiddleware(t)),
+		embedded.WithSealStreams(streams), embedded.WithServiceRegistry(reg)), false, mod)
+	_, err := conn.NewStream(as(t.Context(), inprocReader), &grpc.StreamDesc{ServerStreams: true}, moduletest.ListMethod)
+	wantSealedStatus(t, err)
+	if n := mod.Calls(moduletest.ListMethod); n != 0 {
+		t.Errorf("the refused stream reached the module %d times", n)
+	}
+	if n := streams.Len(); n != 0 {
+		t.Errorf("%d seal subscriptions left", n)
+	}
+}
+
+// TestInProcess_SealKeepsAdmittedUnaryCall: a seal does not cancel a unary
+// call it finds running; it refuses the next one.
+func TestInProcess_SealKeepsAdmittedUnaryCall(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	probe := &switchProbe{}
+	streams := clusterseal.NewStreams()
+	conn := newModuleConn(t, newInprocTransport(t, embedded.WithAuthMiddleware(inprocMiddleware(t)),
+		embedded.WithSealStreams(streams), embedded.WithSealProbe(probe)), false,
+		probeGet(func(ctx context.Context, in *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			close(started)
+			<-release
+			return in, ctx.Err()
+		}))
+	ctx := as(t.Context(), inprocReader)
+	result := make(chan error, 1)
+	go func() {
+		result <- conn.Invoke(ctx, moduletest.GetMethod, wrapperspb.String(""), &wrapperspb.StringValue{})
+	}()
+	await(t, started, "the handler to start")
+	probe.sealed.Store(true)
+	streams.EndAll(&embedded.BarrierSealedError{})
+	err := conn.Invoke(ctx, moduletest.GetMethod, wrapperspb.String(""), &wrapperspb.StringValue{})
+	close(release)
+	wantSealedStatus(t, err)
+	if err := <-result; err != nil {
+		t.Errorf("the admitted call ended with %v, want its answer", err)
+	}
+}
+
+// TestInProcess_PublicCallsShareOneBucket: the public calls of a process count
+// as one source for the rate limit, whoever the caller is.
+func TestInProcess_PublicCallsShareOneBucket(t *testing.T) {
+	limiter := ratelimit.NewTokenBucketLimiter()
+	t.Cleanup(func() { _ = limiter.Close() })
+	mw := authmw.New(authtest.NewGrantAuthorizer(nil), authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
+		authmw.WithRateLimiter(limiter), authmw.WithRateLimitPolicies(authtest.OneToken(permission.Public)))
+	mod := moduletest.New()
+	conn := newModuleConn(t, newInprocTransport(t, embedded.WithAuthMiddleware(mw)), false, publicPing{mod})
+	ping := func(subject string) error {
+		return conn.Invoke(as(t.Context(), subject), moduletest.PingMethod, moduletest.NewRequest("w"), moduletest.NewResponse())
+	}
+	if err := ping(inprocReader); err != nil {
+		t.Fatalf("the first call: %v", err)
+	}
+	wantCode(t, ping(inprocStranger), codes.ResourceExhausted)
+	if n := mod.Calls(moduletest.PingMethod); n != 1 {
+		t.Errorf("the module was called %d times, want 1", n)
 	}
 }
 

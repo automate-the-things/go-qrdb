@@ -75,7 +75,14 @@ const (
 // (errors.As).
 //
 // Requests and responses are copied, so neither side sees the other's later
-// changes. The caller's outgoing metadata is the handler's incoming metadata.
+// changes. The caller's outgoing metadata is the handler's incoming metadata,
+// and its x-qrdb-database key selects the database: a call to a sealed tenant
+// or database is refused.
+//
+// A seal ends the open streams. It does not cancel a unary call that was
+// already admitted: the call runs until its handler returns, its caller's
+// context ends, or Close cancels it.
+//
 // Of the call options, grpc.Header, grpc.Trailer and grpc.Peer are honoured,
 // grpc.PerRPCCredentials is refused, and the rest, which tune a network
 // connection, are ignored.
@@ -235,7 +242,7 @@ func modulePermission(fullMethod string) permission.Permission {
 // Close refuses every later call with *transport.ClosedError, cancels the
 // calls in progress, and waits up to five seconds for their handlers to
 // return. A handler that ignores its context may outlive Close; that is
-// logged.
+// logged. Close, not a seal, is what cancels an admitted unary call.
 func (c *ModuleConn) Close() error {
 	c.mu.Lock()
 	c.closed = true
@@ -325,12 +332,17 @@ func (c *ModuleConn) begin(ctx context.Context, fullMethod string, stream bool, 
 	if err != nil {
 		return nil, nil, nil, refusalError(err)
 	}
-	return moduleHandlerContext(hctx), m, callOpts, nil
+	// The tenant and the database the call acts on may be sealed while the
+	// node is not.
+	if err := c.t.streamRefusal(m.name, tenant.FromContext(hctx), tenant.DatabaseFromContext(hctx)); err != nil {
+		return nil, nil, nil, cutOffError(err)
+	}
+	return hctx, m, callOpts, nil
 }
 
 // admit passes the call through the embedded transport's gates and
-// AuthMiddleware.Admit. The returned context carries the caller and tenant
-// the handler acts for.
+// AuthMiddleware.Admit. The returned context is the handler's: Admit decides
+// on the caller, tenant, database and metadata the handler then runs with.
 func (c *ModuleConn) admit(ctx context.Context, m *moduleMethod) (context.Context, error) {
 	call := authmw.Call{
 		Method:     m.name,
@@ -348,7 +360,7 @@ func (c *ModuleConn) admit(ctx context.Context, m *moduleMethod) (context.Contex
 		}
 		// A network listener does not authenticate the caller of a public
 		// method, so its handler sees no caller here either.
-		ctx = tenant.WithTenantID(auth.WithIdentity(ctx, nil), "")
+		ctx = moduleHandlerContext(tenant.WithTenantID(auth.WithIdentity(ctx, nil), ""))
 		if err := c.t.authMW.Admit(ctx, call); err != nil {
 			return nil, err
 		}
@@ -365,6 +377,9 @@ func (c *ModuleConn) admit(ctx context.Context, m *moduleMethod) (context.Contex
 	if m.soGated && c.soDualFactor {
 		return nil, &authmw.SOFactorError{Reason: authmw.SOReasonInsecureTransport}
 	}
+	// Only now: a context binder must not take the call's outgoing metadata
+	// for metadata a client sent.
+	ctx = moduleHandlerContext(ctx)
 	if err := c.t.authMW.Admit(ctx, call); err != nil {
 		return nil, err
 	}
