@@ -10,8 +10,15 @@ package buildgates
 // the push set a tag, unless a GitHub-hosted integration job (#2228) will
 // run: those cannot reach the LAN registry, and the artifact is their only
 // copy of the image.
+//
+// #2458: that upload, and every download of the artifact, has a step time
+// limit and one more attempt, so one stalled transfer does not fail the job
+// and evict the group. A second failure still does, and so does a failed
+// build: only the first attempt of a transfer tolerates its failure.
 
 import (
+	"maps"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -30,6 +37,48 @@ const itUploadIf = "${{ steps.registry.outputs.it_tag == '' || " +
 	"(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && " +
 	"needs.preflight.outputs.integration_paths != 'false') }}"
 
+// itTransferMaxMinutes bounds the time limit of one attempt to move the
+// image tar: two attempts must fit well inside the job's own limit.
+const itTransferMaxMinutes = 20
+
+// itTransferLimited reports whether s has a literal step time limit in
+// 1..itTransferMaxMinutes.
+func itTransferLimited(s digestStep) bool {
+	n, err := strconv.Atoi(strings.TrimSpace(s.TimeoutMinutes))
+	return err == nil && n >= 1 && n <= itTransferMaxMinutes
+}
+
+// itUploadRetryProblems checks that upload tolerates its failure and that
+// retry, the step after it, uploads the same tar again on that failure alone,
+// replacing what the first attempt left, and fails the job if it fails too.
+func itUploadRetryProblems(upload, retry digestStep) []string {
+	var problems []string
+	if upload.ID == "" || strings.TrimSpace(upload.ContinueOnError) != "true" {
+		problems = append(problems, "integration-image's it-image upload has no id or no continue-on-error: true: "+
+			"one stalled upload would fail the job")
+	}
+	if want := "${{ " + retryTerm(upload.ID) + " }}"; strings.TrimSpace(retry.If) != want {
+		problems = append(problems, "integration-image's it-image upload retry runs under "+strconv.Quote(retry.If)+"; want "+want)
+	}
+	if retry.ContinueOnError != "" {
+		problems = append(problems, "integration-image's it-image upload retry sets continue-on-error: "+
+			"a failed upload with no registry copy must fail the job")
+	}
+	want := maps.Clone(upload.With)
+	want["overwrite"] = "true"
+	if retry.Uses != upload.Uses || !maps.Equal(retry.With, want) {
+		problems = append(problems, "integration-image's it-image upload retry has other inputs: "+
+			"want the first attempt's pinned action and inputs, and overwrite: true")
+	}
+	for _, s := range []digestStep{upload, retry} {
+		if !itTransferLimited(s) {
+			problems = append(problems, strconv.Quote(s.Name)+" has no step time limit of 1 to "+
+				strconv.Itoa(itTransferMaxMinutes)+" minutes: a stalled upload would run to the job's limit")
+		}
+	}
+	return problems
+}
+
 // itUploadProblems lists every way ci.yml's integration-image job can still
 // upload the image artifact when the LAN CI registry already holds it.
 func itUploadProblems(body []byte) ([]string, error) {
@@ -41,20 +90,26 @@ func itUploadProblems(body []byte) ([]string, error) {
 	if !ok {
 		return []string{"ci.yml has no integration-image job: the gate checks nothing"}, nil
 	}
-	push, upload := -1, -1
+	push, upload, retry := -1, -1, -1
 	var uploadStep digestStep
+	var problems []string
 	for i, st := range job.Steps {
 		switch {
 		case st.ID == "registry":
 			push = i
-		case strings.HasPrefix(st.Uses, "actions/upload-artifact@") && st.With["name"] == "it-image":
-			if upload >= 0 {
-				return []string{"integration-image uploads it-image twice"}, nil
+		case strings.HasPrefix(st.Uses, uploadArtifactAction) && st.With["name"] == "it-image":
+			switch {
+			case upload < 0:
+				upload, uploadStep = i, st
+			case retry < 0 && i == upload+1:
+				retry = i
+			default:
+				return []string{"integration-image uploads it-image more than twice, or apart from its first attempt"}, nil
 			}
-			upload, uploadStep = i, st
+		case (st.ID == "build" || st.ID == "save") && st.ContinueOnError != "":
+			problems = append(problems, "integration-image's step "+st.ID+" sets continue-on-error: a real build failure must fail the job")
 		}
 	}
-	var problems []string
 	if push < 0 {
 		problems = append(problems, "integration-image has no LAN CI registry push (step id registry)")
 	}
@@ -72,11 +127,53 @@ func itUploadProblems(body []byte) ([]string, error) {
 		problems = append(problems, "integration-image's it-image upload runs under "+
 			`"`+uploadStep.If+`"; want `+itUploadIf+": no upload when the registry holds the image and no hosted consumer runs")
 	}
-	if uploadStep.ContinueOnError != "" {
-		problems = append(problems, "integration-image's it-image upload sets continue-on-error: "+
-			"a failed upload with no registry copy must fail the job")
+	if retry < 0 {
+		return append(problems, "integration-image's it-image upload has no retry after it: one stalled upload would fail the job"), nil
 	}
-	return problems, nil
+	return append(problems, itUploadRetryProblems(uploadStep, job.Steps[retry])...), nil
+}
+
+// itDownloadLimitProblems names every download of it-image without a step
+// time limit, and reports how many downloads it saw. Its retry is
+// ci_image_digest_test.go's to check (downloadRetryProblems).
+func itDownloadLimitProblems(wf digestWorkflow) (problems []string, seen int) {
+	for name, job := range wf.Jobs {
+		for _, s := range job.Steps {
+			if !strings.HasPrefix(s.Uses, downloadArtifactAction) || s.With["name"] != "it-image" {
+				continue
+			}
+			seen++
+			if !itTransferLimited(s) {
+				problems = append(problems, name+"'s "+strconv.Quote(s.Name)+" has no step time limit of 1 to "+
+					strconv.Itoa(itTransferMaxMinutes)+" minutes: a stalled download would run to the job's limit")
+			}
+		}
+	}
+	return problems, seen
+}
+
+func TestCIITImage_DownloadsHaveATimeLimit(t *testing.T) {
+	body := readCIWorkflowBytes(t)
+	var wf digestWorkflow
+	if err := gocodecyaml.New[digestWorkflow]().Unmarshal(body, &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	problems, seen := itDownloadLimitProblems(wf)
+	for _, p := range problems {
+		t.Error(p)
+	}
+	// Each hosted consumer has a first attempt and a retry.
+	if floor := 2 * len(itHostedConsumerClauses); seen < floor {
+		t.Errorf("found %d downloads of it-image, want at least %d: the gate checks too little", seen, floor)
+	}
+	for _, limit := range []string{"", "0", "21", "${{ env.LIMIT }}"} {
+		bad := digestWorkflow{Jobs: map[string]digestJob{"soak": {Steps: []digestStep{{
+			Uses: downloadArtifactAction + "x", With: map[string]string{"name": "it-image"}, TimeoutMinutes: limit,
+		}}}}}
+		if problems, _ := itDownloadLimitProblems(bad); len(problems) != 1 {
+			t.Errorf("timeout-minutes %q: want one problem, got %q", limit, problems)
+		}
+	}
 }
 
 func TestCIITImage_UploadOnlyWithoutRegistryCopy(t *testing.T) {
@@ -150,18 +247,29 @@ jobs:
 `
 
 func TestCIITImage_UploadGateCanFail(t *testing.T) {
+	const retry = `      - name: Upload the integration image (retry)
+        if: ${{ steps.upload_it.outcome == 'failure' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        timeout-minutes: 15
+        with:
+          name: it-image
+          path: ${{ runner.temp }}/it-image/image.tar
+          overwrite: true
+`
+	const upload = "        if: " + itUploadIf + "\n        continue-on-error: true\n"
 	fixed := strings.Replace(itUploadFixture, `      - name: Upload the integration image
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image/image.tar
 `, "", 1) + `      - name: Upload the integration image
-        if: ` + itUploadIf + `
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        id: upload_it
+` + upload + `        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        timeout-minutes: 15
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image/image.tar
-`
+` + retry
 	problems, err := itUploadProblems([]byte(fixed))
 	if err != nil {
 		t.Fatalf("parse the fixed fixture: %v", err)
@@ -175,8 +283,20 @@ func TestCIITImage_UploadGateCanFail(t *testing.T) {
 	}{
 		"upload first, unconditional":   {itUploadFixture, "before the LAN CI registry push"},
 		"after the push, unconditional": {strings.Replace(fixed, "        if: "+itUploadIf+"\n", "", 1), "runs under"},
-		"tolerated failure": {strings.Replace(fixed, "        if: "+itUploadIf+"\n",
-			"        if: "+itUploadIf+"\n        continue-on-error: true\n", 1), "continue-on-error"},
+		"first failure fails the job":   {strings.Replace(fixed, upload, "        if: "+itUploadIf+"\n", 1), "one stalled upload"},
+		"no id":                         {strings.Replace(fixed, "        id: upload_it\n", "", 1), "has no id"},
+		"no retry":                      {strings.Replace(fixed, retry, "", 1), "has no retry"},
+		"a third attempt":               {fixed + retry, "more than twice"},
+		"tolerated second failure": {strings.Replace(fixed, "          overwrite: true\n",
+			"          overwrite: true\n        continue-on-error: true\n", 1), "retry sets continue-on-error"},
+		"retry on any outcome":    {strings.Replace(fixed, "steps.upload_it.outcome == 'failure'", "always()", 1), "retry runs under"},
+		"retry without overwrite": {strings.Replace(fixed, "          overwrite: true\n", "", 1), "other inputs"},
+		"first attempt unlimited": {strings.Replace(fixed, "        timeout-minutes: 15\n", "", 1), `"Upload the integration image" has no step time limit`},
+		"retry unlimited": {strings.Replace(fixed, retry, strings.Replace(retry, "        timeout-minutes: 15\n", "", 1), 1),
+			`"Upload the integration image (retry)" has no step time limit`},
+		"limit past the bound": {strings.Replace(fixed, "timeout-minutes: 15", "timeout-minutes: 90", 1), "no step time limit"},
+		"tolerated save failure": {strings.Replace(fixed, "        id: save\n",
+			"        id: save\n        continue-on-error: true\n", 1), "a real build failure must fail"},
 		"no upload": {itUploadFixture[:strings.Index(itUploadFixture, "      - name: Upload")] +
 			itUploadFixture[strings.Index(itUploadFixture, "      - name: Push"):], "uploads no it-image"},
 		"no push": {strings.Replace(fixed, "        id: registry\n", "", 1), "no LAN CI registry push"},
