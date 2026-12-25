@@ -36,59 +36,92 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/internal/sqltest"
 )
 
-// idleTimeoutFixture starts a MySQL listener bounded by wait/write over a
-// real in-memory store (row locks need one; see sqltest.NewLockingHarness)
-// with an `accounts` table, and returns a pooled *sql.DB plus a raw
-// cursorClient connected to the same server for the binary protocol a
-// server-side cursor needs.
-func idleTimeoutFixture(t *testing.T, wait, write time.Duration) (*sql.DB, *cursorClient, bool) {
+// idleTimeoutFixture is one real in-memory store (row locks need one; see
+// sqltest.NewLockingHarness) with an `accounts` table, behind two MySQL
+// listeners.
+type idleTimeoutFixture struct {
+	bounded   *sql.DB // on the listener that closes idle connections
+	unbounded *sql.DB // on the listener that never does
+	addr      string  // of the bounded listener
+}
+
+func newIdleTimeoutFixture(t *testing.T, wait time.Duration) *idleTimeoutFixture {
 	t.Helper()
 	h, closeFn, err := sqltest.NewLockingHarness()
 	require.NoError(t, err)
 	t.Cleanup(closeFn)
-	srv := NewServer(&mockKVService{}, &mockAdminService{}, "127.0.0.1:0",
-		WithDatabaseName("qrdb"),
-		WithServiceRegistry(h.Registry),
-		WithWaitTimeout(wait),
-		WithWriteTimeout(write),
-		WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
-	)
-	require.NoError(t, srv.Start())
-	t.Cleanup(srv.Stop)
+	serve := func(opts ...ServerOption) string {
+		srv := NewServer(&mockKVService{}, &mockAdminService{}, "127.0.0.1:0", append(opts,
+			WithDatabaseName("qrdb"),
+			WithServiceRegistry(h.Registry),
+			WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		)...)
+		require.NoError(t, srv.Start())
+		t.Cleanup(srv.Stop)
+		return srv.Addr()
+	}
+	open := func(addr string) *sql.DB {
+		cfg := gomysql.NewConfig()
+		cfg.Net = "tcp"
+		cfg.Addr = addr
+		cfg.User = "qrdb"
+		cfg.DBName = "qrdb"
+		cfg.AllowNativePasswords = true
+		cfg.Timeout = 30 * time.Second
+		db, err := sql.Open("mysql", cfg.FormatDSN())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		return db
+	}
+	unboundedAddr := serve()
+	addr := serve(WithWaitTimeout(wait))
+	f := &idleTimeoutFixture{bounded: open(addr), unbounded: open(unboundedAddr), addr: addr}
+	_, err = f.unbounded.Exec("CREATE TABLE accounts (id BIGINT PRIMARY KEY, balance BIGINT NOT NULL)")
+	require.NoError(t, err)
+	_, err = f.unbounded.Exec("INSERT INTO accounts VALUES (1, 100)")
+	require.NoError(t, err)
+	return f
+}
 
-	cfg := gomysql.NewConfig()
-	cfg.Net = "tcp"
-	cfg.Addr = srv.Addr()
-	cfg.User = "qrdb"
-	cfg.DBName = "qrdb"
-	cfg.AllowNativePasswords = true
-	cfg.Timeout = 30 * time.Second
-	db, err := sql.Open("mysql", cfg.FormatDSN())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
-	_, err = db.Exec("CREATE TABLE accounts (id BIGINT PRIMARY KEY, balance BIGINT NOT NULL)")
-	require.NoError(t, err)
-	_, err = db.Exec("INSERT INTO accounts VALUES (1, 100)")
-	require.NoError(t, err)
-
-	host, portStr, err := net.SplitHostPort(srv.Addr())
+// lockWithCursor connects to the bounded listener, for the binary protocol a
+// server-side cursor needs, and opens a cursor on a locking SELECT inside a
+// transaction. It fails when the listener closes the connection first.
+func (f *idleTimeoutFixture) lockWithCursor(t *testing.T) (*cursorClient, uint32, error) {
+	t.Helper()
+	host, portStr, err := net.SplitHostPort(f.addr)
 	require.NoError(t, err)
 	port, err := strconv.Atoi(portStr)
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	vc, err := vtmysql.Connect(ctx, &vtmysql.ConnParams{Host: host, Port: port, Uname: "qrdb", DbName: "qrdb"})
-	require.NoError(t, err)
+	if err != nil {
+		return nil, 0, err
+	}
 	t.Cleanup(vc.Close)
-	return db, &cursorClient{conn: vc.Conn}, vc.Capabilities&vtmysql.CapabilityClientDeprecateEOF != 0
+	c := &cursorClient{conn: vc.Conn}
+	if err := c.write(append([]byte{0x03}, "BEGIN"...)); err != nil { // COM_QUERY
+		return nil, 0, err
+	}
+	if _, err := c.readOK(); err != nil {
+		return nil, 0, err
+	}
+	stmt, err := c.tryOpenCursor("SELECT id, balance FROM accounts WHERE id = 1 FOR UPDATE",
+		vc.Capabilities&vtmysql.CapabilityClientDeprecateEOF != 0)
+	return c, stmt, err
 }
 
-// query sends a COM_QUERY expected to answer with a plain OK packet, such as
-// BEGIN, over the raw binary-protocol connection a cursorClient wraps.
-func (c *cursorClient) query(t *testing.T, sql string) {
+// requireClosed requires err, from a command on a raw connection, to be the
+// connection's end: neither an answer of the server nor a hang.
+func requireClosed(t *testing.T, err error) {
 	t.Helper()
-	require.NoError(t, c.write(append([]byte{0x03}, sql...))) // COM_QUERY
-	c.mustRead(t)
+	require.Error(t, err, "the connection is still open")
+	var srvErr *cursorServerError
+	require.False(t, errors.As(err, &srvErr), "the server answered: %v", err)
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		require.False(t, netErr.Timeout(), "the command hung instead of failing: %v", err)
+	}
 }
 
 // TestWaitTimeout_ActiveConnectionUnaffected: a connection that keeps issuing
@@ -96,8 +129,7 @@ func (c *cursorClient) query(t *testing.T, sql string) {
 // cumulative time since it was opened exceeds the bound.
 func TestWaitTimeout_ActiveConnectionUnaffected(t *testing.T) {
 	const wait = 300 * time.Millisecond
-	db, _, _ := idleTimeoutFixture(t, wait, 0)
-	conn, err := db.Conn(context.Background())
+	conn, err := newIdleTimeoutFixture(t, wait).bounded.Conn(context.Background())
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 
@@ -120,27 +152,46 @@ func TestWaitTimeout_ActiveConnectionUnaffected(t *testing.T) {
 // without ever reaching the statement gate query_timeout bounds.
 func TestWaitTimeout_ClosesIdleCursorAndReleasesItsLock(t *testing.T) {
 	const wait = 300 * time.Millisecond
-	db, c, deprecateEOF := idleTimeoutFixture(t, wait, 0)
-	other := pinned(t, db)
+	const nowait = "SELECT * FROM accounts WHERE id = 1 FOR UPDATE NOWAIT"
+	f := newIdleTimeoutFixture(t, wait)
+	// On the listener without a bound, so it is never the idle connection.
+	other := pinned(t, f.unbounded)
+	requireReleased := func() {
+		t.Helper()
+		require.EventuallyWithT(t, func(ct *assert.CollectT) {
+			assert.NoError(ct, drain(other, nowait), "the idle cursor's lock was never released")
+		}, wait+10*time.Second, 20*time.Millisecond)
+	}
 
-	c.query(t, "BEGIN")
-	stmt := c.openCursor(t, "SELECT id, balance FROM accounts WHERE id = 1 FOR UPDATE", deprecateEOF)
-
-	requireMySQLError(t, drain(other, "SELECT * FROM accounts WHERE id = 1 FOR UPDATE NOWAIT"), rowlock.SQLCodeLockNowait)
+	// On a slow machine the bound can close the cursor's connection before
+	// other has seen its lock. Such an attempt shows nothing about the lock,
+	// so it is made again, once nothing of it is left. A lock not held while
+	// the connection is open fails the test.
+	const attempts = 50
+	var c *cursorClient
+	var stmt uint32
+	for attempt := 1; ; attempt++ {
+		require.LessOrEqual(t, attempt, attempts, "the cursor's connection never outlived its first check")
+		var err error
+		c, stmt, err = f.lockWithCursor(t)
+		if err == nil {
+			if err = drain(other, nowait); err != nil {
+				requireMySQLError(t, err, rowlock.SQLCodeLockNowait)
+				break
+			}
+			_, err = c.fetch(stmt)
+		}
+		requireClosed(t, err)
+		t.Logf("attempt %d: the bound closed the connection too early: %v", attempt, err)
+		requireReleased()
+	}
 
 	// Never fetch. Once the connection has been idle past wait_timeout, the
 	// lock its open cursor held is released, exactly as it is for an
 	// abruptly dropped connection (TestMySQLWire_ClosedConnection_ReleasesItsLocks).
-	require.EventuallyWithT(t, func(ct *assert.CollectT) {
-		err := drain(other, "SELECT * FROM accounts WHERE id = 1 FOR UPDATE NOWAIT")
-		assert.NoError(ct, err, "the idle cursor's lock was never released")
-	}, wait+10*time.Second, 20*time.Millisecond)
+	requireReleased()
 
 	// The connection itself is gone, not just the lock it held.
 	_, fetchErr := c.fetch(stmt)
-	require.Error(t, fetchErr, "a fetch on the connection the idle bound closed")
-	var netErr net.Error
-	if errors.As(fetchErr, &netErr) {
-		require.False(t, netErr.Timeout(), "the fetch hung instead of failing: %v", fetchErr)
-	}
+	requireClosed(t, fetchErr)
 }
