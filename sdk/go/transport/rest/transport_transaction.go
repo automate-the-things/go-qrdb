@@ -171,34 +171,40 @@ func (t *Transport) ExecuteTransaction(ctx context.Context, req *transport.Trans
 // unsupported atomic write with nothing written.
 func refuseNonUTF8(req *transport.TransactionRequest) error {
 	for i, c := range req.Compares {
-		if err := checkUTF8("compare", i, c.Key, c.Value, nil); err != nil {
+		if err := checkUTF8("/tx", "compare", i, c.Key, c.Value, nil); err != nil {
 			return err
 		}
 	}
-	for i, op := range req.SuccessOps {
-		if err := checkUTF8("success op", i, op.Key, op.Value, op.RangeEnd); err != nil {
-			return err
-		}
+	if err := refuseNonUTF8Ops("/tx", "success op", req.SuccessOps); err != nil {
+		return err
 	}
-	for i, op := range req.FailureOps {
-		if err := checkUTF8("failure op", i, op.Key, op.Value, op.RangeEnd); err != nil {
+	return refuseNonUTF8Ops("/tx", "failure op", req.FailureOps)
+}
+
+// refuseNonUTF8Ops refuses, before anything is sent, the first of ops whose
+// key, value or range end is not valid UTF-8: opsToWire puts each of them in
+// a JSON string, on POST /tx and POST /batch alike. route and kind name the
+// request and the op list in the refusal.
+func refuseNonUTF8Ops(route, kind string, ops []transport.Op) error {
+	for i, op := range ops {
+		if err := checkUTF8(route, kind, i, op.Key, op.Value, op.RangeEnd); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// checkUTF8 is refuseNonUTF8's check of the index-th compare or op of its
-// kind: it returns the refusal naming the first of key, value and range end
-// that is not valid UTF-8, or nil.
-func checkUTF8(kind string, index int, key, value, rangeEnd []byte) error {
+// checkUTF8 checks the index-th compare or op of its kind in a request to
+// POST route: it returns the refusal naming the first of key, value and range
+// end that is not valid UTF-8, or nil.
+func checkUTF8(route, kind string, index int, key, value, rangeEnd []byte) error {
 	for _, field := range []struct {
 		name  string
 		bytes []byte
 	}{{"key", key}, {"value", value}, {"range end", rangeEnd}} {
 		if !utf8.Valid(field.bytes) {
 			return &transport.CapabilityUnsupportedError{
-				Message: "rest: POST /tx carries UTF-8 keys and values only; " + kind + " " + strconv.Itoa(index) + " " + field.name + " is not valid UTF-8",
+				Message: "rest: POST " + route + " carries UTF-8 keys and values only; " + kind + " " + strconv.Itoa(index) + " " + field.name + " is not valid UTF-8",
 			}
 		}
 	}
