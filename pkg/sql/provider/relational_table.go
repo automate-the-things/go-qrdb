@@ -1474,8 +1474,16 @@ func withinBounds(ctx *sqle.Context, t sqle.Type, val any, colExpr sqle.MySQLRan
 }
 
 // aboveLower reports whether val is above (or, when inclusive, at or above)
-// colExpr's lower bound. An unbound lower cut always matches.
+// colExpr's lower bound. An unbound lower cut matches every value but NULL.
+//
+// NULL is above no lower bound: the ranges that include NULL are answered by
+// rowMatchesRange before it asks. It is refused here because neither an
+// unbound cut (the "above NULL" of IS NOT NULL) nor t.Compare, which orders
+// NULL above every value, would.
 func aboveLower(ctx *sqle.Context, t sqle.Type, val any, colExpr sqle.MySQLRangeColumnExpr, inclusive bool) (bool, error) {
+	if val == nil {
+		return false, nil
+	}
 	if !sqle.MySQLRangeCutIsBinding(colExpr.LowerBound) {
 		return true, nil
 	}
