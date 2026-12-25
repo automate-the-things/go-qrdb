@@ -208,7 +208,8 @@ func (t *RelationalTable) CreateIndexForForeignKey(ctx *sqle.Context, indexDef s
 // currently in the table, reusing the very RowInserter IndexBuildingTable
 // hands go-mysql-server (BuildIndex) and the table's own full scan, so a
 // foreign key's index is built by exactly the same code path -- and lands
-// in exactly the same physical layout -- as a CREATE INDEX built one.
+// in exactly the same physical layout -- as a CREATE INDEX built one. A
+// backfill that fails takes the index out of the catalog again.
 func (t *RelationalTable) backfillIndex(ctx *sqle.Context, indexDef sqle.IndexDef) error {
 	inserter, err := t.BuildIndex(ctx, indexDef)
 	if err != nil {
@@ -217,17 +218,16 @@ func (t *RelationalTable) backfillIndex(ctx *sqle.Context, indexDef sqle.IndexDe
 
 	partIter, err := t.Partitions(ctx)
 	if err != nil {
-		return err
+		return withCleanupError(err, inserter.DiscardChanges(ctx, err))
 	}
 	rowIter := sqle.NewTableRowIter(ctx, t, partIter)
 
-	if err := insertAllRows(ctx, rowIter, inserter); err != nil {
-		_ = rowIter.Close(ctx)
-		_ = inserter.DiscardChanges(ctx, err)
-		return err
+	err = insertAllRows(ctx, rowIter, inserter)
+	if closeErr := rowIter.Close(ctx); err == nil {
+		err = closeErr
 	}
-	if err := rowIter.Close(ctx); err != nil {
-		return err
+	if err != nil {
+		return withCleanupError(err, inserter.DiscardChanges(ctx, err))
 	}
 	return inserter.Close(ctx)
 }
