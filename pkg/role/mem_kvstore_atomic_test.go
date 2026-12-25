@@ -111,6 +111,10 @@ func (m *memKVStore) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Gu
 		}
 	}
 	for _, w := range writes {
+		if w.Delete {
+			m.data.Delete(w.Key)
+			continue
+		}
 		m.data.Store(w.Key, append([]byte(nil), w.Value...))
 	}
 	return true, nil
