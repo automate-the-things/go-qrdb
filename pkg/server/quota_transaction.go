@@ -332,7 +332,8 @@ func appliedPutBytes(succeeded bool, successOps, failureOps []service.Op, respon
 }
 
 // opsAppliedPutBytes returns the put bytes ops stored, given the responses
-// that answer them one for one: a nested transaction's are those of the
+// that answer them one for one: a put that kept its key's value stored the
+// bytes its answer reports, and a nested transaction's are those of the
 // branch its response names. A nested transaction without its response is
 // counted at its larger branch, an over-count rather than bytes stored past
 // the quota uncharged.
@@ -342,6 +343,9 @@ func opsAppliedPutBytes(ops []service.Op, responses []service.OpResponse) int {
 		switch op.Type {
 		case service.OpPut:
 			n += len(op.Value)
+			if op.KeepValue && i < len(responses) {
+				n += int(responses[i].KeptBytes)
+			}
 		case service.OpTxn:
 			if op.Txn == nil {
 				continue
@@ -366,10 +370,17 @@ func opsAppliedPutBytes(ops []service.Op, responses []service.OpResponse) int {
 // names the branch that ran, only its put bytes stay charged, so a
 // transaction whose compares failed with an empty failure branch (an
 // optimistic-conflict refusal) keeps nothing.
+//
+// A put that keeps its key's value (service.Op.KeepValue) stores bytes the
+// reservation could not see, since only the applied entry knows them: what the
+// branch stored past the reservation is charged now, so the tenant's next
+// write is admitted against it.
 func (s *quotaTransactionService) settle(reserved, applied int) {
 	if extra := reserved - applied; extra > 0 {
 		s.acct.Release(s.tenantID, int64(extra))
+		return
 	}
+	s.acct.Add(s.tenantID, int64(applied-reserved))
 }
 
 // Execute admits the larger branch's put bytes against the quota, forwards,

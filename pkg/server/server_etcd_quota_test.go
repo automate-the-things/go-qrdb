@@ -37,9 +37,9 @@ func (allowEtcdRequests) AuthorizeRequest(ctx context.Context, _ permission.Perm
 
 // TestEtcdListener_TxnPutsChargedToQuota sends Txns to a listener over the
 // services the registry resolves for a tenant with a storage quota. A put
-// that keeps the stored value, which the listener wraps in transactions of
-// its own, and a put in a nested txn are charged and refused as a plain put
-// is.
+// that keeps the stored lease and a put in a nested txn are charged and refused
+// as a plain put is; one that keeps the stored value is charged the bytes it
+// kept.
 func TestEtcdListener_TxnPutsChargedToQuota(t *testing.T) {
 	const limit = 1000
 	for name, scene := range lockScenesWith {
@@ -68,6 +68,9 @@ func TestEtcdListener_TxnPutsChargedToQuota(t *testing.T) {
 				return &pb.RequestOp{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{
 					Key: []byte(key), Value: make([]byte, size), IgnoreLease: keepLease,
 				}}}
+			}
+			keepValue := func(key string) *pb.RequestOp {
+				return &pb.RequestOp{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte(key), IgnoreValue: true}}}
 			}
 			nested := func(op *pb.RequestOp) *pb.RequestOp {
 				return &pb.RequestOp{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{Success: []*pb.RequestOp{op}}}}
@@ -133,6 +136,11 @@ func TestEtcdListener_TxnPutsChargedToQuota(t *testing.T) {
 				{"refill", []*pb.RequestOp{put("d1", 60, false), put("d2", 70, false), put("d3", 80, false)}, nil, 210},
 				{"nested single delete", []*pb.RequestOp{nested(del("d1", "")), put("kept", 10, true)}, nil, 10 - 60},
 				{"nested ranged delete", []*pb.RequestOp{nested(nested(del("d2", "d4"))), put("kept", 10, true)}, nil, 10 - 150},
+				// A put keeping the value stores it again; the reservation of a
+				// larger put in the branch not run is given back.
+				{"kept value", []*pb.RequestOp{keepValue("kept")}, []*pb.RequestOp{put("other", 5, false)}, 10},
+				{"kept value under a larger reservation", []*pb.RequestOp{keepValue("kept")}, []*pb.RequestOp{put("other", 90, false)}, 10},
+				{"nested kept value beside a put", []*pb.RequestOp{put("p", 3, false), nested(nested(keepValue("kept")))}, nil, 13},
 			} {
 				resp, err := kv.Txn(ctx, &pb.TxnRequest{Success: step.success, Failure: step.failure})
 				if err != nil {

@@ -99,6 +99,30 @@ func TestAccountant_ReserveUnderLimit(t *testing.T) {
 	}
 }
 
+// TestAccountant_AddPassesTheLimit: bytes a committed write stored are charged
+// whatever the limit, before the base is loaded too, and Reserve then refuses.
+func TestAccountant_AddPassesTheLimit(t *testing.T) {
+	fu := newFakeUsage()
+	fu.current["t1"] = 50
+	a := newTestAccountant(t, fu)
+	ctx := context.Background()
+
+	a.Add("t1", 0)
+	a.Add("t1", -5)
+	a.Add("t1", 70)
+	var exceeded *ExceededError
+	if err := a.Reserve(ctx, "t1", 100, 1); !errors.As(err, &exceeded) {
+		t.Fatalf("reserve past the limit: %v, want an ExceededError", err)
+	}
+	if got := a.Usage("t1"); got != 120 {
+		t.Fatalf("usage = %d, want 120 (50 stored before and 70 added)", got)
+	}
+	a.Flush(ctx)
+	if got := fu.persisted("t1"); got != 120 {
+		t.Fatalf("persisted = %d, want 120", got)
+	}
+}
+
 func TestAccountant_ReserveRejectsOverLimit(t *testing.T) {
 	fu := newFakeUsage()
 	a := newTestAccountant(t, fu)

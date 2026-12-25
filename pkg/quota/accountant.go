@@ -179,6 +179,20 @@ func (a *Accountant) Sub(tenantID string, n int64) {
 	c.mu.Unlock()
 }
 
+// Add charges n bytes that a committed write stored but only its answer could
+// size, such as a transaction put that keeps its key's value. The bytes are
+// stored already, so no limit refuses them: usage may pass the limit, and
+// Reserve then refuses the tenant's next write. A non-positive n is a no-op.
+func (a *Accountant) Add(tenantID string, n int64) {
+	if n <= 0 {
+		return
+	}
+	c := a.counter(tenantID)
+	c.mu.Lock()
+	c.pending += n
+	c.mu.Unlock()
+}
+
 // SetBase overwrites a tenant's authoritative base usage to bytes, leaving any
 // pending (unflushed) delta intact. The reconciler calls this after recomputing
 // a volume tenant's true on-disk size so subsequent limit checks use the
