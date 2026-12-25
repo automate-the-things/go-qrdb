@@ -165,8 +165,11 @@ func TestStart_MethodRuleThrottlesRESTListener(t *testing.T) {
 	if code, _ := check(); code != http.StatusOK {
 		t.Fatalf("first call = %d, want 200", code)
 	}
-	if code, retryAfter := check(); code != http.StatusTooManyRequests || retryAfter != "1" {
-		t.Fatalf("second call = %d, Retry-After %q, want 429 and 1", code, retryAfter)
+	// methodRulePolicy refills one call an hour, so the wait is an hour less the
+	// time since the first call.
+	code, retryAfter := check()
+	if seconds, err := strconv.Atoi(retryAfter); code != http.StatusTooManyRequests || err != nil || seconds > 3600 || seconds < 3540 {
+		t.Fatalf("second call = %d, Retry-After %q, want 429 and about 3600", code, retryAfter)
 	}
 }
 
