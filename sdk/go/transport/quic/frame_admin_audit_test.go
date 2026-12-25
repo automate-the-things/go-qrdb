@@ -393,7 +393,7 @@ func TestFrameTransport_VerifyReplicatedChainReportsFailures(t *testing.T) {
 		return 0, nil, failure{}
 	})
 	_, err = failing.VerifyReplicatedChain(ctx, "acme")
-	requireQUICRequestError(t, err, "VerifyReplicatedChain")
+	requireQUICRequestError(t, err, "audit.VerifyReplicatedChain")
 
 	frames := newRecordingFrames()
 	frames.answers["audit.VerifyReplicatedChain"] = []byte(`[`)
