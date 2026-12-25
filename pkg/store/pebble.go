@@ -225,7 +225,7 @@ func NewPebbleStateMachine(opts *pebble.Options) *PebbleStateMachine {
 }
 
 // buildUpdateHandlers constructs the map-based dispatch table for all
-// supported opcodes. Base KV opcodes (1-3) and extended protocol opcodes
+// supported opcodes. Base KV opcodes (1-4) and extended protocol opcodes
 // (10+) are registered here for O(1) lookup during Update.
 func (s *PebbleStateMachine) buildUpdateHandlers() map[byte]pebbleUpdateHandler {
 	handlers := map[byte]pebbleUpdateHandler{
@@ -2362,7 +2362,7 @@ func pebbleHandleLeaseGrant(s *PebbleStateMachine, batch *pebble.Batch, payload 
 		return statemachine.RefusalResult(&statemachine.ServiceNotConfiguredError{Service: "lease"}), nil, nil
 	}
 
-	info, grantErr := s.lessor.Grant(pebbleLeaseWriter{batch: batch}, ttl)
+	info, grantErr := s.lessor.Grant(pebbleBatchWriter{batch: batch}, ttl)
 	if grantErr != nil {
 		// A lease-table write fault is local to this replica and must halt
 		// apply, never be answered as a refusal its peers did not make.
@@ -2392,7 +2392,7 @@ func pebbleHandleLeaseRevoke(s *PebbleStateMachine, batch *pebble.Batch, payload
 		return statemachine.RefusalResult(&statemachine.ServiceNotConfiguredError{Service: "lease"}), nil, nil
 	}
 
-	keys, revokeErr := s.lessor.Revoke(pebbleLeaseWriter{batch: batch}, leaseID)
+	keys, revokeErr := s.lessor.Revoke(pebbleBatchWriter{batch: batch}, leaseID)
 	if revokeErr != nil {
 		var nfe *lease.NotFoundError
 		if errors.As(revokeErr, &nfe) {
@@ -2454,7 +2454,7 @@ func pebbleHandleLeaseKeepAlive(s *PebbleStateMachine, batch *pebble.Batch, payl
 
 	// The batch receives the deletion of the lease's checkpoint record, if it
 	// has one (lease.Lessor.KeepAlive).
-	l, kaErr := s.lessor.KeepAlive(pebbleLeaseWriter{batch: batch}, leaseID)
+	l, kaErr := s.lessor.KeepAlive(pebbleBatchWriter{batch: batch}, leaseID)
 	if kaErr != nil {
 		var nfe *lease.NotFoundError
 		if errors.As(kaErr, &nfe) {
@@ -2486,7 +2486,7 @@ func pebbleHandleLeaseCheckpoint(s *PebbleStateMachine, batch *pebble.Batch, pay
 		return statemachine.RefusalResult(&statemachine.ServiceNotConfiguredError{Service: "lease"}), nil, nil
 	}
 
-	if err := s.lessor.ApplyCheckpoints(pebbleLeaseWriter{batch: batch}, token, index, cps); err != nil {
+	if err := s.lessor.ApplyCheckpoints(pebbleBatchWriter{batch: batch}, token, index, cps); err != nil {
 		return sm.Result{}, nil, err
 	}
 	return sm.Result{Value: uint64(len(cps))}, nil, nil
@@ -2524,7 +2524,7 @@ func (s *PebbleStateMachine) pebbleHandleAuditAppend(_ *PebbleStateMachine, batc
 			// not recognize at all, the same class as protocol.UnknownOpError.
 			return statemachine.RefusalResult(&protocol.InvalidCommandError{Reason: "audit append: malformed event: " + unmarshalErr.Error()}), nil, nil
 		}
-		seq, appendErr := s.auditChain.Append(pebbleAuditWriter{batch: batch}, tenantID, ev)
+		seq, appendErr := s.auditChain.Append(pebbleBatchWriter{batch: batch}, tenantID, ev)
 		if appendErr != nil {
 			// A table-write fault is local to this replica and must halt
 			// apply, never be answered as a refusal its peers did not make --
@@ -2557,7 +2557,7 @@ func (s *PebbleStateMachine) pebbleHandleAuditAppend(_ *PebbleStateMachine, batc
 		// return is a fault in THIS replica's own storage, never a property
 		// of the cutoff value, so there is nothing here that is a
 		// legitimate per-replica refusal: it always halts apply.
-		deleted, pruneErr := s.auditChain.Prune(pebbleAuditWriter{batch: batch}, tenantID, cutoff)
+		deleted, pruneErr := s.auditChain.Prune(pebbleBatchWriter{batch: batch}, tenantID, cutoff)
 		if pruneErr != nil {
 			return sm.Result{}, nil, pruneErr
 		}
@@ -2575,24 +2575,8 @@ func (s *PebbleStateMachine) pebbleHandleAuditAppend(_ *PebbleStateMachine, batc
 func (s *PebbleStateMachine) pebbleHandleVerifiableLog(_ *PebbleStateMachine, batch *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
 	// The log's reads go through the reader Update admitted, so a gate
 	// close after the update was admitted cannot refuse them mid-update.
-	res, err := statemachine.ApplyVerifiableLog(s.logs, s.applyReader(), pebbleAuditWriter{batch: batch}, payload)
+	res, err := statemachine.ApplyVerifiableLog(s.logs, s.applyReader(), pebbleBatchWriter{batch: batch}, payload)
 	return res, nil, err
-}
-
-// pebbleAuditWriter adapts a *pebble.Batch to vlog.Writer, mirroring
-// pebbleLeaseWriter exactly.
-type pebbleAuditWriter struct {
-	batch *pebble.Batch
-}
-
-// Set stages key = value.
-func (w pebbleAuditWriter) Set(key, value []byte) error {
-	return w.batch.Set(key, value, pebble.Sync)
-}
-
-// Delete stages the removal of key.
-func (w pebbleAuditWriter) Delete(key []byte) error {
-	return w.batch.Delete(key, pebble.Sync)
 }
 
 // ---------------------------------------------------------------------------
@@ -4126,19 +4110,20 @@ func (s *PebbleStateMachine) getKeyInBatch(batch *pebble.Batch, key []byte) ([]b
 	return cp, nil
 }
 
-// pebbleLeaseWriter stages lease-table mutations into the apply batch, so a
-// key's lease binding commits atomically with the write that changed it.
-type pebbleLeaseWriter struct {
+// pebbleBatchWriter stages lease-table, audit-chain and verifiable-log
+// mutations into the apply batch, so they commit atomically with the entry's
+// other writes: a key's lease binding with the write that changed it.
+type pebbleBatchWriter struct {
 	batch *pebble.Batch
 }
 
 // Set stages key = value.
-func (w pebbleLeaseWriter) Set(key, value []byte) error {
+func (w pebbleBatchWriter) Set(key, value []byte) error {
 	return w.batch.Set(key, value, pebble.Sync)
 }
 
 // Delete stages the removal of key.
-func (w pebbleLeaseWriter) Delete(key []byte) error {
+func (w pebbleBatchWriter) Delete(key []byte) error {
 	return w.batch.Delete(key, pebble.Sync)
 }
 
@@ -4153,7 +4138,7 @@ func (s *PebbleStateMachine) bindLease(batch *pebble.Batch, key []byte, leaseID 
 	if s.lessor == nil {
 		return nil
 	}
-	return s.lessor.Bind(pebbleLeaseWriter{batch: batch}, key, leaseID)
+	return s.lessor.Bind(pebbleBatchWriter{batch: batch}, key, leaseID)
 }
 
 // leaseOf returns the lease key is bound to, or lease.NoLease.
@@ -4180,7 +4165,7 @@ func (s *PebbleStateMachine) watchPrevKV(batch *pebble.Batch, key []byte) *qrdbk
 
 // Compile-time assertions.
 var (
-	_ lease.Writer        = pebbleLeaseWriter{}
+	_ lease.Writer        = pebbleBatchWriter{}
 	_ sm.DiskStateMachine = (*PebbleStateMachine)(nil)
 	_ sm.Hasher           = (*PebbleStateMachine)(nil)
 	_ sm.NALookup         = (*PebbleStateMachine)(nil)

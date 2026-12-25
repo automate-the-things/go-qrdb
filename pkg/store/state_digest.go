@@ -18,41 +18,16 @@ import (
 	"bytes"
 	"encoding/binary"
 
-	"github.com/cockroachdb/pebble/v2"
-
 	"github.com/jeremyhahn/go-qrdb/pkg/statedigest"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
-// pebbleStateDigest is the state digest of one Pebble snapshot: every record
+// readerStateDigest is the state digest of r, a snapshot: every record
 // SaveSnapshot would carry, with the applied index read from the same
 // snapshot. Update commits the applied index in the same batch as the entry's
-// writes, so the snapshot holds both or neither.
-func pebbleStateDigest(snap *pebble.Snapshot) (statedigest.Digest, error) {
-	iter, err := snap.NewIter(nil)
-	if err != nil {
-		return statedigest.Digest{}, &ReadError{Err: err}
-	}
-	defer func() { _ = iter.Close() }()
-
-	b := statedigest.NewBuilder()
-	var applied uint64
-	value := iter.ValueAndErr
-	for iter.First(); iter.Valid(); iter.Next() {
-		if err := addDigestRecord(b, &applied, iter.Key(), value); err != nil {
-			return statedigest.Digest{}, err
-		}
-	}
-	if err := iter.Error(); err != nil {
-		return statedigest.Digest{}, &ReadError{Err: err}
-	}
-	return b.Finish(applied), nil
-}
-
-// readerStateDigest is the state digest of r, exactly as pebbleStateDigest
-// computes it for a Pebble snapshot. The mvcc state machine reads it from its
-// published readView, so a batch Update has committed but not yet published
-// is in neither its applied index nor its records.
+// writes, so the snapshot holds both or neither. The mvcc state machine reads
+// it from its published readView, so a batch Update has committed but not yet
+// published is in neither its applied index nor its records.
 func readerStateDigest(r storage.Reader) (statedigest.Digest, error) {
 	iter := r.NewIterator(nil)
 	defer func() { _ = iter.Close() }()

@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/importstage"
 	"github.com/jeremyhahn/go-qrdb/pkg/statedigest"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
 
 // digestSM is the surface of the pebble and mvcc state machines these tests
@@ -221,13 +222,16 @@ func TestStateDigest_PinnedToItsSnapshot(t *testing.T) {
 			applyInBatches(t, s, entries[:20], 20)
 			before := lookupStateDigest(t, s)
 
-			snap := tgt.db(s).NewSnapshot()
+			snap, err := pebbleStorage.NewFromDB(tgt.db(s), true).Snapshot()
+			if err != nil {
+				t.Fatalf("Snapshot: %v", err)
+			}
 			defer func() { _ = snap.Close() }()
 			applyInBatches(t, s, entries[20:], 20)
 
-			pinned, err := pebbleStateDigest(snap)
+			pinned, err := readerStateDigest(snap)
 			if err != nil {
-				t.Fatalf("pebbleStateDigest: %v", err)
+				t.Fatalf("readerStateDigest: %v", err)
 			}
 			if pinned != before {
 				t.Fatalf("digest of the earlier snapshot moved with later applies: %d/%s vs %d/%s",
