@@ -45,6 +45,7 @@ package integration_test
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os/exec"
 	"strings"
@@ -52,6 +53,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 )
 
 // iraftTrustDomain is the cluster trust domain used for SPIFFE node identities
@@ -82,6 +86,7 @@ type iraftCluster struct {
 	dataDirs      []string
 	configPaths   []string
 	cmds          []*exec.Cmd
+	logs          []*nodeLog
 	leaderPort    int
 	sysClient     *http.Client
 }
@@ -111,8 +116,10 @@ func (c *iraftCluster) args(t *testing.T, i int) []string {
 }
 
 // startIsolationRaftCluster starts node i on bins[i], initializes and
-// unseals every node's system barrier, waits for a leader, and creates the
-// "default" volume pool on every node.
+// unseals every node's system barrier, waits for a leader, creates the
+// "default" volume pool on every node, and waits until every node has
+// learned that the features a tenant's barrier init needs are active. The
+// caller can create a raft-isolated tenant at once.
 func startIsolationRaftCluster(t *testing.T, bins []string) *iraftCluster {
 	t.Helper()
 	if len(bins) != 3 {
@@ -161,8 +168,11 @@ func startIsolationRaftCluster(t *testing.T, bins []string) *iraftCluster {
 
 	// Start the 3-node cluster.
 	c.cmds = make([]*exec.Cmd, 3)
+	c.logs = make([]*nodeLog, 3)
 	for i := range 3 {
-		cmd := spawnNode(t, bins[i], c.args(t, i), &logWriter{t: t, prefix: fmt.Sprintf("[node%d-R1] ", i+1)})
+		c.logs[i] = &nodeLog{}
+		out := io.MultiWriter(&logWriter{t: t, prefix: fmt.Sprintf("[node%d-R1] ", i+1)}, c.logs[i])
+		cmd := spawnNode(t, bins[i], c.args(t, i), out)
 		c.cmds[i] = cmd
 		t.Cleanup(func() {
 			killNode(t, cmd)
@@ -203,6 +213,13 @@ func startIsolationRaftCluster(t *testing.T, bins []string) *iraftCluster {
 
 	createVolumePoolREST(t, c.sysClient, c.leaderPort, "default")
 	waitForVolumePoolReady(t, c.sysClient, c.leaderPort, "default", len(c.dataDirs), 60*time.Second)
+
+	// Each node learns of a feature's activation on its own, and a tenant's
+	// barrier init runs on every node: one that has not learned of these two
+	// yet refuses it, whatever the node that took the tenant create knows.
+	for _, f := range []feature.Feature{featuregate.GuardedWrites, featuregate.PerNodeBarrierKeys} {
+		waitForFeatureActive(t, c.logs, f, 90*time.Second)
+	}
 	return c
 }
 
