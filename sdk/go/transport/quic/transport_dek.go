@@ -36,7 +36,7 @@ func (t *Transport) TenantDEKStatus(ctx context.Context, req *transport.TenantDE
 		return nil, dekNilRequest("TenantDEKStatus")
 	}
 	var resp pb.TenantDEKStatusResponse
-	if err := t.protoCall(ctx, "dek.Status", &pb.TenantDEKRequest{TenantId: req.TenantID}, &resp); err != nil {
+	if err := t.protoCall(ctx, "dek.Status", &pb.TenantDEKRequest{TenantId: req.TenantID, KeyName: req.KeyName}, &resp); err != nil {
 		return nil, err
 	}
 	return dekconv.Status(&resp), nil
@@ -48,7 +48,7 @@ func (t *Transport) TenantDEKRotate(ctx context.Context, req *transport.TenantDE
 		return nil, dekNilRequest("TenantDEKRotate")
 	}
 	var resp pb.TenantDEKStatusResponse
-	if err := t.protoCall(ctx, "dek.Rotate", &pb.TenantDEKRequest{TenantId: req.TenantID}, &resp); err != nil {
+	if err := t.protoCall(ctx, "dek.Rotate", &pb.TenantDEKRequest{TenantId: req.TenantID, KeyName: req.KeyName}, &resp); err != nil {
 		return nil, err
 	}
 	return dekconv.Status(&resp), nil
@@ -72,7 +72,7 @@ func (t *Transport) TenantDEKEncrypt(ctx context.Context, req *transport.TenantD
 		return nil, dekNilRequest("TenantDEKEncrypt")
 	}
 	var resp pb.TenantDEKEncryptResponse
-	in := &pb.TenantDEKEncryptRequest{TenantId: req.TenantID, Plaintext: req.Plaintext, Aad: req.AAD}
+	in := &pb.TenantDEKEncryptRequest{TenantId: req.TenantID, KeyName: req.KeyName, Plaintext: req.Plaintext, Aad: req.AAD}
 	if err := t.protoCall(ctx, "dek.Encrypt", in, &resp); err != nil {
 		return nil, err
 	}
@@ -85,7 +85,7 @@ func (t *Transport) TenantDEKDecrypt(ctx context.Context, req *transport.TenantD
 		return nil, dekNilRequest("TenantDEKDecrypt")
 	}
 	var resp pb.TenantDEKDecryptResponse
-	in := &pb.TenantDEKDecryptRequest{TenantId: req.TenantID, Ciphertext: req.Ciphertext, Aad: req.AAD}
+	in := &pb.TenantDEKDecryptRequest{TenantId: req.TenantID, KeyName: req.KeyName, Ciphertext: req.Ciphertext, Aad: req.AAD}
 	if err := t.protoCall(ctx, "dek.Decrypt", in, &resp); err != nil {
 		return nil, err
 	}
@@ -103,6 +103,57 @@ func (t *Transport) TenantDEKRewrap(ctx context.Context, req *transport.TenantDE
 		return nil, err
 	}
 	return dekconv.Rewrap(&resp), nil
+}
+
+// TenantDEKCreateKey creates a named key at version 1. The result names the key; it
+// carries no key material.
+func (t *Transport) TenantDEKCreateKey(ctx context.Context, req *transport.TenantDEKKeyRequest) (*transport.TenantDEKKey, error) {
+	if req == nil {
+		return nil, dekNilRequest("TenantDEKCreateKey")
+	}
+	var resp pb.TenantDEKKey
+	if err := t.protoCall(ctx, "dek.CreateKey", &pb.TenantDEKKeyRequest{TenantId: req.TenantID, KeyName: req.KeyName}, &resp); err != nil {
+		return nil, err
+	}
+	return dekconv.Key(&resp), nil
+}
+
+// TenantDEKListKeys lists the caller's named keys, sorted by name.
+func (t *Transport) TenantDEKListKeys(ctx context.Context, req *transport.TenantDEKRequest) (*transport.TenantDEKListKeysResponse, error) {
+	if req == nil {
+		return nil, dekNilRequest("TenantDEKListKeys")
+	}
+	var resp pb.TenantDEKListKeysResponse
+	if err := t.protoCall(ctx, "dek.ListKeys", &pb.TenantDEKRequest{TenantId: req.TenantID}, &resp); err != nil {
+		return nil, err
+	}
+	return dekconv.ListKeys(&resp), nil
+}
+
+// TenantDEKDisableKey disables a named key: encrypt, decrypt and rotate under
+// its name are refused from then on.
+func (t *Transport) TenantDEKDisableKey(ctx context.Context, req *transport.TenantDEKKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	if req == nil {
+		return nil, dekNilRequest("TenantDEKDisableKey")
+	}
+	var resp pb.TenantDEKStatusResponse
+	if err := t.protoCall(ctx, "dek.DisableKey", &pb.TenantDEKKeyRequest{TenantId: req.TenantID, KeyName: req.KeyName}, &resp); err != nil {
+		return nil, err
+	}
+	return dekconv.Status(&resp), nil
+}
+
+// TenantDEKDestroyKey destroys the key of every version of a named key. The
+// name stays taken and the result is the tombstone's status.
+func (t *Transport) TenantDEKDestroyKey(ctx context.Context, req *transport.TenantDEKKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	if req == nil {
+		return nil, dekNilRequest("TenantDEKDestroyKey")
+	}
+	var resp pb.TenantDEKStatusResponse
+	if err := t.protoCall(ctx, "dek.DestroyKey", &pb.TenantDEKKeyRequest{TenantId: req.TenantID, KeyName: req.KeyName}, &resp); err != nil {
+		return nil, err
+	}
+	return dekconv.Status(&resp), nil
 }
 
 // protoCall frames in, invokes method and decodes the reply into out.
