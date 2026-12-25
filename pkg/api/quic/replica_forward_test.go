@@ -59,6 +59,9 @@ type quicTarget struct {
 	raftAddr string
 	calls    atomic.Int32
 	answer   atomic.Pointer[func(ctx context.Context) (status uint16, body []byte, drop bool)]
+	// maxStreams bounds the requests one connection may have open; zero is
+	// quic-go's default.
+	maxStreams int64
 	// stop ends the listener and its socket, as the process dying does.
 	stop func()
 
@@ -86,6 +89,11 @@ func withQUICAnswer(answer func(context.Context) (uint16, []byte, bool)) quicTar
 	return func(qt *quicTarget) { qt.setAnswer(answer) }
 }
 
+// withQUICMaxStreams bounds the requests one connection may have open.
+func withQUICMaxStreams(n int64) quicTargetOption {
+	return func(qt *quicTarget) { qt.maxStreams = n }
+}
+
 // startQUICTargetTLS starts a target serving cfg.
 func startQUICTargetTLS(t *testing.T, cfg *tls.Config, raftAddr string, opts ...quicTargetOption) *quicTarget {
 	t.Helper()
@@ -94,8 +102,12 @@ func startQUICTargetTLS(t *testing.T, cfg *tls.Config, raftAddr string, opts ...
 	if err != nil {
 		t.Fatal(err)
 	}
+	qt := &quicTarget{raftAddr: raftAddr}
+	for _, opt := range opts {
+		opt(qt)
+	}
 	tr := &quicgo.Transport{Conn: udp}
-	ln, err := tr.Listen(cfg, &quicgo.Config{})
+	ln, err := tr.Listen(cfg, &quicgo.Config{MaxIncomingStreams: qt.maxStreams})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,10 +116,7 @@ func startQUICTargetTLS(t *testing.T, cfg *tls.Config, raftAddr string, opts ...
 	// connections nothing: a peer learns of it only from the kernel.
 	stop := func() { cancel(); _ = udp.Close(); _ = tr.Close() }
 	t.Cleanup(stop)
-	qt := &quicTarget{addr: ln.Addr().String(), raftAddr: raftAddr, stop: stop}
-	for _, opt := range opts {
-		opt(qt)
-	}
+	qt.addr, qt.stop = ln.Addr().String(), stop
 	go func() {
 		for {
 			conn, err := ln.Accept(ctx)
@@ -126,39 +135,45 @@ func (qt *quicTarget) serve(ctx context.Context, conn *quicgo.Conn) {
 		if err != nil {
 			return
 		}
-		qt.calls.Add(1)
-		method, database, rid, payload, err := wire.ReadRequest(stream)
-		if err != nil {
+		go qt.handle(ctx, conn, stream)
+	}
+}
+
+// handle serves one request; a connection's requests run together, as a
+// listener's do.
+func (qt *quicTarget) handle(ctx context.Context, conn *quicgo.Conn, stream *quicgo.Stream) {
+	qt.calls.Add(1)
+	method, database, rid, payload, err := wire.ReadRequest(stream)
+	if err != nil {
+		return
+	}
+	seen := quicSeen{method: method, database: database}
+	env, derr := wire.DecodeOnBehalf(payload)
+	seen.verifyErr = derr
+	if derr == nil {
+		seen.payload = env.Payload
+		a, verr := forward.VerifyBinding(env.Assertion, env.Signature, conn.ConnectionState().TLS.PeerCertificates[0], "", time.Now(),
+			forward.RPCBinding("quic", env.Method, env.Payload))
+		seen.verifyErr = verr
+		if a != nil {
+			seen.method, seen.subject = env.Method, a.Subject
+		}
+	}
+	qt.mu.Lock()
+	qt.seen = append(qt.seen, seen)
+	qt.mu.Unlock()
+	st, body := wire.StatusOK, []byte("served by "+qt.raftAddr)
+	if seen.verifyErr != nil {
+		st, body = errorFrame(wire.StatusUnauthenticated, seen.verifyErr)
+	} else if answer := qt.answer.Load(); answer != nil {
+		var drop bool
+		if st, body, drop = (*answer)(ctx); drop {
+			_ = conn.CloseWithError(1, "dropped")
 			return
 		}
-		seen := quicSeen{method: method, database: database}
-		env, derr := wire.DecodeOnBehalf(payload)
-		seen.verifyErr = derr
-		if derr == nil {
-			seen.payload = env.Payload
-			a, verr := forward.VerifyBinding(env.Assertion, env.Signature, conn.ConnectionState().TLS.PeerCertificates[0], "", time.Now(),
-				forward.RPCBinding("quic", env.Method, env.Payload))
-			seen.verifyErr = verr
-			if a != nil {
-				seen.method, seen.subject = env.Method, a.Subject
-			}
-		}
-		qt.mu.Lock()
-		qt.seen = append(qt.seen, seen)
-		qt.mu.Unlock()
-		st, body := wire.StatusOK, []byte("served by "+qt.raftAddr)
-		if seen.verifyErr != nil {
-			st, body = errorFrame(wire.StatusUnauthenticated, seen.verifyErr)
-		} else if answer := qt.answer.Load(); answer != nil {
-			var drop bool
-			if st, body, drop = (*answer)(ctx); drop {
-				_ = conn.CloseWithError(1, "dropped")
-				return
-			}
-		}
-		_ = wire.WriteResponse(stream, rid, st, body)
-		_ = stream.Close()
 	}
+	_ = wire.WriteResponse(stream, rid, st, body)
+	_ = stream.Close()
 }
 
 func (qt *quicTarget) lastSeen(t *testing.T) quicSeen {
@@ -181,7 +196,6 @@ type quicFwdCluster struct {
 
 func newQUICFwdCluster(t *testing.T, ca *replicaforwardtest.CA, timeout time.Duration, targets ...*quicTarget) *quicFwdCluster {
 	t.Helper()
-	c := &quicFwdCluster{cache: replicaforward.NewLeaderCache()}
 	refusal := &placement.NotAReplicaError{TenantID: "acme", Database: "orders", ShardID: 42, NodeID: "node-a", LeaderReplicaID: 1}
 	var members replicaforwardtest.Members
 	for i, qt := range targets {
@@ -189,6 +203,23 @@ func newQUICFwdCluster(t *testing.T, ca *replicaforwardtest.CA, timeout time.Dur
 		members = append(members, cluster.Member{NodeID: uint64(i + 1), Address: qt.raftAddr,
 			APIEndpoints: map[cluster.APIProtocol]string{cluster.APIProtocolQUIC: qt.addr}})
 	}
+	return newQUICIngress(t, ca, timeout, members, refusal)
+}
+
+// newQUICFollowerOf is a follower: a real listener whose KV refuses every write
+// as not the leader, naming leader.
+func newQUICFollowerOf(t *testing.T, ca *replicaforwardtest.CA, timeout time.Duration, leader *quicTarget) *quicFwdCluster {
+	t.Helper()
+	members := replicaforwardtest.Members{{NodeID: 1, Address: leader.raftAddr,
+		APIEndpoints: map[cluster.APIProtocol]string{cluster.APIProtocolQUIC: leader.addr}}}
+	return newQUICIngress(t, ca, timeout, members, &service.NotLeaderError{ShardID: 42, LeaderID: 1, LeaderAddress: leader.raftAddr})
+}
+
+// newQUICIngress is a real listener whose KV refuses every write with refusal,
+// forwarding to members.
+func newQUICIngress(t *testing.T, ca *replicaforwardtest.CA, timeout time.Duration, members replicaforwardtest.Members, refusal error) *quicFwdCluster {
+	t.Helper()
+	c := &quicFwdCluster{cache: replicaforward.NewLeaderCache()}
 	caller := &auth.Identity{Subject: "alice", TenantID: "acme"}
 	mw := authmw.New(&noopAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(authtest.NewFixedAuthenticator(caller)))
 	kv := &mockKVService{putFn: func(context.Context, string, []byte) error { return refusal }}
@@ -212,8 +243,11 @@ func (c *quicFwdCluster) awaitConnected(t *testing.T, target *quicTarget) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cc, err := c.srv.forwarder.dialOnce(ctx, target.addr)
-	if err != nil || !c.srv.forwarder.keep(target.addr, cc) {
+	if err != nil {
 		t.Fatalf("the forwarder opened no connection to %s: %v", target.addr, err)
+	}
+	if _, ok := c.srv.forwarder.keep(target.addr, cc); !ok {
+		t.Fatalf("the forwarder kept no connection to %s", target.addr)
 	}
 }
 
@@ -462,19 +496,22 @@ func TestReplicaForwardQUIC_ADeadTargetsConnectionIsNotReused(t *testing.T) {
 }
 
 func TestReplicaForwardQUIC_AFailureAfterSendingIsNotRetried(t *testing.T) {
-	for name, answer := range map[string]func(ctx context.Context) (uint16, []byte, bool){
-		"connection dropped": func(context.Context) (uint16, []byte, bool) { return 0, nil, true },
+	for name, tc := range map[string]struct {
+		answer func(ctx context.Context) (uint16, []byte, bool)
+		want   uint16
+	}{
+		"connection dropped": {want: wire.StatusUnavailable, answer: func(context.Context) (uint16, []byte, bool) { return 0, nil, true }},
 		// The target holds the request until the subtest stops it, well
 		// after the forward's deadline: an answer it gave on a timer could
 		// beat that deadline on a loaded machine and be relayed.
-		"timeout": func(ctx context.Context) (uint16, []byte, bool) {
+		"timeout": {want: wire.StatusDeadlineExceeded, answer: func(ctx context.Context) (uint16, []byte, bool) {
 			<-ctx.Done()
 			return wire.StatusOK, nil, false
-		},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ca := replicaforwardtest.NewCA(t)
-			b := startQUICTarget(t, ca, "node-1", "raft-b", withQUICAnswer(answer))
+			b := startQUICTarget(t, ca, "node-1", "raft-b", withQUICAnswer(tc.answer))
 			cc := startQUICTarget(t, ca, "node-2", "raft-c")
 			c := newQUICFwdCluster(t, ca, 400*time.Millisecond, b, cc)
 			c.awaitConnected(t, b)
@@ -483,8 +520,8 @@ func TestReplicaForwardQUIC_AFailureAfterSendingIsNotRetried(t *testing.T) {
 			if b.calls.Load() != 1 {
 				t.Fatalf("the forward never reached the target (answer %s)", wire.StatusName(st))
 			}
-			if p, _ := wire.DecodeErrorPayload(body); st != wire.StatusUnavailable || (p.Info != nil && p.Info.Reason == replicaforward.ReasonNotAReplica) {
-				t.Fatalf("answer %s %+v; want the failure, not the refusal", wire.StatusName(st), p)
+			if p, _ := wire.DecodeErrorPayload(body); st != tc.want || (p.Info != nil && p.Info.Reason == replicaforward.ReasonNotAReplica) {
+				t.Fatalf("answer %s %+v; want the failure %s, not the refusal", wire.StatusName(st), p, wire.StatusName(tc.want))
 			}
 			if cc.calls.Load() != 0 {
 				t.Fatalf("a request that may have applied was sent again (%d)", cc.calls.Load())
@@ -669,5 +706,172 @@ func TestForwardToLeader_StalledLeaderLookupDoesNotForward(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("ForwardToLeader did not return: the leader lookup is not bounded by the forward timeout")
+	}
+}
+
+// assertLostLeaderAnswer fails unless st and body are the failure want of a
+// forward the leader may have applied: no refusal reason and no leader hint,
+// which would tell the caller to send the write again.
+func assertLostLeaderAnswer(t *testing.T, st uint16, body []byte, want uint16) {
+	t.Helper()
+	p, err := wire.DecodeErrorPayload(body)
+	if err != nil || st != want {
+		t.Fatalf("answer %s %+v (%v); want %s", wire.StatusName(st), p, err, wire.StatusName(want))
+	}
+	if p.Info != nil && (p.Info.Reason == replicaforward.ReasonNotLeader || replicaforward.LeaderRaftAddr(p.Info.Metadata) != "") {
+		t.Fatalf("answer %+v; want no NOT_LEADER reason and no leader hint", p.Info)
+	}
+}
+
+// TestForwardToLeader_ALostAnswerIsNotTheRefusal: the leader took the write
+// and its answer never came. The write may have been applied, so the follower
+// answers the failure, once, and not that it is not the leader.
+func TestForwardToLeader_ALostAnswerIsNotTheRefusal(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer  func(context.Context) (uint16, []byte, bool)
+		timeout time.Duration
+		want    uint16
+	}{
+		"connection dropped": {
+			answer:  func(context.Context) (uint16, []byte, bool) { return 0, nil, true },
+			timeout: 10 * time.Second,
+			want:    wire.StatusUnavailable,
+		},
+		"deadline passed": {
+			answer: func(ctx context.Context) (uint16, []byte, bool) {
+				<-ctx.Done()
+				return wire.StatusOK, nil, false
+			},
+			timeout: time.Second,
+			want:    wire.StatusDeadlineExceeded,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ca := replicaforwardtest.NewCA(t)
+			leader := startQUICTarget(t, ca, "node-1", "raft-leader", withQUICAnswer(tc.answer))
+			c := newQUICFollowerOf(t, ca, tc.timeout, leader)
+			c.awaitConnected(t, leader)
+
+			st, body := c.put(t, "kv.Put", putPayload(t))
+			assertLostLeaderAnswer(t, st, body, tc.want)
+			if n := leader.calls.Load(); n != 1 {
+				t.Fatalf("the leader was sent the write %d times; want once", n)
+			}
+		})
+	}
+}
+
+// TestForwardToLeader_AnUnreachableLeaderIsTheRefusal: nothing was sent, so
+// the follower's own refusal, naming the leader, is the answer.
+func TestForwardToLeader_AnUnreachableLeaderIsTheRefusal(t *testing.T) {
+	ca := replicaforwardtest.NewCA(t)
+	c := newQUICFollowerOf(t, ca, 200*time.Millisecond, &quicTarget{raftAddr: "raft-leader", addr: replicaforwardtest.ClosedAddr(t)})
+	st, body := c.put(t, "kv.Put", putPayload(t))
+	if res, refused := classifyQUICAnswer(st, body); !refused || res.Outcome != replicaforward.NotLeader || res.LeaderRaftAddr != "raft-leader" {
+		t.Fatalf("answer %s %+v; want the NOT_LEADER refusal naming the leader", wire.StatusName(st), res)
+	}
+}
+
+// leaderForward is one ForwardToLeader call's answer.
+type leaderForward struct {
+	status uint16
+	body   []byte
+	ok     bool
+}
+
+// newLeaderForwarder returns a forwarder that knows leader, and a function
+// that forwards it a kv.Put and delivers the answer on the channel returned.
+func newLeaderForwarder(t *testing.T, ca *replicaforwardtest.CA, leader *quicTarget) func(context.Context) <-chan leaderForward {
+	t.Helper()
+	members := replicaforwardtest.Members{{NodeID: 1, Address: leader.raftAddr, APIEndpoints: map[cluster.APIProtocol]string{cluster.APIProtocolQUIC: leader.addr}}}
+	f := NewFrameForwarder(replicaforward.Config{Locator: replicaforward.NewLocator(members, replicaforward.NewLeaderCache(), "raft-a", nil), RootCAs: ca.Pool, Timeout: 20 * time.Second}, ca.TLS(t, "node-a"))
+	t.Cleanup(f.Close)
+	payload := putPayload(t)
+	return func(ctx context.Context) <-chan leaderForward {
+		out := make(chan leaderForward, 1)
+		go func() {
+			st, body, ok := f.ForwardToLeader(ctx, &auth.Identity{Subject: "alice", TenantID: "acme"}, "kv.Put", "orders", payload, leader.raftAddr)
+			out <- leaderForward{st, body, ok}
+		}()
+		return out
+	}
+}
+
+// TestForwardToLeader_ConcurrentFirstForwardsShareAConnection: two forwards to
+// an endpoint with no connection yet both dial -- the leader answers neither
+// handshake before both have begun -- and hold their requests open together.
+// Neither closes the connection the other is using.
+func TestForwardToLeader_ConcurrentFirstForwardsShareAConnection(t *testing.T) {
+	ca := replicaforwardtest.NewCA(t)
+	// both returns a wait that ends once it has been entered twice.
+	both := func() func(context.Context) {
+		var n atomic.Int32
+		met := make(chan struct{})
+		return func(ctx context.Context) {
+			if n.Add(1) == 2 {
+				close(met)
+			}
+			select {
+			case <-met:
+			case <-ctx.Done():
+			}
+		}
+	}
+	handshakes, requests := both(), both()
+	cfg := ca.TLS(t, "node-1")
+	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		handshakes(hello.Context())
+		return nil, nil
+	}
+	leader := startQUICTargetTLS(t, cfg, "raft-leader", withQUICAnswer(func(ctx context.Context) (uint16, []byte, bool) {
+		requests(ctx)
+		return wire.StatusOK, []byte("applied"), false
+	}))
+	forwardPut := newLeaderForwarder(t, ca, leader)
+
+	first, second := forwardPut(context.Background()), forwardPut(context.Background())
+	for i, answer := range []<-chan leaderForward{first, second} {
+		if got := <-answer; !got.ok || got.status != wire.StatusOK || string(got.body) != "applied" {
+			t.Errorf("forward %d = %s %q, forwarded %v; want the leader's answer", i+1, wire.StatusName(got.status), got.body, got.ok)
+		}
+	}
+}
+
+// TestForwardToLeader_ACancelledCallerLeavesTheConnection: a caller gives up
+// while it waits for a stream on the shared connection. Its write was not
+// sent, and the request already running there gets its answer.
+func TestForwardToLeader_ACancelledCallerLeavesTheConnection(t *testing.T) {
+	ca := replicaforwardtest.NewCA(t)
+	release := make(chan struct{})
+	leader := startQUICTarget(t, ca, "node-1", "raft-leader", withQUICMaxStreams(1), withQUICAnswer(func(ctx context.Context) (uint16, []byte, bool) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return wire.StatusOK, []byte("applied"), false
+	}))
+	forwardPut := newLeaderForwarder(t, ca, leader)
+
+	running := forwardPut(context.Background())
+	require.Eventually(t, func() bool { return leader.calls.Load() == 1 }, 10*time.Second, 5*time.Millisecond, "the first request never reached the leader")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	waiting := forwardPut(ctx)
+	select {
+	case got := <-waiting:
+		t.Fatalf("the second forward ended before it was cancelled: %+v", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancel()
+	if got := <-waiting; got.ok {
+		t.Fatalf("a forward cancelled before its stream opened = %s %q; want not forwarded", wire.StatusName(got.status), got.body)
+	}
+
+	close(release)
+	if got := <-running; !got.ok || got.status != wire.StatusOK || string(got.body) != "applied" {
+		t.Fatalf("the running request = %s %q, forwarded %v; want the leader's answer", wire.StatusName(got.status), got.body, got.ok)
+	}
+	if n := leader.calls.Load(); n != 1 {
+		t.Fatalf("the leader was sent %d requests; want one", n)
 	}
 }
