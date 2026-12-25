@@ -292,6 +292,17 @@ func TestLocalCA_SignCSR_InvalidInputs(t *testing.T) {
 	}
 }
 
+// TestLocalCA_SignCSR_RefusesOptionsBeforeCSR: options that name no subject
+// are refused as such even when the CSR is malformed too.
+func TestLocalCA_SignCSR_RefusesOptionsBeforeCSR(t *testing.T) {
+	ca := newTestLocalCA(t)
+	cert, err := ca.SignCSR(context.Background(), []byte("not pem"),
+		&SignCSROptions{TenantID: "acme", ValidityDays: 1, TrustDomain: testTrustDomain})
+	assert.Nil(t, cert)
+	var subjectErr *CertSubjectError
+	assert.ErrorAs(t, err, &subjectErr)
+}
+
 // ---------------------------------------------------------------------------
 // CACertificate / CABundle
 // ---------------------------------------------------------------------------
