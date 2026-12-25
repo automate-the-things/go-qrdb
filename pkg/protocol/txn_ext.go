@@ -43,7 +43,9 @@ import (
 // options (limit, keys-only, count-only) of an OpMVCCRange and the open
 // upper bound of an OpMVCCRange or a ranged OpMVCCDelete. A replica built
 // before the flag refuses the op as unknown, so the proposer sets it only
-// once that gate is active.
+// once that gate is active. The sort and the revision bounds among those
+// options (ReadOptions.Ordered) came later still, under etcd-txn-read-sort,
+// and are refused the same way by a replica built before them.
 //
 // The whole entry, nested branches included, takes one revision. A replica
 // built before the format would read the trailers as noise, so the proposer
@@ -82,7 +84,12 @@ const opFlagsKnown = OpFlagPrevKV | OpFlagReadOptions | OpFlagKeepValue | OpFlag
 
 // ReadOptions are an op's OpFlagReadOptions value. Limit, KeysOnly and
 // CountOnly shape an OpMVCCRange's answer: Limit keeps the first Limit keys
-// in byte order, while the answer's count still counts every match. OpenEnd
+// in the read's order, while the answer's count still counts every match.
+// SortTarget (a ReadSort constant) and Descend are that order, ascending
+// byte order of the keys by default, and keys equal on the target follow in
+// ascending order of length and then bytes, either way. The four revision
+// bounds, each unset at 0, drop the keys outside them before the limit.
+// OpenEnd
 // makes a range, or a ranged delete, run from the op's key through the end
 // of the keyspace, whatever its range end says. ExcludeSQLite makes a
 // ranged delete leave every key a SQLite database owns in place.
@@ -97,6 +104,39 @@ type ReadOptions struct {
 	OpenEnd         bool
 	ExcludeSQLite   bool
 	SQLiteNamespace string
+
+	SortTarget        byte
+	Descend           bool
+	MinModRevision    int64
+	MaxModRevision    int64
+	MinCreateRevision int64
+	MaxCreateRevision int64
+}
+
+// The targets a read sorts its keys by (ReadOptions.SortTarget).
+const (
+	ReadSortKey byte = iota
+	ReadSortVersion
+	ReadSortCreateRevision
+	ReadSortModRevision
+	ReadSortValue
+)
+
+// Ordered reports whether o carries a sort other than ascending key order,
+// or a revision bound: what the etcd-txn-read-sort gate covers.
+func (o ReadOptions) Ordered() bool {
+	return o.SortTarget != ReadSortKey || o.Descend ||
+		o.MinModRevision != 0 || o.MaxModRevision != 0 ||
+		o.MinCreateRevision != 0 || o.MaxCreateRevision != 0
+}
+
+// Holds reports whether a key with these mod and create revisions lies
+// within o's revision bounds.
+func (o ReadOptions) Holds(modRevision, createRevision int64) bool {
+	return (o.MinModRevision == 0 || modRevision >= o.MinModRevision) &&
+		(o.MaxModRevision == 0 || modRevision <= o.MaxModRevision) &&
+		(o.MinCreateRevision == 0 || createRevision >= o.MinCreateRevision) &&
+		(o.MaxCreateRevision == 0 || createRevision <= o.MaxCreateRevision)
 }
 
 // The bits of a ReadOptions payload's first byte.
@@ -105,15 +145,23 @@ const (
 	readOptCountOnly     byte = 0x02
 	readOptOpenEnd       byte = 0x04
 	readOptExcludeSQLite byte = 0x08
-	readOptsKnown             = readOptKeysOnly | readOptCountOnly | readOptOpenEnd | readOptExcludeSQLite
+	readOptOrdered       byte = 0x10
+	readOptsKnown             = readOptKeysOnly | readOptCountOnly | readOptOpenEnd | readOptExcludeSQLite | readOptOrdered
 )
 
 // readOptionsLen is a ReadOptions payload's fixed length: the bits and the
 // limit. The SQLite namespace, when there is one, follows them.
 const readOptionsLen = 1 + 8
 
+// readOrderLen is the length of the sort and bounds that follow the fixed
+// part of an ordered read (readOptOrdered): the target, 1 for descending,
+// and the four bounds.
+const readOrderLen = 1 + 1 + 4*8
+
 // EncodeReadOptions encodes o as an op value: one byte of bits, the limit
-// as a little-endian int64, then the SQLite namespace's bytes.
+// as a little-endian int64, then an ordered read's target, direction and
+// revision bounds (mod min and max, create min and max, as the limit is), or
+// the SQLite namespace's bytes.
 func EncodeReadOptions(o ReadOptions) []byte {
 	var bits byte
 	if o.KeysOnly {
@@ -128,7 +176,20 @@ func EncodeReadOptions(o ReadOptions) []byte {
 	if o.ExcludeSQLite {
 		bits |= readOptExcludeSQLite
 	}
+	if o.Ordered() {
+		bits |= readOptOrdered
+	}
 	out := binary.LittleEndian.AppendUint64([]byte{bits}, uint64(o.Limit))
+	if o.Ordered() {
+		var descend byte
+		if o.Descend {
+			descend = 1
+		}
+		out = append(out, o.SortTarget, descend)
+		for _, bound := range []int64{o.MinModRevision, o.MaxModRevision, o.MinCreateRevision, o.MaxCreateRevision} {
+			out = binary.LittleEndian.AppendUint64(out, uint64(bound))
+		}
+	}
 	return append(out, o.SQLiteNamespace...)
 }
 
@@ -137,11 +198,14 @@ func DecodeReadOptions(v []byte) (ReadOptions, error) {
 	if len(v) < readOptionsLen {
 		return ReadOptions{}, &InvalidCommandError{Reason: "txn: read options length"}
 	}
-	if len(v) > readOptionsLen && v[0]&readOptExcludeSQLite == 0 {
-		return ReadOptions{}, &InvalidCommandError{Reason: "txn: SQLite namespace without ExcludeSQLite"}
-	}
 	if v[0]&^readOptsKnown != 0 {
 		return ReadOptions{}, &InvalidCommandError{Reason: "txn: unknown read options"}
+	}
+	if v[0]&readOptOrdered != 0 {
+		return decodeOrderedReadOptions(v)
+	}
+	if len(v) > readOptionsLen && v[0]&readOptExcludeSQLite == 0 {
+		return ReadOptions{}, &InvalidCommandError{Reason: "txn: SQLite namespace without ExcludeSQLite"}
 	}
 	limit := int64(binary.LittleEndian.Uint64(v[1:]))
 	if limit < 0 {
@@ -155,6 +219,32 @@ func DecodeReadOptions(v []byte) (ReadOptions, error) {
 		ExcludeSQLite:   v[0]&readOptExcludeSQLite != 0,
 		SQLiteNamespace: string(v[readOptionsLen:]),
 	}, nil
+}
+
+// decodeOrderedReadOptions decodes the payload of a read that sorts or
+// bounds its keys (readOptOrdered), which is never a delete's and so never
+// carries the SQLite exclusion.
+func decodeOrderedReadOptions(v []byte) (ReadOptions, error) {
+	if v[0]&readOptExcludeSQLite != 0 {
+		return ReadOptions{}, &InvalidCommandError{Reason: "txn: sorted read options with ExcludeSQLite"}
+	}
+	if len(v) != readOptionsLen+readOrderLen {
+		return ReadOptions{}, &InvalidCommandError{Reason: "txn: sorted read options length"}
+	}
+	order := v[readOptionsLen:]
+	if order[0] > ReadSortValue || order[1] > 1 {
+		return ReadOptions{}, &InvalidCommandError{Reason: "txn: unknown read sort"}
+	}
+	bits := v[0] &^ readOptOrdered
+	ro, err := DecodeReadOptions(append([]byte{bits}, v[1:readOptionsLen]...))
+	if err != nil {
+		return ReadOptions{}, err
+	}
+	ro.SortTarget, ro.Descend = order[0], order[1] == 1
+	for i, bound := range []*int64{&ro.MinModRevision, &ro.MaxModRevision, &ro.MinCreateRevision, &ro.MaxCreateRevision} {
+		*bound = int64(binary.LittleEndian.Uint64(order[2+8*i:]))
+	}
+	return ro, nil
 }
 
 // CompareTargetLease is the compare target naming a key's lease ID, the
@@ -314,7 +404,8 @@ func checkKeepFlags(op *DecodedOp) error {
 
 // applyReadOptions decodes the ReadOptions value of an op flagged
 // OpFlagReadOptions into op.Read. Only a range, or a delete of a range end,
-// carries them, and only a range reads a limit, keys-only or count-only.
+// carries them, and only a range reads a limit, keys-only, count-only, a sort
+// or revision bounds.
 func applyReadOptions(op *DecodedOp) error {
 	switch op.Type {
 	case OpMVCCRange, OpMVCCDelete:
@@ -325,7 +416,7 @@ func applyReadOptions(op *DecodedOp) error {
 	if err != nil {
 		return err
 	}
-	if op.Type == OpMVCCDelete && (ro.Limit != 0 || ro.KeysOnly || ro.CountOnly) {
+	if op.Type == OpMVCCDelete && (ro.Limit != 0 || ro.KeysOnly || ro.CountOnly || ro.Ordered()) {
 		return &InvalidCommandError{Reason: "txn: read options on a delete"}
 	}
 	op.Read = ro
@@ -346,7 +437,9 @@ type TxnOpResult struct {
 	// removed; a put's, the value bytes it kept (OpFlagKeepValue).
 	Kvs   []*kv.KeyValue
 	Count int64
-	// Deleted is the number of keys a delete removed.
+	// Deleted is the number of keys a delete removed. A read that sorts or
+	// bounds its keys (ReadOptions.Ordered) answers in it the number of
+	// keys within its bounds, before its limit.
 	Deleted int64
 	// PrevKvs are the key-values a put or delete flagged OpFlagPrevKV
 	// replaced or removed.

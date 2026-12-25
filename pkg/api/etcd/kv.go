@@ -350,19 +350,24 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 	if err != nil {
 		return nil, err
 	}
-	success, failure, resp, err := s.executeTxn(ctx, req, compares, holds, floor, true)
+	reads := txnReadsOrdered
+	success, failure, resp, err := s.executeTxn(ctx, req, compares, holds, floor, reads)
+	for success != nil {
+		// The cluster has not activated the read options the plan sent yet
+		// (a rolling upgrade): nothing was proposed, and the branches go
+		// again without them, the ranges shaped here.
+		fallback, ok := reads.fallback(err, success.shaped || failure.shaped)
+		if !ok {
+			break
+		}
+		reads = fallback
+		success, failure, resp, err = s.executeTxn(ctx, req, compares, holds, floor, reads)
+	}
 	if success == nil {
 		// Refused before executing: a malformed request, an over-size one,
-		// or a write to a store without revision history.
+		// a write to a store without revision history, or an op only the
+		// inactive read options carry (readOptionsUnavailable).
 		return nil, err
-	}
-	if readOptionsInactive(err) && (success.shaped || failure.shaped) {
-		// The cluster has not activated the read options yet (a rolling
-		// upgrade): nothing was proposed, and the branches go again as
-		// before them, the whole range read and shaped here. The request
-		// passed the shaped plan's checks, which refuse a superset of what
-		// the unshaped plan's refuse.
-		success, failure, resp, err = s.executeTxn(ctx, req, compares, holds, floor, false)
 	}
 	if err != nil {
 		return nil, txnStatus(err)
@@ -402,8 +407,7 @@ func txnStatus(err error) error {
 		return rpctypes.ErrGRPCLeaseNotFound
 	}
 	if st, ok := status.FromError(err); ok && st.Code() == codes.Unavailable {
-		// The unshaped plan cannot express an op without the read options
-		// (readOptionsUnavailable): retryable, as it stands.
+		// Already answered as retryable: as it stands.
 		return err
 	}
 	var inactive *feature.NotActiveError
@@ -416,19 +420,19 @@ func txnStatus(err error) error {
 	return revisionStatus("txn", err)
 }
 
-// executeTxn plans the request's branches from floor, with the etcd read
-// options sent with each range when shaped, and executes them.
+// executeTxn plans the request's branches from floor, with the read options
+// reads allows sent with each range, and executes them.
 //
 // A compare over the empty interval is settled by txnCompares. One that
 // fails (holds false) is sent as a compare no key satisfies
 // (neverHoldsCompare), beside the others and with both branches, so the
 // store validates the whole request, as it does any other, before it runs
 // the failure branch.
-func (s *kvServer) executeTxn(ctx context.Context, req *pb.TxnRequest, compares []service.Compare, holds bool, floor []byte, shaped bool) (success, failure *txnPlan, resp *service.TransactionResponse, err error) {
-	if success, err = txnBranch(req.Success, floor, shaped); err != nil {
+func (s *kvServer) executeTxn(ctx context.Context, req *pb.TxnRequest, compares []service.Compare, holds bool, floor []byte, reads txnReads) (success, failure *txnPlan, resp *service.TransactionResponse, err error) {
+	if success, err = txnBranch(req.Success, floor, reads); err != nil {
 		return nil, nil, nil, err
 	}
-	if failure, err = txnBranch(req.Failure, floor, shaped); err != nil {
+	if failure, err = txnBranch(req.Failure, floor, reads); err != nil {
 		return nil, nil, nil, err
 	}
 	// An etcd write answers with the revision it wrote at; a store without
@@ -601,6 +605,9 @@ type txnStep struct {
 	// read is the index of the service op whose answer is the step's read
 	// (the range itself, or the prev_kv read), -1 for none.
 	read int
+	// ordered: the read was sent with the range's sort and revision bounds,
+	// so its answer is the page the range asked for.
+	ordered bool
 	// write is the index of the step's put, -1 for none.
 	write int
 	// deletes are the indexes of a delete-range's ranged deletes: its range
@@ -617,8 +624,9 @@ type txnPlan struct {
 	ops    []service.Op
 	steps  []txnStep
 	writes bool
-	// shaped: an op carries read options (a limit, keys-only, count-only
-	// or an open end), which need featuregate.EtcdTxnReadOptions.
+	// shaped: an op carries read options (a limit, keys-only, count-only,
+	// an open end, a sort or revision bounds), which need
+	// featuregate.EtcdTxnReadOptions, the last two EtcdTxnReadSort as well.
 	shaped bool
 	// puts and dels are every key the branch may put and every range it may
 	// delete, its nested transactions' branches included, for the duplicate
@@ -631,6 +639,40 @@ type txnPlan struct {
 // may carry: etcd's default --max-txn-ops, answered over it as etcd answers
 // (rpctypes.ErrGRPCTooManyOps), before anything is planned.
 const maxTxnOps = 128
+
+// txnReads is how much of a range's options a Txn's plan sends with its read,
+// each more than the one before under a later feature gate. What a plan does
+// not send, txnRangeResponse applies to the answer.
+type txnReads int
+
+const (
+	// txnReadsWhole sends none: a bounded range is read whole.
+	txnReadsWhole txnReads = iota
+	// txnReadsShaped sends the options of featuregate.EtcdTxnReadOptions: an
+	// open range end, count_only and, for a range in key order without
+	// revision bounds, its limit and keys_only.
+	txnReadsShaped
+	// txnReadsOrdered also sends a range's sort and revision bounds
+	// (featuregate.EtcdTxnReadSort), with its limit and keys_only.
+	txnReadsOrdered
+)
+
+// fallback is the plan to try after err refused one that sent the options of
+// r, before anything was proposed: the plan without the options whose gate
+// the cluster has not activated. ok is false for any other outcome, and for
+// a plan that sent no options (shaped).
+func (r txnReads) fallback(err error, shaped bool) (next txnReads, ok bool) {
+	var inactive *feature.NotActiveError
+	switch {
+	case r == txnReadsWhole || !shaped:
+		return r, false
+	case r == txnReadsOrdered && errors.As(err, &inactive) && inactive.Feature == featuregate.EtcdTxnReadSort:
+		return txnReadsShaped, true
+	case readOptionsInactive(err):
+		return txnReadsWhole, true
+	}
+	return r, false
+}
 
 // readOptionsInactive reports whether err is the transaction service's
 // refusal of read options the cluster has not activated, made before
@@ -858,19 +900,20 @@ func mergeTxnDeleteRanges(dels [][2][]byte) [][2][]byte {
 	return out
 }
 
-// txnBranch translates one branch of an etcd Txn. With shaped, a range's
-// limit, keys_only and count_only and an open range end are sent with its
-// ops (service.Op read options), so the engine reads and charges only the
-// answer asked for; without, a bounded range is read whole and
-// txnRangeResponse shapes it, as before the read options existed, and a
-// count_only range is refused as retryable (readOptionsUnavailable): read
-// whole, it would be charged for values it never answers.
-func txnBranch(in []*pb.RequestOp, floor []byte, shaped bool) (*txnPlan, error) {
-	return txnBranchAt(in, floor, shaped, 0)
+// txnBranch translates one branch of an etcd Txn. A range's options are sent
+// with its ops (service.Op read options) as far as reads allows, so the
+// engine reads and charges only the answer asked for. With none sent, a
+// bounded range is read whole and txnRangeResponse shapes it, as before the
+// read options existed, and a count_only range is refused as retryable
+// (readOptionsUnavailable): read whole, it would be charged for values it
+// never answers.
+func txnBranch(in []*pb.RequestOp, floor []byte, reads txnReads) (*txnPlan, error) {
+	return txnBranchAt(in, floor, reads, 0)
 }
 
 // txnBranchAt plans a branch nested depth transactions deep.
-func txnBranchAt(in []*pb.RequestOp, floor []byte, shaped bool, depth int) (*txnPlan, error) {
+func txnBranchAt(in []*pb.RequestOp, floor []byte, reads txnReads, depth int) (*txnPlan, error) {
+	shaped := reads >= txnReadsShaped
 	p := &txnPlan{}
 	var puts [][]byte
 	var dels [][2][]byte
@@ -900,16 +943,25 @@ func txnBranchAt(in []*pb.RequestOp, floor []byte, shaped bool, depth int) (*txn
 				return nil, readOptionsUnavailable("count-only range")
 			}
 			if shaped {
-				if !txnRangeReorders(r) {
-					// A range in key order without revision bounds takes
-					// its first keys at the engine; one sorted otherwise,
-					// or bounded, is read whole and txnRangeResponse
-					// sorts, bounds and limits it, as Range does.
+				// The engine takes the page of a range sorted otherwise
+				// than in key order, or bounded by revision, only when it
+				// is sent its sort and bounds; without them it is read
+				// whole and txnRangeResponse sorts, bounds and limits it.
+				// A count is every key in the range, whatever its sort,
+				// bounds and limit.
+				reorders := txnRangeReorders(r)
+				if reorders && reads >= txnReadsOrdered && !r.CountOnly {
+					step.ordered = true
+					read.SortOrder, read.SortTarget = rangeSort(r.SortOrder, r.SortTarget)
+					read.MinModRevision, read.MaxModRevision = r.MinModRevision, r.MaxModRevision
+					read.MinCreateRevision, read.MaxCreateRevision = r.MinCreateRevision, r.MaxCreateRevision
+				}
+				if !reorders || step.ordered {
 					read.Limit = r.Limit
 					read.KeysOnly = r.KeysOnly
 				}
 				read.CountOnly = r.CountOnly
-				p.shaped = p.shaped || read.Limit > 0 || read.KeysOnly || read.CountOnly || read.OpenEnd
+				p.shaped = p.shaped || read.Limit > 0 || read.KeysOnly || read.CountOnly || read.OpenEnd || step.ordered
 			}
 			step.read = p.add(read)
 		case *pb.RequestOp_RequestPut:
@@ -1013,10 +1065,10 @@ func txnBranchAt(in []*pb.RequestOp, floor []byte, shaped bool, depth int) (*txn
 				// key satisfies (a version below 0) says in its own apply.
 				compares = append(compares, neverHoldsCompare)
 			}
-			if step.success, err = txnBranchAt(r.Success, floor, shaped, depth+1); err != nil {
+			if step.success, err = txnBranchAt(r.Success, floor, reads, depth+1); err != nil {
 				return nil, err
 			}
-			if step.failure, err = txnBranchAt(r.Failure, floor, shaped, depth+1); err != nil {
+			if step.failure, err = txnBranchAt(r.Failure, floor, reads, depth+1); err != nil {
 				return nil, err
 			}
 			p.writes = p.writes || step.success.writes || step.failure.writes
@@ -1062,8 +1114,12 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 		}
 		switch o := step.op.Request.(type) {
 		case *pb.RequestOp_RequestRange:
+			answer := txnRangeResponse
+			if step.ordered {
+				answer = txnOrderedRangeResponse
+			}
 			out = append(out, &pb.ResponseOp{Response: &pb.ResponseOp_ResponseRange{
-				ResponseRange: txnRangeResponse(o.RequestRange, read, header),
+				ResponseRange: answer(o.RequestRange, read, header),
 			}})
 		case *pb.RequestOp_RequestPut:
 			put := &pb.PutResponse{Header: header}
@@ -1135,8 +1191,8 @@ func txnRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.
 		return resp
 	}
 	if txnRangeReorders(req) {
-		// The read was sent whole (txnBranchAt): the bounds and the limit
-		// apply to the sorted keys here.
+		// The read was sent whole (txnReadsShaped or less): the bounds and
+		// the limit apply to the sorted keys here.
 		kvs = pruneByRevisionBounds(kvs, req)
 		if req.Limit > 0 && int64(len(kvs)) > req.Limit {
 			kvs = kvs[:req.Limit]
@@ -1157,6 +1213,19 @@ func txnRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.
 		}
 	}
 	return resp
+}
+
+// txnOrderedRangeResponse answers an etcd range op whose sort, revision bounds
+// and limit the engine applied (txnStep.ordered): the read's keys are the
+// page, in its order, without values for keys_only, and more says keys within
+// the bounds lie past it.
+func txnOrderedRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.ResponseHeader) *pb.RangeResponse {
+	return &pb.RangeResponse{
+		Header: header,
+		Kvs:    kvsToEtcd(read.Kvs),
+		Count:  read.Count,
+		More:   req.Limit > 0 && read.Matched > int64(len(read.Kvs)),
+	}
 }
 
 // txnReadOp is the service read of an etcd key and range end: a get of one
@@ -1190,8 +1259,8 @@ func txnReadOp(key, rangeEnd, floor []byte, shaped bool) (op service.Op, ok bool
 
 // txnRangeReorders reports whether a transaction range read's answer is not
 // its range's first keys in ascending key order: a sort by another order or
-// target, or a create or mod revision bound, which txnRangeResponse applies
-// before the limit, so the read is sent without the limit.
+// target, or a create or mod revision bound, all of which apply before the
+// limit: a read sent without them is sent without the limit too.
 func txnRangeReorders(r *pb.RangeRequest) bool {
 	if r.SortTarget != pb.RangeRequest_KEY || (r.SortOrder != pb.RangeRequest_NONE && r.SortOrder != pb.RangeRequest_ASCEND) {
 		return true
