@@ -134,6 +134,7 @@ type kvUserStore struct {
 	store          kvstore.KVStore
 	idgen          dao.IDGenerator
 	quotaChecker   quota.Checker        // optional; nil skips quota enforcement
+	quota          quotaReserver        // set by WithQuota; nil meters no account
 	audit          audit.AuditLogger    // optional; nil disables audit emission
 	identity       tenant.IdentityIndex // optional; nil skips identity-index maintenance
 	atomicIdentity bool                 // set by WithAtomicIdentity; see that option's doc
@@ -250,6 +251,43 @@ func (s *kvUserStore) log() *slog.Logger {
 	return s.logger
 }
 
+// quotaReserver takes and gives back units of a tenant's quota. Reserve counts
+// the objects held reports before the limit applies, and refuses with a
+// *quota.ExceededError.
+type quotaReserver interface {
+	Reserve(ctx context.Context, tenantID string, resource quota.Resource, held func(context.Context) (int64, error)) error
+	Release(ctx context.Context, tenantID string, resource quota.Resource)
+}
+
+// WithQuota holds every account the store creates to its tenant's user limit:
+// a create reserves its slot before anything is written and gives it back when
+// it fails, and a delete frees it.
+func WithQuota(q quotaReserver) Option {
+	return func(s *kvUserStore) {
+		s.quota = q
+	}
+}
+
+// reserveAccount takes one account from tenantID's user limit. A repeat of an
+// existing username is reported as that conflict even at the limit, which an
+// idempotent bootstrap relies on.
+func (s *kvUserStore) reserveAccount(ctx context.Context, tenantID, username string) error {
+	err := s.quota.Reserve(ctx, tenantID, quota.ResourceUsers, func(ctx context.Context) (int64, error) {
+		var n int64
+		err := s.store.Scan(ctx, keyPrefixTenant+tenantID+"/", func(string, []byte) error {
+			n++
+			return nil
+		})
+		return n, err
+	})
+	if _, exceeded := errors.AsType[*quota.ExceededError](err); exceeded {
+		if holder, gerr := s.store.Get(ctx, usernameIndexKey(tenantID, username)); gerr == nil && holder != nil {
+			return &UsernameExistsError{Username: username, TenantID: tenantID}
+		}
+	}
+	return err
+}
+
 // WithQuotaChecker returns a new kvUserStore with the given quota.Checker
 // applied. Passing nil disables quota enforcement.
 func (s *kvUserStore) WithQuotaChecker(checker quota.Checker) *kvUserStore {
@@ -333,6 +371,19 @@ func (s *kvUserStore) CreateUser(ctx context.Context, req *CreateUserRequest) (c
 	emailKey := ""
 	if email != "" {
 		emailKey = emailIndexKey(tenantID, email)
+	}
+
+	// The bootstrap admin (System) is never refused; a later create counts it.
+	if s.quota != nil && !req.System {
+		if err := s.reserveAccount(ctx, tenantID, req.Username); err != nil {
+			return nil, err
+		}
+		// Deferred first, so it runs after the rollback below.
+		defer func() {
+			if retErr != nil {
+				s.quota.Release(ctx, tenantID, quota.ResourceUsers)
+			}
+		}()
 	}
 
 	if s.atomicIdentity {
@@ -2427,6 +2478,11 @@ func (s *kvUserStore) deleteUser(ctx context.Context, id uint64, guard func(*Use
 		return nil, &ConcurrentUpdateError{ID: id}
 	}
 	committed = true
+	// Only the call whose conditional delete removed the record gets here, so
+	// the account's slot is freed once.
+	if s.quota != nil {
+		s.quota.Release(ctx, existing.TenantID, quota.ResourceUsers)
+	}
 
 	// Release the claim. A stale one would keep routing the id to a tenant
 	// that no longer holds it, and the id is never reissued, so nothing later
