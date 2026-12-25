@@ -71,6 +71,72 @@ func eachKeys(t *testing.T, s *Store, batch storage.Batch, withValue bool) ([]st
 	return keys, values, err
 }
 
+// isRangeScanError reports whether err is the StoreError of a failed scan.
+func isRangeScanError(err error) bool {
+	var storeErr *StoreError
+	return errors.As(err, &storeErr) && storeErr.Op == "range scan"
+}
+
+// TestEachInBatchAt_ReadsTheRequestedRevision: a visit at a past revision sees
+// what RangeInBatchAt reads there: the value since overwritten and not the key
+// written later, nor one deleted since, which has no metadata to be found by.
+// Without values it carries the same metadata and no value.
+func TestEachInBatchAt_ReadsTheRequestedRevision(t *testing.T) {
+	s := newTestStore(t)
+	for _, k := range []string{"a", "b", "d"} {
+		if _, err := s.Put([]byte(k), []byte("v"+k), 0); err != nil {
+			t.Fatalf("Put %s: %v", k, err)
+		}
+	}
+	past := s.CurrentRevision()
+	if _, err := s.Put([]byte("a"), []byte("va2"), 0); err != nil {
+		t.Fatalf("Put a: %v", err)
+	}
+	if _, err := s.Delete([]byte("b")); err != nil {
+		t.Fatalf("Delete b: %v", err)
+	}
+	if _, err := s.Put([]byte("c"), []byte("vc"), 0); err != nil {
+		t.Fatalf("Put c: %v", err)
+	}
+	batch := s.Storage().Batch()
+	defer func() { _ = batch.Close() }()
+
+	for _, tc := range []struct {
+		rev       int64
+		withValue bool
+		want      string
+	}{
+		{past, true, "a=va d=vd "},
+		{past, false, "a= d= "},
+		{s.CurrentRevision(), true, "a=va2 c=vc d=vd "},
+	} {
+		var got string
+		err := s.EachInBatchAt(batch, tc.rev, []byte("a"), []byte("z"), tc.withValue, func(kv *service.KeyValue) bool {
+			if kv.ModRevision > tc.rev {
+				t.Errorf("at revision %d: %s has mod revision %d", tc.rev, kv.Key, kv.ModRevision)
+			}
+			got += string(kv.Key) + "=" + string(kv.Value) + " "
+			return true
+		})
+		if err != nil || got != tc.want {
+			t.Errorf("at revision %d, values %v: visited %q, %v; want %q", tc.rev, tc.withValue, got, err, tc.want)
+		}
+	}
+
+	visits := 0
+	if err := s.EachInBatchAt(batch, past, []byte("a"), []byte("z"), false, func(*service.KeyValue) bool {
+		visits++
+		return false
+	}); err != nil || visits != 1 {
+		t.Errorf("a visit that stops: %d visits, %v; want 1", visits, err)
+	}
+
+	faulty := &eachFaultBatch{Batch: batch, failMeta: true}
+	if err := s.EachInBatchAt(faulty, past, []byte("a"), []byte("z"), false, func(*service.KeyValue) bool { return true }); !isRangeScanError(err) {
+		t.Errorf("a failed scan answered %v, want a range scan StoreError", err)
+	}
+}
+
 // TestEachLiveInBatch_VisitsTheLiveState: the keys live now are visited with
 // their current metadata and value, and a deleted key is not.
 func TestEachLiveInBatch_VisitsTheLiveState(t *testing.T) {
