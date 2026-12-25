@@ -44,7 +44,7 @@ func TestIs_ExactMatchOnly(t *testing.T) {
 }
 
 func TestPaths_SortedAllowlist(t *testing.T) {
-	want := []string{"/v1/ca/bootstrap", "/v1/cluster/keydelivery", "/v1/cluster/nodekey", "/v1/config/initialized"}
+	want := []string{"/v1/ca/bootstrap", "/v1/config/initialized"}
 	got := Paths()
 	if len(got) != len(want) {
 		t.Fatalf("Paths() = %q, want %q", got, want)
