@@ -19,8 +19,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -555,4 +558,176 @@ func TestAdvertiser_Close_NeverStartedIsSafe(t *testing.T) {
 	})
 	// Close only deregisters after a successful Start.
 	assert.Equal(t, 0, store.deleteCount())
+}
+
+// ---------------------------------------------------------------------------
+// Advertiser refresh after a refused renewal
+// ---------------------------------------------------------------------------
+
+// errRenewalRefused is what refusingStore answers a renewal it refuses.
+var errRenewalRefused = errors.New("refusingStore: leadership transfer in progress")
+
+// refusingStore refuses every renewal for which refuse, given the time since
+// the store was made, answers true. It records when each PutMember was called
+// and when one last succeeded.
+type refusingStore struct {
+	*fakeStore
+	refuse func(elapsed time.Duration) bool
+	made   time.Time
+
+	callsMu sync.Mutex
+	calls   []time.Duration
+	renewed []time.Duration
+}
+
+func newRefusingStore(refuse func(elapsed time.Duration) bool) *refusingStore {
+	return &refusingStore{fakeStore: newFakeStore(), refuse: refuse, made: time.Now()}
+}
+
+func (s *refusingStore) PutMember(ctx context.Context, nodeID uint64, data []byte, ttl time.Duration) error {
+	elapsed := time.Since(s.made)
+	refused := s.refuse(elapsed)
+	s.callsMu.Lock()
+	s.calls = append(s.calls, elapsed)
+	if !refused {
+		s.renewed = append(s.renewed, elapsed)
+	}
+	s.callsMu.Unlock()
+	if refused {
+		return errRenewalRefused
+	}
+	return s.fakeStore.PutMember(ctx, nodeID, data, ttl)
+}
+
+// callTimes returns when each PutMember was called.
+func (s *refusingStore) callTimes() []time.Duration {
+	s.callsMu.Lock()
+	defer s.callsMu.Unlock()
+	return slices.Clone(s.calls)
+}
+
+// renewalTimes returns when each PutMember succeeded.
+func (s *refusingStore) renewalTimes() []time.Duration {
+	s.callsMu.Lock()
+	defer s.callsMu.Unlock()
+	return slices.Clone(s.renewed)
+}
+
+// startRefreshing starts an Advertiser with the default lease and interval.
+func startRefreshing(t *testing.T, store MembershipStore, opts ...AdvertiseOption) *Advertiser {
+	t.Helper()
+	a, err := NewAdvertiser(store, Member{NodeID: 13, Address: "10.0.0.2:63001"}, AdvertiseConfig{}, opts...)
+	require.NoError(t, err)
+	require.NoError(t, a.Start(context.Background()))
+	return a
+}
+
+// A store that refuses four of every five seconds, as a leader does whose
+// leadership is asked away again and again, still renews the record inside
+// its lifetime: a refused renewal is tried again before the next tick
+// (go-qrdb#2976).
+func TestAdvertiser_Refresh_RenewsBetweenRefusals(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const period, open = 5 * time.Second, time.Second
+		store := newRefusingStore(func(elapsed time.Duration) bool { return elapsed%period >= open })
+		a := startRefreshing(t, store)
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		end := time.Since(store.made)
+		require.NoError(t, a.Close())
+
+		last := time.Duration(0)
+		for _, at := range append(store.renewalTimes(), end) {
+			require.Less(t, at-last, DefaultLeaseTTL, "the record lapsed: not renewed between %s and %s", last, at)
+			last = at
+		}
+	})
+}
+
+// One refusal is tried again after the retry delay, and the renewal that
+// succeeds returns the loop to its normal interval.
+func TestAdvertiser_Refresh_ReturnsToTheIntervalAfterASuccess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		refusedUntil := DefaultKeepAliveInterval + keepAliveRetryDelay
+		store := newRefusingStore(func(elapsed time.Duration) bool { return elapsed > 0 && elapsed < refusedUntil })
+		a := startRefreshing(t, store)
+		time.Sleep(refusedUntil + 2*DefaultKeepAliveInterval)
+		synctest.Wait()
+		require.NoError(t, a.Close())
+
+		assert.Equal(t, []time.Duration{
+			0,
+			DefaultKeepAliveInterval,
+			refusedUntil,
+			refusedUntil + DefaultKeepAliveInterval,
+			refusedUntil + 2*DefaultKeepAliveInterval,
+		}, store.callTimes())
+	})
+}
+
+// A store that always refuses is called no more often than the retry delay
+// allows, whatever the interval.
+func TestAdvertiser_Refresh_AlwaysRefusedKeepsTheRetryDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := newRefusingStore(func(elapsed time.Duration) bool { return elapsed > 0 })
+		a := startRefreshing(t, store)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.NoError(t, a.Close())
+
+		calls := store.callTimes()
+		require.Greater(t, len(calls), 2)
+		assert.Equal(t, DefaultKeepAliveInterval, calls[1])
+		for i := 2; i < len(calls); i++ {
+			require.Equal(t, keepAliveRetryDelay, calls[i]-calls[i-1], "between attempts %d and %d", i-1, i)
+		}
+	})
+}
+
+// No renewal is tried again after Close, or while the barrier is sealed; the
+// unseal lets the pending one go out.
+func TestAdvertiser_Refresh_NoRetryAfterCloseOrWhileSealed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := newRefusingStore(func(elapsed time.Duration) bool { return elapsed > 0 })
+		barrier := newSealedLog()
+		a := startRefreshing(t, store, WithAdvertiseSealProbe(barrier))
+		time.Sleep(DefaultKeepAliveInterval)
+		synctest.Wait()
+		require.Len(t, store.callTimes(), 2, "the registration and one refused renewal")
+
+		barrier.sealed.Store(true)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.Len(t, store.callTimes(), 2, "a renewal was tried while sealed")
+
+		barrier.sealed.Store(false)
+		time.Sleep(keepAliveRetryDelay)
+		synctest.Wait()
+		require.Len(t, store.callTimes(), 3, "the refused renewal was not tried again after the unseal")
+
+		require.NoError(t, a.Close())
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		assert.Len(t, store.callTimes(), 3, "a renewal was tried after Close")
+	})
+}
+
+// The retry delay never exceeds its constant, stays below a short interval,
+// and is never zero, which would be a busy loop.
+func TestAdvertiseConfig_RetryDelay(t *testing.T) {
+	tests := []struct {
+		name     string
+		interval time.Duration
+		want     time.Duration
+	}{
+		{"default", DefaultKeepAliveInterval, keepAliveRetryDelay},
+		{"long", time.Hour, keepAliveRetryDelay},
+		{"short", 60 * time.Millisecond, 10 * time.Millisecond},
+		{"too short to divide", 3, 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, AdvertiseConfig{KeepAliveInterval: tt.interval}.retryDelay())
+		})
+	}
 }
