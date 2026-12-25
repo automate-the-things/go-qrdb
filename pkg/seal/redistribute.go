@@ -169,8 +169,8 @@ func (b *StorageBarrier) redistributeToLocked(ctx context.Context, target *Stora
 	}
 
 	emitAudit(b.config.AuditLogger, "distribute", "barrier", b.config.RootKeyPath, "allow",
-		map[string]string{"domain": string(domain), "threshold": itoa(roster.Threshold),
-			"total": itoa(roster.Total), "policy": string(roster.Policy), "removed": itoa(len(remove))})
+		map[string]string{"domain": string(domain), "threshold": strconv.Itoa(roster.Threshold),
+			"total": strconv.Itoa(roster.Total), "policy": string(roster.Policy), "removed": strconv.Itoa(len(remove))})
 
 	params.ShareCount = count
 	return params, nil

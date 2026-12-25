@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/base64"
 	"log/slog"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -622,7 +623,7 @@ func (b *StorageBarrier) denyRound(round *quorumRound) {
 func (b *StorageBarrier) roundComplete(round *quorumRound, outcome *QuorumOutcome) *QuorumOutcome {
 	emitAudit(b.config.AuditLogger, "quorum-complete", "barrier", b.config.RootKeyPath, "allow",
 		map[string]string{"domain": string(round.domain), "op": string(round.op),
-			"submitted": itoa(outcome.Submitted), "required": itoa(outcome.Required)})
+			"submitted": strconv.Itoa(outcome.Submitted), "required": strconv.Itoa(outcome.Required)})
 	b.logger.Info("share-holder quorum complete",
 		slog.String("domain", string(round.domain)), slog.String("op", string(round.op)),
 		slog.Int("holders", outcome.Submitted))
