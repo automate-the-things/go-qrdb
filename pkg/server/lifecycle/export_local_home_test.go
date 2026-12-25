@@ -36,7 +36,7 @@ func LocalHomeHostOf(t *testing.T, n *Node, registry *seal.BarrierRegistry, tena
 	if err != nil {
 		t.Fatalf("GetTenant(%s): %v", tenantID, err)
 	}
-	h, _, err := n.localHomes.openHome(tb, false)
+	h, _, err := n.localHomes.openHome(t.Context(), tb, false)
 	if err != nil {
 		t.Fatalf("open %s's home: %v", tenantID, err)
 	}
