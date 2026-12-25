@@ -648,7 +648,8 @@ func assertTenantData(t *testing.T, tenantClient *http.Client, port int, dbName 
 // fanOutPassphraseBarrierInit initializes tenantID's barrier as passphrase
 // with the real CLI, as the first admin, through the node on adminPort, and
 // asserts the CLI reports the init accepted by the node on every one of
-// raftPorts.
+// raftPorts. It sends the init again while a node refuses it only because
+// per-node-barrier-keys has not activated there yet.
 func fanOutPassphraseBarrierInit(t *testing.T, cli string, adminPort int, caPath string, certPEM, keyPEM []byte, tenantID, passphrase string, raftPorts []int) {
 	t.Helper()
 	dir := t.TempDir()
@@ -659,17 +660,92 @@ func fanOutPassphraseBarrierInit(t *testing.T, cli string, adminPort int, caPath
 	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := runCLI(t, cli,
-		"--server", fmt.Sprintf("https://127.0.0.1:%d", adminPort),
-		"--ca-file", caPath, "--cert-file", certPath, "--key-file", keyPath, "--timeout", "60s",
-		"tenant", "barrier-init", "--id", tenantID, "--strategy", "passphrase", "--passphrase", passphrase)
-	if err != nil {
-		t.Fatalf("tenant barrier-init through node on %d: %v\noutput: %s", adminPort, err, out)
-	}
-	for _, port := range raftPorts {
-		if want := fmt.Sprintf("127.0.0.1:%d: OK", port); !strings.Contains(out, want) {
-			t.Fatalf("tenant barrier-init output lacks %q:\n%s", want, out)
+	initialized := make(map[int]bool, len(raftPorts))
+	var out string
+	if !pollUntil(90*time.Second, 250*time.Millisecond, func() bool {
+		var err error
+		out, err = runCLI(t, cli,
+			"--server", fmt.Sprintf("https://127.0.0.1:%d", adminPort),
+			"--ca-file", caPath, "--cert-file", certPath, "--key-file", keyPath, "--timeout", "60s",
+			"tenant", "barrier-init", "--id", tenantID, "--strategy", "passphrase", "--passphrase", passphrase)
+		pending, readErr := readBarrierInitFanOut(out, raftPorts, initialized)
+		if readErr != nil {
+			t.Fatalf("tenant barrier-init through node on %d: %v (CLI: %v)\noutput: %s", adminPort, readErr, err, out)
 		}
+		return !pending
+	}) {
+		t.Fatalf("per-node-barrier-keys is still not active on every node\noutput: %s", out)
+	}
+}
+
+// readBarrierInitFanOut reads one tenant barrier-init's answer from the node
+// on each of raftPorts, and records in initialized the nodes that accepted it.
+// It reports pending while a node refused only because per-node-barrier-keys
+// has not activated on it yet: a refusal made before any side effect, so the
+// init may be sent again. A node that accepted an earlier one then answers that
+// it is already initialized. Every other answer, or none, is an error.
+func readBarrierInitFanOut(out string, raftPorts []int, initialized map[int]bool) (pending bool, err error) {
+	for _, port := range raftPorts {
+		node := fmt.Sprintf("127.0.0.1:%d: ", port)
+		var answer string
+		for line := range strings.Lines(out) {
+			if rest, ok := strings.CutPrefix(line, node); ok {
+				answer = strings.TrimSpace(rest)
+				break
+			}
+		}
+		refusal, refused := strings.CutPrefix(answer, "refused: ")
+		switch {
+		case answer == "OK":
+			initialized[port] = true
+		case refused && initialized[port] && strings.Contains(refusal, "barrier already initialized"):
+		case refused && !initialized[port] && strings.Contains(refusal, `cluster feature "per-node-barrier-keys" is not active yet`):
+			pending = true
+		default:
+			return false, fmt.Errorf("node on %d did not accept the init: %q", port, answer)
+		}
+	}
+	return pending, nil
+}
+
+// TestReadBarrierInitFanOut proves, without a cluster, that only the
+// per-node-barrier-keys activation refusal is retried.
+func TestReadBarrierInitFanOut(t *testing.T) {
+	const (
+		notActive = `refused: featuregate: cluster feature "per-node-barrier-keys" is not active yet: every node must run a release that supports it`
+		already   = "refused: qrdb/seal: barrier already initialized"
+	)
+	cases := []struct {
+		name        string
+		first       string
+		second      string
+		initialized bool
+		pending     bool
+		wantErr     bool
+	}{
+		{name: "accepted", first: "OK", second: "OK"},
+		{name: "not active on one node", first: "OK", second: notActive, pending: true},
+		{name: "retry after the first node accepted", first: already, second: "OK", initialized: true},
+		{name: "initialized by someone else", first: already, second: "OK", wantErr: true},
+		{name: "another feature", first: "OK", second: `refused: cluster feature "cluster-shard-ids" is not active yet`, wantErr: true},
+		{name: "another refusal beside a pending one", first: notActive, second: "refused: permission denied", wantErr: true},
+		{name: "no answer", first: "OK", second: "", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := "127.0.0.1:7001: " + tc.first + "\n"
+			if tc.second != "" {
+				out += "127.0.0.1:7002: " + tc.second + "\n"
+			}
+			initialized := map[int]bool{7001: tc.initialized}
+			pending, err := readBarrierInitFanOut(out, []int{7001, 7002}, initialized)
+			if pending != tc.pending || (err != nil) != tc.wantErr {
+				t.Fatalf("readBarrierInitFanOut = %v, %v, want pending %v, error %v", pending, err, tc.pending, tc.wantErr)
+			}
+			if tc.first == "OK" && !initialized[7001] {
+				t.Error("an accepted init was not recorded")
+			}
+		})
 	}
 }
 
