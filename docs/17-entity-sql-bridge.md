@@ -94,7 +94,7 @@ Pointer types map as the type they point to (`entity.GoTypeToSQLType`, `pkg/enti
 
 ## Index Sharing
 
-Indexes declared via struct tags (`index:"true"`, `index:"unique"`) are registered by the DAO at the engine level. `EntityTable.GetIndexes` reports the same indexes to the SQL planner from the registration's `Indexed` and `Unique` flags:
+Indexes declared via struct tags (`index:"true"`, `index:"unique"`) are registered by the DAO at the engine level. `EntityTable.GetIndexes` offers the planner an indexed field when the index service holds its index under the name the DAO registered; without an index subsystem it offers none and the query scans the table. Offered are JSON-stored `string`, `*string`, integer and `float64` fields, not the primary key and not a type with its own JSON or text form. A range that includes `NULL` or the zero value, and any range but a single value on a case-insensitive index, is answered by a full scan:
 
 ```go
 type Product struct {
