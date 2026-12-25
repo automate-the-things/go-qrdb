@@ -124,16 +124,9 @@ func signCSRWith(caCert *x509.Certificate, caKey crypto.Signer, csrPEM []byte, o
 		return nil, err
 	}
 
-	block, _ := pem.Decode(csrPEM)
-	if block == nil {
-		return nil, &CSRParseError{Err: ErrInvalidCSR}
-	}
-	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	csr, err := parseAndVerifyCSR(csrPEM)
 	if err != nil {
-		return nil, &CSRParseError{Err: err}
-	}
-	if err := csr.CheckSignature(); err != nil {
-		return nil, &CSRParseError{Err: err}
+		return nil, err
 	}
 
 	serial, err := randomSerial()

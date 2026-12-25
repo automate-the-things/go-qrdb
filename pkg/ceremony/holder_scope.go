@@ -503,7 +503,7 @@ func validateOfficerEnrolment(d *HolderDeps, req *RegisterOfficerRequest) (csr *
 	if len(req.CSRPEM) == 0 {
 		return nil, nil, "", nil, nil, "", ErrMissingCSRPEM
 	}
-	csr, err = parseCSR(req.CSRPEM)
+	csr, err = parseAndVerifyCSR(req.CSRPEM)
 	if err != nil {
 		return nil, nil, "", nil, nil, "", err
 	}
@@ -1750,22 +1750,6 @@ func (h *holderScope) cleanup() {
 	for k := range h.decoys {
 		delete(h.decoys, k)
 	}
-}
-
-// parseCSR decodes a PEM CSR and checks its self-signature.
-func parseCSR(csrPEM []byte) (*x509.CertificateRequest, error) {
-	block, _ := pem.Decode(csrPEM)
-	if block == nil {
-		return nil, &CSRParseError{Err: ErrInvalidCSR}
-	}
-	csr, err := x509.ParseCertificateRequest(block.Bytes)
-	if err != nil {
-		return nil, &CSRParseError{Err: err}
-	}
-	if err := csr.CheckSignature(); err != nil {
-		return nil, &CSRParseError{Err: err}
-	}
-	return csr, nil
 }
 
 // pemSPKI returns the DER of a PEM PUBLIC KEY block.

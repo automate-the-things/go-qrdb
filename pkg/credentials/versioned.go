@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -265,7 +266,7 @@ func (s *CredentialService) ListCredentials(ctx context.Context) ([]string, erro
 			out = append(out, name)
 		}
 		s.mu.RUnlock()
-		sortStrings(out)
+		slices.Sort(out)
 		return out, nil
 	case StrategyBarrier:
 		return s.listBarrier(ctx)
@@ -675,7 +676,7 @@ func (s *CredentialService) listBarrier(ctx context.Context) ([]string, error) {
 			names = append(names, name)
 		}
 	}
-	sortStrings(names)
+	slices.Sort(names)
 	return names, nil
 }
 
@@ -1387,23 +1388,6 @@ func (s *CredentialService) barrierExists(ctx context.Context, name string) (boo
 	value, exists, err := s.loadBarrierCurrent(ctx, name)
 	secure.Wipe(value)
 	return exists, err
-}
-
-// =============================================================================
-// Tiny utility
-// =============================================================================
-
-// sortStrings is a thin wrapper over sort.Strings to keep an import
-// budget under control in the versioned file.
-func sortStrings(in []string) {
-	// Pure insertion sort — credential lists are O(tens), not O(thousands).
-	for i := 1; i < len(in); i++ {
-		j := i
-		for j > 0 && in[j-1] > in[j] {
-			in[j-1], in[j] = in[j], in[j-1]
-			j--
-		}
-	}
 }
 
 // deleteBarrierStaged removes the staged rotation values of exactly the

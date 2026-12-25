@@ -282,12 +282,13 @@ func (s *CredentialService) MigrateLegacy(ctx context.Context) error {
 // migrationContext bounds migration and layout-move I/O run under
 // migrateMu or layoutMu by rotationAttemptTimeout, when set: every
 // credential operation waits on those locks, and a caller such as the
-// rotation scheduler sets no deadline of its own.
+// rotation scheduler sets no deadline of its own. With no timeout set it is
+// ctx itself, where attemptContext derives a cancellable one.
 func (s *CredentialService) migrationContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if s.rotationAttemptTimeout > 0 {
-		return context.WithTimeout(ctx, s.rotationAttemptTimeout)
+	if s.rotationAttemptTimeout <= 0 {
+		return ctx, func() {}
 	}
-	return ctx, func() {}
+	return s.attemptContext(ctx)
 }
 
 // ensureMigrated runs the migration when it has not finished, before an
