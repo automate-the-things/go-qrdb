@@ -1077,7 +1077,7 @@ func adminURL(port int, path string) string {
 }
 
 // httpPut sends a PUT request to the admin server's KV endpoint.
-// Retries up to 3 times on transient errors (timeouts, connection refused).
+// Makes up to 3 attempts on transient errors (timeouts, connection refused).
 func httpPut(t *testing.T, ca *testCA, port int, key string, value []byte) {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/kv/%s", port, key)
@@ -1105,7 +1105,7 @@ func httpPut(t *testing.T, ca *testCA, port int, key string, value []byte) {
 }
 
 // httpGet sends a GET request to the admin server's KV endpoint and returns the value.
-// Retries up to 3 times on transient errors (timeouts, connection refused).
+// Makes up to 3 attempts on transient errors (timeouts, connection refused).
 func httpGet(t *testing.T, ca *testCA, port int, key string) []byte {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/kv/%s", port, key)
@@ -1134,7 +1134,7 @@ func httpGet(t *testing.T, ca *testCA, port int, key string) []byte {
 }
 
 // httpGetStale sends a GET request with ?consistency=eventual for local
-// state machine reads without Raft coordination. Retries up to 3 times on
+// state machine reads without Raft coordination. Makes up to 3 attempts on
 // transient errors.
 func httpGetStale(t *testing.T, ca *testCA, port int, key string) []byte {
 	t.Helper()
@@ -1164,7 +1164,7 @@ func httpGetStale(t *testing.T, ca *testCA, port int, key string) []byte {
 }
 
 // httpGetStatus sends a GET request and returns status code (for testing 404 etc).
-// Retries up to 3 times on transient errors (timeouts, connection refused).
+// Makes up to 3 attempts on transient errors (timeouts, connection refused).
 func httpGetStatus(t *testing.T, ca *testCA, port int, key string) int {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/kv/%s", port, key)
@@ -1187,7 +1187,7 @@ func httpGetStatus(t *testing.T, ca *testCA, port int, key string) int {
 
 // httpDelete sends a DELETE request to the admin server's KV endpoint.
 // httpDelete sends a DELETE request to the admin server's KV endpoint.
-// Retries up to 3 times on transient errors (timeouts, connection refused).
+// Makes up to 3 attempts on transient errors (timeouts, connection refused).
 func httpDelete(t *testing.T, ca *testCA, port int, key string) {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/kv/%s", port, key)
@@ -1215,7 +1215,7 @@ func httpDelete(t *testing.T, ca *testCA, port int, key string) {
 }
 
 // httpList sends a GET request to list KV keys by prefix.
-// Retries up to 3 times on transient errors (timeouts, connection refused).
+// Makes up to 3 attempts on transient errors (timeouts, connection refused).
 func httpList(t *testing.T, ca *testCA, port int, prefix string) []string {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/kv?prefix=%s", port, prefix)
@@ -1622,7 +1622,7 @@ type kvResult struct {
 }
 
 // httpBatch sends a POST request to /batch with the given operations and
-// returns the batch result. Retries up to 3 times on transient errors.
+// returns the batch result. Makes up to 3 attempts on transient errors.
 func httpBatch(t *testing.T, ca *testCA, port int, ops []batchOp) batchResult {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/batch", port)
@@ -1687,7 +1687,7 @@ type txResult struct {
 }
 
 // httpTx sends a POST request to /tx with the given transaction request and
-// returns the result. Retries up to 3 times on transient errors.
+// returns the result. Makes up to 3 attempts on transient errors.
 func httpTx(t *testing.T, ca *testCA, port int, req txRequest) txResult {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/tx", port)
@@ -1736,7 +1736,7 @@ type revisionResult struct {
 }
 
 // httpRange sends a GET request to /kv/range with the given start and end
-// keys and returns the range result. Retries up to 3 times on transient errors.
+// keys and returns the range result. Makes up to 3 attempts on transient errors.
 func httpRange(t *testing.T, ca *testCA, port int, start, end string) rangeResult {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/kv/range?start=%s", port, start)
@@ -1768,7 +1768,7 @@ func httpRange(t *testing.T, ca *testCA, port int, start, end string) rangeResul
 }
 
 // httpCompact sends a POST request to /kv/compact with the given revision.
-// Retries up to 3 times on transient errors.
+// Makes up to 3 attempts on transient errors.
 func httpCompact(t *testing.T, ca *testCA, port int, revision int64) {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/kv/compact", port)
@@ -1800,7 +1800,7 @@ func httpCompact(t *testing.T, ca *testCA, port int, revision int64) {
 }
 
 // httpCurrentRevision sends a GET request to /kv/revision and returns the
-// current MVCC revision. Retries up to 3 times on transient errors.
+// current MVCC revision. Makes up to 3 attempts on transient errors.
 func httpCurrentRevision(t *testing.T, ca *testCA, port int) int64 {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/kv/revision", port)
@@ -1828,36 +1828,6 @@ func httpCurrentRevision(t *testing.T, ca *testCA, port int) int64 {
 	return 0
 }
 
-// httpGetWithRevision sends a GET request to /kv/{key}?revision=true and
-// returns the full MVCC key-value result. Retries up to 3 times on transient
-// errors.
-func httpGetWithRevision(t *testing.T, ca *testCA, port int, key string) kvResult {
-	t.Helper()
-	url := fmt.Sprintf("https://127.0.0.1:%d/kv/%s?revision=true", port, key)
-	client := mtlsHTTPClient(t, ca, 10*time.Second)
-	const maxRetries = 3
-	var lastErr error
-	for range pollAttempts(maxRetries, transportRetryInterval) {
-		resp, err := client.Get(url)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			t.Fatalf("httpGetWithRevision %s: status %d, body: %s", key, resp.StatusCode, body)
-		}
-		var result kvResult
-		if decErr := json.NewDecoder(resp.Body).Decode(&result); decErr != nil {
-			t.Fatalf("httpGetWithRevision: decode: %v", decErr)
-		}
-		return result
-	}
-	t.Fatalf("httpGetWithRevision: %v (after %d attempts)", lastErr, maxRetries)
-	return kvResult{}
-}
-
 // ---------------------------------------------------------------------------
 // Lease helpers
 // ---------------------------------------------------------------------------
@@ -1877,7 +1847,7 @@ type leasesResult struct {
 }
 
 // httpLeaseGrant sends a POST request to /lease/grant with the given TTL
-// and returns the lease result. Retries up to 3 times on transient errors.
+// and returns the lease result. Makes up to 3 attempts on transient errors.
 func httpLeaseGrant(t *testing.T, ca *testCA, port int, ttl int64) leaseResult {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/lease/grant", port)
@@ -1913,7 +1883,7 @@ func httpLeaseGrant(t *testing.T, ca *testCA, port int, ttl int64) leaseResult {
 }
 
 // httpLeaseRevoke sends a POST request to /lease/revoke with the given
-// lease ID. Retries up to 3 times on transient errors.
+// lease ID. Makes up to 3 attempts on transient errors.
 func httpLeaseRevoke(t *testing.T, ca *testCA, port int, leaseID int64) {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/lease/revoke", port)
@@ -1945,7 +1915,7 @@ func httpLeaseRevoke(t *testing.T, ca *testCA, port int, leaseID int64) {
 }
 
 // httpLeaseKeepAlive sends a POST request to /lease/keepalive with the given
-// lease ID and returns the refreshed lease result. Retries up to 3 times on
+// lease ID and returns the refreshed lease result. Makes up to 3 attempts on
 // transient errors.
 func httpLeaseKeepAlive(t *testing.T, ca *testCA, port int, leaseID int64) leaseResult {
 	t.Helper()
@@ -1982,7 +1952,7 @@ func httpLeaseKeepAlive(t *testing.T, ca *testCA, port int, leaseID int64) lease
 }
 
 // httpLeaseTTL sends a GET request to /lease/ttl?lease_id=N and returns the
-// lease with its remaining TTL. Retries up to 3 times on transient errors.
+// lease with its remaining TTL. Makes up to 3 attempts on transient errors.
 func httpLeaseTTL(t *testing.T, ca *testCA, port int, leaseID int64) leaseResult {
 	t.Helper()
 	result, err := httpLeaseTTLOrUnconfirmed(t, ca, port, leaseID)
@@ -2059,7 +2029,7 @@ func classifyLeaseTTLResponse(port int, resp *http.Response) (leaseResult, error
 }
 
 // httpLeaseList sends a GET request to /lease/list and returns all active
-// leases. Retries up to 3 times on transient errors.
+// leases. Makes up to 3 attempts on transient errors.
 func httpLeaseList(t *testing.T, ca *testCA, port int) []leaseResult {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/lease/list", port)
@@ -2123,7 +2093,7 @@ type tsAggregateResult struct {
 
 // httpTSWritePoint sends a POST request to /ts/write to store a single
 // time-series data point. The timestamp is set to the current time in
-// nanoseconds. Retries up to 3 times on transient errors.
+// nanoseconds. Makes up to 3 attempts on transient errors.
 func httpTSWritePoint(t *testing.T, ca *testCA, port int, metric string, value float64, tags map[string]string) {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/ts/write", port)
@@ -2163,8 +2133,8 @@ func httpTSWritePoint(t *testing.T, ca *testCA, port int, metric string, value f
 }
 
 // httpTSQuery sends a GET request to /ts/query with the given metric name
-// and time range (nanoseconds) and returns the data points. Retries up to
-// 3 times on transient errors.
+// and time range (nanoseconds) and returns the data points. Makes up to
+// 3 attempts on transient errors.
 func httpTSQuery(t *testing.T, ca *testCA, port int, metric string, startNs, endNs int64) []tsDataPoint {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/ts/query?metric=%s&start_ns=%d&end_ns=%d",
@@ -2194,7 +2164,7 @@ func httpTSQuery(t *testing.T, ca *testCA, port int, metric string, startNs, end
 }
 
 // httpTSListMetrics sends a GET request to /ts/metrics and returns the list
-// of available metric names. Retries up to 3 times on transient errors.
+// of available metric names. Makes up to 3 attempts on transient errors.
 func httpTSListMetrics(t *testing.T, ca *testCA, port int) []string {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/ts/metrics", port)
@@ -2223,7 +2193,7 @@ func httpTSListMetrics(t *testing.T, ca *testCA, port int) []string {
 }
 
 // httpTSDeleteSeries sends a DELETE request to /ts/series/{metric} to remove
-// all data for the given metric. Retries up to 3 times on transient errors.
+// all data for the given metric. Makes up to 3 attempts on transient errors.
 func httpTSDeleteSeries(t *testing.T, ca *testCA, port int, metric string) {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/ts/series/%s", port, metric)
@@ -2252,7 +2222,7 @@ func httpTSDeleteSeries(t *testing.T, ca *testCA, port int, metric string) {
 }
 
 // httpTSAggregate sends a GET request to /ts/aggregate with the given
-// parameters and returns the aggregation results. Retries up to 3 times
+// parameters and returns the aggregation results. Makes up to 3 attempts
 // on transient errors.
 func httpTSAggregate(t *testing.T, ca *testCA, port int, metric string, startNs, endNs int64, fn string, intervalNs int64) []tsAggResult {
 	t.Helper()
@@ -2292,7 +2262,7 @@ type indexQueryResult struct {
 }
 
 // httpIndexCreate sends a POST request to /index/create to create a new
-// secondary index. Retries up to 3 times on transient errors.
+// secondary index. Makes up to 3 attempts on transient errors.
 func httpIndexCreate(t *testing.T, ca *testCA, port int, name, fieldName string) {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/index/create", port)
@@ -2325,7 +2295,7 @@ func httpIndexCreate(t *testing.T, ca *testCA, port int, name, fieldName string)
 }
 
 // httpIndexDrop sends a POST request to /index/drop to remove a secondary
-// index by name. Retries up to 3 times on transient errors.
+// index by name. Makes up to 3 attempts on transient errors.
 func httpIndexDrop(t *testing.T, ca *testCA, port int, name string) {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/index/drop", port)
@@ -2357,7 +2327,7 @@ func httpIndexDrop(t *testing.T, ca *testCA, port int, name string) {
 }
 
 // httpIndexQuery sends a GET request to /index/query with the given index
-// name and value, and returns the matching entity IDs. Retries up to 3 times
+// name and value, and returns the matching entity IDs. Makes up to 3 attempts
 // on transient errors.
 func httpIndexQuery(t *testing.T, ca *testCA, port int, indexName, value string) []string {
 	t.Helper()
@@ -2384,310 +2354,6 @@ func httpIndexQuery(t *testing.T, ca *testCA, port int, indexName, value string)
 		return result.Keys
 	}
 	t.Fatalf("httpIndexQuery: %v (after %d attempts)", lastErr, maxRetries)
-	return nil
-}
-
-// ---------------------------------------------------------------------------
-// Vector helpers
-// ---------------------------------------------------------------------------
-
-// vectorSearchResult is the JSON representation of a vector search result.
-type vectorSearchResult struct {
-	ID       uint64                 `json:"id"`
-	Score    float32                `json:"score"`
-	Vector   []float32              `json:"vector,omitempty"`
-	Metadata map[string]interface{} `json:"metadata,omitempty"`
-	Distance float32                `json:"distance"`
-	Rank     int                    `json:"rank"`
-}
-
-// vectorSearchResponse is the JSON payload returned by POST /vector/search/similar.
-type vectorSearchResponse struct {
-	Results       []vectorSearchResult `json:"results"`
-	Timestamp     int64                `json:"timestamp"`
-	QueryDuration int64                `json:"query_duration"`
-}
-
-// vectorDataResult is the JSON representation of a single stored vector.
-type vectorDataResult struct {
-	ID        uint64                 `json:"id"`
-	Vector    []float32              `json:"vector"`
-	Metadata  map[string]interface{} `json:"metadata,omitempty"`
-	Version   uint64                 `json:"version"`
-	CreatedAt int64                  `json:"created_at"`
-	UpdatedAt int64                  `json:"updated_at"`
-}
-
-// vectorListNSResponse is the JSON payload returned by GET /vector/namespaces.
-type vectorListNSResponse struct {
-	Namespaces []vectorNamespaceInfo `json:"namespaces"`
-	TotalCount int                   `json:"total_count"`
-	Timestamp  int64                 `json:"timestamp"`
-}
-
-// vectorNamespaceInfo is the JSON representation of namespace info in lists.
-type vectorNamespaceInfo struct {
-	Namespace      string            `json:"namespace"`
-	Dimension      uint32            `json:"dimension"`
-	VectorCount    uint64            `json:"vector_count"`
-	DistanceMetric string            `json:"distance_metric"`
-	IndexType      string            `json:"index_type"`
-	IndexConfig    map[string]string `json:"index_config,omitempty"`
-	CreatedAt      int64             `json:"created_at"`
-	UpdatedAt      int64             `json:"updated_at"`
-}
-
-// httpVectorCreateNS sends a POST request to /vector/namespace to create a
-// new vector namespace. Retries up to 3 times on transient errors.
-func httpVectorCreateNS(t *testing.T, ca *testCA, port int, namespace string, dimension int, metric string) {
-	t.Helper()
-	url := fmt.Sprintf("https://127.0.0.1:%d/vector/namespace", port)
-	client := mtlsHTTPClient(t, ca, 10*time.Second)
-	payload := struct {
-		Namespace      string `json:"namespace"`
-		Dimension      uint32 `json:"dimension"`
-		DistanceMetric string `json:"distance_metric"`
-	}{
-		Namespace:      namespace,
-		Dimension:      uint32(dimension),
-		DistanceMetric: metric,
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatalf("httpVectorCreateNS: marshal: %v", err)
-	}
-	const maxRetries = 3
-	var lastErr error
-	for range pollAttempts(maxRetries, transportRetryInterval) {
-		resp, doErr := client.Post(url, "application/json", bytes.NewReader(body))
-		if doErr != nil {
-			lastErr = doErr
-			continue
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			respBody, _ := io.ReadAll(resp.Body)
-			t.Fatalf("httpVectorCreateNS: status %d, body: %s", resp.StatusCode, respBody)
-		}
-		io.ReadAll(resp.Body)
-		return
-	}
-	t.Fatalf("httpVectorCreateNS: %v (after %d attempts)", lastErr, maxRetries)
-}
-
-// httpVectorDeleteNS sends a POST request to /vector/namespace/delete to
-// remove a vector namespace and all its vectors. Retries up to 3 times on
-// transient errors.
-func httpVectorDeleteNS(t *testing.T, ca *testCA, port int, namespace string) {
-	t.Helper()
-	url := fmt.Sprintf("https://127.0.0.1:%d/vector/namespace/delete", port)
-	client := mtlsHTTPClient(t, ca, 10*time.Second)
-	payload := struct {
-		Namespace string `json:"namespace"`
-	}{Namespace: namespace}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatalf("httpVectorDeleteNS: marshal: %v", err)
-	}
-	const maxRetries = 3
-	var lastErr error
-	for range pollAttempts(maxRetries, transportRetryInterval) {
-		resp, doErr := client.Post(url, "application/json", bytes.NewReader(body))
-		if doErr != nil {
-			lastErr = doErr
-			continue
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			respBody, _ := io.ReadAll(resp.Body)
-			t.Fatalf("httpVectorDeleteNS: status %d, body: %s", resp.StatusCode, respBody)
-		}
-		io.ReadAll(resp.Body)
-		return
-	}
-	t.Fatalf("httpVectorDeleteNS: %v (after %d attempts)", lastErr, maxRetries)
-}
-
-// httpVectorUpsert sends a POST request to /vector/upsert to insert or
-// update a vector in the given namespace. Retries up to 3 times on transient
-// errors.
-func httpVectorUpsert(t *testing.T, ca *testCA, port int, namespace string, id uint64, vector []float32, metadata map[string]interface{}) {
-	t.Helper()
-	url := fmt.Sprintf("https://127.0.0.1:%d/vector/upsert", port)
-	client := mtlsHTTPClient(t, ca, 10*time.Second)
-	payload := struct {
-		Namespace string                 `json:"namespace"`
-		ID        uint64                 `json:"id"`
-		Vector    []float32              `json:"vector"`
-		Metadata  map[string]interface{} `json:"metadata,omitempty"`
-	}{
-		Namespace: namespace,
-		ID:        id,
-		Vector:    vector,
-		Metadata:  metadata,
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatalf("httpVectorUpsert: marshal: %v", err)
-	}
-	const maxRetries = 3
-	var lastErr error
-	for range pollAttempts(maxRetries, transportRetryInterval) {
-		resp, doErr := client.Post(url, "application/json", bytes.NewReader(body))
-		if doErr != nil {
-			lastErr = doErr
-			continue
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			respBody, _ := io.ReadAll(resp.Body)
-			t.Fatalf("httpVectorUpsert: status %d, body: %s", resp.StatusCode, respBody)
-		}
-		io.ReadAll(resp.Body)
-		return
-	}
-	t.Fatalf("httpVectorUpsert: %v (after %d attempts)", lastErr, maxRetries)
-}
-
-// httpVectorSearch sends a POST request to /vector/search/similar to perform
-// a k-nearest-neighbor search and returns the results. Retries up to 3 times
-// on transient errors.
-func httpVectorSearch(t *testing.T, ca *testCA, port int, namespace string, vector []float32, topK int) []vectorSearchResult {
-	t.Helper()
-	url := fmt.Sprintf("https://127.0.0.1:%d/vector/search/similar", port)
-	client := mtlsHTTPClient(t, ca, 10*time.Second)
-	payload := struct {
-		Namespace   string    `json:"namespace"`
-		QueryVector []float32 `json:"query_vector"`
-		K           int       `json:"k"`
-	}{
-		Namespace:   namespace,
-		QueryVector: vector,
-		K:           topK,
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatalf("httpVectorSearch: marshal: %v", err)
-	}
-	const maxRetries = 3
-	var lastErr error
-	for range pollAttempts(maxRetries, transportRetryInterval) {
-		resp, doErr := client.Post(url, "application/json", bytes.NewReader(body))
-		if doErr != nil {
-			lastErr = doErr
-			continue
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			respBody, _ := io.ReadAll(resp.Body)
-			t.Fatalf("httpVectorSearch: status %d, body: %s", resp.StatusCode, respBody)
-		}
-		var result vectorSearchResponse
-		if decErr := json.NewDecoder(resp.Body).Decode(&result); decErr != nil {
-			t.Fatalf("httpVectorSearch: decode: %v", decErr)
-		}
-		return result.Results
-	}
-	t.Fatalf("httpVectorSearch: %v (after %d attempts)", lastErr, maxRetries)
-	return nil
-}
-
-// httpVectorGet sends a GET request to /vector/get?namespace=N&id=I and
-// returns the stored vector data. Retries up to 3 times on transient errors.
-func httpVectorGet(t *testing.T, ca *testCA, port int, namespace string, id uint64) vectorDataResult {
-	t.Helper()
-	url := fmt.Sprintf("https://127.0.0.1:%d/vector/get?namespace=%s&id=%d", port, namespace, id)
-	client := mtlsHTTPClient(t, ca, 10*time.Second)
-	const maxRetries = 3
-	var lastErr error
-	for range pollAttempts(maxRetries, transportRetryInterval) {
-		resp, err := client.Get(url)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			t.Fatalf("httpVectorGet: status %d, body: %s", resp.StatusCode, body)
-		}
-		var result vectorDataResult
-		if decErr := json.NewDecoder(resp.Body).Decode(&result); decErr != nil {
-			t.Fatalf("httpVectorGet: decode: %v", decErr)
-		}
-		return result
-	}
-	t.Fatalf("httpVectorGet: %v (after %d attempts)", lastErr, maxRetries)
-	return vectorDataResult{}
-}
-
-// httpVectorDeleteVec sends a POST request to /vector/batch/delete to remove
-// vectors by their IDs from the given namespace. Retries up to 3 times on
-// transient errors.
-func httpVectorDeleteVec(t *testing.T, ca *testCA, port int, namespace string, ids []uint64) {
-	t.Helper()
-	url := fmt.Sprintf("https://127.0.0.1:%d/vector/batch/delete", port)
-	client := mtlsHTTPClient(t, ca, 10*time.Second)
-	payload := struct {
-		Namespace string   `json:"namespace"`
-		IDs       []uint64 `json:"ids"`
-	}{
-		Namespace: namespace,
-		IDs:       ids,
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatalf("httpVectorDeleteVec: marshal: %v", err)
-	}
-	const maxRetries = 3
-	var lastErr error
-	for range pollAttempts(maxRetries, transportRetryInterval) {
-		resp, doErr := client.Post(url, "application/json", bytes.NewReader(body))
-		if doErr != nil {
-			lastErr = doErr
-			continue
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			respBody, _ := io.ReadAll(resp.Body)
-			t.Fatalf("httpVectorDeleteVec: status %d, body: %s", resp.StatusCode, respBody)
-		}
-		io.ReadAll(resp.Body)
-		return
-	}
-	t.Fatalf("httpVectorDeleteVec: %v (after %d attempts)", lastErr, maxRetries)
-}
-
-// httpVectorListNS sends a GET request to /vector/namespaces and returns the
-// list of namespace names. Retries up to 3 times on transient errors.
-func httpVectorListNS(t *testing.T, ca *testCA, port int) []string {
-	t.Helper()
-	url := fmt.Sprintf("https://127.0.0.1:%d/vector/namespaces", port)
-	client := mtlsHTTPClient(t, ca, 10*time.Second)
-	const maxRetries = 3
-	var lastErr error
-	for range pollAttempts(maxRetries, transportRetryInterval) {
-		resp, err := client.Get(url)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			t.Fatalf("httpVectorListNS: status %d, body: %s", resp.StatusCode, body)
-		}
-		var result vectorListNSResponse
-		if decErr := json.NewDecoder(resp.Body).Decode(&result); decErr != nil {
-			t.Fatalf("httpVectorListNS: decode: %v", decErr)
-		}
-		names := make([]string, len(result.Namespaces))
-		for i, ns := range result.Namespaces {
-			names[i] = ns.Namespace
-		}
-		return names
-	}
-	t.Fatalf("httpVectorListNS: %v (after %d attempts)", lastErr, maxRetries)
 	return nil
 }
 
