@@ -2441,12 +2441,9 @@ sdk/go	internal	func	github.com/jeremyhahn/go-qrdb/pkg/dao.Factory.resolvePartit
 #
 # KEEP: helpers called only from the exported FastStateMachine Lookup and storage methods.
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.FastStateMachine.clearStorage
-.	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.FastStateMachine.lookupIndex
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.FastStateMachine.lookupKey
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.FastStateMachine.lookupLease
-.	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.FastStateMachine.lookupMVCC
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.FastStateMachine.lookupPrefix
-.	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.FastStateMachine.lookupTimeSeries
 #
 # KEEP: helpers called only from the exported vector index, remote-GPU client and scalar-index APIs.
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/storage/vector/schema.decodeUint64
