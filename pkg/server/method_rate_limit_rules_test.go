@@ -17,6 +17,7 @@ package server
 import (
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"path/filepath"
 	"strconv"
@@ -25,6 +26,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/quic-go/quic-go"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -39,11 +41,14 @@ import (
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/moduletest"
 )
 
 // methodRulePolicy admits one call and does not measurably refill within a
@@ -200,7 +205,318 @@ func TestMethodRule_ThrottlesOverListener(t *testing.T) {
 			if _, err := client.List(t.Context(), &healthpb.HealthListRequest{}); err != nil {
 				t.Fatalf("the module's method with no rule: %v", err)
 			}
+			if tc.name != "grpc" {
+				return
+			}
+			// A public call is throttled by its source address: a second
+			// connection has a port of its own and the same bucket.
+			again := dialDescriptorNode(t, tc.target(srv), &tls.Config{
+				RootCAs:    testServerCAPool(t),
+				ServerName: "localhost",
+				MinVersion: tls.VersionTLS13,
+			})
+			if _, err := healthpb.NewHealthClient(again).Check(t.Context(), &healthpb.HealthCheckRequest{}); status.Code(err) != codes.ResourceExhausted {
+				t.Fatalf("call on a second connection from the same host: err = %v, want ResourceExhausted", err)
+			}
 		})
+	}
+}
+
+// ruledMiddleware is an auth middleware that authenticates a caller by its
+// certificate name, grants descriptorReader kv:get, and throttles method to
+// one call.
+func ruledMiddleware(t *testing.T, method string) *authmw.AuthMiddleware {
+	t.Helper()
+	limiter := ratelimit.NewTokenBucketLimiter()
+	t.Cleanup(func() { _ = limiter.Close() })
+	return authmw.New(
+		authtest.NewGrantAuthorizer(map[string][]string{descriptorReader: {string(permission.KVGet)}}),
+		authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
+		authmw.WithAuthenticator(certNameIdentity{}),
+		authmw.WithRateLimiter(limiter),
+		authmw.WithRateLimitPolicies(methodRules(method)))
+}
+
+// methodRules is a registry with a one-call rule on each of methods.
+func methodRules(methods ...string) *ratelimit.Registry {
+	r := ratelimit.NewRegistry()
+	for _, m := range methods {
+		r.RegisterMethod(m, methodRulePolicy)
+	}
+	return r
+}
+
+// newRuledNode is a node on cfg that serves the shared test module through
+// mw. It is not started.
+func newRuledNode(t *testing.T, cfg *config.Config, mw *authmw.AuthMiddleware) *descriptorNode {
+	t.Helper()
+	serverTLS, clientTLS := selfSignedMTLS(t)
+	clientTLS.ServerName = "127.0.0.1"
+	module := moduletest.New()
+	srv := New(cfg, newMockKVService(), &mockAdminService{},
+		WithTLS(serverTLS), WithAuthMiddleware(mw), WithModule(module))
+	return &descriptorNode{srv: srv, module: module, reader: clientTLSNamed(t, clientTLS, descriptorReader)}
+}
+
+func startRuledNode(t *testing.T, flags protocolFlags, mw *authmw.AuthMiddleware) *descriptorNode {
+	t.Helper()
+	n := newRuledNode(t, testConfigFull(t, flags, filepath.Join(t.TempDir(), "qrdb.sock")), mw)
+	if err := n.srv.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(n.srv.Stop)
+	return n
+}
+
+// quicListNames is listNames over QUIC.
+func (n *descriptorNode) quicListNames(t *testing.T, cfg *tls.Config) ([]string, callOutcome) {
+	t.Helper()
+	payload, err := proto.Marshal(moduletest.NewRequest("w1"))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	quicTLS := cfg.Clone()
+	quicTLS.NextProtos = []string{wire.ProtocolV3}
+	ctx := callContext(t)
+	conn, err := quic.DialAddr(ctx, n.srv.QUICAddr(), quicTLS, &quic.Config{})
+	if err != nil {
+		t.Fatalf("quic dial: %v", err)
+	}
+	defer func() { _ = conn.CloseWithError(0, "") }()
+	stream, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+	if err := wire.WriteRequest(stream, moduletest.ListMethod, "", 1, payload); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	var names []string
+	for {
+		_, st, body, err := wire.ReadResponse(stream)
+		switch {
+		case errors.Is(err, io.EOF):
+			return names, callServed
+		case err != nil:
+			t.Fatalf("read frame %d: %v", len(names), err)
+		case st == wire.StatusResourceExhausted:
+			return names, callThrottled
+		case st != wire.StatusOK:
+			return names, callOutcome(wire.StatusName(st))
+		}
+		out := moduletest.NewResponse()
+		if err := proto.Unmarshal(body, out); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		names = append(names, moduletest.WidgetOf(out).Name)
+	}
+}
+
+// TestMethodRule_ThrottlesModuleMethodsOverListener: on a node whose only
+// listener is gRPC, Unix or QUIC, a one-call rule on a module's own method
+// with a permission, unary or server-streaming, serves the first call and
+// refuses the second, on a connection of its own, before the module's handler
+// runs. The module's other method is served.
+func TestMethodRule_ThrottlesModuleMethodsOverListener(t *testing.T) {
+	type list func(*descriptorNode, *testing.T) ([]string, callOutcome)
+	for _, tc := range []struct {
+		name  string
+		flags protocolFlags
+		list  list
+	}{
+		{"gRPC", protocolFlags{grpc: true}, func(n *descriptorNode, t *testing.T) ([]string, callOutcome) {
+			return n.listNames(t, n.srv.GRPCAddr(), n.reader)
+		}},
+		{"unix", protocolFlags{unix: true}, func(n *descriptorNode, t *testing.T) ([]string, callOutcome) {
+			return n.listNames(t, n.unixTarget(), n.reader)
+		}},
+		{"QUIC", protocolFlags{quic: true}, func(n *descriptorNode, t *testing.T) ([]string, callOutcome) {
+			return n.quicListNames(t, n.reader)
+		}},
+	} {
+		t.Run(tc.name+" unary", func(t *testing.T) {
+			n := startRuledNode(t, tc.flags, ruledMiddleware(t, moduletest.GetMethod))
+			call := n.unaryCalls()[tc.name]
+			if w, got := call(t, n.reader, moduletest.GetMethod); got != callServed || w.Subject != descriptorReader {
+				t.Fatalf("first call = %+v, %s, want served as %s", w, got, descriptorReader)
+			}
+			if _, got := call(t, n.reader, moduletest.GetMethod); got != callThrottled {
+				t.Fatalf("second call: %s, want throttled", got)
+			}
+			if runs := n.module.Calls(moduletest.GetMethod); runs != 1 {
+				t.Fatalf("the handler ran %d times, want once", runs)
+			}
+			if names, got := tc.list(n, t); got != callServed || len(names) != moduletest.ListLen {
+				t.Fatalf("the method with no rule = %v, %s, want served", names, got)
+			}
+		})
+		t.Run(tc.name+" stream", func(t *testing.T) {
+			n := startRuledNode(t, tc.flags, ruledMiddleware(t, moduletest.ListMethod))
+			// One admission for the whole stream: its messages draw nothing.
+			if names, got := tc.list(n, t); got != callServed || len(names) != moduletest.ListLen {
+				t.Fatalf("first stream = %v, %s, want %d widgets", names, got, moduletest.ListLen)
+			}
+			if names, got := tc.list(n, t); got != callThrottled || len(names) != 0 {
+				t.Fatalf("second stream = %v, %s, want throttled with no message", names, got)
+			}
+			if runs := n.module.Calls(moduletest.ListMethod); runs != 1 {
+				t.Fatalf("the handler ran %d times, want once", runs)
+			}
+			if _, got := n.unaryCalls()[tc.name](t, n.reader, moduletest.GetMethod); got != callServed {
+				t.Fatalf("the method with no rule: %s, want served", got)
+			}
+		})
+	}
+}
+
+// TestStart_MethodRuleRefusedWithoutLimiter: a middleware with a method rule
+// and no rate limiter charges nothing, so the rule stops the node before any
+// listener opens. The same middleware with no method rule starts it.
+func TestStart_MethodRuleRefusedWithoutLimiter(t *testing.T) {
+	flags := protocolFlags{grpc: true, quic: true}
+	mw := authmw.New(allowAll{}, authmw.WithRateLimitPolicies(methodRules(moduletest.GetMethod)))
+	n := newRuledNode(t, testConfigFull(t, flags, ""), mw)
+	err := n.srv.Start()
+	if err == nil {
+		n.srv.Stop()
+	}
+	var e *ratelimit.UnenforcedMethodRuleError
+	if !errors.As(err, &e) || e.Method != moduletest.GetMethod || e.Transport != "" {
+		t.Fatalf("Start = %T(%v), want *ratelimit.UnenforcedMethodRuleError naming %s and no listener", err, err, moduletest.GetMethod)
+	}
+	if !strings.Contains(err.Error(), moduletest.GetMethod) || !strings.Contains(err.Error(), "no rate limiter") {
+		t.Fatalf("refusal %q does not name the method and the missing rate limiter", err)
+	}
+	if n.srv.grpcSrv != nil || n.srv.QUICAddr() != "" {
+		t.Fatal("a listener opened before the rule was refused")
+	}
+
+	policies := ratelimit.NewRegistry()
+	policies.Register(permission.KVGet, methodRulePolicy)
+	startRuledNode(t, flags, authmw.New(allowAll{}, authmw.WithRateLimitPolicies(policies)))
+}
+
+// requireReplacementRefused fails unless replacing mw's registry with next
+// panics and leaves the registry mw had.
+func requireReplacementRefused(t *testing.T, mw *authmw.AuthMiddleware, next *ratelimit.Registry, what string) {
+	t.Helper()
+	before := mw.RateLimitPolicies()
+	defer func() {
+		t.Helper()
+		if recover() == nil {
+			t.Fatalf("a registry that %s was installed", what)
+		}
+		if mw.RateLimitPolicies() != before {
+			t.Fatalf("a refused registry that %s replaced the checked one", what)
+		}
+	}()
+	authmw.WithRateLimitPolicies(next)(mw)
+}
+
+// TestMethodRule_ReplacementOnARunningNode: a registry applied to the
+// middleware of a running node may change the permission policies, which take
+// effect, but neither drop, change nor add a method rule: the checked rule is
+// enforced throughout.
+func TestMethodRule_ReplacementOnARunningNode(t *testing.T) {
+	mw := ruledMiddleware(t, moduletest.GetMethod)
+	n := startRuledNode(t, protocolFlags{grpc: true}, mw)
+	call := n.grpcCall(n.srv.GRPCAddr())
+	if _, got := call(t, n.reader, moduletest.GetMethod); got != callServed {
+		t.Fatalf("first call: %s, want served", got)
+	}
+
+	changed := ratelimit.NewRegistry()
+	changed.RegisterMethod(moduletest.GetMethod, ratelimit.Policy{RatePerSecond: 1000, Burst: 1000})
+	requireReplacementRefused(t, mw, nil, "is nil")
+	requireReplacementRefused(t, mw, ratelimit.NewRegistry(), "drops the rule")
+	requireReplacementRefused(t, mw, changed, "changes the rule")
+	requireReplacementRefused(t, mw, methodRules(moduletest.GetMethod, moduletest.ListMethod), "adds a rule")
+	if _, got := call(t, n.reader, moduletest.GetMethod); got != callThrottled {
+		t.Fatalf("second call after the refused replacements: %s, want throttled", got)
+	}
+
+	next := methodRules(moduletest.GetMethod)
+	next.Register(permission.KVGet, methodRulePolicy)
+	authmw.WithRateLimitPolicies(next)(mw)
+	if _, got := call(t, n.reader, moduletest.GetMethod); got != callThrottled {
+		t.Fatalf("a call after the permission policies changed: %s, want throttled", got)
+	}
+	// List has no method rule: the new kv:get policy alone throttles it.
+	if _, got := n.listNames(t, n.srv.GRPCAddr(), n.reader); got != callServed {
+		t.Fatalf("first List: %s, want served", got)
+	}
+	if _, got := n.listNames(t, n.srv.GRPCAddr(), n.reader); got != callThrottled {
+		t.Fatalf("second List: %s, want throttled by the new permission policy", got)
+	}
+}
+
+// TestStart_RefusedMethodRulesCanBeCorrected: a node that refuses the rules
+// themselves does not pin them, so the same middleware takes corrected ones
+// and starts a node.
+func TestStart_RefusedMethodRulesCanBeCorrected(t *testing.T) {
+	const unknown = "/" + moduletest.ServiceName + "/Gte"
+	mw := ruledMiddleware(t, unknown)
+	err := newRuledNode(t, testConfigFull(t, protocolFlags{grpc: true}, ""), mw).srv.Start()
+	var e *ratelimit.UnknownMethodError
+	if !errors.As(err, &e) || e.Method != unknown {
+		t.Fatalf("Start = %T(%v), want *ratelimit.UnknownMethodError naming %s", err, err, unknown)
+	}
+	authmw.WithRateLimitPolicies(methodRules(moduletest.GetMethod))(mw)
+	startRuledNode(t, protocolFlags{grpc: true}, mw)
+	requireReplacementRefused(t, mw, ratelimit.NewRegistry(), "drops the rule")
+}
+
+// TestStart_FailedAfterTheCheckKeepsMethodRules: a node that accepts the
+// rules and then fails to bind leaves them pinned: the middleware takes no
+// other rules, and a node started with it next enforces the same ones.
+func TestStart_FailedAfterTheCheckKeepsMethodRules(t *testing.T) {
+	occupied := mustListen(t)
+	defer func() { _ = occupied.Close() }()
+	mw := ruledMiddleware(t, moduletest.GetMethod)
+	cfg := testConfigFull(t, protocolFlags{grpc: true}, "")
+	cfg.Server.GRPCPort = listenerPort(t, occupied)
+	n := newRuledNode(t, cfg, mw)
+	if err := n.srv.Start(); err == nil {
+		n.srv.Stop()
+		t.Fatal("Start on an occupied port succeeded")
+	}
+	requireReplacementRefused(t, mw, ratelimit.NewRegistry(), "drops the rule")
+
+	n = startRuledNode(t, protocolFlags{grpc: true}, mw)
+	call := n.grpcCall(n.srv.GRPCAddr())
+	if _, got := call(t, n.reader, moduletest.GetMethod); got != callServed {
+		t.Fatalf("first call: %s, want served", got)
+	}
+	if _, got := call(t, n.reader, moduletest.GetMethod); got != callThrottled {
+		t.Fatalf("second call: %s, want throttled", got)
+	}
+}
+
+// TestStart_TwoNodesShareMethodRules: two nodes on one middleware check and
+// enforce the same rules, on one bucket. A node that refuses them, as it
+// serves no such method, does not unpin them from the one that runs, nor
+// does the stop of the other.
+func TestStart_TwoNodesShareMethodRules(t *testing.T) {
+	mw := ruledMiddleware(t, moduletest.GetMethod)
+	first := startRuledNode(t, protocolFlags{grpc: true}, mw)
+	second := startRuledNode(t, protocolFlags{grpc: true}, mw)
+	if _, got := first.grpcCall(first.srv.GRPCAddr())(t, first.reader, moduletest.GetMethod); got != callServed {
+		t.Fatalf("call on the first node: %s, want served", got)
+	}
+	if _, got := second.grpcCall(second.srv.GRPCAddr())(t, second.reader, moduletest.GetMethod); got != callThrottled {
+		t.Fatalf("call on the second node: %s, want throttled", got)
+	}
+
+	err := New(testConfigFull(t, protocolFlags{grpc: true}, ""), newMockKVService(), &mockAdminService{},
+		WithCeremonyCA(testServerCA), WithAuthMiddleware(mw)).Start()
+	var e *ratelimit.UnknownMethodError
+	if !errors.As(err, &e) {
+		t.Fatalf("Start of a node without the module = %T(%v), want *ratelimit.UnknownMethodError", err, err)
+	}
+	second.srv.Stop()
+	requireReplacementRefused(t, mw, ratelimit.NewRegistry(), "drops the rule")
+	if _, got := first.grpcCall(first.srv.GRPCAddr())(t, first.reader, moduletest.GetMethod); got != callThrottled {
+		t.Fatalf("second call on the first node: %s, want throttled", got)
 	}
 }
 
