@@ -215,64 +215,22 @@ func (b *HighPerfBackend) runlockAll() {
 	}
 }
 
-// SaveSnapshot captures a consistent point-in-time deep copy of all
-// shards by locking them in order, then serializes to the writer.
+// captureSnapshot captures every shard at one moment, under all their read
+// locks; see recordCapture for what it holds and captureShards for how long
+// writers wait.
+func (b *HighPerfBackend) captureSnapshot() (snapshotCapture, error) {
+	b.rlockAll()
+	defer b.runlockAll()
+	return captureShards(len(b.shards), func(i int) map[string][]byte { return b.shards[i].data }), nil
+}
+
+// SaveSnapshot captures all shards at one moment, then serializes the capture
+// to the writer.
 //
 // Format: [entryCount:4 LE][entries...]
 // Each entry: [keyLen:4 LE][key][valueLen:4 LE][value].
 func (b *HighPerfBackend) SaveSnapshot(w io.Writer, stopper <-chan struct{}) error {
-	// Lock all shards in order for a consistent snapshot.
-	for i := range b.shards {
-		b.shards[i].mu.RLock()
-	}
-
-	clone := make(map[string][]byte)
-	for i := range b.shards {
-		for k, v := range b.shards[i].data {
-			cp := make([]byte, len(v))
-			copy(cp, v)
-			clone[k] = cp
-		}
-	}
-
-	for i := range b.shards {
-		b.shards[i].mu.RUnlock()
-	}
-
-	// Write entry count.
-	countBuf := make([]byte, 4)
-	binary.LittleEndian.PutUint32(countBuf, uint32(len(clone)))
-	if _, err := w.Write(countBuf); err != nil {
-		return &SnapshotError{Op: "save", Inner: err}
-	}
-
-	buf := make([]byte, 4)
-	for k, v := range clone {
-		select {
-		case <-stopper:
-			return &SnapshotError{Op: "save", Inner: context.Canceled}
-		default:
-		}
-
-		keyBytes := []byte(k)
-		binary.LittleEndian.PutUint32(buf, uint32(len(keyBytes)))
-		if _, err := w.Write(buf); err != nil {
-			return &SnapshotError{Op: "save", Inner: err}
-		}
-		if _, err := w.Write(keyBytes); err != nil {
-			return &SnapshotError{Op: "save", Inner: err}
-		}
-
-		binary.LittleEndian.PutUint32(buf, uint32(len(v)))
-		if _, err := w.Write(buf); err != nil {
-			return &SnapshotError{Op: "save", Inner: err}
-		}
-		if _, err := w.Write(v); err != nil {
-			return &SnapshotError{Op: "save", Inner: err}
-		}
-	}
-
-	return nil
+	return saveCaptured(b, w, stopper)
 }
 
 // RecoverSnapshot clears all shards and rebuilds from the reader.

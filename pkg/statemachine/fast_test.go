@@ -20,6 +20,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"log/slog"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -128,8 +129,15 @@ func (m *memStorage) NewIterator(opts *storage.IteratorOptions) storage.Iterator
 	return &memIterator{entries: entries, pos: -1}
 }
 
+// clone returns a memStorage of its own holding m's records.
+func (m *memStorage) clone() *memStorage {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return &memStorage{data: maps.Clone(m.data)}
+}
+
 func (m *memStorage) Snapshot() (storage.Snapshot, error) {
-	return nil, errors.New("snapshot not implemented in memStorage")
+	return m.clone(), nil
 }
 
 func (m *memStorage) List(prefix []byte) ([][]byte, error) {

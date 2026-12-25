@@ -17,8 +17,10 @@ package statemachine
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"strings"
+	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
@@ -35,6 +37,10 @@ type DiskBackend struct {
 	// ApplyAtomic commits it in the same storage batch as the set. nil for a
 	// backend used outside a DiskAdapter.
 	stamp *appliedIndexStamp
+
+	// captures are the snapshots captured and not yet released.
+	capturesMu sync.Mutex
+	captures   map[*diskCapture]struct{}
 }
 
 // NewDiskBackend creates a new DiskBackend wrapping the given storage.
@@ -109,28 +115,74 @@ func (b *DiskBackend) Scan(prefix []byte, limit int) (map[string][]byte, error) 
 	return result, nil
 }
 
-// SaveSnapshot serializes all storage data to the writer.
-func (b *DiskBackend) SaveSnapshot(w io.Writer, stopper <-chan struct{}) error {
-	// Collect all entries via iterator.
-	type entry struct {
-		key   []byte
-		value []byte
-	}
-	var entries []entry
+// diskCapture is DiskBackend's capture: a snapshot of the storage, read when
+// it is written. What it costs is the storage's: Pebble keeps the files the
+// snapshot reads and copies nothing, and a storage that builds its snapshot by
+// reading every entry (the file and object stores) holds the whole keyspace in
+// memory and keeps Update waiting for that read.
+type diskCapture struct {
+	owner *DiskBackend
 
-	iter := b.store.NewIterator(nil)
+	// mu makes release wait for a write in progress. snap is nil once
+	// released.
+	mu   sync.Mutex
+	snap storage.Snapshot
+}
+
+// captureSnapshot takes a storage snapshot and keeps track of it, so Close can
+// release one that is never written.
+func (b *DiskBackend) captureSnapshot() (snapshotCapture, error) {
+	snap, err := b.store.Snapshot()
+	if err != nil {
+		return nil, &SnapshotError{Op: "prepare", Inner: err}
+	}
+	c := &diskCapture{owner: b, snap: snap}
+	b.capturesMu.Lock()
+	defer b.capturesMu.Unlock()
+	if b.captures == nil {
+		b.captures = make(map[*diskCapture]struct{})
+	}
+	b.captures[c] = struct{}{}
+	return c, nil
+}
+
+// write implements snapshotCapture. It reads the snapshot twice, for the count
+// the stream opens with and for the records, so no second copy of the keyspace
+// is held. A released capture is refused: a closed snapshot can read as empty.
+func (c *diskCapture) write(w io.Writer, stopper <-chan struct{}) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.snap == nil {
+		return &SnapshotError{Op: "save", Inner: &IncompleteDataError{Reason: "the prepared snapshot was released"}}
+	}
+
+	count := 0
+	if err := c.visit(stopper, func(_, _ []byte) error {
+		count++
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := writeSnapshotCount(w, count); err != nil {
+		return err
+	}
+	return c.visit(stopper, func(key, value []byte) error {
+		return writeSnapshotRecord(w, key, value)
+	})
+}
+
+// visit calls fn for every entry of the snapshot. The caller holds mu.
+func (c *diskCapture) visit(stopper <-chan struct{}, fn func(key, value []byte) error) error {
+	iter := c.snap.NewIterator(nil)
 	for iter.SeekToFirst(); iter.Valid(); iter.Next() {
-		select {
-		case <-stopper:
-			_ = iter.Close()
-			return &SnapshotError{Op: "save", Inner: context.Canceled}
-		default:
+		err := snapshotStopped(stopper)
+		if err == nil {
+			err = fn(iter.Key(), iter.Value())
 		}
-		k := make([]byte, len(iter.Key()))
-		copy(k, iter.Key())
-		v := make([]byte, len(iter.Value()))
-		copy(v, iter.Value())
-		entries = append(entries, entry{key: k, value: v})
+		if err != nil {
+			_ = iter.Close()
+			return err
+		}
 	}
 	if err := iter.Error(); err != nil {
 		_ = iter.Close()
@@ -139,40 +191,28 @@ func (b *DiskBackend) SaveSnapshot(w io.Writer, stopper <-chan struct{}) error {
 	if err := iter.Close(); err != nil {
 		return &SnapshotError{Op: "save", Inner: err}
 	}
-
-	// Write entry count.
-	countBuf := make([]byte, 4)
-	binary.LittleEndian.PutUint32(countBuf, uint32(len(entries)))
-	if _, err := w.Write(countBuf); err != nil {
-		return &SnapshotError{Op: "save", Inner: err}
-	}
-
-	buf := make([]byte, 4)
-	for _, e := range entries {
-		select {
-		case <-stopper:
-			return &SnapshotError{Op: "save", Inner: context.Canceled}
-		default:
-		}
-
-		binary.LittleEndian.PutUint32(buf, uint32(len(e.key)))
-		if _, err := w.Write(buf); err != nil {
-			return &SnapshotError{Op: "save", Inner: err}
-		}
-		if _, err := w.Write(e.key); err != nil {
-			return &SnapshotError{Op: "save", Inner: err}
-		}
-
-		binary.LittleEndian.PutUint32(buf, uint32(len(e.value)))
-		if _, err := w.Write(buf); err != nil {
-			return &SnapshotError{Op: "save", Inner: err}
-		}
-		if _, err := w.Write(e.value); err != nil {
-			return &SnapshotError{Op: "save", Inner: err}
-		}
-	}
-
 	return nil
+}
+
+// release implements snapshotCapture.
+func (c *diskCapture) release() error {
+	c.owner.capturesMu.Lock()
+	delete(c.owner.captures, c)
+	c.owner.capturesMu.Unlock()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.snap == nil {
+		return nil
+	}
+	snap := c.snap
+	c.snap = nil
+	return snap.Close()
+}
+
+// SaveSnapshot serializes all storage data, as of one moment, to the writer.
+func (b *DiskBackend) SaveSnapshot(w io.Writer, stopper <-chan struct{}) error {
+	return saveCaptured(b, w, stopper)
 }
 
 // RecoverSnapshot clears storage and rebuilds from the reader.
@@ -249,9 +289,23 @@ func (b *DiskBackend) Records(fn RecordVisitor) error {
 	return visitSorted(recs, fn)
 }
 
-// Close releases storage resources.
+// Close releases the captures no save has released, which must happen before
+// the storage under them closes. The storage itself is its opener's to close.
 func (b *DiskBackend) Close() error {
-	return nil
+	b.capturesMu.Lock()
+	open := make([]*diskCapture, 0, len(b.captures))
+	for c := range b.captures {
+		open = append(open, c)
+	}
+	b.capturesMu.Unlock()
+
+	var errs []error
+	for _, c := range open {
+		if err := c.release(); err != nil {
+			errs = append(errs, &SnapshotError{Op: "release", Inner: err})
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // clearStorage removes all existing keys from storage.
