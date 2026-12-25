@@ -76,6 +76,12 @@ import (
 // creates its store. The lock file holds no data and names no backend, so it
 // is not a store marker.
 func NewLocalStorage(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error) {
+	return newLocalStorage(backendType, dataDir, enc, storageCfg)
+}
+
+// newLocalStorage is NewLocalStorage with options for the Pebble store of a
+// pebble backend.
+func newLocalStorage(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig, opts ...pebbleStorage.Option) (storage.Storage, error) {
 	switch backendType {
 	case database.BackendMemory, database.BackendFile, database.BackendObjstore, database.BackendPebble:
 	default:
@@ -85,7 +91,7 @@ func NewLocalStorage(backendType database.BackendType, dataDir string, enc *atre
 		if backendType != database.BackendMemory {
 			return nil, &LocalStorageError{Backend: backendType, Err: &nodestore.NoDataDirError{Backend: backendType}}
 		}
-		return openLocalBackend(backendType, dataDir, enc, storageCfg)
+		return openLocalBackend(backendType, dataDir, enc, storageCfg, opts...)
 	}
 	for _, p := range localStorePaths(backendType, dataDir, storageCfg) {
 		if err := nodestore.CheckPath(dataDir, backendType, p.setting, p.path); err != nil {
@@ -115,7 +121,7 @@ func NewLocalStorage(backendType database.BackendType, dataDir string, enc *atre
 	if err := CheckNodeStoreBackend(dataDir, backendType); err != nil {
 		return nil, err
 	}
-	return openLocalBackend(backendType, dataDir, enc, storageCfg)
+	return openLocalBackend(backendType, dataDir, enc, storageCfg, opts...)
 }
 
 // mkdirAllDurable creates dir and every missing parent with mode 0o700 and
@@ -180,7 +186,7 @@ func localStorePaths(backendType database.BackendType, dataDir string, storageCf
 
 // openLocalBackend opens backendType's node store under dataDir. Only
 // NewLocalStorage calls it, after its checks.
-func openLocalBackend(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error) {
+func openLocalBackend(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig, opts ...pebbleStorage.Option) (storage.Storage, error) {
 	switch backendType {
 	case database.BackendMemory:
 		return memory.NewStorage(), nil
@@ -201,7 +207,7 @@ func openLocalBackend(backendType database.BackendType, dataDir string, enc *atr
 
 	case database.BackendPebble:
 		cfg := localPebbleConfig(filepath.Join(dataDir, "pebble"), enc, storageCfg)
-		stg, err := pebbleStorage.New(cfg)
+		stg, err := pebbleStorage.New(cfg, opts...)
 		if err != nil {
 			return nil, &LocalStorageError{Backend: backendType, Err: err}
 		}
