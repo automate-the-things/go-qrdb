@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jeremyhahn/go-qrdb/internal/guardvalue"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
@@ -208,7 +209,7 @@ func (a *StorageAdapter) PutAllIfAllUnchanged(_ context.Context, guards []kvstor
 		if err != nil {
 			return false, err
 		}
-		if !guardHolds(g.Value, current) {
+		if !guardvalue.Holds(g.Value, current) {
 			return false, nil
 		}
 	}
@@ -234,17 +235,6 @@ func (a *StorageAdapter) PutAllIfAllUnchanged(_ context.Context, guards []kvstor
 		return false, err
 	}
 	return true, nil
-}
-
-// guardHolds reports whether a stored value satisfies a guard's expectation:
-// absent when expected is nil, otherwise present and byte-equal. A present
-// key holding an empty value is not absent, and an absent key never equals a
-// non-nil empty expectation.
-func guardHolds(expected, current []byte) bool {
-	if expected == nil {
-		return current == nil
-	}
-	return current != nil && bytes.Equal(current, expected)
 }
 
 // Delete removes the key from storage.
