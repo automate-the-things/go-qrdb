@@ -47,7 +47,7 @@ type BackupRequest struct {
 	KeyProviderID string            `json:"key_provider_id,omitempty"`   // the keywrap.Provider to wrap this backup's DEK with; defaults to "software" when KeyRef is set
 	KeyRef        string            `json:"key_ref,omitempty"`          // the key reference the named provider resolves; required unless Encryption is explicitly none -- see ../key-wrapping/
 	Metadata      map[string]string `json:"metadata,omitempty"`
-	ShardIDs      []uint64          `json:"shard_ids,omitempty"`         // empty = all shards
+	ShardIDs      []uint64          `json:"shard_ids,omitempty"`         // empty = all shards but a strict tenant's
 }
 
 type BackupInfo struct {
@@ -97,7 +97,8 @@ type VerifyResult struct {
 ## Invariants
 
 - **`ListBackups` is sorted by timestamp descending** — newest first.
-- **Empty `ShardIDs` means all shards; empty `TargetShards` means all shards.**
+- **Empty `ShardIDs` means all shards except a strict tenant's
+  ([Strict tenants](#strict-tenants)); empty `TargetShards` means all shards.**
   There is no separate "everything" flag.
 - **Verification recomputes SHA-256 and compares it to the stored checksum.**
   `VerifyResult` reports both values, so a mismatch is diagnosable rather than a
@@ -164,6 +165,28 @@ grant `backup:*` to itself.
 `TestClusterAdmin_TenantGrantedPermissionsAreDenied` in `pkg/auth/rbac`
 proves the refusal.
 
+### Strict tenants
+
+A shard snapshot carries its group's records decrypted, so a platform backup
+of a strict tenant's group would hold that tenant's data under an operator's
+key. `BackupService` therefore refuses one
+(`service.SetPlatformBackupGuard`, wired where the dedicated-shard factory
+is). A tenant is strict by `tenant.EffectiveIsolationPolicy`; the policy
+governs isolated tenants only.
+
+- A create or restore that names a strict tenant's shard is refused whole,
+  before any shard is captured or imported.
+- A create that names no shard covers every shard except a strict tenant's;
+  `ShardCount` is the number captured.
+- A restore with no target of a backup that holds a strict tenant's shard is
+  refused; name the other shards.
+- A shard whose owner or whose owner's policy cannot be read is refused.
+
+**Not built:** the tenant's own backup under a tenant-only permission and the
+tenant's key, so a strict tenant's groups have no backup yet. The offline
+`qrdbd start --restore-backup-id` flow runs before the tenant service exists
+and does not make this check.
+
 ## Error semantics
 
 | Error type | Condition | Fails closed? |
@@ -174,6 +197,8 @@ proves the refusal.
 | `BackupEncryptionRequiredError` | `Encryption` left empty, no key | **yes** |
 | `BackupEncryptionKeyRequiredError` | `Encryption` named explicitly, no key | **yes** |
 | `BackupCreateError` | snapshot capture failed | yes |
+| `BackupStrictTenantError` | a create or restore names a strict tenant's shard (403, `PERMISSION_DENIED`) | **yes** |
+| `BackupShardOwnerUnresolvedError` | a shard's owner, or the owner's isolation policy, cannot be read (403, `PERMISSION_DENIED`) | **yes** |
 | `BackupEmptyIDError` | ID empty on get/delete/verify/restore | yes |
 | `BackupNotFoundError` | no backup with that ID, including a delete of an unknown ID on every repository (`--backup-dir`, `backup.destination`, in-memory) | yes |
 | `BackupDecryptionFailedError` | an unregistered `KeyProviderID` (create or restore), or a bad/wrong key reference — see [../key-wrapping/](../key-wrapping/engineering.md) | **yes** |
