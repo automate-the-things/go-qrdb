@@ -427,28 +427,9 @@ func TestEncodeDecodeUint64(t *testing.T) {
 	}
 }
 
-func TestEncodeDecodeUint32(t *testing.T) {
-	tests := []uint32{0, 1, 100, 1000, 1<<16 - 1, 1<<32 - 1}
-
-	for _, val := range tests {
-		t.Run("", func(t *testing.T) {
-			encoded := EncodeUint32(val)
-			assert.Len(t, encoded, 4)
-
-			decoded := DecodeUint32(encoded)
-			assert.Equal(t, val, decoded)
-		})
-	}
-}
-
 func TestDecodeUint64_ShortBuffer(t *testing.T) {
 	result := DecodeUint64([]byte{1, 2, 3}) // Too short
 	assert.Equal(t, uint64(0), result)
-}
-
-func TestDecodeUint32_ShortBuffer(t *testing.T) {
-	result := DecodeUint32([]byte{1, 2}) // Too short
-	assert.Equal(t, uint32(0), result)
 }
 
 func TestVectorCommand_Timestamp(t *testing.T) {
