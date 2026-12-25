@@ -1741,4 +1741,3 @@ describes the code.
   self-registration.
 - [Certificate authority](../certificate-authority/architecture.md) — how
   client certificates are issued and revoked.
-
