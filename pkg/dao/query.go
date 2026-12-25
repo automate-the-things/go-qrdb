@@ -23,6 +23,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -626,6 +627,61 @@ func hasNumericTerms(t reflect.Type) bool {
 	return !pt.Implements(jsonMarshalerType) && !pt.Implements(textMarshalerType)
 }
 
+// isTimeType reports whether t is time.Time or *time.Time. An index over such
+// a field holds the time's JSON text, which does not sort in time order and
+// differs between two offsets of one instant, so no time value is looked up
+// in it.
+func isTimeType(t reflect.Type) bool {
+	return t == reflect.TypeFor[time.Time]() || t == reflect.TypeFor[*time.Time]()
+}
+
+// answersByScan reports whether an index verb asked about values of fieldName
+// must scan the records: the field is an indexed time and a value is a time.
+// Any other value, such as the stored text itself, still goes to the index,
+// and so does every value over a store that refused the indexes.
+func (d *genericDAO[E]) answersByScan(fieldName string, values ...interface{}) bool {
+	if d.indexesUnsupported || !slices.ContainsFunc(values, func(v interface{}) bool {
+		return isTimeType(reflect.TypeOf(v)) && !isNilValue(v)
+	}) {
+		return false
+	}
+	eType := reflect.TypeOf(d.newEntity())
+	if eType.Kind() == reflect.Pointer {
+		eType = eType.Elem()
+	}
+	f, ok := eType.FieldByName(fieldName)
+	return ok && f.Tag.Get("index") != "" && isTimeType(f.Type)
+}
+
+// scanKeys returns the storage keys of the entities that satisfy predicates,
+// reading every record.
+func (d *genericDAO[E]) scanKeys(ctx context.Context, predicates ...planner.Predicate) ([][]byte, error) {
+	evaluator, err := planner.NewEntityEvaluator(reflect.TypeOf(d.newEntity()))
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := d.ensureTimeout(ctx)
+	defer cancel()
+
+	var keys [][]byte
+	err = d.store.Scan(ctx, d.prefixKey(), func(key string, value []byte) error {
+		entity := d.newEntity()
+		if err := d.codec.Unmarshal(value, &entity); err != nil {
+			return nil // skip malformed entities, as fullScan does
+		}
+		if evaluator.Matches(entity, predicates) {
+			keys = append(keys, []byte(key))
+		}
+		d.discard(entity)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
 // buildCatalog constructs a planner.IndexCatalog from the DAO's
 // entity struct tags. Index definitions are derived from struct fields
 // tagged with `index:"true"` or `index:"unique"`, which were already
@@ -678,6 +734,10 @@ func (d *genericDAO[E]) buildCatalog() planner.IndexCatalog {
 			if isNumericKind(f.Type.Kind()) && !hasNumericTerms(f.Type) {
 				continue
 			}
+			// A time field's index holds JSON text (isTimeType).
+			if isTimeType(f.Type) {
+				continue
+			}
 
 			unique := indexTag == "unique"
 			infos = append(infos, planner.IndexInfo{
@@ -701,25 +761,32 @@ func (d *genericDAO[E]) buildCatalog() planner.IndexCatalog {
 			// no per-member value type, so a store builds every member as
 			// text, and text order is not numeric order -- a range plan on
 			// the numeric member would miss "10" from `>= 2`.
+			//
+			// A time member is not served either (isTimeType), so the index is
+			// advertised by the fields before its first one.
 			fieldTypes := make([]string, len(def.Fields))
 			numeric := false
+			served := len(def.Fields)
 			for i, fieldName := range def.Fields {
 				if sf, found := eType.FieldByName(fieldName); found {
 					fieldTypes[i] = sf.Type.Kind().String()
 					numeric = numeric || isNumericKind(sf.Type.Kind())
+					if isTimeType(sf.Type) {
+						served = min(served, i)
+					}
 				} else {
 					fieldTypes[i] = "string"
 				}
 			}
-			if numeric {
+			if numeric || served < min(len(def.Fields), 2) {
 				continue
 			}
 
 			infos = append(infos, planner.IndexInfo{
 				Name:       idxName,
-				FieldNames: def.Fields,
-				Unique:     def.Unique,
-				FieldTypes: fieldTypes,
+				FieldNames: def.Fields[:served],
+				Unique:     def.Unique && served == len(def.Fields),
+				FieldTypes: fieldTypes[:served],
 			})
 		}
 	}
