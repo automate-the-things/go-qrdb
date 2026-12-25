@@ -326,7 +326,7 @@ func probedTenantSvc(t *testing.T, reg ServiceRegistry) *authtest.Tenants {
 	if !ok {
 		t.Fatal("the tenant service does not accept a data probe")
 	}
-	w.SetTenantDataProbe(service.NewTenantDataProbe(reg))
+	w.SetTenantDataProbe(service.NewTenantDataProbe(reg, nil))
 	return svc
 }
 

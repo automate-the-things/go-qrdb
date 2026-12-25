@@ -16,11 +16,11 @@ package tenant
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
-	"slices"
-	"strings"
+	"maps"
 	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
@@ -28,25 +28,58 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
+// The keys OpenDAO uses in a tenant's own store. A shared-store tenant's
+// databases live beside them, at "{database}/", so the first segment holds a
+// character no database name may contain.
+//
+//	~dao/epoch                        the keyspace's epoch
+//	~dao/{epoch}/{entityType}/{id}    the records
+//	~dao/{epoch}.indexes/{entityType} the index definitions registered
+//
+// The epoch is drawn at random by the first open and reclaimed with the rest
+// of the tenant's keyspace. A tenant created again under the same id draws
+// another, so a DAO opened for the earlier tenant names none of its keys.
+const (
+	daoKeyspace = "~dao/"
+	daoEpochKey = daoKeyspace + "epoch"
+)
+
+func daoRecordsPrefix(epoch string) string { return daoKeyspace + epoch + "/" }
+
+func daoIndexesKey(epoch, entityType string) string {
+	return daoKeyspace + epoch + ".indexes/" + entityType
+}
+
+// daoRegisterAttempts bounds how often one open registers again because
+// another node registered other definitions of the entity type meanwhile.
+const daoRegisterAttempts = 8
+
+// errDAOIndexesContended is returned when every attempt met another
+// registration of the same entity type.
+var errDAOIndexesContended = errors.New("the entity type's indexes are being registered with other definitions")
+
 // OpenDAO opens a GenericDAO for entityType in tenantID's own store.
 //
-// The store is resolved through resolver on every call, so a tenant that is
-// sealed or whose home cannot be reached is refused with an error matching
-// ErrTenantSealed, and a deleted one with *TenantDeletedError. No other store
-// ever answers for it.
+// The store is resolved through resolver and read on every call, so a tenant
+// that is sealed or whose home cannot be reached is refused with an error
+// matching ErrTenantSealed, and a deleted one with *TenantDeletedError. No
+// other store ever answers for it.
+//
+// The records live in a keyspace of their own in that store, apart from the
+// tenant's databases and identity records. A DAO kept past an undone create
+// never reaches a tenant created later under the same id.
 //
 // The entity type's tagged and compound indexes are registered with the store
-// once per process, tenant and entity type; a later open of the same type
-// proposes nothing. The registration is forgotten when the tenant's isolation
-// type changes or the tenant is deleted, and the next open registers again. A
-// registration that failed is not remembered. A store that keeps no index is
-// remembered as such, and the DAO's Find scans it for the same records.
-//
-// NewStoreResolver's resolver reports those changes from the tenant's
-// replicated record, whichever node made them. Over any other StoreResolver a
-// registration is remembered for as long as Resolve returns the same store.
+// once: the definitions registered are recorded beside the records, and an
+// open that finds its own there proposes nothing, whichever process or
+// resolver registered them. The record goes when the tenant's keyspace is
+// reclaimed. Other definitions, or an index that is gone, are registered
+// again. A store that keeps no index is asked on each open, which writes
+// nothing, and the DAO's Find scans it for the same records.
 //
 // OpenDAO checks no permission of a caller: like Resolve, it trusts tenantID.
+// An id Resolve serves without a tenant record is served here too, and a
+// tenant created under it later finds those records.
 func OpenDAO[E dao.Entity](
 	ctx context.Context,
 	resolver StoreResolver,
@@ -60,163 +93,386 @@ func OpenDAO[E dao.Entity](
 	if tenantid.IsSystem(tenantID) {
 		tenantID = tenantid.System
 	}
-	registry := daoIndexesOf(resolver)
-
-	var (
-		store       kvstore.KVStore
-		incarnation storeIncarnation
-		err         error
-	)
-	if r, ok := resolver.(*defaultStoreResolver); ok {
-		store, incarnation, err = r.resolveIncarnation(ctx, tenantID)
-	} else {
-		store, err = resolver.Resolve(ctx, tenantID)
-	}
-	if err != nil {
-		var deleted *TenantDeletedError
-		if registry != nil && errors.As(err, &deleted) {
-			registry.forget(tenantID)
-		}
-		return nil, fmt.Errorf("tenant: open DAO %q of tenant %q: %w", entityType, tenantID, err)
-	}
-
-	// Registering is remembered only for a store that can be told apart from
-	// the next one resolved (kvstore.UsableAsMapKey).
-	if registry != nil && kvstore.UsableAsMapKey(store) {
-		opts = append(slices.Clip(opts), dao.WithIndexRegistrar(
-			func(entityType string, indexes []kvstore.EntityIndex) error {
-				return registry.register(ctx, daoStore{store, incarnation}, tenantID, entityType, indexes)
-			}))
-	}
-	d, err := dao.New(store, entityType, newEntity, opts...)
+	d, err := openDAO(ctx, resolver, tenantID, entityType, newEntity, opts)
 	if err != nil {
 		return nil, fmt.Errorf("tenant: open DAO %q of tenant %q: %w", entityType, tenantID, err)
 	}
 	return d, nil
 }
 
-// storeIncarnation tells one life of a tenant's store from the next where the
-// store value cannot: a shared-store tenant resolves to the same confined
-// store after its create was undone and its id reused, or after its isolation
-// type changed and changed back.
-type storeIncarnation struct {
-	created   int64
-	isolation IsolationType
-	revision  uint64
+func openDAO[E dao.Entity](
+	ctx context.Context,
+	resolver StoreResolver,
+	tenantID, entityType string,
+	newEntity func() E,
+	opts []dao.Option,
+) (dao.GenericDAO[E], error) {
+	store, err := resolver.Resolve(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	keyspace := &daoKeyspaceStore{KVStore: store, tenantID: tenantID}
+	epoch, err := keyspace.openEpoch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	records, err := kvstore.NewNamespacedKVStore(store, daoRecordsPrefix(epoch))
+	if err != nil {
+		return nil, err
+	}
+	indexes := &daoIndexes{ctx: ctx, keyspace: keyspace, records: records, epoch: epoch}
+	return dao.New(newDAOStore(records, indexes.register), entityType, newEntity, opts...)
 }
 
-// incarnationOf returns the incarnation info's record describes.
-func incarnationOf(info *TenantInfo) storeIncarnation {
-	return storeIncarnation{
-		created:   info.CreatedAt.UnixNano(),
-		isolation: info.EffectiveIsolationType(),
-		revision:  info.IsolationRevision,
+// DAOsHoldRecords reports whether tenantID's store holds a record written
+// through OpenDAO. An isolation change moves the tenant to another store and
+// would leave such records behind.
+func DAOsHoldRecords(ctx context.Context, resolver StoreResolver, tenantID string) (bool, error) {
+	store, err := resolver.Resolve(ctx, tenantID)
+	if err != nil {
+		return false, err
 	}
+	keyspace := &daoKeyspaceStore{KVStore: store, tenantID: tenantID}
+	epoch, err := keyspace.read(ctx, daoEpochKey)
+	if err != nil || len(epoch) == 0 {
+		return false, err
+	}
+	found := false
+	errFound := errors.New("found")
+	err = store.Scan(ctx, daoRecordsPrefix(string(epoch)), func(string, []byte) error {
+		found = true
+		return errFound
+	})
+	if found {
+		return true, nil
+	}
+	return false, err
 }
 
-// daoStore is the store a registration was made in.
-type daoStore struct {
-	store       kvstore.KVStore
-	incarnation storeIncarnation
+// daoKeyspaceStore reads and writes the opener's own keys in a tenant's store.
+type daoKeyspaceStore struct {
+	kvstore.KVStore
+	tenantID string
 }
 
-// foreignDAOIndexes holds the registry of each StoreResolver this package did
-// not construct, for the life of the process.
-var foreignDAOIndexes sync.Map // map[StoreResolver]*daoIndexRegistry
+// read returns the value of key, nil when it is absent.
+func (s *daoKeyspaceStore) read(ctx context.Context, key string) ([]byte, error) {
+	value, err := s.Get(ctx, key)
+	// A home reports a declaration it refused once, to the next operation on
+	// it, whoever declared it. Nothing is declared by an open before its
+	// reads, so the refusal is another caller's.
+	var refused *HomeIndexRefusedError
+	if errors.As(err, &refused) {
+		value, err = s.Get(ctx, key)
+	}
+	return value, s.unavailable(err)
+}
 
-// daoIndexesOf returns resolver's registry, or nil when resolver cannot be
-// told apart from another one, so nothing can be remembered for it.
-func daoIndexesOf(resolver StoreResolver) *daoIndexRegistry {
-	if r, ok := resolver.(*defaultStoreResolver); ok {
-		return &r.daoIndexes
-	}
-	if !reflect.ValueOf(resolver).Comparable() {
-		return nil
-	}
-	value, _ := foreignDAOIndexes.LoadOrStore(resolver, &daoIndexRegistry{})
-	registry, ok := value.(*daoIndexRegistry)
+// swap writes next under key while it still holds prev, nil for an absent
+// key. A store that cannot compare is written as is: the caller holds the
+// tenant's turn.
+func (s *daoKeyspaceStore) swap(ctx context.Context, key string, prev, next []byte) (bool, error) {
+	atomicStore, ok := s.KVStore.(kvstore.AtomicKVStore)
 	if !ok {
+		err := s.Put(ctx, key, next)
+		return err == nil, s.unavailable(err)
+	}
+	var (
+		swapped bool
+		err     error
+	)
+	if prev == nil {
+		swapped, err = atomicStore.PutIfAbsent(ctx, key, next)
+	} else {
+		swapped, err = atomicStore.CompareAndSwap(ctx, key, prev, next)
+	}
+	return swapped, s.unavailable(err)
+}
+
+// unavailable makes a failure of an isolated tenant's home match
+// ErrTenantSealed, as Resolve's own refusal does. The store confined to the
+// tenant's identity namespace is the shared one, and its failure is no seal.
+func (s *daoKeyspaceStore) unavailable(err error) error {
+	var refused *HomeIndexRefusedError
+	if err == nil || errors.Is(err, ErrTenantSealed) || errors.As(err, &refused) {
+		return err
+	}
+	if n, ok := s.KVStore.(interface{ Namespace() string }); ok && n.Namespace() == IdentityNamespace(s.tenantID) {
+		return err
+	}
+	return &TenantHomeUnavailableError{TenantID: s.tenantID, Err: err}
+}
+
+// openEpoch returns the keyspace's epoch, drawing it when there is none.
+func (s *daoKeyspaceStore) openEpoch(ctx context.Context) (string, error) {
+	epoch, err := s.read(ctx, daoEpochKey)
+	if err != nil || len(epoch) > 0 {
+		return string(epoch), err
+	}
+	done, err := daoTurns.take(ctx, s.tenantID)
+	if err != nil {
+		return "", err
+	}
+	defer done()
+	epoch, err = s.read(ctx, daoEpochKey)
+	if err != nil || len(epoch) > 0 {
+		return string(epoch), err
+	}
+	drawn := rand.Text()
+	if swapped, err := s.swap(ctx, daoEpochKey, nil, []byte(drawn)); err != nil || swapped {
+		return drawn, err
+	}
+	epoch, err = s.read(ctx, daoEpochKey)
+	if err == nil && len(epoch) == 0 {
+		err = ErrTenantNotFound // reclaimed since: the tenant is being removed
+	}
+	return string(epoch), err
+}
+
+// daoIndexes registers one open's index definitions, for as long as dao.New
+// runs.
+type daoIndexes struct {
+	ctx      context.Context //nolint:containedctx // RegisterEntityIndexes takes none; this lives for one call
+	keyspace *daoKeyspaceStore
+	records  kvstore.KVStore
+	epoch    string
+}
+
+// daoDefinitions maps an index name to the definition registered under it.
+type daoDefinitions map[string]string
+
+// register registers indexes unless the store already serves these same
+// definitions. Concurrent opens in this process take turns, so first opens
+// propose once.
+func (r *daoIndexes) register(entityType string, indexes []kvstore.EntityIndex) error {
+	want := make(daoDefinitions, len(indexes))
+	for i := range indexes {
+		want[indexes[i].ResolvedName(entityType)] = fmt.Sprintf("%#v", indexes[i])
+	}
+	key := daoIndexesKey(r.epoch, entityType)
+	_, have, err := r.definitions(key)
+	if err != nil {
+		return err
+	}
+	if r.serves(have, want, entityType, indexes) {
 		return nil
 	}
-	return registry
+
+	done, err := daoTurns.take(r.ctx, r.keyspace.tenantID)
+	if err != nil {
+		return err
+	}
+	defer done()
+	for range daoRegisterAttempts {
+		raw, have, err := r.definitions(key)
+		if err != nil {
+			return err
+		}
+		if r.serves(have, want, entityType, indexes) {
+			return nil
+		}
+		// A definition about to be replaced is struck first, so a failure
+		// part-way leaves none recorded that the store no longer serves.
+		kept := maps.Clone(have)
+		maps.DeleteFunc(kept, func(name, def string) bool {
+			next, replaced := want[name]
+			return replaced && next != def
+		})
+		if len(kept) != len(have) {
+			var swapped bool
+			if raw, swapped, err = r.record(key, raw, kept); err != nil {
+				return err
+			}
+			if !swapped {
+				continue
+			}
+		}
+		if err := r.records.RegisterEntityIndexes(entityType, indexes); err != nil {
+			return err
+		}
+		// A home may take the declaration only with its next operation, and
+		// report a refusal of it to another caller's.
+		for i := range indexes {
+			if err := r.probe(entityType, &indexes[i]); err != nil {
+				return err
+			}
+		}
+		maps.Copy(kept, want)
+		_, swapped, err := r.record(key, raw, kept)
+		if err != nil {
+			return err
+		}
+		if swapped {
+			return nil
+		}
+	}
+	return errDAOIndexesContended
 }
 
-// daoIndexRegistry remembers which entity types' indexes are registered in
-// which tenant's store. The zero value is ready to use.
-type daoIndexRegistry struct {
-	mu      sync.Mutex
-	tenants map[string]map[string]*daoIndexEntry // tenant id -> entity type
+// definitions reads the definitions recorded under key, and their encoding.
+func (r *daoIndexes) definitions(key string) ([]byte, daoDefinitions, error) {
+	raw, err := r.keyspace.read(r.ctx, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	have := daoDefinitions{}
+	if raw != nil {
+		if err := json.Unmarshal(raw, &have); err != nil {
+			return nil, nil, fmt.Errorf("decode the registered index definitions: %w", err)
+		}
+	}
+	return raw, have, nil
 }
 
-// daoIndexEntry is one entity type's registrations in one tenant. turn holds
-// one token, taken for as long as the other fields are read or written, the
-// registration itself included: concurrent first opens propose once.
-type daoIndexEntry struct {
-	turn chan struct{}
-	at   daoStore
-	// done maps a set of definitions to its registration's outcome: nil, or
-	// the store's ErrIndexUnsupported refusal.
-	done map[string]error
+// record replaces the encoding prev under key with defs.
+func (r *daoIndexes) record(key string, prev []byte, defs daoDefinitions) ([]byte, bool, error) {
+	next, err := json.Marshal(defs)
+	if err != nil {
+		return nil, false, err
+	}
+	swapped, err := r.keyspace.swap(r.ctx, key, prev, next)
+	return next, swapped, err
 }
 
-// register registers indexes with at.store unless this entity type's same
-// definitions are already registered there.
-func (r *daoIndexRegistry) register(ctx context.Context, at daoStore, tenantID, entityType string, indexes []kvstore.EntityIndex) error {
-	entry := r.entry(tenantID, entityType)
-	select {
-	case entry.turn <- struct{}{}:
-		defer func() { <-entry.turn }()
-	case <-ctx.Done():
-		return ctx.Err()
+// serves reports whether every wanted definition is the one recorded, and its
+// index still exists.
+func (r *daoIndexes) serves(have, want daoDefinitions, entityType string, indexes []kvstore.EntityIndex) bool {
+	for name, def := range want {
+		if have[name] != def {
+			return false
+		}
 	}
-	if entry.at != at {
-		entry.at, entry.done = at, make(map[string]error)
+	for i := range indexes {
+		if r.probe(entityType, &indexes[i]) != nil {
+			return false
+		}
 	}
-	key := definitionsKey(indexes)
-	if outcome, ok := entry.done[key]; ok {
-		return outcome
+	return true
+}
+
+// probe returns an error when the store has no such index. It scans an empty
+// interval, whose bounds a numeric index accepts too.
+func (r *daoIndexes) probe(entityType string, ei *kvstore.EntityIndex) error {
+	name, bound := ei.ResolvedName(entityType), []byte("0")
+	if ei.IsCompound() {
+		_, err := r.records.ScanCompoundIndex(r.ctx, name, nil, bound, bound)
+		return err
 	}
-	err := at.store.RegisterEntityIndexes(entityType, indexes)
-	if err == nil || errors.Is(err, kvstore.ErrIndexUnsupported) {
-		entry.done[key] = err
-	}
+	_, err := r.records.ScanIndex(r.ctx, name, bound, bound)
 	return err
 }
 
-// entry returns the entry of entityType in tenantID, adding it when absent.
-func (r *daoIndexRegistry) entry(tenantID, entityType string) *daoIndexEntry {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	types := r.tenants[tenantID]
-	if types == nil {
-		types = make(map[string]*daoIndexEntry)
-		if r.tenants == nil {
-			r.tenants = make(map[string]map[string]*daoIndexEntry)
+// daoTurns serialises the writes of concurrent opens for one tenant.
+var daoTurns daoTurnstile
+
+// daoTurnstile hands out one turn at a time for a key, and keeps nothing
+// about a key no caller holds or waits for. The zero value is ready to use.
+type daoTurnstile struct {
+	mu    sync.Mutex
+	turns map[string]*daoTurn
+}
+
+type daoTurn struct {
+	held  chan struct{}
+	users int
+}
+
+// take waits for key's turn until ctx ends. The caller ends the turn with done.
+func (t *daoTurnstile) take(ctx context.Context, key string) (done func(), err error) {
+	t.mu.Lock()
+	turn := t.turns[key]
+	if turn == nil {
+		turn = &daoTurn{held: make(chan struct{}, 1)}
+		if t.turns == nil {
+			t.turns = make(map[string]*daoTurn)
 		}
-		r.tenants[tenantID] = types
+		t.turns[key] = turn
 	}
-	entry := types[entityType]
-	if entry == nil {
-		entry = &daoIndexEntry{turn: make(chan struct{}, 1)}
-		types[entityType] = entry
+	turn.users++
+	t.mu.Unlock()
+
+	leave := func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if turn.users--; turn.users == 0 {
+			delete(t.turns, key)
+		}
 	}
-	return entry
+	select {
+	case turn.held <- struct{}{}:
+		return func() { <-turn.held; leave() }, nil
+	case <-ctx.Done():
+		leave()
+		return nil, ctx.Err()
+	}
 }
 
-// forget drops everything remembered for tenantID.
-func (r *daoIndexRegistry) forget(tenantID string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.tenants, tenantID)
+// daoStore is the records' store with its index registration replaced.
+type daoStore struct {
+	kvstore.KVStore
+	register func(entityType string, indexes []kvstore.EntityIndex) error
 }
 
-// definitionsKey identifies a set of index definitions, whatever their order:
-// dao.New collects them from a map.
-func definitionsKey(indexes []kvstore.EntityIndex) string {
-	keys := make([]string, len(indexes))
-	for i := range indexes {
-		keys[i] = fmt.Sprintf("%#v", indexes[i])
-	}
-	slices.Sort(keys)
-	return strings.Join(keys, "\n")
+// RegisterEntityIndexes implements kvstore.KVStore.
+func (s *daoStore) RegisterEntityIndexes(entityType string, indexes []kvstore.EntityIndex) error {
+	return s.register(entityType, indexes)
 }
+
+// newDAOStore replaces store's index registration with register and keeps the
+// optional capabilities a DAO looks for: it offers exactly those store has.
+func newDAOStore(store kvstore.KVStore, register func(string, []kvstore.EntityIndex) error) kvstore.KVStore {
+	base := &daoStore{KVStore: store, register: register}
+	atomicStore, isAtomic := store.(kvstore.AtomicKVStore)
+	batchStore, isBatch := store.(kvstore.MultiGuardedBatchKVStore)
+	switch {
+	case isAtomic && isBatch:
+		return &struct {
+			*daoStore
+			daoAtomicOps
+			daoBatchOps
+		}{base, daoAtomicOps{atomicStore}, daoBatchOps{batchStore}}
+	case isAtomic:
+		return &struct {
+			*daoStore
+			daoAtomicOps
+		}{base, daoAtomicOps{atomicStore}}
+	case isBatch:
+		return &struct {
+			*daoStore
+			daoBatchOps
+		}{base, daoBatchOps{batchStore}}
+	default:
+		return base
+	}
+}
+
+// daoAtomicOps forwards what kvstore.AtomicKVStore adds to a KVStore.
+type daoAtomicOps struct{ atomicStore kvstore.AtomicKVStore }
+
+func (o daoAtomicOps) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return o.atomicStore.PutIfAbsent(ctx, key, value)
+}
+
+func (o daoAtomicOps) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return o.atomicStore.CompareAndDelete(ctx, key, expected)
+}
+
+func (o daoAtomicOps) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return o.atomicStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+// daoBatchOps forwards what kvstore.MultiGuardedBatchKVStore adds to a KVStore.
+type daoBatchOps struct {
+	batchStore kvstore.MultiGuardedBatchKVStore
+}
+
+func (o daoBatchOps) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return o.batchStore.PutAllIfUnchanged(ctx, guardKey, guardValue, writes)
+}
+
+func (o daoBatchOps) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return o.batchStore.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// HasGuardedBatch implements kvstore.GuardedBatchReporter.
+func (o daoBatchOps) HasGuardedBatch() bool { return kvstore.HasGuardedBatch(o.batchStore) }

@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
@@ -95,6 +96,47 @@ func TestOpenTenantDAO_StandaloneIsolatedTenant(t *testing.T) {
 
 	requireOpenerServesTenants(ctx, t, n, tenantid.System, "acme")
 	requireSealedTenantRefused(ctx, t, n, "acme")
+}
+
+// A database may carry any name, the entity type's included: creating and
+// dropping it leaves the DAO's records alone.
+func TestOpenTenantDAO_DroppedDatabaseLeavesTheRecords(t *testing.T) {
+	ctx := context.Background()
+	n := newSharedTenantNode(ctx, t)
+	member := &indexedMember{Name: "ada", Team: "alpha"}
+	require.NoError(t, openMembers(ctx, t, n, "acme").Save(ctx, member))
+
+	databases, acme := n.Services().Database, tenant.WithTenantID(ctx, "acme")
+	_, err := databases.CreateForTenant(acme, database.DatabaseConfig{Name: "member", Backend: database.BackendMemory})
+	require.NoError(t, err)
+	require.NoError(t, databases.DropForTenant(acme, "member"))
+
+	found, err := openMembers(ctx, t, n, "acme").QueryByIndex(ctx, "Team", "alpha")
+	require.NoError(t, err)
+	require.Len(t, found, 1, "dropping database member deleted the DAO's record")
+	require.Equal(t, "ada", found[0].Name)
+}
+
+// The node's own data probe counts a DAO's records: an isolation change that
+// would leave them in the shared store is refused.
+func TestOpenTenantDAO_RecordsBlockAnIsolationChange(t *testing.T) {
+	ctx := context.Background()
+	n, err := NewStandaloneNode(ctx, newTenantIsolationConfig(t), nil,
+		WithTenantIsolation(), WithDefaultTenantEntitlements(volumeEntitlements()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Close() })
+	createDefaultPool(t, n)
+	tenants := n.Services().Tenant
+	_, err = tenants.CreateTenant(ctx, "acme", "Acme Corp", tenant.IsolationPrefix, tenanttest.FirstAdmin())
+	require.NoError(t, err)
+
+	d := openMembers(ctx, t, n, "acme")
+	member := &indexedMember{Name: "ada", Team: "alpha"}
+	require.NoError(t, d.Save(ctx, member))
+	_, err = tenants.UpdateTenant(ctx, "acme", tenant.TenantPatch{Name: "Acme Corp", IsolationType: tenant.IsolationVolume})
+	require.ErrorIs(t, err, tenant.ErrTenantHasData)
+	_, err = openMembers(ctx, t, n, "acme").Get(ctx, member.ID)
+	require.NoError(t, err)
 }
 
 // TestOpenTenantDAO_Raft proves on the groups' logs that a later open proposes

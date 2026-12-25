@@ -209,22 +209,27 @@ tenant's own store, on a standalone and on a Raft node.
   cannot be reached, is refused with an error matching
   `sdk.ErrTenantStoreSealed`; a deleted one with `*sdk.TenantDeletedError`. No
   other store answers. The empty tenant id is the system tenant.
-- **It registers the entity type's tagged and compound indexes once per
-  process, tenant and entity type.** A later open proposes nothing, and
-  concurrent first opens register once. An open with other definitions, such
-  as another `DAOWithDatabase` name, registers those too.
-- **It forgets a registration** when the tenant's isolation type changes
-  (`TenantInfo.IsolationRevision`), when the tenant is deleted, when its id is
-  reused after an undone create, or when `Resolve` returns another store. The
-  first three are read from the tenant's replicated record on each open, so a
-  change made on another node counts. A registration that failed is not
-  remembered.
-- **A store that keeps no index is remembered as such.** The DAO's `Find`
+- **It asks the store on every open.** A home that was reachable at an earlier
+  open and has lost its quorum since is refused like a sealed tenant.
+- **It keeps its records apart from every database.** They live in the tenant's
+  store under `~dao/{epoch}/{entityType}/{id}`. No database name can contain
+  `~`, so creating or dropping a database of any name leaves them alone. They
+  count as tenant data: an isolation change is refused while one exists.
+- **A reused tenant id is another keyspace.** The first open draws a random
+  epoch and stores it at `~dao/epoch`; the tenant's removal reclaims it. A DAO
+  kept from the removed tenant reaches none of its successor's records.
+- **It registers the entity type's tagged and compound indexes once.** The
+  definitions that were registered are recorded in the same store, at
+  `~dao/{epoch}.indexes/{entityType}`, so a later open proposes nothing,
+  whichever resolver, process or node it comes through. Concurrent first opens
+  in one process register once. An open with other definitions, such as another
+  `DAOWithDatabase` name, registers those too, and one that changes an index's
+  definition replaces that index.
+- **It records only what the store applied.** Each open probes its indexes with
+  an empty scan. A definition that failed, that a home refused after accepting
+  it, or whose index has been dropped since is registered again.
+- **A store that keeps no index is served without one.** The DAO's `Find`
   scans it and returns the same records.
-- **A resolver from elsewhere** (one that `NewStoreResolver` did not build) has
-  no tenant record to read: a registration is remembered for as long as
-  `Resolve` returns the same store. If the resolver or its store cannot be
-  compared (`UsableAsMapKey`), every open registers.
 - **It checks no caller permission.** Like `Resolve`, it trusts the tenant id
   it is given.
 

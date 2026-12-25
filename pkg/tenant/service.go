@@ -121,13 +121,6 @@ type TenantInfo struct {
 	// docs/multi-tenancy/architecture.md "The isolation policy").
 	IsolationPolicy TenantIsolationPolicy `json:"isolation_policy,omitempty"`
 
-	// IsolationRevision counts the changes of the tenant's isolation type
-	// since its create. Every node reads it from the replicated record, so
-	// what a node remembers about the tenant's store (OpenDAO's index
-	// registrations) is forgotten even when the type was changed on another
-	// node, or changed and changed back.
-	IsolationRevision uint64 `json:"isolation_revision,omitempty"`
-
 	// Description is free text describing the tenant, at most
 	// MaxDescriptionBytes. Empty when never set; a record written before
 	// the field existed decodes with it empty.
