@@ -114,6 +114,38 @@ func TestEtcdListener_TxnPutsChargedToQuota(t *testing.T) {
 			if got := acct.Usage(lockTenantA); got != used {
 				t.Errorf("usage after the refusals = %d, want %d", got, used)
 			}
+
+			// A delete gives its bytes back beside a put that keeps the
+			// lease, inside a nested txn, and as a ranged delete there; the
+			// branch that does not run gives none back.
+			del := func(key, end string) *pb.RequestOp {
+				return &pb.RequestOp{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{
+					Key: []byte(key), RangeEnd: []byte(end),
+				}}}
+			}
+			for _, step := range []struct {
+				name    string
+				success []*pb.RequestOp
+				failure []*pb.RequestOp
+				grow    int64
+			}{
+				{"single delete beside a kept lease", []*pb.RequestOp{del("nested", ""), put("kept", 50, true)}, []*pb.RequestOp{del("kept", "")}, 50 - 200},
+				{"refill", []*pb.RequestOp{put("d1", 60, false), put("d2", 70, false), put("d3", 80, false)}, nil, 210},
+				{"nested single delete", []*pb.RequestOp{nested(del("d1", "")), put("kept", 10, true)}, nil, 10 - 60},
+				{"nested ranged delete", []*pb.RequestOp{nested(nested(del("d2", "d4"))), put("kept", 10, true)}, nil, 10 - 150},
+			} {
+				resp, err := kv.Txn(ctx, &pb.TxnRequest{Success: step.success, Failure: step.failure})
+				if err != nil {
+					t.Fatalf("%s: %v", step.name, err)
+				}
+				if len(resp.Responses) != len(step.success) {
+					t.Fatalf("%s: %d answers for %d ops", step.name, len(resp.Responses), len(step.success))
+				}
+				used += step.grow
+				if got := acct.Usage(lockTenantA); got != used {
+					t.Fatalf("usage after the %s = %d, want %d", step.name, got, used)
+				}
+			}
 		})
 	}
 }
