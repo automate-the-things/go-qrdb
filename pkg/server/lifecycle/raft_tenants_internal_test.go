@@ -90,13 +90,10 @@ func TestCheckNodeDecrypter_CertificateKeyWithoutAKEM(t *testing.T) {
 }
 
 // TestServingSetPlacementRequired: a host that gates features refuses a
-// placement policy until its cluster has activated the feature; one that gates
-// nothing has no check.
+// placement policy until its cluster has activated the feature.
+// TestServingSetPlacementRequired_AnUngatedHostFollowsTheBuild covers a host
+// that gates nothing.
 func TestServingSetPlacementRequired(t *testing.T) {
-	var ungated struct{ service.Host }
-	if servingSetPlacementRequired(ungated) != nil {
-		t.Error("a host that gates nothing has an activation check")
-	}
 	host := gatedHost{enabled: map[feature.Feature]bool{}}
 	required := servingSetPlacementRequired(host)
 	var inactive *feature.NotActiveError

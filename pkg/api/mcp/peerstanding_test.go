@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -34,6 +35,7 @@ func TestServer_PeerConnectionTrackedAndClosed(t *testing.T) {
 	reg := peerstanding.NewRegistry()
 	serverCfg := testTLSConfig(t)
 	serverCfg.ClientAuth = tls.RequireAnyClientCert
+	serverCfg = tlstest.Rebuild(t, serverCfg)
 	srv := NewServer(newMockKVService(), newMockAdminService(), "127.0.0.1:0", WithTLS(serverCfg), WithPeerStanding(reg))
 	if err := srv.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
