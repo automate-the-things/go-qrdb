@@ -233,6 +233,28 @@ func (c AdvertiseConfig) withDefaults() AdvertiseConfig {
 	return c
 }
 
+// keepAliveRetryDelay is how long the refresh loop waits before it tries a
+// failed renewal again. A leader refuses every proposal while it hands its
+// leadership over, about two seconds per request, so a loop that waited out
+// the interval could miss every gap between two transfers until the lease
+// ended (go-qrdb#2976).
+const keepAliveRetryDelay = 500 * time.Millisecond
+
+// keepAliveRetriesPerInterval bounds the retry delay from above for a short
+// KeepAliveInterval: at the default interval it equals keepAliveRetryDelay.
+const keepAliveRetriesPerInterval = 6
+
+// retryDelay is keepAliveRetryDelay, or the matching share of a shorter
+// KeepAliveInterval. It is never zero, so a store that always refuses is not
+// called in a busy loop.
+func (c AdvertiseConfig) retryDelay() time.Duration {
+	share := c.KeepAliveInterval / keepAliveRetriesPerInterval
+	if share <= 0 {
+		return c.KeepAliveInterval
+	}
+	return min(keepAliveRetryDelay, share)
+}
+
 // AdvertiseOption customizes an Advertiser.
 type AdvertiseOption func(*Advertiser)
 
@@ -501,7 +523,9 @@ func (a *Advertiser) deregister(parent context.Context) error {
 // refresh periodically renews the registration so its lease does not expire
 // while the node is healthy. runCtx stops the loop; each keepalive runs on
 // flightCtx, bounded by the keep-alive interval, so stopping the loop lets a
-// keepalive in flight finish rather than cutting it off mid-answer.
+// keepalive in flight finish rather than cutting it off mid-answer. A failed
+// keepalive is tried again after the retry delay, counted from its answer,
+// until one succeeds and the loop returns to the keep-alive interval.
 func (a *Advertiser) refresh(runCtx, flightCtx context.Context) {
 	defer a.wg.Done()
 
@@ -513,6 +537,7 @@ func (a *Advertiser) refresh(runCtx, flightCtx context.Context) {
 
 	ticker := time.NewTicker(a.cfg.KeepAliveInterval)
 	defer ticker.Stop()
+	retrying := false
 
 	for {
 		select {
@@ -527,10 +552,17 @@ func (a *Advertiser) refresh(runCtx, flightCtx context.Context) {
 				continue
 			}
 			ctx, cancel := context.WithTimeout(flightCtx, a.cfg.KeepAliveInterval)
-			if err := a.store.PutMember(ctx, a.self.NodeID, data, a.cfg.LeaseTTL); err != nil {
-				a.logger.Warn("membership keepalive failed", "node_id", a.self.NodeID, "error", err)
-			}
+			err := a.store.PutMember(ctx, a.self.NodeID, data, a.cfg.LeaseTTL)
 			cancel()
+			switch {
+			case err != nil:
+				a.logger.Warn("membership keepalive failed", "node_id", a.self.NodeID, "error", err)
+				ticker.Reset(a.cfg.retryDelay())
+				retrying = true
+			case retrying:
+				ticker.Reset(a.cfg.KeepAliveInterval)
+				retrying = false
+			}
 		}
 	}
 }
