@@ -221,6 +221,10 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
       # The same build as ci.yml's cluster-proof job, at the tag's version.
       - name: Build the release image
         run: |
@@ -230,6 +234,18 @@ jobs:
       # #2061: no cache address in the image's history or config.
       - name: Check the release image's history and config
         run: scripts/ci-image-history.sh "qrdbd:${GITHUB_REF_NAME#v}"
+
+      # Read from the image just built, before it is pushed; the publish job
+      # attaches it to the release (#2818).
+      - name: Write the image's SBOM
+        run: make sbom-image BUILD_VERSION="${GITHUB_REF_NAME#v}"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: image-sbom
+          path: bin/go-qrdb-image-*.cdx.json
+          retention-days: 1
+          if-no-files-found: error
 
       # The login lives in a config this step creates and deletes.
       - name: Push the image to ghcr.io
@@ -277,8 +293,15 @@ jobs:
         with:
           node-version: "22"
 
-      # The binaries and SHA256SUMS, the server tarballs, the SDK tarball and
-      # a .sha256 beside each, then the check that dist/ holds exactly those.
+      # Into bin/, the Makefile's IMAGE_SBOM_DIR.
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: image-sbom
+          path: bin
+
+      # The binaries and SHA256SUMS, the server tarballs, the SDK tarball, the
+      # SBOM of each artifact and a .sha256 beside each, then the check that
+      # dist/ holds exactly those.
       - name: Build the release assets
         run: make release-assets BUILD_VERSION="${GITHUB_REF_NAME#v}"
 
@@ -317,6 +340,7 @@ jobs:
             echo "- Server for a GUI's e2e tests: \`go-qrdb-server-${VER}-linux-amd64.tar.gz\`, \`go-qrdb-server-${VER}-linux-arm64.tar.gz\`"
             echo "- Container image: \`${IMAGE,,}:${VER}\`"
             echo "- TypeScript SDK: \`go-qrdb-sdk-${VER}.tgz\`, npm integrity \`$(./scripts/release-assets.sh integrity "${SDK}")\`"
+            echo "- SBOMs (CycloneDX JSON, not signed): \`<file>.cdx.json\` for each binary and tarball, \`go-qrdb-module-*.cdx.json\` for each Go module, \`go-qrdb-image-${VER}.cdx.json\` for the image"
             echo "- Every asset has a \`.sha256\` beside it; SHA256SUMS lists the qrdbd and qrdb binaries."
           } >> "${NOTES}"
 

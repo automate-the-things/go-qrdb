@@ -510,8 +510,8 @@ type raftCatalogStub struct {
 	db       string
 }
 
-func (c raftCatalogStub) DatabaseExists(tenantID, name string) bool {
-	return tenantID == c.tenantID && name == c.db
+func (c raftCatalogStub) DatabaseExists(tenantID, name string) (bool, error) {
+	return tenantID == c.tenantID && name == c.db, nil
 }
 
 // TestRaftBackendFactory_AttachIdempotent proves Attach builds the shard once and
@@ -802,6 +802,34 @@ func TestRaftBackendFactory_StopForRestore_UnmanagedShard(t *testing.T) {
 	}
 	if notManaged.ShardID != shard.ShardKV {
 		t.Fatalf("expected ShardID=%d, got %d", shard.ShardKV, notManaged.ShardID)
+	}
+}
+
+// TestRaftBackendFactory_ShardTenant proves the owner of a dedicated shard is
+// known while it runs, while it starts and while it is stopped for a restore,
+// and that a shard the factory does not manage has none.
+func TestRaftBackendFactory_ShardTenant(t *testing.T) {
+	f, _, _ := newRaftFactory(t)
+	f.mu.Lock()
+	f.shards = map[raftShardKey]*raftShard{{tenantID: "running", database: "db"}: {shardID: 1000}}
+	f.starting = map[raftShardKey]*startingShard{{tenantID: "starting", database: "db"}: {shardID: 1001}}
+	f.pendingRestore = map[uint64]raftShardKey{1002: {tenantID: "stopped", database: "db"}}
+	f.mu.Unlock()
+	t.Cleanup(func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		clear(f.shards)
+		clear(f.starting)
+		clear(f.pendingRestore)
+	})
+
+	for shardID, want := range map[uint64]string{1000: "running", 1001: "starting", 1002: "stopped"} {
+		if got, ok := f.ShardTenant(shardID); !ok || got != want {
+			t.Errorf("ShardTenant(%d) = %q, %v; want %q", shardID, got, ok, want)
+		}
+	}
+	if got, ok := f.ShardTenant(shard.ShardKV); ok {
+		t.Errorf("ShardTenant(system shard) = %q, want no owner", got)
 	}
 }
 

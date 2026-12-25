@@ -891,6 +891,7 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 //   - audit.VerifyRequest: returns *audit.ChainContinuityReport for the confined tenant
 //   - index.IndexQueryRequest: returns []uint64 entity IDs matching the value
 //   - index.IndexScanRequest: returns map[string][]uint64 for the range
+//   - index.IndexPageRequest: refused with *index.PageUnsupportedError, never answered by a scan
 //   - index.IndexListRequest: returns []string of index names
 //   - timeseries.TSQueryRequest: returns time-series query results
 //   - timeseries.TSAggregateRequest: returns aggregation results
@@ -1029,6 +1030,15 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 			return nil, &index.NotFoundError{Name: q.IndexName}
 		}
 		return idx.Scan(q.Start, q.End)
+
+	case index.IndexPageRequest:
+		if _, ok := s.indexes[q.IndexName]; !ok {
+			return nil, &index.NotFoundError{Name: q.IndexName}
+		}
+		return nil, &index.PageUnsupportedError{
+			IndexName: q.IndexName,
+			Reason:    "this state machine does not serve index pages",
+		}
 
 	case index.IndexListRequest:
 		names := make([]string, 0, len(s.indexes))
@@ -2842,6 +2852,15 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 			(definition.Unique || definition.Type == index.IndexTypeUnique) && !s.indexUniqueStrict[name]
 		if sameDefinition && !adopt && !tighten && !indexdef.TextEncodingUpgrade(existing, defined, opts) {
 			return sm.Result{Value: 1}, nil, nil
+		}
+		// What follows clears the entries under the name, and with them those
+		// of any index sharing its key range: a command carrying
+		// protocol.IndexCreateOptions.NameRangesRebuild is refused here
+		// instead (go-qrdb#2825).
+		if opts.NameRangesRebuild {
+			if other, collides := index.NameRangeCollision(name, s.indexes); collides {
+				return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, index.NameRangeReplaceMessage(name, other))}, nil, nil
+			}
 		}
 		if sameDefinition {
 			fieldName = s.indexFields[name]

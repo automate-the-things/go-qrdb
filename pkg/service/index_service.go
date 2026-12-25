@@ -139,6 +139,11 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 		// member refuses it alike (featuregate.IndexNameRanges); until then
 		// every member creates it, as the release before does (go-qrdb#2753).
 		NameRanges: s.featureEnabled(featuregate.IndexNameRanges),
+		// A rebuild of an index that already shares a range is refused only
+		// once every member refuses it alike
+		// (featuregate.IndexNameRangesRebuild): a release that has NameRanges
+		// alone rebuilds it (go-qrdb#2825).
+		NameRangesRebuild: s.featureEnabled(featuregate.IndexNameRangesRebuild),
 	})
 	if err != nil {
 		return &EncodeRequestError{Err: err}
@@ -262,6 +267,24 @@ func (s *IndexService) Scan(ctx context.Context, indexName string, start, end []
 		return nil, &unexpectedResultTypeError{}
 	}
 	return entries, nil
+}
+
+// Page returns one page of the specified index via a linearizable read. The
+// limit is checked before the read, so a page outside the maximum costs none.
+func (s *IndexService) Page(ctx context.Context, req index.IndexPageRequest) (*index.Page, error) {
+	if err := index.ValidatePageLimit(req.Limit); err != nil {
+		return nil, err
+	}
+	result, err := s.host.SyncRead(ctx, s.shardID, req)
+	if err != nil {
+		return nil, s.translateReadError(err)
+	}
+
+	page, ok := result.(*index.Page)
+	if !ok || page == nil {
+		return nil, &unexpectedResultTypeError{}
+	}
+	return page, nil
 }
 
 // ListIndexes returns the names of all registered indexes via a linearizable read.

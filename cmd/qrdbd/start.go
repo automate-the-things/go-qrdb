@@ -414,6 +414,10 @@ type startFlags struct {
 	// package defaults.
 	leaseConfig qrdbconfig.LeaseConfig
 
+	// mvccConfig is the mvcc section of the YAML config; only the capability
+	// report reads it (nodeCapabilities).
+	mvccConfig qrdbconfig.MVCCConfig
+
 	// tenantConfig holds the tenant defaults (default quotas + entitlements)
 	// loaded from YAML, applied to tenants whose own values are unset.
 	tenantConfig qrdbconfig.TenantConfig
@@ -1127,6 +1131,7 @@ func applyConfigToFlags(cmd *cobra.Command, f *startFlags, cfg *qrdbconfig.Confi
 	f.importSessionConfig = cfg.ImportSession
 	f.indexConfig = cfg.Index
 	f.timeSeriesConfig = cfg.TimeSeries
+	f.mvccConfig = cfg.MVCC
 	f.watchConfig = cfg.Watch
 	f.leaseConfig = cfg.Lease
 }
@@ -2184,23 +2189,9 @@ func runStart(f *startFlags) (err error) {
 			// config) once per boot, before the service graph and any
 			// transport exists; the same profile is pinned per-instance on
 			// the AdminService below.
-			capCfg, err := buildServerConfig(f)
+			profile, err := nodeCapabilities(f)
 			if err != nil {
 				return err
-			}
-			// The at-rest report reads the seal posture and the standalone
-			// backend (databases[0]), which the server config does not carry.
-			capCfg.Seal = f.sealConfig
-			capCfg.Databases = f.databases
-			profile := capCfg.EffectiveCapabilities()
-			if !standalone {
-				// A raft node serves what its state machine serves: the
-				// report names the real --sm, not every feature the binary
-				// could serve on some other one.
-				profile, err = statemachine.NarrowCapabilities(profile, f.smType, f.smBackend)
-				if err != nil {
-					return &UnknownSMError{Name: f.smType}
-				}
 			}
 			profile.WarnUnencryptedAtRest(slog.Default())
 			capabilities.Seal(profile)
@@ -2885,6 +2876,7 @@ func runStart(f *startFlags) (err error) {
 			// itself depends on svcNode.PlacementStore from BuildServices.
 			if raftBackendReg != nil && svcNode.Backup != nil {
 				service.SetShardRestarter(svcNode.Backup, raftBackendReg)
+				service.SetPlatformBackupGuard(svcNode.Backup, raftBackendReg, svcNode.Tenant)
 			}
 
 			// Storage-byte quota accountant (Phase 3). Enforces each non-system
@@ -3787,7 +3779,6 @@ func buildServerConfig(f *startFlags) (*qrdbconfig.Config, error) {
 			CertFile:   f.tlsCertFile,
 			KeyFile:    f.tlsKeyFile,
 			ClientAuth: f.tlsClientAuth,
-			MinVersion: "TLS1.3",
 		},
 		Logging: qrdbconfig.LoggingConfig{
 			Level:  f.logLevel,
@@ -3808,6 +3799,39 @@ func buildServerConfig(f *startFlags) (*qrdbconfig.Config, error) {
 			DynamicMembership:      f.dynamicMembership,
 		},
 	}, nil
+}
+
+// nodeCapabilities computes the capability profile this node reports, from the
+// same start flags the node is built from. The server config carries none of
+// the sections set below, so each one EffectiveCapabilities reads is added
+// here: without it the report describes a node other than this one.
+func nodeCapabilities(f *startFlags) (capabilities.Capabilities, error) {
+	cfg, err := buildServerConfig(f)
+	if err != nil {
+		return capabilities.Capabilities{}, err
+	}
+	// The at-rest report reads the seal posture and the standalone backend
+	// (databases[0]).
+	cfg.Seal = f.sealConfig
+	cfg.Databases = f.databases
+	// RAG is reported from the providers buildEmbeddingAndRAG builds it from,
+	// mvcc, lease and watch (and lock, which needs the last two) from their
+	// enabled keys.
+	cfg.Embedding = f.embeddingConfig
+	cfg.MVCC = f.mvccConfig
+	cfg.Watch = f.watchConfig
+	cfg.Lease = f.leaseConfig
+	profile := cfg.EffectiveCapabilities()
+	if cfg.IsStandalone() {
+		return profile, nil
+	}
+	// A raft node serves what its state machine serves: the report names the
+	// real --sm, not every feature the binary could serve on some other one.
+	profile, err = statemachine.NarrowCapabilities(profile, f.smType, f.smBackend)
+	if err != nil {
+		return capabilities.Capabilities{}, &UnknownSMError{Name: f.smType}
+	}
+	return profile, nil
 }
 
 // initializeNode performs all initialization: validates flags, creates the
