@@ -21,6 +21,7 @@ package grpc
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"log/slog"
 	"net"
 	"runtime/debug"
@@ -50,6 +51,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
@@ -156,8 +158,11 @@ type Server struct {
 	// calls from other goroutines than Start's and Stop's.
 	serving  atomic.Pointer[grpc.Server]
 	listener net.Listener
-	tls      *tls.Config
-	tlsErr   error
+	// served is closed when the Serve goroutine Start began has returned;
+	// Stop waits for it.
+	served chan struct{}
+	tls    *tls.Config
+	tlsErr error
 
 	// registry, when set, resolves data-plane services per (tenant, database)
 	// scope. When nil the singleton service fields are used.
@@ -884,7 +889,10 @@ func (s *Server) Start() error {
 	slog.Info("gRPC server started", "addr", ln.Addr().String(), "proto", proto)
 
 	s.serving.Store(s.server)
+	served := make(chan struct{})
+	s.served = served
 	go func() {
+		defer close(served)
 		if serveErr := s.server.Serve(ln); serveErr != nil {
 			slog.Error("gRPC server error", "error", serveErr)
 		}
@@ -976,7 +984,7 @@ func (s *Server) interceptorChains(p admissionPath) (grpc.UnaryServerInterceptor
 		DatabaseScopeUnaryInterceptor,
 	}
 	if p.authMW != nil {
-		unaryInterceptors = append(unaryInterceptors, PublicRateLimitUnaryInterceptor(p.authMW), p.authMW.UnaryInterceptor())
+		unaryInterceptors = append(unaryInterceptors, authmw.UnaryInterceptorOn(p.authMW, authmw.TransportGRPC, PublicMethodPolicy))
 	}
 	// The SO gate installs whenever there is one, auth middleware or not:
 	// with nothing to authenticate the caller there is no SO to admit, so it
@@ -1002,7 +1010,7 @@ func (s *Server) interceptorChains(p admissionPath) (grpc.UnaryServerInterceptor
 		DatabaseScopeStreamInterceptor,
 	}
 	if p.authMW != nil {
-		streamInterceptors = append(streamInterceptors, p.authMW.StreamInterceptor())
+		streamInterceptors = append(streamInterceptors, authmw.StreamInterceptorOn(p.authMW, authmw.TransportGRPC, PublicMethodPolicy))
 	}
 	if p.soGate != nil {
 		streamInterceptors = append(streamInterceptors, authmw.SOGateStreamInterceptor(p.soGate))
@@ -1013,40 +1021,24 @@ func (s *Server) interceptorChains(p admissionPath) (grpc.UnaryServerInterceptor
 	return ChainUnaryServerInterceptors(unaryInterceptors...), ChainStreamServerInterceptors(streamInterceptors...)
 }
 
-// PublicRateLimitUnaryInterceptor applies the rate-limit dimension
-// publicverbs.Table declares for a public QRDB verb before the method is
-// served without authentication. AuthMiddleware.UnaryInterceptor returns
-// for a public method before authorize() runs, so without this the
-// verb's policy (admin:health for Health) would never be drawn on. It
-// mirrors QUIC's limitPublic: the bucket is keyed by the caller's source
-// address (the host part of the address RemoteAddrUnaryInterceptor
-// records), and a refusal maps to the transport's rate-limit error
-// (ResourceExhausted). Verbs whose RateLimit is empty throttle
-// themselves and pass through, as does every non-public method. The TCP
-// gRPC and Unix chains install it ahead of the auth interceptor.
-func PublicRateLimitUnaryInterceptor(m *authmw.AuthMiddleware) grpc.UnaryServerInterceptor {
-	prefix := "/" + pb.QRDBService_ServiceDesc.ServiceName + "/"
-	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if m == nil || !strings.HasPrefix(info.FullMethod, prefix) {
-			return handler(ctx, req)
-		}
-		tail := strings.TrimPrefix(info.FullMethod, prefix)
-		for _, v := range publicverbs.Verbs {
-			names := publicverbs.Table[v]
-			if names.GRPC != tail || names.RateLimit == "" {
-				continue
-			}
-			source, _ := auth.RemoteAddrFromContext(ctx)
-			if host, _, err := net.SplitHostPort(source); err == nil {
-				source = host
-			}
-			if err := m.CheckLoginRateLimit(ctx, "", source, names.RateLimit); err != nil {
-				return nil, authmw.GRPCError(err, codes.Unauthenticated)
-			}
-			break
-		}
-		return handler(ctx, req)
+// PublicMethodPolicy is the authmw.PublicGRPCPolicy of the built-in
+// operations served with no login: the rate-limit dimension
+// publicverbs.Table declares for the verb (admin:health for Health), which
+// AuthMiddleware.Admit charges by the caller's source address. A verb whose
+// policy is empty throttles itself. The TCP gRPC and Unix chains hand it to
+// their auth interceptors; a method that is not a built-in public verb is
+// unknown to it.
+func PublicMethodPolicy(fullMethod string) (permission.Permission, bool) {
+	tail, ok := strings.CutPrefix(fullMethod, "/"+pb.QRDBService_ServiceDesc.ServiceName+"/")
+	if !ok {
+		return "", false
 	}
+	for _, v := range publicverbs.Verbs {
+		if names := publicverbs.Table[v]; names.GRPC == tail {
+			return names.RateLimit, true
+		}
+	}
+	return "", false
 }
 
 // closePrebound closes a listener handed over by WithListener when Start
@@ -1066,6 +1058,20 @@ func (s *Server) Stop() {
 	}
 	s.serving.Store(nil)
 	s.server.GracefulStop()
+	// Start serves the listener on a goroutine, so a Stop that runs before
+	// that goroutine has registered it finds no listener for GracefulStop
+	// to close, and the port would still accept after Stop (#2830). Closing it
+	// here covers that; a listener already closed reports net.ErrClosed. That
+	// report can come while the Serve goroutine is still closing the socket,
+	// so Stop also waits for Serve to return.
+	if s.listener != nil {
+		if err := s.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			slog.Warn("gRPC listener close", "error", err)
+		}
+	}
+	if s.served != nil {
+		<-s.served
+	}
 	if s.forwarder != nil {
 		s.forwarder.Close()
 	}
