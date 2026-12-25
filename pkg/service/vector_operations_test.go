@@ -780,7 +780,7 @@ func TestVecBatchUpsert_MultipleVectors(t *testing.T) {
 // SearchSimilar - New coverage paths
 // =============================================================================
 
-func TestVecSearchSimilar_NamespaceNotFoundReturnsEmpty(t *testing.T) {
+func TestVecSearchSimilar_NamespaceNotFound(t *testing.T) {
 	svc, _ := newBasicVecSvc(t)
 
 	resp, err := svc.SearchSimilar(context.Background(), &SearchSimilarRequest{
@@ -788,9 +788,8 @@ func TestVecSearchSimilar_NamespaceNotFoundReturnsEmpty(t *testing.T) {
 		QueryVector: []float32{1.0, 2.0, 3.0},
 		K:           5,
 	})
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-	assert.Empty(t, resp.Results)
+	assert.Nil(t, resp)
+	assert.Equal(t, "nonexistent", requireErrorAs[*NamespaceNotFoundError](t, err).Namespace)
 }
 
 func TestVecSearchSimilar_ServiceClosed(t *testing.T) {
@@ -810,10 +809,9 @@ func TestVecSearchSimilar_ServiceClosed(t *testing.T) {
 	assert.Nil(t, resp)
 }
 
-func TestVecSearchSimilar_OtherTenantGetsEmptyResults(t *testing.T) {
-	// SearchSimilar for a different tenant resolves to an empty scoped namespace
-	// (no HNSW index, no vectors). The service returns empty results, not an
-	// error, to avoid leaking the existence of the owner's namespace.
+func TestVecSearchSimilar_OtherTenantGetsNotFound(t *testing.T) {
+	// The answer is the one an absent namespace gets, so another tenant does
+	// not learn that the owner's namespace exists.
 	svc, _ := newVecSvcWithNamespace(t, "tenant-ns", 3)
 
 	ctx := tenant.WithTenantID(context.Background(), "attacker")
@@ -822,9 +820,8 @@ func TestVecSearchSimilar_OtherTenantGetsEmptyResults(t *testing.T) {
 		QueryVector: []float32{1.0, 2.0, 3.0},
 		K:           5,
 	})
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Empty(t, resp.Results, "attacker must not see owner's vectors")
+	assert.Nil(t, resp)
+	assert.Equal(t, &NamespaceNotFoundError{Namespace: "tenant-ns"}, err)
 }
 
 // =============================================================================
@@ -1467,7 +1464,7 @@ func TestVecTenantAccess_SharedNamespace(t *testing.T) {
 // HybridSearch - New coverage paths
 // =============================================================================
 
-func TestVecHybridSearch_NamespaceNotFoundReturnsEmpty(t *testing.T) {
+func TestVecHybridSearch_NamespaceNotFound(t *testing.T) {
 	svc, _ := newBasicVecSvc(t)
 
 	resp, err := svc.HybridSearch(context.Background(), &HybridSearchRequest{
@@ -1476,9 +1473,8 @@ func TestVecHybridSearch_NamespaceNotFoundReturnsEmpty(t *testing.T) {
 		K:              5,
 		MetadataFilter: map[string]interface{}{"category": "test"},
 	})
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-	assert.Empty(t, resp.Results)
+	assert.Nil(t, resp)
+	requireErrorAs[*NamespaceNotFoundError](t, err)
 }
 
 // =============================================================================

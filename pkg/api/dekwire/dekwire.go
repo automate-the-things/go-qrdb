@@ -25,13 +25,18 @@ import (
 )
 
 // Status converts keyring status to its wire form. Versions is never nil, so
-// a tenant with no keyring encodes as an empty list rather than null.
+// a tenant with no keyring encodes as an empty list rather than null. The
+// named-key fields are copied as they are: empty and nil for the default
+// keyring, so its JSON carries none of them.
 func Status(st *dek.Status) *transport.TenantDEKStatusResponse {
 	out := &transport.TenantDEKStatusResponse{
 		TenantID:       st.TenantID,
 		Algorithm:      st.Algorithm,
 		CurrentVersion: st.Current,
 		Versions:       make([]transport.TenantDEKVersion, 0, len(st.Versions)),
+		KeyName:        st.KeyName,
+		DisabledAt:     st.DisabledAt,
+		DestroyedAt:    st.DestroyedAt,
 	}
 	for _, v := range st.Versions {
 		out.Versions = append(out.Versions, transport.TenantDEKVersion{
@@ -53,6 +58,13 @@ func StatusProto(st *dek.Status) *pb.TenantDEKStatusResponse {
 		Algorithm:      st.Algorithm,
 		CurrentVersion: st.Current,
 		Versions:       make([]*pb.TenantDEKVersion, 0, len(st.Versions)),
+		KeyName:        st.KeyName,
+	}
+	if st.DisabledAt != nil {
+		out.DisabledAtUnix = st.DisabledAt.Unix()
+	}
+	if st.DestroyedAt != nil {
+		out.DestroyedAtUnix = st.DestroyedAt.Unix()
 	}
 	for _, v := range st.Versions {
 		pv := &pb.TenantDEKVersion{
@@ -65,6 +77,90 @@ func StatusProto(st *dek.Status) *pb.TenantDEKStatusResponse {
 			pv.RetiredAtUnix = v.RetiredAt.Unix()
 		}
 		out.Versions = append(out.Versions, pv)
+	}
+	return out
+}
+
+// KeyInfoOf summarises a named key's status as the key it describes: its
+// first version's creation time, and the KEK of its current version.
+func KeyInfoOf(st *dek.Status) dek.KeyInfo {
+	ki := dek.KeyInfo{
+		TenantID:    st.TenantID,
+		Name:        st.KeyName,
+		Algorithm:   st.Algorithm,
+		Current:     st.Current,
+		DisabledAt:  st.DisabledAt,
+		DestroyedAt: st.DestroyedAt,
+	}
+	for _, v := range st.Versions {
+		if v.Version == 1 {
+			ki.CreatedAt = v.CreatedAt
+		}
+		if v.Version == st.Current {
+			ki.ProviderID = v.ProviderID
+			ki.KeyRef = v.KeyRef
+		}
+	}
+	return ki
+}
+
+// Key converts a named key's description to its wire form.
+func Key(ki dek.KeyInfo) transport.TenantDEKKey {
+	return transport.TenantDEKKey{
+		TenantID:       ki.TenantID,
+		Name:           ki.Name,
+		Algorithm:      ki.Algorithm,
+		CurrentVersion: ki.Current,
+		CreatedAt:      ki.CreatedAt,
+		DisabledAt:     ki.DisabledAt,
+		DestroyedAt:    ki.DestroyedAt,
+		ProviderID:     ki.ProviderID,
+		KeyRef:         ki.KeyRef,
+	}
+}
+
+// KeyProto converts a named key's description to its protobuf form, used by
+// gRPC, Unix and QUIC.
+func KeyProto(ki dek.KeyInfo) *pb.TenantDEKKey {
+	out := &pb.TenantDEKKey{
+		TenantId:       ki.TenantID,
+		Name:           ki.Name,
+		Algorithm:      ki.Algorithm,
+		CurrentVersion: ki.Current,
+		ProviderId:     ki.ProviderID,
+		KeyRef:         ki.KeyRef,
+	}
+	if !ki.CreatedAt.IsZero() {
+		out.CreatedAtUnix = ki.CreatedAt.Unix()
+	}
+	if ki.DisabledAt != nil {
+		out.DisabledAtUnix = ki.DisabledAt.Unix()
+	}
+	if ki.DestroyedAt != nil {
+		out.DestroyedAtUnix = ki.DestroyedAt.Unix()
+	}
+	return out
+}
+
+// ListKeys converts a named-key listing to its wire form. Keys is never nil,
+// so a tenant with no named key encodes as an empty list rather than null.
+func ListKeys(keys []dek.KeyInfo) *transport.TenantDEKListKeysResponse {
+	out := &transport.TenantDEKListKeysResponse{
+		Keys: make([]transport.TenantDEKKey, 0, len(keys)),
+	}
+	for _, ki := range keys {
+		out.Keys = append(out.Keys, Key(ki))
+	}
+	return out
+}
+
+// ListKeysProto converts a named-key listing to its protobuf form.
+func ListKeysProto(keys []dek.KeyInfo) *pb.TenantDEKListKeysResponse {
+	out := &pb.TenantDEKListKeysResponse{
+		Keys: make([]*pb.TenantDEKKey, 0, len(keys)),
+	}
+	for _, ki := range keys {
+		out.Keys = append(out.Keys, KeyProto(ki))
 	}
 	return out
 }

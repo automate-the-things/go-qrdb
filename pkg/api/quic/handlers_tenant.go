@@ -64,6 +64,7 @@ func (s *Server) handleTenantCreate(ctx context.Context, payload []byte) ([]byte
 		SOCertPEM:         []byte(req.GetSoCertPem()),
 		SOChainPEM:        []byte(req.GetSoChainPem()),
 		SOPIN:             []byte(req.GetSoPin()),
+		PlacementPolicy:   req.GetPlacementPolicy(),
 	})
 	if err != nil {
 		return nil, err

@@ -997,27 +997,8 @@ func (c *Catalog) Reserve(ctx context.Context, tenantID, poolName, path string, 
 		if err != nil {
 			return nil, err
 		}
-		overcommit := pool.Overcommit
-		if overcommit == 0 {
-			overcommit = DefaultOvercommit
-		}
-		// Decision D4: a pool created with no explicit capacity derives
-		// one from the smallest healthy node's reported size, rather than
-		// being unconstrained forever. effectiveCapacity returns 0 (no
-		// cap enforced) only when there is nothing yet to derive from --
-		// an explicit capacity of 0 is refused by CreatePool/UpdatePool,
-		// so a stored CapacityBytes of 0 always means "derive," never
-		// "unlimited by the operator's own choice."
-		capacity, err := c.effectiveCapacity(ctx, pool)
-		if err != nil {
+		if err := c.checkCapacity(ctx, pool, poolName, reserveBytes); err != nil {
 			return nil, err
-		}
-		if capacity > 0 {
-			limit := int64(float64(capacity) * overcommit)
-			available := limit - pool.ReservedBytes
-			if reserveBytes > available {
-				return nil, &PoolCapacityExceededError{Pool: poolName, Requested: reserveBytes, Available: available}
-			}
 		}
 
 		updatedPool := *pool
@@ -1055,6 +1036,70 @@ func (c *Catalog) Reserve(ctx context.Context, tenantID, poolName, path string, 
 		// us to the assignment. Loop and re-read both.
 	}
 	return nil, &ReservationConflictError{Pool: poolName}
+}
+
+// CheckReserve reports, writing nothing, whether Reserve(ctx, tenantID,
+// poolName, path, reserveBytes) would succeed now, and answers the error it
+// would refuse with: the same path validation, the same Assignment rules
+// (invariant 3), the same pool lookup and the same capacity check, the last
+// shared with Reserve through checkCapacity. A pool whose reservations
+// already exceed its current limit refuses even a zero-byte reservation, as
+// Reserve does. A concurrent writer can change the answer before a later
+// Reserve runs; Reserve remains the authority.
+func (c *Catalog) CheckReserve(ctx context.Context, tenantID, poolName, path string, reserveBytes int64) error {
+	if tenantID == "" {
+		return &InvalidCatalogDependencyError{Reason: "empty tenant id"}
+	}
+	if err := ValidateAssignmentPath(tenantID, path); err != nil {
+		return err
+	}
+	existing, err := c.Resolve(ctx, tenantID)
+	if err == nil {
+		if existing.Pool != poolName {
+			return &TenantAlreadyAssignedError{TenantID: tenantID, CurrentPool: existing.Pool, RequestedPool: poolName}
+		}
+		return nil
+	}
+	var notFound *AssignmentNotFoundError
+	if !isAssignmentNotFound(err, &notFound) {
+		return err
+	}
+	pool, _, err := c.getPoolRaw(ctx, poolName)
+	if err != nil {
+		return err
+	}
+	return c.checkCapacity(ctx, pool, poolName, reserveBytes)
+}
+
+// checkCapacity refuses reserveBytes more on pool with
+// *PoolCapacityExceededError when it would not fit under the pool's limit:
+// its effective capacity times its overcommit, less what is already
+// reserved. Reserve and CheckReserve share it, so admission and the
+// reservation judge capacity alike.
+func (c *Catalog) checkCapacity(ctx context.Context, pool *Pool, poolName string, reserveBytes int64) error {
+	overcommit := pool.Overcommit
+	if overcommit == 0 {
+		overcommit = DefaultOvercommit
+	}
+	// Decision D4: a pool created with no explicit capacity derives
+	// one from the smallest healthy node's reported size, rather than
+	// being unconstrained forever. effectiveCapacity returns 0 (no
+	// cap enforced) only when there is nothing yet to derive from --
+	// an explicit capacity of 0 is refused by CreatePool/UpdatePool,
+	// so a stored CapacityBytes of 0 always means "derive," never
+	// "unlimited by the operator's own choice."
+	capacity, err := c.effectiveCapacity(ctx, pool)
+	if err != nil {
+		return err
+	}
+	if capacity > 0 {
+		limit := int64(float64(capacity) * overcommit)
+		available := limit - pool.ReservedBytes
+		if reserveBytes > available {
+			return &PoolCapacityExceededError{Pool: poolName, Requested: reserveBytes, Available: available}
+		}
+	}
+	return nil
 }
 
 // Resolve implements Allocator.

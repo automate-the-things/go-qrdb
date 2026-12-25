@@ -143,5 +143,6 @@ func TenantCreateRequest(req *transport.CreateTenantRequest) *pb.TenantCreateReq
 		SoCertPem:         req.SOCertPEM,
 		SoChainPem:        req.SOChainPEM,
 		SoPin:             string(req.SOPin),
+		PlacementPolicy:   req.PlacementPolicy,
 	}
 }

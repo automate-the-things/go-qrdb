@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/spf13/cobra"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
 	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
@@ -411,6 +412,10 @@ type startFlags struct {
 	// loaded from YAML ("lease:"). The zero value resolves to the lease
 	// package defaults.
 	leaseConfig qrdbconfig.LeaseConfig
+
+	// mvccConfig is the mvcc section of the YAML config; only the capability
+	// report reads it (nodeCapabilities).
+	mvccConfig qrdbconfig.MVCCConfig
 
 	// tenantConfig holds the tenant defaults (default quotas + entitlements)
 	// loaded from YAML, applied to tenants whose own values are unset.
@@ -1125,6 +1130,7 @@ func applyConfigToFlags(cmd *cobra.Command, f *startFlags, cfg *qrdbconfig.Confi
 	f.importSessionConfig = cfg.ImportSession
 	f.indexConfig = cfg.Index
 	f.timeSeriesConfig = cfg.TimeSeries
+	f.mvccConfig = cfg.MVCC
 	f.watchConfig = cfg.Watch
 	f.leaseConfig = cfg.Lease
 }
@@ -1882,6 +1888,7 @@ func runStart(f *startFlags) (err error) {
 			if sealSub != nil && sealSub.BarrierRegistry != nil {
 				sealSub.BarrierRegistry.Attach(
 					seal.WithVolumeResolver(openVolumes),
+					seal.WithConfiguredVolumePools(len(f.storageConfig.VolumePools)),
 					seal.WithPerTenantRegistry(perTenantReg),
 				)
 				// The resolver/per-tenant-registry half of the wiring is
@@ -2181,23 +2188,9 @@ func runStart(f *startFlags) (err error) {
 			// config) once per boot, before the service graph and any
 			// transport exists; the same profile is pinned per-instance on
 			// the AdminService below.
-			capCfg, err := buildServerConfig(f)
+			profile, err := nodeCapabilities(f)
 			if err != nil {
 				return err
-			}
-			// The at-rest report reads the seal posture and the standalone
-			// backend (databases[0]), which the server config does not carry.
-			capCfg.Seal = f.sealConfig
-			capCfg.Databases = f.databases
-			profile := capCfg.EffectiveCapabilities()
-			if !standalone {
-				// A raft node serves what its state machine serves: the
-				// report names the real --sm, not every feature the binary
-				// could serve on some other one.
-				profile, err = statemachine.NarrowCapabilities(profile, f.smType, f.smBackend)
-				if err != nil {
-					return &UnknownSMError{Name: f.smType}
-				}
 			}
 			profile.WarnUnencryptedAtRest(slog.Default())
 			capabilities.Seal(profile)
@@ -2799,6 +2792,7 @@ func runStart(f *startFlags) (err error) {
 			homesAttached, err := lifecycle.AttachTenantHomesThenApplyFIPSFloor(sigCtx, fips140.Enabled(), func() bool {
 				switch {
 				case standalone && barrierRegistry != nil:
+					homestorage.Set(svcNode, f.storageConfig)
 					return lifecycle.AttachLocalTenantHomes(svcNode, barrierRegistry, tenantHostReg, mgmtResult.storeResolver)
 				case raftBackendReg != nil:
 					return lifecycle.AttachTenantHomes(svcNode, raftBackendReg, mgmtResult.storeResolver)
@@ -2910,6 +2904,7 @@ func runStart(f *startFlags) (err error) {
 			// itself depends on svcNode.PlacementStore from BuildServices.
 			if raftBackendReg != nil && svcNode.Backup != nil {
 				service.SetShardRestarter(svcNode.Backup, raftBackendReg)
+				service.SetPlatformBackupGuard(svcNode.Backup, raftBackendReg, svcNode.Tenant)
 			}
 
 			// Storage-byte quota accountant (Phase 3). Enforces each non-system
@@ -3271,6 +3266,9 @@ func runStart(f *startFlags) (err error) {
 			}
 			if svcNode.TenantOnboarding != nil {
 				serverOpts = append(serverOpts, server.WithTenantOnboarding(svcNode.TenantOnboarding))
+			}
+			if svcNode.PlacementPolicy != nil {
+				serverOpts = append(serverOpts, server.WithPlacementPolicies(svcNode.PlacementPolicy))
 			}
 			if svcNode.Invitations != nil {
 				serverOpts = append(serverOpts, server.WithInvitations(svcNode.Invitations))
@@ -3823,7 +3821,6 @@ func buildServerConfig(f *startFlags) (*qrdbconfig.Config, error) {
 			CertFile:   f.tlsCertFile,
 			KeyFile:    f.tlsKeyFile,
 			ClientAuth: f.tlsClientAuth,
-			MinVersion: "TLS1.3",
 		},
 		Logging: qrdbconfig.LoggingConfig{
 			Level:  f.logLevel,
@@ -3844,6 +3841,39 @@ func buildServerConfig(f *startFlags) (*qrdbconfig.Config, error) {
 			DynamicMembership:      f.dynamicMembership,
 		},
 	}, nil
+}
+
+// nodeCapabilities computes the capability profile this node reports, from the
+// same start flags the node is built from. The server config carries none of
+// the sections set below, so each one EffectiveCapabilities reads is added
+// here: without it the report describes a node other than this one.
+func nodeCapabilities(f *startFlags) (capabilities.Capabilities, error) {
+	cfg, err := buildServerConfig(f)
+	if err != nil {
+		return capabilities.Capabilities{}, err
+	}
+	// The at-rest report reads the seal posture and the standalone backend
+	// (databases[0]).
+	cfg.Seal = f.sealConfig
+	cfg.Databases = f.databases
+	// RAG is reported from the providers buildEmbeddingAndRAG builds it from,
+	// mvcc, lease and watch (and lock, which needs the last two) from their
+	// enabled keys.
+	cfg.Embedding = f.embeddingConfig
+	cfg.MVCC = f.mvccConfig
+	cfg.Watch = f.watchConfig
+	cfg.Lease = f.leaseConfig
+	profile := cfg.EffectiveCapabilities()
+	if cfg.IsStandalone() {
+		return profile, nil
+	}
+	// A raft node serves what its state machine serves: the report names the
+	// real --sm, not every feature the binary could serve on some other one.
+	profile, err = statemachine.NarrowCapabilities(profile, f.smType, f.smBackend)
+	if err != nil {
+		return capabilities.Capabilities{}, &UnknownSMError{Name: f.smType}
+	}
+	return profile, nil
 }
 
 // initializeNode performs all initialization: validates flags, creates the
@@ -4782,7 +4812,11 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// this daemon writes is placed, including the ones firstboot seeds before
 	// a StoreResolver exists. A write path that skipped it would be the same
 	// divergence, one layer down.
-	bootIdentityIndex, err := tenant.NewIdentityIndex(bootStore)
+	//
+	// tenantSvc reads the tombstones: the index refuses a deletable tenant's
+	// claim once the tenant is torn down, and every deletable tenant's claim
+	// when there is no tenant service to ask.
+	bootIdentityIndex, err := tenant.NewIdentityIndex(bootStore, tenantSvc)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "boot placement index", Err: err}
 	}
@@ -4924,7 +4958,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// Same placement index, reached through the system tenant's confined
 	// runtime view: the plain services address the identical keys the boot
 	// services and the routed services do.
-	systemIdentityIndex, err := tenant.NewIdentityIndex(systemStore)
+	systemIdentityIndex, err := tenant.NewIdentityIndex(systemStore, tenantSvc)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "system placement index", Err: err}
 	}

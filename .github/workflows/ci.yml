@@ -6486,6 +6486,15 @@ jobs:
       # Owner ruling 1993: the blocking set is the repository variable REVIEW_BLOCKING (code-review v5.20.6).
       - name: Code review workflow tests (v5.20.6)
         run: python3 -I .github/workflows/testdata/code-review-v5206-tests.py .github/workflows/code-review.yml
+      # Continuation passes repeat while each reads some of its files (code-review v5.21.1).
+      - name: Code review workflow tests (v5.21.1)
+        run: python3 -I .github/workflows/testdata/code-review-v5211-tests.py .github/workflows/code-review.yml
+      # A failed continuation pass keeps the findings of the passes before it (code-review v5.21.2).
+      - name: Code review workflow tests (v5.21.2)
+        run: python3 -I .github/workflows/testdata/code-review-v5212-tests.py .github/workflows/code-review.yml
+      # A second review round checks the earlier findings and the fix diff only (code-review v5.22.0, owner ruling 2105).
+      - name: Code review workflow tests (v5.22.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
       # A task:ready removal starts no review (code-review v5.15.2).
       - name: Code review label-removal tests (v5.15.2)
         run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml

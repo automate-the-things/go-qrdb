@@ -207,3 +207,15 @@ func (k *memKV) Scan(_ context.Context, prefix string) (map[string][]byte, error
 	}
 	return out, nil
 }
+
+// snapshot returns a copy of every record, to compare before and after a
+// write the book must refuse.
+func (k *memKV) snapshot() map[string][]byte {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	out := make(map[string][]byte, len(k.m))
+	for key, v := range k.m {
+		out[key] = bytes.Clone(v)
+	}
+	return out
+}

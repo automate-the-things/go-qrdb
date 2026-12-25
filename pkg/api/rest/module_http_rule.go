@@ -13,6 +13,7 @@ package rest
 // applied.
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -458,10 +459,23 @@ func (b moduleRESTBinding) decodeBody(m protoreflect.Message, body []byte) error
 // moduleJSONSupplies reports whether the JSON object body names the field at
 // the end of fields, by its JSON or its proto name, at any nesting, whatever
 // its value: an explicit zero or null is a supplied value all the same, which
-// proto3 presence alone cannot tell from an absent field.
+// proto3 presence alone cannot tell from an absent field. A body that gives a
+// message on the way whose JSON form is not an object of its fields
+// (moduleJSONNotObject) supplies every field inside it.
 func moduleJSONSupplies(body []byte, fields []protoreflect.FieldDescriptor) bool {
 	raw := json.RawMessage(body)
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return false
+	}
 	for _, fd := range fields {
+		// A message whose JSON form is not an object of its fields (a
+		// wrapper is its value, a Timestamp a string, an Any carries its
+		// fields under @type) takes them all from whatever form it is given
+		// in: a body that gives the message at all, even as null, supplies
+		// the field inside it.
+		if moduleJSONNotObject(fd.ContainingMessage()) {
+			return true
+		}
 		var obj map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
 			return false
@@ -676,13 +690,13 @@ func moduleParseScalar(fd protoreflect.FieldDescriptor, raw string) (protoreflec
 }
 
 // encodeResponse is the JSON body of the method's response: the whole
-// message, or its response_body field alone. The response is checked for
+// message, or its response_body field alone, with the proto field names. The response is checked for
 // its required fields as a whole; the projection, a scratch message holding
 // only the selected field, is then marshalled as a partial message, so a
 // required sibling outside the projection does not fail it.
 func (b moduleRESTBinding) encodeResponse(msg proto.Message) ([]byte, error) {
 	if b.responseBody == nil {
-		out, err := protojson.Marshal(msg)
+		out, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(msg)
 		if err != nil {
 			return nil, fmt.Errorf("module method %s: encode response: %w", b.FullMethod, err)
 		}
@@ -696,7 +710,7 @@ func (b moduleRESTBinding) encodeResponse(msg proto.Message) ([]byte, error) {
 	if m.Has(b.responseBody) {
 		scratch.Set(b.responseBody, m.Get(b.responseBody))
 	}
-	whole, err := protojson.MarshalOptions{EmitUnpopulated: true, AllowPartial: true}.Marshal(scratch.Interface())
+	whole, err := protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: true, AllowPartial: true}.Marshal(scratch.Interface())
 	if err != nil {
 		return nil, fmt.Errorf("module method %s: encode response field %s: %w", b.FullMethod, b.responseBody.Name(), err)
 	}
@@ -704,7 +718,9 @@ func (b moduleRESTBinding) encodeResponse(msg proto.Message) ([]byte, error) {
 	if err := json.Unmarshal(whole, &fields); err != nil {
 		return nil, fmt.Errorf("module method %s: encode response field %s: %w", b.FullMethod, b.responseBody.Name(), err)
 	}
-	field, ok := fields[b.responseBody.JSONName()]
+	// TextName is the key UseProtoNames writes: the proto name, or for a
+	// proto2 group its message name.
+	field, ok := fields[b.responseBody.TextName()]
 	if !ok && b.responseBody.ContainingOneof() != nil && !m.Has(b.responseBody) {
 		// EmitUnpopulated omits an unselected oneof member: the response
 		// selected another member, or none, so the projection is absent.

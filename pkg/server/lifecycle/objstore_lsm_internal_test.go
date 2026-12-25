@@ -374,6 +374,46 @@ func TestObjstoreLSM_ClaimFailureClosesTheStore(t *testing.T) {
 	}
 }
 
+// TestObjstoreLSM_CloseClosesTheStore: a store opened and closed releases
+// the provider client it opened, once, even when closed twice, so each
+// reopen of a tenant home does not leak one.
+func TestObjstoreLSM_CloseClosesTheStore(t *testing.T) {
+	dataDir := t.TempDir()
+	var opened []*closeCountingStore
+	openStore := openObjstoreProvider
+	openObjstoreProvider = func(provider string, settings map[string]string, opts ...objstore.Option) (objcommon.Storage, error) {
+		store, err := openStore(provider, settings, opts...)
+		if err != nil {
+			return nil, err
+		}
+		c := &closeCountingStore{Storage: store}
+		opened = append(opened, c)
+		return c, nil
+	}
+	t.Cleanup(func() { openObjstoreProvider = openStore })
+
+	for range 2 {
+		stg, err := openObjstoreLSM(objstoreLSMLayout{prefix: "tenant-homes/t1", localDir: dataDir, providerDir: dataDir}, atrest.New(nil), qrdbconfig.StorageConfig{})
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		if err := stg.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if err := stg.Close(); err != nil {
+			t.Fatalf("second Close: %v", err)
+		}
+	}
+	if len(opened) != 2 {
+		t.Fatalf("opened %d stores, want 2", len(opened))
+	}
+	for i, c := range opened {
+		if c.closes != 1 {
+			t.Fatalf("store %d closed %d times, want 1", i, c.closes)
+		}
+	}
+}
+
 // TestObjstoreLSM_ConcurrentCloseReleasesOnce closes one node store from two
 // goroutines: the namespace claim is released exactly once, without a race,
 // and the namespace reopens afterwards.

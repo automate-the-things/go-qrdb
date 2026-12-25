@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 )
@@ -115,6 +116,10 @@ func (b *Book) Claim(ctx context.Context, s InitStatement, a Anchors) error {
 	}
 	stored, err := b.kv.PutIf(ctx, recordKey(s.Barrier), nil, raw)
 	if err != nil {
+		var unguarded *GuardedWritesUnavailableError
+		if errors.As(err, &unguarded) {
+			err = &unguardedClaimError{err: err}
+		}
 		return &StoreError{Op: "claim init record", Err: err}
 	}
 	if stored {

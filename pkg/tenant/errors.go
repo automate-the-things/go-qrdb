@@ -109,6 +109,11 @@ var (
 	// to the tenant service constructor.
 	ErrNilRegistry = errors.New("tenant: nil barrier registry")
 
+	// ErrNilHomeOpener is returned by NewLocalHomes when no home opener is
+	// provided: a standalone home is the tenant's own engine, never the
+	// barrier's key-value store.
+	ErrNilHomeOpener = errors.New("tenant: nil home opener")
+
 	// ErrNilTenantServicer is returned when a nil TenantServicer is
 	// provided to the store resolver constructor.
 	ErrNilTenantServicer = errors.New("tenant: nil tenant servicer")
@@ -784,7 +789,7 @@ var ErrTenantHomeNotAttached = errors.New("tenant: no home-store source attached
 // ErrHomeStoreUnguarded is returned when a tenant barrier's KV store cannot
 // serve the atomic and multi-guarded writes a home store keeps, so it cannot
 // be put behind home admission without losing them.
-var ErrHomeStoreUnguarded = errors.New("tenant: barrier store lacks atomic and guarded writes")
+var ErrHomeStoreUnguarded = errors.New("tenant: home store lacks atomic and guarded writes")
 
 // TenantHomeUnavailableError is returned when an isolated tenant's home store
 // cannot be reached on this node. It matches ErrTenantSealed as well as its

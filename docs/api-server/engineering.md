@@ -224,12 +224,18 @@ Each message below the request is defined once under `$defs` and
 referenced with `$ref`, so recursive and shared messages keep their
 schema; a proto2 required field is `required` and two members of one
 oneof are refused. A request message whose protojson form is not an
-object (a `Timestamp`, a `ListValue`) is taken as `{"value": <request>}`.
-A 64-bit integer is a decimal string: a JSON number there is
-invalid_argument, since it cannot carry every 64-bit value exactly. A
+object (a `Timestamp`, a `ListValue`) is taken as `{"value": <request>}`;
+a `google.protobuf.Value` request is not wrapped, its arguments object is
+the Value, so `{"value": 5}` stays an object.
+A 64-bit integer is a strict base-10 string (digits, a leading `-` only
+for a signed kind, within 64 bits), checked through `Any` and nested
+messages to a depth of 100; a JSON number, an exponent, a `+` or an
+extension key there is invalid_argument, since protojson would accept a
+lossy value. Arguments that are not an object, an explicit `null` among
+them, are invalid_argument; an omitted member is the empty request. A
 method declared public through `GRPCPublicMethodLister` is derived too,
-under `identity:public` when it has no option, and is anonymous only when
-`PublicMCPTools()` lists it. Every module's `RegisterMCP` runs before any
+under `identity:public` when it has no option; it is anonymous when
+`PublicMCPTools()` lists it and otherwise serves any authenticated caller. Every module's `RegisterMCP` runs before any
 tool is derived, so a hand-registered tool under a derived name fails
 construction in either module order. There is no second MCP permission
 table; a module that still implements `MCPToolPermissions()` has it
@@ -451,6 +457,11 @@ transport.
 | MCP `/mcp`, every other JSON-RPC method (`ping` included) and every other tool | **authenticated at the HTTP layer** before the MCP layer reads the request; each tool call then carries a permission |
 
 Everything else carries a permission.
+
+On gRPC and Unix a module's own public method (`GRPCPublicMethodLister`) is
+throttled by caller address too: under the rate-limit rule that names the
+method, and under any rule on the permission its proto option declares. Every
+unnamed Unix socket client reports the same address, so they share one bucket.
 
 **The SDK connects without a credential.** Every Go SDK network transport's
 `Connect` confirms the connection with a Health call. Health is public, so a

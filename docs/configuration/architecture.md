@@ -29,8 +29,9 @@ not silently overwrite a YAML or environment value.
 Layer 3 lives inside `config.Load`, which the daemon calls only when `--config`
 names a file. A daemon started with no config file therefore resolves from
 defaults and flags alone; environment overrides need a file, even an otherwise
-empty one. Changing that would move every key, not just the addressing ones, so
-it is deliberately left as it stands.
+empty one. The SPEC row stored-configuration moves the environment layer into
+the one loader, which reads it with or without a file
+([below](#what-the-spec-row-stored-configuration-changes)).
 
 ### Infrastructure values are never literals
 
@@ -107,8 +108,6 @@ present.
   and a key the schema never defined at all is a load error.
 - **Folding the capability check into `Validate()`.** Rejected on the
   build-independence argument above.
-- **Reporting all validation errors at once.** Not done — `Validate()` returns
-  the **first** error. That is a real ergonomic cost on a large config.
 
 ## Sections
 
@@ -155,14 +154,43 @@ create --etcd` uses `localhost:2379`).
 - **A multicast discovery secret has no default.** Without an operator-chosen
   PSK the method does not run — see [../clustering/](../clustering/).
 
+## What the SPEC row stored-configuration changes
+
+**Not built.** This is the design the SPEC row stored-configuration is built
+to; its slices are in [../plans/2813.md](../plans/2813.md). Until a slice
+ships, the rest of this page is what runs.
+
+- **One declaration per key.** The struct field is the declaration: its tags
+  carry the name, the default, the scope (`node` or `cluster`) and when a
+  change applies (`restart` or `live`). The registry is built from the struct
+  at start. Flags, environment names and the field reference are generated
+  from it, so none of them is kept by hand.
+- **The environment is read with or without a file.** The environment layer
+  is part of the one loader, not of reading the file.
+- **Every key has one generated flag**, named from the key. The hand-written
+  flags and the code that copies between flags and configuration go.
+- **Validation reports every error**, not the first.
+- **Cluster keys are held in the replicated system store.** A cluster key is
+  read from the file, the environment and flags only as a seed, once per key:
+  the first time a leader starts with a cluster key that has no stored record
+  it writes one, holding the value given or "not set", which means the running
+  release's default. From then on the stored value is the value on every
+  node, and one start-up log line names every key whose file, environment or
+  flag value differs from it, without the value. A key a node needs before
+  its system store opens stays a node key and is read on every start.
+- **Cluster keys change at run time.** One settings service (get, set, clear,
+  list, show, history, rollback) is served on every transport and by
+  `qrdb config`, under its own permissions and audited. A `restart` key takes
+  effect at a node's next start; a `live` key has a handler and every node
+  applies the change when it commits.
+- **The separation-of-duties posture and the tenant isolation floor are
+  cluster keys.** The floor's validation lets a change only tighten it.
+- **A layer above keeps no loader.** The registry, the loader and the
+  settings client are exported in `sdk/go`; a host registers its own struct
+  and names its environment prefix.
+
 ## What this feature deliberately does not do
 
-- **No runtime reconfiguration.** Configuration is read at boot; changing it is
-  a restart.
-- **No environment-variable configuration without a config file.** The
-  `QRDB_`-prefixed overlay is part of `config.Load`, which runs only for
-  `--config`. The command-scoped bindings (`QRDB_BARRIER_STRATEGY`, `QRDB_PASSPHRASE`, `QRDB_SHARES`, `QRDB_THRESHOLD`, `QRDB_HOSTNAME`,
-  `QRDB_SANS`) are bound separately by their own commands and are unaffected.
 - **No separate bind host per protocol.** All API listeners share
   `server.host`. The two Noise NK listeners are the exceptions
   (`bootstrap.noise_host`, `cluster_join.listen_host`), because they serve a

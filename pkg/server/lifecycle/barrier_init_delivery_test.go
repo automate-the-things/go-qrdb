@@ -76,7 +76,7 @@ func TestWatcherDelivery_DeliversTheClaimedStatementNow(t *testing.T) {
 	}
 	select {
 	case got := <-self.calls:
-		if want := (selfInitCall{tenantID: "acme", strategy: seal.StrategyNone}); got != want {
+		if want := (selfInitCall{tenantID: "acme", strategy: seal.StrategyNone, epoch: 1}); got != want {
 			t.Fatalf("self-init = %+v, want %+v", got, want)
 		}
 	default:

@@ -42,6 +42,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/grpcweb"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs"
@@ -64,6 +65,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -147,6 +149,7 @@ type Server struct {
 	invitations       service.InvitationServicer
 	registration      service.RegistrationServicer
 	tenantOnboarding  service.TenantOnboardingServicer
+	placementPolicies placementpolicy.Servicer
 	authMW            *authmw.AuthMiddleware
 	corsConfig        *CORSConfig
 	grpcWebConfig     grpcweb.Config
@@ -181,6 +184,9 @@ type Server struct {
 	addr          string
 	server        *http.Server
 	listener      net.Listener
+	// served is closed when the TCP Serve goroutine Start began has
+	// returned; Stop waits for it.
+	served chan struct{}
 
 	// preboundListener and preboundPacketConn are sockets the embedder bound
 	// and handed over (WithListener / WithPacketConn, go-qrdb#374). When set,
@@ -215,6 +221,20 @@ type Server struct {
 	// registrations (registerModuleRPCRoutes), checked once every built-in
 	// has registered by assertNoDerivedRouteOverlaps. Construction-time only.
 	derivedRoutes []derivedModuleRoute
+
+	// directRouteKeys are the RESTRouteKeys (method, or apimodule.AnyMethod,
+	// and pattern) of the routes modules registered straight on the router.
+	// The default-deny assertion holds each to exact permission coverage:
+	// the trailing-slash leniency it grants mounted patterns would let a
+	// direct "/a/" pass on a protected "/a" it is a different route from.
+	// Construction-time only.
+	directRouteKeys map[string]struct{}
+
+	// directRouteClaims are those routes as claimed, methods upper-cased
+	// (canonicalRouteMethod). The default-deny assertion checks each one's
+	// exact coverage itself, not only as chi.Walk reports it. Construction-
+	// time only.
+	directRouteClaims []apimodule.RouteClaim
 
 	// router is the top-level chi router carrying every route natively:
 	// capability-module routes (ServiceModule.RegisterHTTP) are registered
@@ -356,6 +376,11 @@ type Server struct {
 	// closed by Stop.
 	http3Listener  connlimit.QUICAcceptor
 	http3Transport *quicgo.Transport
+
+	// peerConns keeps the HTTP/3 listener's open connections, WebTransport's
+	// included, by the peer's client certificate, so a peer that loses
+	// standing can be closed. Nil keeps none.
+	peerConns *peerstanding.Registry
 }
 
 // DefaultMaxBodyBytes is the REST request-body cap applied when no
@@ -866,6 +891,12 @@ func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(s *Server) { s.tenantOnboarding = svc }
 }
 
+// WithPlacementPolicies attaches the service behind
+// PUT and GET /v1/tenants/{id}/placement-policy.
+func WithPlacementPolicies(svc placementpolicy.Servicer) ServerOption {
+	return func(s *Server) { s.placementPolicies = svc }
+}
+
 // WithAuthMiddleware attaches authentication and authorization middleware
 // that wraps the HTTP handler for all REST endpoints.
 func WithAuthMiddleware(mw *authmw.AuthMiddleware) ServerOption {
@@ -1280,9 +1311,20 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 		// Registration is validated once, below; nothing registered later
 		// would be, so later registration is refused outright.
 		reg.Freeze()
-		directRoutes[m.Name()] = reg.DirectRoutes()
-		for _, claim := range directRoutes[m.Name()] {
+		// A claim records the method as the module spelled it; chi routes
+		// and walks it upper-cased, so every check below uses that spelling.
+		claims := reg.DirectRoutes()
+		for i := range claims {
+			claims[i].Method = canonicalRouteMethod(claims[i].Method)
+		}
+		directRoutes[m.Name()] = claims
+		for _, claim := range claims {
 			own.add(claim.Method, claim.Pattern)
+			if s.directRouteKeys == nil {
+				s.directRouteKeys = make(map[string]struct{})
+			}
+			s.directRouteKeys[authmw.RESTRouteKey(claim.Method, claim.Pattern)] = struct{}{}
+			s.directRouteClaims = append(s.directRouteClaims, claim)
 		}
 		s.registerModuleRPCRoutes(m, routeFn, own)
 	}
@@ -1573,7 +1615,10 @@ func (s *Server) Start() error {
 	}
 	slog.Info("REST server started", "addr", ln.Addr().String(), "proto", proto)
 
+	served := make(chan struct{})
+	s.served = served
 	go func() {
+		defer close(served)
 		if serveErr := s.server.Serve(ln); serveErr != nil && serveErr != http.ErrServerClosed {
 			slog.Error("REST server error", "error", serveErr)
 		}
@@ -1610,11 +1655,19 @@ func (s *Server) Start() error {
 			Handler:    s.server.Handler,
 			QUICConfig: http3QUICConfig(s.webTransportFunc != nil),
 		}
-		if len(observers) > 0 {
-			// ConnContext runs once per accepted connection, and the
-			// connection's own context ends when it closes.
+		if peerConns := s.peerConns; len(observers) > 0 || peerConns != nil {
+			// A connection closed for its peer's standing is closed with
+			// the code Stop closes this listener's connections with.
+			stopCode := quicgo.ApplicationErrorCode(http3.ErrCodeNoError)
+			if s.webTransportFunc != nil {
+				stopCode = webTransportStopCode
+			}
+			// ConnContext runs once per accepted connection, before its
+			// first request, and the connection's own context ends when it
+			// closes.
 			s.http3Server.ConnContext = func(ctx context.Context, c *quicgo.Conn) context.Context {
 				context.AfterFunc(c.Context(), observers.Open(apimodule.TransportHTTP3))
+				peerConns.TrackQUIC(c, stopCode, "")
 				return ctx
 			}
 		}
@@ -1846,6 +1899,20 @@ func (s *Server) Stop() {
 	defer cancel()
 	if err := s.server.Shutdown(ctx); err != nil {
 		slog.Error("REST server shutdown error", "error", err)
+	}
+	// Start serves the listener on a goroutine, so a Stop that runs before
+	// that goroutine has registered it finds no listener for Shutdown
+	// to close, and the port would still accept after Stop (#2830). Closing it
+	// here covers that; a listener already closed reports net.ErrClosed. That
+	// report can come while the Serve goroutine is still closing the socket,
+	// so Stop also waits for Serve to return.
+	if s.listener != nil {
+		if err := s.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			slog.Warn("REST listener close", "error", err)
+		}
+	}
+	if s.served != nil {
+		<-s.served
 	}
 	slog.Info("REST server stopped")
 }
@@ -2190,7 +2257,31 @@ func (s *Server) allowedMethods(path string) string {
 // invariant enforced at construction time.
 func (s *Server) assertRoutesAuthorized() {
 	var missing []string
+	seen := make(map[string]struct{})
+	miss := func(route string) {
+		if _, dup := seen[route]; !dup {
+			seen[route] = struct{}{}
+			missing = append(missing, route)
+		}
+	}
+	// A module's direct claims are held to exact coverage as claimed, so a
+	// claim the walk below would not match to its key still has to be
+	// covered. A claim on every method is checked per method by the walk.
+	for _, claim := range s.directRouteClaims {
+		if claim.Method != apimodule.AnyMethod && !s.routePerms.Covered(claim.Method, claim.Pattern) {
+			miss(claim.Method + " " + claim.Pattern)
+		}
+	}
 	_ = chi.Walk(s.router, func(method, routePattern string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		// A route a module registered straight on the router is a pattern
+		// as registered, never a mount, so only its exact pattern's
+		// coverage counts: "/a/" and "/a" are different routes to chi.
+		if s.isDirectRoute(method, routePattern) {
+			if !s.routePerms.Covered(method, routePattern) {
+				miss(method + " " + routePattern)
+			}
+			return nil
+		}
 		// chi.Walk emits mounted patterns with a trailing slash; a route may
 		// be registered either with or without one, so accept both forms.
 		trimmed := routePattern
@@ -2198,7 +2289,7 @@ func (s *Server) assertRoutesAuthorized() {
 			trimmed = strings.TrimSuffix(trimmed, "/")
 		}
 		if !s.routePerms.Covered(method, routePattern) && !s.routePerms.Covered(method, trimmed) {
-			missing = append(missing, method+" "+trimmed)
+			miss(method + " " + trimmed)
 		}
 		return nil
 	})
@@ -2208,6 +2299,16 @@ func (s *Server) assertRoutesAuthorized() {
 			"rest: DEFAULT-DENY startup assertion failed: %d route(s) registered without a permission or explicit public/authenticated marker: %s",
 			len(missing), strings.Join(missing, ", ")))
 	}
+}
+
+// isDirectRoute reports whether a module registered method and pattern
+// straight on the router, on that method or on every method.
+func (s *Server) isDirectRoute(method, pattern string) bool {
+	if _, ok := s.directRouteKeys[authmw.RESTRouteKey(method, pattern)]; ok {
+		return true
+	}
+	_, ok := s.directRouteKeys[authmw.RESTRouteKey(apimodule.AnyMethod, pattern)]
+	return ok
 }
 
 // registerRoutes registers every built-in route natively on the chi router,
@@ -2642,6 +2743,10 @@ func (s *Server) registerRoutes() {
 	// (tenants:set_registration is self-scoped); reads need tenants:read.
 	s.route(http.MethodGet, "/v1/tenants/{id}/registration", permission.TenantsRead, s.handleTenantByID)
 	s.route(http.MethodPut, "/v1/tenants/{id}/registration", permission.TenantsSetRegistration, s.handleTenantByID)
+	// A tenant's signed placement policy: setting it needs tenants:update and
+	// the signature of the tenant's own signer; reads need tenants:read.
+	s.route(http.MethodGet, "/v1/tenants/{id}/placement-policy", permission.TenantsRead, s.handleTenantByID)
+	s.route(http.MethodPut, "/v1/tenants/{id}/placement-policy", permission.TenantsUpdate, s.handleTenantByID)
 	// barrier/status, like barrier/init/{begin,complete} and barrier/unseal below, is
 	// IdentityGated at the ROUTE level: a self-managed dedicated-isolation
 	// tenant's IAM is encrypted behind its own barrier, so on a node where
@@ -2860,6 +2965,10 @@ func (s *Server) registerRoutes() {
 	s.routeIf(dekOn, http.MethodPost, "/v1/dek/encrypt", permission.DEKEncrypt, s.handleDEKEncrypt)
 	s.routeIf(dekOn, http.MethodPost, "/v1/dek/decrypt", permission.DEKDecrypt, s.handleDEKDecrypt)
 	s.routeIf(dekOn, http.MethodPost, "/v1/dek/rewrap", permission.DEKRewrap, s.handleDEKRewrap)
+	s.routeIf(dekOn, http.MethodPost, "/v1/dek/keys/create", permission.DEKCreate, s.handleDEKCreateKey)
+	s.routeIf(dekOn, http.MethodGet, "/v1/dek/keys", permission.DEKList, s.handleDEKListKeys)
+	s.routeIf(dekOn, http.MethodPost, "/v1/dek/keys/disable", permission.DEKDisable, s.handleDEKDisableKey)
+	s.routeIf(dekOn, http.MethodPost, "/v1/dek/keys/destroy", permission.DEKDestroy, s.handleDEKDestroyKey)
 
 	// ABAC policy routes. Every route acts on the caller's own tenant.
 	policyOn := s.policySvc != nil

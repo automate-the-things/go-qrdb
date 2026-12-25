@@ -374,9 +374,12 @@ type TenantFieldError struct{ Field, Reason string } // errclass.InvalidArgument
 - **An index entry is a CLAIM, taken atomically, before the record is
   written.** Role ids are caller-supplied, so a last-writer-wins entry would
   let one tenant capture another's id and redirect every by-id operation on
-  it. The claim uses `kvstore.AtomicKVStore.PutIfAbsent`, which every state
-  machine implements — `PebbleStateMachine`, `MVCCEngine` and `KVEngine`
-  handle `kv.OpPutIfAbsent`. A store without it is
+  it. `Record` takes the claim and, for a deletable tenant, its per-tenant
+  entry in ONE guarded batch
+  (`kvstore.MultiGuardedBatchKVStore.PutAllIfAllUnchanged`, guarded on the
+  claim key being absent), so both are written or neither is: a lost race
+  writes no entry and never overwrites the winner's. A store without the
+  guarded batch (or one whose `HasGuardedBatch` reports false) is
   REFUSED (`tenant.ErrIdentityStoreNotAtomic`), never downgraded to
   read-then-write. Refusing before the first write is what leaves a refused
   capture with nothing behind.
@@ -542,7 +545,7 @@ refuse a RESERVED id
   -> retire the home group, close the runtimes      (seal-enabled only)
   -> destroy the barrier and its durable records   (seal-enabled only)
   -> reclaim the keyspace, the tenant DEK keyring included
-  -> release the tenant's identity-index claims     (its users, roles and groups)
+  -> release the tenant's identity-index claims     (its users, roles and groups; moves the tenant's claim fence first)
   -> mark the teardown complete                     (an undo acknowledgement waits on it)
   -> audit tenant_deleted                           (system trail, once per deletion_id; tenant_id, deletion_id, actor_tenant, users_removed, roles_removed or identities_not_counted)
 ```
@@ -551,10 +554,84 @@ The tenant's users and roles are removed by the delete itself; no caller lists
 and deletes them first. Their records and their name and email indexes are
 under `<tenant>/`, which the keyspace reclaim covers. The identity index that
 routes a by-id read (`system/__sys:identity_idx/tenant/{kind}/{id}`) is in the
-system tenant's namespace, so the reclaim never reaches it:
-`IdentityReleaser.ReleaseTenantIdentities` deletes each claim the tenant holds,
-each guarded on the token it read, so a claim another tenant holds is left
-alone. A failed release is a `*TeardownError` wrapping
+system tenant's namespace, so the reclaim never reaches it.
+`IdentityReleaser.RemoveTenantClaims` removes them by the tenant's own entries
+in the per-tenant index (`system/__sys:identity_idx/by-tenant/{tenant}/{kind}/{id}`,
+holding the claim's token): it lists that one prefix and, for each entry,
+deletes the claim if the tenant still holds it, guarded on the token it read,
+then the entry, guarded on its token. The prefix is enumerated with `List`,
+which returns every key, never with `Scan`, which the state machine backends
+cap at 10,000 entries; each entry's token is read with `Get`, so a read fault
+fails the release instead of skipping the entry. A tenant id that is not a
+valid tenant id (`tenant.ValidateTenantIDShape`, which refuses a `/`) is refused
+by `RemoveTenantClaims`, `Record` and `PrepareClaim` before any key is built,
+so no id can name a prefix inside another tenant's entries. In logical index
+operations the release costs one prefix list plus two reads and up to two
+guarded deletes per identity of the deleted tenant, and no other tenant's
+claims or entries are returned to it, however many the deployment holds. That
+count is not the physical read cost, which depends on the backend: the file
+backend (`pkg/storage/file`) names each record's file by a hash of its key, so
+its `List` iterates every hashed filename under the engine root and opens and
+decodes every candidate record to recover its key before it can match the
+prefix. On that backend the one prefix list reads the whole store once,
+whatever the deleted tenant holds; on a backend with ordered keys it reads only
+the tenant's entries. A claim
+another tenant now holds is left alone. The removal is idempotent: a re-issued
+delete lists what is left and finishes it. `Record` writes the claim and the entry
+together and reads the tombstone after both, so a create racing the teardown is
+either refused (and removes its own claim and entry) or listed by it. The
+system tenant, which is never deleted, and an isolated tenant, which takes no
+claim, write no entry. A refused create takes its claim and entry back in one
+guarded batch, on a context its caller cannot cancel, so a stop between two
+deletes cannot leave the entry behind a finished teardown. A store that does
+not report an atomic guarded batch (`kvstore.HasGuardedBatch`) is refused
+for a deletable tenant's claim (`tenant.ErrIdentityStoreNotAtomic`). A claim
+write that returns an error is read back: a claim holding the attempt's token
+committed, and is checked against the tombstone like any other (a live tenant's
+create succeeds, a deleted tenant's claim and entry are taken back). An absent
+claim of a deletable tenant (whose write is a guarded batch) is proposed again
+with the same token and the same guards, so a create can succeed after a
+storage timeout: the first proposal was dropped, or it lands later and the two
+cannot both apply. A claim settled that way gets its token's release marker
+(a `released/<token>` key in the identity index keyspace) at once, so the proposal still in flight can
+never restore the claim after a later delete; the marker is permanent and
+harmless. The system tenant's claim, a single `PutIfAbsent`, is only read back,
+and an absent claim returns the error. Another token's claim is a conflict,
+and before it is reported the attempt's own token is released the same way,
+so its proposal cannot land once that holder lets the id go. The read-back
+runs on a context the caller cannot cancel, bounded at five seconds, so a
+caller that gave up does not leave its claim unread; a claim holding the
+attempt's token when the caller's context is done is taken back, claim and
+entry in one guarded batch, and the create returns the context's error.
+
+A create cannot write a claim after the teardown has listed the entries. Each
+deletable tenant has a claim fence, `system/__sys:identity_idx/fence/{tenant}`,
+holding a random nonce that is never deleted. `Record`, and every caller of
+`PrepareClaim` (`createUserAtomic`, `createRoleAtomic`, through
+`tenant.ClaimFenceGuards`), reads the fence and the tombstone before its batch
+and guards the batch on the fence being unchanged. `RemoveTenantClaims` writes
+a fresh nonce before it lists the per-tenant entries, so a batch whose fence
+read came before the release is refused and writes nothing; a refused batch
+reads again, and finds the tombstone (`*TenantDeletedError`, or
+`tenant.ErrIdentityTenantRetiring` from the user and role stores). A batch
+whose fence read came after the release finds the tombstone before it writes.
+A teardown re-issued after a failure moves the fence again.
+
+The built-in roles a prefix tenant is seeded with at create
+(`roleSeederAdapter`, `tenant.RoleSeeder`) are indexed the same way: the
+role records go to the tenant's namespace in the shared store and the claim
+and per-tenant entry to `system/__sys:identity_idx/`, all in one guarded batch
+over the shared store, so `RemoveTenantClaims` releases them like any other.
+
+Writing a
+deletable tenant's claim needs a resolver that is a `HomeLocator`, since
+without one the index cannot tell a tenant homed in the shared store from one
+routed to a store of its own: `NewResolvedIdentityIndex` builds an index over
+any resolver, which serves lookups, but `Record` and `PrepareClaim` refuse a
+deletable tenant with `tenant.ErrIdentityIndexNoHomeLocator` when the resolver
+is not one. `NewStoreResolver` is a `HomeLocator`. There is no backfill: claims written before the entry
+existed have none, so a store must be created at or after this change. A
+failed release is a `*TeardownError` wrapping
 `*tenant.IdentityReleaseError`, and the `tenant_deleted` audit record is written
 only once the teardown is complete.
 
@@ -589,10 +666,15 @@ not receive the event. The auditor delivers before it marks, so a crash
 between the two re-delivers nothing to a trail the ledger marks delivered and
 loses no event.
 
-A tenant deleted before identity release existed left its identity-index
-claims behind. Issuing its delete again resumes the teardown, which releases
-those claims; its tombstone carries no deletion record, so no
-`tenant_deleted` is recorded for it.
+An interrupted deletion on this layout is finished by issuing it again: every
+claim the tenant holds has its per-tenant entry, so the re-issued teardown
+lists the entries left and removes them. Claims written before the per-tenant
+entry existed are another matter. There is no backfill, so such a claim has no
+entry and no teardown finds it: a tenant deleted before identity release
+existed, or whose claims predate the entry, keeps those claims, and issuing its
+delete again does not release them. A store must therefore be created at or
+after this change. A tombstone that carries no deletion record records no
+`tenant_deleted` when its delete is issued again.
 
 ### Persist the retirement before anything irreversible
 
@@ -633,7 +715,7 @@ a requirement on the seams, not an accident:
 |---|---|
 | `BarrierRegistry.DestroyTenant` | returns `ErrTenantNotFound`, which `DeleteTenant` treats as success |
 | `KeyspaceReclaimer.ReclaimTenantKeyspace` | an already-empty keyspace is success |
-| `IdentityReleaser.ReleaseTenantIdentities` | a claim already gone is success; the count is what this pass removed |
+| `IdentityReleaser.RemoveTenantClaims` | a claim or entry already gone is success; a re-issue lists only the entries left |
 
 So re-issuing `DeleteTenant` over a partly finished teardown completes it.
 
@@ -1287,7 +1369,7 @@ are removed, with `rest.WithClusterKeyReceiver`,
 | Isolation mode not in `AllowedIsolationModes` | `*EntitlementError` | **yes** |
 | Seal strategy not in `AllowedBarrierModes` | `*EntitlementError` | **yes** — hardware is fail-closed by default |
 | Quota exceeded | `*quota.ExceededError`, before delegating | **yes** |
-| Barrier tier without `storage.volume_pools` | `seal.ErrPoolNotConfigured` (`volume pool not configured on barrier registry`) | **yes** |
+| Barrier tier without `storage.volume_pools`, at create or on an isolation change to `barrier` | `seal.ErrPoolNotConfigured` (`volume pool not configured on barrier registry`), 422 / `FailedPrecondition` | **yes** |
 | Unknown tenant, tenant service configured | `*service.TenantNotFoundError`, 404 / `NotFound` | **yes** |
 | Unknown tenant, **no** tenant service | **accepted** — the documented gap above | **no** |
 | Tenant barrier sealed | `*service.BarrierSealedError`, 503 / `Unavailable` | **yes** |
@@ -1494,6 +1576,8 @@ Store key:
 | Invitations | DAO entity types `invites`, `invite_redemptions` (`pkg/invite/store.go`) | resolver (wired by the SDK only, `sdk/go/types_invite.go`) | — | — | **No**: home store |
 | DEK keyring | `__sys:dek/keyring` (`pkg/dek/keyring.go`) | home store, or `{t}/` for a shared tenant | `pkg/dek` | `pkg/dek` | **No**: in the home store |
 | Identity index | `system/__sys:identity_idx/tenant/{kind}/{id}` (`pkg/tenant/identity_index.go`) | SYS, plaintext; none for an isolated tenant | `pkg/tenant/identity_index.go` | `tenant.OwningTenant`, user/role/factor routing | **No: removed** |
+| Identity index, per-tenant entries | `system/__sys:identity_idx/by-tenant/{t}/{kind}/{id}` (`pkg/tenant/identity_index.go`), value = the claim's token | SYS, plaintext; none for an isolated tenant or the system tenant | `pkg/tenant/identity_index.go` (`Record`, `PrepareClaim`) | `RemoveTenantClaims` (tenant teardown) | **No: removed** |
+| Identity index, claim fence | `system/__sys:identity_idx/fence/{t}` (`pkg/tenant/identity_index.go`), value = a random nonce | SYS, plaintext; none for an isolated tenant or the system tenant | `RemoveTenantClaims` (each teardown pass writes a fresh nonce) | `Record`, `PrepareClaim` callers (batch guard) | **No: removed** with the index; until then never deleted, so a create that read the fence before a teardown is refused |
 | Tenant CA key and certificate | `__sys:cert_ca/{t}/…` (`prefixCertCA`, `pkg/cert/default_provider.go`; key through `pkg/cakey`) | home store for an isolated tenant (`pkg/cert/home_routing.go`); SYS otherwise | `DefaultCertProvider.Initialize` | `DefaultCertProvider.getCAMaterial` | **No**: in the home store. The public certificate is published at `__sys:cert_ca_pub/{t}/` (`prefixCertCAPub`), which the trust path (`IsTenantIssuer`, `CACertPEMs`) reads |
 | Issued certificates | `__sys:certs/{t}/{serial}` (`prefixCerts`, `pkg/cert/default_provider.go`) | home store for an isolated tenant; SYS otherwise | `DefaultCertProvider.IssueClientCert` | `TenantForSerial` | **No**: in the home store |
 | Revocation markers | `__sys:certs_revoked/{serial}` (`prefixCertsRevoked`, `pkg/cert/default_provider.go`) | home store for a certificate an isolated tenant's CA issued; SYS otherwise | `RevokeCert` | `IsPeerRevoked`, `pkg/auth/mtls.go` | Tenant-issued: **No**, in the home store. Node and platform certificates: stay. |
@@ -2012,7 +2096,7 @@ to 12, in the table after it, are the plan.
 | **7. Per-replica keys (S4: G10)** | The work packages above. **Built:** every serving node initializes its own key from the barrier owner's signed init statement (`featuregate.PerNodeBarrierKeys`), and the CLI sends a tenant barrier init to every serving node. The tenant-key transport is deleted: scale-out and rebalance place a replica that keys itself from the signed init. Its unused remains are deleted too: the `clusterkeys` sender, the lifecycle key sender and the `self-managed` delivery mode. The `clusterkeys` receiver therefore accepts no delivery mode until verifier delivery registers one. **Built:** the CLI sends a tenant barrier unseal to every serving node (`runOnServingNodes`; `TestTenantBarrierUnseal_FansOutToServingNodes`). **To build:** client fan-out for the Shamir rekey round. Verifier delivery through `clusterkeys`. Per-node tenant bootstrap records. Each node's dedicated WALs are keyed by **its own** replica key. Unseal is per node, against the cluster seal record. | Two replicas of one tenant must have distinct key fingerprints. One replica's key must fail to open another replica's store and WAL. A Raft snapshot catch-up across distinct keys must succeed. | 6, cluster-wide sealing record |
 | **8. Move the records; delete the shared store paths** | The records [Remaining work](#remaining-work) lists as still in the system shard move into the home store; the SO PIN commitment and the unseal roster go to the bootstrap record. The CA chain is pinned per tenant, and the binding policy is `required` for strict tenants. `tenant.IdentityIndex`, `tenant.OwningTenant` and the resolver's shared-store branch are deleted. | **The residue test** (below) must pass. A cluster-CA certificate naming a strict tenant authenticates today; it must be refused. | 7 |
 | **9. Layer-4 passthrough (S6)** | SNI routing and the relay tunnel for REST, gRPC, and the etcd and SQL listeners over TCP; QUIC by Initial-packet SNI and connection id. A typed not-served-here error for Unix and embedded. The SDK and CLI set SNI. On-behalf forwarding is refused for strict tenants. The routing input (SNI) is not yet decided. | A strict tenant's client that connects to a non-serving node is refused as sealed today; it must be served through the relay. On every transport, the serving node must observe the client's own certificate, the relaying node's TLS-termination counter for the connection must be zero, and an SNI/certificate mismatch must be refused. | 8, the routing input decided |
-| **10. Tenant audit trail and metrics (S9)** | Every isolated tenant's audit trail is a replicated, hash-chained trail in its home group under the tenant barrier. Platform events stay in the platform trail in the system shard. **Built (cluster mode):** once `AttachTenantHomes` attaches the node's home groups, `service.SystemShardAuditResolver` routes an isolated tenant's chain and logs to its home group; a `barrier` tenant follows its recorded audit route, so a chain already on the system shard stays there. A strict tenant's append is checked against the route that won the first-writer-wins route record, not only before this writer records one, and is fenced against an in-flight tightening by that tightening's marker (`refuseStrictSystemAppend`); a marker read that fails refuses the append. A fresh system claim is checked again once it lands, so a tightening that committed while the writer paused before the claim is seen; a refused system route with no chain behind it on the system shard is released (`releaseUnchainedSystemRoute`: compare-and-delete of the recorded `system`, cached entry dropped), so the tenant's next append derives its route afresh and goes home once `VerifiableLogAudit` is active, while a route that already carries a chain is kept (`TestAuditRoute_TighteningBeforeSystemClaimDoesNotStrandTheTenant`, `TestAuditRoute_SystemRouteWithChainIsKept`). **Built (metrics):** the `namespace` label is removed from the `qrdb_vector_*` metrics. `qrdb_vector_vector_count` and `qrdb_vector_index_size_bytes` carry only `tenant`, the owner tenant ID from the scope prefix (`tenantMetricLabels`), and sum over the tenant's namespaces. Both gauges are maintained: every change of a namespace's vectors or index (startup load, namespace create, insert, delete, batch upsert, batch delete) applies that namespace's delta to its tenant series, `qrdb_vector_vector_count` counting only ids whose stored state the write changes (a re-upsert of a stored id, a duplicate id in a batch and a delete of a missing id move it by nothing; `TestVectorCountMetric_CountsStoredVectorsExactly`), the delta decided by the write itself: on a Raft namespace it is the committed apply result (`Result.Value`, the change the upsert, delete or batch upsert applied to the stored count), and on a local namespace the stored read, the storage write and the gauge move run under one per-namespace write lock (`lockNamespaceWrites`), so either way concurrent writes of one id count once (`TestVectorCountMetric_ConcurrentUpsertsOfOneNewIDCountItOnce`, `TestVectorCountMetric_ConcurrentDeletesOfOneStoredIDRemoveItOnce`, `TestVectorCountMetric_ConcurrentOverlappingBatchesCountEachIDOnce`), a restart seeding it from the stored count `GetNamespaceInfo` reports, not the record as created (`TestVectorCountMetric_RestartSeedsTheStoredCount`), `qrdb_vector_index_size_bytes` taking the HNSW estimate `GetIndexStats` reports (`estimateIndexSizeBytes`), and a namespace delete subtracts exactly the share the gauges tracked for it. `pkg/service/vector_metrics_test.go` scrapes the registry after writes in named namespaces and finds no namespace name, checks the index-size series equals the sum of the namespaces' estimates, and checks a namespace delete lowers both by that namespace's share. The vector state machine's persisted namespace `VectorCount` and its `MaxVectors` quota count only stored vectors: Apply reads storage before the write, so every replica decides alike that an upsert adds a vector only for an id not stored before, a batch upsert adds its distinct new ids, and a delete subtracts only ids that existed; a tenant at its vector quota can still re-upsert its stored vectors (`pkg/statemachine/vector_count_test.go`: `TestVectorCount_ReUpsertOfStoredIDAddsNoVector`, `TestVectorCount_BatchUpsertCountsDistinctNewIDs`, `TestVectorCount_DeleteOfMissingIDLeavesCount`, `TestVectorCount_TenantAtQuotaCanReUpsertStoredID`). **To build (standalone):** a standalone node attaches no home group, so its tenants' chains are still in the system shard and a `volume` or `raft` tenant is refused with `DedicatedTenantAuditNotSupportedError`. | A tenant event lands in the system shard today; it must land only in the tenant's trail. The platform trail must hold no tenant username, and a `/metrics` scrape must show no tenant data name. | 8 |
+| **10. Tenant audit trail and metrics (S9)** | Every isolated tenant's audit trail is a replicated, hash-chained trail in its home group under the tenant barrier. **Built** in a cluster, for a tenant whose audit entitlement is on: `homeAuditResolver` (`pkg/server/lifecycle/audit_home.go`) routes the chain (`service.ReplicatedLogger`) to the home group. **To build:** the same on a standalone node, where `service.SystemShardAuditResolver` still keeps a `barrier` tenant's chain in the system shard and refuses a `volume` or `raft` tenant with `DedicatedTenantAuditNotSupportedError`. Platform events stay in the platform trail in the system shard. **Built (metrics):** the `namespace` label is removed from the `qrdb_vector_*` metrics. `qrdb_vector_vector_count` and `qrdb_vector_index_size_bytes` carry only `tenant`, the owner tenant ID from the scope prefix (`tenantMetricLabels`), and sum over the tenant's namespaces. Both gauges are maintained: every change of a namespace's vectors or index (startup load, namespace create, insert, delete, batch upsert, batch delete) applies that namespace's delta to its tenant series, `qrdb_vector_vector_count` counting only ids whose stored state the write changes (a re-upsert of a stored id, a duplicate id in a batch and a delete of a missing id move it by nothing; `TestVectorCountMetric_CountsStoredVectorsExactly`), the delta decided by the write itself: on a Raft namespace it is the committed apply result (`Result.Value`, the change the upsert, delete or batch upsert applied to the stored count), and on a local namespace the stored read, the storage write and the gauge move run under one per-namespace write lock (`lockNamespaceWrites`), so either way concurrent writes of one id count once (`TestVectorCountMetric_ConcurrentUpsertsOfOneNewIDCountItOnce`, `TestVectorCountMetric_ConcurrentDeletesOfOneStoredIDRemoveItOnce`, `TestVectorCountMetric_ConcurrentOverlappingBatchesCountEachIDOnce`), a restart seeding it from the stored count `GetNamespaceInfo` reports, not the record as created (`TestVectorCountMetric_RestartSeedsTheStoredCount`), `qrdb_vector_index_size_bytes` taking the HNSW estimate `GetIndexStats` reports (`estimateIndexSizeBytes`), and a namespace delete subtracts exactly the share the gauges tracked for it. `pkg/service/vector_metrics_test.go` scrapes the registry after writes in named namespaces and finds no namespace name, checks the index-size series equals the sum of the namespaces' estimates, and checks a namespace delete lowers both by that namespace's share. The vector state machine's persisted namespace `VectorCount` and its `MaxVectors` quota count only stored vectors: Apply reads storage before the write, so every replica decides alike that an upsert adds a vector only for an id not stored before, a batch upsert adds its distinct new ids, and a delete subtracts only ids that existed; a tenant at its vector quota can still re-upsert its stored vectors (`pkg/statemachine/vector_count_test.go`: `TestVectorCount_ReUpsertOfStoredIDAddsNoVector`, `TestVectorCount_BatchUpsertCountsDistinctNewIDs`, `TestVectorCount_DeleteOfMissingIDLeavesCount`, `TestVectorCount_TenantAtQuotaCanReUpsertStoredID`). | A tenant event lands in the system shard today; it must land only in the tenant's trail. The platform trail must hold no tenant username, and a `/metrics` scrape must show no tenant data name. | 8 |
 | **11. Tenant-only backups (S10, fallback A)** | A tenant-scoped (`ScopeTenantOnly`) backup permission for a strict tenant's groups. Platform shard backup is limited to the system shard. | A platform `backup:create` of a strict tenant's group succeeds today; it must be refused. The tenant's own backup must succeed and restore. | 6 |
 | **12. Tenant WAL key rotation (S4: G7)** | Rotation of a dedicated WAL's key epochs, with per-barrier purge floors so that rotating or shredding one tenant never affects another. The floor must also cover what the tenant barrier stores outside the WAL. Until it can, the barrier pins every epoch it has written under, so the purge retires none of them; see [../barrier-seal/engineering.md](../barrier-seal/engineering.md#invariants). | A rotation on tenant A must leave tenant B's WAL readable, and A's pre-rotation epochs must be purged once no live entry needs them. | 7 |
 
@@ -2230,30 +2314,17 @@ Measured against the contract above:
   for every isolated tenant whatever its type or policy.
 - **Not yet moved into the home store** (still in the system shard): the
   SO PIN commitment and the unseal roster,
-  encryption migration state and journals, and the pending first-admin
-  record.
-- **Tenant audit trail (phase 10, cluster mode).** On a node with a Raft
-  host, `AttachTenantHomes` gives `service.SystemShardAuditResolver` the
-  node's home groups, and an entitled `volume` or `raft` tenant's chain and
-  logs apply in its home group. A `barrier` tenant's chain follows its audit
-  route: a recorded fact under `__sys:audit/route/<tenant>` on the system
-  shard, written once (first writer wins) by the proposer of the tenant's
-  first event after the attach. The route is `system` when the tenant's chain
-  already has records on the system shard, or when
-  `featuregate.VerifiableLogAudit` is not yet active on every replica, and
-  `home` otherwise. A recorded route never changes and no record is moved, so
-  a chain begun on the system shard stays there for writes, Query and Verify.
-  A mixed-capability cluster never splits a chain: a home write while the
-  gate is off is refused with `AuditHomeNotActiveError` (unavailable). The
-  route is picked before proposing; apply is unchanged. Platform events about
-  the tenant stay on the system tenant's trail and carry no tenant identity:
-  onboarding names no admin username there (the tenant's own trail records
-  it), a status change names its caller only if it is a platform principal,
-  and a tenant barrier's holder conflict drops the holder's username and
-  certificate thumbprint. A standalone node attaches no
-  home group: there every tenant's chain is still in the system shard, and a
-  `volume` or `raft` tenant's chain is refused with
-  `DedicatedTenantAuditNotSupportedError`.
+  encryption migration state and journals, the pending first-admin record,
+  and, on a standalone node only, the tenant audit trail. In a cluster an
+  isolated tenant whose audit entitlement is on has its events appended to
+  the replicated chain (`service.ReplicatedLogger`) in its home group
+  (`homeAuditResolver`, `pkg/server/lifecycle/audit_home.go`); events an
+  earlier binary appended for a `barrier` tenant stay in the system shard.
+  Platform events about a tenant stay on the system tenant's trail and carry
+  no tenant identity: onboarding names no admin username there (the tenant's
+  own trail records it), a status change names its caller only if it is a
+  platform principal, and a tenant barrier's holder conflict drops the
+  holder's username and certificate thumbprint.
 - **Home-group WAL (G1).** `ProvisionTenantHome` places the home
   group `DedicatedWAL`, so its log is written from the first entry to a WAL
   under the tenant's key and its snapshots use the tenant barrier. It is a

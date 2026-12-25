@@ -30,8 +30,9 @@ import (
 // module says which. testdata/sdkcomposer is that embedder: it injects the CA
 // keys, the per-tenant login CA keys, its own login CA and its volume keys,
 // builds DAOs for a named database, builds a tenant SPIFFE SAN, reads a
-// tenant-issued delegation, names its service principal and links a service
-// annotated with the public permission option. This gate copies it into
+// tenant-issued delegation, names its service principal, links a service
+// annotated with the public permission option and answers as a key provider
+// with the typed refusal and outage the SDK names. This gate copies it into
 // a module of its own -- requiring sdk/go, replaced to this tree, GOWORK=off --
 // and runs its tests under the default build tags.
 

@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -222,6 +223,12 @@ func WithRegisterRegistrationService(svc service.RegistrationServicer) RegisterO
 // registered gRPC service.
 func WithRegisterTenantOnboarding(svc service.TenantOnboardingServicer) RegisterOption {
 	return func(s *qrdbServiceServer) { s.onboarding = svc }
+}
+
+// WithRegisterPlacementPolicies attaches the service behind
+// SetTenantPlacementPolicy and GetTenantPlacementPolicy.
+func WithRegisterPlacementPolicies(svc placementpolicy.Servicer) RegisterOption {
+	return func(s *qrdbServiceServer) { s.placementPolicies = svc }
 }
 
 // WithRegisterAuthMiddleware attaches the auth middleware the registered gRPC

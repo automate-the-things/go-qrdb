@@ -129,6 +129,16 @@ func (s *namespacedMVCCService) HasLeader() bool {
 	return service.ReportsLeader(s.inner)
 }
 
+// ReservesZeroNamespace implements service.ZeroNamespaceReporter: a view with
+// a prefix stores every client key under it, a key that begins with 0x00
+// included; a view without one addresses its store's keys raw.
+func (s *namespacedMVCCService) ReservesZeroNamespace() bool {
+	if s.prefix != "" {
+		return false
+	}
+	return service.ReservesZeroNamespace(s.inner)
+}
+
 // CompactionPolicy returns this database's scheduled-compaction policy from
 // the replicated record in its own store: nil when it has none, when the
 // record belongs to another incarnation of the name, or when the store keeps

@@ -117,12 +117,12 @@ func TestBackup_PlatformBackupLeavesStrictTenantShardsOut(t *testing.T) {
 				_, err := svc.Backup.CreateBackup(ctx, service.BackupOptions{
 					Destination: "/backups/platform", Encryption: service.EncryptionNone, ShardIDs: []uint64{shardID},
 				})
-				var refused *service.StrictTenantShardBackupError
+				var refused *service.BackupStrictTenantError
 				if !errors.As(err, &refused) {
-					t.Fatalf("backup naming strict shard %d = %v, want *service.StrictTenantShardBackupError", shardID, err)
+					t.Fatalf("backup naming strict shard %d = %v, want *service.BackupStrictTenantError", shardID, err)
 				}
-				if refused.ShardID != shardID || refused.Tenant != backupStrictTenant {
-					t.Fatalf("refusal = %+v, want shard %d tenant %s", refused, shardID, backupStrictTenant)
+				if refused.ShardID != shardID {
+					t.Fatalf("refusal = %+v, want shard %d", refused, shardID)
 				}
 			}
 

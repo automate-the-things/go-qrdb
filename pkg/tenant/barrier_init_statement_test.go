@@ -87,8 +87,14 @@ func (b *bookDouble) ClaimTenantInit(_ context.Context, tenantID string, strateg
 }
 
 // errStatementMismatch is the double's refusal of a Shamir statement that
-// does not sign the prepared split, as barrierinit's ReasonMismatch.
-var errStatementMismatch = errors.New("statement does not sign the prepared split")
+// does not sign the prepared split, as barrierinit's ReasonMismatch: a
+// definitive refusal (ClaimRefusal), decided before anything is stored.
+var errStatementMismatch error = statementMismatchError{}
+
+type statementMismatchError struct{}
+
+func (statementMismatchError) Error() string      { return "statement does not sign the prepared split" }
+func (statementMismatchError) ClaimRefused() bool { return true }
 
 // shamirStatement is the double's encoding of a Shamir statement signing p:
 // the real one is barrierinit's, which this package cannot import.
@@ -170,10 +176,12 @@ func (b *bookDouble) claimed() []initClaim {
 var _ BarrierInitBook = (*bookDouble)(nil)
 
 // newClaimService is a service whose barrier inits claim through book, with
-// tenantID created and its pre-registered shell removed.
+// tenantID created and its pre-registered shell removed. Its key provider
+// resolves the requested strategy by name whatever key reference an init
+// names (recordingKeyProvider).
 func newClaimService(t *testing.T, book *bookDouble, tenantID string) (*TenantService, *hookCapture) {
 	t.Helper()
-	svc, reg, hook := newHookService(t, WithBarrierInitBook(book))
+	svc, reg, hook := newHookService(t, WithBarrierInitBook(book), WithBarrierKeyProvider(&recordingKeyProvider{}))
 	if _, err := svc.CreateTenant(context.Background(), tenantID, tenantID, "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -196,12 +204,13 @@ func initialized(t *testing.T, svc *TenantService, tenantID string) bool {
 func TestTenantBarrierInit_ClaimsTheStatementBeforeTheKey(t *testing.T) {
 	book := &bookDouble{}
 	svc, hook := newClaimService(t, book, "acme")
+	entitleKeyStrategy(t, svc, "acme")
 
-	if _, err := svc.TenantBarrierInitWithStrategy(context.Background(), "acme", nil, 0, 0, seal.StrategyNone, nil,
+	if _, err := svc.TenantBarrierInitWithStrategy(context.Background(), "acme", nil, 0, 0, keyStatusStrategy, nil,
 		WithInitStatement([]byte("signed")), WithBarrierKeyRef("kms://owner-key")); err != nil {
 		t.Fatalf("TenantBarrierInitWithStrategy: %v", err)
 	}
-	want := initClaim{tenantID: "acme", strategy: seal.StrategyNone, keyRef: "kms://owner-key", statement: "signed"}
+	want := initClaim{tenantID: "acme", strategy: keyStatusStrategy, keyRef: "kms://owner-key", statement: "signed"}
 	if got := book.claimed(); len(got) != 1 || got[0] != want {
 		t.Fatalf("claims = %+v, want [%+v]", got, want)
 	}
@@ -438,9 +447,11 @@ func TestClaimInit_NoBookClaimsNothing(t *testing.T) {
 }
 
 func TestTenantBarrierSelfInit_InitializesAKeylessStrategy(t *testing.T) {
-	svc, hook := newClaimService(t, &bookDouble{}, "acme")
+	// A self-init runs for the statement the book holds.
+	book := &bookDouble{recorded: map[string]BarrierInitTerms{"acme": {StrategyID: seal.StrategyNone, Epoch: 1}}}
+	svc, hook := newClaimService(t, book, "acme")
 	ctx := context.Background()
-	if err := svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategyNone, ""); err != nil {
+	if err := svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategyNone, "", 1); err != nil {
 		t.Fatalf("TenantBarrierSelfInit: %v", err)
 	}
 	// The barrier-ready hook is the owner's init's, run as the owner on the
@@ -454,7 +465,7 @@ func TestTenantBarrierSelfInit_InitializesAKeylessStrategy(t *testing.T) {
 	}
 	// A redelivery, or a statement for a barrier this node already holds a key
 	// for, is done.
-	if err := svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategyNone, ""); err != nil {
+	if err := svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategyNone, "", 1); err != nil {
 		t.Fatalf("TenantBarrierSelfInit again: %v", err)
 	}
 	if !initialized(t, svc, "acme") {
@@ -474,7 +485,7 @@ func TestTenantBarrierSelfInit_AfterTheOwnersInitIsDone(t *testing.T) {
 	if hook.count() != 1 {
 		t.Fatalf("the owner's init ran the barrier-ready hook %d times, want 1", hook.count())
 	}
-	if err := svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategyNone, ""); err != nil {
+	if err := svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategyNone, "", 1); err != nil {
 		t.Fatalf("TenantBarrierSelfInit: %v", err)
 	}
 	if !initialized(t, svc, "acme") {
@@ -487,8 +498,9 @@ func TestTenantBarrierSelfInit_AfterTheOwnersInitIsDone(t *testing.T) {
 func TestTenantBarrierSelfInit_LeavesCredentialStrategiesToTheOwner(t *testing.T) {
 	for _, strategy := range []seal.StrategyID{seal.StrategyPassphrase, seal.StrategyShamir} {
 		t.Run(string(strategy), func(t *testing.T) {
-			svc, hook := newClaimService(t, &bookDouble{}, "acme")
-			if err := svc.TenantBarrierSelfInit(context.Background(), "acme", strategy, ""); err != nil {
+			book := &bookDouble{recorded: map[string]BarrierInitTerms{"acme": {StrategyID: strategy, Epoch: 1}}}
+			svc, hook := newClaimService(t, book, "acme")
+			if err := svc.TenantBarrierSelfInit(context.Background(), "acme", strategy, "", 1); err != nil {
 				t.Fatalf("TenantBarrierSelfInit: %v", err)
 			}
 			if hook.count() != 0 || initialized(t, svc, "acme") {
@@ -510,8 +522,10 @@ func TestTenantBarrierSelfInit_ResolvesThroughTheProvider(t *testing.T) {
 		Credential: seal.CredentialNone,
 		Custody:    seal.CustodyOwner,
 	}}
-	svc := newKeyProviderService(t, "acme", provider, WithNodeID("node-a"), WithBarrierInitBook(&bookDouble{}))
-	if err := svc.TenantBarrierSelfInit(context.Background(), "acme", "test-kms", "kms://owner-key"); err != nil {
+	svc := newKeyProviderService(t, "acme", provider, WithNodeID("node-a"), WithBarrierInitBook(&bookDouble{
+		recorded: map[string]BarrierInitTerms{"acme": {StrategyID: "test-kms", KeyRef: "kms://owner-key", Epoch: 1}},
+	}))
+	if err := svc.TenantBarrierSelfInit(context.Background(), "acme", "test-kms", "kms://owner-key", 1); err != nil {
 		t.Fatalf("TenantBarrierSelfInit: %v", err)
 	}
 	if len(provider.requests) != 1 || provider.requests[0].KeyRef != "kms://owner-key" || provider.requests[0].NodeID != "node-a" {
@@ -522,14 +536,59 @@ func TestTenantBarrierSelfInit_ResolvesThroughTheProvider(t *testing.T) {
 	}
 }
 
+// After a credential change the barrier's statement is at a later epoch, and
+// the watcher's init asks the provider for that epoch's key, not the first's.
+func TestTenantBarrierSelfInit_AsksForTheStatementsEpoch(t *testing.T) {
+	device, err := sealtest.NewDeviceStrategy("test-kms")
+	if err != nil {
+		t.Fatalf("NewDeviceStrategy: %v", err)
+	}
+	provider := &recordingKeyProvider{result: &seal.BarrierKeyStrategy{
+		Strategy:   device,
+		Credential: seal.CredentialNone,
+		Custody:    seal.CustodyOwner,
+	}}
+	svc := newKeyProviderService(t, "acme", provider, WithNodeID("node-a"), WithBarrierInitBook(&bookDouble{
+		recorded: map[string]BarrierInitTerms{"acme": {StrategyID: "test-kms", KeyRef: "kms://owner-key", Epoch: 2}},
+	}))
+	if err := svc.TenantBarrierSelfInit(context.Background(), "acme", "test-kms", "kms://owner-key", 2); err != nil {
+		t.Fatalf("TenantBarrierSelfInit: %v", err)
+	}
+	if len(provider.requests) != 1 || provider.requests[0].Epoch != 2 {
+		t.Fatalf("provider requests = %+v, want one for epoch 2", provider.requests)
+	}
+}
+
+// A statement naming a built-in strategy with a key reference initializes
+// nothing: no built-in honors a reference, so the provider is not asked and
+// the barrier stays unregistered, Shamir and platform statements included.
+func TestTenantBarrierSelfInit_KeyRefWithBuiltinStrategyRefused(t *testing.T) {
+	for _, builtin := range []seal.StrategyID{seal.StrategyPassphrase, seal.StrategyShamir, seal.StrategySystemBarrier, seal.StrategyNone} {
+		t.Run(string(builtin), func(t *testing.T) {
+			svc, hook := newClaimService(t, &bookDouble{}, "acme")
+			err := svc.TenantBarrierSelfInit(context.Background(), "acme", builtin, "kms://owner-key", 1)
+			var notHonored *seal.KeyRefNotHonoredError
+			if !errors.Is(err, seal.ErrKeyRefNotHonored) || !errors.As(err, &notHonored) || notHonored.Strategy != builtin {
+				t.Fatalf("SelfInit(%s with a key reference) = %v, want *seal.KeyRefNotHonoredError", builtin, err)
+			}
+			if provider := svc.keyProvider.(*recordingKeyProvider); len(provider.requests) != 0 {
+				t.Fatalf("the provider was asked: %+v", provider.requests)
+			}
+			if _, err := svc.registry.GetTenant("acme"); !errors.Is(err, seal.ErrTenantNotFound) || hook.count() != 0 {
+				t.Fatalf("a refused statement registered the barrier (%v) or ran the hook", err)
+			}
+		})
+	}
+}
+
 func TestTenantBarrierSelfInit_Refusals(t *testing.T) {
 	svc, _ := newClaimService(t, &bookDouble{}, "acme")
 	ctx := context.Background()
-	if err := svc.TenantBarrierSelfInit(ctx, "globex", seal.StrategyNone, ""); !errors.Is(err, ErrTenantNotFound) {
+	if err := svc.TenantBarrierSelfInit(ctx, "globex", seal.StrategyNone, "", 1); !errors.Is(err, ErrTenantNotFound) {
 		t.Fatalf("SelfInit(unknown tenant) = %v, want ErrTenantNotFound", err)
 	}
 	var invalid *InvalidStrategyError
-	if err := svc.TenantBarrierSelfInit(ctx, "acme", "no-such-strategy", ""); !errors.As(err, &invalid) {
+	if err := svc.TenantBarrierSelfInit(ctx, "acme", "no-such-strategy", "", 1); !errors.As(err, &invalid) {
 		t.Fatalf("SelfInit(unknown strategy) = %v, want *InvalidStrategyError", err)
 	}
 }

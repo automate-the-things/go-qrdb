@@ -209,7 +209,34 @@ func testVersions(t *testing.T, want credentials.BackendDescriptor, nodes []*cre
 			}
 		}
 	}
-	_, err = nodes[0].ReadCredential(ctx, name, 3)
+	// A plain store raises the version and keeps no copy of the value it
+	// replaces, so version 2 never names two values; the version a rotation
+	// kept stays readable.
+	mustStore(t, nodes[0], name, "v3")
+	for i, n := range nodes {
+		expectRead(t, n, name, 0, "v3", 3, want)
+		expectRead(t, n, name, 3, "v3", 3, want)
+		expectRead(t, n, name, 1, "v1", 1, want)
+		if _, err := n.ReadCredential(ctx, name, 2); !errors.Is(err, credentials.ErrVersionNotFound) {
+			t.Errorf("node %d read of the version a store replaced: %v, want ErrVersionNotFound", i, err)
+		}
+		versions, err := n.ListCredentialVersions(ctx, name)
+		if err != nil {
+			t.Fatalf("node %d list versions after the store: %v", i, err)
+		}
+		got := make([]uint64, 0, len(versions))
+		for _, v := range versions {
+			got = append(got, v.Version)
+			if v.IsCurrent != (v.Version == 3) {
+				t.Errorf("node %d version %d current=%v after the store", i, v.Version, v.IsCurrent)
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, []uint64{1, 3}) {
+			t.Fatalf("node %d lists versions %v after the store, want [1 3]", i, got)
+		}
+	}
+	_, err = nodes[0].ReadCredential(ctx, name, 4)
 	if !errors.Is(err, credentials.ErrVersionNotFound) {
 		t.Errorf("read of a version never written: %v, want ErrVersionNotFound", err)
 	}

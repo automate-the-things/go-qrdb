@@ -11,6 +11,7 @@ package credentials
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -1523,9 +1524,23 @@ func TestRotateDue_MetaReadFailureAfterTheClaimWritesNothing(t *testing.T) {
 // credential whose scheduled rotation failed at commit holds a staged
 // version 2 over a current version recorded as 0; read as absent, the staged
 // value would be taken for a stale one and the value source invoked again.
+// A store numbers its value, so the unversioned credential is one stored
+// before it did: its metadata record holds version 0.
 func TestRotateDue_CurrentReadFailureIsNotAbsence(t *testing.T) {
 	svc, backend := newFaultRotationService(t)
 	setFaultPolicy(t, svc, "k", 2)
+	unversioned, err := svc.loadBarrierMeta(t.Context(), "k")
+	if err != nil {
+		t.Fatalf("loadBarrierMeta: %v", err)
+	}
+	unversioned.CurrentVersion = 0
+	raw, err := json.Marshal(unversioned)
+	if err != nil {
+		t.Fatalf("encode the metadata: %v", err)
+	}
+	if err := svc.store.Put(t.Context(), metaKey("k"), raw); err != nil {
+		t.Fatalf("write the unversioned metadata: %v", err)
+	}
 	var calls atomic.Int32
 	countSource(svc, &calls)
 	due := rotationEpoch.Add(time.Hour)

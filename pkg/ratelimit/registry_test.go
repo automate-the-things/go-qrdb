@@ -221,4 +221,41 @@ func TestMethodRuleErrors_NameTheMethodAndPermission(t *testing.T) {
 	if !strings.Contains(builtin, "/qrdb.v1.QRDBService/Put") || !strings.Contains(builtin, "kv:put") {
 		t.Fatalf("BuiltinMethodRuleError = %q, want the method and permission named", builtin)
 	}
+	throttled := (&BuiltinMethodRuleError{Method: "/qrdb.v1.InvitationService/Redeem", ServiceThrottled: true}).Error()
+	if !strings.Contains(throttled, "/qrdb.v1.InvitationService/Redeem") || !strings.Contains(throttled, "its own service throttles") ||
+		strings.Contains(throttled, "declare the rule on its permission") {
+		t.Fatalf("service-throttled BuiltinMethodRuleError = %q, want the method named and no permission to rule on", throttled)
+	}
+}
+
+// A zero-value Registry, one not made by NewRegistry, takes a method rule
+// and answers it.
+func TestRegistry_ZeroValueRegisterMethod(t *testing.T) {
+	var r Registry
+	policy := Policy{RatePerSecond: 1, Burst: 2}
+	r.RegisterMethod("/acme.v1.S/M", policy)
+	if got, ok := r.LookupMethod("/acme.v1.S/M"); !ok || got != policy {
+		t.Fatalf("LookupMethod = %+v, %v; want %+v, true", got, ok, policy)
+	}
+}
+
+func TestUnenforcedMethodRuleError_NoListenerSaysAuthenticationDisabled(t *testing.T) {
+	msg := (&UnenforcedMethodRuleError{Method: "/acme.v1.S/M"}).Error()
+	if !strings.Contains(msg, "/acme.v1.S/M") {
+		t.Fatalf("UnenforcedMethodRuleError = %q, want the method named", msg)
+	}
+	if !strings.Contains(msg, "authentication is disabled") {
+		t.Fatalf("UnenforcedMethodRuleError = %q, want it to say authentication is disabled", msg)
+	}
+	named := (&UnenforcedMethodRuleError{Method: "/acme.v1.S/M", Transport: "mcp"}).Error()
+	if !strings.Contains(named, "enabled mcp listener") || strings.Contains(named, "authentication is disabled") {
+		t.Fatalf("UnenforcedMethodRuleError = %q, want the listener named", named)
+	}
+}
+
+func TestBuiltinMethodRuleError_ServiceThrottledSaysNoRuleApplies(t *testing.T) {
+	msg := (&BuiltinMethodRuleError{Method: "/qrdb.v1.QRDBService/RedeemInvitation", ServiceThrottled: true}).Error()
+	if !strings.Contains(msg, "/qrdb.v1.QRDBService/RedeemInvitation") || !strings.Contains(msg, "its own service throttles") {
+		t.Fatalf("BuiltinMethodRuleError = %q, want the method named and the service throttle said", msg)
+	}
 }

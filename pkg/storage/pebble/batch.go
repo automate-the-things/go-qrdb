@@ -207,6 +207,10 @@ func (b *pebbleBatch) Get(key []byte) ([]byte, error) {
 	return result, nil
 }
 
+// IteratesBounded implements storage.BoundedReader: an indexed batch's
+// iterators step through the key space lazily.
+func (b *pebbleBatch) IteratesBounded() bool { return true }
+
 // NewIterator returns an iterator over the batch's pending writes layered on
 // the database's committed contents.
 func (b *pebbleBatch) NewIterator(opts *storage.IteratorOptions) storage.Iterator {

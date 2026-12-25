@@ -141,7 +141,8 @@ func TestProcess_UnreadableResolvedStringFailsClosed(t *testing.T) {
 	if len(result.Outcomes) != 2 {
 		t.Fatalf("Outcomes = %+v, want one per unreadable field", result.Outcomes)
 	}
-	for _, path := range []string{"Password", "Extra[token]"} {
+	// A map entry is named by its position in outcomes, never by its key.
+	for _, path := range []string{"Password", "Extra[#0]"} {
 		matches := 0
 		for _, o := range result.Outcomes {
 			if o.Path != path {

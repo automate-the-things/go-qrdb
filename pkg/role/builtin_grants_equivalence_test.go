@@ -64,7 +64,7 @@ var goldenSOPermissions = []permission.Permission{
 	permission.UsersDisable, permission.UsersSuspend, permission.UsersUnsuspend,
 	permission.UsersInvite,
 	permission.TenantsCreate, permission.TenantsRead, permission.TenantsUpdate,
-	permission.TenantsDelete, permission.TenantsList, permission.TenantsSetRegistration,
+	permission.TenantsDelete, permission.TenantsList, permission.TenantsSetRegistration, permission.TenantsSetEnrollment,
 	permission.TenantsSetIsolation, permission.TenantsSetEntitlements, permission.TenantsSetStatus,
 	permission.KeysCreate, permission.KeysDelete, permission.KeysList, permission.KeysGet,
 	permission.KeysImport, permission.KeysExport,
@@ -91,6 +91,7 @@ var goldenAdminPermissions = []permission.Permission{
 	permission.KeysList, permission.KeysGet,
 	permission.KeysWrap, permission.KeysUnwrap,
 	permission.DEKRotate, permission.DEKRewrap, permission.DEKRetire, permission.DEKStatus,
+	permission.DEKCreate, permission.DEKList, permission.DEKDisable, permission.DEKDestroy,
 	permission.KeysImport, permission.KeysExport,
 	permission.EscrowCreate, permission.EscrowRecover, permission.EscrowList, permission.EscrowRevoke,
 	permission.CertsIssue, permission.CertsEnroll, permission.CertsDelegate, permission.CertsRevoke,
@@ -107,7 +108,7 @@ var goldenAdminPermissions = []permission.Permission{
 	permission.SealOfficerRegister, permission.SealOfficerList, permission.SealOfficerRevoke,
 	permission.CeremonyStatus,
 	permission.TenantsRead, permission.TenantsUpdate,
-	permission.TenantsDelete, permission.TenantsList, permission.TenantsSetRegistration,
+	permission.TenantsDelete, permission.TenantsList, permission.TenantsSetRegistration, permission.TenantsSetEnrollment,
 	permission.TenantBarrierInit, permission.TenantBarrierUnseal,
 	permission.TenantBarrierSeal, permission.TenantBarrierStatus,
 	permission.TenantBarrierEnableEncryption,
@@ -162,7 +163,7 @@ var goldenAdminPermissions = []permission.Permission{
 	// Tenant-qualified operator access to a tenant's identity records.
 	permission.UsersReadTenant, permission.UsersWriteTenant,
 	permission.RolesReadTenant, permission.RolesWriteTenant,
-	permission.TenantsSetRegistrationCross,
+	permission.TenantsSetRegistrationCross, permission.TenantsSetEnrollmentCross,
 	// Cross-scope reads of another tenant's roles and users, row #1768; effective only for system-tenant Admin.
 	permission.RolesReadCross, permission.RolesListCross, permission.UsersReadCross, permission.UsersListCross,
 	// Tenant provisioning, ScopeCross: effective only for system-tenant Admin.
@@ -208,7 +209,7 @@ var goldenOperatorPermissions = []permission.Permission{
 	permission.KeysSign, permission.KeysVerify,
 	permission.KeysEncrypt, permission.KeysDecrypt,
 	permission.KeysList, permission.KeysGet,
-	permission.DEKEncrypt, permission.DEKDecrypt, permission.DEKRewrap, permission.DEKStatus,
+	permission.DEKEncrypt, permission.DEKDecrypt, permission.DEKRewrap, permission.DEKStatus, permission.DEKList,
 	permission.KeysRotate,
 	permission.KeysDerive,
 	permission.BackendsList, permission.BackendsRead,

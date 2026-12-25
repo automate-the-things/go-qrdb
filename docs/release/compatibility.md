@@ -79,7 +79,7 @@ with `make format-fixtures`; an existing fixture is never edited.
 | `sdk/go` exported API | the module's semantic version | `TestExportedAPI_MatchesGolden` (`sdk/go/internal/apisurface`, golden `exported_api.golden`) |
 | Protobuf services | the package version, `qrdb.v1` | `scripts/check-proto-breaking.sh` |
 | REST routes | the release's semantic version (paths carry no version prefix) | `TestRouteTable_MatchesGolden` (`pkg/api/rest`, golden `route_table.golden`) |
-| Node-to-node wire protocol | `capabilities.WireVersion`; per channel: the ALPN identifiers `clusterenroll.ProtocolV1` (`qrdb-enroll/1`), the signed forward assertion's `forward.WireVersion` (`qrdb-forward/1`), and the Raft wire version of go-quicraft (see [rolling-upgrades](../rolling-upgrades/engineering.md)) | `capabilities.v1.json` |
+| Node-to-node wire protocol | `capabilities.WireVersion`; per channel: the ALPN identifiers `clusterenroll.ProtocolV1` (`qrdb-enroll/1`), the signed forward assertion's `forward.WireVersion` (`qrdb-forward/1`), and the Raft wire version of go-quicraft (see [rolling-upgrades](../rolling-upgrades/engineering.md)) | `capabilities.v1.json`, `capabilities.v2.json` |
 | etcd-compatible surface | the etcd v3 API it serves, reported by `Maintenance.Status` as `etcd.ServerVersion` (`3.5.13`) | `TestMaintenanceServer_Status_ServingGroupFields` (`pkg/api/etcd`) pins the reported version; the upstream etcd client (`go.etcd.io/etcd/client/v3`) in the integration suite; the upstream etcd client suites arrive with [etcd-kubernetes-conformance](../etcd-kubernetes-conformance/README.md) |
 | Seed document | `seed.DocumentVersion` (1) | `TestSeedDocument_Current` and `TestSeedDocument_Fixtures` (`pkg/firstboot/seed`, fixture `seed-document.v1.json`) |
 
@@ -92,6 +92,7 @@ its fixtures:
 | Ceremony share envelope | `ceremony.shareEnvelopeVersion` | `share-envelope.v1.json` |
 | Credential sealed value | `credentials.sealedMagic` (`QCK1`: the version is the magic's digit) | `credential-sealed-value.v1.bin` |
 | DEK keyring and ciphertext | `dek.recordFormat` | `dek-keyring.v2.json`, `dek-ciphertext.v1.bin`, `dek-ciphertext-header.v1.bin` |
+| DEK named key and named ciphertext | `dek.recordFormat`, `dek.namedCiphertextFormat` | `dek-named-key.v2.json`, `dek-named-ciphertext.v2.bin` |
 | Delegation grant certificate extension | `delegation.Version` | `delegation-grant.v1.der` |
 | Encrypted filesystem header | `encfs.headerVersion` | `encfs-header.v1.bin` |
 | File store layout and journal | `file.formatVersion` | `file-store.v4.tar`, `file-journal.v1.bin` |

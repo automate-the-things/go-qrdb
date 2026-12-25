@@ -154,12 +154,12 @@ func TestCreateBackup_PlatformBackupNamingStrictShardRefused(t *testing.T) {
 		svc := newStrictShardBackupService(t, provider, NewPlacementStrictShards(store, tenants, nil))
 
 		_, err := svc.CreateBackup(context.Background(), plaintextPlatformBackup(1, shardID))
-		var refused *StrictTenantShardBackupError
+		var refused *BackupStrictTenantError
 		if !errors.As(err, &refused) {
-			t.Fatalf("shard %d: err = %v, want *StrictTenantShardBackupError", shardID, err)
+			t.Fatalf("shard %d: err = %v, want *BackupStrictTenantError", shardID, err)
 		}
-		if refused.ShardID != shardID || refused.Tenant != "st" {
-			t.Fatalf("refusal = %+v, want shard %d tenant st", refused, shardID)
+		if refused.ShardID != shardID {
+			t.Fatalf("refusal = %+v, want shard %d", refused, shardID)
 		}
 		if got := provider.reads(); len(got) != 0 {
 			t.Fatalf("shard %d: refused backup read shards %v", shardID, got)
@@ -269,12 +269,12 @@ func TestCreateBackup_TenantTighteningDuringCaptureRefused(t *testing.T) {
 	svc := newStrictShardBackupService(t, provider, NewPlacementStrictShards(store, tenants, nil))
 
 	info, err := svc.CreateBackup(context.Background(), plaintextPlatformBackup())
-	var refused *StrictTenantShardBackupError
+	var refused *BackupStrictTenantError
 	if !errors.As(err, &refused) {
-		t.Fatalf("err = %v, want *StrictTenantShardBackupError", err)
+		t.Fatalf("err = %v, want *BackupStrictTenantError", err)
 	}
-	if refused.ShardID != 1 || refused.Tenant != "ot" {
-		t.Fatalf("refusal = %+v, want shard 1 tenant ot", refused)
+	if refused.ShardID != 1 {
+		t.Fatalf("refusal = %+v, want shard 1", refused)
 	}
 	if info == nil || info.Status != BackupStatusFailed {
 		t.Fatalf("backup info = %+v, want status failed", info)

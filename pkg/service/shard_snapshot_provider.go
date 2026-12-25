@@ -132,19 +132,6 @@ func (e *StrictShardLookupError) Unwrap() error {
 	return e.Err
 }
 
-// StrictTenantShardBackupError refuses a platform backup that names a strict
-// tenant's shard: that shard is backed up only under the tenant's own key.
-type StrictTenantShardBackupError struct {
-	ShardID uint64
-	Tenant  string
-}
-
-// Error returns a human-readable description.
-func (e *StrictTenantShardBackupError) Error() string {
-	return "service: shard " + strconv.FormatUint(e.ShardID, 10) + " belongs to strict tenant " +
-		strconv.Quote(e.Tenant) + " and is never in a platform backup; back it up under the tenant's key"
-}
-
 // Default bounds for the ExportSnapshot poll loop in exportSavedSnapshot.
 // SyncRequestSnapshot normally makes the snapshot LogDB-durable before it
 // returns (see the snapshotExporter doc comment below), so under normal

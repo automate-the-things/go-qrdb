@@ -497,55 +497,31 @@ What proposes `OpAuditAppend`, and how a caller reads back what it proposed:
   below.
 - `tenant.TenantService.ReplicatedAuditEnabled` — resolves that entitlement,
   with the system tenant handled separately (see "Platform events" below).
-- `service.SystemShardAuditResolver` — names the `(Host, shardID)` that
-  serves a tenant's chain. A shared-isolation tenant, and an unregistered
-  tenant id, resolves to the system shard. In cluster mode (once
-  `AttachTenantHomes` has wired the tenant home groups) a dedicated-isolation
-  tenant (volume/raft) resolves to its home group, and a barrier tenant
-  follows its audit route: a recorded fact (`__sys:audit/route/<tenant>`,
-  first writer wins) that is `system` when the tenant already has a chain on
-  the system shard or `verifiable-log-audit` is off, and `home` otherwise.
-  The route never changes after it is recorded and no record ever moves, so an
-  existing chain is never split. The route is picked before proposing; apply
-  is unchanged. A system route is under the node key, so a barrier tenant
-  whose effective isolation policy is strict (its own policy or the cluster
-  floor) gets no append there: the append is refused with
-  `*tenant.SystemAuditRouteError` (failed precondition) before a fresh system
-  route is recorded, and checked again against the route that won the
-  record, so an append that loses the race to another writer's system route
-  is refused too. The append is fenced against an in-flight tightening by the
-  tightening's marker, and a marker read that fails refuses the append. Reads
-  stay allowed; and tightening such a tenant to strict
-  (its policy or the floor) is refused with the same error, read through
-  `SystemShardAuditResolver.SystemAuditRoute` (a recorded `system` route, or
-  none recorded and a chain on the system shard). A `system` route refused
-  this way with no chain behind it is retired (compare-and-delete), so the
-  tenant is not stranded on an empty system route; but a zero committed head
-  does not prove no append is in flight, so `ReplicatedLogger.Emit` holds the
-  route it resolved (`SystemShardAuditResolver.HoldAuditAppend`) from
-  resolution until its proposal returns, re-reading the route after it counts
-  itself, and a refusal retires no route while one is held: the tightening's
-  probe still sees it and refuses. Only a `home` route, which is never
-  retired, is cached; a `system` route is read from the route store on every
-  call, so another node or resolver sees a retired and re-recorded route.
-  The hold is per resolver, so a system-routed append also carries a guard
-  on the tenant's and the floor's isolation epochs, read before its strict
-  check: an append in flight across a tightening (a refusal on another node
-  or on this node's separate log resolver, or a proposal that returned on a
-  timeout) is refused at apply time on every replica, reported as
-  `*tenant.SystemAuditRouteError` when the tenant is now strict, else as the
-  retryable `*service.WriteGuardRefusedError`. The guard is never dropped:
-  a cluster refuses the isolation-policy verbs until `guarded-writes` is
-  active as well as `strict-isolation`, and activation is permanent, so no
-  group proposes the guard unguarded once a tenant can be strict.
-  A home-group write while `verifiable-log-audit` is not active
-  on every replica is refused as unavailable with
-  `*service.AuditHomeNotActiveError`. Without home groups (standalone) a
-  barrier tenant stays on the system shard, unguarded: it cannot be tightened
-  to strict, because the tightening's probe reports a system route for it, so
-  its appends need no epoch guard; a dedicated-isolation tenant is
-  refused with `*service.DedicatedTenantAuditNotSupportedError` rather than
-  silently guessing.
+- `service.AuditShardResolver` — names the `(Host, shardID)` that serves a
+  tenant's chain. In a cluster `lifecycle.BuildServices` binds
+  `homeAuditResolver` (`pkg/server/lifecycle/audit_home.go`): the system
+  tenant, a shared (`prefix`) tenant and an unregistered tenant id resolve to
+  the system shard; an isolated tenant (`barrier`, `volume`, `raft`) resolves
+  to its home group, so its trail is in that group's state machine, WAL and
+  snapshots, under the tenant's own barrier. An isolated tenant whose home
+  cannot serve is refused, never sent to the system shard: a sealed barrier
+  with `tenant.ErrTenantSealed`, a home still joining on this node with
+  `*lifecycle.TenantHomeCatchingUpError`, an absent one with
+  `*service.BarrierStoreUnavailableError`. The `tenant.onboard` event emitted
+  before a tenant is created names an id with no record yet, so that one event
+  is in the system shard. Nothing moves a trail: events an earlier binary
+  appended for a barrier tenant stay in the system shard, and the tenant's
+  chain in its home group starts at its own first event. A standalone node
+  binds `service.SystemShardAuditResolver`, which keeps a barrier tenant's
+  trail in the system shard and refuses a volume or raft tenant with
+  `*service.DedicatedTenantAuditNotSupportedError`.
+  On a standalone node a barrier tenant whose effective isolation policy is
+  strict gets no append in the system shard, which is under the node key: the
+  append is refused with `*tenant.SystemAuditRouteError`; reads stay allowed.
+  Tightening a barrier tenant to strict (its policy or the cluster floor) is
+  refused with the same error while the tenant has a chain on the system
+  shard, and always on a standalone node; the probe is
+  `service.SystemShardAuditResolver.SystemAuditRoute`.
 - `service.ReplicatedLogger` — the `audit.AuditLogger` that actually encodes
   and proposes `protocol.OpAuditAppend` from an ordinary `Emit` call (and
   answers `Query`/`VerifyTenantChain` by reading back through
@@ -560,7 +536,7 @@ What proposes `OpAuditAppend`, and how a caller reads back what it proposed:
 - `lifecycle.BuildServices` wires `OptInAuditLogger(ReplicatedLogger(...))`
   into every composition's `audit.NewAggregateLogger` fan-out alongside the
   node-local sink, and exposes it separately as `Node.ReplicatedAudit` for the read API
-  below. The isolation and entitlement lookups it binds `SystemShardAuditResolver`
+  below. The isolation and entitlement lookups it binds `homeAuditResolver`
   and `OptInAuditLogger` to are resolved LAZILY against `Node.Tenant`, because
   the resolver is constructed before `Node.Tenant` is populated later in the
   same call -- see `pkg/server/lifecycle/audit_replicated.go`.

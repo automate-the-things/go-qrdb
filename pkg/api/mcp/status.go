@@ -134,7 +134,7 @@ func toolErrorResult(tool string, code wire.Code, message string) *mcpgo.CallToo
 // carries the delay in the envelope's retry_after_seconds -- the peer of
 // REST's Retry-After and gRPC's RetryInfo.
 func classifiedToolError(tool string, err error) *mcpgo.CallToolResult {
-	res := withRetryAfter(toolErrorResult(tool, ServiceErrorCode(err), err.Error()), err)
+	res := withRetryAfter(toolErrorResult(tool, ServiceErrorCode(err), errclass.Message(err)), err)
 	if reason, md, ok := errclass.Refusal(err); ok {
 		if env, isEnvelope := res.StructuredContent.(*wire.ErrorEnvelope); isEnvelope {
 			env.Error.Reason, env.Error.Metadata = reason, md

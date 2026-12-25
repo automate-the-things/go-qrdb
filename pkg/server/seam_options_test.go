@@ -127,6 +127,31 @@ func TestResolveCryptoOptions_CompositionSeamsAbsentKeepTheDefaults(t *testing.T
 	}
 }
 
+// TestWithDEKProviderIDAndKeyRef_ResolveIntoCryptoOptions: the DEK keyring's
+// key-wrap provider ID and key reference reach CryptoOptions, from which the
+// node builders forward them into lifecycle.Infra; with neither option both
+// stay unset, which keeps the keyring's defaults.
+func TestWithDEKProviderIDAndKeyRef_ResolveIntoCryptoOptions(t *testing.T) {
+	got := ResolveCryptoOptions(
+		WithDEKProviderID("hsm-kek"),
+		WithDEKKeyRef(func(tenantID string) string { return "kek-" + tenantID }),
+	)
+	if got.DEKProviderID != "hsm-kek" {
+		t.Errorf("DEKProviderID = %q, want hsm-kek", got.DEKProviderID)
+	}
+	if got.DEKKeyRef == nil {
+		t.Fatal("DEKKeyRef was not surfaced")
+	}
+	if ref := got.DEKKeyRef("acme"); ref != "kek-acme" {
+		t.Errorf("DEKKeyRef(acme) = %q, want kek-acme", ref)
+	}
+
+	bare := ResolveCryptoOptions()
+	if bare.DEKProviderID != "" || bare.DEKKeyRef != nil {
+		t.Fatalf("with no option: DEKProviderID = %q, DEKKeyRef set = %v", bare.DEKProviderID, bare.DEKKeyRef != nil)
+	}
+}
+
 func TestResolveCryptoOptions_BackupSinkSetEvenWhenNil(t *testing.T) {
 	if got := ResolveCryptoOptions(WithBackupSink(nil)); !got.BackupSinkSet || got.BackupSink != nil {
 		t.Fatalf("WithBackupSink(nil): BackupSinkSet=%v BackupSink=%v", got.BackupSinkSet, got.BackupSink)

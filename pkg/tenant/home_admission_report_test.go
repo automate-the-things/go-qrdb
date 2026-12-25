@@ -14,10 +14,7 @@ func TestAdmittedHomeStore_ReportsTheBarrierStore(t *testing.T) {
 	if !kvstore.HasGuardedBatch(store) {
 		t.Fatal("home store over a batching barrier reports no guarded batch")
 	}
-	homes, err := NewLocalHomes(f.reg, WithHomeAdmission(&countingAdmission{}))
-	if err != nil {
-		t.Fatalf("NewLocalHomes: %v", err)
-	}
+	homes := newTestLocalHomes(t, f.reg, WithHomeAdmission(&countingAdmission{}))
 	ghost := &admittedHomeStore{homes: homes, tenantID: "ghost"}
 	if ghost.HasGuardedBatch() {
 		t.Fatal("an unresolvable tenant reports a guarded batch")

@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
 
 	"github.com/cockroachdb/pebble/v2/objstorage/remote"
 
@@ -110,7 +111,7 @@ func openObjstoreStore(storageCfg qrdbconfig.StorageConfig, providerDir string) 
 }
 
 // openObjstoreLSM is newObjstoreLSMStorage over an explicit layout.
-func openObjstoreLSM(layout objstoreLSMLayout, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (*objstoreLSMStorage, error) {
+func openObjstoreLSM(layout objstoreLSMLayout, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig, opts ...pebbleStorage.Option) (*objstoreLSMStorage, error) {
 	if enc.Enabled() && enc.Barrier().IsSealed() {
 		return nil, &ObjstoreBarrierSealedError{}
 	}
@@ -155,12 +156,12 @@ func openObjstoreLSM(layout objstoreLSMLayout, enc *atrest.Encryptor, storageCfg
 		shared = encrypted
 	}
 	cfg := localPebbleConfig(filepath.Join(layout.localDir, objstoreLSMDir), enc, storageCfg)
-	stg, err := pebbleStorage.New(cfg, remotelsm.WithRemote(shared, objstoreLSMLocator, remote.CreateOnSharedAll))
+	stg, err := pebbleStorage.New(cfg, append(opts, remotelsm.WithRemote(shared, objstoreLSMLocator, remote.CreateOnSharedAll))...)
 	if err != nil {
 		claim.Release()
 		return nil, errors.Join(err, cached.Close(), objstore.CloseStore(store))
 	}
-	return &objstoreLSMStorage{PebbleStorage: stg, cache: cached, claim: claim}, nil
+	return &objstoreLSMStorage{PebbleStorage: stg, cache: cached, claim: claim, store: store}, nil
 }
 
 // objstoreLSMStorage is the object-storage-lsm engine: the Pebble storage
@@ -172,12 +173,24 @@ type objstoreLSMStorage struct {
 	// claim is the node's owner claim on the store's namespace
 	// (NodeStoreOwner), released on Close.
 	claim *objstore.NamespaceClaim
+	// store is the provider client the cache reads and writes through,
+	// closed (objstore.CloseStore) once the storage and the cache have
+	// finished with it, so a reopened store does not leak one per open.
+	store     objstore.Store
+	storeOnce sync.Once
+	storeErr  error
 }
 
 // Close closes the Pebble storage, then the object cache (its directory
-// lock and root). Both are idempotent, so a second Close is a no-op.
+// lock and root), releases the namespace claim, then closes the provider
+// client. Each step is idempotent, so a second Close is a no-op.
 func (s *objstoreLSMStorage) Close() error {
 	err := errors.Join(s.PebbleStorage.Close(), s.cache.Close())
 	s.claim.Release()
-	return err
+	s.storeOnce.Do(func() {
+		if s.store != nil {
+			s.storeErr = objstore.CloseStore(s.store)
+		}
+	})
+	return errors.Join(err, s.storeErr)
 }
