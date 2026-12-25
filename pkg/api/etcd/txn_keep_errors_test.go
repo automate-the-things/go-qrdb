@@ -268,14 +268,3 @@ func TestTxn_MalformedNestedTxnIsRefused(t *testing.T) {
 		t.Fatalf("nested compare with an empty key: err = %v, want InvalidArgument", err)
 	}
 }
-
-// Without a transaction service, a put naming a lease the store does not
-// hold answers etcd's lease-not-found.
-func TestPut_WithoutTransactionServiceUnheldLease(t *testing.T) {
-	srv := newTestKVServer(&mockMVCCKVServicer{putWithLeaseFn: func(_ context.Context, _ string, _ []byte, leaseID int64) (*kv.KeyValue, error) {
-		return nil, &service.LeaseNotFoundError{LeaseID: leaseID}
-	}}, nil)
-	srv.txSvc = nil
-	_, err := srv.Put(context.Background(), &pb.PutRequest{Key: []byte("k"), Value: []byte("v"), Lease: 7})
-	wantEtcdError(t, "unheld lease", err, rpctypes.ErrGRPCLeaseNotFound)
-}

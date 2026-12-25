@@ -74,9 +74,9 @@ same holder revokes the new lease and increments `AcquireCount` on the existing
 one, as a CAS on the `ModRevision` it read; the update moves the key's
 `ModRevision` but not its create revision, so the token is unchanged.
 
-**Acquire (`Lock`, blocking):** the same CAS; on contention, watch the lock key
-and retry the CAS when a release event arrives, until the caller's context is
-done.
+**Acquire (`Lock`, blocking):** the same CAS; on contention, watch the lock key,
+retry the CAS once the watch is open (a release before that is not delivered to
+it), and again when a release event arrives, until the caller's context is done.
 
 **Release:** validate the caller's fencing token against the lock key's create
 revision. A stale token is refused with `NotLockHolderError`: once a lock is
