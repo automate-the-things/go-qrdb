@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -203,31 +204,11 @@ func (g *PeerAttestationGate) check(ctx context.Context, identity *auth.Identity
 		Certificate: cert,
 		Thumbprint:  thumbprint,
 	})
-	switch {
-	case err != nil:
+	if err != nil {
 		return refuse(PeerAttestationVerifierError, false, "", err)
-	case verdict == nil:
-		return refuse(PeerAttestationNoVerdict, false, "", nil)
-	case verdict.PeerThumbprint != thumbprint:
-		// Evidence for somebody else presented as this peer's is not an
-		// absence -- it is the substitution the binding exists to stop.
-		return refuse(PeerAttestationPeerMismatch, true, verdict.Reason, nil)
-	case verdict.CollectedAt.IsZero():
-		return refuse(PeerAttestationNoEvidence, false, verdict.Reason, nil)
 	}
-
-	age := g.now().Sub(verdict.CollectedAt)
-	switch {
-	case age < 0:
-		return refuse(PeerAttestationEvidenceFromFuture, true, verdict.Reason, nil)
-	case age > g.maxAge:
-		return refuse(PeerAttestationEvidenceStale, false,
-			"evidence age "+age.Truncate(time.Second).String()+" exceeds "+g.maxAge.String(), nil)
-	case !verdict.Passed:
-		return refuse(PeerAttestationStateRejected,
-			verdict.Failure == auth.PeerAttestationFailureCryptographic, verdict.Reason, nil)
-	case verdict.Failure != auth.PeerAttestationFailureNone:
-		return refuse(PeerAttestationInconsistentVerdict, false, verdict.Reason, nil)
+	if r := peerstanding.Evaluate(verdict, thumbprint, g.now(), g.maxAge); r != nil {
+		return refuse(PeerAttestationReason(r.Reason), r.SecurityRelevant, r.Detail, nil)
 	}
 	return nil
 }
