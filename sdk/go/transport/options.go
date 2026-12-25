@@ -23,15 +23,15 @@ type WriteMode uint8
 
 const (
 	// WriteModeSync waits for the write to be replicated to a quorum and
-	// committed. Strongest durability (~10-30ms per write).
+	// committed. This is the default.
 	WriteModeSync WriteMode = iota
 
-	// WriteModeWALDurable waits only for local WAL persistence. Faster
-	// (~1-2ms) but risks data loss if leader crashes before replication.
+	// WriteModeWALDurable is accepted and served exactly like WriteModeSync:
+	// it waits for the quorum commit, not only for the local WAL.
 	WriteModeWALDurable
 
-	// WriteModeBatched collects writes and proposes as a single Raft entry.
-	// Same durability as Sync but amortized cost (~0.1-0.3ms per op).
+	// WriteModeBatched is accepted and served exactly like WriteModeSync:
+	// each write is its own proposal and is not grouped with others.
 	WriteModeBatched
 )
 
@@ -105,13 +105,12 @@ func ResolveWriteOptions(opts ...WriteOption) writeOptions {
 type ConsistencyLevel uint8
 
 const (
-	// ConsistencyStrong requires full Raft consensus on every read.
-	// Guarantees linearizable reads but has highest latency (10-50ms).
+	// ConsistencyStrong guarantees linearizable reads. It takes the same
+	// path as ConsistencyLinearizable, at the same cost.
 	ConsistencyStrong ConsistencyLevel = iota
 
-	// ConsistencyLinearizable uses Raft ReadIndex optimization. Guarantees
-	// linearizable reads with much lower latency (1-5ms). This is the
-	// recommended default for most applications.
+	// ConsistencyLinearizable guarantees linearizable reads through Raft
+	// ReadIndex. This is the recommended default for most applications.
 	ConsistencyLinearizable
 
 	// ConsistencyEventual allows reading from local node without Raft
@@ -120,9 +119,11 @@ const (
 	ConsistencyEventual
 
 	// ConsistencyFollower reads from the local replica's state machine
-	// after it has applied up to its committed index, without a leader
+	// after it has applied up to the commit index it knows, without a leader
 	// ReadIndex round-trip. Unlike ConsistencyEventual it reflects every
-	// entry committed at read time (read-your-committed-writes), and unlike
+	// entry this replica knew to be committed when the read began. It can
+	// miss newer writes the replica has not heard of, for example during a
+	// network partition, and so does not promise read-your-writes. Unlike
 	// ConsistencyLinearizable it is served locally on any replica — so
 	// followers can serve reads even when the leader is momentarily
 	// unreachable for a ReadIndex confirmation. Recommended for replicated

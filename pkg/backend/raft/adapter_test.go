@@ -190,6 +190,9 @@ func TestHostAdapter_ReadWithConsistency(t *testing.T) {
 		{"linearizable → SyncRead", consistency.ReadOptions{Consistency: consistency.Linearizable}, "sync"},
 		{"lease-read → SyncRead", consistency.ReadOptions{Consistency: consistency.LeaseRead}, "sync"},
 		{"default → SyncRead", consistency.ReadOptions{}, "sync"},
+		// Strong is the zero value, so it cannot be told apart from an unset
+		// level: the one way it differs from Linearizable.
+		{"strong+allow-stale → StaleRead", consistency.ReadOptions{Consistency: consistency.Strong, AllowStale: true}, "stale"},
 		// An explicit non-default level wins over a stray AllowStale flag, so a
 		// linearizable/lease/follower read is never silently downgraded.
 		{"linearizable+allow-stale → SyncRead", consistency.ReadOptions{Consistency: consistency.Linearizable, AllowStale: true}, "sync"},
@@ -200,25 +203,25 @@ func TestHostAdapter_ReadWithConsistency(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var called string
+			var calls []string
 			mock := &mockQuicraftHost{
 				staleReadFn: func(_ context.Context, _ uint64, q interface{}) (interface{}, error) {
-					called = "stale"
+					calls = append(calls, "stale")
 					return q, nil
 				},
 				syncReadFn: func(_ context.Context, _ uint64, q interface{}) (interface{}, error) {
-					called = "sync"
+					calls = append(calls, "sync")
 					return q, nil
 				},
 				followerReadFn: func(_ context.Context, _ uint64, q interface{}) (interface{}, error) {
-					called = "follower"
+					calls = append(calls, "follower")
 					return q, nil
 				},
 			}
 			a := newTestAdapter(mock)
 			_, err := a.ReadWithConsistency(context.Background(), 1, "q", tc.opts)
 			require.NoError(t, err)
-			assert.Equal(t, tc.wantFunc, called)
+			assert.Equal(t, []string{tc.wantFunc}, calls)
 		})
 	}
 }
