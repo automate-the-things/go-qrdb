@@ -95,22 +95,21 @@ func TestAnyToString_NonString(t *testing.T) {
 }
 
 // TestPrefixRangeEnd verifies the watch range end for a prefix: the last
-// byte below 0xff is incremented and everything after it dropped, an
-// all-0xff prefix maps to the no-upper-bound sentinel, and an empty prefix
-// has no range end.
+// byte below 0xff is incremented and everything after it dropped, and an
+// all-0xff or empty prefix maps to the no-upper-bound sentinel.
 func TestPrefixRangeEnd(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		prefix []byte
 		want   []byte
 	}{
-		{"Empty", nil, nil},
+		{"Empty", nil, []byte{0}},
 		{"Increments", []byte("a"), []byte("b")},
 		{"DropsTrailingFF", []byte{'a', 0xff}, []byte("b")},
 		{"AllFF", []byte{0xff, 0xff}, []byte{0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := prefixRangeEnd(tc.prefix); !bytes.Equal(got, tc.want) || (got == nil) != (tc.want == nil) {
+			if got := prefixRangeEnd(tc.prefix); !bytes.Equal(got, tc.want) {
 				t.Errorf("prefixRangeEnd(%v) = %v, want %v", tc.prefix, got, tc.want)
 			}
 		})

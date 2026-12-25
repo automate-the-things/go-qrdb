@@ -589,11 +589,10 @@ func TestUnixPrefixRangeEnd_Normal(t *testing.T) {
 }
 
 func TestUnixPrefixRangeEnd_Empty(t *testing.T) {
-	if got := prefixRangeEnd(nil); got != nil {
-		t.Errorf("prefixRangeEnd(nil) = %v, want nil", got)
-	}
-	if got := prefixRangeEnd([]byte{}); got != nil {
-		t.Errorf("prefixRangeEnd([]byte{}) = %v, want nil", got)
+	for _, prefix := range [][]byte{nil, {}} {
+		if got := prefixRangeEnd(prefix); !bytes.Equal(got, []byte{0}) {
+			t.Errorf("prefixRangeEnd(%v) = %v, want [0]", prefix, got)
+		}
 	}
 }
 
@@ -608,7 +607,7 @@ func TestUnixPrefixRangeEnd_TrailingFF(t *testing.T) {
 
 func TestUnixPrefixRangeEnd_AllFF(t *testing.T) {
 	got := prefixRangeEnd([]byte{0xff, 0xff})
-	if got != nil {
-		t.Errorf("prefixRangeEnd(all 0xff) = %v, want nil", got)
+	if !bytes.Equal(got, []byte{0}) {
+		t.Errorf("prefixRangeEnd(all 0xff) = %v, want [0]", got)
 	}
 }
