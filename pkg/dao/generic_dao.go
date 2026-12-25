@@ -1178,11 +1178,11 @@ func compareField(a, b interface{}, fieldName string) int {
 	return strings.Compare(fieldValue(a, fieldName), fieldValue(b, fieldName))
 }
 
-// structField returns the named field of a struct or pointer to one, or the
-// zero reflect.Value when there is none.
+// structField returns the named field of a struct, reached through any number
+// of pointers, or the zero reflect.Value when there is none.
 func structField(entity interface{}, fieldName string) reflect.Value {
 	v := reflect.ValueOf(entity)
-	if v.Kind() == reflect.Pointer {
+	for v.Kind() == reflect.Pointer {
 		v = v.Elem()
 	}
 	if v.Kind() != reflect.Struct {
@@ -1193,11 +1193,8 @@ func structField(entity interface{}, fieldName string) reflect.Value {
 
 // fieldValue extracts a string representation of a struct field value via reflection.
 func fieldValue(entity interface{}, fieldName string) string {
-	f := structField(entity, fieldName)
-	if !f.IsValid() {
-		return ""
-	}
-	return fmt.Sprint(f.Interface())
+	value, _ := structFieldString(entity, fieldName)
+	return value
 }
 
 // jsonFieldName returns the JSON tag name for a struct field.
