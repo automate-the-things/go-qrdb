@@ -18,16 +18,30 @@ package main
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/jeremyhahn/go-qrdb/test/etcdconformance/cluster"
 	"github.com/jeremyhahn/go-qrdb/test/etcdconformance/result"
 	"github.com/jeremyhahn/go-qrdb/test/etcdconformance/versions"
 )
@@ -287,4 +301,244 @@ func TestRun_FailingStdout(t *testing.T) {
 	} {
 		wantError(t, failingWriter{}, errWrite.Error(), args...)
 	}
+}
+
+// standIn is two nodes of a cluster, 127.0.0.1 and localhost, both served by
+// one admin API and one etcd listener under mutual TLS.
+type standIn struct {
+	ca, cert, key       string
+	adminPort, etcdPort string
+	// createStatus is the admin API's answer to the create.
+	createStatus int
+
+	mu sync.Mutex
+	// requests are the admin API's, as "method path body".
+	requests []string
+	// asked are the hosts whose etcd listener was asked for its Status.
+	asked []string
+}
+
+// seen returns the admin requests and the etcd hosts asked so far.
+func (s *standIn) seen() (requests, asked []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.requests...), append([]string(nil), s.asked...)
+}
+
+func (s *standIn) admin(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requests = append(s.requests, r.Method+" "+r.URL.Path+" "+string(body))
+	if r.Method == http.MethodPost {
+		w.WriteHeader(s.createStatus)
+		_, _ = io.WriteString(w, "the create's answer")
+	}
+}
+
+// etcd answers Maintenance Status, a unary gRPC call, with an empty
+// StatusResponse: a five-byte frame header of no compression and no bytes.
+func (s *standIn) etcd(w http.ResponseWriter, r *http.Request) {
+	_, _ = io.Copy(io.Discard, r.Body)
+	w.Header().Set("Content-Type", "application/grpc")
+	if r.URL.Path != "/etcdserverpb.Maintenance/Status" {
+		w.Header().Set("Grpc-Status", "12") // UNIMPLEMENTED
+		return
+	}
+	host, _, _ := net.SplitHostPort(r.Host)
+	s.mu.Lock()
+	s.asked = append(s.asked, host)
+	s.mu.Unlock()
+	_, _ = w.Write(make([]byte, 5))
+	w.Header().Set(http.TrailerPrefix+"Grpc-Status", "0")
+}
+
+// startStandIn starts the nodes. One self-signed certificate is the CA, the
+// nodes' certificate and the admin's; each file has its own name.
+func startStandIn(t *testing.T, createStatus int) *standIn {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "admin"},
+		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour),
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, DNSNames: []string{"localhost"},
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true, IsCA: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	write := func(name, kind string, der []byte) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	s := &standIn{
+		createStatus: createStatus,
+		ca:           write("ca.pem", "CERTIFICATE", der),
+		cert:         write("admin.pem", "CERTIFICATE", der),
+		key:          write("admin-key.pem", "EC PRIVATE KEY", keyDER),
+	}
+	pool := x509.NewCertPool()
+	if ca, err := os.ReadFile(s.ca); err != nil || !pool.AppendCertsFromPEM(ca) {
+		t.Fatalf("the CA does not read back: %v", err)
+	}
+	serve := func(h http.HandlerFunc) string {
+		srv := httptest.NewUnstartedServer(h)
+		srv.EnableHTTP2 = true
+		srv.TLS = &tls.Config{
+			Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+			ClientAuth:   tls.RequireAndVerifyClientCert, ClientCAs: pool, MinVersion: tls.VersionTLS13,
+		}
+		srv.StartTLS()
+		t.Cleanup(srv.Close)
+		return strconv.Itoa(srv.Listener.Addr().(*net.TCPAddr).Port)
+	}
+	s.adminPort, s.etcdPort = serve(s.admin), serve(s.etcd)
+	return s
+}
+
+// args is the up command against s that writes env, then the extra flags.
+func (s *standIn) args(env string, extra ...string) []string {
+	return append([]string{"up", "-nodes", "127.0.0.1,localhost", "-admin-port", s.adminPort, "-port", s.etcdPort,
+		"-ca", s.ca, "-cert", s.cert, "-key", s.key, "-env", env, "-timeout", "30s"}, extra...)
+}
+
+func TestUp(t *testing.T) {
+	s := startStandIn(t, http.StatusCreated)
+	env := filepath.Join(t.TempDir(), "cluster.env")
+	var stdout, stderr bytes.Buffer
+	if got := run(s.args(env, "-database", "legs"), &stdout, &stderr); got != exitOK {
+		t.Fatalf("exit %d, want %d: %s", got, exitOK, &stderr)
+	}
+
+	requests, asked := s.seen()
+	if want := []string{
+		`POST /v1/databases {"backend":"raft","name":"legs"}`,
+		`PATCH /v1/databases/legs/etcd {"enabled":true,"listenAddr":"0.0.0.0:` + s.etcdPort + `"}`,
+	}; !reflect.DeepEqual(requests, want) {
+		t.Errorf("admin requests = %q, want %q", requests, want)
+	}
+	if want := []string{"127.0.0.1", "localhost"}; !reflect.DeepEqual(asked, want) {
+		t.Errorf("waited for the listeners of %q, want %q", asked, want)
+	}
+
+	want := cluster.Config{
+		Endpoints: []string{"https://127.0.0.1:" + s.etcdPort, "https://localhost:" + s.etcdPort},
+		CAFile:    s.ca, CertFile: s.cert, KeyFile: s.key,
+	}
+	data, err := os.ReadFile(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vars := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		name, value, ok := strings.Cut(line, "=")
+		if !ok {
+			t.Errorf("the environment has the line %q, want NAME=value", line)
+		}
+		vars[name] = value
+	}
+	got, err := cluster.FromEnv(func(name string) string { return vars[name] })
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("the environment reads back as %+v, %v, want %+v", got, err, want)
+	}
+	info, err := os.Stat(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode() != 0o600 {
+		t.Errorf("the environment file has mode %v, want -rw-------", info.Mode())
+	}
+	if want := "etcd listener of legs serving on " + strings.Join(want.Endpoints, ", ") + "\n"; stdout.String() != want {
+		t.Errorf("stdout = %q, want %q", &stdout, want)
+	}
+}
+
+// Arguments up cannot work with end it before it asks the cluster anything.
+func TestUp_BadArguments(t *testing.T) {
+	s := startStandIn(t, http.StatusCreated)
+	env := filepath.Join(t.TempDir(), "cluster.env")
+	const required = "-nodes, -env, -ca, -cert and -key are all required"
+	for name, tc := range map[string]struct{ extra, want string }{
+		"unknown flag": {"-nope", "flag provided but not defined: -nope"},
+		"argument":     {"extra", `unexpected argument "extra"`},
+		"no nodes":     {"-nodes=", required},
+		"no env":       {"-env=", required},
+		"no CA":        {"-ca=", required},
+		"no cert":      {"-cert=", required},
+		"no key":       {"-key=", required},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stdout bytes.Buffer
+			wantError(t, &stdout, tc.want, s.args(env, tc.extra)...)
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want none", &stdout)
+			}
+		})
+	}
+	wantError(t, io.Discard, required, "up")
+	if requests, _ := s.seen(); len(requests) != 0 {
+		t.Errorf("admin requests = %q, want none", requests)
+	}
+	if _, err := os.Stat(env); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an environment was written: Stat = %v", err)
+	}
+}
+
+// A cluster that does not come up is an error, and leaves no environment a
+// leg could read.
+func TestUp_ClusterError(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		extra  []string
+		want   string
+	}{
+		"the create is refused": {http.StatusConflict, nil, "status 409: the create's answer"},
+		"never ready":           {http.StatusServiceUnavailable, []string{"-timeout", "200ms"}, "gave up"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := startStandIn(t, tc.status)
+			env := filepath.Join(t.TempDir(), "cluster.env")
+			var stdout bytes.Buffer
+			args := s.args(env, tc.extra...)
+			wantError(t, &stdout, "etcdconformance up: create database etcd-conformance: ", args...)
+			wantError(t, &stdout, tc.want, args...)
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want none", &stdout)
+			}
+			if _, err := os.Stat(env); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("an environment was written: Stat = %v", err)
+			}
+		})
+	}
+}
+
+func TestUp_FailingOutput(t *testing.T) {
+	s := startStandIn(t, http.StatusCreated)
+	dir := t.TempDir()
+
+	absent := filepath.Join(dir, "absent", "cluster.env")
+	var stdout bytes.Buffer
+	wantError(t, &stdout, absent+": no such file or directory", s.args(absent)...)
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q beside no environment, want none", &stdout)
+	}
+
+	wantError(t, failingWriter{}, errWrite.Error(), s.args(filepath.Join(dir, "cluster.env"))...)
 }
