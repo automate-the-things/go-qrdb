@@ -46,3 +46,33 @@ func TestMarkChecked(t *testing.T) {
 		t.Fatalf("the marking function was handed %v, want mw", got)
 	}
 }
+
+// TestHold: with no holding function installed Hold panics rather than leave
+// the checked rules unpinned; once installed it hands the middleware to it and
+// returns its answer.
+func TestHold(t *testing.T) {
+	saved := hold
+	t.Cleanup(func() { hold = saved })
+
+	hold = nil
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("Hold with no holding function installed did not panic")
+			}
+		}()
+		Hold("mw")
+	}()
+
+	var got any
+	released := false
+	SetHold(func(mw any) (map[string]ratelimit.Policy, bool, func()) {
+		got = mw
+		return map[string]ratelimit.Policy{"/a.B/C": {RatePerSecond: 1, Burst: 1}}, true, func() { released = true }
+	})
+	rules, limited, release := Hold("mw")
+	release()
+	if got != "mw" || len(rules) != 1 || !limited || !released {
+		t.Fatalf("Hold handed on %v and returned %v, %v, released %v", got, rules, limited, released)
+	}
+}
