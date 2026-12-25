@@ -129,7 +129,7 @@ the `system` tenant.
 - Required for multi-tenant SaaS, HIPAA, PCI-DSS, or any deployment where namespace
   ownership must be enforced per authenticated identity.
 - Tighten-only: cannot be lowered back to `operator-access` once set. A node in
-  FIPS 140 mode (`crypto/fips140.Enabled()`: built with `GOFIPS140=latest`, or
+  FIPS 140 mode (`crypto/fips140.Enabled()`: built with a `GOFIPS140` module, or
   run with `GODEBUG=fips140=on`) tightens the floor to `strict` at start.
 
 See [multi-tenancy/architecture.md#the-isolation-policy](multi-tenancy/architecture.md#the-isolation-policy)
