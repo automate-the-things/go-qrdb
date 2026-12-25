@@ -28,7 +28,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"io/fs"
 	"net"
 	"net/url"
 	"path/filepath"
@@ -41,6 +40,7 @@ import (
 	"sync/atomic"
 
 	objcommon "github.com/jeremyhahn/go-objstore/pkg/common"
+	objfactory "github.com/jeremyhahn/go-objstore/pkg/factory"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
@@ -214,11 +214,6 @@ func sameStorage(a, b objcommon.Storage) bool {
 // silently hidden. An interrupted batch commit from a previous process is
 // completed here (see recoverJournal); a corrupt journal fails the open
 // rather than silently serving a half-applied batch.
-// providerResolved runs in New between resolving the provider and reading
-// any credential file. It does nothing; it is the seam a test drives a
-// concurrent RegisterProvider through, deterministically.
-var providerResolved = func(string) {}
-
 func New(provider string, settings map[string]string, opts ...Option) (*Engine, error) {
 	var o options
 	for _, opt := range opts {
@@ -229,24 +224,16 @@ func New(provider string, settings map[string]string, opts ...Option) (*Engine, 
 	if err != nil {
 		return nil, err
 	}
-	// Every provider the open creates is recorded, so a failed open releases
-	// each one, and a successful open releases any it created but does not
-	// keep (openStores replaces a store rooted at a symlink).
-	created := []objcommon.Storage{store}
-	create := func(settings map[string]string, creds objcommon.Credentials) (objcommon.Storage, error) {
-		s, err := creator(settings, creds)
-		if err == nil {
-			created = append(created, s)
-		}
-		return s, err
-	}
+	// A failed open releases every provider it created, and a successful one
+	// releases any it created but does not keep (openStores replaces a store
+	// rooted at a symlink).
+	kept, created, err := openTracked(provider, creator, settings, store, creds)
 	opened := false
 	defer func() {
 		if !opened {
 			_ = closeStores(created...)
 		}
 	}()
-	kept, err := openStores(provider, create, settings, store, creds)
 	if err != nil {
 		return nil, credentialOpenError(o.credentials, err)
 	}
@@ -331,6 +318,22 @@ func New(provider string, settings map[string]string, opts ...Option) (*Engine, 
 	return e, nil
 }
 
+// openTracked is openStores with every provider it creates recorded. created
+// holds store and then each created provider, in order, on failure too: the
+// caller releases them.
+func openTracked(provider string, creator objfactory.StorageCreator, settings map[string]string, store objcommon.Storage, creds objcommon.Credentials) (kept keptStores, created []objcommon.Storage, err error) {
+	created = []objcommon.Storage{store}
+	create := func(settings map[string]string, creds objcommon.Credentials) (objcommon.Storage, error) {
+		s, err := creator(settings, creds)
+		if err == nil {
+			created = append(created, s)
+		}
+		return s, err
+	}
+	kept, err = openStores(provider, create, settings, store, creds)
+	return kept, created, err
+}
+
 // OwnerMarkerHeldBy reports whether the namespace's owner marker names the
 // WithOwner owner, without claiming, replaying or reclaiming anything: an
 // absent marker or another owner's is false. Release recovery checks it
@@ -366,15 +369,7 @@ func withOwnerMarkerStore(provider string, settings map[string]string, opts []Op
 	if err != nil {
 		return err
 	}
-	created := []objcommon.Storage{store}
-	create := func(settings map[string]string, creds objcommon.Credentials) (objcommon.Storage, error) {
-		s, err := creator(settings, creds)
-		if err == nil {
-			created = append(created, s)
-		}
-		return s, err
-	}
-	kept, err := openStores(provider, create, settings, store, creds)
+	kept, created, err := openTracked(provider, creator, settings, store, creds)
 	if err != nil {
 		return errors.Join(credentialOpenError(o.credentials, err), closeStores(created...))
 	}
@@ -468,11 +463,6 @@ func (e *Engine) ensureFormatMarkerFor(owner string) error {
 	return nil
 }
 
-// ensureFormatMarker is ensureFormatMarkerFor an opener with no owner.
-func (e *Engine) ensureFormatMarker() error {
-	return e.ensureFormatMarkerFor("")
-}
-
 // acceptReclaimedRemains decides whether a non-empty namespace with no format
 // marker (names, its listing) may be marked as this layout for owner: nil
 // when the owner marker names owner, the owner's refusal (ownerConflict) when
@@ -487,19 +477,14 @@ func (e *Engine) acceptReclaimedRemains(names []string, owner string) error {
 		}
 		return &FormatMarkerMissingError{Provider: e.provider}
 	}
-	rc, err := e.store.Get(ownerMarkerName)
-	if err != nil {
-		if e.missing(ownerMarkerName, err) {
-			return &FormatMarkerMissingError{Provider: e.provider}
-		}
-		return err
-	}
-	defer func() { _ = rc.Close() }()
-	found, err := io.ReadAll(rc)
+	found, marked, err := readOwnerMarker(e.store)
 	if err != nil {
 		return err
 	}
-	return e.ownerConflict(string(found), owner)
+	if !marked {
+		return &FormatMarkerMissingError{Provider: e.provider}
+	}
+	return e.ownerConflict(found, owner)
 }
 
 // ownerLocks holds one lock per namespace identity (namespaceKey), so two
@@ -524,15 +509,6 @@ func lockNamespace(namespace string) func() {
 	return l.Unlock
 }
 
-// namespaceKey is the identity of the namespace provider and settings
-// select: the provider and its location settings (locationSettings), sorted
-// by name, so a setting that only tunes the provider does not split one
-// namespace into two owner locks. A provider absent from locationSettings is
-// keyed on every setting. Inline credentials are refused before the key is
-// taken (RejectCredentialSettings). An S3 or Azure "endpoint" is keyed in its
-// canonical form (canonicalS3Endpoint, canonicalAzureEndpoint), so every
-// spelling of one effective endpoint, the omitted default included, is one
-// namespace.
 // NamespaceKey names the provider namespace provider and settings address:
 // two configurations with one key share one namespace (a symlinked local
 // root and its target, two spellings of one endpoint). Inline credentials
@@ -551,6 +527,15 @@ func NamespaceKey(provider string, settings map[string]string) (string, error) {
 	return namespaceKey(provider, canonical), nil
 }
 
+// namespaceKey is the identity of the namespace provider and settings
+// select: the provider and its location settings (locationSettings), sorted
+// by name, so a setting that only tunes the provider does not split one
+// namespace into two owner locks. A provider absent from locationSettings is
+// keyed on every setting. Inline credentials are refused before the key is
+// taken (RejectCredentialSettings). An S3 or Azure "endpoint" is keyed in its
+// canonical form (canonicalS3Endpoint, canonicalAzureEndpoint), so every
+// spelling of one effective endpoint, the omitted default included, is one
+// namespace.
 func namespaceKey(provider string, settings map[string]string) string {
 	var endpoint string
 	switch provider {
@@ -886,24 +871,14 @@ func strictlyNested(inner, outer string) bool {
 // physicalJournalRoot is the journal tree of the physical data root with
 // its own symlinks resolved: the journal store follows a symlinked journal
 // directory, so its lexical name would hide that two databases share one
-// journal. A journal tree not yet created resolves through its parent.
+// journal. A journal tree not yet created resolves through its deepest
+// existing ancestor (physicalPath).
 func physicalJournalRoot(dataRoot string) (string, error) {
 	lexical, err := journalRoot(dataRoot)
 	if err != nil {
 		return "", err
 	}
-	physical, err := filepath.EvalSymlinks(lexical)
-	if err == nil {
-		return physical, nil
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		return "", err
-	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(lexical))
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(parent, filepath.Base(lexical)), nil
+	return physicalPath(lexical)
 }
 
 // claimNamespace checks or writes the format marker (ensureFormatMarkerFor) and
@@ -955,19 +930,12 @@ func (e *Engine) claimOwner(owner string, unowned func() error) error {
 	if owner == "" {
 		return nil
 	}
-	rc, err := e.store.Get(ownerMarkerName)
-	if err == nil {
-		defer func() { _ = rc.Close() }()
-		found, readErr := io.ReadAll(rc)
-		if readErr != nil {
-			return readErr
-		}
-		return e.ownerConflict(string(found), owner)
-	}
-	// A provider may answer a missing marker with its own error rather than
-	// common.ErrKeyNotFound: missing probes the object before refusing.
-	if !e.missing(ownerMarkerName, err) {
+	found, marked, err := readOwnerMarker(e.store)
+	if err != nil {
 		return err
+	}
+	if marked {
+		return e.ownerConflict(found, owner)
 	}
 	if unowned != nil {
 		if err := unowned(); err != nil {
@@ -995,22 +963,31 @@ func (e *Engine) ReleaseClaim() error {
 	return e.ReleaseOwner()
 }
 
-// ownerMarkerNames reports whether the namespace's owner marker names owner.
-// An absent marker names no one. The caller holds the namespace lock.
-func ownerMarkerNames(store objcommon.Storage, owner string) (bool, error) {
+// readOwnerMarker returns the content of the namespace's owner marker and
+// whether there is one. A provider may answer a missing marker with its own
+// error rather than common.ErrKeyNotFound: missingIn probes the object before
+// the error is returned.
+func readOwnerMarker(store objcommon.Storage) (content string, marked bool, err error) {
 	rc, err := store.Get(ownerMarkerName)
 	if err != nil {
 		if missingIn(context.Background(), store, ownerMarkerName, err) {
-			return false, nil
+			return "", false, nil
 		}
-		return false, err
+		return "", false, err
 	}
-	found, readErr := io.ReadAll(rc)
-	_ = rc.Close()
-	if readErr != nil {
-		return false, readErr
+	defer func() { _ = rc.Close() }()
+	found, err := io.ReadAll(rc)
+	if err != nil {
+		return "", false, err
 	}
-	return string(found) == owner, nil
+	return string(found), true, nil
+}
+
+// ownerMarkerNames reports whether the namespace's owner marker names owner.
+// An absent marker names no one. The caller holds the namespace lock.
+func ownerMarkerNames(store objcommon.Storage, owner string) (bool, error) {
+	found, marked, err := readOwnerMarker(store)
+	return marked && found == owner, err
 }
 
 // releaseOwnerMarker deletes the namespace's owner marker while it names

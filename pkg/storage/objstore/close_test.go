@@ -77,7 +77,7 @@ func newClosingEngine(t *testing.T) (*Engine, *closingStore) {
 	t.Helper()
 	cs := newClosingStore()
 	e := &Engine{store: cs, journal: cs, provider: "memory"}
-	require.NoError(t, e.ensureFormatMarker())
+	require.NoError(t, e.ensureFormatMarkerFor(""))
 	require.NoError(t, e.Set([]byte("k"), []byte("v")))
 	return e, cs
 }

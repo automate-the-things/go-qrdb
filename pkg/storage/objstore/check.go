@@ -50,7 +50,9 @@ func preflight(provider string, settings map[string]string, o options) (register
 	// that opens the store are one registration, whatever RegisterProvider
 	// does meanwhile.
 	resolved, known := resolveProvider(provider)
-	providerResolved(provider)
+	if o.providerResolved != nil {
+		o.providerResolved(provider)
+	}
 	if !known {
 		return registeredProvider{}, &UnsupportedProviderError{Provider: provider}
 	}

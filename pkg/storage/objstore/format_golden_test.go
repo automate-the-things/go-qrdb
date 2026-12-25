@@ -126,7 +126,7 @@ func storeFromFixture(t *testing.T, format, versionConst string, f formatgolden.
 func TestObjstoreLayoutGolden_Current(t *testing.T) {
 	store := objmemory.New()
 	e := &Engine{store: store, journal: store, provider: "memory"}
-	if err := e.ensureFormatMarker(); err != nil {
+	if err := e.ensureFormatMarkerFor(""); err != nil {
 		t.Fatalf("ensureFormatMarker: %v", err)
 	}
 	for _, r := range goldenObjRecords() {
@@ -170,7 +170,7 @@ func TestObjstoreLayoutGolden_Fixtures(t *testing.T) {
 		formatgolden.Field(t, objLayoutFormat, objLayoutVersionConst, f, "hashed objects", hashed, 1)
 
 		e := &Engine{store: store, journal: store, provider: "memory"}
-		if err := e.ensureFormatMarker(); err != nil {
+		if err := e.ensureFormatMarkerFor(""); err != nil {
 			formatgolden.DecodeFailed(t, objLayoutFormat, objLayoutVersionConst, f, err)
 		}
 		for i, r := range records {
