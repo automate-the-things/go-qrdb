@@ -30,8 +30,7 @@ n, err := node.NewStandaloneNode(ctx, cfg, serverOpts, node.WithPeerAttestationG
 ```
 
 Here `verifier` is an `sdk.PeerAttestationVerifier`, `sdk` is
-`github.com/jeremyhahn/go-qrdb/sdk/go` and `node` is its `node` package. See
-[cli.md](cli.md).
+`github.com/jeremyhahn/go-qrdb/sdk/go` and `node` is its `node` package.
 
 ## What a caller sees
 

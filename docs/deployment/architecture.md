@@ -243,6 +243,59 @@ name, a Go proxy other than the public chain (`proxy.golang.org`, `direct`,
 
 The `gpu` stage uses no apt or npm cache.
 
+## Dedicated Raft databases
+
+Each database of a tenant with `raft` isolation is its own Raft group.
+[user.md](user.md#run-dedicated-raft-databases-across-nodes) has the setup;
+this section says how the replicas come to run on the right nodes.
+
+**Placement.** On create, the scheduler (`pkg/placement`) picks distinct,
+healthy nodes with the least load. It names the least loaded one as leader. The
+decision goes into the replicated system KV under
+`__sys:placement/<tenant>/<database>`, so every node reads the same record. If
+the record cannot be written, the create is undone. All founding replicas are
+voters from the start.
+
+**Starting replicas.** Each node runs a `TenantShardReconciler`
+(`pkg/server/tenant_shard_reconciler.go`). It compares the placement records
+with the shards that run locally, and starts or stops shards to match. It acts
+when a record changes, when a tenant's barrier is unsealed, and in any case
+every 5 seconds. It does not start a shard while the tenant's barrier is sealed
+on the node, while the tenant or database is sealed across the cluster, or
+while the tenant is moving to another volume pool. The next pass tries again.
+When a replica is no longer placed on a node, the reconciler stops it and
+deletes its data directory there.
+
+**Replicas added later.** A replica added by `database scale` or by a rebalance
+move joins as an observer. When it has caught up, its own node marks it ready
+and the group's leader makes it a voter. A rebalance move removes the source
+right after it adds the target, before that promotion.
+
+**Data directory.** Each node resolves the volume pool's name to its own mount,
+so the same database may live under different paths on different nodes.
+
+**Barrier keys.** With the `none`, `passphrase` and `shamir` strategies every
+node initializes the tenant's barrier with its own key, and no key travels
+between nodes; see
+[../barrier-seal/architecture.md](../barrier-seal/architecture.md#per-node-barrier-keys).
+Only with a hardware strategy does the creating node send something: the
+tenant's key blob, still sealed by the owner. `pkg/clusterkeys` sends it to
+each replica node:
+
+1. The sender reads the recipient's node key from
+   `GET /v1/cluster/nodekey` over mTLS. It checks that the certificate comes
+   from the cluster CA, is not revoked, and names that node in its URI SAN.
+2. It seals the blob to that key with HPKE (DHKEM(P-256), HKDF-SHA256,
+   AES-256-GCM), so only that node can open it. The envelope carries a 32-byte
+   nonce and expires after 5 minutes.
+3. It posts the envelope to `POST /v1/cluster/keydelivery`. The recipient
+   accepts it only if the placement record puts the database on that node, and
+   adds the blob to its barrier registry. The barrier stays sealed until it is
+   unsealed on that node.
+
+Delivery does not decide the create: a failure is logged for that node as
+`clusterkeys: delivery failed`, and the create succeeds.
+
 ## Not in scope
 
 No systemd unit file ships in this repository — installation layouts differ

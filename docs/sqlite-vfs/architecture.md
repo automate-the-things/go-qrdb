@@ -154,7 +154,7 @@ assume durable commits.
 | 2 | Any language | A loadable extension (`.so`/`.dylib`) registering the VFS; apps change only the connection string (`?vfs=qrdb`) or `SQLITE_VFS` default. |
 | 3 | Unmodified binaries | `LD_PRELOAD` shim or a LiteFS-style FUSE mount. Zero application changes. |
 
-Tier 1 is the natural first milestone; tiers 2–3 reuse its core.
+Tier 1 is built. Tiers 2 and 3 are not; they would reuse its core.
 
 ## Performance expectations
 
@@ -207,14 +207,13 @@ Tier 1 is the natural first milestone; tiers 2–3 reuse its core.
 - If any tier requires CGo (`mattn`, the loadable extension), that binding
   lives in its **own Go module**: CGo must not enter the root module's
   dependency graph. The pure-Go tier via `modernc.org/sqlite` avoids CGo
-  entirely and should be evaluated first.
+  entirely.
 - The SDK transports and the batch and write-mode plumbing the VFS needs are
   existing SDK surfaces.
 
 ## Design decisions
 
-The SQLite engine dependency (`modernc.org/sqlite`) is approved. Each topic
-below is settled; the text says how.
+The SQLite engine is `modernc.org/sqlite`, a pure-Go build that needs no CGo.
 
 1. **WAL-mode support** — the VFS advertises batch-atomic and forces
    rollback-journal semantics (simpler) rather than replicating WAL frames

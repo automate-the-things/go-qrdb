@@ -22,7 +22,7 @@ wire over a UDS.
 | List deleted (retired ids) | `GET /v1/tenants/deleted/list` | `TenantListDeleted` | `tenant.ListDeleted` | `qrdb_tenant_list_deleted` | `ListDeletedTenants` | `tenants:list_deleted` |
 | Set placement policy | `PUT /v1/tenants/{id}/placement-policy` | `SetTenantPlacementPolicy` | `tenant.SetPlacementPolicy` | `qrdb_tenant_set_placement_policy` | `SetTenantPlacementPolicy` | `tenants:update`; the policy is signed by the tenant's own key |
 | Get placement policy | `GET /v1/tenants/{id}/placement-policy` | `GetTenantPlacementPolicy` | `tenant.GetPlacementPolicy` | `qrdb_tenant_get_placement_policy` | `GetTenantPlacementPolicy` | `tenants:read` |
-| Set or get self-service registration | see [../identity-rbac/registration.md](../identity-rbac/registration.md) | `TenantSetRegistration`, `TenantGetRegistration` | `tenant.SetRegistration`, `tenant.GetRegistration` | `qrdb_tenant_set_registration`, `qrdb_tenant_get_registration` | see the same page | `tenants:set_registration`, `tenants:read` |
+| Set or get self-service registration | see [../identity-rbac/api.md](../identity-rbac/api.md#capability-matrix--self-registration) | `TenantSetRegistration`, `TenantGetRegistration` | `tenant.SetRegistration`, `tenant.GetRegistration` | `qrdb_tenant_set_registration`, `qrdb_tenant_get_registration` | see the same page | `tenants:set_registration`, `tenants:read` |
 | Reconcile deleted (this node) | `POST /v1/tenants/deleted/reconcile` | `TenantReconcileDeleted` | `tenant.ReconcileDeleted` | `qrdb_tenant_reconcile_deleted` | `ReconcileDeletedTenants` | `tenants:reconcile_deleted` |
 
 List deleted and Reconcile deleted carry **cross-scope** permissions, effective only
@@ -567,6 +567,62 @@ directory that is a mount point is emptied and reported as reclaimed; the
 mount itself is left for the operator to unmount.
 
 The same reconcile runs at boot, before any tenant barrier is restored.
+
+## Undo in a composed tenant service (Go embedders)
+
+A node built with `sdk/go/node` wires undo itself, and needs nothing from this
+section. A service that builds its own tenant service with
+`sdk.NewServiceTenantService` must supply three options. Without them an undone
+create retires its id, as a deletion does.
+
+| Name | What it supplies |
+|---|---|
+| `sdk.WithTenantUndoGate(required func() error)` | Decides whether undo may leave the id reusable. `nil` from `required` means yes; an error means the undo retires the id |
+| `sdk.WithTenantUndoCleanupRoster(roster)` | The nodes that must finish their cleanup before the id can be created again |
+| `sdk.TenantUndoCleanupRoster` | The roster's type: `func(ctx context.Context) ([]string, error)`, returning node identities |
+| `sdk.WithTenantNodeID(id string)` | The identity this node records its own cleanup under. The roster must list the same string |
+
+```go
+var roster sdk.TenantUndoCleanupRoster = func(ctx context.Context) ([]string, error) {
+	return []string{"node-a"}, nil // every serving node, by identity
+}
+
+svc, err := sdk.NewServiceTenantService(store, barrierRegistry, logger,
+	sdk.WithTenantNodeID("node-a"),
+	sdk.WithTenantUndoGate(func() error { return nil }),
+	sdk.WithTenantUndoCleanupRoster(roster),
+)
+```
+
+The example is a single node. In a cluster, `required` must return an error
+until every member runs a release that supports undo, because an older member
+never records its cleanup and the id would wait on it.
+
+`svc.UndoCreateTenant(ctx, id)` undoes a create. The id is then released in
+these steps:
+
+1. The undo removes the tenant and marks the id as undone. The node that ran
+   it records its own cleanup at once. If that record fails, the undo still
+   succeeds, the failure is logged, and the node's next reconcile retries it.
+2. Every other node on the roster records its cleanup when it runs
+   `svc.ReconcileUndone(ctx, id)` for that id, or its next
+   `svc.ReconcileDeletedTenants(ctx)`. The composing service must call one of
+   them on each node.
+3. The next `CreateTenant` of the id reads the roster. When every listed node
+   has recorded its cleanup, the create goes ahead. Otherwise it returns
+   `*sdk.TenantUndoPendingError`; wait for its `RetryAfter` (5 seconds) and
+   retry.
+
+`svc.UndoAvailable()` returns `nil` when an undo leaves the id reusable, and
+otherwise the reason it does not.
+
+| What is wrong | What happens |
+|---|---|
+| No gate, or the gate returns an error | The undo retires the id for good, as `DeleteTenant` does |
+| Gate active, no roster or an empty one | The id is never released: each create returns `TenantUndoPendingError` with an empty `Pending` |
+| The roster lists a node that never records its cleanup | Each create returns `TenantUndoPendingError` with that node in `Pending` |
+| Gate active, no `WithTenantNodeID` | This node cannot record its cleanup, so the id stays pending. The undo succeeds and logs `undone tenant cleanup left to the next reconcile`, with the error `tenant: undo cleanup acknowledgement needs this node's identity` |
+| The roster function returns an error | The create fails with that error, wrapped, and the id stays undone |
 
 ## Governance ordering
 

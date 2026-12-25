@@ -69,10 +69,12 @@ Run the `INSERT` from `mysql`, `psql` or a driver, not from `qrdb sql query`.
 Your tenant prefix is added and stripped for you — you see and write the key
 you asked for.
 
-**Query the engine tables.** A database also serves the engines compiled into
-the server as read-only tables under reserved names: `qrdb_ts_datapoints` and
-`qrdb_ts_metrics` when the time-series engine is compiled in,
+**Query the engine tables.** A database also has read-only tables under
+reserved names for the engines compiled into the server: `qrdb_ts_datapoints`
+and `qrdb_ts_metrics` when the time-series engine is compiled in,
 `qrdb_vector_namespaces` and `qrdb_vector_vectors` when the vector engine is.
+They have columns but always return zero rows: SQL does not read the data
+stored in either engine. Read that data through the engine's own API.
 A server built without an engine has no tables for it. `SHOW TABLES` lists
 them beside your own tables over the MySQL wire, the PostgreSQL wire and the
 CLI.

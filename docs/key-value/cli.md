@@ -38,7 +38,7 @@ Store a key-value pair. Prints `OK`.
 |---|---|---|---|
 | `--lease-id` | int | `0` (no lease) | no |
 | `--revision` | bool | false | no — print the written key's version and revisions |
-| `--write-mode` | string | server default | no — `sync`, `wal_durable`, or `batched` |
+| `--write-mode` | string | server default | no — `sync`, `wal_durable`, or `batched`; all three write the same way |
 
 ```bash
 qrdb --server https://db.example.com kv put app/config/timeout 30s
@@ -56,7 +56,7 @@ Retrieve a value by key. Prints the raw value.
 
 | Flag | Type | Default | Required |
 |---|---|---|---|
-| `--consistency` | string | server default | no — `strong`, `linearizable`, `eventual` (alias `stale`), `follower_read` |
+| `--consistency` | string | server default | no — `strong`, `linearizable`, `eventual` (alias `stale`), `follower_read` (served as `eventual` over QUIC) |
 | `--revision` | bool | false | no — include MVCC revision metadata |
 | `--at-revision` | int | `0` (current) | no — read at a historical revision |
 

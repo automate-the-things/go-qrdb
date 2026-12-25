@@ -139,7 +139,7 @@ caller, and **the handler enforces the real authorization**: for a claim, that
 the connection presents the holder's enrolled certificate and the nonce is
 signed by its key; for a submission, that the factor proof verifies against
 the roster the key is bound to. The routes are reachable through the sealed
-window ([../seal/sealed-window.md](../seal/sealed-window.md)).
+window ([../barrier-seal/architecture.md](../barrier-seal/architecture.md#the-sealed-window)).
 
 A claim over a network transport **requires** a client certificate on the
 connection. On the embedded transport, which has no connection, the claim is

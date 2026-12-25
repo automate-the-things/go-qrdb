@@ -146,7 +146,7 @@ qrdbd start --data-dir ./data/node1 \
   --tls-ca-file ca.pem --tls-cert-file node1.pem --tls-key-file node1-key.pem
 ```
 
-Use `--mode standalone` for a node without a consensus layer; see [../run-modes.md](../run-modes.md).
+Use `--mode standalone` for a node without a consensus layer; see [../run-modes/user.md](../run-modes/user.md).
 
 In a second terminal, check that the node answers and has not been initialized:
 

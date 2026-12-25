@@ -62,7 +62,7 @@ Medians fall from hundreds of microseconds to milliseconds down to tens of
 microseconds, and p90/median stays under 2x in every condition, including the
 one that measured 12.4x before.
 
-## Disk-sync contention: 1 s checkpoints replaced by etcd's (2026-10-07)
+## Disk-sync contention: 1 s checkpoints replaced by etcd's
 
 The "after" rows above were taken with the leader checkpointing every renewed
 lease each second. That left a different tail. Each checkpoint was a Raft
@@ -124,10 +124,10 @@ renewals. A lease long enough to be checkpointed pays for it once per interval:
 its next renewal goes through the log, which clears the checkpoint, and every
 renewal after that is answered from memory again.
 
-## Re-landed on main (2026-10-13)
+## Default cadence, with and without the disk-sync writer
 
-The same test, run against main before the re-land (every renewal through
-the raft log, answered from its apply result) and after it, at the test's
+The same test, before leader-local renewal (every renewal through the raft
+log, answered from its apply result) and with it, at the test's
 default 100 ms cadence, unpinned, with and without the disk-sync writer above:
 
 | Tree | Condition | Median | p90 | Max | p90/median |

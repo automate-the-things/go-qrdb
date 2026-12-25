@@ -288,7 +288,7 @@ when neither the method nor `perm` carries a `Policy` in the `Registry`.
 
 - **No YAML/CLI configuration surface for a `Policy`.** `Policy` values are
   declared in Go code, at `Registry.Register` call sites, not read from
-  `pkg/config` or a daemon flag. See [cli.md](cli.md). Only the
+  `pkg/config` or a daemon flag. Only the
   client-address limit is configured from YAML.
 - **Per-method rules cannot be used on a node yet.** `RegisterMethod`
   records a rule, and the node checks every rule when it starts

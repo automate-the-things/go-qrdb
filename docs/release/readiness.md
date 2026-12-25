@@ -1,6 +1,6 @@
 # Release — Public release readiness
 
-> **Status: INFORMATIVE** · Scope: go-qrdb · Last verified: 2026-11-24
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-11-24
 > An evidence record; [architecture.md](architecture.md) is normative.
 
 <!--

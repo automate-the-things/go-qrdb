@@ -185,6 +185,11 @@ takes no identities: it resolves every other member's from the committed
 memberships, as a dedicated database's founders do, and answers the same typed
 refusals with the same codes.
 
+A Go program that embeds a node can check another node before it is given a
+replica. A Go program that runs its own Raft host can discard a replica's local
+state and join it again from the group. See
+[ephemeral-replica-join.md](ephemeral-replica-join.md).
+
 ## Replica state hashes
 
 A read of **this node's** replicas: for every shard the node replicates, the
@@ -420,9 +425,13 @@ other than `Owner` carries it, the same as `admin:shard_state` and
 { "max_moves": 10, "dry_run": true, "target_balance": 5.0 }
 ```
 
-`max_moves: 0` means no limit. `dry_run` and `target_balance` are accepted on
-every transport and not read by the planner: creating a plan never executes it,
-and the plan always aims at an equal byte count per node.
+`max_moves: 0` means no limit. `target_balance` is a percentage of the mean load
+per node: the plan stops once every node is within it, and `0` means as balanced
+as possible. A value outside 0-100 is refused with
+`*service.InvalidTargetBalanceError`: REST `400`, gRPC `INVALID_ARGUMENT`.
+
+`dry_run` is accepted on every transport and not read by the planner: creating a
+plan never executes it.
 
 `RebalancePlan` over REST. `from_node` and `to_node` are Raft addresses:
 
@@ -449,10 +458,16 @@ integers (1 ms is `1000000`).
 
 `failures` carries one entry per failed move, in plan order, so its length
 equals `moves_failed`; it is omitted when every move completed. `step` names
-the phase of a dedicated-group move that failed (`dropping`, `leader-routing`,
-`wait-leader`, `find-source`, `add-placement`, `add-observer`, `remove-placement`,
-`remove-node`) and is empty for a generic shard move. gRPC, QUIC and Unix
-carry the same entries as repeated `RebalanceMoveFailure` messages.
+the phase that failed. A dedicated-group move has `dropping`, `volume-move`,
+`leader-routing`, `wait-leader`, `find-source`, `add-placement`, `add-observer`,
+`remove-placement` and `remove-node`; a shared shard's move has `find-source`,
+`wait-leader`, `leader-transfer`, `leader-routing`, `add-observer`, `catch-up`,
+`promote` and `remove-node`. It is empty for a move refused before it started.
+gRPC, QUIC and Unix carry the same entries as repeated `RebalanceMoveFailure`
+messages.
+
+A shared shard's move runs on the shard's leader. On another node the request
+fails with `*service.NotLeaderError`, which REST forwards to the leader.
 
 Executing a plan first reads every database placement, because a move of a
 shard that belongs to a tenant's dedicated Raft group must update that
@@ -516,7 +531,7 @@ the cluster CA it signs with is available only once the barrier is unsealed.
 Mints a single-use, identity-bound join token for an admin to hand to a
 joining node. Requires permission `cluster:join_token` (`ScopeCross`,
 platform-only — held by `Owner` and by the cluster `Admin` role; only the Admin grant survives strict separation of
-duties, see [../seal/fips140-mode.md](../seal/fips140-mode.md#strict-separation-of-duties-and-clusterjoin_token-under-fips)). Available whenever
+duties, see [barrier-seal/architecture.md](../barrier-seal/architecture.md#strict-separation-of-duties-and-clusterjoin_token-under-fips)). Available whenever
 an admin service is configured; reports `501` when member-side CSR join
 itself is not configured on this node (no join-token store bound).
 
@@ -556,7 +571,7 @@ names: a secret-bearing output -- `MintJoinToken`'s minted token, in
 particular -- must never be returned through a less-trusted local surface
 such as a desktop webview, even though ordinary admin verbs with no
 secret in their response may stay wired through one as the operator's own
-local UI — see [../embedding.md](../embedding.md).
+local UI — see [../run-modes/architecture.md](../run-modes/architecture.md#trust-model-of-an-embedded-node).
 
 ### `GET /v1/cluster/join-requests`, `POST .../approve`, `POST .../reject`
 
@@ -593,7 +608,7 @@ consumed by the `qrdb admin join-request` CLI — see [cli.md](cli.md)):
 | Embedded | direct in-process call, no serialization |
 
 Unlike `MintJoinToken`'s response, nothing these three verbs return is a
-secret, so none of the embedding.md local-surface exposure rules apply to
+secret, so the rule for local surfaces of an embedded node does not apply to
 them.
 
 ### `POST /v1/cluster/join-identities/retire`
@@ -642,7 +657,7 @@ for every other failure — there is exactly one implementation
 Unlike `MintJoinToken`, this response carries no secret, so — like
 `PromoteMember` — it is wired through the embedded transport the same way
 every other ordinary admin verb is, with no carve-out in
-[../embedding.md](../embedding.md).
+[../run-modes/architecture.md](../run-modes/architecture.md#trust-model-of-an-embedded-node).
 
 The Noise_NK join transport and the trust-anchor fetch have no HTTP surface of
 their own; their Go surface is in `pkg/clusterenroll`, re-exported from

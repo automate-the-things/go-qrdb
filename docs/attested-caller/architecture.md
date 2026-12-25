@@ -178,6 +178,6 @@ too.
 - **No evidence collection, no quote verification, no baseline management.**
   Those are go-xkms's and the collector's.
 - **No configuration-file surface.** The verifier is code injected by the
-  composer, so the gate is composed in code too; see [cli.md](cli.md).
+  composer, so the gate is composed in code too; see [user.md](user.md).
 - **No attestation of an in-process caller.** It has no connection to attest;
   a gated embedded call is refused, not exempted.

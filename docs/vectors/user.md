@@ -1,9 +1,9 @@
 # Vector Database — User Guide
 
-> **Status: NORMATIVE for shipped behaviour; "Target" notes are design, not yet implemented** ·
-> Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 >
+> "Target" notes are design, not yet implemented.
 > "Target" notes describe the vector half of the multi-model database program
 > ([architecture.md](architecture.md)).
 
@@ -179,8 +179,8 @@ changes nothing. A namespace that does not exist is refused with "namespace
 not found". The update is never a create. The update needs the
 `vector:namespace_update` permission.
 
-**Reclaim space after lots of deletions, or rebuild a degraded index.** Both are
-asynchronous — start them, then poll.
+**Reclaim space after lots of deletions, or rebuild a degraded index.** Both
+commands wait until the work is done. The progress commands show the result.
 
 ```bash
 OP=$(qrdb vector compact --namespace docs --output json | jq -r .operation_id)
@@ -189,6 +189,11 @@ qrdb vector compact-progress --namespace docs --operation-id "$OP"
 JOB=$(qrdb vector rebuild-index --namespace docs --output json | jq -r .job_id)
 qrdb vector rebuild-progress --namespace docs --job-id "$JOB"
 ```
+
+You can keep writing during a rebuild. Searches use the old index until the
+rebuild completes, and the new index then holds the vectors you wrote and not
+the ones you deleted meanwhile. If the rebuild fails, `rebuild-progress` shows
+the error and the old index stays in use.
 
 **Check index health.**
 
@@ -246,6 +251,11 @@ refuses a different `--dimension`.
 **"namespace not found" on `namespace update`.** The update changes an existing
 namespace and never creates one. Check the name with `vector namespace list`,
 or create the namespace first.
+
+**"namespace not found" on a search.** The namespace does not exist in your
+tenant, so the search is refused instead of returning no results. Check the
+name with `vector namespace list`. An existing namespace without vectors
+answers with an empty result.
 
 **Search results look poor.** In order of likelihood: the metric does not match
 your embeddings (normalized text embeddings want `cosine`); `--ef-search` is too

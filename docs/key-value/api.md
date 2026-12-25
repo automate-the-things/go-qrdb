@@ -57,6 +57,65 @@ no revision to report: every transport answers with `create_revision`,
 `mod_revision` and `version` all `0`. See
 [../leases/api.md](../leases/api.md).
 
+### Compaction policy types in the Go SDK
+
+An embedder that calls the admin service in its own process builds the policy
+from names in `github.com/jeremyhahn/go-qrdb/sdk/go`:
+
+| Name | What it is |
+|---|---|
+| `sdk.CompactionPolicy` | The policy: `Mode`, `RetainRevisions` (`int64`) and `RetainPeriod` (a Go duration as a string) |
+| `sdk.CompactionMode` | The type of `Mode` |
+| `sdk.CompactionOff` | `"off"`. No scheduled compaction. An empty mode means the same. Takes no retention field |
+| `sdk.CompactionRevision` | `"revision"`. Keeps the last `RetainRevisions` revisions, at least 1. Takes no `RetainPeriod` |
+| `sdk.CompactionPeriod` | `"period"`. Keeps the history of the last `RetainPeriod`. Takes no `RetainRevisions` |
+| `sdk.CompactionMinRetainPeriod` | The shortest `RetainPeriod` accepted: one second |
+| `sdk.CompactionInvalidPolicyError` | The error for a policy that breaks these rules. `Reason` says which one |
+
+`AdminServicer.SetNodeCompaction` takes a `*sdk.CompactionPolicy` and
+`AdminServicer.NodeCompaction` returns one. With a running `node.Node` from
+`sdk/go/node`:
+
+```go
+admin := n.AdminService() // nil until the node has admitted its services
+if admin == nil {
+	return errors.New("node is not ready")
+}
+
+policy := &sdk.CompactionPolicy{
+	Mode:         sdk.CompactionPeriod,
+	RetainPeriod: "72h",
+}
+err := admin.SetNodeCompaction(ctx, policy)
+var invalid *sdk.CompactionInvalidPolicyError
+if errors.As(err, &invalid) {
+	return fmt.Errorf("fix the policy: %s", invalid.Reason)
+}
+return err
+```
+
+- A nil policy, or one whose mode is `CompactionOff`, removes the policy.
+  `NodeCompaction` then returns nil.
+- `SetNodeCompaction` checks the policy before it proposes anything. Call
+  `policy.Validate()` to make the same check yourself.
+- `policy.Enabled()` reports whether a policy is valid and compacts anything.
+  `policy.RetainDuration()` gives the parsed `RetainPeriod`.
+  `policy.Normalized()` returns nil for an off policy and a copy for any other.
+- These two methods check the tenant on the context, not the permission. A
+  context bound to a tenant other than the system tenant is refused; a context
+  with no tenant counts as the system tenant. The permission is checked by a
+  transport, so an embedder that exposes these calls to its own users must
+  authorize them first.
+- A node whose shared store keeps no revision history, or that runs no compaction
+  scheduler, answers
+  `service: node-keyspace compaction is not available on this node`.
+
+`Client.Admin()` uses a different type for the same policy:
+`transport.DatabaseCompactionConfig`, from
+`github.com/jeremyhahn/go-qrdb/sdk/go/transport`. Its fields have the same
+names, and `Mode` is a plain string. Its `SetNodeCompaction` also returns the
+policy now in force.
+
 ## The guarded write verbs
 
 `PutIfAbsent`, `CompareAndDelete` and `CompareAndSwap` are conditional writes
@@ -224,8 +283,39 @@ default (linearizable reads / sync writes).
 | **Embedded / SDK** | `transport.WithConsistency(level)` (`ConsistencyStrong/Linearizable/Eventual/Follower`) / `WithAllowStale()` read option | `transport.WithWriteMode(mode)` write option |
 | **Time-series** | `Consistency` field on the TS request structs (SDK) / `consistency` arg/param/enum on each transport | n/a (writes go through Raft proposal) |
 
-REST and MCP accept `follower_read`. The gRPC, Unix and QUIC `ConsistencyLevel`
-enum has no value for `lease_read` or `follower_read`.
+Every write mode is accepted and all three have the same effect. On a cluster the
+write is proposed through Raft and acknowledged after it is committed and
+applied; a standalone node acknowledges it after its own storage commit. See
+[engineering.md](engineering.md#write-durability--pkgwritemode).
+
+The gRPC, Unix and QUIC `ConsistencyLevel` enum has no value for `lease_read` or
+`follower_read`. For KV and MVCC reads, only REST and MCP accept `lease_read`.
+
+### Follower reads per transport
+
+What the Go SDK does when you pass
+`transport.WithConsistency(transport.ConsistencyFollower)`:
+
+| Transport | How the level travels | Read you get |
+|---|---|---|
+| Embedded | a Go value | follower read |
+| REST | `?consistency=follower_read` | follower read |
+| MCP | `consistency` argument `follower_read` | follower read |
+| gRPC, Unix | `EVENTUAL` in the request and `x-qrdb-consistency: follower_read` in the metadata | follower read |
+| QUIC | `EVENTUAL` in the request | **eventual read**, with no error |
+
+A gRPC or Unix client written without the SDK sets the same metadata key. A
+request whose own level is `STRONG` or `LINEARIZABLE` keeps that level whatever
+the metadata says.
+
+The table covers KV and MVCC reads. Two groups differ:
+
+- **Time-series over QUIC.** With `Consistency: "follower_read"`, `TSQuery` and
+  `TSAggregate` send no level, so the server answers with its default
+  linearizable read. `TSRichQuery` and `TSListMetrics` get a follower read. On
+  gRPC and Unix all four get a follower read.
+- **Vector reads.** The gRPC, Unix and QUIC clients send `ConsistencyFollower`
+  as `EVENTUAL`, and the server does an eventual read.
 
 ## Request and response schemas
 

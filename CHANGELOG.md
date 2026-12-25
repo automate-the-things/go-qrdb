@@ -11,6 +11,10 @@ set out in [docs/release/compatibility.md](docs/release/compatibility.md).
 Releases before `0.2.0-alpha` predate this file and
 are not reconstructed here — their history is in the git log.
 
+Entries for `0.58.0-alpha` and earlier cite the issue and pull request numbers
+of the project's earlier forge. On GitHub each of those numbers is one higher:
+`#906` there is #907 here. Numbers that name another repository are not changed.
+
 ## [Unreleased]
 
 ## [0.59.1-alpha] - 2026-12-18
@@ -94,7 +98,7 @@ are not reconstructed here — their history is in the git log.
   error, and a tenant's rotation policy governs only that tenant's credential
   (#1548).
 - **Seal-store data is embedded-only (#1647, ruling 1234).** `Client.SealStore()` (put, get, list, delete, reseal, status) is served only by the embedded transport. Every remote transport (gRPC incl. gRPC-Web, Unix, REST, QUIC and MCP) refuses each verb before any I/O with `*transport.EmbeddedOnlyError` (`errors.Is(err, transport.ErrEmbeddedOnly)`, the operation and transport named, wire reason `EMBEDDED_ONLY`); `transport.EmbeddedOnlyOperations` lists the verbs. The node serves no seal-store route: no REST `/v1/seal-store` route, no gRPC/Unix `SealStore*` RPC, no QUIC `sealstore.*` method and no MCP `qrdb_seal_store_*` tool. Seal and unseal stay on every transport, gRPC-Web included (BarrierSeal carries the barrier SO PIN in `BarrierSealRequest.so_pin`, as on native gRPC). The seal store's consumers are `sdk/go/node`'s client and the desktop/GUI build's embedded binding; there is no `qrdb seal-store` CLI group, because the shipped `qrdb` binary links no in-process node and so no CLI build could serve the data. A secret name may not be empty, `.` or `..`, or contain `/`, `\` or a control character (`seal.ErrInvalidSecretName`); reseal is one serialized write that leaves the old record on failure; and `enable-encryption` re-encrypts the seal store under the new root key, rolls it forward at boot after a crash past the commit point and compacts its plaintext history out of the seal store's files. A record stored before the name rule (for example `tls/key`) stays listed, readable, deletable and resealable through the embedded `seal.SealStore`, while Put refuses such a name.
-- **The desktop GUI reaches every SDK operation (#1478).** Of the 219 operations in the [UI coverage matrix](docs/gui/coverage-matrix.md), 218 are in the UI and every one of them has a Playwright spec; all 12 read-only displays are rendered and covered. New in the UI: database Shamir holders, user delete, enable/disable and certificate bindings, invitations (invite, and redeem from the connection manager), KV and MVCC revision tools in the Data tab, a Volume Pools admin view, tenant trust anchors and holders, vector batch and metadata operations, time-series aggregate, retention and batch writes, cluster seal and ceremony state, join tokens and node compaction, dashboard metrics, and connection and embedded-server management. The one operation not in the UI is `database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only.
+- **The desktop GUI reaches every SDK operation (#1478).** Of the 219 operations in the UI coverage matrix, 218 are in the UI and every one of them has a Playwright spec; all 12 read-only displays are rendered and covered. New in the UI: database Shamir holders, user delete, enable/disable and certificate bindings, invitations (invite, and redeem from the connection manager), KV and MVCC revision tools in the Data tab, a Volume Pools admin view, tenant trust anchors and holders, vector batch and metadata operations, time-series aggregate, retention and batch writes, cluster seal and ceremony state, join tokens and node compaction, dashboard metrics, and connection and embedded-server management. The one operation not in the UI is `database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only.
 - **Guarded batches on `sdk.NewEmbeddedKVStore` (#1649).** The embedded DAO store implements `sdk.MultiGuardedBatchKVStore`: `PutAllIfAllUnchanged` applies a batch as one KV-engine transaction, all-or-nothing, with its unique checks and index updates (a unique conflict is `ErrConflict`), so `sdk.NewDAOTransactional` and `sdk.NewDAOUnitOfWork` run over embedder-owned storage. The DAO store parity table runs a unit of work and guarded batches over the embedded, service and client stores on every transport, and a unit of work over each CLI transport is read back by `qrdb kv get`.
 - **`sdk/go` re-exports the policy mint (#1187).** `sdk.MintDelegationRequest`, `sdk.IssuedDelegation` and `sdk.DelegationPolicyNotFoundError` name `Node.MintDelegation`'s request, result and refusal, so an embedder never imports `pkg/*`; an operation the minted scope does not hold is refused with `sdk.PermissionDeniedError` in the delegating tenant itself, pinned on the SDK and over every CLI transport.
 - **Embedder operations under a policy-minted delegation (#1187).** Role and effective-permission reads for one account (`roles:read`, `users:read`, `permissions:resolve`), role assign/unassign, and `tenant_barrier:officer_list` and `tenant_barrier:seal` run in the delegating tenant under a delegation minted on its standing policy, through the node's authorization middleware: allowed and audited in that tenant, refused in every other tenant and the system tenant, and refused once the policy is deleted and the serial revoked, on the SDK and over every CLI transport (REST, gRPC, QUIC, MCP, Unix). Delegation admission needs a revocation checker that answers uncached (`auth.UncachedRevocationChecker`, as `cert.RevocationCache` does), so a revoke refuses the next call whatever the cache TTL; a checker without it, including a wrapper that embeds `auth.RevocationChecker`, has every delegation refused. See [docs/identity-rbac/user.md](docs/identity-rbac/user.md#letting-it-renew-on-its-own-a-standing-policy).
@@ -167,7 +171,7 @@ are not reconstructed here — their history is in the git log.
   averages 615 ns with the lease and 611 ns without, about 4 ns per put. Pebble is used as released.
   Opening a store holds its lease across Pebble's recovery (a closed gate
   refuses it), and a vector namespace is created in one leased, atomic commit.
-- **A transaction branch can read** (#1211). A `get` or `range` op in a
+- **A transaction branch can read** (#1212). A `get` or `range` op in a
   transaction's success or failure branch is answered inside the transaction:
   its `OpResponse` carries the key-values with their create and mod revision,
   version and lease, and `count`, at the transaction's own revision, seeing the
@@ -178,7 +182,7 @@ are not reconstructed here — their history is in the git log.
   whole (`feature.NotActiveError`, `UNAVAILABLE` / 503) until the cluster
   feature `transaction-reads` is active on every member. A branch that only
   reads does not advance the revision.
-- **WebTransport sessions on the HTTP/3 listener** (#1243): `WithWebTransportHandler(path, handler)` (`pkg/api/rest`, `pkg/server`, `sdk/go/server`) serves draft-ietf-webtrans-http3-16 sessions through webtransport-go v0.13.0. Each session's CONNECT passes the REST authentication and tenant-binding chain before it is upgraded, and the handler receives the caller and tenant. Without the option, the listener sends no WebTransport SETTINGS and the path is an unknown route. A CONNECT whose client sends no HTTP/3 SETTINGS within the 5 s handshake timeout is reset with H3_REQUEST_REJECTED and never reaches the handler. A CONNECT whose client omits SETTINGS_WT_ENABLED, SETTINGS_H3_DATAGRAM or the reset_stream_at transport parameter is reset with H3_MESSAGE_ERROR (draft-16 section 3.1).
+- **WebTransport sessions on the HTTP/3 listener** (#1244): `WithWebTransportHandler(path, handler)` (`pkg/api/rest`, `pkg/server`, `sdk/go/server`) serves draft-ietf-webtrans-http3-16 sessions through webtransport-go v0.13.0. Each session's CONNECT passes the REST authentication and tenant-binding chain before it is upgraded, and the handler receives the caller and tenant. Without the option, the listener sends no WebTransport SETTINGS and the path is an unknown route. A CONNECT whose client sends no HTTP/3 SETTINGS within the 5 s handshake timeout is reset with H3_REQUEST_REJECTED and never reaches the handler. A CONNECT whose client omits SETTINGS_WT_ENABLED, SETTINGS_H3_DATAGRAM or the reset_stream_at transport parameter is reset with H3_MESSAGE_ERROR (draft-16 section 3.1).
 - **Bounded WebTransport stream buffering before CONNECT** (#1244): webtransport-go is now `internal/webtransport`, a patched copy of upstream v0.13.0 inside the go-qrdb module (so SDK embedders build it too) that builds against quic-go v0.65.0. A connection buffers at most 16 streams per not-yet-established session and 64 in total. Streams past the cap are reset with WT_BUFFERED_STREAM_REJECTED, and later streams no longer extend the 5 s buffering deadline. An established session queues at most 100 streams of each direction for its handler to accept; the server advertises those limits and a 16 MiB session data window, and resets further streams with WT_BUFFERED_STREAM_REJECTED. A local `CloseWithError` racing the peer's FIN still finishes the CONNECT stream (WT_CLOSE_SESSION and a FIN, or a reset).
   The encrypted file backend holds the same lease across its open-time
   journal recovery and every write and journaled batch commit, and refuses
@@ -192,7 +196,7 @@ are not reconstructed here — their history is in the git log.
   drain: an unregistered lease refuses new work and stays in the drain set
   until its last operation releases.
 - **The separation-of-duties posture is readable and its changes are
-  audited** (#1128). Embedders read the posture a node resolved with
+  audited** (#1129). Embedders read the posture a node resolved with
   `node.Node.StrictSeparation()`, and the resolver as
   `sdk.ResolveStrictSeparation`. At daemon start, and in `Node.FirstBoot` /
   `Node.FirstBootWithCeremony`, the resolved posture is compared with the
@@ -200,7 +204,7 @@ are not reconstructed here — their history is in the git log.
   a change, the record is written first; the node whose conditional write
   wins then emits one `posture-change` audit event (`previous`, `posture`,
   `fips_forced`). A record that cannot be read or written refuses the start.
-- **First boot enrols a system Security Officer** (#1128). `qrdb init
+- **First boot enrols a system Security Officer** (#1129). `qrdb init
   --so-username` with exactly one of `--so-csr` / `--so-cert` (with
   `--so-chain`), and `CeremonyInitializeRequest`'s `so_username`,
   `so_csr_pem`, `so_cert_pem` and `so_chain_pem` on REST, gRPC, QUIC, MCP, Unix
@@ -237,7 +241,7 @@ are not reconstructed here — their history is in the git log.
   bound. First boot stores the adopted SO's pool as system tenant trust
   anchors and refreshes runtime client trust before it binds the SO, so the
   SO can authenticate over mTLS.
-- **Tenant create takes an optional Security Officer** (#1042): `so_username`,
+- **Tenant create takes an optional Security Officer** (#1043): `so_username`,
   `so_pin` and exactly one of `so_csr_pem` / `so_cert_pem` (with
   `so_chain_pem`), on REST, gRPC, QUIC, MCP, Unix and embedded, and as
   `qrdb tenant create --so-username --so-csr|--so-cert --so-chain --so-pin`.
@@ -251,15 +255,15 @@ are not reconstructed here — their history is in the git log.
   `__sys:pending-so` and creates its account right after the admin's. `sdk/go/node` now attaches the server's
   SO authenticator to tenant onboarding.
 - **A conformance test holds Get-after-Delete to typed not-found on every
-  engine and transport** (#1163). `TestDeleteThenGetIsTypedNotFound` in
+  engine and transport** (#1164). `TestDeleteThenGetIsTypedNotFound` in
   `sdk/go/conformance` runs Put, Delete, then Get and Exists for 50 rounds on
   every cell of the guarded-verb matrix plus a standalone objstore cell per
   transport, with short keys, keys objstore stores under a hashed name, and one
   reused key. go-qrdb's read plane already answered not-found in every cell;
-  the read failure #1163 reported is not raised by go-qrdb or go-objstore.
-- **`qrdb kv put --revision`** prints the written key's version and revisions (the metadata of `kv get --revision`), through `MVCC().PutWithLease` with lease 0. The key-value user guide names the three calls that report a key's version — that put, `GetRevision` and a batch of get ops — which report one version, the one a transaction's `version` compare reads (#1211).
+  the read failure #1164 reported is not raised by go-qrdb or go-objstore.
+- **`qrdb kv put --revision`** prints the written key's version and revisions (the metadata of `kv get --revision`), through `MVCC().PutWithLease` with lease 0. The key-value user guide names the three calls that report a key's version — that put, `GetRevision` and a batch of get ops — which report one version, the one a transaction's `version` compare reads (#1212).
 - **A vector namespace's index parameters and metadata can change in place**
-  (#1290). `VectorClient.UpdateNamespace` (REST
+  (#1291). `VectorClient.UpdateNamespace` (REST
   `POST /vector/namespace/update`, gRPC `VectorUpdateNamespace`, QUIC
   `vector.UpdateNamespace`, MCP `qrdb_vector_update_namespace`, the Unix
   socket and the embedded client) and the CLI's
@@ -271,7 +275,7 @@ are not reconstructed here — their history is in the git log.
   `NamespaceNotFoundError`, on every transport. The verb needs the new
   `vector:namespace_update` permission.
 - **A non-replicated database is held by the node that created it, and every
-  other node forwards to it** (#893, OD-2). The catalog record carries
+  other node forwards to it** (#894, OD-2). The catalog record carries
   `owner_node`, the creating node's Raft address, for a memory, file, pebble or
   objstore database. Other nodes open no store for it. They list it as
   `remote`, and REST, gRPC, the Unix socket, QUIC and MCP forward its requests
@@ -281,22 +285,22 @@ are not reconstructed here — their history is in the git log.
   A create releases an entry this node holds for a database another node
   dropped before refusing the name as a duplicate.
 - **BREAKING: a node refuses to start on a data directory that predates the
-  database catalog** (#893). The catalog is the one record of databases: a
+  database catalog** (#894). The catalog is the one record of databases: a
   node reads no `meta.json`, and one whose data directory still holds such a
   record refuses to start with `database.UnmigratedDatabasesError`, naming
   every file, rather than starting with those databases unlisted. No data is
   migrated: follow the upgrade steps in
   [docs/databases/user.md](docs/databases/user.md#upgrading-a-node-whose-databases-predate-the-catalog)
   before starting this release on such a directory.
-- **`qrdb roles reconcile --all-tenants`** converges the built-in roles of every live tenant in one pass, so a renamed permission no longer needs each tenant's own Admin to repair. `role.ReconcileAllTenants` backs it on gRPC (`ReconcileBuiltInRolesAllTenants`), REST, QUIC, MCP, Unix and the embedded transport, and each `sdk/go` client exposes `ReconcileBuiltInRolesAllTenants`. It needs the new cross-scope permission `roles:reconcile_all`, held by the system tenant's built-in Admin in the standard posture and by the system SO under strict separation of duties, and refuses a caller bound to any other tenant with `tenant.PlatformOperatorRequiredError` (403). The report carries one per-tenant reconcile report for each tenant reached (the system tenant first), the skipped tenants with their reason (`sealed`, `refused`) and the failed ones; the CLI exits non-zero on a failed tenant and rejects `--all-tenants` with `--tenant`. A system Admin stored before this release gains the permission by running the system tenant's own `qrdb roles reconcile` first (#1219).
-- **Signed tenant barrier init** (#1212): a two-phase init for a first admin whose key signs away from the node. `POST /v1/tenants/{id}/barrier/signed-init/begin` (gRPC `TenantBarrierService.SignedInitBegin`, QUIC `tenant.BarrierSignedInitBegin`, MCP `qrdb_tenant_barrier_signed_init_begin`) takes the signer's SubjectPublicKeyInfo and returns the epoch-1 init statement to sign and a single-use reference valid for five minutes (`tenant.signed_init_ttl` may shorten it, never lengthen it); `…/signed-init/complete` (`SignedInitComplete`, `tenant.BarrierSignedInitComplete`, `qrdb_tenant_barrier_signed_init_complete`) redeems it with the detached signature. Every complete attempt spends its reference. The Go SDK carries `Tenants().TenantBarrierSignedInitBegin` / `TenantBarrierSignedInitComplete` on every transport, and `sdk/go` re-exports the service types and refusals as `ServiceTenantBarrierInitBeginRequest`, `ServiceTenantSignedInitError` and the rest. The CLI adds `qrdb tenant barrier-init-begin` (`--public-key`, `--statement-out`) and `qrdb tenant barrier-init-complete` (`--reference-hex`, `--sig-file`).
+- **`qrdb roles reconcile --all-tenants`** converges the built-in roles of every live tenant in one pass, so a renamed permission no longer needs each tenant's own Admin to repair. `role.ReconcileAllTenants` backs it on gRPC (`ReconcileBuiltInRolesAllTenants`), REST, QUIC, MCP, Unix and the embedded transport, and each `sdk/go` client exposes `ReconcileBuiltInRolesAllTenants`. It needs the new cross-scope permission `roles:reconcile_all`, held by the system tenant's built-in Admin in the standard posture and by the system SO under strict separation of duties, and refuses a caller bound to any other tenant with `tenant.PlatformOperatorRequiredError` (403). The report carries one per-tenant reconcile report for each tenant reached (the system tenant first), the skipped tenants with their reason (`sealed`, `refused`) and the failed ones; the CLI exits non-zero on a failed tenant and rejects `--all-tenants` with `--tenant`. A system Admin stored before this release gains the permission by running the system tenant's own `qrdb roles reconcile` first (#1220).
+- **Signed tenant barrier init** (#1213): a two-phase init for a first admin whose key signs away from the node. `POST /v1/tenants/{id}/barrier/signed-init/begin` (gRPC `TenantBarrierService.SignedInitBegin`, QUIC `tenant.BarrierSignedInitBegin`, MCP `qrdb_tenant_barrier_signed_init_begin`) takes the signer's SubjectPublicKeyInfo and returns the epoch-1 init statement to sign and a single-use reference valid for five minutes (`tenant.signed_init_ttl` may shorten it, never lengthen it); `…/signed-init/complete` (`SignedInitComplete`, `tenant.BarrierSignedInitComplete`, `qrdb_tenant_barrier_signed_init_complete`) redeems it with the detached signature. Every complete attempt spends its reference. The Go SDK carries `Tenants().TenantBarrierSignedInitBegin` / `TenantBarrierSignedInitComplete` on every transport, and `sdk/go` re-exports the service types and refusals as `ServiceTenantBarrierInitBeginRequest`, `ServiceTenantSignedInitError` and the rest. The CLI adds `qrdb tenant barrier-init-begin` (`--public-key`, `--statement-out`) and `qrdb tenant barrier-init-complete` (`--reference-hex`, `--sig-file`).
 - `service.LeaseService.LogRenewals` counts the lease keep-alives sent
   through the raft log rather than answered by the lease primary from memory.
   `TestRaft_LeaseKeepAliveLatencyTail` now asserts that count stays at zero
   instead of bounding p90/median, which a loaded CI runner failed with nothing
   on the renewal path waiting (CI run 69207); the latencies are still logged
   for `test/performance/lease-keepalive.md`.
-- **fips-140-3** (#914): a joiner configured with both a Noise key and a P-256
+- **fips-140-3** (#915): a joiner configured with both a Noise key and a P-256
   key is now tested against the real runtime rather than the
   `forceNoiseAvailable` override. Under `GOFIPS140=latest GODEBUG=fips140=only`,
   `pkg/clusterenroll`'s `TestJoinCSR_DualKeyClientSelectsTheRuntimeSuite`
@@ -304,7 +308,7 @@ are not reconstructed here — their history is in the git log.
   generation and completes the CSR join, so the join never reaches X25519; it
   logs the observed `fips140` mode. `TestFetchAnchor_DualKeyBootstrapTracksTheRuntime`
   proves the anchor fetch hands go-truststrap no Noise key in that runtime.
-- **fips-140-3** (#914): two tests that skipped under `fips140=only` now assert
+- **fips-140-3** (#915): two tests that skipped under `fips140=only` now assert
   in both modes. `TestCheckPublicKeyStrength_RSA` (`pkg/clusterca`) builds its
   1024-bit RSA public key from a modulus, which the module does not refuse, and
   reaches the `*WeakKeyError` refusal; `TestParseSignerPEM`'s
@@ -312,20 +316,20 @@ are not reconstructed here — their history is in the git log.
   PKCS#8 key from fixed bytes and asserts `*authfactors.EnrollmentInvalidError`
   where the module refuses to parse it and `*UnsupportedSignerError` elsewhere.
   Both leave the skip register in `docs/seal/fips140-mode.md`.
-- **fips-140-3** (#914): `pkg/seal`'s `TestOpenWrapped_AuthenticationFailureIsKeyMismatch`,
+- **fips-140-3** (#915): `pkg/seal`'s `TestOpenWrapped_AuthenticationFailureIsKeyMismatch`,
   `TestOpenWrapped_CiphertextShorterThanOverheadIsKeyMismatch` and
   `TestOpenWrapped_RefusesPlaintextOutsideProtectedMemory` skipped whole under
   `fips140=only` although only their caller-nonce AEAD is refused there; each
   now runs once per nonce convention, so the module-nonce case runs in both
   modes and only the unreachable caller-nonce case skips.
-- **`sdk.MultiGuardedBatchKVStore`**, with `sdk.GuardedBatchKVStore`, `sdk.KVGuard` and `sdk.KVWrite`, re-exports the guarded multi-key commit (`kvstore.MultiGuardedBatchKVStore.PutAllIfAllUnchanged`) that `Client.KVStore()` already served, a standalone node's included, so an embedder commits an entry and its index entries as one batch conditional on expected values from `sdk/go` alone (#1196).
+- **`sdk.MultiGuardedBatchKVStore`**, with `sdk.GuardedBatchKVStore`, `sdk.KVGuard` and `sdk.KVWrite`, re-exports the guarded multi-key commit (`kvstore.MultiGuardedBatchKVStore.PutAllIfAllUnchanged`) that `Client.KVStore()` already served, a standalone node's included, so an embedder commits an entry and its index entries as one batch conditional on expected values from `sdk/go` alone (#1197).
 - **Binary-key parity cells for every storage engine** (#1143):
   `pkg/storage/binary_key_parity_test.go` holds memory, pebble, file and both
   objstore providers to one answer for path-shaped keys (separators, `..`, a
   drive letter, control characters, an embedded NUL), a key long enough that
   objstore names it by hash, and binary keys through a batch, a rollback and a
   snapshot. Tests only; no key encoding or on-disk format changes.
-- **A supported passphrase change for the system barrier** (#631).
+- **A supported passphrase change for the system barrier** (#632).
   `BarrierChangePassphrase(current, next)` re-wraps the root key of an
   unsealed, passphrase-sealed barrier under a new passphrase; the root key and
   the data are unchanged, the next unseal takes the new passphrase and the old
@@ -343,13 +347,13 @@ are not reconstructed here — their history is in the git log.
   header, which the authorization middleware reads, and in the body's
   `so_pin`, which the handler's own SO gate reads; the Go and TypeScript
   clients send both.
-- **The objstore engine takes its provider credential by file reference.** `storage.objstore.credentials.{key_file,secret_file}` name owner-only files that `objstore.New` (`WithCredentialFiles`) reads into go-enclave handles and passes to go-objstore's `common.Credentials`; a credential inline in the YAML is refused at load, a reference the provider does not read (`key_file` on `azure`; either file on `gcs`, `local` or `memory`) is refused at open with `objstore.CredentialIgnoredError` before any file is read, and a credential file is opened without blocking so a FIFO is refused at once (#1143).
-- **`objstore.RegisterProvider` adds a provider that declares its credential reads, and is safe for concurrent use.** The provider is kept in the storage seam's own synchronized registry, which `New` consults before go-objstore's factory; nothing is written into the factory's unsynchronized map, so concurrent registrations and opens cannot fault the process. A name go-objstore ships, as a storage provider or an archiver, is refused whether or not its build tag compiled it in. `New` refuses a credential inline in the settings with `objstore.CredentialSettingError` before it calls any provider, so a registered creator never receives one. `New` resolves the provider once and validates and opens with that one registration, refusing an unknown name with `objstore.UnsupportedProviderError` before any credential file is read, so a registration racing an open cannot bypass the credential check (#1143).
-- **`sdk/go/storage` re-exports the objstore credential and provider-registration surface.** `WithObjStoreCredentialFiles`, `ObjStoreCredentialFiles`, `ObjStoreOption`, the `ObjStoreCredential*Error` types, `RejectObjStoreCredentialSettings` and `RegisterObjStoreProvider` alias their `pkg/storage/objstore` names, so an embedder opens `NewObjStoreStorage` with file credentials through the SDK boundary alone (#1215).
-- **A pre-authentication request-rate limit per client address**, `transport.client_rate_limit` (`rate_per_second`, `burst`, `trusted_proxies`), off by default. REST, gRPC (gRPC-Web included), native QUIC, MCP and the Unix socket admit each request against one token bucket per address, shared by the node's listeners, before authentication runs; a refused request gets 429 with `Retry-After`, or `ResourceExhausted` with RetryInfo. The MySQL and PostgreSQL wire listeners charge the same bucket at connection and per statement: MySQL refuses with error 1226 (`ER_USER_LIMIT_REACHED`, SQLSTATE `42000`), PostgreSQL with SQLSTATE `08004` (FATAL) at connection and `53400` for a statement. The etcd v3 listener admits every RPC through the same bucket ahead of its authorizer, refusing with `ResourceExhausted`. An IPv6 client is keyed by its `/64`; each `trusted_proxies` entry names its `address` and the one `header` that proxy appends to (`forwarded` or `x-forwarded-for`), only that field is read on its behalf, so a client cannot override the chain its proxy wrote by sending the other one, and a field that is malformed -- a `Forwarded` field that does not match RFC 7239 §4 exactly, an unterminated quoted-string among others -- or exhausted fails closed to the last trusted hop's address. `sdk/go/server` names it `ClientRateLimitConfig` and `ClientRateLimitedError`. The Go SDK's and the CLI's `Connect` report the refusal as the server's typed answer rather than "health check failed", and QUIC no longer retries it until the connect bound (#1197).
-- **`invite.Store.Reissue`** supersedes every unredeemed invitation a user holds and issues a new one in one guarded write, and **`invite.Store.Activate`** records an account's activation apart from its redemption; `GC` keeps a reissued invitation written but not yet made live (the subject swap still in flight, or its outcome unknown) until it expires, collecting only records below the live generation; `ErrSuperseded`, `ErrUserNotFound`, `ErrUserActive` and `ErrReissueConflict` are re-exported through `sdk/go` (#1195).
-- **`sdk.TenantBarrierInitVerifier`** is the server half of signed tenant barrier initialization, re-exported from `pkg/auth/middleware` beside the client's `transport.ProveTenantBarrierInit` (#1246). `Begin(tenantID, tlsState)` issues a nonce bound to the tenant and the connection's TLS exporter; `Complete(tenantID, tlsState, proof, key)` checks the proof against that nonce, that exporter and the key `key` names, and spends the nonce, refusing with `*sdk.FirstAdminProofError`. A facade that terminates its callers' TLS runs the exchange with it rather than a copy of qrdb's. `AuthMiddleware` now runs the same type for every transport. The aliases `NewTenantBarrierInitVerifier`, `TenantBarrierInitKey`, `TenantBarrierInitProof`, `InitChallenge`, `InitChallengeBook`, `NewInitChallengeBook`, `InitChallengeTTL`, `InitChallengeMaxOutstanding`, `InitProofReason*` and `InitTooManyChallengesError` come with it.
-- **`sdk/go` re-exports `WithRegisterCeremonyCA`** (#1129), beside the other
+- **The objstore engine takes its provider credential by file reference.** `storage.objstore.credentials.{key_file,secret_file}` name owner-only files that `objstore.New` (`WithCredentialFiles`) reads into go-enclave handles and passes to go-objstore's `common.Credentials`; a credential inline in the YAML is refused at load, a reference the provider does not read (`key_file` on `azure`; either file on `gcs`, `local` or `memory`) is refused at open with `objstore.CredentialIgnoredError` before any file is read, and a credential file is opened without blocking so a FIFO is refused at once (#1144).
+- **`objstore.RegisterProvider` adds a provider that declares its credential reads, and is safe for concurrent use.** The provider is kept in the storage seam's own synchronized registry, which `New` consults before go-objstore's factory; nothing is written into the factory's unsynchronized map, so concurrent registrations and opens cannot fault the process. A name go-objstore ships, as a storage provider or an archiver, is refused whether or not its build tag compiled it in. `New` refuses a credential inline in the settings with `objstore.CredentialSettingError` before it calls any provider, so a registered creator never receives one. `New` resolves the provider once and validates and opens with that one registration, refusing an unknown name with `objstore.UnsupportedProviderError` before any credential file is read, so a registration racing an open cannot bypass the credential check (#1144).
+- **`sdk/go/storage` re-exports the objstore credential and provider-registration surface.** `WithObjStoreCredentialFiles`, `ObjStoreCredentialFiles`, `ObjStoreOption`, the `ObjStoreCredential*Error` types, `RejectObjStoreCredentialSettings` and `RegisterObjStoreProvider` alias their `pkg/storage/objstore` names, so an embedder opens `NewObjStoreStorage` with file credentials through the SDK boundary alone (#1216).
+- **A pre-authentication request-rate limit per client address**, `transport.client_rate_limit` (`rate_per_second`, `burst`, `trusted_proxies`), off by default. REST, gRPC (gRPC-Web included), native QUIC, MCP and the Unix socket admit each request against one token bucket per address, shared by the node's listeners, before authentication runs; a refused request gets 429 with `Retry-After`, or `ResourceExhausted` with RetryInfo. The MySQL and PostgreSQL wire listeners charge the same bucket at connection and per statement: MySQL refuses with error 1226 (`ER_USER_LIMIT_REACHED`, SQLSTATE `42000`), PostgreSQL with SQLSTATE `08004` (FATAL) at connection and `53400` for a statement. The etcd v3 listener admits every RPC through the same bucket ahead of its authorizer, refusing with `ResourceExhausted`. An IPv6 client is keyed by its `/64`; each `trusted_proxies` entry names its `address` and the one `header` that proxy appends to (`forwarded` or `x-forwarded-for`), only that field is read on its behalf, so a client cannot override the chain its proxy wrote by sending the other one, and a field that is malformed -- a `Forwarded` field that does not match RFC 7239 §4 exactly, an unterminated quoted-string among others -- or exhausted fails closed to the last trusted hop's address. `sdk/go/server` names it `ClientRateLimitConfig` and `ClientRateLimitedError`. The Go SDK's and the CLI's `Connect` report the refusal as the server's typed answer rather than "health check failed", and QUIC no longer retries it until the connect bound (#1198).
+- **`invite.Store.Reissue`** supersedes every unredeemed invitation a user holds and issues a new one in one guarded write, and **`invite.Store.Activate`** records an account's activation apart from its redemption; `GC` keeps a reissued invitation written but not yet made live (the subject swap still in flight, or its outcome unknown) until it expires, collecting only records below the live generation; `ErrSuperseded`, `ErrUserNotFound`, `ErrUserActive` and `ErrReissueConflict` are re-exported through `sdk/go` (#1196).
+- **`sdk.TenantBarrierInitVerifier`** is the server half of signed tenant barrier initialization, re-exported from `pkg/auth/middleware` beside the client's `transport.ProveTenantBarrierInit` (#1247). `Begin(tenantID, tlsState)` issues a nonce bound to the tenant and the connection's TLS exporter; `Complete(tenantID, tlsState, proof, key)` checks the proof against that nonce, that exporter and the key `key` names, and spends the nonce, refusing with `*sdk.FirstAdminProofError`. A facade that terminates its callers' TLS runs the exchange with it rather than a copy of qrdb's. `AuthMiddleware` now runs the same type for every transport. The aliases `NewTenantBarrierInitVerifier`, `TenantBarrierInitKey`, `TenantBarrierInitProof`, `InitChallenge`, `InitChallengeBook`, `NewInitChallengeBook`, `InitChallengeTTL`, `InitChallengeMaxOutstanding`, `InitProofReason*` and `InitTooManyChallengesError` come with it.
+- **`sdk/go` re-exports `WithRegisterCeremonyCA`** (#1130), beside the other
   gRPC registration options: a composer registering qrdb's gRPC service on its
   own server (gRPC or the Unix socket) attaches its `sdk.CeremonyCA`, so
   `CeremonyInitialize`'s CSR-sign and generate paths issue the bootstrap
@@ -358,7 +362,7 @@ are not reconstructed here — their history is in the git log.
   client typed: every transport carries it as the structured refusal
   `ADMIN_CREDENTIAL_REQUIRES_CA` (metadata `path`), and the SDK rebuilds it, so
   `errors.As` matches it, `Path` included, over gRPC, Unix, REST, QUIC and MCP.
-- **MCP barrier and ceremony secrets travel as base64, losslessly** (#1130).
+- **MCP barrier and ceremony secrets travel as base64, losslessly** (#1131).
   Every secret argument of the barrier, tenant-barrier, holder, database and
   ceremony tools (`secret`, `passphrase`, `barrier_secret`, `so_pin`,
   `user_pin`, including `qrdb_database_unseal`, `qrdb_database_create`,
@@ -372,7 +376,7 @@ are not reconstructed here — their history is in the git log.
   `qrdb_ceremony_sign_csr`'s `so_pin` are no longer schema-`required`, since
   either form satisfies them; the handler still refuses a call with neither.
 - **The object-storage credential crosses only as a protected-memory handle**
-  (#1143, SPEC row `object-storage-credential-handle`). The `objstore`
+  (#1144, SPEC row `object-storage-credential-handle`). The `objstore`
   backend reads `storage.objstore.credentials.key_file` / `secret_file` into
   go-enclave handles and passes them to go-objstore's
   `Storage.Configure(settings, common.Credentials)`; settings never carry a
@@ -397,7 +401,7 @@ are not reconstructed here — their history is in the git log.
 - **A cluster runs only adjacent releases (#1628).** `qrdbd` is stamped with its SemVer release (`pkg/release`; `qrdbd version` prints it) and announces it at enrolment, in its membership advertisement and in every key-delivery envelope (bound into the HPKE info); a joiner, replica or key-delivery sender whose release is not adjacent (same minor, consecutive minors, or M.x to (M+1).0) is refused with `release.GapError` naming both releases (REST 409, gRPC and QUIC `FAILED_PRECONDITION`), the joiner before its token is consumed. The joiner checks the signing member's release too, before its token leaves the node: over HTTPS it reads `GET /v1/enroll/join/release`, over Noise and P-256 it sends a token-free release probe on a connection of its own, and it refuses a member outside its set, or one that announces none, with the same `release.GapError`. A peer that announces no release, as a binary built before this change does, is refused the same way: an alpha release keeps no fallback for an earlier one. A system-shard candidate with no live advertisement is refused with `featuregate.UnannouncedCandidateError`. Admission is bound to the membership and releases it read and rechecked before the proposal; concurrent additions through the leader are serialized from that recheck to commit, so the later of two non-adjacent additions is refused with the release gap, and an addition that times out without a known outcome keeps the next one waiting until its outcome resolves; a write-then-check release intent, claimed before the proposal and listed linearizably after it, serializes additions across leaders and against a member restarted onto another release (which records its release before it lists the intents), and an intent whose claimant crashed or whose add is no longer in flight is retired, so it never blocks a later upgrade. QUIC negotiates its frame protocol from `wire.Protocols` by ALPN, and the Go SDK types a TLS alert 120 refusal. See [docs/clustering/user.md](docs/clustering/user.md#upgrading-a-cluster).
 - **`make bench-run-modes`: standalone against one-replica raft (#1779).** The same `qrdbd` binary, flags and disk in both modes: first boot (through the first-boot init) and warm restart to the first read, KV, SQL (MySQL protocol) and vector workloads at 1, 8 and 64 clients, peak RSS, data-directory size and crash recovery, as JSON and Markdown (`RUNMODES_ARGS`, `-smoke`). The reduced-scale results are in [docs/run-modes/benchmark.md](docs/run-modes/benchmark.md). The default run mode stays raft.
 - **A database can use object storage as its backend (#1862).** A database created with `backend: objstore` now opens: it gets its own store in the node's configured go-objstore bucket, under a bucket prefix of its own, and dropping the database removes that prefix's objects. It works on a standalone node, and on a Raft-mode node as a non-replicated database on its owner node. With the seal on, every object is sealed under the node's barrier for the system tenant and under the tenant's barrier for a barrier-isolated tenant. A volume- or raft-isolated tenant's create is refused with `database.BackendIsolationConflictError`. An embedder that supplies no object-storage opener gets `database.ObjstoreOpenerRequiredError`, which replaces `database.InvalidBackendError` for this backend. `raft.sm_storage: objstore` is still refused.
-- **A built-in `tenant-agent` role in every non-system tenant, read and data only (#1877).** It reads the tenant's users, roles, permissions and audit and reads and writes its KV data (`permission.RoleTenantAgent`, `role.RoleNameTenantAgent`, `sdk.RoleNameTenantAgent`); it holds no role create, update or delete, cross-scope, seal, barrier, cluster or key permission, its name is reserved in every tenant, and it cannot be updated or deleted. Assigning the `system` tenant's `tenant-agent` id is refused with `*role.TenantAgentScopeError` (`InvalidArgument`, `sdk.RoleTenantAgentScopeError`) on every transport. Existing tenants gain the role from `qrdb roles reconcile-all`. The agent assigns and unassigns custom roles within its own permissions (`roles:assign`, `roles:unassign`); a built-in role assigned or unassigned by a caller holding `tenant-agent` without `admin` is refused with `*role.TenantAgentBuiltInRoleError` (`PermissionDenied`, `sdk.RoleTenantAgentBuiltInRoleError`) on every transport. It also reads groups, streams the tenant's audit (`audit:stream`), and reads and writes the tenant's watch, lease, index-query, time series (including `timeseries:write_point`, `timeseries:rich_query`, `timeseries:get_retention` and `timeseries:list_metrics`) and vector data, with SQL data statements authorized as `kv:range`, and holds no schema, compaction, restore, retention, series-delete, secrets or credentials permission. See [docs/auth/roles.md](docs/auth/roles.md#the-tenant-agent-role-not-a-fips-role).
+- **A built-in `tenant-agent` role in every non-system tenant, read and data only (#1877).** It reads the tenant's users, roles, permissions and audit and reads and writes its KV data (`permission.RoleTenantAgent`, `role.RoleNameTenantAgent`, `sdk.RoleNameTenantAgent`); it holds no role create, update or delete, cross-scope, seal, barrier, cluster or key permission, its name is reserved in every tenant, and it cannot be updated or deleted. Assigning the `system` tenant's `tenant-agent` id is refused with `*role.TenantAgentScopeError` (`InvalidArgument`, `sdk.RoleTenantAgentScopeError`) on every transport. Existing tenants gain the role from `qrdb roles reconcile-all`. The agent assigns and unassigns custom roles within its own permissions (`roles:assign`, `roles:unassign`); a built-in role assigned or unassigned by a caller holding `tenant-agent` without `admin` is refused with `*role.TenantAgentBuiltInRoleError` (`PermissionDenied`, `sdk.RoleTenantAgentBuiltInRoleError`) on every transport. It also reads groups, streams the tenant's audit (`audit:stream`), and reads and writes the tenant's watch, lease, index-query, time series (including `timeseries:write_point`, `timeseries:rich_query`, `timeseries:get_retention` and `timeseries:list_metrics`) and vector data, with SQL data statements authorized as `kv:range`, and holds no schema, compaction, restore, retention, series-delete, secrets or credentials permission. See [docs/identity-rbac/api.md](docs/identity-rbac/api.md#built-in-role-grants).
 - The database wizard enables etcd and the database page shows its endpoint (#1886). On a raft server the wizard offers a Raft backend, and for a raft-backend database on a binary with `qrdb_etcd` it asks for the etcd listen address (default `localhost:2379`) and optional advertised client URLs, sent as `protocol.etcd` at create. The database page labels a recorded etcd setting "configured" (it does not report whether a listener is running) and, when the server cannot serve etcd, shows "etcd: off" with the reason (standalone node, non-raft backend, etcd not compiled in) and no edit control. The TS SDK's `CapabilitiesResponse` gains `etcd`.
 - A real desktop Playwright tier (#1888): `make test-e2e-desktop` (CI job `test-e2e-desktop`) runs `wails dev` on :34115 under Xvfb against a fresh embedded pebble server, and `e2e/desktop/` drives the real Go bindings: the Metrics page lists, filters and charts the embedded registry's families. The mocked desktop tier stays.
 - **The web UI and desktop app manage the tenant DEK keyring (#1899).** Tenant keys (`#/keys/tenant`, under Keys and seal) shows each key version as current, active or retired, rotates in a new version, rewraps a ciphertext under the current one and retires an old version after a confirm; the TypeScript SDK gains `client.dek` (status, rotate, retire, rewrap) over REST and the desktop `TenantBinding`. The desktop's embedded server wraps tenant DEK versions under the built-in software key-wrap provider, its key files in `dek-keys` under the profile's data directory (`EmbeddedConfig.dekKeyDir`), and Tenant keys is hidden from a caller refused `dek:status`. A failed Refresh shows its error and clears the keyring last read rather than leaving it on screen as current.
@@ -536,14 +540,14 @@ are not reconstructed here — their history is in the git log.
 - **The Go SDK connects with no credential.** `Connect` on the gRPC, QUIC and Unix transports probes the now-public Health, so a client with no certificate and no token connects and is refused with the typed `Unauthenticated` error at its first call that needs an identity (ruling 264(b)); `qrdb admin health` works with no credential on every transport. The MCP SDK reads the auth chain's `401`/`403` on `initialize` and on every `tools/call` through one refusal capture (`sdk/go/transport/mcp/refusal_capture.go`, was `initialize_refusal.go`), so a refused tool call surfaces as the same typed refusal.
 - **The SO is optional in both postures (SPEC row 124).** First boot, the `qrdb init` ceremony and tenant create no longer refuse a strict request that names no SO; a strict node or tenant without one refuses only the SO-exclusive operations, and every check on an SO that is given still applies. `firstboot.SystemSORequiredError`, `bootstrap.TenantSORequiredError`, `firstboot.Dependencies.SOEnrolled`, `bootstrap.SystemConfig.SOEnrolled` and `firstboot.RecognizeEnrolledSystemSO` are removed (go-qrdb#1129).
 - **The SO input errors moved from `pkg/bootstrap` to `pkg/firstboot`**
-  (#1128), shared by tenant create and the system SO:
+  (#1129), shared by tenant create and the system SO:
   `bootstrap.IncompleteTenantSOError` is now `firstboot.IncompleteSOError`,
   and `bootstrap.ConflictingSOCredentialError` / `bootstrap.SOMatchesAdminError`
   are now `firstboot.ConflictingSOCredentialError` /
   `firstboot.SOMatchesAdminError`. Their errclass rows moved with them and
   still classify `INVALID_ARGUMENT`.
 - **Compliance mode runs the SO-exclusive role operations only as a separate
-  Security Officer** (#1128). Under strict separation of duties
+  Security Officer** (#1129). Under strict separation of duties
   (`auth.separation_of_duties`, forced on by FIPS 140-3 mode) no account holds
   the `so` role together with its tenant's `admin` role: a role write leaving
   an account holding both is refused with `SORoleConflictError` (403 /
@@ -597,9 +601,9 @@ are not reconstructed here — their history is in the git log.
   `scripts/ci-image_test.sh` (`make test-ci-image`).
 - **Dependencies**: mcp-go v1.4.0, in the root module and `sdk/go`, so
   `make deps-check` passes on `main` and every pull request.
-- **Dependencies**: google.golang.org/grpc v1.85.0, golang.org/x/net v0.62.0 and github.com/jeremyhahn/go-objstore v0.9.0-alpha wherever they are direct requirements (#1349); `make deps-check` passes again.
+- **Dependencies**: google.golang.org/grpc v1.85.0, golang.org/x/net v0.62.0 and github.com/jeremyhahn/go-objstore v0.9.0-alpha wherever they are direct requirements (#1350); `make deps-check` passes again.
 - **The cluster feature identity moved to the leaf package `pkg/feature`**
-  (#627). `featuregate.Feature` is now `feature.Feature` and
+  (#628). `featuregate.Feature` is now `feature.Feature` and
   `featuregate.NotActiveError` is now `feature.NotActiveError`, unchanged in
   fields, message and `errors.As` behaviour; the feature names
   (`featuregate.GuardedWrites` and the rest) and the `Gate` stay in
@@ -609,7 +613,7 @@ are not reconstructed here — their history is in the git log.
   `pkg/shard` and `pkg/config` out of the cluster import graph, so a lean
   standalone embedder no longer compiles `pkg/cluster` through them.
 - **At-rest encryption is written against `pkg/filesys`, not Pebble's
-  `vfs.FS`** (#627). `pkg/filesys` is a standard-library-only file-system
+  `vfs.FS`** (#628). `pkg/filesys` is a standard-library-only file-system
   interface; `pkg/seal/encfs.New`, `atrest.Encryptor.FS` and `Wrap`,
   `file.Encryptor`, `server.StorageFactory` and `node.ReplicaStorageFactory`
   now take and return `filesys.FS`, so the file backend and every non-Pebble
@@ -642,17 +646,17 @@ are not reconstructed here — their history is in the git log.
   start and stop cost an 80-core host about 450 uevents each. The opt-in
   Ollama overlay pulls its model at run time, so it gives the holder one
   bridge attachment: one veth for the stack, not one per service.
-- **Database names belong to a tenant** (#893): a database is identified by
+- **Database names belong to a tenant** (#894): a database is identified by
   its tenant and its name, so two tenants can each create a database of the
   same name and each reaches only its own. Creating a name another tenant uses
   succeeds and makes the caller's own database instead of returning
   `database.AlreadyExistsError` (409, `ALREADY_EXISTS`), which disclosed that
   the other tenant held the name; `AlreadyExistsError` now means the name is
   taken in the caller's own tenant.
-- **Credentials are per tenant.** Every credential operation, on every transport and through `Client.Credentials()`, acts on the caller's own tenant's store: the platform's for a system principal, a store kept under the tenant's own barrier (always the `barrier` strategy) for a principal of a tenant onboarded with `barrier`, `volume` or `raft` isolation. A tenant on `prefix` isolation is refused with `CapabilityUnsupportedError` (501 / `UNIMPLEMENTED`), and a sealed tenant barrier with `BarrierSealedError` (503 / `UNAVAILABLE`); neither falls back to the system store. The ten `credentials:*` permissions move from `ScopeCross` to `ScopeSelf`, so a tenant administrator can grant them inside the tenant, and their SDK names move to `sdk/go/types_permission_credentials.go`. `credentials.CredentialService.ForBarrier` builds a store over a given barrier. The embedded transport now receives the node's credential service, so `Client.Credentials()` on an in-process node no longer fails with a nil service (#1185).
-- **A re-invitation supersedes every earlier token** (`users invite --username` on every transport). A token sent before the re-invite is now refused like a spent one, so at most one token per pending account is redeemable; a re-invite that loses a race to another re-invite or a redemption fails with `ABORTED` (REST 409) and is retried (#1195).
-- **CI adopts ci-template v1.29.3 (#1294):** a scheduled run's concurrency group is `schedule-<repository>`, so a repository has one at a time; a new `schedule-guard` job sets `verdict` to `run`, `busy` (a push run of ci.yml on `main` is in progress or waiting) or `unreadable`, and on a scheduled run `docker-build` runs only on `run`, every other bigdisk job skipping with it (`soak` carries the clause as well); on `busy` CI Gate skips, and on any other verdict but `run` it fails closed. `test/buildgates/ci_schedule_guard_test.go` holds every bigdisk job behind the guard and runs the guard's real script against a stub `curl`.
-- **CI adopts ci-template v1.29.2 (#1294):** the integration image's tag hashes `APK_INDEX_SUM`, the Alpine package index checksum `scripts/apk-index-sum.sh` reads (v1.29.0), and its build takes it as a build argument before `apk upgrade --no-cache`, so a new Alpine package release rebuilds the image; `lint-gates` runs `make lint-gates` without `-k` (v1.29.1); the code-tier jobs test docker-build's `it_image` output as well as `docs_only`, and test-typescript needs docker-build (v1.29.2). Every ci.yml job reads the sum through `make -s apk-index-sum`, which gives the script the `GO_IMAGE` pin from `scripts/tool-pins.sh` as `APK_BASE_IMAGES`: the Dockerfile's `FROM ${GO_IMAGE}` has no ARG default, so the bare script stopped every docker-build run.
+- **Credentials are per tenant.** Every credential operation, on every transport and through `Client.Credentials()`, acts on the caller's own tenant's store: the platform's for a system principal, a store kept under the tenant's own barrier (always the `barrier` strategy) for a principal of a tenant onboarded with `barrier`, `volume` or `raft` isolation. A tenant on `prefix` isolation is refused with `CapabilityUnsupportedError` (501 / `UNIMPLEMENTED`), and a sealed tenant barrier with `BarrierSealedError` (503 / `UNAVAILABLE`); neither falls back to the system store. The ten `credentials:*` permissions move from `ScopeCross` to `ScopeSelf`, so a tenant administrator can grant them inside the tenant, and their SDK names move to `sdk/go/types_permission_credentials.go`. `credentials.CredentialService.ForBarrier` builds a store over a given barrier. The embedded transport now receives the node's credential service, so `Client.Credentials()` on an in-process node no longer fails with a nil service (#1186).
+- **A re-invitation supersedes every earlier token** (`users invite --username` on every transport). A token sent before the re-invite is now refused like a spent one, so at most one token per pending account is redeemable; a re-invite that loses a race to another re-invite or a redemption fails with `ABORTED` (REST 409) and is retried (#1196).
+- **CI adopts ci-template v1.29.3 (#1295):** a scheduled run's concurrency group is `schedule-<repository>`, so a repository has one at a time; a new `schedule-guard` job sets `verdict` to `run`, `busy` (a push run of ci.yml on `main` is in progress or waiting) or `unreadable`, and on a scheduled run `docker-build` runs only on `run`, every other bigdisk job skipping with it (`soak` carries the clause as well); on `busy` CI Gate skips, and on any other verdict but `run` it fails closed. `test/buildgates/ci_schedule_guard_test.go` holds every bigdisk job behind the guard and runs the guard's real script against a stub `curl`.
+- **CI adopts ci-template v1.29.2 (#1295):** the integration image's tag hashes `APK_INDEX_SUM`, the Alpine package index checksum `scripts/apk-index-sum.sh` reads (v1.29.0), and its build takes it as a build argument before `apk upgrade --no-cache`, so a new Alpine package release rebuilds the image; `lint-gates` runs `make lint-gates` without `-k` (v1.29.1); the code-tier jobs test docker-build's `it_image` output as well as `docs_only`, and test-typescript needs docker-build (v1.29.2). Every ci.yml job reads the sum through `make -s apk-index-sum`, which gives the script the `GO_IMAGE` pin from `scripts/tool-pins.sh` as `APK_BASE_IMAGES`: the Dockerfile's `FROM ${GO_IMAGE}` has no ARG default, so the bare script stopped every docker-build run.
 - **`cert.DefaultCertProvider.WatchForDeletions` returns a `done` channel**
   beside its error, closed once both eviction watchers have returned, and nil
   when the provider has no watch service. `lifecycle.WatchCertProviderEvictions`
@@ -763,7 +767,7 @@ are not reconstructed here — their history is in the git log.
 - **A signed head belongs to the incarnation it was admitted under (#1613).** `SignHead` admits first and reads the descriptor and head through the admitted group, so a signer paused across a database drop and re-create is refused with `DroppingError` instead of signing the old incarnation's head; `RotateKey` re-reads the descriptor under the admitted incarnation.
 - **Dropping an untenanted database reclaims its verifiable logs (#1613).** The drop skipped a database with no tenant, whose logs the log service keeps under the `system` tenant, so a re-created database of the same name could not create a log of an old name ("already exists"). The drop now checks and reclaims them under the `system` tenant; a tenant's drop is unchanged.
 - **A database drop deletes log descriptors and heads in bounded steps (#1613).** A completed log's descriptor and head count against `MaxPrunePerCommand`, so a database of many empty logs no longer deletes them all in one command.
-- **The desktop's embedded server serves named databases (#1478).** Opening a database other than the system database over the embedded connection failed every browse, write, MVCC, lease, batch, index, watch and lock call with `DatabaseScopeUnsupportedError`; the embedded transport now resolves databases through the node's service registry as qrdbd does. Collections an earlier desktop build wrote into its embedded store are not listed after the upgrade: export them with the earlier build and re-import them (see [docs/desktop-gui/user.md](docs/desktop-gui/user.md#upgrading-an-embedded-store)).
+- **The desktop's embedded server serves named databases (#1478).** Opening a database other than the system database over the embedded connection failed every browse, write, MVCC, lease, batch, index, watch and lock call with `DatabaseScopeUnsupportedError`; the embedded transport now resolves databases through the node's service registry as qrdbd does. Collections an earlier desktop build wrote into its embedded store are not listed after the upgrade: export them with the earlier build and re-import them (see [qrdb-console](https://github.com/automate-the-things/qrdb-console)).
 - **A unique index is per entity type on the client DAO store (#1649).** A DAO over `Client.KVStore` sends its entity type's key prefix with every index it registers (`key_prefix` now reaches the server on REST, gRPC, Unix, QUIC, MCP and embedded, and `qrdb index create --key-prefix` sets it), so a value held by one entity type no longer blocks another entity type's save.
 - **A guarded batch or unit of work on the embedded store honours unique compound indexes (#1649).** Two writes of one batch on `sdk.NewEmbeddedKVStore` that share a unique compound tuple were both stored, since the check read committed storage only; the KV engine now checks a flagged transaction's unique compound indexes over all its writes in op order, so such a batch is refused with `ErrConflict` and writes nothing. An existing log replays unchanged.
 - **A unique conflict is `ErrConflict` on every DAO store (#1649).** The service store's `service.CommandConflictError` presents as a `QRDBError` with Code `ErrConflict`, and the client store rebuilds the `COMMAND_CONFLICT` refusal as `transport.CommandConflictError` on every transport, so `sdk.IsErrorCode(err, sdk.ErrConflict)` holds as on the embedded store.
@@ -805,7 +809,7 @@ are not reconstructed here — their history is in the git log.
   build, so the fetch now retries eight times, 10 s apart, on any error,
   spanning about four minutes.
 - **An unknown op type in a transaction or batch is refused, not applied as
-  a put** (#1211). REST and MCP read an unrecognised `type` string, and gRPC
+  a put** (#1212). REST and MCP read an unrecognised `type` string, and gRPC
   and QUIC an unknown `OpType` enum value, as `put`, which overwrote the key
   with the op's value; the batch service dropped an op type it did not know
   while applying the rest. Each is now refused before anything is proposed:
@@ -822,12 +826,12 @@ are not reconstructed here — their history is in the git log.
   used virtual-hosted bucket addressing. Keys now reach the provider as
   written in the YAML file, `QRDB_` environment overrides still apply, and
   two keys in one map that differ only in case are refused.
-- **A CI stage with no network waits for its multicast configurator's own readiness marker, and concurrent cache trims on a host run one at a time** (#1275): `scripts/in-toolchain-image.sh` starts the stage's `MULTICAST_WAIT` clock when the configurator writes `started.<n>` (its attempt n) on a marker volume and runs the stage once a `ready` marker and the route are there, retrying a failed configurator once with clocks of its own, so a daemon slow to start the configurator no longer exits the stage first, and the wait for `started` has its own bound, `MULTICAST_START_WAIT` (240 s: two configurator runs, each behind one 120 s cache trim), so a stage whose launcher died before the configurator ran exits 1 instead of waiting forever; the marker volume is labelled `qrdb.ci.multicast-marker=1`, and `scripts/reap-stale-ci-stacks.sh` removes one no container mounts; `scripts/trim-ci-caches.sh` takes a per-host lock in the runner's tool cache by polling `flock -n` (BusyBox `flock` has no `-w`) and skips its trim with one line when another job holds it past `CI_CACHE_LOCK_WAIT` seconds.
-- **A slow fsync no longer holds MVCC reads** (#1287): `MVCCStateMachine.Update` commits its batch under the read lock and takes the write lock only to publish it, in apply order; `Lookup` returns ctx's error, wrapped in `ReadError`, when ctx ends while it waits, and `Sync` takes the read lock. A batch that changes the index catalog, the lessor's tables, the compaction floors or an audit chain's head in place (an index create or drop, a lease grant, revoke, keep-alive or checkpoint, a compaction, an audit append or prune, any of those inside a guarded write, or any write while a lease exists) is still built and published under the write lock, so a reader never sees that state ahead of the published view (`MVCCEngine.RequiresExclusiveApply`, `docs/key-value/engineering.md`).
-- **The client-address rate limit refuses a malformed `Forwarded` field** (#1197): a `Forwarded` field from a trusted proxy that ends inside an unterminated quoted-string or quoted-pair is malformed as a whole (RFC 7239 §4), so the request is keyed by the trusted proxy's own address and `X-Forwarded-For` is not read in its place. A client could send `for=<any address>;x="` and the open quote hid the hop its proxy appended, so every address it chose drew a fresh bucket.
-- **A rate-limit bucket is kept until it has refilled** (#1197): `ratelimit.TokenBucketLimiter`'s reaper reclaimed any bucket idle for ten minutes, so under a policy slower than that, such as `rate_per_second: 0.000277` with `burst: 1`, a drained caller got a fresh token after about eleven minutes instead of an hour. A bucket is now reclaimed only once it is both idle past the TTL and full again; its memory is held for the longer of the two after its last request. This applies to the per-permission and the client-address limits alike.
-- **A REST client-address 429 carries the CORS headers** (#1197): the limiter runs before the CORS preflight answer so a preflight is charged, and its refusal was written before CORS set `Access-Control-Allow-Origin`, so a browser on an allowed origin reported a CORS failure instead of the rate limit. The refusal to an allowed origin now carries the same `Access-Control-Allow-Origin` and `Vary` a served request does, from the same CORS policy; a disallowed origin's carries none, and a preflight is still charged.
-- **A tenant administrator can grant the `credentials:*` permissions inside its tenant again**: the built-in Admin holds the ten `credentials:*` permissions in its own tenant, so under the rule that a grantor may grant only permissions it holds, a tenant Admin can write a role that gives its accounts use of the tenant's credential store (#1185).
+- **A CI stage with no network waits for its multicast configurator's own readiness marker, and concurrent cache trims on a host run one at a time** (#1276): `scripts/in-toolchain-image.sh` starts the stage's `MULTICAST_WAIT` clock when the configurator writes `started.<n>` (its attempt n) on a marker volume and runs the stage once a `ready` marker and the route are there, retrying a failed configurator once with clocks of its own, so a daemon slow to start the configurator no longer exits the stage first, and the wait for `started` has its own bound, `MULTICAST_START_WAIT` (240 s: two configurator runs, each behind one 120 s cache trim), so a stage whose launcher died before the configurator ran exits 1 instead of waiting forever; the marker volume is labelled `qrdb.ci.multicast-marker=1`, and `scripts/reap-stale-ci-stacks.sh` removes one no container mounts; `scripts/trim-ci-caches.sh` takes a per-host lock in the runner's tool cache by polling `flock -n` (BusyBox `flock` has no `-w`) and skips its trim with one line when another job holds it past `CI_CACHE_LOCK_WAIT` seconds.
+- **A slow fsync no longer holds MVCC reads** (#1288): `MVCCStateMachine.Update` commits its batch under the read lock and takes the write lock only to publish it, in apply order; `Lookup` returns ctx's error, wrapped in `ReadError`, when ctx ends while it waits, and `Sync` takes the read lock. A batch that changes the index catalog, the lessor's tables, the compaction floors or an audit chain's head in place (an index create or drop, a lease grant, revoke, keep-alive or checkpoint, a compaction, an audit append or prune, any of those inside a guarded write, or any write while a lease exists) is still built and published under the write lock, so a reader never sees that state ahead of the published view (`MVCCEngine.RequiresExclusiveApply`, `docs/key-value/engineering.md`).
+- **The client-address rate limit refuses a malformed `Forwarded` field** (#1198): a `Forwarded` field from a trusted proxy that ends inside an unterminated quoted-string or quoted-pair is malformed as a whole (RFC 7239 §4), so the request is keyed by the trusted proxy's own address and `X-Forwarded-For` is not read in its place. A client could send `for=<any address>;x="` and the open quote hid the hop its proxy appended, so every address it chose drew a fresh bucket.
+- **A rate-limit bucket is kept until it has refilled** (#1198): `ratelimit.TokenBucketLimiter`'s reaper reclaimed any bucket idle for ten minutes, so under a policy slower than that, such as `rate_per_second: 0.000277` with `burst: 1`, a drained caller got a fresh token after about eleven minutes instead of an hour. A bucket is now reclaimed only once it is both idle past the TTL and full again; its memory is held for the longer of the two after its last request. This applies to the per-permission and the client-address limits alike.
+- **A REST client-address 429 carries the CORS headers** (#1198): the limiter runs before the CORS preflight answer so a preflight is charged, and its refusal was written before CORS set `Access-Control-Allow-Origin`, so a browser on an allowed origin reported a CORS failure instead of the rate limit. The refusal to an allowed origin now carries the same `Access-Control-Allow-Origin` and `Vary` a served request does, from the same CORS policy; a disallowed origin's carries none, and a preflight is still charged.
+- **A tenant administrator can grant the `credentials:*` permissions inside its tenant again**: the built-in Admin holds the ten `credentials:*` permissions in its own tenant, so under the rule that a grantor may grant only permissions it holds, a tenant Admin can write a role that gives its accounts use of the tenant's credential store (#1186).
 - **Vector namespace scans page every vector exactly once**: `ScanNamespace` returns ascending vector IDs from `ScanOptions.FromID` on both Pebble and memory storage, and `ListVectors` pages behind an opaque keyset cursor that resumes after the last ID returned and refuses a malformed cursor with `InvalidVectorError` rather than restarting at the first page; the index rebuild pages the same way, so neither repeats nor skips a vector in a namespace larger than one page.
 - **CI's devcontainer images publish under the release credential's own registry namespace, and a push to `main` on the forge publishes again**: `docker-build` runs on the release runner on a push to `main` and pushes `qrdb-ci-toolchain` and `qrdb-ci-it` under the namespace of the credential that pushes them, which it can write, and every consumer job there pulls them anonymously, because that namespace is public and the run's token cannot log in to the forge's registry; github.com still publishes to GHCR under the repository owner and pulls with the run's token.
 - **A tenant Security Officer's PIN is held sealed while it is being onboarded**: `bootstrap.TenantSOConfig.PIN` is a `*secure.Secret`. The onboarding service seals the request's PIN bytes into it and wipes them. The Secret is opened only for the `SetSOPIN` commit, and `ProvisionTenant` destroys it on every return, whether the PIN was committed, the commit failed or the request was refused. The secure analyzer no longer flags the two `[]byte` PIN fields.
@@ -840,7 +844,7 @@ are not reconstructed here — their history is in the git log.
   the node's client trust up to date before answering
   (`clienttrust.Pool.Settle`); this reads no storage when no change is pending.
 - **The rolling enable-encryption coordinator-restart test no longer requires
-  the restarted coordinator to make the hand-on itself** (#1167).
+  the restarted coordinator to make the hand-on itself** (#1168).
   `TestClusterEnableEncryption_Rolling_RF3_CoordinatorRestart` failed when the
   restarted coordinator lost leadership of the system shard before the second
   turn: the node elected then handed the turn on from the record, as
@@ -850,9 +854,9 @@ are not reconstructed here — their history is in the git log.
   pin the condition: a stepped-down coordinator writes and logs nothing, and
   the new leader, or the coordinator leading again, hands the turn on.
 - **`qrdb tenant create` accepts one file for `--admin-csr` and `--so-csr`**
-  (#1042): the CSR reads were keyed by path, so the second flag left the
+  (#1043): the CSR reads were keyed by path, so the second flag left the
   admin's CSR empty.
-- **Tenant creation with an SO PIN goes only over TLS** (#1042): the Go SDK
+- **Tenant creation with an SO PIN goes only over TLS** (#1043): the Go SDK
   sent `CreateTenantRequest.SOPin` on every transport without the SO PIN's
   guard, so plaintext gRPC, a Unix socket without TLS or an `http://` REST or MCP
   address carried it in the clear, and a redirect could resend it.
@@ -885,26 +889,26 @@ are not reconstructed here — their history is in the git log.
   `test/clusterproof` and `test/performance/etcd-benchmark`, so
   `make deps-check` passes on `main` and every pull request.
 - **A drop taken over by another no longer unfences its database on rollback**
-  (#893): the drop-fence tombstone carries the drop's claim, and the store
+  (#894): the drop-fence tombstone carries the drop's claim, and the store
   refuses a rollback, reclamation or clear whose claim a takeover replaced,
   in the same Raft-applied compare-and-swap, so the takeover's fence and
   reclamation stand.
 - **A drop whose claim another drop took over is not reported as success**
-  (#893): it returns `database.DropSupersededError`, and only the drop that
+  (#894): it returns `database.DropSupersededError`, and only the drop that
   removed the record releases the Raft-group and replica quotas.
 - **A resumed drop of a dedicated-raft database cannot delete its
-  successor's data** (#893): creating a dedicated-raft database claims its
+  successor's data** (#894): creating a dedicated-raft database claims its
   incarnation in the drop-fence marker of the store its keyspace is reclaimed
   from, and a drop tombstones that marker only from the incarnation it is
   dropping, so a reclamation resumed after the name was created again returns
   `database.DropSupersededError` and deletes none of the successor's keys,
   indexes or vectors.
 - **Scaling a database records its replica count when two tenants hold the
-  same name** (#893): `Manager.UpdateReplicasForTenant` resolves the caller's
+  same name** (#894): `Manager.UpdateReplicasForTenant` resolves the caller's
   tenant's database, so the replica count no longer goes stale and a later
   drop releases the right replica quota.
 - **A sealed at-rest barrier ends a `PebbleStorage` flush, durable write or
-  compaction with a typed error** (#1155): with encryption at rest, a barrier
+  compaction with a typed error** (#1156): with encryption at rest, a barrier
   sealed under an open store had Pebble retry a refused flush forever and
   panic when it could not create its next WAL file. `encfs.FS.BarrierSealed`
   reports whether the barrier keying it is sealed; `PebbleStorage` checks it
@@ -923,7 +927,7 @@ are not reconstructed here — their history is in the git log.
   each step ends: a boot cancelled while the WAL opens builds no host, and one
   cancelled while the host opens starts no shard; both return
   `*HostCreateError` wrapping `context.Canceled`.
-- **An embedding request with no model hits the cache** (#658). The service
+- **An embedding request with no model hits the cache** (#659). The service
   looked the cache up under the requested model but stored under the model the
   provider used, so a request that left the model unset never hit. It now
   resolves the effective model, the request's or else the provider's
@@ -931,7 +935,7 @@ are not reconstructed here — their history is in the git log.
   it for both the lookup and the store, so a no-model request and a request
   naming the default model share one entry
   ([docs/embeddings/api.md](docs/embeddings/api.md)).
-- **`qrdb database create --backend` help names `objstore`** (#658). The help
+- **`qrdb database create --backend` help names `objstore`** (#659). The help
   text was a hand-written list that had left out a valid backend. It is now
   built from `database.Backends()` (re-exported as `sdk.Backends`), the set
   `BackendType.Valid` checks a create against, so a valid backend cannot be
@@ -954,7 +958,7 @@ are not reconstructed here — their history is in the git log.
   alone. When another tenant held a database of the same name, the drop was
   refused as ambiguous and the failed create stayed open and recorded. It
   now drops by tenant and name.
-- **`index.max_indexes` and `timeseries.max_metrics` are enforced** (#658,
+- **`index.max_indexes` and `timeseries.max_metrics` are enforced** (#659,
   #1088): both were validated and never read. A create of a new index name at
   a shard's cap is refused with `*service.IndexLimitError`, and a write that
   would create a metric past it with `*service.MetricLimitError`, both
@@ -975,17 +979,17 @@ are not reconstructed here — their history is in the git log.
   uncapped, byte-identical to an older binary's, and neither cap is enforced.
   A standalone node gates nothing and enforces the caps from its first write.
 - **`timeseries.default_retention` applies to metrics with no policy**
-  (#658): it was loaded and validated but never reached the retention
+  (#659): it was loaded and validated but never reached the retention
   scheduler. `server.WithDefaultRetention` carries it from `qrdbd` and
   `sdk/go/node`, and the scheduler sweeps a metric with no policy, or with a
   zero-duration policy, at the default.
-- **`watch.buffer_size` and `watch.max_watchers` take effect** (#658): the
+- **`watch.buffer_size` and `watch.max_watchers` take effect** (#659): the
   buffer size sizes every hub's per-watcher event buffer, and `max_watchers`
   caps the client watches open on a node, one limit shared by the node hub and
   every tenant hub, in `qrdbd`, an `sdk/go/node` Node, the `sdk/go/standalone`
   server and the desktop's embedded server.
 - **`storage.cache_size`, `storage.wal_dir` and `storage.max_open_files`
-  reach Pebble** (#658): every standalone data plane (`qrdbd --mode
+  reach Pebble** (#659): every standalone data plane (`qrdbd --mode
   standalone`, the SDK node and the embedded server) opened Pebble with the
   defaults. **BREAKING (API):** `lifecycle.NewLocalStorage` takes the whole
   `StorageConfig` instead of its objstore section.
@@ -997,7 +1001,7 @@ are not reconstructed here — their history is in the git log.
   refused before anything is minted or quiesced, with
   `MigrationNotSupportedError` naming `storage.wal_dir`; the store and its
   data are untouched.
-- **Distributed locks report what happened** (#658). `Unlock`, `Extend` and
+- **Distributed locks report what happened** (#659). `Unlock`, `Extend` and
   `Status` turned every failed read (a timeout, a lost leader, a sealed
   barrier) into "lock not found" or "not locked"; only a missing key means
   that now, and every other error reaches the caller. An empty key or a
@@ -1006,7 +1010,7 @@ are not reconstructed here — their history is in the git log.
   (`LockHeldError`, `NotLockHolderError`, `LockNotFoundError`) over every
   transport, and the gRPC and Unix clients no longer report a missing lock as
   a missing key.
-- **Distributed locks hold under concurrent release and re-entry** (#658).
+- **Distributed locks hold under concurrent release and re-entry** (#659).
   The fencing token is the lock key's MVCC create revision: the acquire is
   one write, a re-entry leaves the token unchanged, and a release or expiry
   followed by a new acquire always raises it. The lock record no longer
@@ -1032,7 +1036,7 @@ are not reconstructed here — their history is in the git log.
   within the caller's context (`lock.WithRetryable`); one that still fails
   leaves the lock held and is logged.
 - **A vector namespace builds the index type and metric it was created
-  with** (#658). Every namespace was built as HNSW, and `MANHATTAN` and every
+  with** (#659). Every namespace was built as HNSW, and `MANHATTAN` and every
   unknown metric name were searched as L2. HNSW, FLAT and IVF are built from
   the namespace record; an unknown index type is refused with
   `UnknownIndexTypeError` and an unknown metric with
@@ -1042,7 +1046,7 @@ are not reconstructed here — their history is in the git log.
   snapshot install now reloads each namespace's vectors from storage instead
   of leaving an empty index. The GPU index is sized to the namespace's
   dimension rather than 128.
-- **A `manhattan` vector namespace works on every transport** (#658, #1088).
+- **A `manhattan` vector namespace works on every transport** (#659, #1088).
   The protobuf `DistanceMetric` enum gains `DISTANCE_MANHATTAN` (3), so gRPC,
   Unix and QUIC no longer report or send a Manhattan namespace as cosine;
   servers and SDKs refuse an enum value or metric name they do not know
@@ -1055,10 +1059,10 @@ are not reconstructed here — their history is in the git log.
   precondition) until the cluster's `vector-manhattan` feature is active,
   and the vector service now reads the host's feature gates, so the gate
   holds in production wiring.
-- **Vector index stats report the namespace's metric** (#658): the gRPC and
+- **Vector index stats report the namespace's metric** (#659): the gRPC and
   QUIC `VectorGetIndexStats` looked the metric up by index type and answered
   cosine for every namespace.
-- **An untrained IVF index is a failed precondition** (#658): a search of an
+- **An untrained IVF index is a failed precondition** (#659): a search of an
   IVF index short of its training floor answered the retryable
   `VectorIndexWarmingError`, though only more writes can clear it; it now
   answers `VectorIndexUntrainedError`.
@@ -1081,18 +1085,18 @@ are not reconstructed here — their history is in the git log.
   error (`service.NamespaceNotFoundError` for a namespace that does not
   exist).
 - **RAG ingest and delete keep the vector index in step with the document**
-  (#658): re-ingesting a document ID left every chunk past the new count
+  (#659): re-ingesting a document ID left every chunk past the new count
   stored and searchable, and deleting a document left its chunks' vectors in
   the vector store, taking top-k slots. Re-ingest replaces the document's
   chunk set and delete removes its vectors.
-- **The `rag` config keys set the chunking and top-k defaults** (#658):
+- **The `rag` config keys set the chunking and top-k defaults** (#659):
   `default_chunk_strategy`, `default_chunk_size`, `default_overlap` and
   `default_top_k` were parsed and never read. MCP's `qrdb_rag_ingest` takes
   `chunk_min_size`, so `--chunk-min-size` is no longer dropped over MCP. An
   oversize document answers 413 / `RESOURCE_EXHAUSTED`
   (`rag.DocumentTooLargeError`) and a chunking input error 400
   (`rag.ChunkingError`) rather than 500.
-- **A refused barrier initialize writes no PIN** (#658). On a node built with
+- **A refused barrier initialize writes no PIN** (#659). On a node built with
   the first-boot ceremony every transport provisioned the supplied SO and User
   PINs and only then had the initialize refused
   (`*SystemBarrierInitRefusedError`), so the PINs outlived the refusal.
@@ -1101,7 +1105,7 @@ are not reconstructed here — their history is in the git log.
   (bool, error)` is replaced by `BarrierInitializePrecondition(ctx) error`,
   which returns the refusal the initialize would return
   (`*SystemBarrierInitRefusedError` or `seal.ErrAlreadyInitialized`).
-- **`qrdb ca list` lists the caller's own tenant by default** (#658). The
+- **`qrdb ca list` lists the caller's own tenant by default** (#659). The
   `--tenant-id` default was `system`, and `certs:list` admits only the
   caller's own tenant, so every tenant caller that left the flag off was
   refused. The flag now defaults to empty. Every transport (REST, gRPC, QUIC,
@@ -1110,13 +1114,13 @@ are not reconstructed here — their history is in the git log.
   defaults to `system`, and the embedded transport lists the tenant it
   confined rather than the raw argument.
 - **`transport.BuildTLSConfig` no longer shares the caller's `NextProtos`**
-  (#949): `tls.Config.Clone` copies the slice header but not its array, so
+  (#950): `tls.Config.Clone` copies the slice header but not its array, so
   the ALPN merge, or `net/http` adding `h2`, could write into the caller's
   slice. The returned config owns its own `NextProtos`.
-- `qrdbd` carries every field of its config file's `transport:` section to the server: `max_message_bytes`, `max_conns_per_peer` and `max_streams_per_conn` set in YAML used to be dropped, leaving their defaults in force (#1197).
-- `MVCC().PutWithLease` on a state machine that keeps no revision history (the default pebble state machine) reports version 1 for the key it wrote, not 0. Presence is the only version such a state machine's transaction compares read, so a compare-and-set on the reported version now holds there too (#1211).
+- `qrdbd` carries every field of its config file's `transport:` section to the server: `max_message_bytes`, `max_conns_per_peer` and `max_streams_per_conn` set in YAML used to be dropped, leaving their defaults in force (#1198).
+- `MVCC().PutWithLease` on a state machine that keeps no revision history (the default pebble state machine) reports version 1 for the key it wrote, not 0. Presence is the only version such a state machine's transaction compares read, so a compare-and-set on the reported version now holds there too (#1212).
 - **A passphrase change checks the current passphrase and cannot lose a
-  race** (#631). `StorageBarrier.ChangePassword` refuses a current passphrase
+  race** (#632). `StorageBarrier.ChangePassword` refuses a current passphrase
   that does not open the persisted root key (`seal.ErrCredentialMismatch`),
   keeps the load generation, so the next unseal no longer logs a generation
   going backwards, and replaces the blob only through a guarded swap
@@ -1133,9 +1137,9 @@ are not reconstructed here — their history is in the git log.
   `seal.ErrNotInitialized`**, not a corrupt root-key error, and keeps its
   identity across every transport (`BARRIER_NOT_INITIALIZED`), as do
   `BARRIER_CREDENTIAL_MISMATCH`, `BARRIER_PASSPHRASE_CHANGE_CONFLICT` and
-  `BARRIER_ROOT_KEY_WRITE_IN_PROGRESS` (#631).
+  `BARRIER_ROOT_KEY_WRITE_IN_PROGRESS` (#632).
 - **The Security Officer separation checks hold only under strict separation
-  of duties** (#1042): `auth.separation_of_duties`, forced on in FIPS 140-3
+  of duties** (#1043): `auth.separation_of_duties`, forced on in FIPS 140-3
   mode and decided by `wiring.ResolveStrictSeparation` for every node path,
   now gates the SO-exclusive grant and revoke of the `so` role
   (`middleware.WithStrictSeparation`) and the tenant SO being distinct from
@@ -1167,7 +1171,7 @@ are not reconstructed here — their history is in the git log.
   fails when `docker-build` runs anywhere but `release` on a push to `main`,
   on `release` on any other event, or when any other job can run there.
 - **An async vector compaction or index rebuild no longer outlives the node**
-  (#1171): the jobs ran on no context the node controlled, so one in flight at
+  (#1172): the jobs ran on no context the node controlled, so one in flight at
   shutdown reached the vector Pebble DB after it closed. The vector service now
   runs them on its own background context, and the node closes the service
   before the vector storage. `Close` cancels every job and returns only once
@@ -1297,7 +1301,7 @@ are not reconstructed here — their history is in the git log.
   performance Dockerfiles, the GPU devcontainer's `GO_VERSION`, and the stub
   `go.mod` directives the two Dockerfiles write.
 
-- **A grantor may grant only permissions it holds** (#1278). `CreateRole` and
+- **A grantor may grant only permissions it holds** (#1279). `CreateRole` and
   `UpdateRole` are refused when the role would carry a permission the caller
   does not hold in the role's tenant, and assigning a custom role is refused
   unless the assigner holds all of it. A built-in role is assigned to another
@@ -1321,7 +1325,7 @@ are not reconstructed here — their history is in the git log.
   and Operator permissions is written by a second account the Admin gives
   both built-in roles. An Admin that gives User or Admin to a second account
   it controls acts through it with that role's permissions.
-- **mcp-secret-argument-types** (#1129, #1130): an MCP secret, PIN or
+- **mcp-secret-argument-types** (#1129, #1131): an MCP secret, PIN or
   credential argument sent as anything but a JSON string (an array, object,
   number, boolean or `null`) is refused with `ToolArgumentError` naming it,
   before either its text or its `<name>_b64` form is decoded. `mcp.ParseString`
@@ -1332,7 +1336,7 @@ are not reconstructed here — their history is in the git log.
   credentials, the tenant-barrier unseal key and the invitation token
   (`docs/barrier-seal/api.md`, "Secret arguments over MCP").
 - **The TypeScript SDK sends a secret only over https and never follows a
-  redirect with one** (#631). Every call whose body carries a passphrase, PIN,
+  redirect with one** (#632). Every call whose body carries a passphrase, PIN,
   share, token or barrier secret is refused with `ConfigError` on an `http://`
   base URL before any network I/O, and is sent with `redirect: "error"`
   (docs/typescript-sdk/api.md, "Secret-bearing calls"). The QUIC SO gate reads
@@ -3259,7 +3263,7 @@ are not reconstructed here — their history is in the git log.
   (the backup shard cipher) still built AES-GCM with `cipher.NewGCM` instead
   of `cipher.NewGCMWithRandomNonce`, byte-compatibly migrated like every
   other site in [the original AES-GCM
-  remediation](docs/seal/fips140-mode.md#aes-gcm--ciphernewgcm--ciphernewgcmwithrandomnonce).
+  remediation](docs/barrier-seal/architecture.md#aes-gcm--ciphernewgcm--ciphernewgcmwithrandomnonce).
   Three ignored key-generation errors (`key, _ := ecdh.X25519().GenerateKey(...)`)
   caused nil-pointer panics under `fips140=only` across `pkg/authfactors/mtls`
   and `pkg/keydelivery` — the second of which an unrecovered first panic had
@@ -3272,7 +3276,7 @@ are not reconstructed here — their history is in the git log.
   *some* separate envelope key; the member-side CSR join server, which needs
   a real Noise NK listener that cannot come up under `fips140=only` no
   matter how its own gating variable is forced). See
-  [docs/seal/fips140-mode.md](docs/seal/fips140-mode.md#go-qrdb579-the-nightlys-first-real-regression)
+  [docs/barrier-seal/engineering.md](docs/barrier-seal/engineering.md#reading-a-fips-run)
   for the full accounting, including a capability gap the fix only
   documents rather than remediates: a FIPS build is always strict
   separation-of-duties (`fips140.Enabled() || cfg.Auth.SeparationOfDuties`),
@@ -3290,7 +3294,7 @@ are not reconstructed here — their history is in the git log.
   since the permission stays `ScopeCross`. Neither Security Officer nor any
   custodian/holder surface gained it, so FIPS 140-3 AS10.03 separation of
   duties is unaffected. See
-  [docs/seal/fips140-mode.md](docs/seal/fips140-mode.md#strict-separation-of-duties-and-clusterjoin_token-under-fips).
+  [docs/barrier-seal/architecture.md](docs/barrier-seal/architecture.md#strict-separation-of-duties-and-clusterjoin_token-under-fips).
 - **Documentation and comments describing `sign-csr` as reachable after the
   initialization ceremony goes operational.** `CeremonyService.SignCSRInit`
   refuses every call once the ceremony leaves `enrolling` state, on every
@@ -5328,7 +5332,7 @@ Compliance credentials, tenant onboarding, replica forwarding, chunked import, v
   local file by the Go binding and never crosses the IPC boundary to the
   page at all -- `CeremonyInitializeResponse.adminKeyPath` names where it
   was saved, instead of `adminKeyPem`. See
-  [docs/desktop-gui/engineering.md](docs/desktop-gui/engineering.md).
+  [qrdb-console](https://github.com/automate-the-things/qrdb-console).
 
 - **`ConnectionManager`'s embedded-server creation wizard drives the same
   `ceremony.initialize` call, for every barrier mode including `none`.**
@@ -14179,7 +14183,7 @@ through `pkg/role` in a FIPS build.
   `--sm disk --sm-storage file`, and a 3-node cluster replicates over
   file-backed SM storage (test/integration/sm_storage_file_test.go).
 
-- **Run-modes requirements ratified** ([docs/run-modes.md](docs/run-modes.md)):
+- **Run-modes requirements ratified** ([docs/run-modes/architecture.md](docs/run-modes/architecture.md)):
   standalone = no Raft (standard database operations + always-on security
   core over any non-raft storage backend); raft (single- or multi-node) =
   MVCC/watch/lease/lock/transactions/etcd/cluster ops. Feature availability

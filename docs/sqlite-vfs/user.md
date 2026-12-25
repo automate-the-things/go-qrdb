@@ -1,6 +1,6 @@
 # SQLite VFS — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 Tier 1 of the SQLite VFS backend ([architecture](architecture.md)) runs a
@@ -111,8 +111,9 @@ generation past every generation it has had. This holds on every isolation
 type (prefix, volume and raft). A transaction or connection open across the
 restore gets `SQLITE_BUSY_SNAPSHOT`; the next one reads the restored pages.
 A database that did not exist at the target revision is removed. A dry
-run, a restore that touched no `sqlite/` key and a failed restore change
-nothing. Stage keys left by abandoned commits are deleted by the restore.
+run changes nothing, and a restore that touches no `sqlite/` key changes no
+SQLite database. A restore that fails part way can leave the keys and
+databases it had already written restored. Stage keys left by abandoned commits are deleted by the restore.
 Keys outside `sqlite/` are restored by the MVCC service as before. A
 database whose writer lock is held, or that a writer changes meanwhile, is
 reported as a conflict and left as it is; a forced restore returns the

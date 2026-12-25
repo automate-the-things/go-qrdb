@@ -2075,12 +2075,13 @@ Measured against the contract above:
   for every isolated tenant whatever its type or policy.
 - **Not yet moved into the home store** (still in the system shard): the
   SO PIN commitment and the unseal roster,
-  encryption migration state and journals, the pending first-admin record, and the tenant audit
-  trail. A tenant whose audit entitlement is on has its events appended to
-  the replicated chain (`OpAuditAppend`, `service.ReplicatedLogger`) in the
-  system shard; `service.SystemShardAuditResolver` refuses a `volume` or
-  `raft` tenant's chain with `DedicatedTenantAuditNotSupportedError`. Moving
-  the chain into the home group is planned (SPEC row `tenant-audit-home`).
+  encryption migration state and journals, the pending first-admin record,
+  and, on a standalone node only, the tenant audit trail. In a cluster an
+  isolated tenant whose audit entitlement is on has its events appended to
+  the replicated chain (`service.ReplicatedLogger`) in its home group
+  (`homeAuditResolver`, `pkg/server/lifecycle/audit_home.go`); events an
+  earlier binary appended for a `barrier` tenant stay in the system shard.
+  The standalone part is SPEC row `tenant-audit-home`.
 - **Home-group WAL.** `ProvisionTenantHome` places the home
   group `DedicatedWAL`, so its log is written from the first entry to a WAL
   under the tenant's key and its snapshots use the tenant barrier. It is a

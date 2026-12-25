@@ -1,7 +1,6 @@
 # Databases — Engineering Contract
 
-> **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
-> Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
 > Conflicts with this document are defects. Fix them here first.
 >
 > Sections headed **Target** are the requirements contract for the multi-model
@@ -1593,21 +1592,11 @@ Breaking rows land in one MINOR release, recorded in the CHANGELOG.
   carries the protobuf calls once for gRPC, Unix and QUIC (QUIC frames the same
   messages through a `DatabaseHolderRPC` of its own). A client refuses a
   request naming no database with `DatabaseNameRequiredError`.
-- CLI and desktop: the holder verbs are written once against `holderTarget`;
+- CLI: the holder verbs are written once against `holderTarget`;
   `holderKind` (system, tenant, database) selects the scope flag and target by
-  map. The desktop `OfficerBinding` takes `HolderScope.Database` and has
-  `InitializeDatabaseShamir` and `UnenrolDatabaseHolder`; the CLI has
-  `qrdb database barrier-officer unenrol` for the database scope.
-- Web UI and desktop app: the database wizard offers Shamir, creates the
-  database sealed, then a holders step enrols exactly N holders
-  (`HolderEnrolmentForms` with an `enrol` callback that calls
-  `registerDatabaseOfficer`) and initializes (`initializeDatabaseShamir`). It
-  withholds Shamir only on the server's refusal at create
-  (`ShamirCustodyNotConfiguredError` where no holder custody is wired); see
-  [qrdb-console](https://github.com/automate-the-things/qrdb-console). The admin
-  database view shows `DatabaseHoldersPanel` (holders, `HolderRekeyPanel`)
-  for a Shamir database, and for one whose custody is not yet initialized the
-  enrolment of its remaining holders and **Initialize**.
+  map. The database scope has `qrdb database barrier-officer unenrol`.
+- The web UI and the desktop app are in
+  [qrdb-console](https://github.com/automate-the-things/qrdb-console).
 - Tests: `pkg/service/servicetest.NewShamirDatabase` is a real database service
   with one Shamir database; every server transport drives a lifecycle through
   its handlers with it, and `sdk/go/transport/internal/dbholdertest` runs the

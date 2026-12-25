@@ -30,7 +30,7 @@ section below lists its full set of keys.
 # Under "standalone", raft.join or a multi-member raft.peers list is a
 # validation error whose text names the remedy: "requires mode: raft".
 # mvcc / watch / lease are served, and their enabled toggles valid, in both
-# modes. See docs/run-modes.md for the three-gate
+# modes. See docs/run-modes/architecture.md for the three-gate
 # feature model (build tag > run mode > config).
 mode: ""
 
@@ -89,7 +89,6 @@ tls:
   ca_file: ""
   cert_file: ""
   key_file: ""
-  min_version: "TLS1.3"
   # Leaving ca_file/cert_file/key_file empty auto-resolves TLS material
   # (generate for single-node, or enroll into an existing cluster); there is
   # no separate "auto_tls" toggle. See the "tls" section below.
@@ -316,7 +315,7 @@ submitting a CSR to an admitted member for signing (`join_addr`..`join_token_env
 - With both a Noise and a P-256 key for the same listener, the node uses
   Noise_NK where its runtime allows it and P-256 in FIPS 140-3 mode. With only
   a Noise key, a node in FIPS 140-3 mode is refused before it dials; see
-  [docs/seal/fips140-mode.md](seal/fips140-mode.md).
+  [docs/barrier-seal/architecture.md](barrier-seal/architecture.md#the-system-tenant-under-the-strict-isolation-floor).
 
 ---
 
@@ -573,6 +572,7 @@ Configures the underlying storage backend.
 | `cache_size`     | int64  | `0`      | no       | PebbleDB block cache size in bytes                |
 | `wal_dir`        | string | `""`     | no       | Separate directory for the PebbleDB WAL           |
 | `max_open_files` | int    | `0`      | no       | Maximum number of open files for PebbleDB         |
+| `max_open_homes` | int    | `0`      | no       | Most tenant homes a standalone node keeps open    |
 | `volume_pools`   | []VolumePoolConfig | `[]` | no | Map of this node's local mounts to catalog pool names; see [volume-pools](volume-pools/user.md#2-map-it-on-each-node) |
 | `allow_degraded_volume_boot` | bool | `false` | no | Start even when a `volume_pools` entry fails to open, skipping only that pool's databases (`--allow-degraded-volume-boot`) |
 | `objstore`       | ObjstoreConfig | — | no | Object-storage backend settings, used when a backend is `objstore`; see [storage-engines](storage-engines/engineering.md#configuration) |
@@ -582,6 +582,7 @@ Configures the underlying storage backend.
 - `backend`, when non-empty, must be one of: `pebble`, `memory`, `file`, `objstore`.
 - `cache_size` must not be negative (>= 0).
 - `max_open_files` must not be negative (>= 0).
+- `max_open_homes` must not be negative (>= 0).
 - `objstore.settings` must not carry a credential (`secret_key`, `access_key_id`, `account_key`, `sas_token`, `session_token` and their spellings): the provider credential is referenced by file under `objstore.credentials`.
 - `objstore.settings` and `volume_pools[].options` keys pass to the provider exactly as written (go-objstore's `forcePathStyle` stays camelCase); two keys in one map that differ only in case are refused.
 - `objstore.credentials.key_file` requires `objstore.credentials.secret_file`.
@@ -606,6 +607,16 @@ Configures the underlying storage backend.
 
 - Setting `cache_size` to `0` uses the PebbleDB default cache size.
 - Setting `max_open_files` to `0` uses the PebbleDB default file limit.
+- On a standalone node each tenant has a home store of its own. All homes
+  share one block cache of `cache_size` and one budget of `max_open_files`,
+  apart from the node's own store, which has a cache and files of the same
+  sizes. At most `max_open_homes` homes are open (`0` is 128); one that no
+  request, lease or watch has used for five minutes, or whose place another
+  tenant needs, is closed and opened again on its next use. When every open
+  home is in use, a request to another tenant fails as unavailable until one
+  is free, so set the limit above the number of tenants that hold leases or
+  watches at the same time. Each open home holds about ten files outside the
+  shared table cache. The limit does not apply to the `memory` backend.
 - When `wal_dir` is empty, the WAL is stored in the default data directory. Placing the WAL on a separate disk can improve write throughput by isolating sequential WAL writes from random SSTable I/O. A standalone node with a `wal_dir` outside its Pebble store cannot take an at-rest encryption migration: the migration is refused before it starts (see `docs/barrier-seal/engineering.md`, "What a system-scope migration re-encrypts").
 - **`backend` selects the standalone node store, and nothing else does.** The first `databases[]` entry's `backend` no longer selects it: a file that named its store only there now opens `pebble` (or the `backend` set here). A `databases[]` entry naming `raft` is refused in standalone mode.
 - **A node refuses another backend's store.** Before it creates or opens anything, a standalone node checks its data directory's node store roots (`pebble/`, `file/`, `objstore-lsm/`, `objstore/`). When a non-empty root of another backend than `backend` holds a store, start fails with `StoreBackendMismatchError`, which names the directory, the backend found and the one configured; the store is left as it was. `memory` refuses over a persistent store too. The way out: set `storage.backend` to the backend the directory holds.
@@ -623,7 +634,6 @@ Configures TLS for all network listeners (REST, gRPC, Raft).
 | `cert_file`      | string   | `""`      | no       | `--tls-cert-file` | Path to TLS certificate PEM file                    |
 | `key_file`       | string   | `""`      | no       | `--tls-key-file`  | Path to TLS private key PEM file                    |
 | `client_auth`    | string   | `""`      | no       | `--tls-client-auth` | Client certificate requirement; see below        |
-| `min_version`    | string   | `"TLS1.3"`| no       | N/A               | Minimum TLS version: `"TLS1.2"` or `"TLS1.3"`       |
 | `additional_cas` | []string | `[]`      | no       | N/A               | Extra CA PEM files layered onto the client-CA pool  |
 
 Client CAs used only to verify client certificates go under the top-level
@@ -649,9 +659,10 @@ of the three is not a supported partial state.
 - `client_auth`, when non-empty, must be one of: `none`, `request`, `require`,
   `require_and_verify`. Empty derives the mode from whether `auth.enabled` is
   true (see [identity-rbac](identity-rbac/architecture.md)).
-- `min_version`, when non-empty, must be one of: `TLS1.2`, `TLS1.3`.
-- Both are checked whether or not `enabled` is `true`. Certificate and key
-  files are not required: `enabled: true` with no files passes validation.
+- Nothing selects a TLS version: every listener is TLS 1.3. A file that still
+  has the removed `min_version` key is refused as an unknown field.
+- `client_auth` is checked whether or not `enabled` is `true`. Certificate and
+  key files are not required: `enabled: true` with no files passes validation.
 
 **Notes:**
 
@@ -740,7 +751,7 @@ detail in [clustering](clustering/architecture.md).
 
 - **Default is single-node `static`** with no network auto-join and no shared secret — the production-safe default. Multi-node discovery (multicast/dns/token) is an explicit opt-in.
 - **Static discovery** requires the `raft.peers` field to contain the complete initial member list. A single entry (`1=127.0.0.1:63001`) creates a single-node cluster with transport disabled.
-- **Multicast discovery** requires an operator-chosen `multicast_secret` shared across all nodes (the protocol is authenticated-only; there is deliberately **no well-known default** PSK). The secret must be at least 16 bytes: it is the HMAC-SHA256 key, and FIPS 140-3 (SP 800-107 §5.3.4) sets the floor for an HMAC key at 112 bits — a shorter secret is rejected at construction with a `*discovery.Error`, and would otherwise panic under `GODEBUG=fips140=only` (see [seal/fips140-mode.md](seal/fips140-mode.md)). The default minimum cluster size for bootstrap is 3 nodes.
+- **Multicast discovery** requires an operator-chosen `multicast_secret` shared across all nodes (the protocol is authenticated-only; there is deliberately **no well-known default** PSK). The secret must be at least 16 bytes: it is the HMAC-SHA256 key, and FIPS 140-3 (SP 800-107 §5.3.4) sets the floor for an HMAC key at 112 bits — a shorter secret is rejected at construction with a `*discovery.Error`, and would otherwise panic under `GODEBUG=fips140=only` (see [barrier-seal/architecture.md](barrier-seal/architecture.md#hmac-key-length--minimum-multicast-shared-secret)). The default minimum cluster size for bootstrap is 3 nodes.
 - **DNS discovery** requires `dns_domain` to be set. It looks up SRV records at `{dns_service}.{dns_proto}.{dns_domain}` (default `_raft._udp.{dns_domain}`).
 - **Token discovery** requires `token_endpoint` and `token`. Each node registers via the endpoint and polls until `token_cluster_size` (or `min_peers`) nodes have registered. The endpoint must use `https://` unless `allow_insecure_token_http` is set. The token is sent as an `Authorization: Bearer` header, never in the URL.
 - When using multicast, dns, or token discovery without a config file, the server auto-generates `replica_id`, selects free ports, and appends the replica ID to `data_dir` to avoid collisions.
@@ -889,7 +900,7 @@ Configures authentication and role-based access control (RBAC).
 | `mtls_binding_policy` | string | `"required"` | no     | N/A                | **Whether every certificate login must present an enrolled key** (`"required"`, the default) or only accounts that enrolled one are held to it (`"enrolled"`). See the note below |
 | `invitation_ttl`   | string | `"24h"`     | no       | N/A                | How long a `users:invite` token stays redeemable. Positive, at most 7 days |
 | `invitation_require_key_pin` | bool | `false` | no   | N/A                | Refuse any invitation not pinned to the invited user's key            |
-| `registration_mode` | string | `"invite_only"` | no | N/A                | **Node default account registration mode.** `"invite_only"` admits no unauthenticated account creation; `"open"` lets a caller with no credential create their own account (`qrdb register`, the public `Register` verb), which gets only the tenant's built-in `user` role. A tenant may set its own mode (`qrdb tenant registration set <tenant> invite_only\|open\|inherit`, permission `tenants:set_registration`); one that does not inherits this default. The system tenant is always `"invite_only"`. See [identity-rbac/registration.md](identity-rbac/registration.md) |
+| `registration_mode` | string | `"invite_only"` | no | N/A                | **Node default account registration mode.** `"invite_only"` admits no unauthenticated account creation; `"open"` lets a caller with no credential create their own account (`qrdb register`, the public `Register` verb), which gets only the tenant's built-in `user` role. A tenant may set its own mode (`qrdb tenant registration set <tenant> invite_only\|open\|inherit`, permission `tenants:set_registration`); one that does not inherits this default. The system tenant is always `"invite_only"`. See [identity-rbac/user.md](identity-rbac/user.md#letting-people-register-themselves) |
 | `invitation_redeem_limit` | object | see below | no  | N/A                | `per_source`/`per_tenant` token-bucket throttles for invitation redemption, each `{rate_per_second, burst}` |
 | `so_dual_factor`   | bool   | `false`     | no       | N/A                | Require the Security Officer PIN (`X-QRDB-SO-PIN` header) on SO-gated REST routes; needs an SO authenticator wired (`server.WithSOAuthenticator`) |
 | `peer_admin_urls`  | list   | `[]`        | no       | N/A                | Peer admin HTTPS base URLs for cluster key delivery, each `{raft_addr, admin_url}`; a peer not listed is reached on its Raft host at the local `admin_port` |
@@ -938,7 +949,7 @@ Configures authentication and role-based access control (RBAC).
 **Notes:**
 
 - When `enabled` is `false`, all requests are treated as unauthenticated and all authorization checks are bypassed. `enabled: false` is the only way to run with `seal.enabled: false` too (see the `seal` section below) -- an auth-enabled node requires the seal.
-- The `admin_username` is used as the CN for the bootstrap admin's certificate, issued and bound through the `qrdb init` ceremony (see [../firstboot/user.md](firstboot/user.md)) rather than auto-generated by the daemon itself.
+- The `admin_username` is used as the CN for the bootstrap admin's certificate, issued and bound through the `qrdb init` ceremony (see [firstboot/user.md](firstboot/user.md)) rather than auto-generated by the daemon itself.
 - The `default_tenant` is used as the OU for the admin certificate, establishing the bootstrap admin's membership in the structurally privileged `system` tenant.
 - The `perm_cache_ttl` controls how long resolved permissions are cached per user in the RBAC authorizer's `sync.Map`. Setting to `0` disables caching.
 - **`revocation_cache_ttl` is a security window, not a performance knob.** Certificate revocation is enforced on the authentication path of every transport, on every request. To keep that off the replicated store in the overwhelmingly common not-revoked case, a NOT-REVOKED answer is cached for this duration — which makes it the maximum time a certificate that has *just been revoked* continues to authenticate on a node that had already seen it. Setting it to `0` closes the window entirely, at the cost of one key-value read per authenticated request. A REVOKED answer is cached without expiry and is unaffected, because revocation in go-qrdb is a one-way door (nothing un-revokes). See [certificate-authority/architecture.md](certificate-authority/architecture.md).
@@ -972,8 +983,8 @@ Configures authentication and role-based access control (RBAC).
   `spiffe://<tenant>/user/<username>` into every client certificate it mints,
   and refuses a tenant that is not a valid trust domain name, a tenant equal to
   this trust domain, or a `/` in the username, and tenant creation refuses
-such a tenant ID before the tenant exists. The value itself must be a bare host name that round-trips
-  through a SPIFFE ID; anything else fails the load. When unset it is
+  such a tenant ID before the tenant exists. The value itself must be a bare
+  host name that round-trips through a SPIFFE ID; anything else fails the load. When unset it is
   `"qrdb.cluster"`, so every deployment pins a trust domain and issues the
   SAN. Set the same value on every node. See
   [certificate-authority/architecture.md](certificate-authority/architecture.md#how-an-issued-certificate-names-its-tenant).
@@ -984,7 +995,7 @@ such a tenant ID before the tenant exists. The value itself must be a bare host 
   tenant name it. `"required"` refuses the second kind — and a certificate
   that names no account — with 401. A node still **boots** under
   `"required"` when the bootstrap admin does not hold an unexpired binding
-  (which is why `qrdb init` -- see [../firstboot/user.md](firstboot/user.md)
+  (which is why `qrdb init` -- see [firstboot/user.md](firstboot/user.md)
   -- issues and binds one in the same call that brings the system barrier
   up), but comes up in "awaiting admin credential," serving only the two
   verbs that can repair it, rather than admitting nobody able to.
@@ -1338,7 +1349,7 @@ unlimited, as is `-1`; the most sqlite-vfs databases the tenant may hold).
 (the booleans default `false`, the lists empty).
 
 **Vector namespace creation and the cluster isolation-policy floor**
-([docs/multi-tenancy/architecture.md#the-isolation-policy](multi-tenancy/architecture.md#the-isolation-policy)):
+([docs/multi-tenancy/architecture.md](multi-tenancy/architecture.md#the-isolation-policy)):
 
 - **Cluster floor is `strict`** (including a FIPS 140-3 build, which always
   tightens the floor to `strict`): vector namespace creation requires the
@@ -1492,8 +1503,8 @@ A top-level key, not a section.
 |---|---|---|---|---|
 | `mode` | string | `"raft"` | `--mode` | `"raft"`: single- or multi-node consensus with the full feature set. `"standalone"`: no Raft; the data plane runs on one node, without the cluster, backup, rebalance or etcd families. Empty means `"raft"`; any other value is refused |
 
-A database `backend` of `raft` is refused in standalone mode. An explicit
-`--mode` overrides the file.
+Standalone mode refuses a database `backend` of `raft`, `raft.join: true` and
+more than one entry in `raft.peers`. An explicit `--mode` overrides the file.
 
 ---
 
@@ -1544,17 +1555,19 @@ CLI table below.
 
 ### write_mode
 
-Default write durability and the batch aggregator.
+These settings are checked at start but have no effect today. The server does not
+read them after the check, and it runs no batch aggregator.
 
-| Field | Type | Default | Description |
+| Field | Type | Default | Accepted values |
 |---|---|---|---|
-| `default` | string | `"sync"` | `"sync"`, `"wal_durable"` or `"batched"`. Empty means `"sync"` |
-| `batch.max_size` | int | `1000` | Operations per batch before a flush |
-| `batch.flush_interval_ms` | int | `50` | Longest wait, in milliseconds, before a partly full batch flushes |
-| `batch.queue_size` | int | `10000` | Buffered pending proposals |
+| `default` | string | `"sync"` | `"sync"`, `"wal_durable"`, `"batched"` or empty |
+| `batch.max_size` | int | `1000` | `0` or more |
+| `batch.flush_interval_ms` | int | `50` | `0` or more |
+| `batch.queue_size` | int | `10000` | `0` or more |
 
-The `batch` values apply when the mode is `"batched"`. A negative value is
-refused.
+Any other value is refused. Every write takes the same path, whatever mode a
+request names: see
+[key-value/engineering.md](key-value/engineering.md#write-durability--pkgwritemode).
 
 ---
 
@@ -1612,7 +1625,10 @@ to a node that does, as the caller.
 3. `QRDB_`-prefixed environment variables override both, with nested keys
    joined by `_` (`seal.shamir_total` → `QRDB_SEAL_SHAMIR_TOTAL`). This
    layer is part of `config.Load`, so it applies only when `--config` is
-   given.
+   given. These keys are read from the environment only when the file also
+   sets them: `backup.*`, `database_defaults.*`,
+   `storage.objstore.*` and `storage.allow_degraded_volume_boot`. Fields
+   inside list entries, such as `databases[]`, have no variable.
 4. With no `databases` key, the default entry stays: one database named
    `system` on `pebble`, whatever `storage.backend` says. With an empty list
    (`databases: []`), `config.Load` adds `system` on `storage.backend`

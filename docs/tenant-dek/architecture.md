@@ -191,12 +191,13 @@ destroying one leaves the other untouched.
   fails the call (`*dek.StoreError`) rather than being left out, and it never
   holds or wipes a value a store's scan lends it.
 
-`service.DEKService` serves **CreateKey** and **ListKeys**, on REST, gRPC,
-Unix, QUIC and MCP and in process ([api.md](api.md)). It answers
-`*dek.UnsupportedError` when the configured DEK provider does not implement
-named keys. The other verbs are reachable only through `pkg/dek`: no service,
-transport or CLI serves them. `DEKClient` and the CLI have no named-key
-operation.
+`service.DEKService` serves every one of these verbs, on REST, gRPC, Unix,
+QUIC and MCP and in process ([api.md](api.md)). **CreateKey**, **ListKeys**,
+**DisableKey** and **DestroyKey** are operations of their own; status, rotate,
+encrypt and decrypt act on a named key when the request carries `key_name`.
+The service answers `*dek.UnsupportedError` when the configured DEK provider
+does not implement named keys. `DEKClient` has the same operations; the
+`qrdb dek` CLI has none for named keys.
 
 ### Tenant scoping
 

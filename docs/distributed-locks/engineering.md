@@ -152,8 +152,8 @@ configured, which is the registry-less composition.
   number of times to be fully released. `AcquireCount` is always 1 for
   non-reentrant locks.
 - **`lock.Service.Lock` blocks, `TryLock` does not.** Blocking is implemented as a watch on
-  the lock key plus a CAS retry on release, not a poll loop. Only a delete event
-  triggers the retry. Every waiter on the key sees the same event and the CAS
+  the lock key plus a CAS retry once the watch is open and on each release, not a
+  poll loop. After the first retry, only a delete event triggers another. Every waiter on the key sees the same event and the CAS
   lets one succeed. When the watch closes, `Lock` retries `TryLock` once and
   returns its result.
 - **A read failure is not an answer.** `Status` and `Extend` report "no lock" only

@@ -36,7 +36,7 @@ No key is generated for a tenant admin, and provisioning initializes no tenant b
 - **System barrier** holds the **system tenant** (control plane: tenant records, and the identities of every tenant that does not keep them behind its own barrier, `tenant.IAMBehindTenantBarrier`). `bootstrap.BootstrapSystem` initializes a sealed `none` or `passphrase` barrier per `SystemConfig.Strategy`, leaves one that is already unsealed as it is, and never initializes a `shamir` barrier, which is the ceremony's job. A passphrase is supplied at initialize and at every unseal; no configuration key holds it.
 - **Per-tenant barriers** are registered when a tenant is created with `barrier`, `volume` or `raft` isolation (`tenant.TenantService`, `seal.BarrierRegistry.RegisterBarrierTenant`). A system-managed (auto-unseal) tenant's DEK is wrapped under the system barrier and its barrier is initialized at once. A self-managed tenant's barrier is registered sealed and uninitialized: the tenant admin initializes it with `none` or `passphrase` (`bootstrap.InitializeTenantBarrier`), or with `shamir` over the tenant's enrolled share holders. The system admin holds no key for a self-managed tenant's barrier.
 
-The strategies are listed in [../seal/README.md](../seal/README.md); the user model and SPKI binding in [../identity-rbac/architecture.md](../identity-rbac/architecture.md).
+The strategies are listed in [../barrier-seal/architecture.md](../barrier-seal/architecture.md#strategies); the user model and SPKI binding in [../identity-rbac/architecture.md](../identity-rbac/architecture.md).
 
 
 **System-level admin enrollment is certificate-based** — CSR-sign or
@@ -273,7 +273,7 @@ is created alongside, bound to the `admin` role, once and idempotently.
 
 The full permission matrix and the FIPS 140-3 AS10.03 separation-of-duties
 constraints are in [../identity-rbac/](../identity-rbac/) and
-[auth/roles.md](../auth/roles.md).
+[identity-rbac/api.md](../identity-rbac/api.md#built-in-role-grants).
 
 ## The system Security Officer
 
@@ -415,7 +415,7 @@ contract for it:
 | Step | Owner |
 |------|-------|
 | Configuration, listeners and flags | [../12-configuration.md](../12-configuration.md), [../api-server/cli.md](../api-server/cli.md) |
-| Barrier initialization and unsealing | [../barrier-seal/architecture.md](../barrier-seal/architecture.md), [../seal/README.md](../seal/README.md) |
+| Barrier initialization and unsealing | [../barrier-seal/architecture.md](../barrier-seal/architecture.md), [../barrier-seal/architecture.md](../barrier-seal/architecture.md#strategies) |
 | M-of-N share enrollment and claim | [../ceremony/architecture.md](../ceremony/architecture.md), [../shamir-custody/architecture.md](../shamir-custody/architecture.md) |
 | First admin, built-in roles, idempotency | this document |
 | Joining an existing cluster | [../clustering/architecture.md](../clustering/architecture.md), [../clustering/cli.md](../clustering/cli.md) |

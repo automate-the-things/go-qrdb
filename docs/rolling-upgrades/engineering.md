@@ -425,6 +425,26 @@ transport. They run from one source tree:
 
 No test runs two published releases against each other.
 
+| Build tag | Effect |
+|---|---|
+| `integration` | compiles the tests in `test/integration` |
+| `qrdb_upgrade_probe` | builds the synthetic N+1: `pkg/cluster/featuregate/upgrade_probe.go`, `pkg/service/upgrade_probe.go`, and the ALPN list `qrdb-quic/4-probe`, `qrdb-quic/3` |
+| `qrdb_upgrade_gap`, with `qrdb_upgrade_probe` | changes the ALPN list to `qrdb-quic/5-gap`, `qrdb-quic/4-probe`, so the build shares no identifier with N |
+
+The last two tags are for tests only. The tests in `test/integration` build no
+binary with `qrdb_upgrade_gap`.
+
+```bash
+make test-upgrade-probe                         # unit tests of the synthetic N+1
+make integration-test-clustering                # rolling upgrade and withdrawal tests, with the other clustering tests
+make integration-test-cluster-verification      # includes the refused data directory test
+make integration-test-identity-rbac             # includes the pending TTL tests
+```
+
+The files of the tests below are `rolling_upgrade_cli_test.go`, `rolling_upgrade_mixed_cli_test.go`,
+`rolling_upgrade_version_cli_test.go`, `feature_withdraw_cli_test.go`,
+`upgrade_refuse_test.go` and `users_pending_cli_test.go`.
+
 | Test | Proves |
 |---|---|
 | `TestRollingUpgrade_RollForward_CLI` | a three-node roll from N to N+1 under load loses no write, and its history is linearizable (`test/clusterproof/cmd/historycheck`) |

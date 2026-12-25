@@ -214,7 +214,7 @@ so `BarrierEnableEncryption` migrates when one is available and refuses with
 embedder can also drive system-scope enable-encryption directly through
 `sdk/go/node`'s `Node.EnableEncryption(ctx, scope, opts)` API instead of going
 through the `Client.Barrier()` transport (see
-[../seal/enabling-encryption.md](../seal/enabling-encryption.md)).
+[engineering.md](engineering.md#enable-encryption--moving-off-none)).
 
 Every Go SDK client (`sdk/go/transport/{rest,grpc,unix,quic,mcp,embedded}`)
 forwards `BarrierEnableEncryption` to its transport's server handler above
@@ -569,11 +569,12 @@ handler returns, the same as the text form's.
 
 ```json
 { "secret": "<base64 passphrase>", "barrier_strategy": "passphrase",
-  "so_pin": "SO123", "user_pin": "USR123" }
+  "so_pin": "<so-pin>", "user_pin": "<user-pin>" }
 ```
 
 `secret` is required for `passphrase`/`shamir` and **rejected** for `none`.
-PINs come as a pair or not at all, and are rejected outright with `none`.
+PINs come as a pair or not at all, have at least 6 characters each, and are
+rejected outright with `none`.
 
 Those two rules are enforced **client side**, in `qrdb barrier init`
 (`validateBarrierInitFlags`), before any network call, so an operator gets a
@@ -615,7 +616,8 @@ read and write. **A sealed node serves the unseal call, barrier status and
 nothing else** — passphrase unseal, the holder quorum and the share claims,
 barrier status, plus the first-boot verbs while enrollment is open. The
 allowlist, the format-version sentinel and the pre-host listener boot sequence
-are specified in [seal/sealed-window.md](../seal/sealed-window.md).
+are in [architecture.md](architecture.md#the-sealed-window) and
+[engineering.md](engineering.md#persistence).
 
 A node whose barrier was re-sealed serves exactly what a node that booted
 sealed serves, on every listener and every transport: the unseal call and
@@ -629,7 +631,7 @@ seal. A share claim binds the caller's certificate only when the listener's
 client trust pool verifies its chain, on the boot-time listener and the
 re-sealed one alike and on every transport, Unix included: a merely presented
 certificate is refused with `401` / `Unauthenticated`
-([seal/sealed-window.md](../seal/sealed-window.md#auth-model-during-the-sealed-window)).
+([architecture.md](architecture.md#auth-model-during-the-sealed-window)).
 Once the barrier is unsealed every request is authenticated again.
 
 **A sealed node's `BarrierStatus` is two facts: `sealed: true` and
@@ -647,20 +649,68 @@ A node held or cut off by a cluster seal, whose own barrier is unsealed,
 refuses `BarrierStatus` like every other call outside the allowlist; read the
 seal record from a serving node.
 
+### Sealed refusal
+
+Every call a sealed node does not serve gets one typed refusal, the same on
+every transport (`sealedwindow.RefuseSealed`; constants
+`sealedwindow.ErrorDomain`, `ReasonSealed`, `SealedMessage`). REST returns:
+
+```http
+HTTP/1.1 503 Service Unavailable
+Content-Type: application/json
+Retry-After: 5
+
+{"error":"barrier sealed","code":"SEALED"}
+```
+
+| Transport | Refusal |
+|---|---|
+| REST | `503`, body `{"error":"barrier sealed","code":"SEALED"}` |
+| gRPC and Unix | `codes.Unavailable`, message `barrier sealed`, detail `ErrorInfo{Domain: "qrdb.v1", Reason: "SEALED"}` |
+| QUIC | `StatusUnavailable`, message `barrier sealed`, `wire.ErrorInfo{Domain: "qrdb.v1", Reason: "SEALED"}` |
+| MCP | `UNAVAILABLE`, message `barrier sealed`, reason `SEALED` |
+| Embedded | `*embedded.BarrierSealedError` (unwraps to `seal.ErrSealed`) |
+
+The Go SDK decodes each of these into `*transport.BarrierSealedError`, tested
+with `transport.IsBarrierSealed`; the CLI prints an error that begins
+`transport: barrier sealed`.
+Every SDK transport's `Connect`, and REST's reachability probe, count the
+refusal as reachable: the node is up and sealed. `Healthy` stays false.
+Readiness waits (`qrdbdharness.IsSealedRefusal`) read it the same way.
+
+Once its barrier is unsealed, the boot-time sealed-window listener refuses
+every request with a distinct envelope:
+
+```http
+HTTP/1.1 503 Service Unavailable
+Content-Type: application/json
+Retry-After: 5
+
+{"error":"sealed-window listener closed: barrier unsealed","code":"SEALED_WINDOW_CLOSED"}
+```
+
+gRPC and Unix return `codes.Unavailable`, QUIC returns `StatusUnavailable`,
+and MCP returns `UNAVAILABLE` for a tool call, all with the message
+`sealed-window listener closed: barrier unsealed`. MCP also answers any HTTP
+request to its endpoint with 503 before the MCP layer reads it. The client
+retries, and the regular listener answers once the boot completes.
+
 ## Status and error mapping
 
 | Condition | REST | gRPC / Unix |
 |---|---|---|
-| Success | 200 | `OK` |
+| Success of `initialize`, `unseal`, `seal`, `change-passphrase` and `DELETE /v1/barrier/recovery` | 204, no body | `OK` |
+| Success of any other call | 200 with a JSON body | `OK` |
+| Unseal of a barrier that is already unsealed, or initialize of one that is already initialized | 409 | `FAILED_PRECONDITION` — `seal.ErrAlreadyUnsealed`, `seal.ErrAlreadyInitialized` |
 | Barrier sealed (data path) | 503 | `UNAVAILABLE` — `ErrBarrierSealed` |
 | Any call but the unseal call and barrier status on a sealed node — health and node status included | 503 `{"code":"SEALED"}` | `UNAVAILABLE` — `ErrorInfo{Domain: "qrdb.v1", Reason: "SEALED"}` |
 | Wrong passphrase | 403 | `PERMISSION_DENIED` — stays sealed |
-| Credential unseal or single-caller seal of a Shamir barrier | 409 / 422 | `FAILED_PRECONDITION` — use the holder quorum |
+| Credential unseal or single-caller seal of a Shamir barrier | 422 | `FAILED_PRECONDITION` — use the holder quorum |
 | Several strategies registered, none named | 400 | `INVALID_ARGUMENT` — `ErrNoStrategySpecified` |
 | Unknown strategy name | 400 | `INVALID_ARGUMENT` |
 | One PIN supplied without the other | 400 | `INVALID_ARGUMENT` — dual control |
 | Any PIN with `strategy: none` | 400 | `INVALID_ARGUMENT` — `PINsNotAllowedError` |
-| `enable-encryption` on a tenant using the shared system barrier | 409 | `FAILED_PRECONDITION` |
+| `enable-encryption` on a tenant using the shared system barrier | 403 | `PERMISSION_DENIED` — `ErrSharedBarrierImmutable` |
 | `enable-encryption` while another migration on the same barrier (system or tenant) is already in progress | 409 | `FAILED_PRECONDITION` — `seal.ErrMigrationInProgress` |
 | CA operation while sealed | 503 | `UNAVAILABLE` — `CAKeyNotAvailableError` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
@@ -693,6 +743,11 @@ retries it as it would `UNAVAILABLE` instead of treating the barrier as sealed:
 | MySQL | error 1105, `sql/mysql: seal state unconfirmed: this node cannot confirm the cluster seal state; retry` |
 | PostgreSQL | SQLSTATE `57P03`, `sql/pgsql: seal state unconfirmed: …` (FATAL at startup, ERROR on a query) |
 | etcd | `UNAVAILABLE`, the `clusterseal` message |
+
+In the Go SDK, `sdk.IsRetryable(err)` is true for this refusal and
+`sdk.IsErrorCode(err, sdk.ErrUnavailable)` holds, embedded and over REST, gRPC,
+Unix, QUIC and MCP. A gRPC, Unix or QUIC `Connect` to such a node fails with a
+`ConnectionError` that answers the same way.
 
 Share-holder and quorum errors are classified in
 [../shamir-custody/api.md](../shamir-custody/api.md#error-classes).

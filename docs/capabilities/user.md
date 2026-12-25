@@ -16,8 +16,8 @@ If a feature is `false`, check build tags, run mode and configuration. For
 example, etcd requires the etcd build tag and raft mode; cluster, backup and
 rebalance require raft mode; vector, time-series, SQL, MySQL, PostgreSQL and
 full-text search require their build tags; mvcc, watch and lease can be turned
-off by config; on a raft node, a feature the configured state machine does not
-serve is `false`.
+off by config; lock is `true` only when transaction, lease and watch all are; on
+a raft node, a feature the configured state machine does not serve is `false`.
 
 RAG needs the vector build tag and an entry in `embedding.providers`. The table
 output does not show it; read `rag` from `--output json`.

@@ -17,21 +17,21 @@ the same protobuf messages.
 | Encrypt | `POST /v1/dek/encrypt` | `TenantDEKEncrypt` | `dek.Encrypt` | `qrdb_dek_encrypt` | `TenantDEKEncrypt` | `dek:encrypt` |
 | Decrypt | `POST /v1/dek/decrypt` | `TenantDEKDecrypt` | `dek.Decrypt` | `qrdb_dek_decrypt` | `TenantDEKDecrypt` | `dek:decrypt` |
 | Rewrap | `POST /v1/dek/rewrap` | `TenantDEKRewrap` | `dek.Rewrap` | `qrdb_dek_rewrap` | `TenantDEKRewrap` | `dek:rewrap` |
-| Create named key | `POST /v1/dek/keys/create` | `TenantDEKCreateKey` | `dek.CreateKey` | `qrdb_dek_create_key` | — (embedded `Transport.TenantDEKCreateKey`) | `dek:create` |
-| List named keys | `GET /v1/dek/keys` | `TenantDEKListKeys` | `dek.ListKeys` | `qrdb_dek_list_keys` | — (embedded `Transport.TenantDEKListKeys`) | `dek:list` |
+| Create named key | `POST /v1/dek/keys/create` | `TenantDEKCreateKey` | `dek.CreateKey` | `qrdb_dek_create_key` | `TenantDEKCreateKey` | `dek:create` |
+| List named keys | `GET /v1/dek/keys` | `TenantDEKListKeys` | `dek.ListKeys` | `qrdb_dek_list_keys` | `TenantDEKListKeys` | `dek:list` |
+| Disable named key | `POST /v1/dek/keys/disable` | `TenantDEKDisableKey` | `dek.DisableKey` | `qrdb_dek_disable_key` | `TenantDEKDisableKey` | `dek:disable` |
+| Destroy named key | `POST /v1/dek/keys/destroy` | `TenantDEKDestroyKey` | `dek.DestroyKey` | `qrdb_dek_destroy_key` | `TenantDEKDestroyKey` | `dek:destroy` |
 
-The first six capabilities are on all six transports. Every handler routes
-through the same `service.DEKServicer`, so tenant scoping and behaviour cannot
-diverge. The named-key verbs are not on `DEKClient`; the remote SDK
-transports do not have them.
+Every capability is on all six transports. Every handler routes through the
+same `service.DEKServicer`, so tenant scoping and behaviour cannot diverge.
 
 The TypeScript SDK's `dek` client has `status`, `rotate`, `retire` and
 `rewrap`, over REST and over the desktop's `TenantBinding` (`DEKStatus`,
 `DEKRotate`, `DEKRetire`, `DEKRewrap`).
 
-`dek:create` is held by Admin only, like `dek:rotate`. `dek:list` is held by
-Admin and Operator, like `dek:status`. Neither uses a key, so neither is a
-duty of the Security Officer role.
+`dek:create`, `dek:disable` and `dek:destroy` are held by Admin only, like
+`dek:rotate`. `dek:list` is held by Admin and Operator, like `dek:status`.
+None of them uses a key, so none is a duty of the Security Officer role.
 
 ## Tenant
 
@@ -52,8 +52,7 @@ name. A named key's ciphertext does not decrypt under the default keyring or
 another name, and the reverse (400 / `INVALID_ARGUMENT`). Retire and Rewrap act
 on the default keyring only.
 
-The Go SDK request types carry `KeyName`. The embedded transport passes it;
-the remote SDK transports gain it with the rest of the named-key lifecycle.
+The Go SDK request types carry `KeyName`, and every SDK transport passes it.
 
 ## Schemas
 
@@ -117,6 +116,29 @@ with no named key gets `{"keys": []}`.
 destroyed. In protobuf the messages are `TenantDEKKey` and
 `TenantDEKListKeysResponse`, with times as `*_at_unix` seconds (0 when
 unset). Neither message has a field that can carry a key.
+
+Disable named key and Destroy named key take the same request as Create named
+key and answer the status shape. Neither can be undone:
+
+- **Disable** sets `disabled_at`. Encrypt, decrypt and rotate under the name
+  are refused from then on (409 / `FAILED_PRECONDITION`). Disabling a disabled
+  key succeeds and keeps the first time; a destroyed key is refused.
+- **Destroy** works on an enabled or a disabled key. It removes every
+  version's wrapped key, provider ID and key reference from the key's record
+  and sets `destroyed_at`. Data sealed under the key cannot be decrypted
+  through the API again. The name stays taken: status and list still show the
+  key, and creating it again is refused (409 / `ALREADY_EXISTS`). Destroying a
+  destroyed key succeeds.
+
+```json
+// disable or destroy request
+{"tenant_id": "acme", "key_name": "payments"}
+// destroy response
+{"tenant_id": "acme", "algorithm": "AES-256-GCM", "current_version": 1,
+ "versions": [{"version": 1, "created_at": "2026-12-22T12:00:00Z"}],
+ "key_name": "payments", "disabled_at": "2026-12-23T09:00:00Z",
+ "destroyed_at": "2026-12-23T09:05:00Z"}
+```
 
 `current_version` 0 with an empty `versions` list means the tenant has no
 keyring yet. In protobuf, times are `created_at_unix` / `retired_at_unix`

@@ -125,20 +125,24 @@ func UsableAsMapKey(store KVStore) bool
 
 `consistency.Level` is an `iota` enum, in this order. `consistency.ParseLevel`
 accepts the wire name in lower or upper case, and `lease_read` and
-`follower_read` also without the underscore.
+`follower_read` also without the underscore. An empty string is `Linearizable`.
+The SDK has its own type, `transport.ConsistencyLevel`, with four levels and no
+`lease_read`. `transport.ParseConsistencyLevel` accepts only the lower-case names
+`strong`, `linearizable`, `eventual`, `stale` and `follower_read`, and an empty string as `linearizable`.
 
 | Constant | `String()` | Guarantee | Cost |
 |---|---|---|---|
-| `Strong` | `strong` | linearizable (ReadIndex) | one heartbeat quorum round |
-| `Linearizable` | `linearizable` | linearizable (ReadIndex) — **the default** (`consistency.Default`) | one heartbeat quorum round |
-| `LeaseRead` | `lease_read` | linearizable; the leader serves locally while its lease holds | local lookup while the lease holds |
+| `Strong` | `strong` | linearizable (ReadIndex) | the same as `Linearizable` |
+| `Linearizable` | `linearizable` | linearizable (ReadIndex) — **the default** (`consistency.Default`) | one heartbeat quorum round; none while the leader holds a [lease](#leaseread) |
+| `LeaseRead` | `lease_read` | linearizable (ReadIndex) | the same as `Linearizable` |
 | `Eventual` | `eventual` (alias `stale`) | none: local stale read | local lookup |
 | `FollowerRead` | `follower_read` | every entry this replica knew committed when the read began; leadership not confirmed | wait for the local replica to apply |
 
 A caller picks the level per read through
-`KVServicer.GetWithConsistency` / `ScanWithConsistency` with a
-`consistency.ReadOptions`; `KVServicer.Get` always reads at `Linearizable`.
-There is no global default setting.
+`KVServicer.GetWithConsistency`, `ListWithConsistency`, `ScanWithConsistency` or
+`ExistsWithConsistency` with a `consistency.ReadOptions`; `KVServicer.Get` always
+reads at `Linearizable`. There is no global default setting. A `ReadOptions` that
+sets no level means `Strong`, the zero value, which gives the same guarantee.
 
 ```go
 value, err := kvService.GetWithConsistency(ctx, key, consistency.ReadOptions{
@@ -148,7 +152,12 @@ value, err := kvService.GetWithConsistency(ctx, key, consistency.ReadOptions{
 
 A standalone node (`pkg/backend/local.go`) has one replica:
 `LocalBackend.ReadWithConsistency` ignores the level and every read sees every
-committed write.
+committed write. A database served from its own local store
+(`service.BackendKVService`) also ignores the level and the write mode.
+
+The desktop app's embedded node (`cmd/qrdb/host_adapter.go`) has one replica and
+does not read the level: it does a local stale read when `AllowStale` is set,
+whatever the level, and a `SyncRead` otherwise.
 
 The deployment requirement for lease reads is in
 [../deployment/user.md](../deployment/user.md#keep-replica-clocks-disciplined).
@@ -163,12 +172,13 @@ The Raft adapter (`HostAdapter.ReadWithConsistency`, `pkg/backend/raft/adapter.g
 Strong read down go-quicraft's `SyncRead`, the ReadIndex path of
 [Linearizable](#linearizable-consistency-default). `Strong` is the zero value of
 `consistency.Level` and cannot be told apart from an unset level, so a Strong read that
-also sets `AllowStale` is served stale.
+also sets `AllowStale` is served stale. `Linearizable`, `LeaseRead` and `FollowerRead`
+keep their level when `AllowStale` is set.
 
 
 #### Linearizable Consistency (Default)
 
-Linearizable consistency (the default) provides a good balance: it ensures that reads reflect all writes that completed before the read started, but with lower latency than Strong consistency.
+Linearizable consistency is the default. A read reflects all writes that completed before the read started. It takes the same path as Strong, at the same cost.
 
 **Mechanism:** ReadIndex protocol
 
@@ -190,14 +200,20 @@ Read applied against local state machine (no consensus needed)
 Result returned to client
 ```
 
-**Latency:** one round trip to a quorum, then a local lookup.
+**Latency:** one round trip to a quorum, then a local lookup. While the leader holds a
+[lease](#leaseread) it skips the round trip.
+
+**No leader:** when the node knows no leader, or the leader has not yet committed in its
+term, the Raft adapter holds the read and tries again, for up to 10 seconds or until the
+context ends (`pkg/backend/raft/leader_wait.go`). Then it returns a `LeaderWaitError`.
+FollowerRead goes through the same wait. Eventual does not.
 
 **Guarantee:** Linearizable: the read reflects every write that completed before it started.
 
 
 #### LeaseRead
 
-LeaseRead is a sub-millisecond consistency level based on the **Raft PhD thesis Section 6.4**. When the leader's lease is valid, it serves reads directly from its local state machine without any Raft round-trip.
+LeaseRead is based on the **Raft PhD thesis Section 6.4**. On a shard that runs with leases, a leader whose lease is valid serves reads from its local state machine without a Raft round trip.
 
 **Mechanism:** Leader lease on the monotonic clock
 
@@ -205,7 +221,16 @@ go-qrdb's Raft adapter (`pkg/backend/raft/adapter.go`) sends `Strong`, `LeaseRea
 and `Linearizable` down the same path, go-quicraft's `SyncRead` (ReadIndex). Whether
 the leader may answer that read from its lease is the shard's lease setting
 (`raft.lease_read`, `--lease-read`), which defaults to `true`
-(`pkg/config/config.go`). So the three levels give the same guarantee.
+(`cmd/qrdbd/start.go`). So the three levels give the same guarantee at the same
+cost, and asking for `LeaseRead` does not turn a lease on.
+
+**Which shards have a lease:** the setting reaches the system shard and the shards
+started through the admin service (`buildShardConfig`, `cmd/qrdbd/start.go`). It
+does not reach a database that runs on its own Raft shard: the shard configuration
+built in `pkg/server/raft_backend_factory.go` leaves go-quicraft's `LeaseRead`
+unset. On such a database every `Strong`, `Linearizable` and `LeaseRead` read takes
+the heartbeat quorum round. The rest of this section applies to shards that have a
+lease.
 
 The lease is measured on the leader's **monotonic** clock and anchored at the
 time the leader **sent** a heartbeat round, not the time the acknowledgments
@@ -251,7 +276,7 @@ a clock that stops or runs backward, which Go's monotonic clock does not do.
 
 **Requirements:**
 
-1. **Lease reads on:** `raft.lease_read: true` (the default), which sets go-quicraft's `LeaseRead`.
+1. **Lease reads on:** `raft.lease_read: true` (the default), which sets go-quicraft's `LeaseRead` on the shards named above.
 2. **Leader commitment:** `raft.check_quorum: true` (the default; the leader steps down if it can't reach a quorum). go-quicraft refuses `LeaseRead` without `CheckQuorum`.
 3. **Timing:** go-quicraft `ElectionRTT >= 5` (lease duration must be meaningful).
    go-quicraft's own message on that check recommends 10, and the lease is
@@ -320,9 +345,15 @@ it knows, then reads locally. If the replica is far behind, the read blocks unti
 catches up or the context expires.
 
 **Guarantee:** The read reflects every entry the replica knew to be committed when the
-read began. Leadership is not confirmed, so during a network partition the read can miss
-writes committed after the replica lost contact with the leader. For strict
-linearizability use Linearizable.
+read began. It is not linearizable. The replica learns of a commit from the leader, so a
+read can miss a write that completed just before it, and the read does not tell you so.
+Leadership is not confirmed either: during a network partition the read can miss every
+write committed after the replica lost contact with the leader. To see all completed
+writes use Linearizable.
+
+**Transports:** Not every client can ask for this level. The QUIC client sends a
+key-value or MVCC follower read as `Eventual`. See
+[api.md](api.md#follower-reads-per-transport).
 
 
 #### Read path routing
@@ -349,8 +380,7 @@ round trip to the leader that a read on the leader does not.
 
 #### Scaling
 
-- **Strong/Linearizable:** Latency scales with quorum round-trip time (RTT). Larger clusters = larger RTT.
-- **LeaseRead:** Latency is independent of cluster size while the leader holds its lease (local lookup); near or after lease expiry a read pays one heartbeat round.
+- **Strong/Linearizable/LeaseRead:** without a lease, latency follows the round-trip time (RTT) to a quorum. While the leader holds a lease, a read on the leader is a local lookup and does not depend on cluster size.
 - **FollowerRead:** Latency is independent of cluster size; it grows with how far the replica lags.
 - **Eventual:** Latency is independent of cluster size (purely local).
 
@@ -358,11 +388,24 @@ round trip to the leader that a read on the leader does not.
 
 Re-exported from go-quicraft; qrdb does not define its own:
 
-| Constant | Meaning |
-|---|---|
-| `writemode.Sync` | fsync before acknowledging |
-| `writemode.WALDurable` | WAL-durable, deferred data fsync |
-| `writemode.Batched` | group-committed by the batch aggregator |
+| Constant | Wire name | Effect on a write |
+|---|---|---|
+| `writemode.Sync` (default) | `sync` | proposed through Raft; acknowledged after the entry is committed and applied |
+| `writemode.WALDurable` | `wal_durable` | accepted; the same as `sync` |
+| `writemode.Batched` | `batched` | accepted; the same as `sync` |
+
+All three modes take one path. `ProposeWithMode` in the Raft adapter
+(`pkg/backend/raft/adapter.go`) and in the host of the desktop app's embedded
+node (`cmd/qrdb/host_adapter.go`) calls `SyncPropose` for every mode, so a caller that
+asks for `wal_durable` or `batched` gets the full guarantee and no lower latency.
+On a standalone node there is no Raft: `LocalBackend.ProposeWithMode` ignores the
+mode and calls `LocalBackend.SyncPropose`, which answers after the storage commit
+that covers the command. Commands that arrive while a commit is running share the
+next one, in every mode.
+
+`pkg/batch` exports an `Aggregator` that groups proposals. The server does not
+construct one, so no write mode selects it. To group writes, send them as one
+batch: see [../transactions/user.md](../transactions/user.md).
 
 ### Internal key guard — `pkg/service`
 
