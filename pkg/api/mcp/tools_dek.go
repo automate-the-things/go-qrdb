@@ -18,11 +18,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"math"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/dekwire"
+	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -261,12 +263,41 @@ func toolDEKRewrapKey() mcp.Tool {
 
 func handleDEKRewrapKey(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		st, err := svc.RewrapKey(ctx, mcp.ParseString(req, "tenant_id", ""), mcp.ParseString(req, "key_name", ""), mcp.ParseUInt64(req, "version", 0))
+		version, err := parseRewrapVersion(req)
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_dek_rewrap_key", Err: err}
+		}
+		st, err := svc.RewrapKey(ctx, mcp.ParseString(req, "tenant_id", ""), mcp.ParseString(req, "key_name", ""), version)
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_dek_rewrap_key", Err: err}
 		}
 		return toolJSONResult("qrdb_dek_rewrap_key", dekwire.Status(st))
 	}
+}
+
+// parseRewrapVersion returns the "version" argument, refusing anything but a
+// positive whole number. JSON numbers arrive as float64, which holds every
+// whole number below 2^53 exactly; from there on two versions can arrive as
+// the same value. mcp.ParseUInt64 would round a fraction down and select a
+// version the caller did not name.
+func parseRewrapVersion(req mcp.CallToolRequest) (uint64, error) {
+	const limit = 1 << 53
+	raw, ok := req.GetArguments()["version"]
+	if !ok || raw == nil {
+		return 0, &dek.InvalidInputError{Op: "RewrapKey", Field: "version"}
+	}
+	var f float64
+	switch v := raw.(type) {
+	case float64:
+		f = v
+	case int: // a request built in process rather than decoded from JSON
+		f = float64(v)
+	}
+	// Any other type leaves f at zero; NaN fails every comparison.
+	if !(f >= 1 && f < limit) || f != math.Trunc(f) {
+		return 0, &dek.InvalidInputError{Op: "RewrapKey", Field: "version", Reason: "must be a positive whole number below 2^53"}
+	}
+	return uint64(f), nil
 }
 
 // dekDataArgs decodes the required base64 data argument named field and the

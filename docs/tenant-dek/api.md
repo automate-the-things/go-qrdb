@@ -145,7 +145,8 @@ key and answer the status shape. Neither can be undone:
 Replace a wrapped key unwraps one version's key and wraps the same key again
 under the key-wrap provider and key reference the node is configured with now,
 then answers the status shape. An empty `key_name` is the default keyring;
-`version` is required. It differs from Rewrap, which re-encrypts a caller's
+`version` is required, and the MCP tool refuses one that is not a positive whole
+number below 2^53. It differs from Rewrap, which re-encrypts a caller's
 ciphertext: here no ciphertext changes, and data sealed under the version still
 decrypts. The key itself is never returned.
 
