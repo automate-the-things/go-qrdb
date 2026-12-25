@@ -170,6 +170,8 @@ type digestStep struct {
 	Env  map[string]string `yaml:"env"`
 	// ContinueOnError is a string: the key takes a boolean or an expression.
 	ContinueOnError string `yaml:"continue-on-error"`
+	// TimeoutMinutes is a string for the same reason.
+	TimeoutMinutes string `yaml:"timeout-minutes"`
 }
 
 type digestJob struct {
