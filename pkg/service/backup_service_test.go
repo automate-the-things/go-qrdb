@@ -1930,11 +1930,7 @@ func newGuardFixture(t *testing.T) (BackupServicer, *recordingProvider, guardOwn
 			"shared.example":   {ID: "shared.example", IsolationType: tenant.IsolationPrefix},
 		},
 	}
-	svc, err := NewBackupService(provider)
-	if err != nil {
-		t.Fatalf("NewBackupService: %v", err)
-	}
-	return svc, provider, owners, tenants
+	return mustNewBackupService(t, provider), provider, owners, tenants
 }
 
 func guardBackup(svc BackupServicer, shardIDs ...uint64) (*BackupInfo, error) {

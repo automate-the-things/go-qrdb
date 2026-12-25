@@ -307,7 +307,11 @@ func TestRebalanceService_CreateRebalancePlan_HonoursServingSet(t *testing.T) {
 	if err := store.Put(ctx, shared); err != nil {
 		t.Fatalf("Put shared: %v", err)
 	}
+	// A shard with one voter is never planned, so each has a second one.
 	host := &mockHost{
+		memberships: map[uint64]*quicraft.Membership{
+			101: votersOn("n1", "n2"), 102: votersOn("n1", "n2"), 103: votersOn("n1", "n2"),
+		},
 		getNodeHostInfoFn: func(_ quicraft.NodeHostInfoOption) *quicraft.NodeHostInfo {
 			return &quicraft.NodeHostInfo{
 				ShardInfoList: []quicraft.ShardInfo{
@@ -391,7 +395,11 @@ func TestRebalanceService_CreateRebalancePlan_NeverMovesAHomeGroup(t *testing.T)
 			t.Fatalf("Put %s: %v", p.Database, err)
 		}
 	}
+	// A shard with one voter is never planned, so each has a second one.
 	host := &mockHost{
+		memberships: map[uint64]*quicraft.Membership{
+			105: votersOn("n1", "n2"), 102: votersOn("n1", "n2"), 103: votersOn("n1", "n2"),
+		},
 		getNodeHostInfoFn: func(_ quicraft.NodeHostInfoOption) *quicraft.NodeHostInfo {
 			return &quicraft.NodeHostInfo{
 				ShardInfoList: []quicraft.ShardInfo{
