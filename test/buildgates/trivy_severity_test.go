@@ -46,16 +46,6 @@ var trivySeverities = []string{"CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"}
 // lists, in order of appearance.
 var severityFlag = regexp.MustCompile(`--severity[ =]([A-Z,]+)`)
 
-// makefile reads the repository Makefile.
-func makefile(t *testing.T) string {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
-	if err != nil {
-		t.Fatalf("read Makefile: %v", err)
-	}
-	return string(b)
-}
-
 // makeRule is one target of the parsed Makefile: its prerequisites, in order
 // of declaration across every rule line that names it, and its recipe with
 // comments removed.
@@ -338,7 +328,7 @@ func bands(recipe string) map[string]bool {
 // TestEverySeverityBandIsNamedBySomeLeg is the assertion #522 turns on. Between
 // the blocking gate and the sub-threshold report, all five bands are covered.
 func TestEverySeverityBandIsNamedBySomeLeg(t *testing.T) {
-	src := makefile(t)
+	src := readMakefile(t)
 	mk := parseMakefile(src)
 	covered := map[string]bool{}
 	for _, target := range []string{"trivy", "trivy-report"} {
@@ -366,7 +356,7 @@ func TestEverySeverityBandIsNamedBySomeLeg(t *testing.T) {
 // people learn to route around. Widening `trivy` is the tempting one-word fix
 // for the hole the test above describes, and it is the wrong fix.
 func TestTheBlockingGateStaysAtCriticalAndHigh(t *testing.T) {
-	src := makefile(t)
+	src := readMakefile(t)
 	r := expand(src, parseMakefile(src).recipe("trivy"))
 	if r == "" {
 		t.Fatal("no `trivy` recipe in the Makefile")
@@ -400,7 +390,7 @@ func TestTheBlockingGateStaysAtCriticalAndHigh(t *testing.T) {
 // into `# trivy fs ...` is a scan line that is not there, and the leg reports
 // nothing — which is what this test then says.
 func TestTheReportLegFailsOnAFindingItCanActOn(t *testing.T) {
-	src := makefile(t)
+	src := readMakefile(t)
 	r := expand(src, parseMakefile(src).recipe("trivy-report"))
 	if r == "" {
 		t.Fatal("no `trivy-report` recipe in the Makefile")
@@ -454,7 +444,7 @@ var blockingRoots = []string{"security", "ci", "_ci"}
 // unreachable and pass; a walk that cannot find the blocking gate has not
 // parsed the tree it claims to rule on.
 func TestTheReportLegIsNotReachableFromTheBlockingContract(t *testing.T) {
-	mk := parseMakefile(makefile(t))
+	mk := parseMakefile(readMakefile(t))
 	for _, root := range blockingRoots {
 		if mk[root] == nil {
 			t.Fatalf("no `%s` rule in the Makefile; this gate cannot rule on a tree it could not parse", root)
@@ -730,7 +720,7 @@ func TestTheMakefileParserSeesWhatMakeSees(t *testing.T) {
 // broke — those assertions pass over empty strings and the gate reports a
 // property it never checked. This is the test that fails instead.
 func TestTheSeverityGateRefusesAVacuousParse(t *testing.T) {
-	src := makefile(t)
+	src := readMakefile(t)
 	if len(src) < 1000 {
 		t.Fatalf("the Makefile read back as %d bytes; this gate did not read the file it claims to rule on", len(src))
 	}
@@ -765,7 +755,7 @@ func TestTheSeverityGateRefusesAVacuousParse(t *testing.T) {
 // drops it (or a `$(TRIVY_SCOPE)` that expands to nothing) fails here rather
 // than passing as a scan of the whole tree.
 func TestEveryScanLegIncludesDevDependencies(t *testing.T) {
-	src := makefile(t)
+	src := readMakefile(t)
 	mk := parseMakefile(src)
 	var scans int
 	for _, target := range []string{"trivy", "trivy-report"} {

@@ -750,7 +750,7 @@ func TestCIServerURLAbsentFromCI(t *testing.T) {
 	// ci-template v1.81 names it in the failure-issue job's `if:`
 	// (failureIssueIf, exact), which keeps the issue filing on github.com.
 	// Those six are stripped; any other server_url fails.
-	body := readCIBody(t)
+	body := string(readCIWorkflowBytes(t))
 	if i := strings.Index(body, runnerLabelsStep); i >= 0 {
 		if end := strings.Index(body[i:], "\n          PY\n"); end >= 0 {
 			body = body[:i] + body[i+end:]
@@ -782,7 +782,7 @@ const runnerLabelsStep = "- name: Runner labels (ruling 633)\n"
 const runnerLabelsTestsStep = "- name: Runner labels tests (go-qrdb #1642)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/runner-labels-tests.py\n"
 
 func TestCIRunnerLabelsStepPresent(t *testing.T) {
-	body := readCIBody(t)
+	body := string(readCIWorkflowBytes(t))
 	if n := strings.Count(body, runnerLabelsStep); n != 1 {
 		t.Errorf("ci.yml has %d %q steps, want exactly one (ci-template v1.47, ruling 1007)", n, strings.TrimSpace(runnerLabelsStep))
 	}
@@ -821,7 +821,7 @@ const (
 )
 
 func TestCIRunnerSelectAndMaskTestsPresent(t *testing.T) {
-	body := readCIBody(t)
+	body := string(readCIWorkflowBytes(t))
 	for _, step := range []string{runnerSelectTestsStep, lanMaskTestsStep, jobOutputHandoffTestsStep, rowJobTestsStep, specRoadmapCheckTestsStep, codeReviewTestsStep, supersedeTestsStep} {
 		if n := strings.Count(body, step); n != 1 {
 			t.Errorf("ci.yml has %d %q steps, want exactly one", n, step)
@@ -840,7 +840,7 @@ const specRoadmapCheckStep = "- name: SPEC and ROADMAP agree (roadmap.md §2a)\n
 
 // TestCISpecRoadmapCheckInLint asserts ci.yml runs scripts/spec-roadmap-check.py once and the script is executable.
 func TestCISpecRoadmapCheckInLint(t *testing.T) {
-	body := readCIBody(t)
+	body := string(readCIWorkflowBytes(t))
 	if n := strings.Count(body, specRoadmapCheckStep); n != 1 {
 		t.Errorf("ci.yml has %d %q steps, want exactly one", n, specRoadmapCheckStep)
 	}
@@ -1219,11 +1219,7 @@ func TestCIBigdiskJobLeavesNoCredentialAndRunsNoApt(t *testing.T) {
 		t.Error(p)
 	}
 
-	b, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
-	if err != nil {
-		t.Fatalf("read Makefile: %v", err)
-	}
-	recipe := makeRecipe(string(b), typescriptJob)
+	recipe := makeRecipe(readMakefile(t), typescriptJob)
 	if len(recipe) == 0 {
 		t.Fatalf("Makefile has no recipe for %s", typescriptJob)
 	}

@@ -523,16 +523,6 @@ const heldSkipCondition = "needs.preflight.outputs.verdict != 'held'"
 // merge_group run skip it. It selects no tier either.
 const proofSkipCondition = "needs.preflight.outputs.verdict == 'run'"
 
-// readCIBody reads ci.yml.
-func readCIBody(t *testing.T) string {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", ciWorkflowName))
-	if err != nil {
-		t.Fatalf("read ci.yml: %v", err)
-	}
-	return string(b)
-}
-
 func parseWorkflow(t *testing.T, body string) ciWorkflow {
 	t.Helper()
 	var wf ciWorkflow
@@ -930,11 +920,7 @@ func ciTierProblems(wf ciWorkflow) []string {
 
 func readCIWorkflow(t *testing.T) ciWorkflow {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "ci.yml"))
-	if err != nil {
-		t.Fatalf("read ci.yml: %v", err)
-	}
-	return parseWorkflow(t, string(b))
+	return parseWorkflow(t, string(readCIWorkflowBytes(t)))
 }
 
 // TestCIGateTiersMatchTheJobs pins the two tiers to the gate.
@@ -1786,7 +1772,7 @@ func ciScheduleProblems(wf workflowFile) []string {
 // nightly cron (ruling 633).
 func TestCIScheduleIsThisProjectsNight(t *testing.T) {
 	var wf workflowFile
-	if err := yaml.Unmarshal([]byte(readCIBody(t)), &wf); err != nil {
+	if err := yaml.Unmarshal(readCIWorkflowBytes(t), &wf); err != nil {
 		t.Fatalf("parse %s: %v", ciWorkflowName, err)
 	}
 	for _, p := range ciScheduleProblems(wf) {

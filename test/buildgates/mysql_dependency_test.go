@@ -16,6 +16,7 @@ package buildgates
 
 import (
 	"bytes"
+	"fmt"
 	"os/exec"
 	"sort"
 	"strings"
@@ -88,16 +89,7 @@ var mysqlGateTargets = []string{"./cmd/qrdbd", "./cmd/qrdb"}
 // anyone having to remember a second place that lists them.
 func fullBuildTags(t *testing.T) []string {
 	t.Helper()
-	root := repoRoot(t)
-	cmd := exec.Command("make", "-s", "print-build-tags")
-	cmd.Dir = root
-	var out, errOut bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errOut
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("make -s print-build-tags: %v\n%s", err, errOut.String())
-	}
-	tags := strings.Fields(out.String())
+	tags := strings.Fields(makeOutput(t, repoRoot(t), "print-build-tags"))
 	if len(tags) == 0 {
 		t.Fatalf("make -s print-build-tags printed nothing; cannot derive the gate's tag sets")
 	}
@@ -121,27 +113,36 @@ func withoutTags(tags []string, drop ...string) []string {
 	return out
 }
 
+// goListOutput runs `go list <flag> -tags <tags> <pkg>` in dir and returns its
+// stdout, or an error that names the command and carries its stderr.
+func goListOutput(dir string, tags []string, flag, pkg string) (string, error) {
+	args := []string{"list", flag}
+	if len(tags) > 0 {
+		args = append(args, "-tags", strings.Join(tags, ","))
+	}
+	args = append(args, pkg)
+	cmd := exec.Command("go", args...) // #nosec G204 -- fixed subcommand; flag, tags and pkg are this package's own
+	cmd.Dir = dir
+	var out, errOut bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errOut
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("go %s: %w\n%s", strings.Join(args, " "), err, errOut.String())
+	}
+	return out.String(), nil
+}
+
 // goListDeps runs `go list -deps -tags <tags> <target>` from the repository
 // root and returns the import paths it printed, one per line, exactly as
 // `go list` ordered them.
 func goListDeps(t *testing.T, tags []string, target string) []string {
 	t.Helper()
-	root := repoRoot(t)
-	args := []string{"list", "-deps"}
-	if len(tags) > 0 {
-		args = append(args, "-tags", strings.Join(tags, ","))
-	}
-	args = append(args, target)
-	cmd := exec.Command("go", args...)
-	cmd.Dir = root
-	var out, errOut bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errOut
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("go %s: %v\n%s", strings.Join(args, " "), err, errOut.String())
+	out, err := goListOutput(repoRoot(t), tags, "-deps", target)
+	if err != nil {
+		t.Fatal(err)
 	}
 	var deps []string
-	for _, line := range strings.Split(out.String(), "\n") {
+	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
 		if line != "" {
 			deps = append(deps, line)

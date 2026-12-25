@@ -31,7 +31,7 @@ func ciGateIfProblem(cond string) string {
 }
 
 func TestCIGateIf(t *testing.T) {
-	wf := parseWorkflow(t, readCIBody(t))
+	wf := readCIWorkflow(t)
 	gate, ok := wf.Jobs[ciGateJob]
 	if !ok {
 		t.Fatalf("ci.yml has no %s job", ciGateJob)

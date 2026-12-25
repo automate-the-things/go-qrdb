@@ -515,17 +515,11 @@ func readSourceFile(t *testing.T, path string) string {
 	return string(data)
 }
 
-// walkGoFiles calls fn(path, source) for every non-generated .go file under
-// dir.
+// walkGoFilesText calls fn(path, source) for every .go file under dir,
+// generated files included.
 func walkGoFilesText(t *testing.T, dir string, fn func(path, src string)) {
 	t.Helper()
-	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if info.IsDir() || !strings.HasSuffix(path, ".go") {
-			return nil
-		}
+	err := walkGoPaths(dir, goWalkOptions{}, func(path string) error {
 		fn(path, readSourceFile(t, path))
 		return nil
 	})

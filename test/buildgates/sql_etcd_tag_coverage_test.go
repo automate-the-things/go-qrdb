@@ -16,9 +16,7 @@ package buildgates
 
 import (
 	"go/build/constraint"
-	"io/fs"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -211,17 +209,11 @@ func TestExprImplies(t *testing.T) {
 	}
 }
 
-// goFilesUnder returns every .go file under dir, relative to dir, sorted.
-func goFilesUnder(t *testing.T, dir string) []string {
+// goFiles returns the path of every .go file under dir that o leaves in, sorted.
+func goFiles(t *testing.T, dir string, o goWalkOptions) []string {
 	t.Helper()
 	var files []string
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || !strings.HasSuffix(path, ".go") {
-			return nil
-		}
+	err := walkGoPaths(dir, o, func(path string) error {
 		files = append(files, path)
 		return nil
 	})
@@ -239,7 +231,7 @@ func goFilesUnder(t *testing.T, dir string) []string {
 // pkg/sql subpackage is caught here rather than discovered the way
 // sessionguard.go and sleep.go were.
 func TestEverySQLFileImpliesTheSQLFamilyTag(t *testing.T) {
-	files := goFilesUnder(t, sqlDir)
+	files := goFiles(t, sqlDir, goWalkOptions{})
 	if len(files) < sqlFileFloor {
 		t.Fatalf("buildgates: found only %d .go files under %s, want at least %d -- "+
 			"the walk likely broke rather than the tree shrinking", len(files), sqlDir, sqlFileFloor)
@@ -276,7 +268,7 @@ func TestEverySQLFileImpliesTheSQLFamilyTag(t *testing.T) {
 // architecture.md), so the check is implication of that single tag, not a
 // family of three.
 func TestEveryEtcdFileImpliesQrdbEtcd(t *testing.T) {
-	files := goFilesUnder(t, etcdDir)
+	files := goFiles(t, etcdDir, goWalkOptions{})
 	if len(files) < etcdFileFloor {
 		t.Fatalf("buildgates: found only %d .go files under %s, want at least %d -- "+
 			"the walk likely broke rather than the tree shrinking", len(files), etcdDir, etcdFileFloor)

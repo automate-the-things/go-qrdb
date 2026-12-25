@@ -19,7 +19,6 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
-	"os"
 	"path/filepath"
 	"regexp"
 	"testing"
@@ -225,25 +224,6 @@ func scanIfGate(t *testing.T, target ifGateTarget) (seen int, violations []strin
 	return seen, violations
 }
 
-// goFilesIn lists dir's own non-test .go files (not subdirectories), for a
-// gate that scans a whole package's or transport's source.
-func goFilesIn(t *testing.T, dir string) []string {
-	t.Helper()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("read %s: %v", dir, err)
-	}
-	var out []string
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || filepath.Ext(name) != ".go" || len(name) > 8 && name[len(name)-8:] == "_test.go" {
-			continue
-		}
-		out = append(out, filepath.Join(dir, name))
-	}
-	return out
-}
-
 // ---------------------------------------------------------------------------
 // REST: routeIf(enabled, method, pattern, perm, handler) in registerRoutes.
 // ---------------------------------------------------------------------------
@@ -384,7 +364,7 @@ func TestRouteRegistrationNeverConditionalOnNodeRole_GRPC(t *testing.T) {
 	root := repoRoot(t)
 	seen, violations := scanIfGate(t, ifGateTarget{
 		transport: "grpc",
-		files:     goFilesIn(t, filepath.Join(root, "pkg/api/grpc")),
+		files:     goFiles(t, filepath.Join(root, "pkg/api/grpc"), goWalkOptions{topOnly: true, skipTests: true}),
 	})
 	if seen < minimumGRPCGateIfs {
 		t.Fatalf("found %d if-conditions in pkg/api/grpc, under the floor of %d: the scan is not seeing the handlers", seen, minimumGRPCGateIfs)
@@ -414,7 +394,7 @@ func TestRouteRegistrationNeverConditionalOnNodeRole_Embedded(t *testing.T) {
 	root := repoRoot(t)
 	seen, violations := scanIfGate(t, ifGateTarget{
 		transport: "embedded",
-		files:     goFilesIn(t, filepath.Join(root, "sdk/go/transport/embedded")),
+		files:     goFiles(t, filepath.Join(root, "sdk/go/transport/embedded"), goWalkOptions{topOnly: true, skipTests: true}),
 	})
 	if seen < minimumEmbeddedGateIfs {
 		t.Fatalf("found %d if-conditions in sdk/go/transport/embedded, under the floor of %d: the scan is not seeing the transport", seen, minimumEmbeddedGateIfs)
