@@ -89,7 +89,6 @@ tls:
   ca_file: ""
   cert_file: ""
   key_file: ""
-  min_version: "TLS1.3"
   # Leaving ca_file/cert_file/key_file empty auto-resolves TLS material
   # (generate for single-node, or enroll into an existing cluster); there is
   # no separate "auto_tls" toggle. See the "tls" section below.
@@ -631,7 +630,6 @@ Configures TLS for all network listeners (REST, gRPC, Raft).
 | `cert_file`      | string   | `""`      | no       | `--tls-cert-file` | Path to TLS certificate PEM file                    |
 | `key_file`       | string   | `""`      | no       | `--tls-key-file`  | Path to TLS private key PEM file                    |
 | `client_auth`    | string   | `""`      | no       | `--tls-client-auth` | Client certificate requirement; see below        |
-| `min_version`    | string   | `"TLS1.3"`| no       | N/A               | Minimum TLS version: `"TLS1.2"` or `"TLS1.3"`       |
 | `additional_cas` | []string | `[]`      | no       | N/A               | Extra CA PEM files layered onto the client-CA pool  |
 
 TLS material comes from `resolveTLS` (`cmd/qrdbd/bootstrap.go`), an ordered
@@ -652,7 +650,8 @@ of the three is not a supported partial state.
 - `client_auth`, when non-empty, must be one of: `none`, `request`, `require`,
   `require_and_verify`. Empty derives the mode from whether `auth.enabled` is
   true (see [identity-rbac](identity-rbac/architecture.md)).
-- `min_version`, when non-empty, must be one of: `TLS1.2`, `TLS1.3`.
+- Nothing selects a TLS version: every listener is TLS 1.3. A file that still
+  has the removed `min_version` key is refused as an unknown field.
 - When `enabled` is `false`, no TLS validation is performed.
 
 **Notes:**
