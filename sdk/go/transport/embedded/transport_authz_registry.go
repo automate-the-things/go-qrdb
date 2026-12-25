@@ -108,6 +108,7 @@ var operationPermissions = map[string]permission.Permission{
 	"IndexDrop":   permission.IndexDrop,
 	"IndexQuery":  permission.IndexQuery,
 	"IndexScan":   permission.IndexScan,
+	"IndexPage":   permission.IndexScan,
 	"IndexList":   permission.IndexList,
 
 	// Timeseries
