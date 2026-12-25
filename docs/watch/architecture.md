@@ -157,7 +157,7 @@ comes from. A change to any of this is a SPEC row, not a doc edit.
   boundary reaches the watcher live (`pkg/watch/hub.go:Hub.WatchPrefix`,
   `pkg/watch/hub.go:Hub.captureReplayBoundary`).
 - **Replay order.** A replaying watcher first receives a `Created` response
-  whose `Revision` is the boundary, then one response per historical event from
+  whose `Revision` is the boundary, then one response per historical revision from
   the start revision through the boundary, then the live events that arrived
   meanwhile (`pkg/watch/hub.go:Hub.startReplay`). Live events are held in
   staging while replay runs (`pkg/watch/watcher.go:watcher.send`) and flushed by
