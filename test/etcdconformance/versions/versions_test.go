@@ -110,13 +110,79 @@ func TestNewest_FromModuleVersions(t *testing.T) {
 	}
 
 	f := File{Minors: []Entry{entry("36"), entry("37")}}
-	if err := f.Check([]string{"v0.36.9", "v0.37.0", "v0.38.0-rc.1"}); err != nil {
+	if err := f.Check([]string{"v0.36.2", "v0.36.9", "v0.37.0", "v0.37.2", "v0.38.0-rc.1"}); err != nil {
 		t.Errorf("Check against the pinned minors = %v, want no error", err)
 	}
-	if err := f.Check([]string{"v0.36.9", "v0.37.0", "v0.38.0"}); err == nil {
-		t.Error("Check passes although upstream released 1.38")
+	if err := f.Check([]string{"v0.36.2", "v0.37.2", "v0.38.0"}); err == nil || !strings.Contains(err.Error(), "1.38") {
+		t.Errorf("Check although upstream released 1.38 = %v, want an error naming it", err)
 	}
 	if err := f.Check(nil); err == nil {
 		t.Error("Check passes against an empty version list")
+	}
+}
+
+// A pin is a release upstream published: a published minor does not vouch for
+// a patch that does not exist.
+func TestCheck_EveryPinIsPublished(t *testing.T) {
+	f := File{Minors: []Entry{entry("36"), entry("37")}}
+	for name, tc := range map[string]struct {
+		published []string
+		absent    []string
+	}{
+		"both published":     {[]string{"v0.36.2", "v0.37.2"}, nil},
+		"one patch absent":   {[]string{"v0.36.2", "v0.37.1", "v0.37.3"}, []string{"v0.37.2"}},
+		"only its candidate": {[]string{"v0.36.1", "v0.36.2-rc.0", "v0.37.2"}, []string{"v0.36.2"}},
+		"both absent":        {[]string{"v0.36.20", "v0.37.20"}, []string{"v0.36.2", "v0.37.2"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := f.Check(tc.published)
+			if len(tc.absent) == 0 {
+				if err != nil {
+					t.Fatalf("Check = %v, want no error", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("Check passes, want %v refused", tc.absent)
+			}
+			for _, e := range f.Minors {
+				want := slices.Contains(tc.absent, e.APIServer)
+				if got := strings.Contains(err.Error(), "apiserver "+e.APIServer+" "); got != want {
+					t.Errorf("Check = %v: names %s is %t, want %t", err, e.APIServer, got, want)
+				}
+			}
+		})
+	}
+}
+
+// The file is one JSON value: only white space may follow it.
+func TestParse_NothingAfterTheValue(t *testing.T) {
+	data, err := json.Marshal(File{Minors: []Entry{entry("36")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		tail  string
+		valid bool
+	}{
+		"nothing":         {"", true},
+		"white space":     {" \t\r\n\n", true},
+		"a second object": {"\n" + string(data), false},
+		"an empty object": {"{}", false},
+		"trailing junk":   {"\njunk", false},
+		"a stray brace":   {"}", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte(string(data) + tc.tail))
+			if tc.valid {
+				if err != nil {
+					t.Fatalf("Parse = %v, want no error", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "after the JSON value") {
+				t.Fatalf("Parse = %v, want the data after the value refused", err)
+			}
+		})
 	}
 }
