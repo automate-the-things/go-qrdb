@@ -505,9 +505,11 @@ func TestMCPDEKRewrapKey_RefusesAnInexactVersion(t *testing.T) {
 }
 
 // leakingDEKKeyWrapProvider fails every Wrap after the first with an error
-// that quotes the key it was handed.
+// that quotes the key it was handed: a plain error, or with typed set a
+// *service.CommandConflictError, which a refusal encoder would carry.
 type leakingDEKKeyWrapProvider struct {
 	fakeDEKKeyWrapProvider
+	typed  bool
 	wraps  int
 	leaked string
 }
@@ -517,35 +519,51 @@ func (p *leakingDEKKeyWrapProvider) Wrap(ctx context.Context, keyRef string, key
 		return p.fakeDEKKeyWrapProvider.Wrap(ctx, keyRef, key)
 	}
 	p.leaked = base64.StdEncoding.EncodeToString(key)
+	if p.typed {
+		return nil, &service.CommandConflictError{Message: "rejected input " + p.leaked}
+	}
 	return nil, errors.New("rejected input " + p.leaked)
 }
 
 // TestMCPDEKRewrapKey_ErrorTextCarriesNoKeyMaterial: what a key-wrap provider
 // says about a failed wrap does not reach the caller.
 func TestMCPDEKRewrapKey_ErrorTextCarriesNoKeyMaterial(t *testing.T) {
-	provider := &leakingDEKKeyWrapProvider{}
-	r := keywrap.NewRegistry()
-	if err := r.Register(keywrap.SoftwareProviderID, func() (keywrap.Provider, error) { return provider, nil }); err != nil {
-		t.Fatal(err)
-	}
-	keyring, err := dek.NewKeyring(dekTestStores{}, dek.WithKeyWrapRegistry(r))
-	if err != nil {
-		t.Fatal(err)
-	}
-	svc, err := service.NewDEKService(keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := tenant.WithTenantID(context.Background(), "acme")
-	if err := dekCall(t, ctx, handleDEKRotate(svc), map[string]any{}, &transport.TenantDEKStatusResponse{}); err != nil {
-		t.Fatal(err)
-	}
-	err = dekCall(t, ctx, handleDEKRewrapKey(svc), map[string]any{"version": float64(1)}, &transport.TenantDEKStatusResponse{})
-	if !errors.Is(err, dek.ErrKeyWrapFailed) || provider.leaked == "" {
-		t.Fatalf("rewrap with a failing provider: %T, want ErrKeyWrapFailed from a provider that quoted the key", err)
-	}
-	if strings.Contains(err.Error(), provider.leaked) || strings.Contains(err.Error(), "rejected input") {
-		t.Error("the tool's error text carries the provider's error")
+	for name, typed := range map[string]bool{"plain error": false, "typed refusal": true} {
+		t.Run(name, func(t *testing.T) {
+			provider := &leakingDEKKeyWrapProvider{typed: typed}
+			r := keywrap.NewRegistry()
+			if err := r.Register(keywrap.SoftwareProviderID, func() (keywrap.Provider, error) { return provider, nil }); err != nil {
+				t.Fatal(err)
+			}
+			keyring, err := dek.NewKeyring(dekTestStores{}, dek.WithKeyWrapRegistry(r))
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc, err := service.NewDEKService(keyring)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := tenant.WithTenantID(context.Background(), "acme")
+			if err := dekCall(t, ctx, handleDEKRotate(svc), map[string]any{}, &transport.TenantDEKStatusResponse{}); err != nil {
+				t.Fatal(err)
+			}
+			err = dekCall(t, ctx, handleDEKRewrapKey(svc), map[string]any{"version": float64(1)}, &transport.TenantDEKStatusResponse{})
+			if !errors.Is(err, dek.ErrKeyWrapFailed) || provider.leaked == "" {
+				t.Fatalf("rewrap with a failing provider: %T, want ErrKeyWrapFailed from a provider that quoted the key", err)
+			}
+			// The whole response the error middleware builds: text, code,
+			// reason, metadata and retry delay.
+			wireForm, mErr := json.Marshal(classifiedToolError("qrdb_dek_rewrap_key", err))
+			if mErr != nil {
+				t.Fatal(mErr)
+			}
+			if strings.Contains(string(wireForm), provider.leaked) || strings.Contains(string(wireForm), "rejected input") {
+				t.Errorf("the tool's error response carries the provider's error: %s", wireForm)
+			}
+			if code := ServiceErrorCode(err); code != wire.CodeInvalidArgument {
+				t.Errorf("code %v, want InvalidArgument, the key-wrap failure's own", code)
+			}
+		})
 	}
 }
 
