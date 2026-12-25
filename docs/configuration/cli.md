@@ -180,8 +180,12 @@ shorter tuning instead (`cluster.ApplyTransportlessHostTuning`).
 | `QRDB_BOOTSTRAP_NOISE_HOST` | `bootstrap.noise_host` |
 
 The last four are examples of the general rule, not a closed list: with
-`--config` in play, **any** config key can be overridden by
-`QRDB_<PATH_UPPER_CASED>`. The rows above `QRDB_SEAL_SHARE_TTL` are different —
+`--config` in play, a config key can be overridden by
+`QRDB_<PATH_UPPER_CASED>`. A key the default configuration leaves out
+(`backup`, `database_defaults`, `storage.volume_pools`,
+`storage.allow_degraded_volume_boot`, `storage.objstore`,
+`unix.peer_credentials`) must be in the file first, and an entry of a list has
+no variable of its own. The rows above `QRDB_SEAL_SHARE_TTL` are different —
 they are command-scoped bindings that do not go through the config file.
 
 One variable is neither: `QRDB_SECURE_ALLOW_PROCESS_INSPECTION` has no config

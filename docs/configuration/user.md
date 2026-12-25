@@ -20,8 +20,10 @@ Four layers, in this order:
 1. **Built-in defaults** — every field starts with a production-ready value.
 2. **Your YAML** — only the fields you actually write override the defaults.
    Omitting a field leaves the default; it does not zero it.
-3. **`QRDB_` environment variables** — any field, named by its path upper-cased
-   with separators as underscores: `server.host` is `QRDB_SERVER_HOST`.
+3. **`QRDB_` environment variables** — named by the key's path upper-cased
+   with separators as underscores: `server.host` is `QRDB_SERVER_HOST`. A few
+   keys must be in the file first
+   ([which](cli.md#environment-variables)).
 4. **CLI flags you explicitly set** — a flag left at its own default will not
    overwrite what your YAML or environment said.
 

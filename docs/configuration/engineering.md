@@ -8,9 +8,10 @@
 ```go
 // pkg/config
 func DefaultConfig() *Config
+func Load(path string) (*Config, error)          // file + environment over the defaults, then Validate
 func (c *Config) Validate() error                // returns the FIRST error
 func (c *Config) ValidateCapabilities() error    // separate; called by composition roots
-func (c *Config) EffectiveCapabilities() ...     // sealed into pkg/capabilities at boot
+func (c *Config) EffectiveCapabilities() capabilities.Capabilities // sealed into pkg/capabilities at boot
 
 const DefaultServerHost = "0.0.0.0"              // the defaults-layer bind host
 const DefaultSecureMemoryBudgetMiB int64 = 64    // ceiling of the derived secure-memory budget
@@ -18,9 +19,15 @@ const DefaultSecureMemoryBudgetMiB int64 = 64    // ceiling of the derived secur
 type LoadError struct{ /* implements error and Unwrap() */ }
 type UnknownFieldError struct{ /* File, Path, Line -- schema has no such key */ }
 type ValidationError struct{ /* field path + reason */ }
+type DatabaseConfigError struct{ /* Name, Message -- a databases[] entry */ }
+type DatabaseDefaultsError struct{ /* a database_defaults field */ }
 ```
 
-`sdk/go/types_config.go` re-exports the config types.
+`sdk/go/types_config.go` re-exports the config types as `DaemonConfig` and
+`Daemon*Config`, the errors as `DaemonConfigLoadError`,
+`DaemonConfigValidationError`, `DaemonConfigUnknownFieldError` and
+`DaemonDatabaseConfigError`, and the functions as `DefaultDaemonConfig` and
+`LoadDaemonConfig`.
 
 ## Load order
 
@@ -28,7 +35,9 @@ type ValidationError struct{ /* field path + reason */ }
 2. The YAML file (via `--config`) unmarshaled **on top of** the defaults; only
    fields present in the YAML override.
 3. `QRDB_`-prefixed environment variables, applied by Viper's `AutomaticEnv`
-   over every default-bearing key (`server.host` → `QRDB_SERVER_HOST`).
+   (`server.host` → `QRDB_SERVER_HOST`). A key the default configuration leaves
+   out needs the file to name it
+   ([architecture.md](architecture.md#shape-chosen)).
 4. CLI flags **explicitly set** override everything below them.
 
 Then `Config.Validate()`.
@@ -109,6 +118,10 @@ registry ([architecture.md](architecture.md#what-the-spec-row-stored-configurati
 | etcd enabled on a database | requires the `raft` backend; any other is refused (`*database.EtcdRequiresRaftBackendError`) |
 | Objstore as `raft.sm_storage` | refused — snapshot/backup tier only |
 | Non-pebble `sm_storage` with a state machine that carries its own storage (anything but `disk`, `fast`) | refused |
+| `server.grpc_web.enabled` without `protocols.grpc` | `*ValidationError` on `server.grpc_web.enabled` |
+| `cors.allow_credentials` with the `*` origin | `*ValidationError` on `cors.allow_credentials` |
+| `bootstrap.join_token_file` together with `bootstrap.join_token_env` | `*ValidationError` on `bootstrap.join_token_file` |
+| A volume pool with an empty or duplicate name, a relative path, or a path that overlaps another pool | `*ValidationError` on `storage.volume_pools[...]` |
 | Per-database barrier on a database sharing the default store | refused |
 | Multicast discovery with no secret | the method does not run |
 | `raft.shard_id` at or above `shard.UserMin` (1000) in raft mode | validation error -- the node's own group sits below the user range, whose IDs the cluster issues to databases |
@@ -155,7 +168,7 @@ Per-section detail also appears in the owning feature's folder — `seal` in
 
 ## Test strategy
 
-- **Unit**: the three-layer merge (a YAML omission keeps the default; an unset
+- **Unit**: the layer merge (a YAML omission keeps the default; an unset
   flag does not overwrite YAML), `Validate()` returning the first error with the
   correct field path, and each refusal in the table above.
 - **Strict decoding**: an unknown top-level key, an unknown nested key (path
