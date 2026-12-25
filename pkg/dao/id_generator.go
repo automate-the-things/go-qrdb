@@ -18,7 +18,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/fnv"
-	"reflect"
 	"sync/atomic"
 	"time"
 )
@@ -196,15 +195,8 @@ var _ DeterministicIDGenerator = (*FieldHashGenerator)(nil)
 // and CryptoFieldHashGenerator hash. ok is false when entity does not
 // dereference to a struct or the field does not exist, in which case the
 // caller's own zero/absent behavior applies.
-func structFieldString(entity Entity, fieldName string) (value string, ok bool) {
-	val := reflect.ValueOf(entity)
-	for val.Kind() == reflect.Pointer {
-		val = val.Elem()
-	}
-	if val.Kind() != reflect.Struct {
-		return "", false
-	}
-	field := val.FieldByName(fieldName)
+func structFieldString(entity interface{}, fieldName string) (value string, ok bool) {
+	field := structField(entity, fieldName)
 	if !field.IsValid() {
 		return "", false
 	}
