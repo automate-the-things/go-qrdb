@@ -56,6 +56,8 @@ var webOnlySkipJobs = []string{
 	"integration-image",
 	// #2694: the whole-tree vet and secure-analyzer sweeps.
 	"lint-sweeps",
+	// #2783: the two reproducible builds and their comparison.
+	"reproducible-a", "reproducible-b", "reproducible-compare",
 }
 
 // webOnlyRunJobs are the jobs whose `if:` must never read web_only: a

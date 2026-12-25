@@ -716,9 +716,11 @@ test on arm64 or runs a shipped binary. Three steps close that gap:
   `scripts/release-assets.sh`. `make sbom` writes one for each binary, tarball
   and Go module into `dist/`; `make sbom-image` writes the image's into `bin/`
   (`IMAGE_SBOM_DIR`), because the Release workflow builds the image in a job
-  of its own, which hands the file to the publish job. `make
-  release-assets-check` fails when an artifact has no SBOM, when an SBOM is
-  not CycloneDX, or when it names another build's SHA-256.
+  of its own, which hands the file to both reproducible builds. CI's two builds
+  have no image: `make sbom-image-standin` writes a file of that name from a
+  server tarball, never for a release. `make release-assets-check` fails when
+  an artifact has no SBOM, when an SBOM is not CycloneDX, or when it names
+  another build's SHA-256.
   `test/buildgates/release_assets_test.go` pins those refusals, and that a new
   `go.mod` gets an SBOM. They are not signed yet.
 

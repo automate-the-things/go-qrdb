@@ -34,6 +34,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
 )
 
 // releaseAssetNames is the asset set of 1.2.3-alpha on both platforms, less
@@ -354,6 +356,50 @@ func TestTheReleaseAssetCheckSeesEachWayDistCanDrift(t *testing.T) {
 	}
 }
 
+// fakeNpm stands in for npm in release-assets.sh sdk: pack builds dist/ under
+// the caller's umask, as the SDK's prepack does, and packs it keeping each
+// file's mode, as npm pack does.
+const fakeNpm = `#!/bin/sh
+set -eu
+[ "$1" = pack ] || exit 0
+mkdir -p dist
+echo built >dist/index.js
+tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
+	--transform='s|^|package/|' -cf - dist/index.js | gzip -n >"$3/sdk.tgz"
+echo sdk.tgz
+`
+
+// TestTheSDKPackageDoesNotDependOnTheUmask packs the SDK as the two
+// reproducible legs do, under umask 022 and 027 (#2783): the bytes must be the
+// same.
+func TestTheSDKPackageDoesNotDependOnTheUmask(t *testing.T) {
+	script := filepath.Join(repoRoot(t), "scripts", "release-assets.sh")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte(fakeNpm), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pack := func(umask string) []byte {
+		t.Helper()
+		dir, sdk := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(sdk, "package.json"), []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", `umask "$1"; shift; exec sh "$@"`, "sh", umask, script, "sdk", dir, "1.2.3-alpha", sdk)
+		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("sdk under umask %s: %v\n%s", umask, err, out)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "go-qrdb-sdk-1.2.3-alpha.tgz"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if !bytes.Equal(pack("022"), pack("027")) {
+		t.Fatal("the SDK package differs between umask 022 and 027")
+	}
+}
+
 // TestTheMakefileChecksTheReleaseAssetNames pins the make target release.yml
 // relies on: release-assets ends in release-assets-check, which runs the
 // script's check.
@@ -411,7 +457,8 @@ func TestEveryModuleHasAReleaseSBOM(t *testing.T) {
 
 // TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt: the image
 // exists only in the image job, so its SBOM is written there, before the push,
-// and handed to the publish job before the assets are built.
+// and handed to both reproducible builds before they build the assets, each
+// into the bin/ of its own checkout.
 func TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt(t *testing.T) {
 	wf := parseReleaseWorkflow(t)
 	inOrder := func(job string, wants ...string) {
@@ -426,25 +473,83 @@ func TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt(t *testing.T) 
 		}
 	}
 	inOrder("image", "make docker-build-release", `make sbom-image BUILD_VERSION="${GITHUB_REF_NAME#v}"`, "actions/upload-artifact@", "docker push")
-	inOrder("publish", "actions/download-artifact@", "make release-assets")
+	for leg, dir := range map[string]string{"reproducible-a": "bin", "reproducible-b": "repro-b/go-qrdb/bin"} {
+		if !slices.Contains(wf.Jobs[leg].Needs, "image") {
+			t.Errorf("%s does not need the image job, which writes the image's SBOM", leg)
+		}
+		inOrder(leg, "actions/download-artifact@", "make release-assets BUILD_VERSION=")
+		into := ""
+		for _, s := range wf.Jobs[leg].Steps {
+			if s.With["name"] == "image-sbom" {
+				into = s.With["path"]
+			}
+		}
+		if into != dir {
+			t.Errorf("%s downloads image-sbom into %q, want %q", leg, into, dir)
+		}
+	}
+}
+
+// TestTheSBOMsAreStampedWithTheCommitsTime: every SBOM recipe passes
+// SOURCE_DATE_EPOCH, the build's one time source (#2783), and the Makefile
+// defines it; make expands an undefined variable to nothing.
+func TestTheSBOMsAreStampedWithTheCommitsTime(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := string(raw)
+	for _, command := range []string{"sbom $(RELEASE_DIR)", "image-sbom $(IMAGE_SBOM_DIR)", "image-sbom-standin $(IMAGE_SBOM_DIR)"} {
+		if want := "$(RELEASE_ASSETS_SH) " + command + " $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' "; !strings.Contains(mk, want) {
+			t.Errorf("the Makefile has no recipe with %q", want)
+		}
+	}
+	if !regexp.MustCompile(`(?m)^SOURCE_DATE_EPOCH\s*[?:]?=`).MatchString(mk) {
+		t.Error("the Makefile does not define SOURCE_DATE_EPOCH")
+	}
 }
 
 // pinnedUses is an action reference pinned to a full commit SHA.
 var pinnedUses = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40}$`)
 
-// TestTheReleaseWorkflowPublishesTheAssets covers the workflow half: the
-// publish job builds and checks the assets and takes the pre-release flag
-// from the script; only the image job may write packages; every action is
-// pinned by SHA.
+// TestTheReleaseWorkflowPublishesTheAssets covers the workflow half: both
+// reproducible legs build the assets and write their facts; the publish job
+// takes leg a's build, checks it and takes the pre-release flag from the
+// script; only the image job may write packages; every action is pinned by
+// SHA.
 func TestTheReleaseWorkflowPublishesTheAssets(t *testing.T) {
 	wf := parseReleaseWorkflow(t)
+	for _, leg := range []string{"reproducible-a", "reproducible-b"} {
+		job, ok := wf.Jobs[leg]
+		if !ok {
+			t.Fatalf("no %s job", leg)
+		}
+		legRuns := concatRuns(job.Steps)
+		for _, want := range []string{"make release-assets BUILD_VERSION=", "make repro-facts"} {
+			if !strings.Contains(legRuns, want) {
+				t.Errorf("%s does not run %s", leg, want)
+			}
+		}
+	}
+	if !strings.Contains(concatRuns(wf.Jobs["reproducible-compare"].Steps), "make repro-compare") {
+		t.Error("reproducible-compare does not run make repro-compare")
+	}
 	publish, ok := wf.Jobs["publish"]
 	if !ok {
 		t.Fatal("no publish job")
 	}
+	fromLegA := false
+	for _, s := range publish.Steps {
+		if strings.HasPrefix(s.Uses, "actions/download-artifact@") && s.With["name"] == "reproducible-a" {
+			fromLegA = true
+		}
+	}
+	if !fromLegA {
+		t.Error("publish does not take leg a's assets (download-artifact reproducible-a)")
+	}
 	runs := concatRuns(publish.Steps)
 	for _, want := range []string{
-		`make release-assets BUILD_VERSION="${GITHUB_REF_NAME#v}"`,
+		`make release-assets-check BUILD_VERSION="${GITHUB_REF_NAME#v}"`,
 		`./scripts/release-assets.sh prerelease "${GITHUB_REF_NAME}"`,
 		`./scripts/release-assets.sh integrity`,
 		"for f in dist/*",
@@ -482,5 +587,34 @@ func TestTheReleaseWorkflowPublishesTheAssets(t *testing.T) {
 	}
 	if wf.Permissions["packages"] != "" {
 		t.Error("the workflow-level permissions grant packages; only the image job may")
+	}
+}
+
+// TestCIsReproducibleBuildsWriteTheSBOMs: ci.yml's two builds make the set the
+// asset check demands, SBOMs included, before the check runs (#2783).
+func TestCIsReproducibleBuildsWriteTheSBOMs(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type workflow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Run string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	var wf workflow
+	if err := gocodecyaml.New[workflow]().Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+	for _, leg := range []string{"reproducible-a", "reproducible-b"} {
+		found := false
+		for _, s := range wf.Jobs[leg].Steps {
+			found = found || strings.Contains(s.Run, "make release-sdk-pack sbom-image-standin sbom release-sums release-assets-check\n")
+		}
+		if !found {
+			t.Errorf("ci.yml's %s has no step that writes the SBOMs, then the .sha256 files, then checks the set", leg)
+		}
 	}
 }
