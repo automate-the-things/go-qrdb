@@ -71,7 +71,11 @@ type op struct {
 }
 
 // commit applies ops as one revision and notifies the hub.
-func (s *memSource) commit(ops ...op) int64 {
+func (s *memSource) commit(ops ...op) int64 { return s.commitThen(nil, ops...) }
+
+// commitThen is commit calling afterFirst, if not nil, once the hub has been
+// told of the first change and before it is told of the next.
+func (s *memSource) commitThen(afterFirst func(), ops ...op) int64 {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	s.mu.Lock()
@@ -91,11 +95,14 @@ func (s *memSource) commit(ops ...op) int64 {
 		notes = append(notes, ev)
 	}
 	s.mu.Unlock()
-	for _, ev := range notes {
+	for i, ev := range notes {
 		if ev.Type == watch.EventDelete {
 			s.hub.NotifyDelete(ev.Kv.Key, ev.Kv, nil)
 		} else {
 			s.hub.NotifyPut(ev.Kv.Key, ev.Kv, nil)
+		}
+		if i == 0 && afterFirst != nil {
+			afterFirst()
 		}
 	}
 	return rev
@@ -418,6 +425,118 @@ func TestShipperRestartResumesWithoutLossOrDuplication(t *testing.T) {
 	})
 	if got := rs.lastStart(); got != resume+1 {
 		t.Fatalf("restarted stream at %d, want position %d + 1", got, resume)
+	}
+}
+
+// gatedHistory holds a replay open, after its last change, until the gate
+// closes.
+type gatedHistory struct {
+	*memSource
+	reached chan struct{} // closed when the first replay is held
+	gate    chan struct{}
+	once    sync.Once
+}
+
+func (g *gatedHistory) Replay(startRev, endRev int64, keyMatch func([]byte) bool, prev bool, fn func(*watch.Event) bool) error {
+	err := g.memSource.Replay(startRev, endRev, keyMatch, prev, fn)
+	g.once.Do(func() {
+		close(g.reached)
+		<-g.gate
+	})
+	return err
+}
+
+// endAtMarkSource ends its first stream once the stream has delivered an
+// event at revision after, then a progress mark, and the reader has taken
+// both.
+type endAtMarkSource struct {
+	*recordingSource
+	after int64
+	ended chan struct{} // closed when the first stream has ended
+	next  chan struct{} // later streams open once it is closed
+	once  sync.Once
+}
+
+func (e *endAtMarkSource) WatchFrom(ctx context.Context, startRev int64) (watch.Watcher, error) {
+	first := false
+	e.once.Do(func() { first = true })
+	if !first {
+		select {
+		case <-e.next:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return e.recordingSource.WatchFrom(ctx, startRev)
+	}
+	w, err := e.recordingSource.WatchFrom(ctx, startRev)
+	if err != nil {
+		return nil, err
+	}
+	out := make(chan watch.WatchResponse) // unbuffered: a sent response is taken
+	go func() {
+		defer close(e.ended)
+		defer close(out)
+		seen := false
+		for resp := range w.Events() {
+			select {
+			case out <- resp:
+			case <-ctx.Done():
+				return
+			}
+			seen = seen || (len(resp.Events) > 0 && resp.Revision == e.after)
+			if seen && resp.Progress {
+				return
+			}
+		}
+	}()
+	return &cutWatcher{Watcher: w, events: out}, nil
+}
+
+// cutWatcher is a Watcher whose stream ends where its source cut it.
+type cutWatcher struct {
+	watch.Watcher
+	events <-chan watch.WatchResponse
+}
+
+func (c *cutWatcher) Events() <-chan watch.WatchResponse { return c.events }
+
+// TestShipperStreamEndsInsideATransactionAfterAMark: the replay's progress
+// mark reaches the shipper between the two changes of a transaction and the
+// stream ends there. The reopened stream ships the second change.
+func TestShipperStreamEndsInsideATransactionAfterAMark(t *testing.T) {
+	src := newMemSource()
+	src.put(srcPrefix+"seed", "0")
+	hist := &gatedHistory{memSource: src, reached: make(chan struct{}), gate: make(chan struct{})}
+	src.hub.SetHistory(hist)
+	es := &endAtMarkSource{
+		recordingSource: &recordingSource{HubSource: HubSource{Hub: src.hub, History: hist, Prefix: srcPrefix}},
+		after:           2,
+		ended:           make(chan struct{}),
+		next:            make(chan struct{}),
+	}
+	store := kvstore.NewMemoryKVStore()
+	sh, stop := startShipper(t, Config{Source: es, Store: store, SourcePrefix: srcPrefix, TargetPrefix: srcPrefix,
+		PollInterval: 5 * time.Millisecond, RetryInterval: 5 * time.Millisecond})
+	defer func() { _ = stop() }()
+
+	// The transaction commits while the replay is held, and the hub is told
+	// of its second change only after the stream has ended.
+	<-hist.reached
+	src.commitThen(func() {
+		close(hist.gate)
+		select {
+		case <-es.ended:
+		case <-time.After(5 * time.Second):
+			t.Error("the first stream did not reach a progress mark after the transaction's first event")
+		}
+	}, op{srcPrefix + "a", []byte("1")}, op{srcPrefix + "b", []byte("2")})
+	close(es.next)
+
+	waitFor(t, sh, 2*time.Second, "both keys of the transaction in the replica", func() bool {
+		return equalMaps(src.snapshot(srcPrefix), replicaSnapshot(t, store))
+	})
+	if got := es.lastStart(); got != 2 {
+		t.Fatalf("reopened stream started at %d, want 2, the transaction's revision", got)
 	}
 }
 

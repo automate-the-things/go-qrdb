@@ -417,6 +417,24 @@ func (w *watcher) deliverProgress(resp WatchResponse) {
 	_ = w.enqueue(resp)
 }
 
+// deliverMark queues a WithProgressNotify watch's progress mark at rev: every
+// event of the watch at or below rev is already queued. whole is the highest
+// revision none of whose events is still on its way to the watch, so the mark
+// is raised to the highest revision queued on the watch when that is at or
+// below whole, and never to a revision still being delivered. It is raised to
+// the last mark sent, so marks never go backwards. A cancelled watcher gets no
+// mark.
+func (w *watcher) deliverMark(rev, whole int64) {
+	w.deliverMu.Lock()
+	defer w.deliverMu.Unlock()
+	if w.lastQueued <= whole {
+		rev = max(rev, w.lastQueued)
+	}
+	// Written only by enqueue, which holds deliverMu.
+	rev = max(rev, w.lastProgress)
+	_ = w.enqueue(WatchResponse{WatchID: int64(w.id), Revision: rev, Progress: true})
+}
+
 // isProgress reports whether resp is a progress response (no events).
 func isProgress(resp WatchResponse) bool {
 	return resp.Progress && len(resp.Events) == 0
