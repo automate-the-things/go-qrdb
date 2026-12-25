@@ -34,6 +34,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -225,7 +226,7 @@ func TestChainFileLogger_VerifyChainSet_ChainOrderComesFromDigestsNotNames(t *te
 	archives := before.Order[:len(before.Order)-1]
 	renamed := make([]string, len(archives))
 	for i, p := range archives {
-		renamed[i] = filepath.Join(dir, "audit-2099-01-01-"+itoa(len(archives)-i)+".ndjson")
+		renamed[i] = filepath.Join(dir, "audit-2099-01-01-"+strconv.Itoa(len(archives)-i)+".ndjson")
 		if err := os.Rename(p, renamed[i]); err != nil {
 			t.Fatalf("rename: %v", err)
 		}

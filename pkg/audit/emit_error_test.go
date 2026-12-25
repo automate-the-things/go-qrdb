@@ -29,6 +29,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -441,7 +442,7 @@ func TestChainFileLogger_Emit_PersistentRotationFailure_DoesNotWedgeTheNode(t *t
 	const events = 25
 	ctx := context.Background()
 	for i := 0; i < events; i++ {
-		if emitErr := l.Emit(ctx, AuditEvent{Actor: "a", Action: "evt", Resource: itoa(i)}); emitErr != nil {
+		if emitErr := l.Emit(ctx, AuditEvent{Actor: "a", Action: "evt", Resource: strconv.Itoa(i)}); emitErr != nil {
 			t.Fatalf("emit %d refused a durable record: %v", i, emitErr)
 		}
 	}
