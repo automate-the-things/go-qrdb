@@ -184,10 +184,12 @@ func applyRenamedKeys(v *viper.Viper, data []byte) error {
 			continue
 		}
 		parts := strings.Split(present, ".")
-		for _, part := range slices.Backward(parts) {
-			value = map[string]any{part: value}
+		last := len(parts) - 1
+		merged := map[string]any{parts[last]: value}
+		for _, part := range slices.Backward(parts[:last]) {
+			merged = map[string]any{part: merged}
 		}
-		if err := v.MergeConfigMap(value.(map[string]any)); err != nil {
+		if err := v.MergeConfigMap(merged); err != nil {
 			return err
 		}
 	}
