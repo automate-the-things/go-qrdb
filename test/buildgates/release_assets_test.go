@@ -31,11 +31,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
 
-// releaseAssetNames is the exact asset set of 1.2.3-alpha on both platforms.
+// releaseAssetNames is the asset set of 1.2.3-alpha on both platforms, less
+// its SBOMs, which releaseSBOMNames lists.
 var releaseAssetNames = []string{
 	"SHA256SUMS",
 	"go-qrdb-sdk-1.2.3-alpha.tgz",
@@ -64,6 +66,32 @@ var releaseAssetNames = []string{
 
 // releaseAssets runs scripts/release-assets.sh and returns its stdout,
 // stderr and whether it exited 0.
+// releaseSBOMNames is the SBOM set of 1.2.3-alpha on both platforms: one for
+// each binary and tarball, each of the nine Go modules and the image.
+var releaseSBOMNames = []string{
+	"go-qrdb-sdk-1.2.3-alpha.tgz.cdx.json",
+	"go-qrdb-server-1.2.3-alpha-linux-amd64.tar.gz.cdx.json",
+	"go-qrdb-server-1.2.3-alpha-linux-arm64.tar.gz.cdx.json",
+	"qrdb-1.2.3-alpha-linux-amd64.cdx.json",
+	"qrdb-1.2.3-alpha-linux-amd64-fips.cdx.json",
+	"qrdb-1.2.3-alpha-linux-arm64.cdx.json",
+	"qrdb-1.2.3-alpha-linux-arm64-fips.cdx.json",
+	"qrdbd-1.2.3-alpha-linux-amd64.cdx.json",
+	"qrdbd-1.2.3-alpha-linux-amd64-fips.cdx.json",
+	"qrdbd-1.2.3-alpha-linux-arm64.cdx.json",
+	"qrdbd-1.2.3-alpha-linux-arm64-fips.cdx.json",
+	"go-qrdb-image-1.2.3-alpha.cdx.json",
+	"go-qrdb-module-1.2.3-alpha.cdx.json",
+	"go-qrdb-module-sdk-go-1.2.3-alpha.cdx.json",
+	"go-qrdb-module-sdk-go-gorm-conformance-1.2.3-alpha.cdx.json",
+	"go-qrdb-module-test-clusterproof-1.2.3-alpha.cdx.json",
+	"go-qrdb-module-test-performance-cmd-kvcompare-1.2.3-alpha.cdx.json",
+	"go-qrdb-module-test-performance-etcd-benchmark-1.2.3-alpha.cdx.json",
+	"go-qrdb-module-test-performance-qrdb-1.2.3-alpha.cdx.json",
+	"go-qrdb-module-test-performance-tikv-1.2.3-alpha.cdx.json",
+	"go-qrdb-module-test-vanguardprobe-1.2.3-alpha.cdx.json",
+}
+
 func releaseAssets(t *testing.T, args ...string) (string, string, bool) {
 	t.Helper()
 	script := filepath.Join(repoRoot(t), "scripts", "release-assets.sh")
@@ -84,7 +112,12 @@ func TestTheReleaseAssetNamesAreTheContract(t *testing.T) {
 	if !ok {
 		t.Fatalf("names failed: %s", errOut)
 	}
-	if got, want := strings.Fields(out), releaseAssetNames; strings.Join(got, "\n") != strings.Join(want, "\n") {
+	want := slices.Clone(releaseAssetNames)
+	for _, n := range releaseSBOMNames {
+		want = append(want, n, n+".sha256")
+	}
+	slices.Sort(want)
+	if got := strings.Fields(out); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("release asset names:\n got %q\nwant %q", got, want)
 	}
 }
@@ -124,7 +157,8 @@ func TestAnAlphaTagPublishesAPreRelease(t *testing.T) {
 
 // writeReleaseFixture fills dir with the asset set of version on platforms:
 // stand-in binaries and SDK tarball, real server tarballs under their top
-// directory, and a correct .sha256 beside each asset that has one.
+// directory, an SBOM for each artifact, and a correct .sha256 beside each asset
+// that has one.
 func writeReleaseFixture(t *testing.T, dir, version string, platforms ...string) {
 	t.Helper()
 	out, errOut, ok := releaseAssets(t, append([]string{"names", version}, platforms...)...)
@@ -135,7 +169,7 @@ func writeReleaseFixture(t *testing.T, dir, version string, platforms ...string)
 	for _, n := range names {
 		var body []byte
 		switch {
-		case strings.HasSuffix(n, ".sha256"):
+		case strings.HasSuffix(n, ".sha256"), strings.HasSuffix(n, ".cdx.json"):
 			continue
 		case strings.HasSuffix(n, ".tar.gz"):
 			body = serverTarball(t, strings.TrimSuffix(n, ".tar.gz"))
@@ -147,9 +181,29 @@ func writeReleaseFixture(t *testing.T, dir, version string, platforms ...string)
 		}
 	}
 	for _, n := range names {
+		if strings.HasSuffix(n, ".cdx.json") {
+			writeSBOM(t, dir, strings.TrimSuffix(n, ".cdx.json"))
+		}
+	}
+	for _, n := range names {
 		if strings.HasSuffix(n, ".sha256") {
 			writeSHA256(t, dir, strings.TrimSuffix(n, ".sha256"))
 		}
+	}
+}
+
+// writeSBOM writes the SBOM of the file name in dir, or of a module or the
+// image when there is no such file.
+func writeSBOM(t *testing.T, dir, name string) {
+	t.Helper()
+	sum := ""
+	if body, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
+		h := sha256.Sum256(body)
+		sum = hex.EncodeToString(h[:])
+	}
+	text := "{\n  \"bomFormat\": \"CycloneDX\",\n  \"content\": \"" + sum + "\"\n}\n"
+	if err := os.WriteFile(filepath.Join(dir, name+".cdx.json"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -254,6 +308,36 @@ func TestTheReleaseAssetCheckSeesEachWayDistCanDrift(t *testing.T) {
 			},
 			"is outside the top directory",
 		},
+		"an artifact has no SBOM": {
+			func(t *testing.T, dir string) {
+				for _, n := range []string{"", ".sha256"} {
+					if err := os.Remove(filepath.Join(dir, "qrdbd-"+ver+"-linux-amd64.cdx.json"+n)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+			"qrdbd-" + ver + "-linux-amd64.cdx.json: missing",
+		},
+		"an SBOM is not CycloneDX": {
+			func(t *testing.T, dir string) {
+				name := "go-qrdb-image-" + ver + ".cdx.json"
+				if err := os.WriteFile(filepath.Join(dir, name), []byte("{}\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				writeSHA256(t, dir, name)
+			},
+			"not a CycloneDX SBOM",
+		},
+		"an SBOM describes another build of the file": {
+			func(t *testing.T, dir string) {
+				name := "qrdb-" + ver + "-linux-amd64"
+				if err := os.WriteFile(filepath.Join(dir, name), []byte("rebuilt\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				writeSHA256(t, dir, name)
+			},
+			"does not record the checksum of qrdb-" + ver + "-linux-amd64",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -289,6 +373,60 @@ func TestTheMakefileChecksTheReleaseAssetNames(t *testing.T) {
 	if m == nil || !strings.Contains(m[1], "release-assets-check") {
 		t.Fatal("make release-assets does not end in release-assets-check")
 	}
+	// The SBOMs are read from the finished files, and summed with them.
+	at := -1
+	for _, target := range []string{"release-artifacts", "release-server-tarballs", "release-sdk-pack", "sbom", "release-sums", "release-assets-check"} {
+		i := strings.Index(m[1], "--no-print-directory "+target+"\n")
+		if i <= at {
+			t.Fatalf("make release-assets does not run %s, or runs it too early", target)
+		}
+		at = i
+	}
+}
+
+// TestEveryModuleHasAReleaseSBOM holds the script's module list to the
+// Makefile's, which deps_modules_test.go holds to the go.mod files.
+func TestEveryModuleHasAReleaseSBOM(t *testing.T) {
+	root := repoRoot(t)
+	script, err := os.ReadFile(filepath.Join(root, "scripts", "release-assets.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk, err := os.ReadFile(filepath.Join(root, "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^modules="([^"]*)"$`).FindSubmatch(script)
+	if m == nil {
+		t.Fatal("release-assets.sh has no modules list")
+	}
+	want, ok := makefileDepsCheckModules(string(mk))
+	if !ok {
+		t.Fatal("the Makefile has no DEPS_CHECK_MODULES")
+	}
+	if got := strings.Fields(string(m[1])); !slices.Equal(got, want) {
+		t.Fatalf("release-assets.sh writes SBOMs for the modules %v, want DEPS_CHECK_MODULES %v", got, want)
+	}
+}
+
+// TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt: the image
+// exists only in the image job, so its SBOM is written there, before the push,
+// and handed to the publish job before the assets are built.
+func TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt(t *testing.T) {
+	wf := parseReleaseWorkflow(t)
+	inOrder := func(job string, wants ...string) {
+		at := 0
+		for _, s := range wf.Jobs[job].Steps {
+			if at < len(wants) && strings.Contains(s.Uses+"\n"+s.Run, wants[at]) {
+				at++
+			}
+		}
+		if at < len(wants) {
+			t.Errorf("job %s has no step with %q after %q", job, wants[at], wants[:at])
+		}
+	}
+	inOrder("image", "make docker-build-release", `make sbom-image BUILD_VERSION="${GITHUB_REF_NAME#v}"`, "actions/upload-artifact@", "docker push")
+	inOrder("publish", "actions/download-artifact@", "make release-assets")
 }
 
 // pinnedUses is an action reference pinned to a full commit SHA.
