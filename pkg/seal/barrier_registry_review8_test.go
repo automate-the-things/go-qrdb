@@ -25,6 +25,7 @@ import (
 // runs, so it can neither delete the live migration's staging key nor swap
 // its directories (#2615 review 8, finding 2).
 func TestRegisterVolumeTenant_DuplicateRunsNoRecovery(t *testing.T) {
+	t.Parallel()
 	reg, _, _ := newPooledRegistryUnsealed(t)
 	ctx := context.Background()
 	reserveVolumeTenant(t, reg, "vol-dup")
@@ -50,6 +51,7 @@ func TestRegisterVolumeTenant_DuplicateRunsNoRecovery(t *testing.T) {
 // While a registration of a tenant runs, a second one is refused without
 // touching the tenant's storage.
 func TestRegisterVolumeTenant_ConcurrentRegistrationRefused(t *testing.T) {
+	t.Parallel()
 	reg, _, _ := newPooledRegistryUnsealed(t)
 	ctx := context.Background()
 	reserveVolumeTenant(t, reg, "vol-race")
@@ -71,6 +73,7 @@ func TestRegisterVolumeTenant_ConcurrentRegistrationRefused(t *testing.T) {
 // unrelated barrier passes sameIncarnation against pre-move handles
 // (#2615 review 8, finding 9).
 func TestRegisterTenant_RefusedDuringMoveHold(t *testing.T) {
+	t.Parallel()
 	reg, _, _ := newPooledRegistryUnsealed(t)
 	ctx := context.Background()
 	reserveVolumeTenant(t, reg, "vol-move")

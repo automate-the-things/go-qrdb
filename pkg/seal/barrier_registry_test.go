@@ -83,6 +83,7 @@ func (l *unsealedLog) observe(_ context.Context, tenantID string) {
 }
 
 func TestBarrierRegistry_OnTenantUnsealed_ReportsExistingAndLaterTenants(t *testing.T) {
+	t.Parallel()
 	reg := newTestRegistry(t)
 	ctx := context.Background()
 	registerSoftwareShell(t, reg, "existing")
@@ -109,6 +110,7 @@ func TestBarrierRegistry_OnTenantUnsealed_ReportsExistingAndLaterTenants(t *test
 }
 
 func TestBarrierRegistry_OnTenantUnsealed_FollowsAReplacedBarrier(t *testing.T) {
+	t.Parallel()
 	reg := newTestRegistry(t)
 	ctx := context.Background()
 	registerSoftwareShell(t, reg, "acme")
@@ -136,6 +138,7 @@ func TestBarrierRegistry_OnTenantUnsealed_FollowsAReplacedBarrier(t *testing.T) 
 }
 
 func TestBarrierRegistry_OnTenantUnsealed_IgnoresNilAndUnregisteredReplace(t *testing.T) {
+	t.Parallel()
 	reg := newTestRegistry(t)
 	registerSoftwareShell(t, reg, "acme")
 	reg.OnTenantUnsealed(nil)
@@ -247,6 +250,7 @@ func TestBarrierRegistry_RegisterTenant_EmptyID(t *testing.T) {
 // ---------- RegisterTenantDefault tests ----------
 
 func TestBarrierRegistry_RegisterTenantDefault_Success(t *testing.T) {
+	t.Parallel()
 	reg := newTestRegistry(t)
 	ctx := context.Background()
 	creds := MustCredentials(context.Background(), []byte("tenant-pw"))
@@ -463,6 +467,7 @@ func TestBarrierRegistry_UnregisterTenant_NotFound(t *testing.T) {
 // ---------- InitializeTenant / UnsealTenant / SealTenant / TenantStatus ----------
 
 func TestBarrierRegistry_TenantLifecycle(t *testing.T) {
+	t.Parallel()
 	reg := newTestRegistry(t)
 	base := NewMemoryBackend()
 	ctx := context.Background()
@@ -594,6 +599,7 @@ func TestBarrierRegistry_ListTenants_MultipleTenants(t *testing.T) {
 // ---------- SealAll tests ----------
 
 func TestBarrierRegistry_SealAll(t *testing.T) {
+	t.Parallel()
 	reg := newTestRegistry(t)
 	ctx := context.Background()
 	creds := MustCredentials(context.Background(), []byte("pw"))
@@ -640,6 +646,7 @@ func TestBarrierRegistry_SealAll(t *testing.T) {
 // ---------- Close tests ----------
 
 func TestBarrierRegistry_Close(t *testing.T) {
+	t.Parallel()
 	reg := newTestRegistry(t)
 	ctx := context.Background()
 	creds := MustCredentials(context.Background(), []byte("pw"))

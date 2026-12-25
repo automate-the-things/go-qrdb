@@ -78,6 +78,7 @@ func newGuardedTestBarrier(t *testing.T, base StorageBackend) *StorageBarrier {
 // backend actually held. An implementation that encrypted `expected` to build
 // the guard would fail here every time.
 func TestStorageBarrier_CompareAndSwap_GuardsOnCiphertextComparesOnPlaintext(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	b := newGuardedTestBarrier(t, NewMemoryBackend())
 
@@ -110,6 +111,7 @@ func TestStorageBarrier_CompareAndSwap_GuardsOnCiphertextComparesOnPlaintext(t *
 // Without this, the test above could pass against an implementation that
 // happened to be deterministic, and the design note would be unverified.
 func TestStorageBarrier_CompareAndSwap_IsNotDeterministicallyEncrypted(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	base := NewMemoryBackend()
 	b := newGuardedTestBarrier(t, base)
@@ -138,6 +140,7 @@ func TestStorageBarrier_CompareAndSwap_IsNotDeterministicallyEncrypted(t *testin
 // against the DECRYPTED value, so a caller holding a stale plaintext is
 // refused and nothing changes.
 func TestStorageBarrier_GuardedWrites_DeclineOnAStalePlaintext(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("CompareAndSwap", func(t *testing.T) {
@@ -173,6 +176,7 @@ func TestStorageBarrier_GuardedWrites_DeclineOnAStalePlaintext(t *testing.T) {
 
 // TestStorageBarrier_CompareAndDelete_RemovesOnAMatch covers the success arm.
 func TestStorageBarrier_CompareAndDelete_RemovesOnAMatch(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	b := newGuardedTestBarrier(t, NewMemoryBackend())
 
@@ -197,6 +201,7 @@ func TestStorageBarrier_CompareAndDelete_RemovesOnAMatch(t *testing.T) {
 // otherwise every caller has to special-case an error that is not one
 // (go-qrdb#56). A swap also does not CREATE.
 func TestStorageBarrier_GuardedWrites_AbsentIsUnchangedNotAnError(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("CompareAndSwap does not create", func(t *testing.T) {
@@ -230,6 +235,7 @@ func TestStorageBarrier_GuardedWrites_AbsentIsUnchangedNotAnError(t *testing.T) 
 // decrypt, so it cannot evaluate the plaintext comparison at all -- answering
 // "false" would be indistinguishable from "your expected value was stale".
 func TestStorageBarrier_GuardedWrites_RefuseWhileSealed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	b := newGuardedTestBarrier(t, NewMemoryBackend())
 	if err := b.Put(ctx, "k", []byte("v")); err != nil {
@@ -270,6 +276,7 @@ var storageBackendImpliesGuardedDelete = func(b StorageBackend) guardedDeleteBac
 // storageBackendImpliesGuardedDelete above -- and a test that pretended to
 // cover it would have to construct something the type system forbids.
 func TestStorageBarrier_CompareAndSwap_RefusesOnABackendWithoutIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	mem := NewMemoryBackend()
 	b := newGuardedTestBarrier(t, mem)
@@ -300,6 +307,7 @@ func TestStorageBarrier_CompareAndSwap_RefusesOnABackendWithoutIt(t *testing.T) 
 // caller its guarded write was cleanly declined when the store is in fact
 // broken, and a retry loop would spin forever on a healthy-looking answer.
 func TestStorageBarrier_GuardedWrites_PropagateARealGetFailure(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	boom := errors.New("backend unavailable")
 	b := newGuardedTestBarrier(t, NewMemoryBackend())
@@ -320,6 +328,7 @@ func TestStorageBarrier_GuardedWrites_PropagateARealGetFailure(t *testing.T) {
 // a caller that then wrote a "corrected" value would destroy whatever was
 // really there.
 func TestStorageBarrier_GuardedWrites_ReportUndecryptableStoredBytes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	mem := NewMemoryBackend()
 	b := newGuardedTestBarrier(t, mem)
@@ -372,6 +381,7 @@ func (r *rewritingBackend) Get(ctx context.Context, key string) ([]byte, error) 
 // is the batch counterpart of the CompareAndSwap property: a plaintext guard
 // that matches is applied, and the writes land encrypted.
 func TestStorageBarrier_PutAllIfAllUnchanged_GuardsOnCiphertextComparesOnPlaintext(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	base := NewMemoryBackend()
 	b := newGuardedTestBarrier(t, base)
@@ -403,6 +413,7 @@ func TestStorageBarrier_PutAllIfAllUnchanged_GuardsOnCiphertextComparesOnPlainte
 }
 
 func TestStorageBarrier_PutAllIfAllUnchanged_DeclinesAndWritesNothing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cases := map[string]kvstore.Guard{
 		"stale plaintext":            {Key: "held", Value: []byte("other")},
@@ -431,6 +442,7 @@ func TestStorageBarrier_PutAllIfAllUnchanged_DeclinesAndWritesNothing(t *testing
 // the guard handed down is the ciphertext that was read: a rewrite of the same
 // plaintext in between makes the backend refuse.
 func TestStorageBarrier_PutAllIfAllUnchanged_RefusesWhenTheCiphertextMoved(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	base := &rewritingBackend{MemoryBackend: NewMemoryBackend(), guardKey: "held"}
 	b := newGuardedTestBarrier(t, base)
@@ -453,6 +465,7 @@ func TestStorageBarrier_PutAllIfAllUnchanged_RefusesWhenTheCiphertextMoved(t *te
 }
 
 func TestStorageBarrier_PutAllIfAllUnchanged_RefusesWhileSealed(t *testing.T) {
+	t.Parallel()
 	b := newGuardedTestBarrier(t, NewMemoryBackend())
 	if err := b.Seal(); err != nil {
 		t.Fatalf("Seal: %v", err)
@@ -463,6 +476,7 @@ func TestStorageBarrier_PutAllIfAllUnchanged_RefusesWhileSealed(t *testing.T) {
 }
 
 func TestStorageBarrier_PutAllIfAllUnchanged_RefusesOnABackendWithoutIt(t *testing.T) {
+	t.Parallel()
 	b := newGuardedTestBarrier(t, nonGuardedBackend{NewMemoryBackend()})
 	_, err := b.PutAllIfAllUnchanged(context.Background(), []kvstore.Guard{{Key: "g"}}, nil)
 	if !errors.Is(err, ErrGuardedBatchUnsupported) || !errors.Is(err, kvstore.ErrAtomicWriteUnsupported) {
@@ -485,6 +499,7 @@ func (f *failingGetBatchBackend) Get(ctx context.Context, key string) ([]byte, e
 }
 
 func TestStorageBarrier_PutAllIfAllUnchanged_ReportsReadAndDecryptFailures(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	readErr := errors.New("disk on fire")
 	failing := &failingGetBatchBackend{MemoryBackend: NewMemoryBackend()}

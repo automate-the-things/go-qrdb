@@ -83,6 +83,7 @@ func TestSetSystemBarrierReplacesTheLiveBarrier(t *testing.T) {
 // volume lifecycle's lock and unlock. A swap that left them on the replaced
 // barrier would let the live one seal and unseal without them.
 func TestSetSystemBarrierMovesTheObserversToTheReplacement(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	reg := newNoPoolRegistry(t)
 	original := reg.SystemBarrier()
@@ -121,6 +122,7 @@ func TestSetSystemBarrierMovesTheObserversToTheReplacement(t *testing.T) {
 // own observer: it moves with the others rather than being registered again,
 // so the replacement's unseal brings each system-managed tenant back once.
 func TestSetSystemBarrierUnsealsSystemManagedTenantsOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	reg := newNoPoolRegistry(t)
 	replacement := newSwapBarrier(t, "sys/root-2")
@@ -409,6 +411,7 @@ func TestTenantBarrierKVStoreRefusesANilBarrier(t *testing.T) {
 // is that the tenant-scoping wrapper does not lose the "created?" answer,
 // which callers build single-use semantics on.
 func TestTenantBarrierKVStorePutIfAbsentIsSingleUse(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	reg := newNoPoolRegistry(t)
 
@@ -546,6 +549,7 @@ func TestDeleteRootKeyToleratesAnAbsentBlob(t *testing.T) {
 // initialization there IS a blob, and it must actually go away -- otherwise
 // the wedge above is exactly what happens on the next mint.
 func TestDeleteRootKeyRemovesAPersistedBlob(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	backend := NewMemoryBackend()
 	b, err := NewStorageBarrier(testLogger(), backend,
@@ -619,6 +623,7 @@ func TestLoadMigrationJournalReportsNoneAndThenTheJournal(t *testing.T) {
 // afterwards would leave a plaintext root key resident in memory on a path
 // that returns an error and never reaches the deferred wipe.
 func TestChangePasswordRefusesBeforeItTouchesKeyMaterial(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("sealed barrier", func(t *testing.T) {
@@ -642,6 +647,7 @@ func TestChangePasswordRefusesBeforeItTouchesKeyMaterial(t *testing.T) {
 // TestStartRekeyRefusesWithoutAShamirSetup covers StartRekey's guard chain:
 // every precondition is checked before any holder is asked for a share.
 func TestStartRekeyRefusesWithoutAShamirSetup(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("sealed barrier", func(t *testing.T) {

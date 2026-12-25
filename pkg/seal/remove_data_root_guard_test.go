@@ -59,6 +59,7 @@ func requireOutside(t *testing.T, reg *BarrierRegistry, path string) {
 // TestRequirePathInsideLocalPools_SiblingWithTheSamePrefixIsOutside: /pool10 is
 // not inside /pool1. Containment is by path component, never by string prefix.
 func TestRequirePathInsideLocalPools_SiblingWithTheSamePrefixIsOutside(t *testing.T) {
+	t.Parallel()
 	parent := t.TempDir()
 	reg, _ := newPooledTestRegistryAt(t, filepath.Join(parent, "pool1"))
 	sibling := filepath.Join(parent, "pool10", "tenant")
@@ -80,6 +81,7 @@ func TestRequirePathInsideLocalPools_SiblingWithTheSamePrefixIsOutside(t *testin
 // itself is always absolute and clean by contract (pkg/volume.Volume), so
 // there is no pool base to exercise this against.
 func TestRequirePathInsideLocalPools_TrailingSeparators(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := t.TempDir()
 	reg, _ := newPooledTestRegistryAt(t, pool)
@@ -112,6 +114,7 @@ func TestRequirePathInsideLocalPools_TrailingSeparators(t *testing.T) {
 // directory and removes its entries, so following the link would empty the
 // target.
 func TestRequirePathInsideLocalPools_SymlinkedTenantDirectoryIsOutside(t *testing.T) {
+	t.Parallel()
 	reg, _ := newPooledTestRegistry(t)
 	base := poolBase(t, reg)
 	target, file := victim(t)
@@ -128,6 +131,7 @@ func TestRequirePathInsideLocalPools_SymlinkedTenantDirectoryIsOutside(t *testin
 // above the path -- here a directory in the pool that points outside it --
 // carries the removal outside just the same.
 func TestRequirePathInsideLocalPools_SymlinkedAncestorIsOutside(t *testing.T) {
+	t.Parallel()
 	reg, _ := newPooledTestRegistry(t)
 	base := poolBase(t, reg)
 	target, _ := victim(t)
@@ -158,6 +162,7 @@ func TestRequirePathInsideLocalPools_SymlinkedAncestorIsOutside(t *testing.T) {
 // symlinked pool base: resolving both sides keeps its tenants inside, and
 // their removal proceeds.
 func TestRequirePathInsideLocalPools_SymlinkedPoolPathStillContainsItsTenants(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	real := t.TempDir()
 	alias := filepath.Join(t.TempDir(), "pool-alias")
@@ -185,6 +190,7 @@ func TestRequirePathInsideLocalPools_SymlinkedPoolPathStillContainsItsTenants(t 
 // resolution fails for a reason other than not existing -- here a link loop
 // -- is refused, carrying the cause.
 func TestRequirePathInsideLocalPools_UnresolvablePathIsRefused(t *testing.T) {
+	t.Parallel()
 	reg, _ := newPooledTestRegistry(t)
 	base := poolBase(t, reg)
 	a, b := filepath.Join(base, "a"), filepath.Join(base, "b")

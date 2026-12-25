@@ -33,6 +33,7 @@ import (
 // assertion passes against both constructors and is the one that proves
 // nothing.
 func TestSoftwareStrategyBindingModes_CredentialSemantics(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const correctPassphrase = "correct-horse-battery-staple"
 	correct := MustCredentials(context.Background(), []byte(correctPassphrase))
