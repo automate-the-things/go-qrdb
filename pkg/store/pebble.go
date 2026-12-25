@@ -24,7 +24,10 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -151,23 +154,16 @@ type PebbleStateMachine struct {
 	// catalog record.
 	indexUniqueStrict map[string]bool
 
-	// batchBound holds, by index name, the indexes a create bound to the
-	// running Update's apply batch (indexbatch.Bind), with the store-bound
-	// instance each is returned to when the Update commits; a failed Update
-	// restores the index each bound name served before it (unbindIndexes).
+	// batchBound records, by index name, the indexes the running Update
+	// built in its apply batch (bindIndex); the records end with the Update,
+	// committed or abandoned (unbindIndexes).
 	batchBound map[string]boundIndex
-	// updatePriors records, by name, the in-memory definition each index
-	// stood at before the running Update first changed it (notePrior): a
-	// drop, or the first bind of a create. nil marks a name that served no
-	// index. A failed Update restores each bound name from it
-	// (unbindIndexes); it is cleared when the Update ends.
-	updatePriors map[string]*priorIndex
-	// indexRestoreErr is set when a failed Update could not serve an index
-	// again under its prior definition (restorePriorIndex): the in-memory
-	// index set no longer matches committed storage, so every later Update
-	// is refused with it until the store is reopened and restoreIndexes
-	// rebuilds the set from storage.
-	indexRestoreErr error
+
+	// resyncErr is set when an Update that did not commit could not roll the
+	// lessor back to the lease table in committed storage (resyncLogs): the
+	// leases in memory no longer match it, so every later Update is refused
+	// with it until a reopen or a snapshot recovery rebuilds them.
+	resyncErr error
 
 	// revisedRebuilds holds, for the running Update, the name of each index
 	// an entry of it creates by the value-ordered path of the revised form
@@ -175,11 +171,6 @@ type PebbleStateMachine struct {
 	// create are staged in the apply batch it commits atomically
 	// (go-qrdb#2677).
 	revisedRebuilds map[string]bool
-
-	// strictCleared holds, for the running Update, the name of each index
-	// whose strict mark a write that does not maintain indexes cleared
-	// (dropStrictMarks): a failed Update marks it again (unbindIndexes).
-	strictCleared map[string]bool
 
 	// ts is the time-series storage engine. Nil if not configured.
 	ts *timeseries.Storage
@@ -191,6 +182,59 @@ type PebbleStateMachine struct {
 	// nil otherwise: the update's handlers read and stage through it, so
 	// none takes a second admission a gate close could refuse mid-update.
 	applying *pebbleStorage.PebbleStorage
+	// applyingAdm is the admission of the update in progress, set and
+	// cleared with applying; applyingIndexes is s.indexes as that update
+	// calls them, each under applyingAdm (updateIndexes), built on first use
+	// and dropped whenever the update creates or drops an index;
+	// applyingIndexesBatch is the batch those views read and write, and
+	// applyingIndexesOf the s.indexes entries they are views of, so a change
+	// to s.indexes the handler did not announce rebuilds them too.
+	applyingAdm          *pebbleStorage.Admission
+	applyingIndexes      map[string]index.Index
+	applyingIndexesBatch *pebble.Batch
+	applyingIndexesOf    map[string]index.Index
+	// applyingUndo reverts, last first, each change the update in progress
+	// made to the index maps, run when the update fails so the maps keep
+	// naming what storage holds; applyingCommitted runs once the update's
+	// batch has committed (an index the update replaced or dropped is closed
+	// only then). Both are set and cleared with applying (stageIndexChange).
+	applyingUndo      []func()
+	applyingCommitted []func()
+
+	// abandonedBuilds are the key ranges of fresh index creates that
+	// committed backfill chunks and then did not publish (refused by a seal,
+	// failed, or undone with their update) and whose clear could not run
+	// then. clearAbandonedBuilds removes them under a writable admission
+	// before the next update stages anything and before a hash or snapshot
+	// reads storage, so neither ever includes an unpublished build. Guarded
+	// by mu.
+	abandonedBuilds []abandonedBuild
+
+	// replacing keeps direct calls to an index out of its key range while
+	// an in-place replacement holds it emptied or partly rebuilt: from the
+	// replacement's start until the update publishing it commits, or until
+	// clearAbandonedBuilds puts the replaced entries back (replaceLocks).
+	replacing replaceLocks
+
+	// recoveryHeld names the indexes a snapshot recovery that failed after
+	// clearing storage left held (holdRecoveryRanges): their old handles
+	// would read the cleared range, so direct calls to them stay refused
+	// until a recovery installs a snapshot and restores the indexes, or a
+	// reopen rebuilds them from storage. Guarded by mu.
+	recoveryHeld []string
+
+	// recoveryFailed is set from the clear of a snapshot recovery until one
+	// succeeds or a reopen rebuilds the state from storage: storage then
+	// holds neither the old state nor the snapshot's, so every read, hash,
+	// snapshot and Update of the store is refused
+	// (recoveryIncompleteError). Guarded by mu.
+	recoveryFailed bool
+
+	// applyingDropped names the indexes the update in progress dropped,
+	// in applyingDroppedBatch, its batch (droppedInUpdate); set and cleared
+	// with applying.
+	applyingDropped      map[string]struct{}
+	applyingDroppedBatch *pebble.Batch
 
 	// enableTimeSeries indicates that a time-series storage engine
 	// should be created in Open() using the same PebbleDB instance.
@@ -466,6 +510,11 @@ func (s *PebbleStateMachine) applyReader() *pebbleStorage.PebbleStorage {
 // can fail a commit made after the gate has closed.
 var commitPebbleBatch = func(b *pebble.Batch) error { return b.Commit(pebble.Sync) }
 
+// beforeCommitHook, when set by a test, runs in Update after the staged
+// writes and the seal check, immediately before the admission's commit-time
+// write check. Nil in production.
+var beforeCommitHook func()
+
 // lookupAdmittedHook, when set by a test, runs in PebbleStateMachine.Lookup
 // right after the lookup is admitted and before it reads. Nil in production.
 var lookupAdmittedHook func()
@@ -486,6 +535,352 @@ func admit(w *pebbleStorage.SealWatch) (func(), error) {
 		return nil, err
 	}
 	return adm.Done, nil
+}
+
+// indexAdmittedHook, when set by a test, runs in indexGate.Enter right after
+// a direct index call is admitted and before it reads. Nil in production.
+var indexAdmittedHook func()
+
+// backfillEntryHook, when set by a test, runs in backfillIndex before each
+// entry it inserts. Nil in production.
+var backfillEntryHook func()
+
+// rescopeScanHook, when set by a test, runs as a unique rescope's duplicate
+// scan begins. Nil in production.
+var rescopeScanHook func()
+
+// indexDeleteStagedHook, when set by a test, runs in updateIndexesOnWrite
+// right after an overwrite's Delete of the old index entry. Nil in
+// production.
+var indexDeleteStagedHook func()
+
+// indexCreateHook, when set by a test, runs as pebbleHandleIndexCreate
+// begins, with the name it creates and the update batch it applies in,
+// before it reads or stages anything. Nil in production.
+var indexCreateHook func(name string, batch *pebble.Batch)
+
+// backfillSealStride is how many keys an index-create backfill reads
+// between two re-checks of the create's admission.
+const backfillSealStride = 64
+
+// backfillChunkKeys is how many index entries a create of a new index
+// stages in one chunk before it commits the chunk in a
+// Pebble batch of its own and starts the next, so no backfill, however
+// large the index, holds more than one chunk of entries in memory or in the
+// update batch. A variable only so tests can build many chunks from a few
+// records; production never changes it.
+var backfillChunkKeys = 1024
+
+// backfillChunkHook, when set by a test, runs in a create of a new index
+// with each chunk just before it commits, and with the
+// update batch the create publishes in. Nil in production.
+var backfillChunkHook func(chunk, update *pebble.Batch)
+
+// abandonedBuildClearedHook, when set by a test, runs in
+// clearAbandonedBuilds right after the deletion of one abandoned build's
+// range commits. Nil in production.
+var abandonedBuildClearedHook func(name string)
+
+// abandonedBuildClearFailHook, when set by a test, runs in
+// clearAbandonedBuilds after the admission's write check and before one
+// abandoned build's undo; an error it returns stands for a storage failure
+// of that undo. Nil in production.
+var abandonedBuildClearFailHook func(name string) error
+
+// recoverBuildsHook, when set by a test, runs in Open right before
+// recoverAbandonedBuilds. Nil in production.
+var recoverBuildsHook func()
+
+// settledHook, when set by a test, runs in rlockSettled between its
+// cleanup and its read lock. Nil in production.
+var settledHook func()
+
+// indexGate admits a direct call to an index the store created: one
+// admission of the store's seal watch spans the call's whole database
+// access, so a call made once the quiesce gate has closed is refused, and a
+// seal's drain waits for a call admitted before it. Calls the store makes
+// inside its own admitted Update or Lookup go through the index's Admitted
+// view instead (admittedIndex) and take no second admission.
+//
+// A direct call also holds the read side of the index's replace lock
+// (replaceLocks) for its whole access, so an in-place replacement of the
+// index never empties the range under it, and a call while one holds the
+// range emptied or partly rebuilt (in flight, or abandoned and not yet put
+// back) never reads or writes it, nor the range of an index whose name
+// the replaced name prefixes: the gate first puts an abandoned build back
+// (trySettle), refuses with the barrier's or the storage's error when that
+// fails, and with an *indexReplacingError when a replacement still holds
+// the range.
+type indexGate struct {
+	w    *pebbleStorage.SealWatch
+	s    *PebbleStateMachine
+	name string
+}
+
+// Enter admits one index call (see pebbleindex.Gate).
+func (g indexGate) Enter() (pebbleindex.Pass, error) {
+	unlock := func() {}
+	if g.s != nil {
+		var ok bool
+		if unlock, ok = g.s.replacing.enter(g.name); !ok {
+			// The seal refusal or the storage failure that kept the
+			// replaced entries from coming back is the call's answer;
+			// only a replacement still holding the range refuses as one.
+			if err := g.s.trySettle(); err != nil {
+				return nil, err
+			}
+			if unlock, ok = g.s.replacing.enter(g.name); !ok {
+				return nil, &indexReplacingError{Name: g.name}
+			}
+		}
+	}
+	adm, err := g.w.Admit()
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	if indexAdmittedHook != nil {
+		indexAdmittedHook()
+	}
+	return &gatePass{Admission: adm, unlock: unlock}, nil
+}
+
+// gatePass is a direct index call's pass: its seal admission and its hold
+// on the index's replace lock, both released once by Done.
+type gatePass struct {
+	*pebbleStorage.Admission
+	unlock func()
+	once   sync.Once
+}
+
+// Done ends the admission and releases the replace lock.
+func (p *gatePass) Done() {
+	p.once.Do(func() {
+		p.Admission.Done()
+		p.unlock()
+	})
+}
+
+// recoveryIncompleteError refuses a read or an Update of a store whose last
+// snapshot recovery failed after it cleared the data (recoveryFailed). A
+// recovery that succeeds, or a reopen, ends the refusal.
+type recoveryIncompleteError struct{}
+
+func (*recoveryIncompleteError) Error() string {
+	return "qrdb/store: a snapshot recovery did not complete; the store serves nothing until one succeeds"
+}
+
+// indexReplacingError refuses a direct call to index Name while an
+// in-place replacement holds its key range emptied or partly rebuilt: one
+// in flight in an update, or one a seal or a failure abandoned whose
+// replaced entries are not back yet. The call is refused before it reads
+// or writes anything; it can be retried once the update ends, or once the
+// barrier admits the undo (any later update, hash or snapshot runs it).
+type indexReplacingError struct {
+	Name string
+}
+
+func (e *indexReplacingError) Error() string {
+	return fmt.Sprintf("qrdb/store: index %q: an in-place replacement holds its entries", e.Name)
+}
+
+// replaceLocks records the index names an in-place replacement holds and
+// the direct calls in flight. A replacement holds its name (hold) before
+// it empties the name's key range, waiting for every direct call in
+// flight whose index's key range intersects that range -- a call to the
+// name itself, or to an index whose name the replaced name prefixes, as
+// "a:b" under "a" -- and keeps it until the update publishing the
+// replacement commits or the replaced entries are back (release). A
+// direct call enters (enter) without waiting, and only while no held name's
+// key range intersects its own index's. hold and release run under the
+// store's mu held for writing; each name is held and released once. Both
+// maps hold only names in use: a name is forgotten when its last call
+// returns or its hold is released, so the registry stays bounded by the
+// calls and replacements in flight, whatever names the store has used.
+type replaceLocks struct {
+	mu      sync.Mutex
+	drained *sync.Cond
+	held    map[string]struct{}
+	calls   map[string]int
+}
+
+// replaceRangesOverlap reports whether the key ranges of the indexes named
+// a and b intersect (pebbleindex.KeyRange).
+func replaceRangesOverlap(a, b string) bool {
+	as, ae := pebbleindex.KeyRange(a)
+	bs, be := pebbleindex.KeyRange(b)
+	return bytes.Compare(as, be) < 0 && bytes.Compare(bs, ae) < 0
+}
+
+// init readies r's maps and condition. The CALLER MUST HOLD r.mu.
+func (r *replaceLocks) init() {
+	if r.held == nil {
+		r.held, r.calls = make(map[string]struct{}), make(map[string]int)
+		r.drained = sync.NewCond(&r.mu)
+	}
+}
+
+// callsInRange reports whether a direct call in flight reaches the key
+// range of index name. The CALLER MUST HOLD r.mu.
+func (r *replaceLocks) callsInRange(name string) bool {
+	for called := range r.calls {
+		if replaceRangesOverlap(called, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// hold holds name unless it is held already, refusing every direct call
+// whose key range intersects name's from here on, and waits for those in
+// flight. It reports whether it held name, false when name was held
+// already.
+func (r *replaceLocks) hold(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.init()
+	if _, ok := r.held[name]; ok {
+		return false
+	}
+	r.held[name] = struct{}{}
+	for r.callsInRange(name) {
+		r.drained.Wait()
+	}
+	return true
+}
+
+// release releases name if hold held it.
+func (r *replaceLocks) release(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.held, name)
+}
+
+// enter admits a direct call to index name unless a held name's key range
+// intersects name's, and returns the call's exit.
+func (r *replaceLocks) enter(name string) (func(), bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.init()
+	for held := range r.held {
+		if replaceRangesOverlap(held, name) {
+			return nil, false
+		}
+	}
+	r.calls[name]++
+	return func() { r.exit(name) }, true
+}
+
+// exit ends one direct call to index name that enter admitted, waking a
+// hold waiting for it.
+func (r *replaceLocks) exit(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.calls[name]--; r.calls[name] <= 0 {
+		delete(r.calls, name)
+	}
+	r.drained.Broadcast()
+}
+
+// trySettle puts back the abandoned builds recorded, as
+// settleAbandonedBuilds does, when s.mu is free; it never waits for it,
+// so a direct index call made under s.mu, or during an update, refuses
+// rather than deadlocks. It returns the barrier's refusal of the cleanup's
+// admission, or the cleanup's own failure, which leaves the builds
+// recorded and their names held; it returns nil when s.mu is busy or
+// nothing is recorded.
+func (s *PebbleStateMachine) trySettle() error {
+	if !s.mu.TryLock() {
+		return nil
+	}
+	defer s.mu.Unlock()
+	if s.db == nil || len(s.abandonedBuilds) == 0 {
+		return nil
+	}
+	adm, err := s.seals.Admit()
+	if err != nil {
+		return err
+	}
+	defer adm.Done()
+	return s.clearAbandonedBuilds(adm)
+}
+
+// Issued reports whether pass is a live admission of g's watch (see
+// pebbleindex.Gate): a store Update's or Lookup's own, under which the
+// index then runs that operation's calls. Any other pass, and one whose
+// Done has run, is not: its calls enter the gate.
+func (g indexGate) Issued(pass pebbleindex.Pass) bool {
+	adm, ok := pass.(*pebbleStorage.Admission)
+	return ok && adm.LiveOf(g.w)
+}
+
+// admittedIndex returns idx as a call inside the operation adm admitted
+// makes it: a store-created index's view under adm, which takes no
+// admission of its own (one a gate closing while adm drains would refuse)
+// while adm is live, and reads through and writes into batch, the
+// operation's indexed batch, when batch is not nil; any other index
+// unchanged.
+func admittedIndex(idx index.Index, adm *pebbleStorage.Admission, batch *pebble.Batch) index.Index {
+	p, ok := idx.(*pebbleindex.Index)
+	if !ok {
+		return idx
+	}
+	var pass pebbleindex.Pass
+	if adm != nil {
+		pass = adm
+	}
+	return p.Admitted(pass, batch)
+}
+
+// indexAdmission returns the admission an index handler runs under: the
+// update in progress's, whose release is Update's own, or, for a handler
+// called outside an update, one of its own that release ends.
+func (s *PebbleStateMachine) indexAdmission() (*pebbleStorage.Admission, func(), error) {
+	if s.applying != nil {
+		return s.applyingAdm, func() {}, nil
+	}
+	adm, err := s.seals.Admit()
+	if err != nil {
+		return nil, nil, err
+	}
+	return adm, adm.Done, nil
+}
+
+// updateIndexes returns s.indexes as a handler writing into batch calls
+// them: each under the update's admission (admittedIndex), reading through
+// batch and staging its writes into it, so an index entry commits, or is
+// dropped, with the record and lastApplied it belongs to. Outside an update
+// and without a batch it is s.indexes itself.
+func (s *PebbleStateMachine) updateIndexes(batch *pebble.Batch) map[string]index.Index {
+	if s.applying == nil && batch == nil {
+		return s.indexes
+	}
+	if s.applyingIndexes == nil || s.applyingIndexesBatch != batch || !sameIndexSet(s.applyingIndexesOf, s.indexes) {
+		m := make(map[string]index.Index, len(s.indexes))
+		of := make(map[string]index.Index, len(s.indexes))
+		for name, idx := range s.indexes {
+			m[name] = admittedIndex(idx, s.applyingAdm, batch)
+			of[name] = idx
+		}
+		s.applyingIndexes, s.applyingIndexesBatch, s.applyingIndexesOf = m, batch, of
+	}
+	return s.applyingIndexes
+}
+
+// sameIndexSet reports whether the index set of reaches by name the very
+// indexes cur does, so views built over of still serve cur: an index
+// created, replaced or dropped since -- by a handler that dropped the views
+// or by any other change to s.indexes -- makes it false.
+func sameIndexSet(of, cur map[string]index.Index) bool {
+	if len(of) != len(cur) {
+		return false
+	}
+	for name, idx := range cur {
+		if prev, ok := of[name]; !ok || prev != idx {
+			return false
+		}
+	}
+	return true
 }
 
 // sealedSnapshot is the snapshot context PrepareSnapshot hands to
@@ -650,8 +1045,16 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 
 	// The index definitions the catalog records come back the same way: a
 	// value-ordered index is read in the encoding its entries were written
-	// in, not lost until it is created again (go-qrdb#2601).
-	if err := s.restoreIndexes(); err != nil {
+	// in, not lost until it is created again (go-qrdb#2601). An index
+	// without a record that this instance kept from before a Close is bound
+	// to the database just opened, unless the log replays from its start
+	// (nothing applied, as after a snapshot recovery that failed once
+	// storage was cleared): then the replay creates it again.
+	err = s.rebindIndexes(lastApplied == 0)
+	if err == nil {
+		err = s.restoreIndexes()
+	}
+	if err != nil {
 		s.seals.Close()
 		_ = s.db.Close()
 		s.db = nil
@@ -659,10 +1062,33 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 		s.reader = nil
 		return 0, &OpenError{Dir: initialDir, Err: err}
 	}
-	// The index set is now the one committed storage defines, which is what
-	// a failed restore refused Updates until (unbindIndexes): a reopen of the
-	// same instance serves Updates again, as a fresh instance would.
-	s.indexRestoreErr = nil
+	// The lessor and the index set are now the ones committed storage
+	// defines, which is what a failed rollback refused Updates until
+	// (resyncLogs): a reopen of the same instance serves Updates again, as a
+	// fresh instance would.
+	s.resyncErr = nil
+
+	// A fresh index build left unpublished by a crash or a close mid-update
+	// still holds the chunks it committed; they are cleared before any
+	// update, hash or snapshot reads storage. The scan below records them
+	// again from their markers, and holds their names again. The names a
+	// failed snapshot recovery held are released too: the indexes are
+	// rebuilt from this storage, and no handle from before reads it.
+	s.forgetAbandonedBuilds()
+	s.releaseNames(s.recoveryHeld)
+	s.recoveryHeld = nil
+	s.recoveryFailed = false
+	if recoverBuildsHook != nil {
+		recoverBuildsHook()
+	}
+	if err := s.recoverAbandonedBuilds(); err != nil {
+		s.seals.Close()
+		_ = s.db.Close()
+		s.db = nil
+		s.ts = nil
+		s.reader = nil
+		return 0, &OpenError{Dir: initialDir, Err: err}
+	}
 
 	return lastApplied, nil
 }
@@ -678,27 +1104,548 @@ func (s *PebbleStateMachine) restoreLessor(adm *pebbleStorage.Admission) error {
 	return s.lessor.Restore(s.reader.Admitted(adm))
 }
 
-// restoreLessorAfterFailure restores the lessor after a failed Update. Every
-// lessor change an entry makes -- a grant, revoke, keep-alive or checkpoint,
-// and the binding a put, delete or lease-detaching write records (bindLease)
-// -- is applied in memory as it is staged in the apply batch, and the failed
-// Update abandons the batch: the lessor is restored from committed storage
-// read for adm, so until the shard stops and a reopen restores every
-// in-memory table, the lessor holds the leases and bindings a replica that
-// never ran the failed Update holds. It is no promise that the Update can be
-// retried on this open store: the failed Update's other in-memory changes
-// are not all restored (unbindIndexes), so a failed Update stays fail-stop. A restore that fails is
-// recorded in indexRestoreErr, refusing every later Update until a reopen
-// restores the lessor. The CALLER MUST HOLD s.mu for writing.
-func (s *PebbleStateMachine) restoreLessorAfterFailure(failed bool, adm *pebbleStorage.Admission) error {
-	if !failed || s.lessor == nil {
+// resyncLessor rolls the attached lessor, if any, back to the lease table
+// persisted in the database after an Update that did not commit, reading
+// for adm. Unlike restoreLessor it keeps the deadline and pending checkpoint
+// of every lease the failed batch left unchanged (lease.Lessor.Resync). The
+// CALLER MUST HOLD s.mu for writing.
+func (s *PebbleStateMachine) resyncLessor(adm *pebbleStorage.Admission) error {
+	if s.lessor == nil {
 		return nil
 	}
-	if err := s.restoreLessor(adm); err != nil {
-		err = fmt.Errorf("pebble: restore the lease table after a failed Update: %w", err)
-		s.indexRestoreErr = errors.Join(s.indexRestoreErr, err)
+	return s.lessor.Resync(s.reader.Admitted(adm))
+}
+
+// abandonBuild records a fresh create of index name
+// that committed backfill chunks and will not publish, and clears it at
+// once when adm still writes. A range it cannot clear now (a sealed
+// barrier) stays recorded for clearAbandonedBuilds, which every later
+// update, hash and snapshot runs first. The CALLER MUST HOLD s.mu for
+// writing.
+func (s *PebbleStateMachine) abandonBuild(name string, adm *pebbleStorage.Admission) {
+	s.abandonedBuilds = append(s.abandonedBuilds, abandonedBuild{name: name})
+	// An error leaves the range recorded; the next update, hash or
+	// snapshot clears it before it stages or reads anything, or refuses.
+	_ = s.clearAbandonedBuilds(adm)
+}
+
+// clearAbandonedBuilds deletes every recorded abandoned build range under
+// adm, refusing with adm's error when it no longer writes before any of
+// the deletions. A range is
+// forgotten only once its deletion is written. The CALLER MUST HOLD s.mu
+// for writing.
+func (s *PebbleStateMachine) clearAbandonedBuilds(adm *pebbleStorage.Admission) error {
+	if len(s.abandonedBuilds) == 0 {
+		return nil
+	}
+	for len(s.abandonedBuilds) > 0 {
+		// Each deletion is its own commit: a seal that begins during one
+		// refuses the next (adm.Writable right before each commit).
+		if err := adm.Writable(); err != nil {
+			return err
+		}
+		r := s.abandonedBuilds[0]
+		var err error
+		if abandonedBuildClearFailHook != nil {
+			err = abandonedBuildClearFailHook(r.name)
+		}
+		if err == nil {
+			err = clearIndexBuild(s.db, adm, r.name)
+		}
+		if err != nil {
+			return &WriteError{Err: &abandonedBuildClearError{Name: r.name, Err: err}}
+		}
+		s.abandonedBuilds = s.abandonedBuilds[1:]
+		s.replacing.release(r.name)
+		if abandonedBuildClearedHook != nil {
+			abandonedBuildClearedHook(r.name)
+		}
+	}
+	return nil
+}
+
+// forgetAbandonedBuilds drops the recorded abandoned builds without
+// clearing them, before they are recorded again from storage (Open), and
+// releases their names, so no direct call stays refused for a build no
+// cleanup will process. A snapshot recovery drops them the same way but
+// keeps their names held until it returns (dropAbandonedBuilds). The CALLER MUST HOLD s.mu for writing.
+func (s *PebbleStateMachine) forgetAbandonedBuilds() {
+	s.releaseNames(s.dropAbandonedBuilds())
+}
+
+// dropAbandonedBuilds drops the recorded abandoned builds without clearing
+// or releasing them, and returns their names, which stay held until the
+// caller releases them (releaseNames). The CALLER MUST HOLD s.mu for
+// writing.
+func (s *PebbleStateMachine) dropAbandonedBuilds() []string {
+	names := make([]string, 0, len(s.abandonedBuilds))
+	for _, b := range s.abandonedBuilds {
+		names = append(names, b.name)
+	}
+	s.abandonedBuilds = nil
+	return names
+}
+
+// releaseNames releases each of names from the replace registry.
+func (s *PebbleStateMachine) releaseNames(names []string) {
+	for _, name := range names {
+		s.replacing.release(name)
+	}
+}
+
+// settleAbandonedBuilds clears the recorded abandoned build ranges, if
+// any, under an admission of its own, before a hash or a snapshot reads
+// storage: neither may include the entries of an index no update
+// published. It takes s.mu for writing.
+func (s *PebbleStateMachine) settleAbandonedBuilds() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil || len(s.abandonedBuilds) == 0 {
+		return nil
+	}
+	adm, err := s.seals.Admit()
+	if err != nil {
 		return err
 	}
+	defer adm.Done()
+	return s.clearAbandonedBuilds(adm)
+}
+
+// rlockSettled takes s.mu for reading with no abandoned build recorded:
+// it clears the recorded ranges (settleAbandonedBuilds) and takes the read
+// lock, and starts over when an update recorded another between the two.
+// A build is recorded under s.mu for writing in the same critical section
+// that leaves its chunks unpublished, so while the read lock is held with
+// none recorded, storage holds no entry of an unpublished index: a hash,
+// a snapshot or a state digest taken under it never includes one. On a
+// closed store it returns holding the read lock with the builds still
+// recorded; the caller's closed check refuses it. On an error it holds no
+// lock.
+func (s *PebbleStateMachine) rlockSettled() error {
+	for {
+		if err := s.settleAbandonedBuilds(); err != nil {
+			return err
+		}
+		if settledHook != nil {
+			settledHook()
+		}
+		s.mu.RLock()
+		// A closed store keeps its abandoned builds recorded for the
+		// recovery on reopen, and settleAbandonedBuilds clears nothing on
+		// it: the caller, holding the read lock, refuses the closed store
+		// (NotOpenError) rather than this loop retrying for ever.
+		if len(s.abandonedBuilds) == 0 || s.db == nil {
+			return nil
+		}
+		s.mu.RUnlock()
+	}
+}
+
+// indexBuildMarkerPrefix prefixes the node-local marker of a fresh index
+// build in progress (indexBuildMarkerKey): a \x00 key outside every
+// replicated table, so neither a hash nor a snapshot reads it.
+const indexBuildMarkerPrefix = "\x00__qrdb_index_build__/"
+
+// indexBuildMarkerKey is the marker of a fresh build of index name.
+func indexBuildMarkerKey(name string) []byte {
+	return []byte(indexBuildMarkerPrefix + name)
+}
+
+// beginIndexBuild clears the key range [start, end) of index name and
+// records the build's marker in one commit, before the build commits any
+// chunk of its own.
+func beginIndexBuild(db *pebble.DB, name string, start, end []byte) error {
+	b := db.NewBatch()
+	defer func() { _ = b.Close() }()
+	if err := b.DeleteRange(start, end, nil); err != nil {
+		return err
+	}
+	if err := b.Set(indexBuildMarkerKey(name), nil, nil); err != nil {
+		return err
+	}
+	return b.Commit(pebble.NoSync)
+}
+
+// indexBackupPrefix prefixes the node-local copy of the entries an
+// in-place replacement of an index replaces (indexBackupRange): a \x00 key
+// outside every replicated table, as the build marker is, so neither a
+// hash nor a snapshot reads it.
+const indexBackupPrefix = "\x00__qrdb_index_backup__/"
+
+// A fresh build's marker is empty. A replacement's marker
+// (beginIndexReplace) says how far it got, so its undo (clearIndexBuild)
+// knows whether the live key range still holds the replaced entries.
+var (
+	// markerBackingUp: the replaced entries still stand in the live range
+	// while they are copied to their backup; the undo drops the copy.
+	markerBackingUp = []byte("b")
+	// markerReplaced: the copy is whole and the live range holds the
+	// replacement's chunks; the undo puts the copy back.
+	markerReplaced = []byte("r")
+)
+
+// indexBackupRange is the key range holding the backup of the key range
+// of index name: every key of KeyRange(name) under indexBackupPrefix.
+func indexBackupRange(name string) (start, end []byte) {
+	ls, le := pebbleindex.KeyRange(name)
+	return append([]byte(indexBackupPrefix), ls...), append([]byte(indexBackupPrefix), le...)
+}
+
+// commitIndexBuildBatch builds a batch with fill and commits it once adm
+// still writes.
+func commitIndexBuildBatch(db *pebble.DB, adm *pebbleStorage.Admission, opts *pebble.WriteOptions, fill func(b *pebble.Batch) error) error {
+	b := db.NewBatch()
+	defer func() { _ = b.Close() }()
+	if err := fill(b); err != nil {
+		return err
+	}
+	if err := adm.Writable(); err != nil {
+		return err
+	}
+	return b.Commit(opts)
+}
+
+// copyRangeChunked copies every key committed storage holds in
+// [start, end) to rekey(key), committing at most backfillChunkKeys keys
+// at a time, each commit once adm still writes, so the memory a copy holds
+// stays bounded however many keys the range holds.
+func copyRangeChunked(db *pebble.DB, adm *pebbleStorage.Admission, start, end []byte, rekey func([]byte) []byte) error {
+	if err := adm.Readable(); err != nil {
+		return err
+	}
+	iter, err := db.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = iter.Close() }()
+	b := db.NewBatch()
+	defer func() { _ = b.Close() }()
+	commit := func() error {
+		if b.Empty() {
+			return nil
+		}
+		if err := adm.Writable(); err != nil {
+			return err
+		}
+		if err := b.Commit(pebble.NoSync); err != nil {
+			return err
+		}
+		b.Reset()
+		return nil
+	}
+	for iter.First(); iter.Valid(); iter.Next() {
+		v, err := iter.ValueAndErr()
+		if err != nil {
+			return err
+		}
+		if err := b.Set(rekey(iter.Key()), v, nil); err != nil {
+			return err
+		}
+		if int(b.Count()) >= backfillChunkKeys {
+			if err := commit(); err != nil {
+				return err
+			}
+		}
+	}
+	if err := iter.Error(); err != nil {
+		return err
+	}
+	return commit()
+}
+
+// beginIndexReplace starts an in-place replacement of index name: it
+// marks the build backing up, copies the entries committed storage holds
+// in the index's key range to their backup (indexBackupRange) in bounded
+// chunks, then clears the range and marks the build replaced in one
+// commit, so the replacement's chunks build into an empty range while the
+// replaced entries stay in storage until the update publishing the
+// replacement commits, or the undo puts them back (clearIndexBuild).
+// begun reports whether the marker was committed: from then on a failure
+// abandons the build (abandonBuild).
+func beginIndexReplace(db *pebble.DB, adm *pebbleStorage.Admission, name string) (begun bool, err error) {
+	start, end := pebbleindex.KeyRange(name)
+	bs, be := indexBackupRange(name)
+	marker := indexBuildMarkerKey(name)
+	if err := commitIndexBuildBatch(db, adm, pebble.NoSync, func(b *pebble.Batch) error {
+		if err := b.DeleteRange(bs, be, nil); err != nil {
+			return err
+		}
+		return b.Set(marker, markerBackingUp, nil)
+	}); err != nil {
+		return false, err
+	}
+	if err := copyRangeChunked(db, adm, start, end, func(k []byte) []byte {
+		return append([]byte(indexBackupPrefix), k...)
+	}); err != nil {
+		return true, err
+	}
+	return true, commitIndexBuildBatch(db, adm, pebble.NoSync, func(b *pebble.Batch) error {
+		if err := b.DeleteRange(start, end, nil); err != nil {
+			return err
+		}
+		return b.Set(marker, markerReplaced, nil)
+	})
+}
+
+// indexBuildMarker reads the marker of a build of index name: nil for a
+// fresh build's, or for none.
+func indexBuildMarker(db *pebble.DB, name string) ([]byte, error) {
+	v, closer, err := db.Get(indexBuildMarkerKey(name))
+	if errors.Is(err, pebble.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = closer.Close() }()
+	return bytes.Clone(v), nil
+}
+
+// clearIndexBuild undoes an abandoned build of index name under adm. A
+// fresh build's key range (KeyRange of name) and marker are deleted in one
+// commit. An in-place replacement still backing up keeps the live range,
+// which holds the replaced entries, and drops the backup with the marker;
+// one that replaced the range clears it, copies the backup back in bounded
+// chunks, and drops the backup with the marker in the last commit, so an
+// undo a seal interrupts starts over from the whole backup.
+func clearIndexBuild(db *pebble.DB, adm *pebbleStorage.Admission, name string) error {
+	start, end := pebbleindex.KeyRange(name)
+	bs, be := indexBackupRange(name)
+	marker, err := indexBuildMarker(db, name)
+	if err != nil {
+		return err
+	}
+	switch {
+	case bytes.Equal(marker, markerReplaced):
+		if err := commitIndexBuildBatch(db, adm, pebble.NoSync, func(b *pebble.Batch) error {
+			return b.DeleteRange(start, end, nil)
+		}); err != nil {
+			return err
+		}
+		if err := copyRangeChunked(db, adm, bs, be, func(k []byte) []byte {
+			return k[len(indexBackupPrefix):]
+		}); err != nil {
+			return err
+		}
+		start, end = bs, be
+	case bytes.Equal(marker, markerBackingUp):
+		start, end = bs, be
+	}
+	return commitIndexBuildBatch(db, adm, pebble.Sync, func(b *pebble.Batch) error {
+		if err := b.DeleteRange(start, end, nil); err != nil {
+			return err
+		}
+		return b.Delete(indexBuildMarkerKey(name), nil)
+	})
+}
+
+// replacesInPlace reports whether a replacement of index name, applied in
+// the update staging batch, can build in place (beginIndexReplace) rather
+// than in the batch: committed storage holds the marker of no other build
+// of the update whose key range overlaps it (the undo of one would erase
+// or restore the other's entries), and batch holds no write in the index's
+// key range, or only point writes it drops (dropBatchRange): an earlier
+// write of the update maintaining the replaced index, left in the batch,
+// would land over the rebuilt entries when the batch commits, a deletion
+// erasing one.
+// batchTouchesRange reports whether batch holds any mutation of a key in
+// [start, end): a set, a point deletion or a range deletion overlapping it.
+// It reads the batch's records rather than an iterator over it, which
+// hides a deletion's tombstone: a staged deletion of a key the build then
+// writes in place would erase the rebuilt entry when the batch commits.
+// A record it cannot place (a range key) counts as touching the range.
+func batchTouchesRange(batch *pebble.Batch, start, end []byte) (bool, error) {
+	r := batch.Reader()
+	for {
+		kind, ukey, value, ok, err := r.Next()
+		if err != nil {
+			return false, fmt.Errorf("read the update batch: %w", err)
+		}
+		if !ok {
+			return false, nil
+		}
+		switch kind {
+		case pebble.InternalKeyKindLogData:
+			continue
+		case pebble.InternalKeyKindRangeDelete:
+			if bytes.Compare(ukey, end) < 0 && bytes.Compare(start, value) < 0 {
+				return true, nil
+			}
+		case pebble.InternalKeyKindRangeKeySet, pebble.InternalKeyKindRangeKeyUnset, pebble.InternalKeyKindRangeKeyDelete:
+			return true, nil
+		default:
+			if bytes.Compare(start, ukey) <= 0 && bytes.Compare(ukey, end) < 0 {
+				return true, nil
+			}
+		}
+	}
+}
+
+// dropBatchRange rewrites batch without its point writes in [start, end),
+// keeping every other record in order, and reports whether it did. It
+// leaves batch as it was and reports false when the batch holds a record
+// it cannot split or carry over (a range deletion overlapping the range, a
+// range key, an ingestion): the caller then stages its clear in the batch,
+// after them.
+func dropBatchRange(db *pebble.DB, batch *pebble.Batch, start, end []byte) (bool, error) {
+	kept := db.NewBatch()
+	defer func() { _ = kept.Close() }()
+	r := batch.Reader()
+	for {
+		kind, ukey, value, ok, err := r.Next()
+		if err != nil {
+			return false, fmt.Errorf("read the update batch: %w", err)
+		}
+		if !ok {
+			break
+		}
+		inRange := bytes.Compare(start, ukey) <= 0 && bytes.Compare(ukey, end) < 0
+		switch kind {
+		case pebble.InternalKeyKindLogData:
+			// The batch reader returns a log record's payload as its key.
+			err = kept.LogData(ukey, nil)
+		case pebble.InternalKeyKindRangeDelete:
+			if bytes.Compare(ukey, end) < 0 && bytes.Compare(start, value) < 0 {
+				return false, nil
+			}
+			err = kept.DeleteRange(ukey, value, nil)
+		case pebble.InternalKeyKindSet:
+			if !inRange {
+				err = kept.Set(ukey, value, nil)
+			}
+		case pebble.InternalKeyKindDelete:
+			if !inRange {
+				err = kept.Delete(ukey, nil)
+			}
+		case pebble.InternalKeyKindSingleDelete:
+			if !inRange {
+				err = kept.SingleDelete(ukey, nil)
+			}
+		case pebble.InternalKeyKindMerge:
+			if !inRange {
+				err = kept.Merge(ukey, value, nil)
+			}
+		case pebble.InternalKeyKindDeleteSized:
+			if !inRange {
+				// The record holds the deleted value's length plus the
+				// key's, and DeleteSized adds the key's length itself.
+				size, n := binary.Uvarint(value)
+				if n <= 0 || n != len(value) || size < uint64(len(ukey)) || size-uint64(len(ukey)) > math.MaxUint32 {
+					return false, nil
+				}
+				err = kept.DeleteSized(ukey, uint32(size-uint64(len(ukey))), nil)
+			}
+		default:
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("copy the update batch: %w", err)
+		}
+	}
+	batch.Reset()
+	if err := batch.Apply(kept, nil); err != nil {
+		return false, fmt.Errorf("rewrite the update batch: %w", err)
+	}
+	return true, nil
+}
+
+func replacesInPlace(db *pebble.DB, batch *pebble.Batch, adm *pebbleStorage.Admission, name string) (bool, error) {
+	start, end := pebbleindex.KeyRange(name)
+	touched, err := batchTouchesRange(batch, start, end)
+	if err != nil {
+		return false, err
+	}
+	if err := adm.Readable(); err != nil {
+		return false, err
+	}
+	lo := []byte(indexBuildMarkerPrefix)
+	hi := append([]byte(indexBuildMarkerPrefix[:len(indexBuildMarkerPrefix)-1]), indexBuildMarkerPrefix[len(indexBuildMarkerPrefix)-1]+1)
+	iter, err := db.NewIter(&pebble.IterOptions{LowerBound: lo, UpperBound: hi})
+	if err != nil {
+		return false, err
+	}
+	overlap := false
+	for iter.First(); iter.Valid() && !overlap; iter.Next() {
+		ms, me := pebbleindex.KeyRange(string(iter.Key()[len(lo):]))
+		overlap = bytes.Compare(ms, end) < 0 && bytes.Compare(start, me) < 0
+	}
+	if err := errors.Join(iter.Error(), iter.Close()); err != nil {
+		return false, err
+	}
+	if overlap {
+		return false, adm.Readable()
+	}
+	if touched {
+		// The replacement clears the whole key range: the writes earlier
+		// entries of the update staged in it (the maintenance of the index
+		// it replaces) would be erased by that clear at commit, so they are
+		// dropped from the batch now, and the build goes in place with its
+		// memory bounded, instead of staging every rebuilt entry.
+		if dropped, err := dropBatchRange(db, batch, start, end); err != nil || !dropped {
+			return false, err
+		}
+	}
+	return true, adm.Readable()
+}
+
+// committedRangeHeld reports whether committed storage holds any key in
+// the key range of index name, read under adm.
+func committedRangeHeld(db *pebble.DB, adm *pebbleStorage.Admission, name string) (bool, error) {
+	if err := adm.Readable(); err != nil {
+		return false, err
+	}
+	start, end := pebbleindex.KeyRange(name)
+	iter, err := db.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
+	if err != nil {
+		return false, err
+	}
+	held := iter.First()
+	if err := iter.Error(); err != nil {
+		_ = iter.Close()
+		return false, err
+	}
+	if err := iter.Close(); err != nil {
+		return false, err
+	}
+	return held, adm.Readable()
+}
+
+// recoverAbandonedBuilds records, for clearAbandonedBuilds, every fresh
+// index build whose marker the database still holds: a build no update
+// published before the store last closed or crashed, whose committed chunks
+// would otherwise stay in the replicated keyspace. It clears them at once
+// when the barrier admits a write. The CALLER MUST HOLD s.mu for writing.
+func (s *PebbleStateMachine) recoverAbandonedBuilds() error {
+	// The scan reads the raw database: it runs under an admission of its
+	// own, taken before the iterator opens and held through the scan and
+	// the cleanup, so a gate close during Open drains it like any read.
+	adm, err := s.seals.Admit()
+	if err != nil {
+		return err
+	}
+	defer adm.Done()
+	lo := []byte(indexBuildMarkerPrefix)
+	hi := append([]byte(indexBuildMarkerPrefix[:len(indexBuildMarkerPrefix)-1]), indexBuildMarkerPrefix[len(indexBuildMarkerPrefix)-1]+1)
+	iter, err := s.db.NewIter(&pebble.IterOptions{LowerBound: lo, UpperBound: hi})
+	if err != nil {
+		return err
+	}
+	for iter.First(); iter.Valid(); iter.Next() {
+		name := string(iter.Key()[len(lo):])
+		s.abandonedBuilds = append(s.abandonedBuilds, abandonedBuild{name: name})
+		// Its range may hold a partial replacement until the undo runs.
+		s.replacing.hold(name)
+	}
+	if err := iter.Error(); err != nil {
+		_ = iter.Close()
+		return err
+	}
+	if err := iter.Close(); err != nil {
+		return err
+	}
+	// A cleanup the barrier no longer writes leaves the builds recorded:
+	// the next update, hash or snapshot clears them first, or refuses.
+	_ = s.clearAbandonedBuilds(adm)
 	return nil
 }
 
@@ -734,9 +1681,22 @@ func (s *PebbleStateMachine) readLastApplied() (uint64, error) {
 // resyncLogs rebuilds the log registry from committed storage after an
 // Update that did not commit: an append staged into the discarded batch has
 // already advanced the registry's in-memory head, and a head for entries no
-// replica holds must not outlive the failure. When the registry cannot be
-// rebuilt either, it returns a *LogsResyncError carrying both errors.
+// replica holds must not outlive the failure. The attached lessor is
+// rebuilt the same way: a grant, revoke, keep-alive, checkpoint or binding
+// staged into the discarded batch has already changed its tables in
+// memory, and a lease sequence advanced past what storage holds would give
+// the update's retry a lease ID no other replica grants. Leases the
+// discarded batch did not change keep their deadlines and pending
+// checkpoints (resyncLessor). When the lessor cannot be rebuilt, it returns
+// an *engine.LessorResyncError carrying both errors, as the MVCC engine's
+// resyncLessor does, and records the failure, which refuses every later
+// Update until a reopen or a snapshot recovery (resyncErr). When the registry cannot
+// be rebuilt either, it returns a *LogsResyncError.
 func (s *PebbleStateMachine) resyncLogs(applyErr error, adm *pebbleStorage.Admission) error {
+	if err := s.resyncLessor(adm); err != nil {
+		s.resyncErr = fmt.Errorf("pebble: restore the lease table after a failed Update: %w", err)
+		applyErr = &engine.LessorResyncError{ApplyErr: applyErr, RestoreErr: err}
+	}
 	if err := s.restoreAuditChain(adm); err != nil {
 		return &LogsResyncError{ApplyErr: applyErr, RestoreErr: err}
 	}
@@ -748,7 +1708,7 @@ func (s *PebbleStateMachine) resyncLogs(applyErr error, adm *pebbleStorage.Admis
 // extended wire protocol and dispatched to the appropriate handler via
 // map-based O(1) lookup. The last applied index is persisted in the same
 // batch for crash recovery. An Update that does not commit rebuilds the log
-// registry before it returns (resyncLogs).
+// registry and the lessor before it returns (resyncLogs).
 //
 // The apply loop stays in this method rather than a helper: it is the seam
 // test/buildgates checks for statemachine.ResolveApplyError (go-qrdb#520).
@@ -759,8 +1719,11 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 	if s.db == nil {
 		return &NotOpenError{}
 	}
-	if s.indexRestoreErr != nil {
-		return fmt.Errorf("pebble: update refused until the store is reopened: %w", s.indexRestoreErr)
+	if s.recoveryFailed {
+		return &recoveryIncompleteError{}
+	}
+	if s.resyncErr != nil {
+		return fmt.Errorf("pebble: update refused until the store is reopened or recovered from a snapshot: %w", s.resyncErr)
 	}
 	// One admission spans the update, from staging through the commit and
 	// a failed commit's resync: a seal refuses the update before anything
@@ -777,27 +1740,28 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 		}
 	}()
 	s.applying = s.reader.Admitted(adm)
-	defer func() { s.applying = nil }()
-	// Declared after the resync above, so it runs first: the indexes bound
-	// to the batch are returned to the store, or, when the Update fails and
-	// the batch is abandoned, forgotten until a restart restores them.
+	s.applyingAdm, s.applyingIndexes = adm, nil
 	defer func() {
-		if rerr := s.unbindIndexes(err != nil); rerr != nil {
-			err = errors.Join(err, rerr)
+		if err != nil {
+			for i := len(s.applyingUndo) - 1; i >= 0; i-- {
+				s.applyingUndo[i]()
+			}
 		}
-	}()
-	// The lessor changes a failed Update made in memory -- a revoke, a grant,
-	// a put's binding -- were staged in the abandoned batch alone: the
-	// lessor is restored from committed storage, so it matches what a
-	// replica that never ran the failed Update holds until the shard stops
-	// and a reopen restores the rest (restoreLessorAfterFailure).
-	defer func() {
-		if rerr := s.restoreLessorAfterFailure(err != nil, adm); rerr != nil {
-			err = errors.Join(err, rerr)
-		}
+		// The records of the indexes this update built in its batch end with
+		// it, committed or abandoned (bindIndex).
+		s.unbindIndexes(err != nil)
+		s.applying, s.applyingAdm, s.applyingIndexes, s.applyingIndexesBatch = nil, nil, nil, nil
+		s.applyingIndexesOf = nil
+		s.applyingUndo, s.applyingCommitted = nil, nil
+		s.applyingDropped, s.applyingDroppedBatch = nil, nil
 	}()
 	if updateAdmittedHook != nil {
 		updateAdmittedHook()
+	}
+	// A build an earlier update abandoned while its barrier sealed is
+	// cleared before this update stages anything.
+	if err := s.clearAbandonedBuilds(adm); err != nil {
+		return &WriteError{Err: err}
 	}
 
 	// Every update stages its log writes afresh over what is committed; see
@@ -816,6 +1780,11 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 	batch := s.db.NewIndexedBatch()
 	defer func() { _ = batch.Close() }()
 	s.bindRevisedRebuilds(batch, entries)
+	// A renewal this Update applies is undone by resyncLessor if the Update
+	// does not commit (lease.Lessor.BeginBatch).
+	if s.lessor != nil {
+		s.lessor.BeginBatch()
+	}
 
 	var lastIndex uint64
 	var notifications []pebbleNotification
@@ -864,8 +1833,23 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 	if err := s.seals.Check(); err != nil {
 		return &WriteError{Err: err}
 	}
+	// Every index mutation this update staged, the record writes'
+	// maintenance and an index create's or drop's rebuild alike, ran under
+	// adm, the one admission the update holds (indexAdmission). A sealed
+	// episode that began after those writes passed their own check, even
+	// one a resume has ended since, refuses the commit here: the seal's
+	// drain no longer covers them. The refusal runs the staged undos.
+	if beforeCommitHook != nil {
+		beforeCommitHook()
+	}
+	if err := adm.Writable(); err != nil {
+		return &WriteError{Err: err}
+	}
 	if err := commitPebbleBatch(batch); err != nil {
 		return &WriteError{Err: err}
+	}
+	for _, committed := range s.applyingCommitted {
+		committed()
 	}
 
 	// Deliver watch notifications after the batch is committed.
@@ -892,6 +1876,7 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 //   - index.IndexQueryRequest: returns []uint64 entity IDs matching the value
 //   - index.IndexScanRequest: returns map[string][]uint64 for the range
 //   - index.IndexListRequest: returns []string of index names
+//   - index.IndexDefinitionRequest: returns index.IndexDefinition of the named index
 //   - timeseries.TSQueryRequest: returns time-series query results
 //   - timeseries.TSAggregateRequest: returns aggregation results
 //   - timeseries.TSRichQueryRequest: returns rich query results
@@ -904,11 +1889,29 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 	// whole read and a sealed or sealing barrier refuses it before any key is
 	// read, present or absent alike (#1798). The seal watch is read under
 	// s.mu with the database it guards, so a Close and reopen cannot pair one
-	// store's lease with another store's reads.
-	s.mu.RLock()
+	// store's lease with another store's reads. The state digest reads the
+	// replicated keyspace as a hash does, so it takes the lock with no
+	// abandoned build's chunks left in storage (rlockSettled).
+	// Any other query takes it so too once an abandoned build is recorded:
+	// the undo of an in-place replacement (clearIndexBuild) may not have put
+	// the replaced index's entries back yet.
+	if _, digest := query.(statedigest.Query); digest {
+		if err := s.rlockSettled(); err != nil {
+			return nil, err
+		}
+	} else if s.mu.RLock(); len(s.abandonedBuilds) > 0 {
+		s.mu.RUnlock()
+		if err := s.rlockSettled(); err != nil {
+			return nil, err
+		}
+	}
 	if s.db == nil {
 		s.mu.RUnlock()
 		return nil, &NotOpenError{}
+	}
+	if s.recoveryFailed {
+		s.mu.RUnlock()
+		return nil, &recoveryIncompleteError{}
 	}
 	adm, err := s.seals.Admit()
 	if err != nil {
@@ -1021,14 +2024,20 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 		if !ok {
 			return nil, &index.NotFoundError{Name: q.IndexName}
 		}
-		return idx.Get(q.Value)
+		return admittedIndex(idx, adm, nil).Get(q.Value)
 
 	case index.IndexScanRequest:
 		idx, ok := s.indexes[q.IndexName]
 		if !ok {
 			return nil, &index.NotFoundError{Name: q.IndexName}
 		}
-		return idx.Scan(q.Start, q.End)
+		return admittedIndex(idx, adm, nil).Scan(q.Start, q.End)
+
+	case index.IndexDefinitionRequest:
+		if _, ok := s.indexes[q.IndexName]; !ok {
+			return nil, &index.NotFoundError{Name: q.IndexName}
+		}
+		return index.IndexDefinition{Owner: s.indexOwners[q.IndexName], ValueType: s.indexValueTypes[q.IndexName]}, nil
 
 	case index.IndexListRequest:
 		names := make([]string, 0, len(s.indexes))
@@ -1294,11 +2303,20 @@ func getEmptyKeyIn(rd storage.Reader) ([]byte, error) {
 // BytesLookup performs a zero-allocation byte-slice lookup for the NALookup
 // interface. Returns a defensive copy of the value.
 func (s *PebbleStateMachine) BytesLookup(key []byte) ([]byte, error) {
-	s.mu.RLock()
+	// It reads under no abandoned build, as Lookup does.
+	if s.mu.RLock(); len(s.abandonedBuilds) > 0 {
+		s.mu.RUnlock()
+		if err := s.rlockSettled(); err != nil {
+			return nil, err
+		}
+	}
 	defer s.mu.RUnlock()
 
 	if s.db == nil {
 		return nil, &NotOpenError{}
+	}
+	if s.recoveryFailed {
+		return nil, &recoveryIncompleteError{}
 	}
 	adm, err := s.seals.Admit()
 	if err != nil {
@@ -1332,11 +2350,16 @@ func (s *PebbleStateMachine) Sync() error {
 // PrepareSnapshot creates a point-in-time snapshot of the database for use
 // by SaveSnapshot. The returned *pebble.Snapshot must be closed after use.
 func (s *PebbleStateMachine) PrepareSnapshot() (interface{}, error) {
-	s.mu.RLock()
+	if err := s.rlockSettled(); err != nil {
+		return nil, err
+	}
 	defer s.mu.RUnlock()
 
 	if s.db == nil {
 		return nil, &NotOpenError{}
+	}
+	if s.recoveryFailed {
+		return nil, &recoveryIncompleteError{}
 	}
 	return newSealedSnapshot(s.db, s.seals)
 }
@@ -1444,10 +2467,39 @@ func (s *PebbleStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader,
 	}
 	defer adm.Done()
 
+	// Every index's range is held from before the clear until the indexes
+	// are restored: a direct call made on a handle of an index before the
+	// recovery would otherwise read the cleared range, or write into it a
+	// key the snapshot never held. The hold waits for the calls in flight.
+	held, fresh := s.holdRecoveryRanges()
+
 	// Clear all existing data.
 	if err := s.clearAll(); err != nil {
+		// Nothing was cleared: the names this recovery held are released,
+		// and those held before (an abandoned build's, or a failed
+		// recovery's) stay held.
+		s.releaseNames(fresh)
 		return &SnapshotError{Op: "recover", Err: err}
 	}
+	// The clear took every abandoned build's chunks and marker with it; a
+	// range still recorded would delete the recovered index of its name.
+	// Its name, held since the build was abandoned, stays held with the
+	// others. A recovery that fails from here on has left the ranges
+	// cleared under the old handles, so it keeps every name held
+	// (recoveryHeld) until a later recovery restores the indexes; one that
+	// succeeds releases them all.
+	held = append(held, s.dropAbandonedBuilds()...)
+	// The store's own reads and Updates are refused with the direct calls
+	// (recoveryFailed): they would answer from, or build on, storage that
+	// holds neither the old state nor the snapshot's.
+	s.recoveryFailed = true
+	defer func() {
+		if s.recoveryFailed {
+			s.recoveryHeld = held
+		} else {
+			s.releaseRecoveryRanges(held)
+		}
+	}()
 	if recoverClearedHook != nil {
 		recoverClearedHook()
 	}
@@ -1516,7 +2568,39 @@ func (s *PebbleStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader,
 		return &SnapshotError{Op: "recover", Err: err}
 	}
 
+	// The lessor and the index set are the ones the snapshot defines, so an
+	// earlier Update's failed rollback (resyncLogs) no longer stands.
+	s.resyncErr = nil
+	s.recoveryFailed = false
 	return nil
+}
+
+// holdRecoveryRanges holds, for a snapshot recovery, the name of every
+// index the store publishes and every name a failed recovery left held,
+// waiting for the direct calls in flight in their ranges. It returns them
+// all, and those of them no hold held before (fresh). The CALLER MUST HOLD
+// s.mu for writing.
+func (s *PebbleStateMachine) holdRecoveryRanges() (names, fresh []string) {
+	names = slices.Clone(s.recoveryHeld)
+	for name := range s.indexes {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	for _, name := range names {
+		if s.replacing.hold(name) {
+			fresh = append(fresh, name)
+		}
+	}
+	return names, fresh
+}
+
+// releaseRecoveryRanges releases names, which holdRecoveryRanges held,
+// and forgets the names a failed recovery left held: the caller's names
+// include them. The CALLER MUST HOLD s.mu for writing.
+func (s *PebbleStateMachine) releaseRecoveryRanges(names []string) {
+	s.releaseNames(names)
+	s.recoveryHeld = nil
 }
 
 // clearAll removes all entries from the database using a range deletion.
@@ -1570,11 +2654,16 @@ func (s *PebbleStateMachine) Close(_ context.Context) error {
 // GetHash computes a deterministic xxhash64 hash of all user key-value pairs
 // in sorted order. Internal metadata keys are excluded.
 func (s *PebbleStateMachine) GetHash() (uint64, error) {
-	s.mu.RLock()
+	if err := s.rlockSettled(); err != nil {
+		return 0, err
+	}
 	defer s.mu.RUnlock()
 
 	if s.db == nil {
 		return 0, &NotOpenError{}
+	}
+	if s.recoveryFailed {
+		return 0, &recoveryIncompleteError{}
 	}
 	release, err := admit(s.seals)
 	if err != nil {
@@ -1641,7 +2730,7 @@ func pebbleHandlePut(s *PebbleStateMachine, batch *pebble.Batch, payload []byte)
 	// Index maintenance runs BEFORE the data write is staged: a unique
 	// violation must refuse the whole write, never land it and then
 	// discover the index disagrees.
-	if res, handled, ierr := s.precheckAndUpdateIndexes(cmd.Key, oldValue, cmd.Value); handled {
+	if res, handled, ierr := s.precheckAndUpdateIndexes(batch, cmd.Key, oldValue, cmd.Value); handled {
 		return res, nil, ierr
 	}
 
@@ -1701,7 +2790,7 @@ func pebbleHandlePutIfAbsent(s *PebbleStateMachine, batch *pebble.Batch, payload
 
 	// The key was absent, so there is no previous value to remove from any
 	// index; still apply a unique violation BEFORE staging the write.
-	if res, handled, ierr := s.precheckAndUpdateIndexes(cmd.Key, nil, cmd.Value); handled {
+	if res, handled, ierr := s.precheckAndUpdateIndexes(batch, cmd.Key, nil, cmd.Value); handled {
 		return res, nil, ierr
 	}
 
@@ -1761,7 +2850,7 @@ func pebbleHandleCompareAndDelete(s *PebbleStateMachine, batch *pebble.Batch, pa
 		return sm.Result{Value: protocol.ResultNotDeleted}, nil, nil
 	}
 
-	if err := s.removeIndexesOnDelete(key, current); err != nil {
+	if err := s.removeIndexesOnDelete(batch, key, current); err != nil {
 		return sm.Result{}, nil, err
 	}
 
@@ -1819,7 +2908,7 @@ func pebbleHandleCompareAndSwap(s *PebbleStateMachine, batch *pebble.Batch, payl
 		return sm.Result{Value: protocol.ResultNotSwapped}, nil, nil
 	}
 
-	if res, handled, ierr := s.precheckAndUpdateIndexes(key, current, next); handled {
+	if res, handled, ierr := s.precheckAndUpdateIndexes(batch, key, current, next); handled {
 		return res, nil, ierr
 	}
 
@@ -1877,7 +2966,7 @@ func (s *PebbleStateMachine) deleteKey(batch *pebble.Batch, key []byte, notifs [
 	oldValue, _ := s.getKeyInBatch(batch, key)
 	prevKv := s.watchPrevKV(batch, key)
 
-	if err := s.removeIndexesOnDelete(key, oldValue); err != nil {
+	if err := s.removeIndexesOnDelete(batch, key, oldValue); err != nil {
 		return nil, err
 	}
 	if err := batch.Delete(key, pebble.Sync); err != nil {
@@ -2289,10 +3378,10 @@ func pebbleExecuteOp(s *PebbleStateMachine, batch *pebble.Batch, op protocol.Dec
 		// does, so a unique conflict here -- unlike the single-op paths --
 		// still surfaces as an apply-level error. The pre-check still runs
 		// first so a conflict leaves no partial index mutation behind.
-		if verr := engine.CheckUniqueViolation(nil, s.indexes, s.indexFields, s.indexScopes, op.Key, op.Value); verr != nil {
+		if verr := engine.CheckUniqueViolation(nil, s.updateIndexes(batch), s.indexFields, s.indexScopes, op.Key, op.Value); verr != nil {
 			return nil, verr
 		}
-		if err := s.updateIndexesOnWrite(op.Key, oldValue, op.Value); err != nil {
+		if err := s.updateIndexesOnWrite(batch, op.Key, oldValue, op.Value); err != nil {
 			return nil, err
 		}
 
@@ -2319,7 +3408,7 @@ func pebbleExecuteOp(s *PebbleStateMachine, batch *pebble.Batch, op protocol.Dec
 		oldValue, _ := s.getKeyInBatch(batch, op.Key)
 		prevKv := s.watchPrevKV(batch, op.Key)
 
-		if err := s.removeIndexesOnDelete(op.Key, oldValue); err != nil {
+		if err := s.removeIndexesOnDelete(batch, op.Key, oldValue); err != nil {
 			return nil, err
 		}
 
@@ -2404,7 +3493,7 @@ func pebbleHandleLeaseRevoke(s *PebbleStateMachine, batch *pebble.Batch, payload
 		return sm.Result{}, nil, revokeErr
 	}
 	// The lessor has dropped the lease in memory; a failed Update restores
-	// it from committed storage (restoreLessorAfterFailure).
+	// it from committed storage (resyncLessor).
 
 	// Delete all attached keys.
 	var notifs []pebbleNotification
@@ -2737,6 +3826,9 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
+	if indexCreateHook != nil {
+		indexCreateHook(name, batch)
+	}
 	// record is the catalog record of the definition this create applies:
 	// the payload, unless the definition applied differs from the command
 	// (an encoding-only rebuild keeps the existing definition, a rebuild
@@ -2744,13 +3836,18 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	record := payload
 	redefined := false
 	// The rescope check, the clear and the backfill below read the store, so
-	// the create holds the seal drain throughout and a sealed barrier refuses
-	// it before it reads or changes anything.
-	release, err := admit(s.seals)
+	// the create runs under one admission throughout: the update's own, so a
+	// quiesce gate that closes while the update drains does not abort a
+	// create the drain is waiting for. An actual seal refuses the create
+	// before it reads or changes anything.
+	adm, release, err := s.indexAdmission()
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
 	defer release()
+	if err := adm.Readable(); err != nil {
+		return sm.Result{}, nil, err
+	}
 
 	valueType := engine.IndexCreateValueType(opts)
 	// The key scope composes the namespace half read back off name (every
@@ -2886,18 +3983,39 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 			redefined = true
 		}
 		if opts.Rescope && opts.Unique && !bytes.Equal(s.indexScopes[name], scope) {
-			// The check reads the view the backfill below reads: the apply
-			// batch for a key-order create of the revised form, or for a
-			// create of a name an earlier entry of the same Update bound to
-			// the batch, so a duplicate an earlier entry of the same Update
-			// staged refuses the rescope as it does on a member that applied
-			// that entry in its own Update; committed storage otherwise, as
-			// before the flag.
+			// The check reads the apply batch for a key-order create of the
+			// revised form, or for a text create of a name an earlier entry
+			// of the same Update bound to the batch for its reads
+			// (reboundView), so a duplicate an earlier entry of the same
+			// Update staged refuses the rescope as it does on a member that
+			// applied that entry in its own Update. Any other create's check,
+			// a key-order create without KeyOrderRecord included, reads
+			// committed storage, as on the merge base (docs/SPEC.md: a
+			// command form applies the rules it applied before), whatever
+			// its backfill reads.
 			var view pebble.Reader = s.db
 			if reboundView || (revised && pebbleOrderedCreate(batch, opts)) {
 				view = batch
 			}
 			conflict, err := s.rescopeHasDuplicates(view, fieldName, scope, engine.UniqueCheckConfig(pebbleIndexConfig(name, opts), valueType, opts), opts.UniqueStrict)
+			if err != nil {
+				return sm.Result{}, nil, err
+			}
+			if conflict {
+				return engine.RescopeConflictResult(name), nil, nil
+			}
+		}
+		// A numeric create carrying KeyOrderRecord is proposed without
+		// Rescope, and the revised check below covers text alone, so one
+		// that changes both the value type and the scope of the index is
+		// checked here: a unique rebuild over two records of the new scope
+		// holding one value is refused as a unique rescope is, before
+		// anything is cleared. The check reads what the backfill reads. A
+		// create without KeyOrderRecord applies the rules it always applied:
+		// its backfill leaves the second record out.
+		if !opts.Rescope && opts.KeyOrderRecord && opts.Unique && valueType == index.IndexValueTypeNumeric &&
+			s.indexValueTypes[name] != valueType && !bytes.Equal(s.indexScopes[name], scope) {
+			conflict, err := s.rescopeHasDuplicates(s.createSource(batch, opts), fieldName, scope, engine.UniqueCheckConfig(pebbleIndexConfig(name, opts), valueType, opts), false)
 			if err != nil {
 				return sm.Result{}, nil, err
 			}
@@ -2932,11 +4050,6 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	if res, refused, err := s.revisedUniqueDuplicates(batch, name, fieldName, scope, valueType, opts, ordered); err != nil || refused {
 		return res, nil, err
 	}
-	if exists {
-		if err := existing.Close(); err != nil {
-			return sm.Result{}, nil, err
-		}
-	}
 
 	// Sparse is carried on the config for fidelity with the command; no Index
 	// implementation reads it, so nothing observable changes here.
@@ -2947,112 +4060,410 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// lookup for "Alpha" over a stored "alpha" answered empty with a nil error
 	// (go-qrdb#34).
 	cfg := pebbleIndexConfig(name, opts)
-	idx, idxErr := pebbleindex.NewWithConfig(s.db, name, cfg)
+	c := indexCreate{
+		name: name, fieldName: fieldName, owner: opts.Owner, scope: scope,
+		valueType: valueType, cfg: cfg, existing: existing, exists: exists,
+		keyOrderRecord: revised, uniqueStrict: ordered && opts.Unique && opts.UniqueStrict,
+	}
+
+	idx, idxErr := pebbleindex.NewWithConfig(s.db, name, cfg, pebbleindex.WithGate(indexGate{w: s.seals, s: s, name: name}))
 	if idxErr != nil {
 		return sm.Result{}, nil, idxErr
 	}
 
-	// Entries already stored under the name -- left by a create applied
-	// again over storage that outlived the in-memory index, possibly in an
-	// older term encoding -- are cleared before the backfill rebuilds them.
-	// A value-ordered create of the revised form binds the index to the
-	// apply batch first, so the clear and the backfill are staged with the
-	// catalog record and a failed commit leaves none of them (go-qrdb#2633).
-	// So does any create of a name an earlier entry of the same Update bound
-	// to the batch: the entries that entry staged are in the batch alone, so
-	// a clear of committed storage would leave them, and its own writes must
-	// not land ahead of the batch's.
-	var live index.Index = idx
-	// A create in an Update that runs a revised rebuild later
-	// (bindRevisedRebuilds), of its own name or another's, stages its clear
-	// and entries in the batch too, so the rebuild's failed commit leaves
-	// none of them (go-qrdb#2677); it reads what it reads unbound.
-	early := !ordered && !rebound && batch != nil && len(s.revisedRebuilds) > 0
-	if ordered || rebound || early {
-		bound, ok := indexbatch.Bind(idx, batch)
-		if !ok {
-			return sm.Result{}, nil, &indexBindError{Name: name}
-		}
-		live = bound
-		s.bindIndex(name, bound, idx, early)
-	}
-	if err := live.Clear(); err != nil {
-		return sm.Result{}, nil, err
-	}
-
-	// The composed scope bounds maintenance on every subsequent write and
-	// this create's own backfill below.
-	s.indexes[name] = live
-	s.indexOwners[name] = opts.Owner
-	s.indexFields[name] = fieldName
-	s.indexScopes[name] = scope
-	s.indexValueTypes[name] = valueType
-	s.indexConfigs[name] = cfg
-	if revised {
-		s.indexKeyOrderRecord[name] = true
-	} else {
-		delete(s.indexKeyOrderRecord, name)
-	}
-	if ordered && opts.Unique && opts.UniqueStrict {
-		s.indexUniqueStrict[name] = true
-	} else {
-		delete(s.indexUniqueStrict, name)
+	// A key-order create (opts.KeyOrder, proposed only once every member
+	// applies it, featuregate.IndexKeyOrder) backfills from the indexed
+	// apply batch, so its entries include the records earlier entries of the
+	// same Update staged: a member that applies those entries in separate
+	// Updates reaches the same index. So does a text create of a name an
+	// earlier entry of the same Update bound to the batch (reboundView), as
+	// the index it rebuilds staged its entries there. Any other create reads
+	// committed storage, as a member that predates the flag does.
+	src := s.createSource(batch, opts)
+	if reboundView {
+		src = batch
 	}
 
 	// A value-ordered text create of the revised form (opts.KeyOrder with
 	// opts.KeyOrderRecord, proposed only once every member applies it,
-	// featuregate.IndexKeyOrderRecord) backfills from the indexed apply
-	// batch into the index bound to it, so its entries include
-	// the records earlier entries of the same Update staged and commit with
-	// them. It records its definition, text encoding included, in the index
-	// catalog in the same batch, so a reopened store or a snapshot recovery
-	// restores the index at the encoding its entries were written in
-	// (restoreIndexes). Its backfill returns a scan or storage failure, so
-	// the Update fails and abandons the batch, and the shard stops on this
-	// replica rather than committing an incomplete index with its record; a
-	// restart restores the index from committed storage and replays the
-	// entry (unbindIndexes, restoreIndexes).
-	//
-	// A create without the flag applies what every member applied before
-	// it: a key-order create (featuregate.IndexKeyOrder) backfills from the
-	// apply batch and records its definition in it, and any other create
-	// reads committed storage and removes a record an earlier create under
-	// the name left, so no stale definition is restored.
-	if ordered || (!revised && opts.KeyOrder && batch != nil) {
-		if redefined || strictDropped {
-			rebuilt, err := indexdef.Record(name, fieldName, opts)
-			if err != nil {
-				return sm.Result{}, nil, err
-			}
-			record = rebuilt
+	// featuregate.IndexKeyOrderRecord) stages its clear and its backfill in
+	// the apply batch with its catalog record, so a crash or a failed commit
+	// leaves none of them (go-qrdb#2633). Its backfill returns a scan or
+	// storage failure, so the Update fails and abandons the batch rather than
+	// committing an incomplete index with its record (backfillEntries,
+	// strict).
+	// A create in an Update that also runs a revised rebuild
+	// (bindRevisedRebuilds) of its own name, or of one whose key range
+	// overlaps its own, stages its clear and entries in the batch too, so
+	// the two keep their order there and the rebuild's failed commit leaves
+	// none of them (go-qrdb#2677); it reads what it reads unbound. A create
+	// apart from every revised rebuild builds as in any other Update, in
+	// bounded chunks a failed commit abandons (abandonBuild).
+	early := !ordered && !rebound && batch != nil && s.revisedRebuildOverlaps(name)
+
+	// So does a create that replaces an index, or whose key range overlaps
+	// a drop or a staged clear earlier in the same update (the drop of "a"
+	// covers the entries of "a:b"; stagedClearOverlaps), or that follows a
+	// create bound to the batch earlier in the same update:
+	// it stages its clear and its entries in the update batch, after the
+	// writes the update made before it. The entries it replaces stay in
+	// storage, published, until the update commits, so a seal during the
+	// backfill or a failed commit leaves the replaced index whole, and the
+	// earlier drop's deletions, staged in the same batch, come before the
+	// rebuilt entries and never erase them.
+	// So does a create of a name whose key range committed storage already
+	// holds entries under (an index created without a catalog record,
+	// absent from s.indexes after a reopen): those entries are replicated
+	// state, and a fresh build would delete them before its update
+	// publishes, so a failed commit would leave the replica without them.
+	held := false
+	if batch != nil && !ordered && !rebound && !early && !exists {
+		var err error
+		if held, err = committedRangeHeld(s.db, adm, name); err != nil {
+			_ = idx.Close()
+			return sm.Result{}, nil, err
 		}
-		if ordered {
-			if err := s.backfillIndexStrict(batch, live, fieldName, scope, opts.UniqueStrict); err != nil {
-				return sm.Result{}, nil, err
-			}
-		} else {
-			s.backfillIndex(batch, live, fieldName, scope)
+	}
+	overlaps := batch != nil && s.stagedClearOverlaps(batch, name)
+	// A replacement neither of the revised forms reads (ordered, rebound
+	// or early) builds in place instead, when nothing of its update stands
+	// in the way (replacesInPlace): the entries it replaces move to a
+	// node-local backup and its own commit to the emptied key range, both
+	// in bounded chunks, and the update publishing it drops the backup, so
+	// the memory it holds stays bounded however many records it indexes.
+	// The replaced entries stay in storage until that update commits: a
+	// seal during the build or a failed commit puts them back
+	// (clearIndexBuild), and every read waits for that (rlockSettled).
+	replace := false
+	if batch != nil && !ordered && !rebound && !early && !overlaps && (exists || held) {
+		var err error
+		if replace, err = replacesInPlace(s.db, batch, adm, name); err != nil {
+			_ = idx.Close()
+			return sm.Result{}, nil, err
 		}
-		if err := batch.Set(index.CatalogKey(name), record, nil); err != nil {
+	}
+	if batch != nil && !replace && (ordered || rebound || early || exists || held || overlaps) {
+		bound, ok := indexbatch.Bind(idx, batch)
+		if !ok {
+			_ = idx.Close()
+			return sm.Result{}, nil, &indexBindError{Name: name}
+		}
+		// Only a create the merge base bound (ordered, rebound or early)
+		// binds the name for a later create's reads; a replacement, or a
+		// create after a drop, stages its writes in the batch but binds the
+		// name for writes alone (boundIndex.early), so a later text create of
+		// the name reads what it read on the merge base, whichever entries
+		// Raft grouped into this Update.
+		s.bindIndex(name, early || (!ordered && !rebound))
+		view := admittedIndex(bound, adm, batch)
+		if err := view.Clear(); err != nil {
+			_ = idx.Close()
+			return sm.Result{}, nil, err
+		}
+		s.noteDropped(batch, name)
+		if err := s.backfillEntries(src, view.Put, fieldName, scope, adm, ordered, ordered && opts.UniqueStrict); err != nil {
+			_ = idx.Close()
+			return sm.Result{}, nil, err
+		}
+		s.publishIndex(c, idx, nil)
+		if err := recordIndexCatalog(batch, c, opts, record, redefined || strictDropped); err != nil {
 			return sm.Result{}, nil, err
 		}
 		return sm.Result{Value: 1}, nil, nil
 	}
-	// A text create over a name bound to the batch reads it, as the index it
-	// rebuilds stages its entries there; a numeric create reads committed
-	// storage, as on the merge base.
-	var src pebble.Reader = s.db
-	if reboundView {
-		src = batch
+
+	// A create of a name no index holds, or a replacement building in place
+	// (replace, after moving the entries it replaces to their backup),
+	// writes the clear of the entries
+	// already stored under the name (left by a create applied again over
+	// storage that outlived the in-memory index, possibly in an older term
+	// encoding) and the backfill's entries to the database incrementally,
+	// under the create's admission, rather than staging the whole index in
+	// the update batch, so the memory a create holds stays bounded however
+	// many records it indexes. The clear is one range deletion, the range
+	// Clear empties, written once the create's admission still writes; the
+	// backfill commits its entries in chunks of backfillChunkKeys.
+	if err := adm.Writable(); err != nil {
+		_ = idx.Close()
+		return sm.Result{}, nil, err
 	}
-	s.backfillIndex(src, live, fieldName, scope)
-	if exists {
-		if err := deleteCatalogRecord(batch, name); err != nil {
+	start, end := pebbleindex.KeyRange(name)
+	// The clear and the build's marker commit together: from here until the
+	// update that publishes the index deletes the marker, a reopen finds the
+	// build unpublished and clears it, or puts back the entries a replacement
+	// replaced (recoverAbandonedBuilds).
+	if replace {
+		// Direct calls to the replaced index stay out of its range from
+		// here until the replacement publishes or is put back.
+		s.replacing.hold(name)
+		if begun, err := beginIndexReplace(s.db, adm, name); err != nil {
+			_ = idx.Close()
+			if begun {
+				s.abandonBuild(name, adm)
+			} else {
+				s.replacing.release(name)
+			}
 			return sm.Result{}, nil, err
 		}
+		// A later create of the update whose key range overlaps this one
+		// stages its build in the batch, as after a drop.
+		s.noteDropped(batch, name)
+	} else if err := beginIndexBuild(s.db, name, start, end); err != nil {
+		_ = idx.Close()
+		return sm.Result{}, nil, err
 	}
-
+	// The composed scope bounds maintenance on every subsequent write and
+	// this create's own backfill.
+	chunks := &backfillChunks{db: s.db, idx: idx, adm: adm, update: batch}
+	defer chunks.close()
+	// The chunks the backfill commits are visible in storage before the
+	// update publishes the index: a create that does not publish, or whose
+	// update does not commit, abandons them (abandonBuild).
+	if err := s.backfillEntries(src, chunks.put, fieldName, scope, adm, false, false); err != nil {
+		_ = idx.Close()
+		s.abandonBuild(name, adm)
+		return sm.Result{}, nil, err
+	}
+	if err := chunks.flush(); err != nil {
+		_ = idx.Close()
+		s.abandonBuild(name, adm)
+		return sm.Result{}, nil, err
+	}
+	s.publishIndex(c, idx, func() { s.abandonedBuilds = append(s.abandonedBuilds, abandonedBuild{name: name}) })
+	if err := batch.Delete(indexBuildMarkerKey(name), nil); err != nil {
+		return sm.Result{}, nil, err
+	}
+	if replace {
+		bs, be := indexBackupRange(name)
+		if err := batch.DeleteRange(bs, be, nil); err != nil {
+			return sm.Result{}, nil, err
+		}
+		// Once the update commits, the range holds the published
+		// replacement; an update that does not commit abandons the build
+		// (publishIndex), whose undo releases the lock.
+		s.stageIndexChange(func() {}, func() { s.replacing.release(name) })
+	}
+	if err := recordIndexCatalog(batch, c, opts, record, redefined || strictDropped); err != nil {
+		return sm.Result{}, nil, err
+	}
 	return sm.Result{Value: 1}, nil, nil
+}
+
+// indexCreate is what an index create publishes: the definition the create
+// command names, and the index it replaces, if any.
+type indexCreate struct {
+	name, fieldName, owner string
+	scope                  []byte
+	valueType              index.IndexValueType
+	cfg                    index.IndexConfig
+	existing               index.Index
+	exists                 bool
+	// keyOrderRecord marks a create of the revised form
+	// (protocol.IndexCreateOptions.KeyOrderRecord), which marks the index it
+	// builds (indexKeyOrderRecord).
+	keyOrderRecord bool
+	// uniqueStrict marks a unique create of the revised form carrying
+	// protocol.IndexCreateOptions.UniqueStrict, which marks the index it
+	// builds (indexUniqueStrict).
+	uniqueStrict bool
+}
+
+// publishIndex publishes idx as c's definition for the rest of the update,
+// whose later writes maintain it in the same batch. The index c replaces is
+// closed only once the update has committed; if the update fails instead,
+// the undo puts c's previous definition back, closes idx and runs dropped
+// (when not nil), which removes what the create built outside the update
+// batch.
+func (s *PebbleStateMachine) publishIndex(c indexCreate, idx *pebbleindex.Index, dropped func()) {
+	restore := s.indexDefinitionRestore(c.name)
+	s.indexes[c.name] = idx
+	s.indexOwners[c.name] = c.owner
+	s.indexFields[c.name] = c.fieldName
+	s.indexScopes[c.name] = c.scope
+	s.indexValueTypes[c.name] = c.valueType
+	s.indexConfigs[c.name] = c.cfg
+	if c.keyOrderRecord {
+		s.indexKeyOrderRecord[c.name] = true
+	} else {
+		delete(s.indexKeyOrderRecord, c.name)
+	}
+	if c.uniqueStrict {
+		s.indexUniqueStrict[c.name] = true
+	} else {
+		delete(s.indexUniqueStrict, c.name)
+	}
+	s.applyingIndexes = nil
+	var retire func()
+	if c.exists {
+		existing := c.existing
+		retire = func() { _ = existing.Close() }
+	}
+	s.stageIndexChange(func() {
+		restore()
+		_ = idx.Close()
+		if dropped != nil {
+			dropped()
+		}
+	}, retire)
+}
+
+// backfillChunks stages a create's entries in idx, chunk by
+// chunk: each chunk is an indexed Pebble batch of its own, which put commits
+// once it holds backfillChunkKeys entries, re-checking the create's
+// admission first, and flush commits the last one.
+type backfillChunks struct {
+	db     *pebble.DB
+	idx    *pebbleindex.Index
+	adm    *pebbleStorage.Admission
+	update *pebble.Batch
+	chunk  *pebble.Batch
+	view   index.Index
+}
+
+// backfillChunkError is a chunk commit's failure, which ends the backfill
+// rather than skipping an entry.
+type backfillChunkError struct {
+	Err error
+}
+
+// abandonedBuildClearError is the failure of clearing an abandoned index
+// build's key range and marker (clearAbandonedBuilds).
+type abandonedBuildClearError struct {
+	Name string
+	Err  error
+}
+
+func (e *abandonedBuildClearError) Error() string {
+	return "pebble: clear abandoned build of index " + strconv.Quote(e.Name) + ": " + e.Err.Error()
+}
+
+// abandonedBuild is a fresh build of index name that committed chunks and
+// did not publish (abandonBuild).
+type abandonedBuild struct {
+	name string
+}
+
+func (e *abandonedBuildClearError) Unwrap() error { return e.Err }
+
+func (e *backfillChunkError) Error() string {
+	return "pebble: index backfill chunk: " + e.Err.Error()
+}
+
+func (e *backfillChunkError) Unwrap() error { return e.Err }
+
+// put stages the entry for key in the current chunk, through the index's
+// view of the chunk under the create's admission (whose unique check reads
+// the earlier chunks, committed, and this one), and commits the chunk once
+// it is full.
+func (b *backfillChunks) put(key, value []byte) error {
+	if b.chunk == nil {
+		b.chunk = b.db.NewIndexedBatch()
+		b.view = admittedIndex(b.idx, b.adm, b.chunk)
+	}
+	if err := b.view.Put(key, value); err != nil {
+		return err
+	}
+	if int(b.chunk.Count()) >= backfillChunkKeys {
+		if err := b.flush(); err != nil {
+			return &backfillChunkError{Err: err}
+		}
+	}
+	return nil
+}
+
+// flush commits the current chunk, if it holds anything, once the create's
+// admission still reads and writes.
+func (b *backfillChunks) flush() error {
+	chunk := b.chunk
+	b.chunk, b.view = nil, nil
+	if chunk == nil {
+		return nil
+	}
+	defer func() { _ = chunk.Close() }()
+	if chunk.Empty() {
+		return nil
+	}
+	if err := b.adm.Readable(); err != nil {
+		return err
+	}
+	if backfillChunkHook != nil {
+		backfillChunkHook(chunk, b.update)
+	}
+	if err := b.adm.Writable(); err != nil {
+		return err
+	}
+	return chunk.Commit(pebble.NoSync)
+}
+
+// close releases a chunk the backfill left uncommitted.
+func (b *backfillChunks) close() {
+	if b.chunk != nil {
+		_ = b.chunk.Close()
+		b.chunk, b.view = nil, nil
+	}
+}
+
+// forgetIndex removes name's definition from every index map.
+func (s *PebbleStateMachine) forgetIndex(name string) {
+	delete(s.indexes, name)
+	delete(s.indexOwners, name)
+	delete(s.indexFields, name)
+	delete(s.indexScopes, name)
+	delete(s.indexValueTypes, name)
+	delete(s.indexConfigs, name)
+	delete(s.indexKeyOrderRecord, name)
+	delete(s.indexUniqueStrict, name)
+	s.applyingIndexes = nil
+}
+
+// indexDefinitionRestore returns a func that puts name's entry in every
+// index map back as it is now: present with its current values, or absent.
+func (s *PebbleStateMachine) indexDefinitionRestore(name string) func() {
+	restores := []func(){
+		restoreMapEntry(s.indexes, name),
+		restoreMapEntry(s.indexOwners, name),
+		restoreMapEntry(s.indexFields, name),
+		restoreMapEntry(s.indexScopes, name),
+		restoreMapEntry(s.indexValueTypes, name),
+		restoreMapEntry(s.indexConfigs, name),
+		restoreMapEntry(s.indexKeyOrderRecord, name),
+		restoreMapEntry(s.indexUniqueStrict, name),
+	}
+	return func() {
+		for _, r := range restores {
+			r()
+		}
+		s.applyingIndexes = nil
+	}
+}
+
+// restoreMapEntry returns a func that puts m[name] back as it is now.
+func restoreMapEntry[V any](m map[string]V, name string) func() {
+	v, ok := m[name]
+	return func() {
+		if ok {
+			m[name] = v
+		} else {
+			delete(m, name)
+		}
+	}
+}
+
+// stageIndexChange records a change the update in progress made to the
+// index maps: undo reverts it if the update fails, and committed (when not
+// nil) runs once the update's batch has committed. Outside an update the
+// change is final and committed runs now.
+func (s *PebbleStateMachine) stageIndexChange(undo, committed func()) {
+	if s.applying == nil {
+		if committed != nil {
+			committed()
+		}
+		return
+	}
+	s.applyingUndo = append(s.applyingUndo, undo)
+	if committed != nil {
+		s.applyingCommitted = append(s.applyingCommitted, committed)
+	}
 }
 
 // pebbleHandleIndexDrop removes a secondary index and clears all its entries.
@@ -3075,10 +4486,16 @@ func (s *PebbleStateMachine) pebbleHandleIndexDrop(_ *PebbleStateMachine, batch 
 		return sm.Result{Data: protocol.EncodeIndexOwnershipError(name, owner)}, nil, nil
 	}
 
-	if err := idx.Clear(); err != nil {
+	adm, release, err := s.indexAdmission()
+	if err != nil {
 		return sm.Result{}, nil, err
 	}
-	if err := idx.Close(); err != nil {
+	defer release()
+	// The clear is staged in the update's batch, as the entries the update
+	// itself wrote are, and the index is closed only once the update has
+	// committed: a refused update leaves the index published with every
+	// entry.
+	if err := admittedIndex(idx, adm, batch).Clear(); err != nil {
 		return sm.Result{}, nil, err
 	}
 	// A value-ordered create recorded the definition in the index catalog;
@@ -3087,7 +4504,10 @@ func (s *PebbleStateMachine) pebbleHandleIndexDrop(_ *PebbleStateMachine, batch 
 	if err := deleteCatalogRecord(batch, name); err != nil {
 		return sm.Result{}, nil, err
 	}
+	restore := s.indexDefinitionRestore(name)
 	s.forgetIndex(name)
+	s.noteDropped(batch, name)
+	s.stageIndexChange(restore, func() { _ = idx.Close() })
 
 	return sm.Result{Value: 1}, nil, nil
 }
@@ -3119,122 +4539,54 @@ func pebbleIndexConfig(name string, opts protocol.IndexCreateOptions) index.Inde
 
 // pebbleOrderedCreate reports whether a create of the revised form applying
 // opts takes the value-ordered path of pebbleHandleIndexCreate: a text
-// definition carrying the key-order flag, applied with an apply batch. Its uniqueness check,
-// clear and backfill read and write the batch and its definition is
-// recorded in it.
+// definition carrying the key-order flag, applied with an apply batch. Its
+// uniqueness check, clear and backfill read and write the batch and its
+// definition is recorded in it.
 func pebbleOrderedCreate(batch *pebble.Batch, opts protocol.IndexCreateOptions) bool {
 	return batch != nil && opts.KeyOrder && engine.IndexCreateValueType(opts) != index.IndexValueTypeNumeric
 }
 
-// boundIndex is an index a create bound to the apply batch and the
-// store-bound instance with the same definition it is returned to once the
-// Update commits.
+// boundIndex records, for the running Update, that the index of its name
+// is built in the apply batch. Every index write of an Update is staged in
+// its batch (updateIndexes), so the record changes only what a later create
+// of the name reads (pebbleHandleIndexCreate).
 type boundIndex struct {
-	bound  index.Index
-	stored index.Index
-	// early marks a binding made only so the index writes ahead of a
-	// revised rebuild later in the Update are staged in the apply batch
-	// (bindRevisedRebuilds); a create over it reads what it reads over an
-	// index no earlier entry bound.
+	// early marks a binding made only so the index writes are staged in
+	// the apply batch: ahead of a revised rebuild later in the Update
+	// (bindRevisedRebuilds), or by a replacement or a create after a drop
+	// the merge base did not bind; a create over it reads what it reads
+	// over an index no earlier entry bound.
 	early bool
-	// prior is the definition the name served before the running Update
-	// first bound it, nil when the name served no index: a failed Update
-	// restores it (unbindIndexes).
-	prior *priorIndex
 }
 
-// notePrior records in updatePriors the in-memory definition name serves
-// now, or nil when it serves none, unless the running Update recorded one
-// for it already.
-func (s *PebbleStateMachine) notePrior(name string) {
-	if _, noted := s.updatePriors[name]; noted {
-		return
-	}
-	if s.updatePriors == nil {
-		s.updatePriors = make(map[string]*priorIndex)
-	}
-	if _, held := s.indexes[name]; !held {
-		s.updatePriors[name] = nil
-		return
-	}
-	s.updatePriors[name] = &priorIndex{
-		owner:          s.indexOwners[name],
-		field:          s.indexFields[name],
-		scope:          s.indexScopes[name],
-		valueType:      s.indexValueTypes[name],
-		cfg:            s.indexConfigs[name],
-		keyOrderRecord: s.indexKeyOrderRecord[name],
-		uniqueStrict:   s.indexUniqueStrict[name],
-	}
-}
-
-// priorIndex is the in-memory definition of an index as it stood before a
-// create of the running Update rebuilt it.
-type priorIndex struct {
-	owner          string
-	field          string
-	scope          []byte
-	valueType      index.IndexValueType
-	cfg            index.IndexConfig
-	keyOrderRecord bool
-	uniqueStrict   bool
-}
-
-// forgetIndex removes the index named name and its per-name state from
-// memory; it leaves its entries and catalog record as they are.
-func (s *PebbleStateMachine) forgetIndex(name string) {
-	// A drop applied in an Update is the Update's first change to the name
-	// when it comes first: a create a later entry binds restores, on
-	// failure, what the name served before the drop.
-	if s.applying != nil {
-		s.notePrior(name)
-	}
-	delete(s.indexes, name)
-	delete(s.indexOwners, name)
-	delete(s.indexFields, name)
-	delete(s.indexScopes, name)
-	delete(s.indexValueTypes, name)
-	delete(s.indexConfigs, name)
-	delete(s.indexKeyOrderRecord, name)
-	delete(s.indexUniqueStrict, name)
-}
-
-// bindIndex records that the index named name is served, for the rest of
-// the running Update, by bound: its writes, and those of every later entry
-// of the Update, are staged in the apply batch, and its reads -- a later
+// bindIndex records that the index named name is built, for the rest of
+// the running Update, in the apply batch: its writes, and those of every
+// later entry of the Update, are staged there, and its reads -- a later
 // put's uniqueness check among them -- see the entries staged there.
-func (s *PebbleStateMachine) bindIndex(name string, bound, stored index.Index, early bool) {
+func (s *PebbleStateMachine) bindIndex(name string, early bool) {
 	if s.batchBound == nil {
 		s.batchBound = make(map[string]boundIndex)
 	}
-	b := boundIndex{bound: bound, stored: stored, early: early}
-	if earlier, ok := s.batchBound[name]; ok {
-		_ = earlier.stored.Close()
-	}
-	// The definition before the Update's first change to the name: an
-	// earlier drop or bind of the same Update noted it already.
-	s.notePrior(name)
-	b.prior = s.updatePriors[name]
-	s.batchBound[name] = b
+	s.batchBound[name] = boundIndex{early: early}
 }
 
-// bindRevisedRebuilds binds to batch, before the first entry of the Update
-// applies, every index it holds when an entry of entries may rebuild one by
-// the value-ordered path of the revised form: a text create, top-level or wrapped in a guard,
-// that carries protocol.IndexCreateOptions.KeyOrderRecord or applies over an
-// index the revised form built, which pebbleHandleIndexCreate rebuilds by
-// that path even when the create names no key-order flag. The index writes
-// of the entries ahead of that create -- a put's maintenance of every index
-// over its key among them -- are then staged in the batch the rebuild commits atomically with its
-// clear, its backfill and its catalog record, so a failed commit leaves
+// bindRevisedRebuilds records as bound, before the first entry of the
+// Update applies, every index the store holds when an entry of entries may
+// rebuild one by the value-ordered path of the revised form: a text create,
+// top-level or wrapped in a guard, that carries
+// protocol.IndexCreateOptions.KeyOrderRecord or applies over an index the
+// revised form built, which pebbleHandleIndexCreate rebuilds by that path
+// even when the create names no key-order flag. The index writes of the
+// entries ahead of that create -- a put's maintenance of every index over
+// its key among them -- are staged in the batch the rebuild commits
+// atomically with its clear, its backfill and its catalog record, as every
+// index write of an Update is (updateIndexes), so a failed commit leaves
 // none of them (go-qrdb#2677). A name no index holds yet is bound by the
 // earlier create that makes it (pebbleHandleIndexCreate).
 //
-// Binding changes only where the writes are staged: a bound index reads the
+// Binding changes only where the writes are staged: an index reads the
 // batch over committed storage, which holds every write an unbound one
 // made, so each entry reaches the result it reaches over an unbound index.
-// An index the binder refuses stays unbound; the create that names it
-// refuses it in turn.
 func (s *PebbleStateMachine) bindRevisedRebuilds(batch *pebble.Batch, entries []sm.Entry) {
 	s.revisedRebuilds = nil
 	if batch == nil {
@@ -3260,29 +4612,37 @@ func (s *PebbleStateMachine) bindRevisedRebuilds(batch *pebble.Batch, entries []
 	if len(s.revisedRebuilds) == 0 {
 		return
 	}
-	// Every index is bound, not only those rebuilt: a write ahead of the
-	// rebuild maintains every index over its key, and an entry an unbound
-	// index wrote to committed storage would survive the rebuild's failed
-	// commit while the record write it serves was abandoned.
-	for name, stored := range s.indexes {
+	// Every index is recorded, not only those rebuilt: a write ahead of the
+	// rebuild maintains every index over its key, and each of those writes is
+	// staged in the batch the rebuild commits.
+	for name := range s.indexes {
 		if _, bound := s.batchBound[name]; bound {
 			continue
 		}
-		bound, ok := indexbatch.Bind(stored, batch)
-		if !ok {
-			continue
-		}
-		s.indexes[name] = bound
-		s.bindIndex(name, bound, stored, true)
+		s.bindIndex(name, true)
 	}
+}
+
+// revisedRebuildOverlaps reports whether the running Update creates, by the
+// revised form (revisedRebuilds), an index whose key range intersects that of
+// index name: name itself, or one whose name prefixes the other's, as "a"
+// and "a:b".
+func (s *PebbleStateMachine) revisedRebuildOverlaps(name string) bool {
+	for rebuilt := range s.revisedRebuilds {
+		if replaceRangesOverlap(rebuilt, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // pebbleIndexCreatePayload returns the index-create payload cmd applies,
 // top-level or as the inner command of an OpGuarded entry, and false when
 // cmd applies no index create. These are the only forms dispatch applies a
 // create in: OpBatch and OpTransaction carry put and delete operations alone
-// (pebbleOpSupported), and protocol.DecodeGuarded refuses a nested guard. A guard whose compares fail leaves the create unapplied; binding
-// it anyway changes only where the Update's index writes are staged.
+// (pebbleOpSupported), and protocol.DecodeGuarded refuses a nested guard.
+// A guard whose compares fail leaves the create unapplied; binding it
+// anyway changes only where the Update's index writes are staged.
 func pebbleIndexCreatePayload(cmd []byte) ([]byte, bool) {
 	if len(cmd) > 0 && cmd[0] == protocol.OpGuarded {
 		_, inner, err := protocol.DecodeGuarded(cmd[1:])
@@ -3297,100 +4657,80 @@ func pebbleIndexCreatePayload(cmd []byte) ([]byte, bool) {
 	return cmd[1:], true
 }
 
-// unbindIndexes ends the binding of every index bound to the apply batch of
-// the Update that is ending, so no index writes to a batch that has been
-// committed or abandoned. When the Update committed, each index still bound
-// is returned to its store-bound instance; one dropped after it was bound
-// stays dropped. When it failed, the batch and everything staged in it are
-// abandoned, and the name serves again the index it served before the
-// Update, under that index's definition, or none when it served none.
-// Only names bound to the batch are restored: an index the failed Update
-// dropped and no later entry re-bound, a create built outside the batch and
-// their key-order marks stay as the failed Update left them. A failed Update
-// is fail-stop -- the shard stops, and a reopen restores the index set from
-// committed storage (restoreIndexes) -- so this restore keeps reads of the
-// names it covers consistent until then, and promises no retry on this open
-// store.
-//
-// A prior index that cannot be opened again is returned, and recorded in
-// indexRestoreErr so every later Update is refused until a reopen restores
-// the index set from committed storage: carrying on would leave this
-// replica's index set different from the one storage and its peers hold.
-func (s *PebbleStateMachine) unbindIndexes(failed bool) error {
-	defer func() { s.updatePriors = nil }()
+// unbindIndexes ends the bindings of the Update that is ending, so no
+// create of a later Update reads a batch that has been committed or
+// abandoned. No index served is bound to the batch: the Update's index
+// writes are staged through views of it (updateIndexes), and a failed
+// Update's undo (stageIndexChange) puts the index maps back, so whether
+// the Update failed, the argument, changes nothing here.
+func (s *PebbleStateMachine) unbindIndexes(_ bool) {
 	s.revisedRebuilds = nil
-	// The failed batch staged nothing, so the catalog record of an index a
-	// write cleared the strict mark of still carries it: the mark is set
-	// again. A name a create bound is restored from its prior below, noted
-	// before the mark was cleared.
-	for name := range s.strictCleared {
-		if _, bound := s.batchBound[name]; failed && !bound {
-			if _, held := s.indexes[name]; held {
-				s.indexUniqueStrict[name] = true
-			}
-		}
-	}
-	s.strictCleared = nil
-	var restoreErr error
-	for name, b := range s.batchBound {
-		delete(s.batchBound, name)
-		cur, held := s.indexes[name]
-		if !failed {
-			if held && cur == b.bound {
-				s.indexes[name] = b.stored
-			} else {
-				_ = b.stored.Close()
-			}
-			continue
-		}
-		if held {
-			_ = cur.Close()
-		}
-		_ = b.stored.Close()
-		s.forgetIndex(name)
-		// The failed batch staged nothing, so committed storage still holds
-		// the entries of the index the name served before the Update: it is
-		// served again under its prior definition, so until the shard stops
-		// and a reopen restores the index set, reads find the index a replica
-		// that never ran the failed Update holds -- an index without a catalog record included, whose
-		// definition nothing else keeps (go-qrdb#2660, go-qrdb#2675).
-		if b.prior != nil {
-			if err := s.restorePriorIndex(name, b.prior); err != nil {
-				restoreErr = errors.Join(restoreErr, err)
-			}
-		}
-	}
-	if restoreErr != nil {
-		s.indexRestoreErr = restoreErr
-	}
-	return restoreErr
+	clear(s.batchBound)
 }
 
-// restorePriorIndex serves name again over committed storage under the
-// definition prior records.
-func (s *PebbleStateMachine) restorePriorIndex(name string, prior *priorIndex) error {
-	idx, err := restorePriorIndexOpen(s.db, name, prior.cfg)
-	if err != nil {
-		return fmt.Errorf("pebble: restore index %q after a failed Update: %w", name, err)
+// noteDropped records that the update in progress staged in batch the
+// deletion of the entries of the index named name (a drop, or the clear of
+// a create staged in the batch), so a create later in the same update
+// whose key range overlaps it stages its build in that batch after the
+// deletion (stagedClearOverlaps). Outside an update it records nothing.
+func (s *PebbleStateMachine) noteDropped(batch *pebble.Batch, name string) {
+	if s.applying == nil || batch == nil {
+		return
 	}
-	s.indexes[name] = idx
-	s.indexOwners[name] = prior.owner
-	s.indexFields[name] = prior.field
-	s.indexScopes[name] = prior.scope
-	s.indexValueTypes[name] = prior.valueType
-	s.indexConfigs[name] = prior.cfg
-	if prior.keyOrderRecord {
-		s.indexKeyOrderRecord[name] = true
+	if s.applyingDroppedBatch != batch {
+		s.applyingDropped, s.applyingDroppedBatch = make(map[string]struct{}), batch
 	}
-	if prior.uniqueStrict {
-		s.indexUniqueStrict[name] = true
+	s.applyingDropped[name] = struct{}{}
+}
+
+// stagedClearOverlaps reports whether the update in progress staged in
+// batch a deletion (noteDropped) whose key range overlaps the key range of
+// the index named name: the deletion of index "a" covers the entries of
+// index "a:b" too. A build of name committed to the database ahead of the
+// batch would be erased by that deletion when the batch commits, which a
+// member applying the two entries in separate updates does not do.
+func (s *PebbleStateMachine) stagedClearOverlaps(batch *pebble.Batch, name string) bool {
+	if s.applyingDroppedBatch != batch {
+		return false
+	}
+	start, end := pebbleindex.KeyRange(name)
+	for d := range s.applyingDropped {
+		ds, de := pebbleindex.KeyRange(d)
+		if bytes.Compare(ds, end) < 0 && bytes.Compare(start, de) < 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// recordIndexCatalog writes, in batch, the index-catalog record of the
+// definition create c applied, which restoreIndexes reads back: a
+// key-order create (opts.KeyOrder, proposed only once every member applies
+// it, featuregate.IndexKeyOrder) -- of the revised form, a text one alone
+// (pebbleOrderedCreate) -- records its definition, text encoding included,
+// so a reopened store or a snapshot recovery restores the index at the
+// encoding its entries were written in. record is the command's payload,
+// rebuilt from opts when the create redefined the index (an encoding-only
+// rebuild keeps the existing definition). Any other create writes no
+// record, as a member that predates the flag does; over an existing index
+// it removes the record an earlier create under the name left, so no stale
+// definition is restored.
+func recordIndexCatalog(batch *pebble.Batch, c indexCreate, opts protocol.IndexCreateOptions, record []byte, redefined bool) error {
+	if opts.KeyOrder && batch != nil && (!c.keyOrderRecord || c.valueType != index.IndexValueTypeNumeric) {
+		if redefined {
+			rebuilt, err := indexdef.Record(c.name, c.fieldName, opts)
+			if err != nil {
+				return err
+			}
+			record = rebuilt
+		}
+		return batch.Set(index.CatalogKey(c.name), record, nil)
+	}
+	if c.exists {
+		return deleteCatalogRecord(batch, c.name)
 	}
 	return nil
 }
-
-// restorePriorIndexOpen opens the index restorePriorIndex serves again. A
-// variable so a test can fail it.
-var restorePriorIndexOpen = pebbleindex.NewWithConfig
 
 // deleteCatalogRecord removes the index-catalog record of the index named
 // name in batch, if the batch's view holds one. Only a key-order create
@@ -3464,7 +4804,7 @@ func (s *PebbleStateMachine) restoreIndexes() error {
 	for _, d := range defs {
 		valueType := engine.IndexCreateValueType(d.opts)
 		cfg := pebbleIndexConfig(d.name, d.opts)
-		idx, err := pebbleindex.NewWithConfig(s.db, d.name, cfg)
+		idx, err := pebbleindex.NewWithConfig(s.db, d.name, cfg, pebbleindex.WithGate(indexGate{w: s.seals, s: s, name: d.name}))
 		if err != nil {
 			return err
 		}
@@ -3491,32 +4831,128 @@ func (s *PebbleStateMachine) restoreIndexes() error {
 			delete(s.indexUniqueStrict, d.name)
 		}
 	}
+	s.applyingIndexes = nil
+	return nil
+}
+
+// rebindIndexes replaces each index this instance kept from before a Close by
+// one of the same definition over the database Open opened, and closes the
+// one it replaces: that one still reads the closed database, and a direct
+// call on a handle of it would reach that database once its name is released.
+// Open runs it before restoreIndexes, which replaces the indexes the catalog
+// records and keeps the others as bound here. An index with no recorded
+// configuration cannot be bound again; it is closed and forgotten until it is
+// created again. So is every index when the log replays from its start
+// (replay): one kept would constrain the entries from before its create,
+// refusing a put that was accepted when it was first applied. The CALLER
+// MUST HOLD s.mu for writing.
+func (s *PebbleStateMachine) rebindIndexes(replay bool) error {
+	for name, old := range s.indexes {
+		if _, ok := old.(*pebbleindex.Index); !ok {
+			continue
+		}
+		cfg, defined := s.indexConfigs[name]
+		if replay || !defined {
+			_ = old.Close()
+			s.forgetIndex(name)
+			continue
+		}
+		idx, err := pebbleindex.NewWithConfig(s.db, name, cfg, pebbleindex.WithGate(indexGate{w: s.seals, s: s, name: name}))
+		if err != nil {
+			return err
+		}
+		_ = old.Close()
+		s.indexes[name] = idx
+	}
+	s.applyingIndexes = nil
 	return nil
 }
 
 // backfillIndex populates idx from every currently-stored key within scope
-// whose value carries fieldName, for an index just created over EXISTING
-// data. A scan failure or a single entry's insert failure must not fail the
+// whose value carries fieldName, under no admission of its own, logging
+// every failure (backfillEntries, not strict): the backfill a create applies
+// over committed storage on the merge base.
+func (s *PebbleStateMachine) backfillIndex(src pebble.Reader, idx index.Index, fieldName string, scope []byte) {
+	_ = s.backfillEntries(src, idx.Put, fieldName, scope, nil, false, false)
+}
+
+// backfillPutHook, when set by a test, runs before each entry a strict
+// backfill puts (backfillEntries); an error it returns is that put's
+// error. Nil in production.
+var backfillPutHook func(key []byte) error
+
+// backfillPut puts one backfilled entry through put, through backfillPutHook
+// first when a test set it and the backfill is strict.
+func backfillPut(put func(key, value []byte) error, strict bool, key, value []byte) error {
+	if strict && backfillPutHook != nil {
+		if err := backfillPutHook(key); err != nil {
+			return err
+		}
+	}
+	return put(key, value)
+}
+
+// backfillEntries populates an index, through put, from every
+// currently-stored key within scope whose value carries fieldName, for an
+// index just created over EXISTING
+// data. A single entry's insert failure (a value the index cannot hold, a
+// duplicate under a unique index) and a scan failure must not fail the
 // create apply (that would stall consensus), so both are logged and the
 // index is left as complete as the backfill could make it -- mirroring
 // pkg/engine's BackfillIndex contract for the "mvcc"/engine-backed state
-// machines.
-func (s *PebbleStateMachine) backfillIndex(src pebble.Reader, idx index.Index, fieldName string, scope []byte) {
-	start, end := pebbleBackfillRange(scope)
+// machines. A seal is different: it refuses the backfill outright, with
+// the seal's error, so the create publishes no index missing the entries
+// the seal cut off. The backfill re-checks adm, the create's admission,
+// every backfillSealStride keys and once before it returns. It reads the
+// records from src: the create's update batch for a value-ordered create,
+// so a record an earlier entry of the same update wrote is indexed too,
+// committed storage otherwise.
+//
+// A strict backfill, a value-ordered text create of the revised form
+// staged in the apply batch (pebbleHandleIndexCreate), returns a scan,
+// value-read or storage failure of an entry's put instead, so the create's
+// Update fails and abandons the batch rather than an incomplete index
+// committing with its catalog record and lastApplied; a restart replays the
+// entry. A unique violation -- two keys holding one value of a unique index --
+// is returned too when uniqueStrict is set (protocol.IndexCreateOptions.
+// UniqueStrict): that create refused duplicates before staging, so one here
+// means the index would commit without an entry. Without it the later key is
+// left out, as a backfill that is not strict leaves it and as the release
+// before the flag does, so every member applies the command alike.
+func (s *PebbleStateMachine) backfillEntries(src pebble.Reader, put func(key, value []byte) error, fieldName string, scope []byte, adm *pebbleStorage.Admission, strict, uniqueStrict bool) error {
+	start, end := pebbleStrictBackfillRange(scope, uniqueStrict)
 	iter, err := src.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
 	if err != nil {
+		if sealErr := adm.Readable(); sealErr != nil {
+			return sealErr
+		}
+		if strict {
+			return &ReadError{Key: string(start), Err: err}
+		}
 		slog.Warn("pebble: index backfill scan failed; index created without backfill",
 			"field", fieldName, "error", err)
-		return
+		return nil
 	}
 	defer func() { _ = iter.Close() }()
 
+	n := 0
 	for iter.First(); iter.Valid(); iter.Next() {
+		if n++; n%backfillSealStride == 0 {
+			if err := adm.Readable(); err != nil {
+				return err
+			}
+		}
 		key := iter.Key()
 		if statemachine.IsReservedKey(key) || !engine.KeyInScope(scope, key) {
 			continue
 		}
 		val, verr := iter.ValueAndErr()
+		if verr != nil && strict {
+			if sealErr := adm.Readable(); sealErr != nil {
+				return sealErr
+			}
+			return &ReadError{Key: string(key), Err: verr}
+		}
 		if verr != nil || len(val) == 0 {
 			continue
 		}
@@ -3530,67 +4966,14 @@ func (s *PebbleStateMachine) backfillIndex(src pebble.Reader, idx index.Index, f
 		}
 		keyCopy := make([]byte, len(key))
 		copy(keyCopy, key)
-		if err := idx.Put(keyCopy, engine.UnquoteJSON(raw)); err != nil {
-			slog.Warn("pebble: index backfill entry failed; index built without this entry",
-				"field", fieldName, "key", string(keyCopy), "error", err)
+		if backfillEntryHook != nil {
+			backfillEntryHook()
 		}
-	}
-	if err := iter.Error(); err != nil {
-		slog.Warn("pebble: index backfill scan failed partway; index built without the remainder",
-			"field", fieldName, "error", err)
-	}
-}
-
-// backfillPutHook, when set by a test, runs before each entry
-// backfillIndexStrict puts; an error it returns is that put's error. Nil in
-// production.
-var backfillPutHook func(key []byte) error
-
-// backfillIndexStrict is backfillIndex for a value-ordered text create of
-// the revised form (pebbleHandleIndexCreate), whose index is bound to the
-// apply batch: a scan, value-read or storage failure of an entry's put ends
-// the backfill and is returned, so the create's Update fails and abandons
-// the batch instead of an incomplete index committing with its catalog
-// record and lastApplied; a restart replays the entry (unbindIndexes).
-// A unique violation -- two keys holding one value of a unique index -- is
-// returned too when uniqueStrict is set (protocol.IndexCreateOptions.
-// UniqueStrict): that create refused duplicates before staging, so one here
-// means the index would commit without an entry. Without it the later key
-// is left out, as backfillIndex leaves it and as the release before the
-// flag does, so every member applies the command alike.
-func (s *PebbleStateMachine) backfillIndexStrict(src pebble.Reader, idx index.Index, fieldName string, scope []byte, uniqueStrict bool) error {
-	start, end := pebbleStrictBackfillRange(scope, uniqueStrict)
-	iter, err := src.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
-	if err != nil {
-		return &ReadError{Key: string(start), Err: err}
-	}
-	defer func() { _ = iter.Close() }()
-
-	for iter.First(); iter.Valid(); iter.Next() {
-		key := iter.Key()
-		if statemachine.IsReservedKey(key) || !engine.KeyInScope(scope, key) {
-			continue
-		}
-		val, verr := iter.ValueAndErr()
-		if verr != nil {
-			return &ReadError{Key: string(key), Err: verr}
-		}
-		if len(val) == 0 {
-			continue
-		}
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(val, &fields) != nil {
-			continue
-		}
-		raw, exists := fields[fieldName]
-		if !exists {
-			continue
-		}
-		keyCopy := make([]byte, len(key))
-		copy(keyCopy, key)
-		if err := backfillPut(idx, keyCopy, engine.UnquoteJSON(raw)); err != nil {
+		if err := backfillPut(put, strict, keyCopy, engine.UnquoteJSON(raw)); err != nil {
+			var sealed *pebbleStorage.SealedError
+			var chunkErr *backfillChunkError
 			var dup *index.UniqueViolationError
-			if uniqueStrict || !errors.As(err, &dup) {
+			if errors.As(err, &sealed) || errors.As(err, &chunkErr) || (strict && (uniqueStrict || !errors.As(err, &dup))) {
 				return err
 			}
 			slog.Warn("pebble: index backfill entry failed; index built without this entry",
@@ -3598,27 +4981,37 @@ func (s *PebbleStateMachine) backfillIndexStrict(src pebble.Reader, idx index.In
 		}
 	}
 	if err := iter.Error(); err != nil {
-		return &ReadError{Key: string(start), Err: err}
+		if sealErr := adm.Readable(); sealErr != nil {
+			return sealErr
+		}
+		if strict {
+			return &ReadError{Key: string(start), Err: err}
+		}
+		slog.Warn("pebble: index backfill scan failed partway; index built without the remainder",
+			"field", fieldName, "error", err)
 	}
-	return nil
+	return adm.Readable()
 }
 
-// backfillPut puts one backfilled entry into idx, through backfillPutHook
-// first when a test set it.
-func backfillPut(idx index.Index, key, value []byte) error {
-	if backfillPutHook != nil {
-		if err := backfillPutHook(key); err != nil {
-			return err
-		}
+// createSource returns the reader an index create's rescope check and
+// backfill read: the indexed apply batch for a value-ordered create
+// (opts.KeyOrder), so both see the records earlier entries of the same
+// Update staged, and committed storage otherwise.
+func (s *PebbleStateMachine) createSource(batch *pebble.Batch, opts protocol.IndexCreateOptions) pebble.Reader {
+	if opts.KeyOrder && batch != nil {
+		return batch
 	}
-	return idx.Put(key, value)
+	return s.db
 }
 
 // rescopeHasDuplicates reports whether two keys of scope hold the same
 // normalized value of fieldName, over the keys backfillIndex reads, or, for a
-// create carrying UniqueStrict (uniqueStrict), the keys backfillIndexStrict
+// create carrying UniqueStrict (uniqueStrict), the keys backfillEntries
 // reads (pebbleStrictBackfillRange).
 func (s *PebbleStateMachine) rescopeHasDuplicates(src pebble.Reader, fieldName string, scope []byte, cfg index.IndexConfig, uniqueStrict bool) (bool, error) {
+	if rescopeScanHook != nil {
+		rescopeScanHook()
+	}
 	start, end := pebbleStrictBackfillRange(scope, uniqueStrict)
 	iter, err := src.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
 	if err != nil {
@@ -3730,15 +5123,14 @@ func pebbleStrictScopeEnd(scope []byte) []byte {
 // key/value write into the Raft-applied batch, so a refused write never
 // lands in the state machine.
 //
-// index.Index writes its own entries directly (it is not an
-// index.BatchableIndex over this engine's raw *pebble.Batch), so this is not
-// joined into the SAME low-level Pebble transaction as the data write below
-// it -- unlike pkg/engine's UpdateIndexesBatch, which shares one
-// storage.Batch with both. The window that leaves open is a crash between
-// this call and the data batch's Commit, which pebble.Sync-backed writes
-// make vanishingly rare and which an operator recovers from exactly as they
-// would any other interrupted Raft apply.
-func (s *PebbleStateMachine) updateIndexesOnWrite(key, oldValue, newValue []byte) error {
+// The index entries are staged in batch, the handler's indexed batch that
+// carries the record write and the update's lastApplied, as pkg/engine's
+// UpdateIndexesBatch shares one storage.Batch with both: an overwrite's
+// Delete of the old entry and Put of the new one commit with the record or
+// not at all, so a seal refusing the Put after the Delete was staged (which
+// fails the update) leaves the old entry, and the record it names, in
+// place.
+func (s *PebbleStateMachine) updateIndexesOnWrite(batch *pebble.Batch, key, oldValue, newValue []byte) error {
 	if len(s.indexes) == 0 || statemachine.IsReservedKey(key) {
 		return nil
 	}
@@ -3752,7 +5144,7 @@ func (s *PebbleStateMachine) updateIndexesOnWrite(key, oldValue, newValue []byte
 		_ = json.Unmarshal(oldValue, &oldFields) // best-effort
 	}
 
-	for name, idx := range s.indexes {
+	for name, idx := range s.updateIndexes(batch) {
 		scope := s.indexScopes[name]
 		if !engine.KeyInScope(scope, key) {
 			continue
@@ -3766,6 +5158,9 @@ func (s *PebbleStateMachine) updateIndexesOnWrite(key, oldValue, newValue []byte
 			if oldRaw, exists := oldFields[fieldName]; exists {
 				if err := idx.Delete(key, engine.UnquoteJSON(oldRaw)); err != nil {
 					return err
+				}
+				if indexDeleteStagedHook != nil {
+					indexDeleteStagedHook()
 				}
 			}
 		}
@@ -3797,8 +5192,8 @@ func (s *PebbleStateMachine) updateIndexesOnWrite(key, oldValue, newValue []byte
 // without touching its data batch. handled=false means maintenance
 // succeeded (or there was nothing to maintain) and the caller proceeds to
 // its own write.
-func (s *PebbleStateMachine) precheckAndUpdateIndexes(key, oldValue, newValue []byte) (res sm.Result, handled bool, err error) {
-	if verr := engine.CheckUniqueViolation(nil, s.indexes, s.indexFields, s.indexScopes, key, newValue); verr != nil {
+func (s *PebbleStateMachine) precheckAndUpdateIndexes(batch *pebble.Batch, key, oldValue, newValue []byte) (res sm.Result, handled bool, err error) {
+	if verr := engine.CheckUniqueViolation(nil, s.updateIndexes(batch), s.indexFields, s.indexScopes, key, newValue); verr != nil {
 		var uce *engine.UniqueConstraintError
 		if errors.As(verr, &uce) {
 			return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, uce.Error())}, true, nil
@@ -3807,15 +5202,16 @@ func (s *PebbleStateMachine) precheckAndUpdateIndexes(key, oldValue, newValue []
 	}
 	// Uniqueness was pre-validated above, so any error here is a genuine
 	// storage fault and is correctly fatal.
-	if err := s.updateIndexesOnWrite(key, oldValue, newValue); err != nil {
+	if err := s.updateIndexesOnWrite(batch, key, oldValue, newValue); err != nil {
 		return sm.Result{}, true, err
 	}
 	return sm.Result{}, false, nil
 }
 
 // removeIndexesOnDelete removes every registered secondary index's entry
-// for key, given the value it held before the delete.
-func (s *PebbleStateMachine) removeIndexesOnDelete(key, oldValue []byte) error {
+// for key, given the value it held before the delete, staging the deletes
+// in batch with the record's own.
+func (s *PebbleStateMachine) removeIndexesOnDelete(batch *pebble.Batch, key, oldValue []byte) error {
 	if len(s.indexes) == 0 || len(oldValue) == 0 || statemachine.IsReservedKey(key) {
 		return nil
 	}
@@ -3823,7 +5219,7 @@ func (s *PebbleStateMachine) removeIndexesOnDelete(key, oldValue []byte) error {
 	if json.Unmarshal(oldValue, &oldFields) != nil {
 		return nil
 	}
-	for name, idx := range s.indexes {
+	for name, idx := range s.updateIndexes(batch) {
 		scope := s.indexScopes[name]
 		if !engine.KeyInScope(scope, key) {
 			continue
@@ -3851,24 +5247,19 @@ func (s *PebbleStateMachine) removeIndexesOnDelete(key, oldValue []byte) error {
 // over a lenient build (pebbleHandleIndexCreate). The catalog record is
 // rewritten without the flag in batch, so a reopened store or a snapshot
 // recovery restores the index unmarked too; a failed Update restores the
-// mark (unbindIndexes). The mark is replicated state and the writes that
+// mark (stageIndexChange). The mark is replicated state and the writes that
 // clear it are committed commands, so every member clears it alike.
 func (s *PebbleStateMachine) dropStrictMarks(batch *pebble.Batch, key []byte) error {
 	for name := range s.indexUniqueStrict {
 		if !engine.KeyInScope(s.indexScopes[name], key) {
 			continue
 		}
-		if s.applying != nil {
-			s.notePrior(name)
-		}
 		if err := unmarkCatalogStrict(batch, name); err != nil {
 			return fmt.Errorf("pebble: clear the strict mark of index %q: %w", name, err)
 		}
+		restore := restoreMapEntry(s.indexUniqueStrict, name)
 		delete(s.indexUniqueStrict, name)
-		if s.strictCleared == nil {
-			s.strictCleared = make(map[string]bool)
-		}
-		s.strictCleared[name] = true
+		s.stageIndexChange(restore, nil)
 	}
 	return nil
 }

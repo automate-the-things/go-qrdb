@@ -237,6 +237,25 @@ type IndexScanRequest struct {
 // IndexListRequest lists all registered index names.
 type IndexListRequest struct{}
 
+// IndexDefinitionRequest reads the owner and value type of the index named
+// IndexName, answered with an IndexDefinition, or *NotFoundError when no index
+// holds the name. A proposer reads it to decide, before proposing a create the
+// apply path cannot be told to refuse, whether that create would be refused for
+// its owner (CheckCreateOwner) or would change the index's value type.
+type IndexDefinitionRequest struct {
+	IndexName string
+}
+
+// IndexDefinition answers an IndexDefinitionRequest.
+type IndexDefinition struct {
+	// Owner is the owner the index is recorded under (the empty string is the
+	// explicit index API).
+	Owner string
+
+	// ValueType is the value type the index is built with.
+	ValueType IndexValueType
+}
+
 // CompoundIndexQueryRequest queries a compound index for entity keys
 // matching an exact set of field values.
 type CompoundIndexQueryRequest struct {

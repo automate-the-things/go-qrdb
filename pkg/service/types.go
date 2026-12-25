@@ -378,6 +378,9 @@ type IndexScanRequest = index.IndexScanRequest
 // IndexListRequest is an alias for the canonical index.IndexListRequest type.
 type IndexListRequest = index.IndexListRequest
 
+// IndexDefinitionRequest is an alias for the canonical index.IndexDefinitionRequest type.
+type IndexDefinitionRequest = index.IndexDefinitionRequest
+
 // ---------------------------------------------------------------------------
 // Time-series lookup query types (aliases from pkg/timeseries)
 // ---------------------------------------------------------------------------

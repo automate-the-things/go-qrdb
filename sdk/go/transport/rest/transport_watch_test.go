@@ -17,6 +17,7 @@ package rest
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -170,5 +171,160 @@ func TestTransport_Watch_MidStreamCancelPropagated(t *testing.T) {
 	var wce *transport.WatchCompactedError
 	if !errors.As(resp.Err(), &wce) {
 		t.Fatalf("resp.Err() = %T (%v), want *transport.WatchCompactedError", resp.Err(), resp.Err())
+	}
+}
+
+// TestTransport_Watch_StreamOutlivesClientTimeout holds a watch stream open
+// past the client's Timeout. The client's Timeout must not end the stream:
+// only the caller's context does, and then the channel closes with no
+// Canceled response. Before the fix, the Timeout cut the stream off as a read
+// error. A replay whose caller deadline equalled that Timeout (the CLI's
+// --timeout) then sometimes ended with "watch canceled: watch stream read"
+// after its last event.
+func TestTransport_Watch_StreamOutlivesClientTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher := w.(http.Flusher)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`data: {"watch_id":1,"events":[{"type":"PUT","kv":{"key":"bXlrZXk=","value":"djE="}}],"revision":2}` + "\n"))
+		flusher.Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	rt := newWiredTransport(srv)
+	rt.client.Timeout = 100 * time.Millisecond
+	defer func() { _ = rt.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ch, err := rt.Watch(ctx, "mykey", transport.WatchOptions{StartRevision: 1})
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+
+	resp, ok := <-ch
+	if !ok || resp.Canceled || len(resp.Events) != 1 {
+		t.Fatalf("first response = %+v (ok=%v), want one event", resp, ok)
+	}
+
+	select {
+	case resp, ok := <-ch:
+		t.Fatalf("stream ended at the client Timeout: %+v (ok=%v), want it open until the caller cancels", resp, ok)
+	case <-time.After(5 * rt.client.Timeout):
+	}
+
+	cancel()
+	select {
+	case resp, ok := <-ch:
+		if ok {
+			t.Fatalf("after the caller canceled: got %+v, want the channel closed with no response", resp)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("channel not closed after the caller canceled")
+	}
+}
+
+// TestTransport_Watch_HeaderWaitTimeoutIsTypedTimeout shows that the client's
+// Timeout still bounds the wait for a watch's response headers. A server that
+// never answers fails the watch with a *watchHeaderTimeoutError, even though
+// the caller's context has no deadline.
+func TestTransport_Watch_HeaderWaitTimeoutIsTypedTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	rt := newWiredTransport(srv)
+	rt.client.Timeout = 100 * time.Millisecond
+	defer func() { _ = rt.Close() }()
+
+	// The context has no deadline, so only the client's Timeout bounds the
+	// watch; its cancel, deferred after srv.Close, runs first, so a watch
+	// the Timeout failed to bound releases the stalled handler and the
+	// server's teardown does not wait on it.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := rt.Watch(ctx, "mykey", transport.WatchOptions{})
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		var hte *watchHeaderTimeoutError
+		if !errors.As(err, &hte) {
+			t.Fatalf("Watch error = %T (%v), want *watchHeaderTimeoutError", err, err)
+		}
+		if hte.After != rt.client.Timeout {
+			t.Fatalf("watchHeaderTimeoutError.After = %v, want %v", hte.After, rt.client.Timeout)
+		}
+		assertWatchTimeoutClassified(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Watch still waiting for headers well past the client Timeout")
+	}
+}
+
+// assertWatchTimeoutClassified fails unless err, as Watch returns it, is a
+// *transport.RequestError that the standard checks see as a timeout: a
+// net.Error whose Timeout() reports true, and context.DeadlineExceeded.
+func assertWatchTimeoutClassified(t *testing.T, err error) {
+	t.Helper()
+	var re *transport.RequestError
+	if !errors.As(err, &re) {
+		t.Fatalf("Watch error = %T (%v), want a *transport.RequestError", err, err)
+	}
+	var ne net.Error
+	if !errors.As(err, &ne) || !ne.Timeout() {
+		t.Fatalf("Watch error = %T (%v), want a net.Error whose Timeout() reports true", err, err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Watch error = %T (%v), want errors.Is context.DeadlineExceeded", err, err)
+	}
+}
+
+// TestTransport_Watch_ErrorBodyBoundedByClientTimeout answers a watch with
+// the headers of a 503 and then stalls its body: the client's Timeout
+// still bounds the read of the error body, so the watch fails to open with
+// a timeout rather than blocking a caller whose context has no deadline.
+func TestTransport_Watch_ErrorBodyBoundedByClientTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":`))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	rt := newWiredTransport(srv)
+	rt.client.Timeout = 100 * time.Millisecond
+	defer func() { _ = rt.Close() }()
+
+	// The context has no deadline, so only the client's Timeout bounds the
+	// watch; its cancel, deferred after srv.Close, runs first, so a watch
+	// the Timeout failed to bound releases the stalled handler and the
+	// server's teardown does not wait on it.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := rt.Watch(ctx, "mykey", transport.WatchOptions{})
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		var hte *watchHeaderTimeoutError
+		if !errors.As(err, &hte) {
+			t.Fatalf("Watch error = %T (%v), want *watchHeaderTimeoutError", err, err)
+		}
+		assertWatchTimeoutClassified(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Watch still reading a stalled error body well past the client Timeout")
 	}
 }

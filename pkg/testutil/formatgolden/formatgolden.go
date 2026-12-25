@@ -83,10 +83,10 @@ func Current(t testing.TB, format, versionConst string, version uint64, ext stri
 		if os.Getenv(UpdateEnv) != "1" {
 			t.Fatalf("no golden fixture %s for the current version %d.\n%s", path, version, Advice(format, versionConst))
 		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 			t.Fatalf("create %s: %v", filepath.Dir(path), err)
 		}
-		if err := os.WriteFile(path, got, 0o644); err != nil {
+		if err := os.WriteFile(path, got, 0o600); err != nil {
 			t.Fatalf("write %s: %v", path, err)
 		}
 		t.Logf("wrote new golden fixture %s", path)

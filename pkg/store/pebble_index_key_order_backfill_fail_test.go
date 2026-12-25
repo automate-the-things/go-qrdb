@@ -12,8 +12,7 @@ import (
 	pebble "github.com/cockroachdb/pebble/v2"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/index"
-	"github.com/jeremyhahn/go-qrdb/pkg/index/pebbleindex"
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 )
 
@@ -196,16 +195,42 @@ func TestPebbleStateMachine_KeyOrderFailedRebuildDropsEarlierIndexWrites(t *test
 	}
 }
 
-// TestPebbleStateMachine_FailedIndexRestoreRefusesLaterUpdates proves a
-// failed Update whose rebuilt index cannot be served again under its prior
-// definition does not carry on with the name missing from memory: the
-// Update's error names the restore failure, every later Update is refused
-// with it, and a reopen restores the index set from committed storage.
-func TestPebbleStateMachine_FailedIndexRestoreRefusesLaterUpdates(t *testing.T) {
+// failRollback fails an Update of s applying entry at its backfill while the
+// lease table in storage does not decode, so the lessor cannot be rolled
+// back either, and checks the Update's error names both failures. The
+// damaged record is removed again before it returns.
+func failRollback(t *testing.T, s *PebbleStateMachine, entry sm.Entry) {
+	t.Helper()
+	damaged := []byte(lease.TablePrefix + "l/damaged")
+	if err := s.db.Set(damaged, []byte("x"), pebble.Sync); err != nil {
+		t.Fatalf("plant the damaged lease record: %v", err)
+	}
+	putFailed := errors.New("put failed")
+	orig := backfillPutHook
+	backfillPutHook = func([]byte) error { return putFailed }
+	err := s.Update(context.Background(), []sm.Entry{entry}, make([]sm.Result, 1))
+	backfillPutHook = orig
+	var corrupt *lease.CorruptTableError
+	if !errors.Is(err, putFailed) || !errors.As(err, &corrupt) {
+		t.Fatalf("Update with a failed backfill and rollback: err = %v, want both %v and a *lease.CorruptTableError", err, putFailed)
+	}
+	if err := s.db.Delete(damaged, pebble.Sync); err != nil {
+		t.Fatalf("remove the damaged lease record: %v", err)
+	}
+}
+
+// TestPebbleStateMachine_FailedRollbackRefusesLaterUpdates proves a failed
+// Update whose lessor cannot be rolled back to committed storage does not
+// carry on over leases storage does not hold: the Update's error names the
+// rollback failure, every later Update is refused with it, the index the
+// failed Update was rebuilding still answers under its prior definition, and
+// a reopen serves Updates again.
+func TestPebbleStateMachine_FailedRollbackRefusesLaterUpdates(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	open := func() *PebbleStateMachine {
 		t.Helper()
 		s := NewPebbleStateMachine(nil)
+		s.SetLessor(lease.NewLessor())
 		if _, err := s.Open(context.Background(), dir, nil); err != nil {
 			t.Fatalf("Open: %v", err)
 		}
@@ -218,21 +243,14 @@ func TestPebbleStateMachine_FailedIndexRestoreRefusesLaterUpdates(t *testing.T) 
 	applyExtEntries(t, s, append(keyOrderPuts(t, 1), legacy))
 	wantAnswers := storeAnswers(t, s)
 
-	putFailed := errors.New("put failed")
-	openFailed := errors.New("open failed")
-	origPut, origOpen := backfillPutHook, restorePriorIndexOpen
-	backfillPutHook = func([]byte) error { return putFailed }
-	restorePriorIndexOpen = func(*pebble.DB, string, index.IndexConfig) (*pebbleindex.Index, error) {
-		return nil, openFailed
+	failRollback(t, s, upgrade)
+	if got := storeAnswers(t, s); !sameKeyOrderAnswers(got, wantAnswers) {
+		t.Fatalf("index after the failed Update = %v, want the answers before it %v", got, wantAnswers)
 	}
-	err := s.Update(context.Background(), []sm.Entry{upgrade}, make([]sm.Result, 1))
-	backfillPutHook, restorePriorIndexOpen = origPut, origOpen
-	if !errors.Is(err, putFailed) || !errors.Is(err, openFailed) {
-		t.Fatalf("Update with a failed backfill and restore: err = %v, want both %v and %v", err, putFailed, openFailed)
-	}
-	err = s.Update(context.Background(), []sm.Entry{keyOrderPut(t, 12, 9, "z")}, make([]sm.Result, 1))
-	if !errors.Is(err, openFailed) || !strings.Contains(err.Error(), "reopened") {
-		t.Fatalf("Update after a failed restore: err = %v, want the refusal naming %v", err, openFailed)
+	err := s.Update(context.Background(), []sm.Entry{keyOrderPut(t, 12, 9, "z")}, make([]sm.Result, 1))
+	var corrupt *lease.CorruptTableError
+	if !errors.As(err, &corrupt) || !strings.Contains(err.Error(), "reopened") {
+		t.Fatalf("Update after a failed rollback: err = %v, want the refusal naming the *lease.CorruptTableError", err)
 	}
 	if err := s.Close(context.Background()); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -248,14 +266,15 @@ func TestPebbleStateMachine_FailedIndexRestoreRefusesLaterUpdates(t *testing.T) 
 	}
 }
 
-// TestPebbleStateMachine_FailedIndexRestoreClearedByReopenSameInstance proves
-// the refusal a failed index restore sets ends when the same instance is
-// closed and opened again: Open restores the index set from the catalog, so
+// TestPebbleStateMachine_FailedRollbackClearedByReopenSameInstance proves the
+// refusal a failed rollback sets ends when the same instance is closed and
+// opened again: Open rebuilds the lessor and the index set from storage, so
 // the next Update applies, as it does on a fresh instance over the same
 // directory.
-func TestPebbleStateMachine_FailedIndexRestoreClearedByReopenSameInstance(t *testing.T) {
+func TestPebbleStateMachine_FailedRollbackClearedByReopenSameInstance(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	s := NewPebbleStateMachine(nil)
+	s.SetLessor(lease.NewLessor())
 	if _, err := s.Open(context.Background(), dir, nil); err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -266,18 +285,7 @@ func TestPebbleStateMachine_FailedIndexRestoreClearedByReopenSameInstance(t *tes
 	applyExtEntries(t, s, append(keyOrderPuts(t, 1), legacy))
 	wantAnswers := storeAnswers(t, s)
 
-	putFailed := errors.New("put failed")
-	openFailed := errors.New("open failed")
-	origPut, origOpen := backfillPutHook, restorePriorIndexOpen
-	backfillPutHook = func([]byte) error { return putFailed }
-	restorePriorIndexOpen = func(*pebble.DB, string, index.IndexConfig) (*pebbleindex.Index, error) {
-		return nil, openFailed
-	}
-	err := s.Update(context.Background(), []sm.Entry{upgrade}, make([]sm.Result, 1))
-	backfillPutHook, restorePriorIndexOpen = origPut, origOpen
-	if !errors.Is(err, openFailed) {
-		t.Fatalf("Update with a failed backfill and restore: err = %v, want %v", err, openFailed)
-	}
+	failRollback(t, s, upgrade)
 	if err := s.Close(context.Background()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}

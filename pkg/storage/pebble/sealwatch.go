@@ -181,6 +181,9 @@ func (w *SealWatch) Err() error {
 // before any write that may rotate the WAL: Pebble panics when a sealed
 // barrier refuses the new WAL file, so the refusal has to come first.
 func (w *SealWatch) Check() error {
+	if w == nil {
+		return nil
+	}
 	if err := w.Err(); err != nil {
 		return err
 	}
@@ -358,6 +361,21 @@ func (a *Admission) writable() error {
 	default:
 		return nil
 	}
+}
+
+// Writable is the seal check a write made for the admitted operation runs
+// immediately before it changes the database (see writable): it refuses
+// once a sealed episode has begun since Admit, even one a resume has
+// since ended. A nil *Admission refuses nothing.
+func (a *Admission) Writable() error {
+	return a.writable()
+}
+
+// LiveOf reports whether a is an admission w issued whose Done has not
+// run: the test an index gate makes before it lets a call run under a
+// caller's admission instead of taking one of its own.
+func (a *Admission) LiveOf(w *SealWatch) bool {
+	return a.live() && a.watch() == w
 }
 
 // claimCommit reports whether the batch being opened through a view of a is

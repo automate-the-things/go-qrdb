@@ -113,18 +113,14 @@ func TestPebbleStateMachine_SealedStoreRefusesReads(t *testing.T) {
 	wantSealed(t, "SaveSnapshot", err)
 }
 
-// TestPebbleStateMachine_SealedStoreRefusesIndexCreate proves an index create
-// applied on a sealed store refuses before it scans the store for its
-// backfill or rescope check.
-func TestPebbleStateMachine_SealedStoreRefusesIndexCreate(t *testing.T) {
+// TestPebbleStateMachine_SealedStoreRefusesIndexList proves the index list
+// Lookup refuses on a sealed store. The index create half lives in
+// TestPebbleStateMachine_IndexCreateRefusesBarrierSealedAfterAdmission
+// (sealed_index_gate_test.go): an Update sealed before admission refuses at
+// admission whatever the create handler does, so it must seal after.
+func TestPebbleStateMachine_SealedStoreRefusesIndexList(t *testing.T) {
 	s, _ := openSealedStateMachine(t)
-	create, err := protocol.EncodeIndexCreateOpts("by_team2", "team", protocol.IndexCreateOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = s.Update(context.Background(), []sm.Entry{{Index: 3, Cmd: create}}, make([]sm.Result, 1))
-	wantSealed(t, "Update index create", err)
-	_, err = s.Lookup(context.Background(), index.IndexListRequest{})
+	_, err := s.Lookup(context.Background(), index.IndexListRequest{})
 	wantSealed(t, "Lookup index list", err)
 }
 
