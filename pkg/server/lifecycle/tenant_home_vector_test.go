@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
@@ -35,7 +36,6 @@ import (
 // The tests in this file store vectors through the HNSW-backed vector
 // service, which a build without qrdb_vector does not have.
 
-// isolatedVectorNode returns a node whose StoreResolver keeps acme in a home of the given isolation and beta prefix-scoped.
 // isolatingTenants reports id with the given isolation, as a seal-enabled tenant service records it.
 type isolatingTenants struct {
 	tenant.TenantServicer
@@ -53,6 +53,7 @@ func (s isolatingTenants) GetTenant(ctx context.Context, tenantID string) (*tena
 	return &cp, nil
 }
 
+// isolatedVectorNode returns a node whose StoreResolver keeps acme in a home of the given isolation and beta prefix-scoped.
 func isolatedVectorNode(t *testing.T, isolation tenant.IsolationType) (*Node, *seal.BarrierRegistry, *vector.MemoryVectorStorage) {
 	t.Helper()
 	ctx := context.Background()
@@ -87,7 +88,7 @@ func isolatedVectorNode(t *testing.T, isolation tenant.IsolationType) (*Node, *s
 	if err != nil {
 		t.Fatalf("NewVectorService: %v", err)
 	}
-	return &Node{StoreResolver: resolver, Vector: vec, Database: &provisioningDatabase{}}, reg, nodeWide
+	return &Node{StoreResolver: resolver, Vector: vec, Database: &provisioningDatabase{}, homeBackend: database.BackendMemory}, reg, nodeWide
 }
 
 // requireVectorsInHome checks acme's vectors land in home's vector keyspace and beta's in nodeWide.
