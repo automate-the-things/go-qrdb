@@ -33,6 +33,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/listenerid"
 	"github.com/jeremyhahn/go-qrdb/internal/methodrulecheck"
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
@@ -193,6 +194,10 @@ type Server struct {
 	// higher layers (e.g. go-xkms) the same MCP transport reach as REST, gRPC,
 	// QUIC, and Unix without standing up a parallel server.
 	modules []apimodule.ServiceModule
+
+	// peerStanding tracks this listener's connections by peer; nil tracks
+	// nothing. See WithPeerStanding.
+	peerStanding *peerstanding.Registry
 
 	// sealedWindowProbe controls the sealed-window tool-handler middleware.
 	// While the probe reports sealed, every tool call not on
@@ -797,6 +802,13 @@ func WithServiceRegistry(reg service.Registry) ServerOption {
 	return func(s *Server) { s.registry = reg }
 }
 
+// WithPeerStanding tracks every connection that presents a client certificate
+// in r, so that r.Close ends the open connections of one peer. A nil r tracks
+// nothing.
+func WithPeerStanding(r *peerstanding.Registry) ServerOption {
+	return func(s *Server) { s.peerStanding = r }
+}
+
 // WithServiceModules registers ServiceModule instances (see pkg/apimodule)
 // whose MCP tools are added to the shared mcp-go server after the built-in
 // tool sets. This lets higher layers inject capabilities that reach the MCP
@@ -1234,6 +1246,7 @@ func (s *Server) Start() error {
 	// JSON-RPC, enrollment and discovery alike -- before routing,
 	// authentication or the sealed window does work on its behalf.
 	s.httpSrv = newHTTPServer(s.clientLimit.HTTP(mux))
+	s.httpSrv.ConnState = s.peerStanding.ConnState()
 
 	proto := "HTTP"
 	if s.tlsConfig != nil {
