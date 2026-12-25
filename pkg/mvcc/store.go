@@ -417,6 +417,35 @@ func (s *Store) RangeInBatchAt(batch storage.Batch, rev int64, start, end []byte
 	return s.RangeFrom(batch, rev, start, end, opts...)
 }
 
+// EachInBatchAt visits the keys live at rev in [start, end) through batch,
+// as RangeInBatchAt reads them, one at a time, and stops at the first visit
+// that returns false. A visit sees the key's metadata (version, create and
+// mod revision, lease) and its value only when withValue is set. Keys are
+// visited in the metadata namespace's (length, key) order. Nothing is
+// collected: the store holds one key at a time, however many lie in the
+// range. As for RangeInBatchAt, a key deleted since rev is not found. A caller that needs only the current state uses EachLiveInBatch,
+// which searches no history.
+func (s *Store) EachInBatchAt(batch storage.Batch, rev int64, start, end []byte, withValue bool, visit func(*service.KeyValue) bool) error {
+	iter := batch.NewIterator(&storage.IteratorOptions{LowerBound: MetaLowerBound(), UpperBound: MetaUpperBound()})
+	defer func() { _ = iter.Close() }()
+	var readErr error
+	scanErr := ForEachMetaKeyInRange(iter, start, end, func(userKey []byte) bool {
+		kv, err := s.findEntryAtRevisionFrom(batch, userKey, rev, withValue)
+		if err != nil {
+			if absentAtRevision(err) {
+				return true // The key does not exist at this revision.
+			}
+			readErr = err
+			return false
+		}
+		return visit(kv)
+	})
+	if scanErr != nil {
+		return &StoreError{Op: "range scan", Err: scanErr}
+	}
+	return readErr
+}
+
 // EachLiveInBatch visits the keys live in batch's current state in
 // [start, end), one at a time, and stops at the first visit that returns
 // false. It reads each key's live metadata record (version, create and mod
