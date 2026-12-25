@@ -3054,6 +3054,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		// service.RestoreShardOnline). Mirrors cmd/qrdbd/start.go's wiring.
 		if n.raftBackend != nil && svcNode.Backup != nil {
 			service.SetShardRestarter(svcNode.Backup, n.raftBackend)
+			service.SetPlatformBackupGuard(svcNode.Backup, n.raftBackend, svcNode.Tenant)
 		}
 		reconciler = ti.Reconciler
 		// A node placement assigns to a tenant's group registers the
