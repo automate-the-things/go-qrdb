@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
@@ -242,6 +243,54 @@ func TestService_RefusesBeforeTheStore(t *testing.T) {
 	}
 }
 
+// A reason that is missing, too long or not text is refused before the audit
+// trail and the store; the longest one allowed is stored as given.
+func TestService_PlaceChecksTheReason(t *testing.T) {
+	id := ID{Kind: "tenant", Target: "acme", Source: "billing"}
+	ring := audit.NewRingBuffer(4)
+	kv := &countingKV{AtomicKVStore: kvstore.NewMemoryKVStore()}
+	s := newTestService(t, kv, ring, audit.FailClosed)
+	for name, reason := range map[string]string{
+		"empty":     "",
+		"too long":  strings.Repeat("x", maxReasonLen+1),
+		"not UTF-8": "unpaid\xff",
+	} {
+		var invalid *InvalidFieldError
+		if changed, err := s.Place(as("ada"), id, reason); changed || !errors.As(err, &invalid) || invalid.Field != "reason" {
+			t.Errorf("%s: Place = %v, %v, want an InvalidFieldError of the reason", name, changed, err)
+		}
+	}
+	if kv.calls != 0 {
+		t.Errorf("a refused reason reached the store %d times", kv.calls)
+	}
+	requireEvents(t, ring, 0)
+
+	longest := strings.Repeat("x", maxReasonLen)
+	changed, err := s.Place(as("ada"), id, longest)
+	requireChange(t, "Place with the longest reason", changed, err, true)
+	if got, ok, err := s.store.Get(context.Background(), id); !ok || err != nil || got.Reason != longest {
+		t.Fatalf("Get = %v, %v, want the hold with its reason unchanged", ok, err)
+	}
+}
+
+// A standing record that no longer reads still stands: placing over it changes
+// nothing, and its source clears it by lifting it.
+func TestService_AnUnreadableHoldStandsUntilLifted(t *testing.T) {
+	ctx := as("ada")
+	kv := kvstore.NewMemoryKVStore()
+	s := newTestService(t, kv, nil, audit.FailClosed)
+	id := ID{Kind: "tenant", Target: "acme", Source: "billing"}
+	if err := kv.Put(ctx, mustKey(t, id), []byte("{}")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	changed, err := s.Place(ctx, id, "unpaid")
+	requireChange(t, "Place over an unreadable hold", changed, err, false)
+	changed, err = s.Lift(ctx, id)
+	requireChange(t, "Lift of an unreadable hold", changed, err, true)
+	changed, err = s.Place(ctx, id, "unpaid")
+	requireChange(t, "Place after the Lift", changed, err, true)
+}
+
 // Under fail-closed a record that cannot be written refuses the call, and
 // nothing changes; under fail-open the call goes through.
 func TestService_AuditGateFollowsThePolicy(t *testing.T) {
@@ -294,19 +343,38 @@ func TestService_RecordsAStoreFailure(t *testing.T) {
 // The outcome is recorded on a context of its own: a caller that goes away
 // during the change does not lose the record of it.
 func TestService_RecordsTheOutcomeAfterCancellation(t *testing.T) {
-	ring := audit.NewRingBuffer(8)
-	sink := &contextSink{AuditLogger: ring}
-	ctx, cancel := context.WithCancel(as("ada"))
-	defer cancel()
-	kv := &faultyKV{AtomicKVStore: kvstore.NewMemoryKVStore(), beforeDelete: cancel}
-	s := newTestService(t, kv, sink, audit.FailClosed)
-	r := testRecord("tenant", "acme", "billing")
-	mustPut(t, s.store, r)
-	if _, err := s.Lift(ctx, r.ID); err != nil && !errors.Is(err, context.Canceled) {
-		t.Fatalf("Lift: %v", err)
-	}
-	if n := len(ring.Snapshot()); n != 2 {
-		t.Fatalf("recorded %d events, want the permitted record and its outcome", n)
+	for name, tc := range map[string]struct {
+		arrange func(kv *faultyKV, cancel func())
+		lifted  bool
+		outcome audit.AuditEvent
+	}{
+		"before the delete": {
+			arrange: func(kv *faultyKV, cancel func()) { kv.beforeDelete = cancel },
+			outcome: liftEvent(audit.OutcomeFailure+":store-failed", nil),
+		},
+		"after the delete": {
+			arrange: func(kv *faultyKV, cancel func()) { kv.afterDelete = cancel },
+			lifted:  true,
+			outcome: liftEvent(audit.OutcomeSuccess, map[string]any{"changed": true}),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ring := audit.NewRingBuffer(8)
+			ctx, cancel := context.WithCancel(as("ada"))
+			defer cancel()
+			kv := &faultyKV{AtomicKVStore: kvstore.NewMemoryKVStore()}
+			tc.arrange(kv, cancel)
+			s := newTestService(t, kv, &contextSink{AuditLogger: ring}, audit.FailClosed)
+			r := testRecord("tenant", "acme", "billing")
+			mustPut(t, s.store, r)
+			lifted, err := s.Lift(ctx, r.ID)
+			if tc.lifted {
+				requireChange(t, "Lift", lifted, err, true)
+			} else if lifted || !errors.Is(err, context.Canceled) {
+				t.Fatalf("Lift = %v, %v, want context.Canceled", lifted, err)
+			}
+			requireEvents(t, ring, 0, liftEvent(audit.OutcomePermitted, nil), tc.outcome)
+		})
 	}
 }
 

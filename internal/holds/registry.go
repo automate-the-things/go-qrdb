@@ -12,10 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package holds is the one hold mechanism for every kind of target: a source
-// holds a target, and the target is active only while no hold on it stands.
-// The embedder names the kinds of target and the sources; this package names
-// none of them.
 package holds
 
 import (
