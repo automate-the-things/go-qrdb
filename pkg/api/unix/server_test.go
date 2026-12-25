@@ -1453,6 +1453,10 @@ func (s *stubIndexSvc) Query(_ context.Context, _ string, _ []byte) ([][]byte, e
 func (s *stubIndexSvc) Scan(_ context.Context, _ string, _, _ []byte) (map[string][][]byte, error) {
 	return nil, nil
 }
+func (s *stubIndexSvc) Page(_ context.Context, req index.IndexPageRequest) (*index.Page, error) {
+	return nil, &index.PageUnsupportedError{IndexName: req.IndexName}
+}
+
 func (s *stubIndexSvc) ListIndexes(_ context.Context) ([]string, error) { return nil, nil }
 
 // stubTimeSeriesSvc satisfies timeseries.TimeSeriesServicer for option propagation tests.
