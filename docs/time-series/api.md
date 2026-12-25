@@ -102,7 +102,9 @@ The field names and encodings differ by transport:
 
 `GET /ts/query`, `GET /ts/aggregate` and `GET /ts/metrics` take their
 fields as query parameters. `qrdb_ts_set_retention_policy` takes
-`duration_seconds` and `resolution_seconds`, not nanoseconds.
+`duration_seconds` and `resolution_seconds`, not nanoseconds, so the Go SDK's
+MCP transport refuses a duration or resolution that is not a whole number of
+seconds, and a negative duration, with a `RequestError`.
 
 ## Ranges and units
 
