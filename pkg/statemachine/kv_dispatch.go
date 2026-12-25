@@ -33,17 +33,7 @@ func (k *KVStateMachine) handleMVCCPut(payload []byte, revision uint64) (sm.Resu
 	if k.mvccStore == nil {
 		return k.handleNativeMVCCPut(payload, revision)
 	}
-
-	key, value, leaseID, err := protocol.DecodeMVCCPut(payload)
-	if err != nil {
-		return sm.Result{}, &IncompleteDataError{Reason: "mvcc put: " + err.Error()}
-	}
-
-	if _, putErr := k.mvccStore.Put(key, value, leaseID, revision); putErr != nil {
-		return sm.Result{}, &StorageError{Op: "mvcc-put", Inner: putErr}
-	}
-
-	return sm.Result{Value: revision}, nil
+	return applyMVCCPut(k.mvccStore, payload, revision)
 }
 
 // handleMVCCDelete decodes an MVCC Delete command and delegates to the
@@ -53,36 +43,13 @@ func (k *KVStateMachine) handleMVCCDelete(payload []byte, revision uint64) (sm.R
 	if k.mvccStore == nil {
 		return k.handleNativeMVCCDelete(payload, revision)
 	}
-
-	key, err := protocol.DecodeMVCCDelete(payload)
-	if err != nil {
-		return sm.Result{}, &IncompleteDataError{Reason: "mvcc delete: " + err.Error()}
-	}
-
-	if _, deleteErr := k.mvccStore.Delete(key, revision); deleteErr != nil {
-		return sm.Result{}, &StorageError{Op: "mvcc-delete", Inner: deleteErr}
-	}
-
-	return sm.Result{Value: revision}, nil
+	return applyMVCCDelete(k.mvccStore, payload, revision)
 }
 
 // handleMVCCRange decodes an MVCC Range command and delegates to the
 // configured MVCCStore.
 func (k *KVStateMachine) handleMVCCRange(payload []byte, revision uint64) (sm.Result, error) {
-	if k.mvccStore == nil {
-		return sm.Result{}, &ServiceNotConfiguredError{Service: "mvcc"}
-	}
-
-	p, err := protocol.DecodeMVCCRange(payload)
-	if err != nil {
-		return sm.Result{}, &IncompleteDataError{Reason: "mvcc range: " + err.Error()}
-	}
-
-	if _, _, rangeErr := k.mvccStore.Range(p.Start, p.End, p.Revision, p.Limit, p.CountOnly, p.KeysOnly); rangeErr != nil {
-		return sm.Result{}, &StorageError{Op: "mvcc-range", Inner: rangeErr}
-	}
-
-	return sm.Result{Value: revision}, nil
+	return applyMVCCRange(k.mvccStore, payload, revision)
 }
 
 // handleTransaction applies a Transaction command.
@@ -167,39 +134,13 @@ func (k *KVStateMachine) handleTransaction(payload []byte, revision uint64) (sm.
 // handleIndexCreate decodes an IndexCreate command and delegates to the
 // configured IndexManager.
 func (k *KVStateMachine) handleIndexCreate(payload []byte, revision uint64) (sm.Result, error) {
-	if k.indexManager == nil {
-		return sm.Result{}, &ServiceNotConfiguredError{Service: "index"}
-	}
-
-	name, fieldName, opts, err := protocol.DecodeIndexCreateOpts(payload)
-	if err != nil {
-		return sm.Result{}, &IncompleteDataError{Reason: "index create: " + err.Error()}
-	}
-
-	if createErr := k.indexManager.CreateIndex(name, fieldName, opts); createErr != nil {
-		return indexManagerFailure("index-create", createErr)
-	}
-
-	return sm.Result{Value: revision}, nil
+	return applyIndexCreate(k.indexManager, payload, revision)
 }
 
 // handleIndexDrop decodes an IndexDrop command and delegates to the
 // configured IndexManager.
 func (k *KVStateMachine) handleIndexDrop(payload []byte, revision uint64) (sm.Result, error) {
-	if k.indexManager == nil {
-		return sm.Result{}, &ServiceNotConfiguredError{Service: "index"}
-	}
-
-	name, dropOpts, err := protocol.DecodeIndexDropOpts(payload)
-	if err != nil {
-		return sm.Result{}, &IncompleteDataError{Reason: "index drop: " + err.Error()}
-	}
-
-	if dropErr := k.indexManager.DropIndex(name, dropOpts); dropErr != nil {
-		return indexManagerFailure("index-drop", dropErr)
-	}
-
-	return sm.Result{Value: revision}, nil
+	return applyIndexDrop(k.indexManager, payload, revision)
 }
 
 // ---------------------------------------------------------------------------
@@ -209,115 +150,29 @@ func (k *KVStateMachine) handleIndexDrop(payload []byte, revision uint64) (sm.Re
 // handleTSWrite decodes a Time-Series Write command and delegates to
 // the configured TimeSeriesStore.
 func (k *KVStateMachine) handleTSWrite(payload []byte, revision uint64) (sm.Result, error) {
-	if k.tsStore == nil {
-		return sm.Result{}, &ServiceNotConfiguredError{Service: "timeseries"}
-	}
-
-	p, err := protocol.DecodeTSWrite(payload)
-	if err != nil {
-		return sm.Result{}, &IncompleteDataError{Reason: "ts write: " + err.Error()}
-	}
-
-	if refusal, refused, capErr := tsMetricCapRefusal(k.tsStore, []string{p.Metric}, p.MaxMetrics); capErr != nil || refused {
-		return refusal, capErr
-	}
-
-	if writeErr := k.tsStore.WriteDataPoint(p.Metric, p.Timestamp, p.Value, p.Tags); writeErr != nil {
-		return sm.Result{}, &StorageError{Op: "ts-write", Inner: writeErr}
-	}
-
-	return sm.Result{Value: revision}, nil
+	return applyTSWrite(k.tsStore, payload, revision)
 }
 
 // handleTSWriteBatch decodes a Time-Series WriteBatch command and
 // delegates to the configured TimeSeriesStore.
 func (k *KVStateMachine) handleTSWriteBatch(payload []byte, revision uint64) (sm.Result, error) {
-	if k.tsStore == nil {
-		return sm.Result{}, &ServiceNotConfiguredError{Service: "timeseries"}
-	}
-
-	params, maxMetrics, err := protocol.DecodeTSWriteBatch(payload)
-	if err != nil {
-		return sm.Result{}, &IncompleteDataError{Reason: "ts write batch: " + err.Error()}
-	}
-	if refusal, refused, capErr := tsMetricCapRefusal(k.tsStore, tsBatchMetrics(params), maxMetrics); capErr != nil || refused {
-		return refusal, capErr
-	}
-
-	points := make([]TSDataPoint, len(params))
-	for i, p := range params {
-		points[i] = TSDataPoint{
-			Metric:    p.Metric,
-			Timestamp: p.Timestamp,
-			Value:     p.Value,
-			Tags:      p.Tags,
-		}
-	}
-
-	if writeErr := k.tsStore.WriteDataPoints(points); writeErr != nil {
-		return sm.Result{}, &StorageError{Op: "ts-write-batch", Inner: writeErr}
-	}
-
-	return sm.Result{Value: revision}, nil
+	return applyTSWriteBatch(k.tsStore, payload, revision)
 }
 
 // handleTSWritePoint decodes a Time-Series WritePoint command and
 // delegates to the configured TimeSeriesStore.
 func (k *KVStateMachine) handleTSWritePoint(payload []byte, revision uint64) (sm.Result, error) {
-	if k.tsStore == nil {
-		return sm.Result{}, &ServiceNotConfiguredError{Service: "timeseries"}
-	}
-
-	p, err := protocol.DecodeTSWrite(payload)
-	if err != nil {
-		return sm.Result{}, &IncompleteDataError{Reason: "ts write point: " + err.Error()}
-	}
-
-	if refusal, refused, capErr := tsMetricCapRefusal(k.tsStore, []string{p.Metric}, p.MaxMetrics); capErr != nil || refused {
-		return refusal, capErr
-	}
-
-	if writeErr := k.tsStore.WriteDataPoint(p.Metric, p.Timestamp, p.Value, p.Tags); writeErr != nil {
-		return sm.Result{}, &StorageError{Op: "ts-write-point", Inner: writeErr}
-	}
-
-	return sm.Result{Value: revision}, nil
+	return applyTSWritePoint(k.tsStore, payload, revision)
 }
 
 // handleTSDeleteSeries decodes a Time-Series DeleteSeries command and
 // delegates to the configured TimeSeriesStore.
 func (k *KVStateMachine) handleTSDeleteSeries(payload []byte, revision uint64) (sm.Result, error) {
-	if k.tsStore == nil {
-		return sm.Result{}, &ServiceNotConfiguredError{Service: "timeseries"}
-	}
-
-	p, err := protocol.DecodeTSDeleteSeries(payload)
-	if err != nil {
-		return sm.Result{}, &IncompleteDataError{Reason: "ts delete series: " + err.Error()}
-	}
-
-	if delErr := k.tsStore.DeleteSeries(p.Metric, p.StartNs, p.EndNs, p.Tags); delErr != nil {
-		return sm.Result{}, &StorageError{Op: "ts-delete-series", Inner: delErr}
-	}
-
-	return sm.Result{Value: revision}, nil
+	return applyTSDeleteSeries(k.tsStore, payload, revision)
 }
 
 // handleTSSetRetention decodes a Time-Series SetRetention command and
 // delegates to the configured TimeSeriesStore.
 func (k *KVStateMachine) handleTSSetRetention(payload []byte, revision uint64) (sm.Result, error) {
-	if k.tsStore == nil {
-		return sm.Result{}, &ServiceNotConfiguredError{Service: "timeseries"}
-	}
-
-	p, err := protocol.DecodeTSSetRetention(payload)
-	if err != nil {
-		return sm.Result{}, &IncompleteDataError{Reason: "ts set retention: " + err.Error()}
-	}
-
-	if retErr := k.tsStore.SetRetentionPolicy(p.Metric, p.DurationNs, p.ResolutionNs, p.Aggregation); retErr != nil {
-		return sm.Result{}, &StorageError{Op: "ts-set-retention", Inner: retErr}
-	}
-
-	return sm.Result{Value: revision}, nil
+	return applyTSSetRetention(k.tsStore, payload, revision)
 }
