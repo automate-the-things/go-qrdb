@@ -82,8 +82,9 @@ func (h *localAuditHost) barrier() (*seal.TenantBarrier, error) {
 }
 
 // lease returns the engine of the tenant's open home, held open until the
-// returned release runs.
-func (h *localAuditHost) lease() (service.Host, func(), error) {
+// returned release runs. An open that waits for the home to finish closing
+// ends with ctx.
+func (h *localAuditHost) lease(ctx context.Context) (service.Host, func(), error) {
 	leave, err := h.groups.AdmitTenantLog(h.tenantID)
 	if err != nil {
 		return nil, nil, err
@@ -93,7 +94,7 @@ func (h *localAuditHost) lease() (service.Host, func(), error) {
 		leave()
 		return nil, nil, err
 	}
-	home, release, err := h.homes.openHome(tb, true)
+	home, release, err := h.homes.openHome(ctx, tb, true)
 	if err != nil {
 		leave()
 		if errors.Is(err, seal.ErrSealed) {
@@ -114,7 +115,7 @@ func (h *localAuditHost) lease() (service.Host, func(), error) {
 
 // SyncPropose implements service.Host over the tenant's home.
 func (h *localAuditHost) SyncPropose(ctx context.Context, shardID uint64, cmd []byte) (sm.Result, error) {
-	host, release, err := h.lease()
+	host, release, err := h.lease(ctx)
 	if err != nil {
 		return sm.Result{}, err
 	}
@@ -124,7 +125,7 @@ func (h *localAuditHost) SyncPropose(ctx context.Context, shardID uint64, cmd []
 
 // ProposeWithMode implements service.Host over the tenant's home.
 func (h *localAuditHost) ProposeWithMode(ctx context.Context, shardID uint64, cmd []byte, mode writemode.Mode) (sm.Result, error) {
-	host, release, err := h.lease()
+	host, release, err := h.lease(ctx)
 	if err != nil {
 		return sm.Result{}, err
 	}
@@ -134,7 +135,7 @@ func (h *localAuditHost) ProposeWithMode(ctx context.Context, shardID uint64, cm
 
 // SyncRead implements service.Host over the tenant's home.
 func (h *localAuditHost) SyncRead(ctx context.Context, shardID uint64, query interface{}) (interface{}, error) {
-	host, release, err := h.lease()
+	host, release, err := h.lease(ctx)
 	if err != nil {
 		return nil, err
 	}
