@@ -14,8 +14,9 @@
 
 // The protocol between a host and a plugin that runs as its own executable.
 //
-// The host makes one local socket for the plugin and serves gRPC on it. The
-// plugin dials it and listens on nothing. On that socket the plugin finds
+// The host makes one local socket for the plugin and serves gRPC on it. It
+// starts the plugin with the socket's path in the environment variable
+// PLUGIN_SOCKET. The plugin dials it and listens on nothing. On that socket the plugin finds
 // PluginService, below, and the platform's ordinary public API, which it calls
 // under its own principal: the host knows the plugin by its socket.
 //

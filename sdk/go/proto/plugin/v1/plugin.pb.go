@@ -14,8 +14,9 @@
 
 // The protocol between a host and a plugin that runs as its own executable.
 //
-// The host makes one local socket for the plugin and serves gRPC on it. The
-// plugin dials it and listens on nothing. On that socket the plugin finds
+// The host makes one local socket for the plugin and serves gRPC on it. It
+// starts the plugin with the socket's path in the environment variable
+// PLUGIN_SOCKET. The plugin dials it and listens on nothing. On that socket the plugin finds
 // PluginService, below, and the platform's ordinary public API, which it calls
 // under its own principal: the host knows the plugin by its socket.
 //
@@ -868,7 +869,8 @@ func (x *Call) GetContext() *CallContext {
 // wrote.
 type CallContext struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The authenticated caller.
+	// The authenticated caller. A plugin answers a call that names none with
+	// UNAUTHENTICATED.
 	Principal string `protobuf:"bytes,1,opt,name=principal,proto3" json:"principal,omitempty"`
 	// The id of the tenant the call acts in.
 	TenantId string `protobuf:"bytes,2,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
@@ -1208,8 +1210,9 @@ func (*EndOfRequests) Descriptor() ([]byte, []int) {
 	return file_plugin_v1_plugin_proto_rawDescGZIP(), []int{15}
 }
 
-// Result ends the call. It may come before EndOfRequests; the host then drops
-// what the caller still sends.
+// Result ends the call, and the host ends the stream when it has read it. It
+// may come before EndOfRequests; the host then drops what the caller still
+// sends.
 type Result struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// A gRPC status code; 0 is OK.

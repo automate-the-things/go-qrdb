@@ -11,3 +11,9 @@ Added:
   its host forwards with their caller, tenant, request id and deadline, and
   stops. The plugin only dials its host's socket, so any language with a gRPC
   client can speak it. No host serves it yet.
+- **The Go SDK for plugins is `sdk/go/plugin` (#2779).** A plugin implements
+  `plugin.Plugin` and calls `plugin.Main`, which registers it with the host
+  that started it, serves its gRPC services, answers health checks and stops
+  it. A plugin the host does not run ends with a `*plugin.RefusedError` that
+  matches `ErrManifest`, `ErrContractVersion`, `ErrDisabled`, `ErrUnmet` or
+  `ErrRegistrationClosed`.

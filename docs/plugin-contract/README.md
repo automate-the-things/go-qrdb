@@ -1,6 +1,6 @@
 # Plugin contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-25
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -40,7 +40,7 @@ In Go, `manifest.Parse` and `manifest.Validate` (`sdk/go/plugin/manifest`) apply
 
 `plugin.v1` is how a host and a plugin that runs as its own executable speak. It is [plugin.proto](../../sdk/go/proto/plugin/v1/plugin.proto), whose comments are the reference for each message, and `plugin.binpb` beside it is the same file as a descriptor set with its imports, for a language without `protoc`.
 
-The host makes one local socket for the plugin and serves gRPC on it. The plugin dials it and listens on nothing, so it needs a gRPC client and no server. On the socket it finds `PluginService` and the platform's ordinary public API, which it calls under its own principal.
+The host makes one local socket for the plugin and serves gRPC on it. It starts the plugin with the socket's path in the environment variable `PLUGIN_SOCKET`. The plugin dials it and listens on nothing, so it needs a gRPC client and no server. On the socket it finds `PluginService` and the platform's ordinary public API, which it calls under its own principal.
 
 | Step | Plugin sends | Host sends |
 |---|---|---|
@@ -50,6 +50,34 @@ The host makes one local socket for the plugin and serves gRPC on it. The plugin
 | Call | opens `Answer`: `Accept`, response messages, `Result` | `Call` on `Connect`, then request messages and `EndOfRequests` on `Answer` |
 | Stop | `Stopped`, then closes its side | `Stop` with a grace period |
 
-A `Call` carries the call context: the caller's principal, the tenant, the request id and the deadline. The host has authenticated and authorized the call before it offers it.
+A `Call` carries the call context: the caller's principal, the tenant, the request id and the deadline. The host has authenticated and authorized the call before it offers it. Headers and trailers are not carried.
+
+## The Go SDK
+
+`sdk/go/plugin` runs a Go plugin on the protocol. The plugin implements `plugin.Plugin` and its main function calls `plugin.Main`:
+
+```go
+//go:embed plugin.yaml
+var manifest []byte
+
+type invoices struct{ invoicesv1.UnimplementedInvoiceServiceServer }
+
+func (*invoices) Manifest() []byte { return manifest }
+
+func (p *invoices) Register(h plugin.Host) error {
+	invoicesv1.RegisterInvoiceServiceServer(h, p)
+	return nil
+}
+
+func main() { plugin.Main(&invoices{}) }
+```
+
+- The services registered are exactly the ones the manifest names; one more or one fewer ends the plugin before it connects.
+- `Host.Client` is a gRPC connection to the platform's API, for the generated clients. `OnStart`, `OnStop` and `OnHealth` add functions to the plugin's life.
+- `plugin.CallInfoFromContext` gives a handler the call context. The deadline is the context's own.
+- A plugin that is refused ends with a `*plugin.RefusedError`, whose reason matches `ErrManifest`, `ErrContractVersion`, `ErrDisabled`, `ErrUnmet` or `ErrRegistrationClosed`.
+- `Main` returns when the host has stopped the plugin. Every other end is logged to standard error and exits with status 1.
+
+## Importing the protos
 
 Build a proto that imports the contract with the `sdk/go` module's `proto` directory on the include path, as for the permission option in [api-server/api.md](../api-server/api.md).

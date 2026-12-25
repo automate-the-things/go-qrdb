@@ -6738,6 +6738,33 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.WithStorageFactory	func(f github.com/j
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithTenantIsolation	func() github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithVolumeKeyProvider	func(p github.com/jeremyhahn/go-qrdb/pkg/volume.KeyProvider) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithVolumeProvider	func(p github.com/jeremyhahn/go-qrdb/pkg/volume.Provider) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.CallInfo	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.CallInfo.Principal	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.CallInfo.RequestID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.CallInfo.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.CallInfoFromContext	func(ctx context.Context) (github.com/jeremyhahn/go-qrdb/sdk/go/plugin.CallInfo, bool)
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.ErrContractVersion	var error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.ErrDisabled	var error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.ErrManifest	var error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.ErrRegistrationClosed	var error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.ErrUnmet	var error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Host	type interface
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Host.Client	method() google.golang.org/grpc.ClientConnInterface
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Host.Logger	method() *log/slog.Logger
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Host.OnHealth	method(func(context.Context) error)
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Host.OnStart	method(func(context.Context) error)
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Host.OnStop	method(func(context.Context) error)
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Host.RegisterService	method(desc *google.golang.org/grpc.ServiceDesc, impl any)
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Main	func(p github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Plugin)
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Plugin	type interface
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Plugin.Manifest	method() []byte
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Plugin.Register	method(github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Host) error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.RefusedError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.RefusedError.Detail	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.RefusedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.RefusedError.Reason	field error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.RefusedError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.SocketEnv	const untyped string = "PLUGIN_SOCKET"
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.APIVersion	const untyped string = "v1"
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Entry	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Entry.Digest	field string
