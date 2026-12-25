@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"slices"
@@ -73,13 +74,17 @@ func Load(path string) (File, error) {
 	return f, nil
 }
 
-// Parse decodes and validates a versions file. An unknown field is an error.
+// Parse decodes and validates a versions file. An unknown field is an error,
+// and so is anything but white space after the JSON value.
 func Parse(data []byte) (File, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var f File
 	if err := dec.Decode(&f); err != nil {
 		return File{}, err
+	}
+	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		return File{}, errors.New("unexpected data after the JSON value")
 	}
 	if err := f.validate(); err != nil {
 		return File{}, err
@@ -97,13 +102,20 @@ func (f File) Names() []string {
 }
 
 // Check fails unless the file pins exactly the minors Newest selects from
-// moduleVersions, the published versions of k8s.io/apiserver.
+// moduleVersions, the published versions of k8s.io/apiserver, and every pin is
+// one of those versions.
 func (f File) Check(moduleVersions []string) error {
 	want := Newest(moduleVersions)
 	if got := f.Names(); !slices.Equal(got, want) {
 		return fmt.Errorf("the versions file pins %v, but the newest stable minors are %v", got, want)
 	}
-	return nil
+	var errs []error
+	for _, e := range f.Minors {
+		if !slices.Contains(moduleVersions, e.APIServer) {
+			errs = append(errs, fmt.Errorf("minor %s: apiserver %s is not a published version", e.Minor, e.APIServer))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // validate holds the file to one to MaxMinors consecutive minors, none older

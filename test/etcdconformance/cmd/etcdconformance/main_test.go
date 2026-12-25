@@ -25,8 +25,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/mod/semver"
 
 	"github.com/jeremyhahn/go-qrdb/test/etcdconformance/result"
 	"github.com/jeremyhahn/go-qrdb/test/etcdconformance/versions"
@@ -43,14 +46,19 @@ func TestVersionsCheck(t *testing.T) {
 	for _, e := range f.Minors {
 		pinned = append(pinned, e.APIServer)
 	}
+	// The newest pin's minor is published, the pinned patch is not.
+	newest := len(pinned) - 1
+	patchAbsent := append(slices.Clone(pinned[:newest]), semver.MajorMinor(pinned[newest])+".999")
 	for name, tc := range map[string]struct {
 		status int
 		list   []string
 		want   int
+		says   string
 	}{
-		"pinned minors are newest": {http.StatusOK, pinned, exitOK},
-		"a newer minor":            {http.StatusOK, append([]string{"v0.999.0"}, pinned...), exitNotPassed},
-		"the proxy fails":          {http.StatusBadGateway, pinned, exitError},
+		"pinned minors are newest": {http.StatusOK, pinned, exitOK, ""},
+		"a newer minor":            {http.StatusOK, append([]string{"v0.999.0"}, pinned...), exitNotPassed, "1.999"},
+		"a pinned patch is absent": {http.StatusOK, patchAbsent, exitNotPassed, pinned[newest]},
+		"the proxy fails":          {http.StatusBadGateway, pinned, exitError, "502"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -64,6 +72,9 @@ func TestVersionsCheck(t *testing.T) {
 			var stderr bytes.Buffer
 			if got := run([]string{"versions-check", "-versions", versionsFile, "-proxy", srv.URL}, io.Discard, &stderr); got != tc.want {
 				t.Errorf("exit %d, want %d: %s", got, tc.want, &stderr)
+			}
+			if !strings.Contains(stderr.String(), tc.says) {
+				t.Errorf("stderr = %q, want it to contain %q", &stderr, tc.says)
 			}
 		})
 	}
