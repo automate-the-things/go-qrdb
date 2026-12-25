@@ -69,8 +69,14 @@ Reconciles `VERSION`, `CHANGELOG.md`'s newest released section and, when
 Build the release binaries into `dist/`: qrdbd and the headless qrdb CLI,
 each plain and FIPS, named `<binary>-<VERSION>-<goos>-<goarch>[-fips]`.
 `release-artifacts` empties `dist/`, builds every platform in
-`RELEASE_PLATFORMS` and writes `dist/SHA256SUMS`; it is what `release.yml`'s
-`publish` job runs. `release-cross` builds one platform, and is what CI's full tier runs
+`RELEASE_PLATFORMS` and writes `dist/SHA256SUMS`. `release.yml` runs it, as
+the first part of `make release-assets`, in two jobs on two runners,
+`reproducible-a` and `reproducible-b`; `reproducible-compare` then runs
+`make repro-compare` on the two results. `publish` builds nothing: once the
+comparison passed, it downloads `reproducible-a`'s copy, checks it with
+`make release-assets-check` and attaches it to the release. To look into a
+failed release build, start at those two jobs and the comparison.
+`release-cross` builds one platform, and is what CI's full tier runs
 for `linux/arm64`.
 
 Both end with `make check-release-artifacts`
@@ -92,7 +98,8 @@ the check against real fixture builds.
 runs the artifacts of one platform natively from `dist/`: for each binary
 and variant the file must exist and be executable, and `<file> version` must
 exit 0 and print a `<name> v<VERSION>` version line whose last field is
-exactly `v<VERSION>`, and a `built:` line with the commit's time in UTC. The plain variant runs with `GODEBUG` unset,
+exactly `v<VERSION>`, and a `built:` line with the commit's time in UTC (an
+`unknown` one is refused, exit 2). The plain variant runs with `GODEBUG` unset,
 the `-fips` one under `GODEBUG=fips140=only`, so the FIPS module's
 self-test runs. `PLATFORM` must be the host's (exit 2 otherwise); neither
 `release-cross` nor `release-artifacts` calls it, since they cross-build.
@@ -106,7 +113,7 @@ stub `GO` and shell-script artifacts, and builds nothing.
 | `PLATFORM` | *(required by `release-cross` and `release-smoke`)* | the one platform `release-cross` builds and `release-smoke` runs (the host's) |
 | `PLATFORMS` | `$(RELEASE_PLATFORMS)` | the platforms `check-release-artifacts` checks |
 | `CRA_SUMS` | `1` | `check-release-artifacts` also checks `SHA256SUMS` (`0` skips it) |
-| `SOURCE_DATE_EPOCH` | the commit's time (`git log -1 --format=%ct`) | Unix time stamped as the build date (`built:` in `qrdbd version` and `qrdb version`) and as every server tarball entry's mtime; anything but digits is refused |
+| `SOURCE_DATE_EPOCH` | the commit's time (`git log -1 --format=%ct`) | Unix time stamped as the build date (`built:` in `qrdbd version` and `qrdb version`) and as every server tarball entry's mtime; anything but digits, an empty value included, is refused by every target. When it is unset and git cannot read the commit's time, the release builds and `release-smoke` are refused |
 
 ## `make repro-facts` / `make repro-compare REPRO_A=<dir> REPRO_B=<dir>`
 

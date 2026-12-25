@@ -337,6 +337,118 @@ func TestTheMakefileChecksTheReleaseAssetNames(t *testing.T) {
 	}
 }
 
+// makeEpoch runs make at the repository root with env added to an environment
+// without SOURCE_DATE_EPOCH or the outer make's flags.
+func makeEpoch(t *testing.T, env []string, args ...string) (string, error) {
+	t.Helper()
+	cmd := exec.Command("make", append([]string{"--no-print-directory"}, args...)...) // #nosec G204 -- this file's own targets and values
+	cmd.Dir = repoRoot(t)
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if name != "SOURCE_DATE_EPOCH" && name != "MAKEFLAGS" && name != "MAKELEVEL" && name != "MFLAGS" {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// TestABadSourceDateEpochIsRefusedUnread: any value but digits, the empty one
+// included, stops every make target, and nothing in it is run on the way.
+func TestABadSourceDateEpochIsRefusedUnread(t *testing.T) {
+	ran := filepath.Join(t.TempDir(), "ran")
+	for name, value := range map[string]string{
+		"empty":            "",
+		"a word":           "yesterday",
+		"digits, a word":   "12a",
+		"two numbers":      "1 2",
+		"a space":          " ",
+		"negative":         "-5",
+		"a second line":    "1\n2",
+		"a shell quote":    "1'; touch " + ran + "; echo '1",
+		"a shell command":  "$$(touch " + ran + ")",
+		"a make function":  "$(shell touch " + ran + ")",
+		"a make reference": "$(MAKE_VERSION)",
+	} {
+		t.Run(name, func(t *testing.T) {
+			set := "SOURCE_DATE_EPOCH=" + value
+			for from, run := range map[string]func() (string, error){
+				"environment":  func() (string, error) { return makeEpoch(t, []string{set}, "print-build-tags") },
+				"command line": func() (string, error) { return makeEpoch(t, nil, set, "print-build-tags") },
+			} {
+				out, err := run()
+				if err == nil || !strings.Contains(out, "is not a Unix time in seconds") {
+					t.Errorf("%s: want a refusal, got err %v:\n%s", from, err, out)
+				}
+				if _, err := os.Stat(ran); !os.IsNotExist(err) {
+					t.Fatalf("%s: make ran the value (stat: %v)", from, err)
+				}
+			}
+		})
+	}
+}
+
+// TestTheBuildDateIsTheCommitsOrTheGivenTime: the release build is stamped
+// with HEAD's time, read here on its own, or with SOURCE_DATE_EPOCH's.
+func TestTheBuildDateIsTheCommitsOrTheGivenTime(t *testing.T) {
+	git := exec.Command("git", "show", "-s", "--no-show-signature", "--date=format-local:%Y-%m-%dT%H:%M:%SZ", "--format=%cd", "HEAD")
+	git.Dir = repoRoot(t)
+	git.Env = append(os.Environ(), "TZ=UTC")
+	head, err := git.Output()
+	if err != nil {
+		t.Fatalf("read HEAD's time: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		env, args []string
+		want      string
+	}{
+		"unset":            {want: strings.TrimSpace(string(head))},
+		"the environment":  {env: []string{"SOURCE_DATE_EPOCH=86400"}, want: "1970-01-02T00:00:00Z"},
+		"the command line": {args: []string{"SOURCE_DATE_EPOCH=0"}, want: "1970-01-01T00:00:00Z"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := makeEpoch(t, tc.env, append(tc.args, "-n", "repro-server", "PLATFORM=linux/amd64")...)
+			if err != nil {
+				t.Fatalf("make -n repro-server: %v\n%s", err, out)
+			}
+			if !strings.Contains(out, "-X main.buildDate="+tc.want+`"`) {
+				t.Errorf("the build is not stamped %s:\n%s", tc.want, out)
+			}
+		})
+	}
+}
+
+// TestAReleaseWithoutACommitTimeIsRefused: when git cannot read HEAD, every
+// target that stamps, packs or checks a release stops before it does anything.
+func TestAReleaseWithoutACommitTimeIsRefused(t *testing.T) {
+	noGit := "GIT_DIR=" + filepath.Join(t.TempDir(), "none")
+	for _, target := range []string{
+		"release-cross", "release-artifacts", "release-assets", "release-server-tarballs", "release-smoke", "repro-server",
+	} {
+		t.Run(target, func(t *testing.T) {
+			dist := t.TempDir()
+			kept := filepath.Join(dist, "kept")
+			if err := os.WriteFile(kept, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := makeEpoch(t, []string{noGit}, target, "PLATFORM=linux/amd64", "GO=false", "RELEASE_DIR="+dist)
+			if err == nil || !strings.Contains(out, "release-epoch: no commit time") || !strings.Contains(out, "not a git repository") {
+				t.Errorf("want release-epoch's refusal with git's error, got err %v:\n%s", err, out)
+			}
+			if _, err := os.Stat(kept); err != nil {
+				t.Errorf("the refused target touched RELEASE_DIR: %v", err)
+			}
+		})
+	}
+	if out, err := makeEpoch(t, []string{noGit, "SOURCE_DATE_EPOCH=0"}, "release-epoch"); err != nil {
+		t.Errorf("a given time outside a checkout is refused: %v\n%s", err, out)
+	}
+	if out, err := makeEpoch(t, []string{noGit}, "print-build-tags"); err != nil {
+		t.Errorf("a target that is no release needs the commit's time: %v\n%s", err, out)
+	}
+}
+
 // pinnedUses is an action reference pinned to a full commit SHA.
 var pinnedUses = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40}$`)
 

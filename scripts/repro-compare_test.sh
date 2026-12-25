@@ -26,7 +26,9 @@
 #
 # put-back runs the one case that takes real builds: qrdbd built twice with
 # the commit's time passes, and built twice with BUILD_DATE put back to the
-# clock fails naming the binary. A build that fails, go missing included,
+# clock fails naming the binary. Each binary runs (on linux/amd64) and must
+# print the date it was built with: HEAD's, read here without the Makefile, or
+# the clock's. A build that fails, go missing included,
 # fails the case.
 
 set -euo pipefail
@@ -98,29 +100,51 @@ finish() {
 }
 
 # build <dir> [BUILD_DATE=<time>] builds qrdbd for linux/amd64 into <dir>, as
-# a release does, at version 1: <dir>/$q.
+# a release does, at version 1: <dir>/$q. The caller's SOURCE_DATE_EPOCH is
+# dropped, so the default stamp is what is tested.
 build() {
 	local dir="$1"
 	shift
 	rm -rf "$dir"
 	mkdir "$dir"
-	"${MAKE:-make}" --no-print-directory -C "$SCRIPT_DIR/.." repro-server \
+	env -u SOURCE_DATE_EPOCH "${MAKE:-make}" --no-print-directory -C "$SCRIPT_DIR/.." repro-server \
 		PLATFORM=linux/amd64 RELEASE_DIR="$work/$dir" BUILD_VERSION=1 "$@" >out 2>&1 && return
 	bad "build $dir $*" "make repro-server failed"
 	finish
+}
+
+# expect_built <dir> <date> asserts that <dir>/$q prints <date>, and no other,
+# as its build date.
+expect_built() {
+	local label="the binary in $1 prints the build date $2" rc=0
+	"$1/$q" version >out 2>&1 || rc=$?
+	if [ "$rc" -ne 0 ]; then
+		bad "$label" "version exited $rc"
+	elif [ "$(grep '^  built:' out)" != "  built:  $2" ]; then
+		bad "$label" "want the one built line '  built:  $2'"
+	else
+		ok "$label"
+	fi
 }
 
 # put_back proves the comparison catches the clock stamp. Each pair is built
 # from one checkout with one toolchain, so BUILD_DATE is all that can differ;
 # the clock's two readings are fixed, so the case never waits for a second.
 put_back() {
+	local head
+	head=$(TZ=UTC git -C "$SCRIPT_DIR/.." show -s --no-show-signature \
+		--date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd HEAD)
 	setup
 	build a
 	build b
+	expect_built a "$head"
+	expect_built b "$head"
 	expect "two builds stamped with the commit's time pass" 0 "${okline/3 files/1 files}"
 
 	build a BUILD_DATE=2026-01-02T03:04:05Z
 	build b BUILD_DATE=2026-01-02T03:04:06Z
+	expect_built a 2026-01-02T03:04:05Z
+	expect_built b 2026-01-02T03:04:06Z
 	expect "two builds stamped from the clock fail naming the binary" 1 \
 		"repro-compare: $q: differs: sha256 $(sum "a/$q") in a, $(sum "b/$q") in b" "$failed1"
 }
