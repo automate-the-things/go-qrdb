@@ -19,7 +19,6 @@
 // grade audit events via the QRDB REST API.
 //
 // Authorization: requires "audit:query" permission.
-// TODO: switch to AuditQuery permission constant once Phase 2 lands.
 // ---------------------------------------------------------------------------
 
 import { deepSnakeToCamel, deepCamelToSnake } from './transform.js';
@@ -127,6 +126,28 @@ export interface AuditPage {
 }
 
 // ---------------------------------------------------------------------------
+// Query string
+// ---------------------------------------------------------------------------
+
+/**
+ * The query string of `GET /v1/audit/events` for a filter, with its leading
+ * `?`; empty when the filter sets nothing.
+ *
+ * @internal Shared by AuditClient and RestClient; not part of the package's
+ * exports.
+ */
+export function auditEventsQuery(f: AuditFilter): string {
+    const snake = deepCamelToSnake(f) as Record<string, unknown>;
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(snake)) {
+        if (v !== undefined && v !== null && v !== '') {
+            params.set(k, String(v));
+        }
+    }
+    return params.size > 0 ? `?${params.toString()}` : '';
+}
+
+// ---------------------------------------------------------------------------
 // Client
 // ---------------------------------------------------------------------------
 
@@ -146,16 +167,7 @@ export class AuditClient {
      * Authorization: requires "audit:query" permission.
      */
     async query(f: AuditFilter = {}): Promise<AuditPage> {
-        const snake = deepCamelToSnake(f) as Record<string, unknown>;
-        const params = new URLSearchParams();
-        for (const [k, v] of Object.entries(snake)) {
-            if (v !== undefined && v !== null && v !== '') {
-                params.set(k, String(v));
-            }
-        }
-
-        const url = `${this.baseUrl}/v1/audit/events` +
-            (params.size > 0 ? `?${params.toString()}` : '');
+        const url = `${this.baseUrl}/v1/audit/events${auditEventsQuery(f)}`;
 
         const resp = await fetch(url, {
             method: 'GET',

@@ -21,7 +21,8 @@
 //
 // Supported factor types: pkcs11, piv, fido2
 //
-// Authorization: TODO — apply permission constants once Phase 2 ships.
+// Authorization: requires "authfactor:enroll", "authfactor:challenge",
+// "authfactor:verify", "authfactor:list" or "authfactor:revoke", by operation.
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------

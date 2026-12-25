@@ -368,6 +368,7 @@ import {
     ConnectionChangedError,
     UnsupportedOptionError,
 } from './errors.js';
+import { auditEventsQuery } from './audit.js';
 import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 import {
     createGroupWire,
@@ -3853,15 +3854,7 @@ export class RestClient implements Client {
         return {
             query: async (f: AuditFilter = {}): Promise<AuditPage> => {
                 this.ensureConnected();
-                const snake = deepCamelToSnake(f) as Record<string, unknown>;
-                const params = new URLSearchParams();
-                for (const [k, v] of Object.entries(snake)) {
-                    if (v !== undefined && v !== null && v !== '') {
-                        params.set(k, String(v));
-                    }
-                }
-                const query = params.size > 0 ? `?${params.toString()}` : '';
-                return this.fetchJSON<AuditPage>(`/v1/audit/events${query}`);
+                return this.fetchJSON<AuditPage>(`/v1/audit/events${auditEventsQuery(f)}`);
             },
             verifyChain: async (): Promise<AuditVerifyResult> => {
                 this.ensureConnected();
