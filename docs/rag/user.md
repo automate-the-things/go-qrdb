@@ -63,8 +63,11 @@ applies only where they split an oversized sentence or paragraph.
 reranking downstream is a reasonable strategy.
 
 **Metadata filters.** Add metadata at ingest so you can narrow at query time.
-Filtering shrinks the search space and improves relevance. There is no CLI flag
-for it — use the SDK or REST:
+A filtered query returns the `top_k` nearest chunks that match, looking past
+nearer chunks that do not. It looks at no more than the 10,000 nearest chunks,
+so a filter that matches very few chunks of a large namespace can return fewer.
+A separate namespace avoids that limit. There is no CLI flag for filters — use
+the SDK or REST:
 
 ```bash
 curl --cert client.pem --key client-key.pem --cacert ca.pem \
@@ -87,6 +90,8 @@ qrdb rag ingest --namespace docs --id manual-v2 --text "$(cat manual-updated.txt
 ```bash
 qrdb rag list --namespace docs --limit 50 --output json
 ```
+
+Documents come in ID order; add `--offset 50` for the next page.
 
 **Remove a document and its vectors.**
 
