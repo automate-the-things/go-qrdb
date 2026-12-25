@@ -85,7 +85,7 @@ func TestSoftwareVolumeKeyProvider_NoEncryptionBarrierNamesThePool(t *testing.T)
 // the operator when it happens, so a migration failing after it still leaves
 // the record that recovery keys must be generated again.
 func TestAdoptMigratedRootKey_AuditsTheRecoveryKeyDeletion(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, _ := newNoneBarrier(t)
 	audit := &mockAuditLogger{}
@@ -124,7 +124,7 @@ func TestAdoptMigratedRootKey_AuditsTheRecoveryKeyDeletion(t *testing.T) {
 // carries the source's own root key keeps the recovery keys, which still
 // open it, and records no deletion.
 func TestAdoptMigratedRootKey_KeepsRecoveryKeysWhenTheRootKeyStays(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, creds, audit := newUnsealedTestBarrier(t)
 	if err := src.Unseal(ctx, creds); err != nil {

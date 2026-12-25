@@ -133,7 +133,7 @@ func TestWithPersistedStrategy_ReadAndDecodeFailuresRefused(t *testing.T) {
 // cannot set its hold, and remove the barrier, while a registration that
 // saw no hold is still registering (#2615 review 9, finding 9).
 func TestCloseVolumeTenant_WaitsForRunningRegistration(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	reg, _, _ := newPooledRegistryUnsealed(t)
 	ctx := context.Background()
 	reserveVolumeTenant(t, reg, "vol-close")
@@ -168,7 +168,7 @@ func TestCloseVolumeTenant_WaitsForRunningRegistration(t *testing.T) {
 // nothing; the move's reopen keeps the incarnation (#2615 review 9,
 // finding 9).
 func TestReattachVolumeTenant_RefusedDuringMoveHold(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	reg, _, _ := newPooledRegistryUnsealed(t)
 	ctx := context.Background()
 	reserveVolumeTenant(t, reg, "vol-reattach")

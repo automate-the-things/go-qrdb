@@ -122,7 +122,7 @@ func (r *refusingTrail) Close() error { return nil }
 // A barrier's record is post-hoc: a trail that refuses it leaves the
 // barrier operation's outcome as it was.
 func TestComplianceAuditLogger_RefusedRecordDoesNotFailTheBarrier(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	trail := &refusingTrail{}
 	strategy, err := NewSoftwareStrategy(context.Background(), []byte("compliance-passphrase"))
 	if err != nil {

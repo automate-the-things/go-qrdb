@@ -55,7 +55,7 @@ func newRecordsMigration(t *testing.T) (*StorageBarrier, *StorageBarrier, Storag
 }
 
 func TestStageMigratedRecords_ReencryptsEveryHomeRecordUnderTarget(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, backend := newRecordsMigration(t)
 
@@ -82,7 +82,7 @@ func TestStageMigratedRecords_ReencryptsEveryHomeRecordUnderTarget(t *testing.T)
 }
 
 func TestStageMigratedRecords_DiscardsAPriorAttemptsLeftovers(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, backend := newRecordsMigration(t)
 	leftover := testStagedRecords.StagingPrefix + "__home/deleted-since"
@@ -99,7 +99,7 @@ func TestStageMigratedRecords_DiscardsAPriorAttemptsLeftovers(t *testing.T) {
 }
 
 func TestStageMigratedRecords_SealedSourceFails(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, _ := newRecordsMigration(t)
 	_ = src.Seal()
@@ -110,7 +110,7 @@ func TestStageMigratedRecords_SealedSourceFails(t *testing.T) {
 }
 
 func TestVerifyMigratedRecords_AcceptsAFaithfulCopy(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, _ := newRecordsMigration(t)
 	if _, err := src.StageMigratedRecords(ctx, target, testStagedRecords); err != nil {
@@ -122,7 +122,7 @@ func TestVerifyMigratedRecords_AcceptsAFaithfulCopy(t *testing.T) {
 }
 
 func TestVerifyMigratedRecords_RefusesAMissingCopy(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, backend := newRecordsMigration(t)
 	if _, err := src.StageMigratedRecords(ctx, target, testStagedRecords); err != nil {
@@ -137,7 +137,7 @@ func TestVerifyMigratedRecords_RefusesAMissingCopy(t *testing.T) {
 }
 
 func TestVerifyMigratedRecords_RefusesADifferentCopy(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, _ := newRecordsMigration(t)
 	if _, err := src.StageMigratedRecords(ctx, target, testStagedRecords); err != nil {
@@ -152,7 +152,7 @@ func TestVerifyMigratedRecords_RefusesADifferentCopy(t *testing.T) {
 }
 
 func TestVerifyMigratedRecords_RefusesACopyUnderTheWrongKey(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, backend := newRecordsMigration(t)
 	if _, err := src.StageMigratedRecords(ctx, target, testStagedRecords); err != nil {
@@ -170,7 +170,7 @@ func TestVerifyMigratedRecords_RefusesACopyUnderTheWrongKey(t *testing.T) {
 }
 
 func TestCommitStagedRecords_LiveRecordsReadUnderTheTarget(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, backend := newRecordsMigration(t)
 	if _, err := src.StageMigratedRecords(ctx, target, testStagedRecords); err != nil {
@@ -195,7 +195,7 @@ func TestCommitStagedRecords_LiveRecordsReadUnderTheTarget(t *testing.T) {
 }
 
 func TestCommitStagedRecordsFrom_IsIdempotent(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, backend := newRecordsMigration(t)
 	if _, err := src.StageMigratedRecords(ctx, target, testStagedRecords); err != nil {
@@ -213,7 +213,7 @@ func TestCommitStagedRecordsFrom_IsIdempotent(t *testing.T) {
 }
 
 func TestRollbackStagedRecords_LeavesTheLiveRecords(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, backend := newRecordsMigration(t)
 	if _, err := src.StageMigratedRecords(ctx, target, testStagedRecords); err != nil {

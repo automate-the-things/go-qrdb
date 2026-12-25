@@ -21,7 +21,7 @@ func withRecoveryHolders(b *StorageBarrier) *captureDistributor {
 // root key a migration target adopted makes no recovery keys: it still holds
 // the pre-migration key, which the canonical blob no longer names.
 func TestGenerateRecoveryKeys_RefusedAfterAdoption(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, _ := newNoneBarrier(t)
 	withRecoveryHolders(src)
@@ -48,7 +48,7 @@ func TestGenerateRecoveryKeys_RefusedAfterAdoption(t *testing.T) {
 // reopen would put K1 back over that barrier: it is refused, and the
 // recovery keys over K2 stay.
 func TestAdoptMigratedRootKey_EarlierReopenAfterAnotherAdoptionIsRefused(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, creds, _ := newUnsealedTestBarrier(t)
 	if err := src.Unseal(ctx, creds); err != nil {

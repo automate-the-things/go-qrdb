@@ -338,7 +338,7 @@ type failingRemover struct {
 func (d failingRemover) RemoveAll(string) error { return d.err }
 
 func TestRunMoveCopyStep_VerifyFailureRemoveFails(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	removeErr := errors.New("remove refused")
 	f := newMoveFixture(t, WithDirectoryRemover(failingRemover{err: removeErr}))
 	truncateOnCopy(t, f.reg)

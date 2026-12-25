@@ -85,6 +85,16 @@ func cheapSoftwareStrategy(t *testing.T, passphrase string) *SoftwareStrategy {
 	return s
 }
 
+// parallelUnderFIPS runs the test in parallel in FIPS mode only. PBKDF2 costs
+// CPU time and almost no memory; outside FIPS each Argon2id derivation holds
+// 128 MiB, so parallel tests exhaust the memory of the unit gate (#3178).
+func parallelUnderFIPS(t *testing.T) {
+	t.Helper()
+	if FIPSEnabled() {
+		t.Parallel()
+	}
+}
+
 // raceParticipants is how many goroutines the tests in this file spin opposite
 // the loop under test -- readers in two of them, concurrent writers in the
 // third.

@@ -58,7 +58,7 @@ func TestGenerateRecoveryKeys_NoEncryptionBarrierRecovers(t *testing.T) {
 // adoption deletes them, HasRecoveryKeys answers false, and recovery keys
 // generated again on the encrypted barrier wrap its root key and recover it.
 func TestAdoptMigratedRootKey_DeletesRecoveryKeys(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, _ := newNoneBarrier(t)
 	dist := newCaptureDistributor()

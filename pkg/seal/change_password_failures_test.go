@@ -21,7 +21,7 @@ import (
 // from the guarded swap reaches the caller as itself, not as a conflict,
 // and the persisted root-key blob is unchanged.
 func TestChangePassword_SwapErrorIsReturnedAndWritesNothing(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fb := newFailingBackend()
 	fb.casErr = errStorageInject
 	cfg := BarrierConfig{RootKeyPath: "test/root"}
@@ -52,7 +52,7 @@ func TestChangePassword_SwapErrorIsReturnedAndWritesNothing(t *testing.T) {
 }
 
 func TestChangePassword_RefusedSwapIsAConflict(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fb := newFailingBackend()
 	cfg := BarrierConfig{RootKeyPath: "test/root"}
 	b, err := NewStorageBarrier(testLogger(), fb, cfg, testSoftwareStrategy(t))
@@ -89,7 +89,7 @@ func TestChangePassword_RefusedSwapIsAConflict(t *testing.T) {
 // blob opens to the very key the barrier holds; a blob that opens to any
 // other key, or does not open, is a credential mismatch.
 func TestOpenedToLiveKey(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	strategy := NewDeferredSoftwareStrategy()
 	t.Cleanup(func() { _ = strategy.Close() })
@@ -115,7 +115,7 @@ func TestOpenedToLiveKey(t *testing.T) {
 // unseal that cannot read the persisted initialization time records the
 // present instead, so the unsealed barrier still reports initialized.
 func TestRestoreInitializedAt_UnreadableMetadataStillSignalsInitialized(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fb := newFailingBackend()
 	b, err := NewStorageBarrier(testLogger(), fb, BarrierConfig{RootKeyPath: "test/root"}, testSoftwareStrategy(t))
 	if err != nil {

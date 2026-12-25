@@ -72,7 +72,7 @@ func (m *mountPointRemover) Remove(path string) error {
 // reclaims it; RemoveAll alone fails on the final rmdir, and a reclamation
 // that keeps its records until removal succeeds would retry it forever.
 func TestRemoveDataRoot_MountPointIsReclaimedOnceEmptied(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	for name, errno := range map[string]error{"EBUSY": syscall.EBUSY, "EXDEV": syscall.EXDEV} {
 		t.Run(name, func(t *testing.T) {
 			rm := &mountPointRemover{mounts: map[string]bool{}, rmdirErr: errno}
@@ -100,7 +100,7 @@ func TestRemoveDataRoot_MountPointIsReclaimedOnceEmptied(t *testing.T) {
 // TestRemoveDataRoot_OtherRmdirFailuresAreReported: only the mount-point
 // errnos count as reclaimed; any other rmdir failure is reported.
 func TestRemoveDataRoot_OtherRmdirFailuresAreReported(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	rm := &mountPointRemover{mounts: map[string]bool{}, rmdirErr: syscall.EACCES}
 	reg, _ := newPooledTestRegistry(t, WithDirectoryRemover(rm))
@@ -135,7 +135,7 @@ func TestRemoveDataRoot_OtherRmdirFailuresAreReported(t *testing.T) {
 // failed removal leaves the record and a retried DestroyTenant finishes the
 // job. No test pinned this order before.
 func TestDestroyTenant_FailedRemovalKeepsTheRecords(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	rm := &mountPointRemover{mounts: map[string]bool{}, failAll: syscall.EIO}
 	reg, _ := newPooledTestRegistry(t, WithDirectoryRemover(rm))
@@ -186,7 +186,7 @@ func poolBase(t *testing.T, reg *BarrierRegistry) string {
 // escapes with ".." -- is refused with *DataRootOutsideLocalRootsError and left
 // exactly as it was, whatever record or caller named it.
 func TestRemoveDataRoot_RefusesAPathOutsideThisNodesPool(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 	base := poolBase(t, reg)
