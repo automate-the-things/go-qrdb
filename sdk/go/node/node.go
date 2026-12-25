@@ -43,6 +43,8 @@
 //
 //   - Server() *server.Server  — the started multi-protocol server.
 //   - Client() *sdk.Client     — an in-process SDK client connected to the node.
+//   - ModuleConn() grpc.ClientConnInterface — an in-process connection to the
+//     modules passed with server.WithModule.
 //   - Close() error             — tears everything down in reverse order.
 //
 // # Seal lifecycle — barrier → unseal → BuildServices
@@ -99,6 +101,7 @@ import (
 	"log/slog"
 
 	"github.com/cockroachdb/pebble/v2/vfs"
+	"google.golang.org/grpc"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
@@ -1429,6 +1432,9 @@ type Node struct {
 
 	srv    atomic.Pointer[server.Server]
 	client atomic.Pointer[sdk.Client]
+	// moduleConn is the in-process connection to the modules of srv, set
+	// and cleared with it.
+	moduleConn atomic.Pointer[embedded.ModuleConn]
 	// featureClient is the node's own in-process client for its feature
 	// gate. It is not gated on the node's seal probe: the gate's
 	// advertisement is node machinery, kept up while the node refuses
@@ -1871,6 +1877,28 @@ func (n *Node) Server() *server.Server { return n.srv.Load() }
 // Client returns the in-process SDK client connected to this node. Returns
 // nil when the node is in the sealed state.
 func (n *Node) Client() *sdk.Client { return n.client.Load() }
+
+// ModuleConn returns the in-process connection to the capability modules the
+// node was given with server.WithModule: a generated gRPC client built on it
+// calls a module as over the network, without a listener. The caller is the
+// identity the call's context carries (auth.WithIdentity), and each call is
+// admitted by the node's AuthMiddleware. Returns nil when the node is in the
+// sealed state or closed.
+func (n *Node) ModuleConn() grpc.ClientConnInterface {
+	if conn := n.moduleConn.Load(); conn != nil {
+		return conn
+	}
+	return nil
+}
+
+// closeModuleConn retracts the in-process module connection and ends the
+// calls on it. It runs before the server stops the modules behind it.
+func (n *Node) closeModuleConn() error {
+	if conn := n.moduleConn.Swap(nil); conn != nil {
+		return conn.Close()
+	}
+	return nil
+}
 
 // Services returns the lifecycle.Node that aggregates all service instances.
 // Embedders that need direct service references (e.g. to wire additional
@@ -3481,6 +3509,7 @@ func (n *Node) Close() error {
 	// live-looking handle onto a stopped service graph — the accessors promise
 	// "a value or nil", and after Close the honest answer is nil for all of
 	// them, not just the three with an obvious owner.
+	record(n.closeModuleConn())
 	if client := n.client.Swap(nil); client != nil {
 		record(client.Close())
 	}
@@ -5391,13 +5420,23 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	}
 
 	srv := server.New(serverCfg, svcNode.KV, svcNode.Admin, allOpts...)
-	if err := srv.Start(); err != nil {
+	err = srv.Start()
+	var moduleConn *embedded.ModuleConn
+	if err == nil {
+		// After Start, which hands each module what its services need.
+		moduleConn, err = embedded.NewModuleConn(tp, server.ResolveModules(allOpts...), cfg.Auth.SODualFactor)
+		if err != nil {
+			srv.Stop()
+		}
+	}
+	if err != nil {
 		_ = client.Close()
 		n.client.Store(nil)
 		n.closeFeatureClient()
 		return &ServerCreateError{Err: err}
 	}
 	n.srv.Store(srv)
+	n.moduleConn.Store(moduleConn)
 	wired = true
 	return nil
 }

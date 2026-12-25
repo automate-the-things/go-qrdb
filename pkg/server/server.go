@@ -533,7 +533,10 @@ type AwaitingAdminCredentialProbe interface {
 	AwaitingAdminCredential() bool
 }
 
-// ServerOption configures optional Server dependencies.
+// ServerOption configures optional Server dependencies. An option only records
+// its arguments in the option set. It must not open, start or register
+// anything: ResolveCryptoOptions, ResolveTLSConfig and ResolveModules apply the
+// same options again to a throwaway set, so an option runs more than once.
 type ServerOption func(*serverOptions)
 
 // WithTLS configures TLS for REST, gRPC, and MCP servers.
@@ -1672,6 +1675,21 @@ func ResolveTLSConfig(opts ...ServerOption) *tls.Config {
 		}
 	}
 	return o.tlsConfig
+}
+
+// ResolveModules applies the given ServerOptions to a throwaway option set
+// and returns the capability modules passed via WithModule, in registration
+// order. sdk/go/node uses it to serve the same modules on the embedded
+// transport's in-process connection. It runs every option, not only
+// WithModule, once more than New does (see ServerOption).
+func ResolveModules(opts ...ServerOption) []apimodule.ServiceModule {
+	o := &serverOptions{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(o)
+		}
+	}
+	return o.modules
 }
 
 // New creates a new multi-protocol server orchestrator. kvSvc and adminSvc may
