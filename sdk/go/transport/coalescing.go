@@ -89,7 +89,8 @@ type CoalescingTransport struct {
 	maxBatch int
 	window   time.Duration
 	closed   atomic.Bool
-	done     chan struct{}
+	done     chan struct{} // closed by Close: the drain loop is to stop
+	drained  chan struct{} // closed when the drain loop has returned
 	wg       sync.WaitGroup
 }
 
@@ -112,6 +113,7 @@ func WithCoalescing(inner Transport, opts ...CoalescingOption) *CoalescingTransp
 		maxBatch: cfg.maxBatch,
 		window:   cfg.window,
 		done:     make(chan struct{}),
+		drained:  make(chan struct{}),
 	}
 	c.wg.Add(1)
 	go c.drainLoop()
@@ -128,6 +130,7 @@ func WithCoalescing(inner Transport, opts ...CoalescingOption) *CoalescingTransp
 // remaining items first.
 func (c *CoalescingTransport) drainLoop() {
 	defer c.wg.Done()
+	defer close(c.drained)
 	ticker := time.NewTicker(c.window)
 	defer ticker.Stop()
 	pending := make([]batchItem, 0, c.maxBatch)
@@ -234,8 +237,9 @@ func mergeDeadlines(items []batchItem) (context.Context, context.CancelFunc) {
 // ---------------------------------------------------------------------------
 
 // submit queues an operation and blocks until the batch containing it
-// is flushed and the result is available, or until the context is
-// canceled.
+// is flushed and the result is available, until the context is canceled, or
+// until the transport closes without having taken the operation. In that last
+// case it returns ClosedError, and the operation was never sent.
 func (c *CoalescingTransport) submit(ctx context.Context, op Op) (batchResult, error) {
 	if c.closed.Load() {
 		return batchResult{}, &ClosedError{}
@@ -244,6 +248,8 @@ func (c *CoalescingTransport) submit(ctx context.Context, op Op) (batchResult, e
 	item := batchItem{op: op, ctx: ctx, resultCh: resultCh}
 	select {
 	case c.batchCh <- item:
+	case <-c.done:
+		return batchResult{}, &ClosedError{}
 	case <-ctx.Done():
 		return batchResult{}, ctx.Err()
 	}
@@ -252,6 +258,15 @@ func (c *CoalescingTransport) submit(ctx context.Context, op Op) (batchResult, e
 		return r, nil
 	case <-ctx.Done():
 		return batchResult{}, ctx.Err()
+	case <-c.drained:
+	}
+	// The drain loop has returned. It delivered the result of every operation
+	// it took before that; an operation queued behind it was never read.
+	select {
+	case r := <-resultCh:
+		return r, nil
+	default:
+		return batchResult{}, &ClosedError{}
 	}
 }
 

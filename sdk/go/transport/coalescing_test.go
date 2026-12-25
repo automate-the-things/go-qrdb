@@ -862,3 +862,92 @@ func TestCoalescingRejectsInnerWithoutBatchClient(t *testing.T) {
 		t.Fatalf("Put: got %v, want *CapabilityUnsupportedError", err)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Calls that race Close
+// ---------------------------------------------------------------------------
+
+// requireClosedError fails unless every one of n errors arrives before the
+// deadline and is a *ClosedError.
+func requireClosedError(t *testing.T, errs <-chan error, n int) {
+	t.Helper()
+	deadline := time.After(10 * time.Second)
+	for i := range n {
+		select {
+		case err := <-errs:
+			var ce *ClosedError
+			if !errors.As(err, &ce) {
+				t.Errorf("call %d: got %v, want *ClosedError", i, err)
+			}
+		case <-deadline:
+			t.Fatalf("%d of %d calls still hang after Close", n-i, n)
+		}
+	}
+}
+
+// TestCoalescing_SubmitAfterDrainLoopExit holds the interleaving in which a
+// call passes the closed check, Close then runs, and the call queues its
+// operation once the drain loop has gone. Leaving closed unset stands for the
+// check having passed. Each call returns ClosedError, whether its operation
+// reached the queue (which has room for all of them) or not.
+func TestCoalescing_SubmitAfterDrainLoopExit(t *testing.T) {
+	ct, mock := newCoalescing()
+	close(ct.done)
+	ct.wg.Wait()
+
+	const n = 64
+	errs := make(chan error, 3*n)
+	for range n {
+		go func() { errs <- ct.Put(context.Background(), "k", []byte("v")) }()
+		go func() { errs <- ct.Delete(context.Background(), "k") }()
+		go func() {
+			_, err := ct.Get(context.Background(), "k")
+			errs <- err
+		}()
+	}
+	requireClosedError(t, errs, 3*n)
+	if got := mock.callCount(); got != 0 {
+		t.Errorf("ExecuteBatch ran %d times for calls that returned ClosedError", got)
+	}
+}
+
+// TestCoalescing_PutsRacingClose races Put against Close. Every Put returns,
+// and its result is true: nil for each operation the server got, ClosedError
+// for each it did not.
+func TestCoalescing_PutsRacingClose(t *testing.T) {
+	const rounds, n = 200, 32
+	for range rounds {
+		ct, mock := newCoalescing(WithMaxBatchSize(4))
+		start := make(chan struct{})
+		errs := make(chan error, n)
+		for range n {
+			go func() {
+				<-start
+				errs <- ct.Put(context.Background(), "k", []byte("v"))
+			}()
+		}
+		close(start)
+		if err := ct.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		stored := 0
+		deadline := time.After(10 * time.Second)
+		for i := range n {
+			select {
+			case err := <-errs:
+				var ce *ClosedError
+				switch {
+				case err == nil:
+					stored++
+				case !errors.As(err, &ce):
+					t.Fatalf("Put: got %v, want nil or *ClosedError", err)
+				}
+			case <-deadline:
+				t.Fatalf("%d of %d Puts still hang after Close", n-i, n)
+			}
+		}
+		if got := len(mock.allOps()); got != stored {
+			t.Fatalf("%d Puts reported success, the server got %d", stored, got)
+		}
+	}
+}
