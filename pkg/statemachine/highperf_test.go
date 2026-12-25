@@ -367,7 +367,7 @@ func TestHighPerfAdapter_PrepareSnapshot(t *testing.T) {
 
 	snapCtx, err := adapter.PrepareSnapshot()
 	require.NoError(t, err)
-	assert.Equal(t, "highperf-snapshot", snapCtx)
+	assert.IsType(t, &preparedSnapshot{}, snapCtx)
 }
 
 func TestHighPerfAdapter_SnapshotRoundTrip(t *testing.T) {

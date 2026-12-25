@@ -52,15 +52,19 @@ func (a *HighPerfAdapter) Lookup(_ context.Context, query interface{}) (interfac
 	return a.KVStateMachine.Lookup(query)
 }
 
-// PrepareSnapshot captures a consistent point-in-time snapshot via the
-// backend. The returned context is passed to SaveSnapshot.
+// PrepareSnapshot captures the state as it stands, for the SaveSnapshot that
+// gets the returned context. Update waits for one pass over the maps and runs
+// again before the save; the capture shares the stored values rather than
+// copying them (recordCapture).
 func (a *HighPerfAdapter) PrepareSnapshot() (interface{}, error) {
-	return "highperf-snapshot", nil
+	return a.prepareSnapshot()
 }
 
-// SaveSnapshot implements sm.ConcurrentStateMachine.SaveSnapshot.
-func (a *HighPerfAdapter) SaveSnapshot(_ context.Context, _ interface{}, w io.Writer, stopper <-chan struct{}) error {
-	return a.KVStateMachine.SaveSnapshot(w, stopper)
+// SaveSnapshot implements sm.ConcurrentStateMachine.SaveSnapshot: it writes
+// the state PrepareSnapshot captured and releases it, whether or not it
+// succeeds.
+func (a *HighPerfAdapter) SaveSnapshot(_ context.Context, snapshotCtx interface{}, w io.Writer, stopper <-chan struct{}) error {
+	return a.savePrepared(snapshotCtx, w, stopper)
 }
 
 // RecoverFromSnapshot implements sm.ConcurrentStateMachine.RecoverFromSnapshot.
