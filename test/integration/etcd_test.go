@@ -891,6 +891,22 @@ func TestEtcd_TxnRequests(t *testing.T) {
 	if rr := resp.Responses[0].GetResponseRange(); len(rr.Kvs) != 0 || rr.Count != 3 {
 		t.Fatalf("count only = %d kvs count %d, want 0 and 3", len(rr.Kvs), rr.Count)
 	}
+
+	// A sorted page is answered though its whole range is past the reply
+	// limit, and a nested put keeps a value.
+	big := strings.Repeat("x", 900<<10)
+	for i := range 6 {
+		if _, err := cli.Put(ctx, fmt.Sprintf("/rb/%d", i), big); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+	}
+	resp = mustTxn("sorted page of a large range", cli.Txn(ctx).Then(
+		clientv3.OpTxn(nil, []clientv3.Op{clientv3.OpPut("/rb/2", "", clientv3.WithIgnoreValue())}, nil),
+		clientv3.OpGet("/rb/", clientv3.WithPrefix(), clientv3.WithSort(clientv3.SortByModRevision, clientv3.SortDescend), clientv3.WithLimit(1))))
+	rr := resp.Responses[1].GetResponseRange()
+	if len(rr.Kvs) != 1 || string(rr.Kvs[0].Key) != "/rb/2" || string(rr.Kvs[0].Value) != big || !rr.More || rr.Count != 6 {
+		t.Fatalf("sorted page = %d kvs count %d more %v, want the kept /rb/2, 6 and more", len(rr.Kvs), rr.Count, rr.More)
+	}
 }
 
 // TestEtcd_TxnCreateIfAbsentAndRace drives the etcd Txn a clientv3 caller
