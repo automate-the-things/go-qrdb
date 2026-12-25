@@ -10,3 +10,9 @@ Fixed:
 - **`qrdb database update-etcd` needs `--enabled` or `--disabled` (#3046).** A
   call with neither switched the etcd listener off, even one that only named an
   address; it is refused.
+- **A share claim no longer loses the envelope to a bad `--out` (#3046).** The
+  `claim` and `claim-complete` commands of the system, tenant and database
+  barriers create `--out` before the claim is sent and refuse a path that
+  cannot be written. If the write fails later, they print the envelope. An
+  existing file, which was overwritten, is now refused: after a rekey, claim to
+  a new path.
