@@ -169,6 +169,15 @@ func testVectorNamespaceUpdateOverProtocol(t *testing.T, node *multiProtoNode, p
 	if err == nil || !strings.Contains(out, "namespace not found: ") || !strings.Contains(out, "/"+missing+"\n") {
 		t.Fatalf("[%s] update of a missing namespace: err=%v output=%q, want the namespace-not-found refusal", proto.name, err, out)
 	}
+	for _, search := range [][]string{
+		{"vector", "search", "--namespace", missing, "--vector", "1,0,0,0", "--k", "3"},
+		{"vector", "search-hybrid", "--namespace", missing, "--vector", "1,0,0,0", "--k", "3", "--filters", `{"category":"c1"}`},
+	} {
+		out, err = runCLIProto(t, node, proto, search...)
+		if err == nil || !strings.Contains(out, "namespace not found: ") || !strings.Contains(out, missing) {
+			t.Fatalf("[%s] %s on a missing namespace: err=%v output=%q, want the namespace-not-found refusal", proto.name, search[1], err, out)
+		}
+	}
 	out, err = runCLIProto(t, node, proto, "vector", "namespace", "update", "--namespace", ns,
 		"--dimension", "8", "--metadata", `{"owner":"team-b"}`)
 	if err == nil || !strings.Contains(out, "dimension mismatch: expected 4, got 8") {
