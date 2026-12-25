@@ -36,11 +36,13 @@ func TestIngestor_RefusesIncompleteReplyAndStoresNothing(t *testing.T) {
 		return vecs
 	}
 	replies := map[string]func(n int) *BatchEmbedResponse{
-		"short":       func(n int) *BatchEmbedResponse { return &BatchEmbedResponse{Embeddings: fill(n - 1)} },
-		"long":        func(n int) *BatchEmbedResponse { return &BatchEmbedResponse{Embeddings: fill(n + 1)} },
-		"none":        func(int) *BatchEmbedResponse { return &BatchEmbedResponse{} },
-		"nil":         func(int) *BatchEmbedResponse { return nil },
-		"last vector": func(n int) *BatchEmbedResponse { return &BatchEmbedResponse{Embeddings: append(fill(n-1), []float32{})} },
+		"short": func(n int) *BatchEmbedResponse { return &BatchEmbedResponse{Embeddings: fill(n - 1)} },
+		"long":  func(n int) *BatchEmbedResponse { return &BatchEmbedResponse{Embeddings: fill(n + 1)} },
+		"none":  func(int) *BatchEmbedResponse { return &BatchEmbedResponse{} },
+		"nil":   func(int) *BatchEmbedResponse { return nil },
+		"last vector": func(n int) *BatchEmbedResponse {
+			return &BatchEmbedResponse{Embeddings: append(fill(n-1), []float32{})}
+		},
 	}
 	for name, reply := range replies {
 		t.Run(name, func(t *testing.T) {
