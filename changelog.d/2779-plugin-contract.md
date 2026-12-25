@@ -22,3 +22,7 @@ Added:
   plugin with the caller a test names and serves the plugin a stand-in for the
   platform's API. `plugin.ProtocolTest` takes the plugin from registration to
   its stop, and a plugin that fails gives a `*plugin.StepError` naming the step.
+- **A guard keeps a Go plugin on the contract (#2779).** The command
+  `pluginimports` (`sdk/go/plugin/importguard`) refuses a plugin that imports
+  more of go-qrdb than `sdk/go/plugin` and the generated protos. A plugin runs
+  it in its CI.

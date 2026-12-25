@@ -114,6 +114,20 @@ func TestPlugin(t *testing.T) {
 - `TestHostConfig.Platform` registers what stands for the platform's API on the same socket.
 - The test host authorizes nothing and does not look at `requires`. It is not a host for production.
 
+## The import guard
+
+A Go plugin imports of go-qrdb only `sdk/go/plugin` and the generated protos (`sdk/go/proto`, `pkg/api/grpc/proto`). With any other package it could act without its own principal when it is compiled in, and could not run sandboxed from the same source. The command `pluginimports` refuses such an import; run it in the plugin's CI with the plugin's build tags:
+
+```sh
+go get -tool github.com/jeremyhahn/go-qrdb/sdk/go/plugin/importguard/cmd/pluginimports
+GOFLAGS=-tags=plugin_invoices go tool pluginimports ./...
+```
+
+- It names each import it refuses and exits with a status other than 0. Test files are held to the same rule.
+- Set the tags in `GOFLAGS`: the command's own `-tags` flag has no effect. A file the tags leave out is still checked, but a package with no file left is not seen.
+- It does not follow the imports of the plugin's dependencies, and knows go-qrdb's packages only: a parent that re-exports the SDK guards its own.
+- `importguard.Analyzer` is the same check for a CI that has its own analysis driver.
+
 ## Importing the protos
 
 Build a proto that imports the contract with the `sdk/go` module's `proto` directory on the include path, as for the permission option in [api-server/api.md](../api-server/api.md).

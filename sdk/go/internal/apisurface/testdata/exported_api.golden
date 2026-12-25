@@ -6793,6 +6793,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/plugin.TestHostConfig	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.TestHostConfig.ContractVersion	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.TestHostConfig.Manifest	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.TestHostConfig.Platform	field func(google.golang.org/grpc.ServiceRegistrar)
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin/importguard.Analyzer	var *golang.org/x/tools/go/analysis.Analyzer
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.APIVersion	const untyped string = "v1"
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Entry	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Entry.Digest	field string
