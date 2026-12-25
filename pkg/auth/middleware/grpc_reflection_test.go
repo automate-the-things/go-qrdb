@@ -51,7 +51,7 @@ func TestReflectionIsNotAnonymous(t *testing.T) {
 			t.Errorf("anonymous unary %s: %v, want Unauthenticated", method, err)
 		}
 
-		err = stream(nil, &boostServerStream{ctx: context.Background()}, &grpc.StreamServerInfo{FullMethod: method},
+		err = stream(nil, &mockServerStream{ctx: context.Background()}, &grpc.StreamServerInfo{FullMethod: method},
 			func(any, grpc.ServerStream) error {
 				t.Fatalf("anonymous stream %s reached the handler", method)
 				return nil
@@ -71,7 +71,7 @@ func TestReflectionCanBeDeclaredPublic(t *testing.T) {
 		t.Fatalf("RegisterPublicGRPCMethods: %v", err)
 	}
 	called := false
-	err := m.StreamInterceptor()(nil, &boostServerStream{ctx: context.Background()},
+	err := m.StreamInterceptor()(nil, &mockServerStream{ctx: context.Background()},
 		&grpc.StreamServerInfo{FullMethod: reflectionMethods[0]},
 		func(any, grpc.ServerStream) error { called = true; return nil })
 	if err != nil || !called {

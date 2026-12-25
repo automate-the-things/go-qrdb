@@ -110,7 +110,7 @@ func TestRegisterPublicGRPCMethods_StreamBypassesAuthentication(t *testing.T) {
 	}
 	info := &grpc.StreamServerInfo{FullMethod: "/quicbaas.v1.HealthService/Watch"}
 
-	if err := interceptor(nil, &boostServerStream{ctx: context.Background()}, info, handler); err != nil {
+	if err := interceptor(nil, &mockServerStream{ctx: context.Background()}, info, handler); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !called {
@@ -129,7 +129,7 @@ func TestRegisterPublicGRPCMethods_StreamNonRegisteredMethodStillDenied(t *testi
 
 	interceptor := m.StreamInterceptor()
 	info := &grpc.StreamServerInfo{FullMethod: "/quicbaas.v1.HealthService/OtherStream"}
-	err := interceptor(nil, &boostServerStream{ctx: context.Background()}, info, func(srv any, stream grpc.ServerStream) error {
+	err := interceptor(nil, &mockServerStream{ctx: context.Background()}, info, func(srv any, stream grpc.ServerStream) error {
 		t.Fatal("a non-declared stream method must not reach the handler")
 		return nil
 	})
