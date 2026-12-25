@@ -316,9 +316,9 @@ func LocalEngineKeepsLeases(_ database.BackendType) bool {
 // unlike hub and lr, nothing outside the engine needs to share this instance,
 // so one is constructed here rather than threaded in from the caller.
 // It is attached unconditionally for the same reason the raft composition in
-// cmd/qrdbd/start.go attaches one unconditionally to every mvcc/pebble state machine: a standalone node is a
-// single replica, so there is no sibling to diverge from, but the opcode
-// handler itself has no notion of "standalone" and would otherwise refuse
+// cmd/qrdbd/start.go attaches one unconditionally to every mvcc/pebble state
+// machine: a standalone node is a single replica, so there is no sibling to
+// diverge from, but the opcode handler itself has no notion of "standalone" and would otherwise refuse
 // every protocol.OpAuditAppend this composition root receives with
 // *statemachine.ServiceNotConfiguredError.
 func NewLocalEngine(_ database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor) (backend.SMAdapter, error) {

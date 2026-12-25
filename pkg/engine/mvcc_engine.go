@@ -4630,10 +4630,10 @@ func backfillStrictPut(batch storage.Batch, idx interface {
 // backfillIndexInBatchStrict is backfillIndexInBatchComplete for a
 // value-ordered text create of the revised form: a scan failure and an
 // insert failure are returned rather than logged, so the create fails and
-// its batch does not commit. A unique create carrying KeyOrderUnique or UniqueStrict whose
-// records hold a value twice is refused before it reaches here
-// (revisedUniqueDuplicates). A unique conflict the backfill still meets is
-// returned too when uniqueStrict is set
+// its batch does not commit. A unique create carrying KeyOrderUnique or
+// UniqueStrict whose records hold a value twice is refused before it reaches
+// here (revisedUniqueDuplicates). A unique conflict the backfill still meets
+// is returned too when uniqueStrict is set
 // (protocol.IndexCreateOptions.UniqueStrict): the index would otherwise
 // commit without an entry for a record in its scope. Without the flag the
 // conflicting entry is logged and skipped, as the release before the flag

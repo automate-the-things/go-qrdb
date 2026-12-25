@@ -81,10 +81,10 @@ type uniqueIndexChecker interface {
 // must not be able to reject the write, which would let one tenant's stored
 // value deny another tenant's -- and, by denying it, reveal that it exists.
 //
-// It mirrors the constraint UpdateIndexesBatch enforces but as a
-// read-only pre-check, so an update handler can reject the write via an application-error result instead of
-// letting idx.Put return a fatal error from the Raft apply path (which would
-// stall consensus). It returns a *UniqueConstraintError on conflict, a
+// It mirrors the constraint UpdateIndexesBatch enforces but as a read-only
+// pre-check, so an update handler can reject the write via an
+// application-error result instead of letting PutBatch return a fatal error
+// from the Raft apply path (which would stall consensus). It returns a *UniqueConstraintError on conflict, a
 // non-typed error if an index read fails (a genuine IO fault the caller may
 // treat as fatal), or nil when the write is admissible.
 func CheckUniqueViolation(batch storage.Batch, indexes map[string]index.Index, indexFields map[string]string, indexScopes map[string][]byte, key, value []byte) error {

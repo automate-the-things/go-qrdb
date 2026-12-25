@@ -2464,9 +2464,9 @@ func (e *KVEngine) markRestoredIndexes() {
 }
 
 // indexedFieldValue returns the value a single-field index on field over
-// scope takes from the record (key, value), and that its backfill puts
-// (backfillEach, backfillIndexInBatchStrict): ok is false for a record out of scope, empty, not a JSON
-// object, or without the field.
+// scope takes from the record (key, value); the backfills (backfillEach,
+// backfillIndexInBatchStrict) take it from here. ok is false for a record
+// out of scope, empty, not a JSON object, or without the field.
 func indexedFieldValue(key, value []byte, field string, scope []byte) ([]byte, bool) {
 	if len(value) == 0 || !KeyInScope(scope, key) {
 		return nil, false
