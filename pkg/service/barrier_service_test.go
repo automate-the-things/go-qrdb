@@ -42,10 +42,7 @@ func testLogger() *slog.Logger {
 func newTestSoftwareBarrier(t *testing.T) (*seal.StorageBarrier, seal.SealingStrategy) {
 	t.Helper()
 	backend := seal.NewMemoryBackend()
-	sw, err := seal.NewSoftwareStrategy(context.Background(), []byte("test-master-key-32bytes!abcdefgh"))
-	if err != nil {
-		t.Fatalf("NewSoftwareStrategy: %v", err)
-	}
+	sw := cheapSoftwareStrategy(t, "test-master-key-32bytes!abcdefgh")
 	config := seal.BarrierConfig{
 		RootKeyPath:     "root-key",
 		PreferenceOrder: []seal.StrategyID{seal.StrategyPassphrase},
@@ -253,9 +250,8 @@ func TestBarrierService_BarrierUnseal_AlreadyUnsealed(t *testing.T) {
 	}
 }
 
-func newPassphraseServiceBarrier(t *testing.T, passphrase string) *seal.StorageBarrier {
+func newPassphraseServiceBarrier(t *testing.T, strategy *seal.SoftwareStrategy, passphrase string) *seal.StorageBarrier {
 	t.Helper()
-	strategy := seal.NewDeferredSoftwareStrategy()
 	barrier, err := seal.NewStorageBarrier(testLogger(), seal.NewMemoryBackend(), seal.BarrierConfig{RootKeyPath: "root-key"}, strategy)
 	if err != nil {
 		t.Fatalf("NewStorageBarrier: %v", err)
@@ -269,7 +265,17 @@ func newPassphraseServiceBarrier(t *testing.T, passphrase string) *seal.StorageB
 
 func TestBarrierService_BarrierChangePassphrase_ReunsealsUnderNext(t *testing.T) {
 	ctx := context.Background()
-	barrier := newPassphraseServiceBarrier(t, "first-passphrase")
+	// This test derives at the production cost of the mode; the package's
+	// other barrier fixtures derive at a cheap one.
+	strategy := seal.NewDeferredSoftwareStrategy()
+	wantKDF, wantParams := productionKDF()
+	if got := strategy.KDFVersion(); got != wantKDF {
+		t.Fatalf("passphrase KDF = %v, want %v", got, wantKDF)
+	}
+	if got := strategy.KDFParams(); got != wantParams {
+		t.Fatalf("passphrase KDF work factor = %+v, want the production %+v", got, wantParams)
+	}
+	barrier := newPassphraseServiceBarrier(t, strategy, "first-passphrase")
 	svc := NewBarrierService(barrier)
 
 	if err := svc.BarrierChangePassphrase(ctx, []byte("first-passphrase"), []byte("second-passphrase")); err != nil {
@@ -300,7 +306,7 @@ func TestBarrierService_BarrierChangePassphrase_Refusals(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			svc := NewBarrierService(newPassphraseServiceBarrier(t, "first-passphrase"))
+			svc := NewBarrierService(newPassphraseServiceBarrier(t, cheapDeferredStrategy(t), "first-passphrase"))
 			if tc.sealed {
 				if err := svc.BarrierSeal(ctx); err != nil {
 					t.Fatalf("BarrierSeal: %v", err)
@@ -425,10 +431,7 @@ func (c *countingGetBackend) Get(ctx context.Context, key string) ([]byte, error
 func TestBarrierService_BarrierStatus_SealedAnswersOnlyTheFlag(t *testing.T) {
 	ctx := context.Background()
 	base := seal.NewMemoryBackend()
-	sw, err := seal.NewSoftwareStrategy(ctx, []byte("test-master-key-32bytes!abcdefgh"))
-	if err != nil {
-		t.Fatalf("NewSoftwareStrategy: %v", err)
-	}
+	sw := cheapSoftwareStrategy(t, "test-master-key-32bytes!abcdefgh")
 	config := seal.BarrierConfig{RootKeyPath: "root-key", PreferenceOrder: []seal.StrategyID{seal.StrategyPassphrase}}
 	boot := func(t *testing.T) (*seal.StorageBarrier, *countingGetBackend) {
 		t.Helper()
