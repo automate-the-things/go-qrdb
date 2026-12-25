@@ -95,6 +95,10 @@ func buildDedicatedStoreServices(db *database.Database) *DatabaseServices {
 type dedicatedStoreServiceCache struct {
 	mu      sync.RWMutex
 	entries map[string]*dedicatedStoreServiceEntry
+
+	// meter holds every collection service built here to its tenant's
+	// collection limit. Set once, before the first build; nil enforces none.
+	meter *collectionMeter
 }
 
 // dedicatedStoreServiceEntry pairs a cached bundle with the *database.Database
@@ -130,6 +134,7 @@ func (c *dedicatedStoreServiceCache) getOrBuild(db *database.Database) *Database
 		return e.svcs
 	}
 	svcs := buildDedicatedStoreServices(db)
+	c.meter.apply(svcs.Collection)
 	c.entries[name] = &dedicatedStoreServiceEntry{db: db, svcs: svcs}
 	return svcs
 }

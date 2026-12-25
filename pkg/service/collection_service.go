@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -110,13 +111,15 @@ type CollectionDropMeter interface {
 // document ID generation.
 type CollectionService struct {
 	kvSvc         kvService
-	indexSvc      indexService                 // optional; nil when indexes are not available
-	idGens        sync.Map                     // map[string]dao.IDGenerator keyed by collectionIDGenKey
-	dbCodecLookup func(database string) string // optional; returns per-database default codec name
-	quotaChecker  quota.Checker                // optional; nil skips quota enforcement
-	seqSvc        SequenceServicer             // optional; see WithSequenceService
-	journal       CollectionWorkJournal        // optional; see WithWorkJournal
-	now           func() time.Time             // lifecycle-state clock; time.Now outside tests
+	indexSvc      indexService                                 // optional; nil when indexes are not available
+	idGens        sync.Map                                     // map[string]dao.IDGenerator keyed by collectionIDGenKey
+	dbCodecLookup func(database string) string                 // optional; returns per-database default codec name
+	quotaChecker  quota.Checker                                // optional; nil skips quota enforcement
+	quotaUsage    QuotaUsageRecorder                           // optional; see WithCollectionQuotaUsage
+	countHeld     func(context.Context, string) (int64, error) // optional; see WithCollectionQuotaUsage
+	seqSvc        SequenceServicer                             // optional; see WithSequenceService
+	journal       CollectionWorkJournal                        // optional; see WithWorkJournal
+	now           func() time.Time                             // lifecycle-state clock; time.Now outside tests
 }
 
 // kvService is the minimal KV interface needed by CollectionService.
@@ -207,6 +210,9 @@ const metadataCASMaxAttempts = 8
 // CollectionDocumentConflictError instead of an unbounded spin.
 const upsertMaxAttempts = 8
 
+// collectionReleaseTimeout bounds giving a collection's quota slot back.
+const collectionReleaseTimeout = 5 * time.Second
+
 // NewCollectionService creates a new CollectionService backed by the
 // given KV service for storage.
 func NewCollectionService(kvSvc kvService) *CollectionService {
@@ -240,6 +246,56 @@ func (s *CollectionService) WithDatabaseCodecLookup(fn func(database string) str
 func (s *CollectionService) WithCollectionQuotaChecker(checker quota.Checker) *CollectionService {
 	s.quotaChecker = checker
 	return s
+}
+
+// WithCollectionQuotaUsage meters collections against the tenant's limit: a
+// create reserves its slot in the swap of the tenant record, and the removal
+// of the metadata -- by a drop, an unwound create or the sweeper -- gives it
+// back. count, when non-nil, returns how many collections a tenant holds
+// across all its databases, so one created before it was metered holds its
+// slot. A nil rec disables metering.
+func (s *CollectionService) WithCollectionQuotaUsage(rec QuotaUsageRecorder, count func(ctx context.Context, tenantID string) (int64, error)) *CollectionService {
+	s.quotaUsage = rec
+	s.countHeld = count
+	return s
+}
+
+// countCollections raises tenantID's usage to the collections it holds.
+func (s *CollectionService) countCollections(ctx context.Context, tenantID string) error {
+	counter, ok := s.quotaUsage.(quotaUsageCounter)
+	if !ok || s.countHeld == nil {
+		return nil
+	}
+	return counter.CountQuotaUsage(ctx, tenantID, quota.ResourceCollections, func(ctx context.Context) (int64, error) {
+		return s.countHeld(ctx, tenantID)
+	})
+}
+
+// reserveCollection takes one collection from the caller's quota, or refuses
+// with *quota.ExceededError. The system tenant has no usage record.
+func (s *CollectionService) reserveCollection(ctx context.Context) error {
+	tenantID := tenant.FromContext(ctx)
+	if s.quotaUsage == nil || tenantid.IsSystem(tenantID) {
+		return nil
+	}
+	_, err := s.quotaUsage.IncrementQuotaUsage(ctx, tenantID, quota.ResourceCollections, 1)
+	if exceeded, ok := errors.AsType[*tenant.QuotaExceededError](err); ok {
+		return &quota.ExceededError{TenantID: tenantID, Resource: quota.ResourceCollections, Current: exceeded.Current, Limit: exceeded.Limit}
+	}
+	return err
+}
+
+// releaseCollection gives one collection back. It outlives the caller's
+// cancellation; a recorder error leaves an over-count, as a database drop's
+// release does.
+func (s *CollectionService) releaseCollection(ctx context.Context) {
+	tenantID := tenant.FromContext(ctx)
+	if s.quotaUsage == nil || tenantid.IsSystem(tenantID) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), collectionReleaseTimeout)
+	defer cancel()
+	_, _ = s.quotaUsage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceCollections, 1)
 }
 
 // WithSequenceService routes IDStrategyIncrement document ID generation
@@ -361,8 +417,12 @@ func (s *CollectionService) CreateCollection(ctx context.Context, req *CreateCol
 		return nil, err
 	}
 
-	if s.quotaChecker != nil {
-		tenantID := tenant.FromContext(ctx)
+	// The system tenant has no tenant record, so no limit to look up. Any other
+	// tenant whose limit cannot be read is refused.
+	if tenantID := tenant.FromContext(ctx); s.quotaChecker != nil && !tenantid.IsSystem(tenantID) {
+		if err := s.countCollections(ctx, tenantID); err != nil {
+			return nil, err
+		}
 		if err := s.quotaChecker.Check(ctx, tenantID, quota.ResourceCollections); err != nil {
 			return nil, err
 		}
@@ -415,15 +475,23 @@ func (s *CollectionService) CreateCollection(ctx context.Context, req *CreateCol
 		return nil, &CollectionMetadataError{Op: "marshal", Err: err}
 	}
 
+	if err := s.reserveCollection(ctx); err != nil {
+		return nil, err
+	}
 	if err := s.recordWork(ctx, req.Database, req.Name); err != nil {
+		s.releaseCollection(ctx)
 		return nil, err
 	}
 	metaKey := collectionMetadataKey(req.Database, req.Name)
 	stored, err := s.kvSvc.PutIfAbsent(ctx, metaKey, data)
 	if err != nil {
+		// A write that landed although it reported an error is counted by
+		// the next create.
+		s.releaseCollection(ctx)
 		return nil, &CollectionMetadataError{Op: "save", Err: err}
 	}
 	if !stored {
+		s.releaseCollection(ctx)
 		return nil, &CollectionAlreadyExistsError{
 			Database:   req.Database,
 			Collection: req.Name,
@@ -741,6 +809,12 @@ func (s *CollectionService) teardownCollection(ctx context.Context, info *Collec
 		}
 	}
 
+	// Counted while the record is still there, so the release below moves a
+	// counter that never saw this collection. The teardown does not depend on
+	// it: a count missed here is taken by the next create.
+	if tenantID := tenant.FromContext(ctx); !tenantid.IsSystem(tenantID) {
+		_ = s.countCollections(ctx, tenantID)
+	}
 	metaKey := collectionMetadataKey(info.Database, info.Name)
 	deleted, err := s.kvSvc.CompareAndDelete(ctx, metaKey, raw)
 	if err != nil {
@@ -750,6 +824,8 @@ func (s *CollectionService) teardownCollection(ctx context.Context, info *Collec
 		return freed, &CollectionStateConflictError{Database: info.Database, Collection: info.Name, Op: "teardown"}
 	}
 
+	// Whoever deleted the record releases its slot, so it is released once.
+	s.releaseCollection(ctx)
 	s.idGens.Delete(collectionIDGenKey(info))
 	return freed, nil
 }
