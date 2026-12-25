@@ -90,7 +90,10 @@ func TestClusterFault_LeaseReadAfterLeaderChange(t *testing.T) {
 			}
 			cut := time.Now()
 
-			next, nextTerm := c.electedWithin(t, c.others(old), term, cut, faultElectionBound)
+			// The lease is what is tested here, so an election that is late,
+			// or seen late, does not stop the check: the partition test
+			// holds the election to its bound.
+			next, nextTerm := c.successor(t, c.others(old), term, cut, faultElectionBound)
 			c.putAcked(t, writer, next, key, after, faultRecoveryTimeout)
 			overwritten := time.Now()
 			t.Logf("leader node %d cut off in term %d; node %d elected in term %d and overwrote %s %v later",
