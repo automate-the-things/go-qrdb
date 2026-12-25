@@ -132,7 +132,7 @@ func (r *restServiceRegistry) homeOf(tenantID string, info *tenant.TenantInfo) h
 // they address.
 func (r *restServiceRegistry) homeCollections(view *DatabaseServices, tenantID, db string, info *tenant.TenantInfo, fence databaseFence) *DatabaseServices {
 	if open := r.homeOf(tenantID, info); open != nil {
-		view.Collection = &homeCollection{open: open, cache: r.homeCollectionCache, tenant: tenantID, db: db, fence: fence}
+		view.Collection = &homeCollection{open: open, cache: r.homeCollectionCache, work: r.homeWork, tenant: tenantID, db: db, fence: fence}
 	}
 	return view
 }
@@ -141,8 +141,11 @@ func (r *restServiceRegistry) homeCollections(view *DatabaseServices, tenantID, 
 // home. The home closes when the tenant's barrier seals, so every operation
 // opens it, and the service over it is built once per open home.
 type homeCollection struct {
-	open   homeOpener
-	cache  *compositeCollectionCache
+	open  homeOpener
+	cache *compositeCollectionCache
+	// work is told of each operation that records work in the home's journal,
+	// so the sweeper reads the home again even once it has closed.
+	work   *homeWork
 	tenant string
 	db     string
 	fence  databaseFence
@@ -171,6 +174,7 @@ func inHomeCollection[T any](ctx context.Context, c *homeCollection, fn func(ser
 
 // CreateCollection implements service.CollectionServicer.
 func (c *homeCollection) CreateCollection(ctx context.Context, req *service.CreateCollectionRequest) (*service.CollectionInfo, error) {
+	defer c.work.changed(c.tenant)
 	return inHomeCollection(ctx, c, func(s service.CollectionServicer) (*service.CollectionInfo, error) {
 		return s.CreateCollection(ctx, req)
 	})
@@ -178,6 +182,7 @@ func (c *homeCollection) CreateCollection(ctx context.Context, req *service.Crea
 
 // DropCollection implements service.CollectionServicer.
 func (c *homeCollection) DropCollection(ctx context.Context, req *service.DropCollectionRequest) error {
+	defer c.work.changed(c.tenant)
 	_, err := inHomeCollection(ctx, c, func(s service.CollectionServicer) (struct{}, error) { return struct{}{}, s.DropCollection(ctx, req) })
 	return err
 }
@@ -251,6 +256,7 @@ func (c *homeCollection) SweepStuckCollections(ctx context.Context, db string, s
 
 // DropCollectionMetered implements service.CollectionDropMeter.
 func (c *homeCollection) DropCollectionMetered(ctx context.Context, req *service.DropCollectionRequest) (int64, error) {
+	defer c.work.changed(c.tenant)
 	return inHomeCollection(ctx, c, func(s service.CollectionServicer) (int64, error) {
 		meter, ok := s.(service.CollectionDropMeter)
 		if !ok {
