@@ -40,10 +40,11 @@ func (s *qrdbServiceServer) SetTenantPlacementPolicy(ctx context.Context, req *p
 	if err := s.authorizeTenantTarget(ctx, p.Tenant, permission.TenantsUpdate); err != nil {
 		return nil, err
 	}
-	if err := s.placementPolicies.Set(ctx, p); err != nil {
+	stored, err := s.placementPolicies.Set(ctx, p)
+	if err != nil {
 		return nil, mapServiceError(err)
 	}
-	return placementPolicyResponse(p, true)
+	return placementPolicyResponse(stored, true)
 }
 
 // GetTenantPlacementPolicy returns the tenant's current placement policy, or
@@ -65,7 +66,7 @@ func (s *qrdbServiceServer) GetTenantPlacementPolicy(ctx context.Context, req *p
 	return placementPolicyResponse(p, found)
 }
 
-// placementPolicyResponse renders p as the client sent it, or found false.
+// placementPolicyResponse renders p, the record stored, or found false.
 func placementPolicyResponse(p placementpolicy.Policy, found bool) (*pb.TenantPlacementPolicyResponse, error) {
 	if !found {
 		return &pb.TenantPlacementPolicyResponse{}, nil
