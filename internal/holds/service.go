@@ -40,6 +40,10 @@ const auditComponent = "holds"
 // after the store answered and so does not ride on the request's budget.
 const auditSettleTimeout = 5 * time.Second
 
+// maxReasonLen bounds a reason, in bytes: it is replicated to every member and
+// repeated in both audit records of the call.
+const maxReasonLen = 1024
+
 // Service places and lifts holds. It asks the registry whether the hold may
 // exist and whether the caller may act as its source before it reads or
 // writes anything, and it audits each call it lets through. There is no call
@@ -67,17 +71,21 @@ func NewService(registry *Registry, store *Store, logger audit.AuditLogger, poli
 // Place holds id's target for id's source, for reason. The record names the
 // identity on ctx as who asked, and the present time. It reports whether it
 // placed the hold: one that stands already is a success that changes nothing,
-// and keeps its own reason, requester and time.
+// and keeps its own reason, requester and time. The standing record is not
+// read, so one that no longer decodes stands too, until its source lifts it.
 //
 // It refuses an unregistered kind or source (*UnregisteredError), a caller
 // that may not act as the source (*NotSourceError), an empty or malformed
-// field (*InvalidFieldError) and, under audit.FailClosed, a call that cannot
-// be audited (*audit.GateError); a refusal writes no hold. After a
-// *StoreError it is not known whether the hold stands: placing it again is
-// safe.
+// field or a reason over 1024 bytes (*InvalidFieldError) and, under
+// audit.FailClosed, a call that cannot be audited (*audit.GateError); a
+// refusal writes no hold. After a *StoreError it is not known whether the hold
+// stands: placing it again is safe.
 func (s *Service) Place(ctx context.Context, id ID, reason string) (bool, error) {
 	caller, err := s.authorize(ctx, id)
 	if err != nil {
+		return false, err
+	}
+	if err := checkReason(reason); err != nil {
 		return false, err
 	}
 	r := Record{ID: id, Reason: reason, RequestedBy: caller.Subject, PlacedAt: time.Now().UTC()}
@@ -93,7 +101,8 @@ func (s *Service) Place(ctx context.Context, id ID, reason string) (bool, error)
 
 // Lift removes the hold of id's source on id's target, and no other source's.
 // It reports whether it lifted one: where none stands, it is a success that
-// changes nothing. It refuses what Place refuses.
+// changes nothing. It refuses what Place refuses, but for the reason, which it
+// does not take.
 func (s *Service) Lift(ctx context.Context, id ID) (bool, error) {
 	caller, err := s.authorize(ctx, id)
 	if err != nil {
@@ -105,6 +114,15 @@ func (s *Service) Lift(ctx context.Context, id ID) (bool, error) {
 	return s.audited(ctx, func() audit.AuditEvent {
 		return holdEvent(ActionLift, caller, id)
 	}, func() (bool, error) { return s.store.Remove(ctx, id) })
+}
+
+// checkReason refuses a reason that is empty, is not UTF-8 or is over
+// maxReasonLen.
+func checkReason(reason string) error {
+	if len(reason) > maxReasonLen {
+		return &InvalidFieldError{Field: "reason"}
+	}
+	return checkField("reason", reason)
 }
 
 // authorize returns the identity on ctx once id's kind and source are

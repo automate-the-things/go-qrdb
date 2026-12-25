@@ -25,11 +25,11 @@ import (
 )
 
 // faultyKV fails the operations given an error, and runs beforeDelete ahead
-// of each CompareAndDelete.
+// of each CompareAndDelete and afterDelete behind it.
 type faultyKV struct {
 	kvstore.AtomicKVStore
 	getErr, putErr, deleteErr error
-	beforeDelete              func()
+	beforeDelete, afterDelete func()
 }
 
 func (f *faultyKV) Get(ctx context.Context, key string) ([]byte, error) {
@@ -52,6 +52,9 @@ func (f *faultyKV) CompareAndDelete(ctx context.Context, key string, expected []
 	}
 	if f.deleteErr != nil {
 		return false, f.deleteErr
+	}
+	if f.afterDelete != nil {
+		defer f.afterDelete()
 	}
 	return f.AtomicKVStore.CompareAndDelete(ctx, key, expected)
 }
@@ -180,6 +183,40 @@ func TestStore_RemoveReadsAgainWhenTheRecordChanges(t *testing.T) {
 	faulty.beforeDelete = func() { replace(); cancel() }
 	if _, err := s.Remove(cancelled, r.ID); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Remove under a cancelled context error = %v, want context.Canceled", err)
+	}
+}
+
+// A record that changes at every attempt ends in an error, not in a loop, even
+// for a caller without a deadline.
+func TestStore_RemoveGivesUpOnARecordThatKeepsChanging(t *testing.T) {
+	ctx := context.Background()
+	mem := kvstore.NewMemoryKVStore()
+	r := testRecord("tenant", "acme", "billing")
+	key := mustKey(t, r.ID)
+	calls := 0
+	s := newTestStore(t, &faultyKV{AtomicKVStore: mem, beforeDelete: func() {
+		calls++
+		if calls > maxRemoveAttempts {
+			return // let an unbounded Remove end, and fail below
+		}
+		next := r
+		next.PlacedAt = placedAt.Add(time.Duration(calls) * time.Second)
+		_, value, err := next.Encode()
+		if err != nil {
+			t.Errorf("Encode: %v", err)
+		}
+		if err := mem.Put(ctx, key, value); err != nil {
+			t.Errorf("Put: %v", err)
+		}
+	}})
+	mustPut(t, s, r)
+	removed, err := s.Remove(ctx, r.ID)
+	var storeErr *StoreError
+	if removed || !errors.As(err, &storeErr) || storeErr.Op != "delete" || !errors.Is(err, errRecordChanging) {
+		t.Fatalf("Remove = %v, %v, want a StoreError of the changing record", removed, err)
+	}
+	if _, ok, err := s.Get(ctx, r.ID); !ok || err != nil {
+		t.Fatalf("Get after Remove gave up = %v, %v, want the hold standing", ok, err)
 	}
 }
 
