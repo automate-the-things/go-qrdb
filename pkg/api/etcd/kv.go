@@ -726,7 +726,8 @@ const maxTxnCommandSize = int(quicraftproto.MaxEntrySize)
 // txnExceedsEntry reports whether the transaction command of compares and ops
 // cannot fit in one Raft log entry, decided before anything is encoded. It
 // counts only the keys, range ends and values, every byte of which the
-// encoded command carries, so it never refuses a command that fits: the
+// encoded command carries, those of nested transactions included, all against
+// one budget, so it never refuses a command that fits: the
 // encoding adds the namespace, framing and fields on top, and a command that
 // passes here but encodes over the entry is refused by the transaction
 // service. It stops counting once the budget is spent, so no sum overflows
@@ -742,19 +743,26 @@ func txnExceedsEntry(compares []service.Compare, branches ...[]service.Op) bool 
 		}
 		return false
 	}
-	for _, c := range compares {
-		if spend(c.Key, c.RangeEnd, c.Value) {
-			return true
-		}
-	}
-	for _, ops := range branches {
-		for _, op := range ops {
-			if spend(op.Key, op.RangeEnd, op.Value) {
+	var exceeds func(compares []service.Compare, branches ...[]service.Op) bool
+	exceeds = func(compares []service.Compare, branches ...[]service.Op) bool {
+		for _, c := range compares {
+			if spend(c.Key, c.RangeEnd, c.Value) {
 				return true
 			}
 		}
+		for _, ops := range branches {
+			for _, op := range ops {
+				if spend(op.Key, op.RangeEnd, op.Value) {
+					return true
+				}
+				if op.Txn != nil && exceeds(op.Txn.Compares, op.Txn.Success, op.Txn.Failure) {
+					return true
+				}
+			}
+		}
+		return false
 	}
-	return false
+	return exceeds(compares, branches...)
 }
 
 // txnCompares translates etcd compares to the transaction service's. A
