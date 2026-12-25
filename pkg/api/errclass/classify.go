@@ -189,6 +189,8 @@ func Classify(err error) Class {
 	if err == nil {
 		return Unclassified
 	}
+	// A wire leaf's cause never answers for it (wireView).
+	err = wireView(err)
 	// A key provider's outcome wraps its own diagnostic cause, and that cause
 	// never answers for the outcome: a row that matches err only because it
 	// matches the outcome (an outage wrapping seal.ErrSealed) is passed over,
