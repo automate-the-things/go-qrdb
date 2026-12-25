@@ -69,10 +69,10 @@ type Hub struct {
 	// revision, and AttachHistory from a recovery's first cancellation to the
 	// recovered revision's publication. Registration, RequestProgress, the mark
 	// after a replay (postReplayMark) and a watcher's deregistration hold it
-	// for reading, so a watch registers, and
-	// a progress response reads the notified revision, only between whole
-	// revisions -- never with a revision half handed out -- and no watcher's
-	// channel closes while Publish hands it a batch's events.
+	// for reading, so a watch registers, and a progress response reads the
+	// notified revision, only between whole revisions -- never with a revision
+	// half handed out -- and no watcher's channel closes while Publish hands it
+	// a batch's events.
 	pubMu sync.RWMutex
 
 	// bufferSize is every watcher's event buffer, in responses; see
@@ -798,9 +798,10 @@ type Change struct {
 // revision-stream watcher (the etcd listener's) is handed each revision's
 // matching events as one response, split only by its fragment limit, so no
 // response -- event or progress -- lands between two events of one revision;
-// every other watcher is handed one response per event, as before. The batch holds pubMu for writing
-// throughout: a watch registers, and a progress response reads the notified
-// revision, either before the batch or after all of it.
+// every other watcher is handed one response per event, as before. The batch
+// holds pubMu for writing throughout: a watch registers, a progress response
+// reads the notified revision, and the mark after a replay is sent, either
+// before the batch or after all of it.
 func (h *Hub) Publish(rev int64, changes []Change) {
 	h.pubMu.Lock()
 	defer h.pubMu.Unlock()
