@@ -486,6 +486,11 @@ clean:
 	rm -rf sdk/typescript/node_modules sdk/typescript/dist
 
 # sdk/go/proto is the public proto root and precedes "." on the include path.
+# Its google/api/annotations.proto and http.proto (the google.api.http method
+# option) are unmodified copies from github.com/googleapis/googleapis at commit
+# 94bc991b3f1df58bc841801631715894a7ac5e28 (Apache-2.0). Their Go code is
+# google.golang.org/genproto/googleapis/api/annotations, so proto does not
+# generate it.
 PROTO_ROOT := sdk/go/proto
 
 .PHONY: proto
@@ -494,6 +499,8 @@ proto:
 		--go_out=. --go_opt=module=github.com/jeremyhahn/go-qrdb \
 		--go-grpc_out=. --go-grpc_opt=module=github.com/jeremyhahn/go-qrdb \
 		$(PROTO_ROOT)/qrdb/v1/permission.proto \
+		pkg/api/grpc/proto/qrdbv1/consistency.proto \
+		pkg/api/grpc/proto/qrdbv1/timeseries.proto \
 		pkg/api/grpc/proto/qrdbv1/qrdb.proto
 
 # A .proto defined outside go-qrdb must compile with only $(PROTO_ROOT) on the include path.
