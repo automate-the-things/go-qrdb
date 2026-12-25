@@ -2120,8 +2120,17 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 // Search Operations
 // =============================================================================
 
-// SearchSimilar performs k-nearest neighbor similarity search.
+// SearchSimilar performs k-nearest neighbor similarity search. With a
+// MetadataFilter it returns the K nearest vectors whose metadata matches,
+// looking at no more than maxFilterCandidates of the nearest vectors.
 func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarRequest) (*SearchSimilarResponse, error) {
+	resp, _, err := v.searchSimilar(ctx, req)
+	return resp, err
+}
+
+// searchSimilar is SearchSimilar. It also returns how many candidates within
+// MinScore it compared with the filter.
+func (v *vectorService) searchSimilar(ctx context.Context, req *SearchSimilarRequest) (*SearchSimilarResponse, int, error) {
 	start := time.Now()
 	defer func() {
 		if v.metrics != nil {
@@ -2134,7 +2143,7 @@ func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarReq
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("search_similar", "invalid_input").Inc()
 		}
-		return nil, err
+		return nil, 0, err
 	}
 
 	scoped := scopedFromContext(ctx, req.Namespace)
@@ -2143,7 +2152,7 @@ func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarReq
 	defer v.mu.RUnlock()
 
 	if v.closed {
-		return nil, &VectorServiceClosedError{}
+		return nil, 0, &VectorServiceClosedError{}
 	}
 
 	index, err := v.ensureHNSWIndex(ctx, scoped)
@@ -2152,7 +2161,7 @@ func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarReq
 			if v.metrics != nil {
 				v.metrics.operationErrors.With("search_similar", "unsupported_geometry").Inc()
 			}
-			return nil, unsupported
+			return nil, 0, unsupported
 		}
 		typed := vectorStorageError("open namespace index", req.Namespace, 0, err)
 		if v.metrics != nil {
@@ -2162,66 +2171,129 @@ func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarReq
 			}
 			v.metrics.operationErrors.With("search_similar", reason).Inc()
 		}
-		return nil, typed
+		return nil, 0, typed
 	}
 
-	searchStart := time.Now()
-	results, err := index.Search(req.QueryVector, req.K)
-	if err != nil {
-		if errors.Is(err, hnsw.ErrEmptyIndex) {
-			return &SearchSimilarResponse{
-				Results:       []*VectorSearchResult{},
-				QueryDuration: time.Since(searchStart).Nanoseconds(),
-				Timestamp:     time.Now().UnixNano(),
-			}, nil
+	var queryDuration time.Duration
+	page := &candidatePage{v: v, req: req, scoped: scoped, read: make(map[uint64]*vectorCandidate)}
+	limit := max(maxFilterCandidates, req.K)
+	for k := req.K; ; k = min(k*filterCandidateGrowth, limit) {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, &VectorOperationError{Op: "similarity search", Err: err}
 		}
-		if untrained, ok := errors.AsType[*VectorIndexUntrainedError](err); ok {
-			return nil, untrained
-		}
-		if v.metrics != nil {
-			v.metrics.operationErrors.With("search_similar", "search_failed").Inc()
-		}
-		return nil, &VectorOperationError{Op: "HNSW search", Err: err}
-	}
-	queryDuration := time.Since(searchStart).Nanoseconds()
-
-	searchResults := make([]*VectorSearchResult, 0, len(results))
-	for i, res := range results {
-		if req.MinScore > 0 && res.Distance > req.MinScore {
-			continue
-		}
-
-		result := &VectorSearchResult{
-			ID:       res.ID,
-			Score:    res.Distance,
-			Distance: res.Distance,
-			Rank:     i + 1,
-		}
-
-		if req.IncludeVectors || req.IncludeMetadata {
-			vec, err := v.storage.GetVector(ctx, scoped, res.ID)
-			if err == nil {
-				if req.IncludeVectors {
-					result.Vector = vec.Embedding
-				}
-				if req.IncludeMetadata {
-					result.Metadata = convertFromStringMap(vec.Metadata)
-
-					if req.MetadataFilter != nil && !matchesMetadataFilter(result.Metadata, req.MetadataFilter) {
-						continue
-					}
-				}
+		searchStart := time.Now()
+		neighbors, err := index.Search(req.QueryVector, k)
+		queryDuration += time.Since(searchStart)
+		if err != nil {
+			if errors.Is(err, hnsw.ErrEmptyIndex) {
+				return &SearchSimilarResponse{
+					Results:       []*VectorSearchResult{},
+					QueryDuration: queryDuration.Nanoseconds(),
+					Timestamp:     time.Now().UnixNano(),
+				}, 0, nil
 			}
+			if untrained, ok := errors.AsType[*VectorIndexUntrainedError](err); ok {
+				return nil, 0, untrained
+			}
+			if v.metrics != nil {
+				v.metrics.operationErrors.With("search_similar", "search_failed").Inc()
+			}
+			return nil, 0, &VectorOperationError{Op: "HNSW search", Err: err}
 		}
 
-		searchResults = append(searchResults, result)
+		more, err := page.fill(ctx, neighbors)
+		if err != nil {
+			if v.metrics != nil {
+				v.metrics.operationErrors.With("search_similar", "read_failed").Inc()
+			}
+			return nil, 0, err
+		}
+		if !more || len(neighbors) < k || k >= limit {
+			break
+		}
 	}
 
 	return &SearchSimilarResponse{
-		Results:       searchResults,
+		Results:       page.results,
 		Timestamp:     time.Now().UnixNano(),
-		QueryDuration: queryDuration,
-	}, nil
+		QueryDuration: queryDuration.Nanoseconds(),
+	}, page.examined, nil
+}
+
+// vectorCandidate is one vector a search read from storage.
+type vectorCandidate struct {
+	embedding []float32
+	metadata  map[string]interface{}
+	found     bool
+}
+
+// candidatePage collects the results of one search over growing lists of its
+// nearest vectors. It is used by one goroutine.
+type candidatePage struct {
+	v      *vectorService
+	req    *SearchSimilarRequest
+	scoped string
+
+	// read holds the vectors already read, so a longer list reads only what
+	// it adds.
+	read     map[uint64]*vectorCandidate
+	results  []*VectorSearchResult
+	examined int
+}
+
+// fill sets the results to the matches among neighbors, which are ordered
+// nearest first. It reports whether a longer list could add a match.
+func (p *candidatePage) fill(ctx context.Context, neighbors []*interfaces.HNSWSearchResult) (more bool, err error) {
+	p.results = make([]*VectorSearchResult, 0, min(p.req.K, len(neighbors)))
+	p.examined = 0
+	filtered := len(p.req.MetadataFilter) > 0
+	for i, n := range neighbors {
+		if len(p.results) == p.req.K {
+			return false, nil
+		}
+		if p.req.MinScore > 0 && n.Distance > p.req.MinScore {
+			return false, nil
+		}
+		p.examined++
+
+		result := &VectorSearchResult{ID: n.ID, Score: n.Distance, Distance: n.Distance, Rank: i + 1}
+		if filtered || p.req.IncludeVectors || p.req.IncludeMetadata {
+			c, err := p.candidate(ctx, n.ID)
+			if err != nil {
+				return false, err
+			}
+			if filtered && (!c.found || !matchesMetadataFilter(c.metadata, p.req.MetadataFilter)) {
+				continue
+			}
+			if p.req.IncludeVectors {
+				result.Vector = c.embedding
+			}
+			if p.req.IncludeMetadata {
+				result.Metadata = c.metadata
+			}
+		}
+		p.results = append(p.results, result)
+	}
+	return filtered && len(p.results) < p.req.K, nil
+}
+
+// candidate reads one vector, once per search. A vector deleted since the
+// index listed it is a candidate that was not found; any other read error is
+// returned.
+func (p *candidatePage) candidate(ctx context.Context, id uint64) (*vectorCandidate, error) {
+	if c, ok := p.read[id]; ok {
+		return c, nil
+	}
+	c := &vectorCandidate{}
+	vec, err := p.v.storage.GetVector(ctx, p.scoped, id)
+	switch {
+	case err == nil:
+		c.embedding, c.metadata, c.found = vec.Embedding, convertFromStringMap(vec.Metadata), true
+	case !errors.Is(err, vector.ErrVectorNotFound):
+		return nil, vectorStorageError("read vector", p.req.Namespace, id, err)
+	}
+	p.read[id] = c
+	return c, nil
 }
 
 // SearchByMetadata performs metadata-based vector search.
@@ -2312,34 +2384,25 @@ func (v *vectorService) HybridSearch(ctx context.Context, req *HybridSearchReque
 	similarReq := &SearchSimilarRequest{
 		Namespace:       req.Namespace,
 		QueryVector:     req.QueryVector,
-		K:               req.K * 2,
+		K:               req.K,
 		EfSearch:        req.EfSearch,
 		MinScore:        req.MinScore,
 		IncludeVectors:  req.IncludeVectors,
 		IncludeMetadata: true,
+		MetadataFilter:  req.MetadataFilter,
 		ShardID:         req.ShardID,
 		Consistency:     req.Consistency,
 	}
 
-	similarResp, err := v.SearchSimilar(ctx, similarReq)
+	similarResp, examined, err := v.searchSimilar(ctx, similarReq)
 	if err != nil {
 		return nil, err
 	}
 
-	filtered := make([]*VectorSearchResult, 0)
-	for _, result := range similarResp.Results {
-		if matchesMetadataFilter(result.Metadata, req.MetadataFilter) {
-			filtered = append(filtered, result)
-			if len(filtered) >= req.K {
-				break
-			}
-		}
-	}
-
 	return &HybridSearchResponse{
-		Results:         filtered,
-		TotalCandidates: len(similarResp.Results),
-		TotalFiltered:   len(filtered),
+		Results:         similarResp.Results,
+		TotalCandidates: examined,
+		TotalFiltered:   len(similarResp.Results),
 		Timestamp:       time.Now().UnixNano(),
 		QueryDuration:   similarResp.QueryDuration,
 	}, nil
@@ -2969,6 +3032,15 @@ func convertFromStringMap(m map[string]string) map[string]interface{} {
 	}
 	return result
 }
+
+// maxFilterCandidates bounds how many of the nearest vectors a filtered
+// search examines before it answers with the matches it has. A K above it
+// raises the bound to K.
+const maxFilterCandidates = 10000
+
+// filterCandidateGrowth is the factor by which a filtered search lengthens
+// its candidate list while it has fewer than K matches.
+const filterCandidateGrowth = 4
 
 // matchesMetadataFilter checks if metadata matches filter criteria.
 func matchesMetadataFilter(metadata, filter map[string]interface{}) bool {
