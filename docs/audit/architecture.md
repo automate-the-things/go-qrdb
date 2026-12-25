@@ -493,6 +493,12 @@ What proposes `OpAuditAppend`, and how a caller reads back what it proposed:
   operator's action on a sealed tenant is therefore recorded, and a
   fail-closed trail does not stop the unseal. The tenant's own chain resumes,
   without a gap, once it is unsealed; reads of it are refused until then.
+- **A standalone node at its open-home limit.** An idle home the node closed
+  is opened again by the tenant's next event, and the chain goes on from its
+  head. While every one of the `storage.max_open_homes` homes is in use, an
+  event of a tenant whose home is closed is refused with an error that is a
+  home-unavailable error. The tenant is not sealed, so the event is not
+  recorded on the system tenant's chain.
 - `service.ReplicatedLogger` — the `audit.AuditLogger` that actually encodes
   and proposes `protocol.OpAuditAppend` from an ordinary `Emit` call (and
   answers `Query`/`VerifyTenantChain` by reading back through
