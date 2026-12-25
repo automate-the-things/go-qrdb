@@ -228,6 +228,10 @@ func txnResponse(r *protocol.TxnResult, successOps, failureOps []Op, revision in
 			Deleted:   answer.Deleted,
 			PrevKvs:   answer.PrevKvs,
 		}
+		if op.Type == OpPut {
+			// A put's count is the value bytes it kept.
+			responses[i].Count, responses[i].KeptBytes = 0, answer.Count
+		}
 		if op.Type == OpDelete {
 			// A delete's count is the value bytes it removed.
 			responses[i].Count, responses[i].DeletedBytes = 0, answer.Count
@@ -475,6 +479,12 @@ func encodeTxnOp(op Op, ext bool) ([]byte, error) {
 	if op.PrevKV {
 		flags |= protocol.OpFlagPrevKV
 	}
+	if op.KeepValue {
+		flags |= protocol.OpFlagKeepValue
+	}
+	if op.KeepLease {
+		flags |= protocol.OpFlagKeepLease
+	}
 	if ro, ok := readOptionsOf(op); ok {
 		// The options ride in the op's value, which a read and a delete
 		// otherwise leave empty.
@@ -570,6 +580,9 @@ func (s *TransactionService) refuseInactiveExt(compares []Compare, successOps, f
 		// peers apply.
 		return markNotStored(&feature.NotActiveError{Feature: featuregate.EtcdTxnReadOptions, ShardID: s.shardID})
 	}
+	if shape.keep && !s.featureActive(featuregate.EtcdTxnKeep) {
+		return markNotStored(&feature.NotActiveError{Feature: featuregate.EtcdTxnKeep, ShardID: s.shardID})
+	}
 	return nil
 }
 
@@ -608,6 +621,9 @@ type txnShape struct {
 	// readOpts: an op carrying protocol.ReadOptions (readOptionsOf), which
 	// only the extended format carries, under featuregate.EtcdTxnReadOptions.
 	readOpts bool
+	// keep: a put keeping its key's value or lease, which only the extended
+	// format carries, under featuregate.EtcdTxnKeep.
+	keep bool
 }
 
 func shapeOf(compares []Compare, opSets ...[]Op) txnShape {
@@ -621,6 +637,10 @@ func shapeOf(compares []Compare, opSets ...[]Op) txnShape {
 		for _, op := range ops {
 			if op.PrevKV || (op.Counted && op.Type == OpDelete) {
 				shape.ext = true
+			}
+			if op.KeepValue || op.KeepLease {
+				shape.ext = true
+				shape.keep = true
 			}
 			if _, ok := readOptionsOf(op); ok {
 				shape.ext = true
@@ -638,6 +658,7 @@ func shapeOf(compares []Compare, opSets ...[]Op) txnShape {
 					nested := shapeOf(op.Txn.Compares, op.Txn.Success, op.Txn.Failure)
 					shape.del = shape.del || nested.del
 					shape.readOpts = shape.readOpts || nested.readOpts
+					shape.keep = shape.keep || nested.keep
 				}
 			}
 		}

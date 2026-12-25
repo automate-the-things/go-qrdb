@@ -2501,7 +2501,10 @@ func (e *MVCCEngine) handleTxnExtended(s *mvcc.Store, lr *lease.Lessor, batch st
 	}
 
 	cur := s.CurrentRevision()
-	plan, err := planTxn(s, batch, cur, txn, map[string]bool{})
+	plan, err := planTxn(s, batch, cur, txn, &txnOverlay{live: map[string]bool{}, puts: map[string]protocol.DecodedOp{}})
+	if errors.Is(err, errTxnKeepAbsent) {
+		return sm.Result{Data: protocol.EncodeTxnKeepRefusal()}, nil, nil
+	}
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
@@ -2565,11 +2568,58 @@ func txnTreeKeys(txn *protocol.DecodedTransaction) (compares, ops [][]byte) {
 	return compares, ops
 }
 
+// txnOverlay is what the planned steps of an extended transaction change over
+// the state before it: live holds the keys they put (true) or deleted
+// (false), and puts the latest put of each key.
+type txnOverlay struct {
+	live map[string]bool
+	puts map[string]protocol.DecodedOp
+}
+
+// errTxnKeepAbsent is planTxn's answer to a put of the branch that runs that
+// keeps the value or lease of an absent key.
+var errTxnKeepAbsent = errors.New("mvcc: a transaction put keeps the value or lease of an absent key")
+
+// resolveKeep returns op with the value and lease it keeps
+// (protocol.OpFlagKeepValue, protocol.OpFlagKeepLease) filled in from its
+// key, as the earlier steps of the entry left it.
+func resolveKeep(s *mvcc.Store, batch storage.Batch, op protocol.DecodedOp, overlay *txnOverlay) (protocol.DecodedOp, error) {
+	if op.Flags&(protocol.OpFlagKeepValue|protocol.OpFlagKeepLease) == 0 {
+		return op, nil
+	}
+	var value []byte
+	var leaseID int64
+	if live, changed := overlay.live[string(op.Key)]; changed {
+		if !live {
+			return op, errTxnKeepAbsent
+		}
+		put := overlay.puts[string(op.Key)]
+		value, leaseID = put.Value, put.LeaseID
+	} else {
+		current, err := getInBatchAllowingAbsence(s, batch, op.Key)
+		if err != nil {
+			return op, err
+		}
+		if current == nil {
+			return op, errTxnKeepAbsent
+		}
+		value, leaseID = current.Value, current.LeaseID
+	}
+	if op.Flags&protocol.OpFlagKeepValue != 0 {
+		op.Value = value
+	}
+	if op.Flags&protocol.OpFlagKeepLease != 0 {
+		op.LeaseID = leaseID
+	}
+	return op, nil
+}
+
 // planTxn decides a transaction's branch, and recursively its nested
 // transactions' branches, against the state at revision cur, and resolves
-// each delete to the live keys it removes. overlay records the keys earlier
-// steps of the entry put (true) or deleted (false).
-func planTxn(s *mvcc.Store, batch storage.Batch, cur int64, txn *protocol.DecodedTransaction, overlay map[string]bool) (*txnPlan, error) {
+// each delete to the live keys it removes and each put that keeps its key's
+// value or lease to the one it keeps. overlay records what earlier steps of
+// the entry put and deleted.
+func planTxn(s *mvcc.Store, batch storage.Batch, cur int64, txn *protocol.DecodedTransaction, overlay *txnOverlay) (*txnPlan, error) {
 	plan := &txnPlan{succeeded: true}
 	for _, dc := range txn.Compares {
 		ok, err := evaluateTxnCompare(s, batch, dc)
@@ -2598,16 +2648,22 @@ func planTxn(s *mvcc.Store, batch storage.Batch, cur int64, txn *protocol.Decode
 			}
 			step.nested = nested
 		case protocol.OpMVCCDelete:
-			keys, err := txnDeleteKeys(s, batch, op, overlay)
+			keys, err := txnDeleteKeys(s, batch, op, overlay.live)
 			if err != nil {
 				return nil, err
 			}
 			for _, k := range keys {
-				overlay[string(k)] = false
+				overlay.live[string(k)] = false
 			}
 			step.keys = keys
 		case protocol.OpMVCCPut:
-			overlay[string(op.Key)] = true
+			put, err := resolveKeep(s, batch, op, overlay)
+			if err != nil {
+				return nil, err
+			}
+			step.op = put
+			overlay.live[string(op.Key)] = true
+			overlay.puts[string(op.Key)] = put
 		}
 		plan.steps[i] = step
 	}
@@ -2790,6 +2846,9 @@ func (e *MVCCEngine) applyTxnPlan(s *mvcc.Store, lr *lease.Lessor, batch storage
 				return nil, false, err
 			}
 			*notifs = append(*notifs, opNotifs...)
+			if step.op.Flags&protocol.OpFlagKeepValue != 0 {
+				answer.Count = int64(len(step.op.Value))
+			}
 			wrote = true
 		}
 	}

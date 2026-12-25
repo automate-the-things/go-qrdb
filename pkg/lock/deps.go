@@ -241,6 +241,13 @@ type Op struct {
 	KeysOnly  bool
 	CountOnly bool
 
+	// KeepValue and KeepLease make a transaction's put keep the value, or
+	// the lease, its key holds when the put runs, in place of Value and
+	// LeaseID, which stay empty. A key absent then refuses the whole
+	// transaction.
+	KeepValue bool
+	KeepLease bool
+
 	// Txn is the nested transaction of an OpTxn.
 	Txn *TxnOp
 }
@@ -272,6 +279,10 @@ type OpResponse struct {
 	// DeletedBytes is the value bytes a ranged delete removed, whatever
 	// its PrevKV: what a quota settles a delete by.
 	DeletedBytes int64
+
+	// KeptBytes is the value bytes a put with KeepValue kept: what a quota
+	// charges for the revision it wrote.
+	KeptBytes int64
 
 	// PrevKvs are the key-values a put or delete with PrevKV replaced or
 	// removed.

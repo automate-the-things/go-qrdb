@@ -94,6 +94,9 @@ func checkResultError(result sm.Result) error {
 	if limit, read, refused := protocol.DecodeTxnReadRefusal(result.Data); refused {
 		return &TxnReadResultTooLargeError{Limit: limit, Read: read}
 	}
+	if protocol.IsTxnKeepRefusal(result.Data) {
+		return &TxnKeepKeyNotFoundError{}
+	}
 	msg, kind, ok := protocol.DecodeAppErrorKind(result.Data)
 	if !ok {
 		return nil
@@ -1218,6 +1221,20 @@ func (e *TxnReadResultTooLargeError) Error() string {
 		" bytes, past the limit of " + strconv.FormatInt(e.Limit, 10) +
 		" bytes; read fewer or smaller keys per transaction"
 }
+
+// TxnKeepKeyNotFoundError is returned when a put of a transaction's executed
+// branch keeps the value or lease of its key (Op.KeepValue, Op.KeepLease) and
+// the key is absent. The transaction is refused whole and nothing is written,
+// so it matches ErrNotStored.
+type TxnKeepKeyNotFoundError struct{}
+
+// Error returns a human-readable description.
+func (*TxnKeepKeyNotFoundError) Error() string {
+	return "service: a transaction put keeps the value or lease of a key that does not exist"
+}
+
+// Is reports the refusal as proven not stored.
+func (*TxnKeepKeyNotFoundError) Is(target error) bool { return target == ErrNotStored }
 
 // ---------------------------------------------------------------------------
 // Barrier errors

@@ -260,6 +260,22 @@ func DecodeTxnReadRefusal(data []byte) (limit, read int64, ok bool) {
 	return limit, read, true
 }
 
+// txnKeepRefusalMarker distinguishes the refusal of a transaction in which a
+// put keeps the value or lease of an absent key. It has no body: the key
+// would name the store's key, not the one a namespaced caller sent.
+var txnKeepRefusalMarker = []byte("\x00txnkeep\x00")
+
+// EncodeTxnKeepRefusal encodes the refusal of a transaction in which a put
+// keeps the value or lease of an absent key.
+func EncodeTxnKeepRefusal() []byte {
+	return append(bytes.Clone(appErrorPrefix), txnKeepRefusalMarker...)
+}
+
+// IsTxnKeepRefusal reports whether data is EncodeTxnKeepRefusal's.
+func IsTxnKeepRefusal(data []byte) bool {
+	return bytes.Equal(data, EncodeTxnKeepRefusal())
+}
+
 // txnReadRefusalMessage renders a transaction-read refusal as the message a
 // generic DecodeAppError caller reads.
 func txnReadRefusalMessage(limit, read int64) string {
@@ -562,6 +578,10 @@ func DecodeAppErrorKind(data []byte) (msg string, kind AppErrorKind, ok bool) {
 	// the request asked for more than one reply may carry.
 	if limit, read, refused := DecodeTxnReadRefusal(data); refused {
 		return txnReadRefusalMessage(limit, read), AppErrorInvalid, true
+	}
+	// A keep refusal is a marker alone (see EncodeTxnKeepRefusal).
+	if IsTxnKeepRefusal(data) {
+		return "transaction put keeps the value or lease of an absent key", AppErrorInvalid, true
 	}
 	// A verifiable-log refusal carries its own marker and payload (see
 	// EncodeLogRefusal). The log service decodes it into its typed vlog
