@@ -3364,8 +3364,8 @@ export interface Client {
      * tenant. Every data-plane operation (KV, MVCC, transaction, batch, watch,
      * lease, lock, index, time-series, vector) on the returned client targets
      * that database; management and admin operations are unaffected and remain
-     * system-scoped. Passing an empty string or the `default` database name
-     * returns an unscoped client (the server uses `default` when no scope is
+     * system-scoped. Passing an empty string or the `system` database name
+     * returns an unscoped client (the server uses `system` when no scope is
      * selected).
      *
      * @param name - Target database name within the tenant.

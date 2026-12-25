@@ -111,7 +111,7 @@ func openObjstoreStore(storageCfg qrdbconfig.StorageConfig, providerDir string) 
 }
 
 // openObjstoreLSM is newObjstoreLSMStorage over an explicit layout.
-func openObjstoreLSM(layout objstoreLSMLayout, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (*objstoreLSMStorage, error) {
+func openObjstoreLSM(layout objstoreLSMLayout, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig, opts ...pebbleStorage.Option) (*objstoreLSMStorage, error) {
 	if enc.Enabled() && enc.Barrier().IsSealed() {
 		return nil, &ObjstoreBarrierSealedError{}
 	}
@@ -156,7 +156,7 @@ func openObjstoreLSM(layout objstoreLSMLayout, enc *atrest.Encryptor, storageCfg
 		shared = encrypted
 	}
 	cfg := localPebbleConfig(filepath.Join(layout.localDir, objstoreLSMDir), enc, storageCfg)
-	stg, err := pebbleStorage.New(cfg, remotelsm.WithRemote(shared, objstoreLSMLocator, remote.CreateOnSharedAll))
+	stg, err := pebbleStorage.New(cfg, append(opts, remotelsm.WithRemote(shared, objstoreLSMLocator, remote.CreateOnSharedAll))...)
 	if err != nil {
 		claim.Release()
 		return nil, errors.Join(err, cached.Close(), objstore.CloseStore(store))
