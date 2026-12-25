@@ -151,9 +151,10 @@ func registerAdminGrants() {
 		KeysWrap, KeysUnwrap,
 		// Tenant DEK keyring lifecycle: rotate, rewrap stored ciphertexts to
 		// the current version, retire old versions, read status; create,
-		// list, disable and destroy named keys.
+		// list, disable and destroy named keys; move a key to another
+		// wrapping key.
 		DEKRotate, DEKRewrap, DEKRetire, DEKStatus,
-		DEKCreate, DEKList, DEKDisable, DEKDestroy,
+		DEKCreate, DEKList, DEKDisable, DEKDestroy, DEKRewrapKey,
 		// Key material import/export (privileged lifecycle)
 		KeysImport, KeysExport,
 		// Key escrow — full lifecycle (parallels keys:import/export above; a

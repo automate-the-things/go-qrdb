@@ -1627,6 +1627,16 @@ service QRDBService {
         option (qrdb.v1.permission) = "dek:destroy";
     }
 
+    // TenantDEKRewrapKey wraps the key of one version again under the
+    // currently configured wrapping key: of the caller's named key key_name,
+    // or of the default keyring when key_name is empty. The key itself does
+    // not change, so its ciphertexts still decrypt. Answers the key's status,
+    // never key material. ABORTED when the key changed meanwhile; nothing is
+    // written then.
+    rpc TenantDEKRewrapKey(TenantDEKRewrapKeyRequest) returns (TenantDEKStatusResponse) {
+        option (qrdb.v1.permission) = "dek:rewrap-key";
+    }
+
     // -----------------------------------------------------------------------
     // ABAC policy operations
     //
@@ -5748,6 +5758,14 @@ message TenantDEKRequest {
 message TenantDEKRetireRequest {
     string tenant_id = 1;
     uint64 version   = 2;
+}
+
+// TenantDEKRewrapKeyRequest names the key version to wrap again. An empty
+// key_name is the default keyring.
+message TenantDEKRewrapKeyRequest {
+    string tenant_id = 1;
+    string key_name  = 2;
+    uint64 version   = 3;
 }
 
 // TenantDEKVersion describes one keyring version. retired_at_unix is 0 while

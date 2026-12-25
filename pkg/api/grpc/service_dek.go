@@ -163,3 +163,16 @@ func (s *qrdbServiceServer) TenantDEKDestroyKey(ctx context.Context, req *pb.Ten
 	}
 	return dekwire.StatusProto(st), nil
 }
+
+// TenantDEKRewrapKey wraps the key of one version again under the currently
+// configured wrapping key.
+func (s *qrdbServiceServer) TenantDEKRewrapKey(ctx context.Context, req *pb.TenantDEKRewrapKeyRequest) (*pb.TenantDEKStatusResponse, error) {
+	if s.dekSvc == nil {
+		return nil, dekUnconfigured()
+	}
+	st, err := s.dekSvc.RewrapKey(ctx, req.GetTenantId(), req.GetKeyName(), req.GetVersion())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return dekwire.StatusProto(st), nil
+}

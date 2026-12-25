@@ -490,6 +490,7 @@ func (s *Server) buildHandlers() {
 	s.handleIf(dekOn, "dek.ListKeys", permission.DEKList, s.handleDEKListKeys)
 	s.handleIf(dekOn, "dek.DisableKey", permission.DEKDisable, s.handleDEKDisableKey)
 	s.handleIf(dekOn, "dek.DestroyKey", permission.DEKDestroy, s.handleDEKDestroyKey)
+	s.handleIf(dekOn, "dek.RewrapKey", permission.DEKRewrapKey, s.handleDEKRewrapKey)
 
 	// Tenant ABAC policy documents. Every method acts on the caller's own
 	// tenant.

@@ -31,8 +31,8 @@ import (
 // takes. The service refuses any tenant but the caller's own.
 const dekTenantArg = "Optional. The caller's own tenant ID; any other tenant is refused."
 
-// dekKeyNameArg describes the optional key name the status, rotate, encrypt
-// and decrypt tools take.
+// dekKeyNameArg describes the optional key name the status, rotate, encrypt,
+// decrypt and rewrap-key tools take.
 const dekKeyNameArg = "Optional. One of the caller's named keys; empty or absent means the tenant's default keyring."
 
 // dekTools returns the MCP tool registrations for the tenant DEK keyring.
@@ -50,6 +50,7 @@ func dekTools(svc service.DEKServicer) []serverTool {
 		{Tool: toolDEKListKeys(), Perm: permission.DEKList, Handler: handleDEKListKeys(svc)},
 		{Tool: toolDEKDisableKey(), Perm: permission.DEKDisable, Handler: handleDEKDisableKey(svc)},
 		{Tool: toolDEKDestroyKey(), Perm: permission.DEKDestroy, Handler: handleDEKDestroyKey(svc)},
+		{Tool: toolDEKRewrapKey(), Perm: permission.DEKRewrapKey, Handler: handleDEKRewrapKey(svc)},
 	}
 }
 
@@ -246,6 +247,25 @@ func handleDEKDestroyKey(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
 			return nil, &ToolError{Tool: "qrdb_dek_destroy_key", Err: err}
 		}
 		return toolJSONResult("qrdb_dek_destroy_key", dekwire.Status(st))
+	}
+}
+
+func toolDEKRewrapKey() mcp.Tool {
+	return mcp.NewTool("qrdb_dek_rewrap_key",
+		mcp.WithDescription("Wrap the key of one tenant DEK version again under the currently configured wrapping key. The key does not change: everything it encrypted still decrypts. Fails, changing nothing, if the key changed meanwhile. Never returns key material."),
+		mcp.WithString("tenant_id", mcp.Description(dekTenantArg)),
+		mcp.WithString("key_name", mcp.Description(dekKeyNameArg)),
+		mcp.WithNumber("version", mcp.Required(), mcp.Description("The key version to wrap again.")),
+	)
+}
+
+func handleDEKRewrapKey(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		st, err := svc.RewrapKey(ctx, mcp.ParseString(req, "tenant_id", ""), mcp.ParseString(req, "key_name", ""), mcp.ParseUInt64(req, "version", 0))
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_dek_rewrap_key", Err: err}
+		}
+		return toolJSONResult("qrdb_dek_rewrap_key", dekwire.Status(st))
 	}
 }
 
