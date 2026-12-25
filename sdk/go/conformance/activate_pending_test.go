@@ -68,16 +68,22 @@ func TestActivatePending_Matrix(t *testing.T) {
 // setupRetryInterval is the wait between two attempts of repeatUnavailable.
 const setupRetryInterval = 100 * time.Millisecond
 
+// answeredWith reports whether err is the node's own answer carrying
+// httpStatus over REST, or code over gRPC and the Unix socket.
+func answeredWith(err error, httpStatus int, code codes.Code) bool {
+	var reqErr *transport.RequestError
+	if errors.As(err, &reqErr) && reqErr.StatusCode == httpStatus {
+		return true
+	}
+	st, ok := grpcStatusOf(err)
+	return ok && st.Code() == code
+}
+
 // refusedUnavailable reports whether err is the node answering that it cannot
 // serve the request now: REST's 503, or gRPC's Unavailable. A sealed node's
 // 503 is a typed error of its own and is not one.
 func refusedUnavailable(err error) bool {
-	var reqErr *transport.RequestError
-	if errors.As(err, &reqErr) && reqErr.StatusCode == http.StatusServiceUnavailable {
-		return true
-	}
-	st, ok := grpcStatusOf(err)
-	return ok && st.Code() == codes.Unavailable
+	return answeredWith(err, http.StatusServiceUnavailable, codes.Unavailable)
 }
 
 // repeatUnavailable makes a test's setup write, and makes it again while the
@@ -138,29 +144,38 @@ func TestRepeatUnavailable(t *testing.T) {
 	})
 }
 
-// createPendingAccount creates the account a subtest starts from, within a
-// time limit of its own, so a node that is slow to take it leaves the subtest
-// its whole budget. A create refused as unavailable may have been applied:
-// before creating again, the account is looked up.
-func createPendingAccount(t *testing.T, cell context.Context, users transport.UserClient, name string) uint64 {
-	t.Helper()
-	ctx := subtestCtx(t, cell)
-	refused := false
-	u, err := repeatUnavailable(ctx, func() (*transport.User, error) {
-		if refused {
-			if u, err := users.GetUserByUsername(ctx, tenantid.System, name); err == nil {
-				return u, nil
-			}
-		}
+// createPendingUser creates a pending account, and creates it again while the
+// node refuses it as unavailable. A create refused that way may have been
+// applied, and the repeat is then refused because the account exists: the
+// account is looked up, and an error of the lookup is the result. A first
+// create refused because the account exists is an error like any other.
+func createPendingUser(ctx context.Context, users transport.UserClient, name string) (*transport.User, error) {
+	repeated := false
+	return repeatUnavailable(ctx, func() (*transport.User, error) {
 		u, err := users.CreateUser(ctx, &transport.CreateUserRequest{
 			Username:             name,
 			TenantID:             tenantid.System,
 			WithoutEmailLoginKey: true,
 			Pending:              true,
 		})
-		refused = err != nil
+		if repeated && answeredWith(err, http.StatusConflict, codes.AlreadyExists) {
+			found, lookupErr := users.GetUserByUsername(ctx, tenantid.System, name)
+			if lookupErr != nil {
+				return nil, fmt.Errorf("look up the account a repeated create found existing (%v): %w", err, lookupErr)
+			}
+			return found, nil
+		}
+		repeated = true
 		return u, err
 	})
+}
+
+// createPendingAccount creates the account a subtest starts from, within a
+// time limit of its own, so a node that is slow to take it leaves the subtest
+// its whole budget.
+func createPendingAccount(t *testing.T, cell context.Context, users transport.UserClient, name string) uint64 {
+	t.Helper()
+	u, err := createPendingUser(subtestCtx(t, cell), users, name)
 	if err != nil {
 		t.Fatalf("CreateUser(%s, pending): %v", name, err)
 	}
@@ -168,6 +183,69 @@ func createPendingAccount(t *testing.T, cell context.Context, users transport.Us
 		t.Fatalf("CreateUser(%s) lifecycle = %q, want pending", name, u.Lifecycle)
 	}
 	return u.ID
+}
+
+// scriptedUsers answers each CreateUser and GetUserByUsername with the next
+// error of its script, and with the account when that is nil.
+type scriptedUsers struct {
+	transport.UserClient
+	creates, lookups         []error
+	createCalls, lookupCalls int
+}
+
+func (s *scriptedUsers) CreateUser(_ context.Context, req *transport.CreateUserRequest) (*transport.User, error) {
+	s.createCalls++
+	if err := s.creates[s.createCalls-1]; err != nil {
+		return nil, err
+	}
+	return &transport.User{ID: 7, Username: req.Username, Lifecycle: "pending"}, nil
+}
+
+func (s *scriptedUsers) GetUserByUsername(_ context.Context, _, name string) (*transport.User, error) {
+	s.lookupCalls++
+	if err := s.lookups[s.lookupCalls-1]; err != nil {
+		return nil, err
+	}
+	return &transport.User{ID: 7, Username: name, Lifecycle: "pending"}, nil
+}
+
+// TestCreatePendingUser_AppliedThenRefused: a create the node applied and
+// then answered as unavailable is refused as existing when it is repeated,
+// and the account is the result. No other error is hidden.
+func TestCreatePendingUser_AppliedThenRefused(t *testing.T) {
+	rest := func(code int) error {
+		return &transport.RequestError{Method: "CreateUser", StatusCode: code, Err: errors.New(http.StatusText(code))}
+	}
+	wire := func(code codes.Code) error { return fmt.Errorf("transport: %w", status.Error(code, code.String())) }
+	unavailable, exists := rest(http.StatusServiceUnavailable), rest(http.StatusConflict)
+	denied := rest(http.StatusForbidden)
+
+	for name, tc := range map[string]struct {
+		creates, lookups []error
+		want             error
+	}{
+		"REST: applied, then refused":              {creates: []error{unavailable, exists}, lookups: []error{nil}},
+		"gRPC: applied, then refused":              {creates: []error{wire(codes.Unavailable), wire(codes.AlreadyExists)}, lookups: []error{nil}},
+		"not applied: the repeat creates it":       {creates: []error{unavailable, nil}},
+		"the lookup is refused as unavailable too": {creates: []error{unavailable, exists, exists}, lookups: []error{unavailable, nil}},
+		"the lookup's error is the result":         {creates: []error{unavailable, exists}, lookups: []error{denied}, want: denied},
+		"another error of the repeat":              {creates: []error{unavailable, denied}, want: denied},
+		"existing before the first create":         {creates: []error{exists}, want: exists},
+	} {
+		t.Run(name, func(t *testing.T) {
+			users := &scriptedUsers{creates: tc.creates, lookups: tc.lookups}
+			u, err := createPendingUser(boundedCtx(t), users, "p")
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("createPendingUser = %+v, %v; want error %v", u, err, tc.want)
+			}
+			if tc.want == nil && (u == nil || u.ID != 7) {
+				t.Fatalf("createPendingUser = %+v; want the account", u)
+			}
+			if users.createCalls != len(tc.creates) || users.lookupCalls != len(tc.lookups) {
+				t.Fatalf("%d creates, %d lookups; want %d and %d", users.createCalls, users.lookupCalls, len(tc.creates), len(tc.lookups))
+			}
+		})
+	}
 }
 
 func assertActivatePendingRace(t *testing.T, cell context.Context, users transport.UserClient) {
