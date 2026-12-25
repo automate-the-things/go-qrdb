@@ -303,9 +303,9 @@ func (e *KeyWrapFailedError) Error() string {
 	if e.Version != 0 {
 		msg += " version " + strconv.FormatUint(e.Version, 10)
 	}
-	// Only this package's own reason is shown. errors.As would find one a
-	// provider's error wraps, so the cause itself is tested.
-	if own, ok := e.Err.(*recordShapeError); ok {
+	// Only a reason this package wrote is shown, never the text of the cause.
+	var own *recordShapeError
+	if errors.As(e.Err, &own) {
 		msg += ": " + own.reason
 	}
 	return msg
