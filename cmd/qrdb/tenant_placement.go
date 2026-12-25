@@ -62,6 +62,9 @@ func newTenantPlacementPrepareCmd() *cobra.Command {
 			"--policy-out wrote and the signature to `placement set --sig-file`.\n" +
 			"--message-out writes the raw message bytes for the signing tool.",
 		Args: cobra.NoArgs,
+		// Prepare reads and writes local files only: it runs on a signing
+		// workstation with no server.
+		Annotations: map[string]string{offlineAnnotation: "true"},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			p, err := readPlacementPolicy(policyFile)
 			if err != nil {

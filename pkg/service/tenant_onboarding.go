@@ -103,7 +103,8 @@ type OnboardTenantRequest struct {
 
 	// PlacementPolicy is an optional signed placement policy at epoch 1, the
 	// JSON of placementpolicy.Policy, signed by the first admin's key. It is
-	// checked before anything is created and recorded once the tenant is.
+	// checked before anything is created and recorded before anything is
+	// placed for the tenant.
 	PlacementPolicy []byte
 
 	// beforeActivate runs while the created tenant is still provisioning,
@@ -194,11 +195,11 @@ type TenantOnboardingService struct {
 }
 
 // PlacementPolicyCreator checks the placement policy submitted with a
-// tenant's create against the first admin's key before anything is created,
-// and returns the claim that records it once the tenant is
-// (placementpolicy.Service).
+// tenant's create against the first admin's key before anything is created
+// (placementpolicy.Service). claim records it, before the tenant's first
+// placement decision; release takes the record back when the create is undone.
 type PlacementPolicyCreator interface {
-	CheckCreatePolicy(ctx context.Context, tenantID string, raw []byte, admin crypto.PublicKey) (func(context.Context) error, error)
+	CheckCreatePolicy(ctx context.Context, tenantID string, raw []byte, admin crypto.PublicKey) (claim, release func(context.Context) error, err error)
 }
 
 // DefaultTenantOnboardingTimeout bounds an onboarding from the service's
@@ -387,9 +388,15 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 		// always read it (TenantInfo.EffectiveIsolationType).
 		isolation = tenant.IsolationPrefix
 	}
+	// The service bounds the whole onboarding, the policy check's reads
+	// included; the caller's sooner deadline still applies. The audit outcome
+	// is settled on its own bound, so an onboarding the deadline cut short is
+	// still recorded.
+	provisionCtx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
 	// A submitted placement policy is checked before anything is written: an
 	// invalid one creates nothing.
-	claimPolicy, err := s.checkPlacementPolicy(ctx, req)
+	homes, err := s.checkPlacementPolicy(provisionCtx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -439,18 +446,13 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 		PendingAdmins:      s.pending,
 		BarrierAnchors:     s.barrierPins,
 		TrustDomain:        s.trustDomain,
-		Homes:              s.homes,
+		Homes:              homes,
 		PendingSOs:         s.pendingSOs,
 		SOPINs:             s.SOPINs(),
 		SeparationOfDuties: s.strictSoD,
 		Logger:             s.logger,
 		HostClosed:         raftHostClosed,
 	}
-	// The service bounds the provisioning; the caller's sooner deadline still
-	// applies. The audit outcome is settled on its own bound, so an
-	// onboarding the deadline cut short is still recorded.
-	provisionCtx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
 	soCfg, err := req.so(provisionCtx)
 	if err != nil {
 		settle(err)
@@ -474,15 +476,6 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 	if err != nil {
 		settle(err)
 		return nil, err
-	}
-	// The policy the check admitted is recorded once its tenant exists. A
-	// claim that fails leaves the tenant with today's placement, as one
-	// created with no policy; the caller sets the policy again.
-	if claimPolicy != nil {
-		if err := claimPolicy(provisionCtx); err != nil {
-			settle(err)
-			return nil, &TenantPlacementPolicyError{TenantID: req.ID, Err: err}
-		}
 	}
 	if result.AdminCompletionDue {
 		// The admin's account is a chain of raft writes after the commit:
@@ -522,10 +515,11 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 }
 
 // checkPlacementPolicy checks req's placement policy, if it carries one,
-// against its first admin's key, and returns the claim that records it.
-func (s *TenantOnboardingService) checkPlacementPolicy(ctx context.Context, req *OnboardTenantRequest) (func(context.Context) error, error) {
+// against its first admin's key, and returns the homes its tenant is
+// provisioned with: the service's own, behind the policy's claim.
+func (s *TenantOnboardingService) checkPlacementPolicy(ctx context.Context, req *OnboardTenantRequest) (bootstrap.HomeEnsurer, error) {
 	if len(req.PlacementPolicy) == 0 {
-		return nil, nil
+		return s.homes, nil
 	}
 	if s.policies == nil {
 		return nil, &TenantOnboardingFieldError{Field: "placement_policy"}
@@ -534,7 +528,36 @@ func (s *TenantOnboardingService) checkPlacementPolicy(ctx context.Context, req 
 	if err != nil {
 		return nil, err
 	}
-	return s.policies.CheckCreatePolicy(ctx, req.ID, req.PlacementPolicy, admin)
+	claim, release, err := s.policies.CheckCreatePolicy(ctx, req.ID, req.PlacementPolicy, admin)
+	if err != nil {
+		return nil, err
+	}
+	return policyHomes{homes: s.homes, claim: claim, release: release}, nil
+}
+
+// policyHomes records a new tenant's placement policy before its home, the
+// first thing placed for it, so no placement decision runs without the
+// policy.
+type policyHomes struct {
+	// homes is the service's HomeEnsurer; nil where a tenant has no home.
+	homes          bootstrap.HomeEnsurer
+	claim, release func(context.Context) error
+}
+
+// EnsureHome implements bootstrap.HomeEnsurer.
+func (h policyHomes) EnsureHome(ctx context.Context, tenantID string) error {
+	if err := h.claim(ctx); err != nil {
+		return &TenantPlacementPolicyError{TenantID: tenantID, Err: err}
+	}
+	if h.homes == nil {
+		return nil
+	}
+	return h.homes.EnsureHome(ctx, tenantID)
+}
+
+// UndoHome takes the policy back when the tenant's create is undone.
+func (h policyHomes) UndoHome(ctx context.Context, _ string) error {
+	return h.release(ctx)
 }
 
 // adminPublicKey is the first admin's public key, from its CSR or its
@@ -562,15 +585,16 @@ func adminPublicKey(req *OnboardTenantRequest) (crypto.PublicKey, error) {
 	return leaf.PublicKey, nil
 }
 
-// TenantPlacementPolicyError is a tenant created without the placement
-// policy its create carried: the policy's record could not be written.
+// TenantPlacementPolicyError is a tenant's create undone because the
+// placement policy it carried could not be recorded: nothing is placed for a
+// tenant ahead of its policy.
 type TenantPlacementPolicyError struct {
 	TenantID string
 	Err      error
 }
 
 func (e *TenantPlacementPolicyError) Error() string {
-	return "tenant " + e.TenantID + " created, but its placement policy was not recorded: " + e.Err.Error()
+	return "tenant " + e.TenantID + " not created: its placement policy was not recorded: " + e.Err.Error()
 }
 
 func (e *TenantPlacementPolicyError) Unwrap() error { return e.Err }
