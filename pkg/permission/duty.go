@@ -186,10 +186,13 @@ var (
 // Panics are deliberate, matching RegisterRoleGrant: both are
 // package-init-time or bootstrap-time programmer errors discovered before any
 // request is served, with no reasonable recovery.
+//
+// Like Register, it panics on a permission inside the reserved "ext." prefix.
 func RegisterDuty(duty Duty, perms ...Permission) {
 	if !duty.Valid() {
 		panic(&InvalidDutyError{Duty: duty})
 	}
+	assertNotReserved(perms)
 
 	dutyMu.Lock()
 	defer dutyMu.Unlock()
