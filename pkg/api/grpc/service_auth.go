@@ -755,9 +755,8 @@ func (s *qrdbServiceServer) ReconcileBuiltInRolesAllTenants(ctx context.Context,
 }
 
 // AllTenantsReconcileReportToProto converts an all-tenant reconcile report to
-// its protobuf form. It is exported because every transport that speaks the
-// qrdb.v1 messages -- gRPC, the Unix socket and QUIC -- encodes it the same
-// way, and one conversion keeps them from drifting.
+// its protobuf form. The gRPC and Unix socket listeners serve the same service,
+// so both answer through this one conversion. QUIC answers its own JSON shape.
 func AllTenantsReconcileReportToProto(report *role.AllTenantsReconcileReport) *pb.ReconcileBuiltInRolesAllTenantsResponse {
 	out := &pb.ReconcileBuiltInRolesAllTenantsResponse{}
 	if report == nil {
@@ -841,13 +840,9 @@ func (s *qrdbServiceServer) IssueCert(ctx context.Context, req *pb.IssueCertRequ
 	if s.certEnroll == nil {
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "cert enrollment"})
 	}
-	var ttl time.Duration
-	if req.GetTtl() != "" {
-		d, err := time.ParseDuration(req.GetTtl())
-		if err != nil {
-			return nil, mapServiceError(&TTLParseError{Value: req.GetTtl(), Err: err})
-		}
-		ttl = d
+	ttl, err := parseOptionalTTL(req.GetTtl())
+	if err != nil {
+		return nil, mapServiceError(err)
 	}
 	tenantID := callerTenant(ctx)
 	if err := s.authorizeCertTenant(ctx, tenantID, permission.CertsIssue); err != nil {
@@ -893,13 +888,9 @@ func (s *qrdbServiceServer) IssueDelegation(ctx context.Context, req *pb.IssueDe
 	if s.certEnroll == nil {
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "cert enrollment"})
 	}
-	var ttl time.Duration
-	if req.GetTtl() != "" {
-		d, err := time.ParseDuration(req.GetTtl())
-		if err != nil {
-			return nil, mapServiceError(&TTLParseError{Value: req.GetTtl(), Err: err})
-		}
-		ttl = d
+	ttl, err := parseOptionalTTL(req.GetTtl())
+	if err != nil {
+		return nil, mapServiceError(err)
 	}
 	tenantID := callerTenant(ctx)
 	if err := s.authorizeCertTenant(ctx, tenantID, permission.CertsDelegate); err != nil {
@@ -1188,7 +1179,7 @@ func certRecordToProto(rec *cert.CertRecord) *pb.CertRecord {
 }
 
 // ---------------------------------------------------------------------------
-// Auth error mapping
+// Auth time conversion helpers
 // ---------------------------------------------------------------------------
 
 // lastAuthUnix renders a nil-able last-authentication time as seconds since the
@@ -1199,6 +1190,19 @@ func lastAuthUnix(at *time.Time) int64 {
 		return 0
 	}
 	return at.UTC().Unix()
+}
+
+// parseOptionalTTL parses the duration string of a request's optional TTL
+// field: empty is zero, and one that does not parse is a *TTLParseError.
+func parseOptionalTTL(value string) (time.Duration, error) {
+	if value == "" {
+		return 0, nil
+	}
+	ttl, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, &TTLParseError{Value: value, Err: err}
+	}
+	return ttl, nil
 }
 
 // pendingTTLFromSeconds converts the wire TTL to a duration. A value too large
