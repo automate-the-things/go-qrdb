@@ -59,7 +59,8 @@ var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
 // encodeJournal renders the buffered operations as a self-verifying
 // journal image: magic, records, and a trailing CRC-32C over everything
-// before it.
+// before it. The format has no record for a range delete, so ops must hold
+// none (see expandRanges).
 func encodeJournal(ops []storage.BufferedOp) []byte {
 	var b bytes.Buffer
 	b.WriteString(journalMagic)

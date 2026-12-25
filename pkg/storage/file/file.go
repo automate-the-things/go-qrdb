@@ -990,8 +990,7 @@ func (e *Engine) DeleteRange(start, end []byte) (err error) {
 	return e.deleteRange(start, end)
 }
 
-// deleteRange is DeleteRange without the write lock, for callers that already
-// hold it: a batch commit and open-time recovery.
+// deleteRange is DeleteRange without the write lock, which the caller holds.
 func (e *Engine) deleteRange(start, end []byte) error {
 	if e.closed.Load() {
 		return &storage.ClosedError{}

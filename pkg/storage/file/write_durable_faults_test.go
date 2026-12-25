@@ -19,7 +19,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
@@ -159,49 +158,16 @@ func TestWriteDurable_RenameFailureDiscardsTemp(t *testing.T) {
 	}
 }
 
-// TestApplyBufferedOps_ErrorPropagates covers applyBufferedOps' two error
-// returns around a range op: the point ops before it, and the range delete
-// itself.
+// TestApplyBufferedOps_ErrorPropagates covers a point operation's failure
+// reaching applyBufferedOps' caller.
 func TestApplyBufferedOps_ErrorPropagates(t *testing.T) {
-	cases := map[string]struct {
-		setup func(t *testing.T, e *Engine)
-		ops   []storage.BufferedOp
-		want  error
-	}{
-		"point-op-before-range": {
-			want: storage.ErrEmptyKey,
-			ops: []storage.BufferedOp{
-				{Key: []byte{}, Value: []byte("v")},
-				{Key: []byte("a"), RangeEnd: []byte("z"), Range: true},
-			},
-		},
-		"range-delete": {
-			want: syscall.EISDIR,
-			setup: func(t *testing.T, e *Engine) {
-				if err := e.Set([]byte("m"), []byte("v")); err != nil {
-					t.Fatal(err)
-				}
-				replaceRecordWithDirLink(t, e, []byte("m"))
-			},
-			ops: []storage.BufferedOp{
-				{Key: []byte("b"), Value: []byte("v")},
-				{Key: []byte("a"), RangeEnd: []byte("z"), Range: true},
-			},
-		},
+	e, err := New(memdir.TempDir(t))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			e, err := New(memdir.TempDir(t))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = e.Close() }()
-			if tc.setup != nil {
-				tc.setup(t, e)
-			}
-			if err := e.applyBufferedOps(tc.ops); !errors.Is(err, tc.want) {
-				t.Fatalf("applyBufferedOps = %v, want %v", err, tc.want)
-			}
-		})
+	defer func() { _ = e.Close() }()
+	ops := []storage.BufferedOp{{Key: []byte{}, Value: []byte("v")}}
+	if err := e.applyBufferedOps(ops); !errors.Is(err, storage.ErrEmptyKey) {
+		t.Fatalf("applyBufferedOps = %v, want %v", err, storage.ErrEmptyKey)
 	}
 }
