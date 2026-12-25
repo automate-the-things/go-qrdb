@@ -49,6 +49,7 @@ func TestRetryAfter_ReadsEveryDelayingRefusal(t *testing.T) {
 		"auth rate limit":       {&middleware.RateLimitedError{RetryAfter: 6 * time.Second}, 6 * time.Second},
 		"undone tenant id":      {&tenant.TenantUndoPendingError{TenantID: "t", RetryAfter: 7 * time.Second}, 7 * time.Second},
 		"client address limit":  {&clientlimit.RateLimitedError{Client: "192.0.2.1", RetryAfter: 8 * time.Second}, 8 * time.Second},
+		"deletion audit":        {&tenant.TenantDeletedAuditPendingError{TenantID: "t", RetryAfter: 9 * time.Second}, 9 * time.Second},
 	}
 	for name, tc := range cases {
 		got, ok := RetryAfter(tc.err)
