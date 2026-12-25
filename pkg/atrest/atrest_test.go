@@ -117,24 +117,24 @@ func newNoneBarrier(t *testing.T) *seal.StorageBarrier {
 	return barrier
 }
 
-// TestEncryptor_Encrypts proves Encrypts is true only for a barrier whose
+// TestEncryptor_Encrypts proves encrypts is true only for a barrier whose
 // active strategy encrypts: nil and StrategyNone barriers do not.
 func TestEncryptor_Encrypts(t *testing.T) {
 	var nilEnc *atrest.Encryptor
-	if nilEnc.Encrypts() {
+	if atrest.Encrypts(nilEnc) {
 		t.Fatal("nil Encryptor: Encrypts() = true")
 	}
-	if atrest.New(nil).Encrypts() {
+	if atrest.Encrypts(atrest.New(nil)) {
 		t.Fatal("no barrier: Encrypts() = true")
 	}
 	none := atrest.New(newNoneBarrier(t))
 	if !none.Enabled() {
 		t.Fatal("StrategyNone barrier: Enabled() = false, want true")
 	}
-	if none.Encrypts() {
+	if atrest.Encrypts(none) {
 		t.Fatal("StrategyNone barrier: Encrypts() = true, want false")
 	}
-	if !atrest.New(newTestBarrier(t)).Encrypts() {
+	if !atrest.Encrypts(atrest.New(newTestBarrier(t))) {
 		t.Fatal("passphrase barrier: Encrypts() = false, want true")
 	}
 }

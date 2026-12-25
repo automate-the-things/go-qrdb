@@ -153,6 +153,20 @@ func runReadAfterSeal(t *testing.T, kind engineKind) {
 					t.Fatalf("Update %s: %v", k, err)
 				}
 			}
+			for _, cmd := range [][]byte{
+				encodeSealCmd(protocol.EncodeVectorNamespaceCreate(protocol.VectorNamespaceCreateParams{Name: sealVectorNamespace, Dimension: 1})),
+				encodeSealCmd(protocol.EncodeVectorUpsert(sealVectorNamespace, 0, protocol.VectorUpsertParams{Embedding: []float32{1}})),
+			} {
+				idx++
+				results := make([]sm.Result, 1)
+				if err := eng.Update(ctx, []sm.Entry{{Index: idx, Cmd: cmd}}, results); err != nil {
+					t.Fatalf("vector Update: %v", err)
+				}
+				if refusal, refused := protocol.DecodeAppError(results[0].Data); refused {
+					t.Fatalf("vector Update refused: %v", refusal)
+				}
+			}
+			assertVectorFound(ctx, t, eng)
 			// Warm every cache: the reads below must not be served from one.
 			for k, v := range sealKeys {
 				got, found, err := kind.get(ctx, eng, k)
@@ -172,6 +186,14 @@ func runReadAfterSeal(t *testing.T, kind engineKind) {
 			if v, err := snap.Get([]byte("acct/1")); !st.isSealed(err) {
 				t.Errorf("snapshot Get under seal = %q, %v; want the store's sealed error", v, err)
 			}
+			it := snap.NewIterator(nil)
+			if it.SeekToFirst() {
+				t.Errorf("snapshot iteration under seal found %q", it.Key())
+			}
+			if err := it.Error(); !st.isSealed(err) {
+				t.Errorf("snapshot iteration under seal = %v; want the store's sealed error", err)
+			}
+			_ = it.Close()
 			_ = snap.Close()
 
 			// A read-modify-write under the seal writes nothing.
@@ -209,6 +231,7 @@ func runReadAfterSeal(t *testing.T, kind engineKind) {
 					t.Errorf("get %s after unseal = %q, %v, %v; want %q", k, got, found, err, v)
 				}
 			}
+			assertVectorFound(ctx, t, eng)
 		})
 	}
 }
@@ -228,11 +251,41 @@ func assertSealedReads(ctx context.Context, t *testing.T, kind engineKind, st se
 			t.Errorf("scan %d under seal = %v, %v; want the store's sealed error", i, res, err)
 		}
 	}
+	// The vector index answers from memory: the search must ask the store. An
+	// absent namespace is refused too, not reported as not found.
+	for _, ns := range []string{sealVectorNamespace, "absent"} {
+		if res, err := searchSealVector(ctx, eng, ns); !st.isSealed(err) {
+			t.Errorf("vector search of %q under seal = %v, %v; want the store's sealed error", ns, res, err)
+		}
+	}
+}
+
+const sealVectorNamespace = "seal-vectors"
+
+func searchSealVector(ctx context.Context, eng sealEngine, namespace string) (interface{}, error) {
+	return eng.Lookup(ctx, service.VectorSearchQuery{Namespace: namespace, Query: []float32{1}, K: 1})
+}
+
+func assertVectorFound(ctx context.Context, t *testing.T, eng sealEngine) {
+	t.Helper()
+	res, err := searchSealVector(ctx, eng, sealVectorNamespace)
+	if err != nil {
+		t.Fatalf("vector search of an unsealed store: %v", err)
+	}
+	if hits, ok := res.([]service.VectorSearchHit); !ok || len(hits) != 1 {
+		t.Fatalf("vector search of an unsealed store = %v; want one hit", res)
+	}
 }
 
 func TestKVEngine_ReadAfterSeal_FailsClosed(t *testing.T) {
 	runReadAfterSeal(t, engineKind{
-		open: func(_ *testing.T, stg storage.Storage) sealEngine { return engine.NewKVEngine(stg) },
+		open: func(t *testing.T, stg storage.Storage) sealEngine {
+			e := engine.NewKVEngine(stg, engine.WithKVVectorIndex("", nil))
+			if err := e.WarmVectorIndex(); err != nil {
+				t.Fatalf("WarmVectorIndex: %v", err)
+			}
+			return e
+		},
 		put: func(t *testing.T, key, value string) []byte {
 			return encodeSealCmd(kv.EncodePut([]byte(key), []byte(value)))
 		},
@@ -258,9 +311,12 @@ func TestKVEngine_ReadAfterSeal_FailsClosed(t *testing.T) {
 func TestMVCCEngine_ReadAfterSeal_FailsClosed(t *testing.T) {
 	runReadAfterSeal(t, engineKind{
 		open: func(t *testing.T, stg storage.Storage) sealEngine {
-			e, err := engine.NewMVCCEngine(stg)
+			e, err := engine.NewMVCCEngine(stg, engine.WithMVCCVectorIndex("", nil))
 			if err != nil {
 				t.Fatalf("NewMVCCEngine: %v", err)
+			}
+			if err := e.WarmVectorIndex(); err != nil {
+				t.Fatalf("WarmVectorIndex: %v", err)
 			}
 			return e
 		},

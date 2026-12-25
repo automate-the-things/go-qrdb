@@ -12,7 +12,9 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
 
@@ -46,6 +48,37 @@ func startSeal(b *seal.StorageBarrier) <-chan error {
 		runtime.Gosched()
 	}
 	return sealed
+}
+
+// A vector search is served from an index in memory, which holds decrypted
+// vectors: once the barrier is sealed it is refused like a read of the store.
+func TestMVCCLookup_RealSealRefusesVectorSearch(t *testing.T) {
+	s, b := openSealedMVCC(t)
+	ctx := context.Background()
+	create, err := protocol.EncodeVectorNamespaceCreate(protocol.VectorNamespaceCreateParams{Name: "ns", Dimension: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upsert, err := protocol.EncodeVectorUpsert("ns", 0, protocol.VectorUpsertParams{Embedding: []float32{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(ctx, []sm.Entry{{Index: 2, Cmd: create}, {Index: 3, Cmd: upsert}}, make([]sm.Result, 2)); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	search := service.VectorSearchQuery{Namespace: "ns", Query: []float32{1}, K: 1}
+	res, err := s.Lookup(ctx, search)
+	if hits, ok := res.([]service.VectorSearchHit); err != nil || !ok || len(hits) != 1 {
+		t.Fatalf("search before the seal = %v, %v; want one hit", res, err)
+	}
+
+	if err := b.Seal(); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	var refused *pebbleStorage.SealedError
+	if res, err := s.Lookup(ctx, search); !errors.As(err, &refused) {
+		t.Fatalf("search under the seal = %v, %v; want a *SealedError", res, err)
+	}
 }
 
 // A put admitted before a real seal's gate closes reads the key's previous

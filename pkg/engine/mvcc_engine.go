@@ -1131,15 +1131,7 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 		if e.indexMgr == nil {
 			return nil, &InvalidQueryError{Reason: "vector index not configured"}
 		}
-		hits, err := e.indexMgr.Search(q.Namespace, q.Query, q.K)
-		if err != nil {
-			return nil, err
-		}
-		results := make([]service.VectorSearchHit, len(hits))
-		for i, h := range hits {
-			results[i] = service.VectorSearchHit{ID: h.ID, Distance: h.Distance}
-		}
-		return results, nil
+		return e.indexMgr.answer(r, q)
 
 	default:
 		return nil, &InvalidQueryError{Reason: "unsupported query type"}
