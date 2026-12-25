@@ -27,7 +27,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -51,49 +50,6 @@ func TestPut_RefusesIgnoreValueWithAValueAndAnEmptyKey(t *testing.T) {
 
 	if _, err := srv.Put(context.Background(), &pb.PutRequest{}); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("empty key: err = %v, want InvalidArgument", err)
-	}
-}
-
-func TestPut_KeepReadFailureIsInternal(t *testing.T) {
-	t.Parallel()
-	mvcc := &mockMVCCKVServicer{
-		getRevisionFn: func(context.Context, string) (*kv.KeyValue, error) {
-			return nil, errors.New("disk gone")
-		},
-	}
-	srv := newTestKVServer(mvcc, &mockTransactionServicer{})
-	_, err := srv.Put(context.Background(), &pb.PutRequest{Key: []byte("k"), IgnoreValue: true})
-	wantInternal(t, "ignore_value read failure", err, "put: disk gone")
-}
-
-// A key that changes between every read and write fails the compare on
-// each attempt; the put gives up with Aborted and writes nothing.
-func TestPut_KeepGivesUpWhenTheKeyKeepsChanging(t *testing.T) {
-	t.Parallel()
-	reads := 0
-	mvcc := &mockMVCCKVServicer{
-		getRevisionFn: func(context.Context, string) (*kv.KeyValue, error) {
-			reads++
-			return &kv.KeyValue{Key: []byte("k"), Value: []byte("v"), ModRevision: int64(reads)}, nil
-		},
-	}
-	executes := 0
-	tx := &mockTransactionServicer{
-		executeFn: func(_ context.Context, compares []service.Compare, _, _ []service.Op) (*service.TransactionResponse, error) {
-			executes++
-			if len(compares) != 1 || compares[0].Target != service.CompareModRevision {
-				t.Errorf("compares = %+v, want one mod-revision compare", compares)
-			}
-			return &service.TransactionResponse{Succeeded: false, Revision: 50}, nil
-		},
-	}
-	srv := newTestKVServer(mvcc, tx)
-	_, err := srv.Put(context.Background(), &pb.PutRequest{Key: []byte("k"), IgnoreValue: true})
-	if status.Code(err) != codes.Aborted {
-		t.Fatalf("err = %v, want Aborted", err)
-	}
-	if executes != putKeepRetries || reads != putKeepRetries {
-		t.Fatalf("attempts: %d reads, %d writes, want %d of each", reads, executes, putKeepRetries)
 	}
 }
 

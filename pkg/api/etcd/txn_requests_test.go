@@ -186,6 +186,61 @@ func TestTxnRequests_PutIgnoreOnAbsentKeyIsKeyNotFound(t *testing.T) {
 	}
 }
 
+// A put of a nested transaction keeps its key's value or lease as one of the
+// request's own branches does, an absent key refuses the whole Txn when its
+// arm runs, and the arm that does not run keeps nothing.
+func TestTxnRequests_NestedPutIgnoreValueAndLease(t *testing.T) {
+	s := newTxnStack(t)
+	ctx := context.Background()
+	l, err := s.leaseSvc.Grant(ctx, 60)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	s.txn(t, &pb.TxnRequest{Success: ops(keepPutOp("k", "v1", l.ID, false, false), putOp("m", "m1"))})
+
+	resp := s.txn(t, &pb.TxnRequest{Success: ops(nestedOp(ops(
+		keepPutOp("k", "v2", 0, false, true),
+		nestedOp(ops(keepPutOp("m", "", l.ID, true, false)), nil),
+	), ops(keepPutOp("absent", "", 0, true, false))))})
+	for key, want := range map[string]string{"k": "v2", "m": "m1"} {
+		kvs := s.get(t, key).Kvs
+		if len(kvs) != 1 || string(kvs[0].Value) != want || kvs[0].Lease != l.ID || kvs[0].ModRevision != resp.Header.Revision {
+			t.Fatalf("%s = %+v, want %s under lease %d at revision %d", key, kvs, want, l.ID, resp.Header.Revision)
+		}
+	}
+
+	_, err = s.kv.Txn(ctx, &pb.TxnRequest{Success: ops(putOp("side", "x"),
+		nestedOp(ops(keepPutOp("absent", "", 0, true, false)), nil))})
+	if !errors.Is(err, rpctypes.ErrGRPCKeyNotFound) {
+		t.Fatalf("nested ignore_value on an absent key: err = %v, want %v", err, rpctypes.ErrGRPCKeyNotFound)
+	}
+	if kvs := s.get(t, "side").Kvs; len(kvs) != 0 {
+		t.Fatalf("the refused Txn wrote side = %+v", kvs)
+	}
+}
+
+// The values puts keep are not part of the command: a Txn keeping more bytes
+// than one entry carries, in either branch, runs.
+func TestTxnRequests_KeptValuesDoNotCountAgainstTheEntry(t *testing.T) {
+	s := newTxnStack(t)
+	value := strings.Repeat("v", 1<<20)
+	keys := maxTxnCommandSize>>20 + 1
+	keep := make([]*pb.RequestOp, keys)
+	for i := range keep {
+		key := fmt.Sprintf("big/%03d", i)
+		s.put(t, key, value)
+		keep[i] = &pb.RequestOp{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte(key), IgnoreValue: true}}}
+	}
+	if resp := s.txn(t, &pb.TxnRequest{Success: ops(putOp("small", "s")), Failure: keep}); !resp.Succeeded {
+		t.Fatal("the success branch did not run")
+	}
+	resp := s.txn(t, &pb.TxnRequest{Success: keep})
+	kvs := s.get(t, "big/000").Kvs
+	if len(kvs) != 1 || string(kvs[0].Value) != value || kvs[0].Version != 2 || kvs[0].ModRevision != resp.Header.Revision {
+		t.Fatalf("big/000: want its value kept at version 2 and revision %d", resp.Header.Revision)
+	}
+}
+
 // A put in a Txn with ignore_value and a value, or ignore_lease and a lease,
 // is refused as etcd refuses it.
 func TestTxnRequests_PutIgnoreWithValueOrLeaseIsRefused(t *testing.T) {
@@ -419,33 +474,26 @@ func TestTxnRequests_RangeCountOnlyOverReplyBound(t *testing.T) {
 	}
 }
 
-// hookedMVCC runs after once a GetRevision of key has answered, before the
-// Txn that read it is proposed: a deterministic write between the read and
-// the entry.
-type hookedMVCC struct {
-	service.MVCCKVServicer
-	key   string
-	after func()
-	calls int
+// hookedTxn runs before ahead of the next Execute: a deterministic write
+// between the listener's plan and the entry.
+type hookedTxn struct {
+	service.TransactionServicer
+	before func()
+	calls  int
 }
 
-func (h *hookedMVCC) GetRevision(ctx context.Context, key string) (*service.KeyValue, error) {
-	kv, err := h.MVCCKVServicer.GetRevision(ctx, key)
-	if key == h.key {
-		h.calls++
-		if h.after != nil {
-			after := h.after
-			h.after = nil
-			after()
-		}
+func (h *hookedTxn) Execute(ctx context.Context, compares []service.Compare, success, failure []service.Op) (*service.TransactionResponse, error) {
+	if before := h.before; before != nil {
+		h.before = nil
+		before()
 	}
-	return kv, err
+	h.calls++
+	return h.TransactionServicer.Execute(ctx, compares, success, failure)
 }
 
-// A kept key written after the listener read it and before the entry: the
-// entry's guard fails, the Txn is read again, and the committed put keeps
-// the newer value and lease, with the companion put written exactly once.
-func TestTxnRequests_KeptKeyChangedAfterRead(t *testing.T) {
+// A kept key written just before the entry: the put keeps the newer value and
+// lease, at the first entry, with the companion put written exactly once.
+func TestTxnRequests_KeptKeyChangedBeforeTheEntry(t *testing.T) {
 	s := newTxnStack(t)
 	ctx := context.Background()
 	l1, err := s.leaseSvc.Grant(ctx, 60)
@@ -453,16 +501,18 @@ func TestTxnRequests_KeptKeyChangedAfterRead(t *testing.T) {
 		t.Fatalf("Grant: %v", err)
 	}
 	s.put(t, "k", "old")
-	hook := &hookedMVCC{MVCCKVServicer: s.kv.mvccSvc, key: "k"}
-	hook.after = func() {
+	stored := s.kv.txSvc
+	hook := &hookedTxn{TransactionServicer: stored}
+	hook.before = func() {
+		s.kv.txSvc = stored
 		if _, err := s.kv.Put(ctx, &pb.PutRequest{Key: []byte("k"), Value: []byte("newer"), Lease: l1.ID}); err != nil {
 			t.Errorf("interleaved put: %v", err)
 		}
 	}
-	s.kv.mvccSvc = hook
+	s.kv.txSvc = hook
 	resp := s.txn(t, &pb.TxnRequest{Success: ops(keepPutOp("k", "", 0, true, true), putOp("companion", "c"))})
-	if !resp.Succeeded || hook.calls < 2 {
-		t.Fatalf("txn = %+v after %d reads, want success after a second read", resp, hook.calls)
+	if !resp.Succeeded || hook.calls != 1 {
+		t.Fatalf("txn = %+v after %d entries, want success at the first", resp, hook.calls)
 	}
 	kvs := s.get(t, "k").Kvs
 	if len(kvs) != 1 || string(kvs[0].Value) != "newer" || kvs[0].Lease != l1.ID || kvs[0].Version != 3 {
@@ -473,40 +523,47 @@ func TestTxnRequests_KeptKeyChangedAfterRead(t *testing.T) {
 	}
 }
 
-// A key only the branch the compares did not choose keeps may change on
-// every attempt: the chosen branch is not guarded on it, so the Txn
-// commits rather than aborting.
-func TestTxnRequests_UnchosenBranchKeptKeyDoesNotAbort(t *testing.T) {
-	s := newTxnStack(t)
-	ctx := context.Background()
-	s.put(t, "hot", "0")
-	hook := &hookedMVCC{MVCCKVServicer: s.kv.mvccSvc, key: "hot"}
-	var rewrite func()
-	rewrite = func() {
-		if _, err := s.kv.Put(ctx, &pb.PutRequest{Key: []byte("hot"), Value: []byte("x")}); err != nil {
-			t.Errorf("interleaved put: %v", err)
+// The lease of a key only the branch the compares did not choose keeps is
+// revoked, and the key with it, just before the entry: the chosen branch does
+// not depend on either and commits at the first entry, at any depth.
+func TestTxnRequests_UnchosenBranchKeptLeaseDoesNotAbort(t *testing.T) {
+	keep := keepPutOp("hot", "", 0, true, true)
+	for name, unchosen := range map[string][]*pb.RequestOp{
+		"outer":  ops(keep),
+		"nested": ops(nestedOp(ops(keep), nil)),
+	} {
+		s := newTxnStack(t)
+		ctx := context.Background()
+		l1, err := s.leaseSvc.Grant(ctx, 60)
+		if err != nil {
+			t.Fatalf("Grant: %v", err)
 		}
-		hook.after = rewrite
-	}
-	hook.after = rewrite
-	s.kv.mvccSvc = hook
-	resp := s.txn(t, &pb.TxnRequest{
-		Compare: []*pb.Compare{valueCmp("hot", pb.Compare_NOT_EQUAL, "never")},
-		Success: ops(putOp("chosen", "1")),
-		Failure: ops(keepPutOp("hot", "", 0, true, false)),
-	})
-	if !resp.Succeeded || hook.calls != 1 {
-		t.Fatalf("txn = %+v after %d reads, want the success branch at the first entry", resp, hook.calls)
-	}
-	if got := s.get(t, "chosen").Kvs; len(got) != 1 {
-		t.Fatalf("chosen = %+v, want written", got)
+		s.txn(t, &pb.TxnRequest{Success: ops(keepPutOp("hot", "0", l1.ID, false, false))})
+		hook := &hookedTxn{TransactionServicer: s.kv.txSvc}
+		hook.before = func() {
+			if err := s.leaseSvc.Revoke(ctx, l1.ID); err != nil {
+				t.Errorf("Revoke: %v", err)
+			}
+		}
+		s.kv.txSvc = hook
+		resp := s.txn(t, &pb.TxnRequest{
+			Compare: []*pb.Compare{valueCmp("absent", pb.Compare_EQUAL, "x")},
+			Success: unchosen,
+			Failure: ops(putOp("chosen", "1")),
+		})
+		if resp.Succeeded || hook.calls != 1 {
+			t.Fatalf("%s: txn = %+v after %d entries, want the failure branch at the first", name, resp, hook.calls)
+		}
+		if got := s.get(t, "chosen").Kvs; len(got) != 1 {
+			t.Fatalf("%s: chosen = %+v, want written", name, got)
+		}
 	}
 }
 
-// The lease a put keeps is revoked, and the key with it, after the read:
-// the Txn reads again and answers etcd's key-not-found error for the now
-// absent key, writing nothing, not the lease's not-found error.
-func TestTxnRequests_KeptLeaseRevokedAfterRead(t *testing.T) {
+// The lease a put keeps is revoked, and the key with it, just before the
+// entry: the Txn answers etcd's key-not-found error for the now absent key,
+// writing nothing, not the lease's not-found error.
+func TestTxnRequests_KeptLeaseRevokedBeforeTheEntry(t *testing.T) {
 	s := newTxnStack(t)
 	ctx := context.Background()
 	l1, err := s.leaseSvc.Grant(ctx, 60)
@@ -514,13 +571,13 @@ func TestTxnRequests_KeptLeaseRevokedAfterRead(t *testing.T) {
 		t.Fatalf("Grant: %v", err)
 	}
 	s.txn(t, &pb.TxnRequest{Success: ops(keepPutOp("k", "v", l1.ID, false, false))})
-	hook := &hookedMVCC{MVCCKVServicer: s.kv.mvccSvc, key: "k"}
-	hook.after = func() {
+	hook := &hookedTxn{TransactionServicer: s.kv.txSvc}
+	hook.before = func() {
 		if err := s.leaseSvc.Revoke(ctx, l1.ID); err != nil {
 			t.Errorf("Revoke: %v", err)
 		}
 	}
-	s.kv.mvccSvc = hook
+	s.kv.txSvc = hook
 	_, err = s.kv.Txn(ctx, &pb.TxnRequest{Success: ops(keepPutOp("k", "v2", 0, false, true), putOp("companion", "c"))})
 	if !errors.Is(err, rpctypes.ErrGRPCKeyNotFound) {
 		t.Fatalf("err = %v, want etcd's key-not-found error", err)

@@ -745,14 +745,6 @@ func TestTxn_UnsupportedRequestsAreUnimplemented(t *testing.T) {
 	s := newTxnStack(t)
 	reqs := map[string]*pb.TxnRequest{
 		"range at a past revision": {Success: []*pb.RequestOp{rangeOp(&pb.RangeRequest{Key: []byte("a"), Revision: 1})}},
-		// A put keeping the stored value or lease is served in the
-		// request's own branches (txnKeepingCurrent), not in a nested txn.
-		"nested put with ignore_value": {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{
-			Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{
-				RequestPut: &pb.PutRequest{Key: []byte("a"), IgnoreValue: true}}}}}}}}},
-		"nested put with ignore_lease": {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{
-			Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{
-				RequestPut: &pb.PutRequest{Key: []byte("a"), Value: []byte("v"), IgnoreLease: true}}}}}}}}},
 	}
 	for name, req := range reqs {
 		if _, err := s.kv.Txn(context.Background(), req); status.Code(err) != codes.Unimplemented {
