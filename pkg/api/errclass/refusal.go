@@ -18,11 +18,13 @@ import (
 	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
+	"github.com/jeremyhahn/go-qrdb/internal/indexpagewire"
 	"github.com/jeremyhahn/go-qrdb/internal/wireconflict"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -57,6 +59,25 @@ var refusals = []refusalEncoder{
 	vectorRefusal,
 	featureWithdrawRefusal,
 	placementPolicyRefusal,
+	indexPageRefusal,
+}
+
+// indexPageRefusal encodes a refused index page -- a limit out of range, a
+// position that is not one of the index, an index that cannot be paged -- so
+// a remote client rebuilds the same pkg/index error. As with lockRefusal,
+// only an error that classifies as its outcome is one.
+func indexPageRefusal(err error) (string, map[string]string, bool) {
+	class := Classify(err)
+	if e, ok := errors.AsType[*index.PageLimitError](err); ok && class == InvalidArgument {
+		return indexpagewire.ReasonLimit, indexpagewire.LimitMetadata(e), true
+	}
+	if e, ok := errors.AsType[*index.InvalidPagePositionError](err); ok && class == InvalidArgument {
+		return indexpagewire.ReasonInvalidPosition, indexpagewire.InvalidPositionMetadata(e), true
+	}
+	if e, ok := errors.AsType[*index.PageUnsupportedError](err); ok && class == FailedPrecondition {
+		return indexpagewire.ReasonUnsupported, indexpagewire.UnsupportedMetadata(e), true
+	}
+	return "", nil, false
 }
 
 // featureWithdrawRefusal names the feature a withdrawal was refused for --
@@ -126,11 +147,16 @@ func PlacementPolicyWireError(err error) error {
 
 // placementPolicyWire returns the transport's typed error for the
 // placement-policy refusal err wraps and the reason that names it on the
-// wire, or nil.
+// wire, or nil. A corrupt stored record is none: it wraps the *PolicyError
+// its verification met, which is the server's damage, not a refusal of the
+// caller's policy.
 func placementPolicyWire(err error) (interface {
 	error
 	Metadata() map[string]string
 }, string) {
+	if _, ok := errors.AsType[*placementpolicy.CorruptRecordError](err); ok {
+		return nil, ""
+	}
 	if e, ok := errors.AsType[*placementpolicy.PolicyError](err); ok {
 		return &transport.PlacementPolicyRefusedError{Tenant: e.Tenant, Epoch: e.Epoch, Reason: string(e.Reason)},
 			transport.ReasonPlacementPolicyRefused
