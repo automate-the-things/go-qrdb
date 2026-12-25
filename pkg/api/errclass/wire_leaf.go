@@ -33,8 +33,7 @@ import (
 
 // isWireLeaf reports whether err itself is a wire leaf.
 func isWireLeaf(err error) bool {
-	_, ok := err.(*dek.KeyWrapFailedError)
-	return ok
+	return isLeafOf[*dek.KeyWrapFailedError](err)
 }
 
 // wireLeafIn reports whether err's chain holds a wire leaf.
@@ -86,7 +85,7 @@ func wireView(err error) error {
 	case !wireLeafIn(err):
 		return err
 	case isWireLeaf(err):
-		return wireLeafOnly{err: err}
+		return wireLeafOnlyError{err: err}
 	}
 	return &wireCutError{err: err, cut: wireLeafCauses(err)}
 }
@@ -160,13 +159,13 @@ func (c *wireCutError) Unwrap() []error {
 	return viewed
 }
 
-// wireLeafOnly is a wire leaf with nothing below it: it answers Is and As for
+// wireLeafOnlyError is a wire leaf with nothing below it: it answers Is and As for
 // the leaf alone and unwraps to nothing.
-type wireLeafOnly struct{ err error }
+type wireLeafOnlyError struct{ err error }
 
-func (l wireLeafOnly) Error() string { return l.err.Error() }
+func (l wireLeafOnlyError) Error() string { return l.err.Error() }
 
-func (l wireLeafOnly) Is(target error) bool {
+func (l wireLeafOnlyError) Is(target error) bool {
 	if l.err == target {
 		return true
 	}
@@ -174,7 +173,7 @@ func (l wireLeafOnly) Is(target error) bool {
 	return ok && x.Is(target)
 }
 
-func (l wireLeafOnly) As(target any) bool {
+func (l wireLeafOnlyError) As(target any) bool {
 	val := reflect.ValueOf(target)
 	if target == nil || val.Kind() != reflect.Pointer || val.IsNil() {
 		return false
