@@ -258,6 +258,11 @@ func (s *kvServer) RangeStream(*pb.RangeRequest, grpc.ServerStreamingServer[pb.R
 	return status.Error(codes.Unimplemented, "etcd: RangeStream is not served; page with Range limit and more")
 }
 
+// errNoTransactions refuses a write on a server without a transaction
+// service. Server.Start refuses to serve one; a write that reaches a kvServer
+// built any other way is answered rather than run outside a transaction.
+var errNoTransactions = status.Error(codes.Unimplemented, "etcd: writes and transactions need a transaction service")
+
 // Put handles etcd Put requests.
 func (s *kvServer) Put(ctx context.Context, req *pb.PutRequest) (*pb.PutResponse, error) {
 	if len(req.Key) == 0 {
@@ -274,6 +279,9 @@ func (s *kvServer) Put(ctx context.Context, req *pb.PutRequest) (*pb.PutResponse
 	// client its write is older than every other.
 	if !keepsRevisionHistory(s.mvccSvc) {
 		return nil, status.Error(codes.FailedPrecondition, (&RevisionHistoryRequiredError{}).Error())
+	}
+	if s.txSvc == nil {
+		return nil, errNoTransactions
 	}
 	if !req.IgnoreValue && !req.IgnoreLease {
 		resp, _, err := s.putTxn(ctx, req, nil)
@@ -378,6 +386,9 @@ func (s *kvServer) DeleteRange(ctx context.Context, req *pb.DeleteRangeRequest) 
 // over the empty intersection below it reads as an absent key, and a put
 // below it is refused as InvalidArgument.
 func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse, error) {
+	if s.txSvc == nil {
+		return nil, errNoTransactions
+	}
 	if len(req.Compare) > maxTxnOps || len(req.Success) > maxTxnOps || len(req.Failure) > maxTxnOps {
 		return nil, rpctypes.ErrGRPCTooManyOps
 	}

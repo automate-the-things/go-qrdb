@@ -268,3 +268,32 @@ func TestTxn_MalformedNestedTxnIsRefused(t *testing.T) {
 		t.Fatalf("nested compare with an empty key: err = %v, want InvalidArgument", err)
 	}
 }
+
+// A write or a Txn on a server without a transaction service is
+// Unimplemented, not a panic.
+func TestWritesWithoutTransactionServiceAreUnimplemented(t *testing.T) {
+	srv := &kvServer{mvccSvc: storedKey([]byte("v"), 0)}
+	ctx := context.Background()
+	for name, call := range map[string]func() error{
+		"put": func() error {
+			_, err := srv.Put(ctx, &pb.PutRequest{Key: []byte("k"), Value: []byte("v")})
+			return err
+		},
+		"put keeping the value": func() error {
+			_, err := srv.Put(ctx, &pb.PutRequest{Key: []byte("k"), IgnoreValue: true})
+			return err
+		},
+		"delete": func() error {
+			_, err := srv.DeleteRange(ctx, &pb.DeleteRangeRequest{Key: []byte("k")})
+			return err
+		},
+		"txn": func() error {
+			_, err := srv.Txn(ctx, &pb.TxnRequest{Success: ops(putOp("k", "v"))})
+			return err
+		},
+	} {
+		if err := call(); status.Code(err) != codes.Unimplemented {
+			t.Errorf("%s: err = %v, want Unimplemented", name, err)
+		}
+	}
+}
