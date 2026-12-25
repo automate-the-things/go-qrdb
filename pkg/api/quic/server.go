@@ -630,8 +630,9 @@ func WithCeremonyService(svc service.CeremonyServicer) ServerOption {
 // handler to issue the TLS and SO certificates. The CA cannot be serialized
 // over the wire, so it must be injected at server creation time and is held
 // as a server-side reference, mirroring the REST, MCP, and gRPC transports.
-// When unset, CeremonyInitialize fails closed with a
-// *CeremonyCANotConfiguredError instead of dereferencing a nil CA.
+// When unset, the handler passes a nil CA to CeremonyInitialize, which refuses
+// only the two admin-credential paths that need a CA to sign with (CSR-sign and
+// generate), with a *ceremony.AdminCredentialRequiresCAError.
 func WithCeremonyCA(ca ceremony.CeremonyCA) ServerOption {
 	return func(s *Server) { s.ceremonyCA = ca }
 }
@@ -726,20 +727,6 @@ func WithAuthMiddleware(mw *authmw.AuthMiddleware) ServerOption {
 // the REST, gRPC, and Unix transports.
 func WithServiceRegistry(reg service.Registry) ServerOption {
 	return func(s *Server) { s.registry = reg }
-}
-
-// WithKVService configures the QUIC server with a KV service. This is an
-// alternative to passing kvSvc as a positional parameter and is useful when
-// constructing a server that handles only barrier, cert, or auth services.
-func WithKVService(svc service.KVServicer) ServerOption {
-	return func(s *Server) { s.kvSvc = svc }
-}
-
-// WithAdminService configures the QUIC server with an admin service. This is
-// an alternative to passing adminSvc as a positional parameter and is useful
-// when constructing a server without a KV engine.
-func WithAdminService(svc service.AdminServicer) ServerOption {
-	return func(s *Server) { s.adminSvc = svc }
 }
 
 // WithServiceModules registers capability modules whose gRPC service(s) are

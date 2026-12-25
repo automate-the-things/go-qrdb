@@ -169,16 +169,3 @@ func TestAssertMethodsAuthorizedPanicsOnAnUndeclaredMethod(t *testing.T) {
 
 	s.assertMethodsAuthorized()
 }
-
-// TestCeremonyCANotConfiguredErrorNamesTheSubject covers the typed error. It
-// exists to fail closed instead of dereferencing a nil CA, so its message has
-// to point an operator at the missing WithCeremonyCA wiring.
-func TestCeremonyCANotConfiguredErrorNamesTheSubject(t *testing.T) {
-	msg := (&CeremonyCANotConfiguredError{}).Error()
-
-	for _, want := range []string{"quic:", "ceremony CA", "not configured"} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("message %q does not contain %q", msg, want)
-		}
-	}
-}
