@@ -12,23 +12,22 @@ import (
 	"testing"
 )
 
-// requireCertService probes the server's cert service by attempting a
-// ca list. If the service is not configured (e.g., missing barrier/seal
-// subsystem), the test is skipped.
+// requireCertService probes the server's cert service with "ca list" over the
+// first available protocol. Every server these tests run against serves
+// certificates, so a failed probe, or no protocol to probe, fails the test.
 func requireCertService(t *testing.T, cfg *TestConfig) {
 	t.Helper()
 	for _, proto := range AllProtocols() {
 		if cfg.IsProtocolAvailable(t, proto) {
 			_, stderr, err := execCLIWithProtocol(t, cfg, proto, "ca", "list")
-			if err != nil && (strings.Contains(stderr, "not configured") ||
-				strings.Contains(stderr, "Unimplemented") ||
-				strings.Contains(stderr, "not found")) {
-				t.Skipf("cert service not available on server: %s", strings.TrimSpace(stderr))
+			if err != nil {
+				t.Fatalf("[%s] cert service probe (ca list) failed: %v; stderr: %s",
+					proto, err, strings.TrimSpace(stderr))
 			}
 			return
 		}
 	}
-	t.Skip("no protocol available to probe cert service")
+	t.Fatal("no protocol available to probe the cert service")
 }
 
 // TestCLIMultiProtocolCertsLifecycle tests the full certificate lifecycle

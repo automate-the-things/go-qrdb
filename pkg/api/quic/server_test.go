@@ -15,11 +15,16 @@
 package quic
 
 import (
+	"bytes"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 )
 
 // ---------------------------------------------------------------------------
@@ -669,15 +674,52 @@ func TestServer_Addr_ReturnsConfiguredAddr(t *testing.T) {
 // logRequest (covers status != StatusOK path)
 // ---------------------------------------------------------------------------
 
-func TestLogRequest_OKStatus(t *testing.T) {
+// loggedRequest returns the one record logRequest writes to the default logger
+// for the given call.
+func loggedRequest(t *testing.T, method string, requestID uint64, status uint16) map[string]any {
+	t.Helper()
 	srv := NewServer(&mockKVService{}, &mockAdminService{}, "127.0.0.1:0")
-	// logRequest should not panic for any status.
-	srv.logRequest("kv.Put", 1, 0, time.Now())
+
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(prev)
+	srv.logRequest(method, requestID, status, time.Now())
+
+	var record map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &record); err != nil {
+		t.Fatalf("logRequest must write exactly one JSON record: %v; output %q", err, buf.String())
+	}
+	return record
+}
+
+func assertLoggedRequest(t *testing.T, record map[string]any, level, method string, requestID uint64, status uint16) {
+	t.Helper()
+	want := map[string]any{
+		"level":      level,
+		"msg":        "quic: request",
+		"method":     method,
+		"request_id": float64(requestID),
+		"status":     float64(status),
+	}
+	for key, value := range want {
+		if record[key] != value {
+			t.Errorf("record[%q] = %v, want %v", key, record[key], value)
+		}
+	}
+	if d, ok := record["duration"].(float64); !ok || d < 0 {
+		t.Errorf("record[duration] = %v, want a non-negative duration", record["duration"])
+	}
+}
+
+func TestLogRequest_OKStatus(t *testing.T) {
+	record := loggedRequest(t, "kv.Put", 1, wire.StatusOK)
+	assertLoggedRequest(t, record, "DEBUG", "kv.Put", 1, wire.StatusOK)
 }
 
 func TestLogRequest_ErrorStatus(t *testing.T) {
-	srv := NewServer(&mockKVService{}, &mockAdminService{}, "127.0.0.1:0")
-	srv.logRequest("kv.Get", 2, 1, time.Now())
+	record := loggedRequest(t, "kv.Get", 2, wire.StatusInvalidArgument)
+	assertLoggedRequest(t, record, "WARN", "kv.Get", 2, wire.StatusInvalidArgument)
 }
 
 func TestMaxLimitOptions_Resolve(t *testing.T) {
