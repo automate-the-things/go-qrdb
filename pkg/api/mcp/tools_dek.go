@@ -15,14 +15,19 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"math/big"
+	"strconv"
+	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/dekwire"
+	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -31,8 +36,8 @@ import (
 // takes. The service refuses any tenant but the caller's own.
 const dekTenantArg = "Optional. The caller's own tenant ID; any other tenant is refused."
 
-// dekKeyNameArg describes the optional key name the status, rotate, encrypt
-// and decrypt tools take.
+// dekKeyNameArg describes the optional key name the status, rotate, encrypt,
+// decrypt and rewrap-key tools take.
 const dekKeyNameArg = "Optional. One of the caller's named keys; empty or absent means the tenant's default keyring."
 
 // dekTools returns the MCP tool registrations for the tenant DEK keyring.
@@ -50,6 +55,7 @@ func dekTools(svc service.DEKServicer) []serverTool {
 		{Tool: toolDEKListKeys(), Perm: permission.DEKList, Handler: handleDEKListKeys(svc)},
 		{Tool: toolDEKDisableKey(), Perm: permission.DEKDisable, Handler: handleDEKDisableKey(svc)},
 		{Tool: toolDEKDestroyKey(), Perm: permission.DEKDestroy, Handler: handleDEKDestroyKey(svc)},
+		{Tool: toolDEKRewrapKey(), Perm: permission.DEKRewrapKey, Handler: handleDEKRewrapKey(svc)},
 	}
 }
 
@@ -247,6 +253,104 @@ func handleDEKDestroyKey(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
 		}
 		return toolJSONResult("qrdb_dek_destroy_key", dekwire.Status(st))
 	}
+}
+
+func toolDEKRewrapKey() mcp.Tool {
+	return mcp.NewTool("qrdb_dek_rewrap_key",
+		mcp.WithDescription("Wrap the key of one tenant DEK version again under the currently configured wrapping key. The key does not change: everything it encrypted still decrypts. Fails, changing nothing, if the key changed meanwhile. Never returns key material."),
+		mcp.WithString("tenant_id", mcp.Description(dekTenantArg)),
+		mcp.WithString("key_name", mcp.Description(dekKeyNameArg)),
+		mcp.WithNumber("version", mcp.Required(), mcp.Description("The key version to wrap again.")),
+	)
+}
+
+func handleDEKRewrapKey(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		version, err := parseRewrapVersion(req)
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_dek_rewrap_key", Err: err}
+		}
+		st, err := svc.RewrapKey(ctx, mcp.ParseString(req, "tenant_id", ""), mcp.ParseString(req, "key_name", ""), version)
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_dek_rewrap_key", Err: err}
+		}
+		return toolJSONResult("qrdb_dek_rewrap_key", dekwire.Status(st))
+	}
+}
+
+// parseRewrapVersion returns the "version" argument, refusing anything but a
+// positive whole number below 2^53. The number is read as the literal the
+// caller sent and checked at its exact value: decoded to float64 first, a
+// fraction such as 1.0000000000000001 would already be 1, and above 2^53 two
+// versions are the same float64. mcp.ParseUInt64 would round a fraction down
+// and select a version the caller did not name.
+func parseRewrapVersion(req mcp.CallToolRequest) (uint64, error) {
+	missing := &dek.InvalidInputError{Op: "RewrapKey", Field: "version"}
+	refused := &dek.InvalidInputError{Op: "RewrapKey", Field: "version", Reason: "must be a positive whole number below 2^53"}
+	var raw any
+	if len(req.Params.RawArguments) > 0 {
+		// The arguments as the caller sent them, the number kept as its
+		// literal: decoded to float64 first, 1.0000000000000001 is already 1.
+		var args map[string]json.RawMessage
+		if err := json.Unmarshal(req.Params.RawArguments, &args); err != nil {
+			return 0, refused
+		}
+		tok, ok := args["version"]
+		if !ok {
+			return 0, missing
+		}
+		dec := json.NewDecoder(bytes.NewReader(tok))
+		dec.UseNumber()
+		if err := dec.Decode(&raw); err != nil {
+			return 0, refused
+		}
+	} else {
+		raw = req.GetArguments()["version"]
+	}
+	var literal string
+	switch v := raw.(type) {
+	case nil:
+		return 0, missing
+	case json.Number:
+		literal = v.String()
+	case float64: // a request built in process: the value it holds, exactly
+		literal = strconv.FormatFloat(v, 'g', -1, 64)
+	case int:
+		literal = strconv.Itoa(v)
+	default:
+		return 0, refused
+	}
+	n, ok := exactWholeNumber(literal)
+	if !ok || n.Sign() <= 0 || n.Cmp(rewrapVersionLimit) >= 0 {
+		return 0, refused
+	}
+	return n.Uint64(), nil
+}
+
+// rewrapVersionLimit is the bound on a rewrap version: 2^53, below which a
+// JSON client that holds numbers as float64 names every version exactly.
+var rewrapVersionLimit = new(big.Int).Lsh(big.NewInt(1), 53)
+
+// exactWholeNumber is the exact value of a JSON number literal, when that
+// value is a whole number. A literal whose exponent is beyond +-100 is not
+// read: it is no version (a literal of at most 64 characters with such an
+// exponent is below 1 or above 2^53), and reading it exactly would cost
+// time and memory in its size.
+func exactWholeNumber(literal string) (*big.Int, bool) {
+	if len(literal) > 64 {
+		return nil, false
+	}
+	if i := strings.IndexAny(literal, "eE"); i >= 0 {
+		exp, err := strconv.Atoi(literal[i+1:])
+		if err != nil || exp > 100 || exp < -100 {
+			return nil, false
+		}
+	}
+	r, ok := new(big.Rat).SetString(literal)
+	if !ok || !r.IsInt() {
+		return nil, false
+	}
+	return r.Num(), true
 }
 
 // dekDataArgs decodes the required base64 data argument named field and the

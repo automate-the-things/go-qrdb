@@ -224,6 +224,26 @@ func (t *Transport) TenantDEKDestroyKey(ctx context.Context, req *transport.Tena
 	return dekwire.Status(st), nil
 }
 
+// TenantDEKRewrapKey wraps the key of one version again under the currently
+// configured wrapping key.
+func (t *Transport) TenantDEKRewrapKey(ctx context.Context, req *transport.TenantDEKRewrapKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	ctx, err := t.admit(ctx, "TenantDEKRewrapKey")
+	if err != nil {
+		return nil, err
+	}
+	if err := t.authorize(ctx, "TenantDEKRewrapKey"); err != nil {
+		return nil, err
+	}
+	if err := t.dekReady("TenantDEKRewrapKey", req == nil); err != nil {
+		return nil, err
+	}
+	st, err := t.dekSvc.RewrapKey(ctx, req.TenantID, req.KeyName, req.Version)
+	if err != nil {
+		return nil, err
+	}
+	return dekwire.Status(st), nil
+}
+
 // dekReady checks the transport is open, the service is wired and the
 // request is non-nil.
 func (t *Transport) dekReady(method string, nilRequest bool) error {

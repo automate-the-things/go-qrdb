@@ -126,8 +126,35 @@ type NamedProvider interface {
 	DecryptKey(ctx context.Context, tenantID, keyName string, ciphertext, aad []byte) (*Opened, error)
 }
 
+// KeyRewrapper is the optional half of the tenant DEK seam that moves a key
+// version to another wrapping key. Like NamedProvider it is a further
+// interface on the value server.WithDEKProvider supplies: a Provider without
+// it is answered with *UnsupportedError.
+//
+// Semantics every implementation preserves:
+//
+//   - The key itself does not change: every ciphertext under the version
+//     still decrypts.
+//   - The replacement is guarded: a rewrap takes effect only if the key's
+//     record has not changed since the rewrap read it, and otherwise fails
+//     with *ConcurrentUpdateError having changed nothing. So of two rewraps
+//     that read the same record, one fails. This is promised for the rewrap
+//     alone: a change it races, such as a rotation, may retry and succeed.
+//   - A disabled key is rewrapped. A destroyed key, a retired version, an
+//     unknown version and an unknown key are refused with
+//     *KeyDestroyedError, *VersionRetiredError, *UnknownVersionError and
+//     *UnknownKeyError.
+//   - A failed unwrap or wrap leaves the stored key as it was.
+//   - It returns no key, wrapped or raw.
+type KeyRewrapper interface {
+	// RewrapKey wraps one key version again under the currently configured
+	// wrapping key. An empty key name is the tenant's default keyring.
+	RewrapKey(ctx context.Context, tenantID, keyName string, version uint64) (*Status, error)
+}
+
 // Compile-time checks that the software default satisfies the seam.
 var (
 	_ Provider      = (*Keyring)(nil)
 	_ NamedProvider = (*Keyring)(nil)
+	_ KeyRewrapper  = (*Keyring)(nil)
 )

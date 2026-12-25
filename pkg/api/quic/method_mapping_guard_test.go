@@ -302,6 +302,7 @@ var expectedMethodPerms = map[string]permission.Permission{
 	"dek.ListKeys":                        permission.DEKList,
 	"dek.DisableKey":                      permission.DEKDisable,
 	"dek.DestroyKey":                      permission.DEKDestroy,
+	"dek.RewrapKey":                       permission.DEKRewrapKey,
 	"abacpolicy.Create":                   permission.ABACPoliciesCreate,
 	"abacpolicy.Get":                      permission.ABACPoliciesRead,
 	"abacpolicy.List":                     permission.ABACPoliciesList,

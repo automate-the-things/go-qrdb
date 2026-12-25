@@ -265,6 +265,7 @@ POST /v1/dek/keys/destroy
 POST /v1/dek/keys/disable
 POST /v1/dek/retire
 POST /v1/dek/rewrap
+POST /v1/dek/rewrap-key
 POST /v1/dek/rotate
 POST /v1/embeddings
 POST /v1/embeddings/batch
