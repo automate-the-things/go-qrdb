@@ -17,6 +17,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -480,6 +481,34 @@ func TestWatchPoll_CompactedSurfacesTypedError(t *testing.T) {
 
 	if _, ok := <-ch; ok {
 		t.Fatal("expected the channel to close after the terminal response")
+	}
+}
+
+// TestWatchPoll_ToolRefusalEndsTheWatch pins that a poll the watch tool
+// refuses without a code -- an empty key -- ends the watch with one Canceled
+// response naming the refusal: every later poll would be refused the same way.
+func TestWatchPoll_ToolRefusalEndsTheWatch(t *testing.T) {
+	withFastWatchPolling(t)
+
+	tr, cleanup := connectWatchHistoryInProcess(t, &fakeHistory{})
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	ch, err := tr.Watch(ctx, "", transport.WatchOptions{})
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	resp, ok := <-ch
+	if !ok {
+		t.Fatal("the refusal was retried until the context ended, want a terminal response")
+	}
+	if !resp.Canceled || !strings.Contains(resp.CancelReason, "key is required") {
+		t.Fatalf("response = %+v, want Canceled naming the refusal", resp)
+	}
+	if extra, ok := <-ch; ok {
+		t.Fatalf("response after the terminal one: %+v", extra)
 	}
 }
 
