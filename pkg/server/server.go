@@ -2329,6 +2329,8 @@ func (s *Server) checkMethodRateLimitRules() error {
 // refused at start rather than accepted and ignored (#2612).
 var methodRuleTransports = map[authmw.Transport]bool{
 	authmw.TransportREST: true,
+	authmw.TransportGRPC: true,
+	authmw.TransportUnix: true,
 }
 
 // methodRuleUnenforcedTransport names the first enabled listener, in start

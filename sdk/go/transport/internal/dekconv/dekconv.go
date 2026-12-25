@@ -38,14 +38,8 @@ func Status(resp *pb.TenantDEKStatusResponse) *transport.TenantDEKStatusResponse
 		CurrentVersion: resp.GetCurrentVersion(),
 		Versions:       make([]transport.TenantDEKVersion, 0, len(resp.GetVersions())),
 		KeyName:        resp.GetKeyName(),
-	}
-	if u := resp.GetDisabledAtUnix(); u != 0 {
-		at := time.Unix(u, 0).UTC()
-		out.DisabledAt = &at
-	}
-	if u := resp.GetDestroyedAtUnix(); u != 0 {
-		at := time.Unix(u, 0).UTC()
-		out.DestroyedAt = &at
+		DisabledAt:     optionalTime(resp.GetDisabledAtUnix()),
+		DestroyedAt:    optionalTime(resp.GetDestroyedAtUnix()),
 	}
 	for _, v := range resp.GetVersions() {
 		tv := transport.TenantDEKVersion{
@@ -53,10 +47,7 @@ func Status(resp *pb.TenantDEKStatusResponse) *transport.TenantDEKStatusResponse
 			CreatedAt:  time.Unix(v.GetCreatedAtUnix(), 0).UTC(),
 			ProviderID: v.GetProviderId(),
 			KeyRef:     v.GetKeyRef(),
-		}
-		if v.GetRetiredAtUnix() != 0 {
-			at := time.Unix(v.GetRetiredAtUnix(), 0).UTC()
-			tv.RetiredAt = &at
+			RetiredAt:  optionalTime(v.GetRetiredAtUnix()),
 		}
 		out.Versions = append(out.Versions, tv)
 	}
@@ -82,6 +73,40 @@ func Rewrap(resp *pb.TenantDEKRewrapResponse) *transport.TenantDEKRewrapResponse
 	}
 }
 
+// Key converts a protobuf named key. A zero disabled_at_unix or
+// destroyed_at_unix leaves DisabledAt or DestroyedAt nil.
+func Key(resp *pb.TenantDEKKey) *transport.TenantDEKKey {
+	return &transport.TenantDEKKey{
+		TenantID:       resp.GetTenantId(),
+		Name:           resp.GetName(),
+		Algorithm:      resp.GetAlgorithm(),
+		CurrentVersion: resp.GetCurrentVersion(),
+		CreatedAt:      time.Unix(resp.GetCreatedAtUnix(), 0).UTC(),
+		DisabledAt:     optionalTime(resp.GetDisabledAtUnix()),
+		DestroyedAt:    optionalTime(resp.GetDestroyedAtUnix()),
+		ProviderID:     resp.GetProviderId(),
+		KeyRef:         resp.GetKeyRef(),
+	}
+}
+
+// ListKeys converts a protobuf named-key list. Keys is never nil.
+func ListKeys(resp *pb.TenantDEKListKeysResponse) *transport.TenantDEKListKeysResponse {
+	out := &transport.TenantDEKListKeysResponse{Keys: make([]transport.TenantDEKKey, 0, len(resp.GetKeys()))}
+	for _, k := range resp.GetKeys() {
+		out.Keys = append(out.Keys, *Key(k))
+	}
+	return out
+}
+
+// optionalTime converts Unix seconds to UTC, and zero to nil.
+func optionalTime(unix int64) *time.Time {
+	if unix == 0 {
+		return nil
+	}
+	at := time.Unix(unix, 0).UTC()
+	return &at
+}
+
 // Caller issues the TenantDEK* RPCs over a QRDBService client and converts
 // the results. The gRPC and Unix transports drive the same protobuf client,
 // so they share this rather than each carrying a copy; each supplies its own
@@ -96,7 +121,7 @@ func (c Caller) Status(ctx context.Context, req *transport.TenantDEKRequest) (*t
 	if req == nil {
 		return nil, nilRequest("TenantDEKStatus")
 	}
-	resp, err := c.Client.TenantDEKStatus(ctx, &pb.TenantDEKRequest{TenantId: req.TenantID})
+	resp, err := c.Client.TenantDEKStatus(ctx, &pb.TenantDEKRequest{TenantId: req.TenantID, KeyName: req.KeyName})
 	if err != nil {
 		return nil, c.MapError("TenantDEKStatus", err)
 	}
@@ -108,7 +133,7 @@ func (c Caller) Rotate(ctx context.Context, req *transport.TenantDEKRequest) (*t
 	if req == nil {
 		return nil, nilRequest("TenantDEKRotate")
 	}
-	resp, err := c.Client.TenantDEKRotate(ctx, &pb.TenantDEKRequest{TenantId: req.TenantID})
+	resp, err := c.Client.TenantDEKRotate(ctx, &pb.TenantDEKRequest{TenantId: req.TenantID, KeyName: req.KeyName})
 	if err != nil {
 		return nil, c.MapError("TenantDEKRotate", err)
 	}
@@ -134,6 +159,7 @@ func (c Caller) Encrypt(ctx context.Context, req *transport.TenantDEKEncryptRequ
 	}
 	resp, err := c.Client.TenantDEKEncrypt(ctx, &pb.TenantDEKEncryptRequest{
 		TenantId:  req.TenantID,
+		KeyName:   req.KeyName,
 		Plaintext: req.Plaintext,
 		Aad:       req.AAD,
 	})
@@ -150,6 +176,7 @@ func (c Caller) Decrypt(ctx context.Context, req *transport.TenantDEKDecryptRequ
 	}
 	resp, err := c.Client.TenantDEKDecrypt(ctx, &pb.TenantDEKDecryptRequest{
 		TenantId:   req.TenantID,
+		KeyName:    req.KeyName,
 		Ciphertext: req.Ciphertext,
 		Aad:        req.AAD,
 	})
@@ -173,6 +200,54 @@ func (c Caller) Rewrap(ctx context.Context, req *transport.TenantDEKRewrapReques
 		return nil, c.MapError("TenantDEKRewrap", err)
 	}
 	return Rewrap(resp), nil
+}
+
+// CreateKey issues TenantDEKCreateKey.
+func (c Caller) CreateKey(ctx context.Context, req *transport.TenantDEKKeyRequest) (*transport.TenantDEKKey, error) {
+	if req == nil {
+		return nil, nilRequest("TenantDEKCreateKey")
+	}
+	resp, err := c.Client.TenantDEKCreateKey(ctx, &pb.TenantDEKKeyRequest{TenantId: req.TenantID, KeyName: req.KeyName})
+	if err != nil {
+		return nil, c.MapError("TenantDEKCreateKey", err)
+	}
+	return Key(resp), nil
+}
+
+// ListKeys issues TenantDEKListKeys.
+func (c Caller) ListKeys(ctx context.Context, req *transport.TenantDEKRequest) (*transport.TenantDEKListKeysResponse, error) {
+	if req == nil {
+		return nil, nilRequest("TenantDEKListKeys")
+	}
+	resp, err := c.Client.TenantDEKListKeys(ctx, &pb.TenantDEKRequest{TenantId: req.TenantID})
+	if err != nil {
+		return nil, c.MapError("TenantDEKListKeys", err)
+	}
+	return ListKeys(resp), nil
+}
+
+// DisableKey issues TenantDEKDisableKey.
+func (c Caller) DisableKey(ctx context.Context, req *transport.TenantDEKKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	if req == nil {
+		return nil, nilRequest("TenantDEKDisableKey")
+	}
+	resp, err := c.Client.TenantDEKDisableKey(ctx, &pb.TenantDEKKeyRequest{TenantId: req.TenantID, KeyName: req.KeyName})
+	if err != nil {
+		return nil, c.MapError("TenantDEKDisableKey", err)
+	}
+	return Status(resp), nil
+}
+
+// DestroyKey issues TenantDEKDestroyKey.
+func (c Caller) DestroyKey(ctx context.Context, req *transport.TenantDEKKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	if req == nil {
+		return nil, nilRequest("TenantDEKDestroyKey")
+	}
+	resp, err := c.Client.TenantDEKDestroyKey(ctx, &pb.TenantDEKKeyRequest{TenantId: req.TenantID, KeyName: req.KeyName})
+	if err != nil {
+		return nil, c.MapError("TenantDEKDestroyKey", err)
+	}
+	return Status(resp), nil
 }
 
 // nilRequest is the error for a nil request struct.
