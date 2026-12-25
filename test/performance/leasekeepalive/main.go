@@ -32,7 +32,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -49,6 +48,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	qrdbcluster "github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
@@ -241,8 +241,13 @@ func startCluster(dir string) (*cluster, error) {
 		c.daemons = append(c.daemons, d)
 	}
 
+	healthTLS, err := tlsconfig.Client(tlsconfig.ClientOptions{RootCAs: ca.Pool})
+	if err != nil {
+		c.stop()
+		return nil, &benchError{Step: "health client TLS", Err: err}
+	}
 	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{
-		TLSClientConfig:   &tls.Config{RootCAs: ca.Pool, MinVersion: tls.VersionTLS13},
+		TLSClientConfig:   healthTLS,
 		ForceAttemptHTTP2: true,
 	}}
 	for _, port := range adminPorts {
@@ -257,7 +262,11 @@ func startCluster(dir string) (*cluster, error) {
 		return nil, err
 	}
 
-	tlsCfg := &tls.Config{RootCAs: ca.Pool, MinVersion: tls.VersionTLS13, ServerName: "localhost"}
+	tlsCfg, err := tlsconfig.Client(tlsconfig.ClientOptions{RootCAs: ca.Pool, ServerName: "localhost"})
+	if err != nil {
+		c.stop()
+		return nil, &benchError{Step: "grpc client TLS", Err: err}
+	}
 	conn, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", grpcPorts[leaderIdx]), grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)))
 	if err != nil {
 		c.stop()
