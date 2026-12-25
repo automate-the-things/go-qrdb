@@ -201,8 +201,8 @@ func (m *AuthMiddleware) checkRateLimit(identity *auth.Identity, perm permission
 }
 
 // RateLimitPolicies returns the rules WithRateLimitPolicies installed, or nil.
-// The server reads them at start to check every method rule against the
-// methods its modules serve.
+// The server's start check does not read them here: it holds the method rules
+// it checks, so that no replacement comes between the check and admission.
 func (m *AuthMiddleware) RateLimitPolicies() *ratelimit.Registry {
 	if m == nil {
 		return nil
