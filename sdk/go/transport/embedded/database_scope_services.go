@@ -711,6 +711,14 @@ func (s *scopedIndex) ListIndexes(ctx context.Context) ([]string, error) {
 	return svc.ListIndexes(ctx)
 }
 
+func (s *scopedIndex) Page(ctx context.Context, a1 index.IndexPageRequest) (*index.Page, error) {
+	svc, err := s.scope.registry.IndexService(s.scope.tenant(ctx), s.scope.database)
+	if err != nil {
+		return nil, err
+	}
+	return svc.Page(ctx, a1)
+}
+
 func (s *scopedIndex) Query(ctx context.Context, a1 string, a2 []byte) ([][]byte, error) {
 	svc, err := s.scope.registry.IndexService(s.scope.tenant(ctx), s.scope.database)
 	if err != nil {
