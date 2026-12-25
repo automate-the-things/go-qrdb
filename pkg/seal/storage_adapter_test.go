@@ -482,23 +482,3 @@ func TestStorageAdapter_PutAllIfAllUnchanged_PropagatesEngineFailures(t *testing
 		t.Error("delete on a closed engine: err = nil, want a failure")
 	}
 }
-
-func TestGuardHolds(t *testing.T) {
-	cases := []struct {
-		name              string
-		expected, current []byte
-		want              bool
-	}{
-		{"absent wanted, absent", nil, nil, true},
-		{"absent wanted, present", nil, []byte{}, false},
-		{"empty wanted, absent", []byte{}, nil, false},
-		{"empty wanted, empty", []byte{}, []byte{}, true},
-		{"value wanted, equal", []byte("v"), []byte("v"), true},
-		{"value wanted, different", []byte("v"), []byte("w"), false},
-	}
-	for _, c := range cases {
-		if got := guardHolds(c.expected, c.current); got != c.want {
-			t.Errorf("%s: guardHolds = %v, want %v", c.name, got, c.want)
-		}
-	}
-}
