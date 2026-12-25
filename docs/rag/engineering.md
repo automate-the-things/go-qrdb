@@ -100,12 +100,24 @@ embedding service.
 - **Chunk text lives in the KV store; the vector carries the reference.**
   Retrieval is search-then-fetch, which is why `RAGQueryResult` can return
   `chunk_text` while the vector index stays dense.
+- **The vector's `doc_id`, `chunk_index` and `namespace` are the pipeline's.**
+  They are written over any document metadata of the same name, so a document
+  cannot point its vector at another chunk's text. The document record keeps
+  the metadata as given.
+- **Only a missing chunk text is skipped.** A result whose text the store does
+  not hold is left out; any other read error fails the query. Delete likewise
+  answers not-found only for a missing record. Missing is told from other
+  errors by the store error's `KeyNotFound() string` method.
+- **Documents are listed in ID order**, sorted before `Offset` and `Limit`
+  apply, and a record that cannot be decoded fails the list.
 - **`ChunkIndex` is the chunk's position within its document**, so a caller can
   reassemble neighbouring context.
 - **`Score` is the similarity score from the underlying vector search**, and its
   scale follows the namespace's distance metric — see
   [../vectors/](../vectors/engineering.md).
-- **Results are ordered by score**, best first, bounded by `TopK`.
+- **Results are ordered by score**, best first, bounded by `TopK`. With a
+  filter they are the `TopK` nearest matches among the 10,000 nearest chunks;
+  see [search modes](../vectors/engineering.md#search-modes).
 - **A query embeds with the same provider/model the caller names**, and the
   caller is responsible for that matching the model the corpus was ingested
   with. Mismatched models produce nonsense scores with no error.
@@ -155,8 +167,8 @@ Source: `pkg/service/rag_errors.go`.
 | `*RAGServiceClosedError` | the service has been closed | yes |
 | `*RAGDocumentNotFoundError` | the document does not exist in the namespace | yes |
 | `*RAGIngestError` | ingest failed; wraps the cause: `*rag.DocumentTooLargeError` (a document over `max_document_size`, class TooLarge: 413 / `RESOURCE_EXHAUSTED`), `*rag.ChunkingError` (empty text or a chunk setting the chunker refuses, class InvalidArgument: 400 / `INVALID_ARGUMENT`), `*rag.EmbeddingError` (embedding, namespace creation or a vector write) or `*rag.StoreError` (a KV write), both internal | yes |
-| `*RAGQueryError` | query or list failed; wraps the cause, which for a missing vector namespace is `*NamespaceNotFoundError` | yes |
-| `*RAGDeleteError` | removing a chunk's vector or text, or the document record, failed after the document was found; wraps the cause; the record survives, so the delete is retried | yes |
+| `*RAGQueryError` | query or list failed, a chunk text that cannot be read and a document record that cannot be decoded included; wraps the cause, which for a missing vector namespace is `*NamespaceNotFoundError` | yes |
+| `*RAGDeleteError` | the document record could not be read or decoded, or removing a chunk's vector or text, or the record, failed; wraps the cause; the record survives, so the delete is retried | yes |
 | `*RAGTenantRequiredError` (`rag_scope.go`) | an authenticated node received a call carrying no tenant | yes |
 
 | Condition | Behavior |
