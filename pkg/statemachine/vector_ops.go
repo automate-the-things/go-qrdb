@@ -450,18 +450,6 @@ func NewCreateNamespaceCommand(namespace string, dimension uint32, nodeID string
 	}
 }
 
-// NewCreateNamespaceCommandWithMetric creates a new namespace creation command with distance metric.
-func NewCreateNamespaceCommandWithMetric(namespace string, dimension uint32, distanceMetric string, nodeID string) *VectorCommand {
-	return &VectorCommand{
-		Op:             OpCreateNamespace,
-		Namespace:      namespace,
-		Dimension:      dimension,
-		DistanceMetric: distanceMetric,
-		Timestamp:      time.Now().UnixNano(),
-		NodeID:         nodeID,
-	}
-}
-
 // NamespaceConfig holds all configuration options for namespace creation.
 type NamespaceConfig struct {
 	Namespace      string
@@ -655,21 +643,6 @@ func DecodeUint64(b []byte) uint64 {
 		return 0
 	}
 	return binary.BigEndian.Uint64(b)
-}
-
-// EncodeUint32 encodes a uint32 to bytes (big-endian).
-func EncodeUint32(val uint32) []byte {
-	b := make([]byte, 4)
-	binary.BigEndian.PutUint32(b, val)
-	return b
-}
-
-// DecodeUint32 decodes a uint32 from bytes (big-endian).
-func DecodeUint32(b []byte) uint32 {
-	if len(b) < 4 {
-		return 0
-	}
-	return binary.BigEndian.Uint32(b)
 }
 
 // VectorSnapshot represents a point-in-time snapshot of the vector state machine.

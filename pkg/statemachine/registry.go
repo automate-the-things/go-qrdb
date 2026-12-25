@@ -729,18 +729,3 @@ func Len() int {
 func Default() *Registry {
 	return defaultRegistry
 }
-
-// ---------------------------------------------------------------------------
-// Fast state machine factory
-// ---------------------------------------------------------------------------
-
-// NewFastCreateFunc returns an sm.CreateFunc that produces a
-// FastStateMachine for each shard/replica pair. The storeFactory
-// provides the backing storage for each instance. The returned
-// function closes over the storage factory and options.
-func NewFastCreateFunc(storeFactory func(shardID, replicaID uint64) storage.Storage, opts ...Option) sm.CreateFunc {
-	return sm.NewCreateFunc(func(shardID, replicaID uint64) sm.StateMachine {
-		s := storeFactory(shardID, replicaID)
-		return NewFastStateMachine(shardID, replicaID, s, opts...)
-	})
-}
