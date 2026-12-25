@@ -35,7 +35,6 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -111,8 +110,22 @@ type moduleMethod struct {
 	soGated    bool
 }
 
+// grpcModule is the part of apimodule.ServiceModule the connection uses. The
+// package does not import apimodule, whose HTTP and MCP hooks would compile
+// chi and mcp-go into every program that embeds a node.
+type grpcModule interface {
+	Name() string
+	RegisterGRPC(reg grpc.ServiceRegistrar)
+}
+
+// publicMethodLister is the method of apimodule.GRPCPublicMethodLister.
+type publicMethodLister interface {
+	PublicGRPCMethods() []string
+}
+
 // NewModuleConn returns the in-process connection to the services modules
-// register. It calls each module's RegisterGRPC once. The connection makes
+// register, each an apimodule.ServiceModule or any value with its Name and
+// RegisterGRPC. It calls each module's RegisterGRPC once. The connection makes
 // its calls through t: closing t refuses new ones.
 //
 // soDualFactor says the node demands the Security Officer PIN
@@ -125,7 +138,7 @@ type moduleMethod struct {
 // registered twice (*DuplicateModuleMethodError), a malformed public method
 // name (*middleware.InvalidPublicGRPCMethodError), and a public method whose
 // permission needs the Security Officer (*PublicSOModuleMethodError).
-func NewModuleConn(t *Transport, modules []apimodule.ServiceModule, soDualFactor bool) (*ModuleConn, error) {
+func NewModuleConn[M grpcModule](t *Transport, modules []M, soDualFactor bool) (*ModuleConn, error) {
 	c := &ModuleConn{
 		t:            t,
 		methods:      make(map[string]*moduleMethod),
@@ -135,7 +148,7 @@ func NewModuleConn(t *Transport, modules []apimodule.ServiceModule, soDualFactor
 	}
 	for _, m := range modules {
 		reg := &moduleCapture{conn: c, module: m.Name()}
-		if lister, ok := m.(apimodule.GRPCPublicMethodLister); ok {
+		if lister, ok := any(m).(publicMethodLister); ok {
 			reg.public = lister.PublicGRPCMethods()
 		}
 		for _, name := range reg.public {
