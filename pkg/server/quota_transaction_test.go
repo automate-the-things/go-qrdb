@@ -114,13 +114,13 @@ func TestWithDeleteReads_RESTSingleKeyDeleteIsPriced(t *testing.T) {
 	ops, reads := withDeleteReads([]service.Op{
 		{Type: service.OpDelete, Key: []byte("k"), RangeEnd: []byte("")},
 	})
-	if len(reads) != 1 || !hasGet(ops) {
+	if reads == nil || len(reads.at) != 1 || !hasGet(ops) {
 		t.Fatalf("REST single-key delete: reads=%v ops=%v, want one pricing get", reads, ops)
 	}
 	ops, reads = withDeleteReads([]service.Op{
 		{Type: service.OpDelete, Key: []byte("a"), RangeEnd: []byte("b")},
 	})
-	if len(reads) != 0 || hasGet(ops) {
+	if reads != nil || hasGet(ops) {
 		t.Fatalf("range delete: reads=%v ops=%v, want no pricing get", reads, ops)
 	}
 }
