@@ -17,8 +17,13 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"sync/atomic"
 )
 
@@ -215,7 +220,10 @@ func (s *ragService) DeleteDocument(ctx context.Context, req *DeleteRAGDocumentR
 	metaKey := ragDocMetaKey(req.Namespace, req.DocumentID)
 	metaBytes, err := s.kvSvc.Get(ctx, metaKey)
 	if err != nil {
-		return nil, &RAGDocumentNotFoundError{ID: req.DocumentID, Namespace: req.Namespace}
+		if _, missing := errors.AsType[keyNotFoundErr](err); missing {
+			return nil, &RAGDocumentNotFoundError{ID: req.DocumentID, Namespace: req.Namespace}
+		}
+		return nil, &RAGDeleteError{ID: req.DocumentID, Cause: err}
 	}
 
 	var docInfo ragDocumentMeta
@@ -239,8 +247,21 @@ func (s *ragService) DeleteDocument(ctx context.Context, req *DeleteRAGDocumentR
 	}, nil
 }
 
-// ListDocuments returns metadata about all ingested documents in a namespace,
-// with optional pagination via Limit/Offset.
+// ragRecordDecodeError reports a stored document record that is not valid.
+type ragRecordDecodeError struct {
+	documentID string
+	cause      error
+}
+
+func (e *ragRecordDecodeError) Error() string {
+	return fmt.Sprintf("decode the record of document %q: %v", e.documentID, e.cause)
+}
+
+func (e *ragRecordDecodeError) Unwrap() error { return e.cause }
+
+// ListDocuments returns metadata about the ingested documents in a namespace
+// in document ID order, so pages taken with Limit and Offset do not overlap.
+// A document record that cannot be decoded fails the call.
 func (s *ragService) ListDocuments(ctx context.Context, req *ListRAGDocumentsRequest) (*ListRAGDocumentsResponse, error) {
 	if s.closed.Load() {
 		return nil, &RAGServiceClosedError{}
@@ -261,7 +282,8 @@ func (s *ragService) ListDocuments(ctx context.Context, req *ListRAGDocumentsReq
 		}
 		var info ragDocumentMeta
 		if err = json.Unmarshal(val, &info); err != nil {
-			continue
+			docID := strings.TrimSuffix(strings.TrimPrefix(key, prefix), metaSuffix)
+			return nil, &RAGQueryError{Cause: &ragRecordDecodeError{documentID: docID, cause: err}}
 		}
 		docs = append(docs, &RAGDocumentInfo{
 			ID:         info.ID,
@@ -270,6 +292,11 @@ func (s *ragService) ListDocuments(ctx context.Context, req *ListRAGDocumentsReq
 			Metadata:   info.Metadata,
 		})
 	}
+
+	// The scan is a map, so its order differs from call to call.
+	slices.SortFunc(docs, func(a, b *RAGDocumentInfo) int {
+		return cmp.Or(cmp.Compare(a.ID, b.ID), cmp.Compare(a.Namespace, b.Namespace))
+	})
 
 	total := len(docs)
 
