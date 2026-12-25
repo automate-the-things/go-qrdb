@@ -660,6 +660,13 @@ func (s *diskFailStorage) NewIterator(opts *storage.IteratorOptions) storage.Ite
 	return s.memStorage.NewIterator(opts)
 }
 
+// Snapshot returns a copy of the records that meets the same faults.
+func (s *diskFailStorage) Snapshot() (storage.Snapshot, error) {
+	frozen := *s
+	frozen.memStorage = s.clone()
+	return &frozen, nil
+}
+
 // closeErrIterator wraps a real iterator and returns a configurable
 // error from Close() to exercise iterator-close error paths.
 type closeErrIterator struct {

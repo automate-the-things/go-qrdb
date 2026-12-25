@@ -99,18 +99,18 @@ func (a *ConcurrentAdapter) Lookup(_ context.Context, query interface{}) (interf
 	return a.KVStateMachine.Lookup(query)
 }
 
-// PrepareSnapshot captures a consistent point-in-time snapshot via the
-// backend. The returned context is passed to SaveSnapshot.
+// PrepareSnapshot captures the state as it stands, for the SaveSnapshot that
+// gets the returned context. Update waits for one pass over the maps and runs
+// again before the save; the capture shares the stored values rather than
+// copying them (recordCapture).
 func (a *ConcurrentAdapter) PrepareSnapshot() (interface{}, error) {
-	// For the concurrent adapter, we delegate to the backend's
-	// snapshot mechanism. We return a sentinel that SaveSnapshot uses
-	// to know it should call through to the backend directly.
-	return "concurrent-snapshot", nil
+	return a.prepareSnapshot()
 }
 
-// SaveSnapshot implements sm.ConcurrentStateMachine.SaveSnapshot.
-func (a *ConcurrentAdapter) SaveSnapshot(_ context.Context, _ interface{}, w io.Writer, stopper <-chan struct{}) error {
-	return a.KVStateMachine.SaveSnapshot(w, stopper)
+// SaveSnapshot implements sm.ConcurrentStateMachine.SaveSnapshot: it writes the
+// state PrepareSnapshot captured and releases it, whether or not it succeeds.
+func (a *ConcurrentAdapter) SaveSnapshot(_ context.Context, snapshotCtx interface{}, w io.Writer, stopper <-chan struct{}) error {
+	return a.savePrepared(snapshotCtx, w, stopper)
 }
 
 // RecoverFromSnapshot implements sm.ConcurrentStateMachine.RecoverFromSnapshot.
@@ -276,14 +276,18 @@ func (a *DiskAdapter) Sync() error {
 	return nil
 }
 
-// PrepareSnapshot implements sm.DiskStateMachine.PrepareSnapshot.
+// PrepareSnapshot implements sm.DiskStateMachine.PrepareSnapshot. It takes a
+// snapshot of the storage, the applied-index marker included, for the
+// SaveSnapshot that gets the returned context. Close releases one that is
+// never saved. See diskCapture for what each storage makes it cost.
 func (a *DiskAdapter) PrepareSnapshot() (interface{}, error) {
-	return "disk-snapshot", nil
+	return a.prepareSnapshot()
 }
 
-// SaveSnapshot implements sm.DiskStateMachine.SaveSnapshot.
-func (a *DiskAdapter) SaveSnapshot(_ context.Context, _ interface{}, w io.Writer, stopper <-chan struct{}) error {
-	return a.KVStateMachine.SaveSnapshot(w, stopper)
+// SaveSnapshot implements sm.DiskStateMachine.SaveSnapshot: it writes the
+// state PrepareSnapshot captured and releases it, whether or not it succeeds.
+func (a *DiskAdapter) SaveSnapshot(_ context.Context, snapshotCtx interface{}, w io.Writer, stopper <-chan struct{}) error {
+	return a.savePrepared(snapshotCtx, w, stopper)
 }
 
 // RecoverFromSnapshot implements sm.DiskStateMachine.RecoverFromSnapshot.
