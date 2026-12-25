@@ -328,8 +328,9 @@ type DatabaseClient interface {
 	// DropDatabase removes a database by name.
 	DropDatabase(ctx context.Context, name string) error
 
-	// UpdateDatabaseProtocol updates the wire protocol configuration
-	// for a database and returns the updated database information.
+	// UpdateDatabaseProtocol sets a database's MySQL and PostgreSQL wire
+	// protocols and returns the updated database information. The etcd
+	// setting is left as it is; UpdateDatabaseEtcd changes it.
 	UpdateDatabaseProtocol(ctx context.Context, req UpdateDatabaseProtocolRequest) (*DatabaseInfo, error)
 
 	// UpdateDatabaseEtcd updates the etcd wire protocol configuration

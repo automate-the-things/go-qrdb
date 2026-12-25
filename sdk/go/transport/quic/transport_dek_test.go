@@ -132,28 +132,58 @@ func startDEKServer(t *testing.T) *Transport {
 		}
 		return reply(&pb.TenantDEKRewrapResponse{Ciphertext: r.Ciphertext, FromVersion: r.FromVersion, ToVersion: r.ToVersion}, nil)
 	})
-	statusResponder := func(op func(*pb.TenantDEKRetireRequest) (*dek.Status, error)) wireResponder {
-		return func(p []byte) (uint16, []byte) {
-			var in pb.TenantDEKRetireRequest // shares tenant_id (field 1) with TenantDEKRequest; status and rotate here act on the default keyring
-			if err := proto.Unmarshal(p, &in); err != nil {
+	srv.SetResponder("dek.Retire", func(p []byte) (uint16, []byte) {
+		var in pb.TenantDEKRetireRequest
+		if err := proto.Unmarshal(p, &in); err != nil {
+			return wire.StatusInvalidArgument, []byte(err.Error())
+		}
+		st, err := svc.Retire(ctx, in.GetTenantId(), in.GetVersion())
+		if err != nil {
+			return reply(nil, err)
+		}
+		return reply(dekwire.StatusProto(st), nil)
+	})
+	srv.SetResponder("dek.ListKeys", func(p []byte) (uint16, []byte) {
+		var in pb.TenantDEKRequest
+		if err := proto.Unmarshal(p, &in); err != nil {
+			return wire.StatusInvalidArgument, []byte(err.Error())
+		}
+		keys, err := svc.ListKeys(ctx, in.GetTenantId())
+		if err != nil {
+			return reply(nil, err)
+		}
+		return reply(dekwire.ListKeysProto(keys), nil)
+	})
+	// keyOp serves a method whose request names a tenant and a key. Each
+	// decodes the message type pkg/api/quic decodes for that method.
+	type keyRequest interface {
+		proto.Message
+		GetTenantId() string
+		GetKeyName() string
+	}
+	keyOp := func(method string, newReq func() keyRequest, op func(context.Context, string, string) (*dek.Status, error), out func(*dek.Status) proto.Message) {
+		srv.SetResponder(method, func(p []byte) (uint16, []byte) {
+			in := newReq()
+			if err := proto.Unmarshal(p, in); err != nil {
 				return wire.StatusInvalidArgument, []byte(err.Error())
 			}
-			st, err := op(&in)
+			st, err := op(ctx, in.GetTenantId(), in.GetKeyName())
 			if err != nil {
 				return reply(nil, err)
 			}
-			return reply(dekwire.StatusProto(st), nil)
-		}
+			return reply(out(st), nil)
+		})
 	}
-	srv.SetResponder("dek.Status", statusResponder(func(in *pb.TenantDEKRetireRequest) (*dek.Status, error) {
-		return svc.Status(ctx, in.GetTenantId(), "")
-	}))
-	srv.SetResponder("dek.Rotate", statusResponder(func(in *pb.TenantDEKRetireRequest) (*dek.Status, error) {
-		return svc.Rotate(ctx, in.GetTenantId(), "")
-	}))
-	srv.SetResponder("dek.Retire", statusResponder(func(in *pb.TenantDEKRetireRequest) (*dek.Status, error) {
-		return svc.Retire(ctx, in.GetTenantId(), in.GetVersion())
-	}))
+	keyringReq := func() keyRequest { return new(pb.TenantDEKRequest) }
+	keyReq := func() keyRequest { return new(pb.TenantDEKKeyRequest) }
+	status := func(st *dek.Status) proto.Message { return dekwire.StatusProto(st) }
+	keyOp("dek.Status", keyringReq, svc.Status, status)
+	keyOp("dek.Rotate", keyringReq, svc.Rotate, status)
+	keyOp("dek.DisableKey", keyReq, svc.DisableKey, status)
+	keyOp("dek.DestroyKey", keyReq, svc.DestroyKey, status)
+	keyOp("dek.CreateKey", keyReq, svc.CreateKey, func(st *dek.Status) proto.Message {
+		return dekwire.KeyProto(dekwire.KeyInfoOf(st))
+	})
 	return tr
 }
 
@@ -190,6 +220,50 @@ func TestQUICDEK_LifecycleOverTheWire(t *testing.T) {
 	}
 }
 
+// TestQUICDEK_NamedKeyLifecycle drives one named key through its
+// whole life; the default keyring beside it is untouched.
+func TestQUICDEK_NamedKeyLifecycle(t *testing.T) {
+	tr := startDEKServer(t)
+	ctx := context.Background()
+	key := &transport.TenantDEKKeyRequest{KeyName: "billing"}
+	named := &transport.TenantDEKRequest{KeyName: "billing"}
+
+	created, err := tr.TenantDEKCreateKey(ctx, key)
+	if err != nil || created.Name != "billing" || created.CurrentVersion != 1 {
+		t.Fatalf("create = %+v, %v", created, err)
+	}
+	if st, err := tr.TenantDEKRotate(ctx, named); err != nil || st.KeyName != "billing" || st.CurrentVersion != 2 {
+		t.Fatalf("rotate = %+v, %v", st, err)
+	}
+	enc, err := tr.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{KeyName: "billing", Plaintext: []byte("s3cret")})
+	if err != nil || enc.Version != 2 {
+		t.Fatalf("encrypt = %+v, %v; want version 2 of the named key", enc, err)
+	}
+	open := &transport.TenantDEKDecryptRequest{KeyName: "billing", Ciphertext: enc.Ciphertext}
+	if dec, err := tr.TenantDEKDecrypt(ctx, open); err != nil || !bytes.Equal(dec.Plaintext, []byte("s3cret")) {
+		t.Fatalf("decrypt = %+v, %v", dec, err)
+	}
+	if st, err := tr.TenantDEKDisableKey(ctx, key); err != nil || st.KeyName != "billing" || st.DisabledAt == nil {
+		t.Fatalf("disable = %+v, %v", st, err)
+	}
+	if _, err := tr.TenantDEKDecrypt(ctx, open); err == nil {
+		t.Fatal("a disabled key decrypted")
+	}
+	if st, err := tr.TenantDEKDestroyKey(ctx, key); err != nil || st.DestroyedAt == nil {
+		t.Fatalf("destroy = %+v, %v", st, err)
+	}
+	if st, err := tr.TenantDEKStatus(ctx, named); err != nil || st.KeyName != "billing" || st.DestroyedAt == nil {
+		t.Fatalf("status = %+v, %v; want the tombstone", st, err)
+	}
+	list, err := tr.TenantDEKListKeys(ctx, &transport.TenantDEKRequest{})
+	if err != nil || len(list.Keys) != 1 || list.Keys[0].Name != "billing" || list.Keys[0].DestroyedAt == nil {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	if enc, err := tr.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{Plaintext: []byte("x")}); err != nil || enc.Version != 1 {
+		t.Fatalf("default keyring encrypt = %+v, %v", enc, err)
+	}
+}
+
 func TestQUICDEK_NilRequests(t *testing.T) {
 	tr := startDEKServer(t)
 	ctx := context.Background()
@@ -200,6 +274,10 @@ func TestQUICDEK_NilRequests(t *testing.T) {
 	_, checks["encrypt"] = tr.TenantDEKEncrypt(ctx, nil)
 	_, checks["decrypt"] = tr.TenantDEKDecrypt(ctx, nil)
 	_, checks["rewrap"] = tr.TenantDEKRewrap(ctx, nil)
+	_, checks["create"] = tr.TenantDEKCreateKey(ctx, nil)
+	_, checks["list"] = tr.TenantDEKListKeys(ctx, nil)
+	_, checks["disable"] = tr.TenantDEKDisableKey(ctx, nil)
+	_, checks["destroy"] = tr.TenantDEKDestroyKey(ctx, nil)
 	for op, err := range checks {
 		var nre *transport.NilRequestError
 		if !errors.As(err, &nre) {

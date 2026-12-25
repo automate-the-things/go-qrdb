@@ -151,7 +151,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **secret-resolution-status** — `ConfigProcessor.Process` reports a per-reference outcome (path, resolved, error) and never a value; consumer go-quicbaas — [#2559](../../issues/2559), [docs/credentials/](docs/credentials/) — done
 - **etcd-range-page-memory** — a limited etcd `Range` loads the values of only the keys it answers — [#2452](../../issues/2452) — done
 - **etcd-range-bounds** — a key and `range_end` address the same keys in `Range`, `DeleteRange` and the compares and operations of a `Txn` — [#2452](../../issues/2452), [docs/etcd-compatibility/](docs/etcd-compatibility/) — done
-- **index-paging** — an index page reads no more than its limit — [#2570](../../issues/2570), [docs/secondary-indexes/](docs/secondary-indexes/) — done
 
 ## Now
 
@@ -173,6 +172,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **module-mcp-derivation** — MCP tools are generated from the method descriptor: name, schema and permission — [#2356](../../issues/2356) — in progress
 - **module-shared-request-policy** — authentication, authorization, rate limiting and audit run through one transport-neutral pipeline keyed by method name — [#2357](../../issues/2357), [#2682](../../issues/2682), [docs/plans/2357.md](docs/plans/2357.md) — in progress
 - **module-quic-streaming** — QUIC carries a module's server-streaming methods — [#2359](../../issues/2359) — in progress
+- **index-paging** — an index page reads no more than its limit — [#2570](../../issues/2570), [docs/secondary-indexes/](docs/secondary-indexes/) — in progress
 
 ## Next
 
@@ -229,6 +229,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **tenant-login-routing** — a tenant's trusted domains as one tenant attribute: any number per tenant, each name held by one tenant, no default, claimed by the system Admin, the tenant's Admin or proof, resolved before authentication, with the one rule, the re-check and the watch; seam `DomainProofVerifier` filled by go-xkms; consumers go-xkms and go-quicbaas — [#2733](../../issues/2733), [docs/plans/2733.md](docs/plans/2733.md), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **module-runtime-surface** — services added and removed while the node serves, from a descriptor set and a forwarder, each method with a permission; consumer go-quicbaas — [#2775](../../issues/2775), [docs/module-runtime-surface/](docs/module-runtime-surface/) — open
 - **delegation-principals** — delegations accepted for each principal on a stored list; a scope may name a permission set by reference; consumer go-quicbaas — [#2776](../../issues/2776), [docs/delegation-principals/](docs/delegation-principals/) — open
+- **service-principals** — a service is a principal record of kind service; a principal managed by its creator; an identifier never used again; no identity or grant in code — [#3011](../../issues/3011), [docs/plans/3011.md](docs/plans/3011.md) — open; slices 1, 2, 3, 5, 6 and 8 wait on nothing
 - **permission-namespaces** — permissions registered and removed under an owner's prefix at run time, replicated to every node; consumer go-quicbaas — [#2777](../../issues/2777), [docs/permission-namespaces/](docs/permission-namespaces/) — open
 - **namespace-scoped-grants** — a grant confined to named databases or key prefixes, refused everywhere else; consumer go-quicbaas — [#2778](../../issues/2778), [docs/namespace-scoped-grants/](docs/namespace-scoped-grants/) — open
 - **plugin-contract** — the manifest schema, `plugin.v1`, the Go SDK `sdk/go/plugin` and the in-process adapter; consumers go-xkms, go-quicbaas and go-trusted-platform — [#2779](../../issues/2779), [docs/plans/2779.md](docs/plans/2779.md) — open
