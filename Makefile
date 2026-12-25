@@ -436,13 +436,13 @@ release-sdk-pack:
 sbom:
 	@$(stage-gomodauth) \
 	eval "$${GOMODAUTH:-}"; \
-	GO='$(GO)' $(RELEASE_ASSETS_SH) sbom $(RELEASE_DIR) $(BUILD_VERSION) $(RELEASE_EPOCH) $(IMAGE_SBOM_DIR) $(RELEASE_PLATFORMS)
+	GO='$(GO)' $(RELEASE_ASSETS_SH) sbom $(RELEASE_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' $(IMAGE_SBOM_DIR) $(RELEASE_PLATFORMS)
 
 # sbom-image writes the SBOM of the image docker-build-release built into IMAGE_SBOM_DIR.
 sbom-image:
 	@$(stage-gomodauth) \
 	eval "$${GOMODAUTH:-}"; \
-	GO='$(GO)' $(RELEASE_ASSETS_SH) image-sbom $(IMAGE_SBOM_DIR) $(BUILD_VERSION) $(RELEASE_EPOCH) qrdbd:$(BUILD_VERSION)
+	GO='$(GO)' $(RELEASE_ASSETS_SH) image-sbom $(IMAGE_SBOM_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' qrdbd:$(BUILD_VERSION)
 
 # release-sums writes a sha256sum-format .sha256 beside each binary, tarball and SBOM.
 release-sums:
