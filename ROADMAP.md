@@ -243,12 +243,14 @@ The cluster engine and database system for every project in the stack: embedded,
 - **holds** — one hold mechanism for every kind of target: a replicated record per source, a target active only while no hold stands, kinds and sources registered by the embedder — [#2859](../../issues/2859), [docs/plans/2859.md](docs/plans/2859.md) — open
 - **attested-connection** — the embedder's verifier is asked at every connection; a deadline on each open connection; a peer that loses standing is cut off on every member within a stated bound; the mode and the guarded permissions as configuration keys — [#2858](../../issues/2858), [docs/plans/2858.md](docs/plans/2858.md) — open; waits on `tls13-only` and `holds`; the link part waits on `quic-link`
 - **connection-admission** — one admission step per connection: under a policy that asks for the hybrid class no call is served until the peer's RFC 9261 exported authenticator has verified; the constructor's key-exchange groups come from policy — [#3116](../../issues/3116) — open; waits on `tls13-only`, on go-truststrap `exported-authenticator` and on go-xkms `pq-tls-auth`; shares the connection tracking of `attested-connection`
+- **scheduled-backups** — captures, verification, retention and a restore test on a schedule, from settings alone, on a cluster and on a standalone node — [#3120](../../issues/3120), [docs/backup-restore/](docs/backup-restore/) — planned
 - **lifecycle-principal** — lifecycle operations by one built-in service principal on a registered source's request; no role a person holds carries them; `manual` off by default — [#2860](../../issues/2860), [docs/plans/2860.md](docs/plans/2860.md) — open; slices 1 and 2 wait on nothing, the rest on `holds` and `stored-configuration`
 
 ## Future
 
 - **multi-model-databases** — a database as a multi-model container over one storage choice — [docs/databases/](docs/databases/) — open
 - **object-storage-lsm** — the object-storage LSM segment layout over Pebble's remote storage — [#1864](../../issues/1864), [docs/storage-engines/](docs/storage-engines/) — open
+- **deduplicated-captures** — captures through go-objstore's deduplicated backup repository, so only changes are stored — open
 - **sqlite-vfs** — go-qrdb as a SQLite backend through a VFS — [docs/sqlite-vfs/](docs/sqlite-vfs/) — open
 
 ## Dependencies
