@@ -137,10 +137,12 @@ func (c *Cache) Get(tenantID, provider, model, text string) ([]float32, bool) {
 	}
 	c.detach(entry)
 	c.insertFront(entry)
+	// Put replaces the vector of an entry under the lock, so read it here.
+	embedding := entry.embedding
 	c.mu.Unlock()
 
 	c.hits.Add(1)
-	return entry.embedding, true
+	return embedding, true
 }
 
 // Put stores an embedding for (tenantID, provider, model, text), evicting the
