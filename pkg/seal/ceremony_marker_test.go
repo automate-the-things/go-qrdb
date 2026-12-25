@@ -92,6 +92,7 @@ func TestCeremonyOperationalMarker_ReadFailure(t *testing.T) {
 // restart, and returns a metadata read failure rather than reporting
 // "never initialized".
 func TestInitialized(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	base := NewMemoryBackend()
 	b := markerTestBarrier(t, base)
@@ -122,6 +123,7 @@ func TestInitialized(t *testing.T) {
 // has read its metadata or been initialized, then known whether it is sealed
 // or not, and a failed read leaves it unknown rather than "never initialized".
 func TestInitializedCached(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	base := NewMemoryBackend()
 	b := markerTestBarrier(t, base)

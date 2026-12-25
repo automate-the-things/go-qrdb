@@ -13,6 +13,7 @@ import (
 // epoch is permanently undecryptable after a restart (the reloaded blob would
 // still name the old epoch and derive only its DEK).
 func TestEpochRotationIsPersisted(t *testing.T) {
+	t.Parallel()
 	base := NewMemoryBackend()
 	cfg := BarrierConfig{RootKeyPath: "sys/root"}
 	b, err := NewStorageBarrier(testLogger(), base, cfg, testSoftwareStrategy(t))

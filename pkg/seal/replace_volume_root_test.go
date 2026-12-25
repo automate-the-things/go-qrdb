@@ -105,6 +105,7 @@ func TestReplaceTenantBarrierKeepsTheIncarnation(t *testing.T) {
 // re-attach does (RequireInsideLocalPool), so its stores, its standalone
 // home among them, open the same directory before and after a restart.
 func TestPooledRegistrationRecordsTheDataRoot(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	system, err := seal.NewStorageBarrier(slog.New(slog.DiscardHandler), seal.NewMemoryBackend(),
 		seal.BarrierConfig{RootKeyPath: "system/root-key"}, seal.NewNoneStrategy())

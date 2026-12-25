@@ -492,6 +492,7 @@ func TestAdmitRegistration_RefusesNonDirectoryBarrierPath(t *testing.T) {
 // an isolation change commits, and at the registration that would open the
 // store through it (#2469 round 8 finding 2).
 func TestBarrierPathSymlinkRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		target func(t *testing.T) string
@@ -672,6 +673,7 @@ func TestBarrierRegistry_PlacementDataRoot_EmptyPoolNeverAnotherTenant(t *testin
 // embedder's allocator needs no new method (#2469 round 4 finding 2, round 5
 // finding 1).
 func TestAdmitRegistration_AllocatorBehindItsInterface(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	system := newPoolSystemBarrier(t)
 	if err := system.Initialize(ctx, MustCredentials(ctx, []byte("pool-test-pass"))); err != nil {
@@ -704,6 +706,7 @@ func TestAdmitRegistration_AllocatorBehindItsInterface(t *testing.T) {
 // node configured with no pool, which a registry with no resolver still
 // answers (ErrPoolNotConfigured) (#2469 round 5 finding 2).
 func TestRegisterBarrierTenant_RetryWithAssignmentNoLocalPool(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name            string
 		resolver        bool

@@ -134,6 +134,7 @@ func newGatedSealStore(t *testing.T, key string) (*SealStore, *gatedSealBackend)
 // TestSealStore_ResealFailedWriteKeepsSecret proves a reseal whose write
 // fails leaves the old record in place: the secret still reads back.
 func TestSealStore_ResealFailedWriteKeepsSecret(t *testing.T) {
+	t.Parallel()
 	ss, g := newGatedSealStore(t, "keep")
 	ctx := context.Background()
 	if err := ss.Put(ctx, "keep", []byte("still-here")); err != nil {
@@ -200,6 +201,7 @@ func TestSealStore_ResealAndPutAreSerialized(t *testing.T) {
 // TestSealStore_SecretNames proves the store accepts a name only when it is
 // one opaque path segment.
 func TestSealStore_SecretNames(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "")
 	ctx := context.Background()
 	rejected := []string{"", ".", "..", "alpha/reseal", "/alpha", "alpha/", `a\b`, "a\x00b", "a\nb", "a\tb", "a\x7fb", "a\u0085b"}
@@ -235,6 +237,7 @@ func TestSealStore_SecretNames(t *testing.T) {
 // ---------- Constructor tests ----------
 
 func TestSealStore_New_Success(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "")
 	if ss == nil {
 		t.Fatal("expected non-nil SealStore")
@@ -249,6 +252,7 @@ func TestSealStore_New_NilBarrier(t *testing.T) {
 }
 
 func TestSealStore_New_DefaultPrefix(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "")
 	if ss.prefix != "sealstore/" {
 		t.Errorf("expected default prefix 'sealstore/', got %q", ss.prefix)
@@ -256,6 +260,7 @@ func TestSealStore_New_DefaultPrefix(t *testing.T) {
 }
 
 func TestSealStore_New_CustomPrefix(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "mysecrets")
 	if ss.prefix != "mysecrets/" {
 		t.Errorf("expected prefix 'mysecrets/', got %q", ss.prefix)
@@ -263,6 +268,7 @@ func TestSealStore_New_CustomPrefix(t *testing.T) {
 }
 
 func TestSealStore_New_PrefixWithTrailingSlash(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "already/")
 	if ss.prefix != "already/" {
 		t.Errorf("expected prefix 'already/', got %q", ss.prefix)
@@ -272,6 +278,7 @@ func TestSealStore_New_PrefixWithTrailingSlash(t *testing.T) {
 // ---------- Put/Get round-trip tests ----------
 
 func TestSealStore_PutGet_Success(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "")
 	ctx := context.Background()
 
@@ -290,6 +297,7 @@ func TestSealStore_PutGet_Success(t *testing.T) {
 }
 
 func TestSealStore_PutGet_EmptyName(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "")
 	ctx := context.Background()
 
@@ -305,6 +313,7 @@ func TestSealStore_PutGet_EmptyName(t *testing.T) {
 }
 
 func TestSealStore_PutGet_Overwrite(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "")
 	ctx := context.Background()
 
@@ -327,6 +336,7 @@ func TestSealStore_PutGet_Overwrite(t *testing.T) {
 // ---------- Get not found ----------
 
 func TestSealStore_Get_NotFound(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "")
 	ctx := context.Background()
 
@@ -346,6 +356,7 @@ func TestSealStore_Get_NotFound(t *testing.T) {
 // ---------- Delete tests ----------
 
 func TestSealStore_Delete_Success(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "")
 	ctx := context.Background()
 
@@ -371,6 +382,7 @@ func TestSealStore_Delete_Success(t *testing.T) {
 }
 
 func TestSealStore_Delete_NotFound(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "")
 	ctx := context.Background()
 
@@ -388,6 +400,7 @@ func TestSealStore_Delete_NotFound(t *testing.T) {
 }
 
 func TestSealStore_Delete_EmptyName(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "")
 	ctx := context.Background()
 
@@ -400,6 +413,7 @@ func TestSealStore_Delete_EmptyName(t *testing.T) {
 // ---------- List tests ----------
 
 func TestSealStore_List_Success(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "")
 	ctx := context.Background()
 
@@ -426,6 +440,7 @@ func TestSealStore_List_Success(t *testing.T) {
 }
 
 func TestSealStore_List_Empty(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "")
 	ctx := context.Background()
 
@@ -441,6 +456,7 @@ func TestSealStore_List_Empty(t *testing.T) {
 // ---------- Reseal tests ----------
 
 func TestSealStore_Reseal_Success(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "")
 	ctx := context.Background()
 
@@ -464,6 +480,7 @@ func TestSealStore_Reseal_Success(t *testing.T) {
 }
 
 func TestSealStore_Reseal_NotFound(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "")
 	ctx := context.Background()
 
@@ -478,6 +495,7 @@ func TestSealStore_Reseal_NotFound(t *testing.T) {
 }
 
 func TestSealStore_Reseal_EmptyName(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "")
 	ctx := context.Background()
 
@@ -492,6 +510,7 @@ func TestSealStore_Reseal_EmptyName(t *testing.T) {
 // "tls/key") stay readable, resealable and deletable, while no new record
 // with such a name can be created and a never-stored one is still refused.
 func TestSealStore_LegacySlashName_Upgrade(t *testing.T) {
+	t.Parallel()
 	ss, b := newTestSealStoreWithBarrier(t)
 	ctx := context.Background()
 
@@ -591,6 +610,7 @@ func TestSealStore_LegacySlashName_Upgrade(t *testing.T) {
 // ---------- Status tests ----------
 
 func TestSealStore_Status_Unsealed(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "")
 	ctx := context.Background()
 
@@ -620,6 +640,7 @@ func TestSealStore_Status_Unsealed(t *testing.T) {
 }
 
 func TestSealStore_Status_Sealed(t *testing.T) {
+	t.Parallel()
 	ss, b := newTestSealStoreWithBarrier(t)
 	ctx := context.Background()
 
@@ -642,6 +663,7 @@ func TestSealStore_Status_Sealed(t *testing.T) {
 // ---------- Barrier sealed tests ----------
 
 func TestSealStore_BarrierSealed_Put(t *testing.T) {
+	t.Parallel()
 	ss, b := newTestSealStoreWithBarrier(t)
 	ctx := context.Background()
 
@@ -663,6 +685,7 @@ func TestSealStore_BarrierSealed_Put(t *testing.T) {
 }
 
 func TestSealStore_BarrierSealed_Get(t *testing.T) {
+	t.Parallel()
 	ss, b := newTestSealStoreWithBarrier(t)
 	ctx := context.Background()
 
@@ -684,6 +707,7 @@ func TestSealStore_BarrierSealed_Get(t *testing.T) {
 }
 
 func TestSealStore_BarrierSealed_Delete(t *testing.T) {
+	t.Parallel()
 	ss, b := newTestSealStoreWithBarrier(t)
 	ctx := context.Background()
 
@@ -705,6 +729,7 @@ func TestSealStore_BarrierSealed_Delete(t *testing.T) {
 }
 
 func TestSealStore_BarrierSealed_List(t *testing.T) {
+	t.Parallel()
 	ss, b := newTestSealStoreWithBarrier(t)
 	ctx := context.Background()
 
@@ -726,6 +751,7 @@ func TestSealStore_BarrierSealed_List(t *testing.T) {
 }
 
 func TestSealStore_BarrierSealed_Reseal(t *testing.T) {
+	t.Parallel()
 	ss, b := newTestSealStoreWithBarrier(t)
 	ctx := context.Background()
 
@@ -749,6 +775,7 @@ func TestSealStore_BarrierSealed_Reseal(t *testing.T) {
 // ---------- Namespace isolation tests ----------
 
 func TestSealStore_NamespaceIsolation(t *testing.T) {
+	t.Parallel()
 	store := NewMemoryBackend()
 	b, err := NewStorageBarrier(testLogger(), store, BarrierConfig{
 		RootKeyPath: "test/root-key",
@@ -833,6 +860,7 @@ func TestSealStore_NamespaceIsolation(t *testing.T) {
 // ---------- Close tests ----------
 
 func TestSealStore_Close(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "")
 	if err := ss.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -871,6 +899,7 @@ func TestSealStoreError_Unwrap(t *testing.T) {
 // ---------- Binary data round-trip ----------
 
 func TestSealStore_PutGet_BinaryData(t *testing.T) {
+	t.Parallel()
 	ss := newTestSealStore(t, "")
 	ctx := context.Background()
 
