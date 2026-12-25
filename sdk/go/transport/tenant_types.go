@@ -194,7 +194,10 @@ type CreateTenantRequest struct {
 	SOPin Secret `json:"so_pin,omitempty"`
 	// PlacementPolicy is an optional signed placement policy at epoch 1 (the
 	// JSON of sdk.PlacementPolicy), signed by the first admin's key. It is
-	// checked before anything is created: an invalid one creates nothing.
+	// checked before anything is created: an invalid one creates nothing. A
+	// network transport sends it only to a server whose capability report
+	// lists serving-set-placement, and otherwise refuses the create with
+	// *CapabilityUnsupportedError before anything is sent.
 	PlacementPolicy []byte `json:"placement_policy,omitempty"`
 }
 
