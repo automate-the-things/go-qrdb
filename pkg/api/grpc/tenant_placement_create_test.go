@@ -166,7 +166,7 @@ func TestCreateTenant_InvalidPolicyCreatesNothing(t *testing.T) {
 			policies := placementpolicy.NewService(placementpolicy.NewBook(kv, nil),
 				func(context.Context, string) (barrierinit.Anchors, error) { return barrierinit.Anchors{}, nil },
 				placementpolicy.DefaultAlgorithms(),
-				func(context.Context) ([]string, error) { return []string{"node-1"}, nil }, nil)
+				func(context.Context) ([]string, error) { return []string{"node-1"}, nil }, nil, nil, nil)
 			onboarding := service.NewTenantOnboardingService(service.TenantOnboardingDeps{
 				Tenants:           tenants,
 				Users:             unreachedUsers{},
