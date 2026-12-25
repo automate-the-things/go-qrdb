@@ -21,6 +21,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -71,45 +72,73 @@ func (c *cursorClient) read() ([]byte, error) {
 	return payload, nil
 }
 
-func (c *cursorClient) mustRead(t *testing.T) []byte {
-	t.Helper()
-	p, err := c.read()
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if p[0] == 0xff {
-		t.Fatalf("server error: %q", p)
-	}
-	return p
-}
-
 // openCursor prepares query, executes it with a read-only cursor, and
 // returns the statement ID.
 func (c *cursorClient) openCursor(t *testing.T, query string, deprecateEOF bool) uint32 {
 	t.Helper()
-	require.NoError(t, c.write(append([]byte{0x16}, query...))) // COM_STMT_PREPARE
-	ok := c.mustRead(t)
+	stmtID, err := c.tryOpenCursor(query, deprecateEOF)
+	require.NoError(t, err)
+	return stmtID
+}
+
+// readOK returns the next packet's payload, the read error, or the error
+// packet the server answered as a *cursorServerError.
+func (c *cursorClient) readOK() ([]byte, error) {
+	p, err := c.read()
+	if err != nil {
+		return nil, err
+	}
+	if p[0] == 0xff {
+		return nil, &cursorServerError{msg: string(p[3:])}
+	}
+	return p, nil
+}
+
+// tryOpenCursor is openCursor for a connection the server may close at any
+// step.
+func (c *cursorClient) tryOpenCursor(query string, deprecateEOF bool) (uint32, error) {
+	if err := c.write(append([]byte{0x16}, query...)); err != nil { // COM_STMT_PREPARE
+		return 0, err
+	}
+	ok, err := c.readOK()
+	if err != nil {
+		return 0, err
+	}
 	stmtID := binary.LittleEndian.Uint32(ok[1:5])
 	columns := int(binary.LittleEndian.Uint16(ok[5:7]))
 	params := int(binary.LittleEndian.Uint16(ok[7:9]))
 	for _, defs := range []int{params, columns} {
-		for range defs {
-			c.mustRead(t)
-		}
+		packets := defs
 		if defs > 0 && !deprecateEOF {
-			c.mustRead(t)
+			packets++
+		}
+		for range packets {
+			if _, err := c.readOK(); err != nil {
+				return 0, err
+			}
 		}
 	}
 	exec := []byte{0x17, 0, 0, 0, 0, 0x01, 1, 0, 0, 0} // COM_STMT_EXECUTE, CURSOR_TYPE_READ_ONLY, 1 iteration
 	binary.LittleEndian.PutUint32(exec[1:5], stmtID)
-	require.NoError(t, c.write(exec))
-	c.mustRead(t) // column count
-	defs := 0
-	for p := c.mustRead(t); p[0] != 0xfe; p = c.mustRead(t) {
-		defs++
+	if err := c.write(exec); err != nil {
+		return 0, err
 	}
-	require.Equal(t, columns, defs, "the cursor opened with the prepared statement's columns")
-	return stmtID
+	if _, err := c.readOK(); err != nil { // column count
+		return 0, err
+	}
+	for defs := 0; ; defs++ {
+		p, err := c.readOK()
+		if err != nil {
+			return 0, err
+		}
+		if p[0] != 0xfe {
+			continue
+		}
+		if defs != columns {
+			return 0, fmt.Errorf("the cursor opened with %d columns, the prepared statement has %d", defs, columns)
+		}
+		return stmtID, nil
+	}
 }
 
 // fetch asks the cursor for one row and returns the rows before the end
