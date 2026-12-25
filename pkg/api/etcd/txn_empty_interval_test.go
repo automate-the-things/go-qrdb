@@ -18,6 +18,7 @@ package etcd
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
@@ -34,30 +35,36 @@ func belowFloorVersionIs(v int64) *pb.Compare {
 	}
 }
 
+// recordedExecute is the arguments of one TransactionServicer.Execute call.
+type recordedExecute struct {
+	compares         []service.Compare
+	success, failure []service.Op
+}
+
+// recordingTx records what each Execute receives and passes it on.
+type recordingTx struct {
+	service.TransactionServicer
+	calls []recordedExecute
+}
+
+func (r *recordingTx) Execute(ctx context.Context, compares []service.Compare, success, failure []service.Op) (*service.TransactionResponse, error) {
+	r.calls = append(r.calls, recordedExecute{compares, success, failure})
+	return r.TransactionServicer.Execute(ctx, compares, success, failure)
+}
+
 // TestTxn_FailedEmptyCompareValidatesBothBranches: a compare over the empty
-// interval that fails still sends the whole request to the store, so a
-// success branch the store refuses (a put of a key in its reserved 0x00
-// namespace) refuses the request and the failure branch commits nothing; a
-// valid request runs its failure branch and answers that the compares did
-// not hold.
+// interval that fails still sends the whole request to the store, both
+// branches under a compare no key satisfies, beside the request's others, so
+// the store validates the branch that does not run; the failure branch runs
+// and the answer says the compares did not hold.
 func TestTxn_FailedEmptyCompareValidatesBothBranches(t *testing.T) {
 	s := newTxnStack(t)
 	ctx := context.Background()
-
-	_, err := s.kv.Txn(ctx, &pb.TxnRequest{
-		Compare: []*pb.Compare{belowFloorVersionIs(1)},
-		Success: []*pb.RequestOp{putOp(string([]byte{0, 'x'}), "v")},
-		Failure: []*pb.RequestOp{putOp("f", "v")},
-	})
-	if err == nil {
-		t.Fatal("Txn with a reserved-key put in its success branch succeeded, want the store's refusal")
-	}
-	if got := s.get(t, "f").Kvs; len(got) != 0 {
-		t.Fatalf("refused Txn committed its failure branch: %q", got)
-	}
+	rec := &recordingTx{TransactionServicer: s.kv.txSvc}
+	s.kv.txSvc = rec
 
 	resp, err := s.kv.Txn(ctx, &pb.TxnRequest{
-		Compare: []*pb.Compare{belowFloorVersionIs(1)},
+		Compare: []*pb.Compare{belowFloorVersionIs(1), versionCmp("s", pb.Compare_EQUAL, 0)},
 		Success: []*pb.RequestOp{putOp("s", "v")},
 		Failure: []*pb.RequestOp{putOp("f", "v")},
 	})
@@ -67,6 +74,17 @@ func TestTxn_FailedEmptyCompareValidatesBothBranches(t *testing.T) {
 	if resp.Succeeded || len(s.get(t, "f").Kvs) != 1 || len(s.get(t, "s").Kvs) != 0 {
 		t.Fatalf("Txn with a failing empty compare: succeeded %v, f %d keys, s %d keys; want false, 1, 0",
 			resp.Succeeded, len(s.get(t, "f").Kvs), len(s.get(t, "s").Kvs))
+	}
+
+	if len(rec.calls) != 1 {
+		t.Fatalf("Execute was called %d times, want 1", len(rec.calls))
+	}
+	call := rec.calls[0]
+	if len(call.success) != 1 || string(call.success[0].Key) != "s" || len(call.failure) != 1 || string(call.failure[0].Key) != "f" {
+		t.Fatalf("Execute received success %+v and failure %+v, want the put of each branch", call.success, call.failure)
+	}
+	if len(call.compares) != 2 || string(call.compares[0].Key) != "s" || !reflect.DeepEqual(call.compares[1], neverHoldsCompare) {
+		t.Fatalf("Execute received compares %+v, want the request's own and the one that never holds", call.compares)
 	}
 
 	resp, err = s.kv.Txn(ctx, &pb.TxnRequest{
@@ -149,5 +167,32 @@ func TestTxnExceedsEntry(t *testing.T) {
 	}
 	if !txnExceedsEntry(nil, many) {
 		t.Fatalf("%d ops sharing the open end were admitted", len(many))
+	}
+}
+
+// TestTxnExceedsEntry_NestedTransactions: the bytes a nested transaction
+// carries, its compares and both branches at any depth, spend the same budget
+// as the ops beside it.
+func TestTxnExceedsEntry_NestedTransactions(t *testing.T) {
+	half := make([]byte, maxTxnCommandSize/2)
+	nest := func(txn service.TxnOp) service.Op { return service.Op{Type: service.OpTxn, Txn: &txn} }
+	put := service.Op{Type: service.OpPut, Value: half}
+	cmp := service.Compare{Value: half}
+	over := service.Compare{Key: []byte("k"), Value: half}
+	for name, tc := range map[string]struct {
+		compares []service.Compare
+		ops      []service.Op
+		want     bool
+	}{
+		"one entry exactly":      {ops: []service.Op{put, nest(service.TxnOp{Success: []service.Op{put}})}},
+		"nested compares":        {ops: []service.Op{nest(service.TxnOp{Compares: []service.Compare{cmp, over}})}, want: true},
+		"beside the outer op":    {ops: []service.Op{put, nest(service.TxnOp{Failure: []service.Op{put, {Key: []byte("k")}}})}, want: true},
+		"beside the outer guard": {compares: []service.Compare{over}, ops: []service.Op{nest(service.TxnOp{Success: []service.Op{put}})}, want: true},
+		"both nested branches":   {ops: []service.Op{nest(service.TxnOp{Success: []service.Op{put}, Failure: []service.Op{put, {Key: []byte("k")}}})}, want: true},
+		"two transactions deep":  {ops: []service.Op{put, nest(service.TxnOp{Success: []service.Op{nest(service.TxnOp{Compares: []service.Compare{over}})}})}, want: true},
+	} {
+		if got := txnExceedsEntry(tc.compares, tc.ops); got != tc.want {
+			t.Errorf("%s: txnExceedsEntry = %v, want %v", name, got, tc.want)
+		}
 	}
 }
