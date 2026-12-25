@@ -306,3 +306,36 @@ func TestDial_FailsOnANodeThatDoesNotServe(t *testing.T) {
 		}
 	}
 }
+
+// TestDial_NodeAddressIsNotTheEndpoint pins that only the client's endpoint is
+// dialed: a node's address may be that of another listener, or of none.
+func TestDial_NodeAddressIsNotTheEndpoint(t *testing.T) {
+	endpoint, _ := serve(t, &kvServer{data: map[string]string{}})
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := l.Addr().String()
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	c, err := New(func(got string) (*clientv3.Client, error) {
+		if got != node {
+			t.Errorf("a client was asked for %s, want the node's address %s", got, node)
+		}
+		return plaintext(endpoint)
+	})(ctx, node)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if err := c.Put(ctx, "k", []byte("v")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if v, err := c.Get(ctx, "k"); err != nil || string(v) != "v" {
+		t.Fatalf("Get = %q, %v, want %q", v, err, "v")
+	}
+}

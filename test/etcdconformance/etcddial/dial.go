@@ -37,17 +37,22 @@ import (
 var errOptions = errors.New("etcddial: the etcd client carries no SDK option")
 
 // New returns a Dialer over client, which makes an upstream etcd client of
-// one endpoint. A dial succeeds once the endpoint answers etcd's Status, so
-// a node that is down costs a failed dial and not a recorded operation.
-func New(client func(endpoint string) (*clientv3.Client, error)) workload.Dialer {
-	return func(ctx context.Context, endpoint string) (workload.Conn, error) {
-		cli, err := client(endpoint)
+// one node's etcd endpoint. It is given the node's address as the workload
+// knows it, which need not be that endpoint. A dial succeeds once the client's
+// endpoint answers etcd's Status, so a node that is down costs a failed dial
+// and not a recorded operation.
+func New(client func(node string) (*clientv3.Client, error)) workload.Dialer {
+	return func(ctx context.Context, node string) (workload.Conn, error) {
+		cli, err := client(node)
 		if err != nil {
-			return nil, &workload.DialError{Endpoint: endpoint, Err: err}
+			return nil, &workload.DialError{Endpoint: node, Err: err}
 		}
-		if _, err := cli.Status(ctx, endpoint); err != nil {
-			_ = cli.Close()
-			return nil, &workload.DialError{Endpoint: endpoint, Err: mapError(err)}
+		// Status dials the address it is given, not the client's endpoint.
+		for _, endpoint := range cli.Endpoints() {
+			if _, err := cli.Status(ctx, endpoint); err != nil {
+				_ = cli.Close()
+				return nil, &workload.DialError{Endpoint: node, Err: mapError(err)}
+			}
 		}
 		return conn{cli}, nil
 	}
