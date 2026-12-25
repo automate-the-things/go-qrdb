@@ -782,8 +782,8 @@ func (d *Database) GetTableInsensitive(ctx *sqle.Context, name string) (sqle.Tab
 		}
 	}
 
-	// Check entity registry for DAO-registered entity types.
-	if reg, ok := entity.Global().Get(lower); ok {
+	// Check the entity types this database serves.
+	if reg := d.servedEntity(name); reg != nil {
 		kv, prefix, err := d.kvService(ctx)
 		if err != nil {
 			return nil, false, err
@@ -922,6 +922,33 @@ func (d *Database) maybeReadOnly(t sqle.Table) sqle.Table {
 	return t
 }
 
+// servedEntities returns the registered entity types this database serves as
+// tables: those scoped to it, then those registered without a database, which
+// every database serves. Listing and lookup both read it, so they agree.
+func (d *Database) servedEntities() []*entity.Registration {
+	regs := entity.Global().ListForDatabase(d.name)
+	if d.name != "" {
+		regs = append(regs, entity.Global().ListForDatabase("")...)
+	}
+	return regs
+}
+
+// servedEntity returns the served entity type called name, or nil when this
+// database serves none. An exact match wins over one that differs in case, so
+// two types that differ only in case each open under their own name.
+func (d *Database) servedEntity(name string) *entity.Registration {
+	var folded *entity.Registration
+	for _, reg := range d.servedEntities() {
+		if reg.EntityType == name {
+			return reg
+		}
+		if folded == nil && strings.EqualFold(reg.EntityType, name) {
+			folded = reg
+		}
+	}
+	return folded
+}
+
 // GetTableNames returns available table names: the kv table and every
 // compiled-in engine's tables under their reserved qrdb_ names (OD-12 B:
 // there is no per-database engine selector to scope them by), plus every
@@ -929,15 +956,8 @@ func (d *Database) maybeReadOnly(t sqle.Table) sqle.Table {
 func (d *Database) GetTableNames(ctx *sqle.Context) ([]string, error) {
 	tables := servedBuiltinTableNames()
 
-	// Append entity type names from the global entity registry.
-	for _, reg := range entity.Global().ListForDatabase(d.name) {
+	for _, reg := range d.servedEntities() {
 		tables = append(tables, reg.EntityType)
-	}
-	// Include entities registered without a database scope (legacy mode).
-	if d.name != "" {
-		for _, reg := range entity.Global().ListForDatabase("") {
-			tables = append(tables, reg.EntityType)
-		}
 	}
 
 	// Append relational table names from the catalog, scoped to the

@@ -49,7 +49,7 @@ type homeFixture struct {
 // newHomeFixture builds the registry with its system barrier sealed under
 // sysStrat, unsealed, and a pebble LocalTenantHomes over it. Tenants inherit
 // the system barrier's posture: a software strategy encrypts, none does not.
-func newHomeFixture(t *testing.T, sysStrat seal.SealingStrategy) *homeFixture {
+func newHomeFixture(t testing.TB, sysStrat seal.SealingStrategy) *homeFixture {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
 	system, err := seal.NewStorageBarrier(logger, seal.NewMemoryBackend(),
@@ -78,7 +78,7 @@ func encryptedHomeFixture(t *testing.T) *homeFixture {
 
 // newHomes returns a LocalTenantHomes over the fixture's registry, as a
 // node (re)started over the same data would build.
-func (f *homeFixture) newHomes(t *testing.T) *LocalTenantHomes {
+func (f *homeFixture) newHomes(t testing.TB) *LocalTenantHomes {
 	t.Helper()
 	homes, err := NewLocalTenantHomes(LocalTenantHomesConfig{
 		Backend:  database.BackendPebble,
@@ -93,7 +93,7 @@ func (f *homeFixture) newHomes(t *testing.T) *LocalTenantHomes {
 }
 
 // addTenant reserves, registers and initializes an isolated tenant.
-func (f *homeFixture) addTenant(t *testing.T, id string) *seal.TenantBarrier {
+func (f *homeFixture) addTenant(t testing.TB, id string) *seal.TenantBarrier {
 	t.Helper()
 	ctx := context.Background()
 	sealtest.ReserveVolumeTenant(t, f.alloc, id)
@@ -107,7 +107,7 @@ func (f *homeFixture) addTenant(t *testing.T, id string) *seal.TenantBarrier {
 }
 
 // barrier returns the tenant's live barrier.
-func (f *homeFixture) barrier(t *testing.T, id string) *seal.TenantBarrier {
+func (f *homeFixture) barrier(t testing.TB, id string) *seal.TenantBarrier {
 	t.Helper()
 	tb, err := f.reg.GetTenant(id)
 	if err != nil {

@@ -56,8 +56,7 @@ func newTenantCredentialFixture(t *testing.T, opts ...credentials.Option) *tenan
 	registry, err := seal.NewBarrierRegistry(testLogger(), sysBarrier)
 	require.NoError(t, err)
 	for _, id := range []string{"acme", "globex"} {
-		strategy, err := seal.NewSoftwareStrategy(ctx, []byte(id+"-pass"))
-		require.NoError(t, err)
+		strategy := cheapSoftwareStrategy(t, id+"-pass")
 		tb, err := registry.RegisterTenant(ctx, id, seal.NewMemoryBackend(), seal.BarrierConfig{}, strategy)
 		require.NoError(t, err)
 		require.NoError(t, tb.Barrier().Initialize(ctx, seal.MustCredentials(ctx, []byte(id+"-pass"))))
@@ -152,8 +151,7 @@ func TestCredentialService_StrategyFollowsTheCallersStore(t *testing.T) {
 		return b
 	}())
 	require.NoError(t, err)
-	strategy, err := seal.NewSoftwareStrategy(ctx, []byte("acme-pass"))
-	require.NoError(t, err)
+	strategy := cheapSoftwareStrategy(t, "acme-pass")
 	tb, err := registry.RegisterTenant(ctx, "acme", seal.NewMemoryBackend(), seal.BarrierConfig{}, strategy)
 	require.NoError(t, err)
 	require.NoError(t, tb.Barrier().Initialize(ctx, seal.MustCredentials(ctx, []byte("acme-pass"))))
