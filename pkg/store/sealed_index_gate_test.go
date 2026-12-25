@@ -88,6 +88,29 @@ func TestPebbleStateMachine_SealedBarrierGatesIndexDirectly(t *testing.T) {
 	}
 }
 
+// TestPebbleStateMachine_IndexLookupsRefuseABarrierSealedAfterAdmission checks
+// the index lookups answered from memory refuse, as an index scan does, once
+// the barrier seals after the lookup's admission, so a sealed store confirms
+// neither an index name nor its owner.
+func TestPebbleStateMachine_IndexLookupsRefuseABarrierSealedAfterAdmission(t *testing.T) {
+	for name, query := range map[string]interface{}{
+		"definition":            index.IndexDefinitionRequest{IndexName: "by_team"},
+		"definition of no name": index.IndexDefinitionRequest{IndexName: "absent"},
+		"list":                  index.IndexListRequest{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, fs := openIndexedSealable(t)
+			lookupAdmittedHook = func() { fs.sealed.Store(true) }
+			defer func() { lookupAdmittedHook = nil }()
+			res, err := s.Lookup(context.Background(), query)
+			wantSealedErr(t, "Lookup "+name, err)
+			if res != nil {
+				t.Errorf("Lookup %s on a sealed barrier answered %v", name, res)
+			}
+		})
+	}
+}
+
 // TestPebbleStateMachine_SealedBarrierGatesRestoredIndex checks an index
 // reopened from the catalog (restoreIndexes) is gated on the store's seal
 // watch as a created one is: on a sealed barrier the restored handle's Get

@@ -114,7 +114,7 @@ func TestPebbleStateMachine_SealedStoreRefusesReads(t *testing.T) {
 }
 
 // TestPebbleStateMachine_SealedStoreRefusesIndexList proves the index list
-// Lookup refuses on a sealed store. The index create half lives in
+// and index definition Lookups refuse on a sealed store. The index create half lives in
 // TestPebbleStateMachine_IndexCreateRefusesBarrierSealedAfterAdmission
 // (sealed_index_gate_test.go): an Update sealed before admission refuses at
 // admission whatever the create handler does, so it must seal after.
@@ -122,6 +122,10 @@ func TestPebbleStateMachine_SealedStoreRefusesIndexList(t *testing.T) {
 	s, _ := openSealedStateMachine(t)
 	_, err := s.Lookup(context.Background(), index.IndexListRequest{})
 	wantSealed(t, "Lookup index list", err)
+	for _, name := range []string{"by_team", "absent"} {
+		_, err := s.Lookup(context.Background(), index.IndexDefinitionRequest{IndexName: name})
+		wantSealed(t, "Lookup index definition "+name, err)
+	}
 }
 
 // TestMVCCStateMachine_SealedStoreRefusesSnapshotHashAndDigest proves the
