@@ -17,7 +17,6 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -81,7 +80,7 @@ func handleUserInvite(svc service.InvitationServicer, mw *authmw.AuthMiddleware,
 		if username == "" {
 			return mcp.NewToolResultError("username is required"), nil
 		}
-		roleIDs := splitRoleIDs(mcp.ParseString(req, "role_ids", ""))
+		roleIDs := parseCSV(mcp.ParseString(req, "role_ids", ""))
 		tenantID := callerTenant(ctx)
 		if err := authorizeCertTenantTool(ctx, mw, tenantID, permission.UsersInvite); err != nil {
 			return nil, &ToolError{Tool: toolNameUserInvite, Err: err}
@@ -115,17 +114,6 @@ func handleUserInvite(svc service.InvitationServicer, mw *authmw.AuthMiddleware,
 		}
 		return mcp.NewToolResultText(string(data)), nil
 	}
-}
-
-// splitRoleIDs parses a comma-separated role id list, dropping blanks.
-func splitRoleIDs(s string) []string {
-	var out []string
-	for _, id := range strings.Split(s, ",") {
-		if id = strings.TrimSpace(id); id != "" {
-			out = append(out, id)
-		}
-	}
-	return out
 }
 
 // toolInvitationRedeem defines the qrdb_invitation_redeem tool schema.
