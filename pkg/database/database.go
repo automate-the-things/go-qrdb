@@ -35,6 +35,17 @@ type backendHolder struct {
 type Database struct {
 	config atomic.Pointer[DatabaseConfig]
 
+	// settingsMu makes settleSettings one step: its check of settledAt, the
+	// adoption and the new settledAt. It is held for that alone, never over
+	// a catalog call or an EtcdObserver.
+	settingsMu sync.Mutex
+
+	// settledAt is the manager's settings clock when the protocol and SQL
+	// settings were last taken from, or found equal to, a catalog record. A
+	// record whose read began before it may be older than that one. Guarded
+	// by settingsMu once the database is published.
+	settledAt uint64
+
 	// activeBackend is the Backend actually used for data operations. It
 	// starts identical to rawBackend and is later replaced (never mutated
 	// in place) by Manager with a *BarrierBackend wrapping rawBackend once
@@ -381,16 +392,24 @@ func (d *Database) SQLConfig() *SQLConfig {
 	return d.config.Load().SQL
 }
 
-// updateSQL atomically replaces the SQL settings.
-func (d *Database) updateSQL(sqlCfg *SQLConfig) {
-	for {
-		old := d.config.Load()
-		updated := *old
-		updated.SQL = sqlCfg
-		if d.config.CompareAndSwap(old, &updated) {
-			return
+// settleSettings makes the database's protocol and SQL settings those of a
+// catalog record whose read (or write) began when clock stood at readAt, and
+// reports whether the etcd setting changed. When they differ and another
+// record was settled since readAt, nothing orders the two: that one may be the
+// newer, so nothing is changed and stale is true, for the caller to read the
+// record again. The settings settle in the order of the record's versions this
+// way, whichever of a follow, a lookup, a list or an update carries them.
+func (d *Database) settleSettings(clock *atomic.Uint64, readAt uint64, protocol ProtocolConfig, sqlCfg *SQLConfig) (etcdChanged, stale bool) {
+	d.settingsMu.Lock()
+	defer d.settingsMu.Unlock()
+	if readAt < d.settledAt {
+		if cur := d.config.Load(); !sameProtocol(cur.Protocol, protocol) || !sameSQL(cur.SQL, sqlCfg) {
+			return false, true
 		}
 	}
+	etcdChanged = d.adoptSettings(protocol, sqlCfg)
+	d.settledAt = clock.Add(1)
+	return etcdChanged, false
 }
 
 // adoptSettings makes the database's protocol and SQL settings those of its

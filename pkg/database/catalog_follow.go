@@ -45,6 +45,7 @@ func (m *Manager) FollowCatalogRecord(ctx context.Context, tenantID, name string
 	if err := validateRecordKey(key); err != nil {
 		return err
 	}
+	readAt := m.settingsClock.Load()
 	meta, err := cat.Get(ctx, key.tenant, key.name)
 	var notFound *NotFoundError
 	if err != nil && !errors.As(err, &notFound) {
@@ -57,7 +58,7 @@ func (m *Manager) FollowCatalogRecord(ctx context.Context, tenantID, name string
 		}
 	}
 	if db, ok := m.Local(key.name, key.tenant); ok {
-		released, err := m.reconcile(ctx, cat, key, db, meta, recorded)
+		released, err := m.reconcile(ctx, cat, key, db, meta, recorded, readAt)
 		if err != nil || !released {
 			return err
 		}
@@ -74,7 +75,7 @@ func (m *Manager) FollowCatalogRecord(ctx context.Context, tenantID, name string
 		// this waited on its claim, opened from the record that opener read:
 		// an older one than meta, perhaps. It is reconciled with meta, so
 		// the change this follow was called for is not consumed by it.
-		_, err = m.reconcile(ctx, cat, key, db, meta, true)
+		_, err = m.reconcile(ctx, cat, key, db, meta, true, readAt)
 		return err
 	}
 	var opening *AlreadyExistsError

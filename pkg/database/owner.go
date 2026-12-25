@@ -126,12 +126,13 @@ func (m *Manager) revalidate(ctx context.Context, key dbKey, db *Database) (bool
 	if err != nil {
 		return false, err
 	}
+	readAt := m.settingsClock.Load()
 	meta, err := cat.Get(ctx, key.tenant, key.name)
 	var notFound *NotFoundError
 	if err != nil && !errors.As(err, &notFound) {
 		return false, err
 	}
-	return m.reconcile(ctx, cat, key, db, meta, err == nil)
+	return m.reconcile(ctx, cat, key, db, meta, err == nil, readAt)
 }
 
 // Local returns the tenant's database when it is open on this node, dropping
