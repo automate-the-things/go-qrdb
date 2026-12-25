@@ -17,12 +17,20 @@ package rag
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 )
 
 // defaultTopK is the number of results returned when TopK is not set.
 const defaultTopK = 5
+
+// keyNotFoundErr matches the store's "no such key" errors, whichever package
+// declares them.
+type keyNotFoundErr interface {
+	error
+	KeyNotFound() string
+}
 
 // Retriever implements the retrieval leg of the RAG pipeline: embed query →
 // vector search → fetch chunk text → return ranked results.
@@ -104,7 +112,10 @@ func (r *Retriever) Retrieve(ctx context.Context, req *RetrieveRequest) (*Retrie
 		chunkText, kvErr := r.kvStore.Get(ctx, chunkKVKey(req.Namespace, docID, chunkIdx))
 		if kvErr != nil {
 			// Skip chunks whose text has been evicted or was never stored.
-			continue
+			if _, missing := errors.AsType[keyNotFoundErr](kvErr); missing {
+				continue
+			}
+			return nil, &RetrievalError{Cause: &StoreError{Op: "read chunk text", Cause: kvErr}}
 		}
 
 		results = append(results, &RetrievalResult{

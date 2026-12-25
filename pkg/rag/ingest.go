@@ -216,17 +216,18 @@ func (ing *Ingestor) Ingest(ctx context.Context, req *IngestRequest) (*IngestRes
 	for i, c := range chunks {
 		vecID := chunkVectorID(req.Namespace, req.Document.ID, i)
 
-		meta := map[string]interface{}{
-			"doc_id":      req.Document.ID,
-			"chunk_index": strconv.Itoa(i),
-			"namespace":   req.Namespace,
-		}
+		meta := make(map[string]interface{}, len(req.Document.Metadata)+len(c.Metadata)+3)
 		for k, v := range req.Document.Metadata {
 			meta[k] = v
 		}
 		for k, v := range c.Metadata {
 			meta[k] = v
 		}
+		// Written last: retrieval finds the chunk's text by these, so a
+		// document's own metadata must not replace them.
+		meta["doc_id"] = req.Document.ID
+		meta["chunk_index"] = strconv.Itoa(i)
+		meta["namespace"] = req.Namespace
 
 		_, err = ing.vectorStore.UpsertVector(ctx, &UpsertVecRequest{
 			Namespace: req.Namespace,

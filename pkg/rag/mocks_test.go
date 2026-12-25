@@ -17,7 +17,7 @@ package rag
 
 import (
 	"context"
-	"errors"
+	"fmt"
 )
 
 // ---------------------------------------------------------------------------
@@ -123,6 +123,19 @@ func (m *mockVecStore) DeleteVector(ctx context.Context, namespace string, id ui
 // mockKVStore — minimal KVStore mock for unit tests.
 // ---------------------------------------------------------------------------
 
+// mockKeyNotFoundError is the absence a real store reports: any error with a
+// KeyNotFound method. pkg/service, whose KeyNotFoundError it stands for,
+// imports this package, so the tests here cannot name that type.
+type mockKeyNotFoundError struct{ key string }
+
+func (e *mockKeyNotFoundError) Error() string       { return "key not found: " + e.key }
+func (e *mockKeyNotFoundError) KeyNotFound() string { return e.key }
+
+// missingKeyError reports key absent, wrapped as the KV service wraps a read.
+func missingKeyError(key string) error {
+	return fmt.Errorf("read failed: %w", &mockKeyNotFoundError{key: key})
+}
+
 type mockKVStore struct {
 	store map[string][]byte
 	putFn func(context.Context, string, []byte) error
@@ -149,7 +162,7 @@ func (m *mockKVStore) Get(ctx context.Context, key string) ([]byte, error) {
 	}
 	v, ok := m.store[key]
 	if !ok {
-		return nil, errors.New("key not found: " + key)
+		return nil, missingKeyError(key)
 	}
 	return v, nil
 }
