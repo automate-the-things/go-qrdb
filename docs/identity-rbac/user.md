@@ -77,6 +77,11 @@ identity — `qrdb kv get`, for example. `admin:health` is only the
 name of Health's per-address rate-limit bucket (see
 [../rate-limit/user.md](../rate-limit/user.md)).
 
+These three are the commands. The server also has a few fixed routes that take
+no user credential, such as the bootstrap and join routes.
+[../api-server/api.md](../api-server/api.md#unauthenticated-routes--the-complete-list)
+has the complete list.
+
 ## Enrolling somebody, end to end
 
 Run as an Admin of the tenant the user belongs to (here `acme`). Under the

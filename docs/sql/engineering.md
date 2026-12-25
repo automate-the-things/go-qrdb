@@ -59,20 +59,18 @@ sql:
   write_timeout: "60s"
 
 tls:
-  enabled: true        # Recommended for SQL protocols
+  enabled: true        # Required for SQL protocols
   ca_file: "ca.pem"
   cert_file: "server.pem"
   key_file: "server-key.pem"
   client_auth: "require_and_verify"
 
 auth:
-  enabled: true        # Recommended for SQL protocols
+  enabled: true        # Required for SQL protocols
 ```
 
-**Validation:** configuration validation does not require TLS or auth when the
-MySQL or PostgreSQL protocols are active. A wire listener started without an
-authentication middleware serves every connection as the system tenant, so
-enable both for any listener a client other than the local operator can reach.
+**Validation:** TLS and auth must be enabled when MySQL or PostgreSQL protocols
+are active.
 
 **`sql.default_database` exists for every tenant.** Each tenant addresses it by
 the one configured name and reaches its own namespace under it. The wire

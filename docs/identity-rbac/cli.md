@@ -588,7 +588,7 @@ which stays with the Security Officer, as `roles:delete` does.
 own tenant (the document format is [the policy schema](user.md#policy-schema)).
 Every verb acts on that tenant and works on every transport the root
 `--transport` flag selects. A stored policy does **not** feed the ABAC
-evaluator yet: these verbs store and return documents, and an authorization
+evaluator: these verbs store and return documents, and an authorization
 decision does not change when one is created, updated or deleted.
 
 One flag is shared by every verb:

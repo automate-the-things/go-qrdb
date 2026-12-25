@@ -169,11 +169,13 @@ tenant**, its permissions are exactly those registered for it, and no network
 transport accepts it on its own say-so. See
 [api-server engineering](../api-server/engineering.md#service-principal).
 
-It cannot act in an isolated tenant on the platform's authority, and that is
-deliberate. The system owner and the platform never read tenant data, so no
-platform-side setting may let a service principal act as a tenant.
+With the one exception below, it cannot act in another tenant on the platform's
+authority, and that is deliberate. The system owner and the platform never read
+tenant data, so no platform-side setting may let a service principal act as a
+tenant.
 
-One bounded exception exists, in process only.
+The exception is the login ceremony. It is in process only, and it reaches one
+tenant's user records and no other tenant data.
 `Node.TenantServiceContext(ctx, tenantID)` returns a context in which the
 principal can, inside that one tenant, read a user by id or email, activate a
 pending user and record a login, and nothing else. It holds only those of

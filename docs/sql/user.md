@@ -14,9 +14,8 @@ or the `qrdb sql query` verb. All of them run through the same engine.
 - **Client certificates.** Both wire protocols authenticate by client
   certificate; there is no password to set. Your certificate's CN becomes your
   username and its OU becomes your tenant.
-- A server started with TLS and authentication configured. A SQL listener
-  started without an authentication middleware serves every connection as the
-  system tenant, so do not expose one to other hosts.
+- A server started with TLS and auth enabled. Both are required for a SQL
+  listener.
 
 ## First run
 

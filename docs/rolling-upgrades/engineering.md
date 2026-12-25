@@ -310,9 +310,15 @@ After the decision, the N binary refuses with
   key says the feature is activated. It covers a node that was down when the
   cluster decided.
 
-The ledger check is the only guard in front of the log. A state machine that
-receives a command it does not know refuses that entry and continues with the
-next one. It does not stop the shard.
+The ledger check runs before log replay, so a binary that lacks an activated
+feature is never handed a command of that feature. The row
+`cluster-feature-agreement` in [SPEC.md](../SPEC.md) (#2782) extends the rule to
+features chosen at build time.
+
+A state machine that receives a command it does not know refuses that entry and
+continues with the next one. It does not stop the shard. **Open:** whether a
+replica must stop there instead, as a second guard behind the ledger check, is
+an owner decision.
 
 **A standalone node** has no cluster to decide and uses every feature of its
 build from its first start. `qrdbd` and the Go SDK's `node.NewStandaloneNode`

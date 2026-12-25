@@ -2545,7 +2545,7 @@ go-qrdb addresses encryption, access control, and breach notification requiremen
 | **AU-2** | Audit Events | Structured audit events for barrier, ceremony, RBAC, keys, tenants, users, roles | `pkg/audit/`, `docs/audit/architecture.md` |
 | **AU-12** | Audit Generation | Slog integration; every event includes timestamp, actor, tenant, role, resource, action, outcome, attributes | `pkg/audit/slog_sink.go` |
 | **SI-12** | Information Management | An independent recovery key split to its own holders; shares sealed to their holders and never persisted server side | `pkg/seal/recovery.go`, `docs/shamir-custody/` |
-| **CA-6** | Security Planning | Documented architecture, role model, audit trail, key lifecycle, threat model | `docs/barrier-seal/`, `docs/auth/`, `docs/audit/` |
+| **CA-6** | Security Planning | Documented architecture, role model, audit trail, key lifecycle, threat model | `docs/barrier-seal/`, `docs/identity-rbac/`, `docs/auth-factors/`, `docs/audit/` |
 
 ### PCI-DSS v4 Requirement Matrix
 

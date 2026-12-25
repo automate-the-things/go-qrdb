@@ -1,6 +1,7 @@
 # Databases — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
+> Scope: go-qrdb · Last verified: 2026-10-26
 > Conflicts with this document are defects. Fix them here first.
 >
 > This document has two layers, and each section says which layer it is in.
@@ -154,12 +155,10 @@ Supporting facts:
 - **Remote-mode databases** (`mode: remote` with a `connection`) are validated
   and persisted, and the factory never constructs the remote proxy: such a
   database is opened on a local store like any other.
-- The etcd protocol serves a database of any backend on a raft-mode node;
-  nothing on the data path checks the backend (the target design adds that
-  check, "Combinations that are refused"). `database.ResolveBinding` already
-  refuses an etcd database on a non-raft backend with
-  `database.EtcdRequiresRaftBackendError` (invalid argument); no create path
-  calls it for that check yet.
+- The etcd protocol needs the `raft` backend. Creating a database, and
+  `UpdateEtcd`, refuse etcd on any other backend with
+  `database.EtcdRequiresRaftBackendError` (invalid argument). `qrdbd` applies
+  the same check to every configured database at boot.
 
 ## Target design — shape chosen
 
