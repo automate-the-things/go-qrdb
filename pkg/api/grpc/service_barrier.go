@@ -366,7 +366,7 @@ func (s *qrdbServiceServer) BarrierRecoveryStatus(ctx context.Context, _ *emptyp
 }
 
 // ---------------------------------------------------------------------------
-// Security Officer management handlers (new: share-distribution model)
+// Client certificate helpers
 // ---------------------------------------------------------------------------
 
 // peerCertThumbprint returns the thumbprint of the caller's verified client
@@ -377,7 +377,3 @@ func (s *qrdbServiceServer) BarrierRecoveryStatus(ctx context.Context, _ *emptyp
 func peerCertThumbprint(ctx context.Context) (string, error) {
 	return service.VerifiedClientCertThumbprint(ctx)
 }
-
-// ---------------------------------------------------------------------------
-// Error mapping helpers
-// ---------------------------------------------------------------------------
