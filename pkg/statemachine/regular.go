@@ -239,7 +239,7 @@ func (r *RegularStateMachine) Update(_ context.Context, entries []sm.Entry, resu
 //   - timeseries.TSListMetricsRequest: list metrics by prefix
 func (r *RegularStateMachine) Lookup(_ context.Context, query interface{}) (interface{}, error) {
 	// Try index lookups.
-	if result, handled, err := r.lookupIndex(query); handled {
+	if result, handled, err := queryIndex(r.indexManager, query); handled {
 		return result, err
 	}
 
@@ -249,12 +249,12 @@ func (r *RegularStateMachine) Lookup(_ context.Context, query interface{}) (inte
 	}
 
 	// Try MVCC lookups.
-	if result, handled, err := r.lookupMVCC(query); handled {
+	if result, handled, err := queryMVCC(r.mvccStore, query); handled {
 		return result, err
 	}
 
 	// Try time-series lookups.
-	if result, handled, err := r.lookupTimeSeries(query); handled {
+	if result, handled, err := queryTimeSeries(r.tsStore, query); handled {
 		return result, err
 	}
 
