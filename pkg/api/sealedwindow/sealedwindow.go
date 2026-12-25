@@ -75,6 +75,8 @@ import (
 	"context"
 	"strings"
 	"sync"
+
+	"github.com/jeremyhahn/go-qrdb/internal/anonreq"
 )
 
 // Verb is a transport-neutral identifier for one sealed-window operation.
@@ -808,22 +810,18 @@ func (failClosed) IsSealed() bool                      { return false }
 func (failClosed) EnrollmentOpen(context.Context) bool { return false }
 func (failClosed) Admit(bool) func()                   { return func() {} }
 
-// anonymousKey is the context key WithAnonymous sets.
-type anonymousKey struct{}
-
 // WithAnonymous marks ctx as a request the boot-time sealed-window listener
 // admitted. That listener has no authentication middleware, so every request
 // it serves is anonymous, and a handler that answers differently to an
 // anonymous caller reads the mark with Anonymous. The listener's gates set it
 // on every request they admit.
 func WithAnonymous(ctx context.Context) context.Context {
-	return context.WithValue(ctx, anonymousKey{}, true)
+	return anonreq.Mark(ctx)
 }
 
 // Anonymous reports whether ctx carries the WithAnonymous mark.
 func Anonymous(ctx context.Context) bool {
-	v, _ := ctx.Value(anonymousKey{}).(bool)
-	return v
+	return anonreq.Is(ctx)
 }
 
 // StateProbe is implemented by a probe that can say why it is closed. The
