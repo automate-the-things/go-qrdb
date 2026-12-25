@@ -24,10 +24,14 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
+// consistencyUsage is the --consistency help text of every kv read command. It
+// names every value transport.ParseConsistencyLevel accepts.
+const consistencyUsage = "Read consistency: strong, linearizable, eventual (alias stale), or follower_read"
+
 // readConsistencyOpts converts a --consistency flag string into SDK read
 // options. An empty string yields no option, letting the server apply its
 // default (linearizable). Accepted values: strong, linearizable, eventual
-// (alias: stale).
+// (alias: stale), follower_read.
 func readConsistencyOpts(level string) ([]transport.ReadOption, error) {
 	if level == "" {
 		return nil, nil
@@ -188,7 +192,7 @@ func newKVGetCmd() *cobra.Command {
 
 	cmd.Flags().BoolVar(&showRevision, "revision", false, "Include MVCC revision metadata")
 	cmd.Flags().Int64Var(&atRevision, "at-revision", 0, "Retrieve key at a specific historical revision")
-	cmd.Flags().StringVar(&consistency, "consistency", "", "Read consistency: strong, linearizable, or eventual")
+	cmd.Flags().StringVar(&consistency, "consistency", "", consistencyUsage)
 
 	return cmd
 }
@@ -248,7 +252,7 @@ func newKVListCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&consistency, "consistency", "", "Read consistency: strong, linearizable, or eventual")
+	cmd.Flags().StringVar(&consistency, "consistency", "", consistencyUsage)
 
 	return cmd
 }
@@ -281,7 +285,7 @@ func newKVExistsCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&consistency, "consistency", "", "Read consistency: strong, linearizable, or eventual")
+	cmd.Flags().StringVar(&consistency, "consistency", "", consistencyUsage)
 
 	return cmd
 }
@@ -376,7 +380,7 @@ func newKVRangeCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&keysOnly, "keys-only", false, "Return only keys without values")
 	cmd.Flags().StringVar(&sortOrder, "sort-order", "", "Sort order: asc, desc")
 	cmd.Flags().StringVar(&sortBy, "sort-by", "", "Sort target: key, value, version, create, mod")
-	cmd.Flags().StringVar(&consistency, "consistency", "", "Read consistency: strong, linearizable, or eventual")
+	cmd.Flags().StringVar(&consistency, "consistency", "", consistencyUsage)
 
 	return cmd
 }
