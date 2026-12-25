@@ -79,7 +79,7 @@ func (e *moduleCallError) Unwrap() error { return e.cause }
 // Unauthenticated, as there.
 func refusalError(err error) error { return withStatus(err, codes.Unauthenticated) }
 
-// cutOffError is refusalError for a stream refused or ended by a seal, where
+// cutOffError is refusalError for a call refused, or a stream ended, by a seal, where
 // an unclassified error means the node cannot serve it now.
 func cutOffError(err error) error { return withStatus(err, codes.Unavailable) }
 
