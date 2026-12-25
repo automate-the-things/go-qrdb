@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -227,43 +228,45 @@ func TestServer_WithRebalanceService(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// parseShardIDs
+// parseShardIDList
 // ---------------------------------------------------------------------------
 
-func TestParseShardIDs_Empty(t *testing.T) {
+func TestParseShardIDList_Empty(t *testing.T) {
 	req := buildCallToolRequest(t, "test", map[string]any{})
-	ids := parseShardIDs(req, "shard_ids")
-	if len(ids) != 0 {
-		t.Errorf("expected empty, got %v", ids)
+	ids, err := parseShardIDList(req, "shard_ids")
+	if err != nil || len(ids) != 0 {
+		t.Errorf("got (%v, %v), want an empty list", ids, err)
 	}
 }
 
-func TestParseShardIDs_NonSlice(t *testing.T) {
+func TestParseShardIDList_NonSliceRefused(t *testing.T) {
 	req := buildCallToolRequest(t, "test", map[string]any{"shard_ids": "bad"})
-	ids := parseShardIDs(req, "shard_ids")
-	if len(ids) != 0 {
-		t.Errorf("expected empty for non-slice, got %v", ids)
+	ids, err := parseShardIDList(req, "shard_ids")
+	if ids != nil {
+		t.Errorf("a refused argument returned %v", ids)
 	}
+	assertToolArgumentError(t, err, "shard_ids")
 }
 
-func TestParseShardIDs_ValidSlice(t *testing.T) {
+func TestParseShardIDList_ValidSlice(t *testing.T) {
 	req := buildCallToolRequest(t, "test", map[string]any{
 		"shard_ids": []interface{}{float64(1), float64(3)},
 	})
-	ids := parseShardIDs(req, "shard_ids")
-	if len(ids) != 2 || ids[0] != 1 || ids[1] != 3 {
-		t.Errorf("expected [1 3], got %v", ids)
+	ids, err := parseShardIDList(req, "shard_ids")
+	if err != nil || !slices.Equal(ids, []uint64{1, 3}) {
+		t.Errorf("got (%v, %v), want [1 3]", ids, err)
 	}
 }
 
-func TestParseShardIDs_NonFloat64Ignored(t *testing.T) {
+func TestParseShardIDList_NonNumberRefused(t *testing.T) {
 	req := buildCallToolRequest(t, "test", map[string]any{
 		"shard_ids": []interface{}{float64(5), "bad", float64(7)},
 	})
-	ids := parseShardIDs(req, "shard_ids")
-	if len(ids) != 2 || ids[0] != 5 || ids[1] != 7 {
-		t.Errorf("expected [5 7], got %v", ids)
+	ids, err := parseShardIDList(req, "shard_ids")
+	if ids != nil {
+		t.Errorf("a refused argument returned %v", ids)
 	}
+	assertToolArgumentError(t, err, "shard_ids")
 }
 
 // ---------------------------------------------------------------------------
@@ -502,6 +505,97 @@ func TestHandleBackupRestore_ServiceError(t *testing.T) {
 	_, err := handler(context.Background(), req)
 	if err == nil {
 		t.Fatal("expected error from service failure")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Shard lists of handleBackupCreate and handleBackupRestore
+// ---------------------------------------------------------------------------
+
+// backupShardListTools drives the two backup tools that take a shard list.
+// call returns the list the service was given and whether it was reached.
+var backupShardListTools = []struct {
+	tool, arg string
+	call      func(t *testing.T, args map[string]any) (shards []uint64, called bool, err error)
+}{
+	{"qrdb_backup_create", "shard_ids", func(t *testing.T, args map[string]any) (shards []uint64, called bool, err error) {
+		svc := newStubMCPBackupService()
+		create := svc.createFn
+		svc.createFn = func(ctx context.Context, opts service.BackupOptions) (*service.BackupInfo, error) {
+			shards, called = opts.ShardIDs, true
+			return create(ctx, opts)
+		}
+		args["destination"] = "/backups"
+		_, err = handleBackupCreate(svc)(context.Background(), buildCallToolRequest(t, "qrdb_backup_create", args))
+		return shards, called, err
+	}},
+	{"qrdb_backup_restore", "target_shards", func(t *testing.T, args map[string]any) (shards []uint64, called bool, err error) {
+		svc := newStubMCPBackupService()
+		restore := svc.restoreFn
+		svc.restoreFn = func(ctx context.Context, opts service.RestoreOptions) (*service.RestoreResult, error) {
+			shards, called = opts.TargetShards, true
+			return restore(ctx, opts)
+		}
+		args["backup_id"] = "bkp-1"
+		_, err = handleBackupRestore(svc)(context.Background(), buildCallToolRequest(t, "qrdb_backup_restore", args))
+		return shards, called, err
+	}},
+}
+
+// A shard list that cannot be read in full is refused before the service is
+// called: a dropped element would widen the selection, up to every shard.
+func TestHandleBackup_ShardListRefusals(t *testing.T) {
+	for _, tc := range backupShardListTools {
+		for name, list := range map[string]any{
+			"string element":  []any{"3"},
+			"mixed elements":  []any{float64(5), "bad", float64(7)},
+			"null element":    []any{nil},
+			"negative":        []any{float64(-1)},
+			"fraction":        []any{1.5},
+			"above 2^53":      []any{float64(1 << 54)},
+			"string":          "3",
+			"number":          float64(3),
+			"object":          map[string]any{"0": float64(3)},
+			"boolean as list": true,
+		} {
+			t.Run(tc.tool+"/"+name, func(t *testing.T) {
+				shards, called, err := tc.call(t, map[string]any{tc.arg: list})
+				if called {
+					t.Errorf("the service was called with shards %v", shards)
+				}
+				var toolErr *ToolError
+				if !errors.As(err, &toolErr) || toolErr.Tool != tc.tool {
+					t.Errorf("err = %v, want a ToolError of %s", err, tc.tool)
+				}
+				assertToolArgumentError(t, err, tc.arg)
+			})
+		}
+	}
+}
+
+// A valid list reaches the service unchanged; an absent argument, null and an
+// empty array all select every shard.
+func TestHandleBackup_ShardListAccepted(t *testing.T) {
+	for _, tc := range backupShardListTools {
+		for name, c := range map[string]struct {
+			args map[string]any
+			want []uint64
+		}{
+			"list":   {map[string]any{tc.arg: []any{float64(3), float64(0), float64(1 << 53)}}, []uint64{3, 0, 1 << 53}},
+			"absent": {map[string]any{}, nil},
+			"null":   {map[string]any{tc.arg: nil}, nil},
+			"empty":  {map[string]any{tc.arg: []any{}}, nil},
+		} {
+			t.Run(tc.tool+"/"+name, func(t *testing.T) {
+				shards, called, err := tc.call(t, c.args)
+				if err != nil || !called {
+					t.Fatalf("called = %v, err = %v; want the service called", called, err)
+				}
+				if !slices.Equal(shards, c.want) {
+					t.Errorf("service was given shards %v, want %v", shards, c.want)
+				}
+			})
+		}
 	}
 }
 

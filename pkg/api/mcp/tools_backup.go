@@ -38,22 +38,6 @@ func backupTools(svc service.BackupServicer) []serverTool {
 	}
 }
 
-// parseShardIDs reads an optional numeric array argument into a []uint64.
-func parseShardIDs(req mcp.CallToolRequest, key string) []uint64 {
-	raw := mcp.ParseArgument(req, key, nil)
-	slice, ok := raw.([]interface{})
-	if !ok || len(slice) == 0 {
-		return nil
-	}
-	ids := make([]uint64, 0, len(slice))
-	for _, v := range slice {
-		if f, ok := v.(float64); ok {
-			ids = append(ids, uint64(f))
-		}
-	}
-	return ids
-}
-
 // toolBackupCreate defines the qrdb_backup_create tool schema.
 func toolBackupCreate() mcp.Tool {
 	return mcp.NewTool("qrdb_backup_create",
@@ -87,6 +71,10 @@ func handleBackupCreate(svc service.BackupServicer) mcpserver.ToolHandlerFunc {
 		if destination == "" {
 			return mcp.NewToolResultError("destination is required"), nil
 		}
+		shardIDs, err := parseShardIDList(req, "shard_ids")
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_backup_create", Err: err}
+		}
 
 		info, err := svc.CreateBackup(ctx, service.BackupOptions{
 			Destination:   destination,
@@ -94,7 +82,7 @@ func handleBackupCreate(svc service.BackupServicer) mcpserver.ToolHandlerFunc {
 			Encryption:    service.EncryptionType(mcp.ParseString(req, "encryption", "")),
 			KeyProviderID: mcp.ParseString(req, "key_provider_id", ""),
 			KeyRef:        mcp.ParseString(req, "key_ref", ""),
-			ShardIDs:      parseShardIDs(req, "shard_ids"),
+			ShardIDs:      shardIDs,
 		})
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_backup_create", Err: err}
@@ -203,10 +191,14 @@ func handleBackupRestore(svc service.BackupServicer) mcpserver.ToolHandlerFunc {
 		if backupID == "" {
 			return mcp.NewToolResultError("backup_id is required"), nil
 		}
+		targetShards, err := parseShardIDList(req, "target_shards")
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_backup_restore", Err: err}
+		}
 
 		result, err := svc.RestoreBackup(ctx, service.RestoreOptions{
 			BackupID:         backupID,
-			TargetShards:     parseShardIDs(req, "target_shards"),
+			TargetShards:     targetShards,
 			ValidateFirst:    mcp.ParseBoolean(req, "validate_first", false),
 			DecryptionKeyRef: mcp.ParseString(req, "decryption_key_ref", ""),
 			AllowPlaintext:   mcp.ParseBoolean(req, "allow_plaintext", false),
