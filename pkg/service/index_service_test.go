@@ -873,3 +873,42 @@ func TestIndexService_CreateIndex_NameRangesFollowsTheGate(t *testing.T) {
 		t.Fatalf("ungated create = %+v (%v), want NameRanges set", opts, err)
 	}
 }
+
+// nameRangesRebuildGatedHost is a FeatureGatedHost that answers
+// index-name-ranges-rebuild as active or not, and every other feature as
+// active.
+type nameRangesRebuildGatedHost struct {
+	*catalogGatedHost
+}
+
+func (h nameRangesRebuildGatedHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return f != featuregate.IndexNameRangesRebuild || h.active
+}
+
+// A release that has index-name-ranges alone rebuilds an index sharing its
+// range (go-qrdb#2825), so on a gated host the create carries
+// NameRangesRebuild exactly when index-name-ranges-rebuild is active, and
+// NameRanges whether it is or not; on a host that gates nothing always both.
+func TestIndexService_CreateIndex_NameRangesRebuildFollowsTheGate(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		host := nameRangesRebuildGatedHost{newCatalogGatedHost(t, active)}
+		if err := NewIndexService(host, 1).CreateIndex(context.Background(), "a:b", "f", IndexConfig{}); err != nil {
+			t.Fatalf("CreateIndex (gate %v): %v", active, err)
+		}
+		if len(host.creates) != 1 || host.creates[0].NameRangesRebuild != active || !host.creates[0].NameRanges {
+			t.Fatalf("gate %v: proposed creates %+v, want one with NameRanges and NameRangesRebuild=%v", active, host.creates, active)
+		}
+	}
+
+	var proposed []byte
+	ungated := &mockHost{syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+		proposed = cmd
+		return sm.Result{Value: 1}, nil
+	}}
+	if err := NewIndexService(ungated, 1).CreateIndex(context.Background(), "a:b", "f", IndexConfig{}); err != nil {
+		t.Fatalf("CreateIndex on an ungated host: %v", err)
+	}
+	if _, _, opts, err := protocol.DecodeIndexCreateOpts(proposed[1:]); err != nil || !opts.NameRangesRebuild || !opts.NameRanges {
+		t.Fatalf("ungated create = %+v (%v), want NameRanges and NameRangesRebuild set", opts, err)
+	}
+}
