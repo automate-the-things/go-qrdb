@@ -44,10 +44,11 @@ func (t *Transport) SetTenantPlacementPolicy(ctx context.Context, req *transport
 	if err := t.authorizeTenantRecord(ctx, req.TenantID, permission.TenantsUpdate); err != nil {
 		return nil, err
 	}
-	if err := t.placement.Set(ctx, p); err != nil {
+	stored, err := t.placement.Set(ctx, p)
+	if err != nil {
 		return nil, placementPolicyError(err)
 	}
-	return tenantPlacementPolicy(req.TenantID, p, true)
+	return tenantPlacementPolicy(req.TenantID, stored, true)
 }
 
 // GetTenantPlacementPolicy reads tenantID's current signed placement policy
