@@ -1,6 +1,6 @@
 # Cluster Verification — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -79,9 +79,15 @@ qrdb roles create --name clusterproof --tenant-id system \
 qrdb users create --username proof --without-email-login-key --tenant-id system --roles "$ROLE_ID"
 ```
 
-then enrol the proof certificate's SPKI thumbprint with
-`POST /users/{id}/cert-bindings` (`AddCertBinding` on gRPC), which has no
-`qrdb` verb.
+then enrol the proof certificate, which binds its SPKI thumbprint until the
+certificate expires:
+
+```sh
+qrdb users cert-binding add "$USER_ID" --cert proof.pem
+```
+
+The same call is `POST /users/{id}/cert-bindings` on REST and `AddCertBinding`
+on gRPC.
 
 BOOT-01 performs first boot, so it holds the Security Officer and user PINs
 for the ceremony. Its client certificate is enrolled as the first

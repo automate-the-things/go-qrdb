@@ -1,6 +1,6 @@
 # Trust Anchors — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 `qrdb tenant trust-anchors` manages your own tenant's trust anchors. Every
@@ -21,6 +21,7 @@ qrdb tenant trust-anchors add --tenant-id acme --file acme-issuing-ca.pem
 Prints the bundle's anchors as registered. Every certificate must be a CA
 certificate inside its validity window that permits certificate signing; one
 bad certificate refuses the whole bundle. A tenant holds at most 32 anchors.
+[api.md](api.md#validation) has every rule.
 
 ## list
 
@@ -36,6 +37,11 @@ FINGERPRINT                                                       SUBJECT       
 `--output json` and `--output yaml` print every field, including each anchor's PEM.
 
 ## remove
+
+| Flag | Required | Meaning |
+|---|---|---|
+| `--tenant-id` | yes | Your tenant |
+| `--fingerprint` | yes | The anchor's fingerprint, as `list` prints it |
 
 ```sh
 qrdb tenant trust-anchors remove --tenant-id acme \
@@ -59,7 +65,8 @@ qrdb tenant create --id globex --name "Globex" \
   --trust-anchors globex-issuing-ca.pem
 ```
 
-See [multi-tenancy/cli.md](../multi-tenancy/cli.md).
+A security officer enrolled in the same command with `--so-cert` must chain to
+the same `--trust-anchors`. See [multi-tenancy/cli.md](../multi-tenancy/cli.md).
 
 ## Enrolling a certificate under an anchor
 

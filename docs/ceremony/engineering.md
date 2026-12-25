@@ -93,8 +93,10 @@ qrdb's `LocalCA` and `ProviderCA`, and any CA composed in from outside, such as 
   tenant stays the first OU. Encoding the same `pkix.Name` through
   `x509.Certificate.Subject` packs the OUs into one sorted DER SET, which can
   put the profile first;
-- carry **no** Subject Alternative Name, and take nothing from the CSR but its
-  public key, after checking its proof of possession;
+- carry exactly the Subject Alternative Names `SignCSROptions.URIs()` lists —
+  the one tenant SPIFFE URI `spiffe://<TenantID>/user/<Username>` — and no DNS,
+  IP, email or other URI SAN, and take nothing from the CSR but its public key,
+  after checking its proof of possession;
 - issue a leaf: not a CA, no certificate-signing key usage, key usage
   exactly `SignCSROptions.KeyUsage`, and extended key usages exactly the set
   `SignCSROptions.ExtKeyUsage` names (order aside, no duplicates).

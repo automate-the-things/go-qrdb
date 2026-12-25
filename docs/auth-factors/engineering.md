@@ -51,6 +51,19 @@ AuthFactorAddResponse.FactorSetVersion        uint64 // 0 for an unconditional a
 AuthFactorListResponse.FactorSetVersion       uint64
 ```
 
+Capabilities of the user auth-factor service that no transport carries, each
+reached by asserting the servicer to the interface (`pkg/service`):
+
+```go
+type ActiveFactorChecker interface{ HasActiveFactor(ctx, userID uint64) (bool, error) }
+type StrictUserAuthFactorLister interface{ ListStrict(ctx, userID uint64) ([]*auth.AuthFactor, error) }
+type UserAuthFactorPurger interface{ Purge(ctx, userID uint64) (int, error) }
+type AttestationRecorder interface{ /* AddAttested, RotateAttested */ }
+
+type FactorListChangingError struct{ UserID uint64; Attempts int } // unwraps to ErrFactorListChanging
+type FactorSetSealedError struct{ UserID uint64 }                  // unwraps to ErrFactorSetSealed
+```
+
 `sdk/go` re-exports `ErrFactorConditionFailed`, `FactorConditionFailedError`,
 `FactorAddCondition`, `FactorConditionKind`, `FactorConditionNoActiveOfType`
 and `FactorConditionExpectedVersion` as aliases, so `errors.Is` and
@@ -116,11 +129,110 @@ type PINRecord struct {
 }
 ```
 
+`sdk/go` aliases the contract for a backend written outside this repository
+(`sdk/go/types_pin.go`): `PINBackend`, `SoftwareBackend`, `NewSoftwareBackend`,
+`PINStorage`, `PINHashConfig`, `DefaultHashConfig`, `AutoDetectHashConfig`,
+`PINService`, `NewPINService`, `PINStrategyID`, `PINLockoutStatus`,
+`FIDO2HashVerifier`, `PINTPMLockedError`, `PINInvalidWithStatusError` and the
+PIN sentinels.
+
+A PIN is a Go `string` in `PINBackend`, `Service` and the helpers
+`Provision`, `RequireSOPIN` and `RequireProvisionedSOPIN`.
+
 Storage keys: `so-pin` and `user-pin`, each a JSON-encoded `PINRecord`.
+
+## Factor interface and registry
+
+`pkg/authfactors/` defines the **Factor** interface and the **FactorRegistry** lookup table that hold the qrdb authentication-factor framework together. It is the contract every concrete factor (FIDO2, PIV, PKCS#11, software mTLS) implements; concrete hardware implementations ship in go-xkms and are registered into qrdb at composition time. The framework and how it is composed are in [architecture.md](architecture.md#the-factor-framework-and-its-composition).
+
+```go
+// pkg/authfactors/factors.go
+type Factor interface {
+    Name() string                                                                          // "fido2", "piv", "pkcs11", "mtls", ...
+    Enroll(ctx context.Context, params *EnrollParams) (*Enrollment, error)
+    Challenge(ctx context.Context, enrollment *Enrollment) (*Challenge, error)
+    Verify(ctx context.Context, challenge *Challenge, response *Response) error
+}
+```
+
+`Enroll` returns only public credential material. `Challenge` issues a nonce with a TTL. `Verify` confirms the response proves possession of the private key without ever seeing the private key.
+
+### Wire types
+
+```go
+type EnrollParams struct {
+    UserID       string
+    MethodParams map[string]any   // factor-specific (slot, attestation_type, ...)
+    TenantID     string
+}
+
+type Enrollment struct {
+    EnrollmentID string
+    UserID       string
+    FactorName   string
+    TenantID     string
+    PublicKey    []byte           // DER public key or WebAuthn serialised credential
+    Metadata     map[string]string
+    EnrolledAt   time.Time
+    RevokedAt    time.Time        // zero == still active
+}
+
+type Challenge struct {
+    ChallengeID  string
+    EnrollmentID string
+    Nonce        []byte           // 32 bytes minimum
+    ExpiresAt    time.Time        // default 5 minutes
+    MethodData   map[string]any
+}
+
+type Response struct {
+    Value    []byte                 // signature / WebAuthn assertion
+    Metadata map[string]string
+}
+```
+
+See `pkg/authfactors/factors.go` for the canonical wire-type definitions and field-by-field encoding rules per factor.
+
+### FactorRegistry
+
+`FactorRegistry` (`pkg/authfactors/registry.go`) is the canonical name -> `Factor` lookup. Names are case-insensitive (`NormalizeName` lower-cases them). It is safe for concurrent use: `Register` / `Unregister` take a short write lock; `Lookup` / `List` / `All` take a short read lock.
+
+```go
+type FactorRegistry struct { ... }
+
+func NewFactorRegistry() *FactorRegistry
+func (r *FactorRegistry) Register(f Factor) error             // name comes from f.Name()
+func (r *FactorRegistry) Unregister(name string)
+func (r *FactorRegistry) Lookup(name string) (Factor, error)  // FactorNotFoundError if absent
+func (r *FactorRegistry) List() []string                      // lexicographic
+func (r *FactorRegistry) All() []Factor                       // lexicographic-by-name snapshot
+```
+
+### Adding a factor
+
+To add a new factor (e.g., an SSH-agent factor for development environments) outside go-xkms:
+
+1. Implement the `Factor` interface in a new package.
+2. Hand `Register` a constructed instance during application startup.
+3. Custodian enrolment, ceremony challenge issuance, and SDK callers route to it by `Name()` automatically.
+
+```go
+type sshFactor struct{ agent agent.Agent }
+
+func (s *sshFactor) Name() string { return "ssh" }
+func (s *sshFactor) Enroll(ctx context.Context, p *authfactors.EnrollParams) (*authfactors.Enrollment, error) { ... }
+func (s *sshFactor) Challenge(ctx context.Context, e *authfactors.Enrollment) (*authfactors.Challenge, error) { ... }
+func (s *sshFactor) Verify(ctx context.Context, c *authfactors.Challenge, r *authfactors.Response) error { ... }
+
+reg := authfactors.NewFactorRegistry()
+if err := reg.Register(&sshFactor{agent: agent}); err != nil { ... }
+
+srv := server.New(cfg, kvSvc, adminSvc, server.WithFactorRegistry(reg))
+```
 
 ## Invariants
 
-- **Minimum PIN length is 6 characters**, enforced in `Service` **before**
+- **Minimum PIN length is 6 characters** (counted in bytes), enforced in `Service` **before**
   delegation, so every backend inherits the same floor.
 - **The hash algorithm is persisted in the record and resolved at verification
   time**, not read from the runtime. A FIPS binary can verify a PIN hashed by a
@@ -184,7 +296,9 @@ Storage keys: `so-pin` and `user-pin`, each a JSON-encoded `PINRecord`.
   interface. Every transport, including embedded, implements
   `transport.UserAuthFactorClient` alongside the ceremony-time
   `AuthFactorClient` surface. `Factors()`, `Login()` and `Sessions()`
-  likewise. **Nil-check them anyway** — a nil is not an error value, and the
+  likewise. `AuthFactors()` is different: it panics on a transport without
+  `transport.AuthFactorClient`, which every shipped transport implements.
+  **Nil-check the others anyway** — a nil is not an error value, and the
   two auth-factor surfaces are independent capabilities that a future
   transport is not guaranteed to carry both of.
 - **Factor metadata keys under `auth.ReservedMetadataPrefix` (`attest_`) are
@@ -209,7 +323,7 @@ Storage keys: `so-pin` and `user-pin`, each a JSON-encoded `PINRecord`.
   Read the keys back by name: `auth.MetadataAttestLevel`,
   `auth.MetadataAttestAAGUID`. All of it is re-exported by `sdk/go`.
 - **A conditional add is decided by one guarded write on the factor-set
-  record** (`__sys:auth/factorsets/{userID}`, JSON `{"version":N,"active":{id:type}}`),
+  record** (`__sys:auth/factorsets/{userID}`, JSON `{"version":N,"active":{id:type},"sealed":true}`, `sealed` only after a `Purge`),
   never by a read the caller or the handler made first. The record is
   committed with `PutIfAbsent` when absent and `CompareAndSwap` against the
   exact bytes read otherwise; no Raft opcode exists for it. Of N concurrent
@@ -264,6 +378,18 @@ Storage keys: `so-pin` and `user-pin`, each a JSON-encoded `PINRecord`.
   stay; a store without the batch is refused with
   `service.ErrUserAuthFactorBatchStoreRequired`. It is audited as `delete`
   and authorized as `user_authfactors:add`, the add it undoes.
+- **`Purge` removes every factor of an account being deleted**, revoked ones
+  included, so their credentials can be enrolled again. It first seals the
+  factor set with a guarded write; from then on no enrolment or rotation
+  commits for that user, each refused with `*service.FactorSetSealedError`. It
+  is idempotent: a purge that fails part way leaves the set sealed, and a
+  retry removes the rest. It does not touch the user record, and it needs a
+  store with both the guarded writes and the multi-guarded batch.
+- **`ListStrict` returns every factor or an error.** It reads the primary
+  records, not the user index, then re-reads the user's factor ids; a set that
+  differs is read again, 3 times in all, then refused with
+  `*service.FactorListChangingError`. It does not consult the factor-set
+  record, so the reservation of an add that has not committed is listed.
 - **`Remove` and `Rotate` commit their records and the next set together.**
   On a store with the multi-guarded batch, `Remove` writes the revoked
   record and the set without it in one batch, guarded on both as read, with
@@ -622,8 +748,10 @@ Sentinels (`pkg/pin/errors.go`):
 | `ErrStrategyNotSet` | `Service` invoked with no backend |
 | `ErrStateCorrupted` | persisted `PINRecord` did not decode |
 | `ErrUnsupportedHashAlgorithm` | neither `argon2id` nor `pbkdf2` |
+| `ErrBackendNotConfigured` | a PIN-gated operation on a node with no PIN backend (`pkg/pin/provision.go`) |
 
-Factor sentinels (`pkg/auth/factors_errors.go`), relevant here:
+Factor sentinels (`factors_errors.go`, `attestation.go` and
+`factor_condition.go` in `pkg/auth`), relevant here:
 
 | Sentinel | Meaning |
 |---|---|
@@ -637,6 +765,8 @@ Factor-set errors (`pkg/service/user_auth_factor_set.go`):
 |---|---|
 | `*FactorSetContendedError` (unwraps to `ErrFactorSetContended`) | 64 consecutive commits of the user's factor set lost to other changes; classified Aborted (409 / `ABORTED`); retry |
 | `ErrUserAuthFactorAtomicStoreRequired` | a conditional add on a store with no guarded writes; unclassified, so 500 / `INTERNAL` — it is a composition fault, not a caller error |
+| `*FactorSetSealedError` (unwraps to `ErrFactorSetSealed`) | an enrolment or rotation for a user whose factors were purged; nothing is written; unclassified, so 500 / `INTERNAL` |
+| `ErrUserAuthFactorBatchStoreRequired` | a `Delete` or `Purge` on a store with no multi-guarded batch; unclassified, so 500 / `INTERNAL` |
 | `*FactorSetDecodeError` | a factor-set or primary record read during a commit did not decode; fails closed |
 
 Typed errors carrying payload:
@@ -675,7 +805,7 @@ PIN lockout.
 
 ## Test strategy
 
-**Integration target:** `make integration-test-auth-factors` (no Docker; selection in `test/integration/features.mk`). It runs the `qrdb auth` CLI suite per protocol (`auth_cli_test.go`: login and the factor add, list, relabel, rotate and remove lifecycle, and `auth factor delete` releasing the credential claim while a revoked factor refuses deletion), the conditional-add suite (`auth_factor_condition_cli_test.go`: the one-time claim, the expected version and N racing claims through the CLI per protocol, and the same over embedded through `sdk/go/node`'s in-process client). The factor service's lifecycle (last-factor protection, forced removal, revoked-factor lookup) and its gRPC handlers are unit tests in `pkg/service` and `pkg/api/grpc`. Per-transport accounting is the `auth-factors` row of `test/integration/COVERAGE.md`.
+**Integration target:** `make integration-test-auth-factors` (no Docker; selection in `test/integration/features.mk`). It runs the `qrdb auth` CLI suite per protocol (`auth_cli_test.go`: login and the factor add, list, relabel, rotate and remove lifecycle, and `auth factor delete` releasing the credential claim while a revoked factor refuses deletion), the conditional-add suite (`auth_factor_condition_cli_test.go`: the one-time claim, the expected version and N racing claims through the CLI per protocol, and the same over embedded through `sdk/go/node`'s in-process client), and `login_no_bearer_cli_test.go`. The factor service's lifecycle (last-factor protection, forced removal, revoked-factor lookup) and its gRPC handlers are unit tests in `pkg/service` and `pkg/api/grpc`. Per-transport accounting is the `auth-factors` row of `test/integration/COVERAGE.md`.
 
 - **Unit**: each `PINBackend` method against `SoftwareBackend`, the 6-character
   floor enforced in both `Service` and `SoftwareBackend`, constant-time comparison, algorithm resolution

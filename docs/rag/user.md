@@ -1,6 +1,6 @@
 # RAG — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Put documents in, get the most relevant passages back. What you do with those
@@ -9,10 +9,25 @@ stops at ranked results.
 
 ## Prerequisites
 
+- A `qrdbd` and a `qrdb` built with vector support (the `qrdb_vector` build
+  tag). Without it, `qrdb rag` does not exist.
 - An embedding provider configured on the daemon
   ([../embeddings/user.md](../embeddings/user.md)).
 - A reachable server, client certificates, an unsealed barrier, and the `rag:*`
   permissions.
+
+The `qrdb` client talks to the daemon over the Unix socket by default. For a
+remote daemon, pass the REST address and your certificates on every command:
+
+```bash
+qrdb --server https://db.example.com:63002 \
+     --ca-file ca.pem --cert-file client.pem --key-file client-key.pem \
+     rag list --namespace docs
+```
+
+The examples below leave these flags out. Add `--database <name>` to work in a
+database other than the server's default; documents and vectors belong to one
+database.
 
 The first ingest into a namespace creates it, with the model's dimension and
 the cosine metric. To use another metric, create the namespace first:
@@ -30,8 +45,10 @@ qrdb rag ingest --namespace docs --id manual-v2 --text "$(cat manual.txt)"
 qrdb rag query "how do I rotate the barrier key?" --namespace docs --top-k 5
 ```
 
-Each result gives you the chunk text, a similarity score, which document it came
-from, and where in that document it sat.
+Ingest prints the document ID, the namespace and the chunk count. Each query
+result gives you the chunk text, a score, which document it came from, and
+which chunk of that document it was. The score is the distance the vector search
+reports for the namespace's metric, so results arrive nearest first.
 
 ## Choosing a chunking strategy
 
@@ -64,11 +81,20 @@ reranking downstream is a reasonable strategy.
 
 **Metadata filters.** Add metadata at ingest so you can narrow at query time.
 Filtering shrinks the search space and improves relevance. There is no CLI flag
-for it — use the SDK or REST:
+for either — use the SDK or REST. Ingest the metadata:
 
 ```bash
 curl --cert client.pem --key client-key.pem --cacert ca.pem \
-     -X POST https://db.example.com/v1/rag/query \
+     -X POST https://db.example.com:63002/v1/rag/ingest \
+     -d '{"document_id":"manual-v2","namespace":"docs","text":"...",
+          "metadata":{"source":"manual.pdf","language":"en"}}'
+```
+
+Then filter on it at query time:
+
+```bash
+curl --cert client.pem --key client-key.pem --cacert ca.pem \
+     -X POST https://db.example.com:63002/v1/rag/query \
      -d '{"query":"timeouts","namespace":"docs","top_k":5,
           "filter":{"source":"manual.pdf","language":"en"}}'
 ```
@@ -97,6 +123,9 @@ qrdb rag delete --namespace docs --id manual-v1
 The response says how many chunks went with it.
 
 ## Troubleshooting
+
+**`unknown command "rag"`.** Your `qrdb` was built without the `qrdb_vector`
+tag. Use a build that has it.
 
 **Query results are nonsense but there is no error.** Almost certainly the query
 was embedded with a different model from the corpus. Vectors from different

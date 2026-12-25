@@ -1,6 +1,6 @@
 # Firstboot and System Bootstrap — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -280,7 +280,7 @@ Each of the five has the permission set `permission.RolePermissions(<role>)`,
 read from the grant registry in `pkg/permission/role_grant.go`, so the
 registry, not this document, is the matrix; `role.OwnerRole` builds the
 owner's set itself. Role semantics and the separation-of-duties
-constraints: [auth/roles.md](../auth/roles.md).
+constraints: [identity-rbac/api.md](../identity-rbac/api.md#built-in-role-grants).
 
 ## Configuration
 

@@ -1,6 +1,6 @@
 # Key Wrapping — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-06
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Key wrapping has no command group of its own — it is reached through
@@ -58,11 +58,13 @@ No flag takes key bytes directly (see
 `--encryption-key-file` names a bare file inside the server's configured
 key directory, not a path on the node running the backup service and not
 the CLI operator's own machine — the CLI never opens it, it only forwards
-the string, and the server refuses a value containing a path separator or
-`".."` with a detail-free error (`*keywrap.KeyAccessError`) rather than
-treating it as a filesystem path: an unconstrained path would let a caller
-probe the server's filesystem and point the read at an arbitrarily large
-file. There is no `-` (stdin) form either: key bytes never travel inline.
+the string. The server refuses a value that is empty, `.`, `..`, or
+contains a path separator, and the create fails with a
+`*BackupDecryptionFailedError` that carries no detail about the cause:
+an unconstrained path would let a caller probe the server's filesystem
+and point the read at an arbitrarily large file. The key file must be
+exactly 32 bytes. There is no `-` (stdin) form either: key bytes never
+travel inline.
 
 ```bash
 qrdbd start --backup-key-dir /etc/qrdb/keys ...

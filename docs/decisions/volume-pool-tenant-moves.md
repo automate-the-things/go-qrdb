@@ -1,24 +1,26 @@
 # Moving a tenant between volume pools
 
-> **Status: DECIDED for every question: Q1-Q8 and Q10 by ruling 1115
-> (Tenant Agent, 2026-11-22, adopting the recommendations), Q9 by the owner
-> (ruling 1234, superseding owner queue 287's C): A, only with the explicit,
-> audited `allow_unencrypted_destination` flag; built (PR #1677)** · Scope: go-qrdb
+> **Status: DECIDED for every question: Q1-Q8 and Q10 adopt the
+> recommendations (2026-11-22). Q9 was decided separately (2026-11-23): A, only
+> with the explicit, audited `allow_unencrypted_destination` flag, replacing an
+> earlier choice of refusing outright; built** · Scope: go-qrdb
 > Last verified: 2026-12-08 at main d6ffe6ca9
 > SPEC row `volume-pool-tenant-moves` (phase 2). Each open question
 > lists its options, a recommendation and the lower-project dependency each
-> option needs; the Ruling section records the pick for each.
+> option needs; the Decisions section records the pick for each.
 
 ## Problem
 
 A `volume` or `raft` tenant lives on exactly one volume pool, named by its
 assignment record `__sys:volumepool/assign/{tenant}`
 ([../volume-pools/architecture.md](../volume-pools/architecture.md), "The
-shape"). Today the tenant can never leave that pool: no transport exposes a
-move, and `volume.Catalog.MoveTenant` and `GetMove` return
-`*volume.MoveNotImplementedError`, classified `Unimplemented`. An operator who
+shape"). Before the move shipped, the tenant could never leave that pool: no
+transport exposed a move, and `volume.Catalog.MoveTenant` and `GetMove`
+returned `*volume.MoveNotImplementedError`, classified `Unimplemented`. That
+error remains only for a composition that wires no move admission
+(`pkg/volume/catalog_errors.go:218`). An operator who
 needs to retire a disk, move a tenant onto an encrypted (`Lockable`) pool, or
-move it to a larger pool has to delete and recreate the tenant.
+move it to a larger pool had to delete and recreate the tenant.
 
 `volume.Service` already carries the shape of the API:
 `MoveTenant(ctx, tenantID, toPool) (*Move, error)` and
@@ -93,7 +95,7 @@ same guarded transaction, on the system shard that holds both). The resync
 before each copy grant and before cut over adds a replica that joined
 before admission to `NodesPending`, so cut over needs no placement compare:
 no replica can join the set it cuts over while the journal exists (decided
-by convention, ruling 109).
+by convention).
 
 **Key re-derivation for the destination pool.** Nothing new is derived for
 the tenant. A destination pool provided by a `Lockable` volume was unlocked
@@ -203,9 +205,10 @@ is carried by the built-in Admin role. A tenant sees its own pool through
   then remove the source replica; no file copy at all. Dependency:
   go-quicraft would have to host two replicas of one shard on one node host,
   each with its own data directory, and change membership between them.
-  This lane did not find that in go-quicraft v0.24.3-alpha; if the owner
-  prefers C, go-quicraft needs that API first, and the move waits for its
-  tag.
+  This was not found in go-quicraft v0.24.3-alpha (the release current when
+  this record was written; `go.mod` now pins v1.0.0-rc.2, which was not
+  re-checked for it); if C is preferred, go-quicraft needs that API first,
+  and the move waits for its tag.
 
 **Reason for B:** it keeps the tenant available with no new lower-project
 API, and it reuses the restart path the cluster already proves on every
@@ -256,7 +259,7 @@ where the pool is healthy, so a move never starts that cannot finish.
   the store does not read at open passes. Dependency: none.
 - **C. State-machine hash.** Compare a hash of the replica's state machine
   across replicas. Dependency: a go-quicraft API to hash a replica's applied
-  state at an index; not in v0.24.3-alpha as far as this lane found.
+  state at an index; not in v0.24.3-alpha as far as was found.
 
 **Reason for A:** it proves the bytes and that the store opens and serves,
 with no lower-project API.
@@ -337,9 +340,9 @@ costs one verb per transport.
 operator meant to drop the at-rest layer below it; the flag makes the
 downgrade deliberate and visible, without forbidding it.
 
-**Decided by the owner (ruling 1234): A, only with the explicit, audited
-flag.** Ruling 1115 left Q9 to the owner. Owner queue 287 first chose C
-(refuse outright, no flag); ruling 1234 (2026-11-23) supersedes it with A.
+**Decided: A, only with the explicit, audited flag.** This question was left
+open at first and C (refuse outright, no flag) was chosen; the 2026-11-23
+decision replaces it with A.
 
 - Without the flag, a move from a pool whose provider is `Lockable` to one
   whose provider is not is refused with `*volume.MoveToUnencryptedPoolError`
@@ -436,18 +439,15 @@ sleeps: every wait is on an observable state):
   destination-acknowledged write is proven in process by
   `TestCatalog_SettlingCopyStepCancelAbortsAtRelease`,
   `TestMoveReconciler_SingleReplicaCancelWhileSettlingCopiesBack` and
-  `TestMoveStepRunner_SingleReplicaAbortKeepsEveryWrite` (decided by
-  convention, ruling 109); with a destination pool that is
+  `TestMoveStepRunner_SingleReplicaAbortKeepsEveryWrite`; with a destination pool that is
   unready on one node (admit refused), and without the permission
   (`PERMISSION_DENIED`).
 
-## Ruling
+## Decisions
 
-Ruling 1115 (Tenant Agent, 2026-11-22) adopted the recommendation of every
-question except Q9, which the owner decided (ruling 1234, superseding owner
-queue 287). Slices 1-4
-were built under the earlier by-convention record (ruling 109), which named
-the same picks.
+Every question except Q9 adopted its recommendation (2026-11-22). Q9 was
+decided separately (2026-11-23). Slices 1-4 were built under an earlier
+by-convention record that named the same picks.
 
 - Q1: B, rolling, one replica at a time.
 - Q2: A, file copy of the closed replica directory, the source kept until
@@ -461,8 +461,7 @@ the same picks.
   (default 3), then abort.
 - Q7: A, the source removed at retire, right after cut over.
 - Q8: A, `CancelMove` until cut over, `FailedPrecondition` after.
-- Q9: A, decided by the owner (ruling 1234, superseding owner queue 287's
-  C): a move from a Lockable pool to one that is not runs only with the
+- Q9: A: a move from a Lockable pool to one that is not runs only with the
   explicit `allow_unencrypted_destination` flag; the drop is audited
   fail-closed and refused when no audit sink is wired.
 - Q10: A, refuse tenant delete, `UpdateQuotas` and a second move while a move

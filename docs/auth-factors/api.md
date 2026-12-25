@@ -409,12 +409,16 @@ call is routed to rather than anything in the request:
 | A rotation's new factor carries an add condition | 400 | `INVALID_ARGUMENT` |
 | Conditional add on a server composed over a store without compare-and-swap (never a production store) | 500 | `INTERNAL` — `ErrUserAuthFactorAtomicStoreRequired` |
 | Delete on a server composed over a store without a multi-key guarded batch (never a production store) | 500 | `INTERNAL` — `ErrUserAuthFactorBatchStoreRequired` |
+| `Add` or `Rotate` for a user whose account is being deleted | 500 | `INTERNAL` — `*service.FactorSetSealedError` |
 | Unknown factor type or method | 400 | `INVALID_ARGUMENT` |
 | Metadata key inside the server-owned `attest_*` namespace | 400 | `INVALID_ARGUMENT` — `ErrReservedMetadata` |
 | Login tuple resolves to no factor | 404 | `NOT_FOUND` — `*auth.FactorNotFoundError` |
 | PIN shorter than 6 characters | 400 | `INVALID_ARGUMENT` — `pin.ErrPINTooShort` |
 | PIN does not verify | 401 | `UNAUTHENTICATED` — `pin.ErrPINInvalid` |
 | A user PIN supplied without the SO PIN | 401 | `UNAUTHENTICATED` — `pin.ErrSOPINRequired` |
+| No PIN set yet, on an operation that needs one | 412 | `FAILED_PRECONDITION` — `pin.ErrPINNotSet` |
+| No PIN backend on the node | 412 | `FAILED_PRECONDITION` — `pin.ErrBackendNotConfigured` |
+| PIN already set | 409 | `ALREADY_EXISTS` — `pin.ErrPINAlreadySet` |
 | PIN backend locked out | 429 | `RESOURCE_EXHAUSTED` — `pin.ErrPINLocked` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
 

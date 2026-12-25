@@ -22,13 +22,13 @@ shard backup/restore. An absent `mode` means raft.
 
 | Run mode | Replication | Status | Exemplar |
 |---|---|---|---|
-| Embedded, `embedded://` (SQL driver DSN) | none — raft-free | ✅ implemented (KV + GMS SQL subset; no daemon services) | DSNs below (not YAML) |
-| Embedded, `node://` / `sdk/go/node.NewStandaloneNode` | none — raft-free (`backend.LocalBackend`) | ✅ implemented (full in-process service stack) | programmatic (`qrdbconfig.Config`) |
-| Embedded, `sdk/go/node.NewClusteredNode` | multi-replica Raft, in-process | ✅ implemented | programmatic |
-| **Standalone daemon** (`mode: standalone`) | **none — raft-free** | ✅ implemented: `qrdbd` composes the same LocalBackend stack the SDK uses; raft-only features refused with "requires mode: raft" | [`qrdb-standalone-pebble.yaml`](qrdb-standalone-pebble.yaml) / [`memory`](qrdb-standalone-memory.yaml) / [`file`](qrdb-standalone-file.yaml) |
-| Raft single-node daemon | single-replica Raft (quorum of 1) | ✅ implemented (the default when `mode` is absent) | [`qrdb.yaml`](qrdb.yaml) (pebble SM), [`qrdb-raft-single-mvcc.yaml`](qrdb-raft-single-mvcc.yaml) (mvcc SM), [`qrdb-dev.yaml`](qrdb-dev.yaml) (memory SM, dev) |
-| Raft clustered daemon (3 nodes) | multi-replica Raft | ✅ implemented | [`qrdb-cluster-node1.yaml`](qrdb-cluster-node1.yaml) / [`node2`](qrdb-cluster-node2.yaml) / [`node3`](qrdb-cluster-node3.yaml) |
-| Raft SM over file/memory storage (`raft.sm_storage`, with `sm_type: disk`/`fast`) | Raft | ✅ implemented: file backend with durable atomic writes + all-or-nothing commit journal; objstore remains a snapshot/backup tier and is refused as the hot apply path | flags: `--sm disk --sm-storage file` |
+| Embedded, `embedded://` (SQL driver DSN) | none — raft-free | implemented (SQL over the KV, entity and collection tables; `CREATE TABLE` is refused; no daemon services) | DSNs below (not YAML) |
+| Embedded, `node://` / `sdk/go/node.NewStandaloneNode` | none — raft-free (`backend.LocalBackend`) | implemented (full in-process service stack) | programmatic (`qrdbconfig.Config`) |
+| Embedded, `sdk/go/node.NewClusteredNode` | multi-replica Raft, in-process | implemented | programmatic |
+| **Standalone daemon** (`mode: standalone`) | **none — raft-free** | implemented: `qrdbd` composes the same LocalBackend stack the SDK uses; raft-only features refused with "requires mode: raft" | [`qrdb-standalone-pebble.yaml`](qrdb-standalone-pebble.yaml) / [`memory`](qrdb-standalone-memory.yaml) / [`file`](qrdb-standalone-file.yaml) |
+| Raft single-node daemon | single-replica Raft (quorum of 1) | implemented (the default when `mode` is absent) | [`qrdb.yaml`](qrdb.yaml) (pebble SM), [`qrdb-raft-single-mvcc.yaml`](qrdb-raft-single-mvcc.yaml) (mvcc SM), [`qrdb-dev.yaml`](qrdb-dev.yaml) (memory SM, dev) |
+| Raft clustered daemon (3 nodes) | multi-replica Raft | implemented | [`qrdb-cluster-node1.yaml`](qrdb-cluster-node1.yaml) / [`node2`](qrdb-cluster-node2.yaml) / [`node3`](qrdb-cluster-node3.yaml) |
+| Raft SM over file/memory storage (`raft.sm_storage`, with `sm_type: disk`/`fast`) | Raft | implemented: file backend with durable atomic writes + all-or-nothing commit journal; objstore remains a snapshot/backup tier and is refused as the hot apply path | flags: `--sm disk --sm-storage file` |
 
 **Every `sm_type` starts a raft daemon** — `pebble` (the default), `mvcc`,
 `memory`, `standard`, `concurrent`, `fast`, `disk`, `highperf` and `regular`.
@@ -37,7 +37,7 @@ keeps revisions. See
 [../docs/run-modes/architecture.md](../docs/run-modes/architecture.md#raft--single--or-multi-node).
 
 Standalone composes the MVCC engine over every backend (memory, file, pebble,
-objstore; `pkg/server/lifecycle/local.go:177`), so each serves the same data
+objstore; `NewLocalEngine` in `pkg/server/lifecycle/local.go`), so each serves the same data
 plane.
 
 ## Embedded DSN examples (`database/sql` driver)
@@ -47,7 +47,7 @@ plane.
 db, _ := sql.Open("qrdb", "embedded://memory?database=mydb")
 
 // Raft-free, in-process, durable pebble:
-db, _ := sql.Open("qrdb", "embedded:///var/lib/myapp/qrdb?backend=pebble&database=mydb&engine=kv")
+db, _ := sql.Open("qrdb", "embedded:///var/lib/myapp/qrdb?backend=pebble&database=mydb")
 
 // Full in-process standalone node (needs a blank import of sdk/go/driver/node;
 // full service stack incl. SQL catalog, no protocol server binds a port):
@@ -71,4 +71,4 @@ db, _ := sql.Open("qrdb", "node:///var/lib/myapp/qrdb?database=mydb")
   never restart an existing member with `join: true`.
 - Production clusters use mTLS with SPIFFE SANs
   (`spiffe://{trust_domain}/node/{raftAddr}`); see
-  [docs/deployment-multi-node-raft.md](../docs/deployment-multi-node-raft.md).
+  [docs/deployment/user.md](../docs/deployment/user.md#run-dedicated-raft-databases-across-nodes).

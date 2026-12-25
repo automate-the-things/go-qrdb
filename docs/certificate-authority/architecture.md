@@ -355,9 +355,9 @@ authentication configured the gates are no-ops, matching every other
 handler-level gate.
 
 On MCP, `qrdb_cert_list` deserves a note: its `tenant_id` argument defaults to
-the **system tenant** when omitted, so the least deliberate call an agent can
-make is also the most privileged one. It is gated exactly like an explicit
-cross-tenant request.
+the caller's own tenant when omitted, as on every other transport, and naming
+any other tenant is refused, so an agent that leaves the argument out never
+reaches beyond its own tenant.
 
 ## Delegations to a service principal
 

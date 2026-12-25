@@ -3,8 +3,9 @@
 > **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
 > Conflicts with this document are defects. Fix them here first.
 
-**Raft mode only.** In standalone every capability here refuses with
-`requires mode: raft`.
+**Raft mode only.** In standalone, the raft-only settings (`raft.join`,
+`raft.peers`) and the replica-states read refuse with `requires mode: raft`;
+`--dynamic-membership` is ignored with a warning.
 
 ## Exported surface
 
@@ -378,7 +379,7 @@ is running."** `cmd/qrdbd` registers the `/v1/ca/bootstrap` endpoint — which i
 what SPKI, DANE and direct HTTPS all fetch — on exactly the condition that
 produced a non-`nil` advertiser. Gating that endpoint on the Noise suite instead
 would leave a FIPS first node unreachable by *every* method rather than by one,
-silently, which is the shape [Enrollment role](#enrollment-role) exists to keep
+silently, which is the shape [Enrollment role](architecture.md#enrollment-role) exists to keep
 out of this package. Ask `Advertiser.NoiseEnabled()` when you need to know about
 the Noise suite specifically; `Advertiser.P256PublicKey()` is the key every
 joining node can rely on.
@@ -418,7 +419,7 @@ claim, and it is the claim `GODEBUG` itself makes.
 **What this does NOT do.** It does not make the Noise suite work under FIPS —
 nothing can, short of a different handshake, which is why the P-256 suite
 exists. See
-[fips140-mode.md](../seal/fips140-mode.md) for the FIPS register and the
+[fips140-mode.md](../barrier-seal/engineering.md#exemption-register) for the FIPS register and the
 remaining gaps.
 
 ### Dynamic membership — `pkg/cluster`
@@ -435,22 +436,22 @@ lower-level `client.NewMembershipStore()` / `client.NewMembershipReconfigurer()`
 ### Cluster feature gate — `pkg/cluster/featuregate`
 
 ```go
-type Feature string
-const GuardedWrites Feature = "guarded-writes"
-const ClusterShardIDs Feature = "cluster-shard-ids"
-func Supported() []Feature
+// feature.Feature is the string type declared in pkg/feature.
+const GuardedWrites feature.Feature = "guarded-writes"
+const ClusterShardIDs feature.Feature = "cluster-shard-ids"
+func Supported() []feature.Feature
 func SupportedNames() []string
 
 const AdvertisementPrefix = "__sys:cluster/features/nodes/"
 const ActivationPrefix    = "__sys:cluster/features/activated/"
 
 func New(cfg Config) (*Gate, error)
-func (g *Gate) Enabled(shardID uint64, f Feature) bool
-func (g *Gate) Supports(raftAddr string, f Feature) bool
+func (g *Gate) Enabled(shardID uint64, f feature.Feature) bool
+func (g *Gate) Supports(raftAddr string, f feature.Feature) bool
 func (g *Gate) AdmitReplica(shardID uint64, raftAddr string) error // *UnsupportedReplicaError
 func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, error) // *release.GapError, *UnannouncedCandidateError, *UnknownMemberReleaseError, *UnsupportedReplicaError, *StoreError
 func (g *Gate) CheckConfigBinding(shardID uint64, b ConfigBinding) error // *StaleConfigurationError, *StoreError
-func (g *Gate) Activated(f Feature) bool
+func (g *Gate) Activated(f feature.Feature) bool
 func (g *Gate) AdvertisedSelf() (Self, error)
 func (g *Gate) CheckActivated(ctx context.Context, kv ActivationKV) error
 func (g *Gate) Refusal() error
@@ -1027,8 +1028,8 @@ type ImbalanceReport struct {
 - **A settling wait outlasts a forming cluster.** The budget of
   `server.WhileSystemShardSettling` (`server.SystemShardSettleBudget`, 15s)
   counts only while the system shard has a leader that has committed in its
-  term (decision record
-  [startup-wait-cascade](../decisions/startup-wait-cascade.md), option A).
+  term (the alternatives are under
+  [architecture.md](architecture.md#alternatives-rejected)).
   Before the first attempt and after every attempt that fails with a settling
   answer or is cut off unanswered, the wait asks the shard's `LeaderSource`:
   a leader must be known, and, on a `quicraft.Host`, a linearizable read
@@ -1051,15 +1052,38 @@ type ImbalanceReport struct {
   inside an attempt or between two -- it logs `startup read still waiting` at
   WARN every `server.StartupWaitReportInterval` (5s), naming the read, the time
   elapsed and the budget, and once an attempt has failed, the attempts made
-  and cut off and the last error. A step that stays on the boot's context,
-  such as a provisioning write, is reported the same way while it outlasts its
-  attempt's bound. The shard
+  and cut off and the last error. A step run inside such a read that stays on
+  the boot's context, such as a provisioning write, is reported the same way
+  while it outlasts its attempt's bound. First boot is not run inside one; see
+  the next item. The shard
   waits (`server.WaitForShardLeader`, `server.WaitForShardServing`) log
   `startup still waiting` on the same interval with what they wait for, the
   shard, the polls, the elapsed time, the budget and the last probe error, and
   the member-record publisher logs `member record still waiting to publish`.
-  A restarted node that has not served `/health` after a few seconds has said
-  why in its log.
+  A restarted node held up by one of these waits has said why in its log
+  within a few seconds.
+- **First boot logs its steps, not periodic progress.** In `qrdbd`'s first
+  boot (`runFirstBoot`) only the wait for the system shard's leader repeats
+  its log line, as `startup still waiting`. The later waits log nothing while
+  they run:
+  - The lookup for an existing admin (5s at most) logs nothing itself. An
+    admin that needs no repair ends first boot with a DEBUG line. One that is
+    not yet the System user, or holds no live certificate binding, is logged
+    at INFO before the repair.
+  - The wait for the admin's certificate, made only when the mTLS binding
+    policy is `required`, lasts up to 30s. If it finds neither a binding nor a
+    pending record, it logs one WARN and first boot continues without a
+    certificate.
+  - `first-boot: bootstrapping system tenant + roles + admin user` is logged
+    at INFO once, before the tenant, roles and admin are written. Each one
+    created is logged at INFO, and `first-boot complete` ends the step.
+    Retries while a new leader is not ready to serve reads (up to 15s) are
+    not logged.
+  - A node that is not the leader logs `first-boot: waiting for leader to
+    replicate admin` at INFO once, then waits up to 30s. It ends with
+    `auth bootstrap: admin user replicated from leader` at INFO, or with
+    `auth bootstrap: admin user not replicated before the deadline; boot
+    fails` at ERROR.
 - **`qrdbd` waits for the system shard's leader for as long as it runs, in
   rounds measured in time, not in a count of polls.** Before its first Raft
   write -- the auth bootstrap and first boot,
@@ -1090,7 +1114,7 @@ type ImbalanceReport struct {
   for as long as it runs. It is started on every boot, including boots that
   load the CA from cache, and it comes back on the same persisted Noise static
   key so a peer that pinned that key still enrolls — see
-  [Enrollment role](#enrollment-role).
+  [Enrollment role](architecture.md#enrollment-role).
 - **Every other admitted, unsealed member serves it too, from the moment it
   starts.** `cmd/qrdbd`'s `servesAnchor`/`startMemberAnchorAdvertiser`
   (`bootstrap.go`, `start.go`) register `/v1/ca/bootstrap` and start an
@@ -1127,7 +1151,7 @@ type ImbalanceReport struct {
 - **One implementation of the local SAN set, and it excludes `0.0.0.0` and
   `::`.** Production code and the `qrdbdharness` test CA both call
   `clustertls.LocalSANs`. A wildcard is a bind address; nothing verifies a
-  certificate against one — see [Enrollment role](#enrollment-role).
+  certificate against one — see [Enrollment role](architecture.md#enrollment-role).
 - **Multicast requires an operator-chosen PSK.** There is no default secret;
   announcements are HMAC-SHA256 authenticated.
 - **Member entries live at `__sys:cluster/members/{nodeID}`**, lease-backed and
@@ -1155,6 +1179,7 @@ type ImbalanceReport struct {
 | `admin:topology` | every shard's replicas and addresses | cross |
 | `admin:state_hash` | every local replica's applied index and state digest, isolated tenants' included | cross |
 | `admin:replica_state` | this node's replicas' applied index and state-machine hash — a diagnostic that holds each state machine's read lock while it hashes; held by no built-in role but Owner | cross |
+| `admin:feature_withdraw` | withdrawing a cluster feature's activation that has not committed, so the cluster can roll back to a release without the feature | cross |
 | `admin:node_compaction` | the node keyspace's scheduled-compaction policy (see [../key-value/engineering.md](../key-value/engineering.md) "Node-keyspace compaction") | cross |
 | `rebalance:stats` / `rebalance:plan` / `rebalance:report` | read-only | cross |
 | `rebalance:execute` | **physically moves shards** — separate grant | cross |
@@ -1234,7 +1259,7 @@ Discovery lives under the `discovery` block — see
 | Setting | Flag | Meaning |
 |---|---|---|
 | `discovery.dynamic_membership` | `--dynamic-membership` | enable the membership manager |
-| `discovery.min_peers` | `--cluster-min-peers` | auto-removal quorum floor (`MinQuorum`) |
+| `discovery.min_peers` | `--cluster-min-peers` | minimum cluster size; `0` means 3. Its quorum size is what bootstrap needs to find and the floor of automatic removal (`MinQuorum`) |
 | `raft.peers` | — | `id=address` specs for the `static` method |
 | `raft.member_identities` | `--member-identities` | `id=spki:<hex>` identities of the other replicas; required for a multi-node cluster |
 | DNS SRV target | — | `{service}.{proto}.{domain}`, default `_raft._udp` |

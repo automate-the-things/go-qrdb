@@ -1,6 +1,6 @@
 # etcd Compatibility — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 etcd compatibility has **no `qrdb etcd` command group.** It is a per-database
@@ -25,7 +25,7 @@ qrdb database update-etcd k8s --disabled
 |------|------|---------|-------------|
 | `--etcd` | bool | `false` | Enable etcd protocol on database creation |
 | `--etcd-listen-addr` | string | `localhost:2379` | etcd gRPC listen address (loopback by default; set `:2379` or a routable address for remote clients) |
-| `--etcd-advertise-urls` | string list | (none) | Advertised client URLs for etcd endpoint discovery |
+| `--etcd-advertise-urls` | string list | (none) | Advertised client URLs, recorded with the database; the listener does not use them |
 
 `database update-etcd <name>` flags (none is required; `--enabled` and
 `--disabled` are mutually exclusive, and a call with neither disables the
@@ -35,19 +35,23 @@ listener, as `--disabled` does):
 |------|------|---------|-------------|
 | `--enabled` | bool | `false` | Enable the etcd listener |
 | `--disabled` | bool | `false` | Disable the etcd listener |
-| `--listen-addr` | string | (none) | etcd gRPC listen address |
-| `--advertise-urls` | string list | (none) | Advertised client URLs |
+| `--listen-addr` | string | (none) | etcd gRPC listen address; required with `--enabled` |
+| `--advertise-urls` | string list | (none) | Advertised client URLs, recorded only |
 
 Both verbs exit `0` on success and `1` on any error, which they print to
 stderr. On success they print the database: as `Name:`, `Backend:`, `Status:`
 lines with an `Etcd:` block (`Enabled`, `Listen`, `Advertise`) under
-`--output table`, or the database record under `--output json` / `yaml`. The
-command only records the setting: whether the listener starts is decided by
-the server, under the conditions below.
+`--output table`, or the database record under `--output json` / `yaml`.
 
-The other `qrdb database` flags apply as normal: any `--backend` serves etcd.
-The node must run in mode `raft` and the daemon's `raft.sm_type` must be
-`mvcc`, or the listener refuses to start.
+The listener starts, moves or stops at once; the daemon is not restarted.
+`update-etcd` replaces the whole etcd setting, so pass `--listen-addr` and
+`--advertise-urls` each time. If the listener cannot start, `update-etcd` fails
+with the reason and the setting stays recorded; run it again to retry.
+`database create` succeeds and the daemon logs the reason.
+
+The database's backend must be `raft`, the default on a node in mode `raft`;
+any other `--backend` is refused. The node must run in mode `raft` and the
+daemon's `raft.sm_type` must be `mvcc`, or the listener refuses to start.
 
 **All three etcd flags, and `database update-etcd` itself, exist only on a
 `qrdb` built with `WITH_QRDB_ETCD=1` (the default).** A build with
@@ -87,20 +91,20 @@ etcdctl watch --prefix /events/
 
 # Leases
 etcdctl lease grant 60
+# (use the lease ID that grant printed)
 etcdctl put mykey "value" --lease=694d7b0c6b5ae90a
 etcdctl lease keep-alive 694d7b0c6b5ae90a
 etcdctl lease revoke 694d7b0c6b5ae90a
 
 # Transactions
+# (compares, then success requests, then failure requests, split by blank lines)
 etcdctl txn <<EOF
-compares:
-  mod("mykey") = "0"
+mod("mykey") = "0"
 
-success requests:
-  put mykey "initial"
+put mykey "initial"
 
-failure requests:
-  get mykey
+get mykey
+
 EOF
 
 # Cluster info

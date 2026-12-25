@@ -48,7 +48,9 @@ type RAGQueryResult struct {
 	ChunkIndex int               `json:"chunk_index"`
 	Metadata   map[string]string `json:"metadata,omitempty"`
 }
-type RAGQueryResponse struct{ Results []*RAGQueryResult }
+type RAGQueryResponse struct {
+	Results []*RAGQueryResult `json:"results"`
+}
 
 type RAGDeleteDocumentRequest  struct{ DocumentID, Namespace string }
 type RAGDeleteDocumentResponse struct {
@@ -87,6 +89,11 @@ type RAGServicer interface {
 
 Wired into the protocol servers with `server.WithRAG`, built over the
 embedding service.
+
+RAG is compiled in with the `qrdb_vector` build tag, and a node builds the
+service only when `embedding.providers` lists at least one provider and a
+vector service is available (`pkg/server/lifecycle/embedding_rag.go`). With no
+provider the node builds neither the embedding nor the RAG service.
 
 ## Invariants
 

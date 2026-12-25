@@ -1,6 +1,6 @@
 # Coordination — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -150,12 +150,14 @@ Transport-level statuses are the underlying capability's, unchanged:
 | Success | 200 | `OK` |
 | CAS or bind precondition not met | 200, `succeeded: false` | `OK`, `succeeded: false` |
 | Key not found on a get | 404 | `NOT_FOUND` |
-| Lease not found (expired, revoked, never existed) | 404 | `NOT_FOUND` |
+| Lease not found (expired, revoked, never existed), on keep-alive, time-to-live or bind | 404 | `NOT_FOUND` |
+| Revoke of a lease that is already gone | 200 | `OK` |
 | `ttl <= 0` on grant | 400 | `INVALID_ARGUMENT` |
+| Every `watch.max_watchers` slot held | 429 | `RESOURCE_EXHAUSTED` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
 | Barrier sealed | 503 | `UNAVAILABLE` |
 | Not leader, no resolver | 503 | `UNAVAILABLE` |
-| Lease service not composed on the node | 501 | `UNIMPLEMENTED` |
+| Lease or watch not served by the node | 501 | `UNIMPLEMENTED` |
 
 What the coordination layer does with them:
 
@@ -165,19 +167,41 @@ What the coordination layer does with them:
 | Precondition not met, from `CompareAndSwap` | `(false, nil)` — an outcome, not an error |
 | Precondition not met, from the acquire bind | `*LeaseHeldError{Key}` (and the grant is revoked) |
 | Lease not found, from the acquire bind, for the lease just granted | `*LeaseExpiredBeforeBindError{Key, TTL, Err}` — the grant expired before the bind; nothing to revoke |
-| Lease not found / expired, from `Release`'s revoke | `nil` — the binding is already gone, which is what was asked for |
+| Revoke of a lease already gone, from `Release` | `nil` — the server accepts it; the binding is already gone, which is what was asked for |
+| Lease not found, from `Renew`'s keep-alive | `*transport.LeaseNotFoundError`; over REST, a `*transport.RequestError` with `StatusCode` 404. `Done` closes at the observer's next poll, not from this call |
 | Lease not found / expired, from a liveness poll | `Done` closes; loss is proven |
 | Keep-alive accepted after the ownership deadline | `*LeaseLostError{Key}` — **not** `nil` |
+| No watcher slot free | `*transport.WatcherLimitError`, from `Watch` or from `WatchStream.Err()` |
+| Watch not served by the node | `*transport.CapabilityUnsupportedError`, from `Watch` on embedded and REST, from `WatchStream.Err()` on gRPC, Unix, QUIC and MCP |
 | Any other transport error | returned unchanged |
 
 Full semantics, including which paths fail closed, are in
 [engineering.md](engineering.md).
 
+### Where the transports differ
+
+- **Empty values.** `Get` of a present key holding an empty value returns a
+  non-nil empty slice embedded and on REST and MCP, and `nil` on gRPC, Unix and
+  QUIC, where
+  it cannot be told from an absent key.
+- **Watch over MCP is polled.** The client calls `qrdb_watch` with a one-second
+  collection window, waits 500 ms and calls again from the revision after the
+  last one it received. A poll that fails for a transient reason is retried
+  from the same revision.
+- **Keys over MCP** must be valid UTF-8 in a transaction. `CompareAndSwap` and
+  `AcquireLease` on any other key return `*transport.CapabilityUnsupportedError`.
+
 ## Run-mode availability
 
-Every verb is served in both run modes and on every storage backend: a
-standalone node composes the MVCC engine over memory, file, pebble and objstore
-storage alike.
+A standalone node serves every verb on every storage backend: it composes the
+MVCC engine over memory, file, pebble and objstore storage alike. A raft node
+serves by its state machine:
+
+| `raft.sm_type` | `Get`, `Put`, `CompareAndSwap` | `AcquireLease` | `Watch` |
+|---|---|---|---|
+| `pebble` (default), `mvcc` | yes | yes | yes |
+| `regular` | yes | no | no |
+| any other | yes | yes | no |
 
 Discover it before you depend on it, on any transport:
 
@@ -193,11 +217,12 @@ Discover it before you depend on it, on any transport:
 The permission is `admin:capabilities`.
 
 The response carries `mode` (`"standalone"` or `"raft"`) plus per-family
-booleans. `kv` is always true; `lease`, `watch` and `mvcc` are true in both
-modes unless the operator sets `lease.enabled`, `watch.enabled` or
-`mvcc.enabled` to false.
+booleans. `kv` is always true. `lease`, `watch` and `mvcc` are false where the
+state machine does not serve them, or where the operator sets `lease.enabled`,
+`watch.enabled` or `mvcc.enabled` to false. Those settings change the report
+only; the node still answers the calls.
 
-A node whose lease service is not composed refuses each lease call with
+A node that does not serve leases refuses each lease call with
 `*transport.CapabilityUnsupportedError` on every transport, the embedded one
 included.
 

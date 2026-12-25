@@ -25,8 +25,9 @@ commands.
 ## `make release-alpha VERSION=vX.Y.Z-alpha`
 
 Cuts a release. **Run by hand**, by the project agent, any time CI is green
-on `main` (release-versioning.md §1a). There is no workflow to dispatch and
-no bot that performs this step instead.
+on `main`. It is the way to cut a version with its own changelog section and
+signed tags; every green push to `main` is otherwise tagged by
+[release on push](architecture.md#release-on-push).
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -35,9 +36,10 @@ no bot that performs this step instead.
 | `AGENT_GIT` | a fixed wrapper name set in the Makefile, resolved on `PATH` | the identity and signing wrapper every git write goes through |
 | `REPO_NAME` | `go-qrdb` | the literal repository name handed to the wrapper |
 
-`VERSION`, `RELEASE_REMOTE`, `AGENT_GIT`, `REPO_NAME` and `SUBMODULE_TAGS` are
-each refused when the value comes from the environment (`make -e`, including
-an inherited `MAKEFLAGS=-e`).
+`VERSION`, `RELEASE_REMOTE`, `AGENT_GIT` and `REPO_NAME` are each refused when
+the value comes from the environment (`make -e`, including an inherited
+`MAKEFLAGS=-e`). `SUBMODULE_TAGS` is not an input: the Makefile always takes it
+from `scripts/lockstep-modules.sh` and ignores any other value.
 
 `VERSION` is authoritative: the recipe tags `HEAD` and never writes VERSION
 or commits. It refuses unless `VERSION` on `HEAD` already names the requested
@@ -69,9 +71,9 @@ Reconciles `VERSION`, `CHANGELOG.md`'s newest released section and, when
 Build the release binaries into `dist/`: qrdbd and the headless qrdb CLI,
 each plain and FIPS, named `<binary>-<VERSION>-<goos>-<goarch>[-fips]`.
 `release-artifacts` empties `dist/`, builds every platform in
-`RELEASE_PLATFORMS` and writes `dist/SHA256SUMS`; it is what `release.yml`'s
-`publish` job runs. `release-cross` builds one platform, and is what CI's full tier runs
-for `linux/arm64`.
+`RELEASE_PLATFORMS` and writes `dist/SHA256SUMS`; it is the first step of
+`make release-assets`. `release-cross` builds one platform; CI's `image` job
+runs it for `linux/arm64` on the full tier.
 
 Both end with `make check-release-artifacts`
 (`scripts/check-release-artifacts.sh`), which proves each artifact is what
@@ -124,6 +126,26 @@ builder's unless the other build had a different one and its copy of the file
 holds the same word. Run the two builds in different paths, under different
 users and on different hosts: a value they share cannot be told apart, and a
 file holding it fails. `make test-repro-compare` (a lint gate) pins this.
+
+## `make release-assets`
+
+Builds everything a GitHub release carries into `dist/`; `release.yml`'s
+`publish` job runs it with `BUILD_VERSION` set to the tag's version. It runs
+these targets in order, each of which also runs alone:
+
+| Target | Does |
+|---|---|
+| `release-artifacts` | the binaries and `SHA256SUMS`, as above |
+| `release-server-tarballs` | packs each platform's plain `qrdbd` and `qrdb` with `configs/qrdb-standalone-memory.yaml` (as `qrdb.yaml`), `LICENSE` and a `README` into `go-qrdb-server-<version>-<goos>-<goarch>.tar.gz` |
+| `release-sdk-pack` | runs `npm ci` and `npm pack` on `sdk/typescript` at the release version, into `go-qrdb-sdk-<version>.tgz`, and restores `package.json` |
+| `release-sums` | writes a `.sha256` beside every binary and tarball |
+| `release-assets-check` | fails unless `dist/` holds exactly the release's asset names, every `.sha256` verifies and each server tarball holds `qrdbd` under its one top directory |
+
+It needs `npm` as well as Go. The work is done by `scripts/release-assets.sh`.
+
+```
+make release-assets BUILD_VERSION=0.59.1-alpha
+```
 
 ## `make test-cross PLATFORM=<goos>/<goarch>`
 

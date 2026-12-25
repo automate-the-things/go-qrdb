@@ -1,6 +1,6 @@
 # Coordination — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -125,15 +125,17 @@ behaviour below is measured against:
 - A key that does not exist returns `(nil, nil)`. Absence is not an error.
 - Absence is recognised as `*transport.KeyNotFoundError` via `errors.As`. Any
   other error is returned unchanged.
-- A present key holding an empty value returns a **non-nil empty slice**, so a
-  caller can tell absent from empty. This rests on the transport returning a
-  non-nil slice for an empty value; the coordination layer neither adds nor
-  removes that distinction.
+- A present key holding an empty value returns a **non-nil empty slice** on the
+  embedded, REST and MCP transports. On gRPC, Unix and QUIC the wire drops an
+  empty value and `Get` returns `(nil, nil)`, the same as for an absent key. The
+  coordination layer returns what the transport gives it. A caller that must
+  tell the two apart on every transport stores a non-empty value, or uses
+  `CompareAndSwap`, whose `nil` and empty `expect` differ on all six.
 
 ### `Put`
 
 - Straight delegation to the KV data plane, with the transport's default write
-  option (synchronous durability). Identical in both run modes.
+  option. Identical in both run modes.
 
 ### `CompareAndSwap`
 
@@ -314,7 +316,7 @@ Name the quantities:
 |---|---|
 | `T` | the **granted** TTL — the requested duration rounded up to whole seconds, floor 1 s |
 | `I` | your renewal interval |
-| `R` | one keepalive round trip (a consensus proposal, so measure it, do not guess) |
+| `R` | one keepalive round trip (a quorum-confirmed read on the leader, sometimes a log write, so measure it, do not guess) |
 | `J` | scheduler overshoot — how late your timer actually fires under load |
 
 The sleep starts when the **previous** `Renew` *returned*, and the deadline was
@@ -362,8 +364,13 @@ Worked, with `T = 30 s`, `R = 250 ms`, `J = 100 ms`:
 
 **`T/3` is the sane default.** It matches the observer's own poll cadence, costs
 three keepalives per lifetime, and absorbs one failure. Go shorter when the
-protected work cannot tolerate a lost key; the cost is linear in traffic and
-every one of those keepalives is a consensus proposal.
+protected work cannot tolerate a lost key; the cost is linear in traffic.
+
+The lease leader renews in memory after confirming its leadership with the
+quorum. A keepalive is written to the log when the replica that answers is not
+the leader, when the lease has a checkpoint to clear, and until every replica
+supports lease checkpoints. See
+[../leases/architecture.md](../leases/architecture.md).
 
 #### Each boundary, and what happens at it
 
@@ -372,6 +379,7 @@ every one of those keepalives is a consensus proposal.
 | Ack lands **before** the deadline | Deadline moves to `send + T`. Normal. |
 | Ack lands **after** the deadline | `LeaseLostError`, `Done` closed. You do not hold the key. Fence. |
 | Keepalive **fails** (timeout, reset, refused) | Nothing is confirmed, nothing moves. `Done` is **not** closed by this. You still hold the key until the deadline — **retry immediately**, do not wait out the interval. |
+| Keepalive answers **lease not found** | The lease is gone. `Renew` returns `*transport.LeaseNotFoundError` (over REST, a `*transport.RequestError` with `StatusCode` 404) and does not close `Done` itself; the observer closes it at its next poll, or the deadline does. Fence, do not retry. |
 | Keepalive **never returns** | Irrelevant to ownership. `Done` closes at the deadline regardless. |
 | `T` rounds to 1 s | `I < 1 − 2R − J`. With a 250 ms round trip that is under 400 ms, with zero tolerance for a single failure. **TTLs below about 5 s are not usable for a renewal loop over a real network.** |
 | The host stalls past `T` | The lease is genuinely gone. `Done` closes; `Renew` reports `LeaseLostError`. This is correct behaviour, not a defect. |
@@ -380,9 +388,10 @@ every one of those keepalives is a consensus proposal.
 
 - Serialized on a mutex held **across** the revoke, so a second caller waits for
   the in-flight outcome instead of reporting a success the server never gave.
-- Marked released **only** once a revoke is acknowledged, or the server confirms
-  the lease is already gone (`LeaseNotFoundError` / `LeaseExpiredError` — the
-  binding, and the bound key with it, is what the caller asked to remove).
+- Marked released **only** once a revoke is acknowledged. The server
+  acknowledges a revoke of a lease that is already gone, and the client accepts
+  `LeaseNotFoundError` and `LeaseExpiredError` in the same way: the binding, and
+  the bound key with it, is what the caller asked to remove.
 - A revoke that **fails** is not a release: the error is returned, `Done` stays
   open, the observer keeps running, and a later `Release` retries. Returning nil
   there would tell the caller the key was freed while the server still held it
@@ -400,6 +409,9 @@ every one of those keepalives is a consensus proposal.
 | `*LeaseHeldError` | `AcquireLease` | another holder owns the key | **no** — the ordinary outcome of losing an election |
 | `*LeaseLostError` | `Renew` | the keepalive was acknowledged after the deadline | **no** — a correct report of lost ownership; fence |
 | `*LeaseExpiredBeforeBindError` | `AcquireLease` | the grant-to-bind round trips outlasted the TTL, and the sweep revoked the grant before the bind landed; the key was not bound | **no** — acquire again, with a TTL longer than a round trip |
+| `*transport.LeaseNotFoundError` | `Renew` | the server no longer has the lease; untyped over REST (`*transport.RequestError`, `StatusCode` 404) | **no** — ownership is lost; fence |
+| `*transport.WatcherLimitError` | `Watch`, `WatchStream.Err` | every `watch.max_watchers` slot on the node is held | node capacity; retry once another watch closes |
+| `*transport.CapabilityUnsupportedError` | any lease call; `Watch` or `WatchStream.Err` | the node does not serve the family; over MCP, also a transaction key that is not valid UTF-8 | deployment choice |
 | `*transport.KeyNotFoundError` | never surfaced by `Get` | translated to `(nil, nil)` | n/a |
 | `*transport.WatchCanceledError` | `WatchStream.Err` | the server terminated the watch; reason carried verbatim | depends on the reason — see below |
 | `context.Canceled` / `context.DeadlineExceeded` | `WatchStream.Err` | the caller ended it | no |
@@ -421,15 +433,17 @@ compare-and-swap.
 
 ### Availability — how a caller discovers what it has
 
-Every verb serves in both run modes and on every storage backend: a standalone
-node composes the same MVCC engine over any storage
-(`pkg/server/lifecycle/local.go`). What can switch lease or watch off is
-configuration (`lease.enabled`, `watch.enabled`). Ask, do not probe:
+A standalone node serves every verb on every storage backend: it composes the
+same MVCC engine over any storage (`pkg/server/lifecycle/local.go`). A raft node
+serves every verb with `raft.sm_type` `pebble` (the default) or `mvcc`; the
+other types serve no watch, and `regular` serves no leases either. Ask, do not
+probe:
 
 ```go
 caps, err := client.Admin().Capabilities(ctx)
 // caps.Mode is "standalone" or "raft"
-// caps.Lease and caps.Watch are false where the configuration turns them off
+// caps.Lease and caps.Watch are false where the state machine does not serve
+// them, or where the configuration sets lease.enabled or watch.enabled to false
 ```
 
 ## The `WatchStream` terminal contract
@@ -442,16 +456,18 @@ nil and means nothing.
 | `nil` | the server closed the stream cleanly | nothing to act on; re-establish if it still wants a watch |
 | `context.Canceled` / `context.DeadlineExceeded` | the caller cancelled | orderly shutdown |
 | `*transport.WatchCanceledError` | the server terminated it; `Reason` carried verbatim | **inspect the reason** — see below |
-| `*transport.WatchCompactedError` | a requested start revision was compacted | **not reachable from this surface** |
+| `*transport.WatcherLimitError` | every `watch.max_watchers` slot on the node is held; `Watch` itself may return it instead | retry later |
+| `*transport.CapabilityUnsupportedError` | the node serves no watch. gRPC, Unix, QUIC and MCP report it here; embedded and REST return it from `Watch` | do not retry |
+| `*transport.WatchCompactedError` | the history a watch needed was compacted | **MCP only**: changes were missed, reconcile with `Get` |
 | `*transport.WatchStartRevisionUnsupportedError` | replay requested on a store with no history | **not reachable from this surface** |
 
-Both conditions in the last two rows are raised only for a *positive* start
-revision, and `Coordinator.Watch` always sends `WatchOptions{}` with
-`StartRevision` zero, which the hub treats as a live-only watch. Matching them
-with `errors.As` is harmless.
+The last two conditions are raised only for a *positive* start revision.
+`Coordinator.Watch` always sends `WatchOptions{}` with `StartRevision` zero,
+which the hub treats as a live-only watch. The MCP client is the exception: it
+polls, and each poll asks for the revision after the last one it received, so a
+compaction that passes that revision ends the watch.
 
-**The condition that IS reachable, and that does mean you missed changes, is
-watcher overflow.** The hub must never block the state-machine apply loop on
+**The usual condition that means you missed changes is watcher overflow.** The hub must never block the state-machine apply loop on
 delivery, so a watcher whose buffer fills is **evicted**, not slowed. That is
 recorded as an overflow error, which classifies as a generic
 `*transport.WatchCanceledError` with the reason text carried verbatim. So:
@@ -473,14 +489,20 @@ The event channel is **unbuffered**. A consumer that does not read promptly
 stalls the drain goroutine, which stalls the transport's stream, which fills the
 hub's per-watcher buffer, which evicts the watcher. **A slow consumer causes its
 own eviction.** Read the channel into your own buffer, or do the slow work
-elsewhere.
+elsewhere. `watch.buffer_size` sets that buffer.
+
+Over MCP a slow consumer delays the next poll instead. A poll that overflows is
+retried from the same revision, so it does not end the watch.
 
 ## Known limitations
 
-**None specific to a transport.** An eviction arrives with its reason on every
-transport, and cancelling a watch releases every hop of the forwarding chain,
-including the server-side wrapper of a namespaced (tenant, database) watch:
-every hop selects on the caller's context. See the invariants in
+- `Get` cannot tell an empty value from an absent key on gRPC, Unix and QUIC.
+- `Renew` on a lease the server no longer has is an untyped 404 over REST.
+- A watch over MCP is a polling loop, so events arrive up to a poll later.
+
+Cancelling a watch releases every hop of the forwarding chain, including the
+server-side wrapper of a namespaced (tenant, database) watch: every hop selects
+on the caller's context. See the invariants in
 [../watch/engineering.md](../watch/engineering.md).
 
 ## Configuration
@@ -490,7 +512,10 @@ variables, no flags. What governs it:
 
 | Gate | Effect |
 |---|---|
-| `lease.enabled`, `watch.enabled`, `mvcc.enabled` | narrow the profile in either mode; config can only narrow |
+| `raft.sm_type` (default `pebble`) | which verbs a raft node serves; see *Availability* |
+| `lease.enabled`, `watch.enabled`, `mvcc.enabled` (default true) | `false` clears the family in the capability report; the node still answers its calls |
+| `watch.max_watchers` (default 0, unlimited) | client watches open at once on the node; one more is refused with `WatcherLimitError` |
+| `watch.buffer_size` (default 1024) | responses buffered per watcher before it is evicted |
 | the granted TTL | passed per call, rounded up to whole seconds, floor 1 s |
 
 See [../run-modes/](../run-modes/) and [../configuration/](../configuration/).
@@ -550,8 +575,8 @@ one-second lease and, if the host is too loaded for the put to land inside it
 then bounded by that TTL plus one sweep interval plus the revoke's own write.
 
 **Raft, against a real single-replica group** (`coordination_raft_test.go`):
-lease lifecycle; expiry **including the reap of the bound key**, over both
-clustered composition paths and with the caller's boot context already
+lease lifecycle; expiry **including the reap of the bound key**, with the seal
+enabled and disabled and with the caller's boot context already
 cancelled; exclusivity; a sub-TTL renewal cadence that must keep `Done` open
 across several cycles; watch delivery and the caller's own cancellation reading
 as exactly that.
@@ -581,10 +606,8 @@ Three rules that apply to anyone adding tests here:
 
 ## Observability
 
-The surface emits **no logs, metrics or audit records of its own**. Everything
-observable comes from the underlying families: the lease verbs, the transaction
-execution and the watch establishment and cancellation are logged, metered and
-audited where those are configured. See [../leases/](../leases/),
+The surface emits **no logs, metrics or audit records of its own**. What the
+underlying families record is in their folders: [../leases/](../leases/),
 [../transactions/](../transactions/), [../watch/](../watch/) and
 [../audit/](../audit/).
 

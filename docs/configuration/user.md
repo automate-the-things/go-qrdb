@@ -245,7 +245,7 @@ default. If you see a zero, the file loaded (so the key is real), but check
 whether you meant to set it inside a different section than it landed in.
 
 **Your config was refused with `config: validation failed for
-"seal.strategy": must be one of: passphrase, shamir, none`.** The value names no seal strategy; set one of the three.
+"seal.strategy": must be one of: passphrase, shamir, none`.** The value names no seal strategy; set one of the three. The check runs only when `seal.enabled` is true.
 
 **You want to change something without a restart.** Not possible for
 configuration until the SPEC row stored-configuration ships. Some runtime objects are mutable through their own APIs — per

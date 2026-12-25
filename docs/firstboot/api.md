@@ -1,6 +1,6 @@
 # Firstboot and System Bootstrap — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Firstboot is a **composition-plane capability**: it runs inside the daemon's

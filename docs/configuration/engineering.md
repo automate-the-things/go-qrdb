@@ -57,8 +57,9 @@ registry ([architecture.md](architecture.md#what-the-spec-row-stored-configurati
 - **A flag left at its own default does not overwrite a YAML value.** Only
   explicitly-set flags win.
 - **`Validate()` returns the first error**, as a `*ValidationError` naming the
-  field path and the reason. It does not accumulate; the SPEC row
-  stored-configuration makes it report every error.
+  field path and the reason, a `*DatabaseConfigError` for a `databases` entry,
+  or a `*DatabaseDefaultsError` for `database_defaults`. It does not
+  accumulate; the SPEC row stored-configuration makes it report every error.
 - **`ValidateCapabilities()` is separate and is called by the composition
   roots**, not by `Validate()`. This keeps pure config validation
   **build-independent**: the same file is valid or invalid regardless of which
@@ -105,7 +106,7 @@ registry ([architecture.md](architecture.md#what-the-spec-row-stored-configurati
 | `mode: standalone` with `raft.join` or multi-member `raft.peers` | validation error — `requires mode: raft` (`mvcc`/`watch`/`lease.enabled` are valid in both modes) |
 | A wire protocol enabled without its build tag | boot-time error **naming the tag** (`ValidateCapabilities`) |
 | `protocols.mysql` or `protocols.postgresql` with `tls.enabled` or `auth.enabled` false | `*ValidationError` on `tls.enabled` or `auth.enabled` from `Validate`; the node does not start |
-| etcd enabled on a database | any backend serves etcd |
+| etcd enabled on a database | requires the `raft` backend; any other is refused (`*database.EtcdRequiresRaftBackendError`) |
 | Objstore as `raft.sm_storage` | refused — snapshot/backup tier only |
 | Non-pebble `sm_storage` with a state machine that carries its own storage (anything but `disk`, `fast`) | refused |
 | Per-database barrier on a database sharing the default store | refused |
@@ -124,7 +125,7 @@ Each Raft flag's type, default and bounds are in [cli.md](cli.md#raft-flags).
 go-quicraft's `TransportConfig` carries other resource knobs (snapshot
 receive rate/memory, connection caps, the inbound message-receive budget);
 `buildHostConfig` sets only `MTLSConfig` on it, so those run at go-quicraft's
-defaults and have no entry in this table.
+defaults and have no Raft flag.
 
 ---
 

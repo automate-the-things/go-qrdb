@@ -218,6 +218,16 @@ required — not by `pkg/secret`, which cannot distinguish "this section is
 optional and was omitted" from "this section is required and was deleted"
 without a schema neither its input type nor its call carries.
 
+### What became of each reference
+
+`ProcessResult.Outcomes` holds one `ReferenceOutcome` for every field that held
+a secret reference, in walk order. `Path` names the field, `State` is
+`ReferenceResolved`, `ReferenceFailed` or `ReferenceSkipped`, and `Err` is set
+only on a failed one. A map entry is named by its position (`[#0]`), never by
+its key, and no outcome carries a resolved value, so an outcome is safe to log.
+A protected target that held no reference has no outcome; it is reported in
+`Unresolved`, `ProtectedUnresolved` and `Errors`.
+
 ### Migrating off `string` fields
 
 `WithNoPlaintextStrings()` is the ratchet. With it set, the processor refuses to

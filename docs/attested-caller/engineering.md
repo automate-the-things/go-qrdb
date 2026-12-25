@@ -1,6 +1,6 @@
 # Attested Caller — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -38,12 +38,41 @@ type AuthMiddlewareConfig struct {
 	PeerAttestation *middleware.PeerAttestationGate
 }
 
+// pkg/auth/middleware — the refusals
+type PeerAttestationRefusedError struct {
+	Subject, TenantID string
+	Permission        permission.Permission
+	Reason            PeerAttestationReason
+	SecurityRelevant  bool
+	Detail            string
+	Err               error
+}
+type PeerAttestationConfigError struct{ Reason string }
+
 // sdk/go/node
 func WithPeerAttestationGate(gate *middleware.PeerAttestationGate) NodeOption
 ```
 
 `sdk/go` re-exports every type above (`sdk.PeerAttestationVerifier`,
 `sdk.NewPeerAttestationGate`, …) in `types_peer_attestation.go`.
+
+`PeerAttestationReason` values:
+
+| Constant | Value |
+|---|---|
+| `PeerAttestationForwarded` | `forwarded` |
+| `PeerAttestationNoPeerCertificate` | `no-peer-certificate` |
+| `PeerAttestationVerifierError` | `verifier-error` |
+| `PeerAttestationNoVerdict` | `no-verdict` |
+| `PeerAttestationPeerMismatch` | `peer-mismatch` |
+| `PeerAttestationNoEvidence` | `no-evidence` |
+| `PeerAttestationEvidenceFromFuture` | `evidence-from-future` |
+| `PeerAttestationEvidenceStale` | `evidence-stale` |
+| `PeerAttestationStateRejected` | `state-rejected` |
+| `PeerAttestationInconsistentVerdict` | `inconsistent-verdict` |
+
+There is no configuration key and no default: `Permissions` and
+`MaxEvidenceAge` are both required, and a nil gate installs nothing.
 
 ## Where it runs
 
@@ -55,7 +84,9 @@ func WithPeerAttestationGate(gate *middleware.PeerAttestationGate) NodeOption
 - the `permission.IdentityGated` sentinel, which skips RBAC.
 
 Health is a no-login verb served before authorization
-(`pkg/api/publicverbs`), so it never reaches the gate.
+(`pkg/api/publicverbs`), so it never reaches the gate. `AuthorizeTenantTarget`
+and `MCPToolVisible` call `decide` without the gate; see
+[architecture.md](architecture.md#transport-coverage).
 
 The decision record (`auth.authorize`) records the gate's refusal as the
 decision's outcome, so the ordinary trail stays complete; the gate's own record
@@ -69,12 +100,13 @@ decision's outcome, so the ordinary trail stays complete; the gate's own record
   not security-relevant, before the verifier is consulted.
 - **The tenant-barrier bootstrap windows are gated too.** Their fallbacks
   treat an attestation refusal as what it is — not an RBAC denial — and return
-  it unchanged (`isGateRefusal`, which also covers an unrecordable decision and
-  a rate-limit refusal, so neither opens a window either), and every
+  it unchanged (`isGateRefusal`, which also covers an unrecordable decision, a
+  rate-limit refusal, a tenant that is not active and a tenant status that
+  could not be read, so none of them opens a window either), and every
   fallback GRANT runs the gate before its decision is recorded
   (`grantBootstrapFallback`). The sealed-window path needs this most:
   `authorize` answers a sealed identity before the gate would run.
-- **gRPC streams are gated once, at open.**
+- **Streams and watches are gated once, at open**, on every transport.
 - **The gate's age bound is independent of the verifier's.**
 - **The verdict must name the connection's certificate**
   (`PeerThumbprint == user.ComputeSPKIThumbprint(cert)`), the same SPKI
@@ -127,5 +159,6 @@ decision's outcome, so the ordinary trail stays complete; the gate's own record
 
 - Audit action `auth.peer_attestation`, result `denied`, attributes `reason`,
   `security_relevant`, `detail`.
+- A call admitted through `AuthMiddleware.Admit` adds `method` and `transport`.
 - Log line `auth/middleware: peer attestation refused` at `ERROR` when
   security-relevant, `WARN` otherwise.

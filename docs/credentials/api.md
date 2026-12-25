@@ -24,6 +24,14 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 | Active strategy | `GET /v1/credentials/strategy` | `CredentialStrategy` | `credential.Strategy` | `qrdb_credential_strategy` | `CredentialStrategy` | `credentials:strategy` |
 | List migration conflicts | `GET /v1/credentials/migration-conflicts` | `CredentialMigrationConflicts` | `credential.MigrationConflicts` | `qrdb_credential_migration_conflicts` | `CredentialMigrationConflicts` | `credentials:list` |
 | Resolve a migration conflict | `POST /v1/credentials/{name}/migration-resolve` | `CredentialResolveMigrationConflict` | `credential.ResolveMigrationConflict` | `qrdb_credential_resolve_migration_conflict` | `CredentialResolveMigrationConflict` | `credentials:rotate` |
+| Soft delete | `POST /v1/credentials/{name}/soft-delete` | `CredentialSoftDelete` | `credential.SoftDelete` | `qrdb_credential_soft_delete` | `CredentialSoftDelete` | `credentials:delete` |
+| Undelete | `POST /v1/credentials/{name}/undelete` | `CredentialUndelete` | `credential.Undelete` | `qrdb_credential_undelete` | `CredentialUndelete` | `credentials:delete` |
+| Destroy versions | `POST /v1/credentials/{name}/destroy` | `CredentialDestroyVersions` | `credential.DestroyVersions` | `qrdb_credential_destroy_versions` | `CredentialDestroyVersions` | `credentials:delete` |
+| Replace metadata | `PUT /v1/credentials/{name}/metadata` | `CredentialSetMetadata` | `credential.SetMetadata` | `qrdb_credential_set_metadata` | `CredentialSetMetadata` | `credentials:store` |
+| Describe | `GET /v1/credentials/{name}/describe` | `CredentialDescribe` | `credential.Describe` | `qrdb_credential_describe` | `CredentialDescribe` | `credentials:list_versions` |
+
+The last five rows are the lifecycle verbs. In the Go SDK they are on
+`Client.CredentialLifecycle()`, not `Client.Credentials()`.
 
 **A REST `{name}` is one path segment, escaped once by default.** The
 server routes and authorizes on the once-decoded path, and by default the
@@ -39,10 +47,12 @@ segment once more. Under the opt-in a segment that does not unescape is a
 always uses the opt-in; the other transports carry the name unchanged.
 
 **Every transport handler routes through the same
-`service.CredentialServicer`**, so behaviour cannot diverge between them.
+`service.CredentialServicer`**, so behaviour cannot diverge between them. The
+lifecycle verbs are its companion interface,
+`service.CredentialLifecycleServicer`, implemented by the same service.
 
 **Go SDK.** `transport.Client.Credentials()` (sdk/go/transport/client.go)
-carries every row of the matrix, the rotation-policy and migration-conflict
+carries every row of the matrix but the lifecycle verbs, the rotation-policy and migration-conflict
 methods included, and each SDK transport (embedded, gRPC, MCP, QUIC, REST,
 Unix) implements it against the column above. The embedded transport checks
 the same `scp` permission in process. A refused policy surfaces as the typed
@@ -138,11 +148,39 @@ version of the replicated record, retaining the version it replaces, or
 records for the name are deleted. Resolve returns 204 on REST and
 `google.protobuf.Empty` on gRPC.
 
+Destroy versions (REST takes the name from the path):
+
+```json
+{ "name": "smtp-password", "versions": [1, 2] }
+```
+
+With no `versions`, **every retained version is destroyed, the current one
+included**. On REST an unknown body field is a 400, so a misspelled `versions`
+never reads as "all".
+
+Replace metadata; an empty `metadata` clears it:
+
+```json
+{ "name": "smtp-password", "metadata": { "owner": "mail" } }
+```
+
+Metadata holds at most 64 entries, with keys of 1 to 128 bytes and values of at
+most 1024 bytes. It is not a place for secrets: it is stored without the
+value's sealing and is returned by describe.
+
+Describe returns the credential's state and never a value. `deleted_at`,
+`destroyed` and `metadata` are omitted when empty:
+
+```json
+{ "name": "smtp-password", "current_version": 3, "deleted_at": "2026-11-29T12:00:00Z",
+  "destroyed": [1], "metadata": { "owner": "mail" } }
+```
+
 ## Status and error mapping
 
 | Condition | REST | gRPC / Unix |
 |---|---|---|
-| Success | 200; 204 for store, submit, delete, set rotation policy and resolve | `OK` |
+| Success | 200; 204 for store, submit, delete, set rotation policy, resolve, soft delete, undelete, destroy and replace metadata | `OK` |
 | Resolve of a name with no migration conflict on the serving node | 404 | `NOT_FOUND` — `ErrMigrationConflictNotFound` |
 | Resolution other than `import` or `discard` | 400 | `INVALID_ARGUMENT` — `ErrInvalidMigrationResolution` |
 | Credential not found | 404 | `NOT_FOUND` |
@@ -154,6 +192,13 @@ records for the name are deleted. Resolve returns 204 on REST and
 | Barrier sealed under the `barrier` strategy, or the caller's tenant barrier sealed | 503 | `UNAVAILABLE` |
 | Caller's tenant has no dedicated barrier (`prefix` isolation) | 409 | `FAILED_PRECONDITION` — `NoTenantCredentialStoreError` |
 | Enumeration on a strategy that cannot | 501 | `UNIMPLEMENTED` — `ErrEnumerationNotSupported` |
+| Read or rotation of a soft-deleted credential | 409 | `FAILED_PRECONDITION` — `ErrCredentialDeleted` |
+| Read of a destroyed version | 404 | `NOT_FOUND` — `ErrVersionDestroyed` |
+| Metadata over a limit or with an empty key | 400 | `INVALID_ARGUMENT` — `ErrInvalidMetadata` |
+| Lifecycle verb under `manual` | 501 | `UNIMPLEMENTED` — `ErrStrategyNotSupported` |
+| Soft delete, undelete, destroy or replace metadata before every cluster member supports it | 409 | `FAILED_PRECONDITION` — `ErrLifecycleInactive` |
+| Write that kept losing to concurrent writers of the same name | 409 | `ABORTED` — `ErrRotationMetaContended` |
+| Migration claim record that does not decode | 500 | `DATA_LOSS` — `ErrCorruptMigrationClaim` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
 
 **The blocking read is deliberate.** Returning an empty value would let a boot

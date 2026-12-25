@@ -34,8 +34,8 @@ query text
   → query vector
   → vector search (k-NN)
   → vector IDs
-  → KV retrieval (chunk text + metadata)
-  → ranked results (top-k by similarity score)
+  → KV retrieval (chunk text; the metadata comes with the vector)
+  → ranked results (top-k by vector distance, lowest first)
 ```
 
 **Orchestration — explicitly NOT qrdb's responsibility** (it belongs at the

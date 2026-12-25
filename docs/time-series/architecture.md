@@ -83,8 +83,9 @@ policy: a metric can keep a year at hourly resolution instead of keeping nothing
 
 **The `duration_ns` half is enforced; `resolution_ns` downsampling
 is not.** A metric with no policy, or a policy whose `duration_ns` is zero
-("use the default"), is swept at the node's `timeseries.default_retention`;
-zero there keeps its points. See "Retention enforcement" below.
+("use the default"), is swept at the node's `timeseries.default_retention`
+(an integer number of seconds); zero there keeps its points. See "Retention
+enforcement" below.
 
 ## Current state
 
@@ -140,7 +141,7 @@ It is therefore a command, not a background delete:
   compaction scheduler) runs on every node and acts on the stores it leads
   or holds alone. Every `DefaultRetentionInterval` (one minute) it lists a
   store's written metrics and, for each with a non-zero `duration_ns` or a
-  non-zero `timeseries.default_retention`, computes `cutoff_ns`
+  non-zero `timeseries.default_retention` (seconds), computes `cutoff_ns`
   from its own clock (`now - duration_ns`) and proposes one
   `protocol.OpTSApplyRetention` command (metric, cutoff) through the store's
   `TimeSeriesServicer` (`ApplyRetention`).

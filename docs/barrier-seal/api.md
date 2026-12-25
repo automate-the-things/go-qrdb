@@ -31,7 +31,7 @@ re-encrypts the seal store under the new root key, rolls it forward at the next
 boot after a crash past the commit point, and compacts the plaintext history
 out of the seal store's files.
 
-Seal-store data is **embedded-only** (ruling 1234): only the embedded transport
+Seal-store data is **embedded-only**: only the embedded transport
 serves the seal-store verbs, through two in-process consumers: the client of an
 `sdk/go/node` node (`node.Client().SealStore()`) and the desktop/GUI build's
 embedded binding. There is no `qrdb seal-store` CLI group: the shipped `qrdb`
@@ -214,7 +214,7 @@ so `BarrierEnableEncryption` migrates when one is available and refuses with
 embedder can also drive system-scope enable-encryption directly through
 `sdk/go/node`'s `Node.EnableEncryption(ctx, scope, opts)` API instead of going
 through the `Client.Barrier()` transport (see
-[../seal/enabling-encryption.md](../seal/enabling-encryption.md)).
+[engineering.md](engineering.md#enable-encryption--moving-off-none)).
 
 Every Go SDK client (`sdk/go/transport/{rest,grpc,unix,quic,mcp,embedded}`)
 forwards `BarrierEnableEncryption` to its transport's server handler above
@@ -398,6 +398,83 @@ request replaces it with a higher `generation`. The read is bounded, so a status
 on a missing leader: past the bound the object reads `{"unconfirmed": true}`
 and the call still succeeds.
 
+## SO dual factor
+
+The gate is described in [architecture.md](architecture.md#security-officer-dual-factor-gate).
+
+### Gated operations
+
+The gate applies only to routes mapped to the permissions in
+`pkg/auth/middleware.SOPermissions`:
+
+- `ceremony:initialize`, `ceremony:sign_csr`
+- `seal:rotate_root_key`, `seal:rekey`, `seal:generate_recovery`,
+  `seal:initialize_shamir`
+
+`seal:rekey` also covers changing the barrier passphrase, and
+`seal:generate_recovery` also covers deleting the recovery key.
+
+All other routes pass through untouched, including over plain HTTP —
+the TLS requirement below is scoped to the SO surface only.
+
+### Carriers on each network transport
+
+The gate is ONE implementation, `middleware.SOGate`, applied by every
+network transport under the same two conditions. The orchestrator builds it
+over the same role service, audit logger and `auth.audit_failure_policy` REST
+uses and hands it to each server (`WithSOGate`); REST's `SOMiddleware` is the
+same gate. It runs after authentication and authorization, before any
+handler.
+
+| Transport | Where the SO PIN travels | Refusals |
+|---|---|---|
+| REST (HTTP/2, HTTP/3) | `X-QRDB-SO-PIN` header | 401 / 403 / 503 |
+| gRPC, Unix socket | `x-qrdb-so-pin` metadata entry | `UNAUTHENTICATED` / `PERMISSION_DENIED` / `UNAVAILABLE` |
+| MCP | `X-QRDB-SO-PIN` header on the `/mcp` request | `CodeUnauthenticated` / `CodePermissionDenied` / `CodeUnavailable` |
+| QUIC | the request message's `so_pin` field | `StatusUnauthenticated` / `StatusPermissionDenied` / `StatusUnavailable` |
+
+A QUIC frame has no header section, so on QUIC the PIN rides in the `so_pin`
+field of the request message of every SO-gated operation
+(`barrier.ShamirInitialize`, `barrier.RekeyStart`, `barrier.RecoveryGenerate`,
+`barrier.RecoveryDelete`, `barrier.ChangePassphrase`, `ceremony.Initialize`,
+`ceremony.SignCSR`).
+`BarrierRecoveryDelete` takes a `BarrierRecoveryDeleteRequest` for this reason. A
+gated QUIC method without a carrier would be refused, never admitted, and a
+test holds every gated method to having one. The embedded transport runs in
+process with no authenticated caller and is not gated.
+
+### Request contract
+
+For a gated route, the caller must:
+
+1. Connect over TLS (plain-HTTP requests to SO routes get
+   `401 SO PIN requires TLS 1.3` before the header is read).
+2. Authenticate via mTLS as an identity holding the SO role
+   (otherwise `403 SO role required`). The role is recognised by
+   identifier: one of the identity's role IDs (the user record's
+   `RoleIDs`) must be the ID under which the REST server's role service
+   (`rest.WithRoleService`) persists the `so` role in the caller's own
+   tenant (`role.HoldsSystemRole`). The role *name* is never compared, so
+   an identity whose roles carry the literal string `so` — for example a
+   token claim for a subject with no user record — is refused. A role
+   store that cannot answer, or no role service at all, refuses with
+   `503 SO role could not be resolved`: the gate fails closed rather than
+   guessing.
+3. Present the PIN in the `X-QRDB-SO-PIN` header (missing →
+   `401 SO PIN required`; wrong → `401 SO PIN verification failed`,
+   with Argon2id verification against the per-tenant commit).
+
+Every decision on the PIN — missing, invalid, success — is emitted to the
+compliance audit log with actor, tenant, resource, action, and client
+IP.
+
+A PIN is read only from a TLS connection. The three refusal classes are the
+same everywhere: the factor itself (no TLS, no PIN, wrong PIN) is
+unauthenticated; a caller without the SO role is forbidden, even one RBAC
+admits to the permission, such as a token principal granted it; a role store
+that cannot answer, or an audit record that cannot be written, is unavailable
+and retryable.
+
 ## Schemas
 
 ### The barrier credential is bytes, and therefore base64 in REST JSON
@@ -492,11 +569,12 @@ handler returns, the same as the text form's.
 
 ```json
 { "secret": "<base64 passphrase>", "barrier_strategy": "passphrase",
-  "so_pin": "SO123", "user_pin": "USR123" }
+  "so_pin": "<so-pin>", "user_pin": "<user-pin>" }
 ```
 
 `secret` is required for `passphrase`/`shamir` and **rejected** for `none`.
-PINs come as a pair or not at all, and are rejected outright with `none`.
+PINs come as a pair or not at all, have at least 6 characters each, and are
+rejected outright with `none`.
 
 Those two rules are enforced **client side**, in `qrdb barrier init`
 (`validateBarrierInitFlags`), before any network call, so an operator gets a
@@ -538,7 +616,8 @@ read and write. **A sealed node serves the unseal call, barrier status and
 nothing else** — passphrase unseal, the holder quorum and the share claims,
 barrier status, plus the first-boot verbs while enrollment is open. The
 allowlist, the format-version sentinel and the pre-host listener boot sequence
-are specified in [seal/sealed-window.md](../seal/sealed-window.md).
+are in [architecture.md](architecture.md#the-sealed-window) and
+[engineering.md](engineering.md#persistence).
 
 A node whose barrier was re-sealed serves exactly what a node that booted
 sealed serves, on every listener and every transport: the unseal call and
@@ -552,7 +631,7 @@ seal. A share claim binds the caller's certificate only when the listener's
 client trust pool verifies its chain, on the boot-time listener and the
 re-sealed one alike and on every transport, Unix included: a merely presented
 certificate is refused with `401` / `Unauthenticated`
-([seal/sealed-window.md](../seal/sealed-window.md#auth-model-during-the-sealed-window)).
+([architecture.md](architecture.md#auth-model-during-the-sealed-window)).
 Once the barrier is unsealed every request is authenticated again.
 
 **A sealed node's `BarrierStatus` is two facts: `sealed: true` and
@@ -570,20 +649,68 @@ A node held or cut off by a cluster seal, whose own barrier is unsealed,
 refuses `BarrierStatus` like every other call outside the allowlist; read the
 seal record from a serving node.
 
+### Sealed refusal
+
+Every call a sealed node does not serve gets one typed refusal, the same on
+every transport (`sealedwindow.RefuseSealed`; constants
+`sealedwindow.ErrorDomain`, `ReasonSealed`, `SealedMessage`). REST returns:
+
+```http
+HTTP/1.1 503 Service Unavailable
+Content-Type: application/json
+Retry-After: 5
+
+{"error":"barrier sealed","code":"SEALED"}
+```
+
+| Transport | Refusal |
+|---|---|
+| REST | `503`, body `{"error":"barrier sealed","code":"SEALED"}` |
+| gRPC and Unix | `codes.Unavailable`, message `barrier sealed`, detail `ErrorInfo{Domain: "qrdb.v1", Reason: "SEALED"}` |
+| QUIC | `StatusUnavailable`, message `barrier sealed`, `wire.ErrorInfo{Domain: "qrdb.v1", Reason: "SEALED"}` |
+| MCP | `UNAVAILABLE`, message `barrier sealed`, reason `SEALED` |
+| Embedded | `*embedded.BarrierSealedError` (unwraps to `seal.ErrSealed`) |
+
+The Go SDK decodes each of these into `*transport.BarrierSealedError`, tested
+with `transport.IsBarrierSealed`; the CLI prints an error that begins
+`transport: barrier sealed`.
+Every SDK transport's `Connect`, and REST's reachability probe, count the
+refusal as reachable: the node is up and sealed. `Healthy` stays false.
+Readiness waits (`qrdbdharness.IsSealedRefusal`) read it the same way.
+
+Once its barrier is unsealed, the boot-time sealed-window listener refuses
+every request with a distinct envelope:
+
+```http
+HTTP/1.1 503 Service Unavailable
+Content-Type: application/json
+Retry-After: 5
+
+{"error":"sealed-window listener closed: barrier unsealed","code":"SEALED_WINDOW_CLOSED"}
+```
+
+gRPC and Unix return `codes.Unavailable`, QUIC returns `StatusUnavailable`,
+and MCP returns `UNAVAILABLE` for a tool call, all with the message
+`sealed-window listener closed: barrier unsealed`. MCP also answers any HTTP
+request to its endpoint with 503 before the MCP layer reads it. The client
+retries, and the regular listener answers once the boot completes.
+
 ## Status and error mapping
 
 | Condition | REST | gRPC / Unix |
 |---|---|---|
-| Success | 200 | `OK` |
+| Success of `initialize`, `unseal`, `seal`, `change-passphrase` and `DELETE /v1/barrier/recovery` | 204, no body | `OK` |
+| Success of any other call | 200 with a JSON body | `OK` |
+| Unseal of a barrier that is already unsealed, or initialize of one that is already initialized | 409 | `FAILED_PRECONDITION` — `seal.ErrAlreadyUnsealed`, `seal.ErrAlreadyInitialized` |
 | Barrier sealed (data path) | 503 | `UNAVAILABLE` — `ErrBarrierSealed` |
 | Any call but the unseal call and barrier status on a sealed node — health and node status included | 503 `{"code":"SEALED"}` | `UNAVAILABLE` — `ErrorInfo{Domain: "qrdb.v1", Reason: "SEALED"}` |
 | Wrong passphrase | 403 | `PERMISSION_DENIED` — stays sealed |
-| Credential unseal or single-caller seal of a Shamir barrier | 409 / 422 | `FAILED_PRECONDITION` — use the holder quorum |
+| Credential unseal or single-caller seal of a Shamir barrier | 422 | `FAILED_PRECONDITION` — use the holder quorum |
 | Several strategies registered, none named | 400 | `INVALID_ARGUMENT` — `ErrNoStrategySpecified` |
 | Unknown strategy name | 400 | `INVALID_ARGUMENT` |
 | One PIN supplied without the other | 400 | `INVALID_ARGUMENT` — dual control |
 | Any PIN with `strategy: none` | 400 | `INVALID_ARGUMENT` — `PINsNotAllowedError` |
-| `enable-encryption` on a tenant using the shared system barrier | 409 | `FAILED_PRECONDITION` |
+| `enable-encryption` on a tenant using the shared system barrier | 403 | `PERMISSION_DENIED` — `ErrSharedBarrierImmutable` |
 | `enable-encryption` while another migration on the same barrier (system or tenant) is already in progress | 409 | `FAILED_PRECONDITION` — `seal.ErrMigrationInProgress` |
 | CA operation while sealed | 503 | `UNAVAILABLE` — `CAKeyNotAvailableError` |
 | Missing permission | 403 | `PERMISSION_DENIED` |

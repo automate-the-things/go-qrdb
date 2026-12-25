@@ -142,6 +142,11 @@ way to undo any revocation, and the claims a revocation keeps are the whole of
 what makes it permanent. The two verbs therefore partition the factor's life:
 `Delete` before revocation, nothing after it.
 
+The one exception is the deletion of the account itself.
+`service.UserAuthFactorPurger` removes every factor of the user, revoked ones
+included, and seals the factor set so no later enrolment can commit for it. It
+is in process only: no transport carries it.
+
 A store that cannot commit several guarded keys at once cannot make the delete
 atomic and does not try: `Delete` on it is refused with
 `service.ErrUserAuthFactorBatchStoreRequired`. Every production store — the
@@ -226,6 +231,66 @@ verification repopulates it, with no separate PIN change. It is zeroed on
 | User-side factor service (`UserAuthFactorServicer`), factor set, tenant routing | `pkg/service` — users themselves are in [../identity-rbac/](../identity-rbac/) | go-qrdb |
 | FIDO2, PIV, PKCS#11 factors; TPM2 and PKCS#11 PIN backends | — | **go-xkms**, injected |
 | Hardware verification and UX | — | **go-xkms** / `xkeyctl` / `platformctl` |
+
+## The factor framework and its composition
+
+Custodians, officers, and any future challenge/response participant in qrdb has to prove possession of a private key without that key leaving its trust boundary. The qrdb daemon does not care which device provides that proof — it cares that there is a well-typed `Factor` interface it can call. Keeping the interface in qrdb and the implementations out of it lets the same daemon code drive a software-only deployment, an HSM-backed deployment, or a hybrid mix without any conditional compilation.
+
+```
+go-qrdb/pkg/authfactors/      <-- THIS PACKAGE
+  ├─ factors.go               Factor interface, EnrollParams, Enrollment, Challenge, Response
+  ├─ registry.go              FactorRegistry (name -> Factor lookup, safe for concurrent use)
+  ├─ ids.go                   NewEnrollmentID / NewChallengeID (UUID v4)
+  ├─ errors.go                Typed errors: FactorNotFoundError, FactorAlreadyRegisteredError, ...
+  └─ mtls/                    the software mTLS factor (Name "mtls")
+
+go-xkms (downstream, optional)
+  └─ pkg/authfactors/
+     ├─ fido2/                CTAP2 / WebAuthn factor
+     ├─ piv/                  NIST SP 800-73-4 PIV smart-card factor
+     └─ pkcs11/               PKCS#11 / Cryptoki HSM factor
+     Each ships a type implementing Factor; the composer registers it in a
+     FactorRegistry and passes the registry with server.WithFactorRegistry.
+```
+
+qrdb ships no hardware factor. See the [composition flow](#composition-flow) below for how a composer wires the xkms-supplied factors into qrdb at startup.
+
+### Composition flow
+
+qrdb is composed with whatever factor set the deployment needs. The composer builds the registry:
+
+```mermaid
+sequenceDiagram
+    participant App as composer main
+    participant Reg as authfactors.FactorRegistry
+    participant XKMS as go-xkms factor pkgs
+    participant QRDB as qrdb server
+    App->>Reg: NewFactorRegistry()
+    App->>XKMS: build the hardware factors (when hardware is available)
+    XKMS->>Reg: Register(factor), once per factor
+    App->>QRDB: server.New(cfg, kvSvc, adminSvc, server.WithFactorRegistry(Reg))
+    Note over QRDB: ceremony, custodian, and SDK auth surfaces
+    Note over QRDB: resolve factors by name via Reg.Lookup
+```
+
+Server option (`pkg/server/server.go`):
+
+```go
+func WithFactorRegistry(reg *authfactors.FactorRegistry) ServerOption {
+    return func(o *serverOptions) { o.factorRegistry = reg }
+}
+```
+
+The registry starts empty; qrdb registers no default factor. When `WithFactorRegistry` is supplied and no `WithAuthFactorService` is, the server builds a `service.AuthFactorServicer` from the registry, so every transport serves enrollment, challenge and verify; that needs `WithTenantStoreResolver` too, and the server refuses to start without it (`ErrAuthFactorTenantRoutingRequired`). Without a registry there is no auth-factor service, and share-holder factor resolution (`ceremony.HolderDeps`) still finds the software `mtls` factor by name: enough for a software-only ceremony, not for a FIPS-grade custodian deployment.
+
+### Compliance mapping
+
+| Standard | Requirement | Coverage |
+|----------|-------------|----------|
+| FIPS 140-3 | AS10.27 (Identification & Authentication) | Factor framework + xkms-supplied PIV (NIST SP 800-73-4), PKCS#11 v2.40, FIDO2 (CTAP2) implementations |
+| PCI-DSS v4 | Req 8 (User ID & Authentication) | Dual-factor capable (mTLS cert + factor-signed challenge) |
+| FedRAMP | IA-2 (Authentication) | Multi-factor authentication via the registry's named factors |
+| HIPAA | 164.312(a)(2)(i) | Hardware-backed key storage with challenge-response |
 
 ## Trust boundaries
 
@@ -321,3 +386,13 @@ change.
 - **No hardware verification in the qrdb CLI.**
 - **No lockout counter inside the software backend** (the SO PIN lockout is
   the separate decorator described above).
+
+## See also
+
+- [../identity-rbac/api.md](../identity-rbac/api.md#built-in-role-grants) — roles, and why a key custodian is a share holder rather than a role
+- [shamir-custody](../shamir-custody/) — share holders and the factors that authenticate their quorum submissions
+- [../ceremony/architecture.md](../ceremony/architecture.md) — How the ceremony consumes factors during enrolment
+- [go-xkms docs](https://github.com/jeremyhahn/go-xkms/tree/main/docs/authfactors) — Hardware factor implementations (FIDO2, PIV, PKCS#11) with attestation
+- [NIST SP 800-73-4](https://csrc.nist.gov/publications/detail/sp/800-73/4/final) — PIV standard
+- [PKCS#11 v2.40](http://docs.oasis-open.org/pkcs11/pkcs11-base/v2.40/os/pkcs11-base-v2.40-os.html) — Cryptoki standard
+- [FIDO2 CTAP Specification](https://fidoalliance.org/specs/fido-v2.0-ps-20190130/) — WebAuthn and CTAP protocols

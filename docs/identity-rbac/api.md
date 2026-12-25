@@ -1,6 +1,6 @@
 # Identity and RBAC — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -47,11 +47,16 @@ validation error, `CertBindingExpiredError` and store errors.
 | Redeem an invitation | `POST /invitations/redeem` (public) | `RedeemInvitation` (public method) | `invitation.Redeem` (public frame) | `qrdb_invitation_redeem` on the separate, public `/mcp/enroll` server | `RedeemInvitation` | none — unauthenticated |
 
 Invite is `ScopeSelfStrict`: it acts on the caller's own tenant, same as
-every certificate-enrolment verb. Redeem is the one capability in this
-document reachable with no credential at all; see
-[../identity-rbac/architecture.md#invitation-self-enrolment](architecture.md#invitation-self-enrolment)
-for why, and for the per-source/per-tenant throttling and optional key
-pinning that compensate for having no identity to rate-limit by.
+every certificate-enrolment verb. Three verbs need no credential on any
+transport: Health, `RedeemInvitation` and `Register`. A few fixed routes, such
+as the bootstrap and join routes, need none either;
+[api-server/api.md](../api-server/api.md#unauthenticated-routes--the-complete-list)
+has the complete list. See
+[architecture.md](architecture.md#invitation-self-enrolment) for why
+redemption is one of them, and for the per-source and per-tenant throttling
+and optional key pinning that compensate for having no identity to rate-limit
+by. `Register` and the tenant's registration mode are in
+[self-registration](#capability-matrix--self-registration).
 
 Both requests take the same fields regardless of transport: `username`,
 optional `email`, `name`, `roleIDs` (or `role_ids`) and
@@ -78,6 +83,60 @@ A successful redemption returns the same `enrolledCertResponse` shape
 `POST /certs/issue` and `POST /certs/enroll` do. Every refusal of a redeem
 request, whatever the cause, is `401 Unauthorized` with the same message:
 see [Status and error mapping](#status-and-error-mapping).
+
+## Capability matrix — self-registration
+
+| Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded | `scp` permission |
+|---|---|---|---|---|---|---|
+| Register an account | `POST /v1/registrations` (public) | `Register` (public method) | `user.Register` (public frame) | `qrdb_register` | `Register` | none — unauthenticated |
+| Set a tenant's registration mode | `PUT /v1/tenants/{id}/registration` | `TenantSetRegistration` | `tenant.SetRegistration` | `qrdb_tenant_set_registration` | `Client.Tenants().SetTenantRegistration` | own tenant: `tenants:set_registration`; another tenant: **`tenants:set_registration:cross`** |
+| Read a tenant's registration mode | `GET /v1/tenants/{id}/registration` | `TenantGetRegistration` | `tenant.GetRegistration` | `qrdb_tenant_get_registration` | `Client.Tenants().GetTenantRegistration` | `tenants:read` |
+
+**Modes.** `invite_only` (the default) allows no unauthenticated account
+creation. `open` also lets an unauthenticated caller create an account for
+itself with `Register`. Invitations work the same in both.
+
+The node default is `auth.registration_mode`: `invite_only`, `open`, or empty,
+which means `invite_only`. Any other value fails configuration validation. A
+tenant's own value overrides it, and setting `inherit` clears the tenant's own
+value. The `system` tenant is always `invite_only`: setting `open` on it
+returns `tenant.ErrSystemTenantRegistrationOpen`, and the node default does not
+apply to it.
+
+A set request carries `mode` (`invite_only`, `open` or `inherit`). Both verbs
+answer the tenant's own value and the mode in force, so a reader can tell an
+inherited mode from a set one:
+
+```json
+{"tenant_id": "acme", "mode": "inherit", "effective": "invite_only"}
+```
+
+**`Register`** takes `tenantID`, `username` and `csrPEM` (all required; the CSR
+is the proof of possession), and optionally `email`, `name`, and a
+bring-your-own certificate as `certPEM` with `chainPEM`. The certificate must be
+over the CSR's key. The request carries no role or permission: the account gets
+exactly the tenant's built-in `user` role. REST answers 201:
+
+```json
+{
+  "userID": "9",
+  "username": "bob",
+  "tenantID": "acme",
+  "pending": false,
+  "certificate": {}
+}
+```
+
+`userID` is a decimal string. `certificate` holds the issued certificate and is
+absent when `pending` is true.
+
+| Refusal | Error |
+|---|---|
+| The tenant is unknown, not active or `invite_only`, or the caller is over the rate limit. All get the same answer, so it does not tell a stranger which tenants exist | `service.ErrRegistrationClosed` |
+| The node's registration gate refused the request | `*service.RegistrationDeniedError` |
+
+The order of the checks, and the gate, are in
+[architecture.md](architecture.md#self-registration).
 
 ## Capability matrix — roles and permissions
 
@@ -154,10 +213,6 @@ and `LookupScope` returns an error, never `self`, when an entry has an empty
 scope. `Client.RBAC()` still returns **nil** on a transport that does not
 implement `RBACProvider`; nil-check it.
 
-`CustodianGroups()` and `Shares()` are not part of this capability set: they
-were removed when share holders were unified (b53a019c15) and the
-ShareService was deleted (f704da972e).
-
 **Own permissions and Authorize are identity-gated.** Any authenticated
 caller may list its own effective permissions and ask whether it may perform
 an action: neither needs a grant of its own, because the answer is about the
@@ -194,7 +249,7 @@ IDs. `sdk.SystemRoleID(tenantID, name)` returns one role's ID, and
 `sdk.SystemRoleIDs(tenantID)` returns the name-to-ID map of every system role
 (the built-in roles and the owner role), each value equal to
 `sdk.SystemRoleID(tenantID, name)`. Each role has exactly one canonical
-(UUIDv8) ID; there is no legacy UUIDv5 alias. An empty tenant ID means the
+(UUIDv8) ID. An empty tenant ID means the
 system tenant, and each call returns a fresh map the caller may change.
 Every tenant other than `system` has the built-in `tenant-agent` role
 (`sdk.RoleNameTenantAgent`); the `system` tenant has none, and assigning
@@ -225,7 +280,150 @@ vector data permissions (`vector:upsert`, `vector:get`, `vector:delete`,
 `vector:get_rebuild_progress`, `vector:get_compaction_progress`).
 SQL data statements are authorized as `kv:range`. Any other call, including
 schema changes, compaction, `secrets:*` and `credentials:*`, returns
-`PermissionDenied`. See [../auth/roles.md](../auth/roles.md#the-tenant-agent-role-not-a-fips-role).
+`PermissionDenied`.
+
+## Built-in role grants
+
+What each of the five FIPS roles holds. The source is
+`pkg/permission/builtin_role_grants.go`. The `owner` role holds every
+permission; the `tenant-agent` grants are listed
+[above](#capability-matrix--roles-and-permissions). Under strict separation of
+duties the SO also holds `roles:reconcile_all`.
+
+A grant marked † is cross-scope. A role carries it in every tenant, but it has
+an effect only for an identity of the `system` tenant; see
+[platform-operator permissions](#platform-operator-permissions).
+
+### Governance, keys and certificates
+
+Each cell lists the actions the role holds on the resource.
+
+| Resource | SO | Admin | Operator | User | Auditor |
+|---|---|---|---|---|---|
+| `seal` | `bootstrap`†, `unseal`†, `seal`†, `status`, `rotate_root_key`†, `rekey`†, `generate_recovery`†, `initialize_shamir`†, `store_manage`†, `officer_register`†, `officer_list`†, `officer_revoke`† | `unseal`†, `seal`†, `status`, `officer_register`†, `officer_list`†, `officer_revoke`† | `unseal`†, `seal`†, `status` | — | — |
+| `tenant_barrier` | — | `init`, `unseal`, `seal`, `status`, `enable_encryption`, `officer_register`, `officer_list`, `officer_revoke`, `rekey` | — | — | — |
+| `ceremony` | `initialize`†, `sign_csr`†, `status` | `status` | `status` | — | `status` |
+| `keys` | `create`, `delete`, `list`, `get`, `import`, `export` | `create`, `rotate`, `delete`, `list`, `get`, `wrap`, `unwrap`, `import`, `export` | `sign`, `verify`, `encrypt`, `decrypt`, `derive`, `rotate`, `list`, `get` | `sign`, `verify`, `encrypt`, `decrypt`, `derive`, `list`, `get` | `list`, `get` |
+| `dek` | — | `create`, `list`, `rotate`, `rewrap`, `retire`, `disable`, `destroy`, `status` | `encrypt`, `decrypt`, `rewrap`, `status`, `list` | `encrypt`, `decrypt` | — |
+| `escrow` | `create`, `list`, `recover`, `revoke` | `create`, `list`, `recover`, `revoke` | — | — | `list` |
+| `certs` | `issue`, `enroll`, `delegate`, `revoke`, `list`, `read` | `issue`, `enroll`, `delegate`, `revoke`, `list`, `read`, `revoke:cross`† | — | — | `list`, `read` |
+| `trust_anchors` | `add`, `list`, `remove` | `add`, `list`, `remove` | — | — | — |
+| `ca` | `create`, `read`, `list`, `update` | `create`, `read`, `list`, `update` | `read`, `list` | — | `read`, `list` |
+| `acme` | — | `read`, `write` | — | — | — |
+| `acme_accounts` | `read`, `list`, `disable` | `read`, `list`, `disable` | `read`, `list` | — | `read`, `list` |
+| `acme_orders` | `read`, `list` | `read`, `list` | `read`, `list` | — | `read`, `list` |
+| `acme_eab` | `read`, `list`, `create`, `delete` | `read`, `list`, `create`, `delete` | `read`, `list` | — | `read`, `list` |
+| `pin` | `read`, `write` | `read`, `write` | `read` | — | `read` |
+| `piv` | `read`, `write`, `delete` | `read`, `write`, `delete` | `read`, `use` | `use` | `read` |
+| `backends` | `list`, `read` | `list`, `read` | `list`, `read` | — | `list`, `read` |
+| `authfactor` | `enroll`, `list`, `revoke` | — | — | — | `list` |
+| `passwords` | `override_ownership` | `read`, `write`, `delete`, `generate`, `lock`, `unlock`, `override_ownership` | `read`, `write`, `delete`, `generate`, `lock`, `unlock` | `read`, `write`, `delete`, `lock`, `unlock` | `read` |
+| `ssh` | — | `read`, `write`, `delete` | `read`, `write`, `delete` | — | — |
+| `secrets` | — | `read`, `write`, `delete`, `list` | — | — | — |
+| `credentials` | — | `submit`, `store`, `strategy`, `retrieve`, `delete`, `list`, `rotate`, `retrieve_version`, `list_versions`, `gc_expired` | — | — | — |
+| `trust` | — | `read`, `write` | — | — | — |
+
+### Identity, tenants and the node
+
+| Resource | SO | Admin | Operator | User | Auditor |
+|---|---|---|---|---|---|
+| `users` | `create`, `read`, `update`, `delete`, `list`, `enable`, `disable`, `suspend`, `unsuspend`, `invite`, `record_login` | the SO's, plus `add_cert_binding`, `read:cross`†, `list:cross`† | — | — | `list`, `read` |
+| `roles` | `create`, `read`, `update`, `delete`, `list`, `assign`, `unassign` | `create`, `read`, `update`, `list`, `assign`, `unassign`, `reconcile_all`†, `read:cross`†, `list:cross`† | — | — | `list`, `read` |
+| `permissions` | `list` | `list` | — | — | `list` |
+| `groups` | `create`, `read`, `update`, `delete`, `list`, `add_member`, `remove_member` | `create`, `read`, `update`, `list`, `add_member`, `remove_member` | — | — | `list`, `read` |
+| `abac_policies` | — | `create`, `read`, `list`, `update`, `delete` | — | — | — |
+| `tenants` | `read`, `update`, `delete`, `list`, `set_registration`, `set_enrollment`, `create`†, `set_isolation`†, `set_entitlements`†, `set_status`† | `read`, `update`, `delete`, `list`, `set_registration`, `set_enrollment`, `create`†, `set_quotas`†, `set_isolation`†, `set_entitlements`†, `set_status`†, `approve`†, `list_deleted`†, `reconcile_deleted`†, and the `:cross`† form of `create`, `read`, `update`, `delete`, `list`, `set_registration` and `set_enrollment` | — | — | `list`, `read` |
+| `audit` | `read`, `query`, `delete`, `verify`†, `verify_replicated` | `read`, `query`, `delete` | `read` | — | `read`, `query`, `stream`, `verify`†, `verify_replicated` |
+| `admin` | `health`, `status`, `peers`, `capabilities`, `add_member`†, `remove_member`†, `snapshot`†, `drain`† | the SO's, plus `start_shard`†, `state_hash`†, `node_compaction`†, `feature_withdraw`† | `health`, `status` | `health`, `status` | `health`, `status`, `peers` |
+| `cluster` | — | `join_token`† | — | — | — |
+| `volume_pools` | — | `create`†, `read`†, `update`†, `delete`†, `list`†, `move`† | — | — | — |
+| `registration_config` | — | `read`†, `update`† | — | — | — |
+| `devices`, `device`, `ota` | — | `devices:onboard`, `device:pair`, `device:revoke`, `device:share`, `device:sync`, `ota:activate`, `ota:confirm` | — | — | — |
+
+### Data
+
+| Resource | Admin | Operator | User | Auditor |
+|---|---|---|---|---|
+| `databases` | `create`, `read`, `list`, `update`, `delete`, `create_raft`, `create_volume`, `scale`, `barrier_status`, `seal`, `unseal` | — | — | — |
+| `kv` | — | `put`, `get`, `delete`, `list`, `exists`, `range` | — | — |
+| `mvcc` | `restore` | `put_with_lease`, `get_revision`, `get_at_revision`, `range`, `compact`, `current_revision`, `restore`, `move_prefix` | — | — |
+| `transaction`, `batch` | — | `transaction:execute`, `batch:execute` | — | — |
+| `watch` | — | `watch`, `watch_prefix` | — | — |
+| `lease` | — | `grant`, `revoke`, `keepalive`, `ttl`, `list` | — | — |
+| `locks` | — | `acquire`, `release`, `extend`, `status`, `list` | — | — |
+| `index` | — | `create`, `drop`, `query`, `scan` | — | — |
+| `timeseries` | — | `write`, `write_batch`, `query`, `aggregate`, `write_point`, `rich_query`, `get_retention`, `list_metrics` | — | — |
+| `vector` | — | `namespace_create`, `namespace_update`, `namespace_delete`, `namespace_list`, `namespace_info`, `upsert`, `get`, `delete`, `batch_upsert`, `batch_delete`, `list`, `update_metadata`, `search_similar`, `search_by_metadata`, `hybrid_search`, `search_by_id`, `rebuild_index`, `get_rebuild_progress`, `get_index_stats`, `compact`, `get_compaction_progress` | — | — |
+| `vlog` | `create`, `expire`, `list`, `append`, `get`, `proof`, `head` | `list`, `append`, `get`, `proof`, `head`, `sign_head` | `list`, `append`, `get`, `proof`, `head` | `list`, `get`, `proof`, `head` |
+| `objstore`, `orchestrator`, `scheduler`, `messaging`, `parameters`, `dynamic_secrets`, `project`, `ollama` | the whole family (`<resource>:*`) | the everyday actions; not `objstore:admin`, `objstore:write_policy`, `objstore:tenant_quota_write`, `objstore:replicate`, `objstore:migrate`, `dynamic_secrets:role_*`, `project:grant` or `project:revoke` | `orchestrator` only: `status`, `list`, `health`, `inference`, `prompt`, `spawn`, `close`, `task_create`, `task_decompose`, `task_read`, `task_list`, `job_start`, `job_read`, `job_list`, `job_cancel`, `workflow_read`, `artifact_read` | `orchestrator` only: `status`, `list`, `task_read`, `task_list`, `job_read`, `job_list`, `workflow_read`, `agent_read`, `agent_list`, `backend_list`, `health` |
+
+The SO holds none of the data permissions.
+
+### Held by none of the five roles
+
+A permission missing from the tables above is held only by `owner`, or by a
+custom role whose creator holds it ([the grant
+rule](architecture.md#the-grant-rule)). Among them:
+
+- `backup:*` and `rebalance:*`;
+- a database's key custody: `databases:rekey`,
+  `databases:initialize_shamir`, `databases:officer_register`,
+  `databases:officer_list`, `databases:officer_unenrol` and
+  `databases:officer_revoke`;
+- `cluster:join_identity_retire`, `admin:stop_shard`, `admin:shard_state`,
+  `admin:topology` and `admin:replica_state`.
+
+### Denied to the SO
+
+The authorizer refuses these to an SO even when a grant for them reached the
+role: `keys:sign`, `keys:encrypt`, `keys:decrypt`, `keys:verify`, `keys:wrap`,
+`keys:unwrap`, `keys:derive`, `piv:use`, `dek:rewrap`, `vlog:sign_head`, and on
+any resource an action named `sign`, `encrypt`, `decrypt`, `wrap`, `unwrap`,
+`derive`, `kdf`, `mac`, `hmac`, `attest` or `quote`. See
+[architecture.md](architecture.md#the-so-cannot-use-a-key).
+
+### Platform-operator permissions
+
+A `ScopeCross` permission is admitted only for an identity of the `system`
+tenant, whatever tenant the request names. Besides the grants marked † above:
+
+| Area | Cross-scope permissions |
+|---|---|
+| Node barrier and key ceremony | `seal:bootstrap`, `seal:unseal`, `seal:seal`, `seal:rekey`, `seal:rotate_root_key`, `seal:initialize_shamir`, `seal:generate_recovery`, `seal:enable_encryption`, `seal:store_manage`, `seal:officer_register`, `seal:officer_list`, `seal:officer_revoke`, `ceremony:initialize`, `ceremony:sign_csr` |
+| Cluster membership and shards | `admin:add_member`, `admin:remove_member`, `admin:drain`, `admin:snapshot`, `admin:start_shard`, `admin:stop_shard`, `admin:shard_state`, `admin:topology`, `admin:replica_state`, `admin:state_hash`, `admin:node_compaction`, `admin:feature_withdraw`, `rebalance:*`, `backup:*` |
+| Node admission | `cluster:join_token`, `cluster:join_identity_retire` |
+| Tenant plan | `tenants:create`, `tenants:set_quotas`, `tenants:set_entitlements`, `tenants:set_isolation`, `tenants:set_status` |
+
+`seal:status`, `ceremony:status`, `admin:peers`, `admin:status`,
+`admin:health` and `admin:capabilities` are not cross-scope: a tenant's own
+roles use them. [architecture.md](architecture.md#platform-operator-permissions)
+explains the split. The tenant verbs are in
+[../multi-tenancy/api.md](../multi-tenancy/api.md#who-may-call-what).
+
+### The SO PIN
+
+With `auth.so_dual_factor` set and an SO authenticator wired, six permissions
+need the SO PIN beside the client certificate: `ceremony:initialize`,
+`ceremony:sign_csr`, `seal:rotate_root_key`, `seal:rekey`,
+`seal:generate_recovery` and `seal:initialize_shamir`. `qrdbd` wires the
+authenticator; an embedder passes `server.WithSOAuthenticator`. Other SO
+operations need the certificate alone.
+
+| Transport | Where the PIN goes |
+|---|---|
+| REST, MCP | the `X-QRDB-SO-PIN` header |
+| gRPC, Unix | the `x-qrdb-so-pin` metadata key |
+| QUIC | the request message's `so_pin` field |
+
+| Refusal | Answer |
+|---|---|
+| The connection is not TLS | 401, `SO PIN requires TLS 1.3` |
+| The caller does not hold the tenant's `so` role | `*auth.SORoleRequiredError` |
+| The caller's roles cannot be resolved | `*auth.SORoleUnresolvedError`, 503 |
+| No PIN was sent | 401, `SO PIN required` |
+| The PIN is wrong | 401, `SO PIN verification failed` |
+| Too many wrong PINs. The right PIN is refused too until the delay passes | `*auth.SOPINLockedError` |
+| The PIN cannot be held in protected memory | `*auth.SOPINUnavailableError`, 503 |
 
 ## Capability matrix — IAM groups
 
@@ -251,8 +449,8 @@ The JSON body of a group on REST, QUIC and MCP is
 `{"id", "tenantID", "name", "description", "roleIDs", "createdAt",
 "updatedAt"}`; a member is `{"userID", "username", "tenantID"}`; a membership
 write is `{"userID", "groupID"}`. `userID` is the uint64 user ID as a decimal
-JSON string (`"userID":"18446744073709551557"`) on REST, QUIC, MCP and the
-desktop bindings, so a JavaScript client never rounds an ID above 2^53-1; a
+JSON string (`"userID":"18446744073709551557"`) on REST, QUIC and
+MCP, so a JavaScript client never rounds an ID above 2^53-1; a
 JSON number is refused as a malformed request (REST 400). gRPC `user_id` is
 a uint64 field, which protojson also renders as a string. An update sets only the fields it carries:
 REST and QUIC `roleIDs` replaces the role set when present (`[]` clears it),
@@ -279,8 +477,8 @@ The built-in `so` role holds every `groups:*` verb, `admin` all but
 | Update policy | `PUT /v1/abac/policies/{name}` | `UpdateABACPolicy` | `abacpolicy.Update` | `qrdb_abac_policy_update` | `UpdateABACPolicy` | `abac_policies:update` |
 | Delete policy | `DELETE /v1/abac/policies/{name}` | `DeleteABACPolicy` | `abacpolicy.Delete` | `qrdb_abac_policy_delete` | `DeleteABACPolicy` | `abac_policies:delete` |
 
-A stored policy is the ABAC policy document of [the ABAC
-reference](../auth/abac.md) (`apiVersion`, `kind`, `metadata`, `spec`), kept
+A stored policy is the ABAC policy document of [the policy
+schema](user.md#policy-schema) (`apiVersion`, `kind`, `metadata`, `spec`), kept
 as a record of the **caller's own tenant**. Every capability acts on that
 tenant: a `tenant_id`, or a document's `metadata.tenant`, is optional and,
 when set, must name it; any other tenant is refused with 403 /
@@ -290,8 +488,8 @@ the policy service whenever it has a tenant store resolver; without one, REST,
 QUIC and MCP do not register these routes and tools, and the gRPC and Unix
 RPCs answer `UNIMPLEMENTED` (the policy service is not configured).
 
-**Stored policies do not feed the evaluator yet.** The ABAC evaluator still
-reads only the `policy_dir` files and the SDK's `ABACPolicySpec`; storing,
+**Stored policies do not feed the evaluator.** The ABAC evaluator reads
+only the `policy_dir` files and the SDK's `ABACPolicySpec`; storing,
 updating or deleting a policy here does not change an authorization
 decision.
 
@@ -314,8 +512,12 @@ Request and response bodies:
 Every read returns the document exactly as it was written. `spec.enabled` is
 presence-tracked (an `optional bool` in the gRPC message): an unset field
 stays unset and `false` stays `false`. `metadata.created` and
-`metadata.updated` are RFC 3339 timestamps the server sets; a value sent on a
-write is ignored, and an update keeps the creation time.
+`metadata.updated` are RFC 3339 timestamps the server sets; an update keeps
+the creation time. An update whose document carries `metadata.updated`
+replaces only that stored version: if the policy was written since (every
+write moves `updated` forward), the update fails as a conflict and the stored
+document is unchanged. A document without `updated` replaces whatever is
+stored.
 
 A policy name is 1 to 253 bytes of letters, digits, `.`, `_` and `-`,
 starting with a letter or digit.
@@ -456,6 +658,31 @@ the identity it was built from. Otherwise it refuses with a
 `sdk.ErrSpiffeKindInvalid`, `sdk.ErrSpiffeNameEmpty`, or
 `sdk.ErrSpiffePathInvalid` for a name carrying a path separator, which would
 otherwise authenticate as a different identity.
+
+`sdk.SpiffeID.URI` does not know the cluster trust domain.
+`auth.TenantPrincipalURIs` (`pkg/auth`; the SDK has no alias for it) builds the
+same SAN and also refuses a tenant that is the cluster's own trust domain:
+
+```go
+func TenantPrincipalURIs(clusterTrustDomain, tenantID, kind, name string) ([]*url.URL, error)
+```
+
+It returns exactly one URI, `spiffe://<tenantID>/<kind>/<name>`. Set it as the
+certificate's `URIs`, and set `tenantID` as the first Subject OU;
+`TenantFromClientCert` then reads the certificate as naming `tenantID`. `kind`
+is `spiffe.KindUser` or `spiffe.KindService`. On a refusal it returns no URI:
+
+| Error | When |
+|---|---|
+| `*spiffe.TrustDomainError` | `clusterTrustDomain` is empty or not a trust domain name; unlike `TenantFromClientCert`, it has no empty form for tests |
+| `*spiffe.IDError` wrapping `auth.ErrTenantIsClusterTrustDomain` | `tenantID` equals `clusterTrustDomain` |
+| `*spiffe.IDError` wrapping a field sentinel | the tenant, kind or name does not make a SPIFFE ID, as for `sdk.SpiffeID.URI` |
+
+`auth.ErrTenantIsClusterTrustDomain` is the value
+`sdk.ErrClientCertificateTenantIsClusterTrustDomain` aliases, so `errors.Is`
+matches either name. `TenantFromClientCert` returns the same sentinel, wrapped
+in `*auth.CertificateTenantError`, for a certificate whose first OU names the
+cluster trust domain.
 
 **Once an account has at least one binding, only a certificate matching one of
 them authenticates as it** — the CN and OU select the account, the thumbprint
@@ -751,6 +978,169 @@ resurrects a binding that was just withdrawn. `add` and `withdraw` each say what
 to do to the set without depending on what the caller last saw it contain, so
 the server can re-apply them against whatever committed first.
 
+## ABAC SDK surface
+
+SDK re-exports (`sdk/go/types_abac.go`): `ABACPolicy`, `ABACRule`,
+`ABACEffectAllow/Deny`, `ABACPolicyReloader`, `DecorateAuthorizer`,
+`ABACWithPolicyDir`, `ABACWithPolicies`, `ABACWithLiveReload`,
+`LoadABACPolicyDir`, `LoadABACPolicyFile`, `ABACPolicyDeniedError`, plus
+`DaemonAuthABACConfig` in the daemon config aliases. `node.WithABACLiveReload`
+and `Node.ABACPolicyReloader` live in `sdk/go/node`, imported directly (not
+re-exported through `sdk/go`).
+
+The condition parser is re-exported beside them, so a consumer validates a
+condition expression with the parser the server evaluates, not a fork of it:
+
+- `ABACConditionParser` is `abac.ConditionParser`.
+- `NewABACConditionParser` is `abac.NewConditionParser`.
+- `ABACCompiledCondition` is `abac.CompiledCondition`, the result of `Parse`.
+- `ABACConditionParseError` is `abac.ConditionParseError`, the error `Parse`
+  returns; match it with `errors.As`.
+
+## Embedder authenticators and authorizers
+
+go-qrdb ships two authenticators — mTLS and, when
+`unix.peer_credentials` maps a uid or gid to an account, the Unix
+socket's peer credential, which runs last in the chain — and one
+authorization stack (RBAC, optionally decorated with ABAC). Everything else
+— OAuth 2.1 bearer validation, external policy engines, adaptive
+authentication — is the embedding application's to implement and register
+through the hooks below. **qrdb defines the interfaces and the transport
+plumbing only; it contains no OAuth, JWT, or token-validation code and
+imports no such library.**
+
+### The two interfaces (`pkg/auth`)
+
+```go
+type Authenticator interface {
+    Authenticate(ctx context.Context) (*Identity, error)
+    Name() string
+}
+
+type Authorizer interface {
+    Authorize(ctx context.Context, identity *Identity, resource, action string) error
+}
+```
+
+Authenticators run as a first-success-wins chain. Each embedder-supplied
+authenticator takes an explicit position relative to the built-in mTLS
+authenticator: before it (it decides every request it accepts, including one
+that also presents a client certificate), after it (only requests mTLS
+declines reach it), or replacing it (a client certificate alone authenticates
+nobody; the transport's TLS stays in place). See
+[Consumer authenticators](#consumer-authenticators-nodewithauthenticators). The authorizer renders every permission decision on the
+resulting identity.
+
+### Registration hooks
+
+| Layer | Hook | Use |
+|---|---|---|
+| `pkg/auth/wiring` | `AuthMiddlewareConfig.ExtraAuthenticators` | Place authenticators in the canonical chain (`[]auth.AuthenticatorPlacement`: before, after, or replacing mTLS) |
+| `pkg/auth/wiring` | `AuthMiddlewareConfig.WrapAuthorizer` | Decorate the built RBAC[+ABAC] authorizer (compose over / defer to it) |
+| `sdk/go/node` | `node.WithAuthenticators(...)` | Same, for applications embedding qrdb via the SDK node |
+| `sdk/go/node` | `node.WithAuthorizerWrapper(...)` | Same; the wrapped instance is shared by the embedded transport and every network transport |
+| `pkg/server` | `server.WithMCPServerOptions(...)` | Pass MCP transport options (the OAuth discovery surface below) through the multi-protocol server |
+
+Because every transport (REST, gRPC, gRPC-over-UDS, QUIC, MCP, MySQL,
+PostgreSQL) shares the one `AuthMiddleware`, a hook registered once applies
+everywhere at once.
+
+### Credential carriers per transport
+
+An embedder authenticator resolves its credential from the request context:
+
+- **REST and MCP (HTTP):** the raw `Authorization` header is carried via
+  `auth.HTTPAuthorizationFromContext(ctx)`; mTLS state via
+  `auth.TLSStateFromContext(ctx)`.
+- **gRPC / gRPC-over-UDS:** the `authorization` metadata is carried by the
+  same `auth.HTTPAuthorizationFromContext(ctx)`; any other request metadata is
+  read directly (`metadata.FromIncomingContext(ctx)`).
+- **Unix socket:** the kernel-reported peer credential, via
+  `auth.PeerCredentialFromContext(ctx)`.
+- **QUIC (native frames):** mTLS only; the framing carries no
+  bearer-credential field.
+
+#### DPoP (RFC 9449) request metadata
+
+A sender-constrained-token authenticator also needs the `DPoP` proof and the
+method and URI it is bound to (`htm`, `htu`). The context carries them as
+`auth.DPoPRequestFromContext(ctx)` (SDK: `sdk.DPoPRequestFromContext`), a
+`DPoPRequest{Proof, Method, URI}`; the bool is false when the request had no
+`DPoP` header. qrdb only carries the data: it does not verify proofs, track
+`jti` replay or issue nonces, and the authenticator order is unchanged.
+
+- **REST and MCP (HTTP/2 and HTTP/3):** the `DPoP` header, `r.Method`, and
+  `scheme://host/path` (https when the connection is TLS; no query or
+  fragment, per RFC 9449 section 4.2).
+- **gRPC / gRPC-over-UDS:** the `dpop` metadata, method `POST` (every gRPC
+  call is one), and `scheme://:authority/<service>/<method>`.
+- **Not applicable:** native QUIC frames, the embedded transport and MCP
+  stdio are not HTTP requests, so DPoP is REST/gRPC-only and the context
+  never carries it there.
+
+### MCP authorization (OAuth 2.1, RFC 9728)
+
+Per the MCP authorization specification, an MCP server acting as an OAuth
+protected resource must (1) answer credential-less requests with
+`401 Unauthorized` plus a `WWW-Authenticate` header whose
+`resource_metadata` parameter points at (2) a public RFC 9728 Protected
+Resource Metadata document, and (3) validate bearer tokens (signature,
+audience, scope).
+
+The split of responsibilities:
+
+- **qrdb (transport plumbing only):**
+  - `mcp.WithBearerChallenge(value)` — the exact `WWW-Authenticate` value
+    emitted with 401 when no authenticator accepts the request.
+  - `mcp.WithProtectedResourceMetadata(doc)` — serves the embedder's JSON
+    document, unauthenticated, at
+    `/.well-known/oauth-protected-resource`
+    (`mcp.ProtectedResourceMetadataPath`).
+  - Carries the `Authorization` header to the authenticator chain.
+- **The embedder:** composes the challenge value,
+  authors the metadata document, and implements token validation as an
+  `auth.Authenticator` registered via `ExtraAuthenticators` /
+  `node.WithAuthenticators`. Scope-to-permission mapping, if any, is
+  implemented in a `WrapAuthorizer` decorator.
+
+```go
+node, err := node.NewStandaloneNode(ctx, cfg,
+    []server.ServerOption{
+        server.WithMCPServerOptions(
+            mcp.WithBearerChallenge(`Bearer realm="mcp", resource_metadata="https://db.example.com/.well-known/oauth-protected-resource"`),
+            mcp.WithProtectedResourceMetadata(prmJSON),
+        ),
+    },
+    node.WithAuthenticators(sdk.ChainBeforeMTLS, platformOAuthAuthenticator), // embedder-implemented
+    node.WithAuthorizerWrapper(platformScopeAuthorizer), // embedder-implemented, optional
+)
+```
+
+Without `WithBearerChallenge`, an unauthenticated MCP request is still
+refused with `401` at the HTTP layer, before the MCP layer reads it, but
+without a `WWW-Authenticate` header. `initialize`, `ping` and `tools/list`
+are never answered to an anonymous caller, unless a module declares public
+tools (`MCPPublicToolLister`, see
+[api-server/engineering.md](../api-server/engineering.md#mcp-public-tools)):
+then `initialize` and `tools/list` are answered, the listing shows the
+public set only, and those tools alone may be called. The challenge rides only a `401`:
+a request the node could not finish checking (user store unavailable, rate
+limited) is answered `503` or `429` with `Retry-After`, as REST answers it.
+
+### Composition with built-in semantics
+
+Embedder hooks compose with, and never bypass, the built-in rules:
+
+- **Default-deny:** an identity no authorizer admits is denied.
+- **IdentityGated routes** (officer claims, tenant barrier bootstrap)
+  authenticate but skip RBAC by design; handler-level rules still apply.
+- **Sealed-window semantics:** identities authenticated while their
+  tenant's IAM is unreachable are marked and constrained exactly as with
+  mTLS (see [architecture.md](architecture.md)).
+- A `WrapAuthorizer` decorator receives the inner RBAC[+ABAC] stack and
+  chooses when to defer to it; returning nil fails node construction
+  closed.
+
 ## Schemas
 
 `Role`:
@@ -908,18 +1298,22 @@ disabled or deleted in the meantime: any other state — `active`, `disabled`,
 `ACCOUNT_NOT_PENDING` on every transport, rebuilt by the Go SDK as
 `*transport.AccountNotPendingError` for `errors.As`) and nothing is written. Of
 concurrent activations of one pending account exactly one succeeds. It is
-authorized as `users:enable`, like `EnableUser`. `SuspendUser` and
+authorized as `users:enable`, like `EnableUser`. A user store that cannot
+activate a pending account is refused with `sdk.ErrActivationUnsupported`
+(`errors.Is`, in process). `SuspendUser` and
 `UnsuspendUser` move only between `active` and `suspended`: each is a no-op on
 an account already in its target state and a `LifecycleTransitionError` from
 any other state. A suspended account is refused on every request, including
 one carrying a credential issued before the suspension.
 
 The `User` schema and its create and update requests carry no group
-membership: access resolves user → role bindings → roles → permissions, and a
-layer that needs groups stores them itself. gRPC reserves `group_ids` and
+membership. Membership is managed by the group verbs
+([IAM groups](#capability-matrix--iam-groups)), and a member's effective roles
+include its groups' roles. gRPC reserves `group_ids` and
 `has_group_ids` (`CreateUserRequest` 7; `UpdateUserProtoRequest` 6 and 7;
 `UserResponse` 12). On REST and QUIC an unknown key in a request body is
-ignored, so a body carrying `group_ids` is not refused and nothing is stored.
+ignored, so a body carrying `group_ids` is not refused and changes no
+membership.
 
 `authMethods` is a **policy** statement of what the account may present
 (`webauthn`, `piv`, …), distinct from `factors`, which records what it has
@@ -985,13 +1379,14 @@ settable on `CreateUser`, matching the domain request shape:
 `roleBindings` are **additive** to `roleIDs`; effective permissions are the
 union. A binding's `tenantID` must be the user's own tenant — for a
 system-tenant user too — and a binding naming any other tenant is refused.
-A tenant's own administrators act only in their tenant; a system-tenant
-`admin` can also administer a tenant's users and roles (see
+Every administrator, the system tenant's included, creates, updates and
+deletes users and roles only in its own tenant; the one exception is the
+cross-tenant read and list (see
 [architecture.md](architecture.md#three-authorization-inputs-on-one-user)). `attributes` are ABAC inputs in their own
 namespace — `subject.user_attrs.<key>` in a policy condition, `user_attrs.<key>`
 as a match key — so an attribute can never satisfy a policy written against a
 certificate- or token-derived value of the same name (see
-[../auth/abac.md](../auth/abac.md#tenant-scoping)).
+[Tenant scoping](architecture.md#tenant-scoping)).
 
 Writing `roleIDs` (on `CreateUser` or `UpdateUser`), or `roleBindings`/
 `attributes` (on `UpdateUser` only — neither is settable at create time)
@@ -1039,9 +1434,8 @@ resolution itself is `sdk.ResolveStrictSeparation(configured bool) bool`:
 FIPS 140-3 mode answers `true`, and otherwise `configured` decides. The
 setting `auth.separation_of_duties` is system-wide (every tenant shares the
 node's posture), read at first boot and at every start, and defaults to off
-(the standard posture) unless FIPS 140-3 mode forces it on. go-quicbaas is
-the embedder this seam serves: it reads the posture through
-`node.Node.StrictSeparation()` and matches the refusals as
+(the standard posture) unless FIPS 140-3 mode forces it on. An embedder
+reads the posture through `node.Node.StrictSeparation()` and matches the refusals as
 `sdk.SORoleRequiredError` and `sdk.SORoleConflictError`. The
 posture last recorded is the cluster record `__sys:cluster/separation_of_duties`
 (`strict` or `standard`). When a start or first boot resolves a posture that
@@ -1124,7 +1518,8 @@ of its own, and the listing never contains one.
 | The user's auth factors could not be listed while building the response | 503 | `UNAVAILABLE` |
 | A user/role request whose body (REST) or payload (QUIC) does not decode | 400 | `INVALID_ARGUMENT` |
 | A REST user or role administration body larger than 1 MiB | 413 | — |
-| A create, list or name lookup by a caller outside the system tenant naming a tenant other than its own (`tenant.CrossTenantDeniedError`) | 403 | `PERMISSION_DENIED` |
+| A create, list or name lookup by any caller, the system tenant's included, naming a tenant other than its own, except a granted cross-tenant read (`tenant.CrossTenantDeniedError`) | 403 | `PERMISSION_DENIED` |
+| A cross-tenant user or role read of a tenant whose isolation policy is not `operator-access`, or whose policy cannot be resolved (`middleware.CrossTenantIsolationError`) | 403 | `PERMISSION_DENIED` |
 | An invitation token cannot be redeemed — unknown, wrong tenant, expired, already used, superseded by a later re-invite, or for an account no longer pending — whatever the specific cause | 401 | `UNAUTHENTICATED` |
 | Invite or redeem request missing a required field | 400 | `INVALID_ARGUMENT` |
 | Redeemed key already bound to an account of the tenant | 409 | `ALREADY_EXISTS` |

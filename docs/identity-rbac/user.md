@@ -1,6 +1,6 @@
 # Identity and RBAC — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Who someone is, and what they may do. There are no passwords: a certificate is
@@ -65,14 +65,22 @@ in [../12-configuration.md](../12-configuration.md#unix).
 
 ## What needs no identity
 
-Two verbs need no certificate, token or role at all, on every transport:
-`qrdb admin health` and invitation redemption (`qrdb enroll`). Health needs
+Three verbs need no certificate, token or role at all, on every transport:
+`qrdb admin health`, invitation redemption (`qrdb enroll`) and registration
+(`qrdb register`), which creates an account only in a tenant whose
+registration mode is `open` (see
+[Letting people register themselves](#letting-people-register-themselves)). Health needs
 no `admin:health` permission; a role that lists it grants nothing more by
 it. A client with no credential connects, and is
 refused with an `unauthenticated` error at its first command that needs an
 identity — `qrdb kv get`, for example. `admin:health` is only the
 name of Health's per-address rate-limit bucket (see
 [../rate-limit/user.md](../rate-limit/user.md)).
+
+These three are the commands. The server also has a few fixed routes that take
+no user credential, such as the bootstrap and join routes.
+[../api-server/api.md](../api-server/api.md#unauthenticated-routes--the-complete-list)
+has the complete list.
 
 ## Enrolling somebody, end to end
 
@@ -145,6 +153,34 @@ before it, so only the newest one works. If the operator has set
 `auth.invitation_require_key_pin`, step 1 also needs alice's key fingerprint
 (computed from her CSR — ask her to send it first) as `--key-pin-fingerprint`,
 and only a CSR over that exact key redeems it.
+
+## Letting people register themselves
+
+By default a tenant is `invite_only`: nobody gets an account without an Admin.
+Open a tenant when anybody who can reach the server may create an account in
+it:
+
+```bash
+# 1. As the tenant's Admin or Security Officer: open the tenant
+qrdb tenant registration set acme open
+qrdb tenant registration get acme     # its own mode, and the one in force
+
+# 2. As the new user, with no credential: create the account
+qrdb register --server https://db.example.com --tenant-id acme \
+  --username alice --out ./alice
+# => writes ./alice/key.pem and ./alice/cert.pem
+```
+
+The new account has the built-in `user` role and nothing more. Give it other
+roles with `qrdb roles assign`. If your host holds registrations for approval,
+the answer says `Status: pending` and there is no certificate yet; keep the
+generated `key.pem`.
+
+To close the tenant again, set `invite_only`. To follow the node's default,
+`auth.registration_mode`, set `inherit`. Accounts that exist stay as they are.
+The `system` tenant cannot be opened. The flags are in
+[cli.md](cli.md#qrdb-register), and the design is in
+[architecture.md](architecture.md#self-registration).
 
 ## Common tasks
 
@@ -229,8 +265,8 @@ qrdb abac policy get deny-after-hours
 ```
 
 The policy is kept in your own tenant and comes back exactly as you wrote it.
-Stored policies do not yet change any authorization decision: the evaluator
-still reads only the `policy_dir` files and the SDK's `ABACPolicySpec`. See [cli.md](cli.md#abac-policies).
+Stored policies do not change any authorization decision: the evaluator
+reads only the `policy_dir` files and the SDK's `ABACPolicySpec`. See [cli.md](cli.md#abac-policies).
 
 **List and page.**
 
@@ -247,10 +283,14 @@ the name in the first column:
 | Role | For |
 |---|---|
 | `so` (Security Officer) | governance — barrier, certificates, roles, users, key escrow. **Crypto operations are explicitly denied**, on purpose |
-| `admin` | key lifecycle, tenants, backups, key escrow; its own tenant's databases and tenant barrier, including database seal and unseal and turning on tenant encryption, but no database key custody |
+| `admin` | users, roles, certificates, key lifecycle, tenants, key escrow; its own tenant's databases and tenant barrier, including database seal and unseal and turning on tenant encryption, but no database key custody |
 | `operator` | routine operations, including seal and unseal |
 | `user` | crypto operations only |
-| `auditor` | read-only everywhere |
+| `auditor` | read-only, in its own tenant |
+
+Every tenant except `system` also has `tenant-agent`, for an application that
+acts inside the tenant: it reads users, roles, groups and audit, reads and
+writes the tenant's data, and assigns custom roles, never a built-in one.
 
 A key custodian — a Shamir share holder — is not a role: it is enrolled in the
 holder roster and authenticates with its holder certificate and factors. See
@@ -276,8 +316,8 @@ account holds `so` together with your tenant's `admin` role, and a role change
 that would leave someone holding both is refused with permission denied.
 Creating a role (`roles create`) and reconciling the built-in roles
 (`roles reconcile`) are the Security Officer's alone: an Admin is refused
-them, and so is an account still holding both roles from before strict
-separation was turned on. Without strict separation an Admin assigns and
+them. An account that already holds both roles is refused everything until one
+of them is taken away. Without strict separation an Admin assigns and
 unassigns `so` like any other role, may hold it, and creates roles and
 reconciles the built-in ones itself.
 
@@ -299,19 +339,27 @@ under strict separation keeps the roles it was given.
 Every tenant gets these roles, but the node's own barrier is not any tenant's.
 Initializing, unsealing, sealing, rekeying or recovering the node barrier,
 registering or listing its Security Officers, submitting node unseal shares,
-and running its key ceremony are done by the Security Officer, Admin, Operator
-or Custodian **of the `system` tenant**. The same role in your tenant carries
+and running its key ceremony are done by the Security Officer, Admin or
+Operator **of the `system` tenant**. The same role in your tenant carries
 those grants but is refused them; your tenant's own barrier and officers are
 managed through `tenant_barrier:*` instead. See
-[../auth/roles.md](../auth/roles.md#node-barrier-permissions-are-platform-operator-only).
+[api.md](api.md#platform-operator-permissions).
 
 The cluster is the platform's too: adding or removing replicas, draining the
 node, requesting snapshots, starting or stopping shards, reading the topology
 and rebalancing are done by the `system` tenant. See
-[../auth/roles.md](../auth/roles.md#cluster-membership-permissions-are-platform-operator-only).
+[architecture.md](architecture.md#platform-operator-permissions).
 
-You cannot edit them: their permissions are fixed, and so is their membership.
-What you *can* do is bring them back into line with the software you are
+If the node sets `auth.so_dual_factor`, key ceremonies, root-key rotation,
+rekey, recovery-share generation and Shamir setup also need the Security
+Officer's PIN. `qrdb ceremony sign-csr`, `qrdb barrier rekey`,
+`qrdb barrier recovery generate` and `qrdb barrier init-shamir` take it from
+`--so-pin-file` (a regular file you own, mode 0600 or stricter) or
+`--so-pin-stdin`. See [The SO PIN](api.md#the-so-pin).
+
+You cannot edit the built-in roles: their permissions are fixed. The full list
+is in [api.md](api.md#built-in-role-grants). What you *can* do is bring them
+back into line with the software you are
 running, after an upgrade renamed or added a permission:
 
 ```bash
@@ -327,8 +375,8 @@ duties your tenant's Security Officer runs it, not an Admin.
 
 ## Two ways to hold a role
 
-- **System-scoped** (`role_ids`) — the role applies everywhere.
-- **Tenant-scoped** (`role_bindings`) — the role applies only inside one tenant,
+- **Held directly** (`role_ids`) — the role applies in the user's own tenant.
+- **Bound to a tenant** (`role_bindings`) — the role applies only inside one tenant,
   and that tenant must be the user's own.
 
 They add up. A binding can name only the tenant the user belongs to, and that
@@ -339,8 +387,9 @@ acts only in `acme`. This holds on REST, gRPC, the unix socket, QUIC, MCP and
 the embedded SDK.
 
 An Admin of the system tenant manages the system tenant's users and roles,
-and no other tenant's: the user and role permissions are self-scoped, and the
-system tenant gets no exception for them.
+and no other tenant's. It can read and list another tenant's users and roles,
+and only where that tenant's isolation policy is `operator-access`; each such
+read is audited.
 
 ```bash
 qrdb users update "$ACME_USER" --role-binding "$ACME_ROLE:acme"
@@ -371,7 +420,7 @@ An attribute set with `--attribute` is visible to ABAC policies as
 `subject.user_attrs.<name>` (or the match key `user_attrs.<name>`), never as
 a certificate or token attribute: setting `--attribute organization=acme`
 cannot satisfy a policy that trusts the organization in the caller's
-certificate. See [../auth/abac.md](../auth/abac.md).
+certificate. See [Attribute-based policies](#attribute-based-policies-abac).
 
 ## Giving a set of people the same roles: groups
 
@@ -395,10 +444,6 @@ directly; putting the `so` role on a group, or taking it away through one, is
 the Security Officer's alone under strict separation. A tenant Admin manages
 groups; deleting one is the Security Officer's, as deleting a role is.
 
-In the desktop app the same work is under Admin > Groups: pick the tenant,
-create a group, tick the roles its members inherit, add or remove members by
-user id, and delete the group. The view enforces the same rules: a refusal
-shows the server's error.
 `qrdb roles own-permissions`, run by the member, shows what they hold through
 their groups. Every verb: [cli.md](cli.md#groups).
 
@@ -615,8 +660,8 @@ auth:
    `qrdb_auth_admin_cert_binding_not_after_timestamp_seconds` — when the
    admin's last unexpired binding expires, as a Unix time — and logs a warning,
    "the bootstrap admin's last live certificate binding expires soon", once that
-   is within 30 days. Enrol a replacement key before then: under `required` the
-   node will not boot once it has expired. Alert on the time remaining, with
+   is within 30 days. Enrol a replacement key before then: under `required` a
+   node started after it has expired serves nothing but the admin ceremony. Alert on the time remaining, with
    your own lead time:
 
    ```
@@ -626,6 +671,151 @@ auth:
 If you embed qrdb with the Go SDK, run first boot through `Node.FirstBoot`
 rather than `firstboot.Initialize` directly: it holds first boot to the node's
 policy and checks the result against the node's own user store.
+
+## Attribute-based policies (ABAC)
+
+ABAC policies sit in front of the role-based check: a matching deny rule
+refuses, a matching allow rule admits, and otherwise the roles decide. See
+[ABAC authorization decorator](architecture.md#abac-authorization-decorator).
+The policies that are evaluated come from the `policy_dir` files and the SDK.
+The `qrdb abac policy` verbs store documents and do not feed the evaluator
+([cli.md](cli.md#abac-policies)).
+
+### Turning ABAC on
+
+qrdbd (`auth.abac` in the daemon YAML; config-only, no CLI flag):
+
+```yaml
+auth:
+  enabled: true
+  abac:
+    enabled: true
+    policy_dir: /etc/qrdb/abac
+```
+
+`enabled: true` with an empty `policy_dir` fails validation. A missing
+directory, unparsable file, or invalid/uncompilable policy aborts the boot
+(fail closed). The decorator wraps the single authorizer handed to the
+auth middleware, so every transport (REST/gRPC/QUIC/MCP/Unix) enforces the
+composed decision, and the middleware audits it on the one path.
+
+Embedded hosts enable it per node — via the SDK only:
+
+```go
+n, err := node.NewStandaloneNode(ctx, cfg, nil,
+    node.WithABACPolicyDir("/etc/qrdb/abac"),          // and/or
+    node.WithABACPolicies([]*qrdbsdk.ABACPolicy{...}), // programmatic
+    node.WithABACLiveReload(),                         // keep Reload available even from zero policies
+)
+
+// Later, e.g. from a policy CRUD handler:
+if reloader := n.ABACPolicyReloader(); reloader != nil {
+    if err := reloader.Reload(updatedPolicies); err != nil {
+        // typed error (e.g. *abac.CompilationFailedError); the previous
+        // policy set is still fully in force.
+    }
+}
+```
+
+### Policy schema
+
+```yaml
+apiVersion: abac.qrdb.io/v1
+kind: Policy
+metadata:
+  name: engineering-guardrail
+  tenant: system        # system = platform-wide; otherwise tenant-scoped
+  priority: 100         # higher evaluates first
+spec:
+  enabled: true         # optional; absent means enabled, false skips the policy
+  subjects:             # who the policy applies to (any one selector matches)
+    users: ["alice"]
+    groups: ["editors"]
+    roles: ["admin"]
+    services: ["api-service"]
+    match: { department: engineering, level: { gte: 3 }, user_attrs.region: us-east }
+    authenticated: true # any authenticated subject
+    any: false          # everyone, including anonymous
+  variables:
+    env: production
+  rules:
+    - name: deny-secret-reads
+      effect: deny      # allow | deny
+      priority: 10
+      actions: ["read", "write*"]        # "*" and trailing-* prefix match
+      resources: ["/secrets/**"]         # exact, *, **, ${var}, in-segment globs
+      when:                              # all must be true
+        - expression: subject.attrs.clearance < 3
+      unless:                            # all must be false
+        - expression: request.tenant == "system"
+```
+
+#### Enabled
+
+`spec.enabled` switches a policy off without deleting it. The field is
+optional and presence-tracked: in Go it is `PolicySpec.Enabled *bool`, `nil`
+when the document did not set it, and an absent field means enabled. With
+`enabled: false` the evaluator skips the policy: its deny rules do not deny
+and its allow rules do not allow, and a policy set holding only disabled
+policies behaves as an empty one. A disabled policy is still validated and
+compiled, so a malformed document fails the boot or the `Reload` whether or
+not it is enabled.
+
+The document is never normalised. A policy written without `enabled` is
+held and re-serialised without it, and one written with `false` keeps
+`false`, so a reader sees whether the field was set and not only its
+effective value. `PolicySpec.EnabledSet()` reports presence and
+`PolicySpec.IsEnabled()` the effective value (true when absent). The field
+reaches the evaluator through its two policy inputs, the `policy_dir` files
+and the SDK's `ABACPolicySpec`.
+
+Condition expressions support comparison (`==`, `!=`, `>`, `>=`, `<`,
+`<=`, `between`), string (`startswith`, `endswith`, `contains`,
+`matches`, `like`), set (`in` — including CIDR for IPs — `notin`, `containsall`,
+`containsany`, `notcontains`, `overlaps`, `disjoint`), existence (`exists`, `notexists`),
+and logical (`and`, `or`, `not`) operators over `subject.*`, `request.*`,
+`resource`, and `time.*` fields. `subject.owns_resource` is a built-in
+condition that fails closed: it is false when the object's ownership is not
+known. Parentheses group a sub-expression.
+
+#### Quoted condition values
+
+A condition value may be written as an RFC 8259 (section 7) JSON string:
+double quotes, backslash escapes and `\uXXXX`. The parser tokenizes before it
+splits, so a quoted value is one token whatever it contains, including an
+operator, ` and `, ` or `, a parenthesis or a comma:
+
+```yaml
+when:
+  - expression: subject.attrs.team == "research and development" and request.tenant != "system"
+  - expression: subject.attrs.label in ["a,b", "c"]
+  - expression: subject.email matches "^[a-z]+@example\\.com$"
+```
+
+The escapes are exactly RFC 8259's: `\"`, `\\`, `\/`, `\b`, `\f`, `\n`,
+`\r`, `\t` and `\uXXXX` with four hex digits; a character outside the Basic
+Multilingual Plane is written as a UTF-16 surrogate pair of two `\uXXXX`
+escapes. A quoted value is decoded once, when the condition is parsed, and
+compares equal to the attribute value it decodes to:
+
+```yaml
+when:
+  # matches the attribute value: R&D, "core" and ops
+  - expression: subject.attrs.department == "R&D, \"core\" and ops"
+```
+
+An unquoted value keeps its meaning and is read as written. A quoted value is
+a whole operand or list element; JSON double quotes are the only quoting form.
+`Parse` returns `ConditionParseError` for an unterminated quote, an escape
+RFC 8259 does not define (a regular expression writes `\.` as `\\.`), a
+`\uXXXX` escape without four hex digits, a surrogate escape that is not half
+of a high-then-low pair (RFC 8259 section 8.2 leaves its meaning
+unpredictable, so it is refused rather than replaced), an unescaped control
+character (U+0000 to U+001F), text that is not UTF-8, text joined to a quoted
+value, and a single-quoted value, whose error names the double-quoted form.
+The error's `Offset` is the byte offset in its `Expression` at which the
+failure was found: the offending byte of a quoted value, or the start of the
+operand that could not be parsed.
 
 ## From the SDK
 
@@ -740,9 +930,9 @@ enrolled again.
 The same goes for everything else that would lock the admin out under
 `required`: the server also refuses to delete, disable, suspend or rename the
 admin, or to take `mtls` out of its permitted methods, and the error names
-which. If the admin's last key expires anyway, the node will not start again
-under `required`; start it with `mtls_binding_policy: enrolled`, enrol a new
-key for the admin, then set `required` again.
+which. If the admin's last key expires anyway, the node comes up awaiting
+an admin credential the next time it starts under `required`; see
+[Troubleshooting](#troubleshooting).
 
 An enrolment whose expiry is already in the past is refused (400) for every
 account: it could never log in, and for a key that is already enrolled it would
@@ -759,9 +949,12 @@ certificate cannot log in. Enrol the thumbprint the message quotes. The same
 message ending "names no account" means the certificate's CN and tenant match no
 user at all.
 
-**The node will not start: "the bootstrap admin … could not log in under it".**
-The policy is `required` and the admin has no live binding (or does not exist,
-or first boot has nothing to bind it with). Start the node with `enrolled`,
+**The node starts but serves only the ceremony; its log says "the bootstrap
+admin … could not log in under it".** The policy is `required` and the admin
+has no live binding, or does not exist: the node is awaiting an admin
+credential. Run `qrdb init` against the leader with `--admin-csr`,
+`--admin-cert` or `--admin-generate`; the node then serves normally, with no
+restart. The other way is to start it with `mtls_binding_policy: enrolled`,
 enrol the admin's certificate, then set `required` again.
 
 **"presented certificate … is not bound to …" (401).** The account has enrolled
@@ -779,8 +972,8 @@ restart with authentication on.
 
 **"permission denied" on something you think you have.** Run
 `qrdb roles resolve-permissions` over the user's roles and look for the exact
-`resource:action` string. Effective permissions are the union of system-scoped
-roles and tenant-scoped bindings.
+`resource:action` string. Effective permissions are the union of the roles
+held directly, the role bindings and the roles of the user's groups.
 
 **A built-in role is missing a verb the release notes say it has.** Your tenant
 predates the change. `qrdb roles get <id>` shows a `Retired:` line if the role

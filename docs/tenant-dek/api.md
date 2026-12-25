@@ -17,15 +17,17 @@ the same protobuf messages.
 | Encrypt | `POST /v1/dek/encrypt` | `TenantDEKEncrypt` | `dek.Encrypt` | `qrdb_dek_encrypt` | `TenantDEKEncrypt` | `dek:encrypt` |
 | Decrypt | `POST /v1/dek/decrypt` | `TenantDEKDecrypt` | `dek.Decrypt` | `qrdb_dek_decrypt` | `TenantDEKDecrypt` | `dek:decrypt` |
 | Rewrap | `POST /v1/dek/rewrap` | `TenantDEKRewrap` | `dek.Rewrap` | `qrdb_dek_rewrap` | `TenantDEKRewrap` | `dek:rewrap` |
-| Create named key | `POST /v1/dek/keys/create` | `TenantDEKCreateKey` | `dek.CreateKey` | `qrdb_dek_create_key` | — (embedded `Transport.TenantDEKCreateKey`) | `dek:create` |
-| List named keys | `GET /v1/dek/keys` | `TenantDEKListKeys` | `dek.ListKeys` | `qrdb_dek_list_keys` | — (embedded `Transport.TenantDEKListKeys`) | `dek:list` |
-| Disable named key | `POST /v1/dek/keys/disable` | `TenantDEKDisableKey` | `dek.DisableKey` | `qrdb_dek_disable_key` | — (embedded `Transport.TenantDEKDisableKey`) | `dek:disable` |
-| Destroy named key | `POST /v1/dek/keys/destroy` | `TenantDEKDestroyKey` | `dek.DestroyKey` | `qrdb_dek_destroy_key` | — (embedded `Transport.TenantDEKDestroyKey`) | `dek:destroy` |
+| Create named key | `POST /v1/dek/keys/create` | `TenantDEKCreateKey` | `dek.CreateKey` | `qrdb_dek_create_key` | `TenantDEKCreateKey` | `dek:create` |
+| List named keys | `GET /v1/dek/keys` | `TenantDEKListKeys` | `dek.ListKeys` | `qrdb_dek_list_keys` | `TenantDEKListKeys` | `dek:list` |
+| Disable named key | `POST /v1/dek/keys/disable` | `TenantDEKDisableKey` | `dek.DisableKey` | `qrdb_dek_disable_key` | `TenantDEKDisableKey` | `dek:disable` |
+| Destroy named key | `POST /v1/dek/keys/destroy` | `TenantDEKDestroyKey` | `dek.DestroyKey` | `qrdb_dek_destroy_key` | `TenantDEKDestroyKey` | `dek:destroy` |
 
-The first six capabilities are on all six transports. Every handler routes
-through the same `service.DEKServicer`, so tenant scoping and behaviour cannot
-diverge. The named-key verbs are not on `DEKClient` yet; the remote SDK
-transports gain them with the rest of the named-key lifecycle.
+Every capability is on all six transports. Every handler routes through the
+same `service.DEKServicer`, so tenant scoping and behaviour cannot diverge.
+
+The TypeScript SDK's `dek` client has `status`, `rotate`, `retire` and
+`rewrap`, over REST and over the desktop's `TenantBinding` (`DEKStatus`,
+`DEKRotate`, `DEKRetire`, `DEKRewrap`).
 
 `dek:create`, `dek:disable` and `dek:destroy` are held by Admin only, like
 `dek:rotate`. `dek:list` is held by Admin and Operator, like `dek:status`.
@@ -50,8 +52,7 @@ name. A named key's ciphertext does not decrypt under the default keyring or
 another name, and the reverse (400 / `INVALID_ARGUMENT`). Retire and Rewrap act
 on the default keyring only.
 
-The Go SDK request types carry `KeyName`. The embedded transport passes it;
-the remote SDK transports gain it with the rest of the named-key lifecycle.
+The Go SDK request types carry `KeyName`, and every SDK transport passes it.
 
 ## Schemas
 
@@ -171,4 +172,4 @@ See [key-wrapping](../key-wrapping/architecture.md).
 | Invalid key name | 400 | `INVALID_ARGUMENT` |
 | The node's DEK provider has no named keys | 501 | `UNIMPLEMENTED` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
-| Service not configured | 404 (route absent) | `UNIMPLEMENTED` |
+| Service not configured | 404 (route absent) | `UNIMPLEMENTED`; on MCP the tools are absent |

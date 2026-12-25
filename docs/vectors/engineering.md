@@ -1,13 +1,12 @@
 # Vector Database — Engineering Contract
 
 > **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
-> Scope: go-qrdb · Last verified: 2026-10-29
+> Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 >
 > Sections headed **Target** are the vector half of the multi-model database
 > program — see [architecture.md](architecture.md) and
-> [../databases/engineering.md](../databases/engineering.md). They are approved and not implemented. OD-n refers to the ruled decisions in
-> [../databases/architecture.md](../databases/architecture.md).
+> [../databases/engineering.md](../databases/engineering.md).
 
 > **Build-tag gated: `qrdb_vector`** (`WITH_QRDB_VECTOR=1`, the default;
 > `WITH_QRDB_VECTOR=0` removes it). GPU paths add
@@ -61,6 +60,12 @@ Note the naming: the SDK methods drop the `Vector` prefix that the gRPC RPCs
 carry (`SearchSimilar` here, `VectorSearchSimilar` on the wire). The mapping is
 one-to-one and is tabulated in [api.md](api.md).
 
+`VectorService` (`pkg/service/vector_service.go`; `VectorServicer` is an alias)
+is the one service interface behind the gRPC, REST, QUIC and MCP handlers.
+
+`Client.Vector()` never returns nil: it panics when the client's transport does
+not implement `transport.VectorClient`.
+
 ## Namespace geometry
 
 Fixed at creation, immutable thereafter:
@@ -95,15 +100,15 @@ service refuses any other metric at create with
 `service.UnknownDistanceMetricError`; it never reads one as `euclidean`. It
 refuses an index type outside `hnsw`, `flat` and `ivf_flat` (alias `ivf`) the
 same way, with `service.UnknownIndexTypeError`, and never reads one as `hnsw`.
-A namespace record that an earlier release stored with any other metric or
-index type is refused the same way after an upgrade: search, hybrid search,
+A namespace record stored with any other metric or
+index type is refused the same way: search, hybrid search,
 upsert, batch upsert and inspect return
 `service.UnsupportedNamespaceGeometryError`, naming the namespace and the
 stored value, and never an empty result or a default geometry. There is no
 migration; drop the namespace and recreate it with a supported geometry.
 Every index type implements every metric, and a namespace searches the index
 type it was created with. The namespace record stores `manhattan` as metric
-value 3, which a binary older than this one cannot apply, so a `manhattan`
+value 3, which a binary that predates it cannot apply, so a `manhattan`
 create of any index type waits for the `vector-manhattan` cluster feature:
 on a Raft host the service refuses it with
 `service.VectorMetricNotActiveError` (failed precondition) until that feature
@@ -113,6 +118,14 @@ node of its own. An `hnsw` namespace is gated as `flat` and `ivf_flat` are: a
 replica on an older binary reads a metric it does not know as euclidean, so a
 `manhattan` `hnsw` namespace would rank differently there. A host with no feature gates refuses nothing. Every transport reports that type as the
 `transport.VectorIndexType` value.
+
+`index_config` keys: an HNSW namespace reads `m`, `ef_construction` and
+`ef_search` (a value that does not parse is left at its default); an IVF
+namespace reads `num_centroids`.
+
+A namespace name is refused with `InvalidNamespaceNameError` when it is empty,
+longer than 255 bytes, or contains a control character (including the 0x1f
+separator).
 
 ## Namespace update
 
@@ -167,10 +180,12 @@ text.
   and its metadata.
 - **A vector's length must equal the namespace dimension.** A mismatch is
   refused, not padded or truncated.
-- **Rebuild and compaction are asynchronous.** Both return a handle (job ID /
-  operation ID) immediately; progress is polled through the corresponding
-  progress call. A caller that does not poll has started an operation it cannot
-  observe.
+- **Rebuild and compaction are synchronous unless `Async` is set.** Both return
+  a handle (job ID / operation ID) for the corresponding progress call. Without
+  `Async` they answer when the work is done. With it they answer at once, and a
+  caller that does not poll has started an operation it cannot observe. Only
+  the embedded transport carries `Async`; the gRPC, Unix, REST, QUIC and MCP
+  handlers do not, so a remote call always waits.
 - **A write during an index build is in the index that build makes live.**
   Upserts, batch upserts and deletes go on while `RebuildIndex`, or the first
   search of a namespace without an index, scans storage. The service records
@@ -204,7 +219,8 @@ text.
 - **`ListVectors` pages by an opaque keyset cursor.** `NextCursor` resumes after
   the last ID returned: today it is the decimal of that ID plus one, set only
   when a `limit+1` probe found another vector, and empty when none follows or
-  the last ID is `MaxUint64`. A cursor that does not parse as one is refused
+  the last ID is `MaxUint64`. A `limit` of 0 or less is 100; the service caps
+  it at 1000. A cursor that does not parse as one is refused
   with `InvalidVectorError`, never read as the first page. The index rebuild
   walks the namespace the same way, 1,000 IDs a page, so no vector repeats or
   is skipped when the namespace is larger than a page.
@@ -212,13 +228,35 @@ text.
 - **`ef_search` applies to HNSW only** and trades recall against latency; it is
   ignored by `flat` and has no meaning for it.
 - **Shard ID selects nothing** (measured). Namespaces live in one node-local
-  store; see [architecture.md](architecture.md) "Current state". Removed in the
-  target design (OD-14).
+  store; see [architecture.md](architecture.md) "Current state". Target:
+  removed.
 - **Vector payloads are encrypted at rest under the node's encryptor** and
   partitioned by a `<tenant>/<db>/` name prefix. A sealed node barrier fails
   vector operations closed; a sealed tenant or database barrier does not
   (measured). The target design puts them under the database binding's
   encryptor.
+
+## Tenancy, encryption and auto-provisioning
+
+- **Tenant key.** The physical namespace key is the request-context tenant ID,
+  a Unit Separator (0x1f) and the namespace name (`scopedNamespace`,
+  `pkg/service/vector.go`); the `system` tenant's key is the separator and the
+  name. Two tenants can each hold a namespace named `embeddings`.
+- **Strict isolation floor.** Under a `strict` cluster isolation-policy floor
+  ([../multi-tenancy/architecture.md](../multi-tenancy/architecture.md#the-isolation-policy)),
+  `CreateNamespace` with no tenant in the request context fails with
+  `TenantRequiredError`. Under `operator-access` the `system` tenant owns
+  un-tenanted requests.
+- **Encryptor.** The Pebble vector store is opened with
+  `vectorstorage.WithEncryptor` on `lifecycle.Infra.Encryptor`, the instance the
+  MVCC state machine uses; when that is nil the lifecycle derives one from the
+  seal barrier (`atrest.New(infra.SealBarrier)`). With no barrier configured the
+  vector store is plaintext, as the KV store is.
+- **RAG auto-provisioning.** A RAG ingest creates its tenant-scoped namespace if
+  it is absent (`VectorStoreAdapter.EnsureNamespace`,
+  `pkg/service/rag_adapters.go`): the embedding model's dimension, cosine
+  distance unless another metric is given, HNSW index. An existing namespace is
+  not an error.
 
 ## Search modes
 
@@ -244,7 +282,7 @@ the search cheaper.
 | Batch upsert whose namespace metadata cannot be read | that read's error (`service.NamespaceNotFoundError` for a namespace that does not exist); nothing is written, never validated against the batch alone | **yes** |
 | Unknown distance metric at namespace create, on any transport | `service.UnknownDistanceMetricError`, invalid-argument (REST 400, gRPC `INVALID_ARGUMENT`) | **yes** |
 | Unknown index type at namespace create, on any transport | `service.UnknownIndexTypeError`, invalid-argument (REST 400, gRPC `INVALID_ARGUMENT`) | **yes** |
-| Stored namespace whose metric or index type this server does not implement (accepted by an earlier release) | `service.UnsupportedNamespaceGeometryError` on search, hybrid search, upsert, batch upsert and inspect, failed-precondition (REST 409, gRPC `FAILED_PRECONDITION`); delete still drops it | **yes** — never an empty result |
+| Stored namespace whose metric or index type this server does not implement | `service.UnsupportedNamespaceGeometryError` on search, hybrid search, upsert, batch upsert and inspect, failed-precondition (REST 409, gRPC `FAILED_PRECONDITION`); delete still drops it | **yes** — never an empty result |
 | Similarity search on an `ivf_flat` namespace holding at least one vector but fewer than its `num_centroids` (default 8) | `service.VectorIndexUntrainedError`, failed-precondition; not retryable — it clears once the namespace holds enough vectors | **yes** |
 | Namespace update of an unknown namespace | `NamespaceNotFoundError` (not-found) | **yes** — never auto-created |
 | Namespace update with a nonzero dimension ≠ the namespace's | `DimensionMismatchError` (invalid-argument); nothing written | **yes** |
@@ -265,6 +303,45 @@ Namespace geometry is per namespace, not global. Build flags:
 `WITH_QRDB_VECTOR=1` compiles the feature in; `WITH_QRDB_GPU=1` adds the `gpu`
 tag and the GPU index paths (`pkg/vector/gpu`, with a remote index service
 defined by `pkg/vector/gpu/remote/proto/vector_index.proto`).
+
+### Build tags
+
+With `qrdb_vector`, `cmd/qrdb/vector_enabled.go` registers the `qrdb vector`
+command tree. Without it, `newVectorCmd()` (`cmd/qrdb/vector_stub.go`) returns
+nil, and every desktop GUI vector binding
+(`cmd/qrdb/bindings_vector_stub.go`) returns `FeatureDisabledError`.
+
+### GPU acceleration
+
+`pkg/vector/gpu` provides GPU indexes over NVIDIA cuVS, built under
+`qrdb_vector && gpu`. Under `qrdb_vector && !gpu` the same types compile as
+stubs whose operations return `ErrGPUNotCompiled`. The package is not wired
+into `VectorService`: `CreateNamespaceRequest` has no GPU field, and the service
+builds HNSW, FLAT and IVF indexes only. Outside the package, only
+`sdk/go/vector/index.go` imports it.
+
+| `GPUIndexType` | `String()` | Index |
+|---|---|---|
+| `GPUIndexCAGRA` | `gpu_cagra` | proximity graph, approximate |
+| `GPUIndexIVFFlat` | `gpu_ivf_flat` | inverted file, flat quantization |
+| `GPUIndexIVFPQ` | `gpu_ivf_pq` | inverted file, product quantization |
+| `GPUIndexBruteForce` | `gpu_brute_force` | exhaustive, exact |
+
+`GPUConfig` carries `DeviceID`, `MemoryLimitBytes` (0 = unlimited),
+`BuildBatchSize` and `Enabled`. `NewDeviceManager` returns a `DeviceManager`
+with `Initialize`, `HealthCheck`, `GetMemoryInfo` and `Close`.
+
+`GPUIndexFactory.CreateIndex` returns an `interfaces.HNSWIndex`:
+
+- a remote GPU index when the factory's `RemoteGPUConfig` is enabled;
+- otherwise a CAGRA index in a `GPUIndexAdapter` when `GPUConfig` is enabled and
+  a GPU was detected; an error creating it is returned, not replaced by a CPU
+  index;
+- otherwise the index of the fallback `interfaces.HNSWIndexFactory` given to
+  `NewGPUIndexFactory`.
+
+A GPU build needs CGO, CUDA Toolkit 12.x or later and cuVS (the bridge links
+`-lcuvs -lcudart -lraft`): `make build WITH_QRDB_GPU=1`.
 
 ### IVF clustering and `Config.Seed`
 
@@ -305,7 +382,7 @@ and `loadNamespaces` builds each namespace's index through the same rebuild
 `ensureHNSWIndex` uses, so a restarted node ranks every namespace under its
 configured metric and index type. `TestVectorService_RestartPreservesConfiguredMetric` and
 `TestVectorService_SnapshotInstallPreservesConfiguredMetric`
-(`pkg/service/vector_restart_test.go`) pin both call paths against a real
+(`pkg/service/vector_operations_test.go`) pin both call paths against a real
 PebbleDB-backed store, with a query vector chosen so that L2 and cosine
 ranking disagree.
 
@@ -313,12 +390,10 @@ ranking disagree.
 namespace records (`pkg/storage/vector/schema`), the state machine snapshot and
 the consensus snapshot's namespace map are MessagePack, encoded and decoded
 through go-codec's msgpack codec (`github.com/jeremyhahn/go-codec/pkg/msgpack`);
-nothing in the vector path calls a MessagePack library directly. The bytes are
-the ones the earlier direct encoding wrote, so stored records, Raft log entries
-and snapshots from before the move decode unchanged. The `*BytesUnchanged`
-tests in `pkg/statemachine` and `pkg/storage/vector/schema` pin every command
-op, both result types, both records and both snapshots against fixed hex
-literals.
+nothing in the vector path calls a MessagePack library directly. The
+`*BytesUnchanged` tests in `pkg/statemachine` and `pkg/storage/vector/schema`
+pin every command op, both result types, both records and both snapshots
+against fixed hex literals.
 
 **Close and in-flight operations.** `PebbleVectorStorage` admits every
 operation through the close gate `pkg/storage/pebble`'s store uses: an
@@ -369,8 +444,8 @@ section still describes work not yet wired to anything a caller can reach.
   is untouched and still serves production traffic. This phase also owns: the
   per-database storage-binding precondition noted under "Keys in the
   database's store"; count/byte totals and quota enforcement; the
-  database-drop key-reclaim forward hazard (acceptance test 11); and OD-14
-  shard_id removal across transports.
+  database-drop key-reclaim forward hazard (acceptance test 11); and
+  `shard_id` removal across transports.
 - **Phase 5 — backup/restore coverage: not started.**
 
 Both shipped phases are additive and dormant: nothing proposes the new
@@ -407,6 +482,13 @@ compaction job handles are node-local: the progress call is routed to the node
 that issued the handle, and a handle that node no longer knows (after a restart
 or a leader change) is not-found, after which `GetIndexStats` reports the
 index's state.
+
+`protocol.EncodeVectorUpsert` lays an `OpVectorUpsert` command out as below; the
+op codes are 70-77 (`pkg/protocol/vector.go`).
+
+```
+[op:1][nameLen:2 LE][namespace][timestampUnixNano:8 LE][hasID:1][id:8 LE][dim:4 LE][embedding:dim*4 float32 LE][metadata param block]
+```
 
 ### Keys in the database's store
 
@@ -483,12 +565,11 @@ database binding for `reclaimKeys` to run against.
    marks the namespace for rebuild; it never fails the committed entry.
 
 **Count and byte totals, and quota enforcement, are deferred, not shipped.**
-Phase 1 (this document's "Target: the vector engine" as implemented) tracks
-only `seq`, `next_id`, and `training_generation` on the namespace record. Per
-namespace vector/byte counts and any quota check against them belong at the
-service layer that proposes these commands -- phase 4 of the vector-replicated
-program ("service-layer rewrite and transport parity", the same phase that
-rewrites `pkg/service/vector.go` to propose through this engine instead of the
+The engine tracks only `seq`, `next_id`, and `training_generation` on the
+namespace record. Per-namespace vector/byte counts and any quota check against
+them belong at the service layer that proposes these commands -- phase 4
+("service-layer rewrite and transport parity", the same phase that rewrites
+`pkg/service/vector.go` to propose through this engine instead of the
 node-local Pebble store) -- and are not implemented in any phase before it.
 `OpVectorUpsert` and `OpVectorBatchUpsert` do not apply them.
 
@@ -556,7 +637,7 @@ storage schema package is kept only if the engine's record codec reuses it.
 
 1. **Restart keeps search working.** Upsert, restart, search returns the same
    top-k. `TestVectorService_RestartPreservesConfiguredMetric`
-   (`pkg/service/vector_restart_test.go`) pins this for the node-local service
+   (`pkg/service/vector_operations_test.go`) pins this for the node-local service
    against a real PebbleDB store. Open for the engine once
    `pkg/service/vector.go` is rewired to it: `pkg/engine`'s own
    `Warm`/checkpoint recovery has not been run against this item end to end.
@@ -571,7 +652,7 @@ storage schema package is kept only if the engine's record codec reuses it.
    one when it does not; both give the same results. Open: this item is about
    the engine's Raft snapshot, which is not wired.
    `TestVectorService_SnapshotInstallPreservesConfiguredMetric`
-   (`pkg/service/vector_restart_test.go`) pins the analogous case for the
+   (`pkg/service/vector_operations_test.go`) pins the analogous case for the
    node-local service -- which has no Raft snapshot of its store at all, so a
    "new replica" there is modeled as a fresh service opened over a filesystem
    copy of an already-populated store -- through the same `loadNamespaces`
@@ -606,7 +687,8 @@ storage schema package is kept only if the engine's record codec reuses it.
   not part of the default suite.
 - **No `time.Sleep`** when waiting on asynchronous rebuild/compaction — progress
   is driven through the job seam.
-- **Integration**: vector parity across transports in the standalone stage.
+- **Integration**: vector parity across transports in the standalone stage
+  (`make integration-test-vectors`).
 - **Target**: the acceptance tests above; placement is asserted by opening the
   database's own store and probing `__vec:` keys by exact key, never through the
   vector service.

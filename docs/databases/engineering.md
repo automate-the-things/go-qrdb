@@ -132,6 +132,7 @@ type Defaults struct {
 	Replicas         int         // zero: one
 	RaftClusterMode  RaftClusterMode
 	RaftStateStorage BackendType // empty: DefaultRaftStateStorage
+	RunMode          RunMode     // the node's run mode; a create whose backend neither the request nor Backend names records the run mode's default (raft in raft mode, pebble standalone); empty records none
 }
 
 type BindingNode struct {
@@ -692,8 +693,7 @@ Invariants:
     credential. A record can be missing because a drop finished, which
     released the namespace itself, and also because the catalog was restored
     to an earlier state; a wrongly deleted database cannot be recovered and
-    an orphan can be cleaned up later, so the release fails closed (owner
-    ruling 1888, QR-9c (a)).
+    an orphan can be cleaned up later, so the release fails closed.
   - **A create on data no database owns is refused.** The open refuses a
     namespace with no owner marker that holds anything besides the format
     marker (`objstore.UnownedNamespaceError`, wrapped in
@@ -1366,7 +1366,7 @@ The per-node reconciler (`TenantShardReconciler`) skips every placement
 watch (`handleEvent`) paths: a local binding has no Raft group for it to
 attach, start or tear down. The owning node opens it from its catalog record.
 
-**The catalog record names the owner (OD-2, shipped).** `Manager.Create`
+**The catalog record names the owner (shipped).** `Manager.Create`
 stamps `DatabaseMeta.OwnerNode` (`owner_node`) with `Manager.LocalNode()`,
 which `lifecycle` sets through `Manager.SetLocalNode` to the node's Raft
 address. `Manager.ownerFor` leaves it empty for a provisioned database, for
@@ -1593,21 +1593,11 @@ Breaking rows land in one MINOR release, recorded in the CHANGELOG.
   carries the protobuf calls once for gRPC, Unix and QUIC (QUIC frames the same
   messages through a `DatabaseHolderRPC` of its own). A client refuses a
   request naming no database with `DatabaseNameRequiredError`.
-- CLI and desktop: the holder verbs are written once against `holderTarget`;
+- CLI: the holder verbs are written once against `holderTarget`;
   `holderKind` (system, tenant, database) selects the scope flag and target by
-  map. The desktop `OfficerBinding` takes `HolderScope.Database` and has
-  `InitializeDatabaseShamir` and `UnenrolDatabaseHolder`; the CLI has
-  `qrdb database barrier-officer unenrol` for the database scope.
-- Web UI and desktop app: the database wizard offers Shamir, creates the
-  database sealed, then a holders step enrols exactly N holders
-  (`HolderEnrolmentForms` with an `enrol` callback that calls
-  `registerDatabaseOfficer`) and initializes (`initializeDatabaseShamir`). It
-  withholds Shamir only on the server's refusal at create
-  (`ShamirCustodyNotConfiguredError` where no holder custody is wired); see
-  [qrdb-console](https://github.com/automate-the-things/qrdb-console). The admin
-  database view shows `DatabaseHoldersPanel` (holders, `HolderRekeyPanel`)
-  for a Shamir database, and for one whose custody is not yet initialized the
-  enrolment of its remaining holders and **Initialize**.
+  map. The database scope has `qrdb database barrier-officer unenrol`.
+- The web UI and the desktop app are in
+  [qrdb-console](https://github.com/automate-the-things/qrdb-console).
 - Tests: `pkg/service/servicetest.NewShamirDatabase` is a real database service
   with one Shamir database; every server transport drives a lifecycle through
   its handlers with it, and `sdk/go/transport/internal/dbholdertest` runs the

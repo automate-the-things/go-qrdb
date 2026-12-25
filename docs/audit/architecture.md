@@ -416,7 +416,8 @@ tenant:
   retention prune, gated by `featuregate.AuditAppend` so no replica of a
   group is ever sent an opcode a sibling cannot apply.
 - `protocol.OpVerifiableLog` — the named-log opcode (`pkg/protocol/vlog.go`),
-  one sub-type each for create, append, checkpoint and body expiry, gated by
+  with sub-types for create, append, checkpoint, body expiry, key rotation,
+  database drop, sealed-key logs and the audit appends, gated by
   `featuregate.VerifiableLog` on the same terms. Both families hand it to
   `pkg/statemachine.ApplyVerifiableLog`, which refuses what every replica
   refuses alike (a malformed body, a missing or existing log, a mismatched
@@ -429,7 +430,11 @@ tenant:
   `featuregate.VerifiableLogAudit` is enabled for the group,
   `ReplicatedLogger.Emit` proposes each event as `OpVerifiableLog` with the
   trusted `AuditAppend` sub-type (`protocol.VerifiableLogSubtypeAuditAppend`)
-  to it, and `OpAuditAppend` before. A standalone node's system shard gates
+  to it, and `OpAuditAppend` before. `ReplicatedLogger.EmitOnce` proposes
+  `protocol.VerifiableLogSubtypeAuditAppendOnce`, which appends a keyed event
+  only if the instance does not hold it, and is refused with
+  `*service.AuditFeatureNotActiveError` until
+  `featuregate.VerifiableLogAuditOnce` is enabled. A standalone node's system shard gates
   nothing (one binary, every replica is this process), so in a `qrdb_vlog`
   build its trail is this instance from the first event the binary writes,
   continuous with the `OpAuditAppend` records an earlier binary left; a

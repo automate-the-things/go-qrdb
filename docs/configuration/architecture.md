@@ -35,8 +35,7 @@ the one loader, which reads it with or without a file
 
 ### Infrastructure values are never literals
 
-Per the handbook's `software/conventions/configuration.md` §3, bind
-hosts, ports and advertised/peer addresses come from the config path above. A
+Bind hosts, ports and advertised/peer addresses come from the config path above. A
 literal in non-test code is a defect **unless it is the defaults-layer value
 that path overrides** — `config.DefaultServerHost` is such a value, and it is
 the single source both `DefaultConfig()` and the `--host` flag default read.
@@ -116,8 +115,9 @@ present.
 `lease`, `index`, `timeseries`, `write_mode`, `auth`, `cors`, `sql`, `codec`,
 `seal`, `bootstrap`, `cluster_join`, `databases` (with per-database `mysql`,
 `postgresql`, `etcd` and `sql.concurrency` — flat on the entry, no `protocol`
-wrapper field), `embedding` (with `EmbeddingProviderConfig`), `rag`, `tenant`,
-`transport` and `import_session`. There is no `audit:` section — audit logging is always on and is not
+wrapper field), `database_defaults`, `backup`, `embedding` (with
+`EmbeddingProviderConfig`), `rag`, `tenant`, `transport` and `import_session`.
+There is no `audit:` section — audit logging is always on and is not
 configured; see [../audit/](../audit/architecture.md). See
 [../etcd-compatibility/](../etcd-compatibility/architecture.md) for the
 per-database `etcd` block's own validation (engine/backend/build-tag
@@ -157,7 +157,7 @@ create --etcd` uses `localhost:2379`).
 ## What the SPEC row stored-configuration changes
 
 **Not built.** This is the design the SPEC row stored-configuration is built
-to; its slices are in [../plans/2813.md](../plans/2813.md). Until a slice
+to. Until a slice of it
 ships, the rest of this page is what runs.
 
 - **One declaration per key.** The struct field is the declaration: its tags

@@ -1,10 +1,10 @@
 # Replica Forwarding — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 No CLI verbs. Forwarding is server behaviour: every `qrdb` verb that addresses
-a `raft`-isolated database works through any node, over every network
+a database held by other nodes works through any node, over every network
 transport, and gets a replica's answer.
 
 Daemon configuration (`qrdbd`):
@@ -39,6 +39,9 @@ An embedding application has no flag to set: its node forwards its embedded
 client's calls as the caller it configures with `node.WithEmbeddedCaller`
 (see [api.md](api.md#embedded)), and the two settings above apply to it as to
 `qrdbd`.
+
+REST's hop to the leader for a leader-only request is not governed by either
+setting.
 
 A watch on a database through a node that holds no replica fails with the
 replica set, so the client can reconnect there:

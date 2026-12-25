@@ -1,22 +1,23 @@
 # Trust Bootstrap — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb bootstrap` — trust bootstrap for a **fresh client**
 establishing CA trust to a remote node.
 
-> **Every subcommand in this group fails.** They return a typed
-> `PendingBootstrapBackendError`. The underlying TOFU implementation lives in
-> go-xkms; qrdb exposes the command shape so the canonical surface is identical
-> across `qrdb`, `xkmsctl`, `quicbaasctl` and `platformctl`.
+> **Every mode in this group fails.** Each returns a typed
+> `PendingBootstrapBackendError`. The implementation is go-xkms's; qrdb exposes
+> the command shape only.
 
 **Distinct from `qrdb init`**, which is server-side first touch — see
-[../firstboot/cli.md](../firstboot/cli.md).
+[../firstboot/cli.md](../firstboot/cli.md) — and from the `qrdbd`
+`--bootstrap-*` flags, which a node uses to join a cluster — see
+[../clustering/cli.md](../clustering/cli.md#trust-anchor-fetch).
 
 ## The modes
 
-| Verb | Mechanism |
+| Verb | Mechanism it names |
 |---|---|
 | `qrdb bootstrap auto` | pick the strongest available trust mode automatically |
 | `qrdb bootstrap dane` | DANE TLSA pinning (RFC 6698) |
@@ -24,50 +25,55 @@ establishing CA trust to a remote node.
 | `qrdb bootstrap spki` | SPKI SHA-256 pin |
 | `qrdb bootstrap direct` | direct CA bundle copy (operator-supplied trust root) |
 
-**None of them takes a flag.** Each accepts arbitrary positional arguments; the
-real argument set will be defined by the backend that implements it.
+**None of them has a flag of its own**; only the global flags apply. Any other
+flag is refused as unknown. Each accepts arbitrary positional arguments and
+ignores them.
 
 ```bash
 qrdb bootstrap auto
 qrdb bootstrap spki
 ```
 
-Every verb prints nothing on stdout, writes this line to stderr and exits `1`:
+Each verb writes this line to stderr and exits `1`:
 
 ```text
 bootstrap <mode> is owned by xkms; invoke via xkmsctl bootstrap <mode> or platformctl bootstrap <mode>
 ```
 
+Like most `qrdb` commands, these verbs connect to the server first. If no server
+is reachable on the selected transport, the connection error is printed instead
+of the line above, and the exit code is still `1`.
+
 ## What works
 
-The **server side of `direct`** is implemented: a public endpoint serves the CA
-bootstrap certificate to a client with no credentials.
-
-```bash
-curl -k https://db.example.com/v1/ca/bootstrap -o ca-bootstrap.pem
-```
-
-That route exists **only when the deployment configures a bootstrap
-source**; otherwise it is a 404 rather than an empty answer.
-
-Having obtained a CA bundle by whatever out-of-band means your deployment
-supports, use it as `--ca-file` on ordinary commands:
-
-```bash
-qrdb --server https://db.example.com --ca-file ca-bootstrap.pem \
-     --cert-file client.pem --key-file client-key.pem barrier status
-```
-
-You can also confirm a server has been initialized before you have any
+A public endpoint serves the CA bootstrap certificate to a client with no
 credentials:
 
 ```bash
-curl -k https://db.example.com/v1/config/initialized
+curl -k https://db.example.com:63002/v1/ca/bootstrap -o ca-bootstrap.pem
+```
+
+The connection is not verified, so check the file before you use it; see
+[user.md](user.md#getting-a-bundle). The route exists only when the server has a
+bootstrap source; otherwise it is a 404. A sealed server answers 503.
+
+Use the verified bundle as `--ca-file` on ordinary commands:
+
+```bash
+qrdb --server https://db.example.com:63002 --ca-file ca-bootstrap.pem \
+     --cert-file client.pem --key-file client-key.pem barrier status
+```
+
+You can also ask an unsealed server whether it has been initialized before you
+have any credentials:
+
+```bash
+curl -k https://db.example.com:63002/v1/config/initialized
 ```
 
 ## Parity
 
-The five mode verbs exist to hold the canonical surface across the stack's
-binaries. `test/integration/bootstrap_cli_test.go` pins that shape on every
-transport: each verb fails with the pending-backend error, positional
-arguments are accepted, and any flag is rejected as unknown.
+`test/integration/bootstrap_cli_test.go` runs all five verbs over REST, gRPC,
+QUIC, MCP and Unix and asserts the pending-backend error on each. It also
+asserts that positional arguments are accepted and that an unregistered flag is
+refused.

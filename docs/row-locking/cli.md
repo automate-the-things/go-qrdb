@@ -1,6 +1,6 @@
 # Row Locking — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Row locking has one configuration knob outside SQL — a database's concurrency
@@ -9,11 +9,15 @@ SQL issued over the wire protocols, the in-process driver or `qrdb sql query`.
 All verbs accept the root persistent flags documented in
 [../key-value/cli.md](../key-value/cli.md#global-flags).
 
+Both database flags below exist only in a `qrdb` binary built with the
+`qrdb_sql` build tag. In a build without it, `qrdb database update-sql` and
+`--sql-concurrency` are not present.
+
 ## `qrdb database create <name> --sql-concurrency <mode>`
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--sql-concurrency` | string | `optimistic` | `optimistic \| pessimistic` — the database's default SQL concurrency mode |
+| `--sql-concurrency` | string | empty (treated as `optimistic`) | `optimistic \| pessimistic` — the database's default SQL concurrency mode |
 
 ```bash
 qrdb database create shop --sql-concurrency pessimistic
@@ -72,7 +76,8 @@ SELECT * FROM accounts WHERE id = 1 FOR UPDATE NOWAIT;
 ```
 
 `qrdb sql query` runs one statement per call with no transaction around it, so
-a lock it takes is released when the statement ends. Locks are only useful
+a lock it takes is released when the statement ends, and a `SET` does not carry
+over to the next call. Locks are only useful
 inside a transaction, over a wire protocol or the in-process driver.
 
 ## Parity

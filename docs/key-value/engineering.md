@@ -123,40 +123,289 @@ func UsableAsMapKey(store KVStore) bool
 
 ### Consistency levels — `pkg/consistency`
 
-`consistency.Level` is an `iota` enum, in this order:
+`consistency.Level` is an `iota` enum, in this order. `consistency.ParseLevel`
+accepts the wire name in lower or upper case, and `lease_read` and
+`follower_read` also without the underscore. An empty string is `Linearizable`.
+The SDK has its own type, `transport.ConsistencyLevel`, with four levels and no
+`lease_read`. `transport.ParseConsistencyLevel` accepts only the lower-case names
+`strong`, `linearizable`, `eventual`, `stale` and `follower_read`, and an empty string as `linearizable`.
 
-| Constant | `String()` | Mechanism | Typical latency |
+| Constant | `String()` | Guarantee | Cost |
 |---|---|---|---|
-| `Strong` | `strong` | full Raft consensus (SyncRead) | 10–50 ms |
-| `Linearizable` | `linearizable` | Raft ReadIndex — **the default** | 1–5 ms |
-| `LeaseRead` | `lease_read` | leader serves locally under a valid leadership lease | sub-ms |
-| `Eventual` | `eventual` | local state machine, no coordination | <1 ms |
-| `FollowerRead` | `follower_read` | follower confirms applied index via ReadIndex, then reads locally | between `Eventual` and `Strong` |
+| `Strong` | `strong` | linearizable (ReadIndex) | the same as `Linearizable` |
+| `Linearizable` | `linearizable` | linearizable (ReadIndex) — **the default** (`consistency.Default`) | one heartbeat quorum round; none while the leader holds a [lease](#leaseread) |
+| `LeaseRead` | `lease_read` | linearizable (ReadIndex) | the same as `Linearizable` |
+| `Eventual` | `eventual` (alias `stale`) | none: local stale read | local lookup |
+| `FollowerRead` | `follower_read` | every entry this replica knew committed when the read began; leadership not confirmed | wait for the local replica to apply |
 
-`LeaseRead` has no staleness window. The raft adapter
-(`pkg/backend/raft/adapter.go`) maps `LeaseRead` and `Linearizable` to the same
-`SyncRead` (ReadIndex) path; with `lease_read` on (the default,
-`pkg/config/config.go`) the leader answers it from its lease without a
-heartbeat round. go-quicraft runs the lease on the monotonic clock, anchored at
-heartbeat send time, for `ElectionRTT - 2` ticks less 1 %
-(`leaseDriftDivisor = 100`); when the lease is out the read falls back to the
-heartbeat quorum round. Reads are linearizable while the clock rate drift
-between replicas stays under 1 % and every replica runs the same `ElectionRTT`
-and `RTTMillisecond`. A wall-clock step does not affect the lease. `Eventual`
-reads local state with no bound on a partitioned node. The deployment
-requirement is in
-[../deployment/user.md](../deployment/user.md#keep-replica-clocks-disciplined),
-the mechanism in [../05-consistency.md](../05-consistency.md#3-leaseread).
+A caller picks the level per read through
+`KVServicer.GetWithConsistency`, `ListWithConsistency`, `ScanWithConsistency` or
+`ExistsWithConsistency` with a `consistency.ReadOptions`; `KVServicer.Get` always
+reads at `Linearizable`. There is no global default setting. A `ReadOptions` that
+sets no level means `Strong`, the zero value, which gives the same guarantee.
+
+```go
+value, err := kvService.GetWithConsistency(ctx, key, consistency.ReadOptions{
+    Consistency: consistency.LeaseRead,
+})
+```
+
+A standalone node (`pkg/backend/local.go`) has one replica:
+`LocalBackend.ReadWithConsistency` ignores the level and every read sees every
+committed write. A database served from its own local store
+(`service.BackendKVService`) also ignores the level and the write mode.
+
+The desktop app's embedded node (`cmd/qrdb/host_adapter.go`) has one replica and
+does not read the level: it does a local stale read when `AllowStale` is set,
+whatever the level, and a `SyncRead` otherwise.
+
+The deployment requirement for lease reads is in
+[../deployment/user.md](../deployment/user.md#keep-replica-clocks-disciplined).
+
+#### Strong Consistency
+
+Strong consistency ensures that every read sees the effects of all writes that completed before it.
+
+**Behavior:**
+
+The Raft adapter (`HostAdapter.ReadWithConsistency`, `pkg/backend/raft/adapter.go`) sends a
+Strong read down go-quicraft's `SyncRead`, the ReadIndex path of
+[Linearizable](#linearizable-consistency-default). `Strong` is the zero value of
+`consistency.Level` and cannot be told apart from an unset level, so a Strong read that
+also sets `AllowStale` is served stale. `Linearizable`, `LeaseRead` and `FollowerRead`
+keep their level when `AllowStale` is set.
+
+
+#### Linearizable Consistency (Default)
+
+Linearizable consistency is the default. A read reflects all writes that completed before the read started. It takes the same path as Strong, at the same cost.
+
+**Mechanism:** ReadIndex protocol
+
+The leader issues a heartbeat to confirm it is still the leader. Once a quorum acknowledges, the leader knows its state is current. The read is then executed against the state machine without consensus:
+
+```
+Client issues read
+  |
+  v
+Leader broadcasts heartbeat to quorum
+  |
+  v
+Quorum confirms leadership
+  |
+  v
+Read applied against local state machine (no consensus needed)
+  |
+  v
+Result returned to client
+```
+
+**Latency:** one round trip to a quorum, then a local lookup. While the leader holds a
+[lease](#leaseread) it skips the round trip.
+
+**No leader:** when the node knows no leader, or the leader has not yet committed in its
+term, the Raft adapter holds the read and tries again, for up to 10 seconds or until the
+context ends (`pkg/backend/raft/leader_wait.go`). Then it returns a `LeaderWaitError`.
+FollowerRead goes through the same wait. Eventual does not.
+
+**Guarantee:** Linearizable: the read reflects every write that completed before it started.
+
+
+#### LeaseRead
+
+LeaseRead is based on the **Raft PhD thesis Section 6.4**. On a shard that runs with leases, a leader whose lease is valid serves reads from its local state machine without a Raft round trip.
+
+**Mechanism:** Leader lease on the monotonic clock
+
+go-qrdb's Raft adapter (`pkg/backend/raft/adapter.go`) sends `Strong`, `LeaseRead`
+and `Linearizable` down the same path, go-quicraft's `SyncRead` (ReadIndex). Whether
+the leader may answer that read from its lease is the shard's lease setting
+(`raft.lease_read`, `--lease-read`), which defaults to `true`
+(`cmd/qrdbd/start.go`). So the three levels give the same guarantee at the same
+cost, and asking for `LeaseRead` does not turn a lease on.
+
+**Which shards have a lease:** the setting reaches the system shard and the shards
+started through the admin service (`buildShardConfig`, `cmd/qrdbd/start.go`). It
+does not reach a database that runs on its own Raft shard: the shard configuration
+built in `pkg/server/raft_backend_factory.go` leaves go-quicraft's `LeaseRead`
+unset. On such a database every `Strong`, `Linearizable` and `LeaseRead` read takes
+the heartbeat quorum round. The rest of this section applies to shards that have a
+lease.
+
+The lease is measured on the leader's **monotonic** clock and anchored at the
+time the leader **sent** a heartbeat round, not the time the acknowledgments
+arrived. It is valid while a quorum of voting members has acknowledged a round
+the leader sent less than the lease length ago. The lease length is
+`ElectionRTT - 2` ticks of real time, shortened by 1 % (go-quicraft
+`leaseDriftDivisor = 100`, rounded so the lease errs short). A follower that
+acknowledges a round sent at T grants no vote to another candidate for at least
+that span, so no other leader can exist before the lease runs out. Each
+acknowledgment carries the vote window its follower promises (its own
+`ElectionRTT` ticks of real time), and the leader counts it toward the lease
+only when that window covers the lease. A replica records its promised window
+in its persisted Raft hard state before acknowledging, and after a restart
+withholds its vote and pre-vote and does not campaign until the window has
+passed, so a restart does not reopen a window; the cost is that after a
+full-shard restart the first leader is elected about one election timeout
+later.
+
+```
+Leader sends heartbeat round at T (monotonic clock)
+↓
+Quorum acknowledges the round
+↓
+Client read at T + d
+↓
+d < (ElectionRTT - 2) ticks less 1 %  →  served from the leader's local state
+otherwise                              →  ReadIndex heartbeat quorum round, then served
+```
+
+When the lease is out, the read is not refused and is not served stale: it falls
+back to the heartbeat quorum round, the same as a ReadIndex read without a lease.
+
+**Latency:** <1ms while the lease holds (local lookup); one heartbeat round trip
+when it does not.
+
+**Guarantee:** Linearizable, with no stale-read window, while the clock **rate**
+drift between replicas stays under 1 %. That 1 % covers a leader clock running
+slow against a follower clock running fast. Anchoring at send time means a
+leader that is paused or descheduled can only shorten its lease, never extend
+it. Because the lease uses the monotonic clock, a wall-clock step (an NTP or
+chrony correction, a manual `date`) does not affect it. The bound does not cover
+a clock that stops or runs backward, which Go's monotonic clock does not do.
+
+**Requirements:**
+
+1. **Lease reads on:** `raft.lease_read: true` (the default), which sets go-quicraft's `LeaseRead` on the shards named above.
+2. **Leader commitment:** `raft.check_quorum: true` (the default; the leader steps down if it can't reach a quorum). go-quicraft refuses `LeaseRead` without `CheckQuorum`.
+3. **Timing:** go-quicraft `ElectionRTT >= 5` (lease duration must be meaningful).
+   go-quicraft's own message on that check recommends 10, and the lease is
+   `ElectionRTT - 2` ticks — a **fixed** 2-tick margin, so lowering
+   `ElectionRTT` shrinks the lease disproportionately. Those 2 ticks absorb
+   goroutine scheduling jitter between the leader's lease check and followers'
+   election timeout, which is what prevents split-brain reads: a correctness
+   property, not a latency one. **Do not lower `ElectionRTT` on a multi-node
+   shard.** A single-node shard is exempt as a matter of fact rather than
+   prudence — its quorum is itself, so the lease cannot be lost. That
+   exemption is what `cluster.SingleNodeElectionRTT` applies
+   (`cluster.ApplyTransportlessShardTuning`), and only to shards on
+   transport-less hosts.
+4. **Same timing on every replica:** every replica of a shard runs the same
+   `ElectionRTT` and tick interval (`RTTMillisecond`); the lease length on the
+   leader is computed from them and assumes the followers' election timers
+   use the same values. A replica configured with a shorter window backs no lease;
+   that is safe, but reads then take the heartbeat round.
+5. **Clock rate:** clock rate drift between replicas under 1 %. Run chrony on
+   every replica; see [deployment/user.md](../deployment/user.md#keep-replica-clocks-disciplined).
+
+**Failure scenario:**
+
+```
+T:      Leader sends a heartbeat round; a quorum acknowledges it
+T+x:    Network partition isolates the leader
+T+y:    Client reads "counter" on the old leader
+        y < lease length: no follower that acknowledged the round at T has
+        voted for another candidate yet, so no new leader exists and no
+        write has committed elsewhere; the local value is current
+        y >= lease length: the lease is out; the read takes the heartbeat
+        quorum round, which cannot complete without a quorum, so the read
+        does not return a value from the isolated leader
+```
+
+#### Eventual Consistency
+
+Eventual consistency is the lowest-latency option: reads are served from the local state machine without any consensus or lease check.
+
+**Mechanism:** Direct local read
+
+The local replica returns whatever is in its state machine, regardless of whether it is current. The data will eventually be consistent with the leader (once replication completes), but reads may see stale values.
+
+```
+Client read
+  |
+  v
+Local state machine lookup (no Raft, no lease check)
+  |
+  v
+Result returned immediately (<1ms, no network)
+```
+
+**Latency:** <1ms (purely local, no synchronization)
+
+**Guarantee:** None. Reads reflect the local state at the time of the read. Followers can lag arbitrarily far behind the leader.
+
+
+#### FollowerRead
+
+FollowerRead lets any replica, leader or follower, serve a read without a ReadIndex
+round trip to the leader. The Raft adapter sends it to go-quicraft's `FollowerRead`.
+
+**Mechanism:** The replica waits until its state machine has applied the commit index
+it knows, then reads locally. If the replica is far behind, the read blocks until it
+catches up or the context expires.
+
+**Guarantee:** The read reflects every entry the replica knew to be committed when the
+read began. It is not linearizable. The replica learns of a commit from the leader, so a
+read can miss a write that completed just before it, and the read does not tell you so.
+Leadership is not confirmed either: during a network partition the read can miss every
+write committed after the replica lost contact with the leader. To see all completed
+writes use Linearizable.
+
+**Transports:** Not every client can ask for this level. The QUIC client sends a
+key-value or MVCC follower read as `Eventual`. See
+[api.md](api.md#follower-reads-per-transport).
+
+
+#### Read path routing
+
+A read on a follower is served by the follower:
+
+```
+Follower receives read
+  |
+  v
+Strong / Linearizable / LeaseRead: follower asks the leader for its
+commit index (ReadIndex); the leader confirms leadership, or answers
+from its lease
+  |
+  v
+Follower waits until its state machine has applied that index
+  |
+  v
+Follower executes the read locally and returns the result
+```
+
+FollowerRead skips the leader and Eventual skips the wait. A read on a follower pays one
+round trip to the leader that a read on the leader does not.
+
+#### Scaling
+
+- **Strong/Linearizable/LeaseRead:** without a lease, latency follows the round-trip time (RTT) to a quorum. While the leader holds a lease, a read on the leader is a local lookup and does not depend on cluster size.
+- **FollowerRead:** Latency is independent of cluster size; it grows with how far the replica lags.
+- **Eventual:** Latency is independent of cluster size (purely local).
 
 ### Write durability — `pkg/writemode`
 
 Re-exported from go-quicraft; qrdb does not define its own:
 
-| Constant | Meaning |
-|---|---|
-| `writemode.Sync` | fsync before acknowledging |
-| `writemode.WALDurable` | WAL-durable, deferred data fsync |
-| `writemode.Batched` | group-committed by the batch aggregator |
+| Constant | Wire name | Effect on a write |
+|---|---|---|
+| `writemode.Sync` (default) | `sync` | proposed through Raft; acknowledged after the entry is committed and applied |
+| `writemode.WALDurable` | `wal_durable` | accepted; the same as `sync` |
+| `writemode.Batched` | `batched` | accepted; the same as `sync` |
+
+All three modes take one path. `ProposeWithMode` in the Raft adapter
+(`pkg/backend/raft/adapter.go`) and in the host of the desktop app's embedded
+node (`cmd/qrdb/host_adapter.go`) calls `SyncPropose` for every mode, so a caller that
+asks for `wal_durable` or `batched` gets the full guarantee and no lower latency.
+On a standalone node there is no Raft: `LocalBackend.ProposeWithMode` ignores the
+mode and calls `LocalBackend.SyncPropose`, which answers after the storage commit
+that covers the command. Commands that arrive while a commit is running share the
+next one, in every mode.
+
+`pkg/batch` exports an `Aggregator` that groups proposals. The server does not
+construct one, so no write mode selects it. To group writes, send them as one
+batch: see [../transactions/user.md](../transactions/user.md).
 
 ### Internal key guard — `pkg/service`
 
@@ -242,6 +491,12 @@ sweep becoming an enumeration of the internal keyspace.
   and both (ambiguous) are refused.
 - **`kv restore` and as-of reads require `raft.sm_type: mvcc`.** The default
   `pebble` state machine keeps no revision history and refuses them.
+- **`qrdb kv range <start>` with no end key returns only the keys that begin
+  with `<start>`.** The CLI computes the end as `prefixEnd(start)`, so the
+  range is half-open: `[start, prefixEnd(start))`. With an end key,
+  `qrdb kv range <start> <end>` returns `[start, end)`. Flags: `--limit`,
+  `--revision`, `--count-only`, `--keys-only`, `--sort-order`, `--sort-by`,
+  `--consistency`.
 - **An absent key and a key holding an empty value are different answers on
   every `raft.sm_type`.** `Get` returns not-found for the first and a
   zero-length value for the second; `Exists` is false and true respectively.
@@ -254,7 +509,7 @@ sweep becoming an enumeration of the internal keyspace.
   linearizable read, and every engine maps its backend's own not-found to an
   absent key. `TestDeleteThenGetIsTypedNotFound` in `sdk/go/conformance`
   holds it over 50 rounds per cell, for short keys and for keys long enough
-  that objstore stores them under a hashed name (#1163).
+  that objstore stores them under a hashed name.
 - **A refusal never costs the shard its reads.** Raft treats any non-nil error
   out of `Update` as a fatal apply failure: `lastApplied` stops advancing, and
   every subsequent linearizable read on that shard — on any engine sharing it,
@@ -492,7 +747,8 @@ and a release with no guarded edit between them leaves the transition in the
 middle decided nowhere.
 
 - **They are not scoped to `mvcc`/`pebble`.** They are native opcodes
-  (`kv.OpPutIfAbsent`, `protocol.OpCompareAndDelete` 66,
+  (`OpPutIfAbsent` from the go-quicraft `sm/kv` package,
+  `protocol.OpCompareAndDelete` 66,
   `protocol.OpCompareAndSwap` 67) dispatched against the state machine's own
   store, so they need no MVCC store behind them.
 
@@ -751,7 +1007,7 @@ if err := kv.Put(ctx, key, value); err != nil {
 ```
 
 - **The sentinel is `sdk.ErrStorageClosed`.** Every producer unwraps to it —
-  the storage engine's `StorageClosedError`, the local backend's closed
+  the storage engine's `storage.ClosedError`, the local backend's closed
   refusal, and each of them wrapped in an operation, batch or snapshot error.
   One `errors.Is` covers all of them; `sdk.IsStorageClosed` is the same test
   spelled as a predicate. **Never match the error's text.**
@@ -1002,8 +1258,7 @@ not by how often leadership moves.
   [../etcd-compatibility/](../etcd-compatibility/) is a translation.
 - **Compatibility**: the reserved-prefix set is additive. Adding a prefix
   narrows the user keyspace, so a new one is a breaking change for any consumer
-  already writing under it and must be treated as such under
-  `conventions/release-versioning.md`.
+  already writing under it and must be treated as such.
 
 ## Test strategy
 
@@ -1014,8 +1269,9 @@ not by how often leadership moves.
 - **Integration, cluster stage**: `make integration-test-cluster` — the 3-node
   Raft suites (`isolation_raft_cluster_test.go`, `cluster_test.go`,
   `drain_test.go`, `backup_restore_test.go` and siblings). CI runs those
-  suites in the `integration-features` job (`.github/workflows/ci.yml`), one leg per feature (`make integration-test-<feature>`), required by
-  `ci-gate`.
+  suites in the `integration-cluster` job (`.github/workflows/ci.yml`). The
+  `integration-features` job runs one leg per feature
+  (`make integration-test-<feature>`).
 - **Feature integration target**: `make integration-test-key-value` runs only
   this feature's self-spawned `qrdbd` suites (no Docker) — the `kv_*`,
   `batch_*` CLI tests plus `kv_test.go`'s cluster-correctness suite, selected

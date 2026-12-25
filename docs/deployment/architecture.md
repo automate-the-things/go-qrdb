@@ -1,6 +1,6 @@
 # Deployment — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -20,7 +20,7 @@ limitations under the License.
 -->
 
 What a host must grant `qrdbd` to run as configured — locked memory, and for
-lease reads a disciplined clock with Raft timing alike on every replica
+lease reads a disciplined clock on every replica
 ([user.md](user.md#keep-replica-clocks-disciplined)) — and
 what `qrdbd` takes away from the host in return: the ability of other
 processes to read its memory. Ports, TLS and cluster formation are covered by
@@ -51,11 +51,11 @@ Two halves: derive from the limit, and ship caps.
    source are logged at startup. An explicitly configured budget is the
    operator's choice and is never shrunk: above the limit it fails `start`
    with an error naming the limit and how to raise it.
-2. **The deployment artifacts grant the full budget.** The compose files in
-   this repository run `qrdbd` with `IPC_LOCK` and an unlimited memlock
-   ulimit, the runtime image documents the same run-time flags, and
-   [user.md](user.md) gives the systemd settings, so a production deployment
-   built from them gets the full 64 MiB rather than a derived fraction.
+2. **The deployment artifacts state what the full budget needs.** The runtime
+   image carries it as labels (`io.qrdb.requires.cap-add`,
+   `io.qrdb.requires.ulimit`), and [user.md](user.md) gives the Docker,
+   Compose, systemd and Kubernetes settings, so a deployment built from them
+   gets the full 64 MiB rather than a derived fraction.
 
 ## Rejected alternatives
 
@@ -63,9 +63,9 @@ Two halves: derive from the limit, and ship caps.
   deployment that missed the documentation failed at start, on the most common
   hosts.
 - **Install the whole limit as the budget.** Rejected: the headroom is real —
-  sealing, Shamir unseal shares and the memguard-backed Noise key all lock
-  pages against the same limit outside the budget, and a budget equal to the
-  limit leaves them nothing.
+  sealing, Shamir unseal shares and the static keys of the enrollment
+  listeners all lock pages against the same limit outside the budget, and a
+  budget equal to the limit leaves them nothing.
 - **Warn and continue with whatever fits when an explicit budget is too
   large.** Rejected: an operator who asked for a figure must not silently run
   with a smaller one; it fails closed instead.
@@ -79,9 +79,14 @@ Two halves: derive from the limit, and ship caps.
 - `sdk/go/secure` re-exports go-enclave's `DiscoverLockedMemoryLimit`,
   `NewAllocatorWithinRLimit` and `SetAllocator`; go-enclave owns the discovery
   and the ceiling check.
-- `Dockerfile`, `build/docker/devcontainer/compose.yaml`,
-  `.devcontainer.json` and `test/integration/api/docker-compose.yml`
-  carry the caps.
+- `Dockerfile` states the requirement as image labels. It cannot grant it.
+- `build/docker/devcontainer/compose.yaml` grants `IPC_LOCK` and an unlimited
+  memlock ulimit to its `devcontainer`, `devcontainer-gpu` and `benchmark`
+  services. Its `toolchain` and `integration` services drop every capability
+  and cap memlock at 64 MiB, so an unconfigured `qrdbd` there derives 62 MiB.
+- `.devcontainer.json` adds the `IPC_LOCK` capability, which alone is enough.
+- `test/integration/api/docker-compose.yml` runs its `qrdbd` services
+  privileged with an unlimited memlock ulimit.
 
 ## Listeners
 
@@ -94,16 +99,17 @@ has a single owner in the code:
   go-quicraft's host transport. A single-node cluster is built without a
   transport and opens none.
 - **REST and HTTP/3, gRPC, QUIC, MCP and Unix**: `pkg/server` (`startREST`,
-  `startGRPC`, `startQUIC`, `startMCP`). Each one joins `server.host` with its
-  port. The sealed window (`server.ServeSealedWindow`) runs the same set,
+  `startGRPC`, `startQUIC`, `startMCP`, `startUnix`). Each network listener
+  joins `server.host` with its port; Unix binds a socket path. The sealed window (`server.ServeSealedWindow`) runs the same set,
   gated to the seal APIs. HTTP/3 shares the REST port on UDP and lives in
   `pkg/api/rest`.
 - **MySQL, PostgreSQL and etcd**: `pkg/server`'s `server_mysql.go`,
   `server_pgsql.go` and `server_etcd.go`. These compile only under `qrdb_mysql`,
   `qrdb_pgsql` and `qrdb_etcd`, and none of them opens in the sealed window.
   etcd binds each database's own `listen_addr`.
-- **Noise NK enrollment**: `pkg/clusterenroll`, using go-truststrap's Noise
-  server. `cmd/qrdbd` starts it on the first node during TLS resolution and on
+- **Enrollment** (P-256 AES-GCM and Noise NK on one port): `pkg/clusterenroll`,
+  using go-truststrap's bootstrap server. The P-256 suite is always served; the
+  Noise suite is not served in FIPS 140-3 mode. `cmd/qrdbd` starts it on the first node during TLS resolution and on
   every other member after start, wherever the node holds qrdb's self-issued
   cluster CA.
 - **Member join** (Noise NK or P-256 AES-GCM):
@@ -190,65 +196,105 @@ an acknowledgement toward the lease only when that window covers the lease. So:
 
 A wall-clock step does not affect the lease. When the lease is out the read
 falls back to the heartbeat quorum round. [user.md](user.md#keep-replica-clocks-disciplined)
-states the operator requirement; [../05-consistency.md](../05-consistency.md#3-leaseread)
+states the operator requirement; [../key-value/engineering.md](../key-value/engineering.md#leaseread)
 the read guarantee.
 
 ## Build and CI dev-cache passthrough
 
-The `dev` stage of `build/docker/devcontainer/Dockerfile`,
-`build/docker/devcontainer/compose.yaml` and
-`.github/workflows/ci.yml` take the fleet's `DEVCACHE_*` variables
-(`../../handbook/software/conventions/devops.md` §2a) and behave as if no cache
-existed when a variable is unset, empty, or its cache does not answer:
+The image builds, `build/docker/devcontainer/compose.yaml` and
+`.github/workflows/ci.yml` can use a local package cache named by the
+`DEVCACHE_*` variables. They behave as if no cache existed when a variable is
+unset or empty.
 
-- The Dockerfile takes `DEVCACHE_APT_PROXY` and `DEVCACHE_NPM_REGISTRY` as
-  the BuildKit secrets `devcache_apt` and `devcache_npm`, never as build args:
-  a build arg's value is recorded in every `RUN` of the image history, a
-  secret mounted only in the `RUN` that reads it is kept by no layer and no
-  history entry. Around each `apt-get` `RUN` it writes
-  `/etc/apt/apt.conf.d/01devcache` only when the secret is non-empty and a
-  3-second `curl` reaches it, and removes the file at the end of that same
-  `RUN` — the proxy is scoped to the installs inside it, never baked into the
-  image. The Node.js install `RUN` sets npm's registry under the same
-  condition; unlike the apt proxy, that setting is not torn down, because the
-  frontend's own `npm` runs later, at container runtime against the
-  bind-mounted source, not during this image build. The other images that run
-  `apt-get` (the release `Dockerfile`, the cluster proof's fault image, the
-  benchmark images) take `devcache_apt` the same way.
-- `compose.yaml` passes `DEVCACHE_APT_PROXY` and `DEVCACHE_NPM_REGISTRY` as
-  build `secrets:` read from the environment, and the Makefile's image builds
-  as `--secret id=devcache_apt,env=DEVCACHE_APT_PROXY` (and `devcache_npm`)
-  when the variable is set. With the rest of the `DEVCACHE_*` set, compose
-  also passes them as plain `${VAR:-}` runtime environment passthrough.
-  `scripts/ci-image-history.sh`, run in CI on each image it builds, fails an
-  image whose history or config holds a cache address, an apt proxy setting
-  or a `DEVCACHE_` name.
-- The Go module and tool downloads of the Dockerfile's `tools` and `modules`
-  stages take their proxy chain the same way (DS-11899): the Makefile passes
-  `GO_BUILD_PROXY`, else `GOPROXY`, as `--secret id=goproxy,env=...` when one
-  is set, and each `RUN` that fetches mounts the `goproxy` secret and exports
-  `GOPROXY` for that `RUN` alone, `https://proxy.golang.org` when the secret
-  is absent or empty. No build arg and no `ENV` carries it, so neither the
-  history nor the image config keeps the address; the `base` stage still sets
-  `GOPROXY=off`. `scripts/ci-image-history.sh` fails an image that records an
-  element of `GO_BUILD_PROXY`, `GOPROXY` or `DEVCACHE_GOPROXY` other than the
-  public chain (`proxy.golang.org`, `direct`, `off`), its host[:port], or the
-  name `GO_BUILD_PROXY`.
-- In `ci.yml`, `GOPROXY`
-  follows the devops.md §2a formula without its direct entry
-  (`${DEVCACHE_GOPROXY}|https://proxy.golang.org` with the mirror,
-  `https://proxy.golang.org` without it; dependency-resolution.md §7a) beside the
-  `GOPRIVATE` line in `client-build` and `e2e`: `GOPRIVATE` already resolves
-  every `github.com/jeremyhahn/*` module direct, so the cache can only ever
-  accelerate the public modules it was allowed to touch.
-- `ci.yml`'s `test-typescript` job — the one that runs `npm` and Playwright —
-  loads the dev-cache client helper from the dev-cache repo's `v0.1.0` tag over
-  `github.server_url`, and skips the step on github.com, where the route does
-  not exist. The step fails OPEN: a failed fetch or an unreachable cache sets
-  nothing, and the job runs uncached.
+- **apt and npm.** `DEVCACHE_APT_PROXY` and `DEVCACHE_NPM_REGISTRY` reach a
+  build as the BuildKit secrets `devcache_apt` and `devcache_npm`, never as
+  build args: a build arg's value is recorded in the image history, while a
+  secret is kept by no layer and no history entry.
+  - In the `dev` stage of `build/docker/devcontainer/Dockerfile`, the first
+    `apt-get` `RUN` installs `curl` and uses no proxy. Each later `apt-get`
+    `RUN` writes `/etc/apt/apt.conf.d/01devcache` only when the secret is
+    non-empty and a 3-second `curl` reaches it, and removes the file before
+    that `RUN` ends.
+  - The Node.js `RUN` sets npm's global registry under the same condition and
+    leaves it set, because `npm` runs later, inside the container, for the
+    TypeScript SDK.
+  - The release `Dockerfile`, `test/clusterproof/fault.Dockerfile` and the
+    images under `test/performance/` take `devcache_apt` too.
+- **Go modules.** The `tools` and `modules` stages mount the `goproxy` secret
+  in each `RUN` that fetches and export `GOPROXY` for that `RUN` alone,
+  `https://proxy.golang.org` when the secret is absent or empty. The `base`
+  stage sets `GOPROXY=off`.
+- **Makefile.** Image builds pass each secret only when its variable is set.
+  The `goproxy` secret is read from `GO_BUILD_PROXY`, else `GOPROXY`.
+- **Compose.** The `devcontainer` and `benchmark` services take the apt and npm
+  values as build secrets. The running containers get the `DEVCACHE_*` values
+  as environment variables, and a `GOPROXY` that tries `DEVCACHE_GOPROXY`
+  first and then `https://proxy.golang.org`.
+- **CI.** The jobs that run Go directly on a self-hosted runner, and
+  `scripts/in-toolchain-image.sh` for those that run in the toolchain image,
+  set `GOPROXY` to the same chain. `test-typescript` runs on a hosted runner
+  and uses no cache.
 
-The `gpu` stage of the same Dockerfile takes none of these variables; it bakes no
-frontend and no apt proxy of its own.
+`scripts/ci-image-history.sh` runs in CI on the images it builds and in the
+release workflow on the release image. It fails an image whose history or config
+holds a cache or private network address, an apt proxy setting, a `DEVCACHE_`
+name, a Go proxy other than the public chain (`proxy.golang.org`, `direct`,
+`off`), the name `GO_BUILD_PROXY`, or a string shaped like a credential.
+
+The `gpu` stage uses no apt or npm cache.
+
+## Dedicated Raft databases
+
+Each database of a tenant with `raft` isolation is its own Raft group.
+[user.md](user.md#run-dedicated-raft-databases-across-nodes) has the setup;
+this section says how the replicas come to run on the right nodes.
+
+**Placement.** On create, the scheduler (`pkg/placement`) picks distinct,
+healthy nodes with the least load. It names the least loaded one as leader. The
+decision goes into the replicated system KV under
+`__sys:placement/<tenant>/<database>`, so every node reads the same record. If
+the record cannot be written, the create is undone. All founding replicas are
+voters from the start.
+
+**Starting replicas.** Each node runs a `TenantShardReconciler`
+(`pkg/server/tenant_shard_reconciler.go`). It compares the placement records
+with the shards that run locally, and starts or stops shards to match. It acts
+when a record changes, when a tenant's barrier is unsealed, and in any case
+every 5 seconds. It does not start a shard while the tenant's barrier is sealed
+on the node, while the tenant or database is sealed across the cluster, or
+while the tenant is moving to another volume pool. The next pass tries again.
+When a replica is no longer placed on a node, the reconciler stops it and
+deletes its data directory there.
+
+**Replicas added later.** A replica added by `database scale` or by a rebalance
+move joins as an observer. When it has caught up, its own node marks it ready
+and the group's leader makes it a voter. A rebalance move removes the source
+right after it adds the target, before that promotion.
+
+**Data directory.** Each node resolves the volume pool's name to its own mount,
+so the same database may live under different paths on different nodes.
+
+**Barrier keys.** With the `none`, `passphrase` and `shamir` strategies every
+node initializes the tenant's barrier with its own key, and no key travels
+between nodes; see
+[../barrier-seal/architecture.md](../barrier-seal/architecture.md#per-node-barrier-keys).
+Only with a hardware strategy does the creating node send something: the
+tenant's key blob, still sealed by the owner. `pkg/clusterkeys` sends it to
+each replica node:
+
+1. The sender reads the recipient's node key from
+   `GET /v1/cluster/nodekey` over mTLS. It checks that the certificate comes
+   from the cluster CA, is not revoked, and names that node in its URI SAN.
+2. It seals the blob to that key with HPKE (DHKEM(P-256), HKDF-SHA256,
+   AES-256-GCM), so only that node can open it. The envelope carries a 32-byte
+   nonce and expires after 5 minutes.
+3. It posts the envelope to `POST /v1/cluster/keydelivery`. The recipient
+   accepts it only if the placement record puts the database on that node, and
+   adds the blob to its barrier registry. The barrier stays sealed until it is
+   unsealed on that node.
+
+Delivery does not decide the create: a failure is logged for that node as
+`clusterkeys: delivery failed`, and the create succeeds.
 
 ## Not in scope
 

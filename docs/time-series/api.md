@@ -5,7 +5,7 @@
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
 gRPC wire over a UDS, so its methods match the gRPC column. Every capability
-requires a `qrdb_ts` build.
+requires a `qrdb_ts` build. REST calls go to the admin port (`63002` by default).
 
 ## Capability matrix
 
@@ -47,9 +47,12 @@ shapes. `TSDataPoint`:
 
 `TSAggregateRequest` adds `function` (an `AggFunc`) and `interval_ns`.
 Response `TSAggResult` carries `timestamp_ns`, `value` and `count` per bucket.
+An `interval_ns` of zero puts every point in one bucket stamped `0`. When
+`function` is percentile, `TSAggregate` returns the 99th percentile; it has no
+percentile field.
 
 `TSRichQueryRequest` takes `aggregation` (an `AggFunc`), `interval_ns`,
-`group_by` (tag keys), `limit` and `percentile`. The response carries
+`group_by` (tag keys), `limit` and `percentile` (0 to 100). The response carries
 `points`, an optional `aggregated_value`, and `grouped_results` when
 `group_by` is set.
 
@@ -63,7 +66,7 @@ Response `TSAggResult` carries `timestamp_ns`, `value` and `count` per bucket.
 | 3 | min |
 | 4 | max |
 | 5 | count |
-| 6 | percentile (reads `percentile` on rich query) |
+| 6 | percentile (reads `percentile` on rich query; fixed at p99 on aggregate) |
 | 7 | first |
 | 8 | last |
 
@@ -81,12 +84,13 @@ A `duration_ns` of zero means "use the default": a metric whose policy has a
 zero duration, and a metric with no policy at all, are swept at the node's
 `timeseries.default_retention` (seconds). A non-zero `duration_ns` always
 wins. With `default_retention` at zero, its default, such metrics keep every
-point.
+point. The REST `PUT /ts/series/{metric}/retention` handler rejects a
+`duration_ns` of zero or less with 400.
 
 `TSDeleteRequest`: `metric`, optional `tags`, optional `start_ns`/`end_ns`.
 **With no range, the whole series is deleted.**
 
-`TSListMetricsRequest`: optional `prefix` and `limit`.
+`TSListMetricsRequest`: optional `prefix` and `limit` (REST default 100).
 
 ### Wire forms per transport
 
@@ -121,15 +125,15 @@ Aggregate results are bounded by the bucket count.
 
 | Condition | REST | gRPC / Unix |
 |---|---|---|
-| Success | 200 | `OK` |
+| Success | 200 (`POST /ts/write-point` returns 204) | `OK` |
 | `end_ns < start_ns` | 400 | `INVALID_ARGUMENT` |
 | Unknown aggregation function | 400 | `INVALID_ARGUMENT` |
-| `percentile` function without a percentile value | 400 | `INVALID_ARGUMENT` |
-| Retention with `duration_ns <= 0` | 400 | `INVALID_ARGUMENT` |
+| Rich query `percentile` outside 0 to 100 | 400 | `INVALID_ARGUMENT` |
+| Retention with `duration_ns <= 0` (REST) | 400 | `INVALID_ARGUMENT` |
 | Unknown metric on query | 200 with an empty result | `OK` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
 | Barrier sealed | 503 | `UNAVAILABLE` |
-| Built without `qrdb_ts` | 501 — `ServiceNotImplementedError` | `UNIMPLEMENTED` |
+| Built without `qrdb_ts`, or no time-series service registered | 501 — `ServiceNotImplementedError` | `UNIMPLEMENTED` |
 | Write reaching a state machine with no time-series store | 501 | `UNIMPLEMENTED` — `service.CapabilityUnsupportedError` |
 | Point refused by the store on its merits (empty metric, zero timestamp, bad batch point) | 400 | `INVALID_ARGUMENT` — `service.CommandRejectedError` |
 | Write, batch or narrow write that would create a metric when the shard already holds `timeseries.max_metrics` metrics | 429 | `RESOURCE_EXHAUSTED` — `service.MetricLimitError`; the whole batch is refused, a write to a metric that exists never is, and deleting a whole series frees its slot |

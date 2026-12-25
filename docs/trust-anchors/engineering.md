@@ -1,6 +1,6 @@
 # Trust Anchors — Engineering
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Packages
@@ -37,6 +37,16 @@ type Registry interface {
 }
 
 const MaxAnchorsPerTenant = 32
+const MaxAnchorPEMSize = 16 * 1024 // one certificate's DER encoding
+const MaxBundlePEMSize = MaxAnchorPEMSize * (MaxAnchorsPerTenant + 8) // a whole bundle, checked before parsing
+
+const (
+	ActionTrustAnchorAdd    = "trust_anchor.add"
+	ActionTrustAnchorRemove = "trust_anchor.remove"
+)
+
+type KVRegistry struct{ /* the built-in Registry */ }
+type KVOption func(*KVRegistry)
 
 func NewKVRegistry(store kvstore.KVStore, opts ...KVOption) *KVRegistry
 func WithClock(now func() time.Time) KVOption
@@ -68,7 +78,8 @@ registered, and refuses a result above `MaxAnchorsPerTenant`. `Add` and
 `Remove` apply as one compare-and-swap of the set, so the cap check and the
 write cannot race; a store without `kvstore.AtomicKVStore` is refused with
 `AtomicStoreRequiredError`, and a swap that keeps losing ends in
-`ConcurrentUpdateError` with nothing applied.
+`ConcurrentUpdateError` with nothing applied. `Remove` trims and lowercases the
+fingerprint it is given.
 
 With `WithAnchorAuditLogger`, `Add` and `Remove` write `trust_anchor.add` and
 `trust_anchor.remove` to the audit trail before the change commits;
@@ -92,8 +103,13 @@ if anchors == nil {
 		trustanchor.WithAnchorAuditLogger(infra.AuditLogger),
 		trustanchor.WithAnchorAuditPolicy(infra.AuditFailurePolicy))
 }
-n.TrustAnchors = trustanchor.Observe(anchors, n.ClientTrustChanges.Notify)
+n.TrustAnchors = admitAddedAnchors(
+	trustanchor.Observe(anchors, n.ClientTrustChanges.Notify),
+	n.admitClientTrustAnchors) // Pool.AdmitAnchors on every successful Add
 ```
+
+A node without a certificate provider builds no registry, and
+`WireTrustAnchors` does nothing on it.
 
 A composer then installs it on the same `*clienttrust.Pool` it put on its
 listeners:
@@ -104,8 +120,9 @@ go pool.Run(ctx)               // rebuilds the handshake's trust snapshot
 ```
 
 `Invalidate` only schedules a rebuild on the pool's `Run` loop and never
-blocks the notifier; the TLS handshake reads the last snapshot built and never
-the store.
+blocks the notifier; the TLS handshake reads the current snapshot and never the
+store. `AdmitAnchors` widens the current snapshot with anchors just committed
+on this node; when it returns false, the scheduled rebuild adds them.
 
 `sdk/go/node` and `cmd/qrdbd` both do this. An embedder with its own trust
 store passes `server.WithTrustAnchors(myRegistry)`; a store whose anchors are
@@ -124,11 +141,16 @@ consulted.
 
 ## Errors
 
-`EmptyBundleError`, `InvalidAnchorError{Index, Reason}`, `TooManyAnchorsError`,
-`AnchorNotFoundError`, `ExternallyManagedError`, `InvalidTenantError`,
-`StoreError`, `CertificateNotTrustedError`, `NoAnchorsError`,
-`BundleTooLargeError`, `AtomicStoreRequiredError`, `ConcurrentUpdateError`.
-Their transport classes are rows in `pkg/api/errclass` (see [api.md](api.md)).
+| Error | Class (`pkg/api/errclass`) |
+|---|---|
+| `EmptyBundleError`, `InvalidAnchorError`, `InvalidTenantError`, `CertificateNotTrustedError` | `InvalidArgument` |
+| `AnchorNotFoundError` | `NotFound` |
+| `TooManyAnchorsError` | `ResourceExhausted` |
+| `NoAnchorsError`, `ExternallyManagedError` | `FailedPrecondition` |
+| `StoreError` | no row of its own: the class of the error it wraps |
+| `BundleTooLargeError`, `AtomicStoreRequiredError`, `ConcurrentUpdateError` | no row: `Unclassified` (500 / `INTERNAL`) |
+
+[api.md](api.md#errors) gives the status codes.
 
 ## Testing
 

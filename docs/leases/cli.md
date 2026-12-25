@@ -1,6 +1,6 @@
 # Leases — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb lease` — create, revoke, renew, inspect and list
@@ -31,7 +31,8 @@ qrdb lease keep-alive 7
 ```
 
 Run this on an interval comfortably shorter than the TTL. Reading or writing a
-leased key does **not** renew the lease.
+leased key does **not** renew the lease. A lease already past its deadline is not
+renewed: the command fails with not-found once the leader has revoked it.
 
 The leader renews a lease in memory, without a log write. A lease with a
 recorded checkpoint, or any lease while the cluster's `lease-checkpoint` feature
@@ -40,8 +41,8 @@ gate is closed, is renewed through the Raft log instead. Every
 longer than that has left. If leadership changes, the new leader counts every
 lease from that recorded value — or its full TTL when it has none — plus
 `lease.failover_grace` (default `5s`), so `lease ttl` may briefly show a
-remaining TTL above the granted one. Both keys are set in the `lease:` section of the config file;
-see [engineering.md](engineering.md#configuration).
+remaining TTL above the granted one. Both keys are set in the `lease:` section of
+the config file; see [engineering.md](engineering.md#configuration).
 
 ## `qrdb lease ttl <lease-id>`
 

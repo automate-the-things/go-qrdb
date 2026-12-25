@@ -1,6 +1,6 @@
 # Upstream gaps in go-mysql-server
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Register of the go-mysql-server and vitess defects QRDB still meets; each fix belongs upstream.
 
 QRDB's SQL engine is [go-mysql-server](https://github.com/dolthub/go-mysql-server)

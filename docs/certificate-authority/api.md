@@ -62,9 +62,9 @@ The refusal is 403 on REST, `PERMISSION_DENIED` on gRPC and the unix socket,
 [architecture.md](architecture.md#which-tenant-a-certs-call-may-act-on) for why
 deny-by-serial is a CA-operator capability.
 
-`tenant_id` on the MCP `qrdb_cert_list` tool defaults to the **system tenant**
-when omitted; that default is gated exactly like an explicit cross-tenant
-request, so a tenant caller names its own tenant.
+`tenant_id` on the MCP `qrdb_cert_list` tool defaults to the caller's own
+tenant when omitted, as on every transport; naming any other tenant is
+refused.
 
 **`ca info` and `ca bundle` have no distinct endpoint.** Both are CLI aliases
 for `list`: CA-only metadata (DN, fingerprint, validity) and a standalone

@@ -1,6 +1,6 @@
 # Full-Text Search — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Full-text search finds documents that *mention* a word, as opposed to
@@ -13,31 +13,65 @@ field *equals* a value.
 
 ## Prerequisites
 
-- A build with FTS compiled in: `make build WITH_QRDB_FTS=1`.
-- Confirm it is present: `qrdb admin capabilities` reports `fts` as `true`.
-- In code, `fts.Available()` reports the same thing, so you can branch on it
-  without build tags of your own.
+- Build **your own program** with the tag: `go build -tags qrdb_fts ./...`.
+  Without it the build stops at `undefined: fts.NewFTSIndex`.
+- A `storage.Storage` to hold the index. The first run below uses the in-memory
+  one, which is lost when the program ends.
+- `fts.Available()` reports whether the program was built with the tag. It is
+  the only symbol an untagged build has, so keep the code that searches in a
+  file that starts with `//go:build qrdb_fts`.
+
+You do not need a running `qrdbd`. The `fts` row of `qrdb admin capabilities`
+describes the node's build, not your program's.
 
 ## First run
 
 ```go
-import "github.com/jeremyhahn/go-qrdb/pkg/fts"
+//go:build qrdb_fts
 
-idx := fts.NewFTSIndex(store, "messages.Body")
+package main
 
-_ = idx.IndexDocument([]byte("messages/12345"),
-	"Hey, are we still meeting tomorrow at the coffee shop?")
+import (
+	"fmt"
+	"log"
 
-keys, _ := idx.Search("meeting coffee")
-// -> [messages/12345]
+	"github.com/jeremyhahn/go-qrdb/pkg/fts"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+)
+
+func main() {
+	store := memory.NewStorage()
+	defer func() { _ = store.Close() }()
+
+	idx := fts.NewFTSIndex(store, "messages.Body")
+	if err := idx.IndexDocument([]byte("messages/12345"),
+		"Hey, are we still meeting tomorrow at the coffee shop?"); err != nil {
+		log.Fatal(err)
+	}
+
+	keys, err := idx.Search("meeting coffee")
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, key := range keys {
+		fmt.Println(string(key))
+	}
+}
 ```
+
+```bash
+go run -tags qrdb_fts .
+```
+
+It prints `messages/12345`. A search returns the keys you indexed under, not the
+text: read the documents from wherever you keep them.
 
 ## Common tasks
 
 **Find documents containing every term** — this is the default.
 
 ```go
-keys, _ := idx.Search("coffee morning")
+keys, err := idx.Search("coffee morning")
 // matches "Good morning! Want coffee?"
 // does NOT match "Good morning!"  (no "coffee")
 ```
@@ -45,14 +79,21 @@ keys, _ := idx.Search("coffee morning")
 **Find documents containing any term.**
 
 ```go
-keys, _ := idx.SearchOr("coffee tea")
+keys, err := idx.SearchOr("coffee tea")
 // matches "Want coffee?", "Want tea?", "Coffee or tea?"
+```
+
+**Change a document.** Index it again under the same key. The new text replaces
+the old one.
+
+```go
+err := idx.IndexDocument([]byte("messages/12345"), "Lunch instead?")
 ```
 
 **Take a document out of the index.**
 
 ```go
-_ = idx.RemoveDocument([]byte("messages/12345"))
+err := idx.RemoveDocument([]byte("messages/12345"))
 ```
 
 **Turn on stemming**, so "runs" also matches "run". Stemming is
@@ -65,8 +106,8 @@ idx := fts.NewFTSIndex(store, "messages.Body", fts.WithAnalyzer(analyzer))
 
 `SimpleStemmer` strips common English suffixes — `running` → `runn`,
 `messages` → `messag`, `quickly` → `quick` — so `running` does not match `run`,
-nor `messages` match `message`. For real accuracy, implement the `Stemmer` interface with Porter2 or a
-language-specific stemmer.
+nor `messages` match `message`. For real accuracy, implement the `Stemmer`
+interface with Porter2 or a language-specific stemmer.
 
 **Change the stop-word list.**
 
@@ -74,7 +115,8 @@ language-specific stemmer.
 analyzer := fts.NewAnalyzer(fts.WithStopWords([]string{"the", "and", "foo"}))
 ```
 
-The list replaces the default one; it is not added to it.
+The list replaces the default one; it is not added to it. Pass `nil` to index
+every word.
 
 **Search CJK text.** Nothing to configure — Han, Katakana and Hiragana
 characters are each indexed as their own token, so character-level search works
@@ -86,7 +128,8 @@ out of the box.
 causes: the word is a stop word and was removed at index time; you turned
 stemming on (or off) *after* indexing, so the stored tokens no longer match the
 query's; or the text was indexed under a different index name. Changing the
-analyzer means reindexing — the tokens on disk were produced by the old one.
+analyzer means indexing every document again — the stored tokens were produced
+by the old one.
 
 **Searching a phrase matches documents with the words scattered.** Phrase
 queries do not exist. `Search("coffee shop")` is "contains coffee AND contains
@@ -97,16 +140,22 @@ them.
 are unordered. Sort them yourself on whatever your application considers
 important.
 
-**Emoji do not match.** They are treated as punctuation and are not indexed.
+**Emoji do not match.** They are treated like punctuation and are not indexed.
 
 **A typo returns nothing.** There is no fuzzy matching or typo tolerance.
 
-**Deleting lots of documents is slow.** `RemoveDocument` scans all term entries,
-which is O(total index entries). For a bulk purge, rebuilding the index is
-usually faster than removing document by document.
+**Deleting or changing lots of documents is slow.** `RemoveDocument`, and
+`IndexDocument` for a key already indexed, scan every term entry of the index.
+For a bulk change, clear the whole index and index the documents you keep. An
+index is every key that starts with `fts:<name>:`, and `;` is the character
+after `:`:
 
-**`fts.Available()` is false.** The binary was built without the `qrdb_fts`
-tag. Rebuild with `WITH_QRDB_FTS=1`.
+```go
+err := store.DeleteRange([]byte("fts:messages.Body:"), []byte("fts:messages.Body;"))
+```
+
+**`fts.Available()` is false, or the build says `undefined: fts.NewFTSIndex`.**
+Your program was built without the tag. Build it with `-tags qrdb_fts`.
 
 **You need this over the network.** There is no transport surface;
 [api.md](api.md) lists what is missing.
