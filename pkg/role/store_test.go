@@ -18,10 +18,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -231,8 +233,13 @@ func (f *faultKVStore) CompareAndDelete(ctx context.Context, key string, expecte
 	return f.inner.CompareAndDelete(ctx, key, expected)
 }
 
-// CompareAndSwap implements kvstore.AtomicKVStore.
+// CompareAndSwap implements kvstore.AtomicKVStore. It is a write, so it
+// counts against putFailAt exactly as Put does.
 func (f *faultKVStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	f.putCount++
+	if f.putFailAt > 0 && f.putCount >= f.putFailAt {
+		return false, f.putErr
+	}
 	return f.inner.CompareAndSwap(ctx, key, expected, next)
 }
 
@@ -1684,6 +1691,483 @@ func TestGetRoleByName_StoreGetError(t *testing.T) {
 	if !errors.As(err, &target) {
 		t.Fatalf("expected *StoreError, got %T: %v", err, err)
 	}
+}
+
+// writeFaultStore is a memKVStore that fails its failAt-th write (1-based),
+// or every write from then on when persist is set. With lands set the failing
+// write takes effect and only its answer is lost. noBatch hides the guarded
+// batch, as a store without a transaction plane does. onWrite runs before
+// every write: another caller acting between UpdateRole's read and its write.
+// onGet runs before every read, which fails with the error it returns.
+type writeFaultStore struct {
+	*memKVStore
+	noBatch bool
+	failAt  int
+	persist bool
+	lands   bool
+	writes  int
+	onWrite func()
+	onGet   func(key string) error
+}
+
+func (f *writeFaultStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if f.onGet != nil {
+		if err := f.onGet(key); err != nil {
+			return nil, err
+		}
+	}
+	return f.memKVStore.Get(ctx, key)
+}
+
+var errInjectedWrite = errors.New("injected write fault")
+
+func (f *writeFaultStore) write(op func() (bool, error)) (bool, error) {
+	if hook := f.onWrite; hook != nil {
+		f.onWrite = nil
+		hook()
+		f.onWrite = hook
+	}
+	f.writes++
+	if f.failAt == 0 || f.writes < f.failAt || (f.writes > f.failAt && !f.persist) {
+		return op()
+	}
+	if f.lands {
+		if _, err := op(); err != nil {
+			return false, err
+		}
+	}
+	return false, errInjectedWrite
+}
+
+func (f *writeFaultStore) HasGuardedBatch() bool { return !f.noBatch }
+
+func (f *writeFaultStore) Put(ctx context.Context, key string, value []byte) error {
+	_, err := f.write(func() (bool, error) { return true, f.memKVStore.Put(ctx, key, value) })
+	return err
+}
+
+func (f *writeFaultStore) Delete(ctx context.Context, key string) error {
+	_, err := f.write(func() (bool, error) { return true, f.memKVStore.Delete(ctx, key) })
+	return err
+}
+
+func (f *writeFaultStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return f.write(func() (bool, error) { return f.memKVStore.PutIfAbsent(ctx, key, value) })
+}
+
+func (f *writeFaultStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return f.write(func() (bool, error) { return f.memKVStore.CompareAndDelete(ctx, key, expected) })
+}
+
+func (f *writeFaultStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return f.write(func() (bool, error) { return f.memKVStore.CompareAndSwap(ctx, key, expected, next) })
+}
+
+func (f *writeFaultStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return f.write(func() (bool, error) { return f.memKVStore.PutAllIfAllUnchanged(ctx, guards, writes) })
+}
+
+// eachUpdateStore runs fn over a store with a guarded batch and one without.
+func eachUpdateStore(t *testing.T, fn func(t *testing.T, kv *writeFaultStore, svc RoleServicer)) {
+	t.Helper()
+	for name, noBatch := range map[string]bool{"guarded batch": false, "single-key writes": true} {
+		t.Run(name, func(t *testing.T) {
+			kv := &writeFaultStore{memKVStore: newMemKVStore(), noBatch: noBatch}
+			svc, err := NewStore(kv, WithHolderRevoker(noHolders{}),
+				WithReconcilePolling(time.Millisecond, 10*time.Millisecond))
+			if err != nil {
+				t.Fatalf("NewStore: %v", err)
+			}
+			fn(t, kv, svc)
+		})
+	}
+}
+
+// requireNames asserts that the role is stored under held, that a lookup by
+// held finds it, and that a lookup by free finds nothing.
+func requireNames(t *testing.T, svc RoleServicer, id, held, free string) {
+	t.Helper()
+	ctx := context.Background()
+	stored, err := svc.GetRole(ctx, id)
+	if err != nil {
+		t.Fatalf("GetRole: %v", err)
+	}
+	if stored.Name != held {
+		t.Errorf("record name = %q, want %q", stored.Name, held)
+	}
+	if got, err := svc.GetRoleByName(ctx, "acme", held); err != nil || got.ID != id {
+		t.Errorf("GetRoleByName(%q) = %v, %v, want role %s", held, got, err, id)
+	}
+	var notFound *RoleNotFoundError
+	if got, err := svc.GetRoleByName(ctx, "acme", free); !errors.As(err, &notFound) {
+		t.Errorf("GetRoleByName(%q) = %v, %v, want *RoleNotFoundError", free, got, err)
+	}
+}
+
+func TestUpdateRole_InvalidPermissionLeavesTheNameIndex(t *testing.T) {
+	eachUpdateStore(t, func(t *testing.T, kv *writeFaultStore, svc RoleServicer) {
+		r := createTestRole(t, svc, "a", "acme")
+		before := kv.writes
+
+		_, err := svc.UpdateRole(context.Background(), &UpdateRoleRequest{
+			ID:          r.ID,
+			Name:        "b",
+			Permissions: []permission.Permission{"no:such:permission"},
+		})
+		var invalid *InvalidPermissionError
+		if !errors.As(err, &invalid) {
+			t.Fatalf("UpdateRole = %v, want *InvalidPermissionError", err)
+		}
+		if kv.writes != before {
+			t.Errorf("a refused update made %d write(s)", kv.writes-before)
+		}
+		requireNames(t, svc, r.ID, "a", "b")
+	})
+}
+
+// TestUpdateRole_EachWriteFailing fails every write of a rename in turn: once
+// or from then on, refused or landed with its answer lost. Both lookups must
+// agree with the record afterwards, and an index entry may stay behind only
+// when the update reports it.
+func TestUpdateRole_EachWriteFailing(t *testing.T) {
+	ctx := context.Background()
+	for _, noBatch := range []bool{false, true} {
+		for _, persist := range []bool{false, true} {
+			for _, lands := range []bool{false, true} {
+				for failAt := 1; ; failAt++ {
+					kv := &writeFaultStore{memKVStore: newMemKVStore(), noBatch: noBatch}
+					svc, err := NewStore(kv, WithReconcilePolling(time.Millisecond, 10*time.Millisecond))
+					if err != nil {
+						t.Fatalf("NewStore: %v", err)
+					}
+					r := createTestRole(t, svc, "a", "acme")
+					kv.writes, kv.failAt, kv.persist, kv.lands = 0, failAt, persist, lands
+
+					_, uerr := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "b"})
+					reached := kv.writes >= failAt
+					kv.failAt = 0
+
+					t.Run(fmt.Sprintf("noBatch=%t persist=%t lands=%t write %d", noBatch, persist, lands, failAt), func(t *testing.T) {
+						stored, err := svc.GetRole(ctx, r.ID)
+						if err != nil {
+							t.Fatalf("GetRole: %v", err)
+						}
+						held, free := "a", "b"
+						if stored.Name == "b" {
+							held, free = "b", "a"
+						}
+						requireNames(t, svc, r.ID, held, free)
+
+						if uerr == nil && held != "b" {
+							t.Error("UpdateRole reported success and the record kept its name")
+						}
+						if !lands && reached && uerr == nil {
+							t.Error("UpdateRole reported success over a failed write")
+						}
+						if uerr != nil && !errors.Is(uerr, errInjectedWrite) {
+							t.Errorf("UpdateRole = %v, want the injected fault in its chain", uerr)
+						}
+						var reported *IndexCompensationError
+						if errors.As(uerr, &reported) {
+							return
+						}
+						if uerr != nil && held != "a" {
+							t.Errorf("UpdateRole = %v, but the rename was made", uerr)
+						}
+						if v, err := kv.Get(ctx, nameIndexKey("acme", free)); err != nil || v != nil {
+							t.Errorf("index entry of %q = %q, %v, want none", free, v, err)
+						}
+					})
+					if !reached {
+						break
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestUpdateRole_ConcurrentRenamesToOneName(t *testing.T) {
+	ctx := context.Background()
+	for _, noBatch := range []bool{false, true} {
+		for range 50 {
+			var kv kvstore.KVStore = newMemKVStore()
+			if noBatch {
+				kv = &singleKeyStore{AtomicKVStore: newMemKVStore()}
+			}
+			svc, err := NewStore(kv)
+			if err != nil {
+				t.Fatalf("NewStore: %v", err)
+			}
+			roles := []*Role{createTestRole(t, svc, "a", "acme"), createTestRole(t, svc, "b", "acme")}
+			errs := make([]error, len(roles))
+			var wg sync.WaitGroup
+			for i, r := range roles {
+				wg.Go(func() {
+					_, errs[i] = svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "c"})
+				})
+			}
+			wg.Wait()
+
+			winner, loser := 0, 1
+			if errs[0] != nil {
+				winner, loser = 1, 0
+			}
+			var exists *RoleNameExistsError
+			if errs[winner] != nil || !errors.As(errs[loser], &exists) {
+				t.Fatalf("renames = %v, want one success and one *RoleNameExistsError", errs)
+			}
+			requireNames(t, svc, roles[winner].ID, "c", roles[winner].Name)
+			if got, err := svc.GetRoleByName(ctx, "acme", roles[loser].Name); err != nil || got.ID != roles[loser].ID {
+				t.Fatalf("the refused role is not found by its name: %v, %v", got, err)
+			}
+		}
+	}
+}
+
+// singleKeyStore hides every capability but the single-key verbs and is
+// safe for concurrent use, which the counting doubles are not.
+type singleKeyStore struct{ kvstore.AtomicKVStore }
+
+// TestUpdateRole_RecordChangedMeanwhile drives another writer between the
+// update's read and its first write.
+func TestUpdateRole_RecordChangedMeanwhile(t *testing.T) {
+	ctx := context.Background()
+
+	// once runs fn before the first write only, on a store over the same data.
+	once := func(t *testing.T, kv *writeFaultStore, fn func(other RoleServicer)) {
+		t.Helper()
+		other, err := NewStore(kv.memKVStore, WithHolderRevoker(noHolders{}))
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		done := false
+		kv.onWrite = func() {
+			if !done {
+				done = true
+				fn(other)
+			}
+		}
+	}
+
+	t.Run("a permission change is kept by the rename", func(t *testing.T) {
+		eachUpdateStore(t, func(t *testing.T, kv *writeFaultStore, svc RoleServicer) {
+			r := createTestRole(t, svc, "a", "acme")
+			once(t, kv, func(other RoleServicer) {
+				if _, err := other.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Permissions: []permission.Permission{permission.KVGet}}); err != nil {
+					t.Errorf("concurrent update: %v", err)
+				}
+			})
+			got, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "b"})
+			if err != nil {
+				t.Fatalf("UpdateRole: %v", err)
+			}
+			if len(got.Permissions) != 1 || got.Permissions[0] != permission.KVGet {
+				t.Errorf("permissions = %v, want the concurrent change kept", got.Permissions)
+			}
+			requireNames(t, svc, r.ID, "b", "a")
+		})
+	})
+
+	t.Run("a rename is kept by a permission change", func(t *testing.T) {
+		eachUpdateStore(t, func(t *testing.T, kv *writeFaultStore, svc RoleServicer) {
+			r := createTestRole(t, svc, "a", "acme")
+			once(t, kv, func(other RoleServicer) {
+				if _, err := other.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "b"}); err != nil {
+					t.Errorf("concurrent rename: %v", err)
+				}
+			})
+			if _, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Permissions: []permission.Permission{permission.KVGet}}); err != nil {
+				t.Fatalf("UpdateRole: %v", err)
+			}
+			requireNames(t, svc, r.ID, "b", "a")
+		})
+	})
+
+	t.Run("a delete is not undone", func(t *testing.T) {
+		eachUpdateStore(t, func(t *testing.T, kv *writeFaultStore, svc RoleServicer) {
+			r := createTestRole(t, svc, "a", "acme")
+			once(t, kv, func(other RoleServicer) {
+				if err := other.DeleteRole(ctx, r.ID); err != nil {
+					t.Errorf("concurrent delete: %v", err)
+				}
+			})
+			_, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "b"})
+			var notFound *RoleNotFoundError
+			if !errors.As(err, &notFound) {
+				t.Fatalf("UpdateRole = %v, want *RoleNotFoundError", err)
+			}
+			kv.data.Range(func(key, _ any) bool {
+				t.Errorf("key %v is left behind", key)
+				return true
+			})
+		})
+	})
+
+	t.Run("the name is taken", func(t *testing.T) {
+		eachUpdateStore(t, func(t *testing.T, kv *writeFaultStore, svc RoleServicer) {
+			r := createTestRole(t, svc, "a", "acme")
+			var taker *Role
+			once(t, kv, func(other RoleServicer) { taker = createTestRole(t, other, "b", "acme") })
+			_, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "b"})
+			var exists *RoleNameExistsError
+			if !errors.As(err, &exists) {
+				t.Fatalf("UpdateRole = %v, want *RoleNameExistsError", err)
+			}
+			requireNames(t, svc, r.ID, "a", "c")
+			requireNames(t, svc, taker.ID, "b", "c")
+		})
+	})
+
+	t.Run("a record that never settles is an error", func(t *testing.T) {
+		eachUpdateStore(t, func(t *testing.T, kv *writeFaultStore, svc RoleServicer) {
+			r := createTestRole(t, svc, "a", "acme")
+			kv.onWrite = func() {
+				stored, err := svc.GetRole(ctx, r.ID)
+				if err != nil {
+					t.Errorf("GetRole: %v", err)
+					return
+				}
+				stored.UpdatedAt = stored.UpdatedAt.Add(time.Second)
+				data, err := marshalRole(stored)
+				if err != nil {
+					t.Errorf("marshalRole: %v", err)
+					return
+				}
+				if err := kv.memKVStore.Put(ctx, primaryKey(r.ID), data); err != nil {
+					t.Errorf("Put: %v", err)
+				}
+			}
+			_, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "b"})
+			var target *StoreError
+			if !errors.As(err, &target) {
+				t.Fatalf("UpdateRole = %v, want *StoreError", err)
+			}
+			kv.onWrite = nil
+			requireNames(t, svc, r.ID, "a", "b")
+		})
+	})
+}
+
+// TestUpdateRole_OldNameLookupFails: a rename that cannot read whose entry
+// the old name is writes nothing.
+func TestUpdateRole_OldNameLookupFails(t *testing.T) {
+	kv := &writeFaultStore{memKVStore: newMemKVStore()}
+	svc := mustRoleStore(t, kv)
+	r := createTestRole(t, svc, "a", "acme")
+	readErr := errors.New("injected read fault")
+	kv.onGet = func(key string) error {
+		if key == nameIndexKey("acme", "a") {
+			return readErr
+		}
+		return nil
+	}
+	if _, err := svc.UpdateRole(context.Background(), &UpdateRoleRequest{ID: r.ID, Name: "b"}); !errors.Is(err, readErr) {
+		t.Fatalf("UpdateRole = %v, want the injected read fault", err)
+	}
+	kv.onGet = nil
+	requireNames(t, svc, r.ID, "a", "b")
+}
+
+// TestUpdateRole_OldNameHeldByAnotherRole: an entry of the old name that
+// points to another role is not the renamed role's to remove.
+func TestUpdateRole_OldNameHeldByAnotherRole(t *testing.T) {
+	eachUpdateStore(t, func(t *testing.T, kv *writeFaultStore, svc RoleServicer) {
+		ctx := context.Background()
+		r := createTestRole(t, svc, "a", "acme")
+		oldKey := nameIndexKey("acme", "a")
+		if err := kv.memKVStore.Put(ctx, oldKey, []byte("other")); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		if _, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "b"}); err != nil {
+			t.Fatalf("UpdateRole: %v", err)
+		}
+		requireNames(t, svc, r.ID, "b", "a")
+		if v, err := kv.Get(ctx, oldKey); err != nil || string(v) != "other" {
+			t.Errorf("old name entry = %q, %v, want it kept for the other role", v, err)
+		}
+	})
+}
+
+// TestUpdateRole_LostAnswerReadBack covers the read that decides a record
+// write whose answer was lost, on a store without a guarded batch.
+func TestUpdateRole_LostAnswerReadBack(t *testing.T) {
+	ctx := context.Background()
+	// The record write is the second write of a rename, after the claim.
+	setup := func(t *testing.T, lands bool) (*writeFaultStore, RoleServicer, *Role) {
+		t.Helper()
+		kv := &writeFaultStore{memKVStore: newMemKVStore(), noBatch: true}
+		svc := mustRoleStore(t, kv)
+		r := createTestRole(t, svc, "a", "acme")
+		kv.writes, kv.failAt, kv.lands = 0, 2, lands
+		return kv, svc, r
+	}
+
+	for _, lands := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the read fails, landed=%t", lands), func(t *testing.T) {
+			kv, svc, r := setup(t, lands)
+			kv.onGet = func(string) error {
+				if kv.writes >= 2 {
+					return errors.New("injected read fault")
+				}
+				return nil
+			}
+			_, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "b"})
+			var reported *IndexCompensationError
+			if !errors.As(err, &reported) || !errors.Is(err, errInjectedWrite) {
+				t.Fatalf("UpdateRole = %v, want *IndexCompensationError around the write fault", err)
+			}
+			kv.onGet = nil
+			if lands {
+				requireNames(t, svc, r.ID, "b", "a")
+			} else {
+				requireNames(t, svc, r.ID, "a", "b")
+			}
+		})
+	}
+
+	t.Run("another writer built on the landed rename", func(t *testing.T) {
+		kv, svc, r := setup(t, true)
+		done := false
+		kv.onGet = func(string) error {
+			if kv.writes < 2 || done {
+				return nil
+			}
+			done = true
+			_, err := mustRoleStore(t, kv.memKVStore).UpdateRole(ctx, &UpdateRoleRequest{
+				ID: r.ID, Permissions: []permission.Permission{permission.KVGet},
+			})
+			return err
+		}
+		if _, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "b"}); err != nil {
+			t.Fatalf("UpdateRole: %v", err)
+		}
+		requireNames(t, svc, r.ID, "b", "a")
+	})
+}
+
+func TestUpdateRole_StoreNotAtomic(t *testing.T) {
+	mem := newMemKVStore()
+	r := createTestRole(t, mustRoleStore(t, mem), "a", "acme")
+	svc := mustRoleStore(t, &nonAtomicKVStore{KVStore: mem})
+	for _, req := range []*UpdateRoleRequest{
+		{ID: r.ID, Name: "b"},
+		{ID: r.ID, Permissions: []permission.Permission{permission.KVGet}},
+	} {
+		if _, err := svc.UpdateRole(context.Background(), req); !errors.Is(err, ErrStoreNotAtomic) {
+			t.Errorf("UpdateRole(%+v) = %v, want ErrStoreNotAtomic", req, err)
+		}
+	}
+	requireNames(t, svc, r.ID, "a", "b")
+}
+
+func mustRoleStore(t *testing.T, kv kvstore.KVStore) RoleServicer {
+	t.Helper()
+	svc, err := NewStore(kv)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	return svc
 }
 
 func TestUpdateRole_PutPrimaryFails(t *testing.T) {
