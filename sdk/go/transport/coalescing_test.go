@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -52,6 +53,31 @@ type mockBatchTransport struct {
 	scanErr    error
 	existsOk   bool
 	existsErr  error
+
+	// direct records the Put, Get and Delete calls that reached the
+	// transport itself rather than ExecuteBatch.
+	direct []directCall
+	// directErr is returned by Put, Get and Delete.
+	directErr error
+	// getResult backs Get.
+	getResult []byte
+}
+
+// directCall is one Put, Get or Delete the mock received, with the options
+// it carried resolved.
+type directCall struct {
+	method string
+	key    string
+	value  string
+	write  writeOptions
+	read   readOptions
+}
+
+// directCalls returns a copy of the recorded direct calls.
+func (m *mockBatchTransport) directCalls() []directCall {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]directCall(nil), m.direct...)
 }
 
 func (m *mockBatchTransport) Connect(_ context.Context) error { return nil }
@@ -61,14 +87,23 @@ func (m *mockBatchTransport) Request(_ context.Context, _ string, _, _ any) erro
 	return nil
 }
 
-func (m *mockBatchTransport) Put(_ context.Context, _ string, _ []byte, _ ...WriteOption) error {
-	return nil
+func (m *mockBatchTransport) Put(_ context.Context, key string, value []byte, opts ...WriteOption) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.direct = append(m.direct, directCall{method: "Put", key: key, value: string(value), write: ResolveWriteOptions(opts...)})
+	return m.directErr
 }
-func (m *mockBatchTransport) Get(_ context.Context, _ string, _ ...ReadOption) ([]byte, error) {
-	return nil, nil
+func (m *mockBatchTransport) Get(_ context.Context, key string, opts ...ReadOption) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.direct = append(m.direct, directCall{method: "Get", key: key, read: ResolveReadOptions(opts...)})
+	return m.getResult, m.directErr
 }
-func (m *mockBatchTransport) Delete(_ context.Context, _ string, _ ...WriteOption) error {
-	return nil
+func (m *mockBatchTransport) Delete(_ context.Context, key string, opts ...WriteOption) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.direct = append(m.direct, directCall{method: "Delete", key: key, write: ResolveWriteOptions(opts...)})
+	return m.directErr
 }
 func (m *mockBatchTransport) List(_ context.Context, _ string, _ ...ReadOption) ([]string, error) {
 	m.mu.Lock()
@@ -948,6 +983,95 @@ func TestCoalescing_PutsRacingClose(t *testing.T) {
 		}
 		if got := len(mock.allOps()); got != stored {
 			t.Fatalf("%d Puts reported success, the server got %d", stored, got)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Calls with options
+// ---------------------------------------------------------------------------
+
+// TestCoalescing_OptionsReachInner sends Put, Delete and Get with options:
+// each reaches the inner client itself, options intact, and no batch runs.
+func TestCoalescing_OptionsReachInner(t *testing.T) {
+	ct, mock := newCoalescing()
+	defer ct.Close()
+	mock.getResult = []byte("stale")
+	ctx := context.Background()
+
+	if err := ct.Put(ctx, "p", []byte("v"), WithWriteMode(WriteModeBatched)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if err := ct.Delete(ctx, "d", WithWriteMode(WriteModeWALDurable)); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	got, err := ct.Get(ctx, "g", WithConsistency(ConsistencyEventual), WithAllowStale())
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if string(got) != "stale" {
+		t.Errorf("Get = %q, want the inner client's value %q", got, "stale")
+	}
+
+	want := []directCall{
+		{method: "Put", key: "p", value: "v", write: writeOptions{Mode: WriteModeBatched, ModeSet: true}},
+		{method: "Delete", key: "d", write: writeOptions{Mode: WriteModeWALDurable, ModeSet: true}},
+		{method: "Get", key: "g", read: readOptions{Consistency: ConsistencyEventual, ConsistencySet: true, AllowStale: true}},
+	}
+	if calls := mock.directCalls(); !slices.Equal(calls, want) {
+		t.Errorf("inner client got %+v, want %+v", calls, want)
+	}
+	if n := mock.callCount(); n != 0 {
+		t.Errorf("ExecuteBatch ran %d times for calls with options, want 0", n)
+	}
+}
+
+// callsWithOptions runs Put, Delete and Get with an option each and returns
+// their errors by method.
+func callsWithOptions(ct *CoalescingTransport) map[string]error {
+	ctx := context.Background()
+	_, getErr := ct.Get(ctx, "k", WithConsistency(ConsistencyEventual))
+	return map[string]error{
+		"Put":    ct.Put(ctx, "k", []byte("v"), WithWriteMode(WriteModeBatched)),
+		"Delete": ct.Delete(ctx, "k", WithWriteMode(WriteModeBatched)),
+		"Get":    getErr,
+	}
+}
+
+func TestCoalescing_OptionsInnerErrorReturned(t *testing.T) {
+	ct, mock := newCoalescing()
+	defer ct.Close()
+	mock.directErr = errors.New("refused")
+	for method, err := range callsWithOptions(ct) {
+		if !errors.Is(err, mock.directErr) {
+			t.Errorf("%s: got %v, want the inner client's error", method, err)
+		}
+	}
+}
+
+func TestCoalescing_OptionsAfterClose(t *testing.T) {
+	ct, mock := newCoalescing()
+	if err := ct.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	for method, err := range callsWithOptions(ct) {
+		var ce *ClosedError
+		if !errors.As(err, &ce) {
+			t.Errorf("%s: got %v, want *ClosedError", method, err)
+		}
+	}
+	if calls := mock.directCalls(); len(calls) != 0 {
+		t.Errorf("the closed transport passed on %+v", calls)
+	}
+}
+
+func TestCoalescing_OptionsInnerWithoutKVClient(t *testing.T) {
+	ct := WithCoalescing(bareTransport{})
+	defer ct.Close()
+	for method, err := range callsWithOptions(ct) {
+		var capErr *CapabilityUnsupportedError
+		if !errors.As(err, &capErr) {
+			t.Errorf("%s: got %v, want *CapabilityUnsupportedError", method, err)
 		}
 	}
 }
