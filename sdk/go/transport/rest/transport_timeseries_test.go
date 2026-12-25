@@ -22,7 +22,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -1423,12 +1425,77 @@ func TestTagsMapToSlice(t *testing.T) {
 }
 
 func TestEncodeTagsQuery(t *testing.T) {
-	result := encodeTagsQuery([]transport.TSTag{
+	result, err := encodeTagsQuery([]transport.TSTag{
 		{Key: "host", Value: "a"},
 		{Key: "env", Value: "prod"},
 	})
-	if result != "host=a,env=prod" {
-		t.Errorf("expected 'host=a,env=prod', got %q", result)
+	if err != nil || result != "host=a,env=prod" {
+		t.Errorf("expected 'host=a,env=prod', got %q, %v", result, err)
+	}
+}
+
+// TestTagsQuery_UncarriableTagRefused pins that a tag the comma-separated
+// key=value query form cannot carry is refused before the wire: the server
+// would read another filter, and a delete would remove other points.
+func TestTagsQuery_UncarriableTagRefused(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+	rt := newWiredTransport(srv)
+	ctx := context.Background()
+
+	for name, tag := range map[string]transport.TSTag{
+		"comma in value":     {Key: "host", Value: "a,env=prod"},
+		"comma in key":       {Key: "ho,st", Value: "a"},
+		"equals in key":      {Key: "ho=st", Value: "a"},
+		"empty key":          {Value: "a"},
+		"space around value": {Key: "host", Value: " a"},
+		"space around key":   {Key: "host ", Value: "a"},
+	} {
+		tags := []transport.TSTag{{Key: "region", Value: "eu"}, tag}
+		for method, call := range map[string]func() error{
+			"TSQuery": func() error {
+				_, err := rt.TSQuery(ctx, &transport.TSQueryRequest{Metric: "cpu", Tags: tags})
+				return err
+			},
+			"TSDeleteSeries": func() error {
+				_, err := rt.TSDeleteSeries(ctx, &transport.TSDeleteRequest{Metric: "cpu", Tags: tags})
+				return err
+			},
+		} {
+			t.Run(method+"/"+name, func(t *testing.T) {
+				err := call()
+				var re *transport.RequestError
+				if !errors.As(err, &re) || re.Method != method || !strings.Contains(err.Error(), strconv.Quote(tag.Key)) {
+					t.Fatalf("error = %v, want a %s RequestError naming the tag", err, method)
+				}
+			})
+		}
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("an uncarriable tag reached the server %d time(s)", n)
+	}
+}
+
+// TestTagsQuery_CarriableTagSent pins the form the server reads: a value may
+// hold "=", which the server splits off the key once.
+func TestTagsQuery_CarriableTagSent(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Query().Get("tags")
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+
+	tags := []transport.TSTag{{Key: "host", Value: "a"}, {Key: "expr", Value: "x=1 & y"}, {Key: "empty"}}
+	if _, err := newWiredTransport(srv).TSQuery(context.Background(), &transport.TSQueryRequest{Metric: "cpu", Tags: tags}); err != nil {
+		t.Fatalf("TSQuery: %v", err)
+	}
+	if want := "host=a,expr=x=1 & y,empty="; got != want {
+		t.Fatalf("tags = %q, want %q", got, want)
 	}
 }
 
