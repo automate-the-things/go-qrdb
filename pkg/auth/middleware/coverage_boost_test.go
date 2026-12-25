@@ -458,7 +458,7 @@ func TestStreamInterceptor_PublicMethod_PassThrough(t *testing.T) {
 	}
 
 	info := &grpc.StreamServerInfo{FullMethod: "/grpc.health.v1.Health/Watch"}
-	err := interceptor(nil, &boostServerStream{ctx: context.Background()}, info, handler)
+	err := interceptor(nil, &mockServerStream{ctx: context.Background()}, info, handler)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -496,12 +496,3 @@ func (c *captureAuthorizer) Authorize(ctx context.Context, _ *auth.Identity, _, 
 	}
 	return c.err
 }
-
-// boostServerStream is a minimal grpc.ServerStream for interceptor tests.
-// Named distinctly to avoid collision with the one in middleware_test.go.
-type boostServerStream struct {
-	grpc.ServerStream
-	ctx context.Context
-}
-
-func (s *boostServerStream) Context() context.Context { return s.ctx }

@@ -40,16 +40,8 @@ type CORSConfig struct {
 	AllowCredentials bool
 }
 
-// corsMiddleware wraps an HTTP handler with CORS support. It handles
-// preflight OPTIONS requests and sets the appropriate response headers
-// for cross-origin access.
-func corsMiddleware(cfg CORSConfig, next http.Handler) http.Handler {
-	p := newCORSPolicy(cfg)
-	return p.headers(p.preflight(next))
-}
-
 // corsPolicy is one CORSConfig compiled for matching. Its two layers,
-// headers and preflight, together make corsMiddleware; the server mounts
+// headers above preflight, together serve CORS; the server mounts
 // them apart so a layer between them -- the client-address limiter, which
 // charges a preflight -- answers an allowed origin with the same
 // Access-Control-Allow-Origin a served request gets.
