@@ -36,7 +36,6 @@ import (
 	"testing"
 
 	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
-	"gopkg.in/yaml.v3"
 )
 
 // releaseAssetNames is the asset set of 1.2.3-alpha on both platforms, less
@@ -731,19 +730,9 @@ func TestCIPutsTheClockStampBack(t *testing.T) {
 // TestCIsReproducibleBuildsWriteTheSBOMs: ci.yml's two builds make the set the
 // asset check demands, SBOMs included, before the check runs (#2783).
 func TestCIsReproducibleBuildsWriteTheSBOMs(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "ci.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var wf struct {
-		Jobs map[string]struct {
-			Steps []struct {
-				Run string `yaml:"run"`
-			} `yaml:"steps"`
-		} `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(raw, &wf); err != nil {
-		t.Fatal(err)
+	var wf digestWorkflow
+	if err := gocodecyaml.New[digestWorkflow]().Unmarshal(readCIWorkflowBytes(t), &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
 	}
 	for _, leg := range []string{"reproducible-a", "reproducible-b"} {
 		found := false
