@@ -241,9 +241,12 @@ type cliPlacementPolicies struct {
 	getErr error
 }
 
-func (s *cliPlacementPolicies) Set(_ context.Context, p placementpolicy.Policy) error {
+func (s *cliPlacementPolicies) Set(_ context.Context, p placementpolicy.Policy) (placementpolicy.Policy, error) {
 	s.set = append(s.set, p)
-	return s.setErr
+	if s.setErr != nil {
+		return placementpolicy.Policy{}, s.setErr
+	}
+	return p, nil
 }
 
 func (s *cliPlacementPolicies) Get(_ context.Context, _ string) (placementpolicy.Policy, bool, error) {
@@ -345,6 +348,38 @@ func TestTenantPlacementPrepare_NamesTheSignerAndWritesTheMessage(t *testing.T) 
 		"--policy-file", f.policyFile, "--public-key", f.publicKeyFile)
 	if err != nil || !strings.Contains(yamlOut, "message_hex:") {
 		t.Fatalf("prepare -o yaml = %q, %v", yamlOut, err)
+	}
+}
+
+// TestTenantPlacementPrepare_NeedsNoServer runs prepare through the real
+// root, whose PersistentPreRunE builds the client every other command uses,
+// with no server listening: prepare reads and writes local files only, so on
+// an offline signing workstation it still writes both outputs.
+func TestTenantPlacementPrepare_NeedsNoServer(t *testing.T) {
+	f := newPlacementFixture(t)
+	dir := t.TempDir()
+	policyOut, messageOut := filepath.Join(dir, "named.json"), filepath.Join(dir, "message.bin")
+
+	var buf bytes.Buffer
+	oldWriter := outputWriter
+	outputWriter = &buf
+	t.Cleanup(func() { outputWriter = oldWriter })
+	root := newRootCmd()
+	root.SetArgs([]string{"--server", "unix://" + filepath.Join(dir, "no-server.sock"), "--output", "json",
+		"tenant", "placement", "prepare",
+		"--policy-file", f.policyFile, "--public-key", f.publicKeyFile, "--policy-out", policyOut, "--message-out", messageOut})
+	root.SetOut(&buf)
+	root.SetErr(&buf)
+	if err := root.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("prepare with no server: %v", err)
+	}
+	for _, path := range []string{policyOut, messageOut} {
+		if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+			t.Fatalf("%s not written: %v", path, err)
+		}
+	}
+	if !strings.Contains(buf.String(), "message_hex") {
+		t.Fatalf("output %q; want the json prepare output", buf.String())
 	}
 }
 

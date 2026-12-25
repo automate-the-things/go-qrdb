@@ -1946,6 +1946,10 @@ func (m *mockIndexService) Scan(ctx context.Context, name string, start, end []b
 	}
 	return nil, nil
 }
+func (m *mockIndexService) Page(_ context.Context, req index.IndexPageRequest) (*index.Page, error) {
+	return nil, &index.PageUnsupportedError{IndexName: req.IndexName}
+}
+
 func (m *mockIndexService) ListIndexes(ctx context.Context) ([]string, error) {
 	if m.listFn != nil {
 		return m.listFn(ctx)

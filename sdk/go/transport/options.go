@@ -152,7 +152,8 @@ func (l ConsistencyLevel) IsValid() bool {
 }
 
 // ParseConsistencyLevel converts a string to a ConsistencyLevel.
-// Accepted values: "strong", "linearizable", "eventual", "stale".
+// Accepted values: "strong", "linearizable" (also the empty string),
+// "eventual" (alias "stale"), "follower_read".
 func ParseConsistencyLevel(s string) (ConsistencyLevel, error) {
 	switch s {
 	case "strong":

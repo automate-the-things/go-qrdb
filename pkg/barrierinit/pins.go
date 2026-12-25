@@ -84,7 +84,9 @@ func (p *Pins) FirstAdmin(ctx context.Context, b clusterseal.Barrier) (string, e
 	if err != nil {
 		return "", &StoreError{Op: "read anchor", Err: err}
 	}
-	if !found {
+	// An empty value is a released pin: the store's guarded write reads it as
+	// an absent key, so the barrier can be pinned again.
+	if !found || len(raw) == 0 {
 		return "", nil
 	}
 	var rec pin

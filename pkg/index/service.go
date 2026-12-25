@@ -54,6 +54,18 @@ type IndexServicer interface {
 	// index does not exist.
 	Scan(ctx context.Context, indexName string, start, end []byte) (map[string][][]byte, error)
 
+	// Page returns one page of the specified index: at most req.Limit
+	// entries, in value then key order, and the position the next page
+	// continues from (see IndexPageRequest and Page). A page may hold fewer
+	// entries than the limit, or none, while more follow: continue on
+	// Page.More, not on the count. A limit outside 1..MaxPageLimit is refused
+	// with *PageLimitError before anything is read, a position that is not
+	// one of this index with *InvalidPagePositionError, and an index that
+	// cannot read a bounded page with *PageUnsupportedError, never answered
+	// from a full scan. Returns IndexNotFoundError if the index does not
+	// exist.
+	Page(ctx context.Context, req IndexPageRequest) (*Page, error)
+
 	// ListIndexes returns the names of all registered indexes.
 	ListIndexes(ctx context.Context) ([]string, error)
 }

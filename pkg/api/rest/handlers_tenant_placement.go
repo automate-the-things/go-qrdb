@@ -68,11 +68,12 @@ func (s *Server) handleSetTenantPlacementPolicy(w http.ResponseWriter, r *http.R
 	if !s.authorizeTenantTarget(ctx, w, id, permission.TenantsUpdate) {
 		return
 	}
-	if err := s.placementPolicies.Set(ctx, p); err != nil {
+	stored, err := s.placementPolicies.Set(ctx, p)
+	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
 	}
-	writePlacementPolicy(w, id, p, true)
+	writePlacementPolicy(w, id, stored, true)
 }
 
 // handleGetTenantPlacementPolicy handles GET /v1/tenants/{id}/placement-policy

@@ -25,6 +25,7 @@ import (
 	"errors"
 	"math/big"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -439,6 +440,99 @@ func TestVerifyDelegation_ForeignPrincipalIsTyped(t *testing.T) {
 	}
 }
 
+// delegPrincipalList is an accepted-principals list a test edits between
+// calls, or makes unreadable with err.
+type delegPrincipalList struct {
+	names []string
+	err   error
+}
+
+// accepts reports a listed name as accepted even when it also returns err, so
+// a verifier that ignored the error would admit the principal.
+func (l *delegPrincipalList) accepts(_ context.Context, principal string) (bool, error) {
+	return slices.Contains(l.names, principal), l.err
+}
+
+func delegLeafFor(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey, principal string) *x509.Certificate {
+	t.Helper()
+	g := delegGrant()
+	g.Principal = principal
+	return delegLeaf(t, ca, caKey, delegLeafSpec{grant: g})
+}
+
+func TestVerifyDelegation_EachListedPrincipalAdmitted(t *testing.T) {
+	ca, caKey := testCA(t, "acme-login-ca")
+	list := &delegPrincipalList{names: []string{delegPrincipal, "payroll"}}
+	a := delegAuthenticator(ca, WithDelegatedPrincipals(list.accepts))
+	for _, principal := range list.names {
+		id, err := a.VerifyDelegation(context.Background(), delegLeafFor(t, ca, caKey, principal).Raw)
+		if err != nil {
+			t.Fatalf("listed principal %q: %v", principal, err)
+		}
+		if d, ok := DelegationOf(id); !ok || d.Principal != principal || id.Subject != ServicePrincipalSubjectPrefix+principal {
+			t.Errorf("listed principal %q: identity %q, delegation %+v", principal, id.Subject, d)
+		}
+	}
+}
+
+func TestVerifyDelegation_UnlistedPrincipalRefused(t *testing.T) {
+	ca, caKey := testCA(t, "acme-login-ca")
+	leaf := delegLeafFor(t, ca, caKey, "reports")
+	for name, accepts := range map[string]DelegatedPrincipals{
+		"not on the list": (&delegPrincipalList{names: []string{delegPrincipal, "payroll"}}).accepts,
+		"empty list":      (&delegPrincipalList{}).accepts,
+		"no lookup":       nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			id, err := delegAuthenticator(ca, WithDelegatedPrincipals(accepts)).VerifyDelegation(context.Background(), leaf.Raw)
+			if id != nil {
+				t.Fatalf("identity = %+v, want nil", id)
+			}
+			requireDelegRefused(t, err, "names principal reports")
+			if !errors.Is(err, ErrForeignDelegationPrincipal) {
+				t.Fatalf("err = %v, want ErrForeignDelegationPrincipal", err)
+			}
+		})
+	}
+}
+
+func TestVerifyDelegation_RemovedPrincipalRefusedAtTheNextCall(t *testing.T) {
+	ca, caKey := testCA(t, "acme-login-ca")
+	list := &delegPrincipalList{names: []string{delegPrincipal, "payroll"}}
+	a := delegAuthenticator(ca, WithDelegatedPrincipals(list.accepts))
+	removed, kept := delegLeafFor(t, ca, caKey, delegPrincipal), delegLeafFor(t, ca, caKey, "payroll")
+	if _, err := a.VerifyDelegation(context.Background(), removed.Raw); err != nil {
+		t.Fatalf("while listed: %v", err)
+	}
+
+	list.names = []string{"payroll"}
+	if _, err := a.VerifyDelegation(context.Background(), removed.Raw); !errors.Is(err, ErrForeignDelegationPrincipal) {
+		t.Fatalf("after removal: err = %v, want ErrForeignDelegationPrincipal", err)
+	}
+	if _, err := a.VerifyDelegation(context.Background(), kept.Raw); err != nil {
+		t.Fatalf("the principal still listed: %v", err)
+	}
+}
+
+// TestVerifyDelegation_PrincipalLookupErrorRefuses proves a list that cannot
+// be read admits nobody, and that the refusal carries the lookup's failure
+// rather than claiming the principal is not accepted.
+func TestVerifyDelegation_PrincipalLookupErrorRefuses(t *testing.T) {
+	ca, caKey := testCA(t, "acme-login-ca")
+	unreadable := errors.New("principal list unavailable")
+	list := &delegPrincipalList{names: []string{delegPrincipal}, err: unreadable}
+
+	id, err := delegAuthenticator(ca, WithDelegatedPrincipals(list.accepts)).
+		VerifyDelegation(context.Background(), delegLeafFor(t, ca, caKey, delegPrincipal).Raw)
+	if id != nil {
+		t.Fatalf("identity = %+v, want nil", id)
+	}
+	requireDelegRefused(t, err, "accepted principals cannot be read")
+	if !errors.Is(err, unreadable) || errors.Is(err, ErrForeignDelegationPrincipal) {
+		t.Fatalf("err = %v, want the lookup failure and not ErrForeignDelegationPrincipal", err)
+	}
+}
+
 func TestVerifyDelegation_RefusesForeignTenantIssuer(t *testing.T) {
 	// The chain verifies (the CA is in the pool) but the pool binds that CA
 	// to another tenant: the issuer is not acme's own login CA.
@@ -503,6 +597,29 @@ func TestAuthenticate_DelegationCertificate(t *testing.T) {
 	}
 	if id.Subject != ServicePrincipalSubjectPrefix+delegPrincipal || id.TenantID != delegTenant {
 		t.Errorf("identity = %q in %q, want the service principal in %q", id.Subject, id.TenantID, delegTenant)
+	}
+}
+
+func TestAuthenticate_DelegationForListedPrincipal(t *testing.T) {
+	ca, caKey := testCA(t, "acme-login-ca")
+	list := &delegPrincipalList{names: []string{delegPrincipal, "payroll"}}
+	a := delegAuthenticator(ca, WithDelegatedPrincipals(list.accepts))
+	present := func(principal string) (*Identity, error) {
+		leaf := delegLeafFor(t, ca, caKey, principal)
+		return a.Authenticate(WithTLSState(context.Background(), &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}}))
+	}
+
+	for _, principal := range list.names {
+		id, err := present(principal)
+		if err != nil {
+			t.Fatalf("listed principal %q: %v", principal, err)
+		}
+		if d, ok := DelegationOf(id); !ok || d.Principal != principal || id.TenantID != delegTenant {
+			t.Errorf("listed principal %q: delegation %+v in %q", principal, d, id.TenantID)
+		}
+	}
+	if id, err := present("reports"); id != nil || !errors.Is(err, ErrForeignDelegationPrincipal) {
+		t.Fatalf("unlisted principal = (%+v, %v), want ErrForeignDelegationPrincipal", id, err)
 	}
 }
 

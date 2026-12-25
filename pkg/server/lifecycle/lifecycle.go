@@ -1017,15 +1017,22 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// composition has one at all -- is already set, so the lookups pick it
 	// up automatically with no restart.
 	//
-	// The replicated audit logger and the verifiable-log service share one
-	// resolver, so a barrier tenant's audit instance (system/audit) is
-	// written and read in its home group, under its barrier (n.logGroups,
-	// attached with the home groups): a sealed tenant barrier refuses its
-	// audit appends and reads as it refuses its other writes. Prefix,
-	// system and unregistered tenants keep the system shard.
+	// The replicated audit logger and the verifiable-log service's audit
+	// route share one resolver, so an isolated tenant's audit instance
+	// (system/audit) is written and read in its home group, under its barrier
+	// (n.logGroups, attached with the home groups): a sealed tenant barrier
+	// refuses its audit appends and reads as it refuses its other writes.
+	// Prefix, system and unregistered tenants keep the system shard, and so
+	// does a barrier tenant of a standalone node, which has no home groups.
+	// logResolver routes a tenant's other logs.
 	n.logGroups = &logGroups{host: infra.Host}
 	logResolver := service.NewSystemShardLogResolver(infra.Host, shard.ShardKV, &nodeAuditIsolationLookup{node: n}, n.logGroups)
-	auditResolver := service.NewSystemShardAuditResolver(infra.Host, shard.ShardKV, &nodeAuditIsolationLookup{node: n})
+	auditResolver := &homeAuditResolver{
+		host:      infra.Host,
+		shardID:   shard.ShardKV,
+		isolation: &nodeAuditIsolationLookup{node: n},
+		groups:    n.logGroups,
+	}
 	n.ReplicatedAudit = service.NewOptInAuditLogger(
 		service.NewReplicatedLogger(auditResolver),
 		&nodeAuditEntitlementLookup{node: n},
@@ -1654,10 +1661,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	//
 	// The reclaimer is the SAME service DROP DATABASE uses. A tenant's
 	// keyspace and a database's are the same shapes of key over different
-	// scopes, so there is one walk, not two.
+	// scopes, so there is one walk, not two. A tenant's also releases the
+	// cluster's records about it (tenantRecordReclaimer).
 	if w, ok := n.Tenant.(tenant.TeardownWiring); ok {
 		w.SetDatabaseLister(dbManager)
-		w.SetKeyspaceReclaimer(n.KeyspaceReclaim)
+		w.SetKeyspaceReclaimer(n.tenantReclaimer(n.KeyspaceReclaim))
 	}
 
 	// The tenant DEK keyring rides the StoreResolver both branches above
@@ -2434,7 +2442,7 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		barrierInit.tenants = tenantSvcInst
 		barrierInit.members = infra.Host
 		n.BarrierInit = barrierInit
-		n.PlacementPolicy = barrierInit.placementPolicies(infra.Host, servingSetPlacementRequired(infra.Host))
+		n.PlacementPolicy = barrierInit.placementPolicies(infra.Host, servingSetPlacementRequired(infra.Host), n.tenantCA)
 
 		// One-time, non-fatal compatibility migration: older builds persisted
 		// TenantInfo to the node-local seal store. Copy any such records that are
@@ -2564,7 +2572,7 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 	// The anchor every node verifies a tenant barrier's epoch-1 init statement
 	// against is the first admin onboarding records.
 	if n.BarrierInit != nil {
-		onboardingDeps.BarrierAnchors = n.BarrierInit.Anchors
+		onboardingDeps.BarrierAnchors = onboardingPins{Pins: n.BarrierInit.Anchors, kv: n.BarrierInit.KV}
 	}
 	if n.PlacementPolicy != nil {
 		onboardingDeps.PlacementPolicies = n.PlacementPolicy

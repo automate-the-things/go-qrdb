@@ -18,16 +18,36 @@ package node
 
 import (
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
+	"fmt"
 	"log/slog"
+	"maps"
+	"math/big"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/cakey"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
+	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -185,6 +205,231 @@ func TestClusteredNode_KeyBCacheEvictionPropagatesToEveryNode(t *testing.T) {
 			}
 			return nil
 		})
+	}
+}
+
+// clusterLoginCA is one tenant's login CA (Key B), held outside the cluster as
+// an embedder's own key store would hold it.
+type clusterLoginCA struct {
+	cert   *x509.Certificate
+	signer crypto.Signer
+}
+
+// clusterLoginCAs hands every replica the same login CA for each tenant.
+type clusterLoginCAs map[string]*clusterLoginCA
+
+var _ cakey.ProviderFactory = clusterLoginCAs(nil)
+
+func (k clusterLoginCAs) ProviderForTenant(tenantID string) (cakey.Provider, error) {
+	ca, ok := k[tenantID]
+	if !ok {
+		return nil, &cakey.NotInitializedError{}
+	}
+	return cakey.Adapter{
+		SignerFunc:      func(context.Context) (crypto.Signer, error) { return ca.signer, nil },
+		CertificateFunc: func(context.Context) (*x509.Certificate, error) { return ca.cert, nil },
+	}, nil
+}
+
+func (k clusterLoginCAs) TenantIDs(context.Context) ([]string, error) {
+	return slices.Sorted(maps.Keys(k)), nil
+}
+
+func newClusterLoginCA(t *testing.T, cn string) *clusterLoginCA {
+	t.Helper()
+	key, _, err := certtest.NewKey()
+	if err != nil {
+		t.Fatalf("NewKey: %v", err)
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		MaxPathLenZero:        true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create CA %s: %v", cn, err)
+	}
+	c, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse CA %s: %v", cn, err)
+	}
+	return &clusterLoginCA{cert: c, signer: key}
+}
+
+// TestClusteredNode_DelegationHoldsOnEveryNode proves a certificate delegation
+// is a cluster-wide grant: under a policy put on node 1, a certificate minted
+// on node 2 acts on node 3 in the delegating tenant and nowhere else, and a
+// revocation or a policy delete on node 1 refuses the very next call on node 3
+// and the very next mint on node 2. Those two checks are not polled: the next
+// use is what is promised, whatever a node's own caches hold.
+func TestClusteredNode_DelegationHoldsOnEveryNode(t *testing.T) {
+	const (
+		delegating = "dcluster-a"
+		other      = "dcluster-b"
+	)
+	// The role-grant registry is process-wide, so the name is unique to a run.
+	principal := "dcluster-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	permission.RegisterRoleGrant(principal, permission.RolesList)
+
+	ca, replicas := newFormationReplicas(t, 3)
+	soPINs, err := auth.NewSOAuthenticator(kvstore.NewMemoryKVStore(), audit.NewRingBuffer(64), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("SO PIN store: %v", err)
+	}
+	trail, err := audit.OpenTrailIn(t.TempDir(), audit.DefaultTrailFile)
+	if err != nil {
+		t.Fatalf("OpenTrailIn: %v", err)
+	}
+	t.Cleanup(func() { _ = trail.Close() })
+	nodes, err := bootFormationClusterObserved(t, ca, replicas, func(self uint64) string {
+		return peerIdentitySpecs(t, self, replicas)
+	}, func(cfg *qrdbconfig.Config) {
+		cfg.Auth.Enabled = nil // the default, on: this is an authorization test
+		// The default revocation cache window stays: a delegation's
+		// revocation is read on the very next use even inside it.
+		cfg.Auth.RevocationCacheTTL = ""
+		cfg.Seal.Enabled = true
+		cfg.Seal.Strategy = "none"
+		cfg.Storage.VolumePools = []qrdbconfig.VolumePoolConfig{{Name: "default", Path: t.TempDir()}}
+	}, nil, []NodeOption{
+		WithServicePrincipal(principal),
+		WithCertKeyProviderFactory(clusterLoginCAs{
+			delegating: newClusterLoginCA(t, delegating+"-login-ca"),
+			other:      newClusterLoginCA(t, other+"-login-ca"),
+		}),
+		WithTenantIsolation(),
+		WithDefaultTenantEntitlements(&quota.Entitlements{
+			AllowedIsolationModes:     []string{quota.IsolationModeBarrier},
+			AllowSystemManagedBarrier: true,
+			AllowVolumeStorage:        true,
+			AllowedVolumePools:        []string{"default"},
+		}),
+	}, server.WithAuditLogger(trail), server.WithSOAuthenticator(soPINs))
+	if err != nil {
+		t.Fatalf("bootFormationClusterObserved: %v", err)
+	}
+	leaderNode := nodes[awaitAgreedLeader(t, nodes)-1]
+	ctx, cancel := context.WithTimeout(context.Background(), clusterFormationBudget)
+	defer cancel()
+
+	awaitActivatedFeatures(t, ctx, nodes)
+
+	pools, ok := leaderNode.BarrierRegistry().VolumeService()
+	if !ok {
+		t.Fatal("the leader attached no volume catalog")
+	}
+	if _, err := pools.CreatePool(ctx, volume.CreatePoolRequest{Name: "default"}); err != nil {
+		t.Fatalf("CreatePool: %v", err)
+	}
+	for _, id := range []string{delegating, other} {
+		_, adminCSRPEM, err := certtest.NewCSR(id + "-admin")
+		if err != nil {
+			t.Fatalf("NewCSR: %v", err)
+		}
+		_, soCSRPEM, err := certtest.NewCSR(id + "-so")
+		if err != nil {
+			t.Fatalf("NewCSR(SO): %v", err)
+		}
+		if _, err := leaderNode.Services().TenantOnboarding.OnboardTenant(ctx, &service.OnboardTenantRequest{
+			ID: id, Name: id, IsolationType: tenant.IsolationBarrier, BarrierAutoUnseal: true,
+			AdminUsername: id + "-admin", AdminCSRPEM: adminCSRPEM,
+			SOUsername: id + "-so", SOCSRPEM: soCSRPEM, SOPIN: []byte(id + "-so-pin-1234"),
+		}); err != nil {
+			t.Fatalf("OnboardTenant(%s): %v", id, err)
+		}
+	}
+	// Both tenants serve on every node before the delegation is exercised, so
+	// a refusal below is the delegation's and not a tenant still arriving.
+	for i, n := range nodes {
+		for _, id := range []string{delegating, other, tenantid.System} {
+			pollUntilNoErr(t, ctx, func() error {
+				if _, err := n.Services().Role.ListRoles(tenant.WithTenantID(ctx, id), &role.ListRolesRequest{TenantID: id}); err != nil {
+					return fmt.Errorf("replica %d, tenant %s: %w", replicas[i].id, id, err)
+				}
+				return nil
+			})
+		}
+	}
+
+	policyNode, mintNode, callNode := nodes[0], nodes[1], nodes[2]
+	// Which node leads is read before each step, so the test knows that it
+	// covered a node that serves the operation without leading.
+	var onFollowers []string
+	step := func(name string, replica uint64) {
+		t.Helper()
+		if awaitAgreedLeader(t, nodes) != replica {
+			onFollowers = append(onFollowers, name)
+		}
+	}
+
+	adminCtx := tenant.WithTenantID(ctx, delegating)
+	step("policy put", replicas[0].id)
+	if _, err := policyNode.Services().CertEnrollment.PutDelegationPolicy(adminCtx, &service.DelegationPolicyRequest{
+		Principal: principal, Scope: []string{string(permission.RolesList)}, TTL: time.Hour,
+	}); err != nil {
+		t.Fatalf("PutDelegationPolicy on node 1: %v", err)
+	}
+	_, csrPEM, err := certtest.NewCSR(principal)
+	if err != nil {
+		t.Fatalf("NewCSR: %v", err)
+	}
+	mint := &sdk.MintDelegationRequest{TenantID: delegating, CSRPEM: csrPEM}
+	step("mint", replicas[1].id)
+	issued, err := mintNode.MintDelegation(ctx, mint)
+	if err != nil {
+		t.Fatalf("MintDelegation on node 2: %v", err)
+	}
+	block, _ := pem.Decode(issued.CertPEM)
+	if block == nil {
+		t.Fatal("MintDelegation returned no PEM certificate")
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatalf("parse the minted delegation: %v", err)
+	}
+
+	step("call", replicas[2].id)
+	delegated, err := callNode.DelegatedContext(ctx, []*x509.Certificate{leaf})
+	if err != nil {
+		t.Fatalf("DelegatedContext on node 3: %v", err)
+	}
+	roles := callNode.Client().Roles()
+	list := &transport.ListRolesRequest{TenantID: delegating}
+	if _, err := roles.ListRoles(delegated, list); err != nil {
+		t.Fatalf("ListRoles on node 3 in the delegating tenant: %v", err)
+	}
+	for _, id := range []string{other, tenantid.System} {
+		_, err := roles.ListRoles(delegated, &transport.ListRolesRequest{TenantID: id})
+		var denied *sdk.PermissionDeniedError
+		if !errors.As(err, &denied) {
+			t.Fatalf("ListRoles on node 3 in %s under a delegation from %s = %v (%T); want *sdk.PermissionDeniedError", id, delegating, err, err)
+		}
+	}
+
+	if len(onFollowers) == 0 {
+		t.Fatal("every step ran on the leader; want at least one on a follower")
+	}
+
+	if _, err := policyNode.Services().CertProv.RevokeCert(adminCtx, issued.Serial); err != nil {
+		t.Fatalf("RevokeCert on node 1: %v", err)
+	}
+	if _, err := roles.ListRoles(delegated, list); !errors.Is(err, auth.ErrCertificateRevoked) {
+		t.Fatalf("ListRoles on node 3 after the revocation = %v (%T); want auth.ErrCertificateRevoked", err, err)
+	}
+
+	if err := policyNode.Services().CertEnrollment.DeleteDelegationPolicy(adminCtx, delegating, principal); err != nil {
+		t.Fatalf("DeleteDelegationPolicy on node 1: %v", err)
+	}
+	var notFound *sdk.DelegationPolicyNotFoundError
+	if _, err := mintNode.MintDelegation(ctx, mint); !errors.As(err, &notFound) {
+		t.Fatalf("MintDelegation on node 2 after the policy delete = %v (%T); want *sdk.DelegationPolicyNotFoundError", err, err)
 	}
 }
 

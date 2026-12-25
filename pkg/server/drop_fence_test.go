@@ -499,7 +499,7 @@ var servicerReadVerbs = map[string]bool{
 	"Range": true, "RangeWithConsistency": true, "CurrentRevision": true,
 	"Query": true, "QueryWithConsistency": true, "QueryRich": true, "QueryRichWithConsistency": true,
 	"Aggregate": true, "AggregateWithConsistency": true, "GetRetentionPolicy": true,
-	"ListMetrics": true, "ListMetricsWithConsistency": true, "ListIndexes": true,
+	"ListMetrics": true, "ListMetricsWithConsistency": true, "ListIndexes": true, "Page": true,
 	"GetCollectionInfo": true, "ListCollections": true, "GetDocument": true, "ListDocuments": true,
 }
 

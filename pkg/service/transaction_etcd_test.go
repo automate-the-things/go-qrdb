@@ -17,6 +17,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -58,6 +60,10 @@ func (h *engineHost) ProposeWithMode(ctx context.Context, shardID uint64, cmd []
 	return h.SyncPropose(ctx, shardID, cmd)
 }
 
+func (h *engineHost) SyncRead(ctx context.Context, _ uint64, query interface{}) (interface{}, error) {
+	return h.eng.Lookup(ctx, query)
+}
+
 func (h *engineHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
 	return !h.inactive && !h.off[f]
 }
@@ -75,6 +81,79 @@ func newEngineTxn(t *testing.T) (service.TransactionServicer, *engineHost) {
 	})
 	host := &engineHost{eng: eng}
 	return service.NewTransactionService(host, 1), host
+}
+
+// TestIndexService_Page_WalkEachEntryOnce walks an index over a real MVCC
+// engine in pages of 3, with a put and a delete between pages: every record
+// that stands throughout the walk comes back exactly once, in value then key
+// order (SPEC row index-paging). It is here, beside engineHost, because
+// pkg/engine imports pkg/service, so the internal index tests cannot use it.
+func TestIndexService_Page_WalkEachEntryOnce(t *testing.T) {
+	_, host := newEngineTxn(t)
+	svc := service.NewIndexService(host, 1)
+	ctx := context.Background()
+	propose := func(cmd []byte, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		if _, err := host.SyncPropose(ctx, 1, cmd); err != nil {
+			t.Fatalf("propose: %v", err)
+		}
+	}
+	putDoc := func(key, value string) {
+		t.Helper()
+		propose(protocol.EncodeMVCCPut([]byte(key), []byte(`{"n":"`+value+`"}`), 0))
+	}
+
+	if err := svc.CreateIndex(ctx, "by_n", "n", index.IndexConfig{CaseSensitive: true}); err != nil {
+		t.Fatalf("CreateIndex: %v", err)
+	}
+	// Ten records over three values, put in reverse of the walk's order.
+	standing := []string{"doc-0", "doc-3", "doc-6", "doc-9", "doc-1", "doc-4", "doc-7", "doc-2", "doc-5", "doc-8"}
+	for i := 9; i >= 0; i-- {
+		putDoc(fmt.Sprintf("doc-%d", i), fmt.Sprintf("v%d", i%3))
+	}
+	// Records the walk loses before it reaches them.
+	doomed := []string{"gone-0", "gone-1", "gone-2"}
+	for _, key := range doomed {
+		putDoc(key, "v9")
+	}
+
+	var got []string
+	var last index.PageEntry
+	req := index.IndexPageRequest{IndexName: "by_n", Limit: 3}
+	for pages := 0; ; pages++ {
+		if pages > 10 {
+			t.Fatal("the walk did not end")
+		}
+		page, err := svc.Page(ctx, req)
+		if err != nil {
+			t.Fatalf("page %d: %v", pages, err)
+		}
+		if len(page.Entries) > req.Limit {
+			t.Fatalf("page %d holds %d entries, over its limit of %d", pages, len(page.Entries), req.Limit)
+		}
+		for _, e := range page.Entries {
+			if e.Value < last.Value || (e.Value == last.Value && string(e.Key) <= string(last.Key)) {
+				t.Fatalf("(%s, %s) follows (%s, %s)", e.Value, e.Key, last.Value, last.Key)
+			}
+			last = e
+			got = append(got, string(e.Key))
+		}
+		if !page.More {
+			break
+		}
+		req.After = page.Position
+		// A put behind the position and a delete ahead of it.
+		putDoc(fmt.Sprintf("new-%d", pages), "a")
+		if pages < len(doomed) {
+			propose(protocol.EncodeMVCCDelete([]byte(doomed[pages])))
+		}
+	}
+	if !slices.Equal(got, standing) {
+		t.Fatalf("the walk returned %v, want %v", got, standing)
+	}
 }
 
 func put(key, value string) service.Op {

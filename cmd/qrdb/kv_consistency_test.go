@@ -19,9 +19,54 @@
 package main
 
 import (
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
+
+// TestKVHelp_ConsistencyNamesEveryLevel: the --consistency help of every kv
+// read command names each level the SDK parser knows, and nothing the parser
+// refuses.
+func TestKVHelp_ConsistencyNamesEveryLevel(t *testing.T) {
+	const prefix = "Read consistency: "
+	for _, name := range []string{"get", "list", "exists", "range"} {
+		t.Run(name, func(t *testing.T) {
+			cmd, _, err := newKVCmd().Find([]string{name})
+			if err != nil {
+				t.Fatalf("find kv %s: %v", name, err)
+			}
+			flag := cmd.Flags().Lookup("consistency")
+			if flag == nil {
+				t.Fatalf("kv %s has no --consistency flag", name)
+			}
+			values, ok := strings.CutPrefix(flag.Usage, prefix)
+			if !ok {
+				t.Fatalf("usage %q does not start with %q", flag.Usage, prefix)
+			}
+			var named []string
+			for _, word := range regexp.MustCompile(`[a-z_]+`).FindAllString(values, -1) {
+				if word == "or" || word == "alias" {
+					continue
+				}
+				named = append(named, word)
+				if _, err := transport.ParseConsistencyLevel(word); err != nil {
+					t.Errorf("help names %q, which the parser refuses: %v", word, err)
+				}
+			}
+			for level := transport.ConsistencyLevel(0); level.IsValid(); level++ {
+				if !slices.Contains(named, level.String()) {
+					t.Errorf("help %q does not name level %q", flag.Usage, level)
+				}
+			}
+			if !strings.Contains(values, "eventual (alias stale)") {
+				t.Errorf("help %q does not name stale as the alias of eventual", flag.Usage)
+			}
+		})
+	}
+}
 
 func TestReadConsistencyOpts(t *testing.T) {
 	t.Run("empty yields no option", func(t *testing.T) {
@@ -33,7 +78,7 @@ func TestReadConsistencyOpts(t *testing.T) {
 			t.Fatalf("expected nil opts for empty level, got %d", len(opts))
 		}
 	})
-	for _, lvl := range []string{"strong", "linearizable", "eventual", "stale"} {
+	for _, lvl := range []string{"strong", "linearizable", "eventual", "stale", "follower_read"} {
 		t.Run("valid "+lvl, func(t *testing.T) {
 			opts, err := readConsistencyOpts(lvl)
 			if err != nil {

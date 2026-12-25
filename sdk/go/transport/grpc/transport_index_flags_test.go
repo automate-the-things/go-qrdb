@@ -67,6 +67,10 @@ func (r *recordingIndexServicer) Scan(_ context.Context, _ string, start, end []
 	// is not silently empty.
 	return map[string][][]byte{"beta": {[]byte("k1")}}, nil
 }
+func (r *recordingIndexServicer) Page(_ context.Context, req qrdbindex.IndexPageRequest) (*qrdbindex.Page, error) {
+	return nil, &qrdbindex.PageUnsupportedError{IndexName: req.IndexName}
+}
+
 func (r *recordingIndexServicer) ListIndexes(context.Context) ([]string, error) { return nil, nil }
 
 func (r *recordingIndexServicer) config() qrdbindex.IndexConfig {

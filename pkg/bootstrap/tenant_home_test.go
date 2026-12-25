@@ -19,6 +19,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -86,6 +88,76 @@ func TestProvisionTenant_HomeFailureStopsProvisioning(t *testing.T) {
 	}
 	if len(users.createCalls) != 0 || roles.createCount.Load() != 0 {
 		t.Fatal("no identity record may be written when the home store is unavailable")
+	}
+}
+
+// unpinDouble is a pinDouble that can release a pin.
+type unpinDouble struct{ pinDouble }
+
+func (p *unpinDouble) UnpinFirstAdmin(_ context.Context, b clusterseal.Barrier, thumbprint string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pins[b] == thumbprint {
+		delete(p.pins, b)
+	}
+	return nil
+}
+
+// undoableHomes is a fakeHomes with an UndoHome, which records its tenants.
+type undoableHomes struct {
+	fakeHomes
+	undone []string
+}
+
+func (h *undoableHomes) UndoHome(_ context.Context, tenantID string) error {
+	h.undone = append(h.undone, tenantID)
+	return nil
+}
+
+// An undone create releases its admin's pin and takes back what its home
+// recorded: the id can be created again with another admin.
+func TestProvisionTenant_UndoneCreateReleasesItsPinAndHome(t *testing.T) {
+	users := &fakeUsers{}
+	pins := &unpinDouble{}
+	homes := &undoableHomes{fakeHomes: fakeHomes{users: users, err: errors.New("no quorum")}}
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
+		TenantID: "acme", Isolation: tenant.IsolationPrefix, AdminCSRPEM: validAdminCSR(t), Exclusive: true,
+	}, Dependencies{
+		Tenants: &fakeTenants{}, Users: users, Roles: &fakeRoles{},
+		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
+		TrustDomain: onboardingTrustDomain, BarrierAnchors: pins,
+		Homes: homes, Logger: discardLogger(),
+	})
+	if err == nil {
+		t.Fatal("ProvisionTenant succeeded without a home")
+	}
+	if got := pins.pinned(clusterseal.TenantBarrier("acme")); got != "" {
+		t.Fatalf("pin after an undone create = %q, want none", got)
+	}
+	if len(homes.undone) != 1 || homes.undone[0] != "acme" {
+		t.Fatalf("UndoHome calls = %v, want [acme]", homes.undone)
+	}
+}
+
+// A cluster without guarded writes cannot pin. A tenant with no barrier of
+// its own is still created; any other pin failure stops the create.
+func TestProvisionTenant_PrefixTenantWithoutGuardedWrites(t *testing.T) {
+	provision := func(pinErr error) error {
+		_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
+			TenantID: "acme", Isolation: tenant.IsolationPrefix, AdminCSRPEM: validAdminCSR(t), Exclusive: true,
+		}, Dependencies{
+			Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
+			Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
+			TrustDomain: onboardingTrustDomain, BarrierAnchors: &pinDouble{err: pinErr}, Logger: discardLogger(),
+		})
+		return err
+	}
+	if err := provision(&barrierinit.GuardedWritesUnavailableError{}); err != nil {
+		t.Fatalf("create without guarded writes: %v", err)
+	}
+	storeErr := errors.New("store unavailable")
+	if err := provision(storeErr); !errors.Is(err, storeErr) {
+		t.Fatalf("create whose pin failed = %v, want the pin's error", err)
 	}
 }
 

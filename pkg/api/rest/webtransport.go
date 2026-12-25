@@ -305,6 +305,10 @@ func (w *webTransportServer) serveListener(ln http3.QUICListener) error {
 	}
 }
 
+// webTransportStopCode is the code close ends each connection with: the
+// WebTransport server's own, not HTTP/3's H3_NO_ERROR.
+const webTransportStopCode quic.ApplicationErrorCode = 0
+
 // close closes the WebTransport server and its sessions.
 func (w *webTransportServer) close() error {
 	return w.wt.Close()

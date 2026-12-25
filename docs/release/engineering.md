@@ -712,6 +712,15 @@ test on arm64 or runs a shipped binary. Three steps close that gap:
   step that executes what ships. A foreign binary cannot run natively, so it
   refuses a `PLATFORM` that is not the host's. `make test-release-smoke` (a
   lint gate) pins it with stub artifacts.
+- The release's SBOMs come from `scripts/sbom`, run by
+  `scripts/release-assets.sh`. `make sbom` writes one for each binary, tarball
+  and Go module into `dist/`; `make sbom-image` writes the image's into `bin/`
+  (`IMAGE_SBOM_DIR`), because the Release workflow builds the image in a job
+  of its own, which hands the file to the publish job. `make
+  release-assets-check` fails when an artifact has no SBOM, when an SBOM is
+  not CycloneDX, or when it names another build's SHA-256.
+  `test/buildgates/release_assets_test.go` pins those refusals, and that a new
+  `go.mod` gets an SBOM. They are not signed yet.
 
 ### Cluster stage, locally
 

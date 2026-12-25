@@ -78,6 +78,12 @@ func (f *FastStateMachine) lookupIndex(query interface{}) (interface{}, bool, er
 		result, err := f.indexManager.Scan(q.IndexName, q.Start, q.End)
 		return result, true, err
 
+	case index.IndexPageRequest:
+		if f.indexManager == nil {
+			return nil, true, &ServiceNotConfiguredError{Service: "index"}
+		}
+		return nil, true, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: indexPageUnsupportedReason}
+
 	case index.IndexListRequest:
 		if f.indexManager == nil {
 			return nil, true, &ServiceNotConfiguredError{Service: "index"}

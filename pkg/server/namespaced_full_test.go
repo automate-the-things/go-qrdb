@@ -582,6 +582,13 @@ func (m *indexRec) Scan(_ context.Context, name string, _, _ []byte) (map[string
 	}
 	return map[string][][]byte{"v": {[]byte("p/doc1")}}, nil
 }
+func (m *indexRec) Page(_ context.Context, req index.IndexPageRequest) (*index.Page, error) {
+	m.lastName = req.IndexName
+	if m.err != nil {
+		return nil, m.err
+	}
+	return &index.Page{Entries: []index.PageEntry{{Value: "v", Key: []byte("p/doc1")}}}, nil
+}
 func (m *indexRec) ListIndexes(_ context.Context) ([]string, error) {
 	return nil, m.err
 }
@@ -636,6 +643,9 @@ func TestNamespacedIndex_ErrorPassthrough(t *testing.T) {
 	}
 	if _, err := w.Scan(ctx, "i", nil, nil); !errors.Is(err, errBoom) {
 		t.Errorf("Scan err = %v", err)
+	}
+	if _, err := w.Page(ctx, index.IndexPageRequest{IndexName: "i", Limit: 1}); !errors.Is(err, errBoom) {
+		t.Errorf("Page err = %v", err)
 	}
 	if _, err := w.ListIndexes(ctx); !errors.Is(err, errBoom) {
 		t.Errorf("ListIndexes err = %v", err)

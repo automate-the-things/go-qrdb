@@ -16,6 +16,7 @@ package quic
 
 import (
 	"context"
+	"errors"
 
 	"google.golang.org/protobuf/proto"
 
@@ -55,6 +56,12 @@ func (t *Transport) GetTenantPlacementPolicy(ctx context.Context, tenantID strin
 func (t *Transport) callPlacementPolicy(ctx context.Context, method, wireMethod, tenantID string, payload []byte) (*transport.TenantPlacementPolicy, error) {
 	respBytes, err := t.call(ctx, wireMethod, payload)
 	if err != nil {
+		// A *transport.RequestError from call carries the status, the typed
+		// refusal and the retry delay; a second wrapper would hide them from
+		// errors.As.
+		if reqErr := (*transport.RequestError)(nil); errors.As(err, &reqErr) {
+			return nil, err
+		}
 		return nil, &transport.RequestError{Method: method, Err: err}
 	}
 	var resp pb.TenantPlacementPolicyResponse
