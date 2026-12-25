@@ -28,6 +28,10 @@ import (
 	"google.golang.org/grpc"
 )
 
+// ContractVersion is the version of the plugin contract this SDK is written
+// to, SemVer without a leading v.
+const ContractVersion = "1.0.0"
+
 // Plugin is what a plugin author implements.
 type Plugin interface {
 	// Manifest returns the plugin's plugin.yaml, byte for byte.

@@ -30,7 +30,8 @@
 //     plugin opens one Answer stream for each. The host sends HealthCheck at
 //     any time after Registered, and the plugin sends one Health for each.
 //  5. The host sends Stop. It sends no Call after it. The plugin finishes the
-//     calls it has, sends Stopped and closes its side of Connect.
+//     calls it has, sends Stopped and closes its side of Connect. The host
+//     then ends the stream.
 //
 // The end of Connect ends the plugin's registration and every open Answer. A
 // message out of this order ends the stream with FAILED_PRECONDITION. A
@@ -806,7 +807,8 @@ type Call struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Names the call on this connection. The host never reuses an id.
 	Id uint64 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	// The gRPC method, as "/<package>.<Service>/<Method>".
+	// The gRPC method, as "/<package>.<Service>/<Method>". A plugin answers a
+	// method it does not have with UNIMPLEMENTED.
 	Method        string       `protobuf:"bytes,2,opt,name=method,proto3" json:"method,omitempty"`
 	Context       *CallContext `protobuf:"bytes,3,opt,name=context,proto3" json:"context,omitempty"`
 	unknownFields protoimpl.UnknownFields

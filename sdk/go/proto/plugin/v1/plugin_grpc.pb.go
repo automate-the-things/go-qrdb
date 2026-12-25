@@ -30,7 +30,8 @@
 //     plugin opens one Answer stream for each. The host sends HealthCheck at
 //     any time after Registered, and the plugin sends one Health for each.
 //  5. The host sends Stop. It sends no Call after it. The plugin finishes the
-//     calls it has, sends Stopped and closes its side of Connect.
+//     calls it has, sends Stopped and closes its side of Connect. The host
+//     then ends the stream.
 //
 // The end of Connect ends the plugin's registration and every open Answer. A
 // message out of this order ends the stream with FAILED_PRECONDITION. A
