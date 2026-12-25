@@ -90,6 +90,9 @@ type faultNode struct {
 	// faultSealPassphrase; no other node holds it.
 	passphrase string
 
+	// log is everything the node's daemons have logged, over every start.
+	log nodeLog
+
 	starts int
 }
 
@@ -285,7 +288,7 @@ func (c *faultCluster) spawn(t *testing.T, i int) {
 	t.Helper()
 	node := c.nodes[i]
 	node.starts++
-	node.cmd = startNode(t, c.bin, node.args, fmt.Sprintf("[fault-node%d-run%d] ", node.replicaID, node.starts))
+	node.cmd = startNode(t, c.bin, node.args, fmt.Sprintf("[fault-node%d-run%d] ", node.replicaID, node.starts), &node.log)
 }
 
 // kill SIGKILLs node i: no drain, no flush, no graceful leadership transfer.
@@ -456,65 +459,110 @@ func (c *faultCluster) leader(t *testing.T, among []int, afterTerm uint64, timeo
 // in among answered /status and none led a later term. A sweep in which a
 // status request failed observed nothing (a loaded runner, a stalled
 // disk), so polling goes on, up to faultRecoveryTimeout, until the nodes
-// answer; a cluster that never does fails as unobservable, not as slow to
-// elect. Each finding logs its time since `since` and the status-request
-// latency of the sweep that saw it.
+// answer; a cluster that never does, or that first shows its leader past the
+// bound, fails as unobservable, not as slow to elect. A failure logs what
+// each node answered and when.
 func (c *faultCluster) electedWithin(t *testing.T, among []int, afterTerm uint64, since time.Time, bound time.Duration) (int, uint64) {
 	t.Helper()
-	r := awaitElection(among, afterTerm, since, bound,
-		func(i int) uint64 { return c.nodes[i].replicaID },
-		c.dataShard, time.Now,
-		func(cond func() bool) bool { return pollUntil(faultRecoveryTimeout, faultPollInterval, cond) })
+	r := c.awaitElection(among, afterTerm, since, bound, true)
 	switch r.outcome {
-	case electionUnobservable:
-		t.Fatalf("no node of %d answered /status showing a leader in a term after %d, answered within %v of the cut, in %v: unobservable (last: %s)",
-			len(among), afterTerm, bound, faultRecoveryTimeout, r.last)
+	case electionUnobservable, electionSeenLate:
+		t.Fatalf("no node of %d answered /status showing a leader in a term after %d, answered within %v of the cut, in %v: unobservable (last: %s)\n%s",
+			len(among), afterTerm, bound, faultRecoveryTimeout, r.last, r.history(since))
 	case electionOverBound:
-		t.Fatalf("no leader in a term after %d within %v of the cut: every node answered and none leads (last: %s)", afterTerm, bound, r.last)
+		t.Fatalf("no leader in a term after %d within %v of the cut: every node answered and none leads (last: %s)\n%s",
+			afterTerm, bound, r.last, r.history(since))
 	}
 	t.Logf("%s", r.last)
 	return r.leader, r.term
+}
+
+// successor waits up to faultRecoveryTimeout for a node among `among` to
+// lead a term after afterTerm, for a test whose subject is what follows the
+// election and not how long it took. An election or an answer past bound,
+// counted from since, is logged with what each node answered and when; it
+// does not fail the test. electedWithin is the one that holds the bound.
+func (c *faultCluster) successor(t *testing.T, among []int, afterTerm uint64, since time.Time, bound time.Duration) (int, uint64) {
+	t.Helper()
+	r := c.awaitElection(among, afterTerm, since, bound, false)
+	switch r.outcome {
+	case electionElected:
+		t.Logf("%s", r.last)
+	case electionSeenLate:
+		t.Logf("%s\n%s", r.last, r.history(since))
+	default:
+		t.Fatalf("no node of %d answered /status leading a term after %d within %v (last: %s)\n%s",
+			len(among), afterTerm, faultRecoveryTimeout, r.last, r.history(since))
+	}
+	return r.leader, r.term
+}
+
+// awaitElection runs the package's awaitElection against c's nodes in real
+// time, for up to faultRecoveryTimeout.
+func (c *faultCluster) awaitElection(among []int, afterTerm uint64, since time.Time, bound time.Duration, stopAtBound bool) electionResult {
+	return awaitElection(among, afterTerm, since, bound, stopAtBound,
+		func(i int) uint64 { return c.nodes[i].replicaID },
+		c.dataShard, time.Now,
+		func(cond func() bool) bool { return pollUntil(faultRecoveryTimeout, faultPollInterval, cond) })
 }
 
 // electionOutcome is how awaitElection ended.
 type electionOutcome int
 
 const (
-	// electionElected: a node answered leading a term after afterTerm.
+	// electionElected: a node answered, before the bound, leading a term
+	// after afterTerm.
 	electionElected electionOutcome = iota
+	// electionSeenLate: a node leads a term after afterTerm, but the first
+	// answer that showed it was received at or past the bound, which cannot
+	// show whether the election came within it.
+	electionSeenLate
 	// electionOverBound: a sweep that began at or past the bound had every
 	// node answer, and none led a later term.
 	electionOverBound
-	// electionUnobservable: poll gave up before either of the above, or the
-	// first leader seen was in an answer received at or past the bound,
-	// which cannot show the election came within it.
+	// electionUnobservable: poll gave up before any of the above.
 	electionUnobservable
 )
 
 // electionResult is awaitElection's verdict; last describes the deciding
-// (or most recent) observation.
+// (or most recent) observation. leader and term are set when a successor was
+// seen, in time or late; otherwise leader is -1.
 type electionResult struct {
 	outcome electionOutcome
 	leader  int
 	term    uint64
 	last    string
+
+	// changes has one line for each time a node's answer differed from its
+	// one before; slowest is the longest any status request took.
+	changes []string
+	slowest time.Duration
+}
+
+// history renders what each node answered and when. It names the time of the
+// cut so the times can be set against the "became leader" line in the
+// daemons' logs, which is when the election really happened.
+func (r electionResult) history(since time.Time) string {
+	return fmt.Sprintf("cut at %s; slowest status request %v; answers after the cut:\n\t%s",
+		since.UTC().Format("2006-01-02T15:04:05.000Z"), r.slowest, strings.Join(r.changes, "\n\t"))
 }
 
 // awaitElection sweeps the status of every node in among, through poll, until
-// one leads a term after afterTerm or a sweep that began at or after
-// since+bound has every node answer without such a leader (overBound). The
-// leader counts as elected only when the answer that showed it was received
-// before since+bound; one received at or past it is unobservable, since
-// /status carries no election time and a request may wait on a late election. A sweep with any failed status request is retried; poll
-// giving up is unobservable.
+// one leads a term after afterTerm. The leader counts as elected in time only
+// when the answer that showed it was received before since+bound; one received
+// at or past it is seen late, since /status carries no election time and a
+// request may wait on a late election. With stopAtBound, a sweep that began at
+// or after since+bound and had every node answer without such a leader also
+// ends the wait (over the bound); without it, polling goes on. A sweep with
+// any failed status request is retried; poll giving up is unobservable.
 // id names node i in messages; status, now and poll are injected so the
 // decision runs under a scripted cluster and a fake clock.
-func awaitElection(among []int, afterTerm uint64, since time.Time, bound time.Duration,
+func awaitElection(among []int, afterTerm uint64, since time.Time, bound time.Duration, stopAtBound bool,
 	id func(i int) uint64, status func(i int) (faultShard, error), now func() time.Time,
 	poll func(cond func() bool) bool) electionResult {
-	r := electionResult{leader: -1}
-	overBound, late := false, false
-	if !poll(func() bool {
+	r := electionResult{outcome: electionUnobservable, leader: -1}
+	seen := make(map[int]string)
+	poll(func() bool {
 		sweep := now()
 		answered := 0
 		for _, i := range among {
@@ -522,6 +570,16 @@ func awaitElection(among []int, afterTerm uint64, since time.Time, bound time.Du
 			s, err := status(i)
 			reqEnd := now()
 			latency := reqEnd.Sub(reqStart)
+			r.slowest = max(r.slowest, latency)
+			view := "not observed"
+			if err == nil {
+				view = fmt.Sprintf("leader %d term %d is_leader %v", s.LeaderID, s.Term, s.IsLeader)
+			}
+			if seen[i] != view {
+				seen[i] = view
+				r.changes = append(r.changes, fmt.Sprintf("node %d: %s (asked at %v, answered at %v)",
+					id(i), view, reqStart.Sub(since), reqEnd.Sub(since)))
+			}
 			if err != nil {
 				r.last = fmt.Sprintf("node %d not observed (status %v): %v", id(i), latency, err)
 				continue
@@ -534,35 +592,24 @@ func awaitElection(among []int, afterTerm uint64, since time.Time, bound time.Du
 				// election came within it; an answer at or past the bound,
 				// even to a request begun before it, may have waited for
 				// a leader elected late, so stop and call it late.
-				late = reqEnd.Sub(since) >= bound
-				r.leader, r.term = i, s.Term
+				r.outcome, r.leader, r.term = electionElected, i, s.Term
 				r.last = fmt.Sprintf("node %d leads term %d, answered %v after the cut; that status request began %v after the cut and took %v (bound %v)",
 					id(i), s.Term, reqEnd.Sub(since), reqStart.Sub(since), latency, bound)
+				if reqEnd.Sub(since) >= bound {
+					r.outcome = electionSeenLate
+					r.last = "late: no evidence of an election within the bound; " + r.last
+				}
 				return true
 			}
 			r.last = fmt.Sprintf("node %d: leader %d term %d (status %v)", id(i), s.LeaderID, s.Term, latency)
 		}
-		overBound = answered == len(among) && sweep.Sub(since) >= bound
-		if overBound {
-			r.last = fmt.Sprintf("%s; sweep began %v after the cut, took %v", r.last, sweep.Sub(since), now().Sub(sweep))
+		if !stopAtBound || answered != len(among) || sweep.Sub(since) < bound {
+			return false
 		}
-		return overBound
-	}) {
-		r.outcome = electionUnobservable
-		r.leader, r.term = -1, 0
-		return r
-	}
-	if overBound {
 		r.outcome = electionOverBound
-		return r
-	}
-	if late {
-		r.outcome = electionUnobservable
-		r.last = "late: no evidence of an election within the bound; " + r.last
-		r.leader, r.term = -1, 0
-		return r
-	}
-	r.outcome = electionElected
+		r.last = fmt.Sprintf("%s; sweep began %v after the cut, took %v", r.last, sweep.Sub(since), now().Sub(sweep))
+		return true
+	})
 	return r
 }
 
