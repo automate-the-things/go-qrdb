@@ -85,6 +85,7 @@ func TestAwaitElection(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		start      time.Duration // clock offset from since at the first sweep
+		waitPast   bool          // a full non-leader sweep past the bound does not end the wait
 		maxSweeps  int           // poll gives up after this many sweeps
 		sweeps     [][]statusStep
 		want       electionOutcome
@@ -119,7 +120,7 @@ func TestAwaitElection(t *testing.T) {
 				{follows(0, 4), unanswered(), follows(0, 4)},
 				{follows(0, 4), leads(5)},
 			},
-			want: electionUnobservable, wantLeader: -1,
+			want: electionSeenLate, wantLeader: 1, wantTerm: 5,
 		},
 		{
 			// The first sweep reads the clock once, then node 0's request
@@ -130,17 +131,17 @@ func TestAwaitElection(t *testing.T) {
 			want:   electionElected, wantLeader: 0, wantTerm: 5,
 		},
 		{
-			name: "a leader answered exactly at the bound is unobservable", start: bound - 3*time.Millisecond, maxSweeps: 5,
+			name: "a leader answered exactly at the bound is seen late", start: bound - 3*time.Millisecond, maxSweeps: 5,
 			sweeps: [][]statusStep{{leads(5)}},
-			want:   electionUnobservable, wantLeader: -1,
+			want:   electionSeenLate, wantLeader: 0, wantTerm: 5,
 		},
 		{
 			// The request begins 100ms before the bound and waits inside
 			// status until a node is newly elected 500ms past it: begun
 			// in time, it shows nothing about an election within the bound.
-			name: "a request begun before the bound that answers a new leader past it is unobservable", start: bound - 102*time.Millisecond, maxSweeps: 5,
+			name: "a request begun before the bound that answers a new leader past it is seen late", start: bound - 102*time.Millisecond, maxSweeps: 5,
 			sweeps: [][]statusStep{{slowly(600*time.Millisecond, leads(5))}},
-			want:   electionUnobservable, wantLeader: -1,
+			want:   electionSeenLate, wantLeader: 0, wantTerm: 5,
 		},
 		{
 			name: "a slow request that still answers a leader before the bound is elected", start: bound - 702*time.Millisecond, maxSweeps: 5,
@@ -172,6 +173,28 @@ func TestAwaitElection(t *testing.T) {
 				{unanswered(), follows(0, 4), follows(0, 4)},
 				{follows(0, 4), unanswered(), follows(0, 4)},
 				{follows(0, 4), follows(0, 4), unanswered()},
+			},
+			want: electionUnobservable, wantLeader: -1,
+		},
+		{
+			name: "waiting past the bound, full non-leader sweeps go on until a node leads", waitPast: true, start: bound, maxSweeps: 5,
+			sweeps: [][]statusStep{
+				{follows(0, 4), follows(0, 4), follows(0, 4)},
+				{follows(0, 5), follows(0, 5), follows(0, 4)},
+				{follows(0, 6), follows(0, 6), leads(7)},
+			},
+			want: electionSeenLate, wantLeader: 2, wantTerm: 7,
+		},
+		{
+			name: "waiting past the bound, a leader answered before it is elected", waitPast: true, start: 0, maxSweeps: 5,
+			sweeps: [][]statusStep{{follows(0, 4), leads(5)}},
+			want:   electionElected, wantLeader: 1, wantTerm: 5,
+		},
+		{
+			name: "waiting past the bound, no node ever leads a later term", waitPast: true, start: bound, maxSweeps: 2,
+			sweeps: [][]statusStep{
+				{follows(0, 4), follows(0, 4), leads(4)},
+				{follows(0, 4), follows(0, 4), leads(4)},
 			},
 			want: electionUnobservable, wantLeader: -1,
 		},
@@ -212,7 +235,7 @@ func TestAwaitElection(t *testing.T) {
 				}
 				return false
 			}
-			r := awaitElection(among, afterTerm, since, bound,
+			r := awaitElection(among, afterTerm, since, bound, !tc.waitPast,
 				func(i int) uint64 { return uint64(10 + i) }, status, now, poll)
 			if r.outcome != tc.want || r.leader != tc.wantLeader || r.term != tc.wantTerm {
 				t.Fatalf("awaitElection = outcome %d leader %d term %d (last: %s); want outcome %d leader %d term %d",
@@ -226,5 +249,48 @@ func TestAwaitElection(t *testing.T) {
 				t.Fatalf("awaitElection left no last observation")
 			}
 		})
+	}
+}
+
+// TestAwaitElectionHistory checks what a late election leaves in the log: one
+// line for each change of a node's answer, not one per sweep, with the times
+// that tell a late election from a late answer.
+func TestAwaitElectionHistory(t *testing.T) {
+	since := time.Unix(1_000, 0)
+	clock := since
+	script := []statusStep{
+		follows(0, 4), unanswered(),
+		follows(0, 4), unanswered(),
+		follows(0, 6), slowly(9*time.Second, leads(7)),
+	}
+	calls := 0
+	r := awaitElection([]int{0, 1}, 4, since, 8*time.Second, false,
+		func(i int) uint64 { return uint64(10 + i) },
+		func(int) (faultShard, error) {
+			step := script[calls]
+			calls++
+			clock = clock.Add(step.delay)
+			return step.shard, step.err
+		},
+		func() time.Time { return clock },
+		func(cond func() bool) bool {
+			for calls < len(script) {
+				if cond() {
+					return true
+				}
+				clock = clock.Add(time.Second)
+			}
+			return false
+		})
+	if r.outcome != electionSeenLate || r.leader != 1 || r.term != 7 {
+		t.Fatalf("awaitElection = outcome %d leader %d term %d; want seen late, leader 1, term 7", r.outcome, r.leader, r.term)
+	}
+	const want = "cut at 1970-01-01T00:16:40.000Z; slowest status request 9s; answers after the cut:" +
+		"\n\tnode 10: leader 0 term 4 is_leader false (asked at 0s, answered at 0s)" +
+		"\n\tnode 11: not observed (asked at 0s, answered at 0s)" +
+		"\n\tnode 10: leader 0 term 6 is_leader false (asked at 2s, answered at 2s)" +
+		"\n\tnode 11: leader 0 term 7 is_leader true (asked at 2s, answered at 11s)"
+	if got := r.history(since); got != want {
+		t.Errorf("history =\n%s\nwant\n%s", got, want)
 	}
 }
