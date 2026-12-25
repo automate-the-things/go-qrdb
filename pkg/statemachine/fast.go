@@ -253,6 +253,7 @@ func (f *FastStateMachine) Update(ctx context.Context, entries []sm.Entry, resul
 //   - kv.ListQuery: returns sorted []string of keys matching the prefix
 //   - index.IndexQueryRequest: exact-match index query returning []uint64
 //   - index.IndexScanRequest: range index scan returning map[string][]uint64
+//   - index.IndexPageRequest: refused with *index.PageUnsupportedError, never answered by a scan
 //   - index.IndexListRequest: list all indexes returning []interface{}
 //   - lease.LeaseTimeToLiveQuery: lease TTL lookup returning *lease.Lease
 //   - lease.LeasesQuery: list all leases returning []*lease.Lease
