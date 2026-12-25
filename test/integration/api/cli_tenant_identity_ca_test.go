@@ -40,7 +40,7 @@ var defaultVolumePoolOnce sync.Once
 
 // registerDefaultVolumePoolOnce registers the "default" volume pool in the
 // replicated catalog via `qrdb volume-pool create`, mirroring
-// test/integration/helpers_test.go's createVolumePoolREST. docs/volume-pools/
+// test/integration/helpers_test.go's createVolumePoolCLI. docs/volume-pools/
 // architecture.md decision D2: a pool's catalog record always comes from an
 // explicit call, never implicitly from a node's storage.volume_pools config,
 // so any fixture relying on self-service tenant registration against a
@@ -169,7 +169,7 @@ func TestCLIMultiProtocolTenantIdentityBarrierFlow(t *testing.T) {
 	// "volume pool not configured on barrier registry". storage.volume_pools
 	// only maps the pool for THIS node to serve; the catalog record itself
 	// comes only from an explicit create call (docs/volume-pools/architecture.md
-	// D2), so register it here the way createVolumePoolREST does in
+	// D2), so register it here the way createVolumePoolCLI does in
 	// test/integration/helpers_test.go. Tolerate a prior run already having
 	// created it.
 	registerDefaultVolumePoolOnce(t, cfg, identityTLSProtocols()[0])
