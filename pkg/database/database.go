@@ -35,6 +35,16 @@ type backendHolder struct {
 type Database struct {
 	config atomic.Pointer[DatabaseConfig]
 
+	// settingsMu orders the writers of the protocol and SQL settings on this
+	// node: an update holds it from its catalog write until memory holds the
+	// new value, and an adoption of the catalog record holds it from the
+	// comparison with memory, through a fresh read of the record, until memory
+	// holds what was read (Manager.updateSettings, Manager.adoptRecord). So
+	// an adoption never puts back a setting an update has replaced. It is
+	// never held over a call of the EtcdObserver, which resolves the database
+	// again and so adopts its record. Readers of config do not take it.
+	settingsMu sync.Mutex
+
 	// activeBackend is the Backend actually used for data operations. It
 	// starts identical to rawBackend and is later replaced (never mutated
 	// in place) by Manager with a *BarrierBackend wrapping rawBackend once
@@ -398,6 +408,7 @@ func (d *Database) updateSQL(sqlCfg *SQLConfig) {
 // without touching this node's entry. An entry already holding them is left
 // as it is, so a lookup that finds nothing changed allocates nothing. It
 // reports whether the etcd setting changed, for the listener to follow it.
+// The caller holds settingsMu.
 func (d *Database) adoptSettings(protocol ProtocolConfig, sqlCfg *SQLConfig) (etcdChanged bool) {
 	for {
 		old := d.config.Load()
@@ -411,6 +422,13 @@ func (d *Database) adoptSettings(protocol ProtocolConfig, sqlCfg *SQLConfig) (et
 			return !sameEtcd(old.Protocol.Etcd, protocol.Etcd)
 		}
 	}
+}
+
+// holdsSettings reports whether the database's protocol and SQL settings are
+// the given ones.
+func (d *Database) holdsSettings(protocol ProtocolConfig, sqlCfg *SQLConfig) bool {
+	cfg := d.config.Load()
+	return sameProtocol(cfg.Protocol, protocol) && sameSQL(cfg.SQL, sqlCfg)
 }
 
 // sameProtocol reports whether a and b are the same protocol settings.
