@@ -28,6 +28,7 @@ import (
 //   - kv.ListQuery: returns sorted []string of keys matching the prefix
 //   - index.IndexQueryRequest: exact-match index query
 //   - index.IndexScanRequest: range index scan
+//   - index.IndexPageRequest: refused with *index.PageUnsupportedError, never answered by a scan
 //   - index.IndexListRequest: list all indexes
 //   - lease.LeaseTimeToLiveQuery: lease TTL lookup
 //   - lease.LeasesQuery: list all leases
