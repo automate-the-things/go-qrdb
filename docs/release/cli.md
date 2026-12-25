@@ -113,7 +113,7 @@ stub `GO` and shell-script artifacts, and builds nothing.
 | `PLATFORM` | *(required by `release-cross` and `release-smoke`)* | the one platform `release-cross` builds and `release-smoke` runs (the host's) |
 | `PLATFORMS` | `$(RELEASE_PLATFORMS)` | the platforms `check-release-artifacts` checks |
 | `CRA_SUMS` | `1` | `check-release-artifacts` also checks `SHA256SUMS` (`0` skips it) |
-| `SOURCE_DATE_EPOCH` | the commit's time (`git log -1 --format=%ct`) | Unix time stamped as the build date (`built:` in `qrdbd version` and `qrdb version`) and as every server tarball entry's mtime; anything but digits, an empty value included, is refused by every target. When it is unset and git cannot read the commit's time, the release builds and `release-smoke` are refused |
+| `SOURCE_DATE_EPOCH` | the commit's time (`git log -1 --format=%ct`) | Unix time stamped as the build date (`built:` in `qrdbd version` and `qrdb version`), as every server tarball entry's mtime and as every SBOM's timestamp; anything but digits, an empty value included, is refused by every target. When it is unset and git cannot read the commit's time, the release builds and `release-smoke` are refused |
 
 ## `make repro-facts` / `make repro-compare REPRO_A=<dir> REPRO_B=<dir>`
 
