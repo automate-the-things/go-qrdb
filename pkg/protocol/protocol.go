@@ -2578,8 +2578,15 @@ type TSDeleteParams struct {
 }
 
 // EncodeTSDeleteSeries creates a binary Time-Series DeleteSeries command.
-// Format: [op:1][metricLen:2 LE][metric][startNs:8 LE][endNs:8 LE][tagCount:2 LE][tags...].
-func EncodeTSDeleteSeries(metric string, startNs, endNs int64, tags map[string]string) ([]byte, error) {
+// Format: [op:1][metricLen:2 LE][metric][startNs:8 LE][endNs:8 LE][tagCount:2 LE][tags...][metricBounds:1, optional].
+//
+// metricBounds, when true, appends the metric-bounds marker: a replica then
+// deletes points of metric only and reads a zero endNs as the largest
+// timestamp. Without the marker the command has the bytes, and the effect, it
+// had before the marker existed. A binary from before the marker ignores it
+// and applies the old rules, so a proposer sets it only once every replica of
+// the group supports the timeseries-metric-bounds feature.
+func EncodeTSDeleteSeries(metric string, startNs, endNs int64, tags map[string]string, metricBounds ...bool) ([]byte, error) {
 	metricBytes := []byte(metric)
 
 	// Measure and validate together, before anything is allocated.
@@ -2636,26 +2643,54 @@ func EncodeTSDeleteSeries(metric string, startNs, endNs int64, tags map[string]s
 		off += len(v)
 	}
 
-	return buf, nil
+	return appendTSMetricBounds(buf, metricBounds), nil
+}
+
+// tsMetricBoundsMarker is the value of the one trailing byte that marks a
+// time-series delete or retention command as bounded to its own metric.
+const tsMetricBoundsMarker = 1
+
+// appendTSMetricBounds appends the metric-bounds marker to cmd when the
+// encoder's optional argument asks for it.
+func appendTSMetricBounds(cmd []byte, metricBounds []bool) []byte {
+	if len(metricBounds) > 0 && metricBounds[0] {
+		return append(cmd, tsMetricBoundsMarker)
+	}
+	return cmd
+}
+
+// decodeTSMetricBounds reads the metric-bounds marker trailing a time-series
+// delete or retention command: none, or exactly the one marker byte.
+func decodeTSMetricBounds(rest []byte, op string) (bool, error) {
+	switch {
+	case len(rest) == 0:
+		return false, nil
+	case len(rest) == 1 && rest[0] == tsMetricBoundsMarker:
+		return true, nil
+	default:
+		return false, &InvalidCommandError{Reason: op + ": malformed metric-bounds marker"}
+	}
 }
 
 // DecodeTSDeleteSeries decodes a Time-Series DeleteSeries payload.
-func DecodeTSDeleteSeries(payload []byte) (TSDeleteParams, error) {
+// metricBounds reports whether it carries the metric-bounds marker (see
+// EncodeTSDeleteSeries).
+func DecodeTSDeleteSeries(payload []byte) (params TSDeleteParams, metricBounds bool, err error) {
 	if len(payload) < 2 {
-		return TSDeleteParams{}, &InvalidCommandError{Reason: "ts delete: payload too short"}
+		return TSDeleteParams{}, false, &InvalidCommandError{Reason: "ts delete: payload too short"}
 	}
 
 	off := 0
 	metricLen := int(binary.LittleEndian.Uint16(payload[off:]))
 	off += 2
 	if off+metricLen > len(payload) {
-		return TSDeleteParams{}, &InvalidCommandError{Reason: "ts delete: metric length exceeds payload"}
+		return TSDeleteParams{}, false, &InvalidCommandError{Reason: "ts delete: metric length exceeds payload"}
 	}
 	metric := string(payload[off : off+metricLen])
 	off += metricLen
 
 	if off+18 > len(payload) {
-		return TSDeleteParams{}, &InvalidCommandError{Reason: "ts delete: missing startNs/endNs/tagCount"}
+		return TSDeleteParams{}, false, &InvalidCommandError{Reason: "ts delete: missing startNs/endNs/tagCount"}
 	}
 
 	startNs := int64(binary.LittleEndian.Uint64(payload[off:]))
@@ -2670,23 +2705,23 @@ func DecodeTSDeleteSeries(payload []byte) (TSDeleteParams, error) {
 	tags := make(map[string]string, tagCount)
 	for i := 0; i < tagCount; i++ {
 		if off+2 > len(payload) {
-			return TSDeleteParams{}, &InvalidCommandError{Reason: "ts delete: truncated tag key length"}
+			return TSDeleteParams{}, false, &InvalidCommandError{Reason: "ts delete: truncated tag key length"}
 		}
 		kLen := int(binary.LittleEndian.Uint16(payload[off:]))
 		off += 2
 		if off+kLen > len(payload) {
-			return TSDeleteParams{}, &InvalidCommandError{Reason: "ts delete: tag key exceeds payload"}
+			return TSDeleteParams{}, false, &InvalidCommandError{Reason: "ts delete: tag key exceeds payload"}
 		}
 		k := string(payload[off : off+kLen])
 		off += kLen
 
 		if off+2 > len(payload) {
-			return TSDeleteParams{}, &InvalidCommandError{Reason: "ts delete: truncated tag value length"}
+			return TSDeleteParams{}, false, &InvalidCommandError{Reason: "ts delete: truncated tag value length"}
 		}
 		vLen := int(binary.LittleEndian.Uint16(payload[off:]))
 		off += 2
 		if off+vLen > len(payload) {
-			return TSDeleteParams{}, &InvalidCommandError{Reason: "ts delete: tag value exceeds payload"}
+			return TSDeleteParams{}, false, &InvalidCommandError{Reason: "ts delete: tag value exceeds payload"}
 		}
 		v := string(payload[off : off+vLen])
 		off += vLen
@@ -2694,12 +2729,16 @@ func DecodeTSDeleteSeries(payload []byte) (TSDeleteParams, error) {
 		tags[k] = v
 	}
 
+	metricBounds, err = decodeTSMetricBounds(payload[off:], "ts delete")
+	if err != nil {
+		return TSDeleteParams{}, false, err
+	}
 	return TSDeleteParams{
 		Metric:  metric,
 		StartNs: startNs,
 		EndNs:   endNs,
 		Tags:    tags,
-	}, nil
+	}, metricBounds, nil
 }
 
 // TSRetentionParams holds decoded parameters for a time-series retention policy.
@@ -2786,11 +2825,16 @@ type TSApplyRetentionParams struct {
 }
 
 // EncodeTSApplyRetention creates a binary Time-Series ApplyRetention
-// command. Format: [op:1][metricLen:2 LE][metric][cutoffNs:8 LE]. cutoffNs
+// command. Format:
+// [op:1][metricLen:2 LE][metric][cutoffNs:8 LE][metricBounds:1, optional]. cutoffNs
 // is computed by the proposing leader's clock, never a replica's own
 // clock, so every replica deletes the identical set of points (see
 // docs/time-series/engineering.md "Retention enforcement").
-func EncodeTSApplyRetention(metric string, cutoffNs int64) ([]byte, error) {
+//
+// metricBounds, when true, appends the metric-bounds marker as
+// EncodeTSDeleteSeries does: a replica then deletes, and counts towards the
+// per-command bound, points of metric only.
+func EncodeTSApplyRetention(metric string, cutoffNs int64, metricBounds ...bool) ([]byte, error) {
 	metricBytes := []byte(metric)
 	if err := checkUint16Len(len(metricBytes), "metric"); err != nil {
 		return nil, err
@@ -2812,31 +2856,38 @@ func EncodeTSApplyRetention(metric string, cutoffNs int64) ([]byte, error) {
 
 	binary.LittleEndian.PutUint64(buf[off:], uint64(cutoffNs))
 
-	return buf, nil
+	return appendTSMetricBounds(buf, metricBounds), nil
 }
 
 // DecodeTSApplyRetention decodes a Time-Series ApplyRetention payload.
-func DecodeTSApplyRetention(payload []byte) (TSApplyRetentionParams, error) {
+// metricBounds reports whether it carries the metric-bounds marker (see
+// EncodeTSApplyRetention).
+func DecodeTSApplyRetention(payload []byte) (params TSApplyRetentionParams, metricBounds bool, err error) {
 	if len(payload) < 2 {
-		return TSApplyRetentionParams{}, &InvalidCommandError{Reason: "ts apply retention: payload too short"}
+		return TSApplyRetentionParams{}, false, &InvalidCommandError{Reason: "ts apply retention: payload too short"}
 	}
 
 	off := 0
 	metricLen := int(binary.LittleEndian.Uint16(payload[off:]))
 	off += 2
 	if off+metricLen > len(payload) {
-		return TSApplyRetentionParams{}, &InvalidCommandError{Reason: "ts apply retention: metric length exceeds payload"}
+		return TSApplyRetentionParams{}, false, &InvalidCommandError{Reason: "ts apply retention: metric length exceeds payload"}
 	}
 	metric := string(payload[off : off+metricLen])
 	off += metricLen
 
 	if off+8 > len(payload) {
-		return TSApplyRetentionParams{}, &InvalidCommandError{Reason: "ts apply retention: missing cutoffNs"}
+		return TSApplyRetentionParams{}, false, &InvalidCommandError{Reason: "ts apply retention: missing cutoffNs"}
 	}
 	cutoffNs := int64(binary.LittleEndian.Uint64(payload[off:]))
+	off += 8
 
+	metricBounds, err = decodeTSMetricBounds(payload[off:], "ts apply retention")
+	if err != nil {
+		return TSApplyRetentionParams{}, false, err
+	}
 	return TSApplyRetentionParams{
 		Metric:   metric,
 		CutoffNs: cutoffNs,
-	}, nil
+	}, metricBounds, nil
 }

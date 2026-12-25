@@ -885,7 +885,7 @@ func TestTimeSeriesService_ApplyRetention_EncodesCommand(t *testing.T) {
 	if err := svc.ApplyRetention(context.Background(), "cpu.usage", cutoff); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want, err := protocol.EncodeTSApplyRetention("cpu.usage", cutoff.UnixNano())
+	want, err := protocol.EncodeTSApplyRetention("cpu.usage", cutoff.UnixNano(), true)
 	if err != nil {
 		t.Fatalf("EncodeTSApplyRetention: %v", err)
 	}

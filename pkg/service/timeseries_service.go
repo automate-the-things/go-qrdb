@@ -151,6 +151,21 @@ func gatedCommandCap(host Host, shardID uint64, n int) uint32 {
 	return commandCap(n)
 }
 
+// timeSeriesMetricBounds is the cluster feature that lets a delete or
+// retention command carry the metric-bounds marker. pkg/cluster/featuregate
+// declares and advertises it under the same name.
+const timeSeriesMetricBounds feature.Feature = "timeseries-metric-bounds"
+
+// metricBoundsEnabled reports whether a delete or retention command proposed
+// to this shard carries the metric-bounds marker: once every replica of the
+// group applies it, and not before, because a replica that ignores the marker
+// would delete points its peers keep. A host that gates nothing (standalone,
+// embedded) runs one binary and carries it at once.
+func (s *TimeSeriesService) metricBoundsEnabled() bool {
+	gated, ok := s.host.(FeatureGatedHost)
+	return !ok || gated.FeatureEnabled(s.shardID, timeSeriesMetricBounds)
+}
+
 // Query retrieves data points for a metric within the given time range.
 func (s *TimeSeriesService) Query(ctx context.Context, metric string, start, end time.Time, opts ...TSQueryOption) ([]DataPoint, error) {
 	result, err := s.host.SyncRead(ctx, s.shardID, TSQueryRequest{
@@ -298,7 +313,7 @@ func (s *TimeSeriesService) DeleteSeries(ctx context.Context, req *DeleteRequest
 	if !req.EndTime.IsZero() {
 		endNs = req.EndTime.UnixNano()
 	}
-	cmd, encErr := protocol.EncodeTSDeleteSeries(req.Metric, startNs, endNs, req.Tags)
+	cmd, encErr := protocol.EncodeTSDeleteSeries(req.Metric, startNs, endNs, req.Tags, s.metricBoundsEnabled())
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}
@@ -376,7 +391,7 @@ func (s *TimeSeriesService) ApplyRetention(ctx context.Context, metric string, c
 	if err := s.checkTimeSeriesRetentionEnabled(); err != nil {
 		return err
 	}
-	cmd, encErr := protocol.EncodeTSApplyRetention(metric, cutoff.UnixNano())
+	cmd, encErr := protocol.EncodeTSApplyRetention(metric, cutoff.UnixNano(), s.metricBoundsEnabled())
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}

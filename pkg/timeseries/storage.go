@@ -196,6 +196,9 @@ func (s *Storage) Query(metric string, start, end time.Time, opts ...TSQueryOpti
 	var results []DataPoint
 
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
+		if !isOwnPointKey(iter.Key(), lowerBound) {
+			continue
+		}
 		// A seal during the copy leaves Value nil with the seal on Error:
 		// that is a retryable read failure, not a corrupt point.
 		raw := iter.Value()
@@ -256,6 +259,9 @@ func (s *Storage) QueryRich(req *QueryRequest) (*QueryResult, error) {
 
 	points := make([]*DataPoint, 0)
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
+		if !isOwnPointKey(iter.Key(), lowerBound) {
+			continue
+		}
 		// A seal during the copy leaves Value nil with the seal on Error:
 		// that is a retryable read failure, not a corrupt point.
 		raw := iter.Value()
@@ -303,7 +309,19 @@ func (s *Storage) QueryRich(req *QueryRequest) (*QueryResult, error) {
 // The matching scan reads through batch itself (not the Storage's own
 // storage.Reader), so a delete sees points an earlier entry of the same apply
 // batch already wrote.
-func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest) error {
+//
+// A request with no end time ends at the largest timestamp a point key can
+// hold, never at a time taken from the clock, and a point of another metric
+// that lies inside the range is left alone: the same request over the same
+// points deletes the same set wherever and whenever it is applied.
+//
+// legacy, when true, applies the delete as releases before
+// timeseries-metric-bounds did: the default end is one hundred years after
+// the applying node's clock, and every point in the range is deleted whatever
+// its metric. Only a state machine passes it, for a replicated command that
+// does not carry the metric-bounds marker, so that it agrees with members
+// that know no other rule.
+func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest, legacy ...bool) error {
 	if s.closed.Load() {
 		return &ClosedError{}
 	}
@@ -316,8 +334,12 @@ func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest) error {
 		startTime = time.Unix(0, 0)
 	}
 	endTime := req.EndTime
+	oldRules := isLegacy(legacy)
 	if endTime.IsZero() {
-		endTime = time.Now().Add(100 * 365 * 24 * time.Hour)
+		endTime = time.Unix(0, math.MaxInt64)
+		if oldRules {
+			endTime = time.Now().Add(100 * 365 * 24 * time.Hour)
+		}
 	}
 
 	lowerBound := buildRangeStartKey(req.Metric, startTime)
@@ -331,6 +353,9 @@ func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest) error {
 
 	var toDelete [][]byte
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
+		if !oldRules && !isOwnPointKey(iter.Key(), lowerBound) {
+			continue
+		}
 		if len(req.Tags) > 0 {
 			raw := iter.Value()
 			if err := iter.Error(); err != nil {
@@ -425,7 +450,11 @@ const MaxRetentionDeletesPerApply = 10000
 // MaxRetentionDeletesPerApply of them, and the remainder is left for a later
 // call. The scan reads through batch, so it sees points an earlier entry of
 // the same apply batch already wrote.
-func (s *Storage) ApplyRetention(batch storage.Batch, metric string, cutoff time.Time) error {
+//
+// A point of another metric that lies inside the range is neither deleted nor
+// counted towards the bound. legacy, when true, deletes and counts it, for
+// the reason DeleteSeries gives.
+func (s *Storage) ApplyRetention(batch storage.Batch, metric string, cutoff time.Time, legacy ...bool) error {
 	if s.closed.Load() {
 		return &ClosedError{}
 	}
@@ -442,8 +471,12 @@ func (s *Storage) ApplyRetention(batch storage.Batch, metric string, cutoff time
 	})
 	defer func() { _ = iter.Close() }()
 
+	oldRules := isLegacy(legacy)
 	var toDelete [][]byte
 	for ok := iter.SeekToFirst(); ok && iter.Valid() && len(toDelete) < MaxRetentionDeletesPerApply; ok = iter.Next() {
+		if !oldRules && !isOwnPointKey(iter.Key(), lowerBound) {
+			continue
+		}
 		toDelete = append(toDelete, cloneKey(iter.Key()))
 	}
 	if err := iter.Error(); err != nil {
@@ -533,6 +566,9 @@ func (s *Storage) Aggregate(metric string, start, end time.Time, fn AggFunc, int
 	intervalNanos := int64(interval)
 
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
+		if !isOwnPointKey(iter.Key(), lowerBound) {
+			continue
+		}
 		// A seal during the copy leaves Value nil with the seal on Error:
 		// that is a retryable read failure, not a corrupt point.
 		raw := iter.Value()
@@ -654,6 +690,29 @@ func buildDataPointKey(metric string, timestamp time.Time, tags map[string]strin
 	key = appendHex(key, tagHash)
 
 	return key
+}
+
+// pointKeySuffixLen is the length of what follows the timestamp in a point
+// key: ':' and the 16 hex characters of the tag hash.
+const pointKeySuffixLen = 1 + 16
+
+// isOwnPointKey reports whether key, met in a scan that starts at rangeStart
+// (a buildRangeStartKey result), is a point of the scanned metric.
+//
+// A metric name may contain ':', so the keys of "cpu:user" lie inside a wide
+// time range of "cpu". Every key of a range shares the prefix "ts:<metric>:",
+// so a point of another metric there has a name that continues past that ':'
+// and a key longer than the scanned metric's own. The length alone therefore
+// decides, exactly as comparing the metric stored in the value would, and it
+// needs neither a value read nor a decode.
+func isOwnPointKey(key, rangeStart []byte) bool {
+	return len(key) == len(rangeStart)+pointKeySuffixLen
+}
+
+// isLegacy resolves the optional trailing argument of DeleteSeries and
+// ApplyRetention.
+func isLegacy(legacy []bool) bool {
+	return len(legacy) > 0 && legacy[0]
 }
 
 // buildRangeStartKey constructs a key prefix for range scans starting at the

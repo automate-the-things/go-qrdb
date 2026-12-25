@@ -4012,7 +4012,7 @@ func (s *PebbleStateMachine) pebbleHandleTSDeleteSeries(_ *PebbleStateMachine, b
 		return statemachine.RefusalResult(&statemachine.ServiceNotConfiguredError{Service: "timeseries"}), nil, nil
 	}
 
-	params, err := protocol.DecodeTSDeleteSeries(payload)
+	params, metricBounds, err := protocol.DecodeTSDeleteSeries(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
@@ -4029,7 +4029,9 @@ func (s *PebbleStateMachine) pebbleHandleTSDeleteSeries(_ *PebbleStateMachine, b
 	}
 
 	if err := s.tsStage(batch, func(b storage.Batch) error {
-		return s.ts.DeleteSeries(b, req)
+		// Without the metric-bounds marker, the rules of every release
+		// before it, so members of both kinds agree.
+		return s.ts.DeleteSeries(b, req, !metricBounds)
 	}); err != nil {
 		return tsFailure(err, statemachine.RefusalResult)
 	}
