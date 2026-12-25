@@ -46,6 +46,39 @@ func TestLeadsPastStepDownBound(t *testing.T) {
 	}
 }
 
+// TestLeadershipLostIn checks the log evidence the lease test takes for a
+// step-down it cannot read from /status.
+func TestLeadershipLostIn(t *testing.T) {
+	const shard, term = 1, 4
+	for _, tc := range []struct {
+		name string
+		log  string
+		want bool
+	}{
+		{name: "lost its quorum in the term it led", want: true,
+			log: `time=t level=INFO msg="leader lost" shard=1 replica=1 new_leader=0 term=4`},
+		{name: "heard of a later term", want: true,
+			log: `time=t level=INFO msg="leader lost" shard=1 replica=1 new_leader=2 term=5`},
+		{name: "logged as JSON", want: true,
+			log: `{"msg":"leader lost","shard":1,"replica":1,"new_leader":0,"term":4}`},
+		{name: "after an earlier loss and other lines", want: true,
+			log: "msg=\"leader lost\" shard=1 term=2\nmsg=\"became leader\" shard=1 term=4\nmsg=\"leader lost\" shard=1 term=4\n"},
+		{name: "empty log", log: ""},
+		{name: "only an earlier leadership was lost",
+			log: "msg=\"leader lost\" shard=1 term=3\nmsg=\"became leader\" shard=1 term=4\n"},
+		{name: "another shard", log: `msg="leader lost" shard=11 replica=1 new_leader=0 term=4`},
+		{name: "a campaign, not a loss", log: `msg="campaign launched" shard=1 replica=1 term=4`},
+		{name: "no term", log: `msg="leader lost" shard=1 replica=1`},
+		{name: "no shard", log: `msg="leader lost" replica=1 term=4`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := leadershipLostIn(tc.log, shard, term); got != tc.want {
+				t.Errorf("leadershipLostIn(%q, %d, %d) = %v; want %v", tc.log, shard, term, got, tc.want)
+			}
+		})
+	}
+}
+
 // statusStep is one scripted /status answer for awaitElection.
 type statusStep struct {
 	shard faultShard
