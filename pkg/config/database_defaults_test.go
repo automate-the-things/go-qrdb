@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -126,6 +127,8 @@ func TestLoadDatabaseDefaults_Refuses(t *testing.T) {
 	var de *DatabaseDefaultsError
 	if !errors.As(err, &de) || de.Field != "database_defaults.raft.cluster_mode" {
 		t.Errorf("Load() with a bad value = %v, want a *DatabaseDefaultsError on database_defaults.raft.cluster_mode", err)
+	} else if !strings.Contains(err.Error(), `database_defaults.raft.cluster_mode "global"`) {
+		t.Errorf("Load() with a bad value = %q, want the key and the value named", err)
 	}
 	_, err = loadDatabaseDefaults(t, "    ClusterMode: local\n")
 	var unknown *UnknownFieldError

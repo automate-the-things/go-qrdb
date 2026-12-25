@@ -130,7 +130,7 @@ func resolvedDefaults(t *testing.T) map[string]any {
 		"lease.checkpoint_interval":                               must(parseDuration(DefaultLeaseCheckpointIntervalString)),
 		"lease.failover_grace":                                    must(parseDuration(DefaultLeaseFailoverGraceString)),
 		"auth.invitation_ttl":                                     must(parseDuration(DefaultInvitationTTLString)),
-		"auth.pending_user_sweep_interval":                        DefaultPendingUserSweepInterval,
+		"auth.pending_user_sweep_interval":                        must(ParsePendingUserSweepInterval(c.Auth.PendingUserSweepInterval)),
 		"auth.registration_mode":                                  mode,
 		"auth.cluster_trust_domain":                               c.Auth.EffectiveClusterTrustDomain(),
 		"auth.invitation_redeem_limit.per_source.rate_per_second": DefaultRedeemPerSource.RatePerSecond,
@@ -205,6 +205,47 @@ func TestRegistry_DefaultsMatchDefaultConfig(t *testing.T) {
 	}
 	for name := range resolved {
 		t.Errorf("%s: resolved here, but no such key is left zero by DefaultConfig", name)
+	}
+}
+
+// TestRegistry_EmptyDurationIsTheDefault: a duration key that DefaultConfig sets
+// resolves to its declared default when a file gives it an empty value.
+func TestRegistry_EmptyDurationIsTheDefault(t *testing.T) {
+	keys := configRegistry(t)
+	for name, resolve := range map[string]func() (time.Duration, error){
+		"auth.revocation_cache_ttl":             AuthConfig{}.RevocationCacheTTLDuration,
+		"seal.share_ttl":                        SealConfig{}.ShareTTLDuration,
+		"seal.credential_rotation_check_period": SealConfig{}.CredentialRotationCheckPeriodDuration,
+		"tenant.quota_reconcile_interval":       TenantConfig{}.QuotaReconcileIntervalDuration,
+	} {
+		i := slices.IndexFunc(keys, func(k registryKey) bool { return k.name == name })
+		if i < 0 {
+			t.Errorf("no key %s", name)
+			continue
+		}
+		want, err := parseDuration(keys[i].defaultValue.(string))
+		if err != nil {
+			t.Errorf("%s: default %q: %v", name, keys[i].defaultValue, err)
+			continue
+		}
+		if got, err := resolve(); err != nil || got != want {
+			t.Errorf("%s: an empty value gives (%s, %v), the key declares %s", name, got, err, want)
+		}
+	}
+}
+
+// TestParsePendingUserSweepInterval: "off" disables the sweep, and only a
+// positive duration is accepted otherwise.
+func TestParsePendingUserSweepInterval(t *testing.T) {
+	for in, want := range map[string]time.Duration{"off": -1, " 30s ": 30 * time.Second} {
+		if got, err := ParsePendingUserSweepInterval(in); err != nil || got != want {
+			t.Errorf("ParsePendingUserSweepInterval(%q) = (%s, %v), want %s", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"soon", "0s", "-1m"} {
+		if got, err := ParsePendingUserSweepInterval(in); err == nil {
+			t.Errorf("ParsePendingUserSweepInterval(%q) = %s, want an error", in, got)
+		}
 	}
 }
 
