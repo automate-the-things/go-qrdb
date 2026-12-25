@@ -26,3 +26,6 @@ Added:
   `pluginimports` (`sdk/go/plugin/importguard`) refuses a plugin that imports
   more of go-qrdb than `sdk/go/plugin` and the generated protos. A plugin runs
   it in its CI.
+- **A reference plugin in Python shows the contract needs no SDK (#2779).**
+  `test/plugin/reference/python` is written from the published descriptor set
+  and schema; `make test-plugin-reference` takes it through the protocol test.
