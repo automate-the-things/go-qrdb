@@ -1983,10 +1983,11 @@ holds only the writes that node served, so the stores disagree.
 
 ### SQL virtual tables for the engines
 
-The time-series engine's
-tables are `datapoints` and `metrics`, the vector engine's `namespaces` and
-`vectors` (`pkg/sql/provider`).
-- A: every database exposes every compiled-in engine table under those names,
+The time-series engine has a table of datapoints and one of metrics. The vector
+engine has a table of namespaces and one of vectors (`pkg/sql/provider`). The
+question is what SQL calls them.
+- A: every database exposes every compiled-in engine table under the plain
+  names `datapoints`, `metrics`, `namespaces` and `vectors`,
   and the names become reserved (`CREATE TABLE metrics` is refused).
 - B: every database exposes them under reserved, prefixed names —
   `qrdb_ts_datapoints`, `qrdb_ts_metrics`, `qrdb_vector_namespaces`,

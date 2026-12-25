@@ -54,7 +54,8 @@ exit code, to notice either.
 `--prev-kv` is set and there was one. `--output json` prints each `WatchResponse`
 as one indented JSON object, revision included; keys and values are base64 and
 `type` is `0` (put) or `1` (delete). With `--start-revision` the first object has
-no events, and a replayed object holds every matching event of its revision. The
+no events, except over MCP, which prints no object without events. A replayed
+object holds every matching event of its revision. The
 `watch canceled:` line is plain text in either mode.
 
 ## Transport notes

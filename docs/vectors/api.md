@@ -106,8 +106,10 @@ progress state.
   largest page is 1000.
 - **`SearchByMetadata`** — offset-based: `limit` and `offset`.
 - **Searches with `k`** are bounded by `k` and are not paginated.
-- **`ListNamespaces`** returns every namespace of the caller in one reply; the
-  namespace count is bounded by an operator action.
+- **`ListNamespaces`** returns at most 100 namespaces of the caller over a
+  network transport, which takes no limit or offset. The embedded transport
+  takes both, with a limit of at most 1000. The REST reply's `total_count` is
+  the full count.
 
 ## Status and error mapping
 

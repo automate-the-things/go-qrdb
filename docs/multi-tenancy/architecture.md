@@ -1727,7 +1727,7 @@ lose it for data it already stores. An unset floor may become either value,
 whatever its policy, so tightening moves no record and is accepted at any
 time.
 
-**What the policy decides.** Three things read it:
+**What the policy decides.** These checks read it:
 
 - under a `strict` floor the vector service refuses a namespace create from a
   caller acting as the system tenant
@@ -1735,10 +1735,14 @@ time.
 - a cross-tenant read of a tenant's roles or users is refused unless the
   target's effective policy is `operator-access`;
 - `Node.TenantServiceContext` refuses a tenant whose effective policy is
-  `strict`.
+  `strict`;
+- the backup service refuses to back up or restore a shard of an isolated
+  tenant whose effective policy is `strict`
+  (`service.BackupStrictTenantError`). A backup that names no shard leaves
+  that shard out.
 
-The last two look at the policy, not the isolation type, so a `strict` floor
-covers `prefix` tenants there too.
+The role and user read and `Node.TenantServiceContext` look at the policy, not
+the isolation type, so a `strict` floor covers `prefix` tenants there too.
 
 **Built: the system tenant has no lift into another tenant's IAM records.**
 `tenant.EffectiveTenant` (`pkg/tenant/context.go`) refuses a requested tenant

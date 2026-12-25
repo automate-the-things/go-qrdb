@@ -73,7 +73,7 @@ A direct `go test` needs the build tags in the Makefile's `GORM_TAGS`:
 |---|---|
 | `GORM_QRDB_TARGET` | `node`, `mysql` or `pgsql`. There is no default; the run stops when it is unset. |
 | `GORM_QRDB_DUMP_ALLOWLIST` | `1` prints the target's allowlist as JSON instead of running the suite. |
-| `GORM_QRDB_SQL_LOG` | A file to which each statement and its error are appended. Unset means no log. |
+| `GORM_QRDB_SQL_LOG` | A file that gets one line for each statement, with its error if any. The run empties the file first. Unset means no log. |
 
 `runner.go` takes `-target` and `-timeout` (default 20 minutes). It prints one
 summary line per target:
@@ -115,7 +115,7 @@ later runs need no network.
 |---|---|
 | `Test` | The upstream test name. |
 | `Targets` | The targets the entry applies to. |
-| `Reason`, `Issue` | A short label and the explanation. |
+| `Reason`, `Issue` | A short category, and a reference, such as an issue number, to where the fix is tracked. |
 | `Retire` | The date the entry expires. |
 | `AbortsRun` | The test ends the whole process, so the run skips it. |
 | `Unstable` | The result depends on earlier tests, so a pass is not stale. |

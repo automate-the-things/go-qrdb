@@ -83,8 +83,9 @@ after its last request, plus one sweep interval.
   one permission, so keying at that finer grain reintroduces the "declare it
   again for the next transport" problem this package exists to remove. The
   `Registry` does carry an optional per-method rule (`RegisterMethod`),
-  charged in a bucket of its own in addition to the permission's, but no
-  listener enforces it yet, so the node refuses to start on one
+  charged in a bucket of its own in addition to the permission's, but only the
+  gRPC and Unix-socket listeners enforce it. The node refuses to start on one
+  while the REST, QUIC or MCP listener is enabled
   ([engineering.md](engineering.md#known-gaps)).
 - **Default-deny for an unregistered permission.** Rejected. Authorization
   denies an ungranted permission because an ungranted permission must never

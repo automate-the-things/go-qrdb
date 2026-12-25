@@ -25,8 +25,10 @@ Every verb below accepts the root persistent flags:
 Every verb in this group works against a running daemon on all five network
 transports. The CLI refuses `--transport embedded`; embedded use is the Go SDK.
 
-Without `--server`, the CLI uses the Unix socket `/var/run/qrdbd/qrdbd.sock`
-when it exists, and otherwise gRPC on `localhost:63003`. The URL schemes are
+`--transport` defaults to `unix`. Without `--server`, the CLI uses the Unix
+socket `/var/run/qrdbd/qrdbd.sock`, whether or not it exists. With
+`--transport grpc` and no `--server`, it uses `localhost:63003`. A URL scheme on
+`--server` picks the transport when `--transport` is not given. The URL schemes are
 `https://` and `http://` (REST), `grpcs://` and `grpc://` (gRPC), `quics://`
 and `quic://` (QUIC), `unix://` and `mcp://`.
 
