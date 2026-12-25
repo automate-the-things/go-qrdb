@@ -309,6 +309,20 @@ func TestRefusal_serverWriteRefusalUnderAnotherClassCarriesNone(t *testing.T) {
 	}
 }
 
+// TestServerWriteRefusal_commandConflict: the server-write encoder gives a
+// command conflict the reason and message a client rebuilds it from, without
+// the encoder that precedes it in the list.
+func TestServerWriteRefusal_commandConflict(t *testing.T) {
+	want := &service.CommandConflictError{Message: "prefix moved"}
+	reason, md, ok := serverWriteRefusal(&wrappedError{want})
+	if !ok || reason != service.ReasonCommandConflict {
+		t.Fatalf("serverWriteRefusal() = %q, %v; want %q, true", reason, ok, service.ReasonCommandConflict)
+	}
+	if got := service.CommandConflictFromMetadata(md); got == nil || got.Error() != want.Error() {
+		t.Fatalf("rebuilt error = %v, want %v", got, want)
+	}
+}
+
 // TestRefusal_barrierKeyOutcomes proves a key provider's refusal and outage
 // cross the wire with the barrier alone: the client rebuilds the typed error,
 // and the refusal's reason and the outage's cause stay on the server.

@@ -15,9 +15,12 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -362,6 +365,231 @@ func TestMCPDEKDisableKeyAndDestroyKey(t *testing.T) {
 	}
 	refused("decrypt under a destroyed key", handleDEKDecrypt(svc), decrypt)
 	refused("disable of a destroyed key", handleDEKDisableKey(svc), name)
+}
+
+// TestMCPDEKRewrapKey replaces the wrapping of a key version through the
+// tool: the key's ciphertexts still decrypt, the refusals keep their codes
+// and the tool has its own Admin-only permission.
+func TestMCPDEKRewrapKey(t *testing.T) {
+	const tool = "qrdb_dek_rewrap_key"
+	svc := newTestDEKService(t)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	if err := dekCall(t, ctx, handleDEKCreateKey(svc), map[string]any{"key_name": "payments"}, &transport.TenantDEKKey{}); err != nil {
+		t.Fatal(err)
+	}
+	card := base64.StdEncoding.EncodeToString([]byte("card"))
+	for _, name := range []string{"", "payments"} {
+		var enc transport.TenantDEKEncryptResponse
+		if err := dekCall(t, ctx, handleDEKEncrypt(svc), map[string]any{"key_name": name, "plaintext": card}, &enc); err != nil {
+			t.Fatal(err)
+		}
+		var st transport.TenantDEKStatusResponse
+		if err := dekCall(t, ctx, handleDEKRewrapKey(svc), map[string]any{"key_name": name, "version": 1}, &st); err != nil ||
+			st.TenantID != "acme" || st.KeyName != name || st.CurrentVersion != 1 {
+			t.Fatalf("%s(%q) = %+v, %v; want acme's key at version 1", tool, name, st, err)
+		}
+		var dec transport.TenantDEKDecryptResponse
+		sealed := base64.StdEncoding.EncodeToString(enc.Ciphertext)
+		if err := dekCall(t, ctx, handleDEKDecrypt(svc), map[string]any{"key_name": name, "ciphertext": sealed}, &dec); err != nil || string(dec.Plaintext) != "card" {
+			t.Fatalf("decrypt under %q after the rewrap = %q, %v; want the sealed value", name, dec.Plaintext, err)
+		}
+	}
+
+	keyring, err := dek.NewKeyring(dekTestStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := service.NewDEKService(struct{ dek.Provider }{keyring})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for refusal, r := range map[string]struct {
+		svc  service.DEKServicer
+		args map[string]any
+		want wire.Code
+	}{
+		"unknown name":    {svc, map[string]any{"key_name": "nope", "version": 1}, wire.CodeNotFound},
+		"unknown version": {svc, map[string]any{"key_name": "payments", "version": 9}, wire.CodeNotFound},
+		"missing version": {svc, map[string]any{"key_name": "payments"}, wire.CodeInvalidArgument},
+		"cross tenant":    {svc, map[string]any{"tenant_id": "globex", "version": 1}, wire.CodePermissionDenied},
+		"unsupported":     {plain, map[string]any{"version": 1}, wire.CodeUnimplemented},
+	} {
+		err := dekCall(t, ctx, handleDEKRewrapKey(r.svc), r.args, &transport.TenantDEKStatusResponse{})
+		if code := ServiceErrorCode(err); code != r.want {
+			t.Errorf("%s: code %v (err %v), want %v", refusal, code, err, r.want)
+		}
+	}
+	found := false
+	for _, st := range dekTools(svc) {
+		if st.Tool.Name == tool {
+			found = true
+			if st.Perm != permission.DEKRewrapKey {
+				t.Errorf("%s permission = %q, want %q", tool, st.Perm, permission.DEKRewrapKey)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("%s is not registered", tool)
+	}
+}
+
+// rewrapCountingDEK counts the RewrapKey calls that reach the service.
+type rewrapCountingDEK struct {
+	service.DEKServicer
+	calls int
+}
+
+func (c *rewrapCountingDEK) RewrapKey(ctx context.Context, tenantID, keyName string, version uint64) (*dek.Status, error) {
+	c.calls++
+	return c.DEKServicer.RewrapKey(ctx, tenantID, keyName, version)
+}
+
+// TestMCPDEKRewrapKey_RefusesAnInexactVersion: a version that is not a
+// positive, exactly representable whole number is refused before the service
+// is called, and the stored record keeps its bytes.
+func TestMCPDEKRewrapKey_RefusesAnInexactVersion(t *testing.T) {
+	stores := dekTestStores{}
+	keyring, err := dek.NewKeyring(stores, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner, err := service.NewDEKService(keyring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &rewrapCountingDEK{DEKServicer: inner}
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	if err := dekCall(t, ctx, handleDEKRotate(svc), map[string]any{}, &transport.TenantDEKStatusResponse{}); err != nil {
+		t.Fatal(err)
+	}
+	stored := func() []byte {
+		raw, err := stores["acme"].Get(ctx, "__sys:dek/keyring")
+		if err != nil || len(raw) == 0 {
+			t.Fatalf("stored record = %q, %v", raw, err)
+		}
+		return bytes.Clone(raw)
+	}
+	before := stored()
+
+	// The request is decoded from JSON, as on the wire.
+	call := func(args string) error {
+		var params mcp.CallToolParams
+		if err := json.Unmarshal([]byte(`{"name":"qrdb_dek_rewrap_key","arguments":`+args+`}`), &params); err != nil {
+			t.Fatal(err)
+		}
+		res, err := handleDEKRewrapKey(svc)(ctx, mcp.CallToolRequest{Params: params})
+		if err == nil && (res == nil || res.IsError) {
+			t.Fatalf("%s: tool error result %+v without an error", args, res)
+		}
+		return err
+	}
+	for name, args := range map[string]string{
+		"fraction":                         `{"version": 1.5}`,
+		"fraction, rounds to 1 as float64": `{"version": 1.0000000000000001}`,
+		"fraction, rounds to 2 as float64": `{"version": 1.9999999999999999}`,
+		"fraction by exponent":             `{"version": 15e-1}`,
+		"tiny exponent":                    `{"version": 1e-999999999}`,
+		"zero":                             `{"version": 0}`,
+		"negative":                         `{"version": -1}`,
+		"text":                             `{"version": "1"}`,
+		"true":                             `{"version": true}`,
+		"null":                             `{"version": null}`,
+		"missing":                          `{}`,
+		"2^53+1, rounded":                  `{"version": 9007199254740993}`,
+		"beyond every uint64":              `{"version": 1e300}`,
+	} {
+		err := call(args)
+		if code := ServiceErrorCode(err); code != wire.CodeInvalidArgument {
+			t.Errorf("%s: code %v (err %v), want InvalidArgument", name, code, err)
+		}
+	}
+	if svc.calls != 0 {
+		t.Errorf("the service was called %d times, want 0", svc.calls)
+	}
+	if !bytes.Equal(before, stored()) {
+		t.Error("a refused version changed the stored record")
+	}
+
+	if err := call(`{"version": 1}`); err != nil || svc.calls != 1 {
+		t.Fatalf("version 1: %v after %d service calls, want success after 1", err, svc.calls)
+	}
+	// A whole number written with a fraction or an exponent is that number.
+	if err := call(`{"version": 1.0}`); err != nil || svc.calls != 2 {
+		t.Fatalf("version 1.0: %v after %d service calls, want success after 2", err, svc.calls)
+	}
+	if err := call(`{"version": 0.1e1}`); err != nil || svc.calls != 3 {
+		t.Fatalf("version 0.1e1: %v after %d service calls, want success after 3", err, svc.calls)
+	}
+	// In process, without the wire form, the float64 is read at its exact value.
+	if err := dekCall(t, ctx, handleDEKRewrapKey(svc), map[string]any{"version": float64(1)}, &transport.TenantDEKStatusResponse{}); err != nil || svc.calls != 4 {
+		t.Fatalf("in-process version 1: %v after %d service calls, want success after 4", err, svc.calls)
+	}
+	if _, err := handleDEKRewrapKey(svc)(ctx, mcp.CallToolRequest{Params: mcp.CallToolParams{Arguments: map[string]any{"version": 1.5}}}); ServiceErrorCode(err) != wire.CodeInvalidArgument || svc.calls != 4 {
+		t.Fatalf("in-process version 1.5: %v after %d service calls, want InvalidArgument and no call", err, svc.calls)
+	}
+}
+
+// leakingDEKKeyWrapProvider fails every Wrap after the first with an error
+// that quotes the key it was handed: a plain error, or with typed set a
+// *service.CommandConflictError, which a refusal encoder would carry.
+type leakingDEKKeyWrapProvider struct {
+	fakeDEKKeyWrapProvider
+	typed  bool
+	wraps  int
+	leaked string
+}
+
+func (p *leakingDEKKeyWrapProvider) Wrap(ctx context.Context, keyRef string, key []byte) ([]byte, error) {
+	if p.wraps++; p.wraps == 1 {
+		return p.fakeDEKKeyWrapProvider.Wrap(ctx, keyRef, key)
+	}
+	p.leaked = base64.StdEncoding.EncodeToString(key)
+	if p.typed {
+		return nil, &service.CommandConflictError{Message: "rejected input " + p.leaked}
+	}
+	return nil, errors.New("rejected input " + p.leaked)
+}
+
+// TestMCPDEKRewrapKey_ErrorTextCarriesNoKeyMaterial: what a key-wrap provider
+// says about a failed wrap does not reach the caller.
+func TestMCPDEKRewrapKey_ErrorTextCarriesNoKeyMaterial(t *testing.T) {
+	for name, typed := range map[string]bool{"plain error": false, "typed refusal": true} {
+		t.Run(name, func(t *testing.T) {
+			provider := &leakingDEKKeyWrapProvider{typed: typed}
+			r := keywrap.NewRegistry()
+			if err := r.Register(keywrap.SoftwareProviderID, func() (keywrap.Provider, error) { return provider, nil }); err != nil {
+				t.Fatal(err)
+			}
+			keyring, err := dek.NewKeyring(dekTestStores{}, dek.WithKeyWrapRegistry(r))
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc, err := service.NewDEKService(keyring)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := tenant.WithTenantID(context.Background(), "acme")
+			if err := dekCall(t, ctx, handleDEKRotate(svc), map[string]any{}, &transport.TenantDEKStatusResponse{}); err != nil {
+				t.Fatal(err)
+			}
+			err = dekCall(t, ctx, handleDEKRewrapKey(svc), map[string]any{"version": float64(1)}, &transport.TenantDEKStatusResponse{})
+			if !errors.Is(err, dek.ErrKeyWrapFailed) || provider.leaked == "" {
+				t.Fatalf("rewrap with a failing provider: %T, want ErrKeyWrapFailed from a provider that quoted the key", err)
+			}
+			// The whole response the error middleware builds: text, code,
+			// reason, metadata and retry delay.
+			wireForm, mErr := json.Marshal(classifiedToolError("qrdb_dek_rewrap_key", err))
+			if mErr != nil {
+				t.Fatal(mErr)
+			}
+			if strings.Contains(string(wireForm), provider.leaked) || strings.Contains(string(wireForm), "rejected input") {
+				t.Errorf("the tool's error response carries the provider's error: %s", wireForm)
+			}
+			if code := ServiceErrorCode(err); code != wire.CodeInvalidArgument {
+				t.Errorf("code %v, want InvalidArgument, the key-wrap failure's own", code)
+			}
+		})
+	}
 }
 
 // TestMCPDEK_StatusRotateEncryptDecryptByKeyName drives the four existing

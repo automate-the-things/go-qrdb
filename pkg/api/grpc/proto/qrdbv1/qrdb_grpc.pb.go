@@ -290,6 +290,7 @@ const (
 	QRDBService_TenantDEKListKeys_FullMethodName                  = "/qrdb.v1.QRDBService/TenantDEKListKeys"
 	QRDBService_TenantDEKDisableKey_FullMethodName                = "/qrdb.v1.QRDBService/TenantDEKDisableKey"
 	QRDBService_TenantDEKDestroyKey_FullMethodName                = "/qrdb.v1.QRDBService/TenantDEKDestroyKey"
+	QRDBService_TenantDEKRewrapKey_FullMethodName                 = "/qrdb.v1.QRDBService/TenantDEKRewrapKey"
 	QRDBService_CreateABACPolicy_FullMethodName                   = "/qrdb.v1.QRDBService/CreateABACPolicy"
 	QRDBService_GetABACPolicy_FullMethodName                      = "/qrdb.v1.QRDBService/GetABACPolicy"
 	QRDBService_ListABACPolicies_FullMethodName                   = "/qrdb.v1.QRDBService/ListABACPolicies"
@@ -1053,6 +1054,13 @@ type QRDBServiceClient interface {
 	// named key key_name; what it sealed can never be decrypted again. The
 	// name stays taken. Answers the tombstone's status, never key material.
 	TenantDEKDestroyKey(ctx context.Context, in *TenantDEKKeyRequest, opts ...grpc.CallOption) (*TenantDEKStatusResponse, error)
+	// TenantDEKRewrapKey wraps the key of one version again under the
+	// currently configured wrapping key: of the caller's named key key_name,
+	// or of the default keyring when key_name is empty. The key itself does
+	// not change, so its ciphertexts still decrypt. Answers the key's status,
+	// never key material. ABORTED when the key changed meanwhile; nothing is
+	// written then.
+	TenantDEKRewrapKey(ctx context.Context, in *TenantDEKRewrapKeyRequest, opts ...grpc.CallOption) (*TenantDEKStatusResponse, error)
 	// CreateABACPolicy validates, compiles and stores a new policy. A name
 	// the tenant already holds is AlreadyExists.
 	CreateABACPolicy(ctx context.Context, in *ABACPolicy, opts ...grpc.CallOption) (*ABACPolicy, error)
@@ -3721,6 +3729,16 @@ func (c *qRDBServiceClient) TenantDEKDestroyKey(ctx context.Context, in *TenantD
 	return out, nil
 }
 
+func (c *qRDBServiceClient) TenantDEKRewrapKey(ctx context.Context, in *TenantDEKRewrapKeyRequest, opts ...grpc.CallOption) (*TenantDEKStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantDEKStatusResponse)
+	err := c.cc.Invoke(ctx, QRDBService_TenantDEKRewrapKey_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *qRDBServiceClient) CreateABACPolicy(ctx context.Context, in *ABACPolicy, opts ...grpc.CallOption) (*ABACPolicy, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ABACPolicy)
@@ -4806,6 +4824,13 @@ type QRDBServiceServer interface {
 	// named key key_name; what it sealed can never be decrypted again. The
 	// name stays taken. Answers the tombstone's status, never key material.
 	TenantDEKDestroyKey(context.Context, *TenantDEKKeyRequest) (*TenantDEKStatusResponse, error)
+	// TenantDEKRewrapKey wraps the key of one version again under the
+	// currently configured wrapping key: of the caller's named key key_name,
+	// or of the default keyring when key_name is empty. The key itself does
+	// not change, so its ciphertexts still decrypt. Answers the key's status,
+	// never key material. ABORTED when the key changed meanwhile; nothing is
+	// written then.
+	TenantDEKRewrapKey(context.Context, *TenantDEKRewrapKeyRequest) (*TenantDEKStatusResponse, error)
 	// CreateABACPolicy validates, compiles and stores a new policy. A name
 	// the tenant already holds is AlreadyExists.
 	CreateABACPolicy(context.Context, *ABACPolicy) (*ABACPolicy, error)
@@ -5672,6 +5697,9 @@ func (UnimplementedQRDBServiceServer) TenantDEKDisableKey(context.Context, *Tena
 }
 func (UnimplementedQRDBServiceServer) TenantDEKDestroyKey(context.Context, *TenantDEKKeyRequest) (*TenantDEKStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TenantDEKDestroyKey not implemented")
+}
+func (UnimplementedQRDBServiceServer) TenantDEKRewrapKey(context.Context, *TenantDEKRewrapKeyRequest) (*TenantDEKStatusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TenantDEKRewrapKey not implemented")
 }
 func (UnimplementedQRDBServiceServer) CreateABACPolicy(context.Context, *ABACPolicy) (*ABACPolicy, error) {
 	return nil, status.Error(codes.Unimplemented, "method CreateABACPolicy not implemented")
@@ -10403,6 +10431,24 @@ func _QRDBService_TenantDEKDestroyKey_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _QRDBService_TenantDEKRewrapKey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TenantDEKRewrapKeyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).TenantDEKRewrapKey(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_TenantDEKRewrapKey_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).TenantDEKRewrapKey(ctx, req.(*TenantDEKRewrapKeyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _QRDBService_CreateABACPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ABACPolicy)
 	if err := dec(in); err != nil {
@@ -12077,6 +12123,10 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "TenantDEKDestroyKey",
 			Handler:    _QRDBService_TenantDEKDestroyKey_Handler,
+		},
+		{
+			MethodName: "TenantDEKRewrapKey",
+			Handler:    _QRDBService_TenantDEKRewrapKey_Handler,
 		},
 		{
 			MethodName: "CreateABACPolicy",

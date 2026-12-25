@@ -124,7 +124,9 @@ falling back to an unwrapped key or an implicit location. An unregistered
 provider ID, a bad key reference, or a KEK authentication failure
 (wrong KEK, or a tampered wrapped key) collapse into one answer,
 `*dek.KeyWrapFailedError` — deliberately not distinguished further, the
-same discipline `*AuthenticationFailedError` holds one layer up.
+same discipline `*AuthenticationFailedError` holds one layer up. Its text
+never includes the provider's own error text, which could quote the key; the
+cause stays reachable in process through `errors.Is` and `errors.As`.
 
 **A record that stores a version's key in plaintext is refused** with a
 typed error, `*dek.LegacyKeyringFormatError`, on every verb that reads it:
@@ -191,9 +193,50 @@ destroying one leaves the other untouched.
   fails the call (`*dek.StoreError`) rather than being left out, and it never
   holds or wipes a value a store's scan lends it.
 
-No service, API or CLI reaches named keys yet. When the service does, it
-answers `*dek.UnsupportedError` if the configured DEK provider does not
-implement named keys.
+The service answers `*dek.UnsupportedError` if the configured DEK provider
+does not implement named keys.
+
+### Replacing a wrapped key
+
+`RewrapKey` (`dek.KeyRewrapper`, implemented by `dek.Keyring`) moves one key
+version from the wrapping key its record names to the one configured now, so a
+wrapping key can be withdrawn without touching the data. It works on the
+default keyring (empty name) and on named keys:
+
+1. Read the record once.
+2. Unwrap the version's key under the provider ID and key reference the
+   record names for it.
+3. Wrap the same key under the configured provider ID and key reference.
+4. Write the record with one compare-and-swap against the bytes read.
+
+The data key does not change, so every ciphertext under the version still
+decrypts, and it never leaves the keyring: the result is the key's status.
+
+- **One write, no retry.** If the record changed after the read, nothing is
+  written and the call returns `*dek.ConcurrentUpdateError`. Of two concurrent
+  replacements one wins. The loser reads the status and calls again if needed.
+  Only the rewrap makes this promise: a rotation it races may retry and
+  succeed.
+- **Every replacement changes the record.** It raises the record's `revision`,
+  so the guard also holds for a provider that returns the same wrapping for
+  the same key. The field is absent until the first replacement. A record
+  without it is read as before, and a reader that does not know it ignores
+  it; if such a reader then writes the record, the field is dropped and the
+  count starts again.
+- **A failure changes nothing.** If unwrap or wrap fails, or the provider
+  returns an empty wrapped key, the record stays as it was. A configured key
+  reference that is empty, or a key reference or provider ID that is not valid
+  UTF-8, is refused as `*dek.KeyWrapFailedError` before any provider is
+  called: the JSON record could not store it unchanged.
+- **It always wraps again.** The keyring cannot tell whether the key behind a
+  reference has moved on, so it does not skip a version that already names the
+  configured reference. The caller chooses versions from the provider ID and
+  key reference in the status.
+- A disabled key can be rewrapped. A destroyed key is
+  `*dek.KeyDestroyedError`, a retired version `*dek.VersionRetiredError`, an
+  unknown version `*dek.UnknownVersionError` and an unknown name
+  `*dek.UnknownKeyError`.
+- A provider without `dek.KeyRewrapper` answers `*dek.UnsupportedError`.
 
 ### Tenant scoping
 
