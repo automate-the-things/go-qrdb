@@ -561,7 +561,7 @@ func TestCLIMultiProtocolKVGetAtRevision(t *testing.T) {
 			})
 
 			if createRev == "" {
-				t.Skipf("[%s] could not extract create revision, skipping --at-revision test", proto)
+				t.Fatalf("[%s] kv get --revision printed no CreateRevision line: %q", proto, stdout)
 			}
 
 			// Get at the original revision should return first value.
