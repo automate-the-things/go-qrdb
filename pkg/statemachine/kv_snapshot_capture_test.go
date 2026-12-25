@@ -267,6 +267,17 @@ func (s *countedSnapshot) Close() error {
 	return s.owner.closed
 }
 
+// failNthWriter fails its write number n, counting from zero.
+type failNthWriter struct{ n int }
+
+func (w *failNthWriter) Write(p []byte) (int, error) {
+	if w.n == 0 {
+		return 0, io.ErrClosedPipe
+	}
+	w.n--
+	return len(p), nil
+}
+
 // panicWriter panics on its first write.
 type panicWriter struct{}
 
@@ -298,8 +309,10 @@ func TestDiskAdapter_ReleasesCaptureOnEveryPath(t *testing.T) {
 		// The count, then the length and the bytes of a key and a value.
 		for failAt := range 5 {
 			a, st, snapCtx := prepared(t)
+			err := a.SaveSnapshot(ctx, snapCtx, &failNthWriter{n: failAt}, nil)
 			var se *SnapshotError
-			require.ErrorAs(t, a.SaveSnapshot(ctx, snapCtx, &failWriter{failAt: failAt}, nil), &se, "write %d", failAt)
+			require.ErrorAs(t, err, &se, "write %d", failAt)
+			require.ErrorIs(t, err, io.ErrClosedPipe, "write %d", failAt)
 			assert.Zero(t, st.open, "write %d", failAt)
 		}
 	})
