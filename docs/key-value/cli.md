@@ -106,7 +106,7 @@ omitted, returns all keys `>= start`.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--consistency` | string | server default | read consistency |
+| `--consistency` | string | server default | read consistency, as for `get` |
 | `--limit` | int | unlimited | maximum keys returned |
 | `--revision` | int | current | query at a specific MVCC revision |
 | `--keys-only` | bool | false | omit values |
