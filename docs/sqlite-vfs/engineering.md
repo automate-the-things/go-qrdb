@@ -80,11 +80,15 @@ another's.
   connection drops its page cache. A database absent at the target revision
   is removed; stage keys are deleted. A database whose lock is held, or that
   changed since the plan, is a restore conflict (an error when forced).
-- **Only the page store writes `sqlite/` keys.** Plain KV, MVCC single-key,
-  batch, entity and import writes naming a SQLite key are refused with
-  `service.SQLiteKeyError`, on the server and embedded, so no write creates a
-  database past the creation gate or tears one under its page store. Reads,
-  compares and the prefix move are allowed.
+- **Plain writes to `sqlite/` keys are refused.** KV, MVCC single-key, batch,
+  entity (entity transactions included) and import writes naming a SQLite key
+  fail with `service.SQLiteKeyError`, on the server and embedded, so an
+  application cannot overwrite a database's pages by accident. The guard is
+  not an access boundary: plain transactions and the prefix move are the calls
+  a page store commits with, so they pass, and the server cannot tell a page
+  store from another caller that holds those permissions in the same scope.
+  Such a caller must leave `sqlite/` keys to the page store. Reads and
+  compares are allowed.
 - **Creation is gated.** On the server, a commit or publish that puts a
   database's meta record while none is live passes `Admit` first: the
   tenant's `sqlite-vfs` entitlement, then the `sqlite_databases` count cap
