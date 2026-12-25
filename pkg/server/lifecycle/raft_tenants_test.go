@@ -463,6 +463,23 @@ func TestComposeRaftTenantCluster_SenderTLS(t *testing.T) {
 	})
 }
 
+// TestComposeRaftTenantCluster_BarrierWatcherNotStarted: a barrier init
+// without its KV cannot be watched; the node says so and keeps its key plane.
+func TestComposeRaftTenantCluster_BarrierWatcherNotStarted(t *testing.T) {
+	f := newRaftTenantFixture(t, raftharness.NewCluster(t, 1).Hosts[0])
+	var logs bytes.Buffer
+	f.cfg.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	f.cfg.Services.BarrierInit = &lifecycle.BarrierInit{}
+
+	got := lifecycle.ComposeRaftTenantCluster(f.cfg)
+	if got.KeyReceiver == nil || got.KeySender == nil {
+		t.Fatalf("receiver %v, sender %v; want both composed", got.KeyReceiver, got.KeySender)
+	}
+	if !bytes.Contains(logs.Bytes(), []byte("barrier init: watcher not started")) {
+		t.Fatalf("logs = %q; want the watcher's warning", logs.String())
+	}
+}
+
 // A nil composition has no server options.
 func TestRaftTenantCluster_NilHasNoServerOptions(t *testing.T) {
 	var c *lifecycle.RaftTenantCluster
