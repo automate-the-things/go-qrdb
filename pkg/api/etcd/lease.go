@@ -21,8 +21,6 @@ import (
 	"errors"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -41,7 +39,7 @@ type leaseServer struct {
 func (s *leaseServer) LeaseGrant(ctx context.Context, req *pb.LeaseGrantRequest) (*pb.LeaseGrantResponse, error) {
 	l, err := s.leaseSvc.Grant(ctx, req.TTL)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "lease grant: %v", err)
+		return nil, revisionStatus(ctx, "lease grant", err)
 	}
 	return &pb.LeaseGrantResponse{
 		Header: responseHeader(s.clusterID, s.memberID, 0, 0),
@@ -50,10 +48,11 @@ func (s *leaseServer) LeaseGrant(ctx context.Context, req *pb.LeaseGrantRequest)
 	}, nil
 }
 
-// LeaseRevoke handles etcd LeaseRevoke requests.
+// LeaseRevoke handles etcd LeaseRevoke requests. A lease that is already gone
+// is revoked: the call succeeds, where etcd answers lease-not-found.
 func (s *leaseServer) LeaseRevoke(ctx context.Context, req *pb.LeaseRevokeRequest) (*pb.LeaseRevokeResponse, error) {
-	if err := s.leaseSvc.Revoke(ctx, req.ID); err != nil {
-		return nil, status.Errorf(codes.Internal, "lease revoke: %v", err)
+	if err := s.leaseSvc.Revoke(ctx, req.ID); err != nil && !isLeaseNotFound(err) {
+		return nil, revisionStatus(ctx, "lease revoke", err)
 	}
 	return &pb.LeaseRevokeResponse{
 		Header: responseHeader(s.clusterID, s.memberID, 0, 0),
@@ -83,7 +82,7 @@ func (s *leaseServer) LeaseKeepAlive(stream pb.Lease_LeaseKeepAliveServer) error
 		case isLeaseNotFound(err):
 			// TTL stays 0.
 		case err != nil:
-			return status.Errorf(codes.Internal, "lease keepalive: %v", err)
+			return revisionStatus(stream.Context(), "lease keepalive", err)
 		default:
 			resp.TTL = l.TTL
 		}
@@ -103,12 +102,8 @@ func (s *leaseServer) LeaseKeepAlive(stream pb.Lease_LeaseKeepAliveServer) error
 func (s *leaseServer) LeaseTimeToLive(ctx context.Context, req *pb.LeaseTimeToLiveRequest) (*pb.LeaseTimeToLiveResponse, error) {
 	l, err := s.leaseSvc.TimeToLive(ctx, req.ID)
 	if err != nil {
-		var notLeader *service.NotLeaderError
-		if errors.As(err, &notLeader) {
-			return nil, status.Errorf(codes.Unavailable, "lease time-to-live: %v", err)
-		}
 		if !isLeaseNotFound(err) {
-			return nil, status.Errorf(codes.Internal, "lease time-to-live: %v", err)
+			return nil, revisionStatus(ctx, "lease time-to-live", err)
 		}
 		// etcd answers a lease that does not exist (never granted, expired or
 		// revoked) with TTL -1, not an error.
@@ -143,7 +138,7 @@ func isLeaseNotFound(err error) bool {
 func (s *leaseServer) LeaseLeases(ctx context.Context, _ *pb.LeaseLeasesRequest) (*pb.LeaseLeasesResponse, error) {
 	leases, err := s.leaseSvc.Leases(ctx)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "lease list: %v", err)
+		return nil, revisionStatus(ctx, "lease list", err)
 	}
 	statuses := make([]*pb.LeaseStatus, len(leases))
 	for i, l := range leases {
