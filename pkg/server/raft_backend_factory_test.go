@@ -805,6 +805,34 @@ func TestRaftBackendFactory_StopForRestore_UnmanagedShard(t *testing.T) {
 	}
 }
 
+// TestRaftBackendFactory_ShardTenant proves the owner of a dedicated shard is
+// known while it runs, while it starts and while it is stopped for a restore,
+// and that a shard the factory does not manage has none.
+func TestRaftBackendFactory_ShardTenant(t *testing.T) {
+	f, _, _ := newRaftFactory(t)
+	f.mu.Lock()
+	f.shards = map[raftShardKey]*raftShard{{tenantID: "running", database: "db"}: {shardID: 1000}}
+	f.starting = map[raftShardKey]*startingShard{{tenantID: "starting", database: "db"}: {shardID: 1001}}
+	f.pendingRestore = map[uint64]raftShardKey{1002: {tenantID: "stopped", database: "db"}}
+	f.mu.Unlock()
+	t.Cleanup(func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		clear(f.shards)
+		clear(f.starting)
+		clear(f.pendingRestore)
+	})
+
+	for shardID, want := range map[uint64]string{1000: "running", 1001: "starting", 1002: "stopped"} {
+		if got, ok := f.ShardTenant(shardID); !ok || got != want {
+			t.Errorf("ShardTenant(%d) = %q, %v; want %q", shardID, got, ok, want)
+		}
+	}
+	if got, ok := f.ShardTenant(shard.ShardKV); ok {
+		t.Errorf("ShardTenant(system shard) = %q, want no owner", got)
+	}
+}
+
 // TestRaftBackendFactory_RestartAfterRestore_NoPendingStop proves
 // RestartAfterRestore refuses a shard ID with no matching StopForRestore
 // call rather than guessing at an (tenantID, database) identity to restart.

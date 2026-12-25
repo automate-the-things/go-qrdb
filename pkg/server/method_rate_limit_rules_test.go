@@ -15,8 +15,10 @@
 package server
 
 import (
+	"crypto/tls"
 	"errors"
 	"net"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,7 +26,10 @@ import (
 	"testing"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -41,7 +46,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 )
 
-var methodRulePolicy = ratelimit.Policy{RatePerSecond: 1, Burst: 1}
+// methodRulePolicy admits one call and does not measurably refill within a
+// test.
+var methodRulePolicy = ratelimit.Policy{RatePerSecond: 1.0 / 3600, Burst: 1}
 
 // startWithMethodRule starts a REST and gRPC node serving healthModule, with
 // one rate-limit rule naming method, and returns the server and Start's error.
@@ -116,9 +123,7 @@ func TestStart_MethodRuleRefusedOnListenerThatIgnoresIt(t *testing.T) {
 		want  authmw.Transport
 	}{
 		{"rest", protocolFlags{rest: true, grpc: true}, authmw.TransportREST},
-		{"grpc", protocolFlags{grpc: true}, authmw.TransportGRPC},
 		{"quic", protocolFlags{quic: true}, authmw.TransportQUIC},
-		{"unix", protocolFlags{unix: true}, authmw.TransportUnix},
 		{"mcp", protocolFlags{mcp: true}, authmw.TransportMCP},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -128,6 +133,48 @@ func TestStart_MethodRuleRefusedOnListenerThatIgnoresIt(t *testing.T) {
 				t.Fatalf("Start = %T(%v), want *ratelimit.UnenforcedMethodRuleError naming %s on %s", err, err, healthpb.Health_Check_FullMethodName, tc.want)
 			}
 			requireNoListener(t, srv)
+		})
+	}
+}
+
+// TestMethodRule_ThrottlesOverListener: a node serving gRPC or Unix accepts a
+// rule on a module's method, and the second call through the real listener is
+// refused ResourceExhausted while the module's other method is still served.
+func TestMethodRule_ThrottlesOverListener(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		flags  protocolFlags
+		target func(*Server) string
+	}{
+		{"grpc", protocolFlags{grpc: true}, (*Server).GRPCAddr},
+		{"unix", protocolFlags{unix: true}, func(s *Server) string { return "unix:" + s.UnixAddr() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfigFull(t, tc.flags, filepath.Join(t.TempDir(), "qrdb.sock"))
+			srv, _, err := startMethodRuleNode(t, cfg, healthpb.Health_Check_FullMethodName, healthModule{})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			conn, err := grpc.NewClient(tc.target(srv), grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
+				RootCAs:    testServerCAPool(t),
+				ServerName: "localhost",
+				MinVersion: tls.VersionTLS13,
+			})))
+			if err != nil {
+				t.Fatalf("NewClient: %v", err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			client := healthpb.NewHealthClient(conn)
+
+			if _, err := client.Check(t.Context(), &healthpb.HealthCheckRequest{}); err != nil {
+				t.Fatalf("first call: %v", err)
+			}
+			if _, err := client.Check(t.Context(), &healthpb.HealthCheckRequest{}); status.Code(err) != codes.ResourceExhausted {
+				t.Fatalf("second call: err = %v, want ResourceExhausted", err)
+			}
+			if _, err := client.List(t.Context(), &healthpb.HealthListRequest{}); err != nil {
+				t.Fatalf("the module's method with no rule: %v", err)
+			}
 		})
 	}
 }
