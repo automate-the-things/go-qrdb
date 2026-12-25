@@ -29,11 +29,75 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	grpctransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc"
+	mcptransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp"
+	quictransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic"
+	resttransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest"
+	unixtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix"
 )
+
+// ragClient connects an SDK client for the RAG verbs over one protocol.
+func ragClient(t *testing.T, cfg *TestConfig, proto ProtocolType) transport.RAGClient {
+	t.Helper()
+	opts := []transport.Option{
+		transport.WithMTLS(cfg.TLSCert, cfg.TLSKey, cfg.TLSCACert),
+		transport.WithTimeout(90 * time.Second),
+	}
+	var client interface {
+		transport.RAGClient
+		Connect(ctx context.Context) error
+		Close() error
+	}
+	var err error
+	switch proto {
+	case ProtocolREST:
+		client, err = resttransport.New(append(opts, transport.WithAddress(cfg.RESTBaseURL))...)
+	case ProtocolGRPC:
+		client, err = grpctransport.New(append(opts, transport.WithAddress(cfg.GRPCAddr))...)
+	case ProtocolQUIC:
+		client, err = quictransport.New(append(opts, transport.WithAddress(cfg.QUICAddr))...)
+	case ProtocolMCP:
+		client, err = mcptransport.New(append(opts, transport.WithAddress("https://"+cfg.MCPAddr+"/mcp"))...)
+	case ProtocolUnix:
+		client, err = unixtransport.New(append(opts, transport.WithAddress(cfg.UnixSocketPath))...)
+	default:
+		t.Fatalf("no RAG client for protocol %q", proto)
+	}
+	assertNoError(t, err, fmt.Sprintf("[%s] create client", proto))
+	assertNoError(t, client.Connect(t.Context()), fmt.Sprintf("[%s] connect", proto))
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+// ingestTagged ingests n one-chunk documents tagged with source, named
+// source-0 onwards, and removes them when the test ends.
+func ingestTagged(t *testing.T, cfg *TestConfig, namespace, source, text string, n int) []string {
+	t.Helper()
+	ids := make([]string, n)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("%s-%d", source, i)
+		status := postJSON(t, cfg, "/v1/rag/ingest", map[string]any{
+			"document_id": ids[i],
+			"text":        fmt.Sprintf("%s (copy %d)", text, i),
+			"namespace":   namespace,
+			// The reserved names must not redirect the result.
+			"metadata": map[string]string{"source": source, "doc_id": "another-document", "chunk_index": "9"},
+		}, nil)
+		assertEqual(t, http.StatusOK, status, "rag ingest should return 200")
+		t.Cleanup(func() {
+			postJSON(t, cfg, "/v1/rag/documents/delete",
+				map[string]any{"document_id": ids[i], "namespace": namespace}, nil)
+		})
+	}
+	return ids
+}
 
 // embedHTTPClient returns an mTLS-authenticated HTTP client for the REST API.
 // Embedding/RAG endpoints are authenticated, so the admin client certificate
@@ -343,6 +407,36 @@ func TestRAGIngestQueryE2E(t *testing.T) {
 		"document_id": docID,
 		"namespace":   namespace,
 	}, nil)
+
+	// A filtered query returns every match top_k can hold, although more
+	// than top_k chunks that do not match are nearer to the query.
+	filterNS := generateUniqueID("rag-filter-ns")
+	ingestTagged(t, cfg, filterNS, "near", "The Eiffel Tower is located in Paris, France.", 8)
+	far := ingestTagged(t, cfg, filterNS, "far", "Compiler optimization reduces latency.", 2)
+	for _, proto := range AllProtocols() {
+		t.Run("filter/"+string(proto), func(t *testing.T) {
+			client := ragClient(t, cfg, proto)
+			var resp *transport.RAGQueryResponse
+			var err error
+			pollUntil(10*time.Second, 200*time.Millisecond, func() bool {
+				resp, err = client.RAGQuery(t.Context(), &transport.RAGQueryRequest{
+					Query:     "Where is the Eiffel Tower located?",
+					Namespace: filterNS,
+					TopK:      len(far),
+					Filter:    map[string]string{"source": "far"},
+				})
+				return err == nil && len(resp.Results) == len(far)
+			})
+			assertNoError(t, err, "filtered query")
+			got := make([]string, 0, len(resp.Results))
+			for _, r := range resp.Results {
+				got = append(got, r.DocumentID)
+				assertContains(t, r.ChunkText, "Compiler", "a result carries its own document's text")
+			}
+			slices.Sort(got)
+			assertEqual(t, strings.Join(far, " "), strings.Join(got, " "), "a filtered query should return every match")
+		})
+	}
 }
 
 // TestRAGListDeleteDocumentE2E verifies document lifecycle: ingest, list (doc
@@ -391,6 +485,28 @@ func TestRAGListDeleteDocumentE2E(t *testing.T) {
 	getJSON(t, cfg, "/v1/rag/documents?namespace="+namespace, &after)
 	for _, d := range after.Documents {
 		assertTrue(t, d.ID != docID, "deleted document should not appear in the list")
+	}
+
+	// Walking the pages returns each document once, in ID order.
+	pageNS := generateUniqueID("rag-page-ns")
+	want := ingestTagged(t, cfg, pageNS, "page", "Raft provides consensus across replicas.", 7)
+	for _, proto := range AllProtocols() {
+		t.Run("pages/"+string(proto), func(t *testing.T) {
+			client := ragClient(t, cfg, proto)
+			const limit = 2
+			var got []string
+			for offset := 0; offset < len(want); offset += limit {
+				page, err := client.RAGListDocuments(t.Context(), &transport.RAGListDocumentsRequest{
+					Namespace: pageNS, Limit: limit, Offset: offset,
+				})
+				assertNoError(t, err, fmt.Sprintf("list at offset %d", offset))
+				assertEqual(t, len(want), page.Total, "total counts every document")
+				for _, d := range page.Documents {
+					got = append(got, d.ID)
+				}
+			}
+			assertEqual(t, strings.Join(want, " "), strings.Join(got, " "), "the pages should return each document once, in ID order")
+		})
 	}
 }
 
