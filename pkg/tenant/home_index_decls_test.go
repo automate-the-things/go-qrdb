@@ -15,6 +15,7 @@
 package tenant
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -50,7 +51,7 @@ func (h *genHome) RegisterEntityIndexes(entityType string, _ []kvstore.EntityInd
 }
 
 // applyGen applies d to h with h's generation, as admitted does.
-func applyGen(d *homeIndexDecls, h *genHome) error { return d.apply(h, h.gen) }
+func applyGen(d *homeIndexDecls, h *genHome) error { return d.apply(context.Background(), h, h.gen) }
 
 // valueHome is a home store whose dynamic value is not comparable: comparing
 // two interfaces holding it panics.
@@ -75,7 +76,7 @@ func TestHomeIndexDecls_NonComparableStoreDoesNotPanic(t *testing.T) {
 	var d homeIndexDecls
 	d.declare("groups", testDecl)
 	for i := range 3 {
-		if err := d.apply(valueHome{rec: rec, extra: []int{i}}, 0); err != nil {
+		if err := d.apply(context.Background(), valueHome{rec: rec, extra: []int{i}}, 0); err != nil {
 			t.Fatalf("apply %d: %v", i, err)
 		}
 	}
@@ -141,6 +142,41 @@ func TestHomeIndexDecls_RefusedDeclarationIsTerminal(t *testing.T) {
 	}
 	if rec.calls["groups"] != 1 {
 		t.Fatalf("groups registrations = %d, want 1 (no retry)", rec.calls["groups"])
+	}
+}
+
+// An operation that reports only its own refusals leaves the others, whether
+// or not a declaration is still queued, for the next that reports all.
+func TestHomeIndexDecls_RefusalsAreLeftForTheirDeclarer(t *testing.T) {
+	rec := newDeclRecorder()
+	capErr := errors.New("index: create exceeds index.max_indexes")
+	rec.refuse["groups"] = &HomeIndexRefusedError{EntityType: "groups", Err: capErr}
+	rec.refuse["users"] = &HomeIndexRefusedError{EntityType: "users", Err: capErr}
+	var d homeIndexDecls
+	d.declare("groups", testDecl)
+	d.declare("users", []kvstore.EntityIndex{{FieldName: "Name"}})
+	home := &genHome{rec: rec, gen: 3}
+	reported := func(ctx context.Context) string {
+		var refused *HomeIndexRefusedError
+		if err := d.apply(ctx, home, home.gen); !errors.As(err, &refused) {
+			return ""
+		}
+		return refused.EntityType
+	}
+	ctx := context.Background()
+	for i, step := range []struct {
+		ctx  context.Context
+		want string
+	}{
+		{withOwnIndexRefusals(ctx), ""},
+		{withOwnIndexRefusals(ctx, "users.Name"), "users"},
+		{withOwnIndexRefusals(ctx, "users.Name"), ""},
+		{ctx, "groups"},
+		{ctx, ""},
+	} {
+		if got := reported(step.ctx); got != step.want {
+			t.Fatalf("operation %d reported %q, want %q", i, got, step.want)
+		}
 	}
 }
 

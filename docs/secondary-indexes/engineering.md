@@ -217,7 +217,14 @@ tenant's own store, on a standalone and on a Raft node.
   count as tenant data: an isolation change is refused while one exists.
 - **A reused tenant id is another keyspace.** The first open draws a random
   epoch and stores it at `~dao/epoch`; the tenant's removal reclaims it. A DAO
-  kept from the removed tenant reaches none of its successor's records.
+  kept from the removed tenant reaches none of its successor's records. An open
+  that an undone create overtakes is refused, with `*sdk.TenantDeletedError` or
+  `sdk.ErrTenantMissing`: once it holds the epoch, it checks that the tenant it
+  resolved the store for is still the current one.
+- **It needs a store that can compare.** Two processes could otherwise each
+  draw an epoch, and one would lose sight of its records. A store without
+  `sdk.AtomicKVStore` is refused with `sdk.ErrKVAtomicWriteUnsupported` before
+  anything is written. The stores a node resolves all have it.
 - **It registers the entity type's tagged and compound indexes once.** The
   definitions that were registered are recorded in the same store, at
   `~dao/{epoch}.indexes/{entityType}`, so a later open proposes nothing,
@@ -227,7 +234,9 @@ tenant's own store, on a standalone and on a Raft node.
   definition replaces that index.
 - **It records only what the store applied.** Each open probes its indexes with
   an empty scan. A definition that failed, that a home refused after accepting
-  it, or whose index has been dropped since is registered again.
+  it, or whose index has been dropped since is registered again. A refusal of
+  another caller's definition does not fail the open; that caller's next
+  operation on the home reports it.
 - **A store that keeps no index is served without one.** The DAO's `Find`
   scans it and returns the same records.
 - **It checks no caller permission.** Like `Resolve`, it trusts the tenant id

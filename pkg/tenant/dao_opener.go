@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"sync"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -38,7 +39,11 @@ import (
 //
 // The epoch is drawn at random by the first open and reclaimed with the rest
 // of the tenant's keyspace. A tenant created again under the same id draws
-// another, so a DAO opened for the earlier tenant names none of its keys.
+// another, so a DAO opened for the earlier tenant names none of its keys. An
+// open the removal overtakes may write its epoch after the reclaim: it is then
+// refused (stillCurrent), so a successor that finds the epoch is alone in
+// using it. The key is left there, since the successor may already have
+// records under it.
 const (
 	daoKeyspace = "~dao/"
 	daoEpochKey = daoKeyspace + "epoch"
@@ -67,7 +72,12 @@ var errDAOIndexesContended = errors.New("the entity type's indexes are being reg
 //
 // The records live in a keyspace of their own in that store, apart from the
 // tenant's databases and identity records. A DAO kept past an undone create
-// never reaches a tenant created later under the same id.
+// never reaches a tenant created later under the same id, and an open that such
+// an undo overtakes is refused.
+//
+// The store must implement kvstore.AtomicKVStore. Without a compare, two
+// processes could each open a keyspace of their own, so any other store is
+// refused with kvstore.ErrAtomicWriteUnsupported before anything is written.
 //
 // The entity type's tagged and compound indexes are registered with the store
 // once: the definitions registered are recorded beside the records, and an
@@ -107,21 +117,62 @@ func openDAO[E dao.Entity](
 	newEntity func() E,
 	opts []dao.Option,
 ) (dao.GenericDAO[E], error) {
-	store, err := resolver.Resolve(ctx, tenantID)
+	store, created, err := resolveTenant(ctx, resolver, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	keyspace := &daoKeyspaceStore{KVStore: store, tenantID: tenantID}
+	atomicStore, ok := store.(kvstore.AtomicKVStore)
+	if !ok {
+		return nil, kvstore.ErrAtomicWriteUnsupported
+	}
+	ctx = withOwnIndexRefusals(ctx)
+	keyspace := &daoKeyspaceStore{KVStore: store, atomicStore: atomicStore, tenantID: tenantID}
 	epoch, err := keyspace.openEpoch(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := stillCurrent(ctx, resolver, tenantID, created); err != nil {
 		return nil, err
 	}
 	records, err := kvstore.NewNamespacedKVStore(store, daoRecordsPrefix(epoch))
 	if err != nil {
 		return nil, err
 	}
-	indexes := &daoIndexes{ctx: ctx, keyspace: keyspace, records: records, epoch: epoch}
-	return dao.New(newDAOStore(records, indexes.register), entityType, newEntity, opts...)
+	indexes := &daoIndexes{keyspace: keyspace, records: records, epoch: epoch}
+	register := func(entityType string, defs []kvstore.EntityIndex) error {
+		return indexes.register(ctx, entityType, defs)
+	}
+	return dao.New(newDAOStore(records, register), entityType, newEntity, opts...)
+}
+
+// resolvedTenantKey is the context key of the *time.Time in which the default
+// resolver notes when the tenant whose record it routed by was created. It
+// passes through a resolver wrapped around the default one.
+type resolvedTenantKey struct{}
+
+// resolveTenant resolves tenantID's store, and reports when the tenant it was
+// resolved for was created: zero when the resolver read no tenant record.
+func resolveTenant(ctx context.Context, resolver StoreResolver, tenantID string) (kvstore.KVStore, time.Time, error) {
+	var created time.Time
+	store, err := resolver.Resolve(context.WithValue(ctx, resolvedTenantKey{}, &created), tenantID)
+	return store, created, err
+}
+
+// stillCurrent refuses an open whose tenant, created at created, was removed
+// after its store was resolved. It is asked once the open holds its epoch. A
+// removal deletes the tenant's record before it reclaims the keyspace, so a
+// tenant still current here held the epoch before any reclaim, which will
+// take it. A tenant that is not may hold one written since, or its
+// successor's.
+func stillCurrent(ctx context.Context, resolver StoreResolver, tenantID string, created time.Time) error {
+	_, now, err := resolveTenant(ctx, resolver, tenantID)
+	if err != nil {
+		return err
+	}
+	if !created.IsZero() && !now.Equal(created) {
+		return ErrTenantNotFound
+	}
+	return nil
 }
 
 // DAOsHoldRecords reports whether tenantID's store holds a record written
@@ -132,6 +183,7 @@ func DAOsHoldRecords(ctx context.Context, resolver StoreResolver, tenantID strin
 	if err != nil {
 		return false, err
 	}
+	ctx = withOwnIndexRefusals(ctx)
 	keyspace := &daoKeyspaceStore{KVStore: store, tenantID: tenantID}
 	epoch, err := keyspace.read(ctx, daoEpochKey)
 	if err != nil || len(epoch) == 0 {
@@ -152,39 +204,26 @@ func DAOsHoldRecords(ctx context.Context, resolver StoreResolver, tenantID strin
 // daoKeyspaceStore reads and writes the opener's own keys in a tenant's store.
 type daoKeyspaceStore struct {
 	kvstore.KVStore
-	tenantID string
+	atomicStore kvstore.AtomicKVStore // KVStore's own; nil when only reading
+	tenantID    string
 }
 
 // read returns the value of key, nil when it is absent.
 func (s *daoKeyspaceStore) read(ctx context.Context, key string) ([]byte, error) {
 	value, err := s.Get(ctx, key)
-	// A home reports a declaration it refused once, to the next operation on
-	// it, whoever declared it. Nothing is declared by an open before its
-	// reads, so the refusal is another caller's.
-	var refused *HomeIndexRefusedError
-	if errors.As(err, &refused) {
-		value, err = s.Get(ctx, key)
-	}
 	return value, s.unavailable(err)
 }
 
-// swap writes next under key while it still holds prev, nil for an absent
-// key. A store that cannot compare is written as is: the caller holds the
-// tenant's turn.
+// swap writes next under key while it still holds prev, nil for an absent key.
 func (s *daoKeyspaceStore) swap(ctx context.Context, key string, prev, next []byte) (bool, error) {
-	atomicStore, ok := s.KVStore.(kvstore.AtomicKVStore)
-	if !ok {
-		err := s.Put(ctx, key, next)
-		return err == nil, s.unavailable(err)
-	}
 	var (
 		swapped bool
 		err     error
 	)
 	if prev == nil {
-		swapped, err = atomicStore.PutIfAbsent(ctx, key, next)
+		swapped, err = s.atomicStore.PutIfAbsent(ctx, key, next)
 	} else {
-		swapped, err = atomicStore.CompareAndSwap(ctx, key, prev, next)
+		swapped, err = s.atomicStore.CompareAndSwap(ctx, key, prev, next)
 	}
 	return swapped, s.unavailable(err)
 }
@@ -232,7 +271,6 @@ func (s *daoKeyspaceStore) openEpoch(ctx context.Context) (string, error) {
 // daoIndexes registers one open's index definitions, for as long as dao.New
 // runs.
 type daoIndexes struct {
-	ctx      context.Context //nolint:containedctx // RegisterEntityIndexes takes none; this lives for one call
 	keyspace *daoKeyspaceStore
 	records  kvstore.KVStore
 	epoch    string
@@ -244,31 +282,31 @@ type daoDefinitions map[string]string
 // register registers indexes unless the store already serves these same
 // definitions. Concurrent opens in this process take turns, so first opens
 // propose once.
-func (r *daoIndexes) register(entityType string, indexes []kvstore.EntityIndex) error {
+func (r *daoIndexes) register(ctx context.Context, entityType string, indexes []kvstore.EntityIndex) error {
 	want := make(daoDefinitions, len(indexes))
 	for i := range indexes {
 		want[indexes[i].ResolvedName(entityType)] = fmt.Sprintf("%#v", indexes[i])
 	}
 	key := daoIndexesKey(r.epoch, entityType)
-	_, have, err := r.definitions(key)
+	_, have, err := r.definitions(ctx, key)
 	if err != nil {
 		return err
 	}
-	if r.serves(have, want, entityType, indexes) {
+	if r.serves(ctx, have, want, entityType, indexes) {
 		return nil
 	}
 
-	done, err := daoTurns.take(r.ctx, r.keyspace.tenantID)
+	done, err := daoTurns.take(ctx, r.keyspace.tenantID)
 	if err != nil {
 		return err
 	}
 	defer done()
 	for range daoRegisterAttempts {
-		raw, have, err := r.definitions(key)
+		raw, have, err := r.definitions(ctx, key)
 		if err != nil {
 			return err
 		}
-		if r.serves(have, want, entityType, indexes) {
+		if r.serves(ctx, have, want, entityType, indexes) {
 			return nil
 		}
 		// A definition about to be replaced is struck first, so a failure
@@ -280,7 +318,7 @@ func (r *daoIndexes) register(entityType string, indexes []kvstore.EntityIndex) 
 		})
 		if len(kept) != len(have) {
 			var swapped bool
-			if raw, swapped, err = r.record(key, raw, kept); err != nil {
+			if raw, swapped, err = r.record(ctx, key, raw, kept); err != nil {
 				return err
 			}
 			if !swapped {
@@ -291,14 +329,16 @@ func (r *daoIndexes) register(entityType string, indexes []kvstore.EntityIndex) 
 			return err
 		}
 		// A home may take the declaration only with its next operation, and
-		// report a refusal of it to another caller's.
+		// report a refusal of it to another caller's. These probes ask for the
+		// refusals of this registration, which are nobody else's.
+		probeCtx := withOwnIndexRefusals(ctx, r.storeNames(entityType, indexes)...)
 		for i := range indexes {
-			if err := r.probe(entityType, &indexes[i]); err != nil {
+			if err := r.probe(probeCtx, entityType, &indexes[i]); err != nil {
 				return err
 			}
 		}
 		maps.Copy(kept, want)
-		_, swapped, err := r.record(key, raw, kept)
+		_, swapped, err := r.record(ctx, key, raw, kept)
 		if err != nil {
 			return err
 		}
@@ -309,9 +349,18 @@ func (r *daoIndexes) register(entityType string, indexes []kvstore.EntityIndex) 
 	return errDAOIndexesContended
 }
 
+// storeNames returns the names the tenant's store knows indexes under.
+func (r *daoIndexes) storeNames(entityType string, indexes []kvstore.EntityIndex) []string {
+	names := make([]string, len(indexes))
+	for i := range indexes {
+		names[i] = daoRecordsPrefix(r.epoch) + indexes[i].ResolvedName(entityType)
+	}
+	return names
+}
+
 // definitions reads the definitions recorded under key, and their encoding.
-func (r *daoIndexes) definitions(key string) ([]byte, daoDefinitions, error) {
-	raw, err := r.keyspace.read(r.ctx, key)
+func (r *daoIndexes) definitions(ctx context.Context, key string) ([]byte, daoDefinitions, error) {
+	raw, err := r.keyspace.read(ctx, key)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -325,25 +374,25 @@ func (r *daoIndexes) definitions(key string) ([]byte, daoDefinitions, error) {
 }
 
 // record replaces the encoding prev under key with defs.
-func (r *daoIndexes) record(key string, prev []byte, defs daoDefinitions) ([]byte, bool, error) {
+func (r *daoIndexes) record(ctx context.Context, key string, prev []byte, defs daoDefinitions) ([]byte, bool, error) {
 	next, err := json.Marshal(defs)
 	if err != nil {
 		return nil, false, err
 	}
-	swapped, err := r.keyspace.swap(r.ctx, key, prev, next)
+	swapped, err := r.keyspace.swap(ctx, key, prev, next)
 	return next, swapped, err
 }
 
 // serves reports whether every wanted definition is the one recorded, and its
 // index still exists.
-func (r *daoIndexes) serves(have, want daoDefinitions, entityType string, indexes []kvstore.EntityIndex) bool {
+func (r *daoIndexes) serves(ctx context.Context, have, want daoDefinitions, entityType string, indexes []kvstore.EntityIndex) bool {
 	for name, def := range want {
 		if have[name] != def {
 			return false
 		}
 	}
 	for i := range indexes {
-		if r.probe(entityType, &indexes[i]) != nil {
+		if r.probe(ctx, entityType, &indexes[i]) != nil {
 			return false
 		}
 	}
@@ -352,13 +401,13 @@ func (r *daoIndexes) serves(have, want daoDefinitions, entityType string, indexe
 
 // probe returns an error when the store has no such index. It scans an empty
 // interval, whose bounds a numeric index accepts too.
-func (r *daoIndexes) probe(entityType string, ei *kvstore.EntityIndex) error {
+func (r *daoIndexes) probe(ctx context.Context, entityType string, ei *kvstore.EntityIndex) error {
 	name, bound := ei.ResolvedName(entityType), []byte("0")
 	if ei.IsCompound() {
-		_, err := r.records.ScanCompoundIndex(r.ctx, name, nil, bound, bound)
+		_, err := r.records.ScanCompoundIndex(ctx, name, nil, bound, bound)
 		return err
 	}
-	_, err := r.records.ScanIndex(r.ctx, name, bound, bound)
+	_, err := r.records.ScanIndex(ctx, name, bound, bound)
 	return err
 }
 
