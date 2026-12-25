@@ -281,8 +281,11 @@ func (p *Planner) planCompoundIndex(predicates []Predicate, indexes []IndexInfo)
 			continue
 		}
 
+		// The exact lookup needs a value for every field of the index: its
+		// key holds them all. Fewer values select a prefix of the keys, which
+		// is a scan without bounds.
 		planType := PlanCompoundIndexLookup
-		if hasRange {
+		if hasRange || fieldsMatched < len(idx.FieldNames) {
 			planType = PlanCompoundIndexScan
 		}
 

@@ -259,6 +259,71 @@ func TestEmbeddedKVStore_DAOWithIndexes(t *testing.T) {
 	}
 }
 
+// embeddedTriple carries a compound index over three string fields.
+type embeddedTriple struct {
+	ID uint64 `json:"id"`
+	A  string `json:"a"`
+	B  string `json:"b"`
+	C  string `json:"c"`
+}
+
+func (e *embeddedTriple) EntityID() uint64      { return e.ID }
+func (e *embeddedTriple) SetEntityID(id uint64) { e.ID = id }
+func (e *embeddedTriple) CompoundIndexes() []CompoundIndexDef {
+	return []CompoundIndexDef{{Fields: []string{"A", "B", "C"}}}
+}
+
+// TestEmbeddedKVStore_PartialCompoundEqualityReturnsRows runs planned queries
+// that name some or all fields of a compound index: equality on the leading
+// fields alone returns every record under them, and no record whose value only
+// starts with theirs.
+func TestEmbeddedKVStore_PartialCompoundEqualityReturnsRows(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newEmbeddedTestStore(t)
+	dao, err := NewDAO(store, "triple", func() *embeddedTriple { return &embeddedTriple{} })
+	if err != nil {
+		t.Fatalf("NewDAO: %v", err)
+	}
+	for _, e := range []*embeddedTriple{
+		{ID: 1, A: "a", B: "b", C: "c"},
+		{ID: 2, A: "a", B: "b", C: "d"},
+		{ID: 3, A: "a", B: "bb", C: "c"},
+		{ID: 4, A: "x", B: "b", C: "c"},
+	} {
+		if err := dao.Save(ctx, e); err != nil {
+			t.Fatalf("Save %d: %v", e.ID, err)
+		}
+	}
+
+	partial := dao.Find(ctx).Where("A = ?", "a").Where("B = ?", "b")
+	full := dao.Find(ctx).Where("A = ?", "a").Where("B = ?", "b").Where("C = ?", "c")
+	for _, tc := range []struct {
+		name  string
+		query interface {
+			Execute() ([]*embeddedTriple, error)
+		}
+		want []uint64
+	}{
+		{"2 of 3 fields", partial, []uint64{1, 2}},
+		{"all fields", full, []uint64{1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := tc.query.Execute()
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			got := make([]uint64, 0, len(rows))
+			for _, r := range rows {
+				got = append(got, r.ID)
+			}
+			sort.Slice(got, func(i, j int) bool { return got[i] < got[j] })
+			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Fatalf("IDs = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // embeddedMember carries a unique index, so a DAO over it registers a
 // unique "member.Email" index at construction.
 type embeddedMember struct {
