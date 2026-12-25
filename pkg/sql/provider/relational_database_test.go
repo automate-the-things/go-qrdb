@@ -152,6 +152,9 @@ type fakeRelationalRegistry struct {
 	collectionSvc service.CollectionServicer
 	collectionErr error
 
+	indexSvc service.IndexServicer
+	indexErr error
+
 	// leaseSvc and watchSvc back the row-lock table; nil (the default)
 	// leaves a relational table without one.
 	leaseSvc service.LeaseServicer
@@ -196,8 +199,9 @@ func (r *fakeRelationalRegistry) WatchService(string, string) (service.WatchServ
 func (r *fakeRelationalRegistry) LeaseService(string, string) (service.LeaseServicer, error) {
 	return r.leaseSvc, r.leaseErr
 }
-func (r *fakeRelationalRegistry) IndexService(string, string) (service.IndexServicer, error) {
-	return nil, nil
+func (r *fakeRelationalRegistry) IndexService(tenantID, db string) (service.IndexServicer, error) {
+	r.record("index", tenantID, db)
+	return r.indexSvc, r.indexErr
 }
 func (r *fakeRelationalRegistry) TimeSeriesService(string, string) (service.TimeSeriesServicer, error) {
 	return nil, nil

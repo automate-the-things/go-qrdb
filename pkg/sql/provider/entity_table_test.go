@@ -31,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/entity"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -463,14 +464,18 @@ func TestEntityTable_IndexedPartitionRows(t *testing.T) {
 			if key == "tenant1/system/users/1" {
 				return marshalTestEntity(alice), nil
 			}
-			return nil, fmt.Errorf("not found")
+			return nil, fmt.Errorf("unexpected key %q", key)
 		},
 	}
 	reg := testRegistration()
 	tbl := NewEntityTable(svc, tenant.ComposeNamespace("tenant1", ""), reg, nil)
 	ctx := newTestContext()
 
-	ip := &indexedPartition{keys: [][]byte{[]byte("users/1")}}
+	// The key as the index holds it, and one outside the table's key space.
+	ip := &indexedPartition{keys: [][]byte{
+		[]byte("tenant1/system/users/1"),
+		[]byte("tenant2/system/users/1"),
+	}}
 	iter, err := tbl.PartitionRows(ctx, ip)
 	if err != nil {
 		t.Fatalf("PartitionRows() error = %v", err)
@@ -495,14 +500,14 @@ func TestEntityTable_IndexedPartitionRows(t *testing.T) {
 func TestEntityTable_IndexedPartitionRows_SkipsMissingEntities(t *testing.T) {
 	svc := &mockKVService{
 		getFn: func(_ context.Context, key string) ([]byte, error) {
-			return nil, fmt.Errorf("not found: %s", key)
+			return nil, &service.KeyNotFoundError{Key: key}
 		},
 	}
 	reg := testRegistration()
 	tbl := NewEntityTable(svc, tenant.ComposeNamespace("tenant1", ""), reg, nil)
 	ctx := newTestContext()
 
-	ip := &indexedPartition{keys: [][]byte{[]byte("users/99")}}
+	ip := &indexedPartition{keys: [][]byte{[]byte("tenant1/system/users/99")}}
 	iter, err := tbl.PartitionRows(ctx, ip)
 	if err != nil {
 		t.Fatalf("PartitionRows() error = %v", err)
@@ -861,7 +866,10 @@ func TestEntityTable_Replacer(t *testing.T) {
 
 func TestEntityTable_GetIndexes(t *testing.T) {
 	reg := testRegistration()
-	tbl := NewEntityTable(&mockKVService{}, tenant.ComposeNamespace("tenant1", ""), reg, nil)
+	idxSvc := &entityMockIndexServicer{listFn: func(context.Context) ([]string, error) {
+		return []string{"tenant1/system/testdb.users.ID", "tenant1/system/testdb.users.Name", "tenant1/system/testdb.users.Email"}, nil
+	}}
+	tbl := NewEntityTable(&mockKVService{}, tenant.ComposeNamespace("tenant1", ""), reg, idxSvc)
 	ctx := newTestContext()
 
 	indexes, err := tbl.GetIndexes(ctx)
@@ -869,9 +877,10 @@ func TestEntityTable_GetIndexes(t *testing.T) {
 		t.Fatalf("GetIndexes() error = %v", err)
 	}
 
-	// Indexed fields: id (unique), name, email (unique) => 3 indexes
-	if len(indexes) != 3 {
-		t.Fatalf("GetIndexes() len = %d, want 3", len(indexes))
+	// Indexed fields: name, email (unique). The primary key's column is _id,
+	// so its index is not offered.
+	if len(indexes) != 2 {
+		t.Fatalf("GetIndexes() len = %d, want 2", len(indexes))
 	}
 
 	// Verify all indexes are *qrdbIndex instances.
@@ -892,7 +901,10 @@ func TestEntityTable_GetIndexes(t *testing.T) {
 
 func TestEntityTable_GetIndexes_UniqueFlag(t *testing.T) {
 	reg := testRegistration()
-	tbl := NewEntityTable(&mockKVService{}, tenant.ComposeNamespace("tenant1", ""), reg, nil)
+	idxSvc := &entityMockIndexServicer{listFn: func(context.Context) ([]string, error) {
+		return []string{"tenant1/system/testdb.users.ID", "tenant1/system/testdb.users.Name", "tenant1/system/testdb.users.Email"}, nil
+	}}
+	tbl := NewEntityTable(&mockKVService{}, tenant.ComposeNamespace("tenant1", ""), reg, idxSvc)
 	ctx := newTestContext()
 
 	indexes, err := tbl.GetIndexes(ctx)
@@ -907,9 +919,6 @@ func TestEntityTable_GetIndexes_UniqueFlag(t *testing.T) {
 		uniqueByColumn[qi.firstColumn()] = qi.IsUnique()
 	}
 
-	if !uniqueByColumn["id"] {
-		t.Error("id index should be unique")
-	}
 	if !uniqueByColumn["email"] {
 		t.Error("email index should be unique")
 	}
@@ -974,8 +983,8 @@ func TestEntityTable_PreciseMatch(t *testing.T) {
 	reg := testRegistration()
 	tbl := NewEntityTable(&mockKVService{}, tenant.ComposeNamespace("tenant1", ""), reg, nil)
 
-	if !tbl.PreciseMatch() {
-		t.Error("PreciseMatch() = false, want true")
+	if tbl.PreciseMatch() {
+		t.Error("PreciseMatch() = true: the engine would drop the filter on a lookup that can return more rows")
 	}
 }
 
@@ -1053,38 +1062,6 @@ func TestEntityWriter_Close(t *testing.T) {
 	ctx := newTestContext()
 	if err := w.Close(ctx); err != nil {
 		t.Errorf("Close() error = %v, want nil", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// goKindToIndexType tests
-// ---------------------------------------------------------------------------
-
-func TestGoKindToIndexType(t *testing.T) {
-	tests := []struct {
-		kind reflect.Kind
-		want string
-	}{
-		{reflect.String, "string"},
-		{reflect.Uint64, "uint64"},
-		{reflect.Uint, "uint64"},
-		{reflect.Int64, "int64"},
-		{reflect.Int, "int64"},
-		{reflect.Float64, "float64"},
-		{reflect.Bool, "boolean"},
-		{reflect.Float32, "string"}, // default
-		{reflect.Uint32, "string"},  // default
-		{reflect.Struct, "string"},  // default
-		{reflect.Pointer, "string"}, // default
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.kind.String(), func(t *testing.T) {
-			got := goKindToIndexType(tt.kind)
-			if got != tt.want {
-				t.Errorf("goKindToIndexType(%v) = %q, want %q", tt.kind, got, tt.want)
-			}
-		})
 	}
 }
 
@@ -1427,8 +1404,11 @@ func TestEntityTable_LookupPartitions_NonQRDBIndex(t *testing.T) {
 
 func TestEntityTable_LookupPartitions_WithIndex(t *testing.T) {
 	idxSvc := &entityMockIndexServicer{
-		queryFn: func(_ context.Context, _ string, value []byte) ([][]byte, error) {
-			return [][]byte{value}, nil
+		queryFn: func(_ context.Context, name string, value []byte) ([][]byte, error) {
+			if name != "system/system/testdb.users.Name" || string(value) != "alice" {
+				return nil, &service.IndexNotFoundError{Name: name}
+			}
+			return [][]byte{[]byte("system/system/users/1")}, nil
 		},
 	}
 
