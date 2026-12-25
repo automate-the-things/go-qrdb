@@ -47,8 +47,11 @@ validation error, `CertBindingExpiredError` and store errors.
 | Redeem an invitation | `POST /invitations/redeem` (public) | `RedeemInvitation` (public method) | `invitation.Redeem` (public frame) | `qrdb_invitation_redeem` on the separate, public `/mcp/enroll` server | `RedeemInvitation` | none — unauthenticated |
 
 Invite is `ScopeSelfStrict`: it acts on the caller's own tenant, same as
-every certificate-enrolment verb. Three verbs in the product need no
-credential: Health, `RedeemInvitation` and `Register`. See
+every certificate-enrolment verb. Three verbs need no credential on any
+transport: Health, `RedeemInvitation` and `Register`. A few fixed routes, such
+as the bootstrap and join routes, need none either;
+[api-server/api.md](../api-server/api.md#unauthenticated-routes--the-complete-list)
+has the complete list. See
 [architecture.md](architecture.md#invitation-self-enrolment) for why
 redemption is one of them, and for the per-source and per-tenant throttling
 and optional key pinning that compensate for having no identity to rate-limit

@@ -304,7 +304,7 @@ Status is one of **shipped** (on main and documented), **in progress** (an open 
 
 ## Release criteria
 
-The [Dev complete](../../../milestone/12) milestone is the public release. It closes when:
+The [Dev complete](../../../milestone/4) milestone is the public release. It closes when:
 
 1. every issue in the milestone is closed;
 2. CI conforms to the handbook's CI standard (`software/conventions/ci-standard.md`): build, unit tests, integration tests, security scans and the latest-version check, all five in the project's devcontainer image;

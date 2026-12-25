@@ -117,10 +117,8 @@ database SQL `CREATE DATABASE` makes are created through the node's
 its backend, else the run mode's default (`raft` in raft mode, `pebble` in
 standalone mode). `--sm` picks no database's backend.
 
-Each wire listener takes the daemon's TLS and authentication settings when they
-are configured. A listener started without an authentication middleware serves
-every connection as the system tenant, so enable TLS and authentication on any
-node that accepts SQL connections from other hosts.
+TLS and auth must both be enabled when either protocol is active; the daemon
+refuses to start otherwise.
 
 **`--enable-mysql` / `--mysql-port` and `--enable-pgsql` / `--pgsql-port` each
 exist only on a `qrdbd` built with the matching tag** (`WITH_QRDB_MYSQL=1` /

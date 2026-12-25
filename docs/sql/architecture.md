@@ -373,10 +373,8 @@ For in-process SQL, see [gorm.md](gorm.md) — it covers the two in-process DSN 
 - **Client-certificate authentication only.** No password authentication on
   either wire protocol. The certificate CN maps to the username and the OU to
   the tenant ID.
-- **A listener built without an authentication middleware serves every
-  connection as the system tenant.** The listener applies TLS and the
-  authentication middleware only when the daemon supplies them, so a node that
-  accepts SQL connections from other hosts must have both configured.
+- **TLS and auth must both be enabled** when either wire protocol is active;
+  configuration validation refuses the combination otherwise.
 - **Two authorization planes, disjoint by design** (above): service RBAC gates
   the endpoint and the database lifecycle; SQL table privileges govern
   everything inside a database.

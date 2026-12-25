@@ -68,7 +68,7 @@ live in their own features: per-database protocol and barrier settings
 config, plus a `mode` field (`standalone` or `raft`). It takes no parameters.
 
 ```json
-{"mode": "raft", "wireVersion": 1, "kv": true, "mvcc": true, "transaction": true, "batch": true,
+{"mode": "raft", "wireVersion": 2, "kv": true, "mvcc": true, "transaction": true, "batch": true,
  "watch": true, "lease": true, "lock": true, "index": true, "cluster": true,
  "backup": true, "rebalance": true, "timeSeries": true, "vector": true,
  "sql": true, "mysql": false, "postgresql": false, "etcd": true, "fts": false,

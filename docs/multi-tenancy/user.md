@@ -95,7 +95,8 @@ else is refused with no tenant created, and you can retry with the same id. A
 failure after that point is undone, and the id is free again once every node
 has cleaned up. Until then a retry is refused with "was undone and awaits
 cleanup by ..."; wait a few seconds and retry. If a node it names is down, the
-id is released when that node is back.
+id is released when that node is back. The undo removes the
+accounts of the undone create and their certificate bindings.
 
 **For `barrier`, `volume` and `raft` tenants the admin's account comes later.**
 Their accounts live behind the tenant's own barrier, which does not exist yet.

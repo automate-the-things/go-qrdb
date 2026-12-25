@@ -46,11 +46,9 @@ gRPC).
 | MySQL | 3306 | `server.mysql_port`, `protocols.mysql` | `--enable-mysql`, `--mysql-port` | `qrdb_mysql` |
 | PostgreSQL | 5432 | `server.pgsql_port`, `protocols.postgresql` | `--enable-pgsql`, `--pgsql-port` | `qrdb_pgsql` |
 
-Both authenticate by client certificate. Certificate CN maps to the username;
-OU maps to the tenant ID. There is no password authentication. A listener built
-without an authentication middleware serves every connection as the system
-tenant, so a node that accepts SQL connections from other hosts needs TLS and
-authentication configured.
+Both are **mTLS-only**. Certificate CN maps to the username; OU maps to the
+tenant ID. There is no password authentication, and TLS plus auth must both be
+enabled or the daemon refuses to start.
 
 ## Request and response — ad-hoc query
 

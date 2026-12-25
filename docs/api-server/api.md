@@ -218,12 +218,11 @@ holding the `Node` directly reaches the identical capability through
 | `POST /v1/registrations` | always; refused unless the tenant's registration mode is open |
 | `POST /invitations/redeem` | only when the invitation service is wired |
 | `GET /v1/ca/bootstrap` | only when exactly one bundle source is configured: the cluster CA (`WithCABootstrap`) or a host bundle (`WithBootstrapCABundle`); both is a startup error |
-| `POST /v1/enroll/join` | only when cluster join is configured (`WithClusterJoin`) |
-| `GET /v1/enroll/join/release` | only when cluster join is configured (`WithClusterJoin`) |
 | `GET /v1/cluster/nodekey` | only when a cluster key receiver is wired |
 | `POST /v1/cluster/keydelivery` | only when a cluster key receiver is wired |
 | `POST /v1/enroll/join`, `GET /v1/enroll/join/release` | only when member-side joining is configured (`WithClusterJoin`; `cluster_join.enabled` on `qrdbd`) |
 | `GET` and `HEAD` of `/`, `/index.html`, `/favicon.ico`, `/assets/*` | only for the bundled web UI (`WithBundledWebUI`), and only where no module registered the route; `WithWebUI` stays behind authentication |
+| `GET /.well-known/oauth-protected-resource`, on the MCP endpoint | only when `mcp.WithProtectedResourceMetadata` is configured |
 | a module's `HandlePublic` routes | whatever the module registers |
 
 `GET /metrics` requires an authenticated caller but no specific permission. It

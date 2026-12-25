@@ -8,6 +8,24 @@ tenant signs it; the cluster checks the signature and stores it. This guide
 shows how to write, sign, set and read one. [api.md](api.md) lists every field
 and error, and [SPEC.md](../SPEC.md) has the requirement.
 
+## What a policy requires
+
+This is the requirement of SPEC row serving-set-placement. The next section
+says which parts are active.
+
+- Every Raft group of the tenant, its home group included, has replicas only on
+  nodes the policy admits.
+- Create, scale, rebalance and the reconciler refuse any other node with a typed
+  error.
+- A refused node gets no replica, no init statement, no sealed blob and no
+  passphrase verifier of the tenant.
+- A node outside the set holds only the closed list of facts the system tenant
+  keeps: id, display name, isolation type, plan and usage counters, placement,
+  public CA certificate and trusted domains. It also sees the tenant's name in
+  the TLS server name.
+- A deployment that must not disclose even that runs the tenant on its own
+  cluster.
+
 ## What works today
 
 - **A stored policy moves nothing.** No create, scale or rebalance reads it.
