@@ -90,6 +90,9 @@ type faultNode struct {
 	// faultSealPassphrase; no other node holds it.
 	passphrase string
 
+	// log is everything the node's daemons have logged, over every start.
+	log nodeLog
+
 	starts int
 }
 
@@ -285,7 +288,7 @@ func (c *faultCluster) spawn(t *testing.T, i int) {
 	t.Helper()
 	node := c.nodes[i]
 	node.starts++
-	node.cmd = startNode(t, c.bin, node.args, fmt.Sprintf("[fault-node%d-run%d] ", node.replicaID, node.starts))
+	node.cmd = startNode(t, c.bin, node.args, fmt.Sprintf("[fault-node%d-run%d] ", node.replicaID, node.starts), &node.log)
 }
 
 // kill SIGKILLs node i: no drain, no flush, no graceful leadership transfer.
