@@ -35,7 +35,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
 )
 
 // releaseAssetNames is the asset set of 1.2.3-alpha on both platforms, less
@@ -597,14 +597,15 @@ func TestCIsReproducibleBuildsWriteTheSBOMs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var wf struct {
+	type workflow struct {
 		Jobs map[string]struct {
 			Steps []struct {
 				Run string `yaml:"run"`
 			} `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
-	if err := yaml.Unmarshal(raw, &wf); err != nil {
+	var wf workflow
+	if err := gocodecyaml.New[workflow]().Unmarshal(raw, &wf); err != nil {
 		t.Fatal(err)
 	}
 	for _, leg := range []string{"reproducible-a", "reproducible-b"} {
