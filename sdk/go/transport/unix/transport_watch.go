@@ -181,11 +181,10 @@ func protoToWatchEvent(ev *pb.Event) *transport.WatchEvent {
 // prefixRangeEnd computes the range end for a prefix watch. Given a
 // prefix like "foo", it returns "fop" (the prefix with its last byte
 // incremented). This produces the half-open range [prefix, rangeEnd)
-// that captures all keys sharing the prefix.
+// that captures all keys sharing the prefix. An empty prefix and one of
+// only 0xff bytes have no upper bound, which is a single zero byte: a
+// request with no range end is an exact-key watch.
 func prefixRangeEnd(prefix []byte) []byte {
-	if len(prefix) == 0 {
-		return nil
-	}
 	end := make([]byte, len(prefix))
 	copy(end, prefix)
 	for i := len(end) - 1; i >= 0; i-- {
@@ -194,6 +193,5 @@ func prefixRangeEnd(prefix []byte) []byte {
 			return end[:i+1]
 		}
 	}
-	// All 0xff bytes: no upper bound (watch all keys).
-	return nil
+	return []byte{0}
 }

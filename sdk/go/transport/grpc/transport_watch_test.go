@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
@@ -176,6 +177,38 @@ func TestTransport_WatchPrefix_StartRevisionThreaded(t *testing.T) {
 	}
 	if !svc.lastPrefix {
 		t.Fatal("expected the prefix path")
+	}
+}
+
+// TestTransport_WatchPrefix_WholeKeyspace pins that an empty prefix, and one of
+// only 0xff bytes, open a prefix watch: a request without a range end is an
+// exact-key watch.
+func TestTransport_WatchPrefix_WholeKeyspace(t *testing.T) {
+	for _, prefix := range []string{"", "\xff\xff"} {
+		t.Run(strconv.Quote(prefix), func(t *testing.T) {
+			ch := make(chan watch.WatchResponse)
+			close(ch)
+			svc := &fakeWatchServicer{watcher: &fakeWatcher{ch: ch, id: 1}}
+
+			addr, stop := startWatchTestServer(t, svc)
+			defer stop()
+			tr, cleanup := connectWatchTransport(t, addr)
+			defer cleanup()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			out, err := tr.WatchPrefix(ctx, prefix, transport.WatchOptions{})
+			if err != nil {
+				t.Fatalf("WatchPrefix: %v", err)
+			}
+			for range out {
+			}
+
+			if !svc.lastPrefix {
+				t.Fatal("the server ran an exact-key watch, want a prefix watch")
+			}
+		})
 	}
 }
 
