@@ -111,11 +111,11 @@ func (b *StorageBarrier) persistedRootKeyBlob(ctx context.Context) ([]byte, erro
 	return blob, nil
 }
 
-// HasRootKey reports whether the barrier's store holds a root key record,
+// HasRootKey reports whether b's store holds a root key record,
 // sealed or not. It reads the record itself, not the initialization metadata
 // Initialized reads, and returns none of it. A read failure is returned, so a
 // caller gating on the answer can fail closed.
-func (b *StorageBarrier) HasRootKey(ctx context.Context) (bool, error) {
+func HasRootKey(ctx context.Context, b *StorageBarrier) (bool, error) {
 	_, err := b.persistedRootKeyBlob(ctx)
 	if errors.Is(err, ErrNotInitialized) {
 		return false, nil

@@ -3254,7 +3254,7 @@ func (s *TenantService) requireUninitialized(ctx context.Context, tenantID strin
 // holds a root key record, sealed or not. A failure to read it refuses as
 // well.
 func requireNoRootKey(ctx context.Context, tenantID string, tb *seal.TenantBarrier) error {
-	keyed, err := tb.Barrier().HasRootKey(ctx)
+	keyed, err := seal.HasRootKey(ctx, tb.Barrier())
 	switch {
 	case err != nil:
 		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}

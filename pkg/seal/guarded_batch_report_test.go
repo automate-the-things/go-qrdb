@@ -35,7 +35,7 @@ func TestHasRootKey_ReportsTheRecord(t *testing.T) {
 	config := BarrierConfig{RootKeyPath: "test/root-key"}
 	has := func(b *StorageBarrier, want bool) {
 		t.Helper()
-		if got, err := b.HasRootKey(ctx); err != nil || got != want {
+		if got, err := HasRootKey(ctx, b); err != nil || got != want {
 			t.Fatalf("HasRootKey = %v, %v; want %v", got, err, want)
 		}
 	}
@@ -58,7 +58,7 @@ func TestHasRootKey_ReportsTheRecord(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStorageBarrier: %v", err)
 	}
-	if got, err := unread.HasRootKey(ctx); got || !errors.Is(err, errRead) {
+	if got, err := HasRootKey(ctx, unread); got || !errors.Is(err, errRead) {
 		t.Fatalf("HasRootKey over an unread store = %v, %v; want the read failure", got, err)
 	}
 }
