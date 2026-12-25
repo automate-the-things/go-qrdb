@@ -5796,8 +5796,13 @@ jobs:
   # already run every one of these packages under -race on every change;
   # here the race detector repeated that work at several times the cost.
   # The FIPS run itself covers every package of both suites with
-  # GOFIPS140=latest and GODEBUG=fips140=only. The override is GOTEST on
+  # GODEBUG=fips140=only, on each module below. The override is GOTEST on
   # make's command line, the Makefile's own GOTEST less -race.
+  #
+  # Every shard runs twice (#3118): on GOFIPS140=v1.26.0, the module the
+  # release's -fips binaries are pinned to (the Makefile's
+  # RELEASE_FIPS_MODULE), and on latest, the toolchain's own module, so a
+  # change the next module would refuse shows before the pin moves.
   #
   # GOFIPS140 selects the module at BUILD time; GODEBUG selects the
   # enforcement level at RUN time, and both are needed. "only" rather than
@@ -5829,11 +5834,11 @@ jobs:
   # a hosted runner the build step and the test step share one Go build cache
   # in the job's own RUNNER_TEMP, empty at the start and never saved, so the
   # tests do not compile again what the build step compiled. The build step
-  # runs in one shard only, the Makefile's FIPS_BUILD_LEG (#2314): it is the
-  # same build in every shard, and fips_legs_test.go fails unless exactly
-  # that shard runs it.
+  # runs in one shard only, the Makefile's FIPS_BUILD_LEG (#2314), once on
+  # each module: it is the same build in every shard, and fips_legs_test.go
+  # fails unless exactly that shard runs it.
   fips:
-    name: FIPS 140-3 (${{ matrix.leg }})
+    name: FIPS 140-3 (${{ matrix.leg }}, ${{ matrix.module }})
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
     if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && !github.event.pull_request.draft }}   # ruling 214
     needs: [preflight, toolchain]   # v1.48: runs-on reads preflight's runner_docker
@@ -5849,19 +5854,39 @@ jobs:
       matrix:
         include:
           - leg: shard-1
+            module: v1.26.0
             minutes: 120
           - leg: shard-2
+            module: v1.26.0
             minutes: 120
           - leg: shard-3
+            module: v1.26.0
             minutes: 120
           - leg: shard-4
+            module: v1.26.0
             minutes: 120
           - leg: shard-5
+            module: v1.26.0
+            minutes: 120
+          - leg: shard-1
+            module: latest
+            minutes: 120
+          - leg: shard-2
+            module: latest
+            minutes: 120
+          - leg: shard-3
+            module: latest
+            minutes: 120
+          - leg: shard-4
+            module: latest
+            minutes: 120
+          - leg: shard-5
+            module: latest
             minutes: 120
     timeout-minutes: ${{ matrix.minutes }}
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
-      FIPS_ENV: GOFIPS140=latest GODEBUG=fips140=only
+      FIPS_ENV: GOFIPS140=${{ matrix.module }} GODEBUG=fips140=only
       # No cache across runs, as the comment above says: off here, and on a
       # hosted runner the build and test steps' own env points it at the
       # job's RUNNER_TEMP alone.

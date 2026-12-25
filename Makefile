@@ -736,14 +736,14 @@ test-fips-leg:
 
 # The FIPS tier on the packages a range touches (#2489), so a lane can run before it pushes what the
 # merge queue's FIPS 140-3 shards would run on its change. FIPS_TOUCHED_ENV is the FIPS job's environment,
-# ci.yml's FIPS_ENV (fips_touched_test.go holds the two equal). FIPS_TOUCHED_GIT is the git that reads the
-# range, a seam for that test. BASE has a default of its own (check-changelog-fragments), and a calling
-# make exports its own, so both BASE and TIP must come from the command line. A revision is text another
+# ci.yml's FIPS_ENV, on the release's pinned module alone (fips_touched_test.go holds the two equal; the
+# merge queue also runs latest). FIPS_TOUCHED_GIT is the git that reads the range, a seam for that test.
+# BASE has a default of its own (check-changelog-fragments), and a calling make exports its own, so both BASE and TIP must come from the command line. A revision is text another
 # contributor may have chosen, so neither reaches the shell's source: both targets export them unexpanded
 # (as check-changelog-fragments does) as FIPS_TOUCHED_BASE and FIPS_TOUCHED_TIP, and fips-touched-resolve
 # turns them, as quoted shell variables, into the commit IDs base and tip that every later step uses. The
 # packages and their tests are the work tree's, so TIP must be HEAD (as in scripts/touched-packages.sh).
-FIPS_TOUCHED_ENV := GOFIPS140=latest GODEBUG=fips140=only
+FIPS_TOUCHED_ENV := GOFIPS140=$(RELEASE_FIPS_MODULE) GODEBUG=fips140=only
 FIPS_TOUCHED_GIT ?= git
 fips-touched-check = if [ '$(origin BASE)' != 'command line' ] || [ '$(origin TIP)' != 'command line' ] || \
 	[ -z "$$FIPS_TOUCHED_BASE" ] || [ -z "$$FIPS_TOUCHED_TIP" ]; then \
