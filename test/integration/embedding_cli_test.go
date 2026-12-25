@@ -63,6 +63,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -273,6 +274,122 @@ func TestEmbedding_CLI_BatchEmbedSplitsOversize_PerProtocol(t *testing.T) {
 			}
 			if callsAfter == callsBefore {
 				t.Fatalf("[%s] batch-embed never reached the provider", proto.name)
+			}
+		})
+	}
+}
+
+// shortReplyProvider is an OpenAI-compatible endpoint that, while short is
+// set, leaves the last text of every request out of its reply. Its vectors are
+// all [1, 2], and its model list reports a dimension and a token limit.
+type shortReplyProvider struct {
+	short atomic.Bool
+	calls atomic.Int64
+}
+
+func (p *shortReplyProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if strings.HasSuffix(r.URL.Path, "/models") {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{{"id": "test-embedding", "dimensions": 2, "max_model_len": 512}},
+		})
+		return
+	}
+	var req struct {
+		Input []string `json:"input"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	p.calls.Add(1)
+	n := len(req.Input)
+	if p.short.Load() {
+		n--
+	}
+	data := make([]map[string]any, n)
+	for i := range data {
+		data[i] = map[string]any{"index": i, "embedding": []float32{1, 2}}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": data, "model": "test-embedding"})
+}
+
+// TestEmbedding_CLI_IncompleteReplyRefused_PerProtocol proves, over every
+// transport, that a provider reply lacking a vector for one of the texts fails
+// embed, batch-embed and a RAG ingest, that nothing of it is cached or stored,
+// and that the same requests succeed once the provider answers in full.
+func TestEmbedding_CLI_IncompleteReplyRefused_PerProtocol(t *testing.T) {
+	t.Parallel()
+	provider := &shortReplyProvider{}
+	srv := httptest.NewServer(provider)
+	t.Cleanup(srv.Close)
+
+	cfg := fmt.Sprintf(`embedding:
+  default_provider: default
+  providers:
+    - name: default
+      base_url: %s
+      model: test-embedding
+`, srv.URL)
+	node := startMultiProtocolNodeWithConfig(t, "mvcc", cfg)
+
+	for _, proto := range multiProtocols {
+		t.Run(proto.name, func(t *testing.T) {
+			// Per-protocol texts and namespace: the node and its cache are shared.
+			ns := "short-reply-" + proto.name
+			list := []string{"--output", "json", "rag", "list", "--namespace", ns}
+			requests := [][]string{
+				{"--output", "json", "embedding", "embed", proto.name + "-a", proto.name + "-b"},
+				{"--output", "json", "embedding", "batch-embed", proto.name + "-c", proto.name + "-d"},
+				{"--output", "json", "rag", "ingest", "--id", "doc-1", "--namespace", ns,
+					"--text", "the quick brown fox jumps over the lazy dog",
+					"--chunk-strategy", "fixed", "--chunk-size", "10", "--chunk-overlap", "2"},
+			}
+
+			// The transports that carry a status code answer an internal error.
+			status := map[string]string{"rest": "500", "grpc": "code = Internal", "unix": "code = Internal"}[proto.name]
+			provider.short.Store(true)
+			for _, args := range requests {
+				out, err := runCLIProto(t, node, proto, args...)
+				if err == nil {
+					t.Errorf("[%s] %v succeeded on a short reply, got: %s", proto.name, args[2:4], out)
+				}
+				if !strings.Contains(out, "provider returned an incomplete response") || !strings.Contains(out, status) {
+					t.Errorf("[%s] %v error = %q, want the refusal of the reply and %q", proto.name, args[2:4], out, status)
+				}
+			}
+			out, err := runCLIProto(t, node, proto, list...)
+			if err != nil {
+				t.Fatalf("[%s] rag list: %v (output: %s)", proto.name, err, out)
+			}
+			if strings.Contains(out, "doc-1") {
+				t.Errorf("[%s] a refused ingest stored the document: %s", proto.name, out)
+			}
+
+			provider.short.Store(false)
+			for _, args := range requests {
+				before := provider.calls.Load()
+				out, err := runCLIProto(t, node, proto, args...)
+				if err != nil {
+					t.Errorf("[%s] %v on a full reply: %v (output: %s)", proto.name, args[2:4], err, out)
+				}
+				if provider.calls.Load() == before {
+					t.Errorf("[%s] %v was answered without the provider: the refused reply was cached", proto.name, args[2:4])
+				}
+			}
+			out, err = runCLIProto(t, node, proto, list...)
+			if err != nil || !strings.Contains(out, "doc-1") {
+				t.Errorf("[%s] rag list after an ingest = %v, %s, want doc-1", proto.name, err, out)
+			}
+
+			out, err = runCLIProto(t, node, proto, "--output", "json", "embedding", "models")
+			if err != nil {
+				t.Fatalf("[%s] embedding models: %v (output: %s)", proto.name, err, out)
+			}
+			for _, want := range []string{`"dimensions": 2`, `"max_tokens": 512`} {
+				if !strings.Contains(out, want) {
+					t.Errorf("[%s] embedding models = %s, want it to contain %s", proto.name, out, want)
+				}
 			}
 		})
 	}

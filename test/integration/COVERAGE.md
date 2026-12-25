@@ -87,7 +87,7 @@ itself (it is, deliberately, the CLI-selectable set).
 | [row-locking](../../docs/row-locking/) | — | — | — | — | — | — | **Gap** on the qrdb-transport axis: `sql_row_lock_test.go` drives lock/deadlock behavior over the MySQL wire protocol only (no PgSQL, no qrdb CLI transport). |
 | [vectors](../../docs/vectors/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `_PerProtocol`. |
 | [time-series](../../docs/time-series/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `_PerProtocol`. |
-| [embeddings](../../docs/embeddings/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `_PerProtocol`, but only the "provider not configured" refusal path — no suite drives a configured embedding provider end to end. `test/integration/api/embedding_rag_test.go` (Docker, `docker-compose.embedding.yml`, a real Ollama sidecar) is the one suite that does, and it is out of scope for this mapping. |
+| [embeddings](../../docs/embeddings/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `_PerProtocol`, the "provider not configured" refusal, and against a stub HTTP provider the batch split and the refusal of an incomplete reply (embed, batch-embed, RAG ingest). A real provider is driven only by `test/integration/api/embedding_rag_test.go` (Docker, `docker-compose.embedding.yml`, an Ollama sidecar), which is out of scope for this mapping. |
 | [rag](../../docs/rag/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | Same shape as embeddings: `_PerProtocol` refusal path only here; the configured path is Docker-only (`embedding_rag_test.go`). |
 | [etcd-compatibility](../../docs/etcd-compatibility/) | — | — | — | — | — | — | **Gap** on the qrdb-transport axis: `etcd_test.go` drives the etcd v3 wire protocol directly with a real etcd client; no qrdb CLI command exists to select here, so there is nothing to run over REST/gRPC/QUIC/MCP/Unix/embedded. |
 

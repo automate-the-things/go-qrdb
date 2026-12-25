@@ -44,7 +44,8 @@ Response — `EmbedResponse`:
 
 **`embeddings` is positional**: `embeddings[i]` corresponds to `texts[i]`.
 `model` names the model actually used. `cached` distinguishes a cache hit from a
-provider call. The cache keys on the effective model, the request's `model` or
+provider call: it is `true` only when every text of the request was in the cache.
+The cache keys on the effective model, the request's `model` or
 else the provider's configured default, so a request that leaves `model` unset
 and one that names the default model share one cache entry.
 
@@ -58,7 +59,11 @@ field. Sub-batch results are aggregated **in input order**.
 { "models": [ { "name": "text-embedding-3-large", "dimensions": 3072, "max_tokens": 8191 } ] }
 ```
 
-`dimensions` and `max_tokens` are present only where the provider reports them.
+`dimensions` and `max_tokens` are present only where the provider's own model
+list reports them. An OpenAI-compatible provider's `dimensions`, and its
+`max_tokens`, `max_model_len` or `context_length`, are read; many providers send
+none of these. The length of a vector that `POST /v1/embeddings` returns is
+always the model's dimension.
 
 ## Status and error mapping
 
@@ -67,6 +72,7 @@ field. Sub-batch results are aggregated **in input order**.
 | Success | 200 | `OK` |
 | Unknown provider | 404 | `NOT_FOUND` — `*EmbeddingProviderNotFoundError`, never substituted |
 | Provider unreachable after `max_retries` | 503 | `UNAVAILABLE` — no partial embeddings |
+| Provider reply incomplete or misnumbered: a vector missing, empty, repeated or with an index out of range | 500 | `INTERNAL` — nothing returned or cached |
 | Malformed request (empty `texts`) | 400 | `INVALID_ARGUMENT` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
 | No embedding service configured | 404 (route unregistered) | `UNIMPLEMENTED` |
