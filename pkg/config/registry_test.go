@@ -107,9 +107,61 @@ func TestRegistry_AgreesWithValidateKnownFields(t *testing.T) {
 	}
 }
 
+// resolvedDefaults returns what this package's resolvers give each key that
+// DefaultConfig leaves zero. A duration stands for the string that parses to it.
+func resolvedDefaults(t *testing.T) map[string]any {
+	t.Helper()
+	must := func(d time.Duration, err error) time.Duration {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("resolve an unset key: %v", err)
+		}
+		return d
+	}
+	var c Config
+	mode, err := ParseRegistrationMode(c.Auth.RegistrationMode)
+	if err != nil {
+		t.Fatalf("ParseRegistrationMode: %v", err)
+	}
+	return map[string]any{
+		"observability.slow_sync_threshold":                       DefaultSlowSyncThreshold,
+		"replica_forwarding.enabled":                              BoolPtr(c.ReplicaForwarding.On()),
+		"replica_forwarding.timeout":                              DefaultReplicaForwardingTimeout,
+		"lease.checkpoint_interval":                               must(parseDuration(DefaultLeaseCheckpointIntervalString)),
+		"lease.failover_grace":                                    must(parseDuration(DefaultLeaseFailoverGraceString)),
+		"auth.invitation_ttl":                                     must(parseDuration(DefaultInvitationTTLString)),
+		"auth.pending_user_sweep_interval":                        DefaultPendingUserSweepInterval,
+		"auth.registration_mode":                                  mode,
+		"auth.cluster_trust_domain":                               c.Auth.EffectiveClusterTrustDomain(),
+		"auth.invitation_redeem_limit.per_source.rate_per_second": DefaultRedeemPerSource.RatePerSecond,
+		"auth.invitation_redeem_limit.per_source.burst":           DefaultRedeemPerSource.Burst,
+		"auth.invitation_redeem_limit.per_tenant.rate_per_second": DefaultRedeemPerTenant.RatePerSecond,
+		"auth.invitation_redeem_limit.per_tenant.burst":           DefaultRedeemPerTenant.Burst,
+		"seal.cluster_lease":                                      must(parseDuration(DefaultClusterLeaseString)),
+		"seal.cluster_poll_interval":                              must(parseDuration(DefaultClusterPollIntervalString)),
+		"seal.cluster_ack_timeout":                                must(parseDuration(DefaultClusterAckTimeoutString)),
+	}
+}
+
+// resolvedByOthers are the keys DefaultConfig leaves zero whose default another
+// package resolves. TestConfigDefaults_MatchTheNode of cmd/qrdbd and the
+// TestDeclaredDefault tests of pkg/server/lifecycle hold each to that package.
+var resolvedByOthers = []string{
+	"mode",
+	"raft.lease_read", "raft.check_quorum", "raft.sm_storage",
+	"storage.max_open_homes", "storage.objstore.provider",
+	"mvcc.enabled", "watch.enabled", "lease.enabled",
+	"discovery.multicast_group", "discovery.dns_service", "discovery.dns_proto", "discovery.min_peers",
+	"auth.audit_failure_policy", "auth.mtls_binding_policy",
+	"bootstrap.join_approval_poll_interval", "cluster_join.listen_port",
+	"database_defaults.replicas", "database_defaults.raft.cluster_mode", "database_defaults.raft.state_storage",
+}
+
 // TestRegistry_DefaultsMatchDefaultConfig: a key's default tag is the value
-// DefaultConfig gives it, and a key without one has a zero default.
+// DefaultConfig gives it, or, where that is zero, the value the key's resolver
+// gives it. A key with neither has a zero default.
 func TestRegistry_DefaultsMatchDefaultConfig(t *testing.T) {
+	resolved := resolvedDefaults(t)
 	for _, key := range configRegistry(t) {
 		v := reflect.ValueOf(DefaultConfig()).Elem()
 		want := reflect.Zero(key.typ).Interface()
@@ -127,8 +179,55 @@ func TestRegistry_DefaultsMatchDefaultConfig(t *testing.T) {
 				v = v.Elem()
 			}
 		}
-		if !reflect.DeepEqual(key.defaultValue, want) {
-			t.Errorf("%s: default tag gives %#v, DefaultConfig gives %#v", key.name, key.defaultValue, want)
+		got := key.defaultValue
+		if reflect.ValueOf(want).IsZero() {
+			if slices.Contains(resolvedByOthers, key.name) {
+				if reflect.ValueOf(got).IsZero() {
+					t.Errorf("%s: no default declared", key.name)
+				}
+				continue
+			}
+			if r, ok := resolved[key.name]; ok {
+				want = r
+				delete(resolved, key.name)
+			}
+			if _, ok := want.(time.Duration); ok && key.typ.Kind() == reflect.String {
+				d, err := parseDuration(got.(string))
+				if err != nil {
+					t.Errorf("%s: default %q: %v", key.name, got, err)
+				}
+				got = d
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: default tag gives %#v, the node uses %#v", key.name, key.defaultValue, want)
+		}
+	}
+	for name := range resolved {
+		t.Errorf("%s: resolved here, but no such key is left zero by DefaultConfig", name)
+	}
+}
+
+// TestRegistry_ClusterModeName pins the snake case name of the cluster mode.
+func TestRegistry_ClusterModeName(t *testing.T) {
+	if !slices.ContainsFunc(configRegistry(t), func(k registryKey) bool {
+		return k.name == "database_defaults.raft.cluster_mode"
+	}) {
+		t.Error("no key database_defaults.raft.cluster_mode")
+	}
+}
+
+// TestRegistry_RenamedKeys: a former name leads to a scalar key that exists.
+func TestRegistry_RenamedKeys(t *testing.T) {
+	keys := configRegistry(t)
+	for former, present := range renamedKeys {
+		i := slices.IndexFunc(keys, func(k registryKey) bool { return k.name == present })
+		if i < 0 {
+			t.Errorf("%s leads to %s, which is no key", former, present)
+			continue
+		}
+		if kind := indirectType(keys[i].typ).Kind(); kind == reflect.Slice || kind == reflect.Map {
+			t.Errorf("%s holds a %s: its former name is not checked below", present, kind)
 		}
 	}
 }
@@ -153,6 +252,9 @@ func TestRegistry_ConfigScopes(t *testing.T) {
 		"auth.separation_of_duties":           scopeCluster,
 		"tenant.isolation_policy":             scopeCluster,
 		"tenant.default_quotas.max_databases": scopeCluster,
+		// The sealed-window server reads these before the system store opens.
+		"seal.credential_rotation_check_period": scopeNode,
+		"tenant.signed_init_ttl":                scopeNode,
 		// An element holds an inline API key, and no cluster key holds a secret.
 		"embedding.providers": scopeNode,
 	} {
@@ -164,6 +266,11 @@ func TestRegistry_ConfigScopes(t *testing.T) {
 
 type registryInlined struct {
 	Shared string `yaml:"shared" scope:"node"`
+}
+
+type registryRate struct {
+	Rate int           `yaml:"rate" default:"1" scope:"node"`
+	Wait time.Duration `yaml:"wait" scope:"node"`
 }
 
 type registryRecursive struct {
@@ -224,6 +331,23 @@ func TestBuildRegistry_Refuses(t *testing.T) {
 		{"scope on a section", struct {
 			S registryInlined `yaml:"s" scope:"node"`
 		}{}, "s", "a section carries no scope tag"},
+		{"name not in snake case", struct {
+			A string `yaml:"maxSize" scope:"node"`
+		}{}, "maxSize", "not snake case"},
+		{"name of a list element not in snake case", struct {
+			L []struct {
+				A string `yaml:"maxSize"`
+			} `yaml:"l" scope:"node"`
+		}{}, "l[].maxSize", "not snake case"},
+		{"section default names no key", struct {
+			S registryInlined `yaml:"s" default:"{other: x}"`
+		}{}, "s.other", "names no key"},
+		{"section default is no map", struct {
+			S registryInlined `yaml:"s" default:"x"`
+		}{}, "s", "default does not decode"},
+		{"section default of another type", struct {
+			S registryInlined `yaml:"s" default:"{shared: [x]}"`
+		}{}, "s.shared", "default does not decode"},
 		{"section with no key", struct {
 			At time.Time `yaml:"at" default:"2026-01-01"`
 		}{}, "at", "section declares no key"},
@@ -278,7 +402,8 @@ func TestRegistryError_Unwrap(t *testing.T) {
 }
 
 // TestBuildRegistry_ReadsTags: name, type, default, scope and apply come from
-// the field, and a missing apply tag means restart.
+// the field, a missing apply tag means restart, and a section's default takes
+// the place of its keys' own at that section only.
 func TestBuildRegistry_ReadsTags(t *testing.T) {
 	type element struct {
 		Name string `yaml:"name"`
@@ -289,6 +414,8 @@ func TestBuildRegistry_ReadsTags(t *testing.T) {
 		} `yaml:"s"`
 		Wait time.Duration `yaml:"wait" default:"3s" scope:"node"`
 		List []element     `yaml:"list" default:"[{name: x}]" scope:"node"`
+		One  registryRate  `yaml:"one" default:"{rate: 2, wait: 4s}"`
+		Two  registryRate  `yaml:"two"`
 		Out  string        `yaml:"-"`
 	}{}))
 	if err != nil {
@@ -298,6 +425,10 @@ func TestBuildRegistry_ReadsTags(t *testing.T) {
 		{"s.on", reflect.TypeFor[*bool](), BoolPtr(true), scopeCluster, applyLive},
 		{"wait", reflect.TypeFor[time.Duration](), 3 * time.Second, scopeNode, applyRestart},
 		{"list", reflect.TypeFor[[]element](), []element{{Name: "x"}}, scopeNode, applyRestart},
+		{"one.rate", reflect.TypeFor[int](), 2, scopeNode, applyRestart},
+		{"one.wait", reflect.TypeFor[time.Duration](), 4 * time.Second, scopeNode, applyRestart},
+		{"two.rate", reflect.TypeFor[int](), 1, scopeNode, applyRestart},
+		{"two.wait", reflect.TypeFor[time.Duration](), time.Duration(0), scopeNode, applyRestart},
 	}
 	if !reflect.DeepEqual(keys, want) {
 		t.Errorf("keys = %+v, want %+v", keys, want)

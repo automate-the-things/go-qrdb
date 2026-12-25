@@ -135,9 +135,9 @@ type RatePolicyConfig struct {
 // InvitationRedeemLimitConfig is auth.invitation_redeem_limit.
 type InvitationRedeemLimitConfig struct {
 	// PerSource bounds redemptions from one source address.
-	PerSource RatePolicyConfig `yaml:"per_source"`
+	PerSource RatePolicyConfig `yaml:"per_source" default:"{rate_per_second: 0.1, burst: 5}"`
 	// PerTenant bounds redemptions into one tenant, from every source.
-	PerTenant RatePolicyConfig `yaml:"per_tenant"`
+	PerTenant RatePolicyConfig `yaml:"per_tenant" default:"{rate_per_second: 1, burst: 30}"`
 }
 
 // Defaults for auth.invitation_redeem_limit. A person redeems one token
@@ -189,7 +189,7 @@ type Config struct {
 	// database operations plus the always-on security core) or "raft"
 	// (single- or multi-node consensus with the full feature set).
 	// Empty means "raft" for full backward compatibility.
-	Mode string `yaml:"mode" scope:"node" apply:"restart"`
+	Mode string `yaml:"mode" default:"raft" scope:"node" apply:"restart"`
 
 	Server    ServerConfig    `yaml:"server"`
 	Protocols ProtocolsConfig `yaml:"protocols"`
@@ -444,7 +444,7 @@ type TenantConfig struct {
 	// (barrier-init-begin) stays redeemable. Accepts a Go duration string,
 	// positive and at most MaxSignedInitTTL. Default: "5m". Overridable via
 	// QRDB_TENANT_SIGNED_INIT_TTL.
-	SignedInitTTL string `yaml:"signed_init_ttl" default:"5m" scope:"cluster" apply:"restart"`
+	SignedInitTTL string `yaml:"signed_init_ttl" default:"5m" scope:"node" apply:"restart"`
 }
 
 // DefaultQuotaReconcileIntervalString is the default
@@ -902,18 +902,18 @@ type RaftConfig struct {
 	// comparison that happens to diverge because of a backend-specific
 	// defect, the way go-qrdb#592 did before it was fixed). Keep it uniform
 	// across a shard's replicas; there is no operational reason to mix it.
-	SMStorage string `yaml:"sm_storage" scope:"node" apply:"restart"`
+	SMStorage string `yaml:"sm_storage" default:"pebble" scope:"node" apply:"restart"`
 
 	// LeaseRead enables lease-based linearizable reads. When true, the Raft
 	// leader serves ReadIndex requests immediately when its leadership lease
 	// is still valid, without a heartbeat round-trip. Requires CheckQuorum.
 	// Default: true (nil = true).
-	LeaseRead *bool `yaml:"lease_read" scope:"node" apply:"restart"`
+	LeaseRead *bool `yaml:"lease_read" default:"true" scope:"node" apply:"restart"`
 
 	// CheckQuorum enables the leader to step down if it cannot reach a
 	// quorum within an election timeout. Required when LeaseRead is enabled.
 	// Default: true (nil = true).
-	CheckQuorum *bool `yaml:"check_quorum" scope:"node" apply:"restart"`
+	CheckQuorum *bool `yaml:"check_quorum" default:"true" scope:"node" apply:"restart"`
 }
 
 // StorageConfig configures the storage backend.
@@ -940,7 +940,7 @@ type StorageConfig struct {
 	// use. When every open home is in use, a request to another tenant fails
 	// until one is free. It does not apply to the memory backend.
 	// Zero means use the default (128).
-	MaxOpenHomes int `yaml:"max_open_homes" scope:"node" apply:"restart"`
+	MaxOpenHomes int `yaml:"max_open_homes" default:"128" scope:"node" apply:"restart"`
 
 	// VolumePools maps this node's local mounts to catalog pool names.
 	// Each entry must name a pool that already exists in the replicated
@@ -965,7 +965,7 @@ type StorageConfig struct {
 
 	// Objstore configures the object-storage key-value backend, used when
 	// Backend (or a database's backend) is "objstore".
-	Objstore ObjstoreConfig `yaml:"objstore,omitempty"`
+	Objstore ObjstoreConfig `yaml:"objstore,omitempty" default:"{provider: local}"`
 }
 
 // ObjstoreConfig configures the object-storage key-value backend. The backend
@@ -1238,16 +1238,16 @@ type DiscoveryConfig struct {
 
 	// MulticastGroup overrides the multicast address (host:port). Optional;
 	// the discovery default applies when empty.
-	MulticastGroup string `yaml:"multicast_group" scope:"node" apply:"restart"`
+	MulticastGroup string `yaml:"multicast_group" default:"239.255.77.77:63777" scope:"node" apply:"restart"`
 
 	// DNSDomain is the DNS domain used for DNS SRV peer discovery.
 	DNSDomain string `yaml:"dns_domain" scope:"node" apply:"restart"`
 
 	// DNSService is the SRV service label for DNS discovery (default "_raft").
-	DNSService string `yaml:"dns_service" scope:"node" apply:"restart"`
+	DNSService string `yaml:"dns_service" default:"_raft" scope:"node" apply:"restart"`
 
 	// DNSProto is the SRV protocol label for DNS discovery (default "_udp").
-	DNSProto string `yaml:"dns_proto" scope:"node" apply:"restart"`
+	DNSProto string `yaml:"dns_proto" default:"_udp" scope:"node" apply:"restart"`
 
 	// TokenEndpoint is the URL of the token discovery service. Required for
 	// the "token" method.
@@ -1268,7 +1268,7 @@ type DiscoveryConfig struct {
 	// MinPeers is the minimum cluster size used for quorum during bootstrap.
 	// Zero uses the cluster package default (3). It also serves as the quorum
 	// floor for the dynamic membership manager's auto-removal guard.
-	MinPeers int `yaml:"min_peers" scope:"node" apply:"restart"`
+	MinPeers int `yaml:"min_peers" default:"3" scope:"node" apply:"restart"`
 
 	// DynamicMembership enables the opt-in lease/watch dynamic Raft membership
 	// manager. OFF by default. When true, the daemon registers itself in the
@@ -1287,14 +1287,14 @@ type DiscoveryConfig struct {
 type MVCCConfig struct {
 	// Enabled toggles the MVCC service in either mode. Nil means
 	// enabled.
-	Enabled *bool `yaml:"enabled" scope:"cluster" apply:"restart"`
+	Enabled *bool `yaml:"enabled" default:"true" scope:"cluster" apply:"restart"`
 }
 
 // WatchConfig configures the real-time watch notification system.
 type WatchConfig struct {
 	// Enabled toggles the watch service in either mode. Nil means
 	// enabled; false removes the watch capability.
-	Enabled *bool `yaml:"enabled" scope:"cluster" apply:"restart"`
+	Enabled *bool `yaml:"enabled" default:"true" scope:"cluster" apply:"restart"`
 
 	// BufferSize is the per-watcher event channel buffer size. Larger
 	// values reduce back-pressure at the cost of memory.
@@ -1309,7 +1309,7 @@ type WatchConfig struct {
 type LeaseConfig struct {
 	// Enabled toggles the lease service in either mode. Nil means
 	// enabled.
-	Enabled *bool `yaml:"enabled" scope:"cluster" apply:"restart"`
+	Enabled *bool `yaml:"enabled" default:"true" scope:"cluster" apply:"restart"`
 
 	// MinTTL is the minimum lease TTL in seconds that the server
 	// will accept. Requests for shorter TTLs are clamped to this value.
@@ -1334,7 +1334,7 @@ type LeaseConfig struct {
 	// is no longer renewed, at the cost of a log write per lease per interval.
 	// Empty means DefaultLeaseCheckpointIntervalString. Must be above zero and
 	// at most MaxLeaseCheckpointInterval.
-	CheckpointInterval string `yaml:"checkpoint_interval" scope:"cluster" apply:"restart"`
+	CheckpointInterval string `yaml:"checkpoint_interval" default:"5m" scope:"cluster" apply:"restart"`
 
 	// FailoverGrace is the time added, beyond one full TTL, to every lease's
 	// deadline when a replica becomes leader, as a Go duration ("5s"). It
@@ -1342,7 +1342,7 @@ type LeaseConfig struct {
 	// clients need to find the new leader. Empty means
 	// DefaultLeaseFailoverGraceString; "0s" is valid. Must not be negative and
 	// is at most MaxLeaseFailoverGrace.
-	FailoverGrace string `yaml:"failover_grace" scope:"cluster" apply:"restart"`
+	FailoverGrace string `yaml:"failover_grace" default:"5s" scope:"cluster" apply:"restart"`
 }
 
 // CheckpointIntervalDuration returns CheckpointInterval as a duration, applying
@@ -1461,7 +1461,7 @@ type AuthConfig struct {
 	// InvitationTTL is how long an invitation (users:invite) stays
 	// redeemable. The token is a bearer secret, so it is short-lived: a Go
 	// duration, positive and at most MaxInvitationTTL. Default: "24h".
-	InvitationTTL string `yaml:"invitation_ttl" scope:"cluster" apply:"restart"`
+	InvitationTTL string `yaml:"invitation_ttl" default:"24h" scope:"cluster" apply:"restart"`
 
 	// RegistrationMode is the node default account registration mode:
 	// "invite_only" (no unauthenticated account creation) or "open" (an
@@ -1470,12 +1470,12 @@ type AuthConfig struct {
 	// its own value; one that does not inherits this default. The system
 	// tenant is always invite_only. See ParseRegistrationMode and
 	// docs/identity-rbac/registration.md.
-	RegistrationMode string `yaml:"registration_mode" scope:"cluster" apply:"restart"`
+	RegistrationMode string `yaml:"registration_mode" default:"invite_only" scope:"cluster" apply:"restart"`
 
 	// PendingUserSweepInterval is how often the leader deletes pending
 	// users whose pending TTL has run out: a positive Go duration, or "off"
 	// to disable the reaper. Default: "1m".
-	PendingUserSweepInterval string `yaml:"pending_user_sweep_interval" scope:"cluster" apply:"restart"`
+	PendingUserSweepInterval string `yaml:"pending_user_sweep_interval" default:"1m" scope:"cluster" apply:"restart"`
 
 	// InvitationRequireKeyPin refuses any invitation that is not pinned to
 	// the invited user's key (users:invite --pin-key-fingerprint). On, a
@@ -1561,7 +1561,7 @@ type AuthConfig struct {
 	// authority (cert.WithTrustDomain), which refuses to mint for a tenant
 	// named like it, and tenant create refuses such a tenant ID.
 	// Default: "qrdb.cluster" (see EffectiveClusterTrustDomain).
-	ClusterTrustDomain string `yaml:"cluster_trust_domain" scope:"node" apply:"restart"`
+	ClusterTrustDomain string `yaml:"cluster_trust_domain" default:"qrdb.cluster" scope:"node" apply:"restart"`
 
 	// PeerAdminURLs is an optional list of peer Raft address → admin HTTPS
 	// base URL mappings (e.g. raft_addr "127.0.0.1:7946", admin_url
@@ -1607,7 +1607,7 @@ type AuthConfig struct {
 	//
 	// An unrecognised value FAILS THE BOOT rather than resolving to either
 	// posture. Default: "fail-closed".
-	AuditFailurePolicy string `yaml:"audit_failure_policy" scope:"node" apply:"restart"`
+	AuditFailurePolicy string `yaml:"audit_failure_policy" default:"fail-closed" scope:"node" apply:"restart"`
 
 	// MTLSBindingPolicy selects whether a certificate login must present a
 	// certificate enrolled on the account it names (go-qrdb#517).
@@ -1631,7 +1631,7 @@ type AuthConfig struct {
 	//
 	// An unrecognised value FAILS THE BOOT rather than resolving to either
 	// posture. Default: "required".
-	MTLSBindingPolicy string `yaml:"mtls_binding_policy" scope:"node" apply:"restart"`
+	MTLSBindingPolicy string `yaml:"mtls_binding_policy" default:"required" scope:"node" apply:"restart"`
 
 	// ABAC configures the optional attribute-based access control decorator
 	// layered over the RBAC authorizer. When enabled, YAML policies from
@@ -1943,7 +1943,7 @@ type BootstrapConfig struct {
 	// JoinTokenFile nor JoinTokenEnv set) is re-presented while it sits in
 	// the signing member's replicated approval queue. Zero uses
 	// clusterenroll.DefaultJoinApprovalPollInterval.
-	JoinApprovalPollInterval time.Duration `yaml:"join_approval_poll_interval" scope:"node" apply:"restart"`
+	JoinApprovalPollInterval time.Duration `yaml:"join_approval_poll_interval" default:"15s" scope:"node" apply:"restart"`
 }
 
 // ClusterJoinConfig configures this node's member-side CSR-sign surface:
@@ -1971,7 +1971,7 @@ type ClusterJoinConfig struct {
 	// an admin mints into the replicated store
 	// (clusterenroll.MintJoinToken/ConsumeJoinToken), not a static shared
 	// secret this node would otherwise need configured.
-	ListenPort int `yaml:"listen_port" scope:"node" apply:"restart"`
+	ListenPort int `yaml:"listen_port" default:"63007" scope:"node" apply:"restart"`
 }
 
 // SealConfig configures the cryptographic barrier that encrypts data at rest.
@@ -2014,21 +2014,21 @@ type SealConfig struct {
 
 	// CredentialRotationCheckPeriod is how often each node runs the named
 	// credentials' due rotation policies. Go duration; default "1m".
-	CredentialRotationCheckPeriod string `yaml:"credential_rotation_check_period" default:"1m" scope:"cluster" apply:"restart"`
+	CredentialRotationCheckPeriod string `yaml:"credential_rotation_check_period" default:"1m" scope:"node" apply:"restart"`
 
 	// ClusterLease is how long a successful read of the cluster seal records
 	// lets this node serve; a node that cannot read them for longer stops
 	// serving, keeping its keys. Go duration; default "15s".
-	ClusterLease string `yaml:"cluster_lease" scope:"node" apply:"restart"`
+	ClusterLease string `yaml:"cluster_lease" default:"15s" scope:"node" apply:"restart"`
 
 	// ClusterPollInterval is how often this node reads the cluster seal
 	// records. At most a third of ClusterLease. Go duration; default "1s".
-	ClusterPollInterval string `yaml:"cluster_poll_interval" scope:"node" apply:"restart"`
+	ClusterPollInterval string `yaml:"cluster_poll_interval" default:"1s" scope:"node" apply:"restart"`
 
 	// ClusterAckTimeout bounds how long a node waits for every node to
 	// acknowledge a node-barrier seal before wiping its own key. Go duration;
 	// default "5s".
-	ClusterAckTimeout string `yaml:"cluster_ack_timeout" scope:"node" apply:"restart"`
+	ClusterAckTimeout string `yaml:"cluster_ack_timeout" default:"5s" scope:"node" apply:"restart"`
 
 	// DrainTimeout bounds how long a seal waits for the flushes, writes and
 	// compactions already in flight on the barrier's encrypted stores to end
@@ -2283,6 +2283,9 @@ func Load(path string) (*Config, error) {
 	v, err := newConfigViper(path)
 	if err != nil {
 		return nil, err
+	}
+	if err := applyRenamedKeys(v, data); err != nil {
+		return nil, &LoadError{Path: path, Err: err}
 	}
 
 	// Start from defaults so any field absent from every source retains its

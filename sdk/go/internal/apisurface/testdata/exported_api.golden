@@ -1577,21 +1577,21 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthABACConfig.PolicyDir	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig	type = github.com/jeremyhahn/go-qrdb/pkg/config.AuthConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.ABAC	field github.com/jeremyhahn/go-qrdb/pkg/config.AuthABACConfig `yaml:"abac"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.AdminUsername	field string `yaml:"admin_username" default:"admin" scope:"node" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.AuditFailurePolicy	field string `yaml:"audit_failure_policy" scope:"node" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.AuditFailurePolicy	field string `yaml:"audit_failure_policy" default:"fail-closed" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.CertTTL	field string `yaml:"cert_ttl" default:"8760h" scope:"cluster" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.ClusterTrustDomain	field string `yaml:"cluster_trust_domain" scope:"node" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.ClusterTrustDomain	field string `yaml:"cluster_trust_domain" default:"qrdb.cluster" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.DefaultTenant	field string `yaml:"default_tenant" default:"system" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.EffectiveClusterTrustDomain	method (T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.Enabled	field *bool `yaml:"enabled" default:"true" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.InvitationRedeemLimit	field github.com/jeremyhahn/go-qrdb/pkg/config.InvitationRedeemLimitConfig `yaml:"invitation_redeem_limit"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.InvitationRequireKeyPin	field bool `yaml:"invitation_require_key_pin" scope:"cluster" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.InvitationTTL	field string `yaml:"invitation_ttl" scope:"cluster" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.InvitationTTL	field string `yaml:"invitation_ttl" default:"24h" scope:"cluster" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.IsEnabled	method (T)() bool
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.MTLSBindingPolicy	field string `yaml:"mtls_binding_policy" scope:"node" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.MTLSBindingPolicy	field string `yaml:"mtls_binding_policy" default:"required" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.PeerAdminURLs	field []github.com/jeremyhahn/go-qrdb/pkg/config.PeerAdminEntry `yaml:"peer_admin_urls" scope:"node" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.PendingUserSweepInterval	field string `yaml:"pending_user_sweep_interval" scope:"cluster" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.PendingUserSweepInterval	field string `yaml:"pending_user_sweep_interval" default:"1m" scope:"cluster" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.PermCacheTTL	field int `yaml:"perm_cache_ttl" default:"30" scope:"cluster" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.RegistrationMode	field string `yaml:"registration_mode" scope:"cluster" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.RegistrationMode	field string `yaml:"registration_mode" default:"invite_only" scope:"cluster" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.RevocationCacheTTL	field string `yaml:"revocation_cache_ttl" default:"30s" scope:"cluster" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.RevocationCacheTTLDuration	method (T)() (time.Duration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonAuthConfig.SODualFactor	field bool `yaml:"so_dual_factor" scope:"cluster" apply:"restart"`
@@ -1606,7 +1606,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DaemonBootstrapConfig.DANEDNS	field string 
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonBootstrapConfig.DANEDoT	field bool `yaml:"dane_dot" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonBootstrapConfig.DirectURL	field string `yaml:"direct_url" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonBootstrapConfig.JoinAddr	field string `yaml:"join_addr" scope:"node" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonBootstrapConfig.JoinApprovalPollInterval	field time.Duration `yaml:"join_approval_poll_interval" scope:"node" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonBootstrapConfig.JoinApprovalPollInterval	field time.Duration `yaml:"join_approval_poll_interval" default:"15s" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonBootstrapConfig.JoinHTTPURL	field string `yaml:"join_http_url" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonBootstrapConfig.JoinKey	field string `yaml:"join_key" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonBootstrapConfig.JoinP256Key	field string `yaml:"join_p256_key" scope:"node" apply:"restart"`
@@ -1647,7 +1647,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DaemonConfig.Logging	field github.com/jerem
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonConfig.MCP	field github.com/jeremyhahn/go-qrdb/pkg/config.MCPConfig `yaml:"mcp"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonConfig.MTLS	field github.com/jeremyhahn/go-qrdb/pkg/config.MTLSConfig `yaml:"mtls"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonConfig.MVCC	field github.com/jeremyhahn/go-qrdb/pkg/config.MVCCConfig `yaml:"mvcc"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonConfig.Mode	field string `yaml:"mode" scope:"node" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonConfig.Mode	field string `yaml:"mode" default:"raft" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonConfig.Observability	field github.com/jeremyhahn/go-qrdb/pkg/config.ObservabilityConfig `yaml:"observability"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonConfig.Protocols	field github.com/jeremyhahn/go-qrdb/pkg/config.ProtocolsConfig `yaml:"protocols"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonConfig.RAG	field github.com/jeremyhahn/go-qrdb/pkg/config.RAGConfig `yaml:"rag"`
@@ -1698,12 +1698,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDefaultShareTTLString	const untyped s
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDiscoveryConfig	type = github.com/jeremyhahn/go-qrdb/pkg/config.DiscoveryConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDiscoveryConfig.AllowInsecureTokenHTTP	field bool `yaml:"allow_insecure_token_http" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDiscoveryConfig.DNSDomain	field string `yaml:"dns_domain" scope:"node" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDiscoveryConfig.DNSProto	field string `yaml:"dns_proto" scope:"node" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDiscoveryConfig.DNSService	field string `yaml:"dns_service" scope:"node" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDiscoveryConfig.DNSProto	field string `yaml:"dns_proto" default:"_udp" scope:"node" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDiscoveryConfig.DNSService	field string `yaml:"dns_service" default:"_raft" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDiscoveryConfig.DynamicMembership	field bool `yaml:"dynamic_membership" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDiscoveryConfig.Method	field string `yaml:"method" default:"static" scope:"node" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDiscoveryConfig.MinPeers	field int `yaml:"min_peers" scope:"node" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDiscoveryConfig.MulticastGroup	field string `yaml:"multicast_group" scope:"node" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDiscoveryConfig.MinPeers	field int `yaml:"min_peers" default:"3" scope:"node" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDiscoveryConfig.MulticastGroup	field string `yaml:"multicast_group" default:"239.255.77.77:63777" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDiscoveryConfig.MulticastSecret	field string `yaml:"multicast_secret" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDiscoveryConfig.Token	field string `yaml:"token" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDiscoveryConfig.TokenClusterSize	field int `yaml:"token_cluster_size" scope:"node" apply:"restart"`
@@ -1723,10 +1723,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DaemonIndexConfig	type = github.com/jeremyh
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonIndexConfig.MaxIndexes	field int `yaml:"max_indexes" scope:"cluster" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonLeaseConfig	type = github.com/jeremyhahn/go-qrdb/pkg/config.LeaseConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonLeaseConfig.CheckInterval	field int64 `yaml:"check_interval" default:"1" scope:"cluster" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonLeaseConfig.CheckpointInterval	field string `yaml:"checkpoint_interval" scope:"cluster" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonLeaseConfig.CheckpointInterval	field string `yaml:"checkpoint_interval" default:"5m" scope:"cluster" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonLeaseConfig.CheckpointIntervalDuration	method (T)() (time.Duration, error)
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonLeaseConfig.Enabled	field *bool `yaml:"enabled" scope:"cluster" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonLeaseConfig.FailoverGrace	field string `yaml:"failover_grace" scope:"cluster" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonLeaseConfig.Enabled	field *bool `yaml:"enabled" default:"true" scope:"cluster" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonLeaseConfig.FailoverGrace	field string `yaml:"failover_grace" default:"5s" scope:"cluster" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonLeaseConfig.FailoverGraceDuration	method (T)() (time.Duration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonLeaseConfig.MaxTTL	field int64 `yaml:"max_ttl" scope:"cluster" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonLeaseConfig.MinTTL	field int64 `yaml:"min_ttl" default:"5" scope:"cluster" apply:"restart"`
@@ -1739,7 +1739,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DaemonMCPConfig.Port	field int `yaml:"port"
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonMTLSConfig	type = github.com/jeremyhahn/go-qrdb/pkg/config.MTLSConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonMTLSConfig.ClientCAFiles	field []string `yaml:"client_ca_files" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonMVCCConfig	type = github.com/jeremyhahn/go-qrdb/pkg/config.MVCCConfig
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonMVCCConfig.Enabled	field *bool `yaml:"enabled" scope:"cluster" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonMVCCConfig.Enabled	field *bool `yaml:"enabled" default:"true" scope:"cluster" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonObjstoreConfig	type = github.com/jeremyhahn/go-qrdb/pkg/config.ObjstoreConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonObjstoreConfig.Credentials	field github.com/jeremyhahn/go-qrdb/pkg/config.ObjstoreCredentialsConfig `yaml:"credentials,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonObjstoreConfig.Provider	field string `yaml:"provider,omitempty" scope:"node" apply:"restart"`
@@ -1761,12 +1761,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRAGConfig.DefaultOverlap	field int `y
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRAGConfig.DefaultTopK	field int `yaml:"default_top_k" default:"5" scope:"cluster" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRAGConfig.MaxDocumentSize	field int64 `yaml:"max_document_size" scope:"cluster" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig	type = github.com/jeremyhahn/go-qrdb/pkg/config.RaftConfig
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.CheckQuorum	field *bool `yaml:"check_quorum" scope:"node" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.CheckQuorum	field *bool `yaml:"check_quorum" default:"true" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.CompactionOverhead	field uint64 `yaml:"compaction_overhead" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.DataDir	field string `yaml:"data_dir" default:"./data" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.DeploymentID	field uint64 `yaml:"deployment_id" default:"1" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.Join	field bool `yaml:"join" scope:"node" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.LeaseRead	field *bool `yaml:"lease_read" scope:"node" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.LeaseRead	field *bool `yaml:"lease_read" default:"true" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.ListenAddress	field string `yaml:"listen_address" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.MaxInMemLogSize	field uint64 `yaml:"max_in_mem_log_size" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.MaxTotalInMemLogSize	field uint64 `yaml:"max_total_in_mem_log_size" scope:"node" apply:"restart"`
@@ -1775,7 +1775,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.Peers	field string `yaml:"
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.RaftAddress	field string `yaml:"raft_address" default:"127.0.0.1:63001" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.ReplicaID	field uint64 `yaml:"replica_id" default:"1" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.SMBackend	field string `yaml:"sm_backend" scope:"node" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.SMStorage	field string `yaml:"sm_storage" scope:"node" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.SMStorage	field string `yaml:"sm_storage" default:"pebble" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.SMType	field string `yaml:"sm_type" default:"pebble" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.ShardID	field uint64 `yaml:"shard_id" default:"1" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonRaftConfig.SnapshotEntries	field uint64 `yaml:"snapshot_entries" scope:"node" apply:"restart"`
@@ -1789,11 +1789,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DaemonSQLConfig.WaitTimeoutDuration	method 
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonSQLConfig.WriteTimeout	field string `yaml:"write_timeout" default:"60s" scope:"cluster" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonSQLConfig.WriteTimeoutDuration	method (T)() (time.Duration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonSealConfig	type = github.com/jeremyhahn/go-qrdb/pkg/config.SealConfig
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonSealConfig.ClusterAckTimeout	field string `yaml:"cluster_ack_timeout" scope:"node" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonSealConfig.ClusterLease	field string `yaml:"cluster_lease" scope:"node" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonSealConfig.ClusterPollInterval	field string `yaml:"cluster_poll_interval" scope:"node" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonSealConfig.ClusterAckTimeout	field string `yaml:"cluster_ack_timeout" default:"5s" scope:"node" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonSealConfig.ClusterLease	field string `yaml:"cluster_lease" default:"15s" scope:"node" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonSealConfig.ClusterPollInterval	field string `yaml:"cluster_poll_interval" default:"1s" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonSealConfig.ClusterSealTiming	method (T)() (github.com/jeremyhahn/go-qrdb/pkg/config.ClusterSealTiming, error)
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonSealConfig.CredentialRotationCheckPeriod	field string `yaml:"credential_rotation_check_period" default:"1m" scope:"cluster" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonSealConfig.CredentialRotationCheckPeriod	field string `yaml:"credential_rotation_check_period" default:"1m" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonSealConfig.CredentialRotationCheckPeriodDuration	method (T)() (time.Duration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonSealConfig.CredentialStrategy	field string `yaml:"credential_strategy" default:"barrier" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonSealConfig.DrainTimeout	field string `yaml:"drain_timeout" default:"10s" scope:"node" apply:"restart"`
@@ -1821,8 +1821,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DaemonStorageConfig.AllowDegradedVolumeBoot
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonStorageConfig.Backend	field string `yaml:"backend" default:"pebble" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonStorageConfig.CacheSize	field int64 `yaml:"cache_size" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonStorageConfig.MaxOpenFiles	field int `yaml:"max_open_files" scope:"node" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonStorageConfig.MaxOpenHomes	field int `yaml:"max_open_homes" scope:"node" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonStorageConfig.Objstore	field github.com/jeremyhahn/go-qrdb/pkg/config.ObjstoreConfig `yaml:"objstore,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonStorageConfig.MaxOpenHomes	field int `yaml:"max_open_homes" default:"128" scope:"node" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonStorageConfig.Objstore	field github.com/jeremyhahn/go-qrdb/pkg/config.ObjstoreConfig `yaml:"objstore,omitempty" default:"{provider: local}"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonStorageConfig.VolumePools	field []github.com/jeremyhahn/go-qrdb/pkg/config.VolumePoolConfig `yaml:"volume_pools,omitempty" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonStorageConfig.WALDir	field string `yaml:"wal_dir" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTLSConfig	type = github.com/jeremyhahn/go-qrdb/pkg/config.TLSConfig
@@ -1839,7 +1839,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTenantConfig.DefaultQuotas	field gith
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTenantConfig.IsolationPolicy	field string `yaml:"isolation_policy" scope:"cluster" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTenantConfig.QuotaReconcileInterval	field string `yaml:"quota_reconcile_interval" default:"5m" scope:"cluster" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTenantConfig.QuotaReconcileIntervalDuration	method (T)() (time.Duration, error)
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTenantConfig.SignedInitTTL	field string `yaml:"signed_init_ttl" default:"5m" scope:"cluster" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTenantConfig.SignedInitTTL	field string `yaml:"signed_init_ttl" default:"5m" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTenantConfig.SignedInitTTLDuration	method (T)() time.Duration
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTimeSeriesConfig	type = github.com/jeremyhahn/go-qrdb/pkg/config.TimeSeriesConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTimeSeriesConfig.DefaultRetention	field int64 `yaml:"default_retention" scope:"cluster" apply:"restart"`
@@ -1856,7 +1856,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DaemonVolumePoolConfig.Path	field string `y
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonVolumePoolConfig.Provider	field string `yaml:"provider,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonWatchConfig	type = github.com/jeremyhahn/go-qrdb/pkg/config.WatchConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonWatchConfig.BufferSize	field int `yaml:"buffer_size" default:"1024" scope:"node" apply:"restart"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonWatchConfig.Enabled	field *bool `yaml:"enabled" scope:"cluster" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonWatchConfig.Enabled	field *bool `yaml:"enabled" default:"true" scope:"cluster" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonWatchConfig.MaxWatchers	field int `yaml:"max_watchers" scope:"node" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonWriteModeConfig	type = github.com/jeremyhahn/go-qrdb/pkg/config.WriteModeConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonWriteModeConfig.Batch	field github.com/jeremyhahn/go-qrdb/pkg/config.BatchConfig `yaml:"batch"`
