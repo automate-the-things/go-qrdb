@@ -26,17 +26,12 @@
 #
 # A feature below with an EMPTY value has not yet earned a non-Docker
 # integration test: `make integration-test-<feature>` then runs zero tests
-# and SAYS SO, rather than silently matching nothing. Two shapes of empty
+# and SAYS SO, rather than silently matching nothing. Three shapes of empty
 # entry, each noted where it is declared:
 #   - desktop-gui: covered by the Playwright suites of the qrdb-console
 #     repository, which is not this Go harness.
 #   - typescript-sdk: covered by `npm test` in sdk/typescript and by the
 #     qrdb-console Playwright suites, not this Go harness.
-#   - coordination: deliberately has no CLI surface (docs/coordination/cli.md),
-#     so there is no CLI command here to select; its conformance coverage is
-#     TestCoordinator_SameOnEveryTransport in sdk/go/conformance/
-#     coordination_parity_test.go, a separate module/suite outside this
-#     Makefile's reach.
 #   - every other empty entry is a real coverage gap. test/integration/COVERAGE.md
 #     is the per-transport accounting; it lists each by name.
 #
@@ -67,11 +62,15 @@
 # named by any entry's files.
 #
 # A value is a space-separated list of paths relative to test/integration/,
-# e.g. "kv_cli_test.go". Four files declare no top-level Test
+# e.g. "kv_cli_test.go". Eight files declare no top-level Test
 # function and belong to no feature on that account alone -- they are shared
 # helpers, not suites, and nothing in them needs selecting:
-# helpers_test.go, membership_helpers_test.go, multi_protocol_helpers_test.go,
-# replica_forwarding_helpers_test.go.
+# cluster_fault_test.go, helpers_test.go, membership_helpers_test.go,
+# multi_protocol_helpers_test.go, objstore_s3stub_test.go,
+# replica_forwarding_helpers_test.go, replica_forwarding_proxy_test.go,
+# rolling_upgrade_helpers_test.go. main_test.go holds only TestMain, which
+# runs whatever is selected. The clustering and replica_forwarding entries
+# also name helper files that serve that one feature and hold no Test function.
 #
 # full-text-search has no CLI/SDK/transport surface at all (docs/full-text-search
 # /cli.md), so it has no CLI integration test to select (#813, the m651
@@ -93,14 +92,14 @@ INTTEST_barrier_seal        := barrier_cli_test.go barrier_change_passphrase_cli
 INTTEST_ceremony            := officer_ceremony_cli_test.go ceremony_forwarding_test.go ceremony_follower_forward_test.go
 INTTEST_certificate_authority := ca_cli_test.go ca_delegate_cli_test.go clusterca_test.go cluster_ca_anchor_spof_test.go
 INTTEST_capabilities        := cli_multiprotocol_test.go
-INTTEST_clustering          := admin_test.go admin_cluster_cli_test.go admin_state_hash_cli_test.go cluster_test.go drain_test.go rebalance_cli_test.go join_request_cli_test.go join_token_cli_test.go join_p256_cli_test.go leader_transfer_cli_test.go member_record_test.go dynamic_membership_pebble_test.go cluster_founder_grow_cli_test.go rolling_upgrade_helpers_test.go rolling_upgrade_cli_test.go rolling_upgrade_mixed_cli_test.go rolling_upgrade_version_cli_test.go rolling_upgrade_sql_wire_test.go feature_withdraw_cli_test.go
+INTTEST_clustering          := admin_test.go admin_cluster_cli_test.go admin_state_hash_cli_test.go cluster_test.go drain_test.go rebalance_cli_test.go join_request_cli_test.go join_token_cli_test.go join_p256_cli_test.go leader_transfer_cli_test.go member_record_test.go dynamic_membership_pebble_test.go cluster_founder_grow_cli_test.go rolling_upgrade_cli_test.go rolling_upgrade_mixed_cli_test.go rolling_upgrade_version_cli_test.go rolling_upgrade_sql_wire_test.go feature_withdraw_cli_test.go
 # cluster-verification: the in-CI leader SIGKILL-under-load, leader
 # partition and lease-read-after-leader-change tests. The soak itself
 # (`make cluster-proof`) is not this harness and is never selected here.
 INTTEST_cluster_verification := cluster_crash_test.go cluster_lease_test.go cluster_lease_bound_test.go cluster_partition_test.go cluster_ports_test.go upgrade_refuse_test.go upgrade_released_cli_test.go
 INTTEST_collections         := collection_cli_test.go
 INTTEST_configuration       :=
-# coordination: SDK-only by design (see the note above); the per-transport
+# coordination: SDK-only by design (docs/coordination/cli.md); the per-transport
 # conformance coverage also lives in sdk/go/conformance/coordination_parity_test.go.
 INTTEST_coordination        := coordination_sdk_test.go
 INTTEST_credentials         := credential_cli_test.go

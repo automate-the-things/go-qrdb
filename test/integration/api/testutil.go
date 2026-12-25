@@ -121,9 +121,10 @@ func loadCACertPool(caFile string) *x509.CertPool {
 }
 
 // loadClientTLSConfig returns a tls.Config with the CA cert pool and, when
-// available, a client certificate for mTLS authentication. The CA cert pool
-// is required: set QRDB_TLS_CA_CERT to the server's CA PEM path so TLS
-// verification succeeds. InsecureSkipVerify is not supported.
+// available, a client certificate for mTLS authentication. Set QRDB_TLS_CA to
+// the server's CA PEM path so TLS verification succeeds: when that file is
+// unreadable or holds no certificate, RootCAs is nil and the system roots
+// apply. InsecureSkipVerify is not supported.
 func loadClientTLSConfig(cfg *TestConfig) *tls.Config {
 	caPool := loadCACertPool(cfg.TLSCACert)
 	tlsCfg := &tls.Config{
@@ -208,7 +209,7 @@ func logProbeFailure(t *testing.T, protocol, addr string, err error) {
 // isServerAvailable checks if the REST server is available.
 // The health endpoint is public (no client cert needed). The CA cert pool
 // from cfg.TLSCACert is used to verify the server certificate. Set
-// QRDB_TLS_CA_CERT to the server's CA PEM so TLS verification succeeds.
+// QRDB_TLS_CA to the server's CA PEM so TLS verification succeeds.
 // InsecureSkipVerify is not supported.
 func isServerAvailable(t *testing.T, cfg *TestConfig) bool {
 	t.Helper()
