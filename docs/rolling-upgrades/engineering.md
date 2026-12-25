@@ -191,9 +191,14 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    (`pkg/cluster/featuregate/data_features.go`, row `feature-data-manifest`,
    [plans/2781.md](../plans/2781.md)): `timeseries-data` (`qrdb_ts`),
    `vector-data` (`qrdb_vector`), `vlog-data` (`qrdb_vlog`) and `sql-data`
-   (`qrdb_sql`). The start-up recording leaves them out
-   (`featuregate.StartupFeatures`), because a directory that never held such
-   data must still start on a build without the tag. A build without the tag
+   (`qrdb_sql`). The start-up recording of a standalone node leaves them out
+   (`featuregate.StartupFeatures`), because a standalone directory that never
+   held such data must still start on a build without the tag. A cluster
+   member's ledger gives no such guarantee: the gate activates a data feature
+   like any other, once every system-shard member's build supports it, and
+   each member commits it to its ledger then, before any data of the tag is
+   written. After that activation a build without the tag refuses the
+   directory whether or not it holds such data. A build without the tag
    refuses a ledger that records one, with an `UnsupportedFeatureError`
    that names the feature and the tag.
 
@@ -428,9 +433,9 @@ PR #2076 delivers, on the row branch:
    operator's `qrdb cluster features withdraw`) and
    its automatic clear once every withdrawing member is removed.
 4. The standalone ledger (Q6 (a), ruling 1888): a standalone `qrdbd`
-   commits every feature of its build to the data directory's ledger
-   before its shards start (`checkFeatureLedger`,
-   `cmd/qrdbd/feature_gate.go`), so an older binary refuses the data
+   commits every feature of its build, except the four data features, to
+   the data directory's ledger before its shards start
+   (`checkFeatureLedger`, `cmd/qrdbd/feature_gate.go`), so an older binary refuses the data
    directory naming the feature (`TestRollingUpgrade_StandaloneBack`).
    The Go SDK's embedded standalone node (`node.NewStandaloneNode`) checks
    and writes the same ledger.
