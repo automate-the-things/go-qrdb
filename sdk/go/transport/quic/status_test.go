@@ -173,7 +173,7 @@ func TestIsWireOutOfRange(t *testing.T) {
 func TestMapUserNotFound_TypesTheIdTheCallerAsked(t *testing.T) {
 	absent := mapWireError("user.Get", wire.StatusNotFound, errorBody(t, wire.StatusNotFound, "user: not found: 999999"))
 
-	err := mapUserNotFound("GetUser", 999999, absent)
+	err := mapUserNotFound(999999, absent)
 	var unf *transport.UserNotFoundError
 	if !errors.As(err, &unf) {
 		t.Fatalf("expected *transport.UserNotFoundError, got %T: %v", err, err)
@@ -194,7 +194,7 @@ func TestMapUserNotFound_LeavesEverythingElseAlone(t *testing.T) {
 		wire.StatusError, wire.StatusPermissionDenied, wire.StatusUnavailable,
 		wire.StatusInvalidArgument,
 	} {
-		err := mapUserNotFound("GetUser", 7, mapWireError("user.Get", st, errorBody(t, st, "user: not found: 7")))
+		err := mapUserNotFound(7, mapWireError("user.Get", st, errorBody(t, st, "user: not found: 7")))
 		var unf *transport.UserNotFoundError
 		if errors.As(err, &unf) {
 			t.Errorf("%s was classified as a missing user", wire.StatusName(st))
@@ -212,7 +212,7 @@ func TestMapUserNotFound_LeavesEverythingElseAlone(t *testing.T) {
 func TestMapUserLookupNotFound_TypesTheKeyTheCallerAsked(t *testing.T) {
 	absent := mapWireError("user.GetByUsername", wire.StatusNotFound, errorBody(t, wire.StatusNotFound, "user: not found: system/nobody"))
 
-	err := mapUserLookupNotFound("GetUserByUsername", "system/nobody", absent)
+	err := mapUserLookupNotFound("system/nobody", absent)
 	var unf *transport.UserNotFoundError
 	if !errors.As(err, &unf) {
 		t.Fatalf("expected *transport.UserNotFoundError, got %T: %v", err, err)
@@ -227,7 +227,7 @@ func TestMapUserLookupNotFound_TypesTheKeyTheCallerAsked(t *testing.T) {
 
 // TestMapUserLookupNotFound_LeavesEverythingElseAlone.
 func TestMapUserLookupNotFound_LeavesEverythingElseAlone(t *testing.T) {
-	err := mapUserLookupNotFound("GetUserByEmail", "system/a@example.com",
+	err := mapUserLookupNotFound("system/a@example.com",
 		mapWireError("user.GetByEmail", wire.StatusPermissionDenied, errorBody(t, wire.StatusPermissionDenied, "no grant")))
 	var unf *transport.UserNotFoundError
 	if errors.As(err, &unf) {

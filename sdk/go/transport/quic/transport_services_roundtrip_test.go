@@ -285,11 +285,11 @@ func TestQUICRoundTrip_Invitations(t *testing.T) {
 	requireQUICRequestError(t, func() error {
 		_, err := tr.InviteUser(ctx, &transport.InviteUserRequest{Username: "ada"})
 		return err
-	}(), "InviteUser")
+	}(), "user.Invite")
 	requireQUICRequestError(t, func() error {
 		_, err := tr.RedeemInvitation(ctx, &transport.RedeemInvitationRequest{TenantID: "acme", Token: "bad"})
 		return err
-	}(), "RedeemInvitation")
+	}(), "invitation.Redeem")
 }
 
 func TestQUICRoundTrip_ScaleDatabase(t *testing.T) {

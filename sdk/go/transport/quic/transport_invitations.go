@@ -46,7 +46,7 @@ func (t *Transport) InviteUser(ctx context.Context, req *transport.InviteUserReq
 
 	data, err := t.call(ctx, methodUserInvite, payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "InviteUser", Err: err}
+		return nil, err
 	}
 
 	var inv transport.Invitation
@@ -76,7 +76,7 @@ func (t *Transport) RedeemInvitation(ctx context.Context, req *transport.RedeemI
 
 	data, err := t.call(ctx, methodRedeemInvitation, payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "RedeemInvitation", Err: err}
+		return nil, err
 	}
 
 	var out transport.EnrolledCert
@@ -109,7 +109,7 @@ func (t *Transport) Register(ctx context.Context, req *transport.RegisterRequest
 
 	data, err := t.call(ctx, methodRegister, payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "Register", Err: err}
+		return nil, err
 	}
 
 	var out transport.RegisterResult

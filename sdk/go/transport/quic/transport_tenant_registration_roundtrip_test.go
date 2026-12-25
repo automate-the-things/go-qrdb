@@ -71,7 +71,7 @@ func TestQUICRT_TenantRegistration_SystemTenantStaysInviteOnly(t *testing.T) {
 	ctx := context.Background()
 
 	_, err := tr.SetTenantRegistration(ctx, &transport.SetTenantRegistrationRequest{TenantID: tenantid.System, Mode: string(tenant.RegistrationModeOpen)})
-	requireQUICRequestError(t, err, "SetTenantRegistration")
+	requireQUICRequestError(t, err, "tenant.SetRegistration")
 	got, err := tr.GetTenantRegistration(ctx, tenantid.System)
 	if err != nil {
 		t.Fatalf("GetTenantRegistration(system): %v", err)
@@ -86,11 +86,14 @@ func TestQUICRT_TenantRegistration_Refusals(t *testing.T) {
 	ctx := context.Background()
 
 	_, err := tr.SetTenantRegistration(ctx, &transport.SetTenantRegistrationRequest{TenantID: "acme", Mode: "sometimes"})
-	requireQUICRequestError(t, err, "SetTenantRegistration")
+	requireQUICRequestError(t, err, "tenant.SetRegistration")
 	_, err = tr.SetTenantRegistration(ctx, &transport.SetTenantRegistrationRequest{TenantID: "acme"})
-	requireQUICRequestError(t, err, "SetTenantRegistration")
+	requireQUICRequestError(t, err, "tenant.SetRegistration")
 	_, err = tr.GetTenantRegistration(ctx, "nosuchtenant")
-	requireQUICRequestError(t, err, "GetTenantRegistration")
+	var absent *transport.KeyNotFoundError
+	if !errors.As(err, &absent) {
+		t.Fatalf("GetTenantRegistration(unknown): err = %v, want *KeyNotFoundError", err)
+	}
 
 	_, err = tr.SetTenantRegistration(ctx, nil)
 	var nre *transport.NilRequestError

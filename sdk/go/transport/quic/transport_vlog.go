@@ -58,7 +58,7 @@ func vlogCall[Res any](t *Transport, ctx context.Context, name, method string, r
 
 	data, err := t.call(ctx, method, payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: name, Err: err}
+		return nil, err
 	}
 
 	var res Res

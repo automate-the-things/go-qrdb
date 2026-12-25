@@ -46,7 +46,7 @@ func (t *Transport) Query(ctx context.Context, database, query string) (*transpo
 
 	respBytes, err := t.call(ctx, "sql.Query", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "Query", Err: err}
+		return nil, err
 	}
 
 	var resp pb.SQLQueryResponse

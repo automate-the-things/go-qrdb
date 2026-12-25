@@ -330,7 +330,8 @@ func TestFrameTransport_QueryAuditFramesTheTenantAndReplicatedFlag(t *testing.T)
 }
 
 // TestFrameTransport_QueryAuditReportsFailures proves a sender failure and an
-// undecodable page are RequestErrors naming QueryAudit.
+// undecodable page are RequestErrors: the first naming the wire method the
+// call failed on, the second naming QueryAudit.
 func TestFrameTransport_QueryAuditReportsFailures(t *testing.T) {
 	frames := newRecordingFrames()
 	frames.answers["audit.Query"] = []byte(`{not json`)
@@ -344,7 +345,7 @@ func TestFrameTransport_QueryAuditReportsFailures(t *testing.T) {
 		return 0, nil, failure{}
 	})
 	_, err = failing.QueryAudit(context.Background(), transport.AuditFilter{})
-	requireQUICRequestError(t, err, "QueryAudit")
+	requireQUICRequestError(t, err, "audit.Query")
 	if !errors.As(err, new(failure)) {
 		t.Fatalf("QueryAudit = %v; want the sender's failure", err)
 	}
