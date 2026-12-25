@@ -17,16 +17,21 @@
 package provider
 
 import (
+	"encoding"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	sqle "github.com/dolthub/go-mysql-server/sql"
 	"github.com/dolthub/go-mysql-server/sql/types"
 	"github.com/dolthub/vitess/go/sqltypes"
 
+	"github.com/jeremyhahn/go-qrdb/internal/entityindex"
 	"github.com/jeremyhahn/go-qrdb/pkg/entity"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -69,7 +74,8 @@ type EntityTable struct {
 // writes is composed with prefix; pass the empty string when kvSvc is
 // already scoped to the desired namespace. The SQL schema is derived from
 // reg.Fields. The optional indexSvc enables secondary index acceleration
-// for WHERE clause evaluation on Indexed fields.
+// for WHERE clause evaluation on Indexed fields. It must cover the same scope
+// as kvSvc: its index names and the keys it returns both begin with prefix.
 func NewEntityTable(
 	kvSvc service.KVServicer,
 	prefix string,
@@ -146,20 +152,31 @@ func (t *EntityTable) fullScanRows(ctx *sqle.Context) (sqle.RowIter, error) {
 }
 
 // indexedPartitionRows fetches only the entities whose keys are held in the
-// indexed partition, performing a point lookup per entity key. Keys stored
-// in the index have the form "entityType/id".
+// indexed partition, performing a point lookup per entity key. The index
+// holds the keys as the KV service stores them, "{prefix}{entityType}/{id}",
+// so they are read as they are. A key outside this table's key space is not
+// one of its rows and is skipped.
 func (t *EntityTable) indexedPartitionRows(ctx *sqle.Context, ip *indexedPartition) (sqle.RowIter, error) {
-	prefix := t.prefix
+	tablePrefix := t.prefix + t.reg.EntityType + "/"
 	rows := make([]sqle.Row, 0, len(ip.keys))
 	for _, rawKey := range ip.keys {
-		fullKey := prefix + string(rawKey)
-		raw, err := t.kvSvc.Get(ctx, fullKey)
-		if err != nil {
-			// Entity may have been deleted after the index lookup; skip it.
+		key := string(rawKey)
+		if !strings.HasPrefix(key, tablePrefix) {
 			continue
+		}
+		raw, err := t.kvSvc.Get(ctx, key)
+		if err != nil {
+			// The entity may have been deleted after the index lookup. Any
+			// other failure would report a partial result as the whole one.
+			var notFound *service.KeyNotFoundError
+			if errors.As(err, &notFound) {
+				continue
+			}
+			return nil, fmt.Errorf("read an indexed row of table %s: %w", t.reg.EntityType, err)
 		}
 		e, err := t.reg.UnmarshalFunc(raw)
 		if err != nil {
+			// Skip malformed entries, as the full scan does.
 			continue
 		}
 		rows = append(rows, t.entityToRow(e))
@@ -252,15 +269,31 @@ func coerceReflectToSQL(fv reflect.Value) any {
 // ---------------------------------------------------------------------------
 
 // GetIndexes builds SQL index descriptors from the Registration fields that
-// carry Indexed == true. When no IndexServicer is configured, an empty slice
-// is returned and the query planner falls back to full table scans.
-func (t *EntityTable) GetIndexes(_ *sqle.Context) ([]sqle.Index, error) {
+// carry Indexed == true and whose index, by the name the DAO registers it
+// under, the index service holds. When there is no index subsystem -- no
+// IndexServicer, or a node whose state machine was built without one -- an
+// empty slice is returned and the query planner falls back to full table
+// scans. A field whose index cannot answer a SQL comparison is not offered
+// either (sqlIndexType).
+func (t *EntityTable) GetIndexes(ctx *sqle.Context) ([]sqle.Index, error) {
+	if t.indexSvc == nil {
+		return nil, nil
+	}
+	names, err := t.indexSvc.ListIndexes(ctx)
+	if err != nil {
+		var notConfigured *service.SubsystemNotConfiguredError
+		if errors.As(err, &notConfigured) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("list the indexes of table %s: %w", t.reg.EntityType, err)
+	}
+
 	var indexes []sqle.Index
 	for _, field := range t.reg.Fields {
-		if !field.Indexed {
+		fieldType, ok := t.sqlIndexType(field)
+		if !ok || !slices.Contains(names, t.indexName(field)) {
 			continue
 		}
-		fieldType := goKindToIndexType(field.GoKind)
 		indexes = append(indexes, newQRDBIndex(
 			t.reg.Database,
 			t.reg.EntityType,
@@ -272,6 +305,58 @@ func (t *EntityTable) GetIndexes(_ *sqle.Context) ([]sqle.Index, error) {
 	return indexes, nil
 }
 
+// indexName returns the name the index service holds the field's index under:
+// the name the DAO registers (entityindex.Name), in the table's namespace.
+func (t *EntityTable) indexName(field entity.FieldMeta) string {
+	return t.prefix + entityindex.Name(t.reg.Database, t.reg.EntityType, field.GoName)
+}
+
+// jsonCodec is the codec whose records the engine indexes: it reads the field
+// out of the stored JSON document.
+const jsonCodec = "json"
+
+var (
+	jsonMarshalerType = reflect.TypeFor[json.Marshaler]()
+	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
+)
+
+// sqlIndexType returns the qrdbIndex type of the field's index. It reports
+// false for a field whose index does not order values as the SQL column does,
+// so a query on it scans the table:
+//
+//   - a field that is not indexed, or is the primary key, whose column is
+//     "_id" and not the field's name;
+//   - a record that is not stored as JSON, which the engine never indexes;
+//   - a field that writes its own JSON or text form: the index holds that
+//     form, the column the field's value;
+//   - a kind indexed by its JSON text without being a string (bool, time,
+//     struct, slice, pointer to a number), and float32, whose stored text is
+//     not the text of the float64 the comparison uses.
+func (t *EntityTable) sqlIndexType(field entity.FieldMeta) (string, bool) {
+	if !field.Indexed || field.IsPrimaryKey || field.GoType == nil || t.reg.CodecType != jsonCodec {
+		return "", false
+	}
+	base := field.GoType
+	if base.Kind() == reflect.Pointer && base.Elem().Kind() == reflect.String {
+		base = base.Elem()
+	}
+	if pt := reflect.PointerTo(base); pt.Implements(jsonMarshalerType) || pt.Implements(textMarshalerType) {
+		return "", false
+	}
+	switch base.Kind() {
+	case reflect.String:
+		return "string", true
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return "int64", true
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return "uint64", true
+	case reflect.Float64:
+		return "float64", true
+	default:
+		return "", false
+	}
+}
+
 // IndexedAccess returns the table itself as an IndexedTable for the given
 // lookup. EntityTable serves as both IndexAddressable and IndexedTable since
 // it implements LookupPartitions.
@@ -279,15 +364,17 @@ func (t *EntityTable) IndexedAccess(_ *sqle.Context, _ sqle.IndexLookup) sqle.In
 	return t
 }
 
-// PreciseMatch reports true, indicating that index lookups for entity rows
-// are precise: the index returns exactly the matching entity keys without
-// false positives that require post-filter verification.
-func (t *EntityTable) PreciseMatch() bool { return true }
+// PreciseMatch reports false: a lookup can return more rows than the predicate
+// matches, so the engine applies the filter to them. A case-insensitive index
+// answers for every spelling of the value, a range the index cannot answer is
+// a full scan, and a row can change between the index lookup and its read.
+func (t *EntityTable) PreciseMatch() bool { return false }
 
 // LookupPartitions returns a PartitionIter containing the pre-resolved entity
 // keys from the index lookup. The returned partition is consumed by
 // PartitionRows to fetch only the matching entities instead of scanning the
-// entire entity key space.
+// entire entity key space. A range the index cannot answer in full
+// (indexAnswersRange) is served by the full scan.
 func (t *EntityTable) LookupPartitions(ctx *sqle.Context, lookup sqle.IndexLookup) (sqle.PartitionIter, error) {
 	if t.indexSvc == nil || lookup.IsEmpty() {
 		return t.Partitions(ctx)
@@ -298,8 +385,25 @@ func (t *EntityTable) LookupPartitions(ctx *sqle.Context, lookup sqle.IndexLooku
 		return t.Partitions(ctx)
 	}
 
+	pos := slices.IndexFunc(t.reg.Fields, func(f entity.FieldMeta) bool {
+		return f.JSONName == qIdx.firstColumn()
+	})
+	if pos < 0 {
+		return t.Partitions(ctx)
+	}
+	field := t.reg.Fields[pos]
+	fieldType, ok := t.sqlIndexType(field)
+	if !ok {
+		return t.Partitions(ctx)
+	}
+
 	ranges := lookup.Ranges.ToRanges()
-	keys, err := translateRanges(ctx, t.indexSvc, qIdx.firstColumn(), ranges)
+	for _, r := range ranges {
+		if !indexAnswersRange(r, fieldType != "string", field.CaseSensitive) {
+			return t.Partitions(ctx)
+		}
+	}
+	keys, err := translateRanges(ctx, t.indexSvc, t.indexName(field), ranges)
 	if err != nil {
 		return nil, &IndexLookupError{IndexName: qIdx.id, Err: err}
 	}
@@ -419,25 +523,6 @@ func entitySQLType(f entity.FieldMeta) sqle.Type {
 		return types.JSON
 	default: // VARCHAR
 		return types.MustCreateString(sqltypes.VarChar, 65535, sqle.Collation_Default)
-	}
-}
-
-// goKindToIndexType maps a reflect.Kind to the QRDB index type string used
-// by qrdbIndex for query planning and range translation.
-func goKindToIndexType(k reflect.Kind) string {
-	switch k {
-	case reflect.String:
-		return "string"
-	case reflect.Uint64, reflect.Uint:
-		return "uint64"
-	case reflect.Int64, reflect.Int:
-		return "int64"
-	case reflect.Float64:
-		return "float64"
-	case reflect.Bool:
-		return "boolean"
-	default:
-		return "string"
 	}
 }
 
