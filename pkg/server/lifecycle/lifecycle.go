@@ -496,8 +496,7 @@ type Infra struct {
 	HeadSignerProvider vlog.HeadSignerProvider
 
 	// Clock, when non-nil, is the time source for the node's security time
-	// gates: lease expiry, key-delivery freshness and replay window, the
-	// invitation-redeem and holder-act limiters. Nil is the real clock.
+	// gates: lease expiry, the invitation-redeem and holder-act limiters. Nil is the real clock.
 	Clock clock.Clock
 
 	// InvitationRedeemLimiter, when non-nil, throttles invitation redemption

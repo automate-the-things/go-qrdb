@@ -53,8 +53,8 @@ func (e *TLSUnavailableError) Error() string {
 // AutoTLSClientCAError is returned by a transport start path when the
 // ceremony CA issued the auto-provisioned server certificate but its own
 // certificate, the listener's ClientCAs, could not be read. The listener
-// does not start without client-certificate requests: a key delivery
-// authenticates its sender by that certificate. The failure is not cached,
+// does not start without client-certificate requests: a cluster peer is
+// authenticated by that certificate. The failure is not cached,
 // so the next start attempt asks the ceremony CA again.
 type AutoTLSClientCAError struct {
 	// Transport names the protocol server that could not be started.

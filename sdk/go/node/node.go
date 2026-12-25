@@ -470,7 +470,7 @@ func WithHolderActLimiter(l ratelimit.Limiter) NodeOption {
 // server.WithNodeAttributeSource. Without it every node is refused for a
 // tenant whose policy has a selector: go-qrdb appraises nothing.
 //
-// Not consulted yet: key delivery and barrier init refuse every node for a
+// Not consulted yet: barrier init refuses every node for a
 // tenant whose policy has a selector, as with no source, whether or not one is
 // set here, and no placement, scale or rebalance path asks it.
 func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) NodeOption {
@@ -482,9 +482,9 @@ func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) NodeOption
 // placement policy requires attestation is served by no node without it.
 // Equivalent to server.WithNodeAdmission.
 //
-// Not consulted yet: key delivery and barrier init refuse every node for a
+// Not consulted yet: barrier init refuses every node for a
 // tenant whose policy requires attestation, as with no appraisal, whether or
-// not one is set here, and admit a tenant with no policy without asking it. No
+// not one is set here, and admits a tenant with no policy without asking it. No
 // placement, scale or rebalance path asks it.
 func WithNodeAdmission(a placementpolicy.NodeAdmission) NodeOption {
 	return func(o *nodeOptions) { o.nodeAdmission = a }
@@ -5409,7 +5409,7 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// instead) hands the pool to the server, which wires it onto every
 	// configuration it auto-provisions (server.WithAutoTLSClientTrust), so
 	// that listener requests and verifies a node's client certificate the
-	// same way -- a key delivery from the leader needs it.
+	// same way: a cluster peer authenticates by it.
 	tlsCfg := server.ResolveTLSConfig(allOpts...)
 	switch {
 	case tlsCfg != nil:
