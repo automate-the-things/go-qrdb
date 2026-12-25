@@ -23,8 +23,6 @@ import (
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
-
-	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
 // ---------------------------------------------------------------------------
@@ -524,43 +522,13 @@ func TestDefaultRegistry_Resolve_Disk_ProducesStateMachine(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// NewFastCreateFunc
+// WithWatchManager
 // ---------------------------------------------------------------------------
 
-func TestNewFastCreateFunc_ProducesFastStateMachine(t *testing.T) {
-	store := newMemStorage()
-	storeFactory := func(shardID, replicaID uint64) storage.Storage {
-		return store
-	}
-
-	createFn := NewFastCreateFunc(storeFactory)
-	if createFn == nil {
-		t.Fatal("NewFastCreateFunc returned nil")
-	}
-
-	rawSM := createFn(10, 20)
-	fsm, ok := rawSM.(*FastStateMachine)
-	if !ok {
-		t.Fatalf("CreateFunc produced %T, want *FastStateMachine", rawSM)
-	}
-	if fsm.shardID != 10 {
-		t.Fatalf("shardID = %d, want 10", fsm.shardID)
-	}
-	if fsm.replicaID != 20 {
-		t.Fatalf("replicaID = %d, want 20", fsm.replicaID)
-	}
-}
-
-func TestNewFastCreateFunc_WithOptions(t *testing.T) {
-	store := newMemStorage()
-	storeFactory := func(_, _ uint64) storage.Storage {
-		return store
-	}
+func TestNewFastStateMachine_WithWatchManager(t *testing.T) {
 	wm := &testWatchManager{}
 
-	createFn := NewFastCreateFunc(storeFactory, WithWatchManager(wm))
-	rawSM := createFn(1, 1)
-	fsm := rawSM.(*FastStateMachine)
+	fsm := NewFastStateMachine(1, 1, newMemStorage(), WithWatchManager(wm))
 
 	if fsm.watchManager != wm {
 		t.Fatal("expected WatchManager to be set via option")
