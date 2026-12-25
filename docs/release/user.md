@@ -79,6 +79,7 @@ is available; nothing is installed on the host.
 | `make docker-down-it` | removes an integration run's stack (`IT_PROJECT`) and keeps the image, which later runs of the same tree reuse |
 | `make -s it-image` | prints the integration image's content-addressed name, `qrdb-ci-it:<hash>` (`IT_IMAGE`) |
 | `make deps-check` | fails when a direct requirement is behind a latest release at least seven days old with no reason in its `go.mod`; a younger release is reported, not failed |
+| `make licence-check` | fails when a resolved Go or npm dependency has a licence `docs/licence-allowlist` does not allow, or one the check cannot identify; an exception there names the owner ruling that approved it |
 
 To raise a tool, change its line in `scripts/tool-pins.sh`, the only copy of
 the pin; `make check-tool-versions` fails when ci.yml or the Makefile carries
@@ -122,6 +123,28 @@ and signed tags.
    fails, the tags are already published and immutable: diagnose from its
    logs, repair the cause, and release the next PATCH version. Never move or
    delete a tag.
+
+## When a tag has no release
+
+If a "Release on push" run fails after it pushed its tags, the version is
+tagged but has no release, and the next push to `main` takes the next version.
+Re-run the failed run. It creates no new tag: it starts the Release workflow
+for the tag it already pushed, and does nothing if that tag has a release or a
+Release run is queued or in progress.
+
+If the run can no longer be re-run, start the Release workflow by hand. First
+check that the tag has no release and no Release run under way, because a hand
+dispatch does not check:
+
+```
+gh release view v0.59.2-alpha
+gh run list --workflow release.yml --branch v0.59.2-alpha
+gh workflow run release.yml --ref v0.59.2-alpha
+```
+
+`--ref` must name the root `v*` tag; a dispatch on a branch fails in `validate`.
+If the Release run itself started and failed, see
+[When the Release workflow refuses](#when-the-release-workflow-refuses).
 
 ## When `release-alpha` refuses
 
@@ -167,6 +190,12 @@ Each release carries these files, `<v>` being `VERSION` (for example
 | `qrdbd-<v>-linux-arm64-fips` | the server, 64-bit Arm, Go FIPS 140-3 module |
 | `qrdb-<v>-linux-amd64`, `-linux-amd64-fips`, `-linux-arm64`, `-linux-arm64-fips` | the headless `qrdb` CLI, the same four ways |
 | `SHA256SUMS` | the SHA-256 of every binary above |
+| `go-qrdb-server-<v>-linux-amd64.tar.gz`, `-linux-arm64.tar.gz` | the server for a GUI's end-to-end tests |
+| `go-qrdb-sdk-<v>.tgz` | the TypeScript SDK's npm package |
+| `<file>.cdx.json` | the SBOM of each binary, tarball and npm package above |
+| `go-qrdb-module-<v>.cdx.json`, `go-qrdb-module-<directory>-<v>.cdx.json` | the SBOM of the root Go module and of each nested one, `/` in its directory written `-` |
+| `go-qrdb-image-<v>.cdx.json` | the SBOM of the container image |
+| `<file>.sha256` | the SHA-256 of each file above except `SHA256SUMS` |
 
 Every binary is statically linked (no cgo) and built with the default feature
 set (`make -s print-build-tags`) plus `gms_pure_go`. Because of that tag, the
@@ -194,5 +223,22 @@ selects the module at build time; the enforcement level is still the
 operator's, `GODEBUG=fips140=only` at run time, as
 [seal/fips140-mode.md](../seal/fips140-mode.md) explains.
 
-To build the same files locally, run `make release-artifacts`; to build one
+To build the binaries locally, run `make release-artifacts`; to build one
 platform, `make release-cross PLATFORM=linux/arm64` ([cli.md](cli.md)).
+
+### Software bills of materials
+
+Each SBOM is a CycloneDX 1.6 JSON file that lists the dependencies of one
+artifact with their versions and licences. The release build writes it from the
+artifact it has just built: a binary's from the build information Go linked
+into it, a tarball's from the binaries it holds, the image's from its
+filesystem (the Go binaries and the Debian packages), a Go module's from what
+the module resolves, and the npm package's from the SDK's lock file. An SBOM
+beside a file names that file's SHA-256, so the two can be matched.
+
+**The SBOMs are not signed.** Their `.sha256` files detect a damaged download,
+not a replaced one.
+
+`make release-assets` builds every file above. It needs the image's SBOM
+first, so run `make docker-build-release` and `make sbom-image` before it;
+`make sbom` alone rewrites the SBOMs of what is already in `dist/`.
