@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -281,6 +283,53 @@ func TestQuotaTransactionService_NestedTxnPutsCharged(t *testing.T) {
 				if got := acct.Usage(lockTenantA); got != tc.want {
 					t.Fatalf("%s: usage = %d, want %d (the nested branch that ran)", tc.name, got, tc.want)
 				}
+			}
+		})
+	}
+}
+
+// TestQuotaTransactionService_KeptValueCharged: a put keeping its key's value
+// is charged the bytes it stored once it applied, past the limit if it must
+// be, and a tenant already at its limit is refused before anything is stored.
+func TestQuotaTransactionService_KeptValueCharged(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			txn, err := build(t).registry.TransactionService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("TransactionService: %v", err)
+			}
+			ctx := t.Context()
+			acct, _ := newTestAccountant(t, nil)
+			q := newQuotaTransactionService(txn, acct, lockTenantA, 100)
+			execute := func(op service.Op) (*service.TransactionResponse, error) {
+				return q.Execute(ctx, nil, []service.Op{op}, nil)
+			}
+			if _, err := execute(service.Op{Type: service.OpPut, Key: []byte("k"), Value: make([]byte, 60)}); err != nil {
+				t.Fatalf("put: %v", err)
+			}
+			keep := service.Op{Type: service.OpPut, Key: []byte("k"), KeepValue: true}
+			if _, err := execute(service.Op{Type: service.OpPut, Key: []byte("absent"), KeepValue: true}); err == nil {
+				t.Fatal("a put keeping an absent key's value was not refused")
+			}
+			if got := acct.Usage(lockTenantA); got != 60 {
+				t.Fatalf("usage after a refused kept put = %d, want 60", got)
+			}
+			resp, err := execute(keep)
+			if err != nil {
+				t.Fatalf("kept put: %v", err)
+			}
+			if got := acct.Usage(lockTenantA); got != 120 {
+				t.Fatalf("usage after the kept put = %d, want 120", got)
+			}
+			var exceeded *quota.ExceededError
+			if _, err := execute(keep); !errors.As(err, &exceeded) {
+				t.Fatalf("kept put of a tenant past its limit: %v, want an ExceededError", err)
+			}
+			if got := acct.Usage(lockTenantA); got != 120 {
+				t.Fatalf("usage after the refusal = %d, want 120", got)
+			}
+			if resp.Responses[0].KeptBytes != 60 {
+				t.Fatalf("kept bytes = %d, want 60", resp.Responses[0].KeptBytes)
 			}
 		})
 	}
