@@ -64,7 +64,7 @@ me=release-assets
 prefix=go-qrdb
 binaries="qrdbd qrdb"
 # Every Go module of the repository, as the Makefile's DEPS_CHECK_MODULES.
-modules=". sdk/go sdk/go/gorm/conformance test/clusterproof test/performance/cmd/kvcompare test/performance/etcd-benchmark test/performance/qrdb test/performance/tikv test/vanguardprobe"
+modules=". sdk/go sdk/go/gorm/conformance test/clusterproof test/etcdconformance test/performance/cmd/kvcompare test/performance/etcd-benchmark test/performance/qrdb test/performance/tikv test/vanguardprobe"
 
 die() {
 	echo "$me: $*" >&2

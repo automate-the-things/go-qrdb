@@ -67,7 +67,7 @@ var releaseAssetNames = []string{
 // releaseAssets runs scripts/release-assets.sh and returns its stdout,
 // stderr and whether it exited 0.
 // releaseSBOMNames is the SBOM set of 1.2.3-alpha on both platforms: one for
-// each binary and tarball, each of the nine Go modules and the image.
+// each binary and tarball, each of the ten Go modules and the image.
 var releaseSBOMNames = []string{
 	"go-qrdb-sdk-1.2.3-alpha.tgz.cdx.json",
 	"go-qrdb-server-1.2.3-alpha-linux-amd64.tar.gz.cdx.json",
@@ -85,6 +85,7 @@ var releaseSBOMNames = []string{
 	"go-qrdb-module-sdk-go-1.2.3-alpha.cdx.json",
 	"go-qrdb-module-sdk-go-gorm-conformance-1.2.3-alpha.cdx.json",
 	"go-qrdb-module-test-clusterproof-1.2.3-alpha.cdx.json",
+	"go-qrdb-module-test-etcdconformance-1.2.3-alpha.cdx.json",
 	"go-qrdb-module-test-performance-cmd-kvcompare-1.2.3-alpha.cdx.json",
 	"go-qrdb-module-test-performance-etcd-benchmark-1.2.3-alpha.cdx.json",
 	"go-qrdb-module-test-performance-qrdb-1.2.3-alpha.cdx.json",
