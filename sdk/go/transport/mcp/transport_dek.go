@@ -35,7 +35,7 @@ func (t *Transport) TenantDEKStatus(ctx context.Context, req *transport.TenantDE
 		return nil, &transport.RequestError{Method: "TenantDEKStatus", Err: &transport.NilRequestError{}}
 	}
 	var resp transport.TenantDEKStatusResponse
-	if err := t.jsonTool(ctx, "TenantDEKStatus", "qrdb_dek_status", tenantArgs(req.TenantID), &resp); err != nil {
+	if err := t.jsonTool(ctx, "TenantDEKStatus", "qrdb_dek_status", dekKeyArgs(req.TenantID, req.KeyName), &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -47,7 +47,7 @@ func (t *Transport) TenantDEKRotate(ctx context.Context, req *transport.TenantDE
 		return nil, &transport.RequestError{Method: "TenantDEKRotate", Err: &transport.NilRequestError{}}
 	}
 	var resp transport.TenantDEKStatusResponse
-	if err := t.jsonTool(ctx, "TenantDEKRotate", "qrdb_dek_rotate", tenantArgs(req.TenantID), &resp); err != nil {
+	if err := t.jsonTool(ctx, "TenantDEKRotate", "qrdb_dek_rotate", dekKeyArgs(req.TenantID, req.KeyName), &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -73,7 +73,7 @@ func (t *Transport) TenantDEKEncrypt(ctx context.Context, req *transport.TenantD
 		return nil, &transport.RequestError{Method: "TenantDEKEncrypt", Err: &transport.NilRequestError{}}
 	}
 	var resp transport.TenantDEKEncryptResponse
-	if err := t.jsonTool(ctx, "TenantDEKEncrypt", "qrdb_dek_encrypt", dekDataArgs(req.TenantID, "plaintext", req.Plaintext, req.AAD), &resp); err != nil {
+	if err := t.jsonTool(ctx, "TenantDEKEncrypt", "qrdb_dek_encrypt", dekDataArgs(req.TenantID, req.KeyName, "plaintext", req.Plaintext, req.AAD), &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -85,7 +85,7 @@ func (t *Transport) TenantDEKDecrypt(ctx context.Context, req *transport.TenantD
 		return nil, &transport.RequestError{Method: "TenantDEKDecrypt", Err: &transport.NilRequestError{}}
 	}
 	var resp transport.TenantDEKDecryptResponse
-	if err := t.jsonTool(ctx, "TenantDEKDecrypt", "qrdb_dek_decrypt", dekDataArgs(req.TenantID, "ciphertext", req.Ciphertext, req.AAD), &resp); err != nil {
+	if err := t.jsonTool(ctx, "TenantDEKDecrypt", "qrdb_dek_decrypt", dekDataArgs(req.TenantID, req.KeyName, "ciphertext", req.Ciphertext, req.AAD), &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -97,7 +97,55 @@ func (t *Transport) TenantDEKRewrap(ctx context.Context, req *transport.TenantDE
 		return nil, &transport.RequestError{Method: "TenantDEKRewrap", Err: &transport.NilRequestError{}}
 	}
 	var resp transport.TenantDEKRewrapResponse
-	if err := t.jsonTool(ctx, "TenantDEKRewrap", "qrdb_dek_rewrap", dekDataArgs(req.TenantID, "ciphertext", req.Ciphertext, req.AAD), &resp); err != nil {
+	if err := t.jsonTool(ctx, "TenantDEKRewrap", "qrdb_dek_rewrap", dekDataArgs(req.TenantID, "", "ciphertext", req.Ciphertext, req.AAD), &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// TenantDEKCreateKey calls qrdb_dek_create_key.
+func (t *Transport) TenantDEKCreateKey(ctx context.Context, req *transport.TenantDEKKeyRequest) (*transport.TenantDEKKey, error) {
+	if req == nil {
+		return nil, &transport.RequestError{Method: "TenantDEKCreateKey", Err: &transport.NilRequestError{}}
+	}
+	var resp transport.TenantDEKKey
+	if err := t.jsonTool(ctx, "TenantDEKCreateKey", "qrdb_dek_create_key", dekKeyArgs(req.TenantID, req.KeyName), &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// TenantDEKListKeys calls qrdb_dek_list_keys.
+func (t *Transport) TenantDEKListKeys(ctx context.Context, req *transport.TenantDEKRequest) (*transport.TenantDEKListKeysResponse, error) {
+	if req == nil {
+		return nil, &transport.RequestError{Method: "TenantDEKListKeys", Err: &transport.NilRequestError{}}
+	}
+	var resp transport.TenantDEKListKeysResponse
+	if err := t.jsonTool(ctx, "TenantDEKListKeys", "qrdb_dek_list_keys", tenantArgs(req.TenantID), &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// TenantDEKDisableKey calls qrdb_dek_disable_key.
+func (t *Transport) TenantDEKDisableKey(ctx context.Context, req *transport.TenantDEKKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	if req == nil {
+		return nil, &transport.RequestError{Method: "TenantDEKDisableKey", Err: &transport.NilRequestError{}}
+	}
+	var resp transport.TenantDEKStatusResponse
+	if err := t.jsonTool(ctx, "TenantDEKDisableKey", "qrdb_dek_disable_key", dekKeyArgs(req.TenantID, req.KeyName), &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// TenantDEKDestroyKey calls qrdb_dek_destroy_key.
+func (t *Transport) TenantDEKDestroyKey(ctx context.Context, req *transport.TenantDEKKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	if req == nil {
+		return nil, &transport.RequestError{Method: "TenantDEKDestroyKey", Err: &transport.NilRequestError{}}
+	}
+	var resp transport.TenantDEKStatusResponse
+	if err := t.jsonTool(ctx, "TenantDEKDestroyKey", "qrdb_dek_destroy_key", dekKeyArgs(req.TenantID, req.KeyName), &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -128,9 +176,19 @@ func tenantArgs(tenantID string) map[string]any {
 	return args
 }
 
-// dekDataArgs returns the tool arguments for a data-carrying keyring tool.
-func dekDataArgs(tenantID, field string, data, aad []byte) map[string]any {
+// dekKeyArgs returns the tool arguments carrying the optional tenant and the
+// optional named key.
+func dekKeyArgs(tenantID, keyName string) map[string]any {
 	args := tenantArgs(tenantID)
+	if keyName != "" {
+		args["key_name"] = keyName
+	}
+	return args
+}
+
+// dekDataArgs returns the tool arguments for a data-carrying keyring tool.
+func dekDataArgs(tenantID, keyName, field string, data, aad []byte) map[string]any {
+	args := dekKeyArgs(tenantID, keyName)
 	args[field] = base64.StdEncoding.EncodeToString(data)
 	if len(aad) > 0 {
 		args["aad"] = base64.StdEncoding.EncodeToString(aad)
