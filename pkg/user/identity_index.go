@@ -109,8 +109,6 @@ func identityID(id uint64) string {
 	return tenant.IdentityID(id)
 }
 
-// recordIdentity places a user id in its tenant. It is a no-op when no
-// index is configured.
 // recordIdentity claims an id for its tenant and returns the claim TOKEN. It
 // is a no-op returning an empty token when no index is configured.
 //
