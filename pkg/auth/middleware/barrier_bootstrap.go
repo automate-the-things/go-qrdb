@@ -504,7 +504,7 @@ func (m *AuthMiddleware) grantBootstrapFallback(ctx context.Context, caller *aut
 //
 // The distinction matters wherever a non-nil error is read as "RBAC said no".
 // Both bootstrap fallbacks did exactly that, and an *audit.GateError sent them
-// down a path meant for a genuine denial. so_middleware.go's SO-PIN gate has
+// down a path meant for a genuine denial. so_gate.go's SO-PIN gate has
 // the identical hazard and uses this same predicate for the same reason.
 //
 // THE NARROW AuthFailureAuditUnavailable CLASS, never the wider
