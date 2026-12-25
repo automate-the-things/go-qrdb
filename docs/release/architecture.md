@@ -121,12 +121,23 @@ release notes, the release binaries and the image
    a question that cannot have changed. What is worth re-running is the
    functional result — a checkout resolving the wrong object, a toolchain
    mismatch on this runner, a race the first run got lucky on.
-3. **`publish`** — needs both of the above green, then builds the release
-   artifacts (`make release-artifacts`, below), lifts the matching
-   `## [X.Y.Z]` section out of `CHANGELOG.md`, publishes it as this tag's
-   release notes through the forge's own releases API, and attaches every
-   artifact to that release through the release's own `upload_url`. The
-   artifacts are built first, so a build failure publishes nothing.
+3. **`reproducible-a`** and **`reproducible-b`** — each needs `validate` and
+   builds the whole asset set (`make release-assets`, below) on a runner of
+   its own; the second builds in another path, as another user, with another
+   home, time zone and umask. Each uploads its `dist/` with the facts of its
+   builder.
+4. **`reproducible-compare`** — downloads both and runs `make repro-compare`,
+   which fails when the two builds differ in any file or a file holds its
+   builder's path, home, user or host name.
+5. **`publish`** — needs `validate`, the gate jobs, the image and
+   `reproducible-compare`. It builds nothing: it downloads the
+   `reproducible-a` artifact, checks that it is exactly the release's asset
+   set (`make release-assets-check`), lifts the matching `## [X.Y.Z]` section
+   out of `CHANGELOG.md` (or lists the commits since the previous release tag
+   when there is none), publishes it as this tag's release notes through the
+   forge's own releases API, and attaches every one of those assets through
+   the release's own `upload_url`. A build that failed, or that the second
+   build does not match, publishes nothing.
 
 ## Release on push
 
