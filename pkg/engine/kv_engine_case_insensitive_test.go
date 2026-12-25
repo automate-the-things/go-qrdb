@@ -52,7 +52,7 @@ func lookupIndex(t *testing.T, eng *KVEngine, indexName, probe string) int {
 // silent-empty class the index family of issues exists to eliminate.
 //
 // Both index population paths are covered: the record written BEFORE creation
-// arrives through BackfillIndex, the one written AFTER through the ordinary
+// arrives through the backfill, the one written AFTER through the ordinary
 // write-maintenance path. Covering only one would leave a folding gap that
 // answers some probes and not others.
 func TestKVEngine_IndexCreate_CaseInsensitive_MatchesDifferentlyCasedProbe(t *testing.T) {
