@@ -52,7 +52,8 @@
 # and cluster topology/membership remain covered by the key_value and
 # clustering entries below, not duplicated here. metrics_test.go scrapes a raft
 # node's Prometheus /metrics (the default gatherer, the WAL fsync histogram,
-# the authentication requirement). grpc_web_test.go calls QRDBService over
+# the authentication requirement); metrics_tenant_names_test.go checks that no
+# name a tenant gives its data is on it. grpc_web_test.go calls QRDBService over
 # native gRPC and over gRPC-Web on the REST listener side by side and holds
 # every caller to the same status code from both. rest_cors_test.go starts
 # a node with a cors: block and checks the REST preflight headers.
@@ -83,7 +84,7 @@
 # pattern rule avoids the question entirely by computing the same
 # substitution on both sides: $(INTTEST_$(subst -,_,$*))).
 
-INTTEST_api_server          := cli_multiprotocol_test.go metrics_test.go grpc_web_test.go rest_cors_test.go
+INTTEST_api_server          := cli_multiprotocol_test.go metrics_test.go metrics_tenant_names_test.go grpc_web_test.go rest_cors_test.go
 INTTEST_attested_caller     :=
 INTTEST_audit               := audit_cli_test.go audit_tenant_confinement_cli_test.go audit_replicated_cluster_test.go audit_home_cluster_test.go
 INTTEST_auth_factors        := auth_cli_test.go auth_factor_condition_cli_test.go login_no_bearer_cli_test.go
@@ -96,7 +97,7 @@ INTTEST_clustering          := admin_test.go admin_cluster_cli_test.go admin_sta
 # cluster-verification: the in-CI leader SIGKILL-under-load, leader
 # partition and lease-read-after-leader-change tests. The soak itself
 # (`make cluster-proof`) is not this harness and is never selected here.
-INTTEST_cluster_verification := cluster_crash_test.go cluster_lease_test.go cluster_lease_bound_test.go cluster_partition_test.go cluster_ports_test.go upgrade_refuse_test.go
+INTTEST_cluster_verification := cluster_crash_test.go cluster_lease_test.go cluster_lease_bound_test.go cluster_partition_test.go cluster_ports_test.go upgrade_refuse_test.go upgrade_released_cli_test.go
 INTTEST_collections         := collection_cli_test.go
 INTTEST_configuration       :=
 # coordination: SDK-only by design (see the note above); the per-transport
