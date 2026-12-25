@@ -2441,7 +2441,7 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		barrierInit.tenants = tenantSvcInst
 		barrierInit.members = infra.Host
 		n.BarrierInit = barrierInit
-		n.PlacementPolicy = barrierInit.placementPolicies(infra.Host, servingSetPlacementRequired(infra.Host))
+		n.PlacementPolicy = barrierInit.placementPolicies(infra.Host, servingSetPlacementRequired(infra.Host), n.tenantCA)
 
 		// One-time, non-fatal compatibility migration: older builds persisted
 		// TenantInfo to the node-local seal store. Copy any such records that are
@@ -2571,7 +2571,7 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 	// The anchor every node verifies a tenant barrier's epoch-1 init statement
 	// against is the first admin onboarding records.
 	if n.BarrierInit != nil {
-		onboardingDeps.BarrierAnchors = n.BarrierInit.Anchors
+		onboardingDeps.BarrierAnchors = onboardingPins{Pins: n.BarrierInit.Anchors, kv: n.BarrierInit.KV}
 	}
 	if n.PlacementPolicy != nil {
 		onboardingDeps.PlacementPolicies = n.PlacementPolicy

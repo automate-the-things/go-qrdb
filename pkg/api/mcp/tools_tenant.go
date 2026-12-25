@@ -163,6 +163,15 @@ func toolTenantCreate() mcp.Tool {
 // tenantCreateResult is qrdb_tenant_create's result: the tenant, its first
 // admin's credential and, when one was given, its SO's. There is never a
 // private key.
+// tenantCreateStringArgs are qrdb_tenant_create's string arguments: each,
+// when present, must be a JSON string.
+var tenantCreateStringArgs = []string{
+	"id", "name", "isolation_type", "volume_pool", "admin_username",
+	"admin_csr_pem", "admin_cert_pem", "admin_chain_pem", "trust_anchors_pem",
+	"so_username", "so_csr_pem", "so_cert_pem", "so_chain_pem", "so_pin",
+	"placement_policy",
+}
+
 type tenantCreateResult struct {
 	Tenant *tenant.TenantInfo         `json:"tenant"`
 	Admin  tenantAdminCredentialJSON  `json:"admin"`
@@ -206,6 +215,18 @@ func handleTenantCreate(svc service.TenantOnboardingServicer) mcpserver.ToolHand
 		name := mcp.ParseString(req, "name", "")
 		if name == "" {
 			return mcp.NewToolResultError("name is required"), nil
+		}
+
+		// A string argument sent as another JSON type is refused, never read
+		// as omitted: mcp.ParseString answers "" for it, and an omitted
+		// placement policy creates the tenant unrestricted.
+		for _, arg := range tenantCreateStringArgs {
+			if _, _, argErr := stringArg(req, arg); argErr != nil {
+				return mcp.NewToolResultError(argErr.Error()), nil
+			}
+		}
+		if policy, present, _ := stringArg(req, "placement_policy"); present && policy == "" {
+			return mcp.NewToolResultError((&ToolArgumentError{Argument: "placement_policy", Reason: "must not be empty"}).Error()), nil
 		}
 
 		result, err := svc.OnboardTenant(ctx, &service.OnboardTenantRequest{
