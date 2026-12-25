@@ -1,7 +1,7 @@
 # Storage Engines — Architecture
 
-> **Status: NORMATIVE for shipped behaviour.** · Scope: go-qrdb ·
-> Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 >
 > What the SPEC row `object-storage-lsm` still leaves unbuilt is listed in
 > "Not built" below. Volume pools are documented in

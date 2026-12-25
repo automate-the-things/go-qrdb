@@ -4,7 +4,9 @@
 > Conflicts with this document are defects. Fix them here first.
 
 Use `GuardedSwap` whenever a record must move from one state to another and more
-than one writer might try at once.
+than one writer might try at once. It has no `qrdb` command, because the
+decision is a Go function; to submit one guarded transaction from a shell, use
+`qrdb tx execute --file` ([../transactions/cli.md](../transactions/cli.md)).
 
 ## Prerequisites
 

@@ -100,6 +100,9 @@ The daemon selects the mode with `mode: standalone | raft` in YAML or
   and the flat `standalone.NewServer` alike. A composition that grants leases
   without sweeping them is one-directional: it can fence a dead holder and
   never elect a replacement.
+- **A consumer fails closed when compare-and-swap is unavailable.** It returns
+  the refusal. It never substitutes a lock or a consistency rule local to its
+  own process.
 - **Standalone skips the raft identity requirements**; only `raft.data_dir`
   stays mandatory.
 - **A raft node's start never waits on one unanswered request.** A restarted
@@ -505,6 +508,10 @@ mode: raft   # "standalone" | "raft"; absent = raft
 | etcd listener on a standalone node | `*service.CapabilityUnsupportedError`, `requires mode: raft`; no listener starts, the node keeps serving | **yes** |
 | etcd enabled on a database whose backend is not `raft` | `*database.EtcdRequiresRaftBackendError` | **yes** |
 | Data directory first started in the other mode | `*lifecycle.RunModeMismatchError` before any store opens | **yes** |
+| Run-mode marker unreadable, or holding an unknown mode | `*lifecycle.RunModeMarkerError` | **yes** |
+| Requested mode is not a run mode | `*lifecycle.RunModeInvalidError` before the directory is created or read | **yes** |
+| Embedded node with a listener enabled and no source of a TLS certificate | `*server.TLSUnavailableError` | **yes** |
+| Raft log written under the other seal setting | `*database.RaftWALFormatError` | **yes** |
 | Data directory holding another backend's standalone store | `*lifecycle.StoreBackendMismatchError` | **yes** |
 | `backend: raft` configured under `mode: standalone` | the daemon refuses to start, `requires mode: raft` | **yes** |
 | In-process system encryption migration on a standalone daemon | `cli: system encryption migration requires mode: raft` | **yes** |
@@ -529,6 +536,18 @@ config validation, so pure-config validation stays build-independent.
   lease expiry deleting its key (proves the sweeper is wired), prefix watch,
   revision resume, cancellation, lock lifecycle. Every backend composes the
   MVCC engine.
+- **DAO stores**: `sdk/go/conformance`'s `TestDAOStoreParity` runs one table of
+  save, get, list, index lookup, unique refusal, unit of work, guarded batch and
+  delete over the embedded store and the service store, on a standalone node and
+  a single-node raft group. `TestDAOStoreParity_ClientStore` runs it over the
+  client store on every transport. The only difference allowed is the named
+  compound-index query. The `TestTransactional_*` cases check that a refused
+  transaction writes nothing.
+- **DAO and CLI see the same records**: `test/integration`'s
+  `TestDAOClientStore_CLI_PerProtocol` checks a DAO and the `qrdb` CLI against
+  each other over REST, gRPC, QUIC, MCP and Unix.
+- **Documented example**: `ExampleNewEmbeddedKVStore`
+  (`sdk/go/example_dao_stores_test.go`) is compiled and run by `go test`.
 - **Restart**: `sdk/go/node`'s `TestStandaloneNode_LeaseAndLockSurviveRestart`
   closes a standalone pebble node holding a lease and a lock and reopens it.
 - **Accessor publication is verified under `-race` only.** An unsynchronised

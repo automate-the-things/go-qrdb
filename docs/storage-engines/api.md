@@ -1,7 +1,7 @@
 # Storage Engines — API
 
-> **Status: NORMATIVE for shipped behaviour.** · Scope: go-qrdb ·
-> Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Storage engines
 

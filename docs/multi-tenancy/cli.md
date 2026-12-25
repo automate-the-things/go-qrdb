@@ -34,7 +34,8 @@ Creates a tenant **together with its first admin**, or not at all.
 | `--so-csr` | string | — | the SO's PEM certificate signing request, signed as `--admin-csr` is |
 | `--so-cert` | string | — | the SO's own PEM certificate, leaf first; must chain to `--trust-anchors` |
 | `--so-chain` | string | — | optional PEM intermediates for `--so-cert` |
-| `--so-pin-file` | string | — | the SO's PIN, the second factor the SO gate asks for |
+| `--so-pin-file` | string | — | read the SO's PIN, the second factor the SO gate asks for, from this file: a regular file you own, mode 0600 or stricter. With neither PIN flag, a terminal prompts for it without echo |
+| `--so-pin-stdin` | bool | false | read the SO's PIN as one line from stdin; not with `--so-pin-file` |
 | `--out` | string | — | also write the admin's certificate to this directory as `admin-cert.pem`, and the SO's as `so-cert.pem` |
 
 Exactly one of `--admin-csr` and `--admin-cert` is required. The admin keeps
@@ -56,7 +57,7 @@ qrdb tenant create --id big-co --name "Big Co" --isolation-type raft \
 ```
 
 **The security officer is optional, and given whole or not at all.** Name it
-with `--so-username`, `--so-pin-file` and exactly one of `--so-csr` and `--so-cert`;
+with `--so-username`, the SO's PIN and exactly one of `--so-csr` and `--so-cert`;
 a partial set, or both a CSR and a certificate, is refused as invalid before
 anything is written. Under strict separation of duties
 (`auth.separation_of_duties`, forced on in FIPS 140-3 mode) the SO must differ
@@ -125,7 +126,9 @@ present. It is off by default and entitlement-gated for that reason.
 
 ### `qrdb tenant get <id>` / `list` / `delete <id>`
 
-Positional tenant ID; no flags.
+`get` and `delete` take the tenant ID as a positional argument and no flags.
+`list` takes no argument; its one flag is `--status`, described under
+`tenant update` below.
 
 **`delete` is permanent in both directions.** It reclaims the tenant's data
 AND retires the id: `qrdb tenant create` with the same id afterwards is
@@ -495,9 +498,16 @@ verifies it and cannot write one.
 | `get <tenant-id>` | | print the policy in force |
 
 With neither `--key` nor `--sig-file`, `set` sends the file as already signed.
-It is refused unless the tenant's signer signed it, its epoch is above the
-current one and the cluster has nodes that satisfy it. `set` needs
-`tenants:update`, `get` needs `tenants:read`.
+It is refused unless the tenant's signer signed it, its epoch is exactly one
+above the current one (1 for the first policy) and, for a policy with `nodes`,
+at least one of them is a node of the cluster. `set` needs `tenants:update`,
+`get` needs `tenants:read`.
+
+**`set` does not work on a cluster yet.** A clustered node refuses it as
+`Unavailable`, because it needs the cluster feature `serving-set-placement`,
+which this release does not activate. A standalone node stores a policy with a
+`selector` only. No placement decision reads a stored policy yet. See
+[../serving-set-placement/user.md](../serving-set-placement/user.md).
 
 ```bash
 qrdb tenant placement set acme --policy-file policy.json --key alice.key

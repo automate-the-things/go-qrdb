@@ -1243,9 +1243,13 @@ type, an admin setting.
 >
 > **Not built:**
 >
-> - An owner-custody tenant still has its owner-sealed blob delivered to the
->   other serving nodes (`clusterkeys.Sender.DistributeTenantKey`,
->   `StorageBarrier.ImportSealedBlob`) until per-node init fan-out.
+> - Key transport is not removed for every strategy. Under `none`,
+>   `passphrase` and `shamir` every serving node makes its own key and no blob
+>   is shipped. An owner-custody tenant sealed with any other strategy still
+>   has its owner-sealed blob delivered to the other serving nodes
+>   (`clusterkeys.Sender.DistributeTenantKey`,
+>   `StorageBarrier.ImportSealedBlob`).
+> - Unseal and rekey are not fanned out: the CLI sends each to one node.
 > - Placement does not check the tenant's signed serving set before a node
 >   registers a shell.
 > - A node composed without a cluster identity (a single-node cluster run
@@ -1547,8 +1551,10 @@ inside it. The design breaks the cycle in three places.
 > - **The init parameters are signed.** The client signs the init statement
 >   with the same `crypto.Signer` as the init proof, so every node verifies
 >   the parameters, not only the connection. The statement, its verification,
->   its guarded claim and its transport on every init are built; the
->   fan-out of a passphrase or Shamir init to every serving node is not.
+>   its guarded claim and its transport on every init are built. So is the
+>   CLI's fan-out of a passphrase init to every serving node. A `none` or
+>   Shamir init goes to one node: under `none` the others key themselves from
+>   the claimed statement, and under Shamir it arms them.
 > - **Shamir has no pending key.** A Shamir node holds no pending key: it
 >   generates its key when a share quorum, checked against the statement's
 >   unseal-key check value, first reaches it.
@@ -1606,9 +1612,12 @@ replica.**
     connection is still authenticated by the first admin's certificate issued
     at create, and the proof is required on top of it; the embedded
     transport, which is in process and has no connection, asks no proof.
-    Dropping the certificate, and the fan-out below, are not built.
-- **The client sends init to every node in the serving set.** No node relays
-  it to another; the SDK and CLI do this fan-out.
+    Dropping the certificate is not built.
+- **The client sends a passphrase init to every node in the serving set.** No
+  node relays the passphrase to another. Built in the CLI
+  (`qrdb tenant barrier-init`); an SDK caller sends the init to each node the
+  barrier status lists. A `none` or Shamir init goes to one node, and the
+  others act on the claimed statement.
   - **Passphrase:** each node generates its own random replica key and seals
     it under a KEK derived from the passphrase and its own salt.
   - **Shamir:** the first node generates the unseal key and splits it to the
@@ -1705,7 +1714,7 @@ form within its startup budget.
 
 | Setting | Where | Values | Who sets it |
 |---|---|---|---|
-| Cluster floor | `__sys:cluster/isolation_policy` | unset (read as `operator-access`), `operator-access`, `strict` | The config key `tenant.isolation_policy`, which `qrdbd` applies at start through `TenantService.SetClusterIsolationPolicy`, after its feature gate starts and before first boot (an embedded node takes no configured floor and only raises it to `strict` in FIPS 140 mode). A value the stored floor already holds is a no-op. A change is refused with `feature.NotActiveError` until `lifecycle.IsolationFloorFeatures()` (`guarded-writes`) are active cluster-wide, in FIPS mode as well. A node in FIPS 140 mode forces it to `strict` and does not start (`lifecycle.IsolationFloorUnconfirmedError`) if it cannot confirm `strict` within `lifecycle.IsolationFloorWait` (30 s). |
+| Cluster floor | `__sys:cluster/isolation_policy` | unset (read as `operator-access`), `operator-access`, `strict` | The config key `tenant.isolation_policy`, which each node applies at start through `TenantService.SetClusterIsolationPolicy`, after its feature gate starts and before first boot. A value the stored floor already holds is a no-op. A change is refused with `feature.NotActiveError` until `lifecycle.IsolationFloorFeatures()` (`guarded-writes`) are active cluster-wide, in FIPS mode as well. A node in FIPS 140 mode, standalone, Raft or embedded, forces it to `strict` and does not start (`lifecycle.IsolationFloorUnconfirmedError`) if it cannot confirm `strict` within `lifecycle.IsolationFloorWait` (30 s). |
 | Tenant policy | the tenant's registry entry (`isolation_policy`) | `inherit` (empty, the default) or `strict` | The Go API: `tenant.WithIsolationPolicy` at create, or a `TenantPatch.IsolationPolicy` on update. No transport or CLI verb sets it. |
 
 `tenant.EffectiveIsolationPolicy` is `strict` when either setting is `strict`.
@@ -1718,7 +1727,7 @@ lose it for data it already stores. An unset floor may become either value,
 whatever its policy, so tightening moves no record and is accepted at any
 time.
 
-**What the policy decides.** Three things read it:
+**What the policy decides.** These checks read it:
 
 - under a `strict` floor the vector service refuses a namespace create from a
   caller acting as the system tenant
@@ -1726,10 +1735,14 @@ time.
 - a cross-tenant read of a tenant's roles or users is refused unless the
   target's effective policy is `operator-access`;
 - `Node.TenantServiceContext` refuses a tenant whose effective policy is
-  `strict`.
+  `strict`;
+- the backup service refuses to back up or restore a shard of an isolated
+  tenant whose effective policy is `strict`
+  (`service.BackupStrictTenantError`). A backup that names no shard leaves
+  that shard out.
 
-The last two look at the policy, not the isolation type, so a `strict` floor
-covers `prefix` tenants there too.
+The role and user read and `Node.TenantServiceContext` look at the policy, not
+the isolation type, so a `strict` floor covers `prefix` tenants there too.
 
 **Built: the system tenant has no lift into another tenant's IAM records.**
 `tenant.EffectiveTenant` (`pkg/tenant/context.go`) refuses a requested tenant
@@ -1793,7 +1806,7 @@ its seal monitor. This design depends on that record, and constrains it:
 - **Its unseal model is per node.** No key moves between nodes, and there is
   no common root key to deliver. Each node verifies the credential against its
   own verifier and unseals its own replica key. The CLI sends
-  `tenant barrier-init` to every serving node; unseal and rekey are sent to one
+  a passphrase `tenant barrier-init` to every serving node; unseal and rekey are sent to one
   node at a time.
 - **Rekey is per node.** There is no shared root key to rotate.
   - A credential change (a new passphrase or a new share set) re-wraps each
@@ -2033,5 +2046,5 @@ Open question: SNI as the passthrough routing input.
   `TenantBarrier` and seal strategy resolution.
 - [Strict tenant isolation](#strict-tenant-isolation--design) — the
   design that moves every non-required tenant record out of the system tenant.
-- [deployment-multi-node-raft.md](../deployment-multi-node-raft.md) — deploying
+- [deployment/user.md](../deployment/user.md#run-dedicated-raft-databases-across-nodes) — deploying
   multi-node IsolationRaft tenant clusters end to end.

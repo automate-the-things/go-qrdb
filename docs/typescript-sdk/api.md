@@ -101,9 +101,9 @@ remote server. `admin.joinTokenMintable()` reports whether it can work.
 
 ### Standalone clients
 
-Both take `(baseUrl, headers?)` and send the headers with every request. They
-do not apply the rules in [Secret-bearing calls](#secret-bearing-calls), so give
-them an `https://` base URL.
+Both take `(baseUrl, headers?)` and send the headers with every request. The
+headers can carry a credential, so the base URL must be `https://`, as for
+[secret-bearing calls](#secret-bearing-calls).
 
 | Call | Request |
 |---|---|

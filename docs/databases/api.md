@@ -35,6 +35,11 @@ Fifteen capabilities, all present on all six transports. Update SQL settings
 is specified in [../row-locking/api.md](../row-locking/api.md); the compaction
 policy below and in [../key-value/engineering.md](../key-value/engineering.md).
 
+**Update protocol and Update etcd change separate settings.** Update protocol
+sets `mysql` and `postgresql`, both on every call, and leaves the etcd setting
+and its listener as they are. Update etcd sets the etcd setting alone, and
+leaves `mysql` and `postgresql` as they are. This holds on every transport.
+
 **The compaction policy is the owning tenant's alone.** Setting it is
 compacting, on a schedule, so it takes `mvcc:compact` rather than
 `databases:update`, and only the tenant that owns the database may set it --
@@ -578,11 +583,11 @@ allow it `FailedPrecondition`.
 | Backend conflicts with the tenant's isolation (`objstore` for a volume- or raft-isolated tenant) | 422 | `FAILED_PRECONDITION` — `database.BackendIsolationConflictError` |
 | A non-replicated database held by another node, forwarded there, and the owner did not serve the request | 503 | `UNAVAILABLE` — `database.BindingOwnerUnavailableError`, naming the owner. QUIC and MCP return their Unavailable code; the PostgreSQL and MySQL wire protocols do not forward and return the `placement.NotAReplicaError` refusal, also Unavailable |
 | The cluster feature gate for a command is not yet open on every member (`cluster-shard-ids` for a raft create) | 503 | `UNAVAILABLE` — `feature.NotActiveError` |
-| Target: raft options on a non-raft backend | 400 | `INVALID_ARGUMENT` — `database.RaftOptionsRequireRaftBackendError` (mapped, but only the resolver returns it, and it is not on the create path) |
+| Target: raft options on a non-raft backend | 400 | `INVALID_ARGUMENT` — `database.RaftOptionsRequireRaftBackendError` (mapped; the resolver and an update of the Raft configuration return it, a create does not) |
 | Target: `backend: raft` on a standalone node | not yet mapped | `database.RaftBackendUnavailableError` (returned only by the resolver) |
 | Target: barrier on `backend: memory` | not yet mapped | `database.BarrierRequiresPersistentBackendError` (returned only by the resolver) |
 | Target: `data_dir` outside a volume/raft tenant's root | not yet mapped | `database.DataDirOutsideTenantRootError` (returned only by the resolver) |
-| Target: a database's binding cannot be opened | not yet mapped | `database.BindingUnavailableError` |
+| A request to an `objstore` database this node does not serve: the node is sealed, or the node is clustered and the database has no owning node | 422 | `FAILED_PRECONDITION` — `database.SealedNodeBackendError` (sealed node) or `database.SingleWriterBackendError` (no owning node) |
 
 ## Pagination
 

@@ -75,7 +75,7 @@ or `mvcc`; other types report `watch` false. `lease.enabled: false` and
 The CLI picks its transport from the global flags:
 
 - `--transport unix` is the default and uses the local socket.
-- `--server http://127.0.0.1:63002` selects REST. REST listens on the admin
+- `--server https://127.0.0.1:63002` selects REST. REST listens on the admin
   port, `63002` by default.
 - A bare `host:port` with no `--transport` selects gRPC. gRPC listens on `63003`
   by default.

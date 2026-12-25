@@ -25,7 +25,7 @@ func (r *Registry) Register(perm permission.Permission, policy Policy)
 func (r *Registry) Lookup(perm permission.Permission) (Policy, bool)
 func (r *Registry) Entries() map[permission.Permission]Policy
 
-// Per-method rules (not enforced by any listener yet; see Known gaps).
+// Per-method rules (enforced on gRPC and the Unix socket only; see Known gaps).
 func (r *Registry) RegisterMethod(fullMethod string, policy Policy)
 func (r *Registry) LookupMethod(fullMethod string) (Policy, bool)
 func (r *Registry) MethodEntries() map[string]Policy
@@ -288,14 +288,14 @@ when neither the method nor `perm` carries a `Policy` in the `Registry`.
 
 - **No YAML/CLI configuration surface for a `Policy`.** `Policy` values are
   declared in Go code, at `Registry.Register` call sites, not read from
-  `pkg/config` or a daemon flag. See [cli.md](cli.md). Only the
+  `pkg/config` or a daemon flag. Only the
   client-address limit is configured from YAML.
-- **Per-method rules cannot be used on a node yet.** `RegisterMethod`
+- **Per-method rules are enforced on gRPC and the Unix socket only.** `RegisterMethod`
   records a rule, and the node checks every rule when it starts
   (`checkMethodRateLimitRules` in `pkg/server/server.go`). It refuses to
-  start with `*ratelimit.UnenforcedMethodRuleError` while any listener is
-  enabled, because the table of listeners that enforce method rules
-  (`methodRuleTransports`) is empty. It also refuses a rule on a method no
+  start with `*ratelimit.UnenforcedMethodRuleError` while the REST, QUIC or MCP
+  listener is enabled, because the table of listeners that enforce method rules
+  (`methodRuleTransports`) holds only gRPC and the Unix socket. It also refuses a rule on a method no
   module serves (`UnknownMethodError`) and a rule on a built-in operation
   (`BuiltinMethodRuleError`), and refuses every rule when request
   authentication is disabled. Throttle a built-in or a service method by

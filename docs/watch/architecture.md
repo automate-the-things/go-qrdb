@@ -168,7 +168,7 @@ comes from. A change to any of this is a SPEC row, not a doc edit.
   holding every matching event of that revision, from the start revision
   through the boundary, then the live events that arrived
   meanwhile (`pkg/watch/hub.go:Hub.startReplay`). Live events are held in
-  staging while replay runs (`pkg/watch/watcher.go:watcher.deliver`) and flushed by
+  staging while replay runs (`pkg/watch/watcher.go:watcher.send`) and flushed by
   `finishReplay`; a live event for a revision replay already delivered is
   dropped (`pkg/watch/watcher.go:watcher.dedupDrop`), so the hand-off has no gap
   and no duplicate. A live-only watch gets no `Created` response from the hub.
@@ -260,7 +260,7 @@ On gRPC, Unix and QUIC the **value** of `range_end` is not read: any non-empty
 request for an arbitrary range `[key, range_end)` gets the prefix range of `key`
 instead. The etcd listener honours the value: it narrows the watch to
 `[key, range_end)` through `WithRange`. See
-[../etcd-watch/](../etcd-watch/README.md).
+[../etcd-watch/api.md](../etcd-watch/api.md).
 
 ## Trust boundaries
 

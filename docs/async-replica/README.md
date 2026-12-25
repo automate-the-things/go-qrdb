@@ -1,7 +1,8 @@
 # Async replica
 
-> **Status: IN PROGRESS: Go library only, no server offers it.** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
+> This is a Go library only: no server offers it.
 
 [SPEC](../SPEC.md) row `async-replica`. Package `pkg/replica` keeps an
 asynchronous replica of a database by continuous change shipping, reports its
@@ -9,9 +10,12 @@ lag against a configured bound, and promotes it under a fencing epoch.
 
 A Go program that imports `pkg/replica` runs the shipper itself. `qrdbd`,
 `qrdb` and the SDK do not use the package: there is no server setting, CLI
-verb, endpoint, RPC or tool for an async replica, and so no `cli.md` or
-`api.md` here. [engineering.md](engineering.md) lists the exported surface,
-defaults and errors.
+verb, endpoint, RPC or tool for an async replica, and so no `cli.md` here.
+
+- [user.md](user.md): set up a replica, watch its lag, promote it and fence the
+  old primary.
+- [api.md](api.md): the exported Go surface, defaults and errors.
+- [engineering.md](engineering.md): why the shipper is built this way.
 
 ## Shipping
 
@@ -36,6 +40,7 @@ sh, err := replica.NewShipper(ctx, replica.Config{
 if err != nil {
 	return err
 }
+runErr := make(chan error, 1) // receive from it to learn why shipping stopped
 go func() { runErr <- sh.Run(ctx) }()
 ```
 
@@ -69,19 +74,6 @@ position under `PositionKey` in the replica store.
   (`PositionKey`, `EpochKey`, or anything under `StateKeyPrefix`) is skipped
   and counted in `Status.RefusedKeys`.
 
-### Compaction and seeding
-
-A source compacted past the position stops `Run` with `ErrResyncRequired`: the
-missing changes are gone from the stream. The package does not seed a replica.
-A store with no position starts at revision 1, so a source whose keys under
-the prefix have ever been compacted cannot be shipped to an empty store.
-
-A snapshot recovery on the source also cancels an `EtcdSource` stream. When
-the source's keys have been compacted, the listener reports it as a compaction
-at their floor, so `Run` returns `ErrResyncRequired` even if the position is
-above that floor. `Run` can then be called again and resumes; if it returns
-`ErrResyncRequired` again, the position is at or below the floor.
-
 ### Client access
 
 Give clients `shipper.Replica()`. Until the replica is promoted, its `Put` and
@@ -90,6 +82,10 @@ promoted store, they write.
 
 Do not give clients `replica.NewReplica(store)` for a replica you will promote:
 that view has no fence and refuses writes even after a promotion.
+
+A source compacted past the position stops `Run` with `ErrResyncRequired`, and
+the package does not seed a replica:
+[Compaction and seeding](user.md#compaction-and-seeding).
 
 ## Lag
 
@@ -138,43 +134,7 @@ between batches, never inside one.
 stream, and does not check `MaxLag` or `WithinBound`: it keeps exactly what
 was applied when it ran.
 
-### Planned cutover
-
-To promote with nothing lost and no transaction split:
-
-1. Stop every source write (see "Fencing the old source").
-2. Read the source's final revision `R`: for `EtcdSource`, the header revision
-   of a read on the source; for `HubSource`, `History.CurrentRevision()`.
-3. Cancel the context given to `Run`, wait for `Run` to return, and call `Run`
-   again with a new context. The new stream replays from the position and ends
-   its replay with a progress watermark at the source's current revision.
-4. Wait until `Status().ResumeRevision` is at least `R`. `AppliedRevision` is
-   not enough: it reaches `R` with the first batch at `R`, while the position
-   stays at `R-1` until a watermark shows `R` delivered whole. If the source
-   node had not yet applied `R` when the stream opened, repeat step 3.
-5. Call `Promote` with an epoch above the source's.
-
-Without the restart in step 3 the position can stay at `R-1`. An idle MVCC
-database's hub sends no live watermark, because `Hub.Publish`, which the MVCC
-engine uses, does not advance the revision `watch.DefaultProgressInterval`
-watermarks are taken from. An etcd listener sends one every 10 minutes.
-
-An unplanned failover, with the source unreachable, promotes what has been
-applied: the replica may lack the source's last changes and, where a revision
-can be split, may hold part of its last transaction.
-
-### Fencing the old source
-
-`Promote` does nothing to the source. Fence the old source before any client
-writes to the target, or both sides can accept writes after the cutover.
-
-- **Writers built from a `Fence`** (`fence.Writer(store, epoch)`): call
-  `fence.Raise(ctx, epoch)` with the promotion's epoch on the same `*Fence`.
-  Their `Put` and `Delete` then return a `FenceError`. The check is in memory,
-  per instance: a `Fence` newly opened with `replica.OpenFence` on the same
-  store and key stores the new epoch, but writers of another instance keep
-  writing until they reopen it.
-- **All other writers** are not fenced by an epoch. No go-qrdb server path uses
-  `Fence`, so writes through the source's etcd listener or any other listener
-  are never refused by one. Stop the listener or the writing clients, or revoke
-  their access, before allowing target writes.
+To promote with nothing lost, follow the
+[planned cutover](user.md#planned-cutover). `Promote` does nothing to the
+source: [fence the old primary](user.md#4-fence-the-old-primary) before any
+client writes to the replica.

@@ -25,8 +25,10 @@ Every verb below accepts the root persistent flags:
 Every verb in this group works against a running daemon on all five network
 transports. The CLI refuses `--transport embedded`; embedded use is the Go SDK.
 
-Without `--server`, the CLI uses the Unix socket `/var/run/qrdbd/qrdbd.sock`
-when it exists, and otherwise gRPC on `localhost:63003`. The URL schemes are
+`--transport` defaults to `unix`. Without `--server`, the CLI uses the Unix
+socket `/var/run/qrdbd/qrdbd.sock`, whether or not it exists. With
+`--transport grpc` and no `--server`, it uses `localhost:63003`. A URL scheme on
+`--server` picks the transport when `--transport` is not given. The URL schemes are
 `https://` and `http://` (REST), `grpcs://` and `grpc://` (gRPC), `quics://`
 and `quic://` (QUIC), `unix://` and `mcp://`.
 
@@ -38,7 +40,7 @@ Store a key-value pair. Prints `OK`.
 |---|---|---|---|
 | `--lease-id` | int | `0` (no lease) | no |
 | `--revision` | bool | false | no — print the written key's version and revisions |
-| `--write-mode` | string | server default | no — `sync`, `wal_durable`, or `batched` |
+| `--write-mode` | string | server default | no — `sync`, `wal_durable`, or `batched`; all three write the same way |
 
 ```bash
 qrdb --server https://db.example.com kv put app/config/timeout 30s
@@ -56,7 +58,7 @@ Retrieve a value by key. Prints the raw value.
 
 | Flag | Type | Default | Required |
 |---|---|---|---|
-| `--consistency` | string | server default | no — `strong`, `linearizable`, `eventual` (alias `stale`), `follower_read` |
+| `--consistency` | string | server default | no — `strong`, `linearizable`, `eventual` (alias `stale`), `follower_read` (served as `eventual` over QUIC) |
 | `--revision` | bool | false | no — include MVCC revision metadata |
 | `--at-revision` | int | `0` (current) | no — read at a historical revision |
 
@@ -104,7 +106,7 @@ omitted, returns all keys `>= start`.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--consistency` | string | server default | read consistency |
+| `--consistency` | string | server default | read consistency, as for `get` |
 | `--limit` | int | unlimited | maximum keys returned |
 | `--revision` | int | current | query at a specific MVCC revision |
 | `--keys-only` | bool | false | omit values |

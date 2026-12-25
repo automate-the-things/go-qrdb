@@ -29,7 +29,7 @@ qrdb backup create --destination /backups/scratch --encryption none
 ```
 
 The command returns when the backup is complete. It captures every shard loaded
-on the serving node. Naming shards (`shard_ids`) and attaching `metadata` are
+on the serving node except those of tenants under strict isolation. Naming shards (`shard_ids`) and attaching `metadata` are
 API options with no CLI flag.
 
 The response carries the backup `id` and its `checksum`. Record both.
@@ -136,7 +136,9 @@ another, and only an identity of the `system` tenant can use them.
 ## Integration tests
 
 `make integration-test-backup-restore` runs `backup_cli_test.go`,
-`backup_restore_test.go` and `backup_destination_cli_test.go` in
-`test/integration/`. CI runs them in the `integration-features` job
-(`.github/workflows/ci.yml`). `test/integration/api/cli_backup_test.go` runs
-under `make integration-test-standalone`.
+`backup_restore_test.go`, `backup_destination_cli_test.go` and
+`backup_raft_database_test.go` in `test/integration/`. CI runs them in the
+`integration-features` job (`.github/workflows/ci.yml`), in the entry whose
+feature list includes `backup-restore`; `ci-gate` requires that job in the full
+tier. `test/integration/api/cli_backup_test.go` runs under
+`make integration-test-standalone`.

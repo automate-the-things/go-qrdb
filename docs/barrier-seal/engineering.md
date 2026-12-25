@@ -267,7 +267,7 @@ services and to the server, which wraps the node's sealed-window probe with
   and protected memory from there on.** The transport request field, the
   protobuf field and the service-layer parameter are all `[]byte`, never
   `string`, because a Go string is immutable and therefore cannot be zeroized.
-  `seal.Credentials.Secret` is a `*enclave.SealedEnclave` (go-enclave): the service copies the borrowed slice into a
+  `seal.Credentials.Secret` is a `*enclave.Sealed` (go-enclave): the service copies the borrowed slice into a
   sealed enclave with `seal.CredentialsFor`, and the strategy that needs the
   passphrase opens that enclave itself for exactly as long as its KDF runs.
   Nothing between the decoder and the KDF holds the plaintext as a `[]byte`.
@@ -370,8 +370,9 @@ services and to the server, which wraps the node's sealed-window probe with
   under `StrategyPassphrase` has no parameters to preserve and is refused with
   `ErrPassphraseStrategyNotSoftware` rather than re-sealed under defaults.
 - **Multiple registered strategies require an explicit choice.**
-  `ErrNoStrategySpecified` otherwise. Exactly one registered is selected
-  unconditionally.
+  `ErrNoStrategySpecified` otherwise. `BarrierConfig.PreferenceOrder`, when
+  set, makes the choice: the first available entry wins. Without it, a single
+  registered strategy is used.
 - **Sealed refuses everything.** `ErrBarrierSealed` for every data-path read and
   write until unsealed. Only the sealed-window allowlist -- the unseal call,
   barrier status, and the first-boot verbs while enrollment is open -- is
@@ -390,7 +391,7 @@ services and to the server, which wraps the node's sealed-window probe with
   QUIC and MCP), keyed on the node barrier alone, and while it reports sealed
   a request takes the boot-time listener's chain instead of authentication,
   so nothing reads the user store behind the sealed barrier
-  ([seal/sealed-window.md](../seal/sealed-window.md#auth-model-during-the-sealed-window)).
+  ([architecture.md](architecture.md#auth-model-during-the-sealed-window)).
   Sealed refusal also includes what was opened before the seal: on the SQL wires every statement of
   an open session, every Execute of a statement prepared while the node served
   (PostgreSQL `57P03`) and MySQL `COM_INIT_DB`, and the session itself, whose
@@ -1090,6 +1091,27 @@ leader, are unit-tested in `pkg/clustermig`. A write is retried only in the clas
 key-value API documents as retryable: `503 UNAVAILABLE`, or a node that does
 not answer, retried on another node.
 
+### Failure modes and recovery
+
+- **The request reaches the wrong node.** Only the system KV shard's leader
+  accepts it. Any other node refuses it and names the leader.
+- **An owner is down.** The intent record `__sys:encmig/{tenant}/{db}` is
+  replicated, so the node finds it on its next start, sees that it has not
+  acknowledged the current generation, reads its credential file and converts
+  its replica. A node never converts twice for one generation.
+- **The leader restarts or changes.** The new leader resumes from the record.
+  The request's passphrase was only in the old process, so a restarted leader
+  reads its own credential file like every other owner.
+- **A node crashes while it converts.** `MigrationJournal` records the store
+  directories and the staged snapshot files. `RecoverInterruptedMigration` runs
+  before the system barrier is built; each tenant barrier is recovered when the
+  `BarrierRegistry` registers it, before the tenant's stores open. A crash
+  after the directories were swapped rolls forward from the staged root-key
+  blob. An earlier crash rolls back to the untouched source stores.
+- **A roll-forward cannot complete**, because the staged root key is unreadable
+  or a Shamir target's staged wrapped key is missing or empty. Startup stops
+  with nothing changed, the journal stays, and the next start tries again.
+
 ## Per-node barrier keys: init statement
 
 The design is [architecture.md](architecture.md#per-node-barrier-keys). The
@@ -1542,8 +1564,8 @@ tenant could act on any tenant's database.
 
 ```yaml
 seal:
-  enabled: true          # false (the default) runs with no barrier at all
-  strategy: passphrase   # passphrase | none | shamir
+  enabled: true          # the default; false runs with no barrier at all
+  strategy: passphrase   # passphrase | none | shamir; the default is none
   drain_timeout: 10s     # how long a seal waits for in-flight store work to drain
 ```
 
@@ -1577,8 +1599,8 @@ Per-database and per-tenant barrier configuration lives in
   (`persistedStrategyCache`).
 - Each tenant's Key B CA (key and certificate together, as one JSON record
   with no additional barrier encryption of its own) is stored at `__sys:cert_ca/{tenantID}/material`.
-- **Compatibility**: the sealed blob format carries a version sentinel — see
-  [seal/sealed-window.md](../seal/sealed-window.md).
+- **Compatibility**: the store carries a format-version sentinel; see
+  [below](#format-version-sentinel).
 - **Cluster seal records** live in the replicated system store under
   `__sys:cluster/seal/records/<barrier>`, and node-barrier acknowledgements
   under `__sys:cluster/seal/acks/<node>`. Records are never deleted: a barrier's
@@ -1593,6 +1615,28 @@ Per-database and per-tenant barrier configuration lives in
   enforcer seals the database the record names for the tenant it names; a
   database another tenant holds under that name is left alone. A database with
   no barrier of its own is never recorded sealed.
+
+### Format-version sentinel
+
+The seal sub-store carries a one-key sentinel
+`__sys/barrier_format_version` written at first init. The daemon
+calls `seal.EnsureFormatSentinel(ctx, sealBackend, sealStoreEmpty)`
+before constructing the barrier; on a non-empty seal sub-store with
+no sentinel the daemon refuses to start.
+
+The refusal is reported as `LegacyDataDirError`, which names the data
+directory the operator has to act on and states what was detected:
+
+```
+cli: refusing to start on legacy data dir /var/lib/qrdb (pre-encfs
+format detected): qrdb/seal: data dir was created with a
+pre-barrier-refactor version; in-place upgrade is not supported
+```
+
+There is no in-place upgrade from a pre-encfs data dir: the only remedy is
+migrating the data in that directory through application-level
+export/import. The error unwraps to `seal.ErrLegacyDataDir`, so callers
+match it with `errors.Is`.
 
 ### A per-tenant barrier has durable records beyond the sealed blob
 
@@ -1813,6 +1857,208 @@ binary.
 A clean sweep and a neutered analyzer print the same thing; only the red run
 distinguishes them.
 
+## The FIPS 140-3 job
+
+ci.yml's `fips` job runs the unit tests of every package of both modules with
+the Go Cryptographic Module, one matrix shard per name in the Makefile's
+`FIPS_LEGS`, without `-race`. It runs on every full-tier run: each push to
+`main` and dispatch on it, merge-queue and scheduled run, and each non-draft pull request that
+carries the `ci:full` label. A change that touches only docs or only the web
+code skips it. A green run means that no unit test of either module reached a
+primitive the module rejects. It is not a compliance claim about a deployed
+build.
+
+Each shard runs, in the toolchain image:
+
+```
+GOFIPS140=latest GODEBUG=fips140=only make test-fips-leg FIPS_LEG=<shard>
+```
+
+The shard `make -s print-fips-build-leg` names also runs `go build ./...` in
+the root module first. The SDK module has no build step of its own; its tests
+compile it.
+
+`GOFIPS140` selects the module at build time and `GODEBUG` the enforcement
+level at run time. The level must be `only`: under `on` the module still
+permits MD5, SHA-1 and X25519, so the job could not fail on what it checks.
+
+**The scope is the whole suite, sharded.** The job
+runs every package the unit legs run, each whole and once, never a subset: a
+FIPS job over part of the suite cannot tell you the product is FIPS-clean. It
+runs without the race detector: the coverage legs already
+run every package of both modules under `-race`. Speed comes from sharding,
+not from narrowing. `make -s print-fips-packages` lists what the shards run
+as `<module dir> <import path>` lines, a package run whole, and
+`<module dir> <import path> <unit leg>` lines, the share of a package one
+shard cannot hold that the unit leg's test filter selects: `pkg/server` and
+`sdk/go/node` run split this way, with the filters the unit legs use
+(`test/buildgates/fips_split_test.go` proves they select each test once), on
+the shards the Makefile's `FIPS_SHARD_<shard>` gives them. The other
+`FIPS_LEGS` shards (`make -s print-fips-legs`) take every other package whole,
+heaviest first, each to the least loaded shard, by the seconds the package
+measured under FIPS (`FIPS_WEIGHTS`) plus a per-package build cost
+(`make -s print-fips-leg-packages FIPS_LEG=<shard>`), so every test runs in
+exactly one shard and no shard carries two of the slowest. The last shard
+also runs `make test-clusterproof`. Each shard's limit is 120 minutes, and
+go test's per-package budget is the limit less 5 minutes (115 minutes).
+
+`test/buildgates/fips_legs_test.go` fails when a package of `make test`,
+`make test-sdk` or any unit leg is in no shard, a package or split leg is in
+two shards or outside both suites, a split package lacks one of its split
+legs, a shard is empty, `FIPS_WEIGHTS` weighs a package of neither suite,
+ci.yml's matrix is not `FIPS_LEGS`, its step runs `-race`, or a shard has
+no limit of its own, one over 350 minutes, or a per-package budget other than
+its limit less 5 minutes. A new package joins a shard on its own; nothing is
+left out.
+
+A failing shard does not stop the others, and any failing shard fails the job.
+The job is in `ci-gate`'s `needs`, which calls `check fips "$RESULT_FIPS" full`.
+`test/buildgates/ci_tiers_test.go` pins the job to the full tier and proves
+that a failed, cancelled or skipped `fips` on a full-tier run turns the gate
+red.
+
+To check a change before it is pushed, run the FIPS tests of the packages it
+touches:
+
+```
+make test-fips-touched BASE=<base commit> TIP=<tip commit>
+```
+
+### Handling a failure
+
+**A red FIPS job is a finding, not a flake.** There are three legitimate
+responses and one forbidden one.
+
+1. **Product code on a security path uses a non-approved primitive** → fix the
+   call site to use an approved primitive. This is the common case and it is a
+   real compliance defect.
+2. **An external format or protocol mandates the primitive** (a header hash a
+   third party computes, a checksum an external system requires) → this is not
+   a compliance violation, because the frameworks govern protection of
+   regulated data rather than every hash in the process. But the call must not
+   execute inside the FIPS-gated path: isolate it behind a build tag or a
+   package the job does not exercise, and add a row to the exemption register
+   below with the citation that mandates it.
+3. **A test fixture uses a weak primitive for convenience** → change the
+   fixture.
+
+Forbidden: setting the job back to `fips140=on`, adding a build tag whose
+effect is to skip the job, narrowing the package list so the failing package is
+not covered, or any other change that produces a green gate testing less than
+it did.
+
+### Test fixtures under `fips140=only`
+
+- **Check the error from every key generation.** `ecdh.X25519().GenerateKey`
+  and `rsa.GenerateKey` at 1024 bits return an error under `fips140=only`; an
+  ignored error leaves a nil key, and the panic that follows kills the whole
+  test binary, so every later test in the package reports nothing.
+- **Build a fixture the module will not generate when only its shape is
+  judged.** `CheckPublicKeyStrength` reads only an RSA key's modulus size, so
+  `TestCheckPublicKeyStrength_RSA` (`pkg/clusterca`) builds a 1024-bit
+  `rsa.PublicKey` from a modulus and reaches the weak-key refusal in both
+  modes; `TestParseSignerPEM` builds its X25519 PKCS#8 key from fixed bytes.
+- **Guard a SHA-1 fixture on `fips140.Enforced()` up front.** `crypto/sha1`
+  panics rather than returning an error, so no error check can catch it.
+- **Use an approved KEM where the KEM is incidental.** A holder's separate
+  envelope key uses `keydelivery.KEMP256`, or P-384 where the test needs a KEM
+  other than the device's. Where the KEM is the subject
+  (`TestSuite_RoundTripEveryKEM`, `TestRegisterOfficer_EnvelopeKEMs`), the
+  X25519 and hybrid cases skip under `fips140=only`, naming the refusing error
+  type in the skip reason.
+- **A test of a live join listener pins both suites' keys.** A normal runtime
+  negotiates Noise and a `fips140=only` runtime selects P-256.
+  `forceNoiseAvailable` (`pkg/clusterenroll`) simulates both values of the
+  gating decision, but it cannot make X25519 key generation work under a real
+  `fips140=only` runtime.
+- **A joiner holding both keys is tested against the runtime, not the
+  override.** `TestJoinCSR_DualKeyClientSelectsTheRuntimeSuite` and
+  `TestFetchAnchor_DualKeyBootstrapTracksTheRuntime` (`pkg/clusterenroll`)
+  configure a Noise key and a P-256 key and fold `fips140.Enabled()` into the
+  expected suite. Under `fips140=only` the CSR join selects P-256 and the
+  anchor fetch hands go-truststrap no Noise key. The first test also asserts
+  that the runtime refuses X25519 key generation, so a completed join proves
+  that X25519 was never reached. It logs the mode it observed, so a `-v` run
+  records which branch it took: under `GOFIPS140=latest GODEBUG=fips140=only`
+  it reads `Enabled=true Enforced=true` and suite `0x2`, the P-256 suite.
+- **A test of a FIPS-dependent selector folds `fips140.Enabled()` into its
+  expectation**, as `wantVersion` does for `kdf.DefaultHasher`
+  (`pkg/seal/kdf`). `GOFIPS140` selects the module at build time, so
+  `t.Setenv` cannot retract it at run time.
+- **Allow for the KDF.** Under FIPS the SO PIN verifier runs
+  PBKDF2-HMAC-SHA256 at 600,000 iterations, over a second of CPU under `-race`.
+  The SO PIN conformance suite therefore builds its clients with
+  `sotest.RequestTimeout` (60 seconds).
+
+### Exemption register
+
+There is one exemption. The other refused primitives are listed in
+[architecture.md](architecture.md#fips-140-3-mode).
+
+A row here requires: the citation of the external format or protocol that
+mandates the primitive, evidence that it protects nothing regulated, and the
+narrowest isolation that keeps it out of the FIPS-gated path.
+
+| Primitive | Call site | Mandating citation | Isolation |
+|---|---|---|---|
+| SHA-1, as the `localKeyId` certificate fingerprint | `pkg/cert/pkcs12.go` → `software.sslmate.com/src/go-pkcs12` | [RFC 7292](https://www.rfc-editor.org/rfc/rfc7292) §4.2 / PKCS#12 v1.1 attribute conventions; the SHA-1 fingerprint as `localKeyId` is what OpenSSL, Java keytool and Windows CryptoAPI use to bind a key to its certificate | `EncodePKCS12` returns `*PKCS12FIPSUnavailableError` when `fips140.Enforced()`, so the call never executes in the FIPS-gated path. The archive's own protection (PBKDF2-HMAC-SHA256 + AES-256-CBC) is approved and unchanged. |
+
+#### Skipped tests under `fips140=only`
+
+**Each skip below is unreachable code, not a masked failure.** A skip in this suite is
+normally the thing the [Handling a failure](#handling-a-failure) section
+forbids, so the distinction has to be written down rather than inferred from a
+count: read `--- SKIP` here as *unreachable code*, not *hidden red*.
+
+| Test | Skipped because | Where it IS covered |
+|---|---|---|
+| `TestWrappedRootKey_CallerNonceProvider` | Constructs a caller-nonce AEAD (`cipher.NewGCM`) to exercise the caller-nonce branch of `sealWrapped`/`openWrapped` | The full non-FIPS suite |
+| `TestWrappedRootKey_RejectsMismatchedProviderNonceWidth` | Same, via `cipher.NewGCMWithNonceSize` | The full non-FIPS suite |
+| The `caller_nonce` subtests of `TestOpenWrapped_DecryptsIntoProtectedMemory`, `TestOpenWrapped_AuthenticationFailureIsKeyMismatch`, `TestOpenWrapped_CiphertextShorterThanOverheadIsKeyMismatch` and `TestOpenWrapped_RefusesPlaintextOutsideProtectedMemory` (`pkg/seal/protected_rootkey_test.go`, `eachNonceConvention`) | Same caller-nonce `cipher.NewGCM` construction as the two rows above, through `skipIfFIPS` | Each test's `module_nonce` subtest, plus the full non-FIPS suite |
+| `TestRecipientFromPublicKey_FIPSModeRefusesX25519` (`pkg/keydelivery`) | Needs a real X25519 public key to prove `RecipientFromPublicKey` refuses it; `GenerateKey` itself refuses first | The full non-FIPS suite, via the same test with its simulated-FIPS branch (`withFIPSMode`) |
+| `TestParseCSR_RefusesWhatItCannotIssueFor`'s `1024-bit RSA` case (`pkg/cert`), `TestParseAnchors_RefusesWeakRSA` (`pkg/trustanchor`) | `rsa.GenerateKey(.., 1024)` itself refuses under `fips140=only` | The full non-FIPS suite |
+| `TestParsePrivateKeyBlock_RefusesUnknownTypesAndWeakKeys`'s weak-key case (`pkg/cert`) | Same RSA-1024 generation refusal | The full non-FIPS suite |
+| `TestParseAnchors_RefusesSHA1Signature` (`pkg/trustanchor`) | `crypto/sha1` **panics** (not an error return) when `x509.CreateCertificate` is asked to sign with `SHA1WithRSA`, so the fixture cannot be built at all | The full non-FIPS suite |
+| `TestRegisterOfficer_EnvelopeKEMs`'s `dhkem-x25519`/`mlkem768-x25519` cases (`pkg/ceremony`), `TestSuite_RoundTripEveryKEM`'s same two cases (`pkg/keydelivery`) | The KEM under test is itself refused by `keydelivery.LookupSuite`, which is exactly the behaviour `TestLookupSuite_FIPSModeRefusesX25519Suites` already covers directly | `TestLookupSuite_FIPSModeRefusesX25519Suites`, plus the full non-FIPS suite |
+
+Where the X25519 path is itself under test, the test asserts the
+refusal rather than skipping. Under `fips140=only` it passes only if the
+refusal is the documented typed error, and any other result fails it:
+
+| Test | What it asserts under `fips140=only` |
+|---|---|
+| `TestNewDecrypter_DHKEMOpensThroughTheDevice`'s `dhkem-x25519` case, `TestNewDecrypter_HybridOpensThroughTheDevice`, and the hybrid key-shape cases of `TestNewDecrypter_Refusals` (`pkg/keydelivery`) | `LookupSuite` and `NewDecrypter` both return `*SuiteNotApprovedError` |
+| `TestParseSignerPEM`'s `x25519_cannot_sign` subtest (`pkg/authfactors/mtls`) | an RFC 8410 PKCS#8 X25519 key built from fixed bytes is refused as `*authfactors.EnrollmentInvalidError`, because the module refuses to parse it; elsewhere it is refused as `*UnsupportedSignerError` |
+| The `noise-nk` subtests of `TestJoinCSR_DeviceHeldKeyJoinsThroughTheSDK` and `TestJoinCSR_RefusedTokenIsAJoinRefusedError` (`sdk/go/clusterenroll`) | `JoinCSR` pinned to a Noise key alone returns `*NoiseFIPSUnavailableError` before it dials; their `p256` subtests join (or are refused the bad token) in both modes |
+
+A test that only needs *a KEM other than the device's*, such as
+`TestShareEnvelope_OpenWithDeviceKeyOfOtherKEM` (`pkg/ceremony`) or the
+mismatched-decrypter case in `pkg/server/lifecycle`, uses P-384 rather than
+X25519. It therefore runs in full in both modes.
+
+The caller-nonce skips cover the branch of `BarrierConfig.AEADProvider` for a
+provider that takes its nonce from the caller (`NonceSize() > 0`); a
+module-nonce provider reports `NonceSize() == 0`. A caller-nonce AEAD is built
+with `cipher.NewGCM`, which `fips140=only` refuses, so no FIPS deployment can
+reach that branch. The skip is keyed on `fips140.Enabled()`, not on a build
+tag, because the job adds no tags; the reason is also on `skipIfFIPS` in
+`pkg/seal/unsealkey_test.go`.
+
+### Reading a FIPS run
+
+- **Read each `--- SKIP` against the table above.** Two more kinds are normal:
+  the helper-process entry points `TestHelperProcess_Boot1Kill`
+  (`pkg/seal/encfs`) and `TestHelperProcess_StandaloneNodeBoot1Kill`
+  (`sdk/go/node`), and
+  `TestTSEncoders_RefuseATagBlockThatOverflowsWithTheFixedFields`
+  (`pkg/protocol`), which needs a 32-bit `int`.
+- **A `[build failed]` package prints one `FAIL` line and hides its tests.**
+  Rerun it with FIPS off to tell a build error from a rejection.
+- **Check that the log is complete** before you count anything in it.
+- **The rejections to search for** are `use of GCM with arbitrary IVs`,
+  `use of X25519 is not allowed`, `use of keys shorter than 112 bits` and a
+  panic in `crypto/sha1`.
+
 ## Test strategy
 
 - **Unit**: registry defaults and lookup, `ErrNoStrategySpecified`, the alias
@@ -1822,6 +2068,8 @@ distinguishes them.
   hardware, so integration tests need no hardware coupling. That is the point of
   the seam.
 - **No `time.Sleep`** anywhere in the coordinator or its tests.
+- **Sealed surface in a host**: `sdk/go/node/sealed_window_mount_test.go`
+  mounts the REST and MCP sealed surfaces in a host-style mux and MCP server.
 - **Seal quiesce, unit**: `pkg/seal/quiesce` proves the gate's ordering with
   writers racing a seal; `pkg/seal` (`barrier_quiesce_test.go`) proves a held
   lease blocks `Seal`, a new one is refused while sealing, the bound runs out
@@ -1937,6 +2185,8 @@ operation's outcome stands.
 | `change_password` | a passphrase barrier's passphrase is changed |
 | `enable_encryption` | a barrier is migrated to a keyed strategy |
 | `import-sealed-blob` | a sealed blob is imported |
+| `recovery_keys_deleted` | a migration replaced the root key, so the recovery keys split from the old one are gone |
+| `volume_unlock`, `volume_lock` | a tenant volume pool is unlocked or locked with its barrier |
 | `holder-record-conflict` | a holder cached while sealed conflicts with a persisted holder |
 
 The outcome is `success` for an allowed operation, `failure` for one that
@@ -2074,7 +2324,7 @@ present, including under `StrategyNone`, whose own WARN is go-quicraft's.
 **The `hint` deliberately does not name a procedure to run in place.**
 `enable-encryption` only migrates an *existing* barrier whose current
 strategy is credential-free (`none`, or a tenant's `system-barrier`-wrapped
-root key — see [../seal/enabling-encryption.md](../seal/enabling-encryption.md)),
+root key — see [above](#enable-encryption--moving-off-none)),
 by re-encoding files that are already in qrdb's encrypted-file format
 (`pkg/seal/encfs`). A `seal.enabled: false` deployment's files were never
 written in that format, so `enable-encryption` does nothing for it, and

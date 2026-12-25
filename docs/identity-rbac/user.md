@@ -68,13 +68,19 @@ in [../12-configuration.md](../12-configuration.md#unix).
 Three verbs need no certificate, token or role at all, on every transport:
 `qrdb admin health`, invitation redemption (`qrdb enroll`) and registration
 (`qrdb register`), which creates an account only in a tenant whose
-registration mode is `open` (see [registration.md](registration.md)). Health needs
+registration mode is `open` (see
+[Letting people register themselves](#letting-people-register-themselves)). Health needs
 no `admin:health` permission; a role that lists it grants nothing more by
 it. A client with no credential connects, and is
 refused with an `unauthenticated` error at its first command that needs an
 identity — `qrdb kv get`, for example. `admin:health` is only the
 name of Health's per-address rate-limit bucket (see
 [../rate-limit/user.md](../rate-limit/user.md)).
+
+These three are the commands. The server also has a few fixed routes that take
+no user credential, such as the bootstrap and join routes.
+[../api-server/api.md](../api-server/api.md#unauthenticated-routes--the-complete-list)
+has the complete list.
 
 ## Enrolling somebody, end to end
 
@@ -147,6 +153,34 @@ before it, so only the newest one works. If the operator has set
 `auth.invitation_require_key_pin`, step 1 also needs alice's key fingerprint
 (computed from her CSR — ask her to send it first) as `--key-pin-fingerprint`,
 and only a CSR over that exact key redeems it.
+
+## Letting people register themselves
+
+By default a tenant is `invite_only`: nobody gets an account without an Admin.
+Open a tenant when anybody who can reach the server may create an account in
+it:
+
+```bash
+# 1. As the tenant's Admin or Security Officer: open the tenant
+qrdb tenant registration set acme open
+qrdb tenant registration get acme     # its own mode, and the one in force
+
+# 2. As the new user, with no credential: create the account
+qrdb register --server https://db.example.com --tenant-id acme \
+  --username alice --out ./alice
+# => writes ./alice/key.pem and ./alice/cert.pem
+```
+
+The new account has the built-in `user` role and nothing more. Give it other
+roles with `qrdb roles assign`. If your host holds registrations for approval,
+the answer says `Status: pending` and there is no certificate yet; keep the
+generated `key.pem`.
+
+To close the tenant again, set `invite_only`. To follow the node's default,
+`auth.registration_mode`, set `inherit`. Accounts that exist stay as they are.
+The `system` tenant cannot be opened. The flags are in
+[cli.md](cli.md#qrdb-register), and the design is in
+[architecture.md](architecture.md#self-registration).
 
 ## Common tasks
 
@@ -249,7 +283,7 @@ the name in the first column:
 | Role | For |
 |---|---|
 | `so` (Security Officer) | governance — barrier, certificates, roles, users, key escrow. **Crypto operations are explicitly denied**, on purpose |
-| `admin` | users, roles, certificates, key lifecycle, tenants, backups, key escrow; its own tenant's databases and tenant barrier, including database seal and unseal and turning on tenant encryption, but no database key custody |
+| `admin` | users, roles, certificates, key lifecycle, tenants, key escrow; its own tenant's databases and tenant barrier, including database seal and unseal and turning on tenant encryption, but no database key custody |
 | `operator` | routine operations, including seal and unseal |
 | `user` | crypto operations only |
 | `auditor` | read-only, in its own tenant |
@@ -309,15 +343,23 @@ and running its key ceremony are done by the Security Officer, Admin or
 Operator **of the `system` tenant**. The same role in your tenant carries
 those grants but is refused them; your tenant's own barrier and officers are
 managed through `tenant_barrier:*` instead. See
-[../auth/roles.md](../auth/roles.md#node-barrier-permissions-are-platform-operator-only).
+[api.md](api.md#platform-operator-permissions).
 
 The cluster is the platform's too: adding or removing replicas, draining the
 node, requesting snapshots, starting or stopping shards, reading the topology
 and rebalancing are done by the `system` tenant. See
-[../auth/roles.md](../auth/roles.md#cluster-membership-permissions-are-platform-operator-only).
+[architecture.md](architecture.md#platform-operator-permissions).
 
-You cannot edit them: their permissions are fixed, and so is their membership.
-What you *can* do is bring them back into line with the software you are
+If the node sets `auth.so_dual_factor`, key ceremonies, root-key rotation,
+rekey, recovery-share generation and Shamir setup also need the Security
+Officer's PIN. `qrdb ceremony sign-csr`, `qrdb barrier rekey`,
+`qrdb barrier recovery generate` and `qrdb barrier init-shamir` take it from
+`--so-pin-file` (a regular file you own, mode 0600 or stricter) or
+`--so-pin-stdin`. See [The SO PIN](api.md#the-so-pin).
+
+You cannot edit the built-in roles: their permissions are fixed. The full list
+is in [api.md](api.md#built-in-role-grants). What you *can* do is bring them
+back into line with the software you are
 running, after an upgrade renamed or added a permission:
 
 ```bash

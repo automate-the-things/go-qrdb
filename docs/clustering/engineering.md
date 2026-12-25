@@ -419,7 +419,7 @@ claim, and it is the claim `GODEBUG` itself makes.
 **What this does NOT do.** It does not make the Noise suite work under FIPS —
 nothing can, short of a different handshake, which is why the P-256 suite
 exists. See
-[fips140-mode.md](../seal/fips140-mode.md) for the FIPS register and the
+[fips140-mode.md](../barrier-seal/engineering.md#exemption-register) for the FIPS register and the
 remaining gaps.
 
 ### Dynamic membership — `pkg/cluster`
@@ -436,22 +436,22 @@ lower-level `client.NewMembershipStore()` / `client.NewMembershipReconfigurer()`
 ### Cluster feature gate — `pkg/cluster/featuregate`
 
 ```go
-type Feature string
-const GuardedWrites Feature = "guarded-writes"
-const ClusterShardIDs Feature = "cluster-shard-ids"
-func Supported() []Feature
+// feature.Feature is the string type declared in pkg/feature.
+const GuardedWrites feature.Feature = "guarded-writes"
+const ClusterShardIDs feature.Feature = "cluster-shard-ids"
+func Supported() []feature.Feature
 func SupportedNames() []string
 
 const AdvertisementPrefix = "__sys:cluster/features/nodes/"
 const ActivationPrefix    = "__sys:cluster/features/activated/"
 
 func New(cfg Config) (*Gate, error)
-func (g *Gate) Enabled(shardID uint64, f Feature) bool
-func (g *Gate) Supports(raftAddr string, f Feature) bool
+func (g *Gate) Enabled(shardID uint64, f feature.Feature) bool
+func (g *Gate) Supports(raftAddr string, f feature.Feature) bool
 func (g *Gate) AdmitReplica(shardID uint64, raftAddr string) error // *UnsupportedReplicaError
 func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, error) // *release.GapError, *UnannouncedCandidateError, *UnknownMemberReleaseError, *UnsupportedReplicaError, *StoreError
 func (g *Gate) CheckConfigBinding(shardID uint64, b ConfigBinding) error // *StaleConfigurationError, *StoreError
-func (g *Gate) Activated(f Feature) bool
+func (g *Gate) Activated(f feature.Feature) bool
 func (g *Gate) AdvertisedSelf() (Self, error)
 func (g *Gate) CheckActivated(ctx context.Context, kv ActivationKV) error
 func (g *Gate) Refusal() error
@@ -886,7 +886,7 @@ type ShardStatsResponse struct {
 type RebalancePlanRequest struct {
 	MaxMoves      int     `json:"max_moves"`      // 0 = no limit
 	DryRun        bool    `json:"dry_run"`
-	TargetBalance float64 `json:"target_balance"` // 0-100; 0 = perfectly balanced
+	TargetBalance float64 `json:"target_balance"` // 0-100, percent of the mean; 0 = as balanced as possible
 }
 type RebalanceMove struct {
 	ShardID        uint64 `json:"shard_id"`
@@ -911,7 +911,7 @@ type RebalanceMoveFailure struct {
 	ShardID  uint64 `json:"shard_id"`
 	FromNode string `json:"from_node"`
 	ToNode   string `json:"to_node"`
-	Step     string `json:"step,omitempty"` // dedicated-group phase; empty for a generic move
+	Step     string `json:"step,omitempty"` // phase that failed; empty when refused before it started
 	Error    string `json:"error"`
 }
 type NodeLoad struct {
@@ -1049,15 +1049,38 @@ type ImbalanceReport struct {
   inside an attempt or between two -- it logs `startup read still waiting` at
   WARN every `server.StartupWaitReportInterval` (5s), naming the read, the time
   elapsed and the budget, and once an attempt has failed, the attempts made
-  and cut off and the last error. A step that stays on the boot's context,
-  such as a provisioning write, is reported the same way while it outlasts its
-  attempt's bound. The shard
+  and cut off and the last error. A step run inside such a read that stays on
+  the boot's context, such as a provisioning write, is reported the same way
+  while it outlasts its attempt's bound. First boot is not run inside one; see
+  the next item. The shard
   waits (`server.WaitForShardLeader`, `server.WaitForShardServing`) log
   `startup still waiting` on the same interval with what they wait for, the
   shard, the polls, the elapsed time, the budget and the last probe error, and
   the member-record publisher logs `member record still waiting to publish`.
-  A restarted node that has not served `/health` after a few seconds has said
-  why in its log.
+  A restarted node held up by one of these waits has said why in its log
+  within a few seconds.
+- **First boot logs its steps, not periodic progress.** In `qrdbd`'s first
+  boot (`runFirstBoot`) only the wait for the system shard's leader repeats
+  its log line, as `startup still waiting`. The later waits log nothing while
+  they run:
+  - The lookup for an existing admin (5s at most) logs nothing itself. An
+    admin that needs no repair ends first boot with a DEBUG line. One that is
+    not yet the System user, or holds no live certificate binding, is logged
+    at INFO before the repair.
+  - The wait for the admin's certificate, made only when the mTLS binding
+    policy is `required`, lasts up to 30s. If it finds neither a binding nor a
+    pending record, it logs one WARN and first boot continues without a
+    certificate.
+  - `first-boot: bootstrapping system tenant + roles + admin user` is logged
+    at INFO once, before the tenant, roles and admin are written. Each one
+    created is logged at INFO, and `first-boot complete` ends the step.
+    Retries while a new leader is not ready to serve reads (up to 15s) are
+    not logged.
+  - A node that is not the leader logs `first-boot: waiting for leader to
+    replicate admin` at INFO once, then waits up to 30s. It ends with
+    `auth bootstrap: admin user replicated from leader` at INFO, or with
+    `auth bootstrap: admin user not replicated before the deadline; boot
+    fails` at ERROR.
 - **`qrdbd` waits for the system shard's leader for as long as it runs, in
   rounds measured in time, not in a count of polls.** Before its first Raft
   write -- the auth bootstrap and first boot,
@@ -1153,6 +1176,7 @@ type ImbalanceReport struct {
 | `admin:topology` | every shard's replicas and addresses | cross |
 | `admin:state_hash` | every local replica's applied index and state digest, isolated tenants' included | cross |
 | `admin:replica_state` | this node's replicas' applied index and state-machine hash — a diagnostic that holds each state machine's read lock while it hashes; held by no built-in role but Owner | cross |
+| `admin:feature_withdraw` | withdrawing a cluster feature's activation that has not committed, so the cluster can roll back to a release without the feature | cross |
 | `admin:node_compaction` | the node keyspace's scheduled-compaction policy (see [../key-value/engineering.md](../key-value/engineering.md) "Node-keyspace compaction") | cross |
 | `rebalance:stats` / `rebalance:plan` / `rebalance:report` | read-only | cross |
 | `rebalance:execute` | **physically moves shards** — separate grant | cross |
@@ -1193,6 +1217,10 @@ database's owning tenant.
 | Rebalance execute on a node that cannot read the placement records (e.g. mid-election) | `*service.RebalancePlacementReadError`; the whole plan is refused before any move, `UNAVAILABLE` / REST 503. The records are what tell a dedicated tenant shard (tenant-aware MOVE) from a generic one, so an unread index is never treated as an empty one | **yes** (retry) |
 | Rebalance MOVE submitted (or forwarded) to a node holding no replica of the dedicated group at all | `resolveMoveLeader` (`pkg/service/rebalance_service.go`) picks any OTHER replica, never the MOVE's own source, as the forwarding target — so the chain is bounded at 3 hops, deterministically: guessed member (never the source) → the group's actual current leader, if different → the post-transfer new leader, only if that leader was also the source. `forwardToLeader`'s `maxForwardHops` (`pkg/api/rest/server.go`) is sized for exactly this chain; guessing the source outright could need a hop that guard rejects as a false `*rest.LeaderForwardLoopError` | **yes** |
 | Rebalance move to a host the shard's committed membership already names (voter, observer or witness) | `*service.RebalanceTargetHostsReplicaError`, logged; the move counts as failed. The new replica ID is past every ID the membership has used, removed ones included | **yes** |
+| Rebalance plan with a `TargetBalance` outside 0-100, NaN included | `*service.InvalidTargetBalanceError`; `INVALID_ARGUMENT` / REST 400 | **yes** |
+| Rebalance move of a shared shard off its only voter | `*service.RebalanceSoleReplicaError`, logged; the move counts as failed and nothing was proposed | **yes** |
+| A shared shard's new replica makes no progress for 30s, or is not caught up within 10m | `*service.RebalanceMoveError` at `catch-up` wrapping `*service.RebalanceCatchUpError`; the source stays a voter and the new replica stays in the membership | **yes** |
+| The shard's membership changes under a shared shard's move | The changes are fenced on the membership's `ConfigChangeID`: the next step is refused and the move fails at that step, before the source is removed | **yes** |
 | Rebalance move to a host with no committed identity | `*service.MemberIdentityError`, logged; the move counts as failed | **yes** |
 | Founding a dedicated database whose placement names a host the system shard never committed | `*service.MemberIdentityError` from the factory; the shard does not start | **yes** |
 | Multicast configured without a secret | method does not run | **yes** |
@@ -1228,7 +1256,7 @@ Discovery lives under the `discovery` block — see
 | Setting | Flag | Meaning |
 |---|---|---|
 | `discovery.dynamic_membership` | `--dynamic-membership` | enable the membership manager |
-| `discovery.min_peers` | `--cluster-min-peers` | auto-removal quorum floor (`MinQuorum`) |
+| `discovery.min_peers` | `--cluster-min-peers` | minimum cluster size; `0` means 3. Its quorum size is what bootstrap needs to find and the floor of automatic removal (`MinQuorum`) |
 | `raft.peers` | — | `id=address` specs for the `static` method |
 | `raft.member_identities` | `--member-identities` | `id=spki:<hex>` identities of the other replicas; required for a multi-node cluster |
 | DNS SRV target | — | `{service}.{proto}.{domain}`, default `_raft._udp` |

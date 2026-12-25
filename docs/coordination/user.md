@@ -42,20 +42,22 @@ there.
 
 There is no `qrdb coordination` command. You can still try the pieces by hand
 with the primitives the surface composes. This needs a running `qrdbd` node. The
-examples use REST on the admin port, `63002`.
+examples use REST on the admin port, `63002`. REST uses TLS only, and the
+`curl` commands need your CA and client certificate.
 
 Check the node:
 
 ```bash
-qrdb --transport rest --server http://127.0.0.1:63002 admin capabilities --output json
-curl http://127.0.0.1:63002/capabilities
+qrdb --transport rest --server https://127.0.0.1:63002 admin capabilities --output json
+curl --cacert ca.pem --cert client.pem --key client-key.pem https://127.0.0.1:63002/capabilities
 ```
 
 Grant a 30-second lease and note the `id` in the answer:
 
 ```bash
-qrdb --transport rest --server http://127.0.0.1:63002 lease grant --ttl 30
-curl -X POST http://127.0.0.1:63002/lease/grant \
+qrdb --transport rest --server https://127.0.0.1:63002 lease grant --ttl 30
+curl --cacert ca.pem --cert client.pem --key client-key.pem \
+  -X POST https://127.0.0.1:63002/lease/grant \
   -H 'Content-Type: application/json' -d '{"ttl": 30}'
 ```
 
@@ -63,10 +65,11 @@ Bind a key to the lease, then renew and inspect it. Replace `<id>` with the
 lease id:
 
 ```bash
-qrdb --transport rest --server http://127.0.0.1:63002 kv put service/indexer/leader me --lease-id <id>
-qrdb --transport rest --server http://127.0.0.1:63002 lease keep-alive <id>
-qrdb --transport rest --server http://127.0.0.1:63002 lease ttl <id>
-curl -X POST http://127.0.0.1:63002/lease/keepalive \
+qrdb --transport rest --server https://127.0.0.1:63002 kv put service/indexer/leader me --lease-id <id>
+qrdb --transport rest --server https://127.0.0.1:63002 lease keep-alive <id>
+qrdb --transport rest --server https://127.0.0.1:63002 lease ttl <id>
+curl --cacert ca.pem --cert client.pem --key client-key.pem \
+  -X POST https://127.0.0.1:63002/lease/keepalive \
   -H 'Content-Type: application/json' -d '{"lease_id": <id>}'
 ```
 
@@ -74,7 +77,7 @@ Watch a prefix for one minute. Run this in a second terminal and write to the
 prefix from the first:
 
 ```bash
-qrdb --transport rest --server http://127.0.0.1:63002 watch --prefix fleet/ --timeout 60s
+qrdb --transport rest --server https://127.0.0.1:63002 watch --prefix fleet/ --timeout 60s
 ```
 
 Let the lease run out, or revoke it with `qrdb lease revoke <id>`. The key
@@ -344,7 +347,7 @@ Two limits to plan around:
 | `Done` closes while you were renewing on time | the round trips, not your sleep, ate the budget, or the host stalled past the TTL | measure the keepalive round trip. If it is large, lengthen the TTL or shorten the interval |
 | `Release` returns an error | the revoke was not acknowledged, so the key may still be held | the lease is unchanged and `Done` is still open. **Retry the release** |
 | `CompareAndSwap` returns `(false, nil)` | the precondition lost | this is an outcome, not an error; handle it |
-| `CoordinationUnsupportedError` | the node has turned that family off (`lease.enabled` or `watch.enabled` is `false`) | run `qrdb admin capabilities --output json`, then ask the operator to enable it |
+| `CoordinationUnsupportedError` | the client's transport lacks a part the surface needs, or an argument is nil | this is a wiring error: fix the client setup |
 | `WatcherLimitError` from `Watch` or `Err()` | every `watch.max_watchers` slot on the node is held | retry later, or have the operator raise the limit |
 | A watch ends with any other non-nil, non-context `Err()` | the server dropped you; you may have missed changes | reconcile with `Get`, then re-establish. If it recurs, your consumer is too slow |
 | `Watch` events stop arriving but the channel stays open | there is nothing to report | idle is not dead. Only a closed channel means the watch is over |

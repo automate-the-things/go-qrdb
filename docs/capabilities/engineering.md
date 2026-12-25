@@ -51,8 +51,9 @@ commonly with `service.CapabilityUnsupportedError`, which the SDK returns as
 
 | Fields | `true` when |
 |---|---|
-| `kv`, `batch`, `index`, `transaction`, `lock` | always |
+| `kv`, `batch`, `index`, `transaction` | always |
 | `mvcc`, `watch`, `lease` | `mvcc.enabled`, `watch.enabled`, `lease.enabled`; each is `true` when unset |
+| `lock` | `transaction`, `lease` and `watch` are all `true` |
 | `cluster`, `backup`, `rebalance` | `mode` is `raft` (the default when unset) |
 | `etcd` | `mode` is `raft` and the build has `qrdb_etcd` |
 | `timeSeries`, `vector`, `sql`, `mysql`, `postgresql`, `fts` | the build has `qrdb_ts`, `qrdb_vector`, `qrdb_sql`, `qrdb_mysql`, `qrdb_pgsql`, `qrdb_fts` |
@@ -65,6 +66,10 @@ On a raft node, narrowing then clears each of `kv`, `batch`, `transaction`,
 `mvcc`, `index`, `lease`, `watch` and `timeSeries` that the configured state
 machine does not declare, and clears `lock` unless `transaction`, `lease` and
 `watch` are all `true`. A standalone node is not narrowed.
+
+The daemon computes its profile in `nodeCapabilities` (`cmd/qrdbd/start.go`),
+which gives `EffectiveCapabilities` the seal, database, embedding, mvcc,
+watch and lease sections the node was started with.
 
 `WireVersion` changes only with a breaking wire-schema change, in the same
 change, and only upward by one. `make check-proto-breaking`
@@ -86,9 +91,14 @@ health, `admin status` and `admin peers` commands. The test that runs
 integration-test-clustering`; the standalone report is checked in `make
 integration-test-run-modes`.
 
+`TestNodeCapabilities_*` in `cmd/qrdbd` pins the daemon's `rag` and `lock` from a
+configuration file, in both modes. `make integration-test-rag` checks `rag` over
+every CLI transport, on a node with an embedding provider and on one without.
+
 `pkg/capabilities` tests the wire version (`Get` before and after `Seal`; a
 `Seal` carrying another value is overwritten) and the JSON document against
-`pkg/capabilities/testdata/capabilities.v1.json`: a member of that fixture that
+the fixture of the current wire version,
+`pkg/capabilities/testdata/capabilities.v2.json`: a member of that fixture that
 is renamed, removed or encoded differently fails. The server transports and the
 SDK transports each test their own mapping of the report. `make test-proto-breaking` runs
 `scripts/check-proto-breaking_test.sh` on the fixtures under

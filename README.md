@@ -99,11 +99,9 @@ is the full index; start with the [glossary](docs/GLOSSARY.md).
 | [time-series](docs/time-series/) | metrics, tags, aggregation, retention *(`qrdb_ts`)* |
 | [embeddings](docs/embeddings/) | text→vector provider proxy with caching |
 | [rag](docs/rag/) | chunking, ingestion, semantic retrieval |
-| [etcd-compatibility](docs/etcd-compatibility/) | per-database etcd v3 endpoints *(`qrdb_etcd`)* |
-| [etcd-range-delete](docs/etcd-range-delete/) | `Range`, `DeleteRange` and `Put` semantics of the etcd listener *(`qrdb_etcd`)* |
+| [etcd-compatibility](docs/etcd-compatibility/) | per-database etcd v3 endpoints: `Range`, `DeleteRange`, `Put`, `Txn`, leases, and what is tested of the Kubernetes request patterns *(`qrdb_etcd`)* |
 | [etcd-watch](docs/etcd-watch/) | `Watch` semantics of the etcd listener: key ranges, previous values, filters, progress, replay *(`qrdb_etcd`)* |
 | [etcd-status](docs/etcd-status/) | the `Status` RPC of the etcd listener *(`qrdb_etcd`)* |
-| [etcd-kubernetes-conformance](docs/etcd-kubernetes-conformance/) | *(planned)* proof that the etcd listener backs `kube-apiserver` |
 
 ### Storage and operations
 
@@ -125,6 +123,7 @@ is the full index; start with the [glossary](docs/GLOSSARY.md).
 | [deployment](docs/deployment/) | host requirements — locked memory, container and systemd caps, the listener and firewall table |
 | [release](docs/release/) | cutting a release: `make release-alpha`, VERSION as the release record, lockstep module tags, the Release workflow's post-publish validation |
 | [api-server](docs/api-server/) | the unified multi-protocol server and the `ServiceModule` seam |
+| [plugin-lock](docs/plugin-lock/) | `plugins.lock`: the plugins a distribution is built with, pinned by version and digest, and the build check that compares it with `go.mod` and `go.sum` |
 | [replica-forwarding](docs/replica-forwarding/) | a node that holds no replica of a database forwards the request to its replica leader, on the caller's behalf, on REST, gRPC, the Unix socket, QUIC, MCP and embedded; streams are refused, not forwarded |
 
 ### Security and identity
@@ -156,9 +155,8 @@ is the full index; start with the [glossary](docs/GLOSSARY.md).
 | [qrdb-console](https://github.com/automate-the-things/qrdb-console) | the Wails desktop application *(build tag `desktop`)* |
 | [typescript-sdk](docs/typescript-sdk/) | the `@qrdb/sdk` TypeScript client package, REST/Wails transports, typed errors, and contract tests |
 
-Reference folders: [auth/](docs/auth/) and [seal/](docs/seal/) hold deeper
-material on identity and sealing, [decisions/](docs/decisions/) the design
-decision records, [plans/](docs/plans/) the implementation plans, and
+Reference folders: [decisions/](docs/decisions/) holds the design decision
+records, [plans/](docs/plans/) the implementation plans, and
 [reference/](docs/reference/) copies of the standards the code implements.
 
 ## License

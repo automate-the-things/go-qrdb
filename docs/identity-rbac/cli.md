@@ -126,7 +126,7 @@ same opaque refusal an unknown or expired token gets, by design (see
 ### `qrdb register`
 
 Creates your own account in a tenant whose registration mode is `open`
-([registration.md](registration.md)). Like `qrdb enroll` it is a top-level
+([user.md](user.md#letting-people-register-themselves)). Like `qrdb enroll` it is a top-level
 command that needs no credential, on every transport. The account gets the
 tenant's built-in `user` role and nothing more.
 
@@ -588,7 +588,7 @@ which stays with the Security Officer, as `roles:delete` does.
 own tenant (the document format is [the policy schema](user.md#policy-schema)).
 Every verb acts on that tenant and works on every transport the root
 `--transport` flag selects. A stored policy does **not** feed the ABAC
-evaluator yet: these verbs store and return documents, and an authorization
+evaluator: these verbs store and return documents, and an authorization
 decision does not change when one is created, updated or deleted.
 
 One flag is shared by every verb:
@@ -682,7 +682,8 @@ refused with "a built-in role cannot be assigned (unassigned) by a
 tenant-agent without the Admin role"; `qrdb roles assign` of the `system`
 tenant's `tenant-agent` id is refused with "the tenant-agent role is
 assignable only within a non-system tenant" (see
-[../auth/roles.md](../auth/roles.md#the-tenant-agent-role-not-a-fips-role)).
+[architecture.md](architecture.md#built-in-roles)). The permissions of each role
+are in [api.md](api.md#built-in-role-grants).
 Their identifiers are deterministic,
 so they are the same on every node. Their permissions are fixed too — the one
 supported way to change them is `qrdb roles reconcile`, which converges them

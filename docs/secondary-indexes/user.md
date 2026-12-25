@@ -86,15 +86,17 @@ adults, err := dao.Find(ctx).Where("Age >= ?", 2).Execute()
 
 `>`, `>=`, `<`, `<=`, `BETWEEN` and `=` all use the index. `PREFIX` on a number
 does not — it asks about the digits, so it scans and filters instead. A numeric
-type with its own `MarshalJSON` or `MarshalText` is indexed as text.
+type with its own `MarshalJSON` or `MarshalText` is indexed as text, and a query
+on it scans every record.
 
 ## Query with the fluent API
 
 `Find(ctx)` builds a query; `Where` calls combine with AND; `Execute`,
-`ExecutePage`, `First` or `Count` runs it. Name fields by their Go name. The
+`ExecutePage`, `First` or `Count` runs it. In `Where`, name a field by its Go name
+or its JSON name; in `OrderBy`, by its Go name. The
 operators are `=`, `!=`, `>`, `>=`, `<`, `<=`, `IN`, `BETWEEN` and `PREFIX`.
-For `=` and `!=` on a field that is not answered by an index, pass a value of
-the field's exact Go type.
+Numbers compare by value, whatever their Go types. For any other type, pass a
+value of the field's type.
 
 ```go
 user, err := userDAO.Find(ctx).
@@ -131,7 +133,8 @@ n, err := userDAO.Find(ctx).
 ```
 
 `SortDirection` is `dao.SortAscending` (the default) or `dao.SortDescending`.
-`OrderBy` sorts in memory by each value's text form, so `10` sorts before `2`.
+`OrderBy` sorts in memory: numbers by value, `time.Time` in time order, and every
+other type by its text form.
 
 To group and aggregate:
 
@@ -265,8 +268,8 @@ INSERT INTO users (_id, name, email, age) VALUES (456, 'Bob', 'bob@example.com',
 ```
 
 `_id` is the entity's ID; the other columns are named by the fields' JSON
-names. `dao.WithDatabase("myapp")` lists the table in that database, but a table
-name resolves from any database. See
+names. `dao.WithDatabase("myapp")` scopes the table to that database: only
+that database lists it and opens it. See
 [engineering.md](engineering.md#entity-to-sql-bridge) for types, codecs and
 scoping.
 
@@ -308,12 +311,16 @@ contract.
 ## Troubleshooting
 
 **A compound index is not being used.** Check the leading field. An index on
-`(A, B)` helps `A = ?` and `A = ? AND B = ?`, but does nothing for `B = ?` on
-its own — the query must match a contiguous prefix starting at the first field.
+`(A, B)` helps `A = ? AND B = ?`, but does nothing for `A = ?` or `B = ?` on
+its own: the query must match at least the first two fields, in order. Tag `A`
+as well if you filter on it alone.
 
 **`A = ? AND C = ?` is still slow with an index on `(A, B, C)`.** There is a gap
-at `B`, so only the `A` prefix is used and `C` is filtered afterwards. Either
-add an index on `(A, C)` or accept the post-filter.
+at `B`, so the compound index is not used at all. Add an index on `(A, C)`, or
+tag `A` or `C`.
+
+**An `IN` filter on an indexed field returns nothing.** The planner sends `IN`
+to the index without its list of values. Run one `=` query per value instead.
 
 **Creating a unique index failed.** The existing data already violates
 uniqueness. Find and fix the duplicates first — the index refuses to be created
@@ -329,6 +336,10 @@ duplicates and issue the same create again: the first create carrying the
 strict flag over an index built without it re-reads the records and rebuilds
 the index with every record in it, or is refused, leaving the index as it was,
 if duplicates remain.
+
+A numeric index is not checked this way: a new unique `--numeric` index over
+duplicates is created and leaves the later record out. Look for duplicates
+yourself first.
 
 **A write was rejected with a uniqueness error.** That is the unique index doing
 its job. It refuses the write rather than overwriting the other record.
@@ -356,6 +367,13 @@ at its edges.** The text index was built before entries were stored in value
 order. Run `index create` for it again once every node in the group runs a
 release with the `index-key-order` cluster feature: the index is rebuilt from
 its records in value order. No record changes.
+
+**`rebuilding index "a" would clear entries of index "a:b"`.** One index's name
+is the other's followed by `:`, so their entries are stored in one range and
+rebuilding either would delete entries of the other. Drop both, then create
+them under names where neither is the other followed by `:`, such as `a` and
+`a_b`. Drop both rather than one: a drop also clears entries of the index you
+keep. No record changes.
 
 **A numeric scan fails with an invalid bound.** A bound on a numeric index must
 be a number. `NaN` has no place in the order, so it is refused rather than

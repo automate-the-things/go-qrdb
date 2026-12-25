@@ -1,7 +1,7 @@
 # Storage Engines — User Guide
 
-> **Status: NORMATIVE for shipped behaviour.** · Scope: go-qrdb ·
-> Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Test reference: `make integration-test-storage-engines`; coverage row: `test/integration/COVERAGE.md` `[storage-engines](../../docs/storage-engines/)`.
 

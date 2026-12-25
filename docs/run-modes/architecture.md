@@ -149,6 +149,87 @@ as a hot apply path by config validation. Every other state
 machine carries its own storage and rejects a non-pebble `sm_storage`.
 
 
+## Trust model of an embedded node
+
+**The embedded client is authorized like a network client.** The node builds one
+`AuthMiddleware` and hands that instance to the server and to the embedded
+transport (`n.Client()`). An in-process call is checked against the identity its
+context carries, under the same `pkg/permission` entry that REST, gRPC, QUIC,
+Unix and MCP apply to the same operation. With authentication disabled
+(`auth.enabled: false`) there is no middleware, and the embedded transport admits
+every call.
+
+**The service handles are fully trusted.** `n.Services()` and
+`n.AdminService()` have no authorization of their own. Every transport enforces
+permissions in its own handler or middleware, in front of the same service
+methods. A process that calls the handles directly is its own admission control,
+as with any library call.
+
+**A handler you add to a node listener verifies client certificates through the
+node.** `n.IssuerVerifier()` returns the trust pool the node's mTLS
+authenticator verifies against. `sdk.ResolveVerifiedChains(ctx, state, verifier)`
+returns the chain it verified, which a connection the pool admitted does not
+carry in `VerifiedChains`. See
+[../identity-rbac/api.md](../identity-rbac/api.md).
+
+## Composition of an embedded node
+
+`cmd/qrdbd` and `sdk/go/node` are sibling composition roots over the shared
+`pkg/server` core. Both wire the per-tenant infrastructure (tenant host registry,
+Raft backend factory, shard reconciler) through `server.BuildTenantInfra`.
+
+- **Standalone.** Writes apply to an MVCC engine under a `LocalBackend`. No
+  quicraft host is created, no shard is started, and no Raft log is written.
+- **Clustered.** The node creates a `quicraft.Host`, starts the system KV shard,
+  and wraps the host in a `HostAdapter`. For `raft.sm_type` empty, `pebble` or
+  `mvcc` the shard carries the lessor, the watch hub and time series. Every other
+  type comes from the state-machine registry without watch or time series.
+- **One member.** A members map with one entry selects
+  `quicraft.WithoutTransport()`, so the node opens no Raft port.
+
+## The data directory
+
+Each mode keeps its own stores under the data directory:
+
+| Mode | Contents |
+|---|---|
+| standalone | one store per backend: `pebble/`, `file/`, `objstore/`, `objstore-lsm/`, `objstore-lsm-cache/` |
+| raft | `wal/` (the Raft log) and `nodehost/` |
+
+### The run-mode marker
+
+The first start records the mode in `.qrdb-run-mode`. The write is atomic and
+synced. The claim is taken under the lock file `.qrdb-run-mode.lock`, which stays
+in the directory.
+
+| Situation | Outcome |
+|---|---|
+| no marker | the directory is fresh and records the starting mode |
+| the marker names the starting mode | the start proceeds |
+| the marker names the other mode | `*RunModeMismatchError`, before any store opens |
+| the marker cannot be read or holds anything else | `*RunModeMarkerError` |
+| the requested mode is not a run mode | `*RunModeInvalidError`, before the directory is created or read |
+
+The error types are in `pkg/server/lifecycle`. An empty mode means `raft`.
+
+### The Raft log of a sealed node
+
+A sealed clustered node writes its Raft log under the system barrier, through
+`database.NewRaftWAL`, the code path `qrdbd` uses:
+
+| Posture | Raft log |
+|---|---|
+| seal disabled | written without encryption |
+| sealed | a shared log under the system barrier, plus a log per tenant for `dedicated_wal` databases; with system protection `none` it encrypts once encryption is enabled |
+
+The directory records its format in `<data-dir>/wal/.qrdb-wal-format`. A log is
+never converted. A log written without encryption is refused under a sealed node,
+and a log written under the barrier is refused with the seal disabled, both with
+`*database.RaftWALFormatError`. Start the node with the seal setting the log was
+written under. In a cluster of several members you can instead start one replica
+from an empty log directory, and it re-syncs from its peers. A single node has
+no peer to re-sync from.
+
 ## The feature model: three gates, one truth
 
 A feature is available iff all three gates pass. Precedence is
@@ -231,10 +312,22 @@ none of:
 `sdk/go/examples/leanstandalone` is that shape. The lean-standalone build gate
 checks the requirement against the example's import graph.
 
-**Status: not met yet.** The gate is a ratchet. It records every import edge
-by which the example still reaches a forbidden package and refuses any new
-edge. An edge that goes away must also leave the table, so the table only
-shrinks. The remaining edges are packaging rather than behaviour:
+**Status: not met yet.** The gate is a ratchet: a pass means that the example
+gained no forbidden import, not that it has none. `leanStandaloneEdges` in
+`test/buildgates/lean_standalone_test.go` lists every import edge by which the
+example still reaches a forbidden package. The gate refuses any edge outside
+the table. An edge that goes away must also leave the table, so the table only
+shrinks.
+
+The gate reads the example's import graph with `go list -deps` under the one
+build tag `codec_json`. The test file has no build tag, so `make test` runs it
+too. To run the gate alone:
+
+```sh
+make check-lean-standalone
+```
+
+The remaining edges are packaging rather than behaviour:
 
 - The SDK root's client API names the MCP error-envelope types and the cluster
   and feature-gate types. The SDK transports carry the gRPC and QUIC wire
@@ -245,6 +338,13 @@ shrinks. The remaining edges are packaging rather than behaviour:
   go-quicraft errors a proposal or read returns.
 - The engine, state-machine and store packages compile vectors or time series,
   and `pkg/database` keeps its per-database barrier log on PebbleDB.
+- The PebbleDB and vector storage packages and the Raft backend are compiled
+  by every node.
+- The embedded transport names the object-store pool, time series and
+  `pkg/api` wire types. The auth and ceremony packages name the sealed-window
+  types, and the auth middleware names the chi router.
+- The cluster enrolment, cluster seal and replica-forwarding packages name
+  cluster types.
 - The admin services compose `raftadmin.Host`, which is typed by the
   go-quicraft NodeHost.
 
@@ -302,8 +402,3 @@ Reaching zero is a package split, one feature at a time. Already separate:
   mode is accepted only after the data directory is synced, so a claim whose
   directory sync failed cannot be lost to a power cut and let the other mode
   start.
-
-## Companion documents
-
-- [../run-modes.md](../run-modes.md) — the run-modes requirements statement.
-- [../embedding.md](../embedding.md) — embedding qrdb in a Go program.

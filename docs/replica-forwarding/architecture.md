@@ -166,6 +166,11 @@ not a replica either, or a follower naming its leader -- is told apart from
 every other answer by its structured reason (see [api.md](api.md)), so the
 forwarding node acts on it without parsing a message.
 
+All of a node's QUIC forwards to one target share one connection. When several
+first forwards dial at once, the first connection kept is the one they all
+use, and the others are closed before a request runs on them. A caller that
+gives up while its stream is opening leaves the connection to the others.
+
 A QUIC forward runs over a UDP socket **connected** to the target. A target
 whose process died then fails the connection's next keep-alive (the kernel's
 port-unreachable), the connection closes, and the next forward finds the
@@ -204,12 +209,13 @@ HTTP/3 connection to this node, so it is served where it lands.
 
 - **The forwarding node reads the request.** It terminates the caller's TLS,
   authenticates and authorizes the caller, and re-sends the request body over
-  node mTLS, so the request and its answer are in plaintext on that node. This
-  holds for every tenant, an isolated one included: any node that is not a
-  replica terminates the connection and forwards. Layer-4 passthrough, which
-  would keep a node outside a tenant's serving set from reading its requests,
-  is planned, not shipped (SPEC row tenant-l4-passthrough,
-  [../multi-tenancy/architecture.md](../multi-tenancy/architecture.md)).
+  node mTLS, so the request and its answer are in plaintext on that node. For
+  an isolated tenant the forwarding node is therefore inside the tenant's
+  serving set only: a node outside it relays the still-encrypted connection
+  unterminated (layer-4 passthrough,
+  [../multi-tenancy/architecture.md](../multi-tenancy/architecture.md)) and
+  never forwards on behalf (SPEC rows strict-tenant-isolation,
+  serving-set-placement and tenant-l4-passthrough).
 - **Only a cluster node may assert on a caller's behalf.** The assertion is
   honored only when the mTLS peer presents a node-scoped SPIFFE certificate
   issued by the cluster CA: every transport's on-behalf path passes one gate
@@ -320,10 +326,17 @@ HTTP/3 connection to this node, so it is served where it lands.
   `MemberByAddress` on the shared `replicaforward.Locator`, as the
   per-database path does, and send one hop that skips placement and the
   bounded retry: a leader is one node, not a set to retry across. The
-  leader's answer, error or not, is the final result; on these transports a
-  forward that never reached the leader, or a refusal naming no leader or one
-  with no member record, answers with the follower's own refusal.
-  On gRPC, QUIC and MCP `replica_forwarding.timeout` bounds that hop from the leader lookup on: the
+  leader's answer, error or not, is the final result -- on gRPC that includes
+  a refusal by an interceptor in front of the leader's handlers, which carries
+  no `x-qrdb-served-by`; a forward that never reached the leader, or a refusal
+  naming no leader or one with no member record, answers with the follower's
+  own refusal. A call that was sent and lost its answer is neither: the leader
+  may have applied it, so it answers unavailable, or deadline exceeded, and
+  never `NOT_LEADER`, which would tell the caller that nothing was applied and
+  to send the call again. It is not sent a second time. REST answers 502 for
+  any leader forward that failed (see [api.md](api.md#status-mapping)).
+  On gRPC, QUIC and MCP `replica_forwarding.timeout` bounds that hop from the
+  leader lookup on: the
   member records are a system-shard read, and one that cannot complete falls
   back to the follower's typed refusal (`Unavailable`) when the timeout
   expires. A membership change reaches its transport naming no leader only

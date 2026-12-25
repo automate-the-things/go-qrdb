@@ -98,8 +98,9 @@ var DefaultPlacementPolicyAlgorithms = placementpolicy.DefaultAlgorithms
 // owns the policy, its signer chain and the evaluator; it appraises no node
 // itself. The two seams the evaluator asks are go-xkms's, supplied by the
 // composer with node.WithNodeAttributeSource and node.WithNodeAdmission. In
-// this release those options only supply the dependencies for the row's
-// placement slices: no running node's placement or key delivery asks them yet.
+// this release those options only supply the dependencies: key delivery and
+// barrier init enforce a named set, and refuse every node under a selector or
+// a required attestation, without asking them; placement asks nothing yet.
 type (
 	// NodeAttributeSource returns a node's attested attributes. go-xkms
 	// implements it.

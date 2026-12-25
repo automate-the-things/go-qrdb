@@ -97,8 +97,11 @@ bounds, and builds the etcd response header.
   applied at one revision, and the answer comes from that entry. A `Put` with
   `ignore_value` or `ignore_lease` reads the key first and writes under a compare
   that its mod revision is unchanged, trying up to 16 times.
-- **A `Range` is one read at one revision.** With a `limit` it loads the values
-  of the keys it answers and no others, except when it sorts by value.
+- **A `Range` is one read at one revision.** The keys, `count`, `more` and the
+  header revision all come from that read. `count` is every key in the range at
+  that revision; the mod and create revision bounds do not reduce it. With a
+  `limit` it loads the values of the keys it answers and no others, except when
+  it sorts by value.
 - **`Compact` compacts this database's history only.** The namespaced MVCC
   service compacts the database's own `<tenant>/<database>/` prefix (its whole
   shard under raft isolation); revisions stay store-global on the shared shard,
@@ -143,6 +146,7 @@ bounds, and builds the etcd response header.
 | Barrier sealed | requests refused | **yes** |
 | Serving Raft group unknown or not held by this node | `MemberList` and `Status` are `UNAVAILABLE` | **yes** |
 | The state machine keeps no MVCC revision history (the default `pebble`) | the server refuses to start (`etcd.RevisionHistoryRequiredError`); a `Put` that reaches one is `FailedPrecondition`, never revision 0 | **yes** |
+| The database has no transaction service (no stock composition; an embedder's own service registry) | the server refuses to start (`service.CapabilityUnsupportedError`): a put or delete is never answered from a separate read | **yes** |
 
 **Streams end when their database stops serving.** A `Watch` or
 `LeaseKeepAlive` stream is guarded by its database (`etcd.StreamGuard`): the
@@ -184,6 +188,22 @@ make coverage-etcd        # etcd coverage; fails below COVER_MIN (91%)
   (`make integration-test-etcd-range-delete`), against a self-spawned `qrdbd`. The
   per-transport accounting is the `etcd-compatibility` row of
   [test/integration/COVERAGE.md](../../test/integration/COVERAGE.md).
+
+No test runs Kubernetes code. These integration tests, in `test/integration`,
+drive the behaviour `kube-apiserver` depends on with the upstream etcd client:
+
+| Behaviour | Test | Nodes |
+|---|---|---|
+| Of two clients racing a compare-and-swap `Txn` on one revision, exactly one wins | `TestEtcd_TxnCreateIfAbsentAndRace` | one |
+| Of several clients racing a compare-and-swap on one key, exactly one wins and calls `Compact`; compacted and future revisions are then refused | `TestEtcd_CompactionCycleRace` | three, through one node's listener |
+| A watch from a compacted revision ends with etcd's compacted error | `TestEtcd_WatchCompacted` | one |
+| `Status` reports the new leader after a leadership transfer | `TestEtcd_StatusLeaderAfterTransfer` | three |
+
+Not tested through the listener: the API server's own storage and integration
+tests, etcd's robustness tests, and linearizability under leader kills. The
+[cluster verification](../cluster-verification/api.md) harness checks
+linearizability under a leader kill over QUIC, gRPC or REST only.
+`kube-apiserver` is not a supported client ([api.md](api.md#kubernetes)).
 
 ## Observability
 

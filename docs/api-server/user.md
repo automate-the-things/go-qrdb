@@ -52,7 +52,7 @@ qrdb --server https://db.example.com:63002 \
 ```bash
 qrdb kv get hello                                          # unix socket, default
 qrdb --server https://db.example.com:63002 kv get hello    # scheme implies REST
-qrdb --transport grpc --server grpcs://db.example.com:63003 kv get hello
+qrdb --server grpcs://db.example.com:63003 kv get hello    # scheme implies gRPC
 ```
 
 The examples leave out `--ca-file`, `--cert-file` and `--key-file` for space.
@@ -351,7 +351,7 @@ keep up with the write rate; the histograms above show by how much.
 
 Higher layers add capabilities as **modules** registered into this same server,
 rather than running a second one. That is Go code at composition time, not
-configuration — see [engineering.md](engineering.md). The property worth knowing
+configuration — see the [module author guide](modules.md). The property worth knowing
 as an operator: a module can establish *who* a caller is, but the host still
 decides *what they may do*, and roles always come from the store rather than
 from any token a module accepts.

@@ -93,8 +93,8 @@ interface is `Status`, `Rotate`, `Retire`, `Encrypt`, `Decrypt` and `Rewrap`,
 each acting on the tenant it is given, and carries operations only: no method
 takes or returns a key. `dek.NamedProvider` is the optional second interface
 on the same value: `CreateKey`, `KeyStatus`, `ListKeys`, `RotateKey`,
-`DisableKey`, `DestroyKey`, `EncryptKey` and `DecryptKey`. The service calls
-`CreateKey` and `ListKeys`; a provider without the interface is answered with
+`DisableKey`, `DestroyKey`, `EncryptKey` and `DecryptKey`. The service sends
+every named-key call to it; a provider without the interface is answered with
 `*dek.UnsupportedError`. `dek.Keyring` is the software default and satisfies
 both (compile-time asserted).
 

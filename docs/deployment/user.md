@@ -152,6 +152,161 @@ pause is the case to watch.
 Near or after lease expiry a read falls back to the heartbeat round on its own;
 nothing needs configuring for that. See [../key-value/engineering.md](../key-value/engineering.md#leaseread) for why.
 
+## Run dedicated Raft databases across nodes
+
+A tenant with isolation type `raft` gets one Raft group per database, with its
+replicas on nodes that qrdb picks. This section sets one up on a running
+cluster. How it works inside is in
+[architecture.md](architecture.md#dedicated-raft-databases).
+
+You need:
+
+- A running cluster with at least as many healthy nodes as the replicas you
+  want. To form one, see
+  [../clustering/user.md](../clustering/user.md#start-a-three-node-cluster-with-static-peers).
+- The same `auth.cluster_trust_domain` (default `qrdb.cluster`) on every node,
+  and node certificates with the URI SAN
+  `spiffe://<trust-domain>/node/<raft-address>`.
+- A volume pool. A `raft` tenant is always placed on one.
+
+### Configure every node
+
+Put the same tenant defaults on every node. A `raft` tenant is checked against
+`tenant.default_entitlements` when it is created, because it has no
+entitlements of its own yet. `qrdb tenant set-entitlement` cannot help at that
+point.
+
+```yaml
+auth:
+  cluster_trust_domain: "qrdb.cluster"
+
+storage:
+  volume_pools:
+    - name: "default"
+      path: "/var/qrdb/pools/default"   # this node's own mount for the pool
+      provider: "dir"
+
+tenant:
+  default_entitlements:
+    allowed_isolation_modes: [prefix, volume, raft]
+    allow_dedicated_raft: true
+    allow_volume_storage: true
+    allowed_volume_pools: [default]     # empty means no pool; the first is the default
+  default_quotas:
+    max_raft_groups: 10
+    max_replicas_per_group: 3
+    max_total_replicas: 30
+    max_storage_bytes: 10737418240      # 10 GiB, reserved in the pool per tenant
+```
+
+The path may differ from node to node; the pool name may not. Creating a
+tenant reserves its `max_storage_bytes` of the pool's capacity.
+
+Then add the pool to the cluster's catalog, once:
+
+```bash
+qrdb volume-pool create default --description "Tenant volumes"
+```
+
+Without `--capacity` the pool takes the smallest size that a healthy node
+reports. See [../volume-pools/](../volume-pools/) for managing pools.
+
+If several nodes share one host, their admin ports differ. Tell each node where
+its peers' admin APIs are, because it otherwise takes the peer's Raft host and
+its own admin port:
+
+```yaml
+auth:
+  peer_admin_urls:
+    - raft_addr: "127.0.0.1:63011"
+      admin_url: "https://127.0.0.1:63012"
+    - raft_addr: "127.0.0.1:63021"
+      admin_url: "https://127.0.0.1:63022"
+```
+
+### Create the tenant and a database
+
+Create the tenant with `--isolation-type raft`, then initialize its barrier.
+Both steps are in the multi-tenancy guide:
+[Creating tenants](../multi-tenancy/user.md#creating-tenants) and
+[The tenant's own barrier](../multi-tenancy/user.md#the-tenants-own-barrier).
+
+As the tenant, create a database with three replicas:
+
+```bash
+qrdb database create payments --backend raft --replicas 3
+```
+
+Over REST:
+
+```bash
+curl -X POST https://127.0.0.1:63002/v1/databases \
+  --cert acme-admin.pem --key acme-admin-key.pem --cacert ca.pem \
+  -H "Content-Type: application/json" \
+  -d '{"name": "payments", "backend": "raft", "replicas": 3}'
+```
+
+- `--replicas` defaults to 1.
+- A count above the number of nodes in the cluster is lowered to that number.
+  `--replicas 5` on three nodes gives three. Nodes that are down still count,
+  so the create fails with `placement: insufficient healthy nodes` when too few
+  are healthy.
+- If the lowered count is above `max_replicas_per_group`, or takes the tenant past
+  `max_total_replicas` or `max_raft_groups`, the create is refused.
+- `"dedicatedWal": true` in the REST body asks for a Raft log encrypted under
+  the tenant's own key. The CLI has no flag for it. A tenant that is not
+  entitled to it, or is over its quota, is refused.
+
+### After a node restarts
+
+Unseal the node's own barrier first. Every node is unsealed on its own; see
+[../barrier-seal/architecture.md](../barrier-seal/architecture.md#no-cluster-auto-unseal).
+What happens to the tenant's replicas then depends on the tenant's barrier:
+
+- **Self-managed** (the default): the replica stays stopped until the tenant's
+  barrier is unsealed on that node. Point `--server` at the node:
+
+  ```bash
+  qrdb --transport rest --server https://127.0.0.1:63012 --ca-file ca.pem \
+    tenant barrier-unseal --id acme --key <base64>
+  ```
+
+  This is needed on every node that restarted. A Shamir barrier takes shares
+  through `qrdb tenant barrier-quorum submit` instead.
+- **System-managed** (`--barrier-auto-unseal`): the barrier opens with the
+  node's own, and the replica starts by itself.
+
+While one node is down or sealed the group keeps serving as long as a majority
+of its voters runs. A restart moves no replica to another node.
+
+### Change the replica count
+
+```bash
+qrdb database scale payments --replicas 5
+```
+
+A new replica joins without a vote and becomes a voter once it has caught up.
+Scaling down removes the newest replicas first and never the leader. A removed
+replica is stopped and its data directory on that node is deleted.
+
+New nodes get replicas of databases created after they joined. Existing
+databases stay where they are until you scale or rebalance them; see
+[../clustering/user.md](../clustering/user.md#moving-a-dedicated-databases-replica).
+Before you take a node away for good, move its replicas off it first.
+
+### See what runs where
+
+```bash
+qrdb database info payments    # the shard ID and the replica count
+qrdb admin topology            # the shards on this node, their leader and nodes
+qrdb admin replica-states      # applied index and state hash of each local replica
+qrdb rebalance report          # load per node
+```
+
+`topology` and `replica-states` answer for the node you call, so ask each node.
+To compare replicas, see
+[../clustering/user.md](../clustering/user.md#checking-that-replicas-agree).
+
 ## Troubleshooting
 
 - **`qrdbd: cannot derive a secure memory budget from the host's locked-memory
@@ -188,3 +343,24 @@ nothing needs configuring for that. See [../key-value/engineering.md](../key-val
 - **`secure memory wipe incomplete at shutdown`** — `qrdbd` stopped but could
   not confirm that every locked page was wiped, and it exits non-zero. Report
   it with the log.
+- **A dedicated database's replica does not start on one node** — ask that node
+  for the tenant's barrier with `qrdb tenant barrier-status --id acme`, and
+  unseal it there if it is sealed. A node that waits for a barrier logs this
+  only at debug level. Other causes are logged as `placement reconciler: shard
+  start failed` with the error; the node tries again every 5 seconds.
+- **`placement: insufficient healthy nodes`** — fewer nodes are healthy than the
+  replicas you asked for. Bring a node back, or ask for fewer.
+- **`qrdb/seal: tenant barrier is sealed`** — the node you called has not opened
+  this tenant's barrier. Unseal it on that node.
+- **`clusterkeys: delivery failed`** — only with a hardware seal strategy: a
+  node could not send the tenant's sealed key to a replica node. The create
+  itself succeeds. Check that the sender reaches the other node, and that the
+  other node's certificate carries the right SAN:
+
+  ```bash
+  curl --cert node1.pem --key node1-key.pem --cacert ca.pem \
+    https://127.0.0.1:63012/v1/cluster/nodekey
+  openssl x509 -in node2.pem -noout -ext subjectAltName
+  ```
+
+  If the nodes share a host, check `auth.peer_admin_urls` as well.

@@ -1,6 +1,6 @@
 # Vector Database — CLI
 
-> **Status: NORMATIVE for shipped behaviour; "Target" notes are design, not yet implemented** ·
+> **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
 > Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 >
@@ -218,7 +218,9 @@ qrdb vector search-hybrid --namespace docs --vector 0.1,0.2,0.3 --k 10 \
 
 ## Index maintenance
 
-Both operations are **asynchronous**: they return a handle and you poll it.
+`rebuild-index` and `compact` wait until the work is done, then print its
+handle. The progress commands show the state of that job, also from another
+terminal while it runs.
 
 ### `qrdb vector rebuild-index` / `rebuild-progress`
 

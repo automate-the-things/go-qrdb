@@ -59,20 +59,18 @@ sql:
   write_timeout: "60s"
 
 tls:
-  enabled: true        # Recommended for SQL protocols
+  enabled: true        # Required for SQL protocols
   ca_file: "ca.pem"
   cert_file: "server.pem"
   key_file: "server-key.pem"
   client_auth: "require_and_verify"
 
 auth:
-  enabled: true        # Recommended for SQL protocols
+  enabled: true        # Required for SQL protocols
 ```
 
-**Validation:** configuration validation does not require TLS or auth when the
-MySQL or PostgreSQL protocols are active. A wire listener started without an
-authentication middleware serves every connection as the system tenant, so
-enable both for any listener a client other than the local operator can reach.
+**Validation:** TLS and auth must be enabled when MySQL or PostgreSQL protocols
+are active.
 
 **`sql.default_database` exists for every tenant.** Each tenant addresses it by
 the one configured name and reaches its own namespace under it. The wire
@@ -286,7 +284,7 @@ The same operations are available on every transport via `index.IndexServicer` (
 
 ## Engine Tables
 
-Every database serves the built-in engine tables under reserved names: `qrdb_ts_datapoints` and `qrdb_ts_metrics` (`timeseries_table.go`, `metrics_table.go`) only when `capabilities.Has("timeSeries")`, and `qrdb_vector_namespaces` and `qrdb_vector_vectors` (`namespaces_table.go`, `vector_table.go`) only when `capabilities.Has("vector")`, so a build without the `qrdb_ts` or `qrdb_vector` tag has no table for that engine. `pkg/sql/provider.Database` resolves the engine tables before the relational catalog; they are read-only. `CreateTable` and `RenameTable` (`relational_ddl.go`) refuse the four names case-insensitively with `*ReservedTableNameError` (`errors.go`, "provider: table name is reserved: <name>"), which reaches clients as MySQL 1103 (SQLSTATE 42000) / PostgreSQL SQLSTATE 42939 (built as a `*mysql.SQLError`), whether or not the engine is compiled in. The old unprefixed names `datapoints`, `metrics`, `namespaces` and `vectors` are no longer engine tables and are ordinary user table names.
+Every database serves the built-in engine tables under reserved names: `qrdb_ts_datapoints` and `qrdb_ts_metrics` (`timeseries_table.go`, `metrics_table.go`) only when `capabilities.Has("timeSeries")`, and `qrdb_vector_namespaces` and `qrdb_vector_vectors` (`namespaces_table.go`, `vector_table.go`) only when `capabilities.Has("vector")`, so a build without the `qrdb_ts` or `qrdb_vector` tag has no table for that engine. `pkg/sql/provider.Database` resolves the engine tables before the relational catalog; they are read-only and always empty: each table's `PartitionRows` returns no rows, so SQL does not read the time-series or vector data. `CreateTable` and `RenameTable` (`relational_ddl.go`) refuse the four names case-insensitively with `*ReservedTableNameError` (`errors.go`, "provider: table name is reserved: <name>"), which reaches clients as MySQL 1103 (SQLSTATE 42000) / PostgreSQL SQLSTATE 42939 (built as a `*mysql.SQLError`), whether or not the engine is compiled in. The old unprefixed names `datapoints`, `metrics`, `namespaces` and `vectors` are no longer engine tables and are ordinary user table names.
 
 ## Relational Tables
 

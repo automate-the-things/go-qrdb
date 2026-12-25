@@ -319,6 +319,10 @@ the REST port, gRPC, the native QUIC transport, MCP, MySQL, PostgreSQL — joins
 decision, no per-transport literal; see
 [../configuration/architecture.md](../configuration/architecture.md#infrastructure-values-are-never-literals).
 
+The MySQL and PostgreSQL listeners are SQL wire-protocol front ends. They are
+not counted among the six transports, and a `ServiceModule` registers nothing
+on them.
+
 HTTP/3 is the case worth stating explicitly, because it is the one transport
 that does not get its own address from configuration: it shares the REST
 listener's port, and it takes the host that listener **actually bound**, read
@@ -594,7 +598,9 @@ for example [../key-value/architecture.md](../key-value/architecture.md#data-flo
   gRPC / Unix `Health`, QUIC `admin.Health`, MCP `qrdb_health`, one
   `pkg/api/publicverbs.Table` row, rate-limited before serving under the
   `admin:health` dimension by caller address), invitation redemption,
-  `GET /v1/config/initialized`, `GET /v1/ca/bootstrap` when configured, the
+  registration, `GET /v1/config/initialized`, `GET /v1/ca/bootstrap` when
+  configured, the cluster join routes when joining is configured, the bundled
+  web UI's static page when it is on, a module's own public routes, the
   two cluster key routes when a receiver is wired (they authorize the peer
   node themselves), and the MCP protected-resource metadata document when
   configured. `GET /metrics` requires authentication but no specific

@@ -89,17 +89,20 @@ is refused (409 / `FAILED_PRECONDITION`) from then on.
 
 ## Named keys
 
-Beside its default keyring, a tenant can create and list named keys over REST,
-gRPC, QUIC and MCP:
+Beside its default keyring, a tenant can hold named keys. Create, list, disable
+and destroy them over REST, gRPC, Unix, QUIC and MCP, or with `client.DEK()`:
 
 ```
 POST /v1/dek/keys/create   {"key_name": "payments"}
 GET  /v1/dek/keys
+POST /v1/dek/keys/disable  {"key_name": "payments"}
+POST /v1/dek/keys/destroy  {"key_name": "payments"}
 ```
 
-No API encrypts, decrypts, rotates, disables or destroys under a named key, and
-neither `client.DEK()` nor the CLI has named-key operations. Use the default
-keyring for data. See [api.md](api.md).
+To read the status of a named key, rotate it, or encrypt and decrypt under it,
+add `key_name` to the request. Disable and destroy cannot be undone, and data
+sealed under a destroyed key can no longer be decrypted. The CLI has no
+named-key operations. See [api.md](api.md).
 
 ## What to expect
 

@@ -13,8 +13,8 @@ verbs accept the root persistent flags documented in
 | `--tenant` | string | empty: the caller's tenant | The caller's own tenant ID. Optional; any other tenant is refused. |
 
 Ciphertexts and associated data are base64 on the command line. The group has
-no named-key verb; named keys are created and listed through the
-[API](api.md).
+no named-key verb and no key-name flag; use the [API](api.md) or the Go SDK for
+named keys.
 
 ## `qrdb dek status`
 

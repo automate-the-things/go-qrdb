@@ -47,13 +47,16 @@ validation error, `CertBindingExpiredError` and store errors.
 | Redeem an invitation | `POST /invitations/redeem` (public) | `RedeemInvitation` (public method) | `invitation.Redeem` (public frame) | `qrdb_invitation_redeem` on the separate, public `/mcp/enroll` server | `RedeemInvitation` | none — unauthenticated |
 
 Invite is `ScopeSelfStrict`: it acts on the caller's own tenant, same as
-every certificate-enrolment verb. Three verbs in the product need no
-credential: Health, `RedeemInvitation` and `Register`. See
+every certificate-enrolment verb. Three verbs need no credential on any
+transport: Health, `RedeemInvitation` and `Register`. A few fixed routes, such
+as the bootstrap and join routes, need none either;
+[api-server/api.md](../api-server/api.md#unauthenticated-routes--the-complete-list)
+has the complete list. See
 [architecture.md](architecture.md#invitation-self-enrolment) for why
 redemption is one of them, and for the per-source and per-tenant throttling
 and optional key pinning that compensate for having no identity to rate-limit
 by. `Register` and the tenant's registration mode are in
-[registration.md](registration.md#register).
+[self-registration](#capability-matrix--self-registration).
 
 Both requests take the same fields regardless of transport: `username`,
 optional `email`, `name`, `roleIDs` (or `role_ids`) and
@@ -80,6 +83,60 @@ A successful redemption returns the same `enrolledCertResponse` shape
 `POST /certs/issue` and `POST /certs/enroll` do. Every refusal of a redeem
 request, whatever the cause, is `401 Unauthorized` with the same message:
 see [Status and error mapping](#status-and-error-mapping).
+
+## Capability matrix — self-registration
+
+| Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded | `scp` permission |
+|---|---|---|---|---|---|---|
+| Register an account | `POST /v1/registrations` (public) | `Register` (public method) | `user.Register` (public frame) | `qrdb_register` | `Register` | none — unauthenticated |
+| Set a tenant's registration mode | `PUT /v1/tenants/{id}/registration` | `TenantSetRegistration` | `tenant.SetRegistration` | `qrdb_tenant_set_registration` | `Client.Tenants().SetTenantRegistration` | own tenant: `tenants:set_registration`; another tenant: **`tenants:set_registration:cross`** |
+| Read a tenant's registration mode | `GET /v1/tenants/{id}/registration` | `TenantGetRegistration` | `tenant.GetRegistration` | `qrdb_tenant_get_registration` | `Client.Tenants().GetTenantRegistration` | `tenants:read` |
+
+**Modes.** `invite_only` (the default) allows no unauthenticated account
+creation. `open` also lets an unauthenticated caller create an account for
+itself with `Register`. Invitations work the same in both.
+
+The node default is `auth.registration_mode`: `invite_only`, `open`, or empty,
+which means `invite_only`. Any other value fails configuration validation. A
+tenant's own value overrides it, and setting `inherit` clears the tenant's own
+value. The `system` tenant is always `invite_only`: setting `open` on it
+returns `tenant.ErrSystemTenantRegistrationOpen`, and the node default does not
+apply to it.
+
+A set request carries `mode` (`invite_only`, `open` or `inherit`). Both verbs
+answer the tenant's own value and the mode in force, so a reader can tell an
+inherited mode from a set one:
+
+```json
+{"tenant_id": "acme", "mode": "inherit", "effective": "invite_only"}
+```
+
+**`Register`** takes `tenantID`, `username` and `csrPEM` (all required; the CSR
+is the proof of possession), and optionally `email`, `name`, and a
+bring-your-own certificate as `certPEM` with `chainPEM`. The certificate must be
+over the CSR's key. The request carries no role or permission: the account gets
+exactly the tenant's built-in `user` role. REST answers 201:
+
+```json
+{
+  "userID": "9",
+  "username": "bob",
+  "tenantID": "acme",
+  "pending": false,
+  "certificate": {}
+}
+```
+
+`userID` is a decimal string. `certificate` holds the issued certificate and is
+absent when `pending` is true.
+
+| Refusal | Error |
+|---|---|
+| The tenant is unknown, not active or `invite_only`, or the caller is over the rate limit. All get the same answer, so it does not tell a stranger which tenants exist | `service.ErrRegistrationClosed` |
+| The node's registration gate refused the request | `*service.RegistrationDeniedError` |
+
+The order of the checks, and the gate, are in
+[architecture.md](architecture.md#self-registration).
 
 ## Capability matrix — roles and permissions
 
@@ -223,7 +280,150 @@ vector data permissions (`vector:upsert`, `vector:get`, `vector:delete`,
 `vector:get_rebuild_progress`, `vector:get_compaction_progress`).
 SQL data statements are authorized as `kv:range`. Any other call, including
 schema changes, compaction, `secrets:*` and `credentials:*`, returns
-`PermissionDenied`. See [../auth/roles.md](../auth/roles.md#the-tenant-agent-role-not-a-fips-role).
+`PermissionDenied`.
+
+## Built-in role grants
+
+What each of the five FIPS roles holds. The source is
+`pkg/permission/builtin_role_grants.go`. The `owner` role holds every
+permission; the `tenant-agent` grants are listed
+[above](#capability-matrix--roles-and-permissions). Under strict separation of
+duties the SO also holds `roles:reconcile_all`.
+
+A grant marked † is cross-scope. A role carries it in every tenant, but it has
+an effect only for an identity of the `system` tenant; see
+[platform-operator permissions](#platform-operator-permissions).
+
+### Governance, keys and certificates
+
+Each cell lists the actions the role holds on the resource.
+
+| Resource | SO | Admin | Operator | User | Auditor |
+|---|---|---|---|---|---|
+| `seal` | `bootstrap`†, `unseal`†, `seal`†, `status`, `rotate_root_key`†, `rekey`†, `generate_recovery`†, `initialize_shamir`†, `store_manage`†, `officer_register`†, `officer_list`†, `officer_revoke`† | `unseal`†, `seal`†, `status`, `officer_register`†, `officer_list`†, `officer_revoke`† | `unseal`†, `seal`†, `status` | — | — |
+| `tenant_barrier` | — | `init`, `unseal`, `seal`, `status`, `enable_encryption`, `officer_register`, `officer_list`, `officer_revoke`, `rekey` | — | — | — |
+| `ceremony` | `initialize`†, `sign_csr`†, `status` | `status` | `status` | — | `status` |
+| `keys` | `create`, `delete`, `list`, `get`, `import`, `export` | `create`, `rotate`, `delete`, `list`, `get`, `wrap`, `unwrap`, `import`, `export` | `sign`, `verify`, `encrypt`, `decrypt`, `derive`, `rotate`, `list`, `get` | `sign`, `verify`, `encrypt`, `decrypt`, `derive`, `list`, `get` | `list`, `get` |
+| `dek` | — | `create`, `list`, `rotate`, `rewrap`, `retire`, `disable`, `destroy`, `status` | `encrypt`, `decrypt`, `rewrap`, `status`, `list` | `encrypt`, `decrypt` | — |
+| `escrow` | `create`, `list`, `recover`, `revoke` | `create`, `list`, `recover`, `revoke` | — | — | `list` |
+| `certs` | `issue`, `enroll`, `delegate`, `revoke`, `list`, `read` | `issue`, `enroll`, `delegate`, `revoke`, `list`, `read`, `revoke:cross`† | — | — | `list`, `read` |
+| `trust_anchors` | `add`, `list`, `remove` | `add`, `list`, `remove` | — | — | — |
+| `ca` | `create`, `read`, `list`, `update` | `create`, `read`, `list`, `update` | `read`, `list` | — | `read`, `list` |
+| `acme` | — | `read`, `write` | — | — | — |
+| `acme_accounts` | `read`, `list`, `disable` | `read`, `list`, `disable` | `read`, `list` | — | `read`, `list` |
+| `acme_orders` | `read`, `list` | `read`, `list` | `read`, `list` | — | `read`, `list` |
+| `acme_eab` | `read`, `list`, `create`, `delete` | `read`, `list`, `create`, `delete` | `read`, `list` | — | `read`, `list` |
+| `pin` | `read`, `write` | `read`, `write` | `read` | — | `read` |
+| `piv` | `read`, `write`, `delete` | `read`, `write`, `delete` | `read`, `use` | `use` | `read` |
+| `backends` | `list`, `read` | `list`, `read` | `list`, `read` | — | `list`, `read` |
+| `authfactor` | `enroll`, `list`, `revoke` | — | — | — | `list` |
+| `passwords` | `override_ownership` | `read`, `write`, `delete`, `generate`, `lock`, `unlock`, `override_ownership` | `read`, `write`, `delete`, `generate`, `lock`, `unlock` | `read`, `write`, `delete`, `lock`, `unlock` | `read` |
+| `ssh` | — | `read`, `write`, `delete` | `read`, `write`, `delete` | — | — |
+| `secrets` | — | `read`, `write`, `delete`, `list` | — | — | — |
+| `credentials` | — | `submit`, `store`, `strategy`, `retrieve`, `delete`, `list`, `rotate`, `retrieve_version`, `list_versions`, `gc_expired` | — | — | — |
+| `trust` | — | `read`, `write` | — | — | — |
+
+### Identity, tenants and the node
+
+| Resource | SO | Admin | Operator | User | Auditor |
+|---|---|---|---|---|---|
+| `users` | `create`, `read`, `update`, `delete`, `list`, `enable`, `disable`, `suspend`, `unsuspend`, `invite`, `record_login` | the SO's, plus `add_cert_binding`, `read:cross`†, `list:cross`† | — | — | `list`, `read` |
+| `roles` | `create`, `read`, `update`, `delete`, `list`, `assign`, `unassign` | `create`, `read`, `update`, `list`, `assign`, `unassign`, `reconcile_all`†, `read:cross`†, `list:cross`† | — | — | `list`, `read` |
+| `permissions` | `list` | `list` | — | — | `list` |
+| `groups` | `create`, `read`, `update`, `delete`, `list`, `add_member`, `remove_member` | `create`, `read`, `update`, `list`, `add_member`, `remove_member` | — | — | `list`, `read` |
+| `abac_policies` | — | `create`, `read`, `list`, `update`, `delete` | — | — | — |
+| `tenants` | `read`, `update`, `delete`, `list`, `set_registration`, `set_enrollment`, `create`†, `set_isolation`†, `set_entitlements`†, `set_status`† | `read`, `update`, `delete`, `list`, `set_registration`, `set_enrollment`, `create`†, `set_quotas`†, `set_isolation`†, `set_entitlements`†, `set_status`†, `approve`†, `list_deleted`†, `reconcile_deleted`†, and the `:cross`† form of `create`, `read`, `update`, `delete`, `list`, `set_registration` and `set_enrollment` | — | — | `list`, `read` |
+| `audit` | `read`, `query`, `delete`, `verify`†, `verify_replicated` | `read`, `query`, `delete` | `read` | — | `read`, `query`, `stream`, `verify`†, `verify_replicated` |
+| `admin` | `health`, `status`, `peers`, `capabilities`, `add_member`†, `remove_member`†, `snapshot`†, `drain`† | the SO's, plus `start_shard`†, `state_hash`†, `node_compaction`†, `feature_withdraw`† | `health`, `status` | `health`, `status` | `health`, `status`, `peers` |
+| `cluster` | — | `join_token`† | — | — | — |
+| `volume_pools` | — | `create`†, `read`†, `update`†, `delete`†, `list`†, `move`† | — | — | — |
+| `registration_config` | — | `read`†, `update`† | — | — | — |
+| `devices`, `device`, `ota` | — | `devices:onboard`, `device:pair`, `device:revoke`, `device:share`, `device:sync`, `ota:activate`, `ota:confirm` | — | — | — |
+
+### Data
+
+| Resource | Admin | Operator | User | Auditor |
+|---|---|---|---|---|
+| `databases` | `create`, `read`, `list`, `update`, `delete`, `create_raft`, `create_volume`, `scale`, `barrier_status`, `seal`, `unseal` | — | — | — |
+| `kv` | — | `put`, `get`, `delete`, `list`, `exists`, `range` | — | — |
+| `mvcc` | `restore` | `put_with_lease`, `get_revision`, `get_at_revision`, `range`, `compact`, `current_revision`, `restore`, `move_prefix` | — | — |
+| `transaction`, `batch` | — | `transaction:execute`, `batch:execute` | — | — |
+| `watch` | — | `watch`, `watch_prefix` | — | — |
+| `lease` | — | `grant`, `revoke`, `keepalive`, `ttl`, `list` | — | — |
+| `locks` | — | `acquire`, `release`, `extend`, `status`, `list` | — | — |
+| `index` | — | `create`, `drop`, `query`, `scan` | — | — |
+| `timeseries` | — | `write`, `write_batch`, `query`, `aggregate`, `write_point`, `rich_query`, `get_retention`, `list_metrics` | — | — |
+| `vector` | — | `namespace_create`, `namespace_update`, `namespace_delete`, `namespace_list`, `namespace_info`, `upsert`, `get`, `delete`, `batch_upsert`, `batch_delete`, `list`, `update_metadata`, `search_similar`, `search_by_metadata`, `hybrid_search`, `search_by_id`, `rebuild_index`, `get_rebuild_progress`, `get_index_stats`, `compact`, `get_compaction_progress` | — | — |
+| `vlog` | `create`, `expire`, `list`, `append`, `get`, `proof`, `head` | `list`, `append`, `get`, `proof`, `head`, `sign_head` | `list`, `append`, `get`, `proof`, `head` | `list`, `get`, `proof`, `head` |
+| `objstore`, `orchestrator`, `scheduler`, `messaging`, `parameters`, `dynamic_secrets`, `project`, `ollama` | the whole family (`<resource>:*`) | the everyday actions; not `objstore:admin`, `objstore:write_policy`, `objstore:tenant_quota_write`, `objstore:replicate`, `objstore:migrate`, `dynamic_secrets:role_*`, `project:grant` or `project:revoke` | `orchestrator` only: `status`, `list`, `health`, `inference`, `prompt`, `spawn`, `close`, `task_create`, `task_decompose`, `task_read`, `task_list`, `job_start`, `job_read`, `job_list`, `job_cancel`, `workflow_read`, `artifact_read` | `orchestrator` only: `status`, `list`, `task_read`, `task_list`, `job_read`, `job_list`, `workflow_read`, `agent_read`, `agent_list`, `backend_list`, `health` |
+
+The SO holds none of the data permissions.
+
+### Held by none of the five roles
+
+A permission missing from the tables above is held only by `owner`, or by a
+custom role whose creator holds it ([the grant
+rule](architecture.md#the-grant-rule)). Among them:
+
+- `backup:*` and `rebalance:*`;
+- a database's key custody: `databases:rekey`,
+  `databases:initialize_shamir`, `databases:officer_register`,
+  `databases:officer_list`, `databases:officer_unenrol` and
+  `databases:officer_revoke`;
+- `cluster:join_identity_retire`, `admin:stop_shard`, `admin:shard_state`,
+  `admin:topology` and `admin:replica_state`.
+
+### Denied to the SO
+
+The authorizer refuses these to an SO even when a grant for them reached the
+role: `keys:sign`, `keys:encrypt`, `keys:decrypt`, `keys:verify`, `keys:wrap`,
+`keys:unwrap`, `keys:derive`, `piv:use`, `dek:rewrap`, `vlog:sign_head`, and on
+any resource an action named `sign`, `encrypt`, `decrypt`, `wrap`, `unwrap`,
+`derive`, `kdf`, `mac`, `hmac`, `attest` or `quote`. See
+[architecture.md](architecture.md#the-so-cannot-use-a-key).
+
+### Platform-operator permissions
+
+A `ScopeCross` permission is admitted only for an identity of the `system`
+tenant, whatever tenant the request names. Besides the grants marked † above:
+
+| Area | Cross-scope permissions |
+|---|---|
+| Node barrier and key ceremony | `seal:bootstrap`, `seal:unseal`, `seal:seal`, `seal:rekey`, `seal:rotate_root_key`, `seal:initialize_shamir`, `seal:generate_recovery`, `seal:enable_encryption`, `seal:store_manage`, `seal:officer_register`, `seal:officer_list`, `seal:officer_revoke`, `ceremony:initialize`, `ceremony:sign_csr` |
+| Cluster membership and shards | `admin:add_member`, `admin:remove_member`, `admin:drain`, `admin:snapshot`, `admin:start_shard`, `admin:stop_shard`, `admin:shard_state`, `admin:topology`, `admin:replica_state`, `admin:state_hash`, `admin:node_compaction`, `admin:feature_withdraw`, `rebalance:*`, `backup:*` |
+| Node admission | `cluster:join_token`, `cluster:join_identity_retire` |
+| Tenant plan | `tenants:create`, `tenants:set_quotas`, `tenants:set_entitlements`, `tenants:set_isolation`, `tenants:set_status` |
+
+`seal:status`, `ceremony:status`, `admin:peers`, `admin:status`,
+`admin:health` and `admin:capabilities` are not cross-scope: a tenant's own
+roles use them. [architecture.md](architecture.md#platform-operator-permissions)
+explains the split. The tenant verbs are in
+[../multi-tenancy/api.md](../multi-tenancy/api.md#who-may-call-what).
+
+### The SO PIN
+
+With `auth.so_dual_factor` set and an SO authenticator wired, six permissions
+need the SO PIN beside the client certificate: `ceremony:initialize`,
+`ceremony:sign_csr`, `seal:rotate_root_key`, `seal:rekey`,
+`seal:generate_recovery` and `seal:initialize_shamir`. `qrdbd` wires the
+authenticator; an embedder passes `server.WithSOAuthenticator`. Other SO
+operations need the certificate alone.
+
+| Transport | Where the PIN goes |
+|---|---|
+| REST, MCP | the `X-QRDB-SO-PIN` header |
+| gRPC, Unix | the `x-qrdb-so-pin` metadata key |
+| QUIC | the request message's `so_pin` field |
+
+| Refusal | Answer |
+|---|---|
+| The connection is not TLS | 401, `SO PIN requires TLS 1.3` |
+| The caller does not hold the tenant's `so` role | `*auth.SORoleRequiredError` |
+| The caller's roles cannot be resolved | `*auth.SORoleUnresolvedError`, 503 |
+| No PIN was sent | 401, `SO PIN required` |
+| The PIN is wrong | 401, `SO PIN verification failed` |
+| Too many wrong PINs. The right PIN is refused too until the delay passes | `*auth.SOPINLockedError` |
+| The PIN cannot be held in protected memory | `*auth.SOPINUnavailableError`, 503 |
 
 ## Capability matrix — IAM groups
 
@@ -458,6 +658,31 @@ the identity it was built from. Otherwise it refuses with a
 `sdk.ErrSpiffeKindInvalid`, `sdk.ErrSpiffeNameEmpty`, or
 `sdk.ErrSpiffePathInvalid` for a name carrying a path separator, which would
 otherwise authenticate as a different identity.
+
+`sdk.SpiffeID.URI` does not know the cluster trust domain.
+`auth.TenantPrincipalURIs` (`pkg/auth`; the SDK has no alias for it) builds the
+same SAN and also refuses a tenant that is the cluster's own trust domain:
+
+```go
+func TenantPrincipalURIs(clusterTrustDomain, tenantID, kind, name string) ([]*url.URL, error)
+```
+
+It returns exactly one URI, `spiffe://<tenantID>/<kind>/<name>`. Set it as the
+certificate's `URIs`, and set `tenantID` as the first Subject OU;
+`TenantFromClientCert` then reads the certificate as naming `tenantID`. `kind`
+is `spiffe.KindUser` or `spiffe.KindService`. On a refusal it returns no URI:
+
+| Error | When |
+|---|---|
+| `*spiffe.TrustDomainError` | `clusterTrustDomain` is empty or not a trust domain name; unlike `TenantFromClientCert`, it has no empty form for tests |
+| `*spiffe.IDError` wrapping `auth.ErrTenantIsClusterTrustDomain` | `tenantID` equals `clusterTrustDomain` |
+| `*spiffe.IDError` wrapping a field sentinel | the tenant, kind or name does not make a SPIFFE ID, as for `sdk.SpiffeID.URI` |
+
+`auth.ErrTenantIsClusterTrustDomain` is the value
+`sdk.ErrClientCertificateTenantIsClusterTrustDomain` aliases, so `errors.Is`
+matches either name. `TenantFromClientCert` returns the same sentinel, wrapped
+in `*auth.CertificateTenantError`, for a certificate whose first OU names the
+cluster trust domain.
 
 **Once an account has at least one binding, only a certificate matching one of
 them authenticates as it** — the CN and OU select the account, the thumbprint

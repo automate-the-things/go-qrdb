@@ -644,8 +644,10 @@ Officer.
 ## Built-in roles
 
 Five roles are bootstrapped by `firstboot.Initialize` with deterministic UUIDv8
-(SHA-256) identifiers, undeletable — see [../firstboot/](../firstboot/architecture.md) for
-the permission matrix. The load-bearing one is the **Security Officer's explicit
+(SHA-256) identifiers, undeletable — see
+[api.md](api.md#built-in-role-grants) for what each one holds and
+[../firstboot/architecture.md](../firstboot/architecture.md) for the
+bootstrap. The load-bearing one is the **Security Officer's explicit
 denial of crypto operations**: governance and key use are different people, and
 that is the FIPS 140-3 AS10.03 separation-of-duties control.
 
@@ -692,7 +694,119 @@ that. Its name is reserved in every tenant, `system` included
 would-be id, `SystemRoleID(tenantid.System, "tenant-agent")`, before it
 resolves the role, with `*role.TenantAgentScopeError`; the tenant's own copy
 named from another tenant does not resolve there and is a
-`*role.ReferenceError`. See [../auth/roles.md](../auth/roles.md#the-tenant-agent-role-not-a-fips-role).
+`*role.ReferenceError`.
+
+### The SO cannot use a key
+
+The Security Officer manages the module's lifecycle and its key
+infrastructure, and never uses a key. A compromised SO credential therefore
+cannot sign arbitrary data with a production key or decrypt a tenant's data.
+
+`seal:unseal`, `seal:seal`, `seal:rekey`, `ceremony:sign_csr` and `certs:issue`
+are cryptographic by mechanism, but the SO holds them on purpose: they are
+module lifecycle and issuance governance, not use of a key on a requester's
+behalf.
+
+Two independent layers enforce the rule:
+
+1. **Registration time.** `permission.RegisterRoleGrant` panics when the `so`
+   role is granted a cryptographic permission (`SoDViolationError`), a
+   permission whose separated duty nobody declared (`UndeclaredDutyError`), or
+   a whole-segment wildcard (`WildcardGrantError`). This also holds for the
+   permissions a composing layer registers.
+2. **Request time.** The authorizer's deny-list (`soDeniedActions` and
+   `soDeniedCryptoVerbs` in `pkg/auth/rbac/rbac.go`) refuses the request before
+   it resolves permissions, so a grant that reached a role by another path is
+   still denied. It classifies the `resource:action` itself and does not read
+   the duty registry. `TestSODenyList_AgreesWithPermissionDutyRegistry` keeps
+   the two in agreement.
+
+The denied actions are in [api.md](api.md#denied-to-the-so).
+
+### The SO's second factor
+
+With `auth.so_dual_factor` on, six barrier and ceremony operations also need
+the SO PIN ([api.md](api.md#the-so-pin)). The certificate proves possession of
+a key and the PIN proves knowledge, so a stolen certificate alone does not
+re-key the barrier.
+
+- **Only a hash is kept**, at `__sys:so-pin-commit/{tenantID}`: Argon2id, or
+  PBKDF2-SHA256 in FIPS mode, with a random salt. The record names its KDF and
+  the costs it was derived with, and a check derives with those, not with the
+  binary's defaults. A record of the earlier form, which names only its KDF,
+  still verifies. A build that knows only the earlier form cannot verify a new
+  record, so finish a rolling upgrade before you set or rotate an SO PIN.
+- **A PIN hashed elsewhere is checked before it is committed.**
+  `CommitSOPINRecord` refuses a record that names costs below the production
+  defaults (`kdf.ValidateRecord`).
+- **Setting is create-once**; rotation verifies the old PIN and commits with
+  compare-and-swap, so two concurrent rotations cannot both win.
+- **Lockout is per tenant and counted per caller.** While a caller is locked
+  out, its PIN is not compared at all, so the answer does not reveal a right
+  guess.
+- **Every outcome is audited** under `auth.audit_failure_policy`. When that
+  policy fails closed, an outcome that cannot be recorded refuses the request.
+
+### What the other roles rely on
+
+- **The Auditor is read-only by its grant list, not by a rule.** Nothing
+  structural stops a write permission from being added to it, unlike the SO
+  constraint. `registerAuditorGrants` lists the read verbs, and
+  `pkg/role/builtin_grants_equivalence_test.go` fails when the list changes, so
+  a change is a deliberate review item. AS10.10 is a maintained invariant here,
+  not an enforced one.
+- **`keys:delete` is held by the SO and the Admin only.** An Operator rotates a
+  key but cannot destroy it. The permission is coarse: qrdb has no per-key
+  ownership, so there is no "delete only the keys you created" check.
+- **Key custodians are not a role.** A custodian holds one share of a barrier
+  key. The authorizer refuses a holder identity every permission; claiming an
+  envelope and submitting a share are gated on the identity instead. A
+  compromised custodian credential therefore reaches no key, record, user or
+  audit event, and one share does not meet the quorum. See
+  [../shamir-custody/architecture.md](../shamir-custody/architecture.md).
+
+The five roles refine the two PKCS#11 roles:
+
+| PKCS#11 role | qrdb roles |
+|---|---|
+| SO | `so` |
+| User | `admin`, `operator`, `user` |
+| none | `auditor`, for audit read access |
+
+### Platform-operator permissions
+
+Some permissions act on something no tenant owns. They are `ScopeCross`: the
+authorizer admits them only for an identity of the `system` tenant. The
+built-in roles carry them in every tenant, where they have no effect. The list
+is in [api.md](api.md#platform-operator-permissions).
+
+- **The node barrier** (`node_barrier_scope.go`). There is one per node, and it
+  protects every tenant's data. Its routes name no tenant, so `ScopeSelf` would
+  compare the caller's tenant with itself and admit every holder. A tenant's SO
+  could then enrol share holders on the node barrier, and enough of them could
+  reconstruct its key. A tenant governs its own barrier through
+  `tenant_barrier:*` instead.
+- **Cluster membership and shards** (`cluster_admin_scope.go`). These address
+  Raft members and shards by id, the shared system shard included. Under
+  `ScopeSelf` a tenant's Admin could remove replicas and break quorum for every
+  tenant. `rebalance:*` moves shards between nodes, a backup holds every
+  tenant's data on its shards, and a restore overwrites it. Withdrawing a
+  cluster feature decides for every tenant. The topology reads are included
+  because they list every tenant's Raft group and node address.
+- **Node admission** (`cluster_join_token_scope.go`). A join token admits a node
+  to the whole cluster. The Admin holds `cluster:join_token` and the SO does
+  not: strict separation of duties removes Owner, so without the Admin's grant
+  nobody could mint a token in a FIPS build.
+- **The tenant plan** (`tenant_provisioning_scope.go`). A tenant's Admin manages
+  its tenant, but cannot raise its quotas, grant itself entitlements or change
+  its isolation tier. `tenants:update` covers only the display name, and
+  `tenants:delete` stays self-scoped.
+
+`admin:peers`, `admin:status`, `admin:health` and `admin:capabilities` stay
+`ScopeSelf`, because a tenant's tools poll them and the etcd listener's
+`Cluster.MemberList` is authorized with `admin:peers` against the database's
+tenant. `seal:status` and `ceremony:status` stay `ScopeSelf` because they name
+no share holder.
 
 ### Reconciliation: the one sanctioned writer
 
@@ -997,7 +1111,7 @@ supersedes any such earlier token as a re-invite would: an upgraded database
 never holds two redeemable tokens for one account.
 
 **A caller redeems with no credential at all.** Health and `Register`
-([registration.md](registration.md#register)) are the only other such verbs. `InvitationService.RedeemInvitation` takes the tenant, the token, and
+([below](#self-registration)) are the only other such verbs. `InvitationService.RedeemInvitation` takes the tenant, the token, and
 either a CSR for the redeemer's own key (the CSR's self-signature is the
 proof of possession) or a bring-your-own certificate over that key verified
 against the tenant's trust anchors. Everything refusable is judged BEFORE
@@ -1057,6 +1171,58 @@ declares public) and
 the embedded transport (still gated on the node's seal/boot-state, since a
 sealed barrier can serve no invitation data, but with no identity or
 permission check beyond that).
+
+## Self-registration
+
+A tenant is `invite_only` or `open`. In an open tenant a person can create
+their own account with no invitation. `RegistrationService.Register`
+(`pkg/service/registration.go`) is the only place that reads the mode for
+account creation. The transports decide nothing. It runs these steps in order:
+
+1. The tenant id, the username and the certificate request must be present.
+   The request is required even when the caller brings a certificate, because
+   it proves possession of the key.
+2. The tenant id must be well formed, the caller's source must be under its
+   rate limit, the tenant must exist, be active and be `open`, and the tenant
+   must be under its own rate limit. Every failure here is the same
+   `ErrRegistrationClosed`, so the answer does not tell a stranger which
+   tenants exist. The system tenant is never open, and a tenant record that
+   cannot be read counts as closed.
+3. The node must be able to issue a certificate or have trust anchors for a
+   brought one, and the request must parse.
+4. The registration gate is asked, if the host installed one. Any error from
+   it refuses the account with `*service.RegistrationDeniedError`.
+5. The key must not be bound to another account. A brought certificate is
+   verified and must carry the key of the request.
+6. The account is created with the built-in `user` role and no other. The
+   tenant's user quota applies.
+7. If the gate answered `Pending`, the account gets no credential. The host
+   finishes it later: it calls `InviteUser` for that username, and the user
+   redeems the invitation.
+8. Otherwise the credential is bound by the code that `RedeemInvitation` uses.
+   If that fails, the account is deleted.
+9. A `user.registered` event goes to the tenant's audit trail.
+
+The mode lives in the replicated tenant record, so every node gives the same
+answer. A tenant with no stored mode takes the node's default.
+
+**The gate** is for checks that qrdb does not own, such as email verification
+or billing. An embedding host installs it with `node.WithRegistrationGate` or
+`server.WithRegistrationGate`:
+
+```go
+type RegistrationGate interface {
+	AdmitRegistration(ctx context.Context, req RegistrationRequest) (RegistrationDecision, error)
+}
+
+type RegistrationDecision struct {
+	Pending bool
+}
+```
+
+The gate can refuse or delay an account. It cannot open an `invite_only`
+tenant, because the mode is checked first. The calls on each surface are in
+[api.md](api.md#capability-matrix--self-registration).
 
 ## Tenant-issued delegations
 
@@ -1271,8 +1437,9 @@ those permission names.
 - **Roles** (`pkg/role`) — name + permission list, scoped to a tenant.
 - **Role memberships** — `User.RoleIDs` (roles of the user's own tenant) and
   `User.RoleBindings` (tenant-scoped grants) are the assignment edges.
-- **Permission registry** (`pkg/permission/constants.go`) — comprehensive permission
-  set including:
+- **Permission registry** (`pkg/permission`: mainly `constants.go`, with
+  cross-tenant names in `cross_scope.go` and broker data-plane names in
+  `broker_dataplane_scope.go`) — comprehensive permission set including:
   - tenant CRUD, its cross-tenant variants (`tenants:*:cross`), `tenants:approve`, and tenant barriers
   - user CRUD and authentication factors
   - role CRUD and permission listing
@@ -1348,7 +1515,9 @@ The policy document format and its configuration are in
 ### Decorator semantics
 
 `abac.Decorate(inner, opts...)` returns an `auth.Authorizer` composing
-ABAC with the wrapped (RBAC) authorizer:
+ABAC with the wrapped (RBAC) authorizer, and an error when `inner` is nil or a
+policy does not load or compile. The authorizer decides each request in this
+order:
 
 1. **Explicit DENY match** → deny immediately with `*abac.PolicyDeniedError`
    (wraps `auth.ErrUnauthorized`, names the policy and rule). ABAC deny
@@ -1537,7 +1706,7 @@ point rather than each transport caching an independently-reloadable copy.
   cannot smuggle a decision past the PDP through its blob.
 - **Only two writes need no credential: invitation redemption, and
   `Register` in a tenant whose registration mode is `open`**
-  ([registration.md](registration.md)). For redemption, every refusal
+  ([Self-registration](#self-registration)). For redemption, every refusal
   before the token is spent is the SAME opaque answer regardless of cause. See
   [Invitation self-enrolment](#invitation-self-enrolment).
 
@@ -1554,11 +1723,22 @@ point rather than each transport caching an independently-reloadable copy.
 is partly built; where its design and this document differ, this document
 describes the code.
 
+## Two caches on the request path
+
+- **Permissions.** The RBAC authorizer caches a user's permission set for 30
+  seconds (`defaultCacheTTL` in `pkg/auth/rbac/rbac.go`; an embedder can change
+  it with `rbac.WithCacheTTL`).
+- **Revocation.** A certificate is checked for revocation on each request, not
+  only at the TLS handshake, because a QUIC connection can stay open for a long
+  time. The answer is cached for `auth.revocation_cache_ttl` (default `30s`).
+  See [Where revocation is enforced](../certificate-authority/architecture.md#where-revocation-is-enforced).
+
 ## Companion documents
 
-- [auth/README.md](../auth/README.md) — pluggable authentication interfaces and
-  the default mTLS authenticator.
-- [auth/roles.md](../auth/roles.md) — the built-in roles with their full
-  permission matrix and the FIPS 140-3 AS10.03 separation-of-duties
-  constraints.
-- [registration.md](registration.md) — registration policy: `invite_only` or `open` per tenant and the public `Register` verb.
+- [api.md](api.md) — the calls on every surface and the
+  [built-in role grants](api.md#built-in-role-grants).
+- [user.md](user.md) — how to enrol users, assign roles and open a tenant to
+  self-registration.
+- [Certificate authority](../certificate-authority/architecture.md) — how
+  client certificates are issued and revoked.
+

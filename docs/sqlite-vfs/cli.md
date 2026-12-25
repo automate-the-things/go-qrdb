@@ -91,7 +91,8 @@ it is and the command exits 1. `qrdb kv revision` prints the current revision.
 `locks:acquire`, `locks:extend`, `locks:release`, `locks:status` and
 `locks:list`. `restore` needs `mvcc:restore`.
 
-Opening a gRPC, QUIC or Unix connection also needs `admin:health`.
+Opening a gRPC, QUIC or Unix connection needs no further permission. It runs a
+health check, which needs no login.
 
 ## Tenant settings
 

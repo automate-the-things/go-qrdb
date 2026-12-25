@@ -125,6 +125,7 @@ type IndexConfig struct {
 	Sparse          bool `json:"sparse"`
 	Numeric         bool `json:"numeric"`          // order-preserving numeric terms
 	CaseInsensitive bool `json:"case_insensitive"`
+	KeyPrefix       string `json:"key_prefix"`     // index only keys under this prefix
 }
 
 type IndexQueryResponse struct{ Keys []string }
@@ -171,8 +172,8 @@ type User struct {
 | `index:"sparse"` | recorded on the definition |
 | `index:"fulltext"`, `index:"fts"` | a normal index; [full-text search](../full-text-search/) is separate |
 
-An empty tag is an error. A tag's case default is case-sensitive, while the
-zero value of `index.IndexConfig.CaseSensitive` folds case, so a caller of
+An empty tag or an unknown option fails `dao.New`. A tag's case default is
+case-sensitive, while the zero value of `index.IndexConfig.CaseSensitive` folds case, so a caller of
 `IndexService.CreateIndex` sets it explicitly. A numeric index is never
 case-folded.
 
@@ -204,7 +205,7 @@ its puts with the same batch-visible check (`PutCompoundBatchOrdered`). Two
 writes of one transaction that share a tuple are refused with `ErrConflict` and
 write nothing; a tuple moved from one key to another in op order is admitted.
 An unflagged transaction keeps the committed-storage check, so an existing log
-replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`).
+replays unchanged (`TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`).
 
 ### Index names
 
@@ -273,12 +274,12 @@ and leaves nothing behind.
   once on a standalone or embedded store. A command without it, written by an
   older binary or proposed before the feature was enabled, keeps the existing
   index and its original scope, so every replica and every replay agrees.
-- **A sparse index simply omits entities missing the field** — it does not index
-  them under a zero value, which would make "missing" and "empty" the same
-  query.
+- **An entity missing the field has no index entry**, whether or not the index is
+  sparse. The sparse flag is recorded with the definition; the engines do not
+  read it, and only `kvstore.MemoryKVStore` also leaves out an empty value.
 - **Compound prefix rule**: an index `(A, B, C)` serves a query only for a
-  contiguous prefix. `B = ?` alone does not use it; `A = ? AND C = ?` uses the
-  `A` prefix and post-filters `C`.
+  contiguous prefix of at least two fields. `A = ?` alone, `B = ?` alone and
+  `A = ? AND C = ?` do not use it.
 - **Compound key encoding is order-preserving.** Strings: byte-stuffed,
   null-terminated, `\x00` escaped as `\x00\xFF`, terminated `\x00\x00`.
   Numerics: the self-delimiting numeric term (`index.EncodeNumericValue`).
@@ -316,8 +317,8 @@ and leaves nothing behind.
   enabled for the group, so a group with a member of the release before
   proposes only the earlier form. A unique text create of the revised form
   over records in its scope that hold a value twice is refused as a conflict
-  by `KVEngine` and `MVCCEngine`, before anything is cleared or written, only
-  when the command also carries `protocol.IndexCreateOptions.KeyOrderUnique`,
+  by `KVEngine`, `MVCCEngine` and the Pebble state machine, before anything is
+  cleared or written, only when the command also carries `protocol.IndexCreateOptions.KeyOrderUnique`,
   the flag `protocol.IndexCreateFlagKeyOrderUnique` (0x08), which the decoder
   released with `KeyOrderRecord` refuses, or `UniqueStrict` (below); the
   index service sets `KeyOrderUnique`, beside `KeyOrderRecord`, only once the
@@ -325,10 +326,8 @@ and leaves nothing behind.
   is enabled for the group. A revised create with neither flag applies as
   that release applies it: the backfill indexes the first record of a
   duplicated value and skips the second, so members of both releases keep
-  equal state. The Pebble store does not refuse a `KeyOrderUnique` create: it
-  skips the later record in its backfill and commits the index without it,
-  and every engine's backfill skips an entry a unique violation refuses,
-  unless the create also carries `protocol.IndexCreateOptions.UniqueStrict`,
+  equal state. Every engine's backfill skips an entry a unique violation
+  refuses, unless the create also carries `protocol.IndexCreateOptions.UniqueStrict`,
   the flag `protocol.IndexCreateFlagUniqueStrict` (0x20), which a decoder
   that does not know it refuses: that create is refused by every engine, and
   its backfill fails rather than skip an entry. A refusal stages nothing, so the existing
@@ -379,9 +378,30 @@ and leaves nothing behind.
   `protocol.IndexCreateFlagNameRanges` (0x10), which a decoder that does not
   know it refuses; the index service sets it on every create only once the
   cluster feature `index-name-ranges` (`featuregate.IndexNameRanges`) is
-  enabled for the group. A re-create of an index the shard holds is not
-  refused, and a create without the flag applies as the release before
-  applies it, so members of both releases keep equal state. Indexes that already share a range keep it.
+  enabled for the group. Indexes that already share a range keep it, and a
+  re-create of one that changes nothing stays a no-op. A re-create that would
+  rebuild one — at the ordered encoding, another value type or another key
+  scope, or as the first `UniqueStrict` create of a unique index — first
+  clears its range, and would delete the other index's entries
+  with it. It is refused as a conflict naming that index, before anything is
+  cleared (`index.NameRangeReplaceMessage`), when the command carries
+  `protocol.IndexCreateOptions.NameRangesRebuild`, the flag
+  `protocol.IndexCreateFlagNameRangesRebuild` (0x40), which a decoder that
+  does not know it refuses. It is a flag of its own because the releases that
+  have `NameRanges` rebuild under it: the index service sets it on every
+  create only once the cluster feature `index-name-ranges-rebuild`
+  (`featuregate.IndexNameRangesRebuild`) is enabled for the group. On
+  `KVEngine` it also refuses a rebuild that would clear the entries of a
+  compound index sharing the range, one of the same name included; the other
+  two engines hold no compound index. The refusal names the least-named
+  single-field index sharing the range or, with none, the least-named compound
+  index. A create without a flag applies as the release before that flag
+  applies it, so members of both releases keep equal state. A drop has no such
+  refusal, and its effect differs per engine: `MVCCEngine` and the Pebble store
+  clear the range of the dropped index, sharers' entries included, while
+  `KVEngine` removes only the catalog record (`dropIndexEntries`) and keeps
+  the physical entries until a later create or registration of an index clears
+  the range they lie in.
   Both forms share these rules. A create over
   a text index stored at an older encoding (`indexdef.TextEncodingUpgrade`)
   clears and rebuilds it from its records, and a repeated create at the same
@@ -547,7 +567,7 @@ err := indexService.CreateIndex(ctx, "qrdb.User.Email", "Email", service.IndexCo
     CaseSensitive: true,
 })
 if err != nil {
-    // e.g. service.IndexExistsError when the name is taken
+    // e.g. *index.OwnershipError when another owner holds the name
 }
 ```
 
@@ -599,6 +619,10 @@ The `pkg/planner/` package contains:
 - **Predicate** -- Query filter representation (field, operator, value)
 - **Plan** -- The chosen strategy (`PlanType`: `PlanFullScan`, `PlanIndexLookup`, `PlanIndexScan`, `PlanCompoundIndexLookup`, `PlanCompoundIndexScan`, `PlanIndexIntersection`) plus the post-filters
 - **Cost estimates** (`pkg/planner/cost.go`) -- Hardcoded constants per strategy
+
+An index intersection reads the record keys each index selects and loads the
+records whose key every index returned. Records are matched by key, never by
+their contents.
 
 The planner works on `planner.Predicate` (`pkg/planner/types.go`):
 
@@ -656,24 +680,26 @@ accepted; any other is `*dao.UnsupportedOperatorError`.
 | Prefix matching | `PREFIX` | `Name PREFIX ?` | IndexScan (cost 50) with `PREFIX` kept as a post-filter; never on a numeric field |
 
 `BETWEEN` takes two arguments; every other operator takes one. `IN` takes one
-slice. Values come only from the `?` arguments: the parser reads the field and
+slice of any element type; a `[]byte` is one value, not a slice. Values come only from the `?` arguments: the parser reads the field and
 the operator and ignores the rest of the expression, so a value concatenated
 into the string is never read, and with no argument the query fails with
 `*dao.ExpressionParseError`.
 
 A field name that is neither an exported struct field nor its `json` tag name
-is `*dao.FieldNotFoundError`. Index selection and post-filtering match Go field
-names only, so a query that uses a `json` tag name that differs from the Go name
-matches nothing.
+is `*dao.FieldNotFoundError`. `Where` resolves a `json` name to the Go field
+name; when a `json` name equals another field's Go name, the Go name wins.
+`OrderBy`, `GroupBy` and the aggregation functions take the Go name only.
 
-A post-filtered `=`, `!=` compares the argument with the field by
-`reflect.DeepEqual`, so pass a value of the field's exact Go type.
+Every operator but `PREFIX` compares numbers by value, whatever their Go types,
+and exactly: two different integers above 2^53 are never equal. `=`, `!=` and
+`IN` treat a number and a non-number as different. They compare values of other
+types by `reflect.DeepEqual`, so pass a value of the field's type.
 
 ### Execution
 
 `!=` never uses an index. `OrderBy` sorts the full result in memory after
-filtering, by each value's text form (`fmt.Sprint`), so numbers order as text;
-`Limit` applies after sorting. The planner does not consider ordering. If an
+filtering: numbers by value, `time.Time` in time order, every other type by its
+text form. Entities with equal values keep their order. `Limit` applies after sorting. The planner does not consider ordering. If an
 index plan's store reports `kvstore.ErrIndexUnsupported`, the query falls back
 to a full scan with every predicate as a post-filter.
 
@@ -748,7 +774,10 @@ type GroupResult struct {
 ```
 
 **Without `GroupBy`, every matching entity is one group**, so the result is
-`Groups[0]`.
+`Groups[0]`. When nothing matches, `Groups` is empty.
+
+Each function is computed on its own: any mix of functions and fields in one
+call returns, for each, the value it returns when asked alone.
 
 Every entity the `Where` filters match is loaded first, then fed to one
 in-memory accumulator set per group, so memory grows with the matching entities.
@@ -894,7 +923,7 @@ the fields' `Indexed` and `Unique` flags, over the same index entries.
 
 ### Codecs
 
-Every codec is a `go-codec` codec reached through `dao.Codec[E]`: entity serialization is selected per DAO via `dao.WithCodec()`, and the collection service encodes documents with `dao.NewCodec[map[string]any]` for the collection's storage codec (one of `dao.DocumentCodecs()`).
+Every codec is a `go-codec` codec reached through `dao.Codec[E]`: entity serialization is selected per DAO via `dao.WithCodec()`, and the collection service encodes documents with `dao.NewDocumentCodec` for the collection's storage codec (one of `dao.DocumentCodecs()`).
 
 `dao.New()` stores `MarshalFunc` and `UnmarshalFunc` closures over its codec in
 the registration, so the `EntityTable` returns the same rows under any codec.
@@ -917,11 +946,11 @@ the registration, so the `EntityTable` returns the same rows under any codec.
 
 ### Database scoping
 
-`dao.WithDatabase` qualifies the DAO's index names (`myapp.users.Email`) and sets the registration's `Database` field. Because the registry is keyed by entity type name alone, one process holds one registration per name whatever its database, and the scope affects listing only:
+`dao.WithDatabase` qualifies the DAO's index names (`myapp.users.Email`) and sets the registration's `Database` field. The registry is keyed by entity type name alone, so one process holds one registration per name, whatever its database. A database serves the entities scoped to it and those registered without a database:
 
-- `GetTableNames` lists an entity in the database it is scoped to. An entity registered without a database is listed in every database.
-- `GetTableInsensitive` looks the lower-cased table name up in the registry without checking the scope, so a scoped entity resolves as a table from any database, including those that do not list it. A built-in table of the same name wins over the entity, and the entity wins over a relational table of the same name.
-- The lookup lower-cases the name and the registry key is exact, so an entity type registered with upper-case letters is listed but does not resolve.
+- `GetTableNames` lists exactly the entities the database serves, and `GetTableInsensitive` opens exactly these. From any other database a scoped entity is not found, and that database's own relational table or collection of the same name opens instead.
+- A built-in table wins over a served entity of the same name, and a served entity wins over a relational table or collection.
+- The lookup ignores case. When two entity types differ only in case, the exact name wins.
 
 ## Error semantics
 
@@ -932,8 +961,8 @@ the registration, so the `EntityTable` returns the same rows under any codec.
 | `IndexCreate` for a new name when the shard already holds `index.max_indexes` indexes | `*service.IndexLimitError` (429 / `RESOURCE_EXHAUSTED`) | **yes** — refused at apply, nothing written |
 | Query or scan against an unknown index | not-found | **yes** — never silently falls back to a full scan |
 | Unique constraint violated on entity write | write refused | **yes** |
-| Unknown field in `Where` | parse error | **yes** |
-| Non-whitelisted operator | parse error | **yes** |
+| Unknown field in `Where` | `*dao.FieldNotFoundError` from the terminal call | **yes** |
+| Non-whitelisted operator | `*dao.UnsupportedOperatorError` from the terminal call | **yes** |
 | Missing `index:*` permission | permission denied | **yes** |
 | Barrier sealed | refused | **yes** |
 | Store maintains no indexes — `RegisterEntityIndexes` | `kvstore.ErrIndexUnsupported`; DAO plans full scans | **yes** — the capability is recorded, results stay correct |
@@ -994,7 +1023,7 @@ at the cap with a limit refusal result, which the service returns as
 `*service.IndexLimitError`; a create naming an index that already exists is not
 counted and gets its usual answer. A dropped index frees its slot. Because the
 decision is made in log order over replicated state, concurrent creates through
-any number of nodes take the last slot exactly once (#1088). The cap is
+any number of nodes take the last slot exactly once. The cap is
 node-local config, but the value applied is the one the proposing node wrote
 into the command, so replicas configured differently still apply the same
 verdict. A binary from before the cap ignores the field, so the command
@@ -1051,9 +1080,8 @@ is not enforced. A standalone node gates nothing and carries it at once.
 ## Observability
 
 - Index create and drop are audited through [../audit/](../audit/).
-- Plan selection is observable at debug log level, which is the way to confirm a
-  query used the index you expected rather than a full scan.
+- The planner does not log or report the plan it chose.
 
 ## Integration testing
 
-`make integration-test-secondary-indexes` runs this feature's self-spawned integration tests: `index_cli_test.go`. The per-transport accounting, including every gap, is the `secondary-indexes` row of [test/integration/COVERAGE.md](../../test/integration/COVERAGE.md).
+`make integration-test-secondary-indexes` runs this feature's self-spawned integration tests: `index_cli_test.go` and `dao_cluster_test.go`. The per-transport accounting, including every gap, is the `secondary-indexes` row of [test/integration/COVERAGE.md](../../test/integration/COVERAGE.md).

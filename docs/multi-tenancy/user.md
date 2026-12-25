@@ -95,7 +95,8 @@ else is refused with no tenant created, and you can retry with the same id. A
 failure after that point is undone, and the id is free again once every node
 has cleaned up. Until then a retry is refused with "was undone and awaits
 cleanup by ..."; wait a few seconds and retry. If a node it names is down, the
-id is released when that node is back.
+id is released when that node is back. The undo removes the
+accounts of the undone create and their certificate bindings.
 
 **For `barrier`, `volume` and `raft` tenants the admin's account comes later.**
 Their accounts live behind the tenant's own barrier, which does not exist yet.
@@ -160,7 +161,8 @@ plan; quotas are the size.
 qrdb tenant set-entitlement acme \
      --isolation-modes prefix,volume,raft \
      --allow-dedicated-raft --allow-volume-storage \
-     --allowed-barrier-modes passphrase,shamir
+     --allowed-barrier-modes passphrase,shamir \
+     --allowed-volume-pools fast
 
 qrdb tenant update-quotas acme \
      --max-databases 20 --max-storage-bytes 107374182400 --max-total-replicas 9
@@ -168,6 +170,22 @@ qrdb tenant update-quotas acme \
 
 `-1` means unlimited; `0` means use the system default. Each command replaces
 the whole plan or quota set, so give every flag you want to keep.
+
+`--allowed-volume-pools` names the volume pools the tenant may be moved to
+with `qrdb volume-pool move-tenant`. Without it the tenant is entitled to no
+pool.
+
+**A new tenant is created under the deployment default, not its own plan.**
+`set-entitlement` works only on a tenant that exists. Before you create a
+`volume` or `raft` tenant, set these under `tenant.default_entitlements`:
+
+- `allowed_isolation_modes`: list `volume` or `raft`.
+- `allow_volume_storage: true` for `volume`, `allow_dedicated_raft: true` for
+  `raft`.
+- `allowed_volume_pools`: list at least one pool. The first is used when
+  `tenant create` has no `--pool`.
+
+If one is missing, the create is refused.
 
 Entitlements are checked **before** quotas, so a tenant with no entitlement for
 a tier is refused without the counters being consulted at all.
@@ -335,6 +353,7 @@ An operator grants or denies the entitlement per tenant, or sets a deployment-wi
     default_entitlements:
       allowed_isolation_modes: [prefix, barrier, volume]
       allow_volume_storage: true
+      allowed_volume_pools: [fast]          # a volume or raft tenant needs a pool
       allow_system_managed_barrier: false   # secure default: deny
   ```
 

@@ -1,6 +1,6 @@
 # QRDB Glossary
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -45,7 +45,7 @@ technology.
 | **Embedded** | qrdb linked as a Go library inside the host application's process. No daemon, no network transport required. Constructed via `sdk/go/node` (`NewStandaloneNode` / `NewClusteredNode`) or reached in-process through the SDK's embedded transport. |
 | **`embedded://` (DSN)** | The SDK's fast in-process KV-only transport: engines wired directly, minimal stack. **No relational/SQL surface** — `CREATE TABLE` fails by design. Use for pure KV embedding. |
 | **`node://` (DSN)** | The SDK's full in-process node: the complete service stack (SQL/relational catalog, tenants, seal, IAM) inside the caller's process — **raft-free**: `sdk/go/node.NewStandaloneNode` composes `backend.LocalBackend` (a `service.Host` over an engine, no consensus). `NewClusteredNode` is the raft counterpart. Required for relational/SQL work when embedding. |
-| **Standalone** | One `qrdb` process with **no Raft**: services composed over `backend.LocalBackend` + an engine on a local storage backend. Serves the whole per-database data plane (including MVCC, watch, lease and lock) + the security core; refuses cluster-shaped features with a typed "requires mode: raft" error. Implemented in the SDK (`node://`, `NewStandaloneNode`), the `embedded://` driver, AND the daemon (`mode: standalone` in YAML or `--mode standalone`). |
+| **Standalone** | One process with **no Raft**: services composed over `backend.LocalBackend` + an engine on a local storage backend. Serves the whole per-database data plane (including MVCC, watch, lease and lock) + the security core; does not serve the cluster, backup, rebalance or etcd families, and refuses a `raft` backend with an error that says "requires mode: raft". Implemented in the SDK (`node://`, `NewStandaloneNode`) and the daemon (`mode: standalone` in YAML or `--mode standalone`). |
 | **Raft single-node** | One `qrdbd` daemon running a **single-replica Raft group** (quorum of one — see *Single-node Raft* below). The full feature set including MVCC/watch/lease, with a clean scale-out path. This is what `configs/qrdb.yaml` describes, and `qrdbd`'s default (`mode: raft`). |
 | **Raft clustered** | Three or more `qrdbd` peers forming one Raft group per shard, replicating every write through consensus. Tolerates minority failures (`2f+1` members tolerate `f` failures). |
 
@@ -64,7 +64,7 @@ raft:
 
 is a complete, valid Raft group. You get the identical write path, log,
 snapshot, and recovery semantics as a cluster — which is exactly the point:
-a standalone node **scales out later** by adding members (`join: true` on
+a single-node Raft deployment **scales out later** by adding members (`join: true` on
 the newcomers) without changing its storage or apply pipeline. What a
 single node does NOT give you is fault tolerance: three peers are needed
 only to *survive the loss of one node*, not to make Raft function.
@@ -75,6 +75,10 @@ Start it:
 qrdbd start --config configs/qrdb.yaml            # Raft single-node
 qrdbd start --mode standalone --config configs/qrdb.yaml   # no Raft
 ```
+
+A data directory belongs to the run mode that first used it. Starting it in
+the other mode is refused, and no migration exists: use a fresh data
+directory to change the mode.
 
 `--listen` (default `0.0.0.0:63001`) is the Raft bind address. The REST and
 admin HTTP port is `--admin-port` (default `63002`).
@@ -114,7 +118,7 @@ committed entries. Deterministic across replicas by contract.
 | `memory`, `standard` | In-memory SM. Fast, volatile; tests. |
 | `concurrent` | Concurrent (sharded) in-memory SM. |
 | `highperf` | In-memory SM with configurable sharding, for data-plane state. |
-| `regular` | `RegularStateMachine`, a serialized in-memory SM that keeps no leases. Prefer `standard`. |
+| `regular` | `RegularStateMachine`, a serialized in-memory SM that keeps no leases. `qrdbd` refuses to start with it, because cluster membership needs leases. Use `standard`. |
 | `fast` | Sharded cache SM writing through to `raft.sm_storage`. |
 | `disk` | Synchronous SM over `raft.sm_storage`. |
 
@@ -131,9 +135,10 @@ The protocol-dispatch/data-operation layer the state machines wrap:
 **`KVEngine`** (KV without revisions) and **`MVCCEngine`** (revisioned KV
 with history, watch, transactions). The MVCC state machine
 (`pkg/store/mvcc.go`) and every standalone node compose `MVCCEngine`, over
-every storage backend; `KVEngine` is composed only by the `qrdb` desktop
+every storage backend. `KVEngine` is composed by the `qrdb` desktop
 binary's local server when its `storeEngine` is `kv`
-(`cmd/qrdb/bindings_server.go`).
+(`cmd/qrdb/bindings_server.go`), and by the SDK's `NewEmbeddedKVStore`
+(`sdk/go/embedded_kvstore.go`).
 
 A database has no engine setting. Time series, vector and SQL are
 build-tag-gated surfaces over the same keyspace; SQL goes through the
@@ -156,19 +161,19 @@ names replication, not a storage technology.
 
 | Feature | Standalone (no raft) | Raft (single or cluster) |
 |---|---|---|
-| KV, batch, collections, indexes, database mgmt | ✅ | ✅ |
-| SQL, timeseries, vector (build-tag gated) | ✅ | ✅ |
-| Auth (mTLS+RBAC IAM), seal barrier, audit | ✅ always-on core | ✅ always-on core |
-| MVCC revisions, watch, lease, lock, transactions | ✅ | ✅ |
-| etcd compatibility | ❌ requires raft | ✅ (qrdb_etcd tag) |
-| Cluster membership, rebalance, shard backup | ❌ requires raft | ✅ |
+| KV, batch, collections, indexes, database mgmt | implemented | implemented |
+| SQL, timeseries, vector (build-tag gated) | implemented | implemented |
+| Auth (mTLS+RBAC IAM), seal barrier, audit | implemented, always-on core | implemented, always-on core |
+| MVCC revisions, watch, lease, lock, transactions | implemented | implemented |
+| etcd compatibility | no, requires raft | implemented (qrdb_etcd tag) |
+| Cluster membership, rebalance, shard backup | no, requires raft | implemented |
 
 **Raft mode × state machine (`raft.sm_type`)**:
 
 | | `pebble` | `mvcc` | `disk` | `fast` | `memory`/`standard`/`concurrent`/`highperf`/`regular` |
 |---|---|---|---|---|---|
-| Raft single-node | ✅ (default) | ✅ | ✅ | ✅ | ✅ |
-| Raft clustered (3+ nodes) | ✅ | ✅ | ✅ | ✅ | ⚠ volatile¹ |
+| Raft single-node | implemented (default) | implemented | implemented | implemented | implemented² |
+| Raft clustered (3+ nodes) | implemented | implemented | implemented | implemented | implemented, volatile¹ ² |
 
 ¹ Valid (used in tests), but a restarted replica has no local state and
 must be re-fed by snapshot; never production. `raft.sm_storage` selects
@@ -177,18 +182,20 @@ pebble (default), file (durable: atomic writes + commit journal), or
 memory; objstore is a snapshot/backup tier and refused as the hot apply
 path.
 
+² Except `regular`, which `qrdbd` refuses at start.
+
 **State machine × capability:**
 
 | Capability | `pebble` | `mvcc` | `disk`/`fast` | `memory`/`standard`/`concurrent`/`highperf`/`regular` |
 |---|---|---|---|---|
-| Durable across restart | ✅ | ✅ | ✅ (`disk` from its storage; `fast` rebuilt from the Raft log and snapshots) | ❌ |
-| Transactions, batches, guarded verbs (value and version compares) | ✅ | ✅ | ✅ | ✅ |
-| Revision compares | ❌ refused | ✅ | ❌ refused | ❌ refused |
-| MVCC (revisions, `--at-revision`, watch replay, PITR-lite restore) | ❌ | ✅ | ❌ | ❌ |
-| Lease | ✅ | ✅ | ✅ | ✅ except `regular` |
-| Watch, lock, index, time series | ✅ | ✅ | ❌ | ❌ |
-| SQL / relational (needs `node://` or daemon) | ✅ | ✅ | ✅ | ✅ (volatile) |
-| Encryption at rest (barrier encfs) | ✅ | ✅ | ✅ over `pebble` and `file` `sm_storage`; `memory` persists nothing | n/a |
+| Durable across restart | implemented | implemented | implemented (`disk` from its storage; `fast` rebuilt from the Raft log and snapshots) | no |
+| Transactions, batches, guarded verbs (value and version compares) | implemented | implemented | implemented | implemented |
+| Revision compares | no, refused | implemented | no, refused | no, refused |
+| MVCC (revisions, `--at-revision`, watch replay, PITR-lite restore) | no | implemented | no | no |
+| Lease | implemented | implemented | implemented | implemented, except `regular` |
+| Watch, lock, index, time series | implemented | implemented | no | no |
+| SQL / relational (needs `node://` or daemon) | implemented | implemented | implemented | implemented (volatile) |
+| Encryption at rest (barrier encfs) | implemented | implemented | implemented, over `pebble` and `file` `sm_storage`; `memory` persists nothing | n/a |
 
 **Run mode × storage backend (`storage.backend`):** all four backends load
 in every run mode; production is `pebble` everywhere, `memory` for tests,
@@ -214,7 +221,7 @@ explicitly wanted.
 
 | Term | Definition |
 |---|---|
-| **Isolation type** (per tenant) | `prefix`: logical key-prefix isolation in the shared store. `barrier`: dedicated per-tenant seal barrier (own DEK) over pooled storage. `volume`: dedicated on-disk DataRoot + barrier, single-node host. `raft` (**IsolationRaft**): dedicated Raft group per database on the shared host, tenant-DEK-encrypted. |
+| **Isolation type** (per tenant) | `prefix`: logical key-prefix isolation in the shared store. `barrier`: dedicated per-tenant seal barrier (own DEK) over pooled storage. `volume`: dedicated on-disk DataRoot + barrier, single-node host. `raft` (**IsolationRaft**): dedicated Raft group per database on the shared host, with a DataRoot from a volume pool, tenant-DEK-encrypted. |
 | **Tenant barrier** | A per-tenant seal barrier: own root key/DEK, sealed/unsealed independently of the system barrier. *Self-managed*: tenant admin initializes/unseals (starts sealed). *System-managed* (`barrier_auto_unseal`): DEK wrapped by the system barrier, auto-unseals. |
 | **Sealed window** | The state where a barrier (system or tenant) is sealed: data fails closed; only the seal/unseal/status bootstrap surface is reachable. |
 | **Two-plane authz** | Service RBAC (control plane) and SQL privileges (data plane) are separate by design and govern disjoint resources. |

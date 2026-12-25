@@ -310,9 +310,15 @@ After the decision, the N binary refuses with
   key says the feature is activated. It covers a node that was down when the
   cluster decided.
 
-The ledger check is the only guard in front of the log. A state machine that
-receives a command it does not know refuses that entry and continues with the
-next one. It does not stop the shard.
+The ledger check runs before log replay, so a binary that lacks an activated
+feature is never handed a command of that feature. The row
+`cluster-feature-agreement` in [SPEC.md](../SPEC.md) (#2782) extends the rule to
+features chosen at build time.
+
+A state machine that receives a command it does not know refuses that entry and
+continues with the next one. It does not stop the shard. **Open:** whether a
+replica must stop there instead, as a second guard behind the ledger check, is
+an owner decision.
 
 **A standalone node** has no cluster to decide and uses every feature of its
 build from its first start. `qrdbd` and the Go SDK's `node.NewStandaloneNode`
@@ -424,6 +430,26 @@ transport. They run from one source tree:
 - `buildReleaseBinary` stamps a chosen release into the same tree.
 
 No test runs two published releases against each other.
+
+| Build tag | Effect |
+|---|---|
+| `integration` | compiles the tests in `test/integration` |
+| `qrdb_upgrade_probe` | builds the synthetic N+1: `pkg/cluster/featuregate/upgrade_probe.go`, `pkg/service/upgrade_probe.go`, and the ALPN list `qrdb-quic/4-probe`, `qrdb-quic/3` |
+| `qrdb_upgrade_gap`, with `qrdb_upgrade_probe` | changes the ALPN list to `qrdb-quic/5-gap`, `qrdb-quic/4-probe`, so the build shares no identifier with N |
+
+The last two tags are for tests only. The tests in `test/integration` build no
+binary with `qrdb_upgrade_gap`.
+
+```bash
+make test-upgrade-probe                         # unit tests of the synthetic N+1
+make integration-test-clustering                # rolling upgrade and withdrawal tests, with the other clustering tests
+make integration-test-cluster-verification      # includes the refused data directory test
+make integration-test-identity-rbac             # includes the pending TTL tests
+```
+
+The files of the tests below are `rolling_upgrade_cli_test.go`, `rolling_upgrade_mixed_cli_test.go`,
+`rolling_upgrade_version_cli_test.go`, `feature_withdraw_cli_test.go`,
+`upgrade_refuse_test.go` and `users_pending_cli_test.go`.
 
 | Test | Proves |
 |---|---|
