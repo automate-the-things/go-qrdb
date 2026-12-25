@@ -74,10 +74,10 @@ type MTLSAuthenticator struct {
 	// TLS layer without this check also being enforceable here.
 	issuerVerifier IssuerVerifier
 
-	// delegatedPrincipal is the service principal this node accepts
-	// tenant-issued delegations for (WithDelegatedPrincipal). Empty refuses
-	// every delegation.
-	delegatedPrincipal string
+	// delegatedPrincipals says which service principals this node accepts
+	// tenant-issued delegations for (WithDelegatedPrincipals). It is asked at
+	// every verification. Nil refuses every delegation.
+	delegatedPrincipals DelegatedPrincipals
 
 	// tenants, when non-nil, is consulted on EVERY authentication naming a
 	// tenant other than the system tenant: the tenant must exist
