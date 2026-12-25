@@ -38,6 +38,7 @@ func TestCopyBackStagingName_BoundedStableDistinct(t *testing.T) {
 // component limit, the source ends up holding the destination's tree and
 // no staging directory remains.
 func TestMoveStepRunner_CopyBackLongTenantPath(t *testing.T) {
+	parallelUnderFIPS(t)
 	path := strings.Repeat("t", 250)
 	if err := volume.ValidateAssignmentPath(moveTestTenant, path); err != nil {
 		t.Fatalf("ValidateAssignmentPath(250 bytes): %v", err)

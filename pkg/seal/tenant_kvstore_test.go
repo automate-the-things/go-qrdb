@@ -49,6 +49,7 @@ func TestTenantBarrierKVStore_NilBarrier(t *testing.T) {
 // namespace in the base backend, and are stored as CIPHERTEXT (the
 // plaintext never appears in the base backend's stored bytes).
 func TestTenantBarrierKVStore_RoundTripAndCryptoSeparation(t *testing.T) {
+	parallelUnderFIPS(t)
 	base := NewMemoryBackend()
 	tb := newInitializedTenantBarrier(t, "alpha", base)
 
@@ -107,6 +108,7 @@ func TestTenantBarrierKVStore_RoundTripAndCryptoSeparation(t *testing.T) {
 // ErrSealed once the tenant barrier is sealed — they do NOT silently treat
 // a sealed barrier as an empty store.
 func TestTenantBarrierKVStore_SealedFailsClosed(t *testing.T) {
+	parallelUnderFIPS(t)
 	base := NewMemoryBackend()
 	tb := newInitializedTenantBarrier(t, "beta", base)
 
@@ -139,6 +141,7 @@ func TestTenantBarrierKVStore_SealedFailsClosed(t *testing.T) {
 // over the SAME base backend cannot read each other's records (namespace
 // isolation) and decrypt with their own DEK.
 func TestTenantBarrierKVStore_TwoTenantsIsolated(t *testing.T) {
+	parallelUnderFIPS(t)
 	base := NewMemoryBackend()
 	tbA := newInitializedTenantBarrier(t, "a", base)
 	tbB := newInitializedTenantBarrier(t, "b", base)
@@ -171,6 +174,7 @@ func TestTenantBarrierKVStore_TwoTenantsIsolated(t *testing.T) {
 // RegisterBarrierTenant creates a durable, independent per-tenant Pebble via
 // the volume pool, inheriting the system strategies.
 func TestRegisterBarrierTenant_DurableIndependentBackend(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg, _, perTenantReg := newPooledRegistryUnsealed(t)
 	ctx := context.Background()
 
@@ -204,6 +208,7 @@ func TestRegisterBarrierTenant_DurableIndependentBackend(t *testing.T) {
 // flow fails closed with ErrPoolNotConfigured when a per-tenant registry IS
 // configured but no volume allocator/resolver is.
 func TestRegisterBarrierTenant_NoVolumeAllocatorConfigured(t *testing.T) {
+	parallelUnderFIPS(t)
 	system := newPoolSystemBarrier(t)
 	if err := system.Initialize(context.Background(), MustCredentials(context.Background(), []byte("pool-test-pass"))); err != nil {
 		t.Fatalf("system barrier Initialize: %v", err)

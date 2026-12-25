@@ -60,6 +60,7 @@ func tenantSealed(t *testing.T, reg *BarrierRegistry, id string) bool {
 // with it, and a self-managed tenant stays sealed until its own admin
 // unseals it.
 func TestSystemUnseal_BringsBackSystemManagedTenantsOnly(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg := registryWithBothTenantKinds(t)
 	if err := reg.SealAll(); err != nil {
@@ -82,6 +83,7 @@ func TestSystemUnseal_BringsBackSystemManagedTenantsOnly(t *testing.T) {
 // TestOnUnsealed_RunsOnEveryUnseal: an observer runs on each transition to
 // unsealed, with the unsealing operation's context, and not on a seal.
 func TestOnUnsealed_RunsOnEveryUnseal(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.WithValue(context.Background(), onUnsealedKey{}, "op")
 	b := newSystemBarrier(t)
 	var calls []any
@@ -109,6 +111,7 @@ type onUnsealedKey struct{}
 // its own admin sealed before the node seal was not moved by the node seal,
 // so the node unseal does not unseal it.
 func TestSystemUnseal_LeavesALocallySealedTenantSealed(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg := registryWithBothTenantKinds(t)
 	if err := reg.SealTenant("auto"); err != nil {
@@ -130,6 +133,7 @@ func TestSystemUnseal_LeavesALocallySealedTenantSealed(t *testing.T) {
 // admin, or its cluster record applied while the node was sealed -- is no
 // longer the node seal's to undo.
 func TestSystemUnseal_LeavesATenantSealedSinceTheNodeSealSealed(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg := registryWithBothTenantKinds(t)
 	if err := reg.SealAll(); err != nil {
@@ -150,6 +154,7 @@ func TestSystemUnseal_LeavesATenantSealedSinceTheNodeSealSealed(t *testing.T) {
 // its cluster record is sealed, or cannot be read -- stays sealed, and is no
 // longer pending.
 func TestSystemUnseal_HonoursTheTenantUnsealGate(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg := registryWithBothTenantKinds(t)
 	reg.Attach(WithTenantUnsealGate(func(id string) bool { return id == "auto" }))

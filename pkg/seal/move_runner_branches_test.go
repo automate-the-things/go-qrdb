@@ -65,6 +65,7 @@ func newRunnerWith(t *testing.T, fx *moveFixture, stores TenantStoreCloser) *Mov
 }
 
 func TestMoveStepRunner_SettleRelocatesSnapshots(t *testing.T) {
+	parallelUnderFIPS(t)
 	fx, stores, _ := newRunnerFixture(t)
 	ctx := context.Background()
 	ss := &snapshotStores{fakeStores: stores}
@@ -101,6 +102,7 @@ func TestMoveStepRunner_SettleRelocatesSnapshots(t *testing.T) {
 }
 
 func TestMoveStepRunner_SettleAbortFailures(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	abort := runnerStep(volume.MoveStepPhaseAbort, true)
 
@@ -151,6 +153,7 @@ func TestMoveStepRunner_SettleAbortFailures(t *testing.T) {
 // node's first pool is the source here, so the destination removal they end
 // with would delete the directory the abort just reopened.
 func TestMoveStepRunner_AbortWithNoDestinationKeepsSource(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name string
@@ -177,6 +180,7 @@ func TestMoveStepRunner_AbortWithNoDestinationKeepsSource(t *testing.T) {
 }
 
 func TestMoveStepRunner_PlacementResolutionFailures(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	tests := []struct {
 		name string
@@ -244,6 +248,7 @@ func TestMoveStepRunner_UnconfiguredPoolsRefuseSettle(t *testing.T) {
 }
 
 func TestMoveStepRunner_CloseFailureTouchesNothing(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	for _, step := range []volume.MoveStep{
 		runnerStep(volume.MoveStepPhaseCopy, false),
@@ -263,6 +268,7 @@ func TestMoveStepRunner_CloseFailureTouchesNothing(t *testing.T) {
 }
 
 func TestMoveStepRunner_FailedCopyThatCannotReopenReportsBoth(t *testing.T) {
+	parallelUnderFIPS(t)
 	_, stores, r := newRunnerFixture(t)
 	stores.openErr = errors.New("open refused")
 	same := runnerStep(volume.MoveStepPhaseCopy, false)
@@ -274,6 +280,7 @@ func TestMoveStepRunner_FailedCopyThatCannotReopenReportsBoth(t *testing.T) {
 }
 
 func TestMoveStepRunner_CopyBackWithoutDestinationRefused(t *testing.T) {
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	err := r.RunMoveStep(context.Background(), runnerStep(volume.MoveStepPhaseAbort, true))
 	var stepErr *volume.MoveStepError
@@ -285,6 +292,7 @@ func TestMoveStepRunner_CopyBackWithoutDestinationRefused(t *testing.T) {
 }
 
 func TestMoveStepRunner_CopyBackRenameFailureKeepsDestination(t *testing.T) {
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	ctx := context.Background()
 	if err := r.RunMoveStep(ctx, runnerStep(volume.MoveStepPhaseCopy, false)); err != nil {
@@ -329,6 +337,7 @@ func TestMoveRunner_ErrorStringsNameTheirSubject(t *testing.T) {
 }
 
 func TestBarrierRegistry_TenantBarrierSealedOfUnknownTenant(t *testing.T) {
+	parallelUnderFIPS(t)
 	fx, _, _ := newRunnerFixture(t)
 	if fx.reg.TenantBarrierSealed("ghost") {
 		t.Fatal("an unregistered tenant reports a sealed barrier")
@@ -336,6 +345,7 @@ func TestBarrierRegistry_TenantBarrierSealedOfUnknownTenant(t *testing.T) {
 }
 
 func TestBarrierRegistry_ReopenVolumeTenantOfUnknownTenantFails(t *testing.T) {
+	parallelUnderFIPS(t)
 	fx, _, _ := newRunnerFixture(t)
 	if err := fx.reg.ReopenVolumeTenant(context.Background(), "ghost"); err == nil {
 		t.Fatal("reopening an unknown tenant succeeded")
@@ -405,6 +415,7 @@ func settledCopy(t *testing.T, r *MoveStepRunner) {
 }
 
 func TestMoveStepRunner_CopyRedoOverUndeletableDestinationFails(t *testing.T) {
+	parallelUnderFIPS(t)
 	fx, _, r := newRunnerFixture(t)
 	ctx := context.Background()
 	if err := r.RunMoveStep(ctx, runnerStep(volume.MoveStepPhaseCopy, false)); err != nil {
@@ -419,6 +430,7 @@ func TestMoveStepRunner_CopyRedoOverUndeletableDestinationFails(t *testing.T) {
 }
 
 func TestMoveStepRunner_FailedVerifyWithUndeletableDestinationReportsBoth(t *testing.T) {
+	parallelUnderFIPS(t)
 	fx, _, r := newRunnerFixture(t)
 	fx.reg.remover = pathFailRemover{fail: filepath.Clean(fx.dst())}
 	fx.reg.moveAfterCopy = corruptManifest(t)
@@ -431,6 +443,7 @@ func TestMoveStepRunner_FailedVerifyWithUndeletableDestinationReportsBoth(t *tes
 }
 
 func TestMoveStepRunner_CopyBackUndeletableSourceKeepsDestination(t *testing.T) {
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	settledCopy(t, r)
 	fx.reg.remover = pathFailRemover{fail: filepath.Clean(fx.src)}
@@ -443,6 +456,7 @@ func TestMoveStepRunner_CopyBackUndeletableSourceKeepsDestination(t *testing.T) 
 }
 
 func TestMoveStepRunner_CopyBackUndeletableStaging(t *testing.T) {
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	ctx := context.Background()
 	settledCopy(t, r)
@@ -464,6 +478,7 @@ func TestMoveStepRunner_CopyBackUndeletableStaging(t *testing.T) {
 }
 
 func TestMoveStepRunner_MountedSwapRemovalFailures(t *testing.T) {
+	parallelUnderFIPS(t)
 	for _, tc := range []struct {
 		name string
 		fail func(fx *moveFixture) string
@@ -490,6 +505,7 @@ func TestMoveStepRunner_MountedSwapRemovalFailures(t *testing.T) {
 }
 
 func TestMoveStepRunner_UncopiedAbortOfUnresolvableTenantFails(t *testing.T) {
+	parallelUnderFIPS(t)
 	fx, stores, _ := newRunnerFixture(t)
 	r := newRunnerWith(t, fx, &noOpenRelocator{&relocatingStores{fakeStores: stores}})
 	ghost := runnerStep(volume.MoveStepPhaseAbort, false)
@@ -506,6 +522,7 @@ func (n *noOpenSnapshots) OpenTenantStores(context.Context, string) error  { ret
 func (n *noOpenSnapshots) CloseTenantStores(context.Context, string) error { return nil }
 
 func TestMoveStepRunner_SnapshotRelocationOfUnresolvableTenantFails(t *testing.T) {
+	parallelUnderFIPS(t)
 	fx, stores, _ := newRunnerFixture(t)
 	ss := &snapshotStores{fakeStores: stores}
 	r := newRunnerWith(t, fx, &noOpenSnapshots{ss})

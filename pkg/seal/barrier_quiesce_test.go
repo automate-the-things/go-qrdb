@@ -69,6 +69,7 @@ func TestBarrierConfig_SealDrainTimeoutKeepsAnExplicitValue(t *testing.T) {
 }
 
 func TestStorageBarrier_QuiesceIsOneGate(t *testing.T) {
+	parallelUnderFIPS(t)
 	b := newQuiesceBarrier(t, BarrierConfig{})
 	if b.Quiesce() == nil || b.Quiesce() != b.Quiesce() {
 		t.Fatal("Quiesce() is not one stable gate")
@@ -76,6 +77,7 @@ func TestStorageBarrier_QuiesceIsOneGate(t *testing.T) {
 }
 
 func TestStorageBarrier_QuiesceIsOpenWhileUnsealed(t *testing.T) {
+	parallelUnderFIPS(t)
 	b := newQuiesceBarrier(t, BarrierConfig{})
 	if b.Quiesce().Closed() {
 		t.Fatal("the gate of an unsealed barrier is closed")
@@ -174,6 +176,7 @@ func TestStorageBarrier_SealJoinsObserverAndDrainErrors(t *testing.T) {
 }
 
 func TestStorageBarrier_SealingObserversRunBeforeTheGateCloses(t *testing.T) {
+	parallelUnderFIPS(t)
 	b := newQuiesceBarrier(t, BarrierConfig{})
 	lease := b.Quiesce().Register("volume")
 	var observed error
@@ -194,6 +197,7 @@ func TestStorageBarrier_SealingObserversRunBeforeTheGateCloses(t *testing.T) {
 }
 
 func TestStorageBarrier_UnsealReopensTheGate(t *testing.T) {
+	parallelUnderFIPS(t)
 	b := newQuiesceBarrier(t, BarrierConfig{})
 	lease := b.Quiesce().Register("db")
 	if err := b.Seal(); err != nil {
@@ -212,6 +216,7 @@ func TestStorageBarrier_UnsealReopensTheGate(t *testing.T) {
 }
 
 func TestStorageBarrier_MarkUnsealedOpensTheGateAfterTheState(t *testing.T) {
+	parallelUnderFIPS(t)
 	b := newQuiesceBarrier(t, BarrierConfig{})
 	if err := b.Seal(); err != nil {
 		t.Fatal(err)
@@ -227,6 +232,7 @@ func TestStorageBarrier_MarkUnsealedOpensTheGateAfterTheState(t *testing.T) {
 }
 
 func TestStorageBarrier_QuiesceStoresDrainsAnIdleGate(t *testing.T) {
+	parallelUnderFIPS(t)
 	b := newQuiesceBarrier(t, BarrierConfig{})
 	b.Quiesce().Register("idle")
 	if err := b.quiesceStores(); err != nil {
@@ -275,6 +281,7 @@ func TestStorageBarrier_QuiesceStoresAuditsTheHeldStores(t *testing.T) {
 }
 
 func TestStorageBarrier_QuiesceStoresAuditsNothingWhenDrained(t *testing.T) {
+	parallelUnderFIPS(t)
 	audit := &mockAuditLogger{}
 	b := newQuiesceBarrier(t, BarrierConfig{AuditLogger: audit})
 	audit.mu.Lock()

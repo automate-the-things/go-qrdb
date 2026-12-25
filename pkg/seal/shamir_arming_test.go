@@ -276,6 +276,7 @@ func TestArmShamir_Refusals(t *testing.T) {
 }
 
 func TestBarrierRegistry_ArmTenantShamir(t *testing.T) {
+	parallelUnderFIPS(t)
 	first := newHolderFixture(t, 2, 3)
 	ctx := context.Background()
 	reg, _, _ := newPooledRegistry(t)
@@ -316,6 +317,7 @@ func TestBarrierRegistry_ArmTenantShamir(t *testing.T) {
 // A barrier keyed under another strategy is not switched to Shamir nor armed:
 // only a key the holders' quorum produced gets its Shamir strategy back.
 func TestBarrierRegistry_ArmTenantShamir_LeavesABarrierKeyedUnderAnotherStrategy(t *testing.T) {
+	parallelUnderFIPS(t)
 	first := newHolderFixture(t, 2, 3)
 	ctx := context.Background()
 	reg, _, _ := newPooledRegistryUnsealed(t)
@@ -342,6 +344,7 @@ func TestBarrierRegistry_ArmTenantShamir_LeavesABarrierKeyedUnderAnotherStrategy
 // watcher's next ArmTenantShamir restores Shamir from the persisted key before
 // it counts the key as complete, so the holders' next quorum unseals it.
 func TestBarrierRegistry_ArmTenantShamir_RestoresShamirOnARestartedKeyedBarrier(t *testing.T) {
+	parallelUnderFIPS(t)
 	first := newHolderFixture(t, 2, 3)
 	ctx := context.Background()
 	system, opts, _ := newShareableComponents(t)

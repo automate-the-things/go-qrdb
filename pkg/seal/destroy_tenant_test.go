@@ -125,6 +125,7 @@ func reserveTestVolumeTenant(t *testing.T, reg *BarrierRegistry, tenantID string
 // TestDestroyTenant_RemovesTheRecordsThatWouldRestoreIt is the test that
 // separates DestroyTenant from UnregisterTenant.
 func TestDestroyTenant_RemovesTheRecordsThatWouldRestoreIt(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 	allocator, _ := reg.volumeResources()
@@ -169,6 +170,7 @@ func TestDestroyTenant_RemovesTheRecordsThatWouldRestoreIt(t *testing.T) {
 // interrupted one must finish rather than fail, which is what makes
 // DeleteTenant re-issuable.
 func TestDestroyTenant_IsIdempotent(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 
@@ -188,6 +190,7 @@ func TestDestroyTenant_IsIdempotent(t *testing.T) {
 
 // TestDestroyTenant_EmptyIDIsRefused guards against a destroy with no scope.
 func TestDestroyTenant_EmptyIDIsRefused(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg, _ := newPooledTestRegistry(t)
 	if err := reg.DestroyTenant(context.Background(), ""); !errors.Is(err, ErrEmptyTenantID) {
 		t.Errorf("DestroyTenant(\"\") = %v, want ErrEmptyTenantID", err)
@@ -198,6 +201,7 @@ func TestDestroyTenant_EmptyIDIsRefused(t *testing.T) {
 // tenant registered with an explicit in-memory backend has no dedicated
 // directory, so the filesystem step is skipped rather than guessed at.
 func TestDestroyTenant_KeyspaceModeTenantHasNoDataRoot(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 	allocator, _ := reg.volumeResources()
@@ -227,6 +231,7 @@ func TestDestroyTenant_KeyspaceModeTenantHasNoDataRoot(t *testing.T) {
 // deleting such a tenant, the opposite of D9's own ruling ("the tenant is
 // deleted and re-created").
 func TestDestroyTenant_InterimShapedRecordIsCleanedUpNotRefused(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	poolRoot := t.TempDir()
 
@@ -295,6 +300,7 @@ func TestDestroyTenant_InterimShapedRecordIsCleanedUpNotRefused(t *testing.T) {
 
 // TestDestroyTenant_LeavesOtherTenantsAlone: the destroy is scoped.
 func TestDestroyTenant_LeavesOtherTenantsAlone(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 	allocator, _ := reg.volumeResources()
@@ -375,6 +381,7 @@ func TestDestroyTenantErrors_NameWhatFailed(t *testing.T) {
 // destroy issued on a follower would remove the records and leave the
 // directory.
 func TestDestroyTenant_RecoversTheDataRootFromThePersistedRecord(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 

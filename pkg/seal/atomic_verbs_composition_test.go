@@ -179,6 +179,7 @@ func TestCanonicalBackends_GuardedMutationContract(t *testing.T) {
 // is that they AGREE: a fix applied to one and not the other is the defect
 // (go-qrdb#56).
 func TestStorageBarrier_GuardedVerbs_AbsentKeyIsNotAnError(t *testing.T) {
+	parallelUnderFIPS(t)
 	verbs := map[string]func(ctx context.Context, b *StorageBarrier, key string) (bool, error){
 		"CompareAndSwap": func(ctx context.Context, b *StorageBarrier, key string) (bool, error) {
 			return b.CompareAndSwap(ctx, key, []byte("expected"), []byte("next"))

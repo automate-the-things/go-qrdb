@@ -35,6 +35,7 @@ func keyFingerprint(t *testing.T, b *StorageBarrier) string {
 // One root key has one fingerprint, kept across a seal and unseal; another
 // root key has another; and a fingerprint is 16 hex bytes.
 func TestKeyFingerprint_NamesTheRootKey(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	b := newUnsealedStorageBarrier(t)
 	before := keyFingerprint(t, b)
@@ -58,6 +59,7 @@ func TestKeyFingerprint_NamesTheRootKey(t *testing.T) {
 // A sealed barrier cannot be fingerprinted; a no-encryption barrier holds no
 // lasting key and has an empty fingerprint.
 func TestKeyFingerprint_SealedAndNone(t *testing.T) {
+	parallelUnderFIPS(t)
 	sealed := newUnsealedStorageBarrier(t)
 	if err := sealed.Seal(); err != nil {
 		t.Fatalf("Seal: %v", err)

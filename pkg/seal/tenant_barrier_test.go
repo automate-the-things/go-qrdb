@@ -83,6 +83,7 @@ func TestTenantBarrier_NewTenantBarrier_NoStrategy(t *testing.T) {
 // ---------- TenantBarrier lifecycle tests ----------
 
 func TestTenantBarrier_Lifecycle_InitUnsealSeal(t *testing.T) {
+	parallelUnderFIPS(t)
 	base := NewMemoryBackend()
 	config := BarrierConfig{}
 	strategy := testSoftwareStrategy(t)
@@ -125,6 +126,7 @@ func TestTenantBarrier_Lifecycle_InitUnsealSeal(t *testing.T) {
 }
 
 func TestTenantBarrier_Status(t *testing.T) {
+	parallelUnderFIPS(t)
 	base := NewMemoryBackend()
 	strategy := testSoftwareStrategy(t)
 
@@ -154,6 +156,7 @@ func TestTenantBarrier_Status(t *testing.T) {
 // ---------- TenantBarrier data operations ----------
 
 func TestTenantBarrier_DataRoundTrip(t *testing.T) {
+	parallelUnderFIPS(t)
 	base := NewMemoryBackend()
 	strategy := testSoftwareStrategy(t)
 	ctx := context.Background()
@@ -245,6 +248,7 @@ func TestTenantBarrier_DataOperations_WhenSealed(t *testing.T) {
 }
 
 func TestTenantBarrier_Close(t *testing.T) {
+	parallelUnderFIPS(t)
 	base := NewMemoryBackend()
 	strategy := testSoftwareStrategy(t)
 	ctx := context.Background()
@@ -270,6 +274,7 @@ func TestTenantBarrier_Close(t *testing.T) {
 // ---------- Cross-tenant isolation tests ----------
 
 func TestTenantBarrier_CrossTenantIsolation(t *testing.T) {
+	parallelUnderFIPS(t)
 	base := NewMemoryBackend()
 	strategy := testSoftwareStrategy(t)
 	ctx := context.Background()
@@ -599,6 +604,7 @@ func TestTenantBarrier_PutIfAbsent_Sealed(t *testing.T) {
 }
 
 func TestTenantBarrier_PutIfAbsent_Success(t *testing.T) {
+	parallelUnderFIPS(t)
 	backend := NewMemoryBackend()
 	tb, err := NewTenantBarrier("t2", testLogger(), backend, BarrierConfig{}, testSoftwareStrategy(t))
 	if err != nil {
@@ -667,6 +673,7 @@ func TestNamespacedBackend_PutAllIfAllUnchanged_RefusesABaseWithoutIt(t *testing
 }
 
 func TestTenantBarrier_PutAllIfAllUnchanged_EncryptsUnderTheTenantNamespace(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	base := NewMemoryBackend()
 	tb, err := NewTenantBarrier("tenant-1", testLogger(), base, BarrierConfig{}, testSoftwareStrategy(t))

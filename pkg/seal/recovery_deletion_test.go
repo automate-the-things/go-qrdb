@@ -68,6 +68,7 @@ func requireStored(t *testing.T, base StorageBackend, key string, want bool) {
 // A migration whose root-key commit fails leaves the source on its old key,
 // so it keeps the recovery keys that open it.
 func TestAdoptMigratedRootKey_FailedCommitKeepsRecoveryKeys(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := t.Context()
 	src, sib, base := newNoneBarrierWithRecoveryKeys(t)
 
@@ -85,6 +86,7 @@ func TestAdoptMigratedRootKey_FailedCommitKeepsRecoveryKeys(t *testing.T) {
 // A commit that lands but whose recovery-key delete fails (or never runs)
 // leaves the keys unusable, and the next read deletes them.
 func TestAdoptMigratedRootKey_DeleteAfterCommitFailsLeavesKeysUnusable(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := t.Context()
 	src, sib, base := newNoneBarrierWithRecoveryKeys(t)
 
@@ -122,6 +124,7 @@ func TestAdoptMigratedRootKey_DeleteAfterCommitFailsLeavesKeysUnusable(t *testin
 // unchanged: the recovery keys still open it, and the next unseal removes
 // the marker and keeps them.
 func TestUnseal_SettlesUncommittedRecoveryDeletionMarker(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := t.Context()
 	src, _, base := newNoneBarrierWithRecoveryKeys(t)
 	require.NoError(t, src.markRecoveryDeletionPending(ctx, StrategyNone, StrategyPassphrase))
@@ -141,6 +144,7 @@ func TestUnseal_SettlesUncommittedRecoveryDeletionMarker(t *testing.T) {
 // A crash after the commit but before the delete: the next unseal deletes
 // the replaced recovery keys before anything can rewrite the canonical blob.
 func TestUnseal_SettlesCommittedRecoveryDeletionMarker(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := t.Context()
 	src, sib, base := newNoneBarrierWithRecoveryKeys(t)
 	base.failDel.Store(true)
@@ -158,6 +162,7 @@ func TestUnseal_SettlesCommittedRecoveryDeletionMarker(t *testing.T) {
 // A marker that cannot be decoded fails closed: the recovery keys count as
 // replaced.
 func TestRecoveryKeysReplaced_CorruptMarkerFailsClosed(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := t.Context()
 	src, _, base := newNoneBarrierWithRecoveryKeys(t)
 	require.NoError(t, base.Put(ctx, src.recoveryDeletionPendingPath(), []byte("{not json")))
@@ -171,6 +176,7 @@ func TestRecoveryKeysReplaced_CorruptMarkerFailsClosed(t *testing.T) {
 // put a superseded root key back over the barrier now serving the migrated
 // one. The same target may be adopted again (a retry).
 func TestAdoptMigratedRootKey_SecondTargetIsRefused(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := t.Context()
 	src, sib := newAdoptingPassphraseMigration(t)
 	other, err := src.MintKeyedSibling(ctx, ".other", NewDeferredSoftwareStrategy(), MustCredentials(ctx, []byte("other")))

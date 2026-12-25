@@ -39,6 +39,7 @@ import (
 // surviving a rotation is its own failure, distinct from accepting an arbitrary
 // one.
 func TestChangePassword_KeepsCheckingCredentials(t *testing.T) {
+	parallelUnderFIPS(t)
 	const (
 		original = "original-password"
 		updated  = "updated-password"
@@ -90,6 +91,7 @@ func TestChangePassword_KeepsCheckingCredentials(t *testing.T) {
 // re-seal actually rewrapped the root key under the new passphrase rather than
 // leaving something only the original instance could open.
 func TestChangePassword_ReSealedBlobUnsealsAfterRestart(t *testing.T) {
+	parallelUnderFIPS(t)
 	const (
 		original = "original-password"
 		updated  = "updated-password"

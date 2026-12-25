@@ -280,6 +280,7 @@ func TestExportSealedBlob_Uninitialized(t *testing.T) {
 }
 
 func TestExportSealedBlob_AfterInitialize(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	leader := newLeaderBarrier(t)
 
@@ -302,6 +303,7 @@ func TestExportSealedBlob_AfterInitialize(t *testing.T) {
 }
 
 func TestExportSealedBlob_WorksWhenSealed(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	leader := newLeaderBarrier(t)
 

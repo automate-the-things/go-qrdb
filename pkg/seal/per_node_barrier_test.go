@@ -43,6 +43,7 @@ func newSoftwareBarrierWithPass(t *testing.T, pass string) *StorageBarrier {
 // though the operator-supplied secret is identical. This is what makes the
 // per-node model safe without a shared, resident cluster key.
 func TestPerNodeSaltIsolation_SamePassphraseDistinctDEKs(t *testing.T) {
+	parallelUnderFIPS(t)
 	const pass = "shared-operator-passphrase"
 	a := newSoftwareBarrierWithPass(t, pass)
 	b := newSoftwareBarrierWithPass(t, pass)
@@ -82,6 +83,7 @@ func TestPerNodeSaltIsolation_SamePassphraseDistinctDEKs(t *testing.T) {
 // DEKs. Thus one quorum unlocks every replica while each replica keeps its own
 // data key — no shared resident encryption key.
 func TestShamirOption3_SharedUnsealKeyPerNodeRootKeys(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 
 	// Two independent per-node barriers (distinct random root keys + salts).

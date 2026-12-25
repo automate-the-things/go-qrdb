@@ -67,6 +67,7 @@ func TestStrategyRegistry_PassphraseResolves(t *testing.T) {
 // passphrase strategy, then unseals it from a fresh barrier over the same
 // backend with the same passphrase. A wrong passphrase must still fail.
 func TestBarrier_PassphraseRoundTrip(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	registry := NewDefaultStrategyRegistry()
 	backend := NewMemoryBackend()

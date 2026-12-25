@@ -89,6 +89,7 @@ func newUnsealedTestBarrier(t *testing.T) (*StorageBarrier, Credentials, *mockAu
 }
 
 func TestVolumeLifecycle_TrackUntrackTracked(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _, _ := newUnsealedTestBarrier(t)
 	vl := NewVolumeLifecycle(b, "node-1", testLogger())
 
@@ -116,6 +117,7 @@ func TestVolumeLifecycle_TrackUntrackTracked(t *testing.T) {
 }
 
 func TestVolumeLifecycle_TrackInvalid(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _, _ := newUnsealedTestBarrier(t)
 	vl := NewVolumeLifecycle(b, "node-1", testLogger())
 
@@ -128,6 +130,7 @@ func TestVolumeLifecycle_TrackInvalid(t *testing.T) {
 }
 
 func TestVolumeLifecycle_TrackDuplicateRefused(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _, _ := newUnsealedTestBarrier(t)
 	vl := NewVolumeLifecycle(b, "node-1", testLogger())
 	rec := &recorder{}
@@ -157,6 +160,7 @@ func TestVolumeLifecycle_TrackDuplicateRefused(t *testing.T) {
 // to isolate the ordering mechanism VolumeLifecycle itself is responsible
 // for.
 func TestVolumeLifecycle_UnlockRunsBeforeLaterUnsealObservers(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, creds, _ := newUnsealedTestBarrier(t)
 	rec := &recorder{}
 
@@ -187,6 +191,7 @@ func TestVolumeLifecycle_UnlockRunsBeforeLaterUnsealObservers(t *testing.T) {
 // itself. The node still boots; only that pool's tenants are refused later
 // (by the resolution layer, not this type).
 func TestVolumeLifecycle_UnlockFailureDoesNotBlockOtherPoolsOrUnseal(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, creds, audit := newUnsealedTestBarrier(t)
 	rec := &recorder{}
 
@@ -223,6 +228,7 @@ func TestVolumeLifecycle_UnlockFailureDoesNotBlockOtherPoolsOrUnseal(t *testing.
 // readable, and the key is wiped only once every tracked pool has been
 // given the chance to lock.
 func TestVolumeLifecycle_LockRunsBeforeKeyWipe(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, creds, _ := newUnsealedTestBarrier(t)
 	rec := &recorder{}
 	if err := b.Unseal(context.Background(), creds); err != nil {
@@ -252,6 +258,7 @@ func TestVolumeLifecycle_LockRunsBeforeKeyWipe(t *testing.T) {
 // error) from Seal, but Seal still finishes wiping the barrier's root key,
 // and every other tracked pool is still given the chance to lock.
 func TestVolumeLifecycle_LockFailureIsReportedButWipeStillCompletes(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, creds, audit := newUnsealedTestBarrier(t)
 	rec := &recorder{}
 	if err := b.Unseal(context.Background(), creds); err != nil {
@@ -331,6 +338,7 @@ func (l *keyCapturingLockable) Lock(context.Context) error { return nil }
 // implementation is used exactly as given, not merely consulted alongside
 // the software default.
 func TestVolumeLifecycle_WithVolumeKeyProvider_UsedInsteadOfSoftwareDerivation(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, creds, _ := newUnsealedTestBarrier(t)
 	if err := b.Unseal(context.Background(), creds); err != nil {
 		t.Fatalf("Unseal: %v", err)
@@ -370,6 +378,7 @@ func TestVolumeLifecycle_WithVolumeKeyProvider_UsedInsteadOfSoftwareDerivation(t
 // everything by the time lockAll runs (it does not -- TenantBarrier.Seal
 // only releases the encryptor, it never closes the underlying store).
 func TestVolumeLifecycle_WithCloseStoresFunc_RunsBeforeLock(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, creds, _ := newUnsealedTestBarrier(t)
 	rec := &recorder{}
 	if err := b.Unseal(context.Background(), creds); err != nil {
@@ -402,6 +411,7 @@ func TestVolumeLifecycle_WithCloseStoresFunc_RunsBeforeLock(t *testing.T) {
 // failure and completing the key wipe, matching the existing failed-Lock
 // semantics.
 func TestVolumeLifecycle_WithCloseStoresFunc_FailureSkipsLockButWipeCompletes(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, creds, audit := newUnsealedTestBarrier(t)
 	rec := &recorder{}
 	if err := b.Unseal(context.Background(), creds); err != nil {
@@ -499,6 +509,7 @@ func TestVolumeLifecycle_HungLockTimesOutAndWipeStillCompletes(t *testing.T) {
 // tracks no Lockable volumes (every pool is "dir") seals exactly as it did
 // before this feature existed.
 func TestVolumeLifecycle_SealIdempotentWithNoLockables(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, creds, _ := newUnsealedTestBarrier(t)
 	_ = NewVolumeLifecycle(b, "node-1", testLogger())
 	if err := b.Unseal(context.Background(), creds); err != nil {
@@ -526,6 +537,7 @@ func (p failingKeyProvider) VolumeKey(context.Context, string, string, string) (
 // that pool, and the node unseal still completes. A nil logger is accepted
 // and defaulted, so the failure path's logging cannot panic.
 func TestVolumeLifecycle_KeyProviderFailureLeavesThePoolLocked(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, creds, audit := newUnsealedTestBarrier(t)
 	errCustody := errors.New("key custody unavailable")
 	rec := &recorder{}
@@ -568,6 +580,7 @@ func TestVolumeLifecycle_KeyProviderFailureLeavesThePoolLocked(t *testing.T) {
 // handing out a key derived from nothing. Once unsealed it derives the same
 // key DeriveVolumeKey does for that node and pool.
 func TestSoftwareVolumeKeyProvider_SealedBarrierYieldsNoKey(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, creds, _ := newUnsealedTestBarrier(t) // returned sealed
 	p := &softwareVolumeKeyProvider{system: b}
 	ctx := context.Background()
@@ -602,6 +615,7 @@ func TestSoftwareVolumeKeyProvider_SealedBarrierYieldsNoKey(t *testing.T) {
 // was wrong -- the bad argument, or the pool already tracked -- so a composer
 // misconfiguring pools gets an actionable boot error.
 func TestVolumeLifecycle_TrackRefusalsNameTheirCause(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _, _ := newUnsealedTestBarrier(t)
 	vl := NewVolumeLifecycle(b, "node-1", testLogger())
 

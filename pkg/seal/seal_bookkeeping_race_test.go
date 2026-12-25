@@ -178,6 +178,7 @@ func TestUnsealTenant_HoldsSealMu(t *testing.T) {
 // the node unseal failed is pending (PendingTenantUnseals) until its own
 // unseal recovers it, and not after.
 func TestUnsealTenant_ClearsItsPendingNodeUnseal(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg := registryWithBothTenantKinds(t)
 	if err := reg.SealTenant("auto"); err != nil {
@@ -205,6 +206,7 @@ func TestUnsealTenant_ClearsItsPendingNodeUnseal(t *testing.T) {
 // is SealAll without the system barrier -- the half a registry that shares
 // another's system barrier contributes -- with the same bookkeeping.
 func TestSealTenants_LeavesTheSystemBarrierAndRecordsSystemManaged(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg := registryWithBothTenantKinds(t)
 	if err := reg.SealTenants(); err != nil {
 		t.Fatal(err)
@@ -224,6 +226,7 @@ func TestSealTenants_LeavesTheSystemBarrierAndRecordsSystemManaged(t *testing.T)
 // TestTenantUnsealRefused_FollowsTheGate: the gate's verdict is reported per
 // tenant, and a registry without a gate refuses none.
 func TestTenantUnsealRefused_FollowsTheGate(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg := registryWithBothTenantKinds(t)
 	if reg.TenantUnsealRefused("auto") {
 		t.Fatal("a registry without a gate refused a tenant")
