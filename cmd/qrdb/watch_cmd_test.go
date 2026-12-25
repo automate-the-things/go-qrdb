@@ -19,12 +19,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
@@ -65,6 +68,17 @@ func TestEventTypeString_Unknown(t *testing.T) {
 func executeWatchCmd(t *testing.T, svc watchServiceForEmbedded, format string, args ...string) (string, error) {
 	t.Helper()
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	return executeWatchCmdContext(ctx, t, svc, format, args...)
+}
+
+// executeWatchCmdContext is executeWatchCmd with the command's context, which
+// the test cancels where a user would press Ctrl-C.
+func executeWatchCmdContext(ctx context.Context, t *testing.T, svc watchServiceForEmbedded, format string, args ...string) (string, error) {
+	t.Helper()
+
 	tr, err := embedded.New(&noopKVService{}, newMockAdminService(),
 		embedded.WithWatchService(svc),
 	)
@@ -90,9 +104,6 @@ func executeWatchCmd(t *testing.T, svc watchServiceForEmbedded, format string, a
 	outputFormat = format
 	var buf bytes.Buffer
 	outputWriter = &buf
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
 	cmd := newWatchCmd()
 	cmd.SetOut(io.Discard)
@@ -151,5 +162,113 @@ func TestWatchCmd_PrevKV(t *testing.T) {
 	_, err := executeWatchCmd(t, svc, "table", "my-key", "--prev-kv")
 	if err != nil && err.Error() != "context canceled" {
 		t.Fatalf("watch --prev-kv: %v", err)
+	}
+}
+
+// canceledWatchService returns a mock watch service whose watcher delivers one
+// terminal response: the server ended the watch for reason.
+func canceledWatchService(reason string) *mockWatchService {
+	return &mockWatchService{
+		watcher: newMockWatcher(watch.WatchResponse{
+			WatchID:      1,
+			Canceled:     true,
+			CancelReason: reason,
+		}),
+	}
+}
+
+// TestWatchCmd_ServerCancelCompacted verifies that a watch the server ends
+// because its start revision was compacted fails with the typed error, in
+// both output formats, and prints nothing on the event stream.
+func TestWatchCmd_ServerCancelCompacted(t *testing.T) {
+	for _, format := range []string{"table", "json"} {
+		t.Run(format, func(t *testing.T) {
+			svc := canceledWatchService(watch.ErrCompacted.Error())
+			out, err := executeWatchCmd(t, svc, format, "my-key", "--start-revision", "1")
+			var compacted *transport.WatchCompactedError
+			if !errors.As(err, &compacted) {
+				t.Fatalf("watch error = %v (%T), want *transport.WatchCompactedError", err, err)
+			}
+			if compacted.Reason != watch.ErrCompacted.Error() {
+				t.Errorf("Reason = %q, want %q", compacted.Reason, watch.ErrCompacted.Error())
+			}
+			if out != "" {
+				t.Errorf("output = %q, want none", out)
+			}
+		})
+	}
+}
+
+// TestWatchCmd_ServerCancelOtherReason verifies that a reason the SDK has no
+// own type for still fails the command and keeps its text.
+func TestWatchCmd_ServerCancelOtherReason(t *testing.T) {
+	_, err := executeWatchCmd(t, canceledWatchService("server going away"), "table", "my-key")
+	var canceled *transport.WatchCanceledError
+	if !errors.As(err, &canceled) {
+		t.Fatalf("watch error = %v (%T), want *transport.WatchCanceledError", err, err)
+	}
+	if canceled.Reason != "server going away" {
+		t.Errorf("Reason = %q, want %q", canceled.Reason, "server going away")
+	}
+}
+
+// TestWatchCmd_InterruptExitsZero verifies that canceling the command's
+// context (Ctrl-C) while the watch is open is not a failure.
+func TestWatchCmd_InterruptExitsZero(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	timer := time.AfterFunc(50*time.Millisecond, cancel)
+	defer timer.Stop()
+
+	out, err := executeWatchCmdContext(ctx, t, newBlockingWatchService(), "table", "my-key")
+	if err != nil {
+		t.Fatalf("interrupted watch: %v, want nil", err)
+	}
+	if out != "" {
+		t.Errorf("output = %q, want none", out)
+	}
+}
+
+// queuedCancelTransport is a transport whose watch channel already holds a
+// terminal response, as the QUIC client leaves one when it sends without
+// looking at the context.
+type queuedCancelTransport struct {
+	transport.Transport
+}
+
+func (queuedCancelTransport) Watch(context.Context, string, transport.WatchOptions) (<-chan transport.WatchResponse, error) {
+	ch := make(chan transport.WatchResponse, 1)
+	ch <- transport.WatchResponse{Canceled: true, CancelReason: "stream reset"}
+	return ch, nil
+}
+
+func (q queuedCancelTransport) WatchPrefix(ctx context.Context, prefix string, opts transport.WatchOptions) (<-chan transport.WatchResponse, error) {
+	return q.Watch(ctx, prefix, opts)
+}
+
+// TestWatchCmd_InterruptWinsOverCancelResponse verifies that a terminal
+// response a transport delivers because the local context ended does not turn
+// Ctrl-C into a failure. The context and the response are both ready, so
+// select picks either: over 100 runs it picks the response in some.
+func TestWatchCmd_InterruptWinsOverCancelResponse(t *testing.T) {
+	sdkClient, err := sdk.NewClient(queuedCancelTransport{})
+	if err != nil {
+		t.Fatalf("sdk.NewClient: %v", err)
+	}
+	oldClient := client
+	t.Cleanup(func() { client = oldClient })
+	client = sdkClient
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for i := range 100 {
+		cmd := newWatchCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{"my-key"})
+		if err := cmd.ExecuteContext(ctx); err != nil {
+			t.Fatalf("run %d: interrupted watch: %v, want nil", i, err)
+		}
 	}
 }
