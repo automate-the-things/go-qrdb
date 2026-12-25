@@ -22,7 +22,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
-	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
 
@@ -357,19 +356,13 @@ func (s *Server) handleTSRichQuery(ctx context.Context, payload []byte) ([]byte,
 		Percentile:  req.Percentile,
 	}
 
-	var (
-		result *timeseries.QueryResult
-		err    error
-	)
-	if req.Consistency != "" {
-		level, parseErr := consistency.ParseLevel(req.Consistency)
-		if parseErr != nil {
-			return nil, &UnmarshalError{Err: parseErr}
-		}
-		ropts := consistency.ReadOptions{
-			Consistency: level,
-			AllowStale:  level == consistency.Eventual,
-		}
+	ropts, hasLevel, err := readOptsFromString(req.Consistency)
+	if err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+
+	var result *timeseries.QueryResult
+	if hasLevel {
 		result, err = tsSvc.QueryRichWithConsistency(ctx, qr, ropts)
 	} else {
 		result, err = tsSvc.QueryRich(ctx, qr)
@@ -505,19 +498,13 @@ func (s *Server) handleTSListMetrics(ctx context.Context, payload []byte) ([]byt
 		return nil, &UnmarshalError{Err: err}
 	}
 
-	var (
-		metrics []string
-		err     error
-	)
-	if req.Consistency != "" {
-		level, parseErr := consistency.ParseLevel(req.Consistency)
-		if parseErr != nil {
-			return nil, &UnmarshalError{Err: parseErr}
-		}
-		ropts := consistency.ReadOptions{
-			Consistency: level,
-			AllowStale:  level == consistency.Eventual,
-		}
+	ropts, hasLevel, err := readOptsFromString(req.Consistency)
+	if err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+
+	var metrics []string
+	if hasLevel {
 		metrics, err = tsSvc.ListMetricsWithConsistency(ctx, req.Prefix, req.Limit, ropts)
 	} else {
 		metrics, err = tsSvc.ListMetrics(req.Prefix, req.Limit)
