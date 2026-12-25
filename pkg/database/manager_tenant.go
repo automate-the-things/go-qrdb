@@ -138,7 +138,7 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 			return true
 		}
 		if _, rerr := m.reconcile(ctx, cat, k, db, meta, ok); rerr != nil {
-			m.logger.Warn("obsolete database entry not released; it is refused until it is",
+			m.logger.Warn("database entry not brought in line with its catalog record; an obsolete one is refused until it is released",
 				slog.String("tenant", k.tenant), slog.String("name", k.name),
 				slog.String("error", rerr.Error()))
 			failures = append(failures, rerr)
@@ -180,18 +180,24 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 // dropping fences it; one no longer dropping clears a fence db still holds.
 // A record of db's incarnation also carries the protocol and SQL settings a
 // settings update through any node last wrote, and db takes them, so every
-// consumer reading the reconciled entry sees them.
+// consumer reading the reconciled entry sees them (see adoptRecord, which
+// reads the record again when it differs, and whose read is then the one db is
+// brought in line with).
 // It reports whether db was handed to release, so a caller resolving the name
 // goes back through Open. A release that had to keep the obsolete entry is
 // returned as a StaleDatabaseError: the entry is marked obsolete, and Open
 // refuses it rather than serve it, until a later release removes it.
 func (m *Manager) reconcile(ctx context.Context, cat Catalog, key dbKey, db *Database, meta DatabaseMeta, recorded bool) (bool, error) {
+	meta, recorded, etcdChanged, err := m.adoptRecord(ctx, cat, key, db, meta, recorded)
+	if err != nil {
+		return false, err
+	}
 	if !recorded || meta.Incarnation != db.Incarnation() {
 		db.obsolete.Store(true)
 		return true, m.release(ctx, cat, key, db)
 	}
 	db.obsolete.Store(false)
-	if db.adoptSettings(meta.Protocol, meta.SQL) && !meta.Dropping {
+	if etcdChanged && !meta.Dropping {
 		// Another node updated the etcd setting: this node's listener
 		// follows the record it now applies.
 		m.observeEtcd(key.tenant, key.name, meta.Protocol.Etcd)
@@ -203,6 +209,43 @@ func (m *Manager) reconcile(ctx context.Context, cat Catalog, key dbKey, db *Dat
 		m.clearDropFence(ctx, cat, key, db)
 	}
 	return false, nil
+}
+
+// adoptRecord makes db's protocol and SQL settings those of its catalog
+// record and returns the record it went by, and whether the etcd setting
+// changed. meta may have been read before an update on this node wrote the
+// record, so it is never adopted itself: when it differs from what db holds,
+// the record is read again under db.settingsMu, which no update holds then,
+// and that read is adopted. The comparison is made under the lock too: one
+// made while an update has written the record but not yet memory could find
+// nothing to follow just before the update sets a value another node has
+// replaced since. A record that is gone or of another incarnation is returned
+// with nothing adopted, for the caller to release db; one that cannot be read
+// again, or that names another database, is an error and changes nothing.
+func (m *Manager) adoptRecord(ctx context.Context, cat Catalog, key dbKey, db *Database, meta DatabaseMeta, recorded bool) (current DatabaseMeta, found, etcdChanged bool, err error) {
+	if !recorded || meta.Incarnation != db.Incarnation() {
+		return meta, recorded, false, nil
+	}
+	db.settingsMu.Lock()
+	defer db.settingsMu.Unlock()
+	if db.holdsSettings(meta.Protocol, meta.SQL) {
+		return meta, true, false, nil
+	}
+	current, err = cat.Get(ctx, key.tenant, key.name)
+	var notFound *NotFoundError
+	if errors.As(err, &notFound) {
+		return DatabaseMeta{}, false, false, nil
+	}
+	if err != nil {
+		return DatabaseMeta{}, false, false, err
+	}
+	if err := validateRecordMeta(key, current); err != nil {
+		return DatabaseMeta{}, false, false, err
+	}
+	if current.Incarnation != db.Incarnation() {
+		return current, true, false, nil
+	}
+	return current, true, db.adoptSettings(current.Protocol, current.SQL), nil
 }
 
 // release forgets a local entry whose catalog record is gone or was
