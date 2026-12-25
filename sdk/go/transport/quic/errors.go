@@ -34,6 +34,14 @@ func (e *dialError) Error() string {
 	return "quic transport: dial failed: " + e.Err.Error()
 }
 
+// notConnectedError reports a use of the transport before Connect succeeded.
+type notConnectedError struct{}
+
+// Error returns a human-readable description.
+func (e *notConnectedError) Error() string {
+	return "quic transport: not connected: call Connect first"
+}
+
 // healthCheckError reports that a connection was established but the server
 // did not answer the health check that confirms it. Err is the probe's
 // failure; it is nil when the server answered with an empty status.

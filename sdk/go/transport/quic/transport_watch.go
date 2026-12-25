@@ -57,6 +57,9 @@ func (t *Transport) watchStream(ctx context.Context, method string, key, rangeEn
 	if t.send != nil {
 		return nil, errFrameStream
 	}
+	if t.conn == nil {
+		return nil, t.notConnected()
+	}
 
 	payload, err := proto.Marshal(&pb.WatchRequest{
 		Key:            key,
