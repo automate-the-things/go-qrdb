@@ -44,13 +44,23 @@ import (
 type PublicGRPCPolicy func(fullMethod string) (permission.Permission, bool)
 
 // UnaryInterceptor is UnaryInterceptorOn for the TCP gRPC listener, with no
-// built-in public policies.
+// built-in public policies: a public method is throttled under the permission
+// its proto descriptor declares. qrdb's own servers pass UnaryInterceptorOn a
+// PublicGRPCPolicy instead, under which a built-in public method draws on the
+// permission its service is throttled by on every transport, or on none when
+// it throttles itself. An embedder that chains this interceptor directly and
+// serves built-in public methods therefore charges them differently.
 func (m *AuthMiddleware) UnaryInterceptor() grpc.UnaryServerInterceptor {
 	return UnaryInterceptorOn(m, TransportGRPC, nil)
 }
 
 // StreamInterceptor is StreamInterceptorOn for the TCP gRPC listener, with no
-// built-in public policies.
+// built-in public policies: a public method is throttled under the permission
+// its proto descriptor declares. qrdb's own servers pass StreamInterceptorOn a
+// PublicGRPCPolicy instead, under which a built-in public method draws on the
+// permission its service is throttled by on every transport, or on none when
+// it throttles itself. An embedder that chains this interceptor directly and
+// serves built-in public methods therefore charges them differently.
 func (m *AuthMiddleware) StreamInterceptor() grpc.StreamServerInterceptor {
 	return StreamInterceptorOn(m, TransportGRPC, nil)
 }

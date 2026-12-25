@@ -163,17 +163,22 @@ type AuthMiddleware struct {
 	// atomically, as a request reads it while WithRateLimitPolicies may
 	// replace it; a replacement is stored under limitsMu.
 	limits atomic.Pointer[ratelimit.Registry]
-	// limitsMu serializes WithRateLimitPolicies with an MCP listener's check
-	// of this middleware's method rules (internal/methodrulecheck), so a
-	// registry installed while the check runs is either the one it freezes
-	// or one installed after it, frozen and refused if it carries a method
-	// rule (#2636).
+	// limitsMu serializes WithRateLimitPolicies and WithRateLimiter with a
+	// node's and an MCP listener's check of this middleware's method rules
+	// (internal/methodrulecheck), so a registry installed while a check runs
+	// is either the one it freezes or one installed after it, frozen and
+	// refused if its method rules are not the ones the check allows (#2636).
 	limitsMu sync.Mutex
 	// methodRulesChecked is set, under limitsMu, once an MCP listener has
 	// checked this middleware's method rules: from then on
 	// WithRateLimitPolicies installs no registry carrying a method rule
 	// (#2636).
 	methodRulesChecked bool
+	// methodRuleHolds counts, under limitsMu, the node starts that checked
+	// this middleware's method rules and did not refuse them. While it is
+	// above zero WithRateLimitPolicies installs only a registry carrying the
+	// same method rules.
+	methodRuleHolds int
 
 	// zones resolves the IPv6 zone of a public call's source to the
 	// interface index its bucket is keyed by (see admitPublic).
