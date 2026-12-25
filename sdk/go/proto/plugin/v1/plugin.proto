@@ -14,8 +14,9 @@
 
 // The protocol between a host and a plugin that runs as its own executable.
 //
-// The host makes one local socket for the plugin and serves gRPC on it. The
-// plugin dials it and listens on nothing. On that socket the plugin finds
+// The host makes one local socket for the plugin and serves gRPC on it. It
+// starts the plugin with the socket's path in the environment variable
+// PLUGIN_SOCKET. The plugin dials it and listens on nothing. On that socket the plugin finds
 // PluginService, below, and the platform's ordinary public API, which it calls
 // under its own principal: the host knows the plugin by its socket.
 //
@@ -166,7 +167,8 @@ message Call {
 // from the authenticated request; nothing in it comes from a header the caller
 // wrote.
 message CallContext {
-  // The authenticated caller.
+  // The authenticated caller. A plugin answers a call that names none with
+  // UNAUTHENTICATED.
   string principal = 1;
   // The id of the tenant the call acts in.
   string tenant_id = 2;
@@ -207,8 +209,9 @@ message Accept {
 // EndOfRequests tells the plugin the caller has sent its last message.
 message EndOfRequests {}
 
-// Result ends the call. It may come before EndOfRequests; the host then drops
-// what the caller still sends.
+// Result ends the call, and the host ends the stream when it has read it. It
+// may come before EndOfRequests; the host then drops what the caller still
+// sends.
 message Result {
   // A gRPC status code; 0 is OK.
   int32 code = 1;
