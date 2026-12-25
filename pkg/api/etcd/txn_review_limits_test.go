@@ -46,7 +46,7 @@ func TestTxn_EtcdTxnInactiveFallsBack(t *testing.T) {
 	}}
 	s := newTestKVServer(&mockMVCCKVServicer{}, tx)
 	_, err := s.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
-		rangeOp(&pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("z"), CountOnly: true}),
+		rangeOp(&pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("z"), Limit: 1}),
 	}})
 	if err != nil {
 		t.Fatalf("Txn: %v", err)
