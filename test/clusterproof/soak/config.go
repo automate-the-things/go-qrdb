@@ -18,6 +18,7 @@ package soak
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -326,10 +327,10 @@ func LoadOptions(getenv func(string) string, now time.Time) (*Options, error) {
 		Nodes:     nodes,
 		Choices:   choices,
 		Duration:  o.Duration,
-		MinGap:    cmpOr(time.Duration(b.MinGap), DefaultMinGap),
-		MaxGap:    cmpOr(time.Duration(b.MaxGap), DefaultMaxGap),
-		MinLength: cmpOr(time.Duration(b.MinLength), DefaultMinLength),
-		MaxLength: cmpOr(time.Duration(b.MaxLength), DefaultMaxLength),
+		MinGap:    cmp.Or(time.Duration(b.MinGap), DefaultMinGap),
+		MaxGap:    cmp.Or(time.Duration(b.MaxGap), DefaultMaxGap),
+		MinLength: cmp.Or(time.Duration(b.MinLength), DefaultMinLength),
+		MaxLength: cmp.Or(time.Duration(b.MaxLength), DefaultMaxLength),
 	})
 	if err != nil {
 		return nil, &ConfigError{Field: EnvTargets + " schedule", Reason: "cannot draw a schedule", Err: err}
@@ -546,12 +547,4 @@ func validNodeName(name string) bool {
 		}
 	}
 	return true
-}
-
-// cmpOr is v, or def when v is zero.
-func cmpOr(v, def time.Duration) time.Duration {
-	if v == 0 {
-		return def
-	}
-	return v
 }
