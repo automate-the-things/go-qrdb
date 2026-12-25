@@ -388,7 +388,7 @@ func TestEtcdSourceWatcherMapsAndCloses(t *testing.T) {
 	del := etcdDelete(t, cli, srcPrefix+"p")
 	var events []*watch.Event
 	created := false
-	timeout := time.After(5 * time.Second)
+	timeout := time.After(progressWait)
 	for len(events) < 3 {
 		select {
 		case r := <-w.Events():
@@ -440,7 +440,7 @@ func TestEtcdSourceClosedClientEndsStreamWithError(t *testing.T) {
 	}
 	_ = other.Close()
 	var lastResp watch.WatchResponse
-	timeout := time.After(5 * time.Second)
+	timeout := time.After(progressWait)
 	for open := true; open; {
 		select {
 		case r, ok := <-w.Events():
