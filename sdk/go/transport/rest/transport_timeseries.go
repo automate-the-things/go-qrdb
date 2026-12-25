@@ -181,7 +181,11 @@ func (t *Transport) TSQuery(ctx context.Context, req *transport.TSQueryRequest) 
 	params.Set("end_ns", strconv.FormatInt(req.EndNs, 10))
 
 	if len(req.Tags) > 0 {
-		params.Set("tags", encodeTagsQuery(req.Tags))
+		tags, err := encodeTagsQuery(req.Tags)
+		if err != nil {
+			return nil, &transport.RequestError{Method: "TSQuery", Err: err}
+		}
+		params.Set("tags", tags)
 	}
 	if req.Limit > 0 {
 		params.Set("limit", strconv.FormatInt(int64(req.Limit), 10))
@@ -414,7 +418,11 @@ func (t *Transport) TSDeleteSeries(ctx context.Context, req *transport.TSDeleteR
 
 	params := url.Values{}
 	if len(req.Tags) > 0 {
-		params.Set("tags", encodeTagsQuery(req.Tags))
+		tags, err := encodeTagsQuery(req.Tags)
+		if err != nil {
+			return nil, &transport.RequestError{Method: "TSDeleteSeries", Err: err}
+		}
+		params.Set("tags", tags)
 	}
 	if req.StartNs > 0 {
 		params.Set("start_ns", strconv.FormatInt(req.StartNs, 10))
@@ -612,13 +620,20 @@ func tagsMapToSlice(m map[string]string) []transport.TSTag {
 }
 
 // encodeTagsQuery encodes an SDK []TSTag into the comma-separated
-// key=value query parameter format expected by the REST server.
-func encodeTagsQuery(tags []transport.TSTag) string {
+// key=value query parameter format expected by the REST server. The format has
+// no escape and the server trims each part, so a tag it would read back as a
+// different one is refused: a comma anywhere, an equals sign in the key, an
+// empty key, or space around the key or the value.
+func encodeTagsQuery(tags []transport.TSTag) (string, error) {
 	parts := make([]string, len(tags))
 	for i, t := range tags {
+		if t.Key == "" || strings.ContainsAny(t.Key, ",=") || strings.Contains(t.Value, ",") ||
+			strings.TrimSpace(t.Key) != t.Key || strings.TrimSpace(t.Value) != t.Value {
+			return "", &uncarriableTagError{Key: t.Key, Value: t.Value}
+		}
 		parts[i] = t.Key + "=" + t.Value
 	}
-	return strings.Join(parts, ",")
+	return strings.Join(parts, ","), nil
 }
 
 // wirePointToSDK converts a wire data point to the SDK transport type.

@@ -97,11 +97,14 @@ The field names and encodings differ by transport:
 | Embedded | `timestamp_ns` | list of `{key, value}` | `start_ns`, `end_ns` | `AggFunc` number, table above |
 | gRPC / Unix | `timestamp_ns` | repeated `TSTag` | `start_ns`, `end_ns` | `qrdb.v1.AggFunc` enum: `AGG_AVG` 0, `AGG_SUM` 1, `AGG_MIN` 2, `AGG_MAX` 3, `AGG_COUNT` 4, `AGG_PERCENTILE` 5 |
 | QUIC | `timestamp_ns` | `ts.Write`, `ts.WriteBatch`, `ts.Query`, `ts.Aggregate` carry the gRPC messages; the other six carry JSON with tags as an object | `start_ns`, `end_ns` | gRPC enum on `ts.Aggregate`; `AggFunc` number on the JSON methods |
-| REST | `timestamp` | object in a body; `host=web-01,region=eu` in the `tags` query parameter | `start_ns`, `end_ns` | name: `avg`, `sum`, `min`, `max`, `count`, `percentile` |
+| REST | `timestamp` | object in a body; `host=web-01,region=eu` in the `tags` query parameter, which has no escape | `start_ns`, `end_ns` | name: `avg`, `sum`, `min`, `max`, `count`, `percentile` |
 | MCP | `timestamp` | JSON object in a string | `start`, `end` | name: `avg`, `sum`, `min`, `max`, `count`, `percentile`, `first`, `last` (`func` on `qrdb_ts_aggregate`, `aggregation` elsewhere) |
 
 `GET /ts/query`, `GET /ts/aggregate` and `GET /ts/metrics` take their
-fields as query parameters. `qrdb_ts_set_retention_policy` takes
+fields as query parameters. The `tags` parameter has no escape, so the Go
+SDK's REST transport refuses, with a `RequestError`, a tag the server would
+read back as a different one: a comma in the key or the value, an equals sign
+in the key, an empty key, or white space around either. `qrdb_ts_set_retention_policy` takes
 `duration_seconds` and `resolution_seconds`, not nanoseconds, so the Go SDK's
 MCP transport refuses a duration or resolution that is not a whole number of
 seconds, and a negative duration, with a `RequestError`.
