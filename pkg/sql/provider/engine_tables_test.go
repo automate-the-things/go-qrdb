@@ -18,6 +18,7 @@ package provider
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	sqle "github.com/dolthub/go-mysql-server/sql"
@@ -26,50 +27,39 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
-// engineTableCases lists every engine table under its reserved name (OD-12
-// B), with the capability that compiles it in.
+// engineTableCases lists every withdrawn engine table under its reserved name
+// (OD-12), with the engine its refusal names.
 var engineTableCases = []struct {
-	name    string
-	feature string
+	name   string
+	engine string
 }{
-	{"qrdb_ts_datapoints", "timeSeries"},
-	{"qrdb_ts_metrics", "timeSeries"},
+	{"qrdb_ts_datapoints", "time-series"},
+	{"qrdb_ts_metrics", "time-series"},
 	{"qrdb_vector_namespaces", "vector"},
 	{"qrdb_vector_vectors", "vector"},
 }
 
-// expectedBuiltinTableNames is the alphabetical built-in table list this
-// test binary must serve: kv always, each engine's tables when the engine
-// is compiled in. It is written out independently of builtinTables so the
-// assertion does not restate the code under test.
-func expectedBuiltinTableNames() []string {
-	names := []string{"kv"}
-	if capabilities.Has("timeSeries") {
-		names = append(names, "qrdb_ts_datapoints", "qrdb_ts_metrics")
-	}
-	if capabilities.Has("vector") {
-		names = append(names, "qrdb_vector_namespaces", "qrdb_vector_vectors")
-	}
-	return names
+// assertWithdrawnTableError asserts err is the refusal a read of a withdrawn
+// engine table reaches clients as: MySQL 1235, SQLSTATE 42000, and a message
+// naming the table and its engine.
+func assertWithdrawnTableError(t *testing.T, err error, name, engine string) {
+	t.Helper()
+	assertReservedNameSQLError(t, err, mysql.ERNotSupportedYet,
+		"provider: table "+strings.ToLower(name)+" is not served: the "+engine+" engine is not readable over SQL")
 }
 
-// assertEngineTable checks that a database with no registry serves name as
-// an engine table of wantType exactly when feature is compiled in.
-func assertEngineTable(t *testing.T, name, feature string, wantType sqle.Table) {
+// assertEngineTableWithdrawn checks that a lookup of name, in any letter
+// case, is refused and never answers a table or a plain not-found.
+func assertEngineTableWithdrawn(t *testing.T, name, engine string) {
 	t.Helper()
 	db := &Database{name: "qrdb", kvSvc: &mockKVService{}}
 	tbl, found, err := db.GetTableInsensitive(newTestContext(), name)
-	require.NoError(t, err)
-	if !capabilities.Has(feature) {
-		assert.False(t, found, "%s must not be served without %s compiled in", name, feature)
-		return
-	}
-	require.True(t, found, "%s must be served with %s compiled in", name, feature)
-	assert.Equal(t, name, tbl.Name())
-	assert.IsType(t, wantType, tbl)
+	assertWithdrawnTableError(t, err, name, engine)
+	assert.False(t, found)
+	assert.Nil(t, tbl)
 }
 
 func TestDatabase_EngineTables_OldNamesAreNotEngineTables(t *testing.T) {
@@ -85,24 +75,48 @@ func TestDatabase_EngineTables_OldNamesAreNotEngineTables(t *testing.T) {
 	}
 }
 
-func TestDatabase_EngineTables_OnlyWhenCompiledIn(t *testing.T) {
+func TestDatabase_EngineTables_WithdrawnWhetherOrNotCompiledIn(t *testing.T) {
 	db := &Database{name: "qrdb", kvSvc: &mockKVService{}}
 	ctx := newTestContext()
 
 	names, err := db.GetTableNames(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, expectedBuiltinTableNames(), names)
+	assert.Equal(t, []string{"kv"}, names)
 
 	for _, tc := range engineTableCases {
-		t.Run(tc.name, func(t *testing.T) {
-			compiled := capabilities.Has(tc.feature)
-			assert.Equal(t, compiled, db.hasTable(tc.name))
-			assert.Equal(t, compiled, contains(names, tc.name))
-			_, found, err := db.GetTableInsensitive(ctx, tc.name)
-			require.NoError(t, err)
-			assert.Equal(t, compiled, found)
-		})
+		for _, spelling := range []string{tc.name, mixedCase(tc.name)} {
+			t.Run(spelling, func(t *testing.T) {
+				assert.False(t, db.hasTable(spelling))
+				assertEngineTableWithdrawn(t, spelling, tc.engine)
+			})
+		}
 	}
+}
+
+// TestDatabase_EngineTables_CollectionUnderReservedName proves a collection
+// that holds a reserved name neither answers for the withdrawn table nor is
+// listed: a listed name whose lookup is refused would fail every
+// information_schema view of the database.
+func TestDatabase_EngineTables_CollectionUnderReservedName(t *testing.T) {
+	db := &Database{name: "qrdb", kvSvc: &mockKVService{}, collectionSvc: &mockCollectionService{
+		listColFn: func(context.Context, *service.ListCollectionsRequest) (*service.ListCollectionsResponse, error) {
+			return &service.ListCollectionsResponse{Collections: []service.CollectionInfo{
+				{Name: "QRDB_ts_metrics"}, {Name: "orders"},
+			}}, nil
+		},
+		getInfoFn: func(_ context.Context, _, name string) (*service.CollectionInfo, error) {
+			return &service.CollectionInfo{Name: name}, nil
+		},
+	}}
+	ctx := newTestContext()
+
+	names, err := db.GetTableNames(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"kv", "orders"}, names)
+
+	_, found, err := db.GetTableInsensitive(ctx, "qrdb_ts_metrics")
+	assertWithdrawnTableError(t, err, "qrdb_ts_metrics", "time-series")
+	assert.False(t, found)
 }
 
 func TestDatabase_CreateTable_ReservedEngineTableNameRefused(t *testing.T) {
@@ -193,16 +207,6 @@ func mixedCase(s string) string {
 		}
 	}
 	return string(b)
-}
-
-// contains reports whether names holds name.
-func contains(names []string, name string) bool {
-	for _, n := range names {
-		if n == name {
-			return true
-		}
-	}
-	return false
 }
 
 // typeName is the dynamic type of tbl, for messages and type checks.

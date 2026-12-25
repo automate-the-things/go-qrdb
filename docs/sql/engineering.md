@@ -283,7 +283,13 @@ The same operations are available on every transport via `index.IndexServicer` (
 
 ## Engine Tables
 
-Every database serves the built-in engine tables under reserved names (OD-12 B, docs/databases/architecture.md): `qrdb_ts_datapoints` and `qrdb_ts_metrics` (`timeseries_table.go`, `metrics_table.go`) only when `capabilities.Has("timeSeries")`, and `qrdb_vector_namespaces` and `qrdb_vector_vectors` (`namespaces_table.go`, `vector_table.go`) only when `capabilities.Has("vector")`, so a build without the `qrdb_ts` or `qrdb_vector` tag has no table for that engine. `pkg/sql/provider.Database` resolves the engine tables before the relational catalog; they are read-only. `CreateTable` and `RenameTable` (`relational_ddl.go`) refuse the four names case-insensitively with `*ReservedTableNameError` (`errors.go`, "provider: table name is reserved: <name>"), which reaches clients as MySQL 1103 (SQLSTATE 42000) / PostgreSQL SQLSTATE 42939 (built as a `*mysql.SQLError`), whether or not the engine is compiled in. The old unprefixed names `datapoints`, `metrics`, `namespaces` and `vectors` are no longer engine tables and are ordinary user table names.
+The time-series and vector engines are not readable over SQL (OD-12, docs/databases/architecture.md). The names `qrdb_ts_datapoints`, `qrdb_ts_metrics`, `qrdb_vector_namespaces` and `qrdb_vector_vectors` are reserved for them, whether or not the engine is compiled in (`withdrawnTableEngines` in `pkg/sql/provider/provider.go`):
+
+- `Database.GetTableNames` never lists one, so neither `SHOW TABLES`, `information_schema` nor `pg_catalog` does.
+- `Database.GetTableInsensitive` refuses one, before any entity, relational table or collection is looked up, with an error that names the table and the engine: MySQL 1235 (SQLSTATE 42000) / PostgreSQL SQLSTATE 0A000. A statement on one is therefore an error, never an empty result.
+- `CreateTable` and `RenameTable` (`relational_ddl.go`) refuse the names case-insensitively with `*ReservedTableNameError` (`errors.go`, "provider: table name is reserved: <name>"), which reaches clients as MySQL 1103 (SQLSTATE 42000) / PostgreSQL SQLSTATE 42939 (built as a `*mysql.SQLError`).
+
+The table types (`timeseries_table.go`, `metrics_table.go`, `namespaces_table.go`, `vector_table.go`) hold the schemas; no database serves them, and their `PartitionRows` returns the same refusal. The old unprefixed names `datapoints`, `metrics`, `namespaces` and `vectors` are ordinary user table names.
 
 ## Relational Tables
 
@@ -875,6 +881,7 @@ QRDB-specific string:
 | Seal state unconfirmed (cut off from the cluster seal records, or not yet read them; the barrier is not sealed) | SQLSTATE **57P03**, `sql/pgsql: seal state unconfirmed: …`; MySQL **1105**, `sql/mysql: seal state unconfirmed: …` | retryable; refused at the same points as a seal, never reported as `barrier sealed` |
 | Foreign key violations | MySQL **1451** / **1452** | see [gorm.md](gorm.md) |
 | Reserved table name (`CREATE TABLE` / `RENAME TABLE` / `ALTER TABLE ... RENAME TO` a `qrdb_` engine table name) | MySQL **1103** `ER_WRONG_TABLE_NAME` (SQLSTATE **42000**); SQLSTATE **42939** `reserved_name` | the message names the reserved table |
+| Statement on a withdrawn `qrdb_` engine table | MySQL **1235** `ER_NOT_SUPPORTED_YET` (SQLSTATE **42000**); SQLSTATE **0A000** `feature_not_supported` | the message names the table and the engine |
 | Reserved database name (`CREATE DATABASE` / `DROP DATABASE` of `mysql` or `pg_catalog`) | MySQL **1102** `ER_WRONG_DB_NAME` (SQLSTATE **42000**); SQLSTATE **42939** `reserved_name` | the message names the reserved database |
 
 Named Go error types on the QRDB side: `RowKeyTooLargeError`,

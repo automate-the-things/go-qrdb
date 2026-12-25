@@ -25,7 +25,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
-	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -148,49 +147,38 @@ func TestDatabase_GetTableInsensitive_CaseInsensitive(t *testing.T) {
 }
 
 func TestDatabase_GetTableInsensitive_Datapoints(t *testing.T) {
-	assertEngineTable(t, "qrdb_ts_datapoints", "timeSeries", &DatapointsTable{})
+	assertEngineTableWithdrawn(t, "qrdb_ts_datapoints", "time-series")
 }
 
 func TestDatabase_GetTableInsensitive_Metrics(t *testing.T) {
-	assertEngineTable(t, "qrdb_ts_metrics", "timeSeries", &MetricsTable{})
+	assertEngineTableWithdrawn(t, "qrdb_ts_metrics", "time-series")
 }
 
 func TestDatabase_GetTableInsensitive_Namespaces(t *testing.T) {
-	assertEngineTable(t, "qrdb_vector_namespaces", "vector", &NamespacesTable{})
+	assertEngineTableWithdrawn(t, "qrdb_vector_namespaces", "vector")
 }
 
 func TestDatabase_GetTableInsensitive_Vectors(t *testing.T) {
-	assertEngineTable(t, "qrdb_vector_vectors", "vector", &VectorsTable{})
+	assertEngineTableWithdrawn(t, "qrdb_vector_vectors", "vector")
 }
 
 func TestDatabase_GetTableInsensitive_CaseInsensitive_AllTables(t *testing.T) {
-	db := &Database{name: "qrdb", kvSvc: &mockKVService{}}
-	ctx := newTestContext()
-
 	tests := []struct {
-		input    string
-		expected string
-		feature  string
+		input  string
+		engine string
 	}{
-		{"QRDB_TS_DATAPOINTS", "qrdb_ts_datapoints", "timeSeries"},
-		{"Qrdb_Ts_Datapoints", "qrdb_ts_datapoints", "timeSeries"},
-		{"QRDB_TS_METRICS", "qrdb_ts_metrics", "timeSeries"},
-		{"Qrdb_Ts_Metrics", "qrdb_ts_metrics", "timeSeries"},
-		{"QRDB_VECTOR_NAMESPACES", "qrdb_vector_namespaces", "vector"},
-		{"Qrdb_Vector_Namespaces", "qrdb_vector_namespaces", "vector"},
-		{"QRDB_VECTOR_VECTORS", "qrdb_vector_vectors", "vector"},
-		{"Qrdb_Vector_Vectors", "qrdb_vector_vectors", "vector"},
+		{"QRDB_TS_DATAPOINTS", "time-series"},
+		{"Qrdb_Ts_Datapoints", "time-series"},
+		{"QRDB_TS_METRICS", "time-series"},
+		{"Qrdb_Ts_Metrics", "time-series"},
+		{"QRDB_VECTOR_NAMESPACES", "vector"},
+		{"Qrdb_Vector_Namespaces", "vector"},
+		{"QRDB_VECTOR_VECTORS", "vector"},
+		{"Qrdb_Vector_Vectors", "vector"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.input, func(t *testing.T) {
-			tbl, found, err := db.GetTableInsensitive(ctx, tc.input)
-			require.NoError(t, err)
-			if !capabilities.Has(tc.feature) {
-				assert.False(t, found, "engine %s is not compiled in", tc.feature)
-				return
-			}
-			require.True(t, found)
-			assert.Equal(t, tc.expected, tbl.Name())
+			assertEngineTableWithdrawn(t, tc.input, tc.engine)
 		})
 	}
 }
@@ -244,7 +232,7 @@ func TestDatabase_GetTableNames(t *testing.T) {
 
 	names, err := db.GetTableNames(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, expectedBuiltinTableNames(), names)
+	assert.Equal(t, []string{"kv"}, names)
 }
 
 // ---------------------------------------------------------------------------
@@ -811,14 +799,14 @@ func TestDatabase_GetTableNames_LegacyAllTables(t *testing.T) {
 
 	names, err := db.GetTableNames(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, expectedBuiltinTableNames(), names)
+	assert.Equal(t, []string{"kv"}, names)
 }
 
 func TestDatabase_GetTableInsensitive_Legacy_AllTablesAccessible(t *testing.T) {
 	db := &Database{name: "legacy", kvSvc: &mockKVService{}}
 	ctx := newTestContext()
 
-	for _, name := range expectedBuiltinTableNames() {
+	for _, name := range []string{"kv"} {
 		tbl, found, err := db.GetTableInsensitive(ctx, name)
 		require.NoError(t, err, "table: %s", name)
 		assert.True(t, found, "table: %s", name)
@@ -1058,7 +1046,7 @@ func TestManagerProvider_AllDatabases_ProtocolMySQL_EmptyWhenNoneMatch(t *testin
 
 func TestDatabase_hasTable_Legacy_AllAllowed(t *testing.T) {
 	db := &Database{name: "legacy", kvSvc: &mockKVService{}}
-	for _, name := range expectedBuiltinTableNames() {
+	for _, name := range []string{"kv"} {
 		assert.True(t, db.hasTable(name), "table: %s", name)
 	}
 }
