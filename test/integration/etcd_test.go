@@ -993,8 +993,13 @@ func TestEtcd_TxnCreateIfAbsentAndRace(t *testing.T) {
 			if err != nil {
 				t.Fatalf("round %d get: %v", round, err)
 			}
-			if len(got.Kvs) != 1 || string(got.Kvs[0].Value) != fmt.Sprintf("client-%d", winner) || got.Kvs[0].ModRevision != rev+1 {
-				t.Fatalf("round %d: key = %v, want client-%d at revision %d", round, got.Kvs, winner, rev+1)
+			// The key's version counts its writes: one put and one winner a
+			// round. Its revision is only known to be later than rev, since
+			// the node writes its own records to the same store meanwhile.
+			version := int64(2 * (round + 1))
+			if len(got.Kvs) != 1 || string(got.Kvs[0].Value) != fmt.Sprintf("client-%d", winner) ||
+				got.Kvs[0].Version != version || got.Kvs[0].ModRevision <= rev {
+				t.Fatalf("round %d: key = %v, want client-%d at version %d and a revision after %d", round, got.Kvs, winner, version, rev)
 			}
 		}
 	})
