@@ -1195,9 +1195,7 @@ func (e *Engine) DeleteRange(start, end []byte) error {
 	return e.deleteRange(start, end)
 }
 
-// deleteRange is DeleteRange without the write lock, for callers that already
-// hold it: a committing batch applies its range deletes under the exclusive
-// lock, where the locking DeleteRange would deadlock.
+// deleteRange is DeleteRange without the write lock, which the caller holds.
 func (e *Engine) deleteRange(start, end []byte) error {
 	keys, err := e.list(nil)
 	if err != nil {
