@@ -98,7 +98,7 @@ func mustExist(t *testing.T, p string) {
 }
 
 func TestMoveStepRunner_CopyReopensFromDestination(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	if err := r.RunMoveStep(context.Background(), runnerStep(volume.MoveStepPhaseCopy, false)); err != nil {
 		t.Fatalf("copy: %v", err)
@@ -155,7 +155,7 @@ func (s *barrierStores) OpenTenantStores(ctx context.Context, tenantID string) e
 // from the destination opens a fresh store there and reads back the record
 // written before the move.
 func TestMoveStepRunner_CopyMovesOpenPebbleStore(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	perTenantReg := pebblestore.NewPerTenantRegistry()
 	t.Cleanup(func() { _ = perTenantReg.CloseAll(context.Background()) })
@@ -214,7 +214,7 @@ func TestMoveStepRunner_CopyMovesOpenPebbleStore(t *testing.T) {
 // write lands on it; the source still holds every acknowledged write when
 // the move rolls back to it.
 func TestMoveStepRunner_FailedCopyCASKeepsEveryWrite(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	perTenantReg := pebblestore.NewPerTenantRegistry()
 	t.Cleanup(func() { _ = perTenantReg.CloseAll(context.Background()) })
@@ -266,7 +266,7 @@ func TestMoveStepRunner_FailedCopyCASKeepsEveryWrite(t *testing.T) {
 // *TenantMoveHeldError, and the reopen itself re-attaches the tenant
 // unsealed, ending the hold.
 func TestBarrierRegistry_MoveHoldRefusesFreshRegistration(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	perTenantReg := pebblestore.NewPerTenantRegistry()
 	t.Cleanup(func() { _ = perTenantReg.CloseAll(context.Background()) })
@@ -363,7 +363,7 @@ func assertReopened(t *testing.T, fx *moveFixture, wantSealed bool) *TenantBarri
 // reopens it again: the second ReopenVolumeTenant reuses the registered
 // barrier instead of failing on ErrTenantAlreadyExists.
 func TestReopenVolumeTenant_TwiceAutoUnseal(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	fx := newReopenFixture(t, true)
 	if err := fx.reg.CloseVolumeTenant(ctx, moveTestTenant); err != nil {
@@ -391,7 +391,7 @@ func TestReopenVolumeTenant_TwiceAutoUnseal(t *testing.T) {
 
 // A self-managed tenant stays sealed through both reopens.
 func TestReopenVolumeTenant_TwiceSelfManagedStaysSealed(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	fx := newReopenFixture(t, false)
 	if err := fx.reg.CloseVolumeTenant(ctx, moveTestTenant); err != nil {
@@ -409,7 +409,7 @@ func TestReopenVolumeTenant_TwiceSelfManagedStaysSealed(t *testing.T) {
 // settling; the settle pass's ReopenVolumeTenant then finds it registered
 // at the same root and succeeds, and the tenant serves reads.
 func TestReopenVolumeTenant_AfterRestoreVolumeTenants(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	fx := newReopenFixture(t, true)
 	if err := fx.reg.CloseVolumeTenant(ctx, moveTestTenant); err != nil {
@@ -435,7 +435,7 @@ func TestReopenVolumeTenant_AfterRestoreVolumeTenants(t *testing.T) {
 // A barrier registered at the other pool's directory is refused rather
 // than served from the wrong directory.
 func TestReopenVolumeTenant_RefusesBarrierOnOtherPool(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	fx := newReopenFixture(t, true) // registered at the source
 	fx.putJournal(t, journal(volume.MoveStateCopying, moveTestNode))
@@ -448,7 +448,7 @@ func TestReopenVolumeTenant_RefusesBarrierOnOtherPool(t *testing.T) {
 }
 
 func TestMoveStepRunner_FailedCopyReopensFromSource(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	truncateOnCopy(t, fx.reg)
 	err := r.RunMoveStep(context.Background(), runnerStep(volume.MoveStepPhaseCopy, false))
@@ -463,7 +463,7 @@ func TestMoveStepRunner_FailedCopyReopensFromSource(t *testing.T) {
 }
 
 func TestMoveStepRunner_SingleReplicaAbortKeepsEveryWrite(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	ctx := context.Background()
 	if err := r.RunMoveStep(ctx, runnerStep(volume.MoveStepPhaseCopy, false)); err != nil {
@@ -494,7 +494,7 @@ func TestMoveStepRunner_SingleReplicaAbortKeepsEveryWrite(t *testing.T) {
 }
 
 func TestMoveStepRunner_CorruptCopyBackKeepsDestination(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	ctx := context.Background()
 	if err := r.RunMoveStep(ctx, runnerStep(volume.MoveStepPhaseCopy, false)); err != nil {
@@ -522,7 +522,7 @@ func TestMoveStepRunner_CorruptCopyBackKeepsDestination(t *testing.T) {
 // so a failed verify removes only the staging directory and the source
 // stays byte for byte as it was.
 func TestMoveStepRunner_CopyBackFromUnreadableDestinationKeepsSource(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	ctx := context.Background()
 	before := mustManifest(t, fx.src)
@@ -551,7 +551,7 @@ func TestMoveStepRunner_CopyBackFromUnreadableDestinationKeepsSource(t *testing.
 // the stale staging directory, treats the missing source as removed and
 // rebuilds the source from the destination, which stayed authoritative.
 func TestMoveStepRunner_CopyBackRerunAfterSourceRemoved(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	ctx := context.Background()
 	if err := r.RunMoveStep(ctx, runnerStep(volume.MoveStepPhaseCopy, false)); err != nil {
@@ -585,7 +585,7 @@ func TestMoveStepRunner_CopyBackRerunAfterSourceRemoved(t *testing.T) {
 // tenant whose directory sits beside the source under the old staging name
 // "<path>.copyback" keeps its tree byte for byte through a copied-node abort.
 func TestMoveStepRunner_CopyBackLeavesATenantNamedLikeTheOldStaging(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	ctx := context.Background()
 	if err := r.RunMoveStep(ctx, runnerStep(volume.MoveStepPhaseCopy, false)); err != nil {
@@ -683,7 +683,7 @@ func mountPointRename(root string, failAt int) func(oldpath, newpath string) err
 }
 
 func TestMoveStepRunner_CopyBackOntoMountPointSource(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	for _, tc := range []struct {
 		name   string
 		failAt int
@@ -749,7 +749,7 @@ func TestMoveStepRunner_CopyBackOntoMountPointSource(t *testing.T) {
 // after the copy-back verifies and before the journal CAS, the node redoes
 // the abort step and finds the destination intact.
 func TestMoveStepRunner_AbortRedoneBeforeCAS(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	ctx := context.Background()
 	if err := r.RunMoveStep(ctx, runnerStep(volume.MoveStepPhaseCopy, false)); err != nil {
@@ -770,7 +770,7 @@ func TestMoveStepRunner_AbortRedoneBeforeCAS(t *testing.T) {
 }
 
 func TestMoveStepRunner_AbortUncopiedRemovesPartialDestination(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	if err := os.MkdirAll(filepath.Join(fx.dst(), "partial"), 0o700); err != nil {
 		t.Fatal(err)
@@ -796,7 +796,7 @@ func TestMoveStepRunner_AbortUncopiedRemovesPartialDestination(t *testing.T) {
 // returns the error and keeps the destination until a reopen succeeds. An
 // uncopied abort, which settles nothing, treats the sealed reopen as done.
 func TestMoveStepRunner_SealedReopenSettlesOnlyAfterUnseal(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	ctx := context.Background()
 	if err := r.RunMoveStep(ctx, runnerStep(volume.MoveStepPhaseCopy, false)); err != nil {
@@ -852,7 +852,7 @@ func (s *relocatingStores) RelocateTenantDataDirs(_ context.Context, tenantID, f
 }
 
 func TestMoveStepRunner_SettleRelocatesDataDirs(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, stores, _ := newRunnerFixture(t)
 	ctx := context.Background()
 	rs := &relocatingStores{fakeStores: stores}
@@ -916,7 +916,7 @@ func (s *rootMovingStores) ExpectTenantRootMove(_ context.Context, tenantID, fro
 // for a copy and back for a copied abort; a refusal fails the settle before
 // anything reopens.
 func TestMoveStepRunner_SettleNamesRootMoveBeforeReopen(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, stores, _ := newRunnerFixture(t)
 	ctx := context.Background()
 	rs := &rootMovingStores{fakeStores: stores}
@@ -961,7 +961,7 @@ func TestMoveStepRunner_SettleNamesRootMoveBeforeReopen(t *testing.T) {
 }
 
 func TestMoveStepRunner_RetireRemovesSource(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, _, r := newRunnerFixture(t)
 	ctx := context.Background()
 	if err := r.RunMoveStep(ctx, runnerStep(volume.MoveStepPhaseCopy, false)); err != nil {
@@ -977,7 +977,7 @@ func TestMoveStepRunner_RetireRemovesSource(t *testing.T) {
 }
 
 func TestMoveStepRunner_Refusals(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	ctx := context.Background()
 	other := runnerStep(volume.MoveStepPhaseCopy, false)
@@ -1022,7 +1022,7 @@ func TestMoveStepRunner_Refusals(t *testing.T) {
 // no volume catalog). After the unseal the same step runs: the destination
 // holds the copy and the settle reopens the stores on it.
 func TestMoveStepRunner_SealedStepWaitsThenRuns(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	ctx := context.Background()
 	if err := fx.reg.system.Seal(); err != nil {
@@ -1067,7 +1067,7 @@ func (u *unlockCounter) Unlock(context.Context, string, []byte) error {
 }
 
 func TestMoveStepRunner_NoUnlock(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	ctx := context.Background()
 	counter := &unlockCounter{VolumeResolver: fx.open}
@@ -1113,7 +1113,7 @@ func journal(state string, copied ...string) volume.Move {
 // crashed after its copy step's journal write (the in-memory override is
 // gone) resolves the destination from the journal, and only that node.
 func TestMoveStepRunner_CrashAfterCopyCASOpensFromDestination(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, _, r := newRunnerFixture(t)
 	ctx := context.Background()
 	if err := r.RunMoveStep(ctx, runnerStep(volume.MoveStepPhaseCopy, false)); err != nil {
@@ -1140,7 +1140,7 @@ func TestMoveStepRunner_CrashAfterCopyCASOpensFromDestination(t *testing.T) {
 // lists the node as copied) and removes the leftover destination; a node
 // the journal still serves from the destination keeps it.
 func TestMoveStepRunner_BootAfterAbortCASRemovesDestination(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	ctx := context.Background()
 	if err := r.RunMoveStep(ctx, runnerStep(volume.MoveStepPhaseCopy, false)); err != nil {
@@ -1179,7 +1179,7 @@ func TestMoveStepRunner_BootAfterAbortCASRemovesDestination(t *testing.T) {
 // no destination and opens the tenant from the source, and so does a boot
 // after the journal is gone.
 func TestMoveStepRunner_BootAfterAbortDeletionOpensFromSource(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fx, stores, r := newRunnerFixture(t)
 	ctx := context.Background()
 	if err := r.RunMoveStep(ctx, runnerStep(volume.MoveStepPhaseCopy, false)); err != nil {

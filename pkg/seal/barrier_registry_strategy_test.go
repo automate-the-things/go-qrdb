@@ -89,7 +89,7 @@ func TestRegisterTenantPooledWithStrategy_AppliesGivenStrategy(t *testing.T) {
 // counterpart: when no strategy is supplied, the barrier tenant inherits the
 // system barrier's posture. This guards the CreateTenant default path.
 func TestRegisterBarrierTenant_InheritsSystemStrategy(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	reg, _, _ := newPooledRegistryUnsealed(t)
 	ctx := context.Background()
 
@@ -207,7 +207,7 @@ func TestRegisterTenantPooledWithStrategy_NoPoolConfigured(t *testing.T) {
 // barrier tenant opens a pooled per-tenant Pebble at {dataRoot}/barrier and
 // registers with a SystemBarrierStrategy.
 func TestRegisterBarrierTenant_SystemManaged(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, roots, _ := newPooledRegistryUnsealed(t)
 
@@ -227,7 +227,7 @@ func TestRegisterBarrierTenant_SystemManaged(t *testing.T) {
 // TestRegisterBarrierTenant_Refusals verifies each precondition fails closed
 // with its own error rather than falling back to an ephemeral backend.
 func TestRegisterBarrierTenant_Refusals(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 
 	t.Run("empty tenant id", func(t *testing.T) {

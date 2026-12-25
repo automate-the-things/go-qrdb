@@ -124,7 +124,7 @@ func assertUsableAcrossRestart(t *testing.T, b *StorageBarrier, backend StorageB
 // TestInitialize_RootKeyWriteFails_RetrySucceeds proves a failed root-key
 // write leaves nothing behind: the same barrier initializes on the next call.
 func TestInitialize_RootKeyWriteFails_RetrySucceeds(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	strategies := map[string]func() SealingStrategy{
 		"software": func() SealingStrategy { return NewDeferredSoftwareStrategy() },
 		"none":     func() SealingStrategy { return NewNoneStrategy() },
@@ -150,7 +150,7 @@ func TestInitialize_RootKeyWriteFails_RetrySucceeds(t *testing.T) {
 // that leave the root key in the store: the retry is refused as already
 // initialized, and only the secret of the failed call opens the barrier.
 func TestInitialize_StoredRootKeyThenError_UnsealConverges(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	cases := map[string]failOnceBackend{
 		"ambiguous root-key write": {key: initRetryRootKey, keep: true},
 		"failed metadata write":    {key: initRetryRootKey + metadataPathSuffix},

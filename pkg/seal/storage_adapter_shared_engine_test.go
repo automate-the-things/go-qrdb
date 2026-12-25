@@ -29,7 +29,7 @@ func (sharedBatchingEngine) Exclusive(func(storage.ReadWriter) error) error {
 // typed error and writes nothing; the barrier and tenant layers over it
 // report the same. Engines owned by one process (memory, pebble) report true.
 func TestStorageAdapter_SharedEngineIsNotGuardedBatchCapable(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	fdb, err := file.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("file.New: %v", err)

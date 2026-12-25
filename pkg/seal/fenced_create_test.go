@@ -122,7 +122,7 @@ func TestStorageBarrier_PutIfAllAbsent_Sealed(t *testing.T) {
 // TestStorageBarrier_PutIfAllAbsent_EncryptsAndHonoursTheFence: the value
 // round-trips through the barrier, and a present fence refuses the create.
 func TestStorageBarrier_PutIfAllAbsent_EncryptsAndHonoursTheFence(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	b := newUnsealedStorageBarrier(t)
 	ctx := context.Background()
 
@@ -154,7 +154,7 @@ type unfencedMemory struct{ StorageBackend }
 // TestStorageBarrier_PutIfAllAbsent_RefusesABaseWithoutTheCapability pins that
 // the barrier never degrades to a check followed by a write.
 func TestStorageBarrier_PutIfAllAbsent_RefusesABaseWithoutTheCapability(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	b := newUnsealedStorageBarrier(t)
 	b.base = unfencedMemory{b.base}
 	if _, err := b.PutIfAllAbsent(context.Background(), "k", []byte("v"), "f"); !errors.Is(err, ErrFencedCreateUnsupported) {

@@ -108,7 +108,7 @@ func TestTenantKV_EveryEngine_CompareAndSwapOneWinner(t *testing.T) {
 }
 
 func TestTenantKV_EveryEngine_LosingSwapIsFalseNotError(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	for name, store := range tenantEngineStores(t) {
 		t.Run(name, func(t *testing.T) {

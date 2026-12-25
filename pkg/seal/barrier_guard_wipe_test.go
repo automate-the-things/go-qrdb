@@ -12,7 +12,7 @@ import (
 // write decrypts the stored value only to compare it, and wipes that copy
 // whether the guard holds or not.
 func TestStorageBarrier_GuardedWritesWipeTheDecryptedGuard(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	ops := map[string]func(b *StorageBarrier, expected []byte) (bool, error){
 		"batch": func(b *StorageBarrier, expected []byte) (bool, error) {

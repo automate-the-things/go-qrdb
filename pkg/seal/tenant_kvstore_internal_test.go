@@ -47,7 +47,7 @@ func newInitializedKVStore(t *testing.T) (*tenantBarrierKVStore, *TenantBarrier)
 }
 
 func TestTenantBarrierKVStore_Delete(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	store, _ := newInitializedKVStore(t)
 	ctx := context.Background()
 
@@ -70,7 +70,7 @@ func TestTenantBarrierKVStore_Delete(t *testing.T) {
 }
 
 func TestTenantBarrierKVStore_Scan(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	store, _ := newInitializedKVStore(t)
 	ctx := context.Background()
 
@@ -91,7 +91,7 @@ func TestTenantBarrierKVStore_Scan(t *testing.T) {
 }
 
 func TestTenantBarrierKVStore_List(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	store, _ := newInitializedKVStore(t)
 	ctx := context.Background()
 
@@ -117,7 +117,7 @@ func TestTenantBarrierKVStore_List(t *testing.T) {
 // had a green test defending it. Asserting the error is what makes the empty
 // answer unreachable.
 func TestTenantBarrierKVStore_RegisterEntityIndexes_Refuses(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	store, _ := newInitializedKVStore(t)
 	err := store.RegisterEntityIndexes("entity", []kvstore.EntityIndex{})
 	if !errors.Is(err, kvstore.ErrIndexUnsupported) {
@@ -126,7 +126,7 @@ func TestTenantBarrierKVStore_RegisterEntityIndexes_Refuses(t *testing.T) {
 }
 
 func TestTenantBarrierKVStore_QueryIndex_Refuses(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	store, _ := newInitializedKVStore(t)
 	result, err := store.QueryIndex(context.Background(), "idx", []byte("key"))
 	if !errors.Is(err, kvstore.ErrIndexUnsupported) {
@@ -138,7 +138,7 @@ func TestTenantBarrierKVStore_QueryIndex_Refuses(t *testing.T) {
 }
 
 func TestTenantBarrierKVStore_ScanIndex_Refuses(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	store, _ := newInitializedKVStore(t)
 	result, err := store.ScanIndex(context.Background(), "idx", []byte("lo"), []byte("hi"))
 	if !errors.Is(err, kvstore.ErrIndexUnsupported) {
@@ -150,7 +150,7 @@ func TestTenantBarrierKVStore_ScanIndex_Refuses(t *testing.T) {
 }
 
 func TestTenantBarrierKVStore_QueryCompoundIndex_Refuses(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	store, _ := newInitializedKVStore(t)
 	result, err := store.QueryCompoundIndex(context.Background(), "idx", [][]byte{[]byte("k")})
 	if !errors.Is(err, kvstore.ErrIndexUnsupported) {
@@ -162,7 +162,7 @@ func TestTenantBarrierKVStore_QueryCompoundIndex_Refuses(t *testing.T) {
 }
 
 func TestTenantBarrierKVStore_ScanCompoundIndex_Refuses(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	store, _ := newInitializedKVStore(t)
 	result, err := store.ScanCompoundIndex(context.Background(), "idx", [][]byte{[]byte("k")}, []byte("lo"), []byte("hi"))
 	if !errors.Is(err, kvstore.ErrIndexUnsupported) {
@@ -178,7 +178,7 @@ func TestTenantBarrierKVStore_ScanCompoundIndex_Refuses(t *testing.T) {
 // over the tenant barrier's KV store, over a batching engine — and proves it
 // offers and honours the guarded batch the tenant CA is written with.
 func TestTenantBarrierKVStore_HomeStoreHoldsGuardedBatches(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	tb, err := NewTenantBarrier("acme", testLogger(), NewStorageAdapter(memory.NewStorage()), BarrierConfig{}, testSoftwareStrategy(t))
 	if err != nil {
@@ -227,7 +227,7 @@ func TestTenantBarrierKVStore_HomeStoreHoldsGuardedBatches(t *testing.T) {
 }
 
 func TestTenantBarrierKVStore_PutAllIfAllUnchanged_RefusesEmptyKeys(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	store, _ := newInitializedKVStore(t)
 	ctx := context.Background()
 	var emptyKey *kvstore.EmptyKeyError
@@ -243,7 +243,7 @@ func TestTenantBarrierKVStore_PutAllIfAllUnchanged_RefusesEmptyKeys(t *testing.T
 }
 
 func TestTenantBarrierKVStore_PutAllIfAllUnchanged_RefusesWhileSealed(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	store, tb := newInitializedKVStore(t)
 	if err := tb.Seal(); err != nil {
 		t.Fatalf("Seal: %v", err)

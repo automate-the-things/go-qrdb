@@ -83,7 +83,7 @@ func TestInitializeWithStrategy_NilStrategyFailsClosed(t *testing.T) {
 // wrapper initializes a registered tenant barrier with the exact strategy
 // and that the tenant barrier serves data afterward.
 func TestInitializeTenantWithStrategy_RoundTrip(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	system, err := NewStorageBarrier(testLogger(), NewMemoryBackend(), BarrierConfig{
 		RootKeyPath: "system/root-key",

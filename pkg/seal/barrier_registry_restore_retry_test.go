@@ -160,7 +160,7 @@ func (f *restoreFixture) restart(t *testing.T, extra ...Option) *BarrierRegistry
 // when it fails while the shard settles, so an auto-unseal tenant comes back
 // unsealed instead of unrestored or sealed.
 func TestRestoreVolumeTenants_WaitsOutSettlingReads(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	f := newRestoreFixture(t)
 	f.allocator.listFails.Store(1)
 	f.allocator.resolveFails.Store(1)
@@ -202,7 +202,7 @@ func TestRestoreVolumeTenants_WaitsOutSettlingReads(t *testing.T) {
 // with no StartupReadRetry attempts the catalog listing once and returns its
 // error.
 func TestRestoreVolumeTenants_WithoutRetryReadsOnce(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	f := newRestoreFixture(t)
 	f.allocator.listFails.Store(1)
 
@@ -218,7 +218,7 @@ func TestRestoreVolumeTenants_WithoutRetryReadsOnce(t *testing.T) {
 // TestRestoreVolumeTenants_SettlingListingOutlastsRetry verifies that a
 // listing still settling when the retry gives up is returned.
 func TestRestoreVolumeTenants_SettlingListingOutlastsRetry(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	f := newRestoreFixture(t)
 	f.allocator.listFails.Store(10)
 
@@ -237,7 +237,7 @@ func TestRestoreVolumeTenants_SettlingListingOutlastsRetry(t *testing.T) {
 // restores the tenant under the fail-closed self-managed default: present,
 // but sealed.
 func TestRestoreVolumeTenants_SettlingPostureOutlastsRetryRestoresSealed(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	f := newRestoreFixture(t)
 	f.backend.fails.Store(3)
 
@@ -259,7 +259,7 @@ func TestRestoreVolumeTenants_SettlingPostureOutlastsRetryRestoresSealed(t *test
 // that a re-attach whose Assignment is still settling when the retry gives
 // up leaves the tenant unrestored without failing the restore.
 func TestRestoreVolumeTenants_SettlingReattachOutlastsRetrySkipsTenant(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	f := newRestoreFixture(t)
 	f.allocator.resolveFails.Store(10)
 
@@ -276,7 +276,7 @@ func TestRestoreVolumeTenants_SettlingReattachOutlastsRetrySkipsTenant(t *testin
 // TestWithStartupReadRetry_NilIsNoOp verifies that passing nil leaves the
 // registry reading once.
 func TestWithStartupReadRetry_NilIsNoOp(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	reg := newUnsealedRegistryWith(t, WithStartupReadRetry(nil))
 
 	calls := 0
@@ -292,7 +292,7 @@ func TestWithStartupReadRetry_NilIsNoOp(t *testing.T) {
 // TestWithStartupReadRetry_RunsReadsThroughRetry verifies that a configured
 // retry receives the op name and the read, and that its result is returned.
 func TestWithStartupReadRetry_RunsReadsThroughRetry(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	var ops []string
 	reg := newUnsealedRegistryWith(t, WithStartupReadRetry(settlingRetry(4, &ops)))
 

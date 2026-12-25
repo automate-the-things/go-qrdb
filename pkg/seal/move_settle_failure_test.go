@@ -183,7 +183,7 @@ func (s *settleFailureFixture) assertRolledBack(t *testing.T) {
 // never reopens, then a cancel: the move aborts with the node copied, the
 // copy-back restores the source and the destination is removed.
 func TestMoveSettle_PermanentDestinationReopenFailureThenCancel(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	s := newSettleFailureFixture(t)
 	s.passUntilSettleFails(t)
 	if _, err := s.fx.catalog.CancelMove(context.Background(), moveTestTenant); err != nil {
@@ -198,7 +198,7 @@ func TestMoveSettle_PermanentDestinationReopenFailureThenCancel(t *testing.T) {
 // TestMoveSettle_PermanentDestinationReopenFailureAbortsPastAttempts is the
 // same flow with no cancel: the settle's attempt bound aborts the move.
 func TestMoveSettle_PermanentDestinationReopenFailureAbortsPastAttempts(t *testing.T) {
-	t.Parallel()
+	parallelUnderFIPS(t)
 	s := newSettleFailureFixture(t)
 	s.passUntilSettleFails(t)
 	if !s.passUntilGone(t) {
