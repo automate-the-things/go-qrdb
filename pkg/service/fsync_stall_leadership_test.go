@@ -260,6 +260,8 @@ func TestFsyncStall_LeaderKeepsLeadershipThroughFollowerWALStall(t *testing.T) {
 // with no stall armed every host's WAL fsyncs through its StallFS and a write
 // commits, so a stall the test arms is the only thing that parks one.
 func TestFsyncStall_LeaderFsyncsDoNotPark(t *testing.T) {
+	t.Parallel()
+
 	sc := startFsyncStallCluster(t)
 	ctx, cancel := context.WithTimeout(context.Background(), raftharness.Bound)
 	defer cancel()
