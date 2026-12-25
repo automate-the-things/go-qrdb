@@ -195,9 +195,6 @@ func errSealing() error {
 // snapshot answers from plaintext it decrypted before the seal (E1). A
 // plaintext store's file system has neither probe and is always readable.
 func (e *Engine) readable() error {
-	if e == nil {
-		return nil
-	}
 	if p, ok := e.fs.(interface{ BarrierSealed() bool }); ok && p.BarrierSealed() {
 		return &SealedError{Err: encfs.ErrSealed}
 	}
@@ -211,9 +208,6 @@ func (e *Engine) readable() error {
 // the barrier sealed while the read ran, so the caller sees the typed cause
 // rather than the barrier's raw refusal.
 func (e *Engine) sealedRead(err error) error {
-	if err == nil {
-		return nil
-	}
 	if sealed := e.readable(); sealed != nil {
 		return sealed
 	}
