@@ -54,7 +54,7 @@ export function snakeToCamelKey(key: string): string {
  */
 /**
  * Keys whose values are user-supplied maps (vector metadata, metadata
- * filters). Their own keys are the user's data and cross the wire as
+ * filters, the document of a collection). Their own keys are the user's data and cross the wire as
  * typed: neither deep conversion renames them.
  */
 const USER_MAP_KEYS: ReadonlySet<string> = new Set([
@@ -64,6 +64,7 @@ const USER_MAP_KEYS: ReadonlySet<string> = new Set([
     'filters',
     'metadataFilter',
     'metadata_filter',
+    'document',
 ]);
 
 export function deepSnakeToCamel(value: unknown): unknown {
