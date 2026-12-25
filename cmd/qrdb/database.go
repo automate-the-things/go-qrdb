@@ -369,23 +369,37 @@ func newDatabaseScaleCmd() *cobra.Command {
 }
 
 // newDatabaseUpdateBarrierCmd creates the "database update-barrier" subcommand.
+// bindEnabledFlags registers --enabled and --disabled for what on cmd and
+// returns the setting they name. Exactly one must be given: without one the
+// caller has named no direction, and sending a default would switch what off.
+func bindEnabledFlags(cmd *cobra.Command, what string) func() bool {
+	var enabled, disabled bool
+	cmd.Flags().BoolVar(&enabled, "enabled", false, "Enable "+what)
+	cmd.Flags().BoolVar(&disabled, "disabled", false, "Disable "+what)
+	cmd.MarkFlagsMutuallyExclusive("enabled", "disabled")
+	cmd.MarkFlagsOneRequired("enabled", "disabled")
+	return func() bool {
+		if cmd.Flags().Changed("disabled") {
+			return !disabled
+		}
+		return enabled
+	}
+}
+
 func newDatabaseUpdateBarrierCmd() *cobra.Command {
-	var (
-		enabled  bool
-		disabled bool
-	)
+	var enabled func() bool
 
 	cmd := &cobra.Command{
 		Use:   "update-barrier <name>",
 		Short: "Update encryption barrier configuration",
-		Long:  "Update the encryption barrier configuration for a database.",
+		Long:  "Update the encryption barrier configuration for a database. Give --enabled or --disabled.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			req := transport.UpdateDatabaseBarrierRequest{
 				Name: name,
 				Barrier: &transport.DatabaseBarrierConfig{
-					Enabled: enabled && !disabled,
+					Enabled: enabled(),
 				},
 			}
 			info, err := client.Database().UpdateDatabaseBarrier(cmd.Context(), req)
@@ -396,9 +410,7 @@ func newDatabaseUpdateBarrierCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVar(&enabled, "enabled", false, "Enable encryption barrier")
-	cmd.Flags().BoolVar(&disabled, "disabled", false, "Disable encryption barrier")
-	cmd.MarkFlagsMutuallyExclusive("enabled", "disabled")
+	enabled = bindEnabledFlags(cmd, "encryption barrier")
 
 	return cmd
 }
