@@ -2622,7 +2622,6 @@ sdk/go	internal	func	github.com/jeremyhahn/go-qrdb/pkg/vector/hnsw.HNSWIndex.sel
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.VectorConsensusFSM.applyDeleteVector
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.VectorConsensusFSM.applyUpdateMetadata
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.VectorConsensusFSM.applyUpsertVector
-.	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.VectorConsensusFSM.createHNSWIndex
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.VectorConsensusFSM.loadNamespaces
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.VectorStateMachine.applyEntry
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.VectorStateMachine.buildIndexConfig

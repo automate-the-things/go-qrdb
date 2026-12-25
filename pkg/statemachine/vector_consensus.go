@@ -34,7 +34,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/logger"
 	vectorStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 	"github.com/jeremyhahn/go-qrdb/pkg/vector"
-	"github.com/jeremyhahn/go-qrdb/pkg/vector/hnsw"
 )
 
 // VectorConsensusFSM is a state machine for vector operation consensus with
@@ -44,8 +43,10 @@ import (
 //
 // This architecture ensures:
 // - All nodes receive and apply the same operations in the same order
-// - Each node maintains its own HNSW index for fast similarity search
 // - Cross-node replication works properly via Raft consensus.
+//
+// It keeps no similarity index: searches read the one the vector service
+// builds from the same storage.
 type VectorConsensusFSM struct {
 	shardID   uint64
 	replicaID uint64
@@ -53,10 +54,6 @@ type VectorConsensusFSM struct {
 
 	// Vector storage for persistent data
 	storage vectorStorage.Storage
-
-	// HNSW indexes per namespace (each node maintains its own)
-	hnswIndexes map[string]*hnsw.HNSWIndex
-	indexMu     sync.RWMutex
 
 	// Tracking for operations
 	opCount   atomic.Uint64
@@ -71,9 +68,8 @@ type VectorConsensusFSM struct {
 type ConsensusNamespaceInfo struct {
 	Name      string `msgpack:"name"`
 	Dimension uint32 `msgpack:"dim"`
-	// DistanceMetric is the metric the namespace was created with, so an
-	// index built lazily or after a snapshot install keeps it. A snapshot
-	// written before it was tracked decodes it empty (namespaceMetricLocked).
+	// DistanceMetric is the metric the namespace was created with. A snapshot
+	// written before it was tracked decodes it empty.
 	DistanceMetric string `msgpack:"metric,omitempty"`
 }
 
@@ -97,12 +93,11 @@ func NewVectorConsensusFSMWithStorage(shardID, replicaID uint64, storage vectorS
 	}
 
 	fsm := &VectorConsensusFSM{
-		shardID:     shardID,
-		replicaID:   replicaID,
-		logger:      log.WithField("component", "vector-consensus-fsm"),
-		storage:     storage,
-		hnswIndexes: make(map[string]*hnsw.HNSWIndex),
-		namespaces:  make(map[string]*ConsensusNamespaceInfo),
+		shardID:    shardID,
+		replicaID:  replicaID,
+		logger:     log.WithField("component", "vector-consensus-fsm"),
+		storage:    storage,
+		namespaces: make(map[string]*ConsensusNamespaceInfo),
 	}
 
 	// If storage is available, load existing namespaces
@@ -115,7 +110,7 @@ func NewVectorConsensusFSMWithStorage(shardID, replicaID uint64, storage vectorS
 	return fsm
 }
 
-// loadNamespaces loads existing namespaces from storage and initializes HNSW indexes.
+// loadNamespaces loads existing namespaces from storage.
 func (v *VectorConsensusFSM) loadNamespaces() error {
 	if v.storage == nil {
 		return nil
@@ -138,124 +133,14 @@ func (v *VectorConsensusFSM) loadNamespaces() error {
 			DistanceMetric: ns.DistanceMetric,
 		}
 		v.mu.Unlock()
-
-		v.rebuildIndexFromStorage(ctx, ns.Name, ns.Dimension, ns.DistanceMetric)
 	}
 
 	return nil
-}
-
-// rebuildIndexFromStorage replaces the namespace's HNSW index with one built
-// under its metric and fills it with every vector storage holds for it. A
-// vector whose length is not the namespace dimension is skipped, so a stray
-// record cannot fix the index at the wrong dimension. A failure is logged and
-// leaves the namespace without an index, which the next upsert builds lazily.
-func (v *VectorConsensusFSM) rebuildIndexFromStorage(ctx context.Context, namespace string, dimension uint32, distanceMetric string) {
-	vectors, err := v.storage.ScanNamespace(ctx, namespace, nil)
-	if err != nil {
-		v.logger.WithFields(map[string]interface{}{
-			"namespace": namespace,
-			"error":     err,
-		}).Warn("Failed to scan vectors for namespace")
-		return
-	}
-
-	if err := v.createHNSWIndex(namespace, distanceMetric); err != nil {
-		v.logger.WithFields(map[string]interface{}{
-			"namespace": namespace,
-			"error":     err,
-		}).Warn("Failed to create HNSW index for namespace")
-		return
-	}
-
-	v.indexMu.RLock()
-	index := v.hnswIndexes[namespace]
-	v.indexMu.RUnlock()
-
-	loaded := 0
-	for _, vec := range vectors {
-		if dimension != 0 && len(vec.Embedding) != int(dimension) {
-			v.logger.WithFields(map[string]interface{}{
-				"namespace": namespace,
-				"vector_id": vec.ID,
-				"dimension": len(vec.Embedding),
-				"want":      dimension,
-			}).Warn("Skipping stored vector of the wrong dimension")
-			continue
-		}
-		if err := index.Insert(vec.ID, vec.Embedding); err != nil {
-			v.logger.WithFields(map[string]interface{}{
-				"namespace": namespace,
-				"vector_id": vec.ID,
-				"error":     err,
-			}).Warn("Failed to insert vector into HNSW index")
-			continue
-		}
-		loaded++
-	}
-
-	v.logger.WithFields(map[string]interface{}{
-		"namespace": namespace,
-		"vectors":   loaded,
-	}).Debug("Loaded namespace with vectors")
-}
-
-// createHNSWIndex creates a new HNSW index for the given namespace. An empty
-// metric name is L2; an unknown one is an *hnsw.UnknownDistanceMetricError
-// and builds no index, rather than one under a metric nobody asked for.
-func (v *VectorConsensusFSM) createHNSWIndex(namespace, distanceMetric string) error {
-	metric, err := hnsw.ParseDistanceMetric(distanceMetric)
-	if err != nil {
-		return err
-	}
-
-	config := &hnsw.Config{
-		M:              16,
-		MMax:           32,
-		EfConstruction: 200,
-		EfSearch:       50,
-		DistanceMetric: metric,
-	}
-
-	index, err := hnsw.NewHNSWIndex(config)
-	if err != nil {
-		return err
-	}
-
-	v.indexMu.Lock()
-	v.hnswIndexes[namespace] = index
-	v.indexMu.Unlock()
-
-	return nil
-}
-
-// namespaceMetricLocked returns the distance metric namespace was created
-// with: the one its tracked metadata carries, else the one its storage record
-// carries, else "" (which createHNSWIndex reads as L2, the create default).
-// The caller holds v.mu.
-func (v *VectorConsensusFSM) namespaceMetricLocked(namespace string) string {
-	if info, ok := v.namespaces[namespace]; ok && info.DistanceMetric != "" {
-		return info.DistanceMetric
-	}
-	if v.storage != nil {
-		if info, err := v.storage.GetNamespaceInfo(context.Background(), namespace); err == nil && info != nil {
-			return info.DistanceMetric
-		}
-	}
-	return ""
-}
-
-// namespaceMetric is namespaceMetricLocked for a caller that does not hold
-// v.mu.
-func (v *VectorConsensusFSM) namespaceMetric(namespace string) string {
-	v.mu.RLock()
-	defer v.mu.RUnlock()
-	return v.namespaceMetricLocked(namespace)
 }
 
 // Update applies vector commands from the Raft log.
 // This method is called on ALL nodes (including followers) when log entries are committed.
-// It applies the operations to local storage and HNSW index.
+// It applies the operations to local storage.
 func (v *VectorConsensusFSM) Update(_ context.Context, entries []sm.Entry, results []sm.Result) error {
 	// The Update contract sizes results to entries. Reslicing states that
 	// length here, before any entry is applied, so every results[i] below is
@@ -281,9 +166,8 @@ func (v *VectorConsensusFSM) Update(_ context.Context, entries []sm.Entry, resul
 	return nil
 }
 
-// applyEntry decodes one committed command and applies it to storage and
-// the HNSW index, returning the handler's result and error for
-// ResolveApplyError to classify.
+// applyEntry decodes one committed command and applies it to storage,
+// returning the handler's result and error for ResolveApplyError to classify.
 func (v *VectorConsensusFSM) applyEntry(data []byte) (sm.Result, error) {
 	// Empty commands are config changes (ADD/REMOVE node) - no-op
 	if len(data) == 0 {
@@ -306,7 +190,7 @@ func (v *VectorConsensusFSM) applyEntry(data []byte) (sm.Result, error) {
 		return sm.Result{Value: 0}, nil
 	}
 
-	// Apply the operation to storage and HNSW index
+	// Apply the operation to storage
 	ctx := context.Background()
 	switch cmd.Op {
 	case OpCreateNamespace:
@@ -337,7 +221,7 @@ func (v *VectorConsensusFSM) applyEntry(data []byte) (sm.Result, error) {
 	}
 }
 
-// applyCreateNamespace creates a namespace in storage and initializes HNSW index.
+// applyCreateNamespace creates a namespace in storage.
 func (v *VectorConsensusFSM) applyCreateNamespace(ctx context.Context, cmd *VectorCommand) (sm.Result, error) {
 	// Determine distance metric, default to L2
 	distanceMetric := cmd.DistanceMetric
@@ -393,19 +277,11 @@ func (v *VectorConsensusFSM) applyCreateNamespace(ctx context.Context, cmd *Vect
 		}
 	}
 
-	// Create HNSW index
-	if err := v.createHNSWIndex(cmd.Namespace, distanceMetric); err != nil {
-		v.logger.WithFields(map[string]interface{}{
-			"namespace": cmd.Namespace,
-			"error":     err,
-		}).Warn("Failed to create HNSW index")
-	}
-
 	v.logger.WithField("namespace", cmd.Namespace).Info("Namespace created via Raft consensus")
 	return sm.Result{Value: 1}, nil
 }
 
-// applyDeleteNamespace removes a namespace from storage and HNSW index.
+// applyDeleteNamespace removes a namespace from storage.
 func (v *VectorConsensusFSM) applyDeleteNamespace(ctx context.Context, cmd *VectorCommand) (sm.Result, error) {
 	v.logger.WithField("namespace", cmd.Namespace).Debug("Applying DeleteNamespace")
 
@@ -424,16 +300,11 @@ func (v *VectorConsensusFSM) applyDeleteNamespace(ctx context.Context, cmd *Vect
 		}
 	}
 
-	// Remove HNSW index
-	v.indexMu.Lock()
-	delete(v.hnswIndexes, cmd.Namespace)
-	v.indexMu.Unlock()
-
 	v.logger.WithField("namespace", cmd.Namespace).Info("Namespace deleted via Raft consensus")
 	return sm.Result{Value: 1}, nil
 }
 
-// applyUpsertVector inserts or updates a vector in storage and HNSW index.
+// applyUpsertVector inserts or updates a vector in storage.
 func (v *VectorConsensusFSM) applyUpsertVector(ctx context.Context, cmd *VectorCommand) (sm.Result, error) {
 	v.logger.WithFields(map[string]interface{}{
 		"namespace": cmd.Namespace,
@@ -475,37 +346,6 @@ func (v *VectorConsensusFSM) applyUpsertVector(ctx context.Context, cmd *VectorC
 		}
 	}
 
-	// Update HNSW index
-	v.indexMu.RLock()
-	index, exists := v.hnswIndexes[cmd.Namespace]
-	v.indexMu.RUnlock()
-
-	if exists {
-		if err := index.Insert(cmd.ID, cmd.Vector); err != nil {
-			v.logger.WithFields(map[string]interface{}{
-				"namespace": cmd.Namespace,
-				"id":        cmd.ID,
-				"error":     err,
-			}).Warn("Failed to insert vector into HNSW index")
-		}
-	} else {
-		// Create HNSW index if it doesn't exist (lazy initialization)
-		if err := v.createHNSWIndex(cmd.Namespace, v.namespaceMetric(cmd.Namespace)); err == nil {
-			v.indexMu.RLock()
-			index = v.hnswIndexes[cmd.Namespace]
-			v.indexMu.RUnlock()
-			if index != nil {
-				if insertErr := index.Insert(cmd.ID, cmd.Vector); insertErr != nil {
-					v.logger.WithFields(map[string]interface{}{
-						"namespace": cmd.Namespace,
-						"id":        cmd.ID,
-						"error":     insertErr,
-					}).Warn("Failed to insert vector into newly created HNSW index")
-				}
-			}
-		}
-	}
-
 	v.logger.WithFields(map[string]interface{}{
 		"namespace": cmd.Namespace,
 		"id":        cmd.ID,
@@ -513,7 +353,7 @@ func (v *VectorConsensusFSM) applyUpsertVector(ctx context.Context, cmd *VectorC
 	return sm.Result{Value: 1, Data: upsertResultData(created)}, nil
 }
 
-// applyDeleteVector removes a vector from storage and HNSW index.
+// applyDeleteVector removes a vector from storage.
 func (v *VectorConsensusFSM) applyDeleteVector(ctx context.Context, cmd *VectorCommand) (sm.Result, error) {
 	v.logger.WithFields(map[string]interface{}{
 		"namespace": cmd.Namespace,
@@ -530,27 +370,10 @@ func (v *VectorConsensusFSM) applyDeleteVector(ctx context.Context, cmd *VectorC
 					"ids":       len(cmd.IDs),
 					"error":     err,
 				}).Error("Failed to batch delete vectors from storage")
-				// The durable records survive, so the index keeps them
-				// too and the caller learns of the failure, as a failed
-				// batch upsert reports its storage error.
+				// The durable records survive, so the caller learns of
+				// the failure, as a failed batch upsert reports its
+				// storage error.
 				return sm.Result{}, err
-			}
-		}
-
-		// Update HNSW index
-		v.indexMu.RLock()
-		index, exists := v.hnswIndexes[cmd.Namespace]
-		v.indexMu.RUnlock()
-
-		if exists {
-			for _, id := range cmd.IDs {
-				if err := index.Delete(id); err != nil {
-					v.logger.WithFields(map[string]interface{}{
-						"namespace": cmd.Namespace,
-						"id":        id,
-						"error":     err,
-					}).Warn("Failed to delete vector from HNSW index")
-				}
 			}
 		}
 		return sm.Result{Value: 1}, nil
@@ -567,21 +390,6 @@ func (v *VectorConsensusFSM) applyDeleteVector(ctx context.Context, cmd *VectorC
 		}
 	}
 
-	// Update HNSW index
-	v.indexMu.RLock()
-	index, exists := v.hnswIndexes[cmd.Namespace]
-	v.indexMu.RUnlock()
-
-	if exists {
-		if err := index.Delete(cmd.ID); err != nil {
-			v.logger.WithFields(map[string]interface{}{
-				"namespace": cmd.Namespace,
-				"id":        cmd.ID,
-				"error":     err,
-			}).Warn("Failed to delete vector from HNSW index")
-		}
-	}
-
 	v.logger.WithFields(map[string]interface{}{
 		"namespace": cmd.Namespace,
 		"id":        cmd.ID,
@@ -589,7 +397,7 @@ func (v *VectorConsensusFSM) applyDeleteVector(ctx context.Context, cmd *VectorC
 	return sm.Result{Value: 1}, nil
 }
 
-// applyBatchUpsert inserts or updates multiple vectors in storage and HNSW index.
+// applyBatchUpsert inserts or updates multiple vectors in storage.
 func (v *VectorConsensusFSM) applyBatchUpsert(ctx context.Context, cmd *VectorCommand) (sm.Result, error) {
 	v.logger.WithFields(map[string]interface{}{
 		"namespace": cmd.Namespace,
@@ -622,41 +430,6 @@ func (v *VectorConsensusFSM) applyBatchUpsert(ctx context.Context, cmd *VectorCo
 				"error":     err,
 			}).Error("Failed to batch upsert vectors to storage")
 			return sm.Result{}, err
-		}
-	}
-
-	// Update HNSW index
-	v.indexMu.RLock()
-	index, exists := v.hnswIndexes[cmd.Namespace]
-	v.indexMu.RUnlock()
-
-	if exists {
-		for i := range cmd.IDs {
-			if err := index.Insert(cmd.IDs[i], cmd.Vectors[i]); err != nil {
-				v.logger.WithFields(map[string]interface{}{
-					"namespace": cmd.Namespace,
-					"id":        cmd.IDs[i],
-					"error":     err,
-				}).Warn("Failed to insert vector into HNSW index during batch")
-			}
-		}
-	} else {
-		// Create HNSW index if it doesn't exist (lazy initialization)
-		if err := v.createHNSWIndex(cmd.Namespace, v.namespaceMetric(cmd.Namespace)); err == nil {
-			v.indexMu.RLock()
-			index = v.hnswIndexes[cmd.Namespace]
-			v.indexMu.RUnlock()
-			if index != nil {
-				for i := range cmd.IDs {
-					if insertErr := index.Insert(cmd.IDs[i], cmd.Vectors[i]); insertErr != nil {
-						v.logger.WithFields(map[string]interface{}{
-							"namespace": cmd.Namespace,
-							"id":        cmd.IDs[i],
-							"error":     insertErr,
-						}).Warn("Failed to insert vector into newly created HNSW index during batch")
-					}
-				}
-			}
 		}
 	}
 
@@ -824,7 +597,7 @@ func (v *VectorConsensusFSM) SaveSnapshot(_ context.Context, w io.Writer, _ <-ch
 }
 
 // RecoverFromSnapshot restores state from a snapshot.
-func (v *VectorConsensusFSM) RecoverFromSnapshot(ctx context.Context, r io.Reader, _ <-chan struct{}) error {
+func (v *VectorConsensusFSM) RecoverFromSnapshot(_ context.Context, r io.Reader, _ <-chan struct{}) error {
 	// Read length prefix
 	lenBuf := make([]byte, 4)
 	if _, err := io.ReadFull(r, lenBuf); err != nil {
@@ -848,17 +621,6 @@ func (v *VectorConsensusFSM) RecoverFromSnapshot(ctx context.Context, r io.Reade
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.namespaces = namespaces
-
-	v.indexMu.Lock()
-	v.hnswIndexes = make(map[string]*hnsw.HNSWIndex)
-	v.indexMu.Unlock()
-
-	// Rebuild every namespace's index from the vectors storage holds.
-	if v.storage != nil {
-		for name, info := range v.namespaces {
-			v.rebuildIndexFromStorage(ctx, name, info.Dimension, v.namespaceMetricLocked(name))
-		}
-	}
 
 	return nil
 }

@@ -278,7 +278,6 @@ func TestNewVectorConsensusFSM(t *testing.T) {
 		assert.Equal(t, VectorShardID, vfsm.shardID)
 		assert.Equal(t, uint64(1), vfsm.replicaID)
 		assert.Nil(t, vfsm.storage)
-		assert.NotNil(t, vfsm.hnswIndexes)
 		assert.NotNil(t, vfsm.namespaces)
 
 		require.NoError(t, fsm.Close(context.Background()))
@@ -336,7 +335,7 @@ func TestNewVectorConsensusFSMWithStorage(t *testing.T) {
 		require.NoError(t, fsm.Close(context.Background()))
 	})
 
-	t.Run("handles ScanNamespace error gracefully on init", func(t *testing.T) {
+	t.Run("loads namespaces on init without reading their vectors", func(t *testing.T) {
 		log := createTestVectorLogger(t)
 		storage := newMockVectorStorage()
 
@@ -350,6 +349,7 @@ func TestNewVectorConsensusFSMWithStorage(t *testing.T) {
 
 		fsm := NewVectorConsensusFSMWithStorage(VectorShardID, 1, storage, log)
 		require.NotNil(t, fsm)
+		assert.Contains(t, fsm.(*VectorConsensusFSM).namespaces, "broken-ns")
 		require.NoError(t, fsm.Close(context.Background()))
 	})
 }
@@ -809,7 +809,7 @@ func TestVectorConsensusFSM_DeleteVector(t *testing.T) {
 		require.NoError(t, fsm.Close(context.Background()))
 	})
 
-	t.Run("batch delete storage error is returned and keeps the index entries", func(t *testing.T) {
+	t.Run("batch delete storage error is returned and keeps the vectors", func(t *testing.T) {
 		log := createTestVectorLogger(t)
 		storage := newMockVectorStorage()
 		fsm, ok := NewVectorConsensusFSMWithStorage(VectorShardID, 1, storage, log).(*VectorConsensusFSM)
@@ -818,10 +818,10 @@ func TestVectorConsensusFSM_DeleteVector(t *testing.T) {
 		applyVectorCmd(t, fsm, 1, &VectorCommand{Op: OpCreateNamespace, Namespace: "err-ns", Dimension: 2})
 		applyVectorCmd(t, fsm, 2, &VectorCommand{Op: OpUpsertVector, Namespace: "err-ns", ID: 1, Vector: []float32{1, 0}})
 		applyVectorCmd(t, fsm, 3, &VectorCommand{Op: OpUpsertVector, Namespace: "err-ns", ID: 2, Vector: []float32{0, 1}})
-		require.EqualValues(t, 2, fsm.hnswIndexes["err-ns"].Count())
+		require.Len(t, storage.vectors["err-ns"], 2)
 
 		// The durable delete fails: the records survive, so the apply
-		// reports the error and the index keeps serving them.
+		// reports the error.
 		storage.batchDeleteErr = errBatchDeleteFailed
 		deleteCmd := encodeVectorCmd(t, &VectorCommand{
 			Op:        OpDeleteVector,
@@ -833,7 +833,7 @@ func TestVectorConsensusFSM_DeleteVector(t *testing.T) {
 		err := fsm.Update(context.Background(), entries, results)
 		require.ErrorIs(t, err, errBatchDeleteFailed)
 		assert.Zero(t, results[0].Value)
-		assert.EqualValues(t, 2, fsm.hnswIndexes["err-ns"].Count())
+		assert.Len(t, storage.vectors["err-ns"], 2)
 		require.NoError(t, fsm.Close(context.Background()))
 	})
 
@@ -1254,7 +1254,7 @@ func TestVectorConsensusFSM_SaveAndRecoverSnapshot(t *testing.T) {
 		require.NoError(t, fsm2.Close(context.Background()))
 	})
 
-	t.Run("recover snapshot with storage reinitializes HNSW indexes", func(t *testing.T) {
+	t.Run("recover snapshot with storage restores the namespaces", func(t *testing.T) {
 		log := createTestVectorLogger(t)
 		storage := newMockVectorStorage()
 
@@ -1334,10 +1334,10 @@ func TestVectorConsensusFSM_Close(t *testing.T) {
 }
 
 // =============================================================================
-// createHNSWIndex distance metric Tests
+// CreateNamespace distance metric Tests
 // =============================================================================
 
-func TestVectorConsensusFSM_CreateHNSWIndex_DistanceMetrics(t *testing.T) {
+func TestVectorConsensusFSM_CreateNamespace_DistanceMetrics(t *testing.T) {
 	tests := []struct {
 		name   string
 		metric string
@@ -1347,7 +1347,7 @@ func TestVectorConsensusFSM_CreateHNSWIndex_DistanceMetrics(t *testing.T) {
 		{"dot_product lowercase", "dot_product"},
 		{"dot_product uppercase", "DOT_PRODUCT"},
 		{"L2 default", "L2"},
-		{"unknown defaults to L2", "unknown"},
+		{"unknown", "unknown"},
 	}
 
 	for _, tt := range tests {
@@ -1369,10 +1369,7 @@ func TestVectorConsensusFSM_CreateHNSWIndex_DistanceMetrics(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, uint64(1), result.Value)
 
-			// Verify namespace was created in the FSM metadata regardless of
-			// whether the HNSW index was successfully built. The HNSW index
-			// requires the "vector" build tag; without it, createHNSWIndex
-			// returns ErrNotCompiled but that is logged and non-fatal.
+			// The namespace is tracked with the metric it was created with.
 			vfsm := fsm.(*VectorConsensusFSM)
 			vfsm.mu.RLock()
 			nsInfo, nsExists := vfsm.namespaces["metric-test"]
@@ -1380,6 +1377,7 @@ func TestVectorConsensusFSM_CreateHNSWIndex_DistanceMetrics(t *testing.T) {
 			assert.True(t, nsExists, "namespace should exist in FSM metadata")
 			assert.Equal(t, "metric-test", nsInfo.Name)
 			assert.Equal(t, uint32(4), nsInfo.Dimension)
+			assert.Equal(t, tt.metric, nsInfo.DistanceMetric)
 
 			// Verify storage also received the namespace
 			assert.Contains(t, storage.namespaces, "metric-test")
