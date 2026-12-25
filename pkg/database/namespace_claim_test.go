@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // sharedBucket is the namespace key every database of sharedBucketFactory
@@ -59,15 +62,16 @@ func TestManager_NamespaceClaimedByAnotherDatabaseRefused(t *testing.T) {
 	ctx := context.Background()
 	root := filepath.Join(t.TempDir(), "objects")
 	mgr := newSharedBucketManager(t, t.TempDir(), nil, nil)
-	if _, err := mgr.Create(localObjstore("first", root)); err != nil {
+	first, err := mgr.Create(localObjstore("first", root))
+	if err != nil {
 		t.Fatalf("Create(first): %v", err)
 	}
-	_, err := mgr.Create(localObjstore("second", root))
+	_, err = mgr.Create(localObjstore("second", root))
 	var claimed *database.NamespaceClaimedError
 	if !errors.As(err, &claimed) {
 		t.Fatalf("Create(second) on the claimed namespace = %v, want *NamespaceClaimedError", err)
 	}
-	if claimed.HolderName != "first" || claimed.Name != "second" {
+	if claimed.HolderIncarnation != first.Incarnation() || claimed.Name != "second" {
 		t.Fatalf("NamespaceClaimedError = %+v, want second refused by holder first", claimed)
 	}
 	if _, err := mgr.Get("second"); err == nil {
@@ -96,15 +100,16 @@ func TestManager_NamespaceClaimRefusesAnotherMember(t *testing.T) {
 		ran = true
 		_, raced = mgrB.Create(localObjstore("on-b", root))
 	}, nil)
-	if _, err := mgrA.Create(localObjstore("on-a", root)); err != nil {
+	onA, err := mgrA.Create(localObjstore("on-a", root))
+	if err != nil {
 		t.Fatalf("Create on A: %v", err)
 	}
 	var claimed *database.NamespaceClaimedError
 	if !ran || !errors.As(raced, &claimed) {
 		t.Fatalf("B's create during A's = %v (ran %v), want *NamespaceClaimedError", raced, ran)
 	}
-	if claimed.HolderName != "on-a" {
-		t.Fatalf("NamespaceClaimedError holder = %q, want on-a", claimed.HolderName)
+	if claimed.HolderIncarnation != onA.Incarnation() {
+		t.Fatalf("NamespaceClaimedError holder = %q, want on-a's incarnation", claimed.HolderIncarnation)
 	}
 	if _, err := mgrB.Create(localObjstore("on-b", root)); !errors.As(err, &claimed) {
 		t.Fatalf("B's create after A's = %v, want *NamespaceClaimedError", err)
@@ -118,7 +123,7 @@ func TestManager_StaleNamespaceClaimTakenOver(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
 	mgr := newSharedBucketManager(t, dataDir, nil, nil)
-	ghost := database.NamespaceClaim{Namespace: sharedBucket, Name: "ghost", Incarnation: "gone"}
+	ghost := database.NamespaceClaim{Namespace: sharedBucket, Incarnation: "gone"}
 	never := func(database.NamespaceClaim) (bool, error) { return false, nil }
 	if err := databasetest.Catalog(dataDir).ClaimNamespace(ctx, ghost, never); err != nil {
 		t.Fatalf("ClaimNamespace(ghost): %v", err)
@@ -148,8 +153,8 @@ func TestKVCatalog_NamespaceClaimRules(t *testing.T) {
 	ctx := context.Background()
 	cat := databasetest.Catalog(t.TempDir())
 	never := func(database.NamespaceClaim) (bool, error) { return false, nil }
-	a := database.NamespaceClaim{Namespace: "ns", TenantID: "t1", Name: "a", Incarnation: "1"}
-	b := database.NamespaceClaim{Namespace: "ns", TenantID: "t2", Name: "b", Incarnation: "2"}
+	a := database.NamespaceClaim{Namespace: "ns", TenantID: "t1", Incarnation: "1"}
+	b := database.NamespaceClaim{Namespace: "ns", TenantID: "t2", Incarnation: "2"}
 	if err := cat.ClaimNamespace(ctx, a, never); err != nil {
 		t.Fatalf("ClaimNamespace(a): %v", err)
 	}
@@ -182,6 +187,82 @@ func TestKVCatalog_NamespaceClaimRules(t *testing.T) {
 	if err := cat.ClaimNamespace(ctx, b, never); err != nil {
 		t.Fatalf("ClaimNamespace(b) after a's release: %v", err)
 	}
+}
+
+// TestKVCatalog_NamespaceClaimWithoutIncarnationRefused: a claim naming no
+// incarnation could be neither released nor told stale, and is not written.
+func TestKVCatalog_NamespaceClaimWithoutIncarnationRefused(t *testing.T) {
+	cat := databasetest.Catalog(t.TempDir())
+	never := func(database.NamespaceClaim) (bool, error) { return false, nil }
+	err := cat.ClaimNamespace(context.Background(), database.NamespaceClaim{Namespace: "ns", TenantID: "t1"}, never)
+	var missing *database.NamespaceClaimIncarnationError
+	if !errors.As(err, &missing) || missing.TenantID != "t1" || missing.Error() == "" {
+		t.Fatalf("ClaimNamespace with no incarnation = %v, want *NamespaceClaimIncarnationError", err)
+	}
+}
+
+// oneHome routes one isolated tenant's records to home.
+type oneHome struct {
+	tenant.StoreResolver
+	tenantID string
+	home     kvstore.KVStore
+	err      error
+}
+
+func (h *oneHome) InHome(_ context.Context, tenantID string) (bool, error) {
+	return tenantID == h.tenantID, nil
+}
+
+func (h *oneHome) Resolve(context.Context, string) (kvstore.KVStore, error) { return h.home, h.err }
+
+// TestManager_IsolatedTenantNamespaceClaimHoldsNoDatabaseName: an isolated
+// tenant's object-storage database leaves a claim in the system store, and
+// neither its key nor its value carries the database's name. The claim still
+// holds: another tenant's create is refused while the holder is recorded in
+// its home store, or while that store cannot be read.
+func TestManager_IsolatedTenantNamespaceClaimHoldsNoDatabaseName(t *testing.T) {
+	const tenantID, name = "acme", "payrollledger"
+	ctx := context.Background()
+	system := kvstore.NewMemoryKVStore()
+	homes := &oneHome{tenantID: tenantID, home: kvstore.NewMemoryKVStore()}
+	cat, err := database.NewKVCatalog(system, homes)
+	if err != nil {
+		t.Fatalf("NewKVCatalog: %v", err)
+	}
+	mgr := newSharedBucketManager(t, t.TempDir(), nil, nil)
+	mgr.SetCatalog(cat)
+	cfg := localObjstore(name, filepath.Join(t.TempDir(), "objects"))
+	if _, err := mgr.CreateForTenant(tenant.WithTenantID(ctx, tenantID), cfg); err != nil {
+		t.Fatalf("CreateForTenant: %v", err)
+	}
+	claims := 0
+	if err := system.Scan(ctx, "", func(key string, value []byte) error {
+		if strings.HasPrefix(key, database.NamespaceClaimKeyPrefix) {
+			claims++
+		}
+		if strings.Contains(key, name) || strings.Contains(string(value), name) {
+			t.Errorf("system store record %s = %s carries the database name", key, value)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("scan the system store: %v", err)
+	}
+	if claims != 1 {
+		t.Fatalf("system store holds %d namespace claims, want 1", claims)
+	}
+	other := localObjstore("other", filepath.Join(t.TempDir(), "objects"))
+	var claimed *database.NamespaceClaimedError
+	if _, err := mgr.Create(other); !errors.As(err, &claimed) {
+		t.Fatalf("Create on the held namespace = %v, want *NamespaceClaimedError", err)
+	}
+	if strings.Contains(claimed.Error(), name) {
+		t.Fatalf("the refusal discloses the holder's database name: %v", claimed)
+	}
+	homes.err = errors.New("home store sealed")
+	if _, err := mgr.Create(other); !errors.Is(err, homes.err) {
+		t.Fatalf("Create while the holder's home cannot be read = %v, want its error", err)
+	}
+	homes.err = nil
 }
 
 // TestManager_ObjstoreCreateWithoutNamespacerRefused: with no namespacer

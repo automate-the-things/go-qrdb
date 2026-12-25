@@ -14,11 +14,12 @@
 package dao
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"reflect"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -893,38 +894,41 @@ func (d *genericDAO[E]) ensureTimeout(ctx context.Context) (context.Context, con
 
 // QueryByIndex returns all entities matching the given field value.
 func (d *genericDAO[E]) QueryByIndex(ctx context.Context, fieldName string, value interface{}) ([]E, error) {
-	indexName := d.indexName(fieldName)
-	fieldValueBytes := []byte(fmt.Sprint(value))
+	return d.queryByIndexValues(ctx, fieldName, []interface{}{value})
+}
 
-	keys, err := d.store.QueryIndex(ctx, indexName, fieldValueBytes)
+// queryByIndexValues retrieves the entities whose indexed field equals any of
+// values. An entity several values select is returned once.
+func (d *genericDAO[E]) queryByIndexValues(ctx context.Context, fieldName string, values []interface{}) ([]E, error) {
+	keys, err := d.indexKeys(ctx, fieldName, values)
 	if err != nil {
 		return nil, err
 	}
+	return d.loadEntities(ctx, keys)
+}
 
-	entities := make([]E, 0, len(keys))
-	prefix := d.prefixKey()
-	for _, k := range keys {
-		keyStr := string(k)
-		if !strings.HasPrefix(keyStr, prefix) {
-			continue
+// indexKeys returns the storage keys of the entities whose indexed field
+// equals any of values, each key once.
+func (d *genericDAO[E]) indexKeys(ctx context.Context, fieldName string, values []interface{}) ([][]byte, error) {
+	indexName := d.indexName(fieldName)
+
+	var keys [][]byte
+	seen := make(map[string]struct{})
+	for _, value := range values {
+		found, err := d.store.QueryIndex(ctx, indexName, []byte(fmt.Sprint(value)))
+		if err != nil {
+			return nil, err
 		}
-		idStr := keyStr[len(prefix):]
-		id, parseErr := strconv.ParseUint(idStr, 10, 64)
-		if parseErr != nil {
-			continue
-		}
-		entity, getErr := d.Get(ctx, id)
-		if getErr != nil {
-			if isNotFoundError(getErr) || IsNotFound(getErr) {
+		for _, k := range found {
+			if _, dup := seen[string(k)]; dup {
 				continue
 			}
-			d.discard(entities...)
-			return nil, getErr
+			seen[string(k)] = struct{}{}
+			keys = append(keys, k)
 		}
-		entities = append(entities, entity)
 	}
 
-	return entities, nil
+	return keys, nil
 }
 
 // QueryOneByIndex returns a single entity matching the given field value.
@@ -948,47 +952,33 @@ func (d *genericDAO[E]) QueryOneByIndex(ctx context.Context, fieldName string, v
 // ScanByIndex returns all entities with indexed field values in the
 // range [start, end).
 func (d *genericDAO[E]) ScanByIndex(ctx context.Context, fieldName string, start, end interface{}) ([]E, error) {
-	indexName := d.indexName(fieldName)
+	keys, err := d.scanIndexKeys(ctx, fieldName, start, end)
+	if err != nil {
+		return nil, err
+	}
+	return d.loadEntities(ctx, keys)
+}
 
-	scanResult, err := d.store.ScanIndex(ctx, indexName, scanBound(start), scanBound(end))
+// scanIndexKeys returns the storage keys of the entities with indexed field
+// values in the range [start, end), each key once.
+func (d *genericDAO[E]) scanIndexKeys(ctx context.Context, fieldName string, start, end interface{}) ([][]byte, error) {
+	scanResult, err := d.store.ScanIndex(ctx, d.indexName(fieldName), scanBound(start), scanBound(end))
 	if err != nil {
 		return nil, err
 	}
 
-	// Collect unique entity keys to avoid duplicates across scan buckets.
+	var keys [][]byte
 	seen := make(map[string]struct{})
-	var entities []E
-	prefix := d.prefixKey()
-
-	for _, keys := range scanResult {
-		for _, k := range keys {
-			keyStr := string(k)
-			if _, exists := seen[keyStr]; exists {
+	for _, bucket := range scanResult {
+		for _, k := range bucket {
+			if _, dup := seen[string(k)]; dup {
 				continue
 			}
-			seen[keyStr] = struct{}{}
-
-			if !strings.HasPrefix(keyStr, prefix) {
-				continue
-			}
-			idStr := keyStr[len(prefix):]
-			id, parseErr := strconv.ParseUint(idStr, 10, 64)
-			if parseErr != nil {
-				continue
-			}
-			entity, getErr := d.Get(ctx, id)
-			if getErr != nil {
-				if isNotFoundError(getErr) || IsNotFound(getErr) {
-					continue
-				}
-				d.discard(entities...)
-				return nil, getErr
-			}
-			entities = append(entities, entity)
+			seen[string(k)] = struct{}{}
+			keys = append(keys, k)
 		}
 	}
-
-	return entities, nil
+	return keys, nil
 }
 
 // PageByIndex returns a page of entities matching the given index field value.
@@ -1153,28 +1143,57 @@ func (d *genericDAO[E]) loadEntities(ctx context.Context, keys [][]byte) ([]E, e
 	return entities, nil
 }
 
-// sortEntitiesByField sorts a slice of entities by the given struct field name.
+// sortEntitiesByField stably sorts a slice of entities by the given struct
+// field name; see compareField for the order.
 func sortEntitiesByField[E any](entities []E, fieldName string, order int) {
-	sort.SliceStable(entities, func(i, j int) bool {
-		vi := fieldValue(entities[i], fieldName)
-		vj := fieldValue(entities[j], fieldName)
+	slices.SortStableFunc(entities, func(a, b E) int {
 		if order == SortDescending {
-			return vi > vj
+			a, b = b, a
 		}
-		return vi < vj
+		return compareField(a, b, fieldName)
 	})
 }
 
-// fieldValue extracts a string representation of a struct field value via reflection.
-func fieldValue(entity interface{}, fieldName string) string {
+// compareField orders two entities by a struct field: numbers by value (NaN
+// before every other number), time.Time in time order, and every other type by
+// its text.
+func compareField(a, b interface{}, fieldName string) int {
+	av, bv := structField(a, fieldName), structField(b, fieldName)
+	if av.IsValid() && bv.IsValid() && av.Type() == bv.Type() {
+		switch {
+		case av.CanInt():
+			return cmp.Compare(av.Int(), bv.Int())
+		case av.CanUint():
+			return cmp.Compare(av.Uint(), bv.Uint())
+		case av.CanFloat():
+			return cmp.Compare(av.Float(), bv.Float())
+		case av.Type() == reflect.TypeFor[time.Time]():
+			at, aOK := av.Interface().(time.Time)
+			bt, bOK := bv.Interface().(time.Time)
+			if aOK && bOK {
+				return at.Compare(bt)
+			}
+		}
+	}
+	return strings.Compare(fieldValue(a, fieldName), fieldValue(b, fieldName))
+}
+
+// structField returns the named field of a struct or pointer to one, or the
+// zero reflect.Value when there is none.
+func structField(entity interface{}, fieldName string) reflect.Value {
 	v := reflect.ValueOf(entity)
 	if v.Kind() == reflect.Pointer {
 		v = v.Elem()
 	}
 	if v.Kind() != reflect.Struct {
-		return ""
+		return reflect.Value{}
 	}
-	f := v.FieldByName(fieldName)
+	return v.FieldByName(fieldName)
+}
+
+// fieldValue extracts a string representation of a struct field value via reflection.
+func fieldValue(entity interface{}, fieldName string) string {
+	f := structField(entity, fieldName)
 	if !f.IsValid() {
 		return ""
 	}
