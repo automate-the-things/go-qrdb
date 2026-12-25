@@ -63,11 +63,14 @@ qrdb embedding embed "text" --provider openai --model text-embedding-3-large
 
 **Find out what dimension to size a vector namespace at.**
 
+Embed any text with the model and read `dims` in the summary:
+
 ```bash
-qrdb embedding models --provider openai --output json
+qrdb embedding embed "any text" --provider openai --model text-embedding-3-large
 ```
 
-Then create the namespace to match:
+`qrdb embedding models` also shows the dimension, but only for a provider that
+reports it in its model list; OpenAI does not. Then create the namespace to match:
 
 ```bash
 qrdb vector namespace create --namespace docs --dimension 3072
@@ -99,13 +102,18 @@ compared. Record the `model` field the response returns alongside every vector
 you store, and re-embed the whole corpus when you change models.
 
 **A vector was rejected by the vector namespace.** Dimension mismatch — the
-namespace was sized for a different model. Check `qrdb embedding models` and
-create a namespace at the right dimension.
+namespace was sized for a different model. Embed a text with the model, read
+`dims`, and create a namespace at the right dimension.
+
+**"provider returned an incomplete response".** The provider did not return
+exactly one vector for each text. Nothing was returned, cached or, for a RAG
+ingest, stored. Retry; if it persists, lower `--batch-size` or check the
+provider.
 
 **Everything is slow and your token bill is large.** Set `cache_capacity` to a
 non-zero value; `10000` is the recommended production figure. Then check the
-`cached` field on responses to confirm hits are happening. Note the cache keys
-on `(model, text)`, so identical text under a new model is a miss. A request
+`cached` field on responses to confirm hits are happening; it is true only when
+every text of the request was in the cache. Note the cache keys on `(model, text)`, so identical text under a new model is a miss. A request
 with no model is keyed on the provider's default model, so it shares an entry
 with a request that names that model.
 

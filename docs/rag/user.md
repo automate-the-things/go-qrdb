@@ -18,10 +18,14 @@ The first ingest into a namespace creates it, with the model's dimension and
 the cosine metric. To use another metric, create the namespace first:
 
 ```bash
-qrdb embedding models --output json         # what dimension does the model emit?
+qrdb embedding embed "any text"             # dims: the dimension the model emits
 qrdb vector namespace create --namespace docs --dimension 1024 \
      --distance-metric euclidean
 ```
+
+An ingest needs one vector from the provider for every chunk. If the provider's
+reply lacks one, the ingest fails and stores nothing of the document; run it
+again.
 
 ## First run
 
