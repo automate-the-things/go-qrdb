@@ -15,6 +15,7 @@
 package lifecycle_test
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdh"
 	"crypto/ecdsa"
@@ -22,14 +23,20 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
+	"errors"
 	"io"
+	"log"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -377,6 +384,83 @@ func TestComposeRaftTenantCluster_IdentityWithoutASignerDoesNotSend(t *testing.T
 	if got.KeySender != nil {
 		t.Fatal("composed a sender without a signer")
 	}
+}
+
+// TestComposeRaftTenantCluster_SenderTLS: the composed sender reaches a peer
+// over TLS 1.3 alone, with the node's certificate and a key-delivery protocol,
+// and only a peer whose certificate chains to the cluster CA.
+func TestComposeRaftTenantCluster_SenderTLS(t *testing.T) {
+	const peerAddr = "127.0.0.1:63011"
+	host := raftharness.NewCluster(t, 1).Hosts[0]
+	f := newRaftTenantFixture(t, host)
+	foreign := newRaftTenantFixture(t, host)
+	sender := lifecycle.ComposeRaftTenantCluster(f.cfg).KeySender
+	if sender == nil {
+		t.Fatal("no key sender composed")
+	}
+
+	// sealVia has the sender fetch the delivery key of a peer that serves cert
+	// at up to maxVersion, and returns the connection that carried the request:
+	// nil when the handshake failed.
+	sealVia := func(t *testing.T, cert *tls.Certificate, maxVersion uint16) (*tls.ConnectionState, error) {
+		t.Helper()
+		seen := make(chan *tls.ConnectionState, 1)
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seen <- r.TLS
+			_ = pem.Encode(w, &pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]})
+		}))
+		srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+		srv.TLS = &tls.Config{
+			Certificates: []tls.Certificate{*cert},
+			ClientAuth:   tls.RequireAndVerifyClientCert,
+			ClientCAs:    f.cfg.CACertPool,
+			MinVersion:   tls.VersionTLS12,
+			MaxVersion:   maxVersion,
+			NextProtos:   append([]string{"h2", "http/1.1"}, keydelivery.Protocols...),
+		}
+		keydelivery.ServeProtocols(srv.Config)
+		srv.StartTLS()
+		defer srv.Close()
+		f.cfg.PeerAdmin.Register(peerAddr, srv.URL)
+		_, err := sender.SealFor(t.Context(), placement.Replica{ReplicaID: 1, NodeID: "node-1", RaftAddr: peerAddr},
+			keydelivery.Meta{TenantID: "t1", Database: "db", ShardID: 1, ReplicaID: 1, TargetNodeID: "node-1", Mode: keydelivery.ModeSelfManaged},
+			[]byte("key"))
+		select {
+		case state := <-seen:
+			return state, err
+		default:
+			return nil, err
+		}
+	}
+
+	t.Run("a cluster peer", func(t *testing.T) {
+		state, err := sealVia(t, f.cfg.Identity, tls.VersionTLS13)
+		if err != nil {
+			t.Fatalf("SealFor = %v; want the peer reached", err)
+		}
+		if state.Version != tls.VersionTLS13 {
+			t.Errorf("TLS version = %#x; want TLS 1.3", state.Version)
+		}
+		if !keydelivery.Negotiated(state.NegotiatedProtocol) {
+			t.Errorf("negotiated %q; want one of %v", state.NegotiatedProtocol, keydelivery.Protocols)
+		}
+		if !bytes.Equal(state.PeerCertificates[0].Raw, f.cfg.Identity.Certificate[0]) {
+			t.Error("the sender presented another certificate than the node's")
+		}
+	})
+	t.Run("a peer limited to TLS 1.2", func(t *testing.T) {
+		state, err := sealVia(t, f.cfg.Identity, tls.VersionTLS12)
+		if !errors.Is(err, clusterkeys.ErrNodeKeyFetch) || state != nil {
+			t.Fatalf("SealFor = %v, connection %v; want the handshake refused", err, state)
+		}
+	})
+	t.Run("a peer of another CA", func(t *testing.T) {
+		state, err := sealVia(t, foreign.cfg.Identity, tls.VersionTLS13)
+		var unknown x509.UnknownAuthorityError
+		if !errors.As(err, &unknown) || state != nil {
+			t.Fatalf("SealFor = %v, connection %v; want the peer's certificate refused", err, state)
+		}
+	})
 }
 
 // A nil composition has no server options.
