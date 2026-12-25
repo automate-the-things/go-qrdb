@@ -184,6 +184,10 @@ func TestHold_PinsMethodRules(t *testing.T) {
 		t.Fatal("a rule was registered on the registry installed on a held middleware")
 	}
 
+	if (*AuthMiddleware)(nil).RateLimitPolicies() != nil {
+		t.Fatal("a nil middleware reports rate-limit policies")
+	}
+
 	releaseFirst()
 	WithRateLimitPolicies(ratelimit.NewRegistry())(mw)
 	WithRateLimiter(nil)(mw)
