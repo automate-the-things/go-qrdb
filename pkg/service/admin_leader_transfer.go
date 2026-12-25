@@ -58,7 +58,9 @@ func (e *LeaderTransferUnsupportedError) Error() string {
 // must catch up and win an election), so this bounds the wait with the same
 // loop RemoveMember uses to move leadership off a replica it removes. A
 // target that has just restarted ignores the first request, so the wait sends
-// it once more after that window (defaultLeaderTransferRetryInterval).
+// it once more after that window (defaultLeaderTransferRetryInterval); a
+// repeat the host refuses is tried again and does not count. It takes no lease
+// checkpoint: the new leader counts leases from the periodic ones.
 //
 // It returns:
 //   - *UnknownReplicaError when targetReplicaID is 0 or a replica the shard
@@ -92,7 +94,8 @@ func (s *AdminService) TransferLeadership(ctx context.Context, shardID, targetRe
 	return awaitLeaderTransfer(ctx,
 		func() (uint64, bool, error) { return s.host.LeaderID(shardID) },
 		func(id uint64) bool { return id == targetReplicaID },
-		func() { _ = s.host.RequestLeaderTransfer(ctx, shardID, targetReplicaID) },
+		nil,
+		func() error { return s.host.RequestLeaderTransfer(ctx, shardID, targetReplicaID) },
 		&LeaderTransferTimeoutError{ShardID: shardID, FromReplicaID: from, ToReplicaID: targetReplicaID, Timeout: timeout})
 }
 
