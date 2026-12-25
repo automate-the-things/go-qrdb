@@ -15,16 +15,51 @@
 package mcp
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 )
+
+// TestAuthorizeMCP_UnknownToolAndNoIdentityErrorClass: a call with no identity
+// reaches the client as UNAUTHENTICATED, for a known and an unknown tool
+// alike, and an identified caller's call of a tool with no permission
+// registration as PERMISSION_DENIED.
+func TestAuthorizeMCP_UnknownToolAndNoIdentityErrorClass(t *testing.T) {
+	tools := authmw.NewMCPToolRegistry()
+	tools.Register("known_tool", permission.KVGet)
+	mw := authmw.New(&auth.NoopAuthorizer{})
+	anonymous := context.Background()
+	alice := auth.WithIdentity(anonymous, &auth.Identity{Subject: "alice", TenantID: "acme"})
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		tool string
+		want wire.Code
+	}{
+		{"no identity", anonymous, "known_tool", wire.CodeUnauthenticated},
+		{"no identity, unknown tool", anonymous, "no_such_tool", wire.CodeUnauthenticated},
+		{"unknown tool", alice, "no_such_tool", wire.CodePermissionDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := mw.AuthorizeMCP(tc.ctx, tools, tc.tool)
+			if err == nil {
+				t.Fatal("the call was admitted")
+			}
+			if got := toolErrorCode(t, authzToolError(err)); got != tc.want {
+				t.Fatalf("tool error code = %v, want %v (%v)", got, tc.want, err)
+			}
+		})
+	}
+}
 
 // replicaForwardingGap is the refusal the on-behalf verifier returns for a
 // forward from a node across a release gap (rolling-upgrades clause (3)),

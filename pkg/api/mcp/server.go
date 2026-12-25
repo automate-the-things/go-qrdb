@@ -878,10 +878,11 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	// SECOND, and unconditional: the method-rule gate defers the wipe of the
 	// request's SO factor before any middleware below it can return early,
 	// and refuses every call while the middleware carries a method rule this
-	// server refuses (methodRuleVerdict) -- ahead of the awaiting-admin-credential gate, so the
-	// refusal is the permanent one, not that gate's retryable unavailable
-	// (#2636). It is registered whatever the server was built with: a
-	// middleware applied after NewServer is checked by it too.
+	// server refuses (methodRuleVerdict) -- ahead of the
+	// awaiting-admin-credential gate, so the refusal is the permanent one, not
+	// that gate's retryable unavailable (#2636). It is registered whatever the
+	// server was built with: a middleware applied after NewServer is checked by
+	// it too.
 	s.toolMiddlewares = append(s.toolMiddlewares, s.methodRuleGateMiddleware())
 	// The awaiting-admin-credential gate (go-qrdb#548 review item 3) runs
 	// BEFORE toolAuthzMiddleware so it can admit its two allowed tools with
@@ -1159,7 +1160,8 @@ func (s *Server) Start() error {
 		return s.publicToolsErr
 	}
 	// A method rate-limit rule on the effective middleware is refused before
-	// the listener binds when no tool of this server is charged to it (#2632).
+	// the listener binds when it names no method the server's modules serve on
+	// some transport (#2632).
 	if err := s.methodRuleRefusal(); err != nil {
 		return err
 	}

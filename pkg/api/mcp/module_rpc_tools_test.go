@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	mcpclient "github.com/mark3labs/mcp-go/client"
@@ -45,7 +46,9 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -956,14 +959,16 @@ var oneCallPerHour = ratelimit.Policy{RatePerSecond: 1.0 / 3600, Burst: 1}
 // startRuledWidgets starts the widget server, its Ping tool declared public,
 // over TLS, with authn authenticating its callers, kv:get granted to them and
 // policies as its rate-limit rules, and returns the server and an HTTP client
-// for it.
-func startRuledWidgets(t *testing.T, authn auth.Authenticator, policies *ratelimit.Registry) (*Server, *http.Client) {
+// for it. extra options are applied to its middleware last.
+func startRuledWidgets(t *testing.T, authn auth.Authenticator, policies *ratelimit.Registry, extra ...authmw.Option) (*Server, *http.Client) {
 	t.Helper()
 	limiter := ratelimit.NewTokenBucketLimiter()
 	t.Cleanup(func() { _ = limiter.Close() })
-	mw := authmw.New(onePermAuthorizer{allow: permission.KVGet}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
+	mw := authmw.New(onePermAuthorizer{allow: permission.KVGet}, append([]authmw.Option{
+		authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
 		authmw.WithAuthenticator(authn), authmw.WithUserService(authtest.NewBindingUsers()),
-		authmw.WithRateLimiter(limiter), authmw.WithRateLimitPolicies(policies))
+		authmw.WithRateLimiter(limiter), authmw.WithRateLimitPolicies(policies),
+	}, extra...)...)
 	tlsCfg := testTLSConfig(t)
 	widgets := &mcpPublicModule{grpcOnlyModule: *widgetModule(), tools: []string{derivedToolName(publicPing)}}
 	srv := NewServer(newMockKVService(), newMockAdminService(), "127.0.0.1:0", WithTLS(tlsCfg), WithAuthMiddleware(mw),
@@ -1072,29 +1077,130 @@ func TestToolsList_ChargesNothing(t *testing.T) {
 	}
 }
 
-// TestMethodRule_TakenOnlyForAMethodTheModulesRegister: the listener takes a
-// rule on a method, unary or streaming, one of its modules registers, and
-// refuses one on any other name.
-func TestMethodRule_TakenOnlyForAMethodTheModulesRegister(t *testing.T) {
+// quicOnlyModule is the widget module with a service it registers for QUIC
+// alone: a unary method, a server stream and a stream QUIC does not serve.
+type quicOnlyModule struct{ *grpcOnlyModule }
+
+const quicOnlyService = "acme.v1.QUICOnly"
+
+func (quicOnlyModule) RegisterQUIC(reg grpc.ServiceRegistrar) {
+	desc := serviceDesc(quicOnlyService, "Get")
+	desc.Streams = []grpc.StreamDesc{
+		{StreamName: "Watch", ServerStreams: true},
+		{StreamName: "Upload", ClientStreams: true},
+	}
+	reg.RegisterService(desc, struct{}{})
+}
+
+// TestMethodRule_TakenOnlyForAMethodTheModulesServe: the listener takes a
+// rule on a method its modules serve on some transport, as a node does for its
+// gRPC and Unix listeners -- a streaming method and a QUIC-only one included,
+// though neither has a tool this listener could charge -- and refuses one on
+// any other name.
+func TestMethodRule_TakenOnlyForAMethodTheModulesServe(t *testing.T) {
+	mod := quicOnlyModule{widgetModule()}
 	for method, taken := range map[string]bool{
-		widgetGet:             true,
-		widgetWatch:           true,
-		"/acme.v1.Widget/Get": false,
+		widgetGet:                         true,
+		widgetWatch:                       true,
+		"/" + quicOnlyService + "/Get":    true,
+		"/" + quicOnlyService + "/Watch":  true,
+		"/" + quicOnlyService + "/Upload": false,
+		"/acme.v1.Widget/Get":             false,
 	} {
 		policies := ratelimit.NewRegistry()
 		policies.RegisterMethod(method, oneCallPerHour)
-		err := unenforcedMethodRuleError(policies, widgetModule())
+		err := unenforcedMethodRuleError(policies, mod)
 		if taken {
 			if err != nil {
-				t.Errorf("rule on the registered %s refused: %v", method, err)
+				t.Errorf("rule on the served %s refused: %v", method, err)
 			}
 			continue
 		}
 		var refused *ratelimit.UnenforcedMethodRuleError
 		if !errors.As(err, &refused) || refused.Method != method {
-			t.Errorf("rule on the unregistered %s = %v, want *ratelimit.UnenforcedMethodRuleError naming it", method, err)
+			t.Errorf("rule on the unserved %s = %v, want *ratelimit.UnenforcedMethodRuleError naming it", method, err)
 		}
 	}
+}
+
+// decisionAudit keeps the audit entries of the admission decisions.
+type decisionAudit struct {
+	mu      sync.Mutex
+	entries []*audit.Entry
+}
+
+func (a *decisionAudit) Log(_ context.Context, e *audit.Entry) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.entries = append(a.entries, e)
+	return nil
+}
+
+func (a *decisionAudit) Close() error { return nil }
+
+// require fails unless exactly the given results were recorded, each for
+// subject and naming method and the mcp transport.
+func (a *decisionAudit) require(t *testing.T, subject, method string, results ...string) {
+	t.Helper()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.entries) != len(results) {
+		t.Fatalf("audit entries = %d, want %d", len(a.entries), len(results))
+	}
+	for i, want := range results {
+		e := a.entries[i]
+		if e.Result != want || e.Subject != subject || e.Metadata["method"] != method || e.Metadata["transport"] != "mcp" {
+			t.Fatalf("entry %d = {%s %s %v}, want %s of %s naming %s on mcp", i, e.Result, e.Subject, e.Metadata, want, subject, method)
+		}
+	}
+}
+
+// TestMCPAdmission_AuditNamesTheCall: over a real listener, the audit record
+// of a throttled call names the module method a derived tool calls, and the
+// tool itself when no module method backs it; an anonymous qrdb_health call is
+// charged to, and recorded under, its source address without the port.
+func TestMCPAdmission_AuditNamesTheCall(t *testing.T) {
+	// The subject of a bound caller is its user ID.
+	alice := strconv.FormatUint(authtest.UserInBindingTenant, 10)
+	t.Run("module method", func(t *testing.T) {
+		policies := ratelimit.NewRegistry()
+		policies.RegisterMethod(widgetGet, oneCallPerHour)
+		log := &decisionAudit{}
+		srv, httpClient := startRuledWidgets(t, aliceCaller(), policies, authmw.WithAuditLogger(log))
+		requireWidgetThenThrottled(t, dialMCP(t, srv.Addr(), httpClient))
+		log.require(t, alice, widgetGet, audit.ResultSuccess, audit.ResultDenied)
+	})
+	t.Run("built-in tool", func(t *testing.T) {
+		log := &decisionAudit{}
+		srv, httpClient := startRuledWidgets(t, aliceCaller(), authtest.OneToken(permission.KVGet), authmw.WithAuditLogger(log))
+		client := dialMCP(t, srv.Addr(), httpClient)
+		for range 2 {
+			req := mcpgo.CallToolRequest{}
+			req.Params.Name = "qrdb_get"
+			req.Params.Arguments = map[string]any{"key": "k"}
+			if _, err := client.CallTool(callCtx(t), req); err != nil {
+				t.Fatalf("call qrdb_get: %v", err)
+			}
+		}
+		log.require(t, alice, "qrdb_get", audit.ResultSuccess, audit.ResultDenied)
+	})
+	t.Run("public health", func(t *testing.T) {
+		health := publicverbs.Table[publicverbs.VerbHealth]
+		log := &decisionAudit{}
+		srv, httpClient := startRuledWidgets(t, &bearerStubAuthenticator{token: "Bearer good"},
+			authtest.OneToken(health.RateLimit), authmw.WithAuditLogger(log))
+		for i, throttled := range []bool{false, true} {
+			// A new connection, so a new source port, on the same address.
+			httpClient.CloseIdleConnections()
+			s := &mcpSession{t: t, url: "https://" + srv.Addr() + "/mcp", client: httpClient}
+			s.initialize()
+			status, body := s.post(callToolBody(health.MCP))
+			if status != http.StatusOK || strings.Contains(body, "RESOURCE_EXHAUSTED") != throttled {
+				t.Fatalf("call %d: status %d, body %q; want throttled = %v", i+1, status, body, throttled)
+			}
+		}
+		log.require(t, "127.0.0.1", health.MCP, audit.ResultDenied)
+	})
 }
 
 // TestModuleRPCTool_UnlistedPublicMethodServesAuthenticatedCallers proves a
