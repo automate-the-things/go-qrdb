@@ -27,14 +27,19 @@ type Onboarder interface {
 }
 
 // Tenants reads tenants, with the owner each was created under, and undoes a
-// seed's tenant create. Package tenant's services implement it. A rollback undoes the create rather than deleting
-// the tenant: an undo leaves the id free for the seed's retry once the
-// tenant-undo feature is active, where a deletion retires it for good.
+// seed's tenant create. Package tenant's services implement it. A rollback
+// undoes the create rather than deleting the tenant: an undo leaves the id
+// free for the seed's retry once the tenant-undo feature is active, where a
+// deletion retires it for good.
 type Tenants interface {
 	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
 	ListTenants(ctx context.Context) ([]tenant.TenantInfo, error)
 	tenant.CreateOwnerReader
-	tenant.CreateUndoer
+	// UndoOwnedCreate undoes the create of a tenant made under owner, and
+	// leaves any other tenant of that id as it is, reported as
+	// tenant.ErrTenantNotFound. The owner check is part of the undo, so it
+	// holds for a tenant created after GetTenantWithOwner answered.
+	UndoOwnedCreate(ctx context.Context, tenantID, owner string) error
 }
 
 // Roles is the part of role.RoleServicer a seed writes through.
@@ -302,24 +307,44 @@ func (t *Target) InitialisedTenants(ctx context.Context) ([]string, error) {
 	return ids, nil
 }
 
-// Remove implements seed.Target. An absent item is removed already, and a
-// tenant this seed did not create is left alone.
+// Remove implements seed.Target. It changes only a tenant this seed created:
+// every item of any other tenant, the system tenant included, is left as it
+// is. The owner is read before anything is removed, and a failed read removes
+// nothing. An absent item is removed already.
+//
+// An absent tenant names no owner, so what is stored under its id cannot be
+// told to be the seed's: its role, assignment or database is left alone, and
+// the tenant's own item only finishes an undo that already fenced the id,
+// which reclaims all of them.
 func (t *Target) Remove(ctx context.Context, it seed.Item) error {
 	switch it.Kind {
+	case seed.KindTenant, seed.KindRole, seed.KindAssignment, seed.KindDatabase:
+	default:
+		return fmt.Errorf("firstboot seed: unknown item kind %q", it.Kind)
+	}
+	if t.Digest == "" {
+		return errNoDigest
+	}
+	_, owner, err := t.Tenants.GetTenantWithOwner(ctx, it.Tenant)
+	absent := errors.Is(err, tenant.ErrTenantNotFound)
+	switch {
+	case err != nil && !absent:
+		return fmt.Errorf("firstboot seed: %s: read the tenant's owner: %w", it, err)
+	case absent && it.Kind != seed.KindTenant:
+		return nil
+	case !absent && owner != t.owner():
+		return nil
+	}
+	return t.removeOwned(ctx, it)
+}
+
+// removeOwned removes an item of a tenant Remove found to be this seed's.
+func (t *Target) removeOwned(ctx context.Context, it seed.Item) error {
+	switch it.Kind {
 	case seed.KindTenant:
-		if t.Digest == "" {
-			return errNoDigest
-		}
-		foreign, err := t.foreignTenant(ctx, it.Tenant)
-		if err != nil {
-			return err
-		}
-		if foreign {
-			return nil
-		}
 		// An absent record is undone too: an earlier undo may have stopped
 		// after it removed the record.
-		if err := t.Tenants.UndoCreateTenant(ctx, it.Tenant); err != nil && !errors.Is(err, tenant.ErrTenantNotFound) {
+		if err := t.Tenants.UndoOwnedCreate(ctx, it.Tenant, t.owner()); err != nil && !errors.Is(err, tenant.ErrTenantNotFound) {
 			return err
 		}
 		return nil

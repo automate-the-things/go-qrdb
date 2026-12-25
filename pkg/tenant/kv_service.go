@@ -295,12 +295,12 @@ func (s *kvTenantService) ListTenants(ctx context.Context) ([]TenantInfo, error)
 
 // DeleteTenant removes tenant metadata from the KV store.
 func (s *kvTenantService) DeleteTenant(ctx context.Context, tenantID string) error {
-	return s.deleteTenant(ctx, tenantID, newTombstone)
+	return s.deleteTenant(ctx, tenantID, newTombstone, "")
 }
 
 // deleteTenant is DeleteTenant with the fence's tombstone built by mint. See
 // TenantService.deleteTenant.
-func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, mint tombstoneMinter) error {
+func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, mint tombstoneMinter, owner string) error {
 	if tenantID == "" {
 		return ErrEmptyTenantID
 	}
@@ -329,6 +329,9 @@ func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, min
 			return s.finishTeardown(ctx, tenantID)
 		}
 		return ErrTenantNotFound
+	}
+	if err := requireRecordOwner(data, owner); err != nil {
+		return err
 	}
 	var info TenantInfo
 	if uerr := json.Unmarshal(data, &info); uerr != nil {
@@ -361,11 +364,17 @@ func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, min
 	if err != nil {
 		return err
 	}
-	if err := putTombstone(ctx, s.store, tenantID, ts); err != nil {
-		return err
-	}
-	if err := s.store.Delete(ctx, key); err != nil {
-		return &StoreError{Op: "delete", Err: err}
+	if owner != "" {
+		if err := fenceOwned(ctx, s.store, tenantID, owner, ts); err != nil {
+			return err
+		}
+	} else {
+		if err := putTombstone(ctx, s.store, tenantID, ts); err != nil {
+			return err
+		}
+		if err := s.store.Delete(ctx, key); err != nil {
+			return &StoreError{Op: "delete", Err: err}
+		}
 	}
 
 	s.logger.Info("tenant retired", slog.String("tenant_id", tenantID))
