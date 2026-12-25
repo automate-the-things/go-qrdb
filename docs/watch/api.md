@@ -5,7 +5,7 @@
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
 gRPC wire over a UDS, so its method matches the gRPC column. The etcd v3
-listener's `Watch` is specified in [../etcd-watch/](../etcd-watch/README.md).
+listener's `Watch` is specified in [../etcd-watch/api.md](../etcd-watch/api.md).
 
 ## Capability matrix
 

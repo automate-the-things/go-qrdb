@@ -81,19 +81,21 @@ A write, clustered:
    `service.Registry`. The service layer makes no permission decision.
 4. The servicer encodes a proposal and submits it to go-quicraft.
 5. Raft replicates it; on commit each replica applies it to its state machine.
-6. The state machine writes through to the storage backend under the write mode
-   in force (`sync`, `wal_durable`, `batched`).
+6. The state machine writes through to the storage backend. The write mode
+   (`sync`, `wal_durable`, `batched`) does not change these steps: every mode
+   takes the same proposal path. See
+   [engineering.md](engineering.md#write-durability--pkgwritemode).
 7. When the barrier is engaged, values are encrypted with the tenant DEK before
    they reach the backend — see [../barrier-seal/](../barrier-seal/).
 
 A read takes the same first three steps -- authorized as `kv:get`, `kv:list`
 or `kv:range` by what it returns, so a caller lacking the permission gets the
 typed denial and never an empty result -- then diverges on consistency level:
-`Strong` goes through consensus, `Linearizable` (the default) uses the ReadIndex
+`Strong` and `Linearizable` (the default) use the ReadIndex
 protocol, `LeaseRead` serves from the leader's local state under a valid monotonic lease
 (still linearizable; the same ReadIndex call, answered without a heartbeat
-round while the lease holds),
-and `Eventual` reads any replica's local state.
+round while the lease holds), `FollowerRead` waits for the replica to apply the
+commit index it knows, and `Eventual` reads any replica's local state.
 
 Embedded mode collapses steps 1–2 into a Go call -- the embedded transport
 still runs step 3 against its own operation-to-permission map -- and, in

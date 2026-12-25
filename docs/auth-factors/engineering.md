@@ -750,7 +750,8 @@ Sentinels (`pkg/pin/errors.go`):
 | `ErrUnsupportedHashAlgorithm` | neither `argon2id` nor `pbkdf2` |
 | `ErrBackendNotConfigured` | a PIN-gated operation on a node with no PIN backend (`pkg/pin/provision.go`) |
 
-Factor sentinels (`pkg/auth/factors_errors.go`), relevant here:
+Factor sentinels (`factors_errors.go`, `attestation.go` and
+`factor_condition.go` in `pkg/auth`), relevant here:
 
 | Sentinel | Meaning |
 |---|---|

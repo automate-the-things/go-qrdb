@@ -85,6 +85,9 @@ error lists the replica nodes. Reconnect the stream to one of them.
 MCP's `qrdb_watch` is different: it collects events for a bounded time and
 answers once, so it is forwarded like any other tool.
 
+A WebTransport session is not forwarded either. The node that receives the
+`CONNECT` request serves the session itself.
+
 ## When a replica goes down
 
 A request already on its way to a replica as it died can fail with
@@ -106,4 +109,4 @@ from a database it holds no replica of.
 | `replica forwarding off: no CA pool` in a node's log | the node has no CA to verify a replica with | configure the cluster CA (`qrdbd start --tls-ca-file <ca.pem>`), or `server.WithCACertPool` when you embed the node |
 | "not a replica" from an embedded client | the node has no caller configured, or the configured certificate did not authenticate (`replicaforward: embedded call not forwarded` in its log) | configure `node.WithEmbeddedCaller` with a certificate the cluster CA issued for a user of the tenant |
 | permission denied that you do not get on the replica directly | the replica refused the forwarding node's assertion: its certificate does not chain to the cluster CA the replica trusts | check every node's TLS configuration; on operator-supplied TLS, every node must trust the same peer CA |
-| "unavailable … forward over … failed" on a write | the forward failed after it may have reached the replica, which may have applied it | read the key back before retrying, as for any write that timed out |
+| "unavailable … forward over … failed" on a write | the forward failed after it may have reached the replica or the leader, which may have applied it | read the key, or the state the call changes, back before retrying, as for any write that timed out |

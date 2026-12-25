@@ -260,7 +260,7 @@ On gRPC, Unix and QUIC the **value** of `range_end` is not read: any non-empty
 request for an arbitrary range `[key, range_end)` gets the prefix range of `key`
 instead. The etcd listener honours the value: it narrows the watch to
 `[key, range_end)` through `WithRange`. See
-[../etcd-watch/](../etcd-watch/README.md).
+[../etcd-watch/api.md](../etcd-watch/api.md).
 
 ## Trust boundaries
 

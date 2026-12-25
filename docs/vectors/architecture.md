@@ -1,9 +1,9 @@
 # Vector Database — Architecture
 
-> **Status: NORMATIVE for shipped behaviour; "Target design" sections are not yet implemented** ·
-> Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 >
+> "Target design" sections are not yet implemented.
 > "Target design" sections are the vector half of the multi-model database
 > program in [../databases/architecture.md](../databases/architecture.md).
 
@@ -44,10 +44,12 @@ Four search modes, deliberately distinct rather than one overloaded call:
 - **`SearchByMetadata`** — metadata predicates only, no vector maths.
 - **`HybridSearch`** — vector similarity **and** metadata filters together.
 
-Index maintenance is explicit and asynchronous: `RebuildIndex` and
-`CompactNamespace` return immediately and expose progress endpoints
+Index maintenance is explicit: `RebuildIndex` and `CompactNamespace` do the
+work before they answer, or, with `Async` set, start a background job and
+return at once. Only the embedded transport carries `Async`; a remote server
+always does the work in the request. Both expose progress endpoints
 (`GetRebuildProgress`, `GetCompactionProgress`). The vector service owns
-those background jobs: closing it cancels them and waits for them, and the
+the background jobs: closing it cancels them and waits for them, and the
 node closes it before the vector storage beneath it.
 
 ### Alternatives rejected

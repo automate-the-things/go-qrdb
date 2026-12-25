@@ -7,9 +7,9 @@ This feature has three audiences: the **operator** who bounds how fast any
 one client address may call a node, the **embedder** who wires qrdb into a
 process and decides which operations need a capacity bound, and the **API
 caller** who occasionally gets told to slow down. The per-address limit is
-one section of the node's configuration file; per-permission policies have
-no CLI or runtime configuration surface — see [cli.md](cli.md) and
-[api.md](api.md).
+one section of the node's configuration file and has no flag. Per-permission
+policies are declared in Go code and have no command, flag or configuration
+key — see [api.md](api.md).
 
 ## For an operator: limiting each client address
 

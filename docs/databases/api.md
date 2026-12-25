@@ -1,7 +1,6 @@
 # Databases — API
 
-> **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
-> Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
 > Conflicts with this document are defects. Fix them here first.
 >
 > "Target" sections describe the multi-model database program in
@@ -34,6 +33,11 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 Fifteen capabilities, all present on all six transports. Update SQL settings
 is specified in [../row-locking/api.md](../row-locking/api.md); the compaction
 policy below and in [../key-value/engineering.md](../key-value/engineering.md).
+
+**Update protocol and Update etcd change separate settings.** Update protocol
+sets `mysql` and `postgresql`, both on every call, and leaves the etcd setting
+and its listener as they are. Update etcd sets the etcd setting alone, and
+leaves `mysql` and `postgresql` as they are. This holds on every transport.
 
 **The compaction policy is the owning tenant's alone.** Setting it is
 compacting, on a schedule, so it takes `mvcc:compact` rather than
@@ -582,7 +586,7 @@ allow it `FailedPrecondition`.
 | Target: `backend: raft` on a standalone node | not yet mapped | `database.RaftBackendUnavailableError` (returned only by the resolver) |
 | Target: barrier on `backend: memory` | not yet mapped | `database.BarrierRequiresPersistentBackendError` (returned only by the resolver) |
 | Target: `data_dir` outside a volume/raft tenant's root | not yet mapped | `database.DataDirOutsideTenantRootError` (returned only by the resolver) |
-| Target: a database's binding cannot be opened | not yet mapped | `database.BindingUnavailableError` |
+| A request to an `objstore` database this node does not serve: the node is sealed, or the node is clustered and the database has no owning node | 422 | `FAILED_PRECONDITION` — `database.SealedNodeBackendError` (sealed node) or `database.SingleWriterBackendError` (no owning node) |
 
 ## Pagination
 

@@ -319,6 +319,10 @@ the REST port, gRPC, the native QUIC transport, MCP, MySQL, PostgreSQL — joins
 decision, no per-transport literal; see
 [../configuration/architecture.md](../configuration/architecture.md#infrastructure-values-are-never-literals).
 
+The MySQL and PostgreSQL listeners are SQL wire-protocol front ends. They are
+not counted among the six transports, and a `ServiceModule` registers nothing
+on them.
+
 HTTP/3 is the case worth stating explicitly, because it is the one transport
 that does not get its own address from configuration: it shares the REST
 listener's port, and it takes the host that listener **actually bound**, read

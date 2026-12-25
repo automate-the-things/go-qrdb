@@ -23,8 +23,9 @@ sources:
    has no Go entity type.
 
 Callers express intent (`Find().Where("Email = ?", v)`); the planner chooses
-between an index lookup, a compound-index scan, and a full scan by comparing
-costs.
+between an index lookup, an index scan, a compound-index plan, an intersection
+of single-field indexes, and a full scan by comparing costs. It plans every
+query afresh; there is no plan cache.
 
 ### Alternatives rejected
 
@@ -222,8 +223,7 @@ full scans over a store that was only briefly unavailable.
 | `standalone.serverKVAdapter` | no — refuses | Wraps a bare `KVServicer` with no index subsystem behind it |
 
 **Open range bounds cross every transport.** `transport.IndexClient.IndexScan`
-takes each bound as an optional string (`transport.OptionalString`, defined in
-`sdk/go/transport`), so the
+takes each bound as a `*string`, `nil` for an open side, so the
 one-sided ranges the planner produces — `Team >= "beta"` has no upper bound —
 reach the server as unbounded rather than as an empty string that would match
 nothing.
@@ -420,6 +420,9 @@ on a tie the later candidate wins (single-field, then compound, then
 intersection). The planner keeps no plan cache: every query builds the index
 catalog from the entity type and plans again.
 
+A field tagged with anything besides `unique` alone, such as
+`unique,case_insensitive`, is costed as non-unique.
+
 A compound index covering two or more predicates is normally cheaper than any
 single-field index, because it avoids post-filtering.
 
@@ -437,7 +440,7 @@ pkg/dao/      pkg/sql/provider/
 - `pkg/dao/` registers the entity type at the end of `dao.New()`, through `entity.Global().Register`. The registration error is discarded: registering the same name with the same struct type is a no-op, and registering it with a different struct type leaves the first registration in place.
 - `pkg/sql/provider/` reads the registry in `Database.GetTableInsensitive` and `Database.GetTableNames` and creates an `EntityTable` on each lookup.
 
-The registry is `entity.Global()`, a variable of the process. An entity becomes a SQL table only for the SQL provider running in the process that called `dao.New()`, such as an embedded node; a DAO built in a client process registers nothing on a remote server. The `qrdbd` daemon registers one entity type itself, `bridge_users` (`cmd/qrdbd/test_entities.go`), for its end-to-end tests.
+The registry is `entity.Global()`, a variable of the process. An entity becomes a SQL table only for the SQL provider running in the process that called `dao.New()`, such as an embedded node; a DAO built in a client process registers nothing on a remote server. The `qrdbd` daemon registers no entity type of its own. Only a daemon built with the test-only tag `qrdb_bridgetest` registers one, `bridge_users` (`cmd/qrdbd/test_entities.go`, `internal/bridgetest`), for the integration tests.
 
 ### Layers
 

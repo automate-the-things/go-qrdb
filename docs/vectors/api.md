@@ -1,9 +1,9 @@
 # Vector Database — API
 
-> **Status: NORMATIVE for shipped behaviour; "Target" notes are design, not yet implemented** ·
-> Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 >
+> "Target" notes are design, not yet implemented.
 > "Target" notes describe the vector half of the multi-model database program
 > ([architecture.md](architecture.md)).
 

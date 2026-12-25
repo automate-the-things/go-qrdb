@@ -1,0 +1,4 @@
+Changed:
+
+- **A Security Officer PIN record carries its KDF and costs (#2723).** The stored SO PIN hash now names its KDF (Argon2id, or PBKDF2-SHA256 in FIPS mode) and the costs it was derived with, and a check derives with those instead of the costs built into the binary. The defaults are unchanged, and records already stored still verify. `CommitSOPINRecord` refuses a record whose costs are below the defaults. A build from before this change cannot verify a PIN set or rotated by this one, so finish a rolling upgrade before setting or rotating an SO PIN.
+- **`pkg/seal/kdf` refuses cost parameters outside its supported range (#2723).** `Hash` and `Verify` return `ErrParamsOutOfRange` for a zero or excessive cost instead of panicking or allocating without bound, and `ValidateRecord` checks a record derived elsewhere without deriving.

@@ -59,7 +59,8 @@ composers wire `pin.SoftwareBackend` over the node's seal store
 hardware deployments inject go-xkms backends through the same option.
 
 - `pin.Provision` sets the SO PIN and then the User PIN (gated by the SO PIN),
-  hashed with Argon2id, or PBKDF2 in FIPS mode.
+  hashed with Argon2id, or PBKDF2 in FIPS mode. The stored hash records its KDF
+  and its costs.
 - Every SO-PIN check anywhere in the stack goes through the backend, which
   compares hashes in constant time. Nothing compares raw PINs.
 - Every SO-PIN-gated operation **fails closed** without a backend

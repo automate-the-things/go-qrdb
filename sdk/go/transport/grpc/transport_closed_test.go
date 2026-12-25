@@ -103,6 +103,10 @@ func TestGRPCDEK_AfterClose(t *testing.T) {
 	_, checks["TenantDEKEncrypt"] = tr.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{})
 	_, checks["TenantDEKDecrypt"] = tr.TenantDEKDecrypt(ctx, &transport.TenantDEKDecryptRequest{})
 	_, checks["TenantDEKRewrap"] = tr.TenantDEKRewrap(ctx, &transport.TenantDEKRewrapRequest{})
+	_, checks["TenantDEKCreateKey"] = tr.TenantDEKCreateKey(ctx, &transport.TenantDEKKeyRequest{})
+	_, checks["TenantDEKListKeys"] = tr.TenantDEKListKeys(ctx, &transport.TenantDEKRequest{})
+	_, checks["TenantDEKDisableKey"] = tr.TenantDEKDisableKey(ctx, &transport.TenantDEKKeyRequest{})
+	_, checks["TenantDEKDestroyKey"] = tr.TenantDEKDestroyKey(ctx, &transport.TenantDEKKeyRequest{})
 	for method, err := range checks {
 		var ce *transport.ClosedError
 		if !errors.As(err, &ce) {

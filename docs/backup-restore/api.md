@@ -165,6 +165,7 @@ encryption, when a restore decrypts the backup.
 | Metadata and stored backup disagree (`BackupMetadataMismatchError`) | 400 | `INVALID_ARGUMENT` |
 | Plaintext backup restored without `allow_plaintext` (`BackupPlaintextRestoreNotAllowedError`) | 400 | `INVALID_ARGUMENT` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
+| A strict tenant's shard is named (`BackupStrictTenantError`), or a shard's owner cannot be read (`BackupShardOwnerUnresolvedError`) | 403 | `PERMISSION_DENIED` |
 | Backup not found (`BackupNotFoundError`) | 404 | `NOT_FOUND` |
 | Checksum mismatch under `validate_first` (`BackupChecksumMismatchError`) | 409 | `FAILED_PRECONDITION` |
 | Snapshot capture failed (`BackupCreateError`), unless its cause has a status of its own | 500 | `INTERNAL` |

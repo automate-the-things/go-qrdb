@@ -180,7 +180,7 @@ A factor record stored in the keyspace with no tenant in it is moved, the
 first time the server serves a factor request, into the tenant that owns its
 user, and the server logs what it did.
 
-You do not have to run anything. Two log lines matter:
+You do not have to run anything. These log lines matter:
 
 - `auth-factor records migrated into their owning tenants` — informational, with
   a count. Nothing to do.

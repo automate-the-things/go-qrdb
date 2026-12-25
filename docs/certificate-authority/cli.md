@@ -252,7 +252,7 @@ the archive written to `--out`.
 Unavailable when the CLI runs with `GODEBUG=fips140=only`: the format's
 `localKeyId` attribute is a SHA-1 certificate fingerprint, which the Go
 Cryptographic Module refuses to compute under strict enforcement. See
-[../seal/fips140-mode.md](../seal/fips140-mode.md).
+[../barrier-seal/architecture.md](../barrier-seal/architecture.md#sha-1--pkcs12-export-refused-under-strict-enforcement).
 
 | Flag | Type | Meaning |
 |---|---|---|

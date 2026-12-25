@@ -254,8 +254,8 @@ table; a module that still implements `MCPToolPermissions()` has it
 ignored, except that a tool it maps to a data permission is refused as
 public.
 
-For a module whose `RegisterHTTP` registers no route of its own, the REST
-server reads the same registration too and derives each unary method's routes
+For every module, the REST server reads the same registration too, after the
+module's `RegisterHTTP`, and derives each unary method's routes
 (`pkg/api/rest/module_rpc_routes.go`): the routes its `google.api.http` rule
 names (the rule and its `additional_bindings`), or, without a rule,
 `POST /<package.Service>/<Method>` with the whole request as its body. The
@@ -264,8 +264,8 @@ body with protojson; the response is the message, or its `response_body`
 field, as protojson. Each route is registered under the method's
 `(qrdb.v1.permission)` option, through the same registration helper (and
 `ModuleAuthFallback`) as a `Handle` route, or as public for a method in
-`PublicGRPCMethods()`. A request that does not fit its rule answers 400 and
-never reaches the handler; a gRPC status the handler returns answers the
+`PublicGRPCMethods()`. A request that does not fit its rule answers 400, or 413
+when its body is over the server's size limit, and never reaches the handler; a gRPC status the handler returns answers the
 HTTP status of its class, with its `ErrorInfo` and `RetryInfo` details.
 Each binding is derived on its own: a route the module registers itself
 (`Handle`, `HandlePublic`, `HandleOptional` or a direct route) on the same
@@ -473,6 +473,11 @@ transport.
 | MCP `/mcp`, every other JSON-RPC method (`ping` included) and every other tool | **authenticated at the HTTP layer** before the MCP layer reads the request; each tool call then carries a permission |
 
 Everything else carries a permission.
+
+On gRPC and Unix a module's own public method (`GRPCPublicMethodLister`) is
+throttled by caller address too: under the rate-limit rule that names the
+method, and under any rule on the permission its proto option declares. Every
+unnamed Unix socket client reports the same address, so they share one bucket.
 
 **The SDK connects without a credential.** Every Go SDK network transport's
 `Connect` confirms the connection with a Health call. Health is public, so a
@@ -900,7 +905,8 @@ replaces it for an embedded node. See [gRPC-Web](#grpc-web) above.
   `syncwatch.SlowThreshold()` per sync unless `syncwatch.WithThreshold` pins
   it. It is an observation threshold for the stall signal only, NOT a
   durability knob: quicraft keeps per-entry fsync with no tunable.
-- `GET /health` public, `GET /status` and `GET /capabilities` authenticated —
+- `GET /health` is public. `GET /status` needs the permission `admin:status`,
+  and `GET /capabilities` needs `admin:capabilities` —
   see [../clustering/](../clustering/api.md) and [../run-modes/](../run-modes/).
 
 ## Integration Target

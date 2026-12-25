@@ -174,7 +174,7 @@ system-shard move is refused with `*service.RebalanceSystemShardMoveError`, a
 move to a host that already hosts the shard with
 `*service.RebalanceTargetHostsReplicaError`, and a destination without a
 committed identity with `*service.MemberIdentityError`; each is logged and
-counted as a failed move. A brand-new node's identity has to come
+counted as a failed move. `CreateRebalancePlan` does not plan the first two. A brand-new node's identity has to come
 from outside the cluster for the reason above: the new node's own connection is
 exactly what cannot be trusted to say which replica it is. So adding a
 brand-new node to a running cluster is two steps. First print its identity from
@@ -277,7 +277,7 @@ cluster **Admin** built-in role (mirroring
 survives strict separation of duties, which is always on in a FIPS build and
 strips the `Owner` role id outright — without it, no identity could mint a
 join token under a FIPS build at all; see
-[../seal/fips140-mode.md](../seal/fips140-mode.md#strict-separation-of-duties-and-clusterjoin_token-under-fips).
+[barrier-seal/architecture.md](../barrier-seal/architecture.md#strict-separation-of-duties-and-clusterjoin_token-under-fips).
 A tenant's own Admin still cannot exercise the permission: `ScopeCross`
 admits only a system-tenant caller. The verb is
 wired on all six transports — REST (`POST /v1/cluster/join-tokens`), gRPC
@@ -300,7 +300,7 @@ exactly `MintJoinToken`'s minted token, good for admitting a new node to the
 whole cluster -- must never be returned through a less-trusted local surface
 such as a desktop webview, even though ordinary admin verbs with no secret in
 their response (`AddMember`, `setNodeCompaction`, ...) may stay wired through
-it as the operator's own local UI. See [../embedding.md](../embedding.md) for
+it as the operator's own local UI. See [../run-modes/architecture.md](../run-modes/architecture.md#trust-model-of-an-embedded-node) for
 the full statement of this rule and `sdk/typescript/src/wails.ts`'s
 `admin.mintJoinToken` for the concrete instance: the desktop binding
 deliberately throws `NotImplementedError` rather than wiring this one verb
@@ -747,7 +747,7 @@ advertises, so a FIPS node on one refuses at the bound. A standalone node has
 no gate and writes the floor at once. The embedded node runs the same step in
 `Node.FirstBoot` and `Node.FirstBootWithCeremony` (`sdk/go/node`). The floor
 side is in [../multi-tenancy/engineering.md](../multi-tenancy/engineering.md)
-and [../seal/fips140-mode.md](../seal/fips140-mode.md).
+and [../barrier-seal/architecture.md](../barrier-seal/architecture.md#fips-140-3-mode).
 
 ## SDK `Cluster()` client
 
@@ -1049,7 +1049,7 @@ the WAL directory (see `storage-latency-observability` in
 - **No X25519 in FIPS 140-3 mode.** The Noise_NK_25519 suite has no approved DH
   to substitute, so under FIPS it is excluded and the P-256 suite carries
   enrollment instead. See [Bootstrap handshake suites](#bootstrap-handshake-suites)
-  and [../seal/fips140-mode.md](../seal/fips140-mode.md).
+  and [../barrier-seal/architecture.md](../barrier-seal/architecture.md#fips-140-3-mode).
 - **No automatic rebalancing.** Plans are generated and executed deliberately.
 - **No cross-cluster federation.**
 - **No automatic divergence repair.** `admin state-hash` reports divergence;
@@ -1057,5 +1057,5 @@ the WAL directory (see `storage-latency-observability` in
 
 ## Companion documents
 
-- [../deployment-multi-node-raft.md](../deployment-multi-node-raft.md) — deploying a multi-node Raft cluster.
-- [../embedding.md](../embedding.md) — embedding qrdb in a Go program.
+- [../deployment/user.md](../deployment/user.md#run-dedicated-raft-databases-across-nodes) — running a tenant's dedicated Raft databases across nodes.
+- [../run-modes/user.md](../run-modes/user.md#embed-qrdb-in-a-go-program) — embedding qrdb in a Go program.

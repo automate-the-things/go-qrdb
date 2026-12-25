@@ -1,6 +1,6 @@
 # Run Modes — Benchmark: standalone against one-replica raft
 
-> **Status: INFORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Measurements to inform the default run mode. The default stays
 > `mode: raft`; nothing here changes it.
 

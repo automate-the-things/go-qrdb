@@ -84,7 +84,8 @@ field, the gRPC / Unix `IndexCreateRequest.numeric`, the QUIC and embedded
 
 `IndexQuery` request: `index_name`, `value`. On REST these are query-string
 parameters, and both are required: a request with an empty `value` is refused
-with 400, and the MCP tool refuses it too ("value is required"). Response:
+with 400, and the MCP tool refuses it too ("value is required"). gRPC, Unix and
+QUIC accept an empty `value`. Response:
 
 ```json
 { "keys": ["users/1", "users/7"] }
@@ -99,10 +100,10 @@ response, a map from index value to keys:
 { "entries": { "shipped": ["orders/3", "orders/9"] } }
 ```
 
-The REST `entries` object is a JSON map, so the order of the values is not
-preserved on the wire; sort by value on the client if you need the index order.
-gRPC / Unix returns `IndexScanResponse.entries`, an ordered list of
-`IndexScanEntry { value, keys }`.
+gRPC / Unix returns `IndexScanResponse.entries`, a list of
+`IndexScanEntry { value, keys }`. The entries come in no particular order on
+gRPC, Unix and QUIC, and the REST `entries` object is a JSON map, so sort by
+value on the client if you need the index order.
 
 On a numeric index each bound must be a decimal number (`2`, `-1.5`, `6.02e23`,
 `Inf`); `NaN` or any other text is a malformed request. A bound ending in one
@@ -116,8 +117,9 @@ The MCP query, scan and list tools return the same JSON without the
 `keys`, `entries` or `names` wrapper: a bare array for query and list, a bare
 object for scan.
 
-`IndexCreate` and `IndexDrop` return `google.protobuf.Empty` on gRPC. On REST
-they return `{"status":"ok"}`, and the MCP tools return the text `ok`.
+`IndexCreate` and `IndexDrop` return `google.protobuf.Empty` on gRPC and Unix, and
+an empty payload on QUIC. On REST they return `{"status":"ok"}`, and the MCP
+tools return the text `ok`.
 
 ## Limits
 
@@ -134,6 +136,8 @@ means unlimited; a negative value is invalid.
 | Unknown or dropped index on query or scan | 404 | `NOT_FOUND` — never a silent full scan; every SDK transport (REST, gRPC, Unix, QUIC, MCP, embedded) returns `transport.IndexNotFoundError` naming the index |
 | Unknown or already-dropped index on drop | 200 | `OK` — idempotent |
 | New index name when the shard already holds `index.max_indexes` indexes | 429 | `RESOURCE_EXHAUSTED` — `service.IndexLimitError`; drop an index to free a slot |
+| Unique text index created over records that already share a value | 409 | `ALREADY_EXISTS`; nothing is created. In a cluster this needs the `index-unique-strict` feature, or `index-key-order-unique` when the store is not Pebble |
+| New index name that extends another index's name by `:`, or the reverse | 409 | `ALREADY_EXISTS`, naming the other index. In a cluster this needs the `index-name-ranges` feature |
 | Unique constraint violated (on the entity write) | 409 | `ALREADY_EXISTS` |
 | Malformed request, or a non-number bound on a numeric index | 400 | `INVALID_ARGUMENT` |
 | Missing permission | 403 | `PERMISSION_DENIED` |

@@ -86,7 +86,7 @@ With neither flag, `qrdb` connects to the Unix socket
 `/var/run/qrdbd/qrdbd.sock`.
 
 ```bash
-qrdb --transport grpc --server grpcs://db.example.com:63003 \
+qrdb --server grpcs://db.example.com:63003 \
      --ca-file ca.pem --cert-file client.pem --key-file client-key.pem kv get hello
 qrdb --server https://db.example.com:63002 \
      --ca-file ca.pem --cert-file client.pem --key-file client-key.pem kv get hello   # scheme implies REST
@@ -126,4 +126,4 @@ node, err := node.NewStandaloneNode(ctx, cfg, []sdkserver.ServerOption{
 })
 ```
 
-See [engineering.md](engineering.md).
+See the [module author guide](modules.md) and [engineering.md](engineering.md).

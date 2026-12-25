@@ -292,7 +292,7 @@ plans: it never moves a shard, with or without `--dry-run`.
 |---|---|---|---|
 | `--dry-run` | bool | false | accepted and sent; the planner does not read it |
 | `--max-moves` | int | 0 | maximum shard moves in the plan; `0` = no limit |
-| `--target-balance` | float | 0 | accepted and sent; the planner does not read it and always aims at an equal byte count per node |
+| `--target-balance` | float | 0 | how far a node may be from the mean load, in percent (0–100); `0` = as balanced as possible |
 
 ```bash
 qrdb rebalance plan --max-moves 10 --output json > plan.json
@@ -316,6 +316,9 @@ The result reports moves completed, moves failed, duration and the final
 imbalance, then one `Failed:` line per failed move naming the shard, the
 source and destination, the phase that failed and the cause. The command exits
 non-zero when any move failed.
+
+A shared shard's new replica has to be started on the target node while the
+move runs; see [user.md](user.md#what-a-move-does).
 
 ## Cluster formation
 

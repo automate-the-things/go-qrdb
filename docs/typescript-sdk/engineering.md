@@ -46,14 +46,16 @@ database.
 - `timeSeries`, `vector` and `rag` are typed `| null`, but both clients always
   return a service. If the server lacks the feature, the call fails.
 - `RestClient` converts response keys from snake_case to camelCase. Collection
-  calls keep the server's keys.
+  responses, ABAC policies, time-series tag names, and metadata, attribute and
+  filter maps keep their keys.
 - `databaseScoped("")` and `databaseScoped("system")` both select the default
   database, `system`.
 - `RestClient` scopes only `kv`, `mvcc`, `transaction`, `batch`, `watch`,
   `lease`, `lock`, `index`, `timeSeries`, `vector`, `vlog` and `rag`.
   `collection` and `sql` take the database as an argument.
 - A client scoped by `RestClient` keeps the base URL and connection state it
-  was created with. A later `connect` on the parent does not move it.
+  was created with. A later `connect` on the parent does not move it. Scoping
+  to the client's own database returns the same client, not a copy.
 - `RestClient` `batch.importContent` uploads in 1 MiB chunks and aborts the
   import session if a chunk or the commit fails.
 

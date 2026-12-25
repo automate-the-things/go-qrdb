@@ -62,12 +62,17 @@ qrdb kv get accounts/123/balance --consistency strong
 qrdb kv get metrics/hits --consistency eventual
 ```
 
-**Pick how durable the write must be.** `--write-mode sync` waits for the data
-to be on disk; `batched` is fastest and groups writes together.
+**Know when a write is safe.** On a cluster, `OK` means a majority of the voting
+nodes stored the write and it was applied. You do not need a flag for this.
+`--write-mode` accepts `sync` (the default), `wal_durable` and `batched`, but
+today all three do the same thing: the other two are no faster.
 
 ```bash
-qrdb kv put ledger/entry/9 '{"amount":100}' --write-mode sync
+qrdb kv put ledger/entry/9 '{"amount":100}'
 ```
+
+To write many keys quickly, send them together with `qrdb batch execute`. See
+[../transactions/user.md](../transactions/user.md).
 
 **List and scan a prefix.**
 
@@ -117,6 +122,10 @@ qrdb --database billing kv list invoices/
 | `lease_read` (REST and MCP) | the same, answered locally while the leader holds its lease | local lookup while the lease holds |
 | `follower_read` | everything the replica you asked knew to be committed; during a network partition it can miss newer writes | wait for that replica to catch up |
 | `eventual` (alias `stale`) | whatever the replica holds, possibly old | local lookup |
+
+Over QUIC, `follower_read` on a key-value read is served as `eventual`, with no
+error. Use another transport when you need the `follower_read` guarantee. See
+[api.md](api.md#follower-reads-per-transport).
 
 | Data | Level |
 |---|---|

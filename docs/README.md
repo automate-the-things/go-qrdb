@@ -27,8 +27,8 @@ limitations under the License.
 
 ## How this documentation is organised
 
-A feature has a folder, `docs/<feature>/`. A complete folder holds five
-documents:
+A feature has a folder, `docs/<feature>/`. It holds any of these files, each
+only when there is something to say:
 
 ```
 docs/<feature>/
@@ -39,9 +39,11 @@ docs/<feature>/
     user.md             task-oriented usage
 ```
 
-**The feature folder is the requirements contract.** An agent picking up work on
-a feature reads its folder before it reads code. Where a document contradicts
-the code, the document is wrong and gets fixed — never the reverse.
+To use a feature, start with its `user.md`. To change one, read its row in
+[SPEC.md](SPEC.md) and then its folder before you read the code. SPEC.md holds
+the requirements and the status of each feature; the folder holds the detail.
+For a feature that is built, a document that contradicts the code is wrong and
+gets fixed.
 
 ## Features
 
@@ -65,11 +67,9 @@ the code, the document is wrong and gets fixed — never the reverse.
 | [time-series](time-series/) | metrics, tags, aggregation, retention *(`qrdb_ts`)* |
 | [embeddings](embeddings/) | text→vector provider proxy with caching |
 | [rag](rag/) | chunking, ingestion, semantic retrieval |
-| [etcd-compatibility](etcd-compatibility/) | per-database etcd v3 endpoints *(`qrdb_etcd`)* |
-| [etcd-range-delete](etcd-range-delete/) | `Range`, `DeleteRange` and `Put` semantics of the etcd listener *(`qrdb_etcd`)* |
+| [etcd-compatibility](etcd-compatibility/) | per-database etcd v3 endpoints: `Range`, `DeleteRange`, `Put`, `Txn`, leases, and what is tested of the Kubernetes request patterns *(`qrdb_etcd`)* |
 | [etcd-watch](etcd-watch/) | `Watch` semantics of the etcd listener: key ranges, previous values, filters, progress, replay *(`qrdb_etcd`)* |
 | [etcd-status](etcd-status/) | the `Status` RPC of the etcd listener *(`qrdb_etcd`)* |
-| [etcd-kubernetes-conformance](etcd-kubernetes-conformance/) | *(planned)* proof that the etcd listener backs `kube-apiserver` |
 
 ### Storage and operations
 
@@ -85,19 +85,20 @@ the code, the document is wrong and gets fixed — never the reverse.
 | [async-replica](async-replica/) | *(in progress)* an asynchronous replica of a tenant database by change shipping, with bounded lag and fenced promotion (`pkg/replica`) |
 | [cluster-verification](cluster-verification/) | what "Raft clustering and storage proven" means: the gate and exit criteria, workload, ledger, history, nemesis faults, the soak and its evidence bundle, `make cluster-proof` |
 | [rolling-upgrades](rolling-upgrades/) | *(in progress)* mixed-version rolling upgrades between adjacent releases: wire-version negotiation, version-gap refusal, the cross-release compatibility test plan |
-| [run-modes](run-modes/) | standalone vs raft, the three capability gates |
+| [run-modes](run-modes/) | standalone vs raft, the three capability gates, [embedding qrdb in a Go program](run-modes/user.md#embed-qrdb-in-a-go-program) |
 | [capabilities](capabilities/) | the effective runtime feature profile: build tags, run mode and configuration |
 | [configuration](configuration/) | load order, validation, the flag/YAML mapping |
-| [deployment](deployment/) | host requirements — locked memory, container and systemd caps, the listener and firewall table |
+| [deployment](deployment/) | host requirements — locked memory, container and systemd caps, the listener and firewall table — and dedicated Raft databases across nodes |
 | [release](release/) | cutting a release: `make release-alpha`, VERSION as the release record, lockstep module tags, the Release workflow's post-publish validation |
 | [api-server](api-server/) | the unified multi-protocol server and the `ServiceModule` seam |
+| [plugin-lock](plugin-lock/) | `plugins.lock`: the plugins a distribution is built with, pinned by version and digest, and the build check that compares it with `go.mod` and `go.sum` |
 | [replica-forwarding](replica-forwarding/) | a node that holds no replica of a database forwards the request to its replica leader, on the caller's behalf, on REST, gRPC, the Unix socket, QUIC, MCP and embedded; streams are refused, not forwarded |
 
 ### Security and identity
 
 | Feature | What it covers |
 |---|---|
-| [barrier-seal](barrier-seal/) | the at-rest barrier, strategies, the strategy registry, enable-encryption |
+| [barrier-seal](barrier-seal/) | the at-rest barrier, strategies, the strategy registry; sealed operation and [turning on encryption](barrier-seal/user.md); [the FIPS 140 mode tests](barrier-seal/engineering.md) |
 | [shamir-custody](shamir-custody/) | Security Officers, M-of-N shares, rekey, recovery keys, root tokens |
 | [ceremony](ceremony/) | the initialization ceremony state machine and share lifecycle |
 | [firstboot](firstboot/) | system tenant, built-in roles, the platform admin, admin credential paths |
@@ -108,7 +109,7 @@ the code, the document is wrong and gets fixed — never the reverse.
 | [credentials](credentials/) | named credentials, versioned rotation, secret resolution |
 | [key-wrapping](key-wrapping/) | the KEK provider seam (`keywrap.Provider`), the software implementation, the registry, backup's envelope encryption |
 | [tenant-dek](tenant-dek/) | the per-tenant versioned data encryption keyring: encrypt, decrypt, rewrap, rotate, retire |
-| [identity-rbac](identity-rbac/) | users, roles, the permission vocabulary, the RBAC PDP |
+| [identity-rbac](identity-rbac/) | users, [roles and what each may do](identity-rbac/api.md#built-in-role-grants), the permission vocabulary, authentication, [self-registration](identity-rbac/user.md#letting-people-register-themselves), the RBAC PDP |
 | [auth-factors](auth-factors/) | the `Factor` framework, the N-factor model, PIN custody |
 | [audit](audit/) | compliance-grade audit logging and query |
 | [rate-limit](rate-limit/) | per-permission request throttling, enforced identically across every transport |
@@ -124,16 +125,20 @@ the code, the document is wrong and gets fixed — never the reverse.
 
 ## Feature folder coverage
 
-These folders hold fewer than the five files:
+These folders hold only some of the files above. The others hold all five:
 
 | Folder | Holds |
 |---|---|
-| [async-replica](async-replica/), [etcd-kubernetes-conformance](etcd-kubernetes-conformance/), [etcd-range-delete](etcd-range-delete/), [etcd-status](etcd-status/), [etcd-watch](etcd-watch/), [firstboot-seed](firstboot-seed/), [serving-set-placement](serving-set-placement/) | `README.md` |
+| [async-replica](async-replica/) | `README.md`, `user.md`, `api.md`, `engineering.md` |
+| [attested-caller](attested-caller/), [firstboot-seed](firstboot-seed/), [full-text-search](full-text-search/), [guarded-swap](guarded-swap/), [rate-limit](rate-limit/) | `user.md`, `api.md`, `architecture.md`, `engineering.md` |
+| [etcd-status](etcd-status/), [etcd-watch](etcd-watch/) | `user.md`, `api.md`, `engineering.md` |
+| [plugin-lock](plugin-lock/) | `README.md` |
 | [rolling-upgrades](rolling-upgrades/) | `engineering.md` |
-| [sqlite-vfs](sqlite-vfs/) | `architecture.md`, [user.md](sqlite-vfs/user.md) |
+| [serving-set-placement](serving-set-placement/) | `user.md`, `api.md` |
+| [sqlite-vfs](sqlite-vfs/) | `user.md`, `cli.md`, `architecture.md` |
 
 Some documents are **companions**, not duplicates: they carry
-deeper reference material the five-file layout points at rather than restates.
+deeper reference material that the feature files point at rather than restate.
 They are listed below and are linked from the feature folder that owns them.
 
 ## Companion references
@@ -143,15 +148,10 @@ They are listed below and are linked from the feature folder that owns them.
 | [GLOSSARY.md](GLOSSARY.md) | everything |
 | [01-architecture.md](01-architecture.md) | [key-value](key-value/), [storage-engines](storage-engines/) |
 | [12-configuration.md](12-configuration.md) | [configuration](configuration/) — the full field-by-field reference |
-| [run-modes.md](run-modes.md) | [run-modes](run-modes/) — the ratified requirements statement |
-| [deployment-multi-node-raft.md](deployment-multi-node-raft.md) | [multi-tenancy](multi-tenancy/), [clustering](clustering/) |
-| [embedding.md](embedding.md) | [api-server](api-server/), [run-modes](run-modes/) — embedding qrdb in a Go program |
+| [api-server/modules.md](api-server/modules.md) | [api-server](api-server/) — writing and mounting a `ServiceModule` |
 | [databases/README.md](databases/README.md) | [databases](databases/) |
-| [auth/](auth/) — README, roles | [identity-rbac](identity-rbac/) |
-| [seal/](seal/) — README, sealed-window, fips140-mode, enabling-encryption | [barrier-seal](barrier-seal/), [shamir-custody](shamir-custody/) |
 | [sql/gorm.md](sql/gorm.md), [sql/upstream-gaps.md](sql/upstream-gaps.md) | [sql](sql/) |
 | [credentials/secret-resolution.md](credentials/secret-resolution.md) | [credentials](credentials/) |
-| [identity-rbac/registration.md](identity-rbac/registration.md) | [identity-rbac](identity-rbac/) — who may register an account |
 | [run-modes/benchmark.md](run-modes/benchmark.md) | [run-modes](run-modes/) — standalone measured against one-replica raft |
 | [release/compatibility.md](release/compatibility.md), [release/readiness.md](release/readiness.md) | [release](release/) — the compatibility policy and the readiness audit |
 | [release/extension-seams.md](release/extension-seams.md) | [release](release/), [key-wrapping](key-wrapping/), [tenant-dek](tenant-dek/) — every composition seam an upstream composer can fill, its option, and the open gaps |

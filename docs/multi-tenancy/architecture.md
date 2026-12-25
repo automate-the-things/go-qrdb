@@ -1243,9 +1243,13 @@ type, an admin setting.
 >
 > **Not built:**
 >
-> - An owner-custody tenant still has its owner-sealed blob delivered to the
->   other serving nodes (`clusterkeys.Sender.DistributeTenantKey`,
->   `StorageBarrier.ImportSealedBlob`) until per-node init fan-out.
+> - Key transport is not removed for every strategy. Under `none`,
+>   `passphrase` and `shamir` every serving node makes its own key and no blob
+>   is shipped. An owner-custody tenant sealed with any other strategy still
+>   has its owner-sealed blob delivered to the other serving nodes
+>   (`clusterkeys.Sender.DistributeTenantKey`,
+>   `StorageBarrier.ImportSealedBlob`).
+> - Unseal and rekey are not fanned out: the CLI sends each to one node.
 > - Placement does not check the tenant's signed serving set before a node
 >   registers a shell.
 > - A node composed without a cluster identity (a single-node cluster run
@@ -1547,8 +1551,10 @@ inside it. The design breaks the cycle in three places.
 > - **The init parameters are signed.** The client signs the init statement
 >   with the same `crypto.Signer` as the init proof, so every node verifies
 >   the parameters, not only the connection. The statement, its verification,
->   its guarded claim and its transport on every init are built; the
->   fan-out of a passphrase or Shamir init to every serving node is not.
+>   its guarded claim and its transport on every init are built. So is the
+>   CLI's fan-out of a passphrase init to every serving node. A `none` or
+>   Shamir init goes to one node: under `none` the others key themselves from
+>   the claimed statement, and under Shamir it arms them.
 > - **Shamir has no pending key.** A Shamir node holds no pending key: it
 >   generates its key when a share quorum, checked against the statement's
 >   unseal-key check value, first reaches it.
@@ -1606,9 +1612,12 @@ replica.**
     connection is still authenticated by the first admin's certificate issued
     at create, and the proof is required on top of it; the embedded
     transport, which is in process and has no connection, asks no proof.
-    Dropping the certificate, and the fan-out below, are not built.
-- **The client sends init to every node in the serving set.** No node relays
-  it to another; the SDK and CLI do this fan-out.
+    Dropping the certificate is not built.
+- **The client sends a passphrase init to every node in the serving set.** No
+  node relays the passphrase to another. Built in the CLI
+  (`qrdb tenant barrier-init`); an SDK caller sends the init to each node the
+  barrier status lists. A `none` or Shamir init goes to one node, and the
+  others act on the claimed statement.
   - **Passphrase:** each node generates its own random replica key and seals
     it under a KEK derived from the passphrase and its own salt.
   - **Shamir:** the first node generates the unseal key and splits it to the
@@ -1793,7 +1802,7 @@ its seal monitor. This design depends on that record, and constrains it:
 - **Its unseal model is per node.** No key moves between nodes, and there is
   no common root key to deliver. Each node verifies the credential against its
   own verifier and unseals its own replica key. The CLI sends
-  `tenant barrier-init` to every serving node; unseal and rekey are sent to one
+  a passphrase `tenant barrier-init` to every serving node; unseal and rekey are sent to one
   node at a time.
 - **Rekey is per node.** There is no shared root key to rotate.
   - A credential change (a new passphrase or a new share set) re-wraps each
@@ -2033,5 +2042,5 @@ Open question: SNI as the passthrough routing input.
   `TenantBarrier` and seal strategy resolution.
 - [Strict tenant isolation](#strict-tenant-isolation--design) — the
   design that moves every non-required tenant record out of the system tenant.
-- [deployment-multi-node-raft.md](../deployment-multi-node-raft.md) — deploying
+- [deployment/user.md](../deployment/user.md#run-dedicated-raft-databases-across-nodes) — deploying
   multi-node IsolationRaft tenant clusters end to end.

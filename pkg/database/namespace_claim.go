@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -28,7 +29,10 @@ func NamespaceClaimKey(namespace string) string {
 }
 
 // NamespaceClaim names the database incarnation that holds an
-// object-storage namespace. The provider's owner marker is a check and a
+// object-storage namespace. It is kept in the system store, so it names the
+// database by its incarnation alone -- an opaque id, never reused -- and never
+// by the name the tenant gave it: an isolated tenant's database names are in
+// its home store only. The provider's owner marker is a check and a
 // write, two provider calls with no conditional put between them, so two
 // members creating databases on one bucket could both find it unowned; the
 // claim, written with the catalog store's own compare-and-set, is what
@@ -36,16 +40,16 @@ func NamespaceClaimKey(namespace string) string {
 type NamespaceClaim struct {
 	Namespace   string `json:"namespace"`
 	TenantID    string `json:"tenant_id"`
-	Name        string `json:"name"`
 	Incarnation string `json:"incarnation"`
 }
 
 // sameHolder reports whether c and o are one incarnation's claim of one
-// namespace.
+// namespace. A claim that names no incarnation names no database, and is no
+// one's.
 func (c NamespaceClaim) sameHolder(o NamespaceClaim) bool {
-	return c.Namespace == o.Namespace &&
-		tenantid.Normalize(c.TenantID) == tenantid.Normalize(o.TenantID) &&
-		c.Name == o.Name && c.Incarnation == o.Incarnation
+	return c.Incarnation != "" && c.Incarnation == o.Incarnation &&
+		c.Namespace == o.Namespace &&
+		tenantid.Normalize(c.TenantID) == tenantid.Normalize(o.TenantID)
 }
 
 // NamespaceClaimedError is returned by a create whose object-storage
@@ -56,16 +60,18 @@ func (c NamespaceClaim) sameHolder(o NamespaceClaim) bool {
 type NamespaceClaimedError struct {
 	// Name is the database whose create was refused.
 	Name string
-	// HolderTenantID and HolderName name the database holding the claim.
-	HolderTenantID string
-	HolderName     string
+	// HolderTenantID and HolderIncarnation name the database holding the
+	// claim. The holder may be another tenant's, so its name is not known
+	// here and not disclosed.
+	HolderTenantID    string
+	HolderIncarnation string
 }
 
 // Error describes the refused create and the holder, never the namespace's
 // provider settings.
 func (e *NamespaceClaimedError) Error() string {
 	return "database: object-storage namespace of " + strconv.Quote(e.Name) +
-		" is claimed by database " + strconv.Quote(e.HolderName) +
+		" is claimed by database " + strconv.Quote(e.HolderIncarnation) +
 		" of tenant " + strconv.Quote(tenantid.Normalize(e.HolderTenantID))
 }
 
@@ -86,6 +92,16 @@ func (e *NamespaceClaimUnknownError) Error() string {
 // Unwrap returns the namespacer's error.
 func (e *NamespaceClaimUnknownError) Unwrap() error { return e.Err }
 
+// NamespaceClaimIncarnationError refuses a claim naming no incarnation: no
+// drop could release it and no create could tell whose it is.
+type NamespaceClaimIncarnationError struct{ TenantID string }
+
+// Error describes the refused claim.
+func (e *NamespaceClaimIncarnationError) Error() string {
+	return "database: object-storage namespace claim of tenant " +
+		strconv.Quote(tenantid.Normalize(e.TenantID)) + " names no database incarnation"
+}
+
 // ClaimNamespace records claim in the system store, cluster-wide. A claim
 // of the same holder is already held and is not an error. A claim of
 // another holder is replaced only when stale reports it stale, and only
@@ -96,6 +112,9 @@ func (c *KVCatalog) ClaimNamespace(ctx context.Context, claim NamespaceClaim, st
 	data, err := json.Marshal(claim)
 	if err != nil {
 		return &CatalogWriteError{Key: key, Err: err}
+	}
+	if claim.Incarnation == "" {
+		return &CatalogWriteError{Key: key, Err: &NamespaceClaimIncarnationError{TenantID: claim.TenantID}}
 	}
 	for {
 		stored, err := c.system.PutIfAbsent(ctx, key, data)
@@ -120,7 +139,7 @@ func (c *KVCatalog) ClaimNamespace(ctx context.Context, claim NamespaceClaim, st
 			return err
 		}
 		if !isStale {
-			return &NamespaceClaimedError{Name: claim.Name, HolderTenantID: holder.TenantID, HolderName: holder.Name}
+			return &NamespaceClaimedError{HolderTenantID: holder.TenantID, HolderIncarnation: holder.Incarnation}
 		}
 		swapped, err := c.system.CompareAndSwap(ctx, key, current, data)
 		if err != nil {
@@ -195,19 +214,23 @@ func (m *Manager) claimNamespace(ctx context.Context, cat Catalog, cfg DatabaseC
 	if err != nil {
 		return nil, &NamespaceClaimUnknownError{Name: cfg.Name, Err: err}
 	}
-	claim := NamespaceClaim{Namespace: ns, TenantID: cfg.TenantID, Name: cfg.Name, Incarnation: incarnation}
+	claim := NamespaceClaim{Namespace: ns, TenantID: cfg.TenantID, Incarnation: incarnation}
 	stale := func(holder NamespaceClaim) (bool, error) {
-		meta, err := cat.Get(ctx, holder.TenantID, holder.Name)
-		if err == nil {
-			return meta.Incarnation != holder.Incarnation, nil
+		metas, err := cat.ListTenant(ctx, holder.TenantID)
+		if err != nil {
+			return false, err
 		}
-		var notFound *NotFoundError
-		if errors.As(err, &notFound) {
-			return true, nil
-		}
-		return false, err
+		return !slices.ContainsFunc(metas, func(meta DatabaseMeta) bool {
+			return meta.Incarnation == holder.Incarnation
+		}), nil
 	}
 	if err := cat.ClaimNamespace(ctx, claim, stale); err != nil {
+		var claimed *NamespaceClaimedError
+		if errors.As(err, &claimed) {
+			// The claim carries no database name; the refused create is
+			// this one.
+			claimed.Name = cfg.Name
+		}
 		return nil, err
 	}
 	return &claim, nil
@@ -224,7 +247,7 @@ func (m *Manager) releaseNamespaceClaim(ctx context.Context, cat Catalog, cfg Da
 	if err != nil {
 		return err
 	}
-	return cat.ReleaseNamespace(ctx, NamespaceClaim{Namespace: ns, TenantID: cfg.TenantID, Name: cfg.Name, Incarnation: cfg.Incarnation})
+	return cat.ReleaseNamespace(ctx, NamespaceClaim{Namespace: ns, TenantID: cfg.TenantID, Incarnation: cfg.Incarnation})
 }
 
 // warnNamespaceClaimKept logs a namespace claim that could not be given

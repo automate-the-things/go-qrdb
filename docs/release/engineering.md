@@ -25,7 +25,7 @@ limitations under the License.
 |---|---|
 | `Makefile` — `release-alpha` | the release recipe, run by hand: explicit version, lockstep audit, CHANGELOG reconciliation, standalone resolution of each nested module, duplicate-tag check, signed annotated tags, one atomic push, and a probe that asks the remote what it holds when a push reports failure |
 | `.github/workflows/release.yml` | the Release workflow: `push: tags: ["v*"]` and `workflow_dispatch:` (no inputs; a tag ref only), `validate`, the gate jobs (`gate`, `gate-sweeps`, `gate-tags`, the `coverage` legs and `coverage-merge`), `image` (`ghcr.io/${{ github.repository_owner }}/go-qrdb`) and `publish`, no bot secret of any kind |
-| `.github/workflows/release-on-push.yml` | one `-alpha` tag per green push to `main`: `workflow_run` of CI on `main`, success and push only; stops on a commit a `v*` tag already names; next version from the highest `v*` tag, VERSION the floor; root and lockstep module tags in one atomic push, no force; then `gh workflow run release.yml --ref <tag>` |
+| `.github/workflows/release-on-push.yml` | one `-alpha` tag per green push to `main`: `workflow_run` of CI on `main`, success and push only; creates no tag on a commit a `v*` tag already names; next version from the highest `v*` tag, VERSION the floor; root and lockstep module tags in one atomic push, no force; then `gh workflow run release.yml --ref <tag>`, up to five tries, unless the tag has a release or a Release run under way; a re-run does the same for a tag the workflow pushed itself |
 | `scripts/check-tag-lockstep.sh`, `scripts/lockstep-modules.sh`, `lockstep-baseline` | the lockstep audit and the module-set derivation both the publisher and the auditor read |
 | `scripts/check-version-reconciled.sh` | VERSION/CHANGELOG/tag reconciliation, run by `release-alpha`, by the Release Lockstep workflow, and by `validate` above |
 | `.github/workflows/release-lockstep.yml` | the defence-in-depth audit on every tag push |
@@ -50,15 +50,21 @@ limitations under the License.
   (`releaseOnPushDefects`) holds it to: `workflow_run` of `CI`,
   `types: [completed]`, `branches: [main]`; the job's
   `if: conclusion == 'success' && event == 'push'`; checkout of
-  `head_sha` with `fetch-depth: 0`; the stop on an existing `v*` tag; the
+  `head_sha` with `fetch-depth: 0`; no second tag on a commit a `v*` tag names, and the
+  `pushed` output when `github-actions[bot]` is that tag's tagger; the
   version-sort command; the lockstep module tags and
   `check-tag-lockstep.sh`; `git push --atomic` with no force or delete;
-  `gh workflow run release.yml --ref "${TAG}"`; job permissions exactly
+  `gh workflow run release.yml --ref "${TAG}"` for the chosen or the `pushed`
+  tag, in a bounded retry after the checks for a Release run and a release,
+  with a non-zero exit when no try succeeds; job permissions exactly
   `contents: write, actions: write`; and
   `concurrency: {group: release-on-push, cancel-in-progress: false}`.
   `TestReleaseOnPushChoosesTheNextAlphaTag` runs the version step on fixture
   histories and `TestReleaseOnPushPushesLockstepTagsAndNeverMovesOne` runs
-  the push step against a bare origin.
+  the push step against a bare origin. `TestReleaseOnPushRerun` and
+  `TestReleaseOnPushDispatch` run the steps with a stub `gh`: a re-run after
+  a failed dispatch, a hand tag, a release or a Release run already there, a
+  dispatch that fails and then succeeds, and a state that cannot be read.
 - **`release-alpha` never writes VERSION and never commits.** It tags `HEAD`
   and refuses, before any tag is created, unless three things
   hold: `VERSION` on `HEAD` already names the requested release (otherwise:
@@ -223,34 +229,39 @@ golangci-lint (`--output.text.print-issued-lines=false`) and actionlint
 (`-oneline`) name a finding without quoting the line it is in, so a log never
 repeats the value a scanner exists to keep out of the tree.
 
-**ci.yml's jobs run on the standard GitHub-hosted `ubuntu-latest` runner
-for every event**: an ephemeral VM
+**ci.yml's `preflight` job picks where a run's movable jobs run**, from the
+repository variable `CI_RUNNER_POOL`: `hosted` (the standard GitHub-hosted
+`ubuntu-latest` runner), `self-hosted` (the `bigdisk` pool, and
+`bigdisk-docker` for a job that needs Docker) or `balanced` (either, by the
+backlog of each, within `CI_HOSTED_SHARE`, `CI_SELF_HOSTED_BIGDISK` and
+`CI_SELF_HOSTED_BIGDISK_DOCKER`). Any other value, or none, fails
+`preflight`. Unless the value is `hosted`, a push to `main` goes to the
+main-only runners when `CI_MAIN_RUNNER_LABEL` and
+`CI_MAIN_RUNNER_LABEL_DOCKER` are both set. Only a push to `main`, a
+same-repository pull request and a merge queue run can reach a self-hosted
+runner; a fork's pull request, the nightly schedule and a dispatch always run
+hosted. The integration jobs and `test-typescript`, among others, name a
+GitHub-hosted runner for every event. A hosted runner is an ephemeral VM
 with 4 vCPUs, 16 GB of memory, about 14 GB of free disk and a 6-hour job
-limit, exclusive to one job. A job may name one of the two pool expressions
-(`bigdisk-docker` for a job that needs Docker, the Docker-free `bigdisk`
-otherwise, `ubuntu-latest` as the fallback for a fork's pull request) only
-with a `# self-hosted: <reason>` comment naming the hardware it needs or the
-measured hosted limit it exceeds; none does, and larger hosted runners are
+limit, exclusive to one job. Larger hosted runners are
 not used. The "Free the runner's disk" step runs on the hosted runner alone
 (`runner.environment == 'github-hosted'`), never on a shared pool host. Every
-other workflow's `runs-on` is the literal `ubuntu-latest`; the review jobs in
-`code-review.yml` alone keep their self-hosted hosts. No
-`if:` splits on `github.server_url` but in the one job that speaks the Gitea
-API, `nightly.yml`'s `signal`, which keeps its guard so that it never runs on
-github.com. Every job has a
+other workflow runs on `ubuntu-latest`, except the review jobs in
+`code-review.yml` and `code-review-claude.yml` that name a self-hosted label
+with a `# self-hosted: <category>: <reason>` comment. No
+`if:` splits on `github.server_url` but in `nightly.yml`'s `signal`, which
+speaks the Gitea API and never runs on github.com, and in the jobs the test's
+`githubOnlyJobs` list pins. Every job has a
 `timeout-minutes` of at most 350, under the runner's 360, so a runaway job is
 named rather than cancelled unnamed. `test/buildgates/ci_runners_test.go`
-fails on any other `runs-on`, a pool job with no reason, a Docker job on the
-`bigdisk` pool or a Docker-free one on `bigdisk-docker`, a disk wipe a pool host could run, a
-`pull_request_target` trigger in ci.yml, a `server_url` split outside those
-jobs, a job with no limit or one over 350, a name of the removed self-hosted
-machinery (the `batch` and `ci-gate` labels, `bigdisk` outside ci.yml, the forge registry and its
-`RELEASE_REGISTRY` credential, the named cache volumes and their trim, the
-stale-stack reaper, the schedule guard), a removed script back in `scripts/`,
-an `actions/cache` save on any event but a push to `main`, and a written
+fails on any other `runs-on`, a self-hosted label with no such comment or
+one a fork's pull request could reach, a disk wipe or a cache restore a pool
+host could run, a `server_url` split outside those
+jobs, a job with no limit or one over 350, a removed script back in `scripts/`,
+an `actions/cache` save on any event but the nightly schedule on `main`, or
+off a hosted runner, and a written
 `GOMAXPROCS` or `go -p` count; each rule has a fixture mutation that must
-redden it. `batch.yml`'s step-level `server_url` splits are its owner's and
-exempt.
+redden it. `batch.yml`'s step-level `server_url` splits are exempt.
 
 **The images are built once per run and handed on as artifacts.** Nothing a
 job builds survives into another job's VM, so `toolchain` builds the
@@ -331,7 +342,7 @@ with a bound of at most 72 hours.
 The consumers, each before its first stage: `lint`, in the PR tier
 (`make lint`, and `govulncheck` on a pull request that changes a `go.mod` or
 `go.sum`), `lint-gates`, in the PR tier (`make lint-gates`, its own
-job from ci-template v1.27.0), `lint-sweeps`, in the code tier (`make lint-sweeps`: `make vet-tags` and
+job), `lint-sweeps`, in the code tier (`make lint-sweeps`: `make vet-tags` and
 `make secure-analyzer`, a matrix of the two), the unit-suite jobs, in the code tier, one
 suite each: the `coverage` legs and their `coverage-merge`,
 `test-clusterproof`, `coverage-fts` and `test-tags`, and
@@ -340,8 +351,7 @@ the `fips` legs, which take the toolchain image; `image`, in the code tier
 release cross-build), which takes the
 toolchain image and, in the full tier, the integration image; the
 `integration-features` legs and, in the code tier, `integration-cluster`,
-which take the integration image; and the soak. The ci-template runs the stages but lint-gates in one image job; this
-repository splits it because together the stages outlast one job's limit,
+which take the integration image; and the soak. The stages are separate jobs because together they outlast one job's limit,
 and each job has a limit sized to its own stages (architecture.md, "CI
 tiers"). Every job that loads an image first frees the runner's disk ("Free
 the runner's disk": the preinstalled .NET, Android, GHC and CodeQL trees it
@@ -425,7 +435,7 @@ entry for the job and `go.sum`, then to the newest for the job, and sets
 read-only module cache, so it still proves the image builds offline; a bridge
 stage takes a writable copy of it. Only the nightly schedule on `main` saves
 an entry (`actions/cache/save` under `CI_CACHE_SAVE` on a hosted runner; a
-push to `main` runs on the self-hosted pool, whose caches live on
+push to `main` can run on a self-hosted pool, whose caches live on
 the CI_CACHE_ROOT directory (runner host env file); the combined `actions/cache` action, which saves on
 every event, is refused), so a pull request reads `main`'s cache and never
 writes one; GitHub evicts the least recently used
@@ -454,8 +464,8 @@ keys; a secret in the image's own layers still blocks. It keeps
 fails. `make trivy` (trivy fs) and `make security` never take
 `--ignore-unfixed`.
 
-`make deps-check` (`go run ./scripts/depscheck`) is the latest-version check
-(`ci-standard.md` §1, `devops.md` §9): every direct requirement of every
+`make deps-check` (`go run ./scripts/depscheck`) is the latest-version check:
+every direct requirement of every
 tracked module is at its latest release, or its `go.mod` require line carries a
 `//` comment saying why it is held. An unheld upgrade published less than seven
 days ago is
@@ -621,9 +631,9 @@ the gate red; `ci_tiers_test.go` runs the gate's script with a failed, a
 cancelled and a skipped leg. The job is in the full tier (architecture.md, "CI
 tiers"): every leg shares its full-tier `if:`, so a docs-only pull request or a
 `workflow_dispatch` off `main` skips them together and `ci-gate` excuses that
-skip; a push to `main`, the nightly schedule, a dispatch on `main` and every
-non-draft pull request that is not docs-only run all of them (ci-template
-v1.41; `ci:full` selects no tier).
+skip. A push to `main`, the merge queue, the nightly schedule and a dispatch on
+`main` run all of them. A pull request runs them only with the `ci:full` label
+and a changed integration path.
 No leg starts before `integration-image` and `preflight` have passed: the job
 needs those two, as do `integration-standalone` and `integration-cluster`,
 and not `test-typescript` (which needs only `preflight`; `ci-gate` still needs it), `lint`, `lint-gates`, `image` or the unit-suite jobs, so the legs start once the integration image is built and run beside
@@ -631,7 +641,7 @@ those jobs' checks; `ci-gate` still fails the run on any red check. The label go
 request is green on the PR tier and ready to merge (architecture.md, "CI
 tiers").
 
-The `row` job (one SPEC row per pull request, ci-template v1.55) is in `ci-gate`'s needs as a `pull` job: it runs on a ready pull request
+The `row` job (one SPEC row per pull request) is in `ci-gate`'s needs as a `pull` job: it runs on a ready pull request
 only, and `ci-gate` excuses its skip off `pull_request` alone. It passes a
 pull request whose head branch is `row/<n>-*` when issue #n is named in a
 `docs/SPEC.md` table row on the base commit (a ROADMAP.md mention does not
@@ -665,7 +675,7 @@ test name with their unit legs' filters on shards of their own
 (`FIPS_SHARD_<shard>`), and every other package runs whole, dealt by measured
 time (`FIPS_WEIGHTS`) to the least loaded of the other shards. Every shard's `timeout-minutes` is its matrix entry's `minutes`,
 120, and go test's per-package budget is that less 5 minutes, so a runaway
-package is named before the shard is killed. docs/seal/fips140-mode.md,
+package is named before the shard is killed. docs/barrier-seal/engineering.md,
 "Scope", has the split.
 The unit legs still split `pkg/tenant`, `pkg/seal`, `pkg/server` and
 `sdk/go/node` by test name over two legs: the first selects tests with `go test -run` (the
@@ -706,7 +716,7 @@ or runs a shipped binary. Three steps close that gap:
   architecture, the commit, the date and each target's result.
 - `make release-smoke PLATFORM=linux/arm64` (`scripts/release-smoke.sh`)
   runs the four published arm64 binaries natively from `dist/`: `<file>
-  version` must exit 0 and print the build's version, the plain ones with
+  version` must exit 0 and print the build's version and the commit's time, the plain ones with
   `GODEBUG` unset and the FIPS ones under `GODEBUG=fips140=only`, so the Go
   FIPS module's integrity self-test runs on arm64. `make integration-test`
   runs binaries the harness builds from source with cgo, and

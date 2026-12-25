@@ -1,12 +1,7 @@
 # Databases — CLI
 
-> **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
-> Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
->
-> "Target" sections describe the multi-model database program in
-> [architecture.md](architecture.md); they are approved and not
-> implemented.
 
 Command group: `qrdb database` (alias `qrdb db`) — create, inspect, list, drop
 and reconfigure databases. All verbs accept the root persistent flags documented
@@ -179,8 +174,11 @@ Needs a `qrdb_sql` build.
 | `--mysql` | bool | enable the MySQL wire protocol |
 | `--postgresql` | bool | enable the PostgreSQL wire protocol |
 
-The verb is in a client built with SQL (`qrdb_sql`); each flag needs its
-protocol compiled in (`qrdb_mysql`, `qrdb_pgsql`).
+Sets both protocols at once: a flag left out turns that protocol off. The etcd
+setting is not touched, and a running etcd listener keeps running; change it
+with [`update-etcd`](#qrdb-database-update-etcd-name).
+
+Each flag needs its protocol compiled in (`qrdb_mysql`, `qrdb_pgsql`).
 
 ### `qrdb database update-sql <name>`
 
@@ -229,6 +227,10 @@ Needs a `qrdb_etcd` build.
 ```bash
 qrdb database update-etcd k8s --enabled --listen-addr :2379
 ```
+
+Sets the etcd setting alone; the MySQL and PostgreSQL settings stay as they
+were. Change those with
+[`update-protocol`](#qrdb-database-update-protocol-name).
 
 ### `qrdb database update-raft <name>`
 

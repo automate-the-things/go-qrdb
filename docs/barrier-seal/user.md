@@ -151,6 +151,82 @@ constructor or `Node.Unseal` is the path; do not mix the two. A wrong passphrase
 later unseal returns an `*node.UnsealError` wrapping
 `seal.ErrDecryptionFailed`.
 
+### Embedding qrdb: enable encryption on a tenant
+
+An embedded node can migrate a tenant's dedicated barrier itself. It must have
+been built with `node.WithTenantIsolation()`; `n` is that node and `sdk` is
+`github.com/jeremyhahn/go-qrdb/sdk/go`.
+
+```go
+creds, err := sdk.NewCredentials(ctx, []byte("tenant-secret"))
+if err != nil {
+	return err
+}
+err = n.EnableEncryption(ctx,
+	sdk.BarrierScope{Kind: sdk.ScopeTenant, TenantID: "acme"},
+	sdk.MigrationOptions{
+		TargetStrategy: sdk.StrategyPassphrase,
+		Mechanism:      sdk.MechanismSwap,
+		Availability:   sdk.AvailabilityQuiesced,
+		Credentials:    creds,
+	})
+```
+
+- The barrier must be under `none` or `system-barrier`. One already under
+  `passphrase` or `shamir` is not a valid source.
+- A tenant on the shared system barrier is refused with
+  `ErrSharedBarrierImmutable`.
+- A standalone node also accepts the system scope. A clustered embedded node
+  refuses it with `*node.MigrationNotSupportedError`; the `qrdbd` daemon
+  supports it.
+
+### Embedding qrdb: mount the sealed surface in a host
+
+A host that runs its own listeners while qrdb's barrier is sealed mounts qrdb's sealed surface instead of reimplementing it. There is
+one implementation: qrdb's own boot-time listener is built from the same
+constructors (`rest.NewSealedWindowServer`, `mcp.NewSealedWindowServer`).
+
+```go
+import sdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
+
+probe := sdkserver.NewSealedWindowListenerProbe(barrier, ceremonySvc)
+
+// REST, and HTTP/3 on the same handler.
+sealed := sdkserver.NewSealedWindowHandler(barrierSvc, ceremonySvc, credentialSvc, probe)
+mux.Handle("/v1/barrier/", sealed)
+mux.Handle("/v1/ceremony/", sealed)
+mux.Handle("/health", sealed)
+
+// MCP.
+mcpServer.AddTools(sdkserver.SealedWindowMCPTools(barrierSvc, ceremonySvc, credentialSvc, probe)...)
+```
+
+- **The whole allowlist.** The unseal call -- passphrase unseal, the holder
+  quorum, officer and recovery share claims -- barrier status, and the
+  first-boot verbs while enrollment is open. The MCP set is exactly the allowlisted tools the given
+  services can serve.
+- **One status answer, no health.** Barrier status answers `sealed: true` and
+  the `initialized` flag, on REST, MCP and gRPC alike. On REST, `GET /health`
+  and ceremony status answer the sealed envelope, 503 `{"code":"SEALED"}`. The
+  MCP set carries no health or node status tool, and the gRPC `Health` RPC is
+  refused with the typed `Unavailable`.
+- **One probe for every transport.** Build it once and pass it to the REST
+  handler, the MCP tools and the gRPC listener interceptors
+  (`sdkserver.SealedWindowListenerUnaryInterceptor` and
+  `sdkserver.SealedWindowListenerStreamInterceptor`). They then share one
+  `Admission`, so a request that unseals the barrier waits for requests already
+  admitted on any transport. No request admitted afterwards runs anonymously
+  against the unsealed barrier.
+- **The gate travels with the handlers.** It allowlists anonymously while
+  sealed and closes enrollment once the ceremony is operational or the
+  barrier initialized. Once
+  the barrier is unsealed, every mounted route and tool refuses: REST with 503
+  `SEALED_WINDOW_CLOSED`, MCP with `UNAVAILABLE`.
+- **The CA for officer CSRs comes from the ceremony core.** It is set with
+  `CeremonyService.SetCA`, which qrdbd does at boot through
+  `lifecycle.Infra.CeremonyCA`. Without a CA, officer registration answers
+  `ceremony: CA not initialized`.
+
 ## Common tasks
 
 **Check state before anything else.**
@@ -236,7 +312,31 @@ watch -n5 'qrdb barrier status --output json | jq -r .strategy'
 ```
 
 This re-encrypts your data in place and runs asynchronously — the command
-returns as soon as the migration starts, not when it finishes.
+returns as soon as the migration starts, not when it finishes. It is one way:
+no command turns encryption off again. Take a verified backup first
+([../backup-restore/user.md](../backup-restore/user.md)).
+
+- **Confirmation.** The command asks before it starts. Any answer but `y` or
+  `yes`, or no input at all, aborts it. In a script, pass `--assume-yes`
+  (`-y`).
+- **One tenant.** `--tenant acme` migrates that tenant's dedicated barrier
+  instead of the system barrier. A tenant on the shared system barrier is
+  refused: it has no barrier of its own to change.
+- **Shamir target.** Use
+  `--strategy shamir --shamir-threshold 2 --shamir-total 3`.
+- **How the data is converted.** `--mechanism swap` (the default) copies each
+  store into an encrypted one beside it, so allow disk space for the copy;
+  `--mechanism in-place` rewrites the files. `--availability` takes `quiesced`
+  (the default) or `online`; both run the same migration and pause the stores
+  being converted.
+- **Afterwards.** A migrated system barrier comes back **sealed**: unseal it
+  with the new credential. A tenant barrier comes back unsealed under
+  `passphrase`, and sealed under `shamir` until its holder quorum unseals it.
+  The rest of the node keeps serving during a tenant migration. Check a
+  tenant with `qrdb tenant barrier-status --id acme`.
+
+In a cluster, send the command to the leader of the system shard. Any other
+node refuses it and names the leader.
 
 In a cluster, the passphrase you send reaches only the node that accepts the
 command; it is never stored in the cluster or sent to another node. Give
@@ -325,6 +425,28 @@ the key in memory. The seal command then fails with
 still busy, and the node logs it and audits it. The barrier is sealed all the
 same; `qrdb barrier status` confirms it. Raise `drain_timeout` if it happens
 on a healthy node.
+
+## Running in FIPS mode
+
+A node whose Go FIPS 140-3 module is on behaves differently in these places.
+The reasons are in [architecture.md](architecture.md#fips-140-3-mode).
+
+- **Joining a cluster.** The Noise enrollment suite is off. Give a joining node
+  the P-256 keys, `--bootstrap-p256-key` and `--bootstrap-join-p256-key`; a
+  node with only a Noise key refuses to join. SPKI-pinned TLS, DANE and direct
+  HTTPS still work. See [../clustering/cli.md](../clustering/cli.md).
+- **Share holders.** Enrol P-256 or P-384 envelope keys. X25519 keys are
+  refused.
+- **Separation of duties is always strict.** The system Owner cannot mint a
+  join token; a system-tenant Admin can.
+- **The tenant isolation floor is always `strict`,** whatever
+  `tenant.isolation_policy` says. A node that cannot confirm the floor within
+  30 seconds does not start, so start every founding node of a new cluster.
+- **PKCS#12 export** is refused under `GODEBUG=fips140=only`. It still works
+  under `fips140=on`.
+
+In every mode the multicast discovery secret (`--multicast-secret`, or
+`discovery.multicast_secret`) must be at least 16 bytes.
 
 ## Sealing in a cluster
 
@@ -461,8 +583,11 @@ Two conditions must both hold for the gate to be installed:
 1. `auth.so_dual_factor: true` (threaded as `rest.WithSODualFactor()`
    by the orchestrator), and
 2. an SO authenticator is wired (`server.WithSOAuthenticator` →
-   `rest.WithSOAuthenticator`), backed by the Argon2id PIN commit
-   stored at SO bootstrap (`auth.SOAuthenticator.SetSOPIN`).
+   `rest.WithSOAuthenticator`), backed by the PIN commit stored at SO
+   bootstrap (`auth.SOAuthenticator.SetSOPIN`): an Argon2id hash, or
+   PBKDF2-SHA256 in FIPS mode. The stored record names its KDF and the costs
+   it was derived with, and a PIN check derives with those. A record that
+   names only its KDF still verifies.
 
 These two conditions are the only ones, and every network transport follows
 them. The gate does not depend on authentication being configured. With the

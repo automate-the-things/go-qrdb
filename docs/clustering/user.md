@@ -82,29 +82,48 @@ default ports.
    Node 2 uses `--replica-id 2`, `--listen`/`--raft-address 127.0.0.1:63011`,
    `--admin-port 63012` and `--grpc-port 63013`. Node 3 uses `--replica-id 3`,
    `63021`, `63022` and `63023`.
-4. When a leader is elected, initialize the cluster once, against any node:
+4. When a leader is elected, initialize the cluster once, against any node.
+   `qrdb` refuses a PIN file that you do not own or whose mode is wider than
+   0600, so set the mode when you create each file:
 
    ```bash
+   umask 077
+   printf '%s' 'change-me-so-pin'   > so.pin
+   printf '%s' 'change-me-user-pin' > user.pin
+
    qrdb --transport rest --server https://127.0.0.1:63002 --ca-file ca.pem \
      init --so-pin-file so.pin --user-pin-file user.pin \
      --barrier-strategy none --admin-generate
    ```
+
+   `--barrier-strategy none` stores data unencrypted. For encryption at rest
+   use `passphrase`, the default strategy, and give the passphrase with
+   `--passphrase` or in `QRDB_PASSPHRASE`.
 
 5. Check it:
 
    ```bash
    curl --cacert ca.pem https://127.0.0.1:63002/v1/config/initialized
    qrdb --transport rest --server https://127.0.0.1:63002 --ca-file ca.pem \
-     admin peers --shard-id 0
+     admin peers
    ```
 
 The result is replicated; every node leaves "awaiting admin credential" when
 the admin binding commits. A cluster on certificates you supply has no cluster
 CA to hand out, so it never binds ports 63006 or 63007; to join a node without
 issuing its certificate by hand, see
-[Adding a node](#adding-a-node-member-side-csr-join). The full walkthrough is
-[../deployment-multi-node-raft.md](../deployment-multi-node-raft.md); a
-single-node first run is in [../firstboot/user.md](../firstboot/user.md).
+[Adding a node](#adding-a-node-member-side-csr-join). A single-node first run is
+in [../firstboot/user.md](../firstboot/user.md). To give one tenant's databases
+their own replicated Raft groups on this cluster, see
+[../deployment/user.md](../deployment/user.md#run-dedicated-raft-databases-across-nodes).
+
+Every node must use the same `--cluster-trust-domain`
+(`auth.cluster_trust_domain`): nodes check each other's certificate SAN against
+it. The defaults of the flags used above are `--replica-id 1`,
+`--listen 0.0.0.0:63001`, `--raft-address 127.0.0.1:63001`, `--admin-port 63002`,
+`--grpc-port 63003` and `--discovery static`; `--peers`, `--member-identities`
+and the `--tls-*-file` flags have none. On separate hosts always set
+`--raft-address`, because its default is a loopback address.
 
 ### Discovery methods
 
@@ -224,7 +243,7 @@ Copy the printed token into the joining node's `--bootstrap-join-token-file`
 mint a fresh one). Minting requires permission `cluster:join_token`, held by
 `Owner` and by the cluster `Admin` role by default — only the Admin grant survives strict separation of duties,
 which is always on in a FIPS build and voids `Owner`; see
-[../seal/fips140-mode.md](../seal/fips140-mode.md#strict-separation-of-duties-and-clusterjoin_token-under-fips).
+[barrier-seal/architecture.md](../barrier-seal/architecture.md#strict-separation-of-duties-and-clusterjoin_token-under-fips).
 
 ```bash
 # Admitted member: sign joins over both transports
@@ -382,7 +401,7 @@ restriction of its own.
 ```bash
 qrdb admin health            # is this node alive?
 qrdb admin status            # detail
-qrdb admin peers --shard-id 0   # who is in this shard?
+qrdb admin peers             # who is in each shard?
 qrdb admin topology --output json
 ```
 
@@ -514,19 +533,89 @@ too much.
 Generate a plan, read it, then run it:
 
 ```bash
-qrdb rebalance plan --shard 1 --max-moves 10 --output json > plan.json
+qrdb rebalance plan --max-moves 10 --output json > plan.json
 # read plan.json — each move names the shard, the source, the target and the bytes
 qrdb rebalance execute < plan.json
 ```
 
-`plan` only plans; it never moves data. `--max-moves` bounds the disruption.
-`plan` accepts `--dry-run` and `--target-balance`, but the planner does not
-read them yet, so they change nothing. See [cli.md](cli.md) for the full flag
-list.
+`plan` only plans; it never moves data. `--dry-run` is accepted and changes
+nothing. See [cli.md](cli.md) for the full flag list.
+
+`--target-balance` is how far, in percent of the mean load, a node may be from
+the mean. The plan stops once every node is within it, and is empty when they
+all are already. `0`, the default, asks for as balanced as possible; a few
+percent is usually a better goal than churning the cluster for the last point.
+A value outside 0-100 is refused. `--max-moves` bounds the disruption.
+
+A plan names only moves that can run. It leaves out the system shard, which
+every node hosts, a shard with a single voter, and any target that already
+holds a replica of the shard (voter, observer or witness) or was removed from
+it.
 
 The result reports moves completed, moves failed, and the imbalance you actually
 ended up with. Each failed move is listed with the phase it failed in and why,
 so a non-zero `moves_failed` can be acted on without reading node logs.
+
+### What a move does
+
+A move of a shared shard keeps the number of voters as it was:
+
+1. The target is added as an observer. It has no vote yet, so a slow start does
+   not touch the quorum.
+2. The observer catches up with the leader.
+3. It is promoted to a voter and has to be caught up as one.
+4. Only then is the source removed.
+
+**Start the replica on the target.** Nothing starts a shared shard there by
+itself. The node running the move logs `rebalance: adding replica` with the
+shard and the new replica ID; start that replica on the target with the admin
+start-shard call and `join` set. The move gives up after 30 seconds in which
+the new replica makes no progress, or after 10 minutes in all. A move sent over
+REST also ends with its request, after 60 seconds.
+
+The move runs on the shard's leader, and REST forwards the request there. When
+the source is the leader it hands leadership over first.
+
+**A move is one way.** A node removed from a shard can never hold that shard
+again. A later plan does not name it as a target.
+
+**A shard with one voter is not moved.** Add a second replica first.
+
+### Moving a dedicated database's replica
+
+A tenant with `raft` isolation has one Raft group per database, and the cluster
+records which nodes hold it. A move of such a group differs in two ways:
+
+- The target starts its replica by itself, from that record. You start nothing
+  by hand.
+- The source is removed as soon as the target is added as an observer. The move
+  does not wait for the target to catch up. It is promoted to a voter later, in
+  the background, so the group has one voter fewer until then.
+
+So move one replica of a group at a time. Before the next move, wait until the
+node that leads the group logs `placement reconciler: promoted observer
+replica(s) to voting member`. `qrdb admin peers` lists the new replica as soon
+as it is added and does not show whether it votes. To change how many replicas a
+database has, see
+[../deployment/user.md](../deployment/user.md#change-the-replica-count).
+
+### When a move fails
+
+This applies to a shared shard.
+
+The source is still a voter and the shard keeps its quorum. The new replica is
+left where the move got to, because removing it would shut the target out of
+the shard for good. Running the same move again is refused, since the target
+now holds a replica. Finish it by hand once the replica has caught up:
+
+```bash
+qrdb admin member promote 4 --shard-id 7   # the new replica, if still an observer
+qrdb admin member remove 1 --shard-id 7    # the source
+```
+
+Running a plan again after its shared-shard moves completed changes nothing.
+When the shards of one plan are led by different nodes, a later move can fail at
+`leader-routing` with nothing changed: run the plan again for it.
 
 ## From the SDK
 
@@ -810,8 +899,10 @@ it a poll interval.
 works over unary-only transports. It is not a streaming feed.
 
 **Rebalance execute failed some moves.** The result counts them and reports the
-final imbalance. Re-plan and re-run — the plan is computed from current state,
-so a second pass picks up where the first stopped.
+final imbalance, and names the phase each one failed in. A move that failed
+before it added anything can be planned and run again. A shared
+shard's move that failed at `catch-up`, `promote` or `remove-node` left a new
+replica on the target: finish it by hand, see [When a move fails](#when-a-move-fails).
 
 **A joining node refuses to start with "joining an existing cluster is
 unavailable in this release".** An anchor-fetch method is configured

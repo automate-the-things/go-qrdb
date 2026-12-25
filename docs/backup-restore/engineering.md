@@ -46,7 +46,7 @@ type BackupRequest struct {
 	KeyProviderID string            `json:"key_provider_id,omitempty"`   // the keywrap.Provider to wrap this backup's DEK with; defaults to "software" when KeyRef is set
 	KeyRef        string            `json:"key_ref,omitempty"`          // the key reference the named provider resolves; required unless Encryption is explicitly none -- see ../key-wrapping/
 	Metadata      map[string]string `json:"metadata,omitempty"`
-	ShardIDs      []uint64          `json:"shard_ids,omitempty"`         // empty = every shard loaded on the serving node
+	ShardIDs      []uint64          `json:"shard_ids,omitempty"`         // empty = every shard loaded on the serving node but a strict tenant's
 }
 
 type BackupInfo struct {
@@ -108,8 +108,9 @@ is refused.
 ## Invariants
 
 - **`ListBackups` is newest first.**
-- **Empty `ShardIDs` means every shard loaded on the serving node; empty
-  `TargetShards` means every shard in the backup.**
+- **Empty `ShardIDs` means every shard loaded on the serving node except a
+  strict tenant's ([Strict tenants](#strict-tenants)); empty `TargetShards`
+  means every shard in the backup.**
 - **Create is synchronous.** It returns when the backup is `complete` or
   `failed`.
 - **`aes256` is the default.** An empty `Encryption` is `EncryptionAES256`.
@@ -155,6 +156,28 @@ hold several tenants' data.
 `TestClusterAdmin_TenantGrantedPermissionsAreDenied` in `pkg/auth/rbac` proves
 the refusal.
 
+### Strict tenants
+
+A shard snapshot carries its group's records decrypted, so a platform backup
+of a strict tenant's group would hold that tenant's data under an operator's
+key. `BackupService` therefore refuses one
+(`service.SetPlatformBackupGuard`, wired where the dedicated-shard factory
+is). A tenant is strict by `tenant.EffectiveIsolationPolicy`; the policy
+governs isolated tenants only.
+
+- A create or restore that names a strict tenant's shard is refused whole,
+  before any shard is captured or imported.
+- A create that names no shard covers every shard except a strict tenant's;
+  `ShardCount` is the number captured.
+- A restore with no target of a backup that holds a strict tenant's shard is
+  refused; name the other shards.
+- A shard whose owner or whose owner's policy cannot be read is refused.
+
+**Not built:** the tenant's own backup under a tenant-only permission and the
+tenant's key, so a strict tenant's groups have no backup yet. The offline
+`qrdbd start --restore-backup-id` flow runs before the tenant service exists
+and does not make this check.
+
 ## Error semantics
 
 Every one of these fails closed. [api.md](api.md#status-and-error-mapping) has
@@ -169,6 +192,8 @@ the status codes. The types are in `pkg/service` unless noted.
 | `BackupEncryptionKeyRequiredError` | `Encryption` is `aes256`, no `KeyRef` |
 | `BackupKeyDirNotConfiguredError` | the `software` provider is needed and the server has no key directory |
 | `BackupCreateError` | snapshot capture, sealing or the sink write failed |
+| `BackupStrictTenantError` | a create or restore names a strict tenant's shard |
+| `BackupShardOwnerUnresolvedError` | a shard's owner, or the owner's isolation policy, cannot be read |
 | `BackupNotFoundError` | no backup with that ID, on any repository |
 | `BackupChecksumMismatchError` | the `ValidateFirst` check failed |
 | `BackupDecryptionFailedError` | unregistered key provider, or a key reference that does not resolve or unwrap |
@@ -273,10 +298,15 @@ path.
   explicit `none` writes plaintext and warns/audits) lives in
   `sdk/go/conformance`.
 - **Integration**: `make integration-test-backup-restore` runs
-  `backup_cli_test.go`, `backup_restore_test.go` and
-  `backup_destination_cli_test.go` in `test/integration`. CI runs them in the
-  `integration-features` job (`.github/workflows/ci.yml`), which `ci-gate`
-  requires in the full tier.
+  `backup_cli_test.go`, `backup_restore_test.go`,
+  `backup_destination_cli_test.go` and `backup_raft_database_test.go` in
+  `test/integration`. The last restores a raft database's own shard onto a
+  replacement node with an online restore. CI runs them in the
+  `integration-features` job (`.github/workflows/ci.yml`), in the entry whose
+  feature list includes `backup-restore`, and `ci-gate` requires that job in the
+  full tier: on pushes to `main`, the merge queue, the nightly schedule and
+  dispatches on `main`. A pull request runs it only with the `ci:full` label and
+  a changed integration path. A docs-only or web-only change skips it.
 - **Cloud destinations**: the Azure, GCS and S3 `backup.destination` paths run
   against in-process stubs in `sdk/go/node` under the build tags `azureblob`,
   `gcpstorage` and `awss3`, via `make test-objstore-cloud`. CI runs it in the
