@@ -377,6 +377,15 @@ var dataPlaneRules = []rule{
 	// caller's request, refused before anything is read. It reaches a
 	// transport inside ReadError, which would otherwise claim it as a fault.
 	as(&index.InvalidNumericBoundError{}, InvalidArgument),
+	// An index page refused for its limit or for a position that is not one
+	// of the index: the caller's request. An index that cannot be read one
+	// page at a time is a state of the index, not a missing verb: were it
+	// Unimplemented, a client would take the server for one without the call
+	// and fall back to a full scan. Each reaches a transport inside ReadError,
+	// as the bound above does.
+	as(&index.PageLimitError{}, InvalidArgument),
+	as(&index.InvalidPagePositionError{}, InvalidArgument),
+	as(&index.PageUnsupportedError{}, FailedPrecondition),
 	as(&service.ConsistencyError{}, PreconditionFailed),
 	is(watch.ErrCompacted, OutOfRange),
 	// A replay requested of a store that keeps no change history.
@@ -735,6 +744,7 @@ var placementRules = []rule{
 	// A rebalance whose placement records could not be read was refused
 	// whole, nothing changed: retryable, as a membership read failure is.
 	as(&service.RebalancePlacementReadError{}, Unavailable),
+	as(&service.InvalidTargetBalanceError{}, InvalidArgument),
 	as(&tenant.InvalidTenantIDCharError{}, InvalidArgument),
 	// A replica refused on a node that does not advertise a feature the group
 	// uses: the request is well formed and conflicts with the node's release,
@@ -882,6 +892,9 @@ var backupRules = []rule{
 	// A shard snapshot export found no exportable snapshot within its poll
 	// bound behind a concurrent request: retryable, nothing was exported.
 	as(&service.ShardSnapshotTimeoutError{}, Unavailable),
+	// A strict tenant's groups are not the platform's to back up or restore.
+	as(&service.BackupStrictTenantError{}, PermissionDenied),
+	as(&service.BackupShardOwnerUnresolvedError{}, PermissionDenied),
 	as(&service.BackupEmptyDestinationError{}, InvalidArgument),
 	as(&service.BackupEmptyIDError{}, InvalidArgument),
 	as(&service.BackupEncryptionKeyRequiredError{}, InvalidArgument),

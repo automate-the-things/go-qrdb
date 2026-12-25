@@ -262,7 +262,7 @@ func newTestReceiverFull(
 	recv, err := clusterkeys.NewReceiver(
 		kd, reg, placements,
 		"cluster.local", followerNodeID,
-		ca.pool, nil, follower.pem,
+		ca.pool, nil, nil, follower.pem,
 		newTestLogger(),
 	)
 	if err != nil {
@@ -359,7 +359,7 @@ func TestNewReceiver_NilKD(t *testing.T) {
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{}
 	_, _, followerCertPEM := simpleNodeCert(t)
-	_, err := clusterkeys.NewReceiver(nil, reg, placements, "cluster.local", "node-1", nil, nil, followerCertPEM, nil)
+	_, err := clusterkeys.NewReceiver(nil, reg, placements, "cluster.local", "node-1", nil, nil, nil, followerCertPEM, nil)
 	if !errors.Is(err, clusterkeys.ErrNilReceiver) {
 		t.Errorf("expected ErrNilReceiver, got %v", err)
 	}
@@ -369,7 +369,7 @@ func TestNewReceiver_NilRegistry(t *testing.T) {
 	kd := newTestKDReceiver(t, mustP256Key(t), "node-1")
 	placements := &staticPlacementGetter{}
 	_, _, certPEM := simpleNodeCert(t)
-	_, err := clusterkeys.NewReceiver(kd, nil, placements, "cluster.local", "node-1", nil, nil, certPEM, nil)
+	_, err := clusterkeys.NewReceiver(kd, nil, placements, "cluster.local", "node-1", nil, nil, nil, certPEM, nil)
 	if !errors.Is(err, clusterkeys.ErrNilRegistry) {
 		t.Errorf("expected ErrNilRegistry, got %v", err)
 	}
@@ -379,7 +379,7 @@ func TestNewReceiver_NilPlacements(t *testing.T) {
 	kd := newTestKDReceiver(t, mustP256Key(t), "node-1")
 	reg, _ := newTestRegistry(t)
 	_, _, certPEM := simpleNodeCert(t)
-	_, err := clusterkeys.NewReceiver(kd, reg, nil, "cluster.local", "node-1", nil, nil, certPEM, nil)
+	_, err := clusterkeys.NewReceiver(kd, reg, nil, "cluster.local", "node-1", nil, nil, nil, certPEM, nil)
 	if !errors.Is(err, clusterkeys.ErrNilPlacements) {
 		t.Errorf("expected ErrNilPlacements, got %v", err)
 	}
@@ -390,7 +390,7 @@ func TestNewReceiver_EmptySelfNodeID(t *testing.T) {
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{}
 	_, _, certPEM := simpleNodeCert(t)
-	_, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "", nil, nil, certPEM, nil)
+	_, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "", nil, nil, nil, certPEM, nil)
 	if !errors.Is(err, clusterkeys.ErrEmptySelfNodeID) {
 		t.Errorf("expected ErrEmptySelfNodeID, got %v", err)
 	}
@@ -400,7 +400,7 @@ func TestNewReceiver_EmptyDeliveryCertPEM(t *testing.T) {
 	kd := newTestKDReceiver(t, mustP256Key(t), "node-1")
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{}
-	_, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "node-1", nil, nil, nil, nil)
+	_, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "node-1", nil, nil, nil, nil, nil)
 	if !errors.Is(err, clusterkeys.ErrEmptyDeliveryCert) {
 		t.Errorf("expected ErrEmptyDeliveryCert, got %v", err)
 	}
@@ -411,7 +411,7 @@ func TestNewReceiver_NilLogger_UsesDefault(t *testing.T) {
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{}
 	_, _, certPEM := simpleNodeCert(t)
-	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "node-1", nil, nil, certPEM, nil)
+	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "node-1", nil, nil, nil, certPEM, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -422,7 +422,7 @@ func TestNewReceiver_NilLogger_UsesDefault(t *testing.T) {
 
 func TestNewSender_NilResolver(t *testing.T) {
 	ca := newTestCA(t)
-	_, err := clusterkeys.NewSender(nil, http.DefaultClient, ca.pool, "cluster.local", nil, newTestLogger())
+	_, err := clusterkeys.NewSender(nil, http.DefaultClient, ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if !errors.Is(err, clusterkeys.ErrNilResolver) {
 		t.Errorf("expected ErrNilResolver, got %v", err)
 	}
@@ -431,7 +431,7 @@ func TestNewSender_NilResolver(t *testing.T) {
 func TestNewSender_NilClient(t *testing.T) {
 	resolver := &staticURLResolver{}
 	ca := newTestCA(t)
-	_, err := clusterkeys.NewSender(resolver, nil, ca.pool, "cluster.local", nil, newTestLogger())
+	_, err := clusterkeys.NewSender(resolver, nil, ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if !errors.Is(err, clusterkeys.ErrNilClient) {
 		t.Errorf("expected ErrNilClient, got %v", err)
 	}
@@ -439,7 +439,7 @@ func TestNewSender_NilClient(t *testing.T) {
 
 func TestNewSender_NilCAPool(t *testing.T) {
 	resolver := &staticURLResolver{}
-	_, err := clusterkeys.NewSender(resolver, http.DefaultClient, nil, "cluster.local", nil, newTestLogger())
+	_, err := clusterkeys.NewSender(resolver, http.DefaultClient, nil, "cluster.local", nil, nil, newTestLogger())
 	if !errors.Is(err, clusterkeys.ErrNilCAPool) {
 		t.Errorf("expected ErrNilCAPool, got %v", err)
 	}
@@ -448,7 +448,7 @@ func TestNewSender_NilCAPool(t *testing.T) {
 func TestNewSender_EmptyTrustDomain(t *testing.T) {
 	resolver := &staticURLResolver{}
 	ca := newTestCA(t)
-	_, err := clusterkeys.NewSender(resolver, http.DefaultClient, ca.pool, "", nil, newTestLogger())
+	_, err := clusterkeys.NewSender(resolver, http.DefaultClient, ca.pool, "", nil, nil, newTestLogger())
 	if !errors.Is(err, clusterkeys.ErrEmptyTrustDomain) {
 		t.Errorf("expected ErrEmptyTrustDomain, got %v", err)
 	}
@@ -457,7 +457,7 @@ func TestNewSender_EmptyTrustDomain(t *testing.T) {
 func TestNewSender_NilLogger_UsesDefault(t *testing.T) {
 	resolver := &staticURLResolver{}
 	ca := newTestCA(t)
-	sender, err := clusterkeys.NewSender(resolver, http.DefaultClient, ca.pool, "cluster.local", nil, nil)
+	sender, err := clusterkeys.NewSender(resolver, http.DefaultClient, ca.pool, "cluster.local", nil, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -476,7 +476,7 @@ func TestNodeKeyHandler_ServesNodeCert(t *testing.T) {
 	kd := newTestKDReceiver(t, follower.key, "follower-node-1")
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{}
-	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1", ca.pool, nil, follower.pem, newTestLogger())
+	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1", ca.pool, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -502,7 +502,7 @@ func TestNodeKeyHandler_MethodNotAllowed(t *testing.T) {
 	kd := newTestKDReceiver(t, follower.key, "follower-node-1")
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{}
-	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1", nil, nil, follower.pem, newTestLogger())
+	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1", nil, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -527,7 +527,7 @@ func TestHandler_MethodNotAllowed(t *testing.T) {
 	kd := newTestKDReceiver(t, follower.key, "follower-node-1")
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{}
-	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1", nil, nil, follower.pem, newTestLogger())
+	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1", nil, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -777,7 +777,7 @@ func newReleaseGapFixture(t *testing.T) *releaseGapFixture {
 	_, srv := newTestReceiverFull(t, ca, follower, "follower-node-1", followerReg, &staticPlacementGetter{p: p})
 
 	resolver := &staticURLResolver{raftAddr: "follower-node-1:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -985,7 +985,7 @@ func TestHandler_SelfManaged_RoundTrip(t *testing.T) {
 
 	// ---- Sender ----
 	resolver := &staticURLResolver{raftAddr: "follower-node-1:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1036,7 +1036,7 @@ func TestHandler_IdempotentDelivery(t *testing.T) {
 	_, srv := newTestReceiverFull(t, ca, follower, "follower-node-1", followerReg, &staticPlacementGetter{p: p})
 
 	resolver := &staticURLResolver{raftAddr: "follower-node-1:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1087,7 +1087,7 @@ func TestHandler_NoPeerCert_Refused(t *testing.T) {
 	var postCount atomic.Int64
 	kd := newTestKDReceiver(t, follower.key, "follower-node-1")
 	recv, err := clusterkeys.NewReceiver(kd, followerReg, &staticPlacementGetter{p: p},
-		"cluster.local", "follower-node-1", ca.pool, nil, follower.pem, newTestLogger())
+		"cluster.local", "follower-node-1", ca.pool, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -1105,7 +1105,7 @@ func TestHandler_NoPeerCert_Refused(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	resolver := &staticURLResolver{raftAddr: "follower-node-1:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1147,7 +1147,7 @@ func TestHandler_EvilClusterNode_RejectedAtPlacement(t *testing.T) {
 	// Placement lookup returns an error — no entry for this tenant/database.
 	placements := &staticPlacementGetter{err: errors.New("no placement entry")}
 	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1",
-		ca.pool, nil, follower.pem, newTestLogger())
+		ca.pool, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -1190,7 +1190,7 @@ func TestHandler_InvalidPeerCert(t *testing.T) {
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{err: errors.New("should not reach")}
 	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1",
-		ca.pool, nil, follower.pem, newTestLogger())
+		ca.pool, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -1246,7 +1246,7 @@ func TestSender_FetchNodeKey_NonP256(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1276,7 +1276,7 @@ func TestSender_FetchNodeKey_NonP256(t *testing.T) {
 func TestSender_Deliver_ResolveURLFails(t *testing.T) {
 	ca := newTestCA(t)
 	resolver := &staticURLResolver{raftAddr: "other-addr", adminURL: "http://irrelevant"}
-	sender, err := clusterkeys.NewSender(resolver, http.DefaultClient, ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, http.DefaultClient, ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1323,7 +1323,7 @@ func TestDistributeTenantKey_SkipsSelf(t *testing.T) {
 	var postCount atomic.Int64
 	kd := newTestKDReceiver(t, follower.key, "follower-node-1")
 	recv, err := clusterkeys.NewReceiver(kd, followerReg, &staticPlacementGetter{p: p},
-		"cluster.local", "follower-node-1", ca.pool, nil, follower.pem, newTestLogger())
+		"cluster.local", "follower-node-1", ca.pool, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -1337,7 +1337,7 @@ func TestDistributeTenantKey_SkipsSelf(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower-node-1:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1406,7 +1406,7 @@ func TestDistributeTenantKey_DeliversToFollowersConcurrently(t *testing.T) {
 		resolver[addr] = srv.URL
 		p.Replicas = append(p.Replicas, placement.Replica{ReplicaID: uint64(i + 2), NodeID: id, RaftAddr: addr})
 	}
-	sender, err := clusterkeys.NewSender(resolver, &http.Client{}, ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, &http.Client{}, ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1449,7 +1449,7 @@ func TestDistributeTenantKey_JoinsEveryFollowerError(t *testing.T) {
 			{ReplicaID: 4, NodeID: "accepting", RaftAddr: "accepting:9000"},
 		},
 	}
-	sender, err := clusterkeys.NewSender(resolver, &http.Client{}, ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, &http.Client{}, ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1514,7 +1514,7 @@ func TestDistributeTenantKey_OwnKeyOnEveryNode_ShipsNothing(t *testing.T) {
 					{ReplicaID: 2, NodeID: "follower", RaftAddr: "follower:9000"},
 				},
 			}
-			sender, err := clusterkeys.NewSender(mapURLResolver{"follower:9000": follower.URL}, &http.Client{}, ca.pool, "cluster.local", nil, newTestLogger())
+			sender, err := clusterkeys.NewSender(mapURLResolver{"follower:9000": follower.URL}, &http.Client{}, ca.pool, "cluster.local", nil, nil, newTestLogger())
 			if err != nil {
 				t.Fatalf("NewSender: %v", err)
 			}
@@ -1576,7 +1576,7 @@ func TestDistributeTenantKey_Shamir_ShipsNothing(t *testing.T) {
 					{ReplicaID: 2, NodeID: "follower", RaftAddr: "follower:9000"},
 				},
 			}
-			sender, err := clusterkeys.NewSender(mapURLResolver{"follower:9000": follower.URL}, &http.Client{}, ca.pool, "cluster.local", nil, newTestLogger())
+			sender, err := clusterkeys.NewSender(mapURLResolver{"follower:9000": follower.URL}, &http.Client{}, ca.pool, "cluster.local", nil, nil, newTestLogger())
 			if err != nil {
 				t.Fatalf("NewSender: %v", err)
 			}
@@ -1612,7 +1612,7 @@ func TestDistributeTenantKey_Uninitialized_ShipsNothing(t *testing.T) {
 			{ReplicaID: 2, NodeID: "follower", RaftAddr: "follower:9000"},
 		},
 	}
-	sender, err := clusterkeys.NewSender(mapURLResolver{"follower:9000": follower.URL}, &http.Client{}, ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(mapURLResolver{"follower:9000": follower.URL}, &http.Client{}, ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1658,7 +1658,7 @@ func TestSender_FetchNodeKey_MITMSelfSigned(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1702,7 +1702,7 @@ func TestSender_FetchNodeKey_WrongNodeSAN(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1745,7 +1745,7 @@ func TestSender_FetchNodeKey_NoSAN(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -1819,7 +1819,7 @@ func newMinimalReceiver(t *testing.T, follower *testNodeBundle, caPool *x509.Cer
 	kd := newTestKDReceiver(t, follower.key, "follower-node-1")
 	reg, _ := newTestRegistry(t)
 	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1",
-		caPool, nil, follower.pem, newTestLogger())
+		caPool, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -1981,7 +1981,7 @@ func TestHandler_TrustDomainMismatch(t *testing.T) {
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{err: errors.New("not reached")}
 	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1",
-		ca.pool, nil, follower.pem, newTestLogger())
+		ca.pool, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -2020,7 +2020,7 @@ func TestHandler_CorrectNodeSAN_Proceeds(t *testing.T) {
 	reg, _ := newTestRegistry(t)
 	placements := &staticPlacementGetter{err: errors.New("will not reach")}
 	recv, err := clusterkeys.NewReceiver(kd, reg, placements, "cluster.local", "follower-node-1",
-		ca.pool, nil, follower.pem, newTestLogger())
+		ca.pool, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -2075,7 +2075,7 @@ func TestHandler_SelfManaged_InvalidSealedBlob(t *testing.T) {
 	// Rebuild the receiver so it has the correct follower registry.
 	kd := newTestKDReceiver(t, follower.key, "follower-node-1")
 	fullRecv, err := clusterkeys.NewReceiver(kd, followerReg, &staticPlacementGetter{p: p},
-		"cluster.local", "follower-node-1", ca.pool, nil, follower.pem, newTestLogger())
+		"cluster.local", "follower-node-1", ca.pool, nil, nil, follower.pem, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -2097,7 +2097,7 @@ func TestSender_FetchNodeKey_NonOKStatus(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -2126,7 +2126,7 @@ func TestSender_FetchNodeKey_InvalidPEM(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -2159,7 +2159,7 @@ func TestSender_FetchNodeKey_BadCertDER(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -2200,7 +2200,7 @@ func TestSender_Deliver_PostNonOK(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -2228,7 +2228,7 @@ func TestSender_DeliverSelfManaged_UninitializedBarrier(t *testing.T) {
 
 	ca := newTestCA(t)
 	resolver := &staticURLResolver{raftAddr: "irrelevant:9000", adminURL: "http://127.0.0.1:0"}
-	sender, err := clusterkeys.NewSender(resolver, http.DefaultClient, ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, http.DefaultClient, ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}

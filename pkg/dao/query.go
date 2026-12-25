@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
@@ -58,8 +59,9 @@ func (d *genericDAO[E]) Find(ctx context.Context) *QueryBuilder[E] {
 	}
 }
 
-// Where adds a parameterized filter to the query. Field names are
-// validated against entity struct fields. Operators are validated
+// Where adds a parameterized filter to the query. A field is named by its
+// Go name or its JSON name, validated against the entity struct; a name that
+// is both is the Go one. Operators are validated
 // against the supported whitelist. Values are always parameterized
 // and never string-interpolated.
 //
@@ -85,6 +87,9 @@ func (q *QueryBuilder[E]) Where(expr string, args ...interface{}) *QueryBuilder[
 		q.err = err
 		return q
 	}
+
+	// The planner and the evaluator know Go field names only.
+	fieldName = q.dao.goFieldName(fieldName)
 
 	// Handle BETWEEN ... AND ... syntax: strip "AND ?" from argCount
 	// (already handled by parseExpression returning argCount=2).
@@ -314,10 +319,11 @@ func (q *QueryBuilder[E]) fullScanWithFilters() ([]E, error) {
 	return q.applyPostFilters(entities, predicates), nil
 }
 
-// executeIndexLookup executes an exact-value index lookup and applies
+// executeIndexLookup executes an exact-value index lookup, one per value of
+// an IN predicate, and applies
 // post-filters to the results.
 func (q *QueryBuilder[E]) executeIndexLookup(plan *planner.Plan) ([]E, error) {
-	entities, err := q.dao.QueryByIndex(q.ctx, plan.IndexField, plan.ExactValue)
+	entities, err := q.dao.queryByIndexValues(q.ctx, plan.IndexField, lookupValues(plan))
 	if err != nil {
 		return nil, err
 	}
@@ -327,6 +333,15 @@ func (q *QueryBuilder[E]) executeIndexLookup(plan *planner.Plan) ([]E, error) {
 	}
 
 	return entities, nil
+}
+
+// lookupValues returns the values an index lookup plan asks its index for:
+// the set of an IN predicate, or the one value of an equality.
+func lookupValues(plan *planner.Plan) []interface{} {
+	if plan.ExactValues != nil {
+		return plan.ExactValues
+	}
+	return []interface{}{plan.ExactValue}
 }
 
 // executeIndexScan executes a range scan on an index and applies
@@ -404,91 +419,56 @@ func successorBound(v interface{}) string {
 	return fmt.Sprint(v) + "\x00"
 }
 
-// executeIndexIntersection executes multiple sub-plans independently and
-// intersects the resulting entity key sets. Only entities present in ALL
-// sub-plan results are returned.
+// executeIndexIntersection reads the storage keys each sub-plan's index
+// selects and loads the entities whose key is in every one of them. Keys are
+// compared, never entities: two decoded copies of one record need not look
+// alike, and two records may.
 func (q *QueryBuilder[E]) executeIndexIntersection(plan *planner.Plan) ([]E, error) {
 	if len(plan.SubPlans) == 0 {
 		return q.fullScan()
 	}
 
-	// Execute each sub-plan to get entity sets.
-	var sets []map[string]struct{}
-	for _, sub := range plan.SubPlans {
-		var entities []E
-		var err error
-		switch sub.Type {
-		case planner.PlanIndexLookup:
-			entities, err = q.executeIndexLookup(sub)
-		case planner.PlanIndexScan:
-			entities, err = q.executeIndexScan(sub)
-		default:
-			continue
-		}
+	var common [][]byte
+	for i, sub := range plan.SubPlans {
+		keys, err := q.subPlanKeys(sub)
 		if err != nil {
 			return nil, err
 		}
-
-		keySet := make(map[string]struct{}, len(entities))
-		for _, e := range entities {
-			keySet[fmt.Sprintf("%v", any(e))] = struct{}{}
+		if i == 0 {
+			common = keys
+			continue
 		}
-		q.dao.discard(entities...)
-		sets = append(sets, keySet)
-	}
 
-	if len(sets) == 0 {
-		return q.fullScan()
-	}
-
-	// Intersect: start with the smallest set for efficiency.
-	smallest := 0
-	for i := 1; i < len(sets); i++ {
-		if len(sets[i]) < len(sets[smallest]) {
-			smallest = i
+		selected := make(map[string]struct{}, len(keys))
+		for _, k := range keys {
+			selected[string(k)] = struct{}{}
 		}
+		common = slices.DeleteFunc(common, func(k []byte) bool {
+			_, ok := selected[string(k)]
+			return !ok
+		})
 	}
 
-	// Re-execute the first sub-plan to get actual entities (we need the typed values).
-	firstSub := plan.SubPlans[0]
-	var baseEntities []E
-	var err error
-	switch firstSub.Type {
-	case planner.PlanIndexLookup:
-		baseEntities, err = q.executeIndexLookup(firstSub)
-	case planner.PlanIndexScan:
-		baseEntities, err = q.executeIndexScan(firstSub)
-	}
+	entities, err := q.dao.loadEntities(q.ctx, common)
 	if err != nil {
 		return nil, err
 	}
 
-	// Filter to entities present in ALL other sets.
-	var result []E
-	for _, e := range baseEntities {
-		key := fmt.Sprintf("%v", any(e))
-		inAll := true
-		for i, set := range sets {
-			if i == 0 {
-				continue
-			}
-			if _, ok := set[key]; !ok {
-				inAll = false
-				break
-			}
-		}
-		if inAll {
-			result = append(result, e)
-			continue
-		}
-		q.dao.discard(e)
-	}
-
 	if len(plan.PostFilters) > 0 {
-		result = q.applyPostFilters(result, plan.PostFilters)
+		entities = q.applyPostFilters(entities, plan.PostFilters)
 	}
 
-	return result, nil
+	return entities, nil
+}
+
+// subPlanKeys returns the storage keys one sub-plan of an intersection
+// selects. The planner intersects single-field lookups and scans only.
+func (q *QueryBuilder[E]) subPlanKeys(sub *planner.Plan) ([][]byte, error) {
+	if sub.Type == planner.PlanIndexLookup {
+		return q.dao.indexKeys(q.ctx, sub.IndexField, lookupValues(sub))
+	}
+	start, end := scanInterval(sub)
+	return q.dao.scanIndexKeys(q.ctx, sub.IndexField, start, end)
 }
 
 // executeFullScan performs a full entity scan and applies all predicates
@@ -581,6 +561,31 @@ func (d *genericDAO[E]) validFieldMap() map[string]struct{} {
 		}
 	}
 	return fields
+}
+
+// goFieldName returns the Go name of the field that name, a key of
+// validFieldMap, refers to. A Go name wins over another field's equal JSON
+// name.
+func (d *genericDAO[E]) goFieldName(name string) string {
+	eType := reflect.TypeOf(d.newEntity())
+	if eType.Kind() == reflect.Pointer {
+		eType = eType.Elem()
+	}
+
+	resolved := name
+	for i := 0; i < eType.NumField(); i++ {
+		f := eType.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		if f.Name == name {
+			return name
+		}
+		if resolved == name && jsonFieldName(eType, f.Name) == name {
+			resolved = f.Name
+		}
+	}
+	return resolved
 }
 
 // isNumericKind reports whether a struct field's kind is ordered numerically

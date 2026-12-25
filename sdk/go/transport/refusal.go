@@ -17,6 +17,7 @@ import (
 	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
+	"github.com/jeremyhahn/go-qrdb/internal/indexpagewire"
 	"github.com/jeremyhahn/go-qrdb/internal/wireconflict"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
@@ -158,6 +159,15 @@ var refusalErrors = map[string]func(md map[string]string) error{
 	},
 	barrierkeywire.ReasonUnavailable: func(md map[string]string) error {
 		return &seal.BarrierKeyUnavailableError{Barrier: barrierkeywire.Barrier(md)}
+	},
+	indexpagewire.ReasonLimit: func(md map[string]string) error {
+		return indexpagewire.Limit(md)
+	},
+	indexpagewire.ReasonInvalidPosition: func(md map[string]string) error {
+		return indexpagewire.InvalidPosition(md)
+	},
+	indexpagewire.ReasonUnsupported: func(md map[string]string) error {
+		return indexpagewire.Unsupported(md)
 	},
 }
 

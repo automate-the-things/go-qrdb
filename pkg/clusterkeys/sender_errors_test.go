@@ -44,7 +44,7 @@ func followerMeta() keydelivery.Meta {
 func TestSender_SealFor_ResolveURLFails(t *testing.T) {
 	ca := newTestCA(t)
 	resolver := &staticURLResolver{raftAddr: "other-addr", adminURL: "http://irrelevant"}
-	sender, err := clusterkeys.NewSender(resolver, http.DefaultClient, ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, http.DefaultClient, ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestSender_Deliver_NodeKeyFetchFails(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestSender_Deliver_PostTransportFails(t *testing.T) {
 	defer srv.Close()
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -139,7 +139,7 @@ func conflictReceiver(t *testing.T, body string) (*clusterkeys.Sender, placement
 	t.Cleanup(srv.Close)
 
 	resolver := &staticURLResolver{raftAddr: "follower:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
+	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, nil, newTestLogger())
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}

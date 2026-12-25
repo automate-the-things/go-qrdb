@@ -470,10 +470,9 @@ func WithHolderActLimiter(l ratelimit.Limiter) NodeOption {
 // server.WithNodeAttributeSource. Without it every node is refused for a
 // tenant whose policy has a selector: go-qrdb appraises nothing.
 //
-// Not enforced yet: in this release the option only supplies the dependency
-// the placement slices of row serving-set-placement will ask. No placement,
-// scale, rebalance, key-delivery or init path consults it, so it has no
-// effect on where a tenant's replicas or keys go.
+// Not consulted yet: key delivery and barrier init refuse every node for a
+// tenant whose policy has a selector, as with no source, whether or not one is
+// set here, and no placement, scale or rebalance path asks it.
 func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) NodeOption {
 	return func(o *nodeOptions) { o.nodeAttributeSource = src }
 }
@@ -483,10 +482,10 @@ func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) NodeOption
 // placement policy requires attestation is served by no node without it.
 // Equivalent to server.WithNodeAdmission.
 //
-// Not enforced yet: in this release the option only supplies the dependency
-// the placement slices of row serving-set-placement will ask. No placement,
-// scale, rebalance, key-delivery or init path consults it, so it has no
-// effect on where a tenant's replicas or keys go.
+// Not consulted yet: key delivery and barrier init refuse every node for a
+// tenant whose policy requires attestation, as with no appraisal, whether or
+// not one is set here, and admit a tenant with no policy without asking it. No
+// placement, scale or rebalance path asks it.
 func WithNodeAdmission(a placementpolicy.NodeAdmission) NodeOption {
 	return func(o *nodeOptions) { o.nodeAdmission = a }
 }
@@ -1600,7 +1599,7 @@ type Node struct {
 	peerAttestation *middleware.PeerAttestationGate
 
 	// joinAttestation carries WithJoinAttestation from the node constructor
-	// to the feature gate (raftbackend.NewFeatureGate).
+	// to the feature gate (newFeatureGate).
 	joinAttestation *joinattest.Gate
 
 	// trustPool is the dynamic client-auth trust pool (pkg/clienttrust)
@@ -2853,7 +2852,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		n.databaseObjstoreOpener(pending.cfg.Raft.DataDir, pending.cfg))
 	n.dbManager = dbManager
 
-	gate, err := raftbackend.NewFeatureGate(host, pending.cfg.Raft.ReplicaID, shard.ShardKV, pending.cfg.Raft.DataDir, n.joinAttestation)
+	gate, err := n.newFeatureGate(host, pending.cfg)
 	if err != nil {
 		_ = host.Close()
 		_ = dbManager.Close()
@@ -3054,6 +3053,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		// service.RestoreShardOnline). Mirrors cmd/qrdbd/start.go's wiring.
 		if n.raftBackend != nil && svcNode.Backup != nil {
 			service.SetShardRestarter(svcNode.Backup, n.raftBackend)
+			service.SetPlatformBackupGuard(svcNode.Backup, n.raftBackend, svcNode.Tenant)
 		}
 		reconciler = ti.Reconciler
 		// A node placement assigns to a tenant's group registers the
@@ -3236,6 +3236,24 @@ func (n *Node) attachVolumeCatalog(host service.Host) error {
 		}
 	}
 	return nil
+}
+
+// newFeatureGate returns the feature gate for the groups of host, logging to
+// the node's logger, or nil when host has no transport: its groups hold only
+// this process and need no gate. It is raftbackend.NewFeatureGate with the
+// node's logger, and both clustered start paths build their gate here.
+func (n *Node) newFeatureGate(host *quicraft.Host, cfg *qrdbconfig.Config) (*featuregate.Gate, error) {
+	if host.NodeIdentity() == "" {
+		return nil, nil
+	}
+	return featuregate.New(featuregate.Config{
+		Self:            featuregate.Self{ReplicaID: cfg.Raft.ReplicaID},
+		SystemShardID:   shard.ShardKV,
+		Members:         featuregate.HostMembership(host),
+		LedgerDir:       cfg.Raft.DataDir,
+		JoinAttestation: n.joinAttestation,
+		Logger:          n.logger,
+	})
 }
 
 // startTenantMoves wires tenant moves between volume pools over the catalog
@@ -4119,7 +4137,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	}
 	n.host = host
 
-	gate, err := raftbackend.NewFeatureGate(host, cfg.Raft.ReplicaID, shard.ShardKV, cfg.Raft.DataDir, n.joinAttestation)
+	gate, err := n.newFeatureGate(host, cfg)
 	if err != nil {
 		_ = host.Close()
 		return nil, &HostCreateError{Err: err}

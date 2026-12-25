@@ -24,7 +24,7 @@ go-qrdb is dual-licensed:
 |---|---|
 | `Makefile` — `release-alpha` | the release recipe, run by hand: explicit version, lockstep audit, CHANGELOG reconciliation, standalone resolution of each nested module, duplicate-tag check, signed annotated tags, one atomic push, and a probe that asks the remote what it holds when a push reports failure |
 | `.github/workflows/release.yml` | the Release workflow: `push: tags: ["v*"]` and `workflow_dispatch:` (no inputs; a tag ref only), `validate`, the gate jobs (`gate`, `gate-sweeps`, `gate-tags`, the `coverage` legs and `coverage-merge`), `image` (`ghcr.io/${{ github.repository_owner }}/go-qrdb`) and `publish`, no bot secret of any kind |
-| `.github/workflows/release-on-push.yml` | one `-alpha` tag per green push to `main` (#2815): `workflow_run` of CI on `main`, success and push only; stops on a commit a `v*` tag already names; next version from the highest `v*` tag, VERSION the floor; root and lockstep module tags in one atomic push, no force; then `gh workflow run release.yml --ref <tag>` |
+| `.github/workflows/release-on-push.yml` | one `-alpha` tag per green push to `main` (#2815): `workflow_run` of CI on `main`, success and push only; creates no tag on a commit a `v*` tag already names; next version from the highest `v*` tag, VERSION the floor; root and lockstep module tags in one atomic push, no force; then `gh workflow run release.yml --ref <tag>`, up to five tries, unless the tag has a release or a Release run under way; a re-run does the same for a tag the workflow pushed itself (#2923) |
 | `scripts/check-tag-lockstep.sh`, `scripts/lockstep-modules.sh`, `lockstep-baseline` | the lockstep audit and the module-set derivation both the publisher and the auditor read |
 | `scripts/check-version-reconciled.sh` | VERSION/CHANGELOG/tag reconciliation, run by `release-alpha`, by the Release Lockstep workflow, and by `validate` above |
 | `.github/workflows/release-lockstep.yml` | the defence-in-depth audit on every tag push |
@@ -49,15 +49,21 @@ go-qrdb is dual-licensed:
   (`releaseOnPushDefects`) holds it to: `workflow_run` of `CI`,
   `types: [completed]`, `branches: [main]`; the job's
   `if: conclusion == 'success' && event == 'push'`; checkout of
-  `head_sha` with `fetch-depth: 0`; the stop on an existing `v*` tag; the
+  `head_sha` with `fetch-depth: 0`; no second tag on a commit a `v*` tag names, and the
+  `pushed` output when `github-actions[bot]` is that tag's tagger; the
   version-sort command; the lockstep module tags and
   `check-tag-lockstep.sh`; `git push --atomic` with no force or delete;
-  `gh workflow run release.yml --ref "${TAG}"`; job permissions exactly
+  `gh workflow run release.yml --ref "${TAG}"` for the chosen or the `pushed`
+  tag, in a bounded retry after the checks for a Release run and a release,
+  with a non-zero exit when no try succeeds; job permissions exactly
   `contents: write, actions: write`; and
   `concurrency: {group: release-on-push, cancel-in-progress: false}`.
   `TestReleaseOnPushChoosesTheNextAlphaTag` runs the version step on fixture
   histories and `TestReleaseOnPushPushesLockstepTagsAndNeverMovesOne` runs
-  the push step against a bare origin.
+  the push step against a bare origin. `TestReleaseOnPushRerun` and
+  `TestReleaseOnPushDispatch` run the steps with a stub `gh`: a re-run after
+  a failed dispatch, a hand tag, a release or a Release run already there, a
+  dispatch that fails and then succeeds, and a state that cannot be read.
 - **`release-alpha` never writes VERSION and never commits.** It tags `HEAD`
   and refuses, before anything is fetched or written, unless three things
   hold: `VERSION` on `HEAD` already names the requested release (otherwise:
@@ -697,7 +703,7 @@ test on arm64 or runs a shipped binary. Three steps close that gap:
   architecture, the commit, the date and each target's result.
 - `make release-smoke PLATFORM=linux/arm64` (`scripts/release-smoke.sh`)
   runs the four published arm64 binaries natively from `dist/`: `<file>
-  version` must exit 0 and print the build's version, the plain ones with
+  version` must exit 0 and print the build's version and the commit's time, the plain ones with
   `GODEBUG` unset and the FIPS ones under `GODEBUG=fips140=only`, so the Go
   FIPS module's integrity self-test runs on arm64. `make integration-test`
   runs binaries the harness builds from source with cgo, and
@@ -705,6 +711,15 @@ test on arm64 or runs a shipped binary. Three steps close that gap:
   step that executes what ships. A foreign binary cannot run natively, so it
   refuses a `PLATFORM` that is not the host's. `make test-release-smoke` (a
   lint gate) pins it with stub artifacts.
+- The release's SBOMs come from `scripts/sbom`, run by
+  `scripts/release-assets.sh`. `make sbom` writes one for each binary, tarball
+  and Go module into `dist/`; `make sbom-image` writes the image's into `bin/`
+  (`IMAGE_SBOM_DIR`), because the Release workflow builds the image in a job
+  of its own, which hands the file to the publish job. `make
+  release-assets-check` fails when an artifact has no SBOM, when an SBOM is
+  not CycloneDX, or when it names another build's SHA-256.
+  `test/buildgates/release_assets_test.go` pins those refusals, and that a new
+  `go.mod` gets an SBOM. They are not signed yet.
 
 ### Cluster stage, locally
 

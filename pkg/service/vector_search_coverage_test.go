@@ -397,7 +397,7 @@ func TestEnsureHNSWIndex_LoadsVectorsFromStorage(t *testing.T) {
 	assert.Equal(t, int64(2), idx.Count())
 }
 
-func TestEnsureHNSWIndex_ScanFailureContinues(t *testing.T) {
+func TestEnsureHNSWIndex_ScanFailureLeavesNoIndex(t *testing.T) {
 	storage := newMockVectorStorage()
 	logger := newMockLogger()
 
@@ -419,9 +419,9 @@ func TestEnsureHNSWIndex_ScanFailureContinues(t *testing.T) {
 
 	idx, err := vs.ensureHNSWIndex(context.Background(), "scan-fail-ns")
 
-	require.NoError(t, err)
-	assert.NotNil(t, idx, "index should still be created even if scan fails")
-	assert.Equal(t, int64(0), idx.Count(), "index should be empty since scan failed")
+	require.ErrorContains(t, err, "scan failed")
+	assert.Nil(t, idx)
+	assert.NotContains(t, vs.hnswIndexes, "scan-fail-ns")
 }
 
 // =============================================================================
@@ -613,8 +613,7 @@ func TestVectorSearchSimilar_TenantNamespaceIsolation(t *testing.T) {
 	// Scoped storage keys guarantee that tenant "my-tenant" cannot retrieve
 	// search results from tenant "other-tenant"'s namespace. Each tenant's
 	// namespace resolves to a different storage key, so searching the same
-	// logical name from a different tenant returns empty results (the intruder
-	// has no index for their own scoped key).
+	// logical name from a different tenant is not-found, as for an absent one.
 	mockIdx := &searchMockHNSWIndex{
 		searchFn: func(query []float32, k int) ([]*interfaces.HNSWSearchResult, error) {
 			return []*interfaces.HNSWSearchResult{{ID: 1, Distance: 0.1}}, nil
@@ -625,7 +624,7 @@ func TestVectorSearchSimilar_TenantNamespaceIsolation(t *testing.T) {
 	vs, _ := newSearchTestService(t, "tenant-ns", 3, mockIdx)
 
 	// A completely different tenant ("my-tenant") searches the same logical
-	// name → they see their own (empty) scoped namespace.
+	// name → their own scoped namespace does not exist.
 	ctx := tenant.WithTenantID(context.Background(), "my-tenant")
 	req := &SearchSimilarRequest{
 		Namespace:   "tenant-ns",
@@ -635,10 +634,8 @@ func TestVectorSearchSimilar_TenantNamespaceIsolation(t *testing.T) {
 
 	resp, err := vs.SearchSimilar(ctx, req)
 
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	// Empty because "my-tenant" has no vectors in their own scoped namespace.
-	assert.Empty(t, resp.Results)
+	assert.Nil(t, resp)
+	assert.Equal(t, &NamespaceNotFoundError{Namespace: "tenant-ns"}, err)
 }
 
 func TestVectorSearchSimilar_NamespaceDoesNotExist(t *testing.T) {
@@ -656,12 +653,10 @@ func TestVectorSearchSimilar_NamespaceDoesNotExist(t *testing.T) {
 		K:           5,
 	}
 
-	// When ensureHNSWIndex fails, SearchSimilar returns empty results (not error)
 	resp, err := vs.SearchSimilar(context.Background(), req)
 
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Empty(t, resp.Results)
+	assert.Nil(t, resp)
+	requireErrorAs[*NamespaceNotFoundError](t, err)
 }
 
 func TestVectorSearchSimilar_GetVectorErrorDuringEnrichment(t *testing.T) {
@@ -1156,8 +1151,8 @@ func TestVectorHybridSearch_TenantNamespacesAreIsolated(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, ownerResp)
 
-	// Intruder searches the same logical namespace but gets empty results —
-	// they see their own (empty) scoped namespace, not owner's data.
+	// Intruder searches the same logical namespace and gets the
+	// answer an absent namespace gets.
 	intruderCtx := tenant.WithTenantID(context.Background(), "intruder")
 	intruderReq := &HybridSearchRequest{
 		Namespace:   "hybrid-tenant-ns",
@@ -1165,7 +1160,6 @@ func TestVectorHybridSearch_TenantNamespacesAreIsolated(t *testing.T) {
 		K:           5,
 	}
 	intruderResp, err := svc.HybridSearch(intruderCtx, intruderReq)
-	require.NoError(t, err)
-	require.NotNil(t, intruderResp)
-	assert.Empty(t, intruderResp.Results, "intruder must not see owner's vectors")
+	assert.Nil(t, intruderResp)
+	assert.Equal(t, &NamespaceNotFoundError{Namespace: "hybrid-tenant-ns"}, err)
 }

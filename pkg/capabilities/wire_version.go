@@ -26,4 +26,4 @@ package capabilities
 //
 // It is not the release version: rolling upgrades exchange the SemVer release
 // between nodes separately.
-const WireVersion uint32 = 1
+const WireVersion uint32 = 2

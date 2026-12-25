@@ -543,7 +543,7 @@ func TestVectorPerformIndexRebuild_Success(t *testing.T) {
 	svc.rebuildJobs[jobID] = job
 	svc.jobMu.Unlock()
 
-	err := svc.performIndexRebuild(context.Background(), jobID, "rebuild-ns", &vector.NamespaceInfo{Name: "rebuild-ns", Dimension: 3}, nil)
+	err := svc.performIndexRebuild(context.Background(), jobID, scopedNamespace(tenantid.System, "rebuild-ns"), nil)
 
 	require.NoError(t, err)
 
@@ -564,7 +564,7 @@ func TestVectorPerformIndexRebuild_Success(t *testing.T) {
 func TestVectorPerformIndexRebuild_JobNotFound(t *testing.T) {
 	svc, _ := newCoverageVecSvc(t, "rebuild-ns", 3, 0)
 
-	err := svc.performIndexRebuild(context.Background(), "nonexistent-job", "rebuild-ns", &vector.NamespaceInfo{Name: "rebuild-ns", Dimension: 3}, nil)
+	err := svc.performIndexRebuild(context.Background(), "nonexistent-job", scopedNamespace(tenantid.System, "rebuild-ns"), nil)
 
 	require.Error(t, err)
 	requireErrorAs[*VectorJobNotFoundError](t, err)
@@ -589,7 +589,7 @@ func TestVectorPerformIndexRebuild_ScanError(t *testing.T) {
 	svc.rebuildJobs[jobID] = job
 	svc.jobMu.Unlock()
 
-	err := svc.performIndexRebuild(context.Background(), jobID, "rebuild-ns", &vector.NamespaceInfo{Name: "rebuild-ns", Dimension: 3}, nil)
+	err := svc.performIndexRebuild(context.Background(), jobID, scopedNamespace(tenantid.System, "rebuild-ns"), nil)
 
 	require.Error(t, err)
 	requireErrorAs[*VectorOperationError](t, err)
@@ -625,7 +625,7 @@ func TestVectorPerformIndexRebuild_WithCustomConfig(t *testing.T) {
 		"ef_search":       "100",
 	}
 
-	err := svc.performIndexRebuild(context.Background(), jobID, "rebuild-ns", &vector.NamespaceInfo{Name: "rebuild-ns", Dimension: 3}, indexConfig)
+	err := svc.performIndexRebuild(context.Background(), jobID, scopedNamespace(tenantid.System, "rebuild-ns"), indexConfig)
 
 	require.NoError(t, err)
 
@@ -661,7 +661,7 @@ func TestVectorPerformIndexRebuild_InvalidConfigValues(t *testing.T) {
 		"ef_search":       "bad-value",
 	}
 
-	err := svc.performIndexRebuild(context.Background(), jobID, "rebuild-ns", &vector.NamespaceInfo{Name: "rebuild-ns", Dimension: 3}, indexConfig)
+	err := svc.performIndexRebuild(context.Background(), jobID, scopedNamespace(tenantid.System, "rebuild-ns"), indexConfig)
 
 	require.NoError(t, err)
 }
@@ -704,7 +704,7 @@ func TestVectorPerformIndexRebuild_MultipleBatches(t *testing.T) {
 	svc.rebuildJobs[jobID] = job
 	svc.jobMu.Unlock()
 
-	err := svc.performIndexRebuild(context.Background(), jobID, "rebuild-ns", &vector.NamespaceInfo{Name: "rebuild-ns", Dimension: 3}, nil)
+	err := svc.performIndexRebuild(context.Background(), jobID, scopedNamespace(tenantid.System, "rebuild-ns"), nil)
 
 	require.NoError(t, err)
 
@@ -1502,7 +1502,7 @@ func TestVectorPerformIndexRebuild_CancelledBeforeScan(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := svc.performIndexRebuild(ctx, "job-cancel", "cancel-rebuild-ns", &vector.NamespaceInfo{Name: "cancel-rebuild-ns", Dimension: 3}, nil)
+	err := svc.performIndexRebuild(ctx, "job-cancel", scopedNamespace(tenantid.System, "cancel-rebuild-ns"), nil)
 	opErr := requireErrorAs[*VectorOperationError](t, err)
 	assert.ErrorIs(t, opErr, context.Canceled)
 	assert.False(t, reached.Load())
