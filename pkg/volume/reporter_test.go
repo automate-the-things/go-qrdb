@@ -12,11 +12,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 )
 
 func newTestReporter(t *testing.T, nodeID string, opts ...ReporterOption) (*Reporter, *fakeMVCC, *fakeLeases) {
@@ -87,11 +91,11 @@ func TestReporter_SecondReportReusesTheLease(t *testing.T) {
 	r, _, leases := newTestReporter(t, "node-1")
 	ctx := context.Background()
 
-	if err := r.Report(ctx, NodeReport{}); err != nil {
+	if err := r.Report(ctx, readyReport("node-1", "fast", StateReady)); err != nil {
 		t.Fatalf("Report (first): %v", err)
 	}
 	firstLease := r.leaseID
-	if err := r.Report(ctx, NodeReport{}); err != nil {
+	if err := r.Report(ctx, readyReport("node-1", "fast", StateReady)); err != nil {
 		t.Fatalf("Report (second): %v", err)
 	}
 	if r.leaseID != firstLease {
@@ -106,13 +110,13 @@ func TestReporter_SelfHealsAfterLeaseLost(t *testing.T) {
 	r, _, leases := newTestReporter(t, "node-1")
 	ctx := context.Background()
 
-	if err := r.Report(ctx, NodeReport{}); err != nil {
+	if err := r.Report(ctx, readyReport("node-1", "fast", StateReady)); err != nil {
 		t.Fatalf("Report (first): %v", err)
 	}
 	lost := r.leaseID
 	leases.expire(lost) // simulate the engine sweeping the lease away
 
-	if err := r.Report(ctx, NodeReport{}); err != nil {
+	if err := r.Report(ctx, readyReport("node-1", "fast", StateReady)); err != nil {
 		t.Fatalf("Report after lease loss should self-heal, got: %v", err)
 	}
 	if r.leaseID == lost {
@@ -124,7 +128,7 @@ func TestReporter_ReportPropagatesGrantFailure(t *testing.T) {
 	r, _, leases := newTestReporter(t, "node-1")
 	wantErr := errors.New("grant unavailable")
 	leases.setFailGrant(wantErr)
-	if err := r.Report(context.Background(), NodeReport{}); !errors.Is(err, wantErr) {
+	if err := r.Report(context.Background(), readyReport("node-1", "fast", StateReady)); !errors.Is(err, wantErr) {
 		t.Fatalf("Report error = %v, want %v", err, wantErr)
 	}
 }
@@ -171,7 +175,7 @@ func TestReporter_StartNotIdempotent(t *testing.T) {
 func TestReporter_CloseRevokesAndDeletesTheRecord(t *testing.T) {
 	r, mvcc, _ := newTestReporter(t, "node-1")
 	ctx := context.Background()
-	if err := r.Report(ctx, NodeReport{}); err != nil {
+	if err := r.Report(ctx, readyReport("node-1", "fast", StateReady)); err != nil {
 		t.Fatalf("Report: %v", err)
 	}
 	if err := r.Close(); err != nil {
@@ -257,6 +261,161 @@ func TestReporter_StartRetriesAFailedInitialReport(t *testing.T) {
 		assert.NoErrorf(c, err, "refresh loop never published the report after the failure cleared: raw=%v", raw)
 		assert.NotNilf(c, raw, "refresh loop never published the report after the failure cleared: err=%v", err)
 	}, 5*time.Second, 5*time.Millisecond)
+}
+
+// TestReporter_NoPoolsWritesOnce pins that a node naming no volume pool
+// leaves an idle store alone: one unleased report at the start, which also
+// replaces what the node reported before a restart, and then no write, lease
+// grant or keepalive however many intervals pass.
+func TestReporter_NoPoolsWritesOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, mvcc, leases := newTestReporter(t, "node-1")
+		ctx := context.Background()
+		putTestNodeReport(t, mvcc.fakeKV, readyReport("node-1", "fast", StateReady))
+
+		if err := r.Start(ctx, func() NodeReport { return NodeReport{} }); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		defer func() { require.NoError(t, r.Close()) }()
+		time.Sleep(10*DefaultReportInterval + time.Millisecond)
+		synctest.Wait()
+
+		if got := mvcc.writes.Load(); got != 1 {
+			t.Fatalf("store writes over ten idle intervals = %d, want only the initial report", got)
+		}
+		if n := grantedLeases(leases); n != 0 {
+			t.Fatalf("granted %d lease(s) for a report without pools; its expiry would write", n)
+		}
+		var got NodeReport
+		require.NoError(t, json.Unmarshal(mustGet(t, mvcc.fakeKV, NodeReportKey("node-1")), &got))
+		if got.NodeID != "node-1" || len(got.Pools) != 0 {
+			t.Fatalf("report = %+v, want node-1's earlier pools replaced by none", got)
+		}
+	})
+}
+
+// TestReporter_NoPoolsRetriesAFailedWrite: only a report that landed ends the
+// writes; a failed one is retried on the next interval.
+func TestReporter_NoPoolsRetriesAFailedWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, mvcc, _ := newTestReporter(t, "node-1")
+		mvcc.setFailPut(errors.New("not leader for shard 1, leader unknown"))
+
+		if err := r.Start(context.Background(), func() NodeReport { return NodeReport{} }); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		defer func() { require.NoError(t, r.Close()) }()
+		time.Sleep(DefaultReportInterval + time.Millisecond)
+		synctest.Wait()
+		if got := mvcc.writes.Load(); got != 2 {
+			t.Fatalf("writes while Put fails = %d, want the initial one and one retry", got)
+		}
+
+		mvcc.setFailPut(nil)
+		time.Sleep(3 * DefaultReportInterval)
+		synctest.Wait()
+		if got := mvcc.writes.Load(); got != 3 {
+			t.Fatalf("writes after the failure cleared = %d, want exactly one more", got)
+		}
+	})
+}
+
+// stuckMVCC accepts no write: Put and PutWithLease block until ctx ends, as a
+// proposal does while the shard has no leader.
+type stuckMVCC struct{ *fakeMVCC }
+
+func (stuckMVCC) Put(ctx context.Context, _ string, _ []byte) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (stuckMVCC) PutWithLease(ctx context.Context, _ string, _ []byte, _ int64) (*kv.KeyValue, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestReporter_StartIsBoundedWhileTheStoreIsStuck gives Start a ctx without a
+// deadline and a store that never answers: it returns after the lease TTL.
+func TestReporter_StartIsBoundedWhileTheStoreIsStuck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, mvcc, leases := newTestReporter(t, "node-1")
+		r, err := NewReporter(stuckMVCC{mvcc}, leases, "node-1")
+		if err != nil {
+			t.Fatalf("NewReporter: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		begin := time.Now()
+		if err := r.Start(ctx, func() NodeReport { return NodeReport{} }); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if waited := time.Since(begin); waited != DefaultLeaseTTL {
+			t.Fatalf("Start returned after %v, want the lease TTL %v", waited, DefaultLeaseTTL)
+		}
+		if err := r.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	})
+}
+
+// TestReporter_PoolsRefreshEveryInterval pins that a node naming a pool keeps
+// refreshing: every interval rewrites the report, a state change shows within
+// one, and a report that names pools again after naming none is written and
+// leased again.
+func TestReporter_PoolsRefreshEveryInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, mvcc, _ := newTestReporter(t, "node-1")
+		var report atomic.Pointer[NodeReport]
+		set := func(rep NodeReport) { report.Store(&rep) }
+		stored := func() NodeReport {
+			var got NodeReport
+			require.NoError(t, json.Unmarshal(mustGet(t, mvcc.fakeKV, NodeReportKey("node-1")), &got))
+			return got
+		}
+
+		set(readyReport("node-1", "fast", StateReady))
+		if err := r.Start(context.Background(), func() NodeReport { return *report.Load() }); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		defer func() { require.NoError(t, r.Close()) }()
+		time.Sleep(3*DefaultReportInterval + time.Millisecond)
+		synctest.Wait()
+		if got := mvcc.writes.Load(); got != 4 {
+			t.Fatalf("writes = %d, want the initial report and three refreshes", got)
+		}
+		if age := time.Since(stored().ReportedAt); age > DefaultReportInterval {
+			t.Fatalf("stored report is %v old, want it refreshed within the interval", age)
+		}
+
+		set(readyReport("node-1", "fast", StateLocked))
+		time.Sleep(DefaultReportInterval)
+		synctest.Wait()
+		if got := stored().Pools["fast"].Health.State; got != StateLocked {
+			t.Fatalf("state one interval after the change = %q, want %q", got, StateLocked)
+		}
+
+		set(NodeReport{})
+		time.Sleep(3 * DefaultReportInterval)
+		synctest.Wait()
+		if got := mvcc.writes.Load(); got != 6 || len(stored().Pools) != 0 {
+			t.Fatalf("writes = %d, stored = %+v; want one write that drops the pools", got, stored())
+		}
+
+		set(readyReport("node-1", "fast", StateReady))
+		time.Sleep(2 * DefaultReportInterval)
+		synctest.Wait()
+		if got := mvcc.writes.Load(); got != 8 || stored().Pools["fast"].Health.State != StateReady {
+			t.Fatalf("writes = %d, stored = %+v; want the refresh resumed", got, stored())
+		}
+
+		// Naming none a second time must be written again.
+		set(NodeReport{})
+		time.Sleep(2 * DefaultReportInterval)
+		synctest.Wait()
+		if got := mvcc.writes.Load(); got != 9 || len(stored().Pools) != 0 {
+			t.Fatalf("writes = %d, stored = %+v; want the pools dropped again", got, stored())
+		}
+	})
 }
 
 func TestReporter_WithReporterLogger(t *testing.T) {

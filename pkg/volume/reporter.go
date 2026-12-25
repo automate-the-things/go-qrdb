@@ -31,6 +31,12 @@ import (
 // refresh re-attaches the lease AND rewrites the value: calling Grant (or
 // KeepAlive on an already-granted lease) then PutWithLease with the
 // caller's fresh content, every cycle.
+//
+// A report that names no pool is the exception. It has no usage or health
+// to refresh, and every reader treats it exactly like a missing report, so
+// it is written once, without a lease, and not again until the node names a
+// pool: an idle node without pools adds nothing to the store's history. The
+// one write replaces whatever report an earlier run of the node left.
 type Reporter struct {
 	mvcc     MVCCServicer
 	leases   lease.LeaseServicer
@@ -43,10 +49,13 @@ type Reporter struct {
 	mu      sync.Mutex
 	leaseID int64
 	granted bool
-	started bool
-	closed  bool
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
+	// noPoolsPublished is true while the last write this Reporter made is a
+	// report that names no pool, so writing another would change nothing.
+	noPoolsPublished bool
+	started          bool
+	closed           bool
+	cancel           context.CancelFunc
+	wg               sync.WaitGroup
 }
 
 // ReporterOption configures a Reporter at construction time.
@@ -122,7 +131,8 @@ func NewReporter(mvcc MVCCServicer, leases lease.LeaseServicer, nodeID string, o
 
 // Start publishes an initial report (built by the given func) and then
 // refreshes it every DefaultReportInterval until ctx is cancelled or Close
-// is called. The refresh goroutine logs (rather than returns) a failed
+// is called. A refresh that finds the node still names no pool writes
+// nothing. The refresh goroutine logs (rather than returns) a failed
 // refresh and retries on the next tick, exactly as cluster.Advertiser's
 // keepAlive loop tolerates a transient failure instead of giving up.
 //
@@ -130,7 +140,9 @@ func NewReporter(mvcc MVCCServicer, leases lease.LeaseServicer, nodeID string, o
 // refresh loop, not returned. It fails whenever the system shard has no
 // leader -- an election during boot is enough -- and a Reporter that gave up
 // then would leave this node without a report for as long as it runs, so
-// placement would never put a replica of a pool's tenant on it.
+// placement would never put a replica of a pool's tenant on it. It is given
+// up after the lease TTL, so a ctx without a deadline does not hold the
+// caller's boot for as long as the shard has no leader.
 //
 // A sealed node barrier is the exception: Start is refused with
 // *NodeSealedError and nothing is started, because the caller started the
@@ -153,7 +165,9 @@ func (r *Reporter) Start(ctx context.Context, build func() NodeReport) error {
 	if r.sealed() {
 		return &NodeSealedError{Op: "node report"}
 	}
-	if err := r.Report(ctx, build()); err != nil {
+	initialCtx, cancelInitial := context.WithTimeout(ctx, r.ttl)
+	defer cancelInitial()
+	if err := r.Report(initialCtx, build()); err != nil {
 		r.logger.Warn("volume: initial node report failed; retrying on the refresh interval",
 			slog.String("node", r.nodeID), slog.String("error", err.Error()))
 	}
@@ -170,7 +184,9 @@ func (r *Reporter) Start(ctx context.Context, build func() NodeReport) error {
 }
 
 // refreshLoop re-publishes the report on the Reporter's interval until
-// runCtx is cancelled.
+// runCtx is cancelled. It builds the report every time, so a node that
+// starts to name a pool is reported within the interval, but skips the write
+// when the report names no pool and the stored one does not either.
 func (r *Reporter) refreshLoop(runCtx context.Context, build func() NodeReport) {
 	defer r.wg.Done()
 	ticker := time.NewTicker(r.interval)
@@ -186,7 +202,11 @@ func (r *Reporter) refreshLoop(runCtx context.Context, build func() NodeReport) 
 			if r.sealed() {
 				continue
 			}
-			if err := r.Report(runCtx, build()); err != nil {
+			report := build()
+			if len(report.Pools) == 0 && r.publishedNoPools() {
+				continue
+			}
+			if err := r.Report(runCtx, report); err != nil {
 				r.logger.Warn("volume: node report refresh failed", slog.String("node", r.nodeID), slog.String("error", err.Error()))
 			}
 		}
@@ -198,12 +218,29 @@ func (r *Reporter) sealed() bool {
 	return r.seal != nil && r.seal.IsSealed()
 }
 
+// publishedNoPools reports whether the last report written names no pool.
+func (r *Reporter) publishedNoPools() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.noPoolsPublished
+}
+
+// setPublishedNoPools records whether the last report written names no pool.
+func (r *Reporter) setPublishedNoPools(v bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.noPoolsPublished = v
+}
+
 // Report publishes report once: it grants a lease on the first call (or
 // after the previous lease was lost) and refreshes it with KeepAlive on
 // every later call, then writes report under NodeReportKey(report.NodeID)
 // attached to that lease. ReportedAt is stamped with the current time
 // regardless of what the caller set, so a published report never already
 // reads as stale.
+//
+// A report that names no pool is written without a lease, because a lease
+// nobody refreshes would expire and cost the store a delete.
 func (r *Reporter) Report(ctx context.Context, report NodeReport) error {
 	if report.NodeID == "" {
 		report.NodeID = r.nodeID
@@ -220,6 +257,16 @@ func (r *Reporter) Report(ctx context.Context, report NodeReport) error {
 		return &EncodeError{Err: err}
 	}
 
+	if len(report.Pools) == 0 {
+		if err := r.mvcc.Put(ctx, NodeReportKey(report.NodeID), data); err != nil {
+			return err
+		}
+		r.setPublishedNoPools(true)
+		return nil
+	}
+
+	// Cleared before the write: one that fails may still have been applied.
+	r.setPublishedNoPools(false)
 	leaseID, err := r.leaseIDFor(ctx)
 	if err != nil {
 		return err
@@ -272,7 +319,8 @@ func (r *Reporter) leaseIDFor(ctx context.Context) (int64, error) {
 // published report immediately rather than leaving it to expire on its
 // own. Idempotent. While the node barrier is sealed the revoke is not
 // proposed: the loop still stops, the report is left to its lease, and the
-// result is *NodeSealedError.
+// result is *NodeSealedError. A report that names no pool holds no lease and
+// stays; readers treat it like a missing one.
 func (r *Reporter) Close() error {
 	r.mu.Lock()
 	if r.closed {
