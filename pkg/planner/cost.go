@@ -85,9 +85,11 @@ func estimateCost(planType PlanType, isUnique bool) float64 {
 // discounted by the number of fields matched. More fields matched
 // means higher selectivity and lower cost. Unique lookups are not
 // discounted because they already represent the minimum possible cost.
+// A scan costs the same over a unique index as over a non-unique one: only
+// a value for every field resolves to at most one entity.
 func estimateCompoundCost(planType PlanType, isUnique bool, fieldsMatched int) float64 {
 	base := estimateCost(planType, isUnique)
-	if isUnique {
+	if isUnique && planType == PlanCompoundIndexLookup {
 		return base
 	}
 	if fieldsMatched > 1 {
