@@ -339,7 +339,9 @@ Adds or removes replicas of one database, observer-first on the way up.
 - The database remains accessible on the leader.
 - Write latency may increase while the new replica catches up.
 - The `execute` result lists each failed move with the phase it failed in and
-  why; generate a new plan to retry.
+  why; generate a new plan to retry. A shared shard's move that already added
+  its replica is finished by hand, see
+  [clustering/user.md](clustering/user.md#when-a-move-fails).
 
 ---
 
