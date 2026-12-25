@@ -86,9 +86,52 @@ func TestPlan_CompoundIndexNotUsedForIN(t *testing.T) {
 
 	in.Field = "C"
 	plan = p.Plan([]Predicate{{Field: "A", Op: OpEq, Value: "a"}, {Field: "B", Op: OpEq, Value: "b"}, in})
-	assert.Equal(t, PlanCompoundIndexLookup, plan.Type)
+	assert.Equal(t, PlanCompoundIndexScan, plan.Type)
 	assert.Equal(t, []interface{}{"a", "b"}, plan.ExactValues)
 	assert.Equal(t, []Predicate{in}, plan.PostFilters)
+}
+
+// TestPlan_CompoundPartialEqualityScansThePrefix proves equality on fewer
+// fields than the index has is a prefix scan without bounds, costed as a
+// non-unique scan because a prefix may select many records of a unique index,
+// and that equality on every field stays the exact lookup.
+func TestPlan_CompoundPartialEqualityScansThePrefix(t *testing.T) {
+	a := Predicate{Field: "A", Op: OpEq, Value: "a"}
+	b := Predicate{Field: "B", Op: OpEq, Value: "b"}
+	c := Predicate{Field: "C", Op: OpEq, Value: "c"}
+
+	for _, tc := range []struct {
+		name       string
+		unique     bool
+		predicates []Predicate
+		wantType   PlanType
+		wantValues []interface{}
+		wantCost   float64
+	}{
+		{"2 of 3", false, []Predicate{a, b}, PlanCompoundIndexScan, []interface{}{"a", "b"}, costCompoundScan / 2},
+		{"2 of 3 unique", true, []Predicate{a, b}, PlanCompoundIndexScan, []interface{}{"a", "b"}, costCompoundScan / 2},
+		{"all 3", false, []Predicate{a, b, c}, PlanCompoundIndexLookup, []interface{}{"a", "b", "c"}, costCompoundLookup / 3},
+		{"all 3 unique", true, []Predicate{a, b, c}, PlanCompoundIndexLookup, []interface{}{"a", "b", "c"}, costUniqueLookup},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New(NewStaticCatalog([]IndexInfo{{
+				Name:       "messages.A_B_C",
+				FieldNames: []string{"A", "B", "C"},
+				FieldTypes: []string{"string", "string", "string"},
+				Unique:     tc.unique,
+			}}))
+
+			plan := p.Plan(tc.predicates)
+			require.NotNil(t, plan)
+			assert.Equal(t, tc.wantType, plan.Type)
+			assert.Equal(t, "messages.A_B_C", plan.IndexName)
+			assert.Equal(t, tc.wantValues, plan.ExactValues)
+			assert.Nil(t, plan.RangeStart)
+			assert.Nil(t, plan.RangeEnd)
+			assert.Empty(t, plan.PostFilters)
+			assert.InDelta(t, tc.wantCost, plan.EstimatedCost, 1e-9)
+		})
+	}
 }
 
 func TestPlan_CompoundIndexScan_PrefixPlusRange(t *testing.T) {
