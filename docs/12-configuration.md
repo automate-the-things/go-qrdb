@@ -537,22 +537,23 @@ database_defaults:
   backend: raft
   replicas: 3
   raft:
-    clusterMode: distributed
+    cluster_mode: distributed
     state_storage: pebble
 ```
 
 | Field                | Type   | Default | Required | Description |
 |----------------------|--------|---------|----------|-------------|
 | `backend`            | string | `""`    | no       | Backend of a database created without one; empty selects the run mode's default (raft in raft mode, pebble in standalone mode) |
-| `replicas`           | int    | `0`     | no       | Replication factor of a raft database created without one; zero selects one |
-| `raft.clusterMode`   | string | `""`    | no       | Cluster mode recorded in a raft database's `raft` block when it names none; empty records `none` in a block the request did not carry |
-| `raft.state_storage` | string | `""`    | no       | State storage recorded in a raft database's `raft` block (`raft.state_storage`) when it names none; empty selects `pebble` at binding |
+| `replicas`           | int    | `1`     | no       | Replication factor of a raft database created without one; zero selects one |
+| `raft.cluster_mode`  | string | `none`  | no       | Cluster mode recorded in a raft database's `raft` block when it names none; empty records `none` in a block the request did not carry |
+| `raft.state_storage` | string | `pebble` | no       | State storage recorded in a raft database's `raft` block (`raft.state_storage`) when it names none; empty selects `pebble` at binding |
 
 **Validation rules:**
 
 - `backend`, when non-empty, must be one of: `memory`, `file`, `pebble`, `raft`, `objstore`.
 - `replicas` must not be negative (>= 0).
-- `raft.clusterMode`, when non-empty, must be one of: `none`, `local`, `distributed`.
+- `raft.cluster_mode`, when non-empty, must be one of: `none`, `local`, `distributed`.
+- The former spelling `raft.clusterMode` is still read; a file with both spellings is refused.
 - `raft.state_storage`, when non-empty, must be one of: `pebble`, `file`, `memory`.
 - `replicas` and `raft.*` apply only to a database whose backend is `raft`.
 
@@ -568,7 +569,7 @@ Configures the underlying storage backend.
 | `cache_size`     | int64  | `0`      | no       | PebbleDB block cache size in bytes                |
 | `wal_dir`        | string | `""`     | no       | Separate directory for the PebbleDB WAL           |
 | `max_open_files` | int    | `0`      | no       | Maximum number of open files for PebbleDB         |
-| `max_open_homes` | int    | `0`      | no       | Most tenant homes a standalone node keeps open    |
+| `max_open_homes` | int    | `128`    | no       | Most tenant homes a standalone node keeps open    |
 | `volume_pools`   | []VolumePoolConfig | `[]` | no | Map of this node's local mounts to catalog pool names; see [volume-pools](volume-pools/user.md#2-map-it-on-each-node) |
 | `allow_degraded_volume_boot` | bool | `false` | no | Start even when a `volume_pools` entry fails to open, skipping only that pool's databases (`--allow-degraded-volume-boot`) |
 | `objstore`       | ObjstoreConfig | — | no | Object-storage backend settings, used when a backend is `objstore`; see [storage-engines](storage-engines/engineering.md#configuration) |

@@ -17,10 +17,14 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 
 	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
+	"gopkg.in/yaml.v3"
 )
 
 // The struct tags that, beside "yaml", declare a configuration key.
@@ -29,6 +33,9 @@ const (
 	scopeTag   = "scope"
 	applyTag   = "apply"
 )
+
+// keyNamePattern is a snake case name.
+var keyNamePattern = regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z0-9]+)*$`)
 
 // keyScope says whose value a key holds.
 type keyScope string
@@ -57,8 +64,9 @@ type registryKey struct {
 	name string
 	// typ is the field's own type.
 	typ reflect.Type
-	// defaultValue is a typ: the default tag's value, or typ's zero value for
-	// a field without one.
+	// defaultValue is a typ: the value that applies when the key is not set.
+	// It comes from the default tag of the field, or of the section the field
+	// is in, and is typ's zero value without either.
 	defaultValue any
 	scope        keyScope
 	apply        keyApply
@@ -85,13 +93,15 @@ func (e *registryError) Unwrap() error { return e.err }
 // order, or an error joining a registryError for each wrong declaration.
 //
 // It walks the same fields under the same names as validateKnownFields. A
-// struct field is a section: its own fields are the keys and it carries no key
-// tag itself. Every other field is one key, a list or a map included: the
+// struct field is a section: its own fields are the keys and it carries no
+// scope or apply tag itself. Its default tag, a map of its own keys' values,
+// takes the place of those keys' default tags: a struct type used by two
+// sections declares a different default at each. Every other field is one key, a list or a map included: the
 // fields of a list's elements are part of that key's value, so they need no
 // scope, but a name declared twice among them is refused all the same.
 func buildRegistry(t reflect.Type) ([]registryKey, error) {
 	b := registryBuilder{seen: map[string]bool{}, open: map[reflect.Type]bool{}}
-	b.addSection(t, "", false)
+	b.addSection(t, "", false, nil)
 	if len(b.errs) > 0 {
 		return nil, errors.Join(b.errs...)
 	}
@@ -114,8 +124,9 @@ func (b *registryBuilder) refuse(key, reason string, err error) {
 }
 
 // addSection adds the fields of struct type t, declared under path. inList is
-// true for the element type of a list, whose fields are not keys.
-func (b *registryBuilder) addSection(t reflect.Type, path string, inList bool) {
+// true for the element type of a list, whose fields are not keys. defaults
+// holds the values the section's own default tag gives its keys.
+func (b *registryBuilder) addSection(t reflect.Type, path string, inList bool, defaults map[string]yaml.Node) {
 	if b.open[t] {
 		b.refuse(path, "section contains itself", nil)
 		return
@@ -126,15 +137,27 @@ func (b *registryBuilder) addSection(t reflect.Type, path string, inList bool) {
 	empty := true
 	addYAMLFields(t, func(name string, f reflect.StructField) {
 		empty = false
-		b.addField(f, joinField(path, name), inList)
+		var def *yaml.Node
+		if node, ok := defaults[name]; ok && indirectType(f.Type).Kind() != reflect.Struct {
+			def = &node
+			delete(defaults, name)
+		}
+		b.addField(f, name, joinField(path, name), inList, def)
 	}, map[reflect.Type]bool{})
 	if empty {
 		b.refuse(path, "section declares no key", nil)
 	}
+	for _, name := range slices.Sorted(maps.Keys(defaults)) {
+		b.refuse(joinField(path, name), "the section's default names no key of it", nil)
+	}
 }
 
-// addField adds the key, or the section of keys, that f declares as name.
-func (b *registryBuilder) addField(f reflect.StructField, name string, inList bool) {
+// addField adds the key, or the section of keys, that f declares as own in its
+// section and as name in full. def is the default the section gives it, if any.
+func (b *registryBuilder) addField(f reflect.StructField, own, name string, inList bool, def *yaml.Node) {
+	if !keyNamePattern.MatchString(own) {
+		b.refuse(name, "name is not snake case", nil)
+	}
 	folded := strings.ToLower(name)
 	if b.seen[folded] {
 		b.refuse(name, "declared twice", nil)
@@ -147,32 +170,42 @@ func (b *registryBuilder) addField(f reflect.StructField, name string, inList bo
 		if !inList {
 			b.refuseSectionTags(f, name)
 		}
-		b.addSection(t, name, inList)
+		b.addSection(t, name, inList, b.sectionDefaults(f, name))
 		return
 	}
 	if !inList {
-		b.addKey(f, name)
+		b.addKey(f, name, def)
 	}
 	for t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
 		t = indirectType(t.Elem())
 	}
 	if t.Kind() == reflect.Struct {
-		b.addSection(t, name+"[]", true)
+		b.addSection(t, name+"[]", true, nil)
 	}
 }
 
-// refuseSectionTags refuses a key tag on a section, where it would have no
-// effect on the keys below it.
+// sectionDefaults returns the values section f's default tag gives its keys.
+func (b *registryBuilder) sectionDefaults(f reflect.StructField, name string) map[string]yaml.Node {
+	var defaults map[string]yaml.Node
+	if err := yaml.Unmarshal([]byte(f.Tag.Get(defaultTag)), &defaults); err != nil {
+		b.refuse(name, "default does not decode", err)
+	}
+	return defaults
+}
+
+// refuseSectionTags refuses a scope or apply tag on a section, where it would
+// have no effect on the keys below it.
 func (b *registryBuilder) refuseSectionTags(f reflect.StructField, name string) {
-	for _, tag := range []string{defaultTag, scopeTag, applyTag} {
+	for _, tag := range []string{scopeTag, applyTag} {
 		if _, ok := f.Tag.Lookup(tag); ok {
 			b.refuse(name, "a section carries no "+tag+" tag: tag each key in it", nil)
 		}
 	}
 }
 
-// addKey adds the one key f declares as name.
-func (b *registryBuilder) addKey(f reflect.StructField, name string) {
+// addKey adds the one key f declares as name. Its default is def, the value its
+// section gives it, or without one f's own default tag.
+func (b *registryBuilder) addKey(f reflect.StructField, name string, def *yaml.Node) {
 	key := registryKey{
 		name:  name,
 		typ:   f.Type,
@@ -196,7 +229,13 @@ func (b *registryBuilder) addKey(f reflect.StructField, name string) {
 	// The default is written as it would be in the YAML file.
 	value := reflect.New(f.Type)
 	target := yamlTarget{ptr: value.Interface()}
-	if err := gocodecyaml.New[yamlTarget]().Unmarshal([]byte(f.Tag.Get(defaultTag)), &target); err != nil {
+	decode := func() error {
+		if def != nil {
+			return def.Decode(target.ptr)
+		}
+		return gocodecyaml.New[yamlTarget]().Unmarshal([]byte(f.Tag.Get(defaultTag)), &target)
+	}
+	if err := decode(); err != nil {
 		b.refuse(name, "default does not decode", err)
 	}
 	key.defaultValue = value.Elem().Interface()
