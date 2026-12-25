@@ -176,3 +176,144 @@ func TestParseJoinTokenTTLSeconds_NeverWrapsNegative(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminService_RetireJoinIdentity_NotConfigured(t *testing.T) {
+	svc := NewAdminService(&mockHost{})
+	err := svc.(*AdminService).RetireJoinIdentity(context.Background(), "node-1", "")
+	var notConfigured *ClusterJoinTokenNotConfiguredError
+	if !errors.As(err, &notConfigured) {
+		t.Fatalf("RetireJoinIdentity with no store configured = %v, want *ClusterJoinTokenNotConfiguredError", err)
+	}
+}
+
+func TestAdminService_RetireJoinIdentity_WithStateOption(t *testing.T) {
+	store := kvstore.NewMemoryKVStore()
+	svc := NewAdminService(&mockHost{}, WithClusterJoinTokenStore(store, "test.cluster"))
+	admin := svc.(*AdminService)
+
+	if err := admin.RetireJoinIdentity(context.Background(), "node-1", "compromised key"); err != nil {
+		t.Fatalf("RetireJoinIdentity: %v", err)
+	}
+
+	// The SAME join-identity ledger MintJoinToken consults now refuses it.
+	_, _, err := admin.MintJoinToken(context.Background(), "node-1", time.Hour)
+	var retired *clusterenroll.RetiredJoinIdentityError
+	if !errors.As(err, &retired) {
+		t.Fatalf("MintJoinToken for a retired identity = %v, want *clusterenroll.RetiredJoinIdentityError", err)
+	}
+}
+
+func TestAdminService_RetireJoinIdentity_SetAfterConstruction(t *testing.T) {
+	// Mirrors cmd/qrdbd's actual call pattern: AdminService is constructed
+	// before the replicated KV store exists, and SetClusterJoinTokenStore
+	// binds the store once it does -- the SAME call MintJoinToken uses, so
+	// RetireJoinIdentity needs no separate wiring.
+	svc := NewAdminService(&mockHost{})
+	admin := svc.(*AdminService)
+	if err := admin.RetireJoinIdentity(context.Background(), "node-1", ""); err == nil {
+		t.Fatal("RetireJoinIdentity before SetClusterJoinTokenStore succeeded, want *ClusterJoinTokenNotConfiguredError")
+	}
+
+	store := kvstore.NewMemoryKVStore()
+	admin.SetClusterJoinTokenStore(store, "test.cluster")
+	if err := admin.RetireJoinIdentity(context.Background(), "node-1", ""); err != nil {
+		t.Fatalf("RetireJoinIdentity after SetClusterJoinTokenStore: %v", err)
+	}
+}
+
+func TestAdminService_RetireJoinIdentity_InvalidIdentitySurfacesTypedError(t *testing.T) {
+	store := kvstore.NewMemoryKVStore()
+	svc := NewAdminService(&mockHost{}, WithClusterJoinTokenStore(store, "test.cluster"))
+	admin := svc.(*AdminService)
+
+	err := admin.RetireJoinIdentity(context.Background(), "", "")
+	var invalid *clusterenroll.InvalidJoinIdentityError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("RetireJoinIdentity with an empty node id = %v, want *clusterenroll.InvalidJoinIdentityError", err)
+	}
+}
+
+var _ JoinIdentityRetirer = (*AdminService)(nil)
+
+func TestAdminService_ListPendingJoinRequests_NotConfiguredIsEmpty(t *testing.T) {
+	svc := NewAdminService(&mockHost{})
+	reviewer := svc.(JoinRequestReviewer)
+	pending, err := reviewer.ListPendingJoinRequests(context.Background())
+	if err != nil {
+		t.Fatalf("ListPendingJoinRequests with no store configured = %v, want no error", err)
+	}
+	if pending == nil || len(pending) != 0 {
+		t.Fatalf("ListPendingJoinRequests with no store configured = %#v, want an empty non-nil list", pending)
+	}
+	// Approve still needs a store: the typed not-configured error stays.
+	err = reviewer.ApproveJoinRequest(context.Background(), "some-id", "node-1")
+	var notConfigured *ClusterJoinTokenNotConfiguredError
+	if !errors.As(err, &notConfigured) {
+		t.Fatalf("ApproveJoinRequest with no store configured = %v, want *ClusterJoinTokenNotConfiguredError", err)
+	}
+}
+
+func TestAdminService_JoinRequestReviewer_ApproveThenList(t *testing.T) {
+	store := kvstore.NewMemoryKVStore()
+	svc := NewAdminService(&mockHost{}, WithClusterJoinTokenStore(store, "test.cluster"))
+	reviewer := svc.(JoinRequestReviewer)
+
+	rec, err := clusterenroll.SubmitPendingJoinRequest(context.Background(), store, &clusterenroll.JoinRequest{CSRDER: []byte("csr-bytes")}, 0)
+	if err != nil {
+		t.Fatalf("SubmitPendingJoinRequest: %v", err)
+	}
+
+	pending, err := reviewer.ListPendingJoinRequests(context.Background())
+	if err != nil {
+		t.Fatalf("ListPendingJoinRequests: %v", err)
+	}
+	if len(pending) != 1 || pending[0].ID != rec.ID {
+		t.Fatalf("ListPendingJoinRequests = %+v, want exactly one entry with ID %q", pending, rec.ID)
+	}
+
+	if err := reviewer.ApproveJoinRequest(context.Background(), rec.ID, "node-7"); err != nil {
+		t.Fatalf("ApproveJoinRequest: %v", err)
+	}
+
+	// Approved: no longer in the pending list (the list is "awaiting a
+	// decision", not a full history).
+	pending, err = reviewer.ListPendingJoinRequests(context.Background())
+	if err != nil {
+		t.Fatalf("ListPendingJoinRequests after approval: %v", err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("ListPendingJoinRequests after approval = %+v, want none", pending)
+	}
+}
+
+func TestAdminService_JoinRequestReviewer_Reject(t *testing.T) {
+	store := kvstore.NewMemoryKVStore()
+	svc := NewAdminService(&mockHost{}, WithClusterJoinTokenStore(store, "test.cluster"))
+	reviewer := svc.(JoinRequestReviewer)
+
+	rec, err := clusterenroll.SubmitPendingJoinRequest(context.Background(), store, &clusterenroll.JoinRequest{CSRDER: []byte("csr-bytes-2")}, 0)
+	if err != nil {
+		t.Fatalf("SubmitPendingJoinRequest: %v", err)
+	}
+
+	if err := reviewer.RejectJoinRequest(context.Background(), rec.ID, "unrecognized source"); err != nil {
+		t.Fatalf("RejectJoinRequest: %v", err)
+	}
+
+	// A second decision on the same (now-decided) request is refused.
+	err = reviewer.RejectJoinRequest(context.Background(), rec.ID, "again")
+	var notFound *clusterenroll.PendingJoinRequestNotFoundError
+	if !errors.As(err, &notFound) {
+		t.Fatalf("RejectJoinRequest on an already-decided entry = %v, want *clusterenroll.PendingJoinRequestNotFoundError", err)
+	}
+}
+
+func TestAdminService_ApproveJoinRequest_NotConfigured(t *testing.T) {
+	svc := NewAdminService(&mockHost{})
+	reviewer := svc.(JoinRequestReviewer)
+	err := reviewer.ApproveJoinRequest(context.Background(), "some-id", "node-1")
+	var notConfigured *ClusterJoinTokenNotConfiguredError
+	if !errors.As(err, &notConfigured) {
+		t.Fatalf("ApproveJoinRequest with no store configured = %v, want *ClusterJoinTokenNotConfiguredError", err)
+	}
+}

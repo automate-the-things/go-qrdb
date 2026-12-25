@@ -91,14 +91,6 @@ type fakeEntitledTenantServicer struct {
 	enabled map[string]bool
 }
 
-// GetTenant knows every tenant but "ghost", which has no metadata record.
-func (f *fakeEntitledTenantServicer) GetTenant(_ context.Context, tenantID string) (*tenant.TenantInfo, error) {
-	if tenantID == "ghost" {
-		return nil, tenant.ErrTenantNotFound
-	}
-	return &tenant.TenantInfo{ID: tenantID, IsolationType: tenant.IsolationPrefix}, nil
-}
-
 func (f *fakeEntitledTenantServicer) ReplicatedAuditEnabled(_ context.Context, tenantID string) (bool, error) {
 	return f.enabled[tenantID], nil
 }
@@ -148,38 +140,6 @@ func TestNodeAuditEntitlementLookup_DelegatesWhenSupported(t *testing.T) {
 	}
 }
 
-// TestNodeAuditEntitlementLookup_UnregisteredTenantIsNotEntitled: the
-// operator defaults entitle a tenant that does not exist yet, but it has no
-// home to hold a chain, so its events stay in the node-local trail instead of
-// being refused by the resolver.
-func TestNodeAuditEntitlementLookup_UnregisteredTenantIsNotEntitled(t *testing.T) {
-	n := &Node{Tenant: &fakeEntitledTenantServicer{enabled: map[string]bool{"ghost": true}}}
-	l := &nodeAuditEntitlementLookup{node: n}
-	on, err := l.ReplicatedAuditEnabled(context.Background(), "ghost")
-	if err != nil {
-		t.Fatalf("ReplicatedAuditEnabled: %v", err)
-	}
-	if on {
-		t.Fatal("want false for a tenant with no metadata record")
-	}
-}
-
-// TestNodeAuditHomeLookup_NilTenantIsAPrefixTenant: on a node with no tenant
-// service the audit resolver, which refuses an unknown tenant, still serves
-// every tenant from the node's own store.
-func TestNodeAuditHomeLookup_NilTenantIsAPrefixTenant(t *testing.T) {
-	n := &Node{}
-	l := &nodeAuditHomeLookup{nodeAuditIsolationLookup{node: n}}
-	info, err := l.GetTenant(context.Background(), "acme")
-	if err != nil || info.ID != "acme" || info.EffectiveIsolationType() != tenant.IsolationPrefix {
-		t.Fatalf("no tenant service: GetTenant = %+v, %v; want acme as a prefix tenant", info, err)
-	}
-	n.Tenant = &fakeTenantServicer{}
-	if _, err := l.GetTenant(context.Background(), "acme"); !errors.Is(err, tenant.ErrTenantNotFound) {
-		t.Fatalf("with a tenant service: err = %v, want tenant.ErrTenantNotFound", err)
-	}
-}
-
 // homeAuditLogger returns the replicated audit logger of a standalone node
 // whose isolated tenants ids have their homes in f, and the group source it
 // resolves them through.
@@ -197,7 +157,11 @@ func homeAuditLogger(t *testing.T, f *homeFixture, ids ...string) (*service.Repl
 	}
 	groups := &auditGroups{groups: &logGroups{host: host}}
 	groups.groups.attachLocal(f.reg, nil, f.homes)
-	return service.NewReplicatedLogger(service.NewSystemShardAuditResolver(host, 0, &fakeTenantServicer{tenants: infos}, groups)), groups
+	return service.NewReplicatedLogger(&homeAuditResolver{
+		host:      host,
+		isolation: &fakeTenantServicer{tenants: infos},
+		groups:    groups.groups,
+	}), groups
 }
 
 // wantChain checks that id's chain verifies from its genesis and holds

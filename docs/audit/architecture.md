@@ -479,20 +479,32 @@ What proposes `OpAuditAppend`, and how a caller reads back what it proposed:
   below.
 - `tenant.TenantService.ReplicatedAuditEnabled` — resolves that entitlement,
   with the system tenant handled separately (see "Platform events" below).
-- `service.SystemShardAuditResolver` — names the `(Host, shardID)` that
-  serves a tenant's chain. A barrier-isolated tenant's chain is in its own
-  home: its home Raft group, or on a standalone node its home engine. The
-  system tenant's chain, and a prefix tenant's, are on the system shard. An
-  unregistered tenant id is refused with a typed error, never routed to the
-  system shard. A volume or raft tenant is refused with
-  `*service.DedicatedTenantAuditNotSupportedError`, because this resolver
-  does not reach its dedicated host.
+- `service.AuditShardResolver` — names the `(Host, shardID)` that serves a
+  tenant's chain. In a cluster `lifecycle.BuildServices` binds
+  `homeAuditResolver` (`pkg/server/lifecycle/audit_home.go`): the system
+  tenant, a shared (`prefix`) tenant and an unregistered tenant id resolve to
+  the system shard; an isolated tenant (`barrier`, `volume`, `raft`) resolves
+  to its home group, so its trail is in that group's state machine, WAL and
+  snapshots, under the tenant's own barrier. The resolver refuses an isolated
+  tenant whose home cannot serve, and never answers the system shard for it:
+  a sealed barrier with `tenant.ErrTenantSealed`, a home still joining on this node with
+  `*lifecycle.TenantHomeCatchingUpError`, an absent one with
+  `*service.BarrierStoreUnavailableError`. The `tenant.onboard` event emitted
+  before a tenant is created names an id with no record yet, so that one event
+  is in the system shard. Nothing moves a trail: events an earlier binary
+  appended for a barrier tenant stay in the system shard, and the tenant's
+  chain in its home group starts at its own first event. On a standalone node
+  the resolver routes a barrier tenant to the engine of its standalone home
+  (`auditGroups`), refused with `tenant.ErrTenantSealed` while the barrier is
+  sealed, and refuses a volume or raft tenant with
+  `*service.DedicatedTenantAuditNotSupportedError`.
 - **A sealed tenant.** While a barrier tenant is sealed its home takes no
   write, so `ReplicatedLogger.Emit` records the event on the system tenant's
   chain instead, with the attribute `sealed_tenant` naming the tenant. An
   operator's action on a sealed tenant is therefore recorded, and a
   fail-closed trail does not stop the unseal. The tenant's own chain resumes,
   without a gap, once it is unsealed; reads of it are refused until then.
+  `EmitOnce` does not do this: it is refused, and its caller retries.
 - **A standalone node at its open-home limit.** An idle home the node closed
   is opened again by the tenant's next event, and the chain goes on from its
   head. While every one of the `storage.max_open_homes` homes is in use, an
@@ -513,7 +525,7 @@ What proposes `OpAuditAppend`, and how a caller reads back what it proposed:
 - `lifecycle.BuildServices` wires `OptInAuditLogger(ReplicatedLogger(...))`
   into every composition's `audit.NewAggregateLogger` fan-out alongside the
   node-local sink, and exposes it separately as `Node.ReplicatedAudit` for the read API
-  below. The isolation and entitlement lookups it binds `SystemShardAuditResolver`
+  below. The isolation and entitlement lookups it binds `homeAuditResolver`
   and `OptInAuditLogger` to are resolved LAZILY against `Node.Tenant`, because
   the resolver is constructed before `Node.Tenant` is populated later in the
   same call -- see `pkg/server/lifecycle/audit_replicated.go`.
