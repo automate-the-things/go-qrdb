@@ -288,6 +288,10 @@ func (e *KeyDirNotConfiguredError) Is(target error) bool { return target == ErrK
 // ID, a bad key reference, and a KEK authentication failure alike --
 // deliberately one answer, the same discipline AuthenticationFailedError
 // holds at the ciphertext layer one level up.
+//
+// Err is the cause, for errors.Is and errors.As. The provider's text is never
+// part of this error's text, which reaches callers: a provider handles the
+// key, and its error may quote what it was given.
 type KeyWrapFailedError struct {
 	TenantID string
 	Version  uint64
@@ -299,8 +303,10 @@ func (e *KeyWrapFailedError) Error() string {
 	if e.Version != 0 {
 		msg += " version " + strconv.FormatUint(e.Version, 10)
 	}
-	if e.Err != nil {
-		msg += ": " + e.Err.Error()
+	// Only this package's own reason is shown. errors.As would find one a
+	// provider's error wraps, so the cause itself is tested.
+	if own, ok := e.Err.(*recordShapeError); ok {
+		msg += ": " + own.reason
 	}
 	return msg
 }

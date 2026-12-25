@@ -15,8 +15,10 @@
 package dek
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
@@ -65,6 +67,10 @@ func (k *Keyring) RewrapKey(ctx context.Context, tenantID, keyName string, versi
 	if err := k.replaceWrapping(ctx, tenantID, v); err != nil {
 		return nil, err
 	}
+	// The provider may return the wrapping already stored. The revision keeps
+	// the bytes written different from the bytes read all the same, so of two
+	// callers that read the same record only one can win.
+	rec.Revision++
 	next, err := json.Marshal(rec)
 	if err != nil {
 		return nil, &CorruptKeyringError{TenantID: tenantID, Err: err}
@@ -105,8 +111,23 @@ func rewrapTarget(tenantID, keyName string, version uint64, rec *keyringRecord) 
 
 // replaceWrapping unwraps v's key as v records it and wraps it under the
 // configured provider and key reference, updating v only once both have
-// succeeded.
+// succeeded. A destination the record cannot name is refused before any
+// provider is called: JSON replaces bytes that are not UTF-8, so the stored
+// reference would no longer be the one the key was wrapped under.
 func (k *Keyring) replaceWrapping(ctx context.Context, tenantID string, v *versionRecord) error {
+	keyRef := k.keyRefFunc(tenantID)
+	var reason string
+	switch {
+	case keyRef == "":
+		reason = "empty key reference"
+	case !utf8.ValidString(keyRef):
+		reason = "key reference is not valid UTF-8"
+	case !utf8.ValidString(k.providerID):
+		reason = "provider ID is not valid UTF-8"
+	}
+	if reason != "" {
+		return &KeyWrapFailedError{TenantID: tenantID, Version: v.Version, Err: &recordShapeError{reason: reason}}
+	}
 	key, err := k.unwrapKey(ctx, tenantID, v)
 	if err != nil {
 		return err
@@ -116,16 +137,17 @@ func (k *Keyring) replaceWrapping(ctx context.Context, tenantID string, v *versi
 	if err != nil {
 		return wrapKeyWrapLookupError(err, tenantID, v.Version)
 	}
-	keyRef := k.keyRefFunc(tenantID)
 	wrapped, err := provider.Wrap(ctx, keyRef, key)
 	if err != nil {
 		return &KeyWrapFailedError{TenantID: tenantID, Version: v.Version, Err: err}
 	}
 	// This overwrites the only copy of the key, so a provider that returns
 	// nothing must not be recorded.
-	if len(wrapped) == 0 || keyRef == "" {
-		return &KeyWrapFailedError{TenantID: tenantID, Version: v.Version, Err: &recordShapeError{reason: "empty wrapped key or key reference"}}
+	if len(wrapped) == 0 {
+		return &KeyWrapFailedError{TenantID: tenantID, Version: v.Version, Err: &recordShapeError{reason: "empty wrapped key"}}
 	}
-	v.WrappedKey, v.ProviderID, v.KeyRef = wrapped, k.providerID, keyRef
+	// A provider may wrap in place and return the slice it was handed, which
+	// is wiped on return.
+	v.WrappedKey, v.ProviderID, v.KeyRef = bytes.Clone(wrapped), k.providerID, keyRef
 	return nil
 }
