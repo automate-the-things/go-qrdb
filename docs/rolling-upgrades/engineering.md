@@ -230,11 +230,22 @@ an error that names the protocols it offered and does not retry. The replica
 
 ### Raft transport
 
-go-quicraft negotiates the Raft wire version. go-qrdb adds nothing to it and
-does not read it. go-quicraft accepts the versions in `Host.WireWindow`: its
-current version and the previous one. Both are 1 in the release go-qrdb builds
-with. It drops messages from a peer outside the window with a
-`*quicraft.WireVersionMismatchError`.
+go-quicraft negotiates the Raft wire version. Each message batch and snapshot
+chunk carries the sender's `WireVersion`, and go-quicraft checks it before the
+message reaches the shard. It accepts the versions in `Host.WireWindow`: its
+current version and the previous one. It drops messages from a peer outside the
+window with a `*quicraft.WireVersionMismatchError`, which matches
+`proto.ErrUnsupportedVersion`.
+
+Both versions are 1 in v1.0.0-rc.2, which `go.mod` requires. From v1.0.0-rc.1
+on, a go-quicraft release that changes the layout of a batch or a chunk raises
+`WireVersion` and sets `PreviousWireVersion` to the version it replaces. A
+release before v1.0.0-rc.1 also says 1, whatever its layout, so the number does
+not tell its wire apart.
+
+go-qrdb adds no negotiation of its own and reads neither `WireWindow` nor
+`PreviousWireVersion`. Whether it should use the window is still an open
+question for the owner, and no test covers a gap in the Raft wire version.
 
 A Raft command is `[op:1][payload]` and carries no version. A new command is
 used only after its feature is active.
@@ -429,6 +440,20 @@ transport. They run from one source tree:
   and one more ALPN identifier.
 - `buildReleaseBinary` stamps a chosen release into the same tree.
 
+One test uses a published release: `buildReleasedBinary` builds the `qrdbd` of
+v0.58.5-alpha from the module that `test/integration/testdata/released/go.mod`
+pins, and starts it on a data directory of this tree after `pending-user-ttl`
+is active. What that release does depends on the seal subsystem:
+
+- With `seal.enabled: false` it refuses the directory with
+  `featuregate.UnsupportedFeatureError`. The error names the first active
+  feature the release lacks, which need not be `pending-user-ttl`.
+- With the seal subsystem on, the default and under every strategy including
+  `none`, there is no typed refusal. This tree writes Pebble's logs as framed
+  encrypted files (`pkg/seal/encfs`), which that release cannot read. It exits
+  with `encfs: unwrapped DEK has unexpected length` before it reads the active
+  features. It serves nothing and names no feature.
+
 No test runs two published releases against each other.
 
 | Build tag | Effect |
@@ -443,13 +468,14 @@ binary with `qrdb_upgrade_gap`.
 ```bash
 make test-upgrade-probe                         # unit tests of the synthetic N+1
 make integration-test-clustering                # rolling upgrade and withdrawal tests, with the other clustering tests
-make integration-test-cluster-verification      # includes the refused data directory test
+make integration-test-cluster-verification      # includes the refused data directory tests
 make integration-test-identity-rbac             # includes the pending TTL tests
 ```
 
 The files of the tests below are `rolling_upgrade_cli_test.go`, `rolling_upgrade_mixed_cli_test.go`,
 `rolling_upgrade_version_cli_test.go`, `feature_withdraw_cli_test.go`,
-`upgrade_refuse_test.go` and `users_pending_cli_test.go`.
+`upgrade_refuse_test.go`, `upgrade_released_cli_test.go` and
+`users_pending_cli_test.go`.
 
 | Test | Proves |
 |---|---|
@@ -457,6 +483,7 @@ The files of the tests below are `rolling_upgrade_cli_test.go`, `rolling_upgrade
 | `TestRollingUpgrade_MixedCluster_CLI` | both mixed clusters serve every transport on every node and forward in both directions |
 | `TestRollingUpgrade_RollBackBeforeActivation_CLI` | N+1 rolls back to N before activation and the data reads back |
 | `TestUpgrade_OldBinaryRefusesActivatedDataDir_CLI` | after activation the N binary refuses the data directory, and the replicas agree once the node is back on N+1 |
+| `TestUpgrade_PendingUserTTLActivatedRefusesV0585_CLI` | the published v0.58.5-alpha refuses a data directory with `pending-user-ttl` active, with the seal subsystem off |
 | `TestRollingUpgrade_StandaloneBack` | a standalone data directory refuses the older binary |
 | `TestRollingUpgrade_VersionGapRefused_CLI` | N and N+2 refuse each other |
 | `TestRollingUpgrade_UnannouncedCandidateRefused_CLI` | a candidate with no announced release is refused |
