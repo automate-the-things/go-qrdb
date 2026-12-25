@@ -865,7 +865,8 @@ func (s *RebalanceService) genericMoveDone(ctx context.Context, m *quicraft.Memb
 // stepLeaderRouting the error is the *NotLeaderError naming the node the move
 // must run on. A leader that is the source first hands leadership to another
 // voter, because a leader that removes itself can strand the voters left
-// behind (see transferLeadershipAwayFromRemoved).
+// behind (see transferLeadershipAwayFromRemoved). It checkpoints the leases
+// ahead of the request, and again if the request has to be repeated.
 func (s *RebalanceService) routeGenericMove(ctx context.Context, m *quicraft.Membership, shardID, localID, sourceID uint64) (step string, err error) {
 	resolver := hostLeaderResolver{host: s.host}
 	if err := waitForShardLeaderKnown(ctx, resolver, shardID, defaultScaleLeaderWaitTimeout, defaultScaleLeaderWaitInterval); err != nil {
@@ -891,7 +892,8 @@ func (s *RebalanceService) routeGenericMove(ctx context.Context, m *quicraft.Mem
 				return id, ok, err
 			},
 			func(id uint64) bool { return id != sourceID },
-			func() { _ = s.host.RequestLeaderTransfer(ctx, shardID, target) },
+			leaseCheckpointBeforeRepeat(s.host, s.logger, shardID),
+			func() error { return s.host.RequestLeaderTransfer(ctx, shardID, target) },
 			&LeaderTransferTimeoutError{ShardID: shardID, FromReplicaID: sourceID, ToReplicaID: target, Timeout: defaultLeaderTransferWaitTimeout})
 		if err != nil {
 			return "leader-transfer", err
