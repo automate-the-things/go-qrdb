@@ -19,12 +19,16 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"reflect"
 	"testing"
+	"time"
 
 	sqle "github.com/dolthub/go-mysql-server/sql"
 	"github.com/dolthub/go-mysql-server/sql/types"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/entity"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -104,4 +108,151 @@ func TestEntityTable_LookupUsesDAOIndexName(t *testing.T) {
 			require.Equal(t, uint64(1), rows[0][0])
 		})
 	}
+}
+
+// A range that includes NULL has rows the index holds no entry for, so it is
+// answered by the full scan.
+func TestEntityTable_NullLookupScansTheTable(t *testing.T) {
+	reg := testRegistration()
+	kv := &mockKVService{scanFn: func(context.Context, string) (map[string][]byte, error) {
+		return map[string][]byte{"users/1": marshalTestEntity(&testEntity{ID: 1})}, nil
+	}}
+	tbl := NewEntityTable(kv, "", reg, singleNameIndex("testdb.users.Email"))
+
+	rows, err := lookupRows(t, tbl, "email", sqle.NullRangeColumnExpr(types.LongText))
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+}
+
+func TestEntityTable_IndexedReadErrorIsReturned(t *testing.T) {
+	kv := &mockKVService{getFn: func(_ context.Context, key string) ([]byte, error) {
+		if key == "users/2" {
+			return nil, context.Canceled
+		}
+		return marshalTestEntity(&testEntity{ID: 1}), nil
+	}}
+	tbl := NewEntityTable(kv, "", testRegistration(), singleNameIndex("testdb.users.Email", "users/1", "users/2"))
+
+	_, err := lookupRows(t, tbl, "email", sqle.ClosedRangeColumnExpr("a@b", "a@b", types.LongText))
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestEntityTable_GetIndexesWithoutSubsystem(t *testing.T) {
+	failure := errors.New("shard unavailable")
+	for _, tc := range []struct {
+		name    string
+		listErr error
+		want    error
+	}{
+		{"not configured", &service.SubsystemNotConfiguredError{Subsystem: "index"}, nil},
+		{"other failure", failure, failure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &entityMockIndexServicer{listFn: func(context.Context) ([]string, error) { return nil, tc.listErr }}
+			indexes, err := NewEntityTable(&mockKVService{}, "", testRegistration(), svc).GetIndexes(newTestContext())
+			require.ErrorIs(t, err, tc.want)
+			require.Empty(t, indexes)
+		})
+	}
+}
+
+func TestEntityTable_SQLIndexType(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		codec string
+		want  string
+	}{
+		{"", "json", "string"},
+		{new(string), "json", "string"},
+		{int32(0), "json", "int64"},
+		{uint8(0), "json", "uint64"},
+		{float64(0), "json", "float64"},
+		{float32(0), "json", ""},
+		{false, "json", ""},
+		{new(int64), "json", ""},
+		{time.Time{}, "json", ""},
+		{"", "msgpack", ""},
+	} {
+		reg := testRegistration()
+		reg.CodecType = tc.codec
+		goType := reflect.TypeOf(tc.value)
+		got, ok := NewEntityTable(&mockKVService{}, "", reg, nil).sqlIndexType(entity.FieldMeta{Indexed: true, GoType: goType})
+		require.Equal(t, tc.want, got, "%s as %s", goType, tc.codec)
+		require.Equal(t, tc.want != "", ok, "%s as %s", goType, tc.codec)
+	}
+}
+
+func TestIndexAnswersRange(t *testing.T) {
+	text, number := types.LongText, types.Int64
+	for _, tc := range []struct {
+		name                   string
+		rng                    sqle.MySQLRangeColumnExpr
+		numeric, caseSensitive bool
+		want                   bool
+	}{
+		{"value", sqle.ClosedRangeColumnExpr("a", "a", text), false, true, true},
+		{"empty string", sqle.ClosedRangeColumnExpr("", "", text), false, true, false},
+		{"text range", sqle.ClosedRangeColumnExpr("a", "c", text), false, true, true},
+		{"folded value", sqle.ClosedRangeColumnExpr("a", "a", text), false, false, true},
+		{"folded range", sqle.ClosedRangeColumnExpr("a", "c", text), false, false, false},
+		{"zero", sqle.ClosedRangeColumnExpr(int64(0), int64(0), number), true, false, false},
+		{"positive range", sqle.ClosedRangeColumnExpr(int64(5), int64(30), number), true, false, true},
+		{"negative range", sqle.ClosedRangeColumnExpr(int64(-9), int64(-1), number), true, false, true},
+		{"range over zero", sqle.ClosedRangeColumnExpr(int64(-1), int64(1), number), true, false, false},
+		{"above zero", sqle.GreaterThanRangeColumnExpr(int64(0), number), true, false, true},
+		{"zero and above", sqle.GreaterOrEqualRangeColumnExpr(int64(0), number), true, false, false},
+		{"not a number", sqle.ClosedRangeColumnExpr("x", "y", text), true, false, false},
+		{"null", sqle.NullRangeColumnExpr(text), false, true, false},
+		{"not null", sqle.NotNullRangeColumnExpr(text), false, true, false},
+		{"all", sqle.AllRangeColumnExpr(text), false, true, false},
+		{"empty", sqle.EmptyRangeColumnExpr(text), false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, indexAnswersRange(sqle.MySQLRange{tc.rng}, tc.numeric, tc.caseSensitive))
+		})
+	}
+	require.False(t, indexAnswersRange(sqle.MySQLRange{}, false, true))
+}
+
+// The entity table's index servicer covers the session's scope, as its KV
+// servicer does.
+func TestDatabase_EntityIndexService(t *testing.T) {
+	provided, scoped := singleNameIndex("provided"), singleNameIndex("scoped")
+	refusal := &service.BarrierSealedError{Database: "shop"}
+
+	db := &Database{name: "shop"}
+	got, err := db.entityIndexService(tenantContext("acme"))
+	require.NoError(t, err)
+	require.Nil(t, got)
+
+	db = &Database{name: "shop", indexSvc: provided}
+	got, err = db.entityIndexService(tenantContext("acme"))
+	require.NoError(t, err)
+	require.Same(t, provided, got)
+
+	db.prescopedKV = true
+	got, err = db.entityIndexService(tenantContext("acme"))
+	require.NoError(t, err)
+	require.Nil(t, got)
+
+	reg := &fakeRelationalRegistry{indexSvc: scoped}
+	db = &Database{name: "shop", indexSvc: provided, registry: reg}
+	got, err = db.entityIndexService(tenantContext("acme"))
+	require.NoError(t, err)
+	require.Same(t, scoped, got)
+	require.Contains(t, reg.calls, relationalScopeCall{service: "index", tenant: "acme", db: "shop"})
+
+	for _, missing := range []error{
+		&service.CapabilityUnsupportedError{Message: "index"},
+		&service.SubsystemNotConfiguredError{Subsystem: "index"},
+	} {
+		reg.indexErr = missing
+		got, err = db.entityIndexService(tenantContext("acme"))
+		require.NoError(t, err)
+		require.Nil(t, got)
+	}
+
+	reg.indexErr = refusal
+	_, err = db.entityIndexService(tenantContext("acme"))
+	require.ErrorIs(t, err, refusal)
 }
