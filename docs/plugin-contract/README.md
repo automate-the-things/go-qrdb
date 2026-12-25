@@ -114,6 +114,10 @@ func TestPlugin(t *testing.T) {
 - `TestHostConfig.Platform` registers what stands for the platform's API on the same socket.
 - The test host authorizes nothing and does not look at `requires`. It is not a host for production.
 
+## A plugin with no SDK
+
+[test/plugin/reference/python](../../test/plugin/reference/python) is a plugin in Python, for which we ship no SDK. It is written from the published files alone: it builds the messages of `plugin.v1` from `plugin.binpb` with the protobuf runtime, runs no `protoc`, and speaks over the ordinary gRPC client. `make test-plugin-reference` takes it through `plugin.ProtocolTest`; it needs `python3` with pip and installs the pinned wheels into a temporary directory.
+
 ## The import guard
 
 A Go plugin imports of go-qrdb only `sdk/go/plugin` and the generated protos (`sdk/go/proto`, `pkg/api/grpc/proto`). With any other package it could act without its own principal when it is compiled in, and could not run sandboxed from the same source. The command `pluginimports` refuses such an import; run it in the plugin's CI with the plugin's build tags:

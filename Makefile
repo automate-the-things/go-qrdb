@@ -499,6 +499,21 @@ proto:
 	protoc -I $(PROTO_ROOT) --include_imports \
 		--descriptor_set_out=$(PROTO_ROOT)/plugin/v1/plugin.binpb \
 		$(PROTO_ROOT)/plugin/v1/plugin.proto
+	protoc -I $(PLUGIN_REFERENCE)/proto --include_imports \
+		--descriptor_set_out=$(PLUGIN_REFERENCE)/proto/greeter.binpb \
+		$(PLUGIN_REFERENCE)/proto/greeter.proto
+
+# test-plugin-reference takes the reference plugin with no SDK of ours through
+# the plugin protocol. It installs the pinned gRPC wheels for python3 into a
+# directory it removes, so it needs pip and the package index.
+PLUGIN_REFERENCE := test/plugin/reference/python
+
+.PHONY: test-plugin-reference
+test-plugin-reference: ## Protocol test of the reference plugin written in Python
+	@site=$$(mktemp -d) && trap 'rm -rf "$$site"' EXIT && \
+	python3 -m pip install --quiet --disable-pip-version-check --only-binary :all: \
+		--require-hashes --target "$$site" -r $(PLUGIN_REFERENCE)/requirements.txt && \
+	PYTHONPATH="$$site" $(GOTEST) -tags plugin_reference ./$(PLUGIN_REFERENCE)/
 
 # A .proto defined outside go-qrdb must compile with only $(PROTO_ROOT) on the include path.
 PUBLIC_PROTO_FIXTURE := test/buildgates/testdata/publicproto
