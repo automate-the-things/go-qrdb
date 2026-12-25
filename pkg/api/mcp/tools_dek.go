@@ -15,10 +15,13 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"math"
+	"math/big"
+	"strconv"
+	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -276,28 +279,78 @@ func handleDEKRewrapKey(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
 }
 
 // parseRewrapVersion returns the "version" argument, refusing anything but a
-// positive whole number. JSON numbers arrive as float64, which holds every
-// whole number below 2^53 exactly; from there on two versions can arrive as
-// the same value. mcp.ParseUInt64 would round a fraction down and select a
-// version the caller did not name.
+// positive whole number below 2^53. The number is read as the literal the
+// caller sent and checked at its exact value: decoded to float64 first, a
+// fraction such as 1.0000000000000001 would already be 1, and above 2^53 two
+// versions are the same float64. mcp.ParseUInt64 would round a fraction down
+// and select a version the caller did not name.
 func parseRewrapVersion(req mcp.CallToolRequest) (uint64, error) {
-	const limit = 1 << 53
-	raw, ok := req.GetArguments()["version"]
-	if !ok || raw == nil {
-		return 0, &dek.InvalidInputError{Op: "RewrapKey", Field: "version"}
+	missing := &dek.InvalidInputError{Op: "RewrapKey", Field: "version"}
+	refused := &dek.InvalidInputError{Op: "RewrapKey", Field: "version", Reason: "must be a positive whole number below 2^53"}
+	var raw any
+	if len(req.Params.RawArguments) > 0 {
+		// The arguments as the caller sent them, the number kept as its
+		// literal: decoded to float64 first, 1.0000000000000001 is already 1.
+		var args map[string]json.RawMessage
+		if err := json.Unmarshal(req.Params.RawArguments, &args); err != nil {
+			return 0, refused
+		}
+		tok, ok := args["version"]
+		if !ok {
+			return 0, missing
+		}
+		dec := json.NewDecoder(bytes.NewReader(tok))
+		dec.UseNumber()
+		if err := dec.Decode(&raw); err != nil {
+			return 0, refused
+		}
+	} else {
+		raw = req.GetArguments()["version"]
 	}
-	var f float64
+	var literal string
 	switch v := raw.(type) {
-	case float64:
-		f = v
-	case int: // a request built in process rather than decoded from JSON
-		f = float64(v)
+	case nil:
+		return 0, missing
+	case json.Number:
+		literal = v.String()
+	case float64: // a request built in process: the value it holds, exactly
+		literal = strconv.FormatFloat(v, 'g', -1, 64)
+	case int:
+		literal = strconv.Itoa(v)
+	default:
+		return 0, refused
 	}
-	// Any other type leaves f at zero; NaN fails every comparison.
-	if !(f >= 1 && f < limit) || f != math.Trunc(f) {
-		return 0, &dek.InvalidInputError{Op: "RewrapKey", Field: "version", Reason: "must be a positive whole number below 2^53"}
+	n, ok := exactWholeNumber(literal)
+	if !ok || n.Sign() <= 0 || n.Cmp(rewrapVersionLimit) >= 0 {
+		return 0, refused
 	}
-	return uint64(f), nil
+	return n.Uint64(), nil
+}
+
+// rewrapVersionLimit is the bound on a rewrap version: 2^53, below which a
+// JSON client that holds numbers as float64 names every version exactly.
+var rewrapVersionLimit = new(big.Int).Lsh(big.NewInt(1), 53)
+
+// exactWholeNumber is the exact value of a JSON number literal, when that
+// value is a whole number. A literal whose exponent is beyond +-100 is not
+// read: it is no version (a literal of at most 64 characters with such an
+// exponent is below 1 or above 2^53), and reading it exactly would cost
+// time and memory in its size.
+func exactWholeNumber(literal string) (*big.Int, bool) {
+	if len(literal) > 64 {
+		return nil, false
+	}
+	if i := strings.IndexAny(literal, "eE"); i >= 0 {
+		exp, err := strconv.Atoi(literal[i+1:])
+		if err != nil || exp > 100 || exp < -100 {
+			return nil, false
+		}
+	}
+	r, ok := new(big.Rat).SetString(literal)
+	if !ok || !r.IsInt() {
+		return nil, false
+	}
+	return r.Num(), true
 }
 
 // dekDataArgs decodes the required base64 data argument named field and the
