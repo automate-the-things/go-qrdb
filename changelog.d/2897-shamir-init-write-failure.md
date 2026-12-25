@@ -1,0 +1,3 @@
+Fixed:
+
+- **A Shamir initialization that fails while storing its key can be completed (#2897).** When the store reports an error after keeping the new root key, or the initialization time cannot be written, the initialization is undone before the error returns, so the barrier can be initialized again and its shares handed out. A root key another initializer stored is never deleted. An initialization that fails later, while the shares are distributed, now says in its error that the node must be restarted before a retry. An unseal that finds no initialization time stored now writes it, so a restarted node no longer reports such a barrier as not initialized.
