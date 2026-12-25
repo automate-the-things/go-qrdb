@@ -17,8 +17,10 @@
 package provider
 
 import (
+	"context"
 	"errors"
 	"strings"
+	"time"
 
 	sqle "github.com/dolthub/go-mysql-server/sql"
 
@@ -268,7 +270,22 @@ func (t *RelationalTable) ShouldBuildIndex(_ *sqle.Context, _ sqle.IndexDef) (bo
 // buildIndexSpec pair the catalog and the DML writer use, so an index built
 // here covers every one of its declared columns and lands in byte-identical
 // physical entries to the ones a subsequent INSERT would write.
+//
+// CreateIndex has already added the index to the catalog by the time this
+// runs, so a build that cannot be started, or that fails later, takes it out
+// again: a statement that failed leaves no index behind.
 func (t *RelationalTable) BuildIndex(ctx *sqle.Context, indexDef sqle.IndexDef) (sqle.RowInserter, error) {
+	ib, err := t.newIndexBuild(ctx, indexDef)
+	if err != nil {
+		return nil, withCleanupError(err, t.dropFailedIndex(ctx, func(idx service.TableIndex) bool {
+			return idx.Name == indexDef.Name
+		}))
+	}
+	return ib, nil
+}
+
+// newIndexBuild resolves indexDef and the incarnation the catalog gave it.
+func (t *RelationalTable) newIndexBuild(ctx *sqle.Context, indexDef sqle.IndexDef) (*indexBuildInserter, error) {
 	tableIndex, err := tableIndexFromDef(indexDef)
 	if err != nil {
 		return nil, err
@@ -283,6 +300,58 @@ func (t *RelationalTable) BuildIndex(ctx *sqle.Context, indexDef sqle.IndexDef) 
 	}
 	spec.incarnation = incarnation
 	return &indexBuildInserter{table: t, spec: spec, metadataRevision: metadataRevision}, nil
+}
+
+// failedIndexDropTimeout bounds taking the index of a failed build out of
+// the catalog, which runs detached from the statement's own cancellation.
+const failedIndexDropTimeout = 30 * time.Second
+
+// dropFailedIndex drops the index isBuilt selects, the way DROP INDEX does:
+// its catalog entry goes, and the entries already written are published for
+// reclaim in the same transaction. It is not an error for the index, or the
+// table, to be gone already. The statement may have failed because it was
+// killed, so its cancellation does not stop the drop.
+func (t *RelationalTable) dropFailedIndex(ctx *sqle.Context, isBuilt func(service.TableIndex) bool) error {
+	if t.tableSvc == nil {
+		return nil
+	}
+	dropCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failedIndexDropTimeout)
+	defer cancel()
+	dropCtx = tenant.WithTenantID(dropCtx, sessionTenantIDOf(ctx))
+
+	live, err := t.tableSvc.GetTable(dropCtx, t.def.Database, t.def.Name)
+	var noTable *service.TableNotFoundError
+	if errors.As(err, &noTable) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if live.TableID != t.def.TableID {
+		return nil
+	}
+	for _, idx := range live.Indexes {
+		if !isBuilt(idx) {
+			continue
+		}
+		err := t.tableSvc.DropIndex(dropCtx, t.def.Database, t.def.Name, idx.Name)
+		var noIndex *service.TableIndexNotFoundError
+		if errors.As(err, &noIndex) || errors.As(err, &noTable) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// withCleanupError adds cleanupErr to cause. Without one it returns cause
+// itself: go-mysql-server recognises its error kinds, the duplicate-key one
+// among them, only on the unwrapped error.
+func withCleanupError(cause, cleanupErr error) error {
+	if cleanupErr == nil {
+		return cause
+	}
+	return errors.Join(cause, cleanupErr)
 }
 
 // catalogIncarnation returns the incarnation the catalog assigned the index
@@ -317,6 +386,12 @@ func (t *RelationalTable) catalogIncarnation(ctx *sqle.Context, name string) (in
 // key suffix, but it means a reader never has to parse the two
 // variable-length compound encodings apart to recover the primary key,
 // only slice the stored value off whole.
+//
+// A UNIQUE index is not built from the rows Insert is handed: Close builds
+// it from the table itself (see buildUnique), because its entries can only
+// be trusted once the rows and the entries have been read together.
+//
+// Whichever way a build fails, the index is dropped again (see abandon).
 type indexBuildInserter struct {
 	table *RelationalTable
 	spec  indexSpec
@@ -335,6 +410,10 @@ type indexBuildInserter struct {
 	// bounded chunks (see flush) rather than either buffering the entire
 	// index in memory or writing each entry unguarded one at a time.
 	pending []service.Op
+
+	// done is set once the build has been closed or abandoned; nothing is
+	// written after that.
+	done bool
 }
 
 var _ sqle.RowInserter = (*indexBuildInserter)(nil)
@@ -346,11 +425,25 @@ var _ sqle.RowInserter = (*indexBuildInserter)(nil)
 // written in generation-fenced chunks as it fills (see flush).
 func (ib *indexBuildInserter) StatementBegin(_ *sqle.Context) {}
 
-// DiscardChanges discards changes made since StatementBegin. No-op: an
-// index build is not journaled or otherwise resumable; a caller that needs
-// to recover from a discarded build re-issues DROP INDEX followed by CREATE
-// INDEX.
-func (ib *indexBuildInserter) DiscardChanges(_ *sqle.Context, _ error) error { return nil }
+// DiscardChanges abandons the build: the index is dropped again, and Close
+// writes nothing more. The error is that of the drop. No-op once the build
+// is over, which includes one that Insert or Close already abandoned.
+func (ib *indexBuildInserter) DiscardChanges(ctx *sqle.Context, _ error) error {
+	if ib.done {
+		return nil
+	}
+	ib.done = true
+	ib.pending = nil
+	return ib.table.dropFailedIndex(ctx, func(idx service.TableIndex) bool {
+		return idx.Incarnation == ib.spec.incarnation
+	})
+}
+
+// abandon ends the build because of cause, and returns cause, with the error
+// of dropping the index when that failed too.
+func (ib *indexBuildInserter) abandon(ctx *sqle.Context, cause error) error {
+	return withCleanupError(cause, ib.DiscardChanges(ctx, cause))
+}
 
 // StatementComplete marks the end of the build. No-op.
 func (ib *indexBuildInserter) StatementComplete(_ *sqle.Context) error { return nil }
@@ -362,8 +455,19 @@ func (ib *indexBuildInserter) StatementComplete(_ *sqle.Context) error { return 
 // compare-and-swap, see RelationalTable.writeChunkedWithResolutionFence --
 // once it reaches generationFencedChunkSize, so a build over a large table
 // still commits in bounded chunks rather than accumulating the whole index
-// in memory.
+// in memory. For a UNIQUE index it does nothing (see buildUnique).
 func (ib *indexBuildInserter) Insert(ctx *sqle.Context, row sqle.Row) error {
+	if ib.done || ib.spec.unique {
+		return nil
+	}
+	if err := ib.add(ctx, row); err != nil {
+		return ib.abandon(ctx, err)
+	}
+	return nil
+}
+
+// add buffers row's entry, flushing a full buffer.
+func (ib *indexBuildInserter) add(ctx *sqle.Context, row sqle.Row) error {
 	encodedVal, ok, err := ib.spec.encode(row)
 	if err != nil {
 		return err
@@ -397,9 +501,219 @@ func (ib *indexBuildInserter) flush(ctx *sqle.Context) error {
 	return ib.table.writeChunkedWithResolutionFence(ctx, ops, ib.metadataRevision)
 }
 
-// Close flushes any entries still buffered below generationFencedChunkSize.
+// Close finishes the build: it flushes any entries still buffered below
+// generationFencedChunkSize, or builds a UNIQUE index. go-mysql-server does
+// not call DiscardChanges when Close fails, so a failure here abandons the
+// build itself.
 func (ib *indexBuildInserter) Close(ctx *sqle.Context) error {
-	return ib.flush(ctx)
+	if ib.done {
+		return nil
+	}
+	finish := ib.flush
+	if ib.spec.unique {
+		finish = ib.buildUnique
+	}
+	if err := finish(ctx); err != nil {
+		return ib.abandon(ctx, err)
+	}
+	ib.done = true
+	return nil
+}
+
+const (
+	// uniqueBuildMaxPasses bounds the passes buildUnique makes. The first
+	// writes the index and the second finds nothing left to do, unless rows
+	// were written meanwhile; what those leave is a small remainder that
+	// shrinks with every pass.
+	uniqueBuildMaxPasses = 10
+
+	// uniqueBuildScanPage is how many key-values one range read of
+	// buildUnique asks for.
+	uniqueBuildScanPage = 5000
+)
+
+// buildUnique brings a UNIQUE index's entries in line with the table's rows,
+// and refuses with the duplicate-key error when two rows share a value.
+//
+// Each pass reads the rows and the entries at one revision and writes the
+// difference. The build is complete when a pass finds no difference: at that
+// revision every indexed value has one row and one entry naming it, and the
+// writes that follow it keep it so. Reading both at one revision is also
+// what makes a refusal certain -- the two rows did hold the value together.
+func (ib *indexBuildInserter) buildUnique(ctx *sqle.Context) error {
+	t := ib.table
+	if t.txnSvc == nil {
+		return &TransactionServiceUnavailableError{Table: t.def.Name}
+	}
+	if t.mvccSvc == nil {
+		return &RelationalMVCCUnavailableError{Table: t.def.Name}
+	}
+	g := t.gen()
+	for range uniqueBuildMaxPasses {
+		writes, err := ib.uniqueDifference(ctx, g)
+		var compacted *service.RevisionCompactedError
+		if errors.As(err, &compacted) {
+			continue // The revision went during the pass: read a newer one.
+		}
+		if err != nil {
+			return err
+		}
+		if len(writes) == 0 {
+			return t.indexBuildStale(ctx, g, ib.metadataRevision)
+		}
+		if err := ib.writeUnique(ctx, g, writes); err != nil {
+			return err
+		}
+	}
+	return &TransactionConflictRetriesExhaustedError{Table: t.def.Name}
+}
+
+// indexEntryWrite is one entry a UNIQUE index build puts or deletes, and the
+// Compare that holds it to the state the entry was read in.
+type indexEntryWrite struct {
+	op    service.Op
+	guard service.Compare
+}
+
+// uniqueDifference reads the table's rows and the index's entries at the
+// current revision and returns the writes that make the entries match: one
+// per row whose entry is absent or names another row, and one per entry no
+// row accounts for. Two rows with one value are the duplicate-key error.
+func (ib *indexBuildInserter) uniqueDifference(ctx *sqle.Context, g *tableGeneration) ([]indexEntryWrite, error) {
+	t := ib.table
+	revision, err := t.mvccSvc.CurrentRevision(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	entries := make(map[string]*service.KeyValue)
+	indexPrefix := service.TableIndexPrefix(t.def.Database, t.def.TableID, g.generation, ib.spec.incarnation)
+	if err := t.scanAt(ctx, indexPrefix, revision, func(kv *service.KeyValue) error {
+		entries[string(kv.Key)] = kv
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	var writes []indexEntryWrite
+	held := make(map[string]struct{})
+	if err := t.scanAt(ctx, g.dataPrefix, revision, func(kv *service.KeyValue) error {
+		pk := string(kv.Key[len(g.dataPrefix):])
+		row, err := t.decodeRow(pk, kv.Value)
+		if err != nil {
+			return err
+		}
+		encodedVal, ok, err := ib.spec.encode(row)
+		if err != nil || !ok {
+			return err // A NULL in any indexed column contributes no entry.
+		}
+		key := indexPrefix + encodedVal
+		if _, dup := held[key]; dup {
+			return sqle.NewUniqueKeyErr(ib.spec.name, false, nil)
+		}
+		held[key] = struct{}{}
+
+		guard := absenceCompare(key)
+		if entry, exists := entries[key]; exists {
+			if string(entry.Value) == pk {
+				return nil
+			}
+			guard = modRevisionCompare(key, entry.ModRevision)
+		}
+		if err := checkKeySize(t.def.Name, key); err != nil {
+			return err
+		}
+		writes = append(writes, indexEntryWrite{
+			op:    service.Op{Type: service.OpPut, Key: []byte(key), Value: []byte(pk)},
+			guard: guard,
+		})
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	for key, entry := range entries {
+		if _, ok := held[key]; !ok {
+			writes = append(writes, indexEntryWrite{
+				op:    service.Op{Type: service.OpDelete, Key: []byte(key)},
+				guard: modRevisionCompare(key, entry.ModRevision),
+			})
+		}
+	}
+	return writes, nil
+}
+
+// scanAt calls visit for every key-value under prefix as of revision, in key
+// order, reading a page at a time.
+func (t *RelationalTable) scanAt(ctx *sqle.Context, prefix string, revision int64, visit func(*service.KeyValue) error) error {
+	start, end := []byte(prefix), prefixEnd([]byte(prefix))
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		kvs, _, _, err := t.mvccSvc.Range(ctx, start, end,
+			service.WithRevision(revision), service.WithLimit(uniqueBuildScanPage))
+		if err != nil {
+			return err
+		}
+		if len(kvs) == 0 {
+			return nil
+		}
+		for _, kv := range kvs {
+			if err := visit(kv); err != nil {
+				return err
+			}
+		}
+		start = append(append([]byte(nil), kvs[len(kvs)-1].Key...), 0)
+	}
+}
+
+// writeUnique proposes writes in chunks bounded by count and by size.
+func (ib *indexBuildInserter) writeUnique(ctx *sqle.Context, g *tableGeneration, writes []indexEntryWrite) error {
+	start, size := 0, 0
+	for i, w := range writes {
+		n := 2*len(w.op.Key) + len(w.op.Value) + 2*rowOpOverheadBytes
+		if i > start && (i-start == generationFencedChunkSize || size+n > maxRowProposalBytes/2) {
+			if err := ib.proposeUnique(ctx, g, writes[start:i]); err != nil {
+				return err
+			}
+			start, size = i, 0
+		}
+		size += n
+	}
+	return ib.proposeUnique(ctx, g, writes[start:])
+}
+
+// proposeUnique proposes writes as one compare-and-swap under the build's
+// fence. When it loses although the fence holds, some entry has moved since
+// it was read: the halves are proposed on their own, down to that entry,
+// which is left for the next pass to read again.
+func (ib *indexBuildInserter) proposeUnique(ctx *sqle.Context, g *tableGeneration, writes []indexEntryWrite) error {
+	t := ib.table
+	compares := t.indexBuildCompares(g, ib.metadataRevision)
+	ops := make([]service.Op, len(writes))
+	for i, w := range writes {
+		compares = append(compares, w.guard)
+		ops[i] = w.op
+	}
+	resp, err := t.txnSvc.Execute(ctx, compares, ops, nil)
+	if err != nil {
+		return err
+	}
+	if resp.Succeeded {
+		return nil
+	}
+	if err := t.indexBuildStale(ctx, g, ib.metadataRevision); err != nil {
+		return err
+	}
+	if len(writes) == 1 {
+		return nil
+	}
+	half := len(writes) / 2
+	if err := ib.proposeUnique(ctx, g, writes[:half]); err != nil {
+		return err
+	}
+	return ib.proposeUnique(ctx, g, writes[half:])
 }
 
 // ---------------------------------------------------------------------------
