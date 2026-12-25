@@ -147,6 +147,11 @@ it as a number. REST and MCP take names and gRPC has its own enum
   `qrdb_ts_set_retention_policy`, which takes `duration_seconds` and
   `resolution_seconds`.
 - **Ranges are `[start_ns, end_ns]`** — both ends inclusive.
+- **Every range stays inside one metric.** Metric names may contain `:`, so the
+  key range of `disk` can also hold points of `disk:0`. `Query`, `QueryRich`,
+  `Aggregate`, `DeleteSeries` and `ApplyRetention` skip a point stored under
+  another metric before they count, return or delete it; see
+  [Persistence](#persistence).
 - **`AggFunc` values are fixed numbers** on the SDK types and in a stored
   retention policy. Renumbering them is a breaking wire and disk change. The
   other transports' forms are in [api.md](api.md#wire-forms-per-transport).
@@ -166,7 +171,18 @@ it as a number. REST and MCP take names and gRPC has its own enum
   Zero, the default, keeps such a metric's points; a policy's non-zero
   duration always wins (`retentionScheduler.retentionFor`).
 - **`TSDeleteSeries` is bounded by its request**: metric, optionally tags,
-  optionally a time range. With no range it deletes the whole series.
+  optionally a time range. With no range it deletes the whole series. The
+  default end is the largest timestamp, 2^63-1, a constant: the points a
+  command removes do not depend on when a replica applies it.
+- **What a delete or retention command removes changes only behind a feature
+  gate.** `TimeSeriesService` ends an `OpTSDeleteSeries` or
+  `OpTSApplyRetention` command with a one-byte marker once the group activates
+  `timeseries-metric-bounds`; a standalone node marks from its first command.
+  A command without the marker, which is every command already in a log, is
+  applied by the rules of the binaries before it: other metrics in the key
+  range are removed too, and a delete's default end is the applying replica's
+  clock. So an old and a new member treat one command alike. Reads change no
+  replicated state and need no gate.
 - **Time-series keys live under reserved prefixes** (`ts:`, `idx:metric:`,
   `idx:tag:`, `retention:`) and are granted **no** enumeration escape — the
   subsystem reads through `pkg/timeseries`, never through KV enumeration.
@@ -226,7 +242,20 @@ Build flag: `WITH_QRDB_TS=1`.
 ## Persistence
 
 - Points: composite keys under `ts:` — metric, tags and timestamp encoded so a
-  metric's time range is a contiguous seek.
+  metric's time range is a contiguous seek. The key is `ts:<metric>:`, the
+  timestamp in 8 bytes (big endian), `:`, and a hash of the tags in 16 hex
+  digits.
+- Metric names are stored unescaped and none is refused for a `:`. The range
+  of `disk` therefore also covers keys of `disk:0`. Everything after
+  `ts:<metric>:` has a fixed length, so a point of the longer name has a
+  longer key, and a scan skips every key whose length is not its own metric's.
+- Tags are not escaped either. The hash is taken over `key:value;` for each
+  tag in key order, so two different tag sets whose keys or values contain `:`
+  or `;` can give one hash: `{a: "1;b:2"}` and `{a: "1", b: "2"}` do. Points
+  of two such sets with the same metric and timestamp share one key, and the
+  later write replaces the earlier. `idx:tag:<key>:<value>` is ambiguous in
+  the same way for a `:`. This is an open fault (#2931); correcting it changes
+  the stored layout.
 - Tag indexes: `idx:metric:` and `idx:tag:`.
 - Retention policies: `retention:`.
 - **Compatibility**: the composite key encoding and the `AggFunc` numbering are
@@ -252,9 +281,9 @@ func (s *Storage) View(r storage.Reader) *Storage
 func (s *Storage) Write(batch storage.Batch, metric string, value float64, timestamp time.Time, tags map[string]string) error
 func (s *Storage) WritePoint(batch storage.Batch, point *DataPoint) error
 func (s *Storage) WriteBatch(batch storage.Batch, points []DataPoint) error
-func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest) error
+func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest, legacy ...bool) error
 func (s *Storage) SetRetentionPolicy(batch storage.Batch, metric string, policy *RetentionPolicy) error
-func (s *Storage) ApplyRetention(batch storage.Batch, metric string, cutoff time.Time) error
+func (s *Storage) ApplyRetention(batch storage.Batch, metric string, cutoff time.Time, legacy ...bool) error
 
 func (s *Storage) Query(metric string, start, end time.Time, opts ...TSQueryOption) ([]DataPoint, error)
 func (s *Storage) QueryRich(req *QueryRequest) (*QueryResult, error)
@@ -282,6 +311,9 @@ func (s *Storage) Close() error
 
 Other facts:
 
+- `legacy` on `DeleteSeries` and `ApplyRetention` is set by the apply path
+  alone, for a command without the `timeseries-metric-bounds` marker. Every
+  other caller leaves it out.
 - A standalone embedder that wants a directory-backed store uses the SDK
   (`NewTimeSeriesStorageWithDir`, and
   `NewTimeSeriesStorageWithEncryptor`, which takes an
@@ -317,21 +349,28 @@ Shipped:
 4. **Bounded deletes.** One `ApplyRetention` call deletes at most
    `MaxRetentionDeletesPerApply` points
    (`pkg/timeseries.TestStorage_ApplyRetention_BoundsDeletesPerCall`).
+5. **One metric per range.** A delete of `<name>` leaves `<name>:0` whole over
+   REST, gRPC, QUIC, MCP and the Unix socket, and three replicas hold the same
+   state afterwards
+   (`test/integration.TestTS_Cluster_DeleteStaysInsideOneMetric`). Each scan,
+   the fixed default end and the unmarked command are tested in
+   `pkg/timeseries/metric_bounds_test.go` and in `ts_metric_bounds_test.go` of
+   `pkg/engine` and `pkg/store`.
 
 Not yet tested:
 
-5. **Placement.** On a barrier, volume or raft tenant's database the `ts:` keys
+6. **Placement.** On a barrier, volume or raft tenant's database the `ts:` keys
    are found by exact key in that database's own store and not in any other,
    and cannot be read with the node's encryptor.
-6. **Deterministic sweep.** Three replicas apply the same
+7. **Deterministic sweep.** Three replicas apply the same
    `protocol.OpTSApplyRetention` and hold byte-identical `ts:` ranges
    afterwards, with their clocks deliberately skewed.
-7. **Downsampling.** A policy with a resolution replaces expired points by one
+8. **Downsampling.** A policy with a resolution replaces expired points by one
    point per bucket whose value is the policy's aggregation of the bucket.
-8. **Bounded entries across commands.** A metric with more expired points than
+9. **Bounded entries across commands.** A metric with more expired points than
    one entry's bound is fully swept across several commands, and no entry
    exceeds the bound.
-9. **The drop fence.** A sweep proposed before the database's drop fence and
+10. **The drop fence.** A sweep proposed before the database's drop fence and
    applied after it is refused.
 
 ## Test strategy
@@ -345,7 +384,10 @@ Not yet tested:
   `ApplyRetention`, never the wall clock.
 - **Integration**: `make integration-test-time-series` runs
   `TestTS_CLI_PerProtocol` (`test/integration/ts_cli_test.go`) over REST,
-  gRPC, QUIC, MCP and the Unix socket.
+  gRPC, QUIC, MCP and the Unix socket, and
+  `TestTS_Cluster_DeleteStaysInsideOneMetric`
+  (`test/integration/ts_metric_bounds_test.go`) over the same five on three
+  nodes.
 
 ## Known gap — CLI does not cover the API
 
