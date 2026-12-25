@@ -90,6 +90,7 @@ func TestPebbleStateMachine_SealedStoreRefusesReads(t *testing.T) {
 		{"prefix", &statemachine.PrefixQuery{Prefix: []byte("member/")}, &statemachine.PrefixQuery{Prefix: []byte("absent/")}},
 		{"index get", index.IndexQueryRequest{IndexName: "by_team", Value: []byte("red")}, index.IndexQueryRequest{IndexName: "by_team", Value: []byte("blue")}},
 		{"index scan", index.IndexScanRequest{IndexName: "by_team", Start: []byte("a"), End: []byte("z")}, index.IndexScanRequest{IndexName: "by_team", Start: []byte("x"), End: []byte("y")}},
+		{"index page", index.IndexPageRequest{IndexName: "by_team", Limit: 1}, index.IndexPageRequest{IndexName: "absent", Limit: 1}},
 		{"state digest", statedigest.Query{}, statedigest.Query{}},
 	} {
 		_, err := s.Lookup(ctx, tc.present)
