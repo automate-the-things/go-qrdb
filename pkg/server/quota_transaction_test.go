@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -114,13 +116,13 @@ func TestWithDeleteReads_RESTSingleKeyDeleteIsPriced(t *testing.T) {
 	ops, reads := withDeleteReads([]service.Op{
 		{Type: service.OpDelete, Key: []byte("k"), RangeEnd: []byte("")},
 	})
-	if len(reads) != 1 || !hasGet(ops) {
+	if reads == nil || len(reads.at) != 1 || !hasGet(ops) {
 		t.Fatalf("REST single-key delete: reads=%v ops=%v, want one pricing get", reads, ops)
 	}
 	ops, reads = withDeleteReads([]service.Op{
 		{Type: service.OpDelete, Key: []byte("a"), RangeEnd: []byte("b")},
 	})
-	if len(reads) != 0 || hasGet(ops) {
+	if reads != nil || hasGet(ops) {
 		t.Fatalf("range delete: reads=%v ops=%v, want no pricing get", reads, ops)
 	}
 }
@@ -219,6 +221,115 @@ func TestQuotaTransactionService_DeleteOfLargeValuesPastReplyLimit(t *testing.T)
 			}
 			if got := acct.Usage(lockTenantA); got > keys*valueSize {
 				t.Fatalf("usage after the delete = %d, more than the %d bytes stored", got, keys*valueSize)
+			}
+		})
+	}
+}
+
+// The puts of a nested transaction, the shape the etcd listener proposes a
+// Txn that keeps a value or lease in (one OpTxn guarded on the kept key),
+// are charged as top-level puts are: the larger nested branch is reserved,
+// a put past the quota is refused before anything is stored, and the usage
+// settles to the nested branch that ran (#2588 review).
+func TestQuotaTransactionService_NestedTxnPutsCharged(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			reg := build(t).registry
+			txn, err := reg.TransactionService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("TransactionService: %v", err)
+			}
+			mvcc, err := reg.MVCCService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("MVCCService: %v", err)
+			}
+			ctx := t.Context()
+			absent := service.Compare{Key: []byte("nested-guard"), Target: service.CompareVersion, Result: service.CompareEqual, Version: 0}
+			present := service.Compare{Key: []byte("nested-guard"), Target: service.CompareVersion, Result: service.CompareGreater, Version: 0}
+			nested := func(cmp service.Compare, key string, then, els int) []service.Op {
+				return []service.Op{{Type: service.OpTxn, Txn: &service.TxnOp{
+					Compares: []service.Compare{cmp},
+					Success:  []service.Op{{Type: service.OpPut, Key: []byte(key + "-then"), Value: make([]byte, then)}},
+					Failure:  []service.Op{{Type: service.OpPut, Key: []byte(key + "-else"), Value: make([]byte, els)}},
+				}}}
+			}
+
+			acct, _ := newTestAccountant(t, nil)
+			q := newQuotaTransactionService(txn, acct, lockTenantA, 100)
+			if _, err := q.Execute(ctx, nil, nested(absent, "over", 160, 8), nil); err == nil {
+				t.Fatal("a nested put past the quota was not refused")
+			}
+			if _, err := mvcc.GetRevision(ctx, "over-then"); err == nil {
+				t.Fatal("the refused nested put was stored")
+			}
+			if got := acct.Usage(lockTenantA); got != 0 {
+				t.Fatalf("usage after the refusal = %d, want 0", got)
+			}
+
+			for _, tc := range []struct {
+				name string
+				cmp  service.Compare
+				want int64
+			}{{"then", absent, 64}, {"else", present, 32}} {
+				acct, _ := newTestAccountant(t, nil)
+				q := newQuotaTransactionService(txn, acct, lockTenantA, 1000)
+				resp, err := q.Execute(ctx, nil, nested(tc.cmp, "ran-"+tc.name, 64, 32), nil)
+				if err != nil {
+					t.Fatalf("%s: %v", tc.name, err)
+				}
+				if !resp.Succeeded || len(resp.Responses) != 1 || resp.Responses[0].Txn == nil {
+					t.Fatalf("%s: the nested transaction did not answer", tc.name)
+				}
+				if got := acct.Usage(lockTenantA); got != tc.want {
+					t.Fatalf("%s: usage = %d, want %d (the nested branch that ran)", tc.name, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// TestQuotaTransactionService_KeptValueCharged: a put keeping its key's value
+// is charged the bytes it stored once it applied, past the limit if it must
+// be, and a tenant already at its limit is refused before anything is stored.
+func TestQuotaTransactionService_KeptValueCharged(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			txn, err := build(t).registry.TransactionService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("TransactionService: %v", err)
+			}
+			ctx := t.Context()
+			acct, _ := newTestAccountant(t, nil)
+			q := newQuotaTransactionService(txn, acct, lockTenantA, 100)
+			execute := func(op service.Op) (*service.TransactionResponse, error) {
+				return q.Execute(ctx, nil, []service.Op{op}, nil)
+			}
+			if _, err := execute(service.Op{Type: service.OpPut, Key: []byte("k"), Value: make([]byte, 60)}); err != nil {
+				t.Fatalf("put: %v", err)
+			}
+			keep := service.Op{Type: service.OpPut, Key: []byte("k"), KeepValue: true}
+			if _, err := execute(service.Op{Type: service.OpPut, Key: []byte("absent"), KeepValue: true}); err == nil {
+				t.Fatal("a put keeping an absent key's value was not refused")
+			}
+			if got := acct.Usage(lockTenantA); got != 60 {
+				t.Fatalf("usage after a refused kept put = %d, want 60", got)
+			}
+			resp, err := execute(keep)
+			if err != nil {
+				t.Fatalf("kept put: %v", err)
+			}
+			if got := acct.Usage(lockTenantA); got != 120 {
+				t.Fatalf("usage after the kept put = %d, want 120", got)
+			}
+			var exceeded *quota.ExceededError
+			if _, err := execute(keep); !errors.As(err, &exceeded) {
+				t.Fatalf("kept put of a tenant past its limit: %v, want an ExceededError", err)
+			}
+			if got := acct.Usage(lockTenantA); got != 120 {
+				t.Fatalf("usage after the refusal = %d, want 120", got)
+			}
+			if resp.Responses[0].KeptBytes != 60 {
+				t.Fatalf("kept bytes = %d, want 60", resp.Responses[0].KeptBytes)
 			}
 		})
 	}

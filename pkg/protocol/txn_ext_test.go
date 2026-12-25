@@ -133,7 +133,8 @@ func TestTxnExt_DecodeRefusesMalformedOpExtension(t *testing.T) {
 		ext  []byte
 		want string
 	}{
-		{"unknown flag", []byte{0x04}, "unknown op flags"},
+		{"unknown flag", []byte{0x10}, "unknown op flags"},
+		{"a value on a put that keeps it", []byte{OpFlagKeepValue}, "a value on a put that keeps its value"},
 		{"read options on a put", []byte{OpFlagReadOptions}, "read options on a write"},
 		{"two bytes", []byte{OpFlagPrevKV, 0}, "trailing bytes after op"},
 	} {
@@ -353,7 +354,7 @@ func TestTxnExt_ReadOptions(t *testing.T) {
 		want string
 	}{
 		{"short payload", OpMVCCRange, []byte{1}, "read options length"},
-		{"unknown option", OpMVCCRange, binary.LittleEndian.AppendUint64([]byte{0x10}, 0), "unknown read options"},
+		{"unknown option", OpMVCCRange, binary.LittleEndian.AppendUint64([]byte{0x20}, 0), "unknown read options"},
 		{"negative limit", OpMVCCRange, negative, "negative read limit"},
 		{"limit on a delete", OpMVCCDelete, EncodeReadOptions(ReadOptions{Limit: 1}), "read options on a delete"},
 		{"keys only on a delete", OpMVCCDelete, EncodeReadOptions(ReadOptions{KeysOnly: true}), "read options on a delete"},
@@ -364,6 +365,77 @@ func TestTxnExt_ReadOptions(t *testing.T) {
 			_, err := decodeExtTxn(t, nil, [][]byte{op}, nil)
 			wantInvalid(t, err, tc.want)
 		})
+	}
+}
+
+// TestReadOptions_Ordered round-trips a read's sort and revision bounds, pins
+// that options without them encode as before, and the payloads the decoder
+// refuses.
+func TestReadOptions_Ordered(t *testing.T) {
+	for _, want := range []ReadOptions{
+		{Descend: true},
+		{SortTarget: ReadSortValue, Limit: 3, KeysOnly: true, OpenEnd: true},
+		{MinModRevision: 1, MaxModRevision: 2, MinCreateRevision: 3, MaxCreateRevision: 4},
+		{SortTarget: ReadSortVersion, Descend: true, MaxCreateRevision: 9},
+	} {
+		enc := EncodeReadOptions(want)
+		got, err := DecodeReadOptions(enc)
+		if err != nil || got != want || !got.Ordered() {
+			t.Fatalf("round trip = %+v, %v; want %+v", got, err, want)
+		}
+		if len(enc) != readOptionsLen+readOrderLen {
+			t.Fatalf("%+v takes %d bytes, want %d", want, len(enc), readOptionsLen+readOrderLen)
+		}
+	}
+	if plain := (ReadOptions{Limit: 3, KeysOnly: true}); plain.Ordered() || len(EncodeReadOptions(plain)) != readOptionsLen {
+		t.Fatal("options without a sort or bounds are encoded as ordered")
+	}
+
+	valid := EncodeReadOptions(ReadOptions{SortTarget: ReadSortValue, Descend: true})
+	with := func(i int, b byte) []byte {
+		v := append([]byte(nil), valid...)
+		v[i] = b
+		return v
+	}
+	for name, tc := range map[string]struct {
+		val  []byte
+		want string
+	}{
+		"short":          {valid[:len(valid)-1], "sorted read options length"},
+		"long":           {append(append([]byte(nil), valid...), 0), "sorted read options length"},
+		"unknown target": {with(readOptionsLen, ReadSortValue+1), "unknown read sort"},
+		"bad direction":  {with(readOptionsLen+1, 2), "unknown read sort"},
+		"negative limit": {with(readOptionsLen-1, 0x80), "negative read limit"},
+		"with SQLite":    {with(0, valid[0]|readOptExcludeSQLite), "sorted read options with ExcludeSQLite"},
+	} {
+		_, err := DecodeReadOptions(tc.val)
+		if err == nil {
+			t.Fatalf("%s: decoded", name)
+		}
+		wantInvalid(t, err, tc.want)
+	}
+	del := EncodeOpExt(mustEncode(EncodeOp(OpMVCCDelete, []byte("k"), valid, []byte("z"), 0)), OpFlagReadOptions)
+	_, err := decodeExtTxn(t, nil, [][]byte{del}, nil)
+	wantInvalid(t, err, "read options on a delete")
+}
+
+// TestReadOptions_Holds pins the revision bounds as inclusive, zero as unset.
+func TestReadOptions_Holds(t *testing.T) {
+	for _, tc := range []struct {
+		ro          ReadOptions
+		mod, create int64
+		want        bool
+	}{
+		{ReadOptions{}, 5, 3, true},
+		{ReadOptions{MinModRevision: 5, MaxModRevision: 5, MinCreateRevision: 3, MaxCreateRevision: 3}, 5, 3, true},
+		{ReadOptions{MinModRevision: 6}, 5, 3, false},
+		{ReadOptions{MaxModRevision: 4}, 5, 3, false},
+		{ReadOptions{MinCreateRevision: 4}, 5, 3, false},
+		{ReadOptions{MaxCreateRevision: 2}, 5, 3, false},
+	} {
+		if got := tc.ro.Holds(tc.mod, tc.create); got != tc.want {
+			t.Errorf("%+v holds mod %d create %d = %v, want %v", tc.ro, tc.mod, tc.create, got, tc.want)
+		}
 	}
 }
 

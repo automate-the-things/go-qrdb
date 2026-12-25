@@ -745,10 +745,6 @@ func TestTxn_UnsupportedRequestsAreUnimplemented(t *testing.T) {
 	s := newTxnStack(t)
 	reqs := map[string]*pb.TxnRequest{
 		"range at a past revision": {Success: []*pb.RequestOp{rangeOp(&pb.RangeRequest{Key: []byte("a"), Revision: 1})}},
-		"put with ignore_value": {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{
-			RequestPut: &pb.PutRequest{Key: []byte("a"), IgnoreValue: true}}}}},
-		"put with ignore_lease": {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{
-			RequestPut: &pb.PutRequest{Key: []byte("a"), Value: []byte("v"), IgnoreLease: true}}}}},
 	}
 	for name, req := range reqs {
 		if _, err := s.kv.Txn(context.Background(), req); status.Code(err) != codes.Unimplemented {

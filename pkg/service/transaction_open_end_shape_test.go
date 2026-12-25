@@ -15,6 +15,7 @@
 package service
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 
@@ -54,5 +55,40 @@ func TestReadOptionsOf_SQLiteNamespace(t *testing.T) {
 	ro, ok = readOptionsOf(Op{Type: OpDelete, Key: []byte("t/d/a"), RangeEnd: []byte("t/d/z"), SQLiteNamespace: []byte("t/d/")})
 	if ok || ro.SQLiteNamespace != "" {
 		t.Fatalf("readOptionsOf without ExcludeSQLite = %+v, %v; want no options", ro, ok)
+	}
+}
+
+// TestEncodeTxnOp_CountOnly sends a count-only read's read options
+// (protocol.OpFlagReadOptions) in the extended format,
+// makes the transaction extended, and leaves a write's encoding unchanged.
+func TestEncodeTxnOp_CountOnly(t *testing.T) {
+	for _, typ := range []OpType{OpGet, OpRange} {
+		op := Op{Type: typ, Key: []byte("a"), RangeEnd: []byte("z"), CountOnly: true}
+		if typ == OpGet {
+			op.RangeEnd = nil
+		}
+		got, err := encodeTxnOp(op, true)
+		if err != nil {
+			t.Fatalf("encodeTxnOp(%v): %v", typ, err)
+		}
+		if got[len(got)-1] != protocol.OpFlagReadOptions {
+			t.Fatalf("encodeTxnOp(%v) ends %#x, want the read options flag", typ, got[len(got)-1])
+		}
+		if !shapeOf(nil, []Op{op}).ext {
+			t.Fatalf("a count-only %v does not make the transaction extended", typ)
+		}
+	}
+	put := Op{Type: OpPut, Key: []byte("a"), Value: []byte("v")}
+	plain, err := encodeTxnOp(put, true)
+	if err != nil {
+		t.Fatalf("encodeTxnOp(put): %v", err)
+	}
+	put.CountOnly = true
+	flagged, err := encodeTxnOp(put, true)
+	if err != nil {
+		t.Fatalf("encodeTxnOp(count-only put): %v", err)
+	}
+	if !bytes.Equal(plain, flagged) {
+		t.Fatal("count_only changed a put's encoding")
 	}
 }

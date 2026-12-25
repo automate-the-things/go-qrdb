@@ -560,6 +560,38 @@ func TestEtcd_RangeBounds(t *testing.T) {
 		}
 	}
 
+	// A compare reaches the boundary keys: with only a boundary key moved to
+	// version 2, a compare whose range includes it fails and one whose range
+	// excludes it holds.
+	compareHolds := func(key, end string, version int64) bool {
+		t.Helper()
+		txn, err := cli.Txn(ctx).If(clientv3.Compare(clientv3.Version(key).WithRange(end), "=", version)).Commit()
+		if err != nil {
+			t.Fatalf("Txn compare over [%q, %q): %v", shortKeys([]string{key}), shortKeys([]string{end}), err)
+		}
+		return txn.Succeeded
+	}
+	if _, err := cli.Put(ctx, longest, "v2"); err != nil {
+		t.Fatalf("Put of the longest key: %v", err)
+	}
+	if compareHolds("\x00", "\x00", 1) || compareHolds("s", "\x00", 1) {
+		t.Fatal("version = 1 over a range including the longest key at version 2 held")
+	}
+	if !compareHolds("\x00", longest, 1) {
+		t.Fatal("version = 1 over the range below the longest key failed")
+	}
+	if slices.Contains(keys, zeroKey) {
+		if _, err := cli.Put(ctx, zeroKey, "v2"); err != nil {
+			t.Fatalf("Put of the 0x00 key: %v", err)
+		}
+		if !compareHolds("\x00", "\x01", 2) {
+			t.Fatal("version = 2 over [0x00, 0x01) failed: the compare skipped the 0x00 key at version 2")
+		}
+		if !compareHolds("\x01", longest, 1) {
+			t.Fatal("version = 1 over [0x01, longest) failed; it excludes both keys at version 2")
+		}
+	}
+
 	// A real SQLite database, written through the VFS by the qrdb CLI into
 	// this same database, puts its meta record and pages under sqlite/app/.
 	cliBin := buildCLIBinary(t)
@@ -718,6 +750,165 @@ func TestEtcd_Txn(t *testing.T) {
 	}
 }
 
+// TestEtcd_TxnRequests drives row etcd-txn-requests with the upstream etcd
+// client: the operations inside a Txn answer as etcd's do.
+func TestEtcd_TxnRequests(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	mustTxn := func(name string, txn clientv3.Txn) *clientv3.TxnResponse {
+		t.Helper()
+		resp, err := txn.Commit()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return resp
+	}
+	getOne := func(key string) *clientv3.GetResponse {
+		t.Helper()
+		resp, err := cli.Get(ctx, key)
+		if err != nil {
+			t.Fatalf("Get %s: %v", key, err)
+		}
+		return resp
+	}
+
+	// A value compare on an absent key fails whatever its result.
+	for _, op := range []string{"=", "!=", "<", ">"} {
+		resp := mustTxn("absent value "+op, cli.Txn(ctx).
+			If(clientv3.Compare(clientv3.Value("/tr/absent"), op, "x")).
+			Then(clientv3.OpPut("/tr/ran", "then")).
+			Else(clientv3.OpPut("/tr/ran", "else")))
+		if resp.Succeeded {
+			t.Fatalf("value %s on an absent key succeeded", op)
+		}
+		if kvs := getOne("/tr/ran").Kvs; len(kvs) != 1 || string(kvs[0].Value) != "else" {
+			t.Fatalf("value %s on an absent key: ran = %+v, want else", op, kvs)
+		}
+	}
+
+	// ignore_value and ignore_lease keep the key's value and lease.
+	l1, err := cli.Grant(ctx, 60)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	l2, err := cli.Grant(ctx, 60)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if _, err := cli.Put(ctx, "/tr/keep", "v1", clientv3.WithLease(l1.ID)); err != nil {
+		t.Fatalf("Put keep: %v", err)
+	}
+	mustTxn("ignore_value", cli.Txn(ctx).Then(
+		clientv3.OpPut("/tr/keep", "", clientv3.WithIgnoreValue(), clientv3.WithLease(l2.ID))))
+	if kvs := getOne("/tr/keep").Kvs; len(kvs) != 1 || string(kvs[0].Value) != "v1" || kvs[0].Lease != int64(l2.ID) {
+		t.Fatalf("after ignore_value: %+v, want v1 under lease %d", kvs, l2.ID)
+	}
+	mustTxn("ignore_lease", cli.Txn(ctx).Then(
+		clientv3.OpPut("/tr/keep", "v2", clientv3.WithIgnoreLease())))
+	if kvs := getOne("/tr/keep").Kvs; len(kvs) != 1 || string(kvs[0].Value) != "v2" || kvs[0].Lease != int64(l2.ID) {
+		t.Fatalf("after ignore_lease: %+v, want v2 under lease %d", kvs, l2.ID)
+	}
+
+	// Keeping an absent key's value answers key-not-found and writes nothing.
+	_, err = cli.Txn(ctx).Then(
+		clientv3.OpPut("/tr/side", "x"),
+		clientv3.OpPut("/tr/missing", "", clientv3.WithIgnoreValue())).Commit()
+	if !errors.Is(err, rpctypes.ErrKeyNotFound) {
+		t.Fatalf("ignore_value on an absent key: err = %v, want %v", err, rpctypes.ErrKeyNotFound)
+	}
+	if kvs := getOne("/tr/side").Kvs; len(kvs) != 0 {
+		t.Fatalf("ignore_value on an absent key wrote side = %+v", kvs)
+	}
+
+	// A branch that puts one key twice, or puts a key its delete covers,
+	// nested transactions included, is refused and writes nothing.
+	dups := map[string][]clientv3.Op{
+		"put twice": {clientv3.OpPut("/tr/dup", "1"), clientv3.OpPut("/tr/dup", "2")},
+		"put under a ranged delete": {
+			clientv3.OpDelete("/tr/", clientv3.WithPrefix()), clientv3.OpPut("/tr/dup", "1"),
+		},
+		"nested put of an outer put": {
+			clientv3.OpPut("/tr/dup", "1"),
+			clientv3.OpTxn(nil, []clientv3.Op{clientv3.OpPut("/tr/dup", "2")}, nil),
+		},
+	}
+	for name, ops := range dups {
+		_, err := cli.Txn(ctx).Then(ops...).Commit()
+		if !errors.Is(err, rpctypes.ErrDuplicateKey) {
+			t.Fatalf("%s: err = %v, want %v", name, err, rpctypes.ErrDuplicateKey)
+		}
+		if kvs := getOne("/tr/dup").Kvs; len(kvs) != 0 {
+			t.Fatalf("%s wrote dup = %+v", name, kvs)
+		}
+	}
+
+	// A range inside a Txn applies the sort and the bounds before the limit.
+	if _, err := cli.Put(ctx, "/rs/c", "3"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	pa, err := cli.Put(ctx, "/rs/a", "2")
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	pb2, err := cli.Put(ctx, "/rs/b", "1")
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if _, err := cli.Put(ctx, "/rs/a", "4"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	ra, rb := pa.Header.Revision, pb2.Header.Revision
+	ranges := []struct {
+		name string
+		opts []clientv3.OpOption
+		want string
+		more bool
+	}{
+		{"key descend", []clientv3.OpOption{clientv3.WithSort(clientv3.SortByKey, clientv3.SortDescend)}, "cba", false},
+		{"create ascend limit 2", []clientv3.OpOption{clientv3.WithSort(clientv3.SortByCreateRevision, clientv3.SortAscend), clientv3.WithLimit(2)}, "ca", true},
+		{"mod descend limit 1", []clientv3.OpOption{clientv3.WithSort(clientv3.SortByModRevision, clientv3.SortDescend), clientv3.WithLimit(1)}, "a", true},
+		{"value keys only", []clientv3.OpOption{clientv3.WithSort(clientv3.SortByValue, clientv3.SortAscend), clientv3.WithKeysOnly()}, "bca", false},
+		{"min mod before limit", []clientv3.OpOption{clientv3.WithMinModRev(rb), clientv3.WithLimit(1)}, "a", true},
+		{"max create", []clientv3.OpOption{clientv3.WithMaxCreateRev(ra)}, "ac", false},
+		{"min create", []clientv3.OpOption{clientv3.WithMinCreateRev(ra)}, "ab", false},
+		{"max mod", []clientv3.OpOption{clientv3.WithMaxModRev(rb)}, "bc", false},
+	}
+	for _, r := range ranges {
+		resp := mustTxn(r.name, cli.Txn(ctx).Then(clientv3.OpGet("/rs/", append([]clientv3.OpOption{clientv3.WithPrefix()}, r.opts...)...)))
+		rr := resp.Responses[0].GetResponseRange()
+		var got string
+		for _, kv := range rr.Kvs {
+			got += string(kv.Key[len("/rs/"):])
+		}
+		if got != r.want || rr.More != r.more || rr.Count != 3 {
+			t.Fatalf("%s: keys %q more %v count %d, want %q more %v count 3", r.name, got, rr.More, rr.Count, r.want, r.more)
+		}
+	}
+	resp := mustTxn("count only", cli.Txn(ctx).Then(clientv3.OpGet("/rs/", clientv3.WithPrefix(), clientv3.WithCountOnly())))
+	if rr := resp.Responses[0].GetResponseRange(); len(rr.Kvs) != 0 || rr.Count != 3 {
+		t.Fatalf("count only = %d kvs count %d, want 0 and 3", len(rr.Kvs), rr.Count)
+	}
+
+	// A sorted page is answered though its whole range is past the reply
+	// limit, and a nested put keeps a value.
+	big := strings.Repeat("x", 900<<10)
+	for i := range 6 {
+		if _, err := cli.Put(ctx, fmt.Sprintf("/rb/%d", i), big); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+	}
+	resp = mustTxn("sorted page of a large range", cli.Txn(ctx).Then(
+		clientv3.OpTxn(nil, []clientv3.Op{clientv3.OpPut("/rb/2", "", clientv3.WithIgnoreValue())}, nil),
+		clientv3.OpGet("/rb/", clientv3.WithPrefix(), clientv3.WithSort(clientv3.SortByModRevision, clientv3.SortDescend), clientv3.WithLimit(1))))
+	rr := resp.Responses[1].GetResponseRange()
+	if len(rr.Kvs) != 1 || string(rr.Kvs[0].Key) != "/rb/2" || string(rr.Kvs[0].Value) != big || !rr.More || rr.Count != 6 {
+		t.Fatalf("sorted page = %d kvs count %d more %v, want the kept /rb/2, 6 and more", len(rr.Kvs), rr.Count, rr.More)
+	}
+}
+
 // TestEtcd_TxnCreateIfAbsentAndRace drives the etcd Txn a clientv3 caller
 // relies on for leader election and optimistic writes: a put guarded by
 // ModRevision == 0 creates the key once and answers the holder's value after;
@@ -802,8 +993,13 @@ func TestEtcd_TxnCreateIfAbsentAndRace(t *testing.T) {
 			if err != nil {
 				t.Fatalf("round %d get: %v", round, err)
 			}
-			if len(got.Kvs) != 1 || string(got.Kvs[0].Value) != fmt.Sprintf("client-%d", winner) || got.Kvs[0].ModRevision != rev+1 {
-				t.Fatalf("round %d: key = %v, want client-%d at revision %d", round, got.Kvs, winner, rev+1)
+			// The key's version counts its writes: one put and one winner a
+			// round. Its revision is only known to be later than rev, since
+			// the node writes its own records to the same store meanwhile.
+			version := int64(2 * (round + 1))
+			if len(got.Kvs) != 1 || string(got.Kvs[0].Value) != fmt.Sprintf("client-%d", winner) ||
+				got.Kvs[0].Version != version || got.Kvs[0].ModRevision <= rev {
+				t.Fatalf("round %d: key = %v, want client-%d at version %d and a revision after %d", round, got.Kvs, winner, version, rev)
 			}
 		}
 	})

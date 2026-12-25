@@ -234,12 +234,30 @@ type Op struct {
 
 	// Limit, KeysOnly and CountOnly shape a transaction read's answer as
 	// the WithLimit, WithKeysOnly and WithCountOnly range options do: Limit
-	// keeps the first Limit keys in byte order (OpResponse.Count still
-	// counts every match), KeysOnly drops the values and CountOnly the
+	// keeps the first Limit keys in the read's order (OpResponse.Count
+	// still counts every match), KeysOnly drops the values and CountOnly the
 	// key-values. Only a get or range in a transaction reads them.
 	Limit     int64
 	KeysOnly  bool
 	CountOnly bool
+
+	// SortOrder and SortTarget order a transaction read's keys as WithSort
+	// does, ascending key order by default, and the revision bounds, each
+	// unset at 0, drop the keys outside them as a RangePage's do, all before
+	// Limit. A read with any of them answers OpResponse.Matched.
+	SortOrder         SortOrder
+	SortTarget        SortTarget
+	MinModRevision    int64
+	MaxModRevision    int64
+	MinCreateRevision int64
+	MaxCreateRevision int64
+
+	// KeepValue and KeepLease make a transaction's put keep the value, or
+	// the lease, its key holds when the put runs, in place of Value and
+	// LeaseID, which stay empty. A key absent then refuses the whole
+	// transaction.
+	KeepValue bool
+	KeepLease bool
 
 	// Txn is the nested transaction of an OpTxn.
 	Txn *TxnOp
@@ -263,6 +281,11 @@ type OpResponse struct {
 	// may exceed len(Kvs) when a limit is applied.
 	Count int64
 
+	// Matched is the number of keys within the revision bounds of a
+	// transaction read that sorts or bounds its keys, before its limit: more
+	// keys lie past the page when it exceeds len(Kvs). 0 for any other read.
+	Matched int64
+
 	// Succeeded indicates whether the operation completed successfully.
 	Succeeded bool
 
@@ -272,6 +295,10 @@ type OpResponse struct {
 	// DeletedBytes is the value bytes a ranged delete removed, whatever
 	// its PrevKV: what a quota settles a delete by.
 	DeletedBytes int64
+
+	// KeptBytes is the value bytes a put with KeepValue kept: what a quota
+	// charges for the revision it wrote.
+	KeptBytes int64
 
 	// PrevKvs are the key-values a put or delete with PrevKV replaced or
 	// removed.

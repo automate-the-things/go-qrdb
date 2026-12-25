@@ -50,11 +50,6 @@ type quotaTransactionService struct {
 	credit bool
 }
 
-// withDeleteReads returns ops with a get of each key ahead of its first
-// single-key delete, and the positions of those gets in the returned ops.
-// A key the branch also puts is not read: creditDeletes keeps its put
-// bytes charged for the value it leaves. With no delete to read, ops is
-// returned as is.
 // isRangedDelete reports whether a delete names a range, as the namespace
 // wrapper classifies it: a range end, or an open end (every key from Key on)
 // with none.
@@ -62,38 +57,67 @@ func isRangedDelete(op service.Op) bool {
 	return len(op.RangeEnd) != 0 || op.OpenEnd
 }
 
-func withDeleteReads(ops []service.Op) ([]service.Op, []int) {
+// deleteReads is where withDeleteReads placed its gets in a branch: their
+// positions, and those in the arms of the branch's nested transactions by the
+// position of the transaction. Nil when it placed none.
+type deleteReads struct {
+	at     []int
+	nested map[int]nestedDeleteReads
+}
+
+// nestedDeleteReads is the gets placed in the two arms of a nested
+// transaction, only one of which runs.
+type nestedDeleteReads struct {
+	success, failure *deleteReads
+}
+
+// withDeleteReads returns ops with a get of each key ahead of its first
+// single-key delete, the arms of nested transactions included, and where
+// those gets are in the returned ops. A key the branch also puts beside the
+// delete is not read: its put bytes stay charged for the value it leaves.
+// With no delete to read, ops is returned as is; the ops passed, nested
+// transactions included, are never modified.
+func withDeleteReads(ops []service.Op) ([]service.Op, *deleteReads) {
 	put := make(map[string]bool)
 	for _, op := range ops {
 		if op.Type == service.OpPut {
 			put[string(op.Key)] = true
 		}
 	}
-	var out []service.Op
-	var reads []int
+	out := make([]service.Op, 0, len(ops)+1)
+	reads := &deleteReads{}
 	read := make(map[string]bool)
-	for i, op := range ops {
+	for _, op := range ops {
 		key := string(op.Key)
 		if op.Type == service.OpDelete && !isRangedDelete(op) && !put[key] && !read[key] {
-			if out == nil {
-				out = append(make([]service.Op, 0, len(ops)+1), ops[:i]...)
-			}
 			read[key] = true
-			reads = append(reads, len(out))
+			reads.at = append(reads.at, len(out))
 			out = append(out, service.Op{Type: service.OpGet, Key: op.Key})
 		}
-		if out != nil {
-			out = append(out, op)
+		if op.Type == service.OpTxn && op.Txn != nil {
+			txn := *op.Txn
+			var arms nestedDeleteReads
+			txn.Success, arms.success = withDeleteReads(op.Txn.Success)
+			txn.Failure, arms.failure = withDeleteReads(op.Txn.Failure)
+			if arms.success != nil || arms.failure != nil {
+				if reads.nested == nil {
+					reads.nested = make(map[int]nestedDeleteReads)
+				}
+				reads.nested[len(out)] = arms
+				op.Txn = &txn
+			}
 		}
+		out = append(out, op)
 	}
-	if out == nil {
+	if len(reads.at) == 0 && reads.nested == nil {
 		return ops, nil
 	}
 	return out, reads
 }
 
 // rangedDeleteBytes returns the value bytes the ranged deletes of ops, the
-// branch the caller sent, removed, as their answers' DeletedBytes report. A
+// branch the caller sent, removed, those of the nested branches that ran
+// included, as their answers' DeletedBytes report. A
 // ranged delete has no single key a get could price ahead of it; the store
 // counts what it removed without answering the values, so a delete of any
 // size is credited and the caller's reply carries only what it asked for.
@@ -105,22 +129,44 @@ func rangedDeleteBytes(resp *service.TransactionResponse, ops []service.Op) int6
 	}
 	var n int64
 	for i, op := range ops {
-		if op.Type == service.OpDelete && isRangedDelete(op) {
+		switch {
+		case op.Type == service.OpDelete && isRangedDelete(op):
 			n += resp.Responses[i].DeletedBytes
+		case op.Type == service.OpTxn && op.Txn != nil && resp.Responses[i].Txn != nil:
+			ran := op.Txn.Failure
+			if resp.Responses[i].Txn.Succeeded {
+				ran = op.Txn.Success
+			}
+			n += rangedDeleteBytes(resp.Responses[i].Txn, ran)
 		}
 	}
 	return n
 }
 
 // takeDeleteReads removes the answers to the gets withDeleteReads placed
-// from resp, so the caller sees one answer per op it sent, and returns the
-// bytes those gets found: the values the branch's deletes removed. A
-// response without those answers credits nothing.
-func takeDeleteReads(resp *service.TransactionResponse, reads []int) int64 {
-	if resp == nil || len(reads) == 0 || reads[len(reads)-1] >= len(resp.Responses) {
+// from resp, the answers of the nested branches that ran included, so the
+// caller sees one answer per op it sent, and returns the bytes those gets
+// found: the values the deletes that ran removed. A response without those
+// answers credits nothing.
+func takeDeleteReads(resp *service.TransactionResponse, placed *deleteReads) int64 {
+	if resp == nil || placed == nil {
 		return 0
 	}
 	var n int64
+	for i, arms := range placed.nested {
+		if i >= len(resp.Responses) || resp.Responses[i].Txn == nil {
+			continue
+		}
+		ran := arms.failure
+		if resp.Responses[i].Txn.Succeeded {
+			ran = arms.success
+		}
+		n += takeDeleteReads(resp.Responses[i].Txn, ran)
+	}
+	reads := placed.at
+	if len(reads) == 0 || reads[len(reads)-1] >= len(resp.Responses) {
+		return n
+	}
 	out := make([]service.OpResponse, 0, len(resp.Responses)-len(reads))
 	next := 0
 	for i, r := range resp.Responses {
@@ -155,15 +201,16 @@ func readsTooLarge(err error) bool {
 }
 
 // execute reserves the larger branch's put bytes, runs the transaction with
-// a get ahead of each credited single-key delete, settles the reservation to the branch that ran, and credits the
-// bytes that branch's deletes removed.
+// a get ahead of each credited single-key delete, settles the reservation to
+// the branch that ran, and credits the bytes that branch's deletes removed.
+// Both follow the nested transactions' answers to the branches that ran.
 func (s *quotaTransactionService) execute(ctx context.Context, successOps, failureOps []service.Op, run func(successOps, failureOps []service.Op) (*service.TransactionResponse, error)) (*service.TransactionResponse, error) {
 	n := branchPutBytes(successOps, failureOps)
 	if err := s.reserve(ctx, n); err != nil {
 		return nil, err
 	}
 	success, failure := successOps, failureOps
-	var successReads, failureReads []int
+	var successReads, failureReads *deleteReads
 	if s.credit {
 		success, successReads = withDeleteReads(successOps)
 		failure, failureReads = withDeleteReads(failureOps)
@@ -198,7 +245,7 @@ func (s *quotaTransactionService) execute(ctx context.Context, successOps, failu
 		return nil, err
 	}
 	if resp != nil {
-		s.settle(n, appliedPutBytes(resp.Succeeded, successOps, failureOps))
+		s.settle(n, appliedPutBytes(resp.Succeeded, successOps, failureOps, resp.Responses))
 		s.acct.Sub(s.tenantID, credited)
 	}
 	return resp, nil
@@ -277,11 +324,45 @@ func entityOpPutBytes(ops []service.TransactionEntityOp) int {
 
 // appliedPutBytes returns the put bytes of the branch the transaction ran:
 // the success branch when its compares held, the failure branch otherwise.
-func appliedPutBytes(succeeded bool, successOps, failureOps []service.Op) int {
+func appliedPutBytes(succeeded bool, successOps, failureOps []service.Op, responses []service.OpResponse) int {
 	if succeeded {
-		return opPutBytes(successOps)
+		return opsAppliedPutBytes(successOps, responses)
 	}
-	return opPutBytes(failureOps)
+	return opsAppliedPutBytes(failureOps, responses)
+}
+
+// opsAppliedPutBytes returns the put bytes ops stored, given the responses
+// that answer them one for one: a put that kept its key's value stored the
+// bytes its answer reports, and a nested transaction's are those of the
+// branch its response names. A nested transaction without its response is
+// counted at its larger branch, an over-count rather than bytes stored past
+// the quota uncharged.
+func opsAppliedPutBytes(ops []service.Op, responses []service.OpResponse) int {
+	var n int
+	for i, op := range ops {
+		switch op.Type {
+		case service.OpPut:
+			n += len(op.Value)
+			if op.KeepValue && i < len(responses) {
+				n += int(responses[i].KeptBytes)
+			}
+		case service.OpTxn:
+			if op.Txn == nil {
+				continue
+			}
+			if i >= len(responses) || responses[i].Txn == nil {
+				n += opPutBytes([]service.Op{op})
+				continue
+			}
+			inner := responses[i].Txn
+			if inner.Succeeded {
+				n += opsAppliedPutBytes(op.Txn.Success, inner.Responses)
+			} else {
+				n += opsAppliedPutBytes(op.Txn.Failure, inner.Responses)
+			}
+		}
+	}
+	return n
 }
 
 // settle gives back the part of a reservation that the applied branch did
@@ -289,10 +370,17 @@ func appliedPutBytes(succeeded bool, successOps, failureOps []service.Op) int {
 // names the branch that ran, only its put bytes stay charged, so a
 // transaction whose compares failed with an empty failure branch (an
 // optimistic-conflict refusal) keeps nothing.
+//
+// A put that keeps its key's value (service.Op.KeepValue) stores bytes the
+// reservation could not see, since only the applied entry knows them: what the
+// branch stored past the reservation is charged now, so the tenant's next
+// write is admitted against it.
 func (s *quotaTransactionService) settle(reserved, applied int) {
 	if extra := reserved - applied; extra > 0 {
 		s.acct.Release(s.tenantID, int64(extra))
+		return
 	}
+	s.acct.Add(s.tenantID, int64(applied-reserved))
 }
 
 // Execute admits the larger branch's put bytes against the quota, forwards,

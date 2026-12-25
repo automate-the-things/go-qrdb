@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
@@ -46,7 +47,7 @@ func TestTxn_EtcdTxnInactiveFallsBack(t *testing.T) {
 	}}
 	s := newTestKVServer(&mockMVCCKVServicer{}, tx)
 	_, err := s.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
-		rangeOp(&pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("z"), CountOnly: true}),
+		rangeOp(&pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("z"), Limit: 1}),
 	}})
 	if err != nil {
 		t.Fatalf("Txn: %v", err)
@@ -87,38 +88,16 @@ func TestTxn_TooManyOpsRefused(t *testing.T) {
 	}
 }
 
-// A put keeping the stored value or lease is refused before anything is
-// proposed. A range read asking for another order or a revision bound is
-// sent whole, without its limit or keys_only, so txnRangeResponse sorts and
-// bounds every key before it limits them, as Range does.
-func TestTxn_UnsupportedOptionsRefusedBeforeProposing(t *testing.T) {
-	tx := &mockTransactionServicer{executeFn: func(context.Context, []service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error) {
-		t.Fatal("Execute ran for a Txn with an unsupported option")
-		return nil, nil
-	}}
+// TestTxn_RangeSendsItsSortAndBounds pins that a range asking for another
+// order or a revision bound sends them with its limit and keys_only, so they
+// apply in that order before the reply is charged; one in ascending key
+// order sends no sort, which needs no later feature than its limit does.
+func TestTxn_RangeSendsItsSortAndBounds(t *testing.T) {
+	tx := &mockTransactionServicer{}
 	s := newTestKVServer(&mockMVCCKVServicer{}, tx)
 	rng := func(r *pb.RangeRequest) *pb.RequestOp {
 		r.Key, r.RangeEnd = []byte("a"), []byte("z")
 		return &pb.RequestOp{Request: &pb.RequestOp_RequestRange{RequestRange: r}}
-	}
-	put := func(r *pb.PutRequest) *pb.RequestOp {
-		r.Key = []byte("k")
-		return &pb.RequestOp{Request: &pb.RequestOp_RequestPut{RequestPut: r}}
-	}
-	for name, op := range map[string]*pb.RequestOp{
-		"put ignore_value": put(&pb.PutRequest{IgnoreValue: true}),
-		"put ignore_lease": put(&pb.PutRequest{IgnoreLease: true}),
-	} {
-		for _, branch := range []string{"success", "failure"} {
-			req := &pb.TxnRequest{Success: []*pb.RequestOp{op}}
-			if branch == "failure" {
-				req = &pb.TxnRequest{Failure: []*pb.RequestOp{op}}
-			}
-			_, err := s.Txn(context.Background(), req)
-			if status.Code(err) != codes.Unimplemented {
-				t.Fatalf("%s in %s: err = %v, want Unimplemented", name, branch, err)
-			}
-		}
 	}
 	var sent []service.Op
 	tx.executeFn = func(_ context.Context, _ []service.Compare, success, _ []service.Op) (*service.TransactionResponse, error) {
@@ -126,16 +105,16 @@ func TestTxn_UnsupportedOptionsRefusedBeforeProposing(t *testing.T) {
 		return &service.TransactionResponse{Succeeded: true, Responses: []service.OpResponse{{}}}, nil
 	}
 	for name, tc := range map[string]struct {
-		req   *pb.RangeRequest
-		whole bool
+		req  *pb.RangeRequest
+		want service.Op
 	}{
-		"range descending": {&pb.RangeRequest{SortOrder: pb.RangeRequest_DESCEND, Limit: 1, KeysOnly: true}, true},
-		"range by mod":     {&pb.RangeRequest{SortOrder: pb.RangeRequest_ASCEND, SortTarget: pb.RangeRequest_MOD, Limit: 1}, true},
-		"range min_mod":    {&pb.RangeRequest{MinModRevision: 2, Limit: 1}, true},
-		"range max_mod":    {&pb.RangeRequest{MaxModRevision: 2, Limit: 1}, true},
-		"range min_create": {&pb.RangeRequest{MinCreateRevision: 2, Limit: 1}, true},
-		"range max_create": {&pb.RangeRequest{MaxCreateRevision: 2, Limit: 1}, true},
-		"range ascending":  {&pb.RangeRequest{SortOrder: pb.RangeRequest_ASCEND, Limit: 1, KeysOnly: true}, false},
+		"range descending": {&pb.RangeRequest{SortOrder: pb.RangeRequest_DESCEND, Limit: 1, KeysOnly: true}, service.Op{SortOrder: service.SortDescend, KeysOnly: true}},
+		"range by mod":     {&pb.RangeRequest{SortOrder: pb.RangeRequest_ASCEND, SortTarget: pb.RangeRequest_MOD, Limit: 1}, service.Op{SortOrder: service.SortAscend, SortTarget: service.SortByModRevision}},
+		"range min_mod":    {&pb.RangeRequest{MinModRevision: 2, Limit: 1}, service.Op{SortOrder: service.SortAscend, MinModRevision: 2}},
+		"range max_mod":    {&pb.RangeRequest{MaxModRevision: 2, Limit: 1}, service.Op{SortOrder: service.SortAscend, MaxModRevision: 2}},
+		"range min_create": {&pb.RangeRequest{MinCreateRevision: 2, Limit: 1}, service.Op{SortOrder: service.SortAscend, MinCreateRevision: 2}},
+		"range max_create": {&pb.RangeRequest{MaxCreateRevision: 2, Limit: 1}, service.Op{SortOrder: service.SortAscend, MaxCreateRevision: 2}},
+		"range ascending":  {&pb.RangeRequest{SortOrder: pb.RangeRequest_ASCEND, Limit: 1, KeysOnly: true}, service.Op{KeysOnly: true}},
 	} {
 		sent = nil
 		if _, err := s.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{rng(tc.req)}}); err != nil {
@@ -144,8 +123,10 @@ func TestTxn_UnsupportedOptionsRefusedBeforeProposing(t *testing.T) {
 		if len(sent) != 1 {
 			t.Fatalf("%s: sent %d ops, want 1", name, len(sent))
 		}
-		if whole := sent[0].Limit == 0 && !sent[0].KeysOnly; whole != tc.whole {
-			t.Fatalf("%s: sent limit %d keys_only %v, want whole read %v", name, sent[0].Limit, sent[0].KeysOnly, tc.whole)
+		want := tc.want
+		want.Type, want.Key, want.RangeEnd, want.Limit = service.OpRange, []byte("a"), []byte("z"), 1
+		if !reflect.DeepEqual(sent[0], want) {
+			t.Fatalf("%s: sent %+v, want %+v", name, sent[0], want)
 		}
 	}
 }
