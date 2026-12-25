@@ -113,9 +113,10 @@ provider.
 **Everything is slow and your token bill is large.** Set `cache_capacity` to a
 non-zero value; `10000` is the recommended production figure. Then check the
 `cached` field on responses to confirm hits are happening; it is true only when
-every text of the request was in the cache. Note the cache keys on `(model, text)`, so identical text under a new model is a miss. A request
-with no model is keyed on the provider's default model, so it shares an entry
-with a request that names that model.
+every text of the request was in the cache. The model is part of the cache key,
+so identical text under a new model is a miss. A request with no model is keyed
+on the provider's default model, so it shares an entry with a request that names
+that model.
 
 **A batch failed halfway.** No partial results are returned; the whole request
 fails. Retry, or lower `--batch-size` if the provider is rejecting large calls.

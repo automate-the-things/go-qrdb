@@ -346,14 +346,16 @@ func TestEmbedding_CLI_IncompleteReplyRefused_PerProtocol(t *testing.T) {
 					"--chunk-strategy", "fixed", "--chunk-size", "10", "--chunk-overlap", "2"},
 			}
 
+			// The transports that carry a status code answer an internal error.
+			status := map[string]string{"rest": "500", "grpc": "code = Internal", "unix": "code = Internal"}[proto.name]
 			provider.short.Store(true)
 			for _, args := range requests {
 				out, err := runCLIProto(t, node, proto, args...)
 				if err == nil {
 					t.Errorf("[%s] %v succeeded on a short reply, got: %s", proto.name, args[2:4], out)
 				}
-				if !strings.Contains(out, "provider returned an incomplete response") {
-					t.Errorf("[%s] %v error = %q, want the refusal of the reply", proto.name, args[2:4], out)
+				if !strings.Contains(out, "provider returned an incomplete response") || !strings.Contains(out, status) {
+					t.Errorf("[%s] %v error = %q, want the refusal of the reply and %q", proto.name, args[2:4], out, status)
 				}
 			}
 			out, err := runCLIProto(t, node, proto, list...)
