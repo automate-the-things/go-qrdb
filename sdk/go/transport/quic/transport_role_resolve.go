@@ -52,7 +52,7 @@ func (t *Transport) GetRoleByName(ctx context.Context, req *transport.GetRoleByN
 
 	data, err := t.call(ctx, "role.GetByName", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "GetRoleByName", Err: err}
+		return nil, err
 	}
 
 	var wire roleWireResponse
@@ -77,7 +77,7 @@ func (t *Transport) ResolvePermissions(ctx context.Context, req *transport.Resol
 
 	data, err := t.call(ctx, "role.ResolvePermissions", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "ResolvePermissions", Err: err}
+		return nil, err
 	}
 
 	var wire resolvePermissionsWireResponse

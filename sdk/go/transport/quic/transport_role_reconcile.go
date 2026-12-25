@@ -63,7 +63,7 @@ func (t *Transport) ReconcileBuiltInRoles(ctx context.Context, req *transport.Re
 
 	data, err := t.call(ctx, "role.ReconcileBuiltIn", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "ReconcileBuiltInRoles", Err: err}
+		return nil, err
 	}
 
 	var wire reconcileRolesWireResponse
@@ -105,7 +105,7 @@ func (t *Transport) ReconcileBuiltInRolesAllTenants(ctx context.Context) (*trans
 
 	data, err := t.call(ctx, "role.ReconcileBuiltInAllTenants", nil)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "ReconcileBuiltInRolesAllTenants", Err: err}
+		return nil, err
 	}
 
 	var wire reconcileRolesAllTenantsWireResponse

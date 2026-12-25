@@ -35,7 +35,7 @@ func (t *Transport) SealDatabase(ctx context.Context, name string) error {
 		return &transport.RequestError{Method: "SealDatabase", Err: err}
 	}
 	if _, err := t.call(ctx, "db.Seal", payload); err != nil {
-		return &transport.RequestError{Method: "SealDatabase", Err: err}
+		return err
 	}
 	return nil
 }
@@ -53,7 +53,7 @@ func (t *Transport) UnsealDatabase(ctx context.Context, name, secret string) err
 		return &transport.RequestError{Method: "UnsealDatabase", Err: err}
 	}
 	if _, err := t.call(ctx, "db.Unseal", payload); err != nil {
-		return &transport.RequestError{Method: "UnsealDatabase", Err: err}
+		return err
 	}
 	return nil
 }
@@ -70,7 +70,7 @@ func (t *Transport) DatabaseBarrierStatus(ctx context.Context, name string) (*tr
 	}
 	respBytes, err := t.call(ctx, "db.BarrierStatus", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "DatabaseBarrierStatus", Err: err}
+		return nil, err
 	}
 	var resp pb.DatabaseBarrierStatusResponse
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {

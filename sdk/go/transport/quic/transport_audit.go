@@ -78,7 +78,7 @@ func (t *Transport) QueryAudit(ctx context.Context, f transport.AuditFilter) (*t
 
 	data, err := t.call(ctx, "audit.Query", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "QueryAudit", Err: err}
+		return nil, err
 	}
 
 	var page audit.Page
@@ -111,7 +111,7 @@ func (t *Transport) VerifyChain(ctx context.Context) (*transport.AuditVerifyResu
 		if errors.As(err, &unsupported) {
 			return nil, &transport.NotImplementedError{Method: "VerifyChain"}
 		}
-		return nil, &transport.RequestError{Method: "VerifyChain", Err: err}
+		return nil, err
 	}
 
 	var result transport.AuditVerifyResult
@@ -145,7 +145,7 @@ func (t *Transport) VerifyReplicatedChain(ctx context.Context, tenantID string) 
 		if errors.As(err, &unsupported) {
 			return nil, &transport.NotImplementedError{Method: "VerifyReplicatedChain"}
 		}
-		return nil, &transport.RequestError{Method: "VerifyReplicatedChain", Err: err}
+		return nil, err
 	}
 
 	var result transport.ChainContinuityResult
