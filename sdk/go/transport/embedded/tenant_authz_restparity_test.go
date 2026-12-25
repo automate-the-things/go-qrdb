@@ -17,8 +17,7 @@
 // over the REAL built-in roles, driven both through an httptest REST server
 // and through a direct embedded Transport call. If the two ever disagree on
 // a decision, the embedded transport is no longer "the same authorization
-// decision the network transports use" -- the owner's explicit requirement
-// for this fix.
+// decision the network transports use", which is what it must be.
 package embedded
 
 import (
@@ -150,7 +149,7 @@ func admitted(status int) bool {
 // agree on every admission decision. GetTenant/DeleteTenant exercise the
 // "tenant" client group, whose request names the target tenant directly;
 // GetUser extends the matrix to the "Users" group, whose entry check runs
-// against the CALLER'S OWN tenant on both transports (owner ruling: a
+// against the CALLER'S OWN tenant on both transports (a
 // RoleBinding names only its holder's own tenant, so there is no longer a
 // per-request target to resolve), with the routed user service itself
 // confining a by-id lookup to the record's owning tenant

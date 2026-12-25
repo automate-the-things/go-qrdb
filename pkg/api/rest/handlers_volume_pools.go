@@ -85,7 +85,7 @@ type listVolumePoolsResponse struct {
 // value: no flag.
 type moveVolumePoolTenantRequest struct {
 	// AllowUnencryptedDestination is the operator's explicit, audited
-	// allow_unencrypted_destination flag (decision Q9, ruling 1234).
+	// allow_unencrypted_destination flag.
 	AllowUnencryptedDestination bool `json:"allowUnencryptedDestination"`
 }
 

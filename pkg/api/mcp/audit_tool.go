@@ -36,7 +36,6 @@ import (
 // #cluster-wide-replicated-trail), qrdb_audit_verify (node-local), and
 // qrdb_audit_verify_replicated (registered only when replicatedAudit is
 // non-nil). Authorization: requires "audit:query"/"audit:verify" permission.
-// TODO: switch to permission.AuditQuery constant once Phase 2 lands.
 func auditTools(l audit.AuditLogger, replicatedAudit *service.OptInAuditLogger) []serverTool {
 	tools := []serverTool{
 		{Tool: toolAuditQuery(), Perm: permission.AuditQuery, Handler: handleAuditQuery(l, replicatedAudit)},

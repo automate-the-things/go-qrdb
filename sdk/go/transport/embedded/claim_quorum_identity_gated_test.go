@@ -27,8 +27,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// TestShareClaimAndQuorum_RequireAnAuthenticatedCaller is the owner security
-// review's item 6: the share-claim and quorum handshakes are IdentityGated
+// TestShareClaimAndQuorum_RequireAnAuthenticatedCaller pins that
+// the share-claim and quorum handshakes are IdentityGated
 // on the embedded transport exactly as on the network -- an authenticated
 // caller is required -- even though neither carries an RBAC PERMISSION of
 // its own (the holder's binding authorization is the certificate or factor

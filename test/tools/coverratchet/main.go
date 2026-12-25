@@ -17,8 +17,8 @@
 //
 // AGENTS.md requires every package to reach the coverage floor, and until this
 // tool nothing enforced it. Enforcing it outright would have failed 14
-// packages on the day it arrived, so the owner ruled (2026-09-22) for the
-// standard way to arm a gate on a codebase that does not meet it yet:
+// packages on the day it arrived, so it is armed the standard way
+// for a codebase that does not meet the floor yet:
 //
 //   - the repo-wide total must meet the floor (it does);
 //   - no package may fall below the coverage it has TODAY, recorded in a
@@ -28,7 +28,7 @@
 //   - a baselined package that is not measured at all fails, so a package
 //     whose tests stop running cannot leave the gate silently.
 //
-// The unit is each Go package on its own (owner ruling, same date), not the
+// The unit is each Go package on its own, not the
 // Makefile's coverage-* targets, some of which combine a package with its
 // subpackages and so let a well-tested child carry a weak parent.
 //

@@ -64,7 +64,7 @@ func TestQUICRT_TenantRegistration_SetThenGet(t *testing.T) {
 }
 
 // TestQUICRT_TenantRegistration_SystemTenantStaysInviteOnly: the system
-// tenant is always invite-only (ruling 1873 item 461), so setting it open is
+// tenant is always invite-only, so setting it open is
 // refused, and its effective mode is invite_only even on an open node.
 func TestQUICRT_TenantRegistration_SystemTenantStaysInviteOnly(t *testing.T) {
 	tr := startTenantRegistrationServer(t, tenant.RegistrationModeOpen)

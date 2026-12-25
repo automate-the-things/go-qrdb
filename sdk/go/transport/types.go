@@ -214,8 +214,7 @@ type CapabilitiesResponse struct {
 	// ActiveFeatures lists the gated cluster features activated on every
 	// member of the server's cluster. A request field that needs a gated
 	// feature is sent only when the feature is listed: a server that does
-	// not list it would drop the field (docs/rolling-upgrades/engineering.md,
-	// Q5).
+	// not list it would drop the field (docs/rolling-upgrades/engineering.md).
 	ActiveFeatures []string `json:"activeFeatures"`
 }
 

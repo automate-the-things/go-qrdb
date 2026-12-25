@@ -14,7 +14,7 @@
 
 // Package pendingttl is the send-side check the Go SDK's network transports
 // run before a CreateUser that carries a pending-user TTL
-// (docs/rolling-upgrades/engineering.md, clause (5); Q5 (b), ruling 1888).
+// (docs/rolling-upgrades/engineering.md, clause (5)).
 //
 // A server that predates the pending-user TTL drops the field and creates a
 // pending account that never expires. The capability report lists every gated

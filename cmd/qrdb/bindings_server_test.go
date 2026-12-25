@@ -1061,8 +1061,8 @@ func fakeCAKeyProvider() cakey.Provider {
 }
 
 // fakeCAKeyProviderFactory is a minimal cakey.ProviderFactory double backing
-// exactly one tenant ID -- Key B requires one key per tenant (owner ruling,
-// go-qrdb#591's review), so there is deliberately no adapter from a single
+// exactly one tenant ID -- Key B requires one key per tenant
+// (go-qrdb#591), so there is deliberately no adapter from a single
 // bare cakey.Provider into a factory.
 type fakeCAKeyProviderFactory struct {
 	tenantID string

@@ -75,7 +75,7 @@ func TestUnixRT_Register_AnInviteOnlyTenantIsRefusedAsAnUnknownOne(t *testing.T)
 }
 
 // TestUnixRT_Register_TheSystemTenantIsRefusedAsAnUnknownOne: over the unix
-// socket the system tenant is always invite-only (ruling 1873 item 461), even
+// socket the system tenant is always invite-only, even
 // with a record that says open and a node default of open.
 func TestUnixRT_Register_TheSystemTenantIsRefusedAsAnUnknownOne(t *testing.T) {
 	reg := servicetest.NewRealRegistration(t, tenant.RegistrationModeOpen)

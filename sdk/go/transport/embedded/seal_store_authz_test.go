@@ -27,8 +27,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// TestEmbeddedSealStore_RequiresSystemTenantSealManagement is SealStore*'s
-// ruling (owner security review, item 8): the generic secret store a seal
+// TestEmbeddedSealStore_RequiresSystemTenantSealManagement pins the
+// scope of SealStore*: the generic secret store a seal
 // strategy keeps for its own state is system-level, ScopeCross, exactly
 // like every other node-barrier permission. A tenant-scoped identity --
 // even one holding the built-in Admin role of its OWN tenant -- is refused;

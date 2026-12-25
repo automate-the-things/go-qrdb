@@ -26,7 +26,7 @@ import (
 )
 
 // TestSealStore_DesktopBinding_Lifecycle proves the desktop build's embedded
-// binding serves the seal store (ruling 1234: seal-store data is
+// binding serves the seal store (seal-store data is
 // embedded-only). Before StartEmbedded passed embedded.WithSealStore every
 // verb answered "SealStore must not be nil".
 func TestSealStore_DesktopBinding_Lifecycle(t *testing.T) {

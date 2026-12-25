@@ -136,8 +136,7 @@ var identityGatedOperations = map[string]struct{}{
 }
 
 // publicOperations are *Transport methods reachable with NO identity and NO
-// permission at all, matching network parity exactly (owner security review
-// item 7):
+// permission at all, matching network parity exactly:
 //
 //   - Health: public on every transport (REST's /health is
 //     server.publicIf, carrying no permission). Liveness must be checkable

@@ -57,8 +57,8 @@ func (m *mockOnboarding) OnboardTenant(ctx context.Context, req *service.Onboard
 // to be a second, parallel one -- tenant.RequirePlatformOperator, a
 // structural check with no AuthMiddleware involved at all, admitting any
 // caller whenever none was configured by treating an absent identity as the
-// implicit system tenant. The owner's ruling ("one pluggable auth chain on
-// every transport") retired it: a request with no identity is now refused
+// implicit system tenant. It is gone, because every transport runs the
+// same pluggable auth chain: a request with no identity is now refused
 // exactly as it would be over the network when an AuthMiddleware IS
 // installed, and when NO AuthMiddleware is installed every request is
 // admitted, exactly as a network transport run with no AuthMiddleware
@@ -117,8 +117,8 @@ func TestTenantProvisioning_CreateTenantIsPlatformOperatorOnly(t *testing.T) {
 }
 
 // TestTenantProvisioning_NoMiddlewareAdmitsEverything pins the OTHER half of
-// the ruling: with no AuthMiddleware configured at all, RBAC is opt-in and
-// every caller is admitted, exactly as a network transport run with no
+// that single chain: with no AuthMiddleware configured at all, RBAC is
+// opt-in and every caller is admitted, exactly as a network transport run with no
 // AuthMiddleware would admit everything. This is deliberately different from
 // "an authenticated caller with no cross-scope grant", which the tests above
 // cover -- the two must not be collapsed into one behavior.

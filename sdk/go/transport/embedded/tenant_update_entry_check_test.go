@@ -28,8 +28,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// TestUpdateTenant_EntryCheckChargesRateLimitAndAudit is the owner security
-// review's item 4: UpdateTenant must charge tenants:update through the
+// TestUpdateTenant_EntryCheckChargesRateLimitAndAudit pins the entry
+// check: UpdateTenant must charge tenants:update through the
 // ENTRY check (rate limit plus audit) before the target re-check
 // (AuthorizeTenantUpdate), exactly as REST's route-level middleware charges
 // it before handleTenantByID ever runs AuthorizeTenantUpdate as a

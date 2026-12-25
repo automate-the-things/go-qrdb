@@ -24,7 +24,7 @@ import (
 
 // TestSealStore_EmbeddedOnlyRefusal checks every embedded-only seal-store
 // verb is refused with *transport.EmbeddedOnlyError on a Transport that is
-// never dialled: no network I/O, the verbs are not served (ruling 1234).
+// never dialled: no network I/O, the verbs are not served.
 func TestSealStore_EmbeddedOnlyRefusal(t *testing.T) {
 	ctx := context.Background()
 	tr := &Transport{}

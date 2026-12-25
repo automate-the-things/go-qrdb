@@ -198,8 +198,7 @@ func TestE2E_UpdateDatabaseConnection_HappyPath(t *testing.T) {
 // TestE2E_CreateTenant_HappyPath's responder decodes the request into gotReq
 // on the server's own goroutine; the test used to read gotReq again after
 // CreateTenant returned, relying on the round-trip itself to imply a
-// synchronization edge, which the race detector does not credit (go-qrdb
-// security review B3). A buffered channel hands the decoded request off with
+// synchronization edge, which the race detector does not credit. A buffered channel hands the decoded request off with
 // an explicit, correct edge instead.
 func TestE2E_CreateTenant_HappyPath(t *testing.T) {
 	srv, tr := startE2EServer(t)

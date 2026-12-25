@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// This file is the probe the coordinator asked for directly: a
+// This file probes tenant confinement directly: a
 // tenant-scoped identity cannot read, write, or delete another tenant's
 // KV, users, or roles through the embedded transport.
 package embedded
@@ -91,8 +91,8 @@ func TestEmbeddedProbe_KVRequiresAPermissionGrant(t *testing.T) {
 // entry-level authorization check (authorizeUserTarget/authorizeRoleTarget)
 // runs in the caller's own tenant only -- a RoleBinding names only its
 // holder's own tenant, so there is no per-request target left for it to
-// resolve -- and this confinement is what the owner ruling moved to the
-// routed service layer.
+// resolve -- and this confinement belongs to the routed service
+// layer.
 func probeUserRoleRecords() (*mockUserServicer, *mockRoleServicer) {
 	users := map[uint64]*user.User{
 		1: {ID: 1, Username: "acme-user", TenantID: "acme"},

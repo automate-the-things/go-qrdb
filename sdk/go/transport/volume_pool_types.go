@@ -163,7 +163,7 @@ type MoveVolumePoolTenantRequest struct {
 	// AllowUnencryptedDestination is the operator's explicit
 	// allow_unencrypted_destination flag: it permits a move from an
 	// encrypted (Lockable) pool to an unencrypted one, dropping the tenant's
-	// at-rest encryption; the drop is audited (decision Q9, ruling 1234).
+	// at-rest encryption; the drop is audited.
 	AllowUnencryptedDestination bool `json:"allowUnencryptedDestination,omitempty"`
 }
 

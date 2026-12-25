@@ -51,7 +51,7 @@ import (
 // quicMethodExclusions names every QUIC entry with NO operationPermissions
 // counterpart, each with the reason category:
 //
-//   - "public": the verb this review's item 7 made reachable without an
+//   - "public": the verb is reachable without an
 //     identity on the embedded transport (Health, and the sealed-window
 //     bootstrap verbs -- BarrierInitialize, BarrierUnseal,
 //     BarrierInitializeShamir, OfficerRegister, RecoveryOfficerRegister,
@@ -61,8 +61,8 @@ import (
 //     gated instead, verified by seal_gate_test.go and
 //     transport_authz_coverage_test.go's publicOperations, not by this
 //     table.
-//   - "identity-gated": the share-claim and quorum handshakes (this
-//     review's item 6) -- QUIC itself declares permission.IdentityGated for
+//   - "identity-gated": the share-claim and quorum handshakes
+//     -- QUIC itself declares permission.IdentityGated for
 //     these, and the embedded transport enforces the identical floor via
 //     requireIdentity, verified by claim_quorum_identity_gated_test.go, not
 //     by this table. role.ListOwnPermissions is identity-gated the same way:

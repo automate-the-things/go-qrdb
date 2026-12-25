@@ -40,11 +40,10 @@ const (
 )
 
 // EmbeddedOnlyOperations is the one documented list of operations no remote
-// transport serves. Owner ruling 1234 (2026-11-23): "the seal store DATA is
-// never reachable over the network, but seal and unseal ARE, or the system
-// could not be unsealed. So: SealStoreClient data and management verbs are a
-// named embedded-only exclusion that remote transports refuse; the seal and
-// unseal operations stay on the transports."
+// transport serves. The seal store's data is never reachable over the
+// network, so remote transports refuse the SealStoreClient data and
+// management verbs. The seal and unseal operations stay on every transport:
+// without them a remote operator could not unseal the system.
 //
 // Every remote transport (gRPC, gRPC-Web, unix, REST, QUIC, MCP) answers each
 // listed operation with RefuseEmbeddedOnly and no network I/O; the server
@@ -81,7 +80,7 @@ type EmbeddedOnlyError struct {
 
 // Error names the operation and the transport.
 func (e *EmbeddedOnlyError) Error() string {
-	return fmt.Sprintf("transport %s: %s is embedded-only (ruling 1234); use the embedded transport: %v",
+	return fmt.Sprintf("transport %s: %s is embedded-only; use the embedded transport: %v",
 		e.Transport, e.Operation, ErrEmbeddedOnly)
 }
 

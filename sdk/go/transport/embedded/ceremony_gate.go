@@ -26,7 +26,7 @@ import (
 
 // ceremonyOperations is the fixed set of embedded methods a tenant service
 // ceremony identity (auth.IsTenantServiceCeremony) may call, each with the
-// grant it needs, and nothing else (owner ruling 362): read one user of its
+// grant it needs, and nothing else: read one user of its
 // tenant by id or by email; activate a pending user (ActivatePending); and
 // record a login (RecordLogin, the LastAuth write alone, under its own
 // users:record_login grant). None of them changes a credential. Every other

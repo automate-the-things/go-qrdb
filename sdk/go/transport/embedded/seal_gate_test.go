@@ -244,7 +244,7 @@ func TestSealGate_UnconfirmedIsNotSealed(t *testing.T) {
 
 // minGatedSubClientMethods is the sub-client walk's discovery floor, for the
 // same reason as minGatedMethods. Lowered from 20 to 18 when
-// *Transport.VolumePoolClient was deleted (docs/volume-pools decision D8):
+// *Transport.VolumePoolClient was deleted:
 // the in-process volume-pool management client is gone, replaced by the
 // replicated catalog's own Tier-1 management surface on a future transport
 // lane, not by a sub-client here.
