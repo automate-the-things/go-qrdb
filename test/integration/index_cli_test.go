@@ -65,7 +65,7 @@ func testIndexLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto mu
 	// Field names, like index names and keys, are namespaced per protocol.
 	// All 5 protocol subtests share one node and therefore one KV
 	// keyspace/index registry; index creation backfills from a full-
-	// keyspace scan (pkg/engine/mvcc_engine.go's BackfillIndex ranges
+	// keyspace scan (pkg/engine/mvcc_engine.go's index backfill ranges
 	// [0x00,0xFF)) and every subsequent `kv put` populates EVERY
 	// registered index whose field is present in the value, regardless of
 	// which protocol's subtest created that index or wrote that key. Two

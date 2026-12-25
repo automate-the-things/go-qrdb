@@ -1507,7 +1507,6 @@
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/embedding.VoyageProvider.Models
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/embedding.VoyageProvider.Name
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/engine.NewVectorIndexManager
-.	exported	func	github.com/jeremyhahn/go-qrdb/pkg/engine.UpdateIndexes
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/engine.WithKVDatabase
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/engine.WithKVLogger
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/engine.WithKVVectorIndex

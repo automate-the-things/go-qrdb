@@ -151,7 +151,7 @@ func (e *KVEngine) mergeBaseHandleIndexCreate(payload []byte) (sm.Result, error)
 	// Backfill the index with the existing data INSIDE its scope. An unscoped
 	// backfill would seed the new index with every matching key in the state
 	// machine, other databases' and other tenants' included (go-qrdb#410).
-	BackfillIndex(e.scanAllKVs, idx, fieldName, scope)
+	backfillIndexComplete(e.scanAllKVs, idx, fieldName, scope)
 
 	return sm.Result{}, nil
 }
