@@ -369,7 +369,7 @@ func TestShipperSourceWritesAppearAtReplicaWithinLag(t *testing.T) {
 		}
 	}
 	src.commit(op{srcPrefix + "k00", nil}, op{srcPrefix + "k01", []byte("again")})
-	waitFor(t, sh, progressWait, "replica equals source", func() bool {
+	waitFor(t, sh, maxLag, "replica equals source", func() bool {
 		return equalMaps(src.snapshot(srcPrefix), replicaSnapshot(t, store))
 	})
 
