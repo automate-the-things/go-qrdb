@@ -202,6 +202,21 @@ func TestCheckWithUnregisteredCounterReturnsError(t *testing.T) {
 	}
 }
 
+func TestRequireCountersNamesTheMissingOne(t *testing.T) {
+	svc, err := NewService(&staticProvider{quotas: &Quotas{}}, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	svc.RegisterCounter(ResourceDatabases, fixedCounter(0))
+	if err := svc.RequireCounters(ResourceDatabases); err != nil {
+		t.Fatalf("RequireCounters(databases) = %v, want nil", err)
+	}
+	var missing *UnregisteredCounterError
+	if err := svc.RequireCounters(ResourceDatabases, ResourceBackups); !errors.As(err, &missing) || missing.Resource != ResourceBackups {
+		t.Fatalf("RequireCounters = %v, want *UnregisteredCounterError for backups", err)
+	}
+}
+
 // --- Counter error propagation ---
 
 func TestCheckPropagatesCounterError(t *testing.T) {
