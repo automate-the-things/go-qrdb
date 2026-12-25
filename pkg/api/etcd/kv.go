@@ -283,66 +283,16 @@ func (s *kvServer) Put(ctx context.Context, req *pb.PutRequest) (*pb.PutResponse
 	if s.txSvc == nil {
 		return nil, errNoTransactions
 	}
-	if !req.IgnoreValue && !req.IgnoreLease {
-		resp, _, err := s.putTxn(ctx, req, nil)
-		return resp, err
-	}
-	// ignore_value and ignore_lease keep the key's current value or lease.
-	// The current key is read, then written under a compare that its
-	// mod_revision is unchanged, so the value or lease kept is the one the
-	// write replaces; a write in between fails the compare and the put is
-	// tried again.
-	for attempt := 0; attempt < putKeepRetries; attempt++ {
-		cur, err := s.mvccSvc.GetRevision(ctx, string(req.Key))
-		if err != nil {
-			var notFound interface{ KeyNotFound() string }
-			if errors.As(err, &notFound) {
-				return nil, rpctypes.ErrGRPCKeyNotFound
-			}
-			return nil, revisionStatus("put", err)
-		}
-		put := &pb.PutRequest{Key: req.Key, Value: req.Value, Lease: req.Lease, PrevKv: req.PrevKv}
-		if req.IgnoreValue {
-			put.Value = cur.Value
-		}
-		if req.IgnoreLease {
-			put.Lease = cur.LeaseID
-		}
-		unchanged := &pb.Compare{
-			Key: req.Key, Target: pb.Compare_MOD, Result: pb.Compare_EQUAL,
-			TargetUnion: &pb.Compare_ModRevision{ModRevision: cur.ModRevision},
-		}
-		resp, ok, err := s.putTxn(ctx, put, unchanged)
-		if err != nil || ok {
-			return resp, err
-		}
-	}
-	return nil, status.Errorf(codes.Aborted, "put: key %q changed on each of %d attempts", req.Key, putKeepRetries)
-}
-
-// putKeepRetries bounds the attempts of a put with ignore_value or
-// ignore_lease whose key keeps changing between its read and its write.
-const putKeepRetries = 16
-
-// putTxn runs one put as a one-op transaction, guarded by cmp when it is not
-// nil: the write and its prev_kv read are one entry at one revision, and the
-// response header carries that revision. ok is false when cmp failed and
-// nothing was written.
-func (s *kvServer) putTxn(ctx context.Context, req *pb.PutRequest, cmp *pb.Compare) (*pb.PutResponse, bool, error) {
-	txn := &pb.TxnRequest{Success: []*pb.RequestOp{
+	// The put is a one-op transaction: the write, its prev_kv read and the
+	// value or lease that ignore_value or ignore_lease keeps are one entry at
+	// one revision, and the response header carries that revision.
+	resp, err := s.Txn(ctx, &pb.TxnRequest{Success: []*pb.RequestOp{
 		{Request: &pb.RequestOp_RequestPut{RequestPut: req}},
-	}}
-	if cmp != nil {
-		txn.Compare = []*pb.Compare{cmp}
-	}
-	resp, err := s.Txn(ctx, txn)
+	}})
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	if !resp.Succeeded {
-		return nil, false, nil
-	}
-	return resp.Responses[0].GetResponsePut(), true, nil
+	return resp.Responses[0].GetResponsePut(), nil
 }
 
 // DeleteRange handles etcd DeleteRange requests.
@@ -377,9 +327,12 @@ func (s *kvServer) DeleteRange(ctx context.Context, req *pb.DeleteRangeRequest) 
 // branch, nested txns included, may touch one key as etcd refuses them
 // (rpctypes.ErrGRPCDuplicateKey). What the translation cannot carry is
 // refused with Unimplemented, never run outside the transaction: a compare
-// on a lease, a range op at a past revision, and a put with ignore_value or
-// ignore_lease inside a nested txn (txnKeepingCurrent serves one in the
-// request's own branches).
+// on a lease and a range op at a past revision.
+//
+// A put with ignore_value or ignore_lease, at any depth, is sent as one that
+// keeps its key's value or lease (service.Op.KeepValue, KeepLease), which the
+// state machine resolves in the branch that runs alone: an absent key there
+// writes nothing and answers rpctypes.ErrGRPCKeyNotFound.
 //
 // Keys and range ends map through etcdRangeBounds from the store's key floor
 // (keyFloor), as Range and DeleteRange map them: a compare, range or delete
@@ -396,9 +349,6 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 	compares, holds, err := txnCompares(req.Compare, floor)
 	if err != nil {
 		return nil, err
-	}
-	if txnKeepsCurrent(req.Success) || txnKeepsCurrent(req.Failure) {
-		return s.txnKeepingCurrent(ctx, req, compares, holds, floor)
 	}
 	success, failure, resp, err := s.executeTxn(ctx, req, compares, holds, floor, true)
 	if success == nil {
@@ -439,6 +389,12 @@ func txnStatus(err error) error {
 	if errors.As(err, &tooLarge) {
 		return status.Error(codes.ResourceExhausted, "txn: "+err.Error())
 	}
+	var noKey *service.TxnKeepKeyNotFoundError
+	if errors.As(err, &noKey) {
+		// A put keeping the value or lease of an absent key: the whole
+		// transaction wrote nothing.
+		return rpctypes.ErrGRPCKeyNotFound
+	}
 	var noLease *service.LeaseNotFoundError
 	if errors.As(err, &noLease) {
 		// A put naming a lease the database does not own, as etcd answers
@@ -452,252 +408,12 @@ func txnStatus(err error) error {
 	}
 	var inactive *feature.NotActiveError
 	if errors.As(err, &inactive) {
-		// A gate the cluster has not activated yet (EtcdTxn during a rolling
-		// upgrade): nothing was proposed, and it clears once it activates.
+		// A gate the cluster has not activated yet (EtcdTxn or EtcdTxnKeep
+		// during a rolling upgrade): nothing was proposed, and it clears
+		// once the gate activates.
 		return status.Error(codes.Unavailable, "txn: "+err.Error())
 	}
 	return revisionStatus("txn", err)
-}
-
-// keptKey is a key a put with ignore_value or ignore_lease keeps the value or
-// lease of, as read before the entry; absent when the key has none.
-type keptKey struct {
-	value  []byte
-	lease  int64
-	mod    int64
-	absent bool
-}
-
-// txnKeepsCurrent reports whether a branch holds a put with ignore_value or
-// ignore_lease.
-func txnKeepsCurrent(ops []*pb.RequestOp) bool {
-	for _, op := range ops {
-		if put := op.GetRequestPut(); put != nil && (put.IgnoreValue || put.IgnoreLease) {
-			return true
-		}
-	}
-	return false
-}
-
-// txnKeepingCurrent runs a Txn whose puts keep a key's current value or lease
-// (ignore_value, ignore_lease). Each kept key is read, and the Txn runs as
-// the nested transaction of an entry; each of its branches runs as a further
-// nested transaction whose compares are that every key that branch keeps
-// still has the mod revision read, so the value or lease a put keeps is the
-// one the entry sees. A write in between to a key the chosen branch keeps
-// fails its guard, the branch writes nothing, and the Txn is tried again; a
-// write to a key only the other branch keeps does not. A branch that keeps
-// the value or lease of an absent key runs as no operation at all, and when
-// it is the branch the entry chose the Txn answers etcd's key-not-found
-// error, having written nothing.
-//
-// The branches are planned from floor as executeTxn plans them; a compare
-// over the empty interval that fails (holds false) is sent as executeTxn
-// sends it, beside the others with both branches. A cluster that has not activated the read options has the
-// branches planned again without them, as Txn does.
-func (s *kvServer) txnKeepingCurrent(ctx context.Context, req *pb.TxnRequest, compares []service.Compare, holds bool, floor []byte) (*pb.TxnResponse, error) {
-	// The request is checked before any key is read: a malformed branch is
-	// refused without a read.
-	for _, branch := range [][]*pb.RequestOp{req.Success, req.Failure} {
-		if _, _, err := keptBranch(branch, nil, floor, true); err != nil {
-			return nil, err
-		}
-	}
-	if !holds {
-		compares = append(compares[:len(compares):len(compares)], neverHoldsCompare)
-	}
-	shaped := true
-	for attempt := 0; attempt < putKeepRetries; attempt++ {
-		kept := make(map[string]keptKey)
-		successGuards, err := s.readKept(ctx, req.Success, kept)
-		if err != nil {
-			return nil, err
-		}
-		failureGuards, err := s.readKept(ctx, req.Failure, kept)
-		if err != nil {
-			return nil, err
-		}
-		success, successAbsent, err := keptBranch(req.Success, kept, floor, shaped)
-		if err != nil {
-			return nil, err
-		}
-		failure, failureAbsent, err := keptBranch(req.Failure, kept, floor, shaped)
-		if err != nil {
-			return nil, err
-		}
-		if (success.writes || failure.writes) && !keepsRevisionHistory(s.mvccSvc) {
-			return nil, status.Error(codes.FailedPrecondition, (&RevisionHistoryRequiredError{}).Error())
-		}
-		// The kept values ride in the entry: it is bounded with them.
-		guards := append(append(append([]service.Compare(nil), compares...), successGuards...), failureGuards...)
-		if txnExceedsEntry(guards, success.ops, failure.ops) {
-			return nil, rpctypes.ErrGRPCRequestTooLarge
-		}
-		// Each branch is guarded on its own kept keys: a write to a key
-		// only the branch the compares did not choose keeps changes
-		// nothing.
-		guarded := func(guards []service.Compare, ops []service.Op) []service.Op {
-			return []service.Op{{Type: service.OpTxn, Txn: &service.TxnOp{Compares: guards, Success: ops}}}
-		}
-		chosenOp := &service.TxnOp{
-			Compares: compares,
-			Success:  guarded(successGuards, success.ops),
-			Failure:  guarded(failureGuards, failure.ops),
-		}
-		resp, err := s.txSvc.Execute(ctx, nil, []service.Op{{Type: service.OpTxn, Txn: chosenOp}}, nil)
-		if err != nil {
-			if shaped && readOptionsInactive(err) && (success.shaped || failure.shaped) {
-				// Nothing was proposed: plan the branches again without
-				// the read options.
-				shaped = false
-				continue
-			}
-			var leaseGone *service.LeaseNotFoundError
-			if errors.As(err, &leaseGone) && s.keptLeaseStale(ctx, kept) {
-				// A lease a put keeps was revoked, and its key with it,
-				// after the read: read the key again.
-				continue
-			}
-			return nil, txnStatus(err)
-		}
-		if len(resp.Responses) != 1 || resp.Responses[0].Txn == nil ||
-			len(resp.Responses[0].Txn.Responses) != 1 || resp.Responses[0].Txn.Responses[0].Txn == nil {
-			return nil, status.Error(codes.Internal, "txn: the entry did not answer its nested transaction")
-		}
-		chosen := resp.Responses[0].Txn
-		inner := chosen.Responses[0].Txn
-		if !inner.Succeeded {
-			// A key the chosen branch keeps changed after the read: the
-			// branch wrote nothing; read it again.
-			continue
-		}
-		succeeded := holds && chosen.Succeeded
-		executed, absent := failure, failureAbsent
-		if succeeded {
-			executed, absent = success, successAbsent
-		}
-		if absent {
-			return nil, rpctypes.ErrGRPCKeyNotFound
-		}
-		header := responseHeader(s.clusterID, s.memberID, resp.Revision, 0)
-		responses, err := executed.responses(inner, header)
-		if err != nil {
-			return nil, err
-		}
-		return &pb.TxnResponse{
-			Header:    header,
-			Succeeded: succeeded,
-			Responses: responses,
-		}, nil
-	}
-	return nil, status.Errorf(codes.Aborted, "txn: a kept key changed on each of %d attempts", putKeepRetries)
-}
-
-// readKept reads, into kept, each key a put of branch keeps the value or
-// lease of (ignore_value, ignore_lease), and answers the branch's guards:
-// that each of those keys' mod revision is still the one read (0 for an
-// absent key). A branch putting one key twice was refused before any read.
-func (s *kvServer) readKept(ctx context.Context, branch []*pb.RequestOp, kept map[string]keptKey) ([]service.Compare, error) {
-	var guards []service.Compare
-	for _, op := range branch {
-		put := op.GetRequestPut()
-		if put == nil || (!put.IgnoreValue && !put.IgnoreLease) {
-			continue
-		}
-		key := string(put.Key)
-		k, read := kept[key]
-		if !read {
-			var err error
-			if k, err = s.readKeptKey(ctx, key); err != nil {
-				return nil, err
-			}
-			kept[key] = k
-		}
-		guards = append(guards, service.Compare{
-			Key: put.Key, Target: service.CompareModRevision,
-			Result: service.CompareEqual, ModRevision: k.mod,
-		})
-	}
-	return guards, nil
-}
-
-// readKeptKey reads key's value, lease and mod revision, or reports it
-// absent.
-func (s *kvServer) readKeptKey(ctx context.Context, key string) (keptKey, error) {
-	cur, err := s.mvccSvc.GetRevision(ctx, key)
-	if err != nil {
-		var notFound interface{ KeyNotFound() string }
-		if !errors.As(err, &notFound) {
-			return keptKey{}, revisionStatus("txn put", err)
-		}
-		return keptKey{absent: true}, nil
-	}
-	return keptKey{value: cur.Value, lease: cur.LeaseID, mod: cur.ModRevision}, nil
-}
-
-// keptLeaseStale reports whether a key whose lease a put kept has changed
-// since it was read: the lease the put carries may then be one revoked
-// since, and the Txn is read again rather than refused for it. A kept lease
-// whose key is unchanged, or a lease the client named, stays the client's
-// to answer for.
-func (s *kvServer) keptLeaseStale(ctx context.Context, kept map[string]keptKey) bool {
-	for key, k := range kept {
-		if k.absent || k.lease == 0 {
-			continue
-		}
-		now, err := s.readKeptKey(ctx, key)
-		if err == nil && (now.absent || now.mod != k.mod) {
-			return true
-		}
-	}
-	return false
-}
-
-// keptBranchDepth is how much less deep the branches of a Txn that keeps a
-// key's value or lease may nest than those of any other: txnKeepingCurrent
-// wraps them in two transactions of its own, and the listener's plain limit
-// leaves one of the entry's levels (protocol.MaxTxnDepth) unused.
-const keptBranchDepth = 1
-
-// keptBranch plans a branch from floor, as txnBranch does, with each
-// ignore_value or ignore_lease put given the value or lease kept, and
-// reports a branch that keeps those of an absent key, which is planned as no
-// operation once the whole branch has passed txnBranch's checks. A put
-// naming the value or lease it keeps is refused as etcd refuses it.
-func keptBranch(in []*pb.RequestOp, kept map[string]keptKey, floor []byte, shaped bool) (*txnPlan, bool, error) {
-	out := make([]*pb.RequestOp, len(in))
-	absent := false
-	for i, op := range in {
-		put := op.GetRequestPut()
-		if put == nil || (!put.IgnoreValue && !put.IgnoreLease) {
-			out[i] = op
-			continue
-		}
-		if put.IgnoreValue && len(put.Value) != 0 {
-			return nil, false, rpctypes.ErrGRPCValueProvided
-		}
-		if put.IgnoreLease && put.Lease != 0 {
-			return nil, false, rpctypes.ErrGRPCLeaseProvided
-		}
-		k := kept[string(put.Key)]
-		absent = absent || k.absent
-		p := &pb.PutRequest{Key: put.Key, Value: put.Value, Lease: put.Lease, PrevKv: put.PrevKv}
-		if put.IgnoreValue {
-			p.Value = k.value
-		}
-		if put.IgnoreLease {
-			p.Lease = k.lease
-		}
-		out[i] = &pb.RequestOp{Request: &pb.RequestOp_RequestPut{RequestPut: p}}
-	}
-	plan, err := txnBranchAt(out, floor, shaped, keptBranchDepth)
-	if err != nil {
-		return nil, false, err
-	}
-	if absent {
-		return &txnPlan{}, true, nil
-	}
-	return plan, false, nil
 }
 
 // executeTxn plans the request's branches from floor, with the etcd read
@@ -1213,18 +929,14 @@ func txnBranchAt(in []*pb.RequestOp, floor []byte, shaped bool, depth int) (*txn
 			if r.IgnoreLease && r.Lease != 0 {
 				return nil, rpctypes.ErrGRPCLeaseProvided
 			}
-			if r.IgnoreValue || r.IgnoreLease {
-				// A put of the request's own branches keeping the stored
-				// value or lease is planned by keptBranch with them; one
-				// of a nested transaction is refused before anything is
-				// proposed, rather than overwriting them.
-				return nil, status.Error(codes.Unimplemented, "txn put with ignore_value or ignore_lease in a nested txn is not supported")
-			}
 			puts = append(puts, r.Key)
 			if r.PrevKv {
 				step.read = p.add(service.Op{Type: service.OpGet, Key: r.Key})
 			}
-			step.write = p.add(service.Op{Type: service.OpPut, Key: r.Key, Value: r.Value, LeaseID: r.Lease})
+			step.write = p.add(service.Op{
+				Type: service.OpPut, Key: r.Key, Value: r.Value, LeaseID: r.Lease,
+				KeepValue: r.IgnoreValue, KeepLease: r.IgnoreLease,
+			})
 			p.writes = true
 		case *pb.RequestOp_RequestDeleteRange:
 			r := o.RequestDeleteRange
@@ -1286,8 +998,7 @@ func txnBranchAt(in []*pb.RequestOp, floor []byte, shaped bool, depth int) (*txn
 			// they choose answers its own responses.
 			r := o.RequestTxn
 			if depth+1 >= protocol.MaxTxnDepth {
-				return nil, status.Errorf(codes.InvalidArgument, "txn: nested deeper than %d levels (%d beside a put with ignore_value or ignore_lease)",
-					protocol.MaxTxnDepth-1, protocol.MaxTxnDepth-1-keptBranchDepth)
+				return nil, status.Errorf(codes.InvalidArgument, "txn: nested deeper than %d levels", protocol.MaxTxnDepth-1)
 			}
 			if len(r.Compare) > maxTxnOps || len(r.Success) > maxTxnOps || len(r.Failure) > maxTxnOps {
 				return nil, rpctypes.ErrGRPCTooManyOps

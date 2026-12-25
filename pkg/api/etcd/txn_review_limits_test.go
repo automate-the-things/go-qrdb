@@ -101,30 +101,6 @@ func TestTxn_UnsupportedOptionsRefusedBeforeProposing(t *testing.T) {
 		r.Key, r.RangeEnd = []byte("a"), []byte("z")
 		return &pb.RequestOp{Request: &pb.RequestOp_RequestRange{RequestRange: r}}
 	}
-	put := func(r *pb.PutRequest) *pb.RequestOp {
-		r.Key = []byte("k")
-		return &pb.RequestOp{Request: &pb.RequestOp_RequestPut{RequestPut: r}}
-	}
-	// A put keeping the stored value or lease is planned in the request's
-	// own branches (txnKeepingCurrent), and refused in a nested txn.
-	nested := func(op *pb.RequestOp) *pb.RequestOp {
-		return &pb.RequestOp{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{Success: []*pb.RequestOp{op}}}}
-	}
-	for name, op := range map[string]*pb.RequestOp{
-		"nested put ignore_value": nested(put(&pb.PutRequest{IgnoreValue: true})),
-		"nested put ignore_lease": nested(put(&pb.PutRequest{IgnoreLease: true})),
-	} {
-		for _, branch := range []string{"success", "failure"} {
-			req := &pb.TxnRequest{Success: []*pb.RequestOp{op}}
-			if branch == "failure" {
-				req = &pb.TxnRequest{Failure: []*pb.RequestOp{op}}
-			}
-			_, err := s.Txn(context.Background(), req)
-			if status.Code(err) != codes.Unimplemented {
-				t.Fatalf("%s in %s: err = %v, want Unimplemented", name, branch, err)
-			}
-		}
-	}
 	var sent []service.Op
 	tx.executeFn = func(_ context.Context, _ []service.Compare, success, _ []service.Op) (*service.TransactionResponse, error) {
 		sent = success

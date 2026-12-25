@@ -41,23 +41,23 @@ func nestedPut(levels int) *pb.RequestOp {
 	return op
 }
 
-// A Txn that keeps a key's value nests one level less than any other, and
-// one level more is refused as the client's error, whichever branch nests.
+// A Txn that keeps a key's value nests as deep as any other, and one level
+// more is refused as the client's error, whichever branch nests.
 func TestTxnNested_DepthBesideAKeptValue(t *testing.T) {
 	s := newTxnStack(t)
 	s.put(t, "k", "v")
 	keep := keepPutOp("k", "", 0, true, false)
-	plain, kept := protocol.MaxTxnDepth-1, protocol.MaxTxnDepth-2
+	limit := protocol.MaxTxnDepth - 1
 	for _, tc := range []struct {
 		name string
 		req  *pb.TxnRequest
 		want codes.Code
 	}{
-		{"plain at the limit", &pb.TxnRequest{Success: ops(nestedPut(plain))}, codes.OK},
-		{"plain over it", &pb.TxnRequest{Success: ops(nestedPut(plain + 1))}, codes.InvalidArgument},
-		{"kept at the limit", &pb.TxnRequest{Success: ops(keep, nestedPut(kept))}, codes.OK},
-		{"kept over it", &pb.TxnRequest{Success: ops(keep, nestedPut(kept+1))}, codes.InvalidArgument},
-		{"kept over it in the other branch", &pb.TxnRequest{Success: ops(keep), Failure: ops(nestedPut(kept + 1))}, codes.InvalidArgument},
+		{"plain at the limit", &pb.TxnRequest{Success: ops(nestedPut(limit))}, codes.OK},
+		{"plain over it", &pb.TxnRequest{Success: ops(nestedPut(limit + 1))}, codes.InvalidArgument},
+		{"kept at the limit", &pb.TxnRequest{Success: ops(keep, nestedPut(limit))}, codes.OK},
+		{"kept over it", &pb.TxnRequest{Success: ops(keep, nestedPut(limit+1))}, codes.InvalidArgument},
+		{"kept over it in the other branch", &pb.TxnRequest{Success: ops(keep), Failure: ops(nestedPut(limit + 1))}, codes.InvalidArgument},
 	} {
 		if _, err := s.kv.Txn(context.Background(), tc.req); status.Code(err) != tc.want {
 			t.Errorf("%s: err = %v, want code %s", tc.name, err, tc.want)

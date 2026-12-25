@@ -19,6 +19,7 @@ package etcd
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
@@ -37,23 +38,6 @@ type executeFunc = func(context.Context, []service.Compare, []service.Op, []serv
 // keepValueOp is a put keeping key's stored value.
 func keepValueOp(key string) *pb.RequestOp { return keepPutOp(key, "", 0, true, false) }
 
-// storedKey is a store whose every key holds value under lease, at mod
-// revision 5.
-func storedKey(value []byte, lease int64) *mockMVCCKVServicer {
-	return &mockMVCCKVServicer{getRevisionFn: func(_ context.Context, key string) (*kv.KeyValue, error) {
-		return &kv.KeyValue{Key: []byte(key), Value: value, LeaseID: lease, ModRevision: 5}, nil
-	}}
-}
-
-// keptAnswer is the service's answer to the entry of a Txn keeping a key:
-// the success branch chosen, its guard holding or not, its ops answered by
-// responses.
-func keptAnswer(guardHeld bool, responses ...service.OpResponse) *service.TransactionResponse {
-	inner := &service.TransactionResponse{Succeeded: guardHeld, Revision: 9, Responses: responses}
-	chosen := &service.TransactionResponse{Succeeded: true, Revision: 9, Responses: []service.OpResponse{{Txn: inner}}}
-	return &service.TransactionResponse{Succeeded: true, Revision: 9, Responses: []service.OpResponse{{Txn: chosen}}}
-}
-
 // neverExecutes fails the test when a Txn that must be refused is proposed.
 func neverExecutes(t *testing.T) *mockTransactionServicer {
 	t.Helper()
@@ -68,52 +52,115 @@ type noHistoryMVCC struct{ *mockMVCCKVServicer }
 
 func (noHistoryMVCC) KeepsRevisionHistory() bool { return false }
 
-// A failed read of a kept key, in either branch, answers Internal and
-// proposes nothing.
-func TestTxnKeep_ReadFailureIsInternal(t *testing.T) {
-	mvcc := &mockMVCCKVServicer{getRevisionFn: func(context.Context, string) (*kv.KeyValue, error) {
-		return nil, errors.New("disk gone")
-	}}
-	for name, req := range map[string]*pb.TxnRequest{
-		"success": {Success: ops(keepValueOp("k"))},
-		"failure": {Failure: ops(keepValueOp("k"))},
-	} {
-		_, err := newTestKVServer(mvcc, neverExecutes(t)).Txn(context.Background(), req)
-		wantInternal(t, name, err, "txn put: disk gone")
-	}
-}
-
-// A malformed op beside a put keeping a value is refused before any key is
-// read, and so is a branch putting the kept key twice.
-func TestTxnKeep_MalformedBranchIsRefusedBeforeAnyRead(t *testing.T) {
-	mvcc := &mockMVCCKVServicer{getRevisionFn: func(context.Context, string) (*kv.KeyValue, error) {
+// neverReads fails the test when a kept key is read outside the entry.
+func neverReads(t *testing.T) *mockMVCCKVServicer {
+	t.Helper()
+	return &mockMVCCKVServicer{getRevisionFn: func(context.Context, string) (*kv.KeyValue, error) {
 		t.Error("a key was read")
 		return nil, errors.New("read")
 	}}
-	srv := newTestKVServer(mvcc, neverExecutes(t))
+}
+
+// A put with ignore_value or ignore_lease, in either branch and at any
+// depth, is proposed once as a put that keeps its key's value or lease: the
+// key is not read first, no guard is added, and neither the kept value nor
+// the kept lease is in the command. A lease the client names is sent.
+func TestTxnKeep_SendsTheKeepFlags(t *testing.T) {
+	keepValue := service.Op{Type: service.OpPut, Key: []byte("a"), KeepValue: true, LeaseID: 7}
+	keepLease := service.Op{Type: service.OpPut, Key: []byte("b"), Value: []byte("new"), KeepLease: true}
+	keepBoth := service.Op{Type: service.OpPut, Key: []byte("c"), KeepValue: true, KeepLease: true}
+	put := func(op service.Op) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{
+			Key: op.Key, Value: op.Value, Lease: op.LeaseID, IgnoreValue: op.KeepValue, IgnoreLease: op.KeepLease,
+		}}}
+	}
+	proposals := 0
+	tx := &mockTransactionServicer{executeFn: func(_ context.Context, compares []service.Compare, success, failure []service.Op) (*service.TransactionResponse, error) {
+		proposals++
+		if len(compares) != 0 {
+			t.Errorf("compares = %+v, want none", compares)
+		}
+		if want := []service.Op{keepValue, keepLease}; !reflect.DeepEqual(success, want) {
+			t.Errorf("success = %+v, want %+v", success, want)
+		}
+		if len(failure) != 1 || failure[0].Txn == nil || len(failure[0].Txn.Compares) != 0 ||
+			!reflect.DeepEqual(failure[0].Txn.Success, []service.Op{keepBoth}) {
+			t.Errorf("failure = %+v, want a nested transaction of %+v", failure, keepBoth)
+		}
+		return &service.TransactionResponse{Succeeded: true, Revision: 9, Responses: make([]service.OpResponse, 2)}, nil
+	}}
+	resp, err := newTestKVServer(neverReads(t), tx).Txn(context.Background(), &pb.TxnRequest{
+		Success: ops(put(keepValue), put(keepLease)),
+		Failure: ops(nestedOp(ops(put(keepBoth)), nil)),
+	})
+	if err != nil || !resp.Succeeded || len(resp.Responses) != 2 || proposals != 1 {
+		t.Fatalf("Txn = %+v, %v after %d proposals; want both puts answered by one", resp, err, proposals)
+	}
+}
+
+// The transaction service's refusals of a kept put, from Put and from Txn:
+// an absent key is etcd's key-not-found, and a cluster that has not activated
+// the keep flags answers Unavailable, which clients retry.
+func TestTxnKeep_ServiceRefusals(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want codes.Code
+	}{
+		"absent key": {&service.TxnKeepKeyNotFoundError{}, status.Code(rpctypes.ErrGRPCKeyNotFound)},
+		"gate off":   {&feature.NotActiveError{Feature: featuregate.EtcdTxnKeep}, codes.Unavailable},
+	} {
+		proposals := 0
+		srv := newTestKVServer(neverReads(t), &mockTransactionServicer{executeFn: func(context.Context, []service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error) {
+			proposals++
+			return nil, tc.err
+		}})
+		_, txnErr := srv.Txn(context.Background(), &pb.TxnRequest{Success: ops(nestedOp(ops(keepValueOp("k")), nil))})
+		_, putErr := srv.Put(context.Background(), &pb.PutRequest{Key: []byte("k"), IgnoreValue: true})
+		for _, err := range []error{txnErr, putErr} {
+			if status.Code(err) != tc.want {
+				t.Errorf("%s: err = %v, want %v", name, err, tc.want)
+			}
+			if tc.want != codes.Unavailable {
+				wantEtcdError(t, name, err, rpctypes.ErrGRPCKeyNotFound)
+			}
+		}
+		if proposals != 2 {
+			t.Errorf("%s: %d proposals, want one for each request", name, proposals)
+		}
+	}
+}
+
+// A malformed op beside a put keeping a value is refused before anything is
+// proposed, and so is a request that puts the kept key twice, in one branch
+// or across its nested transactions.
+func TestTxnKeep_MalformedBranchIsRefused(t *testing.T) {
+	srv := newTestKVServer(neverReads(t), neverExecutes(t))
 	_, err := srv.Txn(context.Background(), &pb.TxnRequest{Success: ops(keepValueOp("k"), putOp("", "v"))})
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("empty put key: err = %v, want InvalidArgument", err)
 	}
-	_, err = srv.Txn(context.Background(), &pb.TxnRequest{Success: ops(keepValueOp("k"), keepValueOp("k"))})
-	wantEtcdError(t, "kept key put twice", err, rpctypes.ErrGRPCDuplicateKey)
+	for name, branch := range map[string][]*pb.RequestOp{
+		"one branch":            ops(keepValueOp("k"), keepValueOp("k")),
+		"outer and nested":      ops(putOp("k", "v"), nestedOp(ops(keepValueOp("k")), nil)),
+		"two nested":            ops(nestedOp(ops(keepValueOp("k")), nil), nestedOp(nil, ops(keepPutOp("k", "v", 0, false, true)))),
+		"inside one nested":     ops(nestedOp(ops(keepValueOp("k"), putOp("k", "v")), nil)),
+		"under an outer delete": ops(deleteOp(&pb.DeleteRangeRequest{Key: []byte("k")}), nestedOp(ops(keepValueOp("k")), nil)),
+	} {
+		for _, req := range []*pb.TxnRequest{{Success: branch}, {Failure: branch}} {
+			_, err = srv.Txn(context.Background(), req)
+			wantEtcdError(t, name, err, rpctypes.ErrGRPCDuplicateKey)
+		}
+	}
 }
 
 // A put keeping a value is refused on a store without revision history.
 func TestTxnKeep_WithoutRevisionHistoryIsRefused(t *testing.T) {
 	srv := newTestKVServer(nil, neverExecutes(t))
-	srv.mvccSvc = noHistoryMVCC{storedKey([]byte("v"), 0)}
+	srv.mvccSvc = noHistoryMVCC{neverReads(t)}
 	_, err := srv.Txn(context.Background(), &pb.TxnRequest{Success: ops(keepValueOp("k"))})
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("err = %v, want FailedPrecondition", err)
 	}
-}
-
-// A kept value counts against the entry's size.
-func TestTxnKeep_KeptValueOverTheEntrySizeIsTooLarge(t *testing.T) {
-	srv := newTestKVServer(storedKey(make([]byte, maxTxnCommandSize), 0), neverExecutes(t))
-	_, err := srv.Txn(context.Background(), &pb.TxnRequest{Success: ops(keepValueOp("k"))})
-	wantEtcdError(t, "oversize kept value", err, rpctypes.ErrGRPCRequestTooLarge)
 }
 
 // On a cluster that has not activated the read options, a Txn keeping a
@@ -123,13 +170,14 @@ func TestTxnKeep_ReadOptionsInactive(t *testing.T) {
 	run := func(req *pb.TxnRequest) (*pb.TxnResponse, [][]service.Op, error) {
 		var calls [][]service.Op
 		tx := &mockTransactionServicer{executeFn: func(_ context.Context, _ []service.Compare, success, _ []service.Op) (*service.TransactionResponse, error) {
-			calls = append(calls, success[0].Txn.Success[0].Txn.Success)
+			calls = append(calls, success)
 			if len(calls) == 1 {
 				return nil, &feature.NotActiveError{Feature: featuregate.EtcdTxnReadOptions}
 			}
-			return keptAnswer(true, service.OpResponse{}, service.OpResponse{}, service.OpResponse{Count: 3}), nil
+			return &service.TransactionResponse{Succeeded: true, Revision: 9,
+				Responses: []service.OpResponse{{}, {}, {Count: 3}}}, nil
 		}}
-		resp, err := newTestKVServer(storedKey([]byte("v"), 0), tx).Txn(context.Background(), req)
+		resp, err := newTestKVServer(neverReads(t), tx).Txn(context.Background(), req)
 		return resp, calls, err
 	}
 
@@ -141,8 +189,8 @@ func TestTxnKeep_ReadOptionsInactive(t *testing.T) {
 	if len(calls) != 2 || calls[0][2].Limit != 1 || calls[1][2].Limit != 0 {
 		t.Fatalf("calls = %+v, want the limit sent once, then left out", calls)
 	}
-	if got := calls[1][1]; got.Type != service.OpPut || string(got.Value) != "v" {
-		t.Fatalf("second put = %+v, want the kept value", got)
+	if got := calls[1][1]; got.Type != service.OpPut || !got.KeepValue {
+		t.Fatalf("second put = %+v, want it to keep the value", got)
 	}
 
 	openDelete := deleteOp(&pb.DeleteRangeRequest{Key: []byte("x"), RangeEnd: []byte{0}})
@@ -154,68 +202,6 @@ func TestTxnKeep_ReadOptionsInactive(t *testing.T) {
 		if status.Code(err) != codes.Unavailable || len(calls) != 1 {
 			t.Fatalf("%s: err = %v after %d proposals, want Unavailable after 1", name, err, len(calls))
 		}
-	}
-}
-
-// A kept lease revoked with its key after the read is read again; one whose
-// key is unchanged answers etcd's lease-not-found.
-func TestTxnKeep_LeaseRevokedAfterTheRead(t *testing.T) {
-	keepLease := keepPutOp("k", "new", 0, false, true)
-
-	revoked := false
-	mvcc := &mockMVCCKVServicer{getRevisionFn: func(context.Context, string) (*kv.KeyValue, error) {
-		if revoked {
-			return &kv.KeyValue{Key: []byte("k"), Value: []byte("v"), ModRevision: 6}, nil
-		}
-		return &kv.KeyValue{Key: []byte("k"), Value: []byte("v"), LeaseID: 7, ModRevision: 5}, nil
-	}}
-	var leases []int64
-	tx := &mockTransactionServicer{executeFn: func(_ context.Context, _ []service.Compare, success, _ []service.Op) (*service.TransactionResponse, error) {
-		put := success[0].Txn.Success[0].Txn.Success[1]
-		leases = append(leases, put.LeaseID)
-		if put.LeaseID == 7 {
-			revoked = true
-			return nil, &service.LeaseNotFoundError{LeaseID: 7}
-		}
-		return keptAnswer(true, service.OpResponse{}, service.OpResponse{}), nil
-	}}
-	resp, err := newTestKVServer(mvcc, tx).Txn(context.Background(), &pb.TxnRequest{Success: ops(keepLease)})
-	if err != nil || !resp.Succeeded {
-		t.Fatalf("Txn = %+v, %v; want it to succeed on the second read", resp, err)
-	}
-	if len(leases) != 2 || leases[0] != 7 || leases[1] != 0 {
-		t.Fatalf("leases sent = %v, want 7 then none", leases)
-	}
-
-	mvcc = &mockMVCCKVServicer{getRevisionFn: func(_ context.Context, key string) (*kv.KeyValue, error) {
-		if key == "absent" {
-			return nil, &service.KeyNotFoundError{Key: key}
-		}
-		return &kv.KeyValue{Key: []byte(key), Value: []byte("v"), LeaseID: 7, ModRevision: 5}, nil
-	}}
-	executes := 0
-	tx = &mockTransactionServicer{executeFn: func(context.Context, []service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error) {
-		executes++
-		return nil, &service.LeaseNotFoundError{LeaseID: 7}
-	}}
-	_, err = newTestKVServer(mvcc, tx).Txn(context.Background(), &pb.TxnRequest{
-		Success: ops(keepLease), Failure: ops(keepValueOp("absent"))})
-	wantEtcdError(t, "unchanged key", err, rpctypes.ErrGRPCLeaseNotFound)
-	if executes != 1 {
-		t.Fatalf("proposed %d times, want 1", executes)
-	}
-}
-
-// A kept key that changes before every write ends the Txn as Aborted.
-func TestTxnKeep_GivesUpWhenTheKeyKeepsChanging(t *testing.T) {
-	executes := 0
-	tx := &mockTransactionServicer{executeFn: func(context.Context, []service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error) {
-		executes++
-		return keptAnswer(false), nil
-	}}
-	_, err := newTestKVServer(storedKey([]byte("v"), 0), tx).Txn(context.Background(), &pb.TxnRequest{Success: ops(keepValueOp("k"))})
-	if status.Code(err) != codes.Aborted || executes != putKeepRetries {
-		t.Fatalf("err = %v after %d attempts, want Aborted after %d", err, executes, putKeepRetries)
 	}
 }
 
@@ -234,14 +220,13 @@ func TestTxn_MismatchedServiceAnswerIsInternal(t *testing.T) {
 		answer *service.TransactionResponse
 		prefix string
 	}{
-		"kept entry without its nested answer": {keep, &service.TransactionResponse{Succeeded: true}, "txn: the entry did not answer"},
-		"kept branch missing its op answers":   {keep, keptAnswer(true), "txn: the service answered 0 op responses"},
+		"kept put missing its op answer": {keep, &service.TransactionResponse{Succeeded: true}, "txn: the service answered 0 op responses"},
 		"nested txn unanswered": {nested, &service.TransactionResponse{Succeeded: true,
 			Responses: []service.OpResponse{{}}}, "txn: the service answered no nested"},
 		"nested branch missing its op answers": {nested, &service.TransactionResponse{Succeeded: true,
 			Responses: []service.OpResponse{{Txn: &service.TransactionResponse{Succeeded: true}}}}, "txn: the service answered 0 op responses"},
 	} {
-		srv := newTestKVServer(storedKey([]byte("v"), 0), &mockTransactionServicer{executeFn: answer(tc.answer)})
+		srv := newTestKVServer(neverReads(t), &mockTransactionServicer{executeFn: answer(tc.answer)})
 		_, err := srv.Txn(context.Background(), tc.req)
 		wantInternal(t, name, err, tc.prefix)
 	}
@@ -272,7 +257,7 @@ func TestTxn_MalformedNestedTxnIsRefused(t *testing.T) {
 // A write or a Txn on a server without a transaction service is
 // Unimplemented, not a panic.
 func TestWritesWithoutTransactionServiceAreUnimplemented(t *testing.T) {
-	srv := &kvServer{mvccSvc: storedKey([]byte("v"), 0)}
+	srv := &kvServer{mvccSvc: neverReads(t)}
 	ctx := context.Background()
 	for name, call := range map[string]func() error{
 		"put": func() error {
