@@ -359,7 +359,7 @@ func TestLocalRoots_RelativePathResolvesAgainstWorkingDirectory(t *testing.T) {
 	cwd, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	t.Chdir(cwd)
-	got, err := LocalRoots("objects")
+	got, err := localRoots("objects")
 	require.NoError(t, err)
 	assert.Equal(t, []string{filepath.Join(cwd, "objects"), filepath.Join(cwd, "objects.journal")}, got)
 }
@@ -374,7 +374,7 @@ func TestLocalRoots_SymlinkedRootReservesThePhysicalJournal(t *testing.T) {
 	require.NoError(t, os.Mkdir(target, 0o700))
 	link := filepath.Join(base, "link")
 	require.NoError(t, os.Symlink(target, link))
-	got, err := LocalRoots(link)
+	got, err := localRoots(link)
 	require.NoError(t, err)
 	assert.Equal(t, []string{link, target, target + journalTreeSuffix}, got)
 }

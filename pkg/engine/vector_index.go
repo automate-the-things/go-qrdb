@@ -207,6 +207,25 @@ func (m *VectorIndexManager) Search(namespace string, query []float32, k int) ([
 	return hits, nil
 }
 
+// answer serves q from the live index, after a read of the namespace's record
+// through r. The index holds decrypted vectors in memory, so without that read
+// a search would still answer once the store's barrier is sealed; with it the
+// store refuses the search with its own error, as it does every other read.
+func (m *VectorIndexManager) answer(r storage.Reader, q service.VectorSearchQuery) ([]service.VectorSearchHit, error) {
+	if _, err := r.Get(vector.NamespaceKey(q.Namespace)); err != nil {
+		return nil, err
+	}
+	hits, err := m.Search(q.Namespace, q.Query, q.K)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]service.VectorSearchHit, len(hits))
+	for i, h := range hits {
+		results[i] = service.VectorSearchHit{ID: h.ID, Distance: h.Distance}
+	}
+	return results, nil
+}
+
 // Warm populates the index manager from every namespace record in stg: for
 // each, it tries a checkpoint and falls back to a full rebuild from the
 // vector records (docs/vectors/engineering.md "Open"). Call once, before

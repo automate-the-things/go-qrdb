@@ -183,14 +183,14 @@ func journalRoot(root string) (string, error) {
 	return filepath.Clean(abs) + journalTreeSuffix, nil
 }
 
-// LocalRoots returns every path the local provider and openStores occupy for
+// localRoots returns every path the local provider and openStores occupy for
 // a local settings "path": the path made absolute against the process working
 // directory (as the local provider opens a relative path), its physical
 // directory when the path exists and resolves through a symlink elsewhere, and
 // the commit-journal sibling of the physical directory (of the absolute path
 // while it does not exist yet). It is the reservation source for callers that
 // must never hand these paths to another store or remove them.
-func LocalRoots(path string) ([]string, error) {
+func localRoots(path string) ([]string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err

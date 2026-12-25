@@ -62,10 +62,10 @@ func (e *Encryptor) Enabled() bool {
 	return e != nil && e.barrier != nil
 }
 
-// Encrypts reports whether data written through this Encryptor is
+// encrypts reports whether data written through this Encryptor is
 // actually encrypted: a barrier is present and its active seal strategy
 // is not seal.StrategyNone (whose barrier writes plaintext).
-func (e *Encryptor) Encrypts() bool {
+func (e *Encryptor) encrypts() bool {
 	return e.Enabled() && e.barrier.ActiveStrategy() != seal.StrategyNone
 }
 
