@@ -154,7 +154,7 @@ func TestStrategyAlreadyRegisteredError_Error(t *testing.T) {
 }
 
 func TestStrategyNotRegisteredError_Error_Empty(t *testing.T) {
-	// Available is empty — exercises the joinNames("") branch.
+	// Available is empty: the message lists no strategy.
 	e := &StrategyNotRegisteredError{Name: "unknown", Available: nil}
 	msg := e.Error()
 	if msg == "" {
@@ -176,12 +176,29 @@ func TestStrategyNotRegisteredError_Error_WithAvailable(t *testing.T) {
 	}
 }
 
-// joinNames is package-private; exercise it indirectly via
-// StrategyNotRegisteredError.Error() with multiple available names.
+// TestStrategyNotRegisteredError_Error_Text pins the whole message for none,
+// one and several available strategies.
+func TestStrategyNotRegisteredError_Error_Text(t *testing.T) {
+	for _, tc := range []struct {
+		available []StrategyID
+		want      string
+	}{
+		{nil, "qrdb/seal: strategy not registered: x (available: )"},
+		{[]StrategyID{"a"}, "qrdb/seal: strategy not registered: x (available: a)"},
+		{[]StrategyID{"a", "b", "c"}, "qrdb/seal: strategy not registered: x (available: a, b, c)"},
+	} {
+		if got := (&StrategyNotRegisteredError{Name: "x", Available: tc.available}).Error(); got != tc.want {
+			t.Errorf("Error() = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+// TestJoinNames_ViaRegistryLookup: a failed lookup's error renders with the
+// registry's several available names.
 func TestJoinNames_ViaRegistryLookup(t *testing.T) {
 	r := NewDefaultStrategyRegistry()
 	// LookupFactory for a missing name triggers StrategyNotRegisteredError.Error()
-	// which calls joinNames with the registered names.
+	// with the registered names.
 	_, err := r.LookupFactory("nonexistent")
 	if err == nil {
 		t.Fatal("expected error for nonexistent strategy")
@@ -190,7 +207,7 @@ func TestJoinNames_ViaRegistryLookup(t *testing.T) {
 	if !errors.As(err, &e) {
 		t.Fatalf("expected *StrategyNotRegisteredError, got %T: %v", err, err)
 	}
-	// Calling Error() exercises joinNames with multiple entries.
+	// Error() joins multiple entries.
 	msg := e.Error()
 	if msg == "" {
 		t.Error("Error() should return non-empty string")

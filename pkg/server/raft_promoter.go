@@ -26,7 +26,7 @@ import (
 // TenantShardReconciler uses to promote a caught-up (ReplicaStateObserverReady)
 // non-voting observer to a full voting member. It wraps RequestAddNodeWithIdentity +
 // rs.ResultC() into a single blocking call, mirroring
-// cmd/qrdbd's raftFollowerAdder (the DatabaseService.RaftHost adapter) --
+// pkg/server/lifecycle's replicaHost (the service.RaftHost adapter) --
 // PromoteObserver reuses the exact same RequestAddNodeWithIdentity config change
 // AddFollowerNode issues for a founding member, because go-quicraft treats
 // RequestAddNodeWithIdentity targeting an EXISTING observer's replica ID as an
