@@ -50,6 +50,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
@@ -340,6 +341,10 @@ func TestHolderCLI_Lifecycle(t *testing.T) {
 
 	claimAll := func() {
 		t.Helper()
+		// A claim refuses to overwrite the envelope of an earlier split.
+		for _, h := range holders {
+			h.envFile = filepath.Join(t.TempDir(), "envelope.json")
+		}
 		mustCLI(t, alice.ctx(), root, "barrier", "officer", "claim", "--username", alice.name, "--key", alice.keyFile, "--out", alice.envFile)
 		mustCLI(t, carol.ctx(), root, "barrier", "officer", "claim", "--username", carol.name, "--key", carol.keyFile, "--out", carol.envFile)
 		claimViaSplitHandshake(t, root, erin)
@@ -494,7 +499,7 @@ func TestHolderCLI_TenantVerbs(t *testing.T) {
 	mustCLI(t, carol.ctx(), root, "tenant", "barrier-officer", "claim-begin", "--tenant-id", "acme", "--username", "carol")
 	sig := carol.write(t, "sig", []byte("sig"))
 	mustCLI(t, carol.ctx(), root, "tenant", "barrier-officer", "claim-complete", "--tenant-id", "acme", "--username", "carol",
-		"--nonce-hex", hex.EncodeToString([]byte{0xab}), "--sig-file", sig, "--out", carol.envFile)
+		"--nonce-hex", hex.EncodeToString([]byte{0xab}), "--sig-file", sig, "--out", carol.envFile+".completed")
 	mustCLI(t, context.Background(), root, "tenant", "barrier-quorum", "begin", "--tenant-id", "acme", "--op", "unseal", "--username", "carol")
 	if out := mustCLI(t, context.Background(), root, "tenant", "barrier-rekey", "--tenant-id", "acme", "--threshold", "2"); !strings.Contains(out, "NewThreshold: 2") {
 		t.Fatalf("rekey = %q", out)
@@ -697,5 +702,142 @@ func TestHolderCLI_RecoveryDomain(t *testing.T) {
 	if _, err := runCLI(root(), rita.ctx(), "barrier", "officer", "claim-complete", "--domain", "recovery", "--username", "rita",
 		"--nonce-hex", "ab", "--sig-file", sig, "--out", rita.envFile); err == nil {
 		t.Fatal("a recovery claim completion before custody was answered")
+	}
+}
+
+// countingHolders counts the claim requests it is sent and answers a complete
+// with an envelope, or with completeErr when it is set.
+type countingHolders struct {
+	holderTarget
+	begins, completes int
+	completeErr       error
+}
+
+func (c *countingHolders) claimLabel() string { return "test" }
+
+func (c *countingHolders) claimBegin(context.Context, string) (*transport.ShareClaimBeginResponse, error) {
+	c.begins++
+	return &transport.ShareClaimBeginResponse{NonceHex: "ab"}, nil
+}
+
+func (c *countingHolders) claimComplete(context.Context, string, string, []byte) (*transport.ShareClaimCompleteResponse, error) {
+	c.completes++
+	if c.completeErr != nil {
+		return nil, c.completeErr
+	}
+	return &transport.ShareClaimCompleteResponse{ShareIndex: 1, Envelope: []byte("sealed")}, nil
+}
+
+// TestHolderCLI_ClaimOutFile: a claim is sent only once --out is created, so an
+// output that cannot be created, or that names something already there, spends
+// no claim; a refused claim leaves no file behind, so it can be run again.
+// TestWriteEnvelope_FailedWritePrintsTheEnvelope: the server gave the envelope
+// out for the only time, so a write that fails prints it, reports the error
+// and leaves no partial file.
+func TestWriteEnvelope_FailedWritePrintsTheEnvelope(t *testing.T) {
+	resp := &transport.ShareClaimCompleteResponse{ShareIndex: 3, Envelope: []byte("sealed")}
+	for format, want := range map[string]string{
+		"table": "ShareIndex:     3\nEnvelopeBase64: c2VhbGVk\n",
+		"json":  `"c2VhbGVk"`,
+	} {
+		t.Run(format, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "env")
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			readOnly, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			savedWriter, savedFormat := outputWriter, outputFormat
+			outputWriter, outputFormat = &buf, format
+			defer func() { outputWriter, outputFormat = savedWriter, savedFormat }()
+
+			var fileErr *HolderFileError
+			if err := writeEnvelope(readOnly, resp); !errors.As(err, &fileErr) || fileErr.Path != path {
+				t.Errorf("err = %v, want a HolderFileError on %s", err, path)
+			}
+			if !strings.Contains(buf.String(), want) {
+				t.Errorf("printed %q, want the envelope as %q", buf.String(), want)
+			}
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the failed file is still there: %v", err)
+			}
+		})
+	}
+}
+
+func TestHolderCLI_ClaimOutFile(t *testing.T) {
+	h := newCLIHolder(t, "alice", transport.RoleSecurityOfficer, false, false)
+	sig := h.write(t, "sig.bin", []byte("sig"))
+	refusal := errors.New("refused")
+	for verb, args := range map[string][]string{
+		"claim":          {"barrier", "officer", "claim", "--username", "alice", "--key", h.keyFile},
+		"claim-complete": {"barrier", "officer", "claim-complete", "--username", "alice", "--nonce-hex", "ab", "--sig-file", sig},
+	} {
+		run := func(t *testing.T, target *countingHolders, out string) error {
+			t.Helper()
+			saved := holderTargets[holderSystem]
+			holderTargets[holderSystem] = func(*sdk.Client, string) (holderTarget, error) { return target, nil }
+			defer func() { holderTargets[holderSystem] = saved }()
+			root := newTestRootCmdWithOpts(newMockKVService(), newMockAdminService())
+			_, err := runCLI(root, context.Background(), append(append([]string{}, args...), "--out", out)...)
+			return err
+		}
+		refusedUnsent := func(t *testing.T, out string) {
+			t.Helper()
+			target := &countingHolders{}
+			var fileErr *HolderFileError
+			if err := run(t, target, out); !errors.As(err, &fileErr) || fileErr.Path != out {
+				t.Errorf("err = %v, want a HolderFileError on %s", err, out)
+			}
+			if target.begins != 0 || target.completes != 0 {
+				t.Errorf("%d begin and %d complete requests sent, want none", target.begins, target.completes)
+			}
+		}
+		t.Run(verb+" missing directory", func(t *testing.T) {
+			refusedUnsent(t, filepath.Join(t.TempDir(), "missing", "env"))
+		})
+		t.Run(verb+" existing file", func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "env")
+			if err := os.WriteFile(out, []byte("earlier"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			refusedUnsent(t, out)
+			if got, err := os.ReadFile(out); err != nil || string(got) != "earlier" {
+				t.Errorf("existing file = %q, %v; want it untouched", got, err)
+			}
+		})
+		t.Run(verb+" symlink", func(t *testing.T) {
+			dir := t.TempDir()
+			out, dest := filepath.Join(dir, "env"), filepath.Join(dir, "dest")
+			if err := os.Symlink(dest, out); err != nil {
+				t.Fatal(err)
+			}
+			refusedUnsent(t, out)
+			if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the link was followed: %v", err)
+			}
+		})
+		t.Run(verb+" refused by the server, then answered", func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "env")
+			if err := run(t, &countingHolders{completeErr: refusal}, out); !errors.Is(err, refusal) {
+				t.Fatalf("err = %v, want the server's refusal", err)
+			}
+			if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("a refused claim left %s behind: %v", out, err)
+			}
+			if err := run(t, &countingHolders{}, out); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(out)
+			if err != nil || string(got) != "sealed" {
+				t.Fatalf("envelope = %q, %v", got, err)
+			}
+			if info, err := os.Stat(out); err != nil || info.Mode().Perm() != 0o600 {
+				t.Fatalf("mode = %v, %v; want 0600", info.Mode(), err)
+			}
+		})
 	}
 }
