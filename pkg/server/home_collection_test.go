@@ -16,9 +16,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -45,6 +47,9 @@ const homeTenant = "hg"
 // errHomeSealed is what fakeLocalHomes refuses an open with.
 var errHomeSealed = errors.New("home sealed")
 
+// errHomeClosed is what fakeLocalHomes refuses a peek into a closed home with.
+var errHomeClosed = errors.New("home closed")
+
 // fakeLocalHomes is a localHomeSource over one tenant's home engines. It
 // counts the operations that hold the home open.
 type fakeLocalHomes struct {
@@ -54,6 +59,7 @@ type fakeLocalHomes struct {
 	held   int
 	opens  int
 	sealed bool
+	closed bool // the home is not open; a use opens it, a peek is refused
 }
 
 // OpenHomeServices implements localHomeSource.
@@ -66,6 +72,7 @@ func (h *fakeLocalHomes) OpenHomeServices(_ context.Context, tenantID string) (*
 	if h.sealed {
 		return nil, nil, errHomeSealed
 	}
+	h.closed = false
 	h.held++
 	h.opens++
 	return h.svcs, func() {
@@ -77,6 +84,9 @@ func (h *fakeLocalHomes) OpenHomeServices(_ context.Context, tenantID string) (*
 
 // PeekHomeServices implements localHomeSource: it is not counted in opens.
 func (h *fakeLocalHomes) PeekHomeServices(ctx context.Context, tenantID string) (*DatabaseServices, func(), error) {
+	if len(h.OpenHomes()) == 0 {
+		return nil, nil, errHomeClosed
+	}
 	svcs, release, err := h.OpenHomeServices(ctx, tenantID)
 	if err == nil {
 		h.mu.Lock()
@@ -87,7 +97,21 @@ func (h *fakeLocalHomes) PeekHomeServices(ctx context.Context, tenantID string) 
 }
 
 // OpenHomes implements localHomeSource.
-func (h *fakeLocalHomes) OpenHomes() []string { return []string{homeTenant} }
+func (h *fakeLocalHomes) OpenHomes() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return nil
+	}
+	return []string{homeTenant}
+}
+
+// close closes the home, as the pool does with one that is idle.
+func (h *fakeLocalHomes) close() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.closed = true
+}
 
 // barrierTenants reports every tenant barrier isolated, and lists homeTenant.
 type barrierTenants struct {
@@ -112,6 +136,10 @@ type homeNode struct {
 	raw    *DatabaseServices     // the system store's engines
 	home   *DatabaseServices     // the home's engines
 	local  *fakeLocalHomes       // nil on Raft
+
+	reclaim *service.KeyspaceReclaimService
+	start   func(homes ...ServerOption) *Server // builds a server over the node's stores
+	restart func(t *testing.T)                  // restarts the node with no traffic
 }
 
 // newHomeNode returns the standalone or the Raft homeNode.
@@ -127,11 +155,12 @@ func newHomeNode(t *testing.T, raft bool) *homeNode {
 	t.Cleanup(func() { _ = host.Close() })
 	n.raw = rawServices(host)
 
-	var opts []ServerOption
 	reg := newVolumePooledRegistry(t)
+	var opts []ServerOption
 	root, _ := registerVolumeTenant(t, reg, homeTenant)
 	if raft {
-		raftHost, mux := newSharedTestHostAt(t, t.TempDir(), newTestSystemBarrier(t))
+		hostDir, sysBarrier := t.TempDir(), newTestSystemBarrier(t)
+		raftHost, mux := newSharedTestHostAt(t, hostDir, sysBarrier)
 		src := newFakeRaftInfoSource()
 		src.add(homeTenant, database.TenantHomeName, 2410, root)
 		src.setDedicated(homeTenant, database.TenantHomeName)
@@ -142,10 +171,39 @@ func newHomeNode(t *testing.T, raft bool) *homeNode {
 			t.Fatalf("home group: %v", err)
 		}
 		opts = append(opts, WithRaftBackendFactory(f))
+		n.restart = func(t *testing.T) {
+			t.Helper()
+			if err := errors.Join(f.CloseAll(), raftHost.Close(), reg.SealTenant(homeTenant), sysBarrier.Seal(),
+				sysBarrier.Unseal(ctx, seal.MustCredentials(ctx, []byte("mux-shared-wal-test"))),
+				reg.UnsealTenant(ctx, homeTenant, seal.Credentials{})); err != nil {
+				t.Fatalf("stop and unseal the node: %v", err)
+			}
+			host2, mux2 := newSharedTestHostAt(t, hostDir, sysBarrier)
+			f2 := NewRaftBackendFactory(host2, sharedHostReplicaID, sharedHostRaftAddr, reg, src,
+				volTestLogger(), WithMultiplexLogDB(mux2))
+			t.Cleanup(func() { _ = f2.CloseAll() })
+			// The placement reconciler starts the replicas a node holds: here
+			// the only one of the group.
+			only := threeVoterPlacement(homeTenant, database.TenantHomeName, 2410)
+			only.RF, only.Replicas = 1, only.Replicas[:1]
+			if !gatedReconcilerOver(t, f2).ensureStarted(ctx, only) {
+				t.Fatal("the restarted node did not start its home replica")
+			}
+			waitFor(t, func() bool { return f2.LeadsShard(homeTenant, database.TenantHomeName) })
+			n.srv = n.start(WithRaftBackendFactory(f2))
+			var err error
+			if n.home, err = f2.Services(ctx, homeTenant, database.TenantHomeName); err != nil {
+				t.Fatalf("home group after the restart: %v", err)
+			}
+		}
 	} else {
 		n.home = rawServices(newGatedHost(t))
 		n.local = &fakeLocalHomes{svcs: n.home}
 		homecoord.SetHomeServices(reg, n.local)
+		n.restart = func(*testing.T) {
+			n.local.close()
+			n.srv = n.start()
+		}
 	}
 
 	reclaim := service.NewKeyspaceReclaimService(service.ReclaimTarget{KV: n.raw.KV, Index: n.raw.Index})
@@ -153,13 +211,17 @@ func newHomeNode(t *testing.T, raft bool) *homeNode {
 	n.mgr.SetKeyspaceReclaimer(reclaim)
 	dbReg := NewDatabaseServiceRegistry(tenant.DefaultDatabase)
 	dbReg.Register(tenant.DefaultDatabase, n.raw)
-	n.srv = New(testConfig(t, false, false), n.raw.KV, &mockAdminService{}, append(opts,
-		WithBarrierRegistry(reg),
-		WithTenantService(&barrierTenants{isolationTenantServicer{isolation: tenant.IsolationBarrier}}),
-		WithDatabaseManager(n.mgr),
-		WithKeyspaceReclaimService(reclaim),
-		WithDatabaseServiceRegistry(dbReg),
-		WithCollectionSweepLeader(func() bool { return true }))...)
+	n.reclaim = reclaim
+	n.start = func(homes ...ServerOption) *Server {
+		return New(testConfig(t, false, false), n.raw.KV, &mockAdminService{}, append(homes,
+			WithBarrierRegistry(reg),
+			WithTenantService(&barrierTenants{isolationTenantServicer{isolation: tenant.IsolationBarrier}}),
+			WithDatabaseManager(n.mgr),
+			WithKeyspaceReclaimService(reclaim),
+			WithDatabaseServiceRegistry(dbReg),
+			WithCollectionSweepLeader(func() bool { return true }))...)
+	}
+	n.srv = n.start(opts...)
 	if _, err := n.mgr.Create(database.DatabaseConfig{
 		TenantID: homeTenant, Name: "orders", Backend: database.BackendMemory,
 	}); err != nil {
@@ -330,6 +392,257 @@ func TestCollectionSweeper_ReclaimsFromHome_StandaloneAndRaft(t *testing.T) {
 			t.Errorf("the finished drop left the indexes %v", names)
 		}
 	})
+}
+
+// sweeper returns the collection sweeper of the node's server.
+func (n *homeNode) sweeper() *collectionSweeper {
+	return &collectionSweeper{
+		registry:   n.srv.buildServiceRegistry(),
+		targets:    n.srv.collectionSweepTargets,
+		staleAfter: time.Minute,
+		logger:     slog.New(slog.DiscardHandler),
+	}
+}
+
+// TestCollectionSweeper_FinishesHomeDropAfterRestart: a drop interrupted
+// before a restart is finished by one pass of the restarted node, with no
+// call from the tenant: the standalone home is closed, and the Raft home is
+// found through the replica this node leads.
+func TestCollectionSweeper_FinishesHomeDropAfterRestart(t *testing.T) {
+	onBothHomes(t, func(t *testing.T, n *homeNode) {
+		n.fill(t, "orders")
+		n.markDropping(t)
+		n.restart(t)
+		if keys := n.homeKeys(t, collectionWorkPrefix); len(keys) != 1 {
+			t.Fatalf("the restarted home holds the work %v, want one entry", keys)
+		}
+		if got := n.sweeper().sweepOnce(context.Background()); got != 1 {
+			t.Fatalf("sweepOnce finished %d collections, want 1", got)
+		}
+		for _, part := range []string{"events", collectionWorkPrefix} {
+			if keys := n.homeKeys(t, part); len(keys) != 0 {
+				t.Errorf("the finished drop left %v in the home", keys)
+			}
+		}
+	})
+}
+
+// TestCollectionSweeper_ClosedHomeOpenedOnlyForWork: a closed home is opened
+// by a pass until it was seen to hold no work, and again once an operation
+// recorded work in it.
+func TestCollectionSweeper_ClosedHomeOpenedOnlyForWork(t *testing.T) {
+	ctx := context.Background()
+	n := newHomeNode(t, false)
+	n.restart(t)
+	opened := func() bool {
+		t.Helper()
+		n.local.close()
+		before := n.local.opens
+		n.sweeper().sweepOnce(ctx)
+		return n.local.opens != before
+	}
+	if !opened() {
+		t.Error("the first pass did not open the closed home")
+	}
+	if opened() {
+		t.Error("a pass opened a closed home seen to hold no work")
+	}
+	n.fill(t, "orders")
+	if !opened() {
+		t.Error("a pass did not open the closed home after a create")
+	}
+	n.local.sealed = true
+	n.fillRefused(t)
+	if opened() {
+		t.Error("a sealed home was opened")
+	}
+	n.local.sealed = false
+	if !opened() {
+		t.Error("a home that could not be read was not tried again")
+	}
+	if n.local.held != 0 {
+		t.Errorf("the passes left %d holds on the home", n.local.held)
+	}
+}
+
+// closedHomes is a localHomeSource whose homes, all empty, are never open. It
+// counts the uses of each.
+type closedHomes map[string]int
+
+// OpenHomeServices implements localHomeSource.
+func (c closedHomes) OpenHomeServices(_ context.Context, tenantID string) (*DatabaseServices, func(), error) {
+	c[tenantID]++
+	return &DatabaseServices{KV: newMockKVService()}, func() {}, nil
+}
+
+// PeekHomeServices implements localHomeSource.
+func (c closedHomes) PeekHomeServices(context.Context, string) (*DatabaseServices, func(), error) {
+	return nil, nil, errHomeClosed
+}
+
+// OpenHomes implements localHomeSource.
+func (c closedHomes) OpenHomes() []string { return nil }
+
+// TestHomeSweepTargets_BoundsClosedHomes: one pass opens a bounded number of
+// closed homes, and the passes after it open the others, each home once.
+func TestHomeSweepTargets_BoundsClosedHomes(t *testing.T) {
+	const tenants = 2*maxClosedHomeSweeps + 1
+	homes := closedHomes{}
+	reg := newVolumePooledRegistry(t)
+	homecoord.SetHomeServices(reg, homes)
+	srv := New(testConfig(t, false, false), newMockKVService(), &mockAdminService{}, WithBarrierRegistry(reg))
+	isolation := map[string]tenant.IsolationType{"vol": tenant.IsolationVolume}
+	for i := range tenants {
+		isolation[fmt.Sprintf("b%d", i)] = tenant.IsolationBarrier
+	}
+	for pass, want := range []int{maxClosedHomeSweeps, 2 * maxClosedHomeSweeps, tenants, tenants} {
+		if got := srv.homeSweepTargets(context.Background(), isolation, nil); len(got) != 0 {
+			t.Fatalf("pass %d found the targets %v in empty homes", pass, got)
+		}
+		if len(homes) != want {
+			t.Errorf("%d homes were opened by the end of pass %d, want %d", len(homes), pass, want)
+		}
+	}
+	for id, uses := range homes {
+		if uses != 1 || isolation[id] != tenant.IsolationBarrier {
+			t.Errorf("home %q was opened %d times", id, uses)
+		}
+	}
+}
+
+// fillRefused creates a collection the node must refuse.
+func (n *homeNode) fillRefused(t *testing.T) {
+	t.Helper()
+	if _, err := n.collections(t, "orders").CreateCollection(context.Background(),
+		&service.CreateCollectionRequest{Database: "orders", Name: "refused"}); err == nil {
+		t.Fatal("a create in a home that cannot be opened was stored")
+	}
+}
+
+// supersedingResolver is the node's store resolver. The first time a
+// reclamation resolves the home, before it deletes anything there, it runs
+// before.
+type supersedingResolver struct {
+	*storeResolver
+	once   sync.Once
+	before func()
+}
+
+// HomeReclaimTarget resolves the home a reclamation deletes from.
+func (r *supersedingResolver) HomeReclaimTarget(ctx context.Context, tenantID string) (service.ReclaimTarget, func(), bool, error) {
+	r.once.Do(r.before)
+	return r.storeResolver.HomeReclaimTarget(ctx, tenantID)
+}
+
+// TestReclaimHomeCollections_GuardedByTheDropMarker: when a drop starts to
+// delete from the home, its marker is already there and nothing is deleted
+// yet. A database created again under the name at that point, after another
+// drop finished the first one, keeps its collection, document and index: the
+// home refuses the deletes of the drop that lost the name.
+func TestReclaimHomeCollections_GuardedByTheDropMarker(t *testing.T) {
+	onBothHomes(t, func(t *testing.T, n *homeNode) {
+		ctx := context.Background()
+		n.fill(t, "orders")
+		filled := len(n.homeKeys(t, "events"))
+		db, err := n.mgr.GetOwned("orders", homeTenant)
+		if err != nil {
+			t.Fatalf("GetOwned: %v", err)
+		}
+		marker := service.DropFenceKey(homeTenant, "orders")
+		live, err := n.home.KV.Get(ctx, marker)
+		if err != nil || string(live) != db.Incarnation() {
+			t.Fatalf("marker of the live database = %q, %v; want its incarnation", live, err)
+		}
+
+		barrierSvc := &barrierTenants{isolationTenantServicer{isolation: tenant.IsolationBarrier}}
+		resolver := &storeResolver{homes: n.srv.opts.barrierRegistry, homesOnly: n.local != nil, tenantSvc: barrierSvc, systemTenant: "system"}
+		if f := n.srv.opts.raftBackend; f != nil {
+			resolver.raft, resolver.barrier = f, f
+		}
+		var kept []string
+		n.reclaim.SetStoreResolver(&supersedingResolver{storeResolver: resolver, before: func() {
+			got, err := n.home.KV.Get(ctx, marker)
+			if err != nil || bytes.Equal(got, live) || !bytes.Contains(got, []byte("claim-1")) {
+				t.Errorf("marker at the first delete = %q, %v; want the tombstone of the drop", got, err)
+			}
+			if keys := n.homeKeys(t, "events"); len(keys) != filled {
+				t.Errorf("%d of %d keys are left before the first delete", len(keys), filled)
+			}
+			for step, err := range []error{
+				n.reclaim.FenceDatabaseKeyspace(ctx, homeTenant, "orders", db.Incarnation(), "claim-2"),
+				n.reclaim.UnfenceDatabaseKeyspace(ctx, homeTenant, "orders", "successor", "claim-2"),
+			} {
+				if err != nil {
+					t.Fatalf("step %d of the drop that took over: %v", step, err)
+				}
+			}
+			kept = n.homeKeys(t, "events")
+		}})
+
+		if err := n.reclaim.FenceDatabaseKeyspace(ctx, homeTenant, "orders", db.Incarnation(), "claim-1"); err != nil {
+			t.Fatalf("Fence: %v", err)
+		}
+		err = n.reclaim.ReclaimDatabaseKeyspace(ctx, homeTenant, "orders", db.Incarnation(), "claim-1")
+		var superseded *database.DropSupersededError
+		if !errors.As(err, &superseded) {
+			t.Fatalf("the drop that lost the name = %v, want DropSupersededError", err)
+		}
+		if got := n.homeKeys(t, "events"); len(kept) == 0 || len(got) != len(kept) {
+			t.Errorf("the superseded drop left %d of the successor's %d keys", len(got), len(kept))
+		}
+		if len(n.homeIndexes(t)) == 0 {
+			t.Error("the superseded drop removed the successor's index")
+		}
+	})
+}
+
+// TestWireStoreResolver_VolumeTenantOnANodeWithHomesOnly: on a node with
+// tenant homes and neither tenant hosts nor Raft, a volume tenant's database
+// is fenced and reclaimed in the system store, and no home is opened for it.
+// The registry refuses the tenant there, so it has no other store.
+func TestWireStoreResolver_VolumeTenantOnANodeWithHomesOnly(t *testing.T) {
+	ctx := context.Background()
+	system := rawServices(newGatedHost(t))
+	reg := newVolumePooledRegistry(t)
+	registerVolumeTenant(t, reg, homeTenant)
+	homes := &fakeLocalHomes{svcs: &DatabaseServices{KV: newMockKVService()}}
+	homecoord.SetHomeServices(reg, homes)
+	reclaim := service.NewKeyspaceReclaimService(service.ReclaimTarget{KV: system.KV, Index: system.Index})
+	dbReg := NewDatabaseServiceRegistry(tenant.DefaultDatabase)
+	dbReg.Register(tenant.DefaultDatabase, system)
+	srv := New(testConfig(t, false, false), system.KV, &mockAdminService{},
+		WithBarrierRegistry(reg),
+		WithTenantService(&isolationTenantServicer{isolation: tenant.IsolationVolume}),
+		WithDatabaseServiceRegistry(dbReg),
+		WithKeyspaceReclaimService(reclaim))
+
+	key := tenant.ComposeNamespace(homeTenant, "orders") + "k"
+	if err := system.KV.Put(ctx, key, []byte("v")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if err := reclaim.UnfenceDatabaseKeyspace(ctx, homeTenant, "orders", "inc-1", ""); err != nil {
+		t.Fatalf("Unfence: %v", err)
+	}
+	if err := reclaim.FenceDatabaseKeyspace(ctx, homeTenant, "orders", "inc-1", "claim-1"); err != nil {
+		t.Fatalf("Fence: %v", err)
+	}
+	marker, err := system.KV.Get(ctx, service.DropFenceKey(homeTenant, "orders"))
+	if err != nil || !bytes.Contains(marker, []byte("claim-1")) {
+		t.Errorf("marker in the system store = %q, %v; want the tombstone of the drop", marker, err)
+	}
+	if err := reclaim.ReclaimDatabaseKeyspace(ctx, homeTenant, "orders", "inc-1", "claim-1"); err != nil {
+		t.Fatalf("Reclaim: %v", err)
+	}
+	if keys, err := system.KV.ListAll(ctx, key); err != nil || len(keys) != 0 {
+		t.Errorf("the reclaim left %v, %v in the system store", keys, err)
+	}
+	if homes.opens != 0 {
+		t.Errorf("the drop of a volume tenant's database opened a home %d times", homes.opens)
+	}
+	var unavailable *rest.IsolationBackendUnavailableError
+	if _, err := srv.buildServiceRegistry().CollectionService(homeTenant, "orders"); !errors.As(err, &unavailable) {
+		t.Errorf("CollectionService of a volume tenant = %v, want IsolationBackendUnavailableError", err)
+	}
 }
 
 // markDropping rewrites the home's collection records into the state a drop

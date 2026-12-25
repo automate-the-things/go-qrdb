@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -51,6 +52,75 @@ const DefaultCollectionSweepTargetTimeout = 30 * time.Second
 // collection that stays unreachable for several is something an operator has
 // to see.
 const collectionSweepWarnAfter = 3
+
+// maxClosedHomeSweeps is how many closed standalone homes one pass opens to
+// read their journals. The bound keeps a pass from pushing a large part of
+// the homes in use out of the pool of open homes; the homes left over are
+// read by the passes after it.
+const maxClosedHomeSweeps = 16
+
+// homeWork tracks which standalone tenant homes this process has seen to hold
+// no collection work. A home it has not seen empty -- each one, after a
+// restart -- may hold work, so the sweeper reads it even while it is closed.
+//
+// The nil *homeWork records nothing and reports that every home may hold
+// work. It is safe for concurrent use.
+type homeWork struct {
+	mu sync.Mutex
+	// changes counts, per tenant, the operations that may have recorded work.
+	changes map[string]uint64
+	// empty is the count in changes when the tenant's home was last seen to
+	// hold no work.
+	empty map[string]uint64
+}
+
+// newHomeWork returns a homeWork that has seen no home.
+func newHomeWork() *homeWork {
+	return &homeWork{changes: make(map[string]uint64), empty: make(map[string]uint64)}
+}
+
+// changed notes that an operation which may have recorded work in tenantID's
+// home has ended.
+func (w *homeWork) changed(tenantID string) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.changes[tenantID]++
+}
+
+// begin returns the mark a read of tenantID's journal hands to seenEmpty. It
+// is taken before the read, so work recorded during the read is not missed.
+func (w *homeWork) begin(tenantID string) uint64 {
+	if w == nil {
+		return 0
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.changes[tenantID]
+}
+
+// seenEmpty notes that the read begun at mark found no work.
+func (w *homeWork) seenEmpty(tenantID string, mark uint64) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.empty[tenantID] = mark
+}
+
+// mayHoldWork reports whether tenantID's home has to be read.
+func (w *homeWork) mayHoldWork(tenantID string) bool {
+	if w == nil {
+		return true
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	mark, seen := w.empty[tenantID]
+	return !seen || mark != w.changes[tenantID]
+}
 
 // collectionSweepTarget is one (tenant, database) whose collections the
 // sweeper examines.
@@ -257,9 +327,10 @@ func (s *collectionSweeper) settleWork(ctx context.Context, t collectionSweepTar
 //     IN that store, never from this node's catalog: a prefix tenant's named
 //     database is recorded only in the catalog of the node that created it,
 //     while its data -- and its journal -- is replicated.
-//   - A barrier tenant's home: swept from the journal in that home, where the
-//     home is open on a standalone node, and where this node's replica leads
-//     the home group on Raft (homeSweepTargets).
+//   - A barrier tenant's home: swept from the journal in that home, on a
+//     standalone node, and where this node's replica leads the home group on
+//     Raft (homeSweepTargets). A closed standalone home that may hold work is
+//     the exception to "already serves": it is opened to be read.
 //   - A volume tenant's own Host is node-local: swept on every node where it is
 //     started, from the journal in that Host's store.
 //   - A raft tenant's dedicated shard: swept where this node's replica leads it
@@ -339,13 +410,17 @@ func (s *Server) collectionSweepTargets(ctx context.Context) ([]collectionSweepT
 // tenant was just sealed, say -- is left for the next pass and does not stop
 // the sweep of the others.
 //
-// The journal of a standalone home is only peeked at: a pass that counted as a
-// use would keep every home open for good, since passes run more often than an
-// idle home closes. A home that holds work is used by the sweep of that work,
-// so it stays open until the work is settled.
+// The journal of an open standalone home is only peeked at: a pass that counted
+// as a use would keep every home open for good, since passes run more often
+// than an idle home closes. A home that holds work is used by the sweep of that
+// work, so it stays open until the work is settled. A closed home is opened
+// only while it may hold work (homeWork), and at most maxClosedHomeSweeps of
+// them in one pass, so a drop interrupted before a restart is finished with no
+// call from its tenant.
 func (s *Server) homeSweepTargets(ctx context.Context, isolation map[string]tenant.IsolationType, known map[string]bool) []collectionSweepTarget {
 	homes := make(map[string]homeOpener)
-	if src := homeSourceOf(s.opts.barrierRegistry); src != nil {
+	src := homeSourceOf(s.opts.barrierRegistry)
+	if src != nil {
 		for _, id := range src.OpenHomes() {
 			homes[id] = localHomePeeker(src, id)
 		}
@@ -361,20 +436,52 @@ func (s *Server) homeSweepTargets(ctx context.Context, isolation map[string]tena
 		if isolation[id] != tenant.IsolationBarrier {
 			continue
 		}
-		targets, err := s.journaledTargets(ctx, &homeKV{open: open}, known)
-		if err != nil {
-			s.logger.Debug("collection sweeper: skipping unreadable tenant home",
-				slog.String("tenant_id", id), slog.Any("error", err))
+		targets, _ := s.homeTargets(ctx, id, open, known)
+		out = append(out, targets...)
+	}
+	if src == nil {
+		return out
+	}
+	// A map is ranged over in a different order each time, so the homes a pass
+	// leaves over are not the same ones on every pass.
+	opened := 0
+	for id, kind := range isolation {
+		if opened == maxClosedHomeSweeps {
+			break
+		}
+		if _, open := homes[id]; open || kind != tenant.IsolationBarrier || !s.homeWork.mayHoldWork(id) {
 			continue
 		}
-		for _, t := range targets {
-			// A home holds its own tenant's work only.
-			if t.Tenant == id {
-				out = append(out, t)
-			}
+		targets, read := s.homeTargets(ctx, id, localHomeOpener(src, id), known)
+		if read {
+			opened++
 		}
+		out = append(out, targets...)
 	}
 	return out
+}
+
+// homeTargets returns the journaled work in tenantID's home, and whether the
+// home could be read. A home read to hold none is noted in s.homeWork.
+func (s *Server) homeTargets(ctx context.Context, tenantID string, open homeOpener, known map[string]bool) ([]collectionSweepTarget, bool) {
+	mark := s.homeWork.begin(tenantID)
+	targets, err := s.journaledTargets(ctx, &homeKV{open: open}, known)
+	if err != nil {
+		s.logger.Debug("collection sweeper: skipping unreadable tenant home",
+			slog.String("tenant_id", tenantID), slog.Any("error", err))
+		return nil, false
+	}
+	var out []collectionSweepTarget
+	for _, t := range targets {
+		// A home holds its own tenant's work only.
+		if t.Tenant == tenantID {
+			out = append(out, t)
+		}
+	}
+	if len(out) == 0 {
+		s.homeWork.seenEmpty(tenantID, mark)
+	}
+	return out, true
 }
 
 // sharedStoreKVs returns the raw KV of every bundle the registry's shared

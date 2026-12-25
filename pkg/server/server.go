@@ -240,6 +240,10 @@ type Server struct {
 	// nil when none is running.
 	sweeperCancel context.CancelFunc
 
+	// homeWork is which standalone tenant homes may hold collection work
+	// (see collection_sweeper.go).
+	homeWork *homeWork
+
 	// compactorCancel stops the compaction scheduler (see
 	// compaction_scheduler.go); nil when none is running.
 	compactorCancel context.CancelFunc
@@ -1684,6 +1688,7 @@ func New(cfg *config.Config, kvSvc service.KVServicer, adminSvc service.AdminSer
 		kvSvc:    kvSvc,
 		adminSvc: adminSvc,
 		logger:   slog.Default(),
+		homeWork: newHomeWork(),
 	}
 
 	s.opts.gatherer = MetricsGatherer()
@@ -2856,7 +2861,7 @@ func (s *Server) buildServiceRegistry() service.Registry {
 // server builds is configured with -- the transports' per-call registries
 // and the reclaim-store resolver's long-lived one alike.
 func (s *Server) restRegistryOptions() []RESTRegistryOption {
-	regOpts := []RESTRegistryOption{withReclaimOrigin(s.reclaimOrigin())}
+	regOpts := []RESTRegistryOption{withReclaimOrigin(s.reclaimOrigin()), withHomeWork(s.homeWork)}
 	if s.opts.tenantSvc != nil {
 		regOpts = append(regOpts, WithTenantServicer(s.opts.tenantSvc))
 	}
