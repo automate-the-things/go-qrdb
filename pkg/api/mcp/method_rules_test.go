@@ -76,6 +76,40 @@ func TestStart_RefusesMethodRuleOnItsMiddleware(t *testing.T) {
 	policies.RegisterMethod("/acme.v1.Widgets/List", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
 }
 
+// TestMethodRuleVerdict_ReplacedRegistryUsesModules: a verdict computed for a
+// registry other than the one NewServer judged is decided on the modules the
+// server serves, like NewServer's: a rule on a method they serve is taken and
+// one on any other name refused, and the verdict is cached. The middleware
+// itself takes no replacement carrying a method rule once NewServer has marked
+// it, so the test drops the cached registry to reach the second computation.
+func TestMethodRuleVerdict_ReplacedRegistryUsesModules(t *testing.T) {
+	for method, taken := range map[string]bool{widgetGet: true, "/acme.v1.Widgets/Get": false} {
+		t.Run(method, func(t *testing.T) {
+			mw := methodRuleMiddleware(method)
+			srv := newWidgetServer(t, ":0", WithAuthMiddleware(mw))
+			built := srv.methodRuleErr
+			srv.methodRuleLimits, srv.methodRuleErr = nil, nil
+
+			err := srv.methodRuleVerdict()
+			if (err == nil) != taken || (built == nil) != taken {
+				t.Fatalf("NewServer's verdict = %v, recomputed = %v; want taken = %v", built, err, taken)
+			}
+			var refused *ratelimit.UnenforcedMethodRuleError
+			if !taken && (!errors.As(err, &refused) || refused.Method != method) {
+				t.Fatalf("recomputed verdict = %v, want *ratelimit.UnenforcedMethodRuleError naming %s", err, method)
+			}
+			if srv.methodRuleLimits != mw.RateLimitPolicies() {
+				t.Fatal("the recomputed verdict is not cached for its registry")
+			}
+			replacement := ratelimit.NewRegistry()
+			replacement.RegisterMethod(method, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+			mustPanic(t, "a registry with a method rule applied after NewServer", func() {
+				authmw.WithRateLimitPolicies(replacement)(mw)
+			})
+		})
+	}
+}
+
 // TestStart_FreezesEmptyMethodRules: a server that starts on a middleware
 // whose registry declares no method rule freezes that registry's method
 // rules, so a rule registered on it while the server runs panics instead of

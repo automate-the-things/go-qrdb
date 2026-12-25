@@ -511,11 +511,12 @@ func (s *Server) authorizeTenantBarrierSealedOp(ctx context.Context, tenantID st
 // return, so a call refused here, or by any gate below it, never leaves the
 // sealed SO PIN live. It then refuses every call while the middleware the
 // server admits through carries a method rate-limit rule this server refuses
-// (methodRuleVerdict): no call it admits would be charged to the rule (#2632). On this
-// server's own mcp-go server refuseForMethodRule refuses such a call first;
-// this gate refuses it in the chain SealedWindowTools hands a host. It sits above the
-// awaiting-admin-credential gate, so a call that gate would answer with its
-// retryable unavailable gets the permanent refusal instead (#2636).
+// (methodRuleVerdict): no call would ever be charged to the rule (#2632). On
+// this server's own mcp-go server refuseForMethodRule refuses such a call
+// first; this gate refuses it in the chain SealedWindowTools hands a host. It
+// sits above the awaiting-admin-credential gate, so a call that gate would
+// answer with its retryable unavailable gets the permanent refusal instead
+// (#2636).
 func (s *Server) methodRuleGateMiddleware() mcpserver.ToolHandlerMiddleware {
 	return func(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
 		return func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
