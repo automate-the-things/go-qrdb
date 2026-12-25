@@ -349,7 +349,7 @@ type UpdateGuard func(prior, next *User) error
 
 // ListUsersRequest holds parameters for listing users.
 type ListUsersRequest struct {
-	// TenantID filters users by tenant. Defaults to SystemTenantID when empty.
+	// TenantID filters users by tenant. Defaults to tenantid.System when empty.
 	TenantID string
 
 	// Page is the 1-based page number. Zero or negative defaults to 1.
