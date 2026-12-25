@@ -4988,7 +4988,7 @@ func (e *MVCCEngine) handleTSDeleteSeries(_ *mvcc.Store, _ *lease.Lessor, batch 
 		return statemachine.RefusalResult(&statemachine.ServiceNotConfiguredError{Service: "timeseries"}), nil, nil
 	}
 
-	params, err := protocol.DecodeTSDeleteSeries(payload)
+	params, metricBounds, err := protocol.DecodeTSDeleteSeries(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
@@ -5004,7 +5004,9 @@ func (e *MVCCEngine) handleTSDeleteSeries(_ *mvcc.Store, _ *lease.Lessor, batch 
 		req.EndTime = tsTimestampFromNano(params.EndNs)
 	}
 
-	if err := e.ts.DeleteSeries(batch, req); err != nil {
+	// A command without the metric-bounds marker is applied as every release
+	// before the marker applied it, so members of both kinds agree.
+	if err := e.ts.DeleteSeries(batch, req, !metricBounds); err != nil {
 		return sm.Result{}, nil, err
 	}
 
@@ -5049,12 +5051,12 @@ func (e *MVCCEngine) handleTSApplyRetention(_ *mvcc.Store, _ *lease.Lessor, batc
 		return statemachine.RefusalResult(&statemachine.ServiceNotConfiguredError{Service: "timeseries"}), nil, nil
 	}
 
-	params, err := protocol.DecodeTSApplyRetention(payload)
+	params, metricBounds, err := protocol.DecodeTSApplyRetention(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
 
-	if err := e.ts.ApplyRetention(batch, params.Metric, tsTimestampFromNano(params.CutoffNs)); err != nil {
+	if err := e.ts.ApplyRetention(batch, params.Metric, tsTimestampFromNano(params.CutoffNs), !metricBounds); err != nil {
 		return sm.Result{}, nil, err
 	}
 

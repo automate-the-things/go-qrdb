@@ -426,7 +426,7 @@ func (s *Storage) QueryRich(req *QueryRequest) (*QueryResult, error) {
 
 // DeleteSeries stages the deletion of data points matching the given
 // DeleteRequest criteria.
-func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest) error {
+func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest, legacy ...bool) error {
 	return ErrNotCompiled
 }
 
@@ -446,7 +446,7 @@ func (s *Storage) SetRetentionPolicy(batch storage.Batch, metric string, policy 
 const MaxRetentionDeletesPerApply = 10000
 
 // ApplyRetention stages the deletion of points for metric older than cutoff.
-func (s *Storage) ApplyRetention(batch storage.Batch, metric string, cutoff time.Time) error {
+func (s *Storage) ApplyRetention(batch storage.Batch, metric string, cutoff time.Time, legacy ...bool) error {
 	return ErrNotCompiled
 }
 
