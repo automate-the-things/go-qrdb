@@ -19,16 +19,15 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/emptypb"
 
-	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/moduletest"
 )
 
 // startMethodRuleServer starts a mutual-TLS server serving modules, with a
@@ -63,48 +62,42 @@ func startMethodRuleServer(t *testing.T, rule string, modules ...apimodule.Servi
 // one-call rule naming a module method admits the first call and answers the
 // second StatusResourceExhausted without running the handler, for a unary
 // method, a server-streaming one, and a public one, which is throttled by its
-// source address across connections.
+// source address across connections, while another address is still served.
 func TestModuleMethodRule_ResourceExhausted(t *testing.T) {
-	const putMethod = "/qrdb.v1.QRDBService/Put"
-
 	t.Run("unary", func(t *testing.T) {
-		var versionCalled, putCalled atomic.Bool
-		env, _ := startMethodRuleServer(t, putMethod, widgetModule(&versionCalled, &putCalled)...)
+		module := moduletest.New()
+		env, _ := startMethodRuleServer(t, moduletest.GetMethod, module)
 		conn := env.dialServer(t)
-		put := mustMarshal(t, &pb.PutRequest{Key: "k", Value: []byte("v")})
-		if _, status, _ := roundTrip(t, conn, putMethod, 1, put); status != wire.StatusOK || !putCalled.Load() {
-			t.Fatalf("first call: status %s, handler ran %v; want OK and the handler reached", wire.StatusName(status), putCalled.Load())
+		get := mustMarshal(t, moduletest.NewRequest("w1"))
+		if _, status, _ := roundTrip(t, conn, moduletest.GetMethod, 1, get); status != wire.StatusOK {
+			t.Fatalf("first call: status %s, want OK", wire.StatusName(status))
 		}
-		putCalled.Store(false)
-		if _, status, _ := roundTrip(t, conn, putMethod, 2, put); status != wire.StatusResourceExhausted {
+		if _, status, _ := roundTrip(t, conn, moduletest.GetMethod, 2, get); status != wire.StatusResourceExhausted {
 			t.Fatalf("second call: status %s, want resource exhausted", wire.StatusName(status))
 		}
-		if putCalled.Load() {
-			t.Fatal("a throttled call reached the module's handler")
+		if runs := module.Calls(moduletest.GetMethod); runs != 1 {
+			t.Fatalf("the module's handler ran %d times, want once", runs)
 		}
-		if _, status, _ := roundTrip(t, conn, widgetVersionMethod, 3, mustMarshal(t, &emptypb.Empty{})); status != wire.StatusOK {
+		if _, status, _ := roundTrip(t, conn, moduletest.PutMethod, 3, get); status != wire.StatusOK {
 			t.Fatalf("a method the rule does not name: status %s, want OK", wire.StatusName(status))
 		}
 	})
 
 	t.Run("server stream", func(t *testing.T) {
-		const count = 2
-		var called atomic.Bool
-		env, _ := startMethodRuleServer(t, moduleWatchMethod,
-			&grpcOnlyModule{descs: []*grpc.ServiceDesc{streamingDesc(count, nil, &called)}})
+		module := moduletest.New()
+		env, _ := startMethodRuleServer(t, moduletest.ListMethod, module)
 		conn := env.dialServer(t)
-		watch := mustMarshal(t, &pb.WatchRequest{Key: []byte("widget")})
+		list := mustMarshal(t, moduletest.NewRequest("w1"))
 		// One admission for the whole stream: its messages draw nothing.
-		if frames := readStream(t, conn, moduleWatchMethod, 1, watch); len(frames) != count || !called.Load() {
-			t.Fatalf("first stream: %d frames (first status %s), want %d", len(frames), firstStatus(frames), count)
+		if frames := readStream(t, conn, moduletest.ListMethod, 1, list); len(frames) != moduletest.ListLen {
+			t.Fatalf("first stream: %d frames (first status %s), want %d", len(frames), firstStatus(frames), moduletest.ListLen)
 		}
-		called.Store(false)
-		frames := readStream(t, conn, moduleWatchMethod, 2, watch)
+		frames := readStream(t, conn, moduletest.ListMethod, 2, list)
 		if len(frames) != 1 || frames[0].status != wire.StatusResourceExhausted {
 			t.Fatalf("second stream: %d frames (first status %s), want one resource exhausted frame", len(frames), firstStatus(frames))
 		}
-		if called.Load() {
-			t.Fatal("a throttled stream reached the module's handler")
+		if runs := module.Calls(moduletest.ListMethod); runs != 1 {
+			t.Fatalf("the module's handler ran %d times, want once", runs)
 		}
 	})
 
@@ -122,6 +115,10 @@ func TestModuleMethodRule_ResourceExhausted(t *testing.T) {
 		}
 		if versionCalled.Load() {
 			t.Fatal("a throttled public call reached the module's handler")
+		}
+		// Another source address has a bucket of its own.
+		if _, status, _ := roundTrip(t, dialServerFromHost(t, env, "127.0.0.2"), widgetVersionMethod, 3, empty); status != wire.StatusOK || !versionCalled.Load() {
+			t.Fatalf("call from a second address: status %s, handler ran %v; want OK and the handler reached", wire.StatusName(status), versionCalled.Load())
 		}
 	})
 }
