@@ -125,9 +125,10 @@ rc=$?
 if [ "$rc" -eq 0 ] && [ ! -s "$log" ]; then pass "vet none"; else fail "vet none: rc=$rc out [$out] log [$(cat "$log")]"; fi
 
 # GOLIST answers one package per module and set, so the full sweep's
-# matched-no-packages guard passes; test/clusterproof needs a clusterproof set.
+# matched-no-packages guard passes; test/clusterproof and test/etcdconformance
+# each need a set that names their tag.
 : >"$log"
-out=$(GOVET="$tmp/bin/fake vet" GOLIST="echo example.com/p" TAG_SETS="$lint_tags x,clusterproof" GORM_TAGS=gt "$script" --vet HEAD "$notip" 2>&1)
+out=$(GOVET="$tmp/bin/fake vet" GOLIST="echo example.com/p" TAG_SETS="$lint_tags x,clusterproof x,etcdconformance" GORM_TAGS=gt "$script" --vet HEAD "$notip" 2>&1)
 rc=$?
 if [ "$rc" -eq 0 ] && has "$(cat "$log")" "vet -tags $lint_tags ./..." && has "$(cat "$log")" "vet -tags gt ./..."; then
 	pass "vet ALL"

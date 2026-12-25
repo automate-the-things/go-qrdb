@@ -87,6 +87,7 @@ func runPreflight(t *testing.T, files string, diffRC string, extra ...string) (s
 		"CI_FULL_LABEL=false",
 		"DOCS_ONLY_PATTERN=" + wfEnv["DOCS_ONLY_PATTERN"],
 		"CLUSTERPROOF_PATTERN=" + wfEnv["CLUSTERPROOF_PATTERN"],
+		"CONFORMANCE_PATTERN=" + wfEnv["CONFORMANCE_PATTERN"],
 		"WEB_ONLY_PATTERN=" + wfEnv["WEB_ONLY_PATTERN"],
 		"WEB_GO_PATTERN=" + wfEnv["WEB_GO_PATTERN"],
 		"STUB_FILES=" + files,
@@ -102,6 +103,32 @@ func runPreflight(t *testing.T, files string, diffRC string, extra ...string) (s
 		t.Fatal(err)
 	}
 	return string(got), string(stdout)
+}
+
+// TestConformancePreflightSelectsTheRun (#2209): a pull request that changes
+// the conformance harness, its script or the cluster proof harness it uses
+// runs etcd-conformance, and so does one whose diff cannot be read.
+func TestConformancePreflightSelectsTheRun(t *testing.T) {
+	for name, c := range map[string]struct {
+		files, rc string
+		want      string
+	}{
+		"the harness changed":       {"README.md\ntest/etcdconformance/versions.json\n", "0", "true"},
+		"the script changed":        {"scripts/etcd-conformance.sh\n", "0", "true"},
+		"the cluster proof changed": {"test/clusterproof/soak/check.go\n", "0", "true"},
+		"none changed":              {"internal/x/x.go\ndocs/test/etcdconformance/x.md\n", "0", "false"},
+		"the diff fails":            {"", "128", "true"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, stdout := runPreflight(t, c.files, c.rc)
+			if want := "conformance=" + c.want + "\n"; !strings.Contains(got, want) {
+				t.Errorf("GITHUB_OUTPUT = %q, want a line %q", got, want)
+			}
+			if warned := strings.Contains(stdout, "etcd-conformance runs (fail closed)"); warned != (c.rc != "0") {
+				t.Errorf("fail-closed warning = %v with a diff exit of %s; stdout:\n%s", warned, c.rc, stdout)
+			}
+		})
+	}
 }
 
 func TestClusterproofPreflightSelectsSoak(t *testing.T) {

@@ -162,6 +162,21 @@ case "$rc:$out" in
 *) bad "no declared clusterproof rung is refused" "rc=$rc out=$out" ;;
 esac
 
+# The etcd conformance module follows the same rule under its own tag.
+EC_DECLARED='min min,etcdconformance def min,notetcdconformance min,etcdconformance,etcdconformance_cluster'
+out=$(VET_MODULES_ROOT="$TMP/e" TAG_SETS="$EC_DECLARED" GORM_TAGS=gt "$UNDER_TEST" --tags-for "$TMP/e/test/etcdconformance" 2>&1)
+case "$out" in
+"min,etcdconformance
+min,etcdconformance,etcdconformance_cluster") ok "the etcd conformance module maps to every declared etcdconformance rung, in order" ;;
+*) bad "the etcd conformance module maps to every declared etcdconformance rung, in order" "got: $out" ;;
+esac
+out=$(VET_MODULES_ROOT="$TMP/e" TAG_SETS="$DECLARED" GORM_TAGS=gt "$UNDER_TEST" --tags-for "$TMP/e/test/etcdconformance" 2>&1); rc=$?
+case "$rc:$out" in
+0:*) bad "no declared etcdconformance rung is refused" "accepted it: $out" ;;
+*"no declared tag set names etcdconformance"*) ok "no declared etcdconformance rung is refused" ;;
+*) bad "no declared etcdconformance rung is refused" "rc=$rc out=$out" ;;
+esac
+
 # THE ONE THAT MATTERS: an unrecognised module is refused, not guessed at. A
 # wrong tag set prints "matched no packages", which is indistinguishable from
 # clean, so guessing is worse than refusing.
@@ -449,6 +464,8 @@ mutate "declared set truncated to its first rung" 's#^		printf .%s\\n. \$TAG_SET
 mutate "clusterproof empty-set guard deleted" 's#\[ -n "\$_cp" \] || die#true || die#'
 # A rung whose tag merely contains the word taken as a clusterproof rung.
 mutate "clusterproof rung matched as a substring" 's#\*,clusterproof,\*)#*clusterproof*)#'
+mutate "etcdconformance empty-set guard deleted" 's#\[ -n "\$_ec" \] || die#true || die#'
+mutate "etcdconformance rung matched as a substring" 's#\*,etcdconformance,\*)#*etcdconformance*)#'
 
 [ $mrc -eq 0 ] && printf '\nall mutants killed\n' || printf '\nSOME MUTANTS SURVIVED\n'
 exit $mrc

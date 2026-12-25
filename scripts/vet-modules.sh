@@ -110,6 +110,17 @@ tags_for() {
 		[ -n "$_cp" ] || die "vet-modules: no declared tag set names clusterproof" \
 		    "  $1 compiles only under that tag; SUPPORTED_TAG_SETS must declare a rung for it."
 		printf '%s\n' $_cp ;;
+	"$ROOT"/test/etcdconformance)
+		# The etcd conformance harness (#2209) follows the cluster proof
+		# module's rule: every file is behind the etcdconformance tag, so each
+		# declared rung naming that tag vets it, and no other does.
+		_ec=
+		for _s in $TAG_SETS; do
+			case ",$_s," in *,etcdconformance,*) _ec="$_ec $_s" ;; esac
+		done
+		[ -n "$_ec" ] || die "vet-modules: no declared tag set names etcdconformance" \
+		    "  $1 compiles only under that tag; SUPPORTED_TAG_SETS must declare a rung for it."
+		printf '%s\n' $_ec ;;
 	*)
 		die "vet-modules: UNMAPPED MODULE $1" \
 		    "  A Go module was added and nothing says which build tags vet it." \
