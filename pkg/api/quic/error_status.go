@@ -61,16 +61,12 @@ var wireStatusByClass = map[errclass.Class]uint16{
 // package.
 var (
 	_ errclass.Classed = (*ServiceNotConfiguredError)(nil)
-	_ errclass.Classed = (*CeremonyCANotConfiguredError)(nil)
 	_ errclass.Classed = (*InvalidArgumentError)(nil)
 	_ errclass.Classed = (*UnmarshalError)(nil)
 )
 
 // ErrorClass reports that this server was built without the service.
 func (e *ServiceNotConfiguredError) ErrorClass() errclass.Class { return errclass.Unimplemented }
-
-// ErrorClass reports that no ceremony CA was configured.
-func (e *CeremonyCANotConfiguredError) ErrorClass() errclass.Class { return errclass.Unimplemented }
 
 // ErrorClass reports a malformed or incomplete frame payload: the caller's
 // request, not a server fault.
