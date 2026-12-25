@@ -213,13 +213,16 @@ var dominantRules = []rule{
 	// Placement policies. A policy its tenant's signer did not sign, or that
 	// is malformed, is refused outright; one whose epoch does not follow the
 	// recorded one is a conflict the caller re-reads; one that admits too
-	// few nodes, or names another tenant, is an invalid argument.
+	// few nodes, or names another tenant, is an invalid argument. A stored
+	// record that does not verify is the server's corruption, not the
+	// caller's refusal: it wraps the *PolicyError its verification met, so
+	// it is matched first.
+	as(&placementpolicy.CorruptRecordError{}, Internal),
 	as(&placementpolicy.PolicyError{}, PermissionDenied),
 	as(&placementpolicy.EpochConflictError{}, Aborted),
 	as(&placementpolicy.PolicyExistsError{}, AlreadyExists),
 	as(&placementpolicy.TooFewNodesError{}, InvalidArgument),
 	as(&placementpolicy.TenantMismatchError{}, InvalidArgument),
-	as(&placementpolicy.CorruptRecordError{}, Internal),
 
 	// A system-scope encryption migration is rebuilding the data plane; the
 	// service is back once it finishes. It can arrive wrapped in whatever
@@ -378,6 +381,15 @@ var dataPlaneRules = []rule{
 	// caller's request, refused before anything is read. It reaches a
 	// transport inside ReadError, which would otherwise claim it as a fault.
 	as(&index.InvalidNumericBoundError{}, InvalidArgument),
+	// An index page refused for its limit or for a position that is not one
+	// of the index: the caller's request. An index that cannot be read one
+	// page at a time is a state of the index, not a missing verb: were it
+	// Unimplemented, a client would take the server for one without the call
+	// and fall back to a full scan. Each reaches a transport inside ReadError,
+	// as the bound above does.
+	as(&index.PageLimitError{}, InvalidArgument),
+	as(&index.InvalidPagePositionError{}, InvalidArgument),
+	as(&index.PageUnsupportedError{}, FailedPrecondition),
 	as(&service.ConsistencyError{}, PreconditionFailed),
 	is(watch.ErrCompacted, OutOfRange),
 	// A replay requested of a store that keeps no change history.
@@ -884,6 +896,9 @@ var backupRules = []rule{
 	// A shard snapshot export found no exportable snapshot within its poll
 	// bound behind a concurrent request: retryable, nothing was exported.
 	as(&service.ShardSnapshotTimeoutError{}, Unavailable),
+	// A strict tenant's groups are not the platform's to back up or restore.
+	as(&service.BackupStrictTenantError{}, PermissionDenied),
+	as(&service.BackupShardOwnerUnresolvedError{}, PermissionDenied),
 	as(&service.BackupEmptyDestinationError{}, InvalidArgument),
 	as(&service.BackupEmptyIDError{}, InvalidArgument),
 	as(&service.BackupEncryptionKeyRequiredError{}, InvalidArgument),

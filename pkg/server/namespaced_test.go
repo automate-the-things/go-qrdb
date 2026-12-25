@@ -45,8 +45,8 @@ type fakeCatalog struct {
 	dbs map[string]map[string]bool
 }
 
-func (c *fakeCatalog) DatabaseExists(tenantID, name string) bool {
-	return c.dbs[tenantID][name]
+func (c *fakeCatalog) DatabaseExists(tenantID, name string) (bool, error) {
+	return c.dbs[tenantID][name], nil
 }
 
 // ---------------------------------------------------------------------------

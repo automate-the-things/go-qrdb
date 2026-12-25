@@ -35,6 +35,7 @@ import (
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs"
@@ -51,6 +52,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
@@ -201,6 +203,10 @@ type Server struct {
 	// to the *grpc.Server at construction. Set via WithServiceModules by
 	// the server orchestrator.
 	modules []apimodule.ServiceModule
+
+	// peerStanding tracks this listener's connections by peer; nil tracks
+	// nothing. See WithPeerStanding.
+	peerStanding *peerstanding.Registry
 
 	// preboundListener is a listener the embedder bound and handed over
 	// (WithListener, go-qrdb#374). When set, Start serves on it instead of
@@ -682,6 +688,13 @@ func WithAdminService(svc service.AdminServicer) ServerOption {
 	return func(s *Server) { s.adminSvc = svc }
 }
 
+// WithPeerStanding tracks every connection that presents a client certificate
+// in r, so that r.Close ends the open connections of one peer. A nil r tracks
+// nothing.
+func WithPeerStanding(r *peerstanding.Registry) ServerOption {
+	return func(s *Server) { s.peerStanding = r }
+}
+
 // WithServiceModules registers capability modules whose gRPC services are
 // attached to the server at construction.
 func WithServiceModules(mods []apimodule.ServiceModule) ServerOption {
@@ -810,7 +823,7 @@ func (s *Server) Start() error {
 	// the listener: grpc-go sets TCP_USER_TIMEOUT only on the *net.TCPConn it
 	// accepts.
 	creds := apimodule.ConnObserversOf(s.modules).Credentials(credentials.NewTLS(s.tls), apimodule.TransportGRPC)
-	serverOpts = append(serverOpts, grpc.Creds(creds))
+	serverOpts = append(serverOpts, grpc.Creds(s.peerStanding.Credentials(creds)))
 
 	s.server = grpc.NewServer(serverOpts...)
 
@@ -983,7 +996,7 @@ func (s *Server) interceptorChains(p admissionPath) (grpc.UnaryServerInterceptor
 		DatabaseScopeUnaryInterceptor,
 	}
 	if p.authMW != nil {
-		unaryInterceptors = append(unaryInterceptors, PublicRateLimitUnaryInterceptor(p.authMW), p.authMW.UnaryInterceptor())
+		unaryInterceptors = append(unaryInterceptors, authmw.UnaryInterceptorOn(p.authMW, authmw.TransportGRPC, PublicMethodPolicy))
 	}
 	// The SO gate installs whenever there is one, auth middleware or not:
 	// with nothing to authenticate the caller there is no SO to admit, so it
@@ -1009,7 +1022,7 @@ func (s *Server) interceptorChains(p admissionPath) (grpc.UnaryServerInterceptor
 		DatabaseScopeStreamInterceptor,
 	}
 	if p.authMW != nil {
-		streamInterceptors = append(streamInterceptors, p.authMW.StreamInterceptor())
+		streamInterceptors = append(streamInterceptors, authmw.StreamInterceptorOn(p.authMW, authmw.TransportGRPC, PublicMethodPolicy))
 	}
 	if p.soGate != nil {
 		streamInterceptors = append(streamInterceptors, authmw.SOGateStreamInterceptor(p.soGate))
@@ -1020,40 +1033,24 @@ func (s *Server) interceptorChains(p admissionPath) (grpc.UnaryServerInterceptor
 	return ChainUnaryServerInterceptors(unaryInterceptors...), ChainStreamServerInterceptors(streamInterceptors...)
 }
 
-// PublicRateLimitUnaryInterceptor applies the rate-limit dimension
-// publicverbs.Table declares for a public QRDB verb before the method is
-// served without authentication. AuthMiddleware.UnaryInterceptor returns
-// for a public method before authorize() runs, so without this the
-// verb's policy (admin:health for Health) would never be drawn on. It
-// mirrors QUIC's limitPublic: the bucket is keyed by the caller's source
-// address (the host part of the address RemoteAddrUnaryInterceptor
-// records), and a refusal maps to the transport's rate-limit error
-// (ResourceExhausted). Verbs whose RateLimit is empty throttle
-// themselves and pass through, as does every non-public method. The TCP
-// gRPC and Unix chains install it ahead of the auth interceptor.
-func PublicRateLimitUnaryInterceptor(m *authmw.AuthMiddleware) grpc.UnaryServerInterceptor {
-	prefix := "/" + pb.QRDBService_ServiceDesc.ServiceName + "/"
-	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if m == nil || !strings.HasPrefix(info.FullMethod, prefix) {
-			return handler(ctx, req)
-		}
-		tail := strings.TrimPrefix(info.FullMethod, prefix)
-		for _, v := range publicverbs.Verbs {
-			names := publicverbs.Table[v]
-			if names.GRPC != tail || names.RateLimit == "" {
-				continue
-			}
-			source, _ := auth.RemoteAddrFromContext(ctx)
-			if host, _, err := net.SplitHostPort(source); err == nil {
-				source = host
-			}
-			if err := m.CheckLoginRateLimit(ctx, "", source, names.RateLimit); err != nil {
-				return nil, authmw.GRPCError(err, codes.Unauthenticated)
-			}
-			break
-		}
-		return handler(ctx, req)
+// PublicMethodPolicy is the authmw.PublicGRPCPolicy of the built-in
+// operations served with no login: the rate-limit dimension
+// publicverbs.Table declares for the verb (admin:health for Health), which
+// AuthMiddleware.Admit charges by the caller's source address. A verb whose
+// policy is empty throttles itself. The TCP gRPC and Unix chains hand it to
+// their auth interceptors; a method that is not a built-in public verb is
+// unknown to it.
+func PublicMethodPolicy(fullMethod string) (permission.Permission, bool) {
+	tail, ok := strings.CutPrefix(fullMethod, "/"+pb.QRDBService_ServiceDesc.ServiceName+"/")
+	if !ok {
+		return "", false
 	}
+	for _, v := range publicverbs.Verbs {
+		if names := publicverbs.Table[v]; names.GRPC == tail {
+			return names.RateLimit, true
+		}
+	}
+	return "", false
 }
 
 // closePrebound closes a listener handed over by WithListener when Start

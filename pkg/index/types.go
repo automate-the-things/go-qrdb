@@ -338,6 +338,13 @@ func NameRangeConflictMessage(name, other string) string {
 	return fmt.Sprintf("index %q shares its key range with index %q: an index name extended by ':' is refused beside the other", name, other)
 }
 
+// NameRangeReplaceMessage is the reason a create that would rebuild the held
+// index name is refused while the held index other shares its key range: the
+// rebuild clears that range, the entries of other in it included.
+func NameRangeReplaceMessage(name, other string) string {
+	return fmt.Sprintf("rebuilding index %q would clear entries of index %q, which shares its key range: drop both and create them under names that do not extend one another by ':'", name, other)
+}
+
 // CheckDropOwner decides a drop of an existing index recorded under owner
 // existing. An unconditional drop (checkOwner false) is always permitted; an
 // owner-checked drop is permitted only for the caller's own index.
