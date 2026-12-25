@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/kdf"
 )
 
 // ---------------------------------------------------------------------------
@@ -432,13 +433,13 @@ func TestRotateSOPIN_WrongOldPIN(t *testing.T) {
 
 func TestVerifySOPIN_ArgonHashPrefix(t *testing.T) {
 	// GOFIPS140=off is an explicit request for non-FIPS operation, so the
-	// record must be Argon2id ('A'). A binary built with the FIPS 140-3
+	// record must name Argon2id. A binary built with the FIPS 140-3
 	// module active is in FIPS mode whatever the environment says, so the
 	// expectation folds that in rather than skipping the case.
 	t.Setenv("GOFIPS140", "off")
-	want := byte('A')
+	want := kdf.VersionArgon2id
 	if fips140.Enabled() {
-		want = 'P'
+		want = kdf.VersionPBKDF2SHA256
 	}
 
 	ctx := context.Background()
@@ -452,13 +453,13 @@ func TestVerifySOPIN_ArgonHashPrefix(t *testing.T) {
 
 	// Inspect stored record; the KDF tag must match the detected mode.
 	record, _ := store.Get(ctx, "__sys:so-pin-commit/t1")
-	if len(record) == 0 || record[0] != want {
+	if !strings.HasPrefix(string(record), want+":") {
 		t.Errorf("expected record with KDF tag %q, got: %q", want, record)
 	}
 }
 
 func TestVerifySOPIN_PBKDF2HashPrefix(t *testing.T) {
-	// With GOFIPS140 requesting FIPS, the record starts with 'P' (PBKDF2-SHA256).
+	// With GOFIPS140 requesting FIPS, the record names PBKDF2-SHA256.
 	t.Setenv("GOFIPS140", "v1.0.0")
 
 	ctx := context.Background()
@@ -471,8 +472,8 @@ func TestVerifySOPIN_PBKDF2HashPrefix(t *testing.T) {
 	}
 
 	record, _ := store.Get(ctx, "__sys:so-pin-commit/t1")
-	if len(record) == 0 || record[0] != 'P' {
-		t.Errorf("expected PBKDF2 record starting with 'P', got: %q", record)
+	if !strings.HasPrefix(string(record), kdf.VersionPBKDF2SHA256+":i=600000,k=32:") {
+		t.Errorf("expected a PBKDF2 record with its costs, got: %q", record)
 	}
 
 	// Verify still works.
