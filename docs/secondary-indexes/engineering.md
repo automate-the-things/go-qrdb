@@ -344,9 +344,30 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   `protocol.IndexCreateFlagNameRanges` (0x10), which a decoder that does not
   know it refuses; the index service sets it on every create only once the
   cluster feature `index-name-ranges` (`featuregate.IndexNameRanges`) is
-  enabled for the group. A re-create of an index the shard holds is not
-  refused, and a create without the flag applies as the release before
-  applies it, so members of both releases keep equal state. Indexes that already share a range keep it.
+  enabled for the group. Indexes that already share a range keep it, and a
+  re-create of one that changes nothing stays a no-op. A re-create that would
+  rebuild one — at the ordered encoding, another value type or another key
+  scope, or as the first `UniqueStrict` create of a unique index — first
+  clears its range, and would delete the other index's entries
+  with it. It is refused as a conflict naming that index, before anything is
+  cleared (`index.NameRangeReplaceMessage`), when the command carries
+  `protocol.IndexCreateOptions.NameRangesRebuild`, the flag
+  `protocol.IndexCreateFlagNameRangesRebuild` (0x40), which a decoder that
+  does not know it refuses. It is a flag of its own because the releases that
+  have `NameRanges` rebuild under it: the index service sets it on every
+  create only once the cluster feature `index-name-ranges-rebuild`
+  (`featuregate.IndexNameRangesRebuild`) is enabled for the group. On
+  `KVEngine` it also refuses a rebuild that would clear the entries of a
+  compound index sharing the range, one of the same name included; the other
+  two engines hold no compound index. The refusal names the least-named
+  single-field index sharing the range or, with none, the least-named compound
+  index. A create without a flag applies as the release before that flag
+  applies it, so members of both releases keep equal state. A drop has no such
+  refusal, and its effect differs per engine: `MVCCEngine` and the Pebble store
+  clear the range of the dropped index, sharers' entries included, while
+  `KVEngine` removes only the catalog record (`dropIndexEntries`) and keeps
+  the physical entries until a later create or registration of an index clears
+  the range they lie in.
   Both forms share these rules. A create over
   a text index stored at an older encoding (`indexdef.TextEncodingUpgrade`)
   clears and rebuilds it from its records, and a repeated create at the same
