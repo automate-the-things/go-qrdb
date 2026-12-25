@@ -64,7 +64,9 @@ The pieces:
   the same pattern as `cluster.Member` and the feature-gate advertisement. Each
   node publishes every pool it maps: size, free, provider state and the
   provider's detail text. When the lease expires, a dead node
-  reports nothing rather than stale health.
+  reports nothing rather than stale health. A node that names a pool reports
+  at start and every 5 seconds after. A node that names none reports that once,
+  at start, without a lease, and then writes nothing until it names one.
 - **The volume provider** realizes a pool's mount on one node. qrdb
   ships the plain-directory provider, `dir`. go-xkms registers a LUKS2 provider
   through a `With*` option. A pool names its provider in the catalog, so a pool
