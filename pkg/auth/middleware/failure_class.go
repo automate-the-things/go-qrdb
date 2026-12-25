@@ -243,7 +243,7 @@ var authFailureRules = []struct {
 	// actually matters, and is true regardless of what the sink's error
 	// looks like, is that this node could not RECORD the decision at all.
 	// isAuditFailure (barrier_bootstrap.go) and the SO-PIN gate
-	// (so_middleware.go) both depend on AuthFailureAuditUnavailable being
+	// (so_gate.go) both depend on AuthFailureAuditUnavailable being
 	// exactly this reliable: checking it last would leave both fallbacks
 	// exposed to a sink whose error type this package cannot constrain.
 	//
