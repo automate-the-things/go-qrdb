@@ -107,18 +107,6 @@ func tlsVersionName(v uint16) string {
 	}
 }
 
-// CeremonyCANotConfiguredError is returned when a ceremony operation
-// requires a CA but one was not configured.
-type CeremonyCANotConfiguredError struct{}
-
-// Error returns a human-readable description.
-func (e *CeremonyCANotConfiguredError) Error() string {
-	return "mcp: ceremony CA not configured"
-}
-
-// ErrCeremonyCANotConfigured is a convenience instance.
-var ErrCeremonyCANotConfigured = &CeremonyCANotConfiguredError{}
-
 // ServiceNotConfiguredError is returned when a data-plane tool resolves
 // neither a per-(tenant, database) registry nor a fallback singleton for the
 // service it needs. It is the fail-closed answer to a tool that was registered
