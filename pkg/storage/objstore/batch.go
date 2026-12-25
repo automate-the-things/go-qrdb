@@ -15,6 +15,8 @@
 package objstore
 
 import (
+	"slices"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
@@ -39,6 +41,10 @@ func newBatch(e *Engine) storage.Batch {
 // can only be discovered by actually attempting the write, which is why
 // applyBufferedOps's own errors still leave the journal in place for
 // recovery to retry.
+//
+// Range deletes are expanded to single-key deletes before the journal is
+// written (see expandRanges); a failure to list the keys they cover refuses
+// the batch with nothing published.
 func (e *Engine) commitBufferedOps(ops []storage.BufferedOp) (err error) {
 	if len(ops) == 0 {
 		return nil
@@ -71,6 +77,10 @@ func (e *Engine) commitBufferedOps(ops []storage.BufferedOp) (err error) {
 	if e.reclaimed {
 		return &storage.ClosedError{}
 	}
+	ops, err = e.expandRanges(ops)
+	if err != nil {
+		return err
+	}
 	// From here a failure may leave this commit's journal published, so the
 	// next write must resolve it before it is accepted.
 	defer func() {
@@ -90,7 +100,56 @@ func (e *Engine) commitBufferedOps(ops []storage.BufferedOp) (err error) {
 	return e.clearJournal()
 }
 
-// applyBufferedOps writes a batch's operations to the engine in order. It
+// expandRanges returns ops with every range delete replaced, at its place in
+// the order, by a delete of each key it removes: the committed keys it covers
+// and the ones an earlier operation of the batch wrote. The journal's records
+// are single-key sets and deletes, so a replay of the expanded batch removes
+// exactly what the commit does, and any version of the engine can replay it.
+//
+// The caller holds the write lock (journalMu and writeMu exclusive) until the batch is applied, so
+// no key can enter a range after it is expanded. ops is returned as is when it
+// holds no range delete, which spares that batch the listing.
+func (e *Engine) expandRanges(ops []storage.BufferedOp) ([]storage.BufferedOp, error) {
+	if !slices.ContainsFunc(ops, func(op storage.BufferedOp) bool { return op.Range }) {
+		return ops, nil
+	}
+	keys, err := e.list(nil)
+	if err != nil {
+		return nil, err
+	}
+	live := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		live[string(key)] = struct{}{}
+	}
+	expanded := make([]storage.BufferedOp, 0, len(ops))
+	for _, op := range ops {
+		if !op.Range {
+			if op.Deleted {
+				delete(live, string(op.Key))
+			} else {
+				live[string(op.Key)] = struct{}{}
+			}
+			expanded = append(expanded, op)
+			continue
+		}
+		if err := storage.ValidateRange(op.Key, op.RangeEnd); err != nil {
+			return nil, err
+		}
+		start, end := string(op.Key), string(op.RangeEnd)
+		for key := range live {
+			if key < start || (end != "" && key >= end) {
+				continue
+			}
+			delete(live, key)
+			expanded = append(expanded, storage.BufferedOp{Key: []byte(key), Deleted: true})
+		}
+	}
+	return expanded, nil
+}
+
+// applyBufferedOps writes a batch's operations to the engine in order. ops
+// holds no range delete: a commit expands them (expandRanges) and a journal
+// cannot record one. It
 // runs under journalMu and writeMu held exclusive, from a commit or a
 // journal replay, so it writes through put and remove rather than Set and
 // Delete, which would wait on both to resolve the very journal being
@@ -99,15 +158,6 @@ func (e *Engine) applyBufferedOps(ops []storage.BufferedOp) error {
 	for _, op := range ops {
 		if e.closed.Load() {
 			return &storage.ClosedError{}
-		}
-		if op.Range {
-			if err := storage.ValidateRange(op.Key, op.RangeEnd); err != nil {
-				return err
-			}
-			if err := e.deleteRange(op.Key, op.RangeEnd); err != nil {
-				return err
-			}
-			continue
 		}
 		if len(op.Key) == 0 {
 			return storage.ErrEmptyKey

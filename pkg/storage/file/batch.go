@@ -51,6 +51,10 @@ func newBatch(e *Engine) storage.Batch {
 // recovery to retry — retrying is exactly right for a fault that might not
 // recur.
 //
+// Range deletes are expanded to single-key deletes before the journal is
+// written (see expandRanges); a failure to list the keys they cover refuses
+// the batch with nothing published.
+//
 // The commit holds the engine's write lock throughout (see Engine), which is
 // what keeps two commits -- in this process or another -- from interleaving
 // publish/apply/clear on the single journal file.
@@ -69,6 +73,10 @@ func (e *Engine) commitBufferedOps(ops []storage.BufferedOp) (err error) {
 	}
 	defer func() { err = e.unlockWrites(err) }()
 
+	ops, err = e.expandRanges(ops)
+	if err != nil {
+		return err
+	}
 	if err := e.writeJournal(encodeJournal(ops)); err != nil {
 		return err
 	}
@@ -81,6 +89,53 @@ func (e *Engine) commitBufferedOps(ops []storage.BufferedOp) (err error) {
 	return e.clearJournal()
 }
 
+// expandRanges returns ops with every range delete replaced, at its place in
+// the order, by a delete of each key it removes: the committed keys it covers
+// and the ones an earlier operation of the batch wrote. The journal's records
+// are single-key sets and deletes, so a replay of the expanded batch removes
+// exactly what the commit does, and any version of the engine can replay it.
+//
+// The caller holds the write lock until the batch is applied, so
+// no key can enter a range after it is expanded. ops is returned as is when it
+// holds no range delete, which spares that batch the listing.
+func (e *Engine) expandRanges(ops []storage.BufferedOp) ([]storage.BufferedOp, error) {
+	if !slices.ContainsFunc(ops, func(op storage.BufferedOp) bool { return op.Range }) {
+		return ops, nil
+	}
+	keys, err := e.List(nil)
+	if err != nil {
+		return nil, err
+	}
+	live := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		live[string(key)] = struct{}{}
+	}
+	expanded := make([]storage.BufferedOp, 0, len(ops))
+	for _, op := range ops {
+		if !op.Range {
+			if op.Deleted {
+				delete(live, string(op.Key))
+			} else {
+				live[string(op.Key)] = struct{}{}
+			}
+			expanded = append(expanded, op)
+			continue
+		}
+		if err := storage.ValidateRange(op.Key, op.RangeEnd); err != nil {
+			return nil, err
+		}
+		start, end := string(op.Key), string(op.RangeEnd)
+		for key := range live {
+			if key < start || (end != "" && key >= end) {
+				continue
+			}
+			delete(live, key)
+			expanded = append(expanded, storage.BufferedOp{Key: []byte(key), Deleted: true})
+		}
+	}
+	return expanded, nil
+}
+
 // applyConcurrency bounds how many records one commit writes at once. Every
 // record costs a file fsync and a directory fsync, so a commit of K keys
 // applied one after another waited 2K fsyncs in a row; issued together they
@@ -91,38 +146,16 @@ const applyConcurrency = 32
 
 // applyBufferedOps writes a batch's operations to the engine. Each Set/Delete
 // is individually durable (see Engine.Set). The caller holds the write lock
-// -- a commit, or open-time recovery -- so the unlocked set, del and
-// deleteRange are used, and nothing returns until every write has finished,
-// so no write outlives the lock or the journal that covers it.
+// -- a commit, or open-time recovery -- so the unlocked set and del are used,
+// and nothing returns until every write has finished, so no write outlives the
+// lock or the journal that covers it.
 //
-// A range delete is ordered against every point write: the point writes
-// before it finish first, then the range is removed, then the point writes
-// after it start. Between two range deletes order only matters between
-// operations on the same key, so that run is applied by applyPointOps. A
-// failure leaves the journal in place exactly as a failure midway through a
-// serial apply did: recovery replays the whole batch.
+// ops holds no range delete: a commit expands them (expandRanges) and a
+// journal cannot record one. The batch is reduced to the last operation per
+// key -- the state applying every operation in order would leave -- and the
+// distinct keys, which share no file, are written concurrently. A failure
+// leaves the journal in place: recovery replays the whole batch.
 func (e *Engine) applyBufferedOps(ops []storage.BufferedOp) error {
-	for len(ops) > 0 {
-		i := slices.IndexFunc(ops, func(op storage.BufferedOp) bool { return op.Range })
-		if i < 0 {
-			return e.applyPointOps(ops)
-		}
-		if err := e.applyPointOps(ops[:i]); err != nil {
-			return err
-		}
-		if err := e.deleteRange(ops[i].Key, ops[i].RangeEnd); err != nil {
-			return err
-		}
-		ops = ops[i+1:]
-	}
-	return nil
-}
-
-// applyPointOps writes a run of Set/Delete operations that holds no range
-// delete. The run is reduced to the last operation per key -- the state
-// applying every operation in order would leave -- and the distinct keys,
-// which share no file, are written concurrently.
-func (e *Engine) applyPointOps(ops []storage.BufferedOp) error {
 	var g errgroup.Group
 	g.SetLimit(applyConcurrency)
 	for _, op := range lastOpPerKey(ops) {
