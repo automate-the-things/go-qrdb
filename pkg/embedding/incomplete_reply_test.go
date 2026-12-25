@@ -46,7 +46,9 @@ var badReplies = []struct {
 func replyWith(data []embeddingData) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(embeddingResponse{Object: "list", Data: data, Model: "m"}) //nolint:errcheck // test server
+		if err := json.NewEncoder(w).Encode(embeddingResponse{Object: "list", Data: data, Model: "m"}); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	}
 }
 
@@ -223,7 +225,9 @@ func TestClient_Models_ReportsLimits(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			_, url := embeddingServer(t, func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(`{"object":"list","data":[` + tc.entry + `]}`)) //nolint:errcheck // test server
+				if _, err := w.Write([]byte(`{"object":"list","data":[` + tc.entry + `]}`)); err != nil {
+					t.Errorf("write the reply: %v", err)
+				}
 			})
 			models, err := newTestClient(t, url).Models(context.Background())
 			if err != nil {

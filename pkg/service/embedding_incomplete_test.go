@@ -59,6 +59,10 @@ func TestEmbeddingService_RefusesIncompleteResultAndCachesNothing(t *testing.T) 
 				if !errors.As(err, &empty) {
 					t.Fatalf("error = %v, want one that unwraps to EmptyResponseError", err)
 				}
+				const prefix = "service: embedding provider returned an incomplete result: "
+				if msg := err.Error(); len(msg) <= len(prefix) || msg[:len(prefix)] != prefix {
+					t.Errorf("error text = %q, want %q and a reason", msg, prefix)
+				}
 				if len(cache.store) != 0 {
 					t.Errorf("the cache holds %v after a refused reply", cache.store)
 				}
