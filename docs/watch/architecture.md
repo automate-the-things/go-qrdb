@@ -168,8 +168,10 @@ comes from. A change to any of this is a SPEC row, not a doc edit.
   withholds live events below the start revision through its deliver floor
   (`pkg/watch/hub.go:Hub.startReplay`, `pkg/watch/watcher.go:watcher.advanceDeliverFloor`).
 - **Progress after replay.** With `ProgressNotify`, one `Progress` response
-  carrying the boundary follows the flushed replay, a cursor safe to resume
-  from (`pkg/watch/hub.go:Hub.startReplay`).
+  follows the flushed replay, a cursor safe to resume from. It carries the
+  boundary, or a later live revision the watch has received whole; it waits for
+  a batch that is being published, so it never splits a transaction
+  (`pkg/watch/hub.go:Hub.postReplayMark`).
 
 ### Compaction during replay
 
