@@ -13,7 +13,4 @@ package capabilities
 //
 // It is not the release version: rolling upgrades exchange the SemVer release
 // between nodes separately.
-//
-// History: 2 when the MCP qrdb_tx_execute and qrdb_batch_execute tools took
-// key and range_end as base64 instead of strings (row sqlite-vfs).
 const WireVersion uint32 = 2

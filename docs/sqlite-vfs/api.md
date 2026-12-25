@@ -68,7 +68,7 @@ A non-positive size or age, or a nil lock, is `ErrInvalidOption`.
 | `MetaKey`, `PagePrefix`, `PageKey`, `ParsePageKey`, `StageRoot`, `StagePrefix`, `StageKey`, `WriterLockKey`, `DatabaseOfKey` | The key layout of [engineering.md](engineering.md#key-layout). |
 | `ValidateDatabaseName`, `ValidateCommitID`, `ValidPageSize` | Name, staging-id and page-size checks. |
 | `RefuseKey`, `RefuseBatch`, `RefuseEntityKey` | `*service.SQLiteKeyError` for a write naming a SQLite key. |
-| `GuardKV`, `GuardBatch`, `GuardTxn`, `GuardMVCC` / `NewGuardedMVCC` | Service wrappers that refuse plain writes to SQLite keys; `GuardedMVCC` also restores each database it touches through its page store. |
+| `GuardKV`, `GuardBatch`, `GuardTxn`, `GuardMVCC` / `NewGuardedMVCC` | Service wrappers that refuse plain writes to SQLite keys. `GuardTxn` refuses entity transactions only: a plain transaction is how a page store commits and passes. `GuardedMVCC` also restores each database it touches through its page store. |
 
 ### Errors
 
