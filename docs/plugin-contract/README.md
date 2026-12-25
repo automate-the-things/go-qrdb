@@ -78,6 +78,42 @@ func main() { plugin.Main(&invoices{}) }
 - A plugin that is refused ends with a `*plugin.RefusedError`, whose reason matches `ErrManifest`, `ErrContractVersion`, `ErrDisabled`, `ErrUnmet` or `ErrRegistrationClosed`.
 - `Main` returns when the host has stopped the plugin. Every other end is logged to standard error and exits with status 1.
 
+## Testing a plugin
+
+`plugin.TestHost` is a host for tests. It makes the socket, speaks `plugin.v1` on it, and forwards calls to the plugin's services, so it tests a plugin in any language. `plugin.ProtocolTest` takes a plugin through the whole contract:
+
+```go
+func TestPlugin(t *testing.T) {
+	host, err := plugin.NewTestHost(plugin.TestHostConfig{Manifest: manifest})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, host.Close()) }()
+
+	cmd := exec.CommandContext(t.Context(), "./invoices")
+	cmd.Env = append(os.Environ(), plugin.SocketEnv+"="+host.Socket())
+	require.NoError(t, cmd.Start())
+
+	caller := plugin.CallInfo{Principal: "alice", TenantID: "t1", RequestID: "r1"}
+	client := invoicesv1.NewInvoiceServiceClient(host.Client(caller))
+	require.NoError(t, plugin.ProtocolTest{Calls: func(ctx context.Context) error {
+		_, err := client.GetInvoice(ctx, &invoicesv1.GetInvoiceRequest{Id: "1"})
+		return err
+	}}.Run(t.Context(), host))
+	require.NoError(t, cmd.Wait())
+}
+```
+
+| Step | The plugin passes when it |
+|---|---|
+| `register` | sends `Register` first, with the installed manifest, and the host's contract version is in its range |
+| `ready` | sends `Ready`, once |
+| `health` | answers each `HealthCheck` once, with its id and `HEALTH_STATE_SERVING` |
+| `call` | ends a method it does not have with `UNIMPLEMENTED` and a call without a caller with `UNAUTHENTICATED`, and passes the test's own `Calls` |
+| `stop` | finishes its calls, sends `Stopped` and closes its side of `Connect`, within the grace |
+
+- A plugin that fails gives a `*plugin.StepError` with the step. One the host refuses fails at `register`, with the `*plugin.RefusedError` inside.
+- `TestHostConfig.Platform` registers what stands for the platform's API on the same socket.
+- The test host authorizes nothing and does not look at `requires`. It is not a host for production.
+
 ## Importing the protos
 
 Build a proto that imports the contract with the `sdk/go` module's `proto` directory on the include path, as for the permission option in [api-server/api.md](../api-server/api.md).

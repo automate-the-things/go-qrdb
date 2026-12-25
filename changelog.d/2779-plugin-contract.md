@@ -17,3 +17,8 @@ Added:
   it. A plugin the host does not run ends with a `*plugin.RefusedError` that
   matches `ErrManifest`, `ErrContractVersion`, `ErrDisabled`, `ErrUnmet` or
   `ErrRegistrationClosed`.
+- **A plugin in any language can be tested against the contract (#2779).**
+  `plugin.TestHost` serves `plugin.v1` on a local socket, forwards calls to the
+  plugin with the caller a test names and serves the plugin a stand-in for the
+  platform's API. `plugin.ProtocolTest` takes the plugin from registration to
+  its stop, and a plugin that fails gives a `*plugin.StepError` naming the step.

@@ -6743,6 +6743,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/plugin.CallInfo.Principal	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.CallInfo.RequestID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.CallInfo.TenantID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.CallInfoFromContext	func(ctx context.Context) (github.com/jeremyhahn/go-qrdb/sdk/go/plugin.CallInfo, bool)
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.ContractVersion	const untyped string = "1.0.0"
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.ErrContractVersion	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.ErrDisabled	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.ErrManifest	var error
@@ -6756,15 +6757,42 @@ github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Host.OnStart	method(func(context.Con
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Host.OnStop	method(func(context.Context) error)
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Host.RegisterService	method(desc *google.golang.org/grpc.ServiceDesc, impl any)
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Main	func(p github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Plugin)
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.NewTestHost	func(config github.com/jeremyhahn/go-qrdb/sdk/go/plugin.TestHostConfig) (*github.com/jeremyhahn/go-qrdb/sdk/go/plugin.TestHost, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Plugin	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Plugin.Manifest	method() []byte
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Plugin.Register	method(github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Host) error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.ProtocolTest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.ProtocolTest.Calls	field func(context.Context) error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.ProtocolTest.Run	method (T)(ctx context.Context, h *github.com/jeremyhahn/go-qrdb/sdk/go/plugin.TestHost) error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.ProtocolTest.StepTime	field time.Duration
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.RefusedError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.RefusedError.Detail	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.RefusedError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.RefusedError.Reason	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.RefusedError.Unwrap	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin.SocketEnv	const untyped string = "PLUGIN_SOCKET"
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Step	type string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.StepCall	const github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Step = "call"
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.StepError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.StepError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.StepError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.StepError.Step	field github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Step
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.StepError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.StepHealth	const github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Step = "health"
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.StepReady	const github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Step = "ready"
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.StepRegister	const github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Step = "register"
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.StepStop	const github.com/jeremyhahn/go-qrdb/sdk/go/plugin.Step = "stop"
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.TestHost	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.TestHost.Client	method (*T)(caller github.com/jeremyhahn/go-qrdb/sdk/go/plugin.CallInfo) google.golang.org/grpc.ClientConnInterface
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.TestHost.Close	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.TestHost.Health	method (*T)(ctx context.Context) error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.TestHost.Socket	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.TestHost.Stop	method (*T)(ctx context.Context, grace time.Duration) error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.TestHost.WaitReady	method (*T)(ctx context.Context) error
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.TestHostConfig	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.TestHostConfig.ContractVersion	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.TestHostConfig.Manifest	field []byte
+github.com/jeremyhahn/go-qrdb/sdk/go/plugin.TestHostConfig.Platform	field func(google.golang.org/grpc.ServiceRegistrar)
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.APIVersion	const untyped string = "v1"
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Entry	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Entry.Digest	field string
