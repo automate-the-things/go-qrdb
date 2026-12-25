@@ -83,6 +83,30 @@ var indexTypeToProto = map[string]pb.VectorIndexType{
 	transport.IndexIVFFlat: pb.VectorIndexType_INDEX_IVF_FLAT,
 }
 
+// createIndexType converts a caller's index type name, in any case and with
+// ivf for ivf_flat, to its wire value. An unset name is the server's default,
+// HNSW; any other name is refused rather than sent as HNSW.
+func createIndexType(name string) (pb.VectorIndexType, error) {
+	if name == "" {
+		return pb.VectorIndexType_INDEX_HNSW, nil
+	}
+	if indexType, ok := indexTypeToProto[transport.ParseVectorIndexType(name)]; ok {
+		return indexType, nil
+	}
+	return 0, &unknownIndexTypeError{Name: name}
+}
+
+// unknownIndexTypeError reports a vector index type name that has no wire
+// value.
+type unknownIndexTypeError struct {
+	Name string
+}
+
+// Error returns a human-readable description.
+func (e *unknownIndexTypeError) Error() string {
+	return "quic transport: unknown vector index type " + strconv.Quote(e.Name) + " (want hnsw, flat, ivf or ivf_flat)"
+}
+
 // protoIndexTypeToTransport converts proto VectorIndexType values to
 // transport VectorIndexType strings.
 var protoIndexTypeToTransport = map[pb.VectorIndexType]string{
@@ -111,12 +135,16 @@ func (t *Transport) CreateNamespace(ctx context.Context, req *transport.CreateNa
 	if err != nil {
 		return nil, err
 	}
+	indexType, err := createIndexType(req.IndexType)
+	if err != nil {
+		return nil, &transport.RequestError{Method: "CreateNamespace", Err: err}
+	}
 
 	payload, err := proto.Marshal(&pb.VectorCreateNamespaceRequest{
 		Namespace:       req.Namespace,
 		Dimension:       int32(req.Dimension),
 		DistanceMetric:  metric,
-		IndexType:       indexTypeToProto[req.IndexType],
+		IndexType:       indexType,
 		IndexParamsJson: indexParamsJSON,
 		ShardId:         req.ShardID,
 	})
