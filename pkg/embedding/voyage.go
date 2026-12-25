@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -251,6 +252,12 @@ func (v *VoyageProvider) doOnce(ctx context.Context, body []byte, texts []string
 	for _, d := range voyageResp.Data {
 		if d.Index < 0 || d.Index >= len(texts) {
 			return nil, &VoyageInvalidIndexError{Index: d.Index, TextCount: len(texts)}
+		}
+		if embeddings[d.Index] != nil {
+			return nil, &incompleteReplyError{reason: fmt.Sprintf("index %d repeated", d.Index)}
+		}
+		if len(d.Embedding) == 0 {
+			return nil, &VoyageMissingEmbeddingError{Index: d.Index}
 		}
 		embeddings[d.Index] = d.Embedding
 	}
