@@ -417,7 +417,9 @@ func (e *HolderRevocationError) Unwrap() error { return e.Err }
 // IndexCompensationError reports that a create failed AND its rollback could
 // not release the name claim it made: the name index may still name a role
 // whose record was never kept, so the name answers "already exists" until an
-// operator removes the entry. It mirrors pkg/user's IndexCompensationError,
+// operator removes the entry. An update reports it for a rename that left an
+// entry the role's record does not carry: the new name's when the rename was
+// not made, the old name's when it was. It mirrors pkg/user's IndexCompensationError,
 // the same failure for a username or email claim.
 //
 // Through As it is a non-retryable ErrDataLoss whatever its cause, as the
