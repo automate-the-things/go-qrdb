@@ -7,3 +7,6 @@ Fixed:
 - **`qrdb database update-barrier` needs `--enabled` or `--disabled` (#3046).**
   A call with neither was sent as a request to disable the encryption
   barrier; it is refused.
+- **`qrdb database update-etcd` needs `--enabled` or `--disabled` (#3046).** A
+  call with neither switched the etcd listener off, even one that only named an
+  address; it is refused.
