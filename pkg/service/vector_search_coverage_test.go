@@ -541,6 +541,178 @@ func TestVectorSearchSimilar_WithMetadataFilter(t *testing.T) {
 	assert.Equal(t, uint64(1), resp.Results[0].ID)
 }
 
+// newFilterStepService serves a namespace of total vectors at distances
+// 1..total from the query, where only the IDs match accepts carry kind=want.
+// It records the k of every index search.
+func newFilterStepService(t *testing.T, total int, match func(id int) bool) (*vectorService, *mockVectorStorage, *[]int) {
+	t.Helper()
+	asked := &[]int{}
+	idx := &searchMockHNSWIndex{
+		searchFn: func(_ []float32, k int) ([]*interfaces.HNSWSearchResult, error) {
+			*asked = append(*asked, k)
+			hits := make([]*interfaces.HNSWSearchResult, min(k, total))
+			for i := range hits {
+				hits[i] = &interfaces.HNSWSearchResult{ID: uint64(i + 1), Distance: float32(i + 1)}
+			}
+			return hits, nil
+		},
+	}
+	vs, storage := newSearchTestService(t, "steps", 3, idx)
+	storage.getVectorFn = func(_ context.Context, _ string, id uint64) (*vector.VectorValue, error) {
+		kind := "other"
+		if match(int(id)) {
+			kind = "want"
+		}
+		return &vector.VectorValue{ID: id, Embedding: []float32{1, 0, 0}, Metadata: map[string]string{"kind": kind}}, nil
+	}
+	return vs, storage, asked
+}
+
+func filterStepRequest(k int) *SearchSimilarRequest {
+	return &SearchSimilarRequest{
+		Namespace:       "steps",
+		QueryVector:     []float32{1, 0, 0},
+		K:               k,
+		IncludeMetadata: true,
+		MetadataFilter:  map[string]interface{}{"kind": "want"},
+	}
+}
+
+func resultIDs(results []*VectorSearchResult) []uint64 {
+	ids := make([]uint64, len(results))
+	for i, r := range results {
+		ids[i] = r.ID
+	}
+	return ids
+}
+
+// The nearest vectors do not match the filter: the search goes on past them
+// until it holds K matches, nearest first.
+func TestVectorSearch_FilterReachesPastNearestNonMatches(t *testing.T) {
+	past100 := func(id int) bool { return id > 100 }
+
+	t.Run("similar", func(t *testing.T) {
+		vs, _, asked := newFilterStepService(t, 1000, past100)
+		resp, err := vs.SearchSimilar(context.Background(), filterStepRequest(3))
+		require.NoError(t, err)
+		assert.Equal(t, []uint64{101, 102, 103}, resultIDs(resp.Results))
+		assert.Less(t, (*asked)[len(*asked)-1], 1000, "the search stops once it holds K matches")
+	})
+	t.Run("without metadata in the results", func(t *testing.T) {
+		vs, _, _ := newFilterStepService(t, 1000, past100)
+		req := filterStepRequest(3)
+		req.IncludeMetadata = false
+		resp, err := vs.SearchSimilar(context.Background(), req)
+		require.NoError(t, err)
+		assert.Equal(t, []uint64{101, 102, 103}, resultIDs(resp.Results))
+		assert.Nil(t, resp.Results[0].Metadata)
+	})
+	t.Run("hybrid", func(t *testing.T) {
+		vs, _, _ := newFilterStepService(t, 1000, past100)
+		resp, err := vs.HybridSearch(context.Background(), &HybridSearchRequest{
+			Namespace:      "steps",
+			QueryVector:    []float32{1, 0, 0},
+			K:              3,
+			MetadataFilter: map[string]interface{}{"kind": "want"},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []uint64{101, 102, 103}, resultIDs(resp.Results))
+		assert.Equal(t, 3, resp.TotalFiltered)
+		assert.Greater(t, resp.TotalCandidates, 100)
+	})
+}
+
+// A filtered search stops at the candidate limit, at the end of the index and
+// at the MinScore bound, and reads each candidate once.
+func TestVectorSearch_FilterStops(t *testing.T) {
+	never := func(int) bool { return false }
+
+	t.Run("candidate limit", func(t *testing.T) {
+		vs, _, asked := newFilterStepService(t, 2*maxFilterCandidates, never)
+		resp, err := vs.SearchSimilar(context.Background(), filterStepRequest(3))
+		require.NoError(t, err)
+		assert.Empty(t, resp.Results)
+		assert.Equal(t, maxFilterCandidates, (*asked)[len(*asked)-1])
+	})
+	t.Run("K above the candidate limit", func(t *testing.T) {
+		vs, _, asked := newFilterStepService(t, 2*maxFilterCandidates, never)
+		_, err := vs.SearchSimilar(context.Background(), filterStepRequest(maxFilterCandidates+1))
+		require.NoError(t, err)
+		assert.Equal(t, []int{maxFilterCandidates + 1}, *asked)
+	})
+	t.Run("end of the index", func(t *testing.T) {
+		vs, storage, asked := newFilterStepService(t, 10, never)
+		get, reads := storage.getVectorFn, map[uint64]int{}
+		storage.getVectorFn = func(ctx context.Context, ns string, id uint64) (*vector.VectorValue, error) {
+			reads[id]++
+			return get(ctx, ns, id)
+		}
+		resp, err := vs.SearchSimilar(context.Background(), filterStepRequest(3))
+		require.NoError(t, err)
+		assert.Empty(t, resp.Results)
+		assert.Len(t, *asked, 2)
+		require.Len(t, reads, 10)
+		for id, n := range reads {
+			assert.Equal(t, 1, n, "reads of vector %d", id)
+		}
+	})
+	t.Run("MinScore", func(t *testing.T) {
+		vs, _, asked := newFilterStepService(t, 1000, never)
+		req := filterStepRequest(5)
+		req.MinScore = 3
+		_, err := vs.SearchSimilar(context.Background(), req)
+		require.NoError(t, err)
+		assert.Equal(t, []int{5}, *asked, "every further candidate is past the bound")
+	})
+	t.Run("cancelled between steps", func(t *testing.T) {
+		vs, storage, _ := newFilterStepService(t, 1000, never)
+		ctx, cancel := context.WithCancel(context.Background())
+		get := storage.getVectorFn
+		storage.getVectorFn = func(c context.Context, ns string, id uint64) (*vector.VectorValue, error) {
+			cancel()
+			return get(c, ns, id)
+		}
+		_, err := vs.SearchSimilar(ctx, filterStepRequest(3))
+		assert.ErrorIs(t, err, context.Canceled)
+	})
+}
+
+// A candidate that is gone from storage cannot match a filter, and one whose
+// stored vector cannot be read fails the search.
+func TestVectorSearch_CandidateReadErrors(t *testing.T) {
+	all := func(int) bool { return true }
+
+	t.Run("missing vector does not match", func(t *testing.T) {
+		vs, storage, _ := newFilterStepService(t, 4, all)
+		get := storage.getVectorFn
+		storage.getVectorFn = func(ctx context.Context, ns string, id uint64) (*vector.VectorValue, error) {
+			if id == 1 {
+				return nil, vector.ErrVectorNotFound
+			}
+			return get(ctx, ns, id)
+		}
+		resp, err := vs.SearchSimilar(context.Background(), filterStepRequest(2))
+		require.NoError(t, err)
+		assert.Equal(t, []uint64{2, 3}, resultIDs(resp.Results))
+	})
+	for name, filter := range map[string]map[string]interface{}{
+		"filtered": {"kind": "want"}, "unfiltered": nil,
+	} {
+		t.Run("read error "+name, func(t *testing.T) {
+			vs, storage, _ := newFilterStepService(t, 4, all)
+			cause := errors.New("disk fault")
+			storage.getVectorFn = func(context.Context, string, uint64) (*vector.VectorValue, error) {
+				return nil, cause
+			}
+			req := filterStepRequest(2)
+			req.MetadataFilter = filter
+			resp, err := vs.SearchSimilar(context.Background(), req)
+			assert.Nil(t, resp)
+			assert.ErrorIs(t, err, cause)
+		})
+	}
+}
+
 func TestVectorSearchSimilar_IndexSearchError(t *testing.T) {
 	mockIdx := &searchMockHNSWIndex{
 		searchFn: func(query []float32, k int) ([]*interfaces.HNSWSearchResult, error) {
