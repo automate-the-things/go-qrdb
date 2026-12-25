@@ -332,7 +332,9 @@ build-server-webui:
 # Release artifacts: qrdbd and the qrdb CLI per platform, plain and FIPS, static with CGO_ENABLED=0 and gms_pure_go.
 RELEASE_DIR         := dist
 RELEASE_PLATFORMS   ?= linux/amd64 linux/arm64
-RELEASE_FIPS_MODULE := latest
+# The -fips artifacts' module: Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+# scripts/check-release-artifacts.sh holds the same pin as its own literal, so changing this line alone fails the release.
+RELEASE_FIPS_MODULE := v1.26.0
 RELEASE_TAGS        := $(strip $(BUILD_TAGS) gms_pure_go)
 
 # release-build builds qrdbd and qrdb for $(1)=GOOS $(2)=GOARCH with suffix $(3) and GOFIPS140=$(4).
