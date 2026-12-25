@@ -95,3 +95,24 @@ func TestPlacementPolicyWireError_other(t *testing.T) {
 		t.Fatalf("PlacementPolicyWireError(PolicyExistsError) = %v, want nil", got)
 	}
 }
+
+// TestRefusal_placementPolicyCorruptRecord: a stored record that does not
+// verify wraps the *PolicyError its verification met; it is the server's
+// corruption -- Internal, with no placement refusal on the wire -- never the
+// caller's PermissionDenied.
+func TestRefusal_placementPolicyCorruptRecord(t *testing.T) {
+	corrupt := fmt.Errorf("get placement policy: %w", &placementpolicy.CorruptRecordError{
+		Key:    placementpolicy.Prefix + "acme",
+		Reason: "stored policy does not verify",
+		Err:    &placementpolicy.PolicyError{Tenant: "acme", Epoch: 1, Reason: "signature does not verify"},
+	})
+	if got := Classify(corrupt); got != Internal {
+		t.Fatalf("Classify() = %v, want Internal", got)
+	}
+	if reason, _, ok := Refusal(corrupt); ok && reason == transport.ReasonPlacementPolicyRefused {
+		t.Fatalf("Refusal() = %q; want no placement policy refusal", reason)
+	}
+	if got := PlacementPolicyWireError(corrupt); got != nil {
+		t.Fatalf("PlacementPolicyWireError() = %#v, want nil", got)
+	}
+}
