@@ -897,7 +897,7 @@ func newTestDatabaseServiceWithBarrier(t *testing.T) (*DatabaseService, *databas
 	t.Cleanup(func() { _ = mgr.Close() })
 
 	reg, _ := initNoneSystemRegistry(t)
-	bm, err := database.NewDatabaseBarrierManager(logger, reg.SystemBarrier())
+	bm, err := database.NewDatabaseBarrierManager(logger, reg.SystemBarrier(), database.WithBarrierStrategyRegistry(cheapPassphraseRegistry(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
