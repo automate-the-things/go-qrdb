@@ -134,12 +134,12 @@ func TestTxnKeep_ReadOptionsInactive(t *testing.T) {
 	}
 
 	resp, calls, err := run(&pb.TxnRequest{Success: ops(keepValueOp("k"),
-		rangeOp(&pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("b"), CountOnly: true}))})
+		rangeOp(&pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("b"), Limit: 1}))})
 	if err != nil || !resp.Succeeded || len(resp.Responses) != 2 {
 		t.Fatalf("Txn = %+v, %v; want both ops answered", resp, err)
 	}
-	if len(calls) != 2 || !calls[0][2].CountOnly || calls[1][2].CountOnly {
-		t.Fatalf("calls = %+v, want count_only sent once, then left out", calls)
+	if len(calls) != 2 || calls[0][2].Limit != 1 || calls[1][2].Limit != 0 {
+		t.Fatalf("calls = %+v, want the limit sent once, then left out", calls)
 	}
 	if got := calls[1][1]; got.Type != service.OpPut || string(got.Value) != "v" {
 		t.Fatalf("second put = %+v, want the kept value", got)

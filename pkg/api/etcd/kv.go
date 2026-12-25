@@ -1127,7 +1127,9 @@ func mergeTxnDeleteRanges(dels [][2][]byte) [][2][]byte {
 // limit, keys_only and count_only and an open range end are sent with its
 // ops (service.Op read options), so the engine reads and charges only the
 // answer asked for; without, a bounded range is read whole and
-// txnRangeResponse shapes it, as before the read options existed.
+// txnRangeResponse shapes it, as before the read options existed, and a
+// count_only range is refused as retryable (readOptionsUnavailable): read
+// whole, it would be charged for values it never answers.
 func txnBranch(in []*pb.RequestOp, floor []byte, shaped bool) (*txnPlan, error) {
 	return txnBranchAt(in, floor, shaped, 0)
 }
@@ -1156,6 +1158,11 @@ func txnBranchAt(in []*pb.RequestOp, floor []byte, shaped bool, depth int) (*txn
 				// A range over the empty intersection reads nothing: the
 				// step has no read and answers no key.
 				break
+			}
+			if r.CountOnly && !shaped {
+				// Read whole, a count would be refused for the size of
+				// values it never answers.
+				return nil, readOptionsUnavailable("count-only range")
 			}
 			if shaped {
 				if !txnRangeReorders(r) {
@@ -1463,8 +1470,8 @@ func txnRangeReorders(r *pb.RangeRequest) bool {
 }
 
 // readOptionsUnavailable refuses, as Unavailable, an op only the read
-// options can carry (an open range end, or a ranged delete that leaves the
-// SQLite keyspace in place) while the cluster has not activated
+// options can carry (an open range end, a count_only range, or a ranged
+// delete that leaves the SQLite keyspace in place) while the cluster has not activated
 // featuregate.EtcdTxnReadOptions, a rolling upgrade: nothing was proposed,
 // and the client retries once every member runs the release.
 func readOptionsUnavailable(op string) error {

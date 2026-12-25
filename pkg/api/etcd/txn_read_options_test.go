@@ -19,6 +19,8 @@ package etcd
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
@@ -31,10 +33,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
-// TestTxn_ReadOptionsSentAndFallBack pins that a Txn range sends its limit,
-// keys_only and count_only with the service op, and that on a cluster which
-// has not activated them (the service refuses before proposing) the Txn goes
-// again with the whole bounded range read and shaped here.
+// TestTxn_ReadOptionsSentAndFallBack pins that a Txn range sends its limit
+// and keys_only with the service op, and that on a cluster which has not
+// activated them (the service refuses before proposing) the Txn goes again
+// with the whole bounded range read and shaped here.
 func TestTxn_ReadOptionsSentAndFallBack(t *testing.T) {
 	var calls [][]service.Op
 	tx := &mockTransactionServicer{executeFn: func(_ context.Context, _ []service.Compare, success, _ []service.Op) (*service.TransactionResponse, error) {
@@ -48,13 +50,12 @@ func TestTxn_ReadOptionsSentAndFallBack(t *testing.T) {
 			{Key: []byte("c"), Value: []byte("3"), ModRevision: 4},
 		}
 		return &service.TransactionResponse{Succeeded: true, Revision: 4, Responses: []service.OpResponse{
-			{Kvs: kvs, Count: 3}, {Kvs: kvs, Count: 3},
+			{Kvs: kvs, Count: 3},
 		}}, nil
 	}}
 	s := newTestKVServer(&mockMVCCKVServicer{}, tx)
 	resp, err := s.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
 		rangeOp(&pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("y"), Limit: 2, KeysOnly: true}),
-		rangeOp(&pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("z"), CountOnly: true}),
 	}})
 	if err != nil {
 		t.Fatalf("Txn: %v", err)
@@ -66,9 +67,6 @@ func TestTxn_ReadOptionsSentAndFallBack(t *testing.T) {
 	if op := shaped[0]; string(op.RangeEnd) != "y" || op.OpenEnd || op.Limit != 2 || !op.KeysOnly || op.CountOnly {
 		t.Fatalf("shaped range = %+v, want limit 2 and keys only", op)
 	}
-	if op := shaped[1]; string(op.RangeEnd) != "z" || !op.CountOnly || op.Limit != 0 {
-		t.Fatalf("shaped count-only range = %+v", op)
-	}
 	for i, op := range legacy {
 		if op.Limit != 0 || op.KeysOnly || op.CountOnly || op.OpenEnd {
 			t.Fatalf("legacy op %d = %+v, want no read options", i, op)
@@ -78,8 +76,43 @@ func TestTxn_ReadOptionsSentAndFallBack(t *testing.T) {
 	if len(r0.Kvs) != 2 || r0.Count != 3 || !r0.More || len(r0.Kvs[0].Value) != 0 {
 		t.Fatalf("fallback limit 2 keys only = %d kvs count %d more %v", len(r0.Kvs), r0.Count, r0.More)
 	}
-	if r1 := resp.Responses[1].GetResponseRange(); len(r1.Kvs) != 0 || r1.Count != 3 || r1.More {
-		t.Fatalf("fallback count only = %d kvs count %d more %v", len(r1.Kvs), r1.Count, r1.More)
+}
+
+// readOptionsInactiveTx refuses, before proposing, a transaction with a
+// count-only op, as the service of a cluster that has not activated the read
+// options does, and runs any other on the store.
+type readOptionsInactiveTx struct{ service.TransactionServicer }
+
+func (tx readOptionsInactiveTx) Execute(ctx context.Context, compares []service.Compare, success, failure []service.Op) (*service.TransactionResponse, error) {
+	for _, op := range append(append([]service.Op(nil), success...), failure...) {
+		if op.CountOnly {
+			return nil, &feature.NotActiveError{Feature: featuregate.EtcdTxnReadOptions}
+		}
+	}
+	return tx.TransactionServicer.Execute(ctx, compares, success, failure)
+}
+
+// TestTxn_CountOnlyBeforeReadOptionsIsRetryable pins that a bounded
+// count-only range over values past the reply bound, on a cluster that has
+// not activated the read options, answers Unavailable, retryable, rather
+// than being refused for the size of values it never answers; nothing of
+// the Txn is written.
+func TestTxn_CountOnlyBeforeReadOptionsIsRetryable(t *testing.T) {
+	s := newTxnStack(t)
+	big := strings.Repeat("x", 1<<20)
+	for i := 0; i < 5; i++ {
+		s.put(t, fmt.Sprintf("c/%d", i), big)
+	}
+	s.kv.txSvc = readOptionsInactiveTx{s.kv.txSvc}
+	_, err := s.kv.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
+		rangeOp(&pb.RangeRequest{Key: []byte("c/"), RangeEnd: []byte("c0"), CountOnly: true}),
+		putOp("written", "v"),
+	}})
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("Txn error = %v, want Unavailable", err)
+	}
+	if kvs := s.get(t, "written").Kvs; len(kvs) != 0 {
+		t.Fatalf("written = %+v, want nothing written", kvs)
 	}
 }
 
