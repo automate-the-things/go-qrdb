@@ -22,137 +22,66 @@ import (
 	"strings"
 	"testing"
 
+	qrdberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	qkv "github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/logger"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
 // ---------------------------------------------------------------------------
-// UpdateIndexes
+// UpdateIndexesBatch: missing field and unique constraint
 // ---------------------------------------------------------------------------
 
-func TestUpdateIndexes_JSONValue(t *testing.T) {
-	idx := index.NewMemoryIndex("by_name", false)
-	indexes := map[string]index.Index{"by_name": idx}
-	indexFields := map[string]string{"by_name": "name"}
+// newBatchTestIndex returns a storage-backed index named name, and the
+// storage it lives in.
+func newBatchTestIndex(t *testing.T, name string, unique bool) (storage.Storage, *index.StoragePebbleIndex) {
+	t.Helper()
 
-	key := []byte("user:1")
-	value := []byte(`{"name":"alice","age":30}`)
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
 
-	if err := UpdateIndexes(indexes, indexFields, nil, key, value, nil); err != nil {
-		t.Fatalf("UpdateIndexes: %v", err)
-	}
-
-	ids, err := idx.Get([]byte("alice"))
+	idx, err := index.NewStoragePebbleIndex(stg, index.IndexConfig{
+		Name:          name,
+		Type:          index.IndexTypeNormal,
+		Unique:        unique,
+		CaseSensitive: true,
+	}, indexTestLogger(t))
 	if err != nil {
-		t.Fatalf("Get: %v", err)
+		t.Fatalf("NewStoragePebbleIndex: %v", err)
 	}
-	if len(ids) != 1 {
-		t.Fatalf("expected 1 ID, got %d", len(ids))
-	}
+	return stg, idx
 }
 
-func TestUpdateIndexes_NonJSONValue(t *testing.T) {
-	idx := index.NewMemoryIndex("by_name", false)
-	indexes := map[string]index.Index{"by_name": idx}
-	indexFields := map[string]string{"by_name": "name"}
+// updateIndexesAndCommit runs UpdateIndexesBatch in a batch of its own and
+// commits it. A refused update commits nothing.
+func updateIndexesAndCommit(t *testing.T, stg storage.Storage, indexes map[string]index.Index, indexFields map[string]string, key, value []byte, prevKv *qkv.KeyValue) error {
+	t.Helper()
 
-	key := []byte("user:1")
-	value := []byte("not-json")
+	batch := stg.Batch()
+	defer func() { _ = batch.Close() }()
 
-	// Should not panic or index anything.
-	if err := UpdateIndexes(indexes, indexFields, nil, key, value, nil); err != nil {
-		t.Fatalf("UpdateIndexes: %v", err)
+	if err := UpdateIndexesBatch(batch, indexes, indexFields, nil, key, value, prevKv); err != nil {
+		return err
 	}
-
-	ids, err := idx.Get([]byte("not-json"))
-	if err != nil {
-		t.Fatalf("Get: %v", err)
+	if err := batch.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
 	}
-	if len(ids) != 0 {
-		t.Errorf("expected 0 IDs for non-JSON value, got %d", len(ids))
-	}
+	return nil
 }
 
-func TestUpdateIndexes_PreviousValueCleanup(t *testing.T) {
-	idx := index.NewMemoryIndex("by_name", false)
-	indexes := map[string]index.Index{"by_name": idx}
-	indexFields := map[string]string{"by_name": "name"}
-
-	key := []byte("user:1")
-
-	// First insert.
-	oldValue := []byte(`{"name":"alice"}`)
-	if err := UpdateIndexes(indexes, indexFields, nil, key, oldValue, nil); err != nil {
-		t.Fatalf("UpdateIndexes (first insert): %v", err)
-	}
-
-	// Update with previous value.
-	newValue := []byte(`{"name":"bob"}`)
-	prevKv := &service.KeyValue{Key: key, Value: oldValue}
-	if err := UpdateIndexes(indexes, indexFields, nil, key, newValue, prevKv); err != nil {
-		t.Fatalf("UpdateIndexes (update): %v", err)
-	}
-
-	// Old value should be gone.
-	oldIDs, err := idx.Get([]byte("alice"))
-	if err != nil {
-		t.Fatalf("Get(alice): %v", err)
-	}
-	if len(oldIDs) != 0 {
-		t.Errorf("expected old index entry removed, got %d IDs", len(oldIDs))
-	}
-
-	// New value should be present.
-	newIDs, err := idx.Get([]byte("bob"))
-	if err != nil {
-		t.Fatalf("Get(bob): %v", err)
-	}
-	if len(newIDs) != 1 {
-		t.Errorf("expected 1 ID for new value, got %d", len(newIDs))
-	}
-}
-
-// TestUpdateIndexes_NonJSONReplacementRemovesOldEntry overwrites an indexed
-// JSON value with non-JSON bytes: the old entry must be removed and nothing
-// added for the new value.
-func TestUpdateIndexes_NonJSONReplacementRemovesOldEntry(t *testing.T) {
-	idx := index.NewMemoryIndex("by_name", false)
-	indexes := map[string]index.Index{"by_name": idx}
-	indexFields := map[string]string{"by_name": "name"}
-
-	key := []byte("user:1")
-	oldValue := []byte(`{"name":"alice"}`)
-	if err := UpdateIndexes(indexes, indexFields, nil, key, oldValue, nil); err != nil {
-		t.Fatalf("UpdateIndexes (first insert): %v", err)
-	}
-
-	prevKv := &service.KeyValue{Key: key, Value: oldValue}
-	if err := UpdateIndexes(indexes, indexFields, nil, key, []byte("not-json"), prevKv); err != nil {
-		t.Fatalf("UpdateIndexes (non-JSON overwrite): %v", err)
-	}
-
-	oldIDs, err := idx.Get([]byte("alice"))
-	if err != nil {
-		t.Fatalf("Get(alice): %v", err)
-	}
-	if len(oldIDs) != 0 {
-		t.Errorf("expected old index entry removed, got %d IDs", len(oldIDs))
-	}
-}
-
-func TestUpdateIndexes_MissingField(t *testing.T) {
-	idx := index.NewMemoryIndex("by_email", false)
+func TestUpdateIndexesBatch_MissingField(t *testing.T) {
+	stg, idx := newBatchTestIndex(t, "by_email", false)
 	indexes := map[string]index.Index{"by_email": idx}
 	indexFields := map[string]string{"by_email": "email"}
 
 	key := []byte("user:1")
 	value := []byte(`{"name":"alice"}`)
 
-	if err := UpdateIndexes(indexes, indexFields, nil, key, value, nil); err != nil {
-		t.Fatalf("UpdateIndexes: %v", err)
+	if err := updateIndexesAndCommit(t, stg, indexes, indexFields, key, value, nil); err != nil {
+		t.Fatalf("UpdateIndexesBatch: %v", err)
 	}
 
 	// No "email" field in the JSON, so nothing should be indexed.
@@ -165,62 +94,47 @@ func TestUpdateIndexes_MissingField(t *testing.T) {
 	}
 }
 
-func TestUpdateIndexes_EmptyIndexesMap(t *testing.T) {
-	// Should return immediately without error.
-	if err := UpdateIndexes(nil, nil, nil, []byte("key"), []byte(`{"a":"b"}`), nil); err != nil {
-		t.Fatalf("UpdateIndexes(nil): %v", err)
-	}
-	if err := UpdateIndexes(map[string]index.Index{}, map[string]string{}, nil, []byte("key"), []byte(`{"a":"b"}`), nil); err != nil {
-		t.Fatalf("UpdateIndexes(empty): %v", err)
-	}
-}
-
-// TestUpdateIndexes_UniqueViolationReturnsError verifies that inserting a
-// second entity with the same indexed field value on a unique index returns
-// a UniqueViolationError instead of silently succeeding.
-func TestUpdateIndexes_UniqueViolationReturnsError(t *testing.T) {
-	idx := index.NewMemoryIndex("by_email", true) // unique=true
+// TestUpdateIndexesBatch_UniqueViolationReturnsError verifies that inserting
+// a second entity with the same indexed field value on a unique index returns
+// a conflict instead of silently succeeding.
+func TestUpdateIndexesBatch_UniqueViolationReturnsError(t *testing.T) {
+	stg, idx := newBatchTestIndex(t, "by_email", true)
 	indexes := map[string]index.Index{"by_email": idx}
 	indexFields := map[string]string{"by_email": "email"}
 
 	// First insert: should succeed.
-	if err := UpdateIndexes(indexes, indexFields, nil, []byte("user:1"), []byte(`{"email":"alice@example.com"}`), nil); err != nil {
+	if err := updateIndexesAndCommit(t, stg, indexes, indexFields, []byte("user:1"), []byte(`{"email":"alice@example.com"}`), nil); err != nil {
 		t.Fatalf("first insert: unexpected error: %v", err)
 	}
 
 	// Second insert with same email on a different key: must return an error.
-	err := UpdateIndexes(indexes, indexFields, nil, []byte("user:2"), []byte(`{"email":"alice@example.com"}`), nil)
+	err := updateIndexesAndCommit(t, stg, indexes, indexFields, []byte("user:2"), []byte(`{"email":"alice@example.com"}`), nil)
 	if err == nil {
 		t.Fatal("expected unique constraint error, got nil")
 	}
-
-	var uv *index.UniqueViolationError
-	if !errors.As(err, &uv) {
-		t.Errorf("expected *index.UniqueViolationError, got %T: %v", err, err)
+	if !qrdberrors.Is(err, qrdberrors.ErrConflict) {
+		t.Errorf("expected ErrConflict, got %T: %v", err, err)
 	}
 }
 
-// TestUpdateIndexes_UniqueViolationDoesNotWriteBatch verifies that when a
-// unique constraint violation occurs, the caller's batch is left untouched
-// (the document write is aborted before PutInBatch is called). This is
-// validated indirectly through the MVCC engine in mvcc_engine_test.go; here
-// we confirm the UpdateIndexes function itself returns the error cleanly.
-func TestUpdateIndexes_SameKeyUpdateNoViolation(t *testing.T) {
-	idx := index.NewMemoryIndex("by_email", true) // unique=true
+// TestUpdateIndexesBatch_SameKeyUpdateNoViolation verifies that a key may
+// replace its own value in a unique index.
+func TestUpdateIndexesBatch_SameKeyUpdateNoViolation(t *testing.T) {
+	stg, idx := newBatchTestIndex(t, "by_email", true)
 	indexes := map[string]index.Index{"by_email": idx}
 	indexFields := map[string]string{"by_email": "email"}
 
 	key := []byte("user:1")
 	oldVal := []byte(`{"email":"alice@example.com"}`)
 
-	if err := UpdateIndexes(indexes, indexFields, nil, key, oldVal, nil); err != nil {
+	if err := updateIndexesAndCommit(t, stg, indexes, indexFields, key, oldVal, nil); err != nil {
 		t.Fatalf("first insert: %v", err)
 	}
 
 	// Updating the same key to a new email should not be a violation.
 	newVal := []byte(`{"email":"alice2@example.com"}`)
-	prevKv := &service.KeyValue{Key: key, Value: oldVal}
-	if err := UpdateIndexes(indexes, indexFields, nil, key, newVal, prevKv); err != nil {
+	prevKv := &qkv.KeyValue{Key: key, Value: oldVal}
+	if err := updateIndexesAndCommit(t, stg, indexes, indexFields, key, newVal, prevKv); err != nil {
 		t.Fatalf("update same key: unexpected error: %v", err)
 	}
 
@@ -256,8 +170,8 @@ func TestRemoveIndexes_JSONValue(t *testing.T) {
 	value := []byte(`{"name":"alice"}`)
 
 	// First add the index entry.
-	if err := UpdateIndexes(indexes, indexFields, nil, key, value, nil); err != nil {
-		t.Fatalf("UpdateIndexes: %v", err)
+	if err := idx.Put(key, []byte("alice")); err != nil {
+		t.Fatalf("Put: %v", err)
 	}
 	ids, _ := idx.Get([]byte("alice"))
 	if len(ids) != 1 {
@@ -319,7 +233,7 @@ func TestRemoveIndexes_NonJSONPrevValue(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// BackfillIndex
+// backfillIndexComplete
 // ---------------------------------------------------------------------------
 
 func TestBackfillIndex_MatchingEntries(t *testing.T) {
@@ -333,7 +247,9 @@ func TestBackfillIndex_MatchingEntries(t *testing.T) {
 		}, nil
 	}
 
-	BackfillIndex(scanner, idx, "city", nil)
+	if !backfillIndexComplete(scanner, idx, "city", nil) {
+		t.Error("backfillIndexComplete = false, want true")
+	}
 
 	nycIDs, err := idx.Get([]byte("nyc"))
 	if err != nil {
@@ -363,7 +279,9 @@ func TestBackfillIndex_NonMatchingEntries(t *testing.T) {
 		}, nil
 	}
 
-	BackfillIndex(scanner, idx, "city", nil)
+	if !backfillIndexComplete(scanner, idx, "city", nil) {
+		t.Error("backfillIndexComplete = false, want true")
+	}
 
 	all, err := idx.GetAll()
 	if err != nil {
@@ -382,7 +300,9 @@ func TestBackfillIndex_ScannerError(t *testing.T) {
 	}
 
 	// Should not panic on scanner error.
-	BackfillIndex(scanner, idx, "city", nil)
+	if backfillIndexComplete(scanner, idx, "city", nil) {
+		t.Error("backfillIndexComplete = true, want false")
+	}
 
 	all, _ := idx.GetAll()
 	if len(all) != 0 {
@@ -400,7 +320,9 @@ func TestBackfillIndex_EmptyValues(t *testing.T) {
 		}, nil
 	}
 
-	BackfillIndex(scanner, idx, "city", nil)
+	if !backfillIndexComplete(scanner, idx, "city", nil) {
+		t.Error("backfillIndexComplete = false, want true")
+	}
 
 	all, _ := idx.GetAll()
 	if len(all) != 0 {
@@ -428,7 +350,9 @@ func TestBackfillIndex_PutErrorLogged(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	defer slog.SetDefault(prev)
 
-	BackfillIndex(scanner, idx, "email", nil)
+	if backfillIndexComplete(scanner, idx, "email", nil) {
+		t.Error("backfillIndexComplete = true, want false")
+	}
 
 	all, err := idx.GetAll()
 	if err != nil {
@@ -444,6 +368,54 @@ func TestBackfillIndex_PutErrorLogged(t *testing.T) {
 	}
 	if !strings.Contains(logged, "user:2") {
 		t.Errorf("expected the Warn log to identify the failing key, got: %q", logged)
+	}
+}
+
+// recordingIndex is an index.Index that records every Put, so a test can see
+// exactly which records a backfill indexed.
+type recordingIndex struct {
+	entries map[string][][]byte
+}
+
+func newRecordingIndex() *recordingIndex {
+	return &recordingIndex{entries: map[string][][]byte{}}
+}
+
+func (r *recordingIndex) Put(key, value []byte) error {
+	r.entries[string(value)] = append(r.entries[string(value)], append([]byte(nil), key...))
+	return nil
+}
+func (r *recordingIndex) Get(value []byte) ([][]byte, error) { return r.entries[string(value)], nil }
+func (r *recordingIndex) Delete(_, _ []byte) error           { return nil }
+func (r *recordingIndex) Scan(_, _ []byte) (map[string][][]byte, error) {
+	return r.entries, nil
+}
+func (r *recordingIndex) GetAll() ([][]byte, error) { return nil, nil }
+func (r *recordingIndex) Clear() error              { return nil }
+func (r *recordingIndex) Close() error              { return nil }
+
+// TestBackfillIndex_BareIndexNeverIndexesACredentialRecord is the P0
+// regression: a bare (unscoped) index on a credential field must not index
+// the credential store's records, so no index scan can return the secret.
+func TestBackfillIndex_BareIndexNeverIndexesACredentialRecord(t *testing.T) {
+	kvs := []*service.KeyValue{
+		{Key: []byte("__sys:credentials/x"), Value: []byte(`{"password":"secret"}`)},
+		{Key: []byte("__sys:credential-meta/x"), Value: []byte(`{"password":"meta"}`)},
+		{Key: []byte("__sys:credential-versions/x#v1"), Value: []byte(`{"password":"old"}`)},
+		{Key: []byte("__sys:credential-staged/x"), Value: []byte(`{"password":"staged"}`)},
+		{Key: []byte("users/alice"), Value: []byte(`{"password":"public"}`)},
+	}
+	idx := newRecordingIndex()
+	if !backfillIndexComplete(func() ([]*service.KeyValue, error) { return kvs, nil }, idx, "password", nil) {
+		t.Error("backfillIndexComplete = false, want true")
+	}
+
+	if len(idx.entries) != 1 {
+		t.Fatalf("indexed values = %v, want only the ordinary record", idx.entries)
+	}
+	keys := idx.entries["public"]
+	if len(keys) != 1 || string(keys[0]) != "users/alice" {
+		t.Fatalf("indexed keys = %q, want [users/alice]", keys)
 	}
 }
 

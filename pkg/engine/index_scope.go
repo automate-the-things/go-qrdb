@@ -134,7 +134,7 @@ func anyIndexInScope(indexes map[string]index.Index, scopes map[string][]byte, k
 //
 // prefixEndBytes returns nil for an all-0xFF prefix, which as a range end
 // would mean "unbounded" rather than "just this prefix" -- the scope filter
-// BackfillIndex applies still holds the result to the scope in that case.
+// the backfill applies still holds the result to the scope in that case.
 func backfillRange(scope []byte) (start, end []byte) {
 	if len(scope) == 0 {
 		return []byte{0x00}, []byte{0xFF}

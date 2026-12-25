@@ -185,7 +185,7 @@ func (e *MVCCEngine) mergeBaseMVCCHandleIndexCreate(store *mvcc.Store, _ *lease.
 			_ = idx.Close()
 			return sm.Result{}, nil, err
 		}
-		BackfillIndexInBatch(batch, scan, idx, fieldName, scope)
+		backfillIndexInBatchComplete(batch, scan, idx, fieldName, scope)
 	} else {
 		if exists {
 			e.indexMu.Lock()
@@ -195,7 +195,7 @@ func (e *MVCCEngine) mergeBaseMVCCHandleIndexCreate(store *mvcc.Store, _ *lease.
 		if err := idx.Clear(); err != nil {
 			return sm.Result{}, nil, err
 		}
-		BackfillIndex(scan, idx, fieldName, scope)
+		backfillIndexComplete(scan, idx, fieldName, scope)
 	}
 
 	// The definition is recorded in the index catalog, in the same batch as
