@@ -1956,7 +1956,10 @@ tables are `datapoints` and `metrics`, the vector engine's `namespaces` and
   `qrdb_vector_vectors` — so user tables named `metrics` or `vectors` keep
   working.
 - C: stop exposing engine tables through SQL.
-- **Chosen: B.**
+- **Chosen: B.** The tables are withdrawn until the engines are served over SQL
+  (#2938): they answered every query with no rows. The prefixed names stay
+  reserved, `SHOW TABLES` and the catalogs do not list them, and a statement on
+  one is an error that names the engine.
 
 **OD-13 — How callers learn `engine` is gone.** The CLI flag fails as an unknown
 flag and the protobuf field number is reserved either way.

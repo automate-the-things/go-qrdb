@@ -85,15 +85,10 @@ func TestDatapointsTable_Partitions(t *testing.T) {
 	assert.ErrorIs(t, err, io.EOF)
 }
 
-func TestDatapointsTable_PartitionRows_Empty(t *testing.T) {
-	tbl := NewDatapointsTable()
-	ctx := newTestContext()
-
-	iter, err := tbl.PartitionRows(ctx, &datapointsPartition{})
-	require.NoError(t, err)
-
-	_, err = iter.Next(ctx)
-	assert.ErrorIs(t, err, io.EOF)
+func TestDatapointsTable_PartitionRows_Refused(t *testing.T) {
+	iter, err := NewDatapointsTable().PartitionRows(newTestContext(), &datapointsPartition{})
+	assertWithdrawnTableError(t, err, "qrdb_ts_datapoints", "time-series")
+	assert.Nil(t, iter)
 }
 
 func TestDatapointsPartition_Key(t *testing.T) {

@@ -108,6 +108,8 @@ func sqlStateForLevel(err error) (codes.Code, bool) {
 		// held: PostgreSQL reports both as lock_not_available.
 		return codes.LockNotAvailable, true
 	case errors.As(err, &mysqlErr) && mysqlErr.Num == provider.SQLCodeSkipLockedUnsupported:
+		// ER_NOT_SUPPORTED_YET: SKIP LOCKED, or a statement on a withdrawn
+		// engine table.
 		return codes.FeatureNotSupported, true
 	case service.AsCause(err, &aborted):
 		// A statement in a transaction already rolled back as a deadlock

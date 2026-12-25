@@ -85,15 +85,10 @@ func TestNamespacesTable_Partitions(t *testing.T) {
 	assert.ErrorIs(t, err, io.EOF)
 }
 
-func TestNamespacesTable_PartitionRows_Empty(t *testing.T) {
-	tbl := NewNamespacesTable()
-	ctx := newTestContext()
-
-	iter, err := tbl.PartitionRows(ctx, &namespacesPartition{})
-	require.NoError(t, err)
-
-	_, err = iter.Next(ctx)
-	assert.ErrorIs(t, err, io.EOF)
+func TestNamespacesTable_PartitionRows_Refused(t *testing.T) {
+	iter, err := NewNamespacesTable().PartitionRows(newTestContext(), &namespacesPartition{})
+	assertWithdrawnTableError(t, err, "qrdb_vector_namespaces", "vector")
+	assert.Nil(t, iter)
 }
 
 func TestNamespacesPartition_Key(t *testing.T) {

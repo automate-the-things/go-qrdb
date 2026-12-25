@@ -30,11 +30,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/internal/sqltest"
 )
 
-// TestMySQLWire_ReservedNameCodes proves a reserved engine table name and a
-// reserved database name reach a MySQL client as MySQL's own codes for a
-// name the server will not accept -- ER_WRONG_TABLE_NAME (1103) and
-// ER_WRONG_DB_NAME (1102), both SQLSTATE 42000 -- not the generic 1105.
-func TestMySQLWire_ReservedNameCodes(t *testing.T) {
+// openRelationalWireDB starts a MySQL listener serving relational tables over
+// an in-memory store and opens a client to it.
+func openRelationalWireDB(t *testing.T) *sql.DB {
+	t.Helper()
 	h, closeFn, err := sqltest.NewLockingHarness()
 	require.NoError(t, err)
 	t.Cleanup(closeFn)
@@ -56,6 +55,15 @@ func TestMySQLWire_ReservedNameCodes(t *testing.T) {
 	db, err := sql.Open("mysql", cfg.FormatDSN())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// TestMySQLWire_ReservedNameCodes proves a reserved engine table name and a
+// reserved database name reach a MySQL client as MySQL's own codes for a
+// name the server will not accept -- ER_WRONG_TABLE_NAME (1103) and
+// ER_WRONG_DB_NAME (1102), both SQLSTATE 42000 -- not the generic 1105.
+func TestMySQLWire_ReservedNameCodes(t *testing.T) {
+	db := openRelationalWireDB(t)
 
 	cases := []struct {
 		stmt   string

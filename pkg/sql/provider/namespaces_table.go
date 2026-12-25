@@ -61,6 +61,8 @@ var _ sqle.Table = (*NamespacesTable)(nil)
 // NamespacesTable implements sql.Table for vector namespace metadata.
 // It exposes the namespaces table schema for SQL queries that list
 // available vector namespaces and their configuration.
+//
+// No database serves it: the table is withdrawn (see withdrawnTableEngines).
 type NamespacesTable struct{}
 
 // NewNamespacesTable creates a new NamespacesTable.
@@ -94,11 +96,10 @@ func (t *NamespacesTable) Partitions(_ *sqle.Context) (sqle.PartitionIter, error
 	return sqle.PartitionsToPartitionIter(&namespacesPartition{}), nil
 }
 
-// PartitionRows returns an iterator over all rows in the given partition.
-// This is a stub that returns an empty result set; actual data access will
-// be wired when the Vector service is integrated.
+// PartitionRows refuses the read: the engine is not readable over SQL, and
+// an empty result would say it holds no data.
 func (t *NamespacesTable) PartitionRows(_ *sqle.Context, _ sqle.Partition) (sqle.RowIter, error) {
-	return sqle.RowsToRowIter(), nil
+	return nil, withdrawnTableSQLError(namespacesTableName)
 }
 
 // namespacesPartition is a single-partition implementation for the

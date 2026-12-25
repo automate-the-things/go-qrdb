@@ -80,15 +80,10 @@ func TestVectorsTable_Partitions(t *testing.T) {
 	assert.ErrorIs(t, err, io.EOF)
 }
 
-func TestVectorsTable_PartitionRows_Empty(t *testing.T) {
-	tbl := NewVectorsTable()
-	ctx := newTestContext()
-
-	iter, err := tbl.PartitionRows(ctx, &vectorsPartition{})
-	require.NoError(t, err)
-
-	_, err = iter.Next(ctx)
-	assert.ErrorIs(t, err, io.EOF)
+func TestVectorsTable_PartitionRows_Refused(t *testing.T) {
+	iter, err := NewVectorsTable().PartitionRows(newTestContext(), &vectorsPartition{})
+	assertWithdrawnTableError(t, err, "qrdb_vector_vectors", "vector")
+	assert.Nil(t, iter)
 }
 
 func TestVectorsPartition_Key(t *testing.T) {
