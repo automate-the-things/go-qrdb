@@ -256,11 +256,15 @@ ci_ref() {
 	return 1
 }
 
-# epoch prints the seconds since the epoch of the RFC 3339 time $1, 0 when
-# docker reports none (the zero time) or it does not parse.
+# epoch prints the seconds since the epoch of the time $1, 0 when docker
+# reports none (the zero time) or it does not parse. Docker prints an RFC 3339
+# time (an image's Created) or Go's own form of one (its LastTagTime:
+# "2026-10-21 00:35:47.26 +0000 UTC"), which date -d takes only without the
+# zone name after the offset.
 epoch() {
 	local t
-	t=$(date -d "$1" +%s 2>/dev/null) || t=0
+	t=$(printf '%s\n' "$1" | sed -E 's/\.[0-9]+//; s/ ([+-][0-9]{4}) .*$/ \1/')
+	t=$(date -d "$t" +%s 2>/dev/null) || t=0
 	[ "$t" -gt 0 ] 2>/dev/null || t=0
 	printf '%s\n' "$t"
 }
