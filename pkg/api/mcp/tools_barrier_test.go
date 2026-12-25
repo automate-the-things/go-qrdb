@@ -659,6 +659,33 @@ func TestHandleBarrierStatus_SealedReportsInitialized(t *testing.T) {
 	}
 }
 
+// TestHandleBarrierStatus_SealDisabled: seal_disabled is true on a
+// seal-disabled node's status and absent otherwise, as on REST, so an MCP
+// client offers enable-encryption only where the node runs it.
+func TestHandleBarrierStatus_SealDisabled(t *testing.T) {
+	for _, disabled := range []bool{false, true} {
+		svc := newMockBarrierService()
+		svc.statusFn = func(_ context.Context) (*service.BarrierStatusInfo, error) {
+			return &service.BarrierStatusInfo{Initialized: true, Strategy: "none", SealDisabled: disabled, ClusterSeal: &clusterseal.Report{}}, nil
+		}
+		result, err := handleBarrierStatus(svc)(context.Background(), buildCallToolRequest(t, "qrdb_barrier_status", map[string]any{}))
+		if err != nil {
+			t.Fatalf("handleBarrierStatus: %v", err)
+		}
+		var wire map[string]any
+		if err := json.Unmarshal([]byte(resultText(t, result)), &wire); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		got, ok := wire["seal_disabled"]
+		if disabled && (!ok || got != true) {
+			t.Errorf("seal-disabled node: seal_disabled = %v (present %v), want true", got, ok)
+		}
+		if !disabled && ok {
+			t.Errorf("seal-enabled node carries seal_disabled = %v, want it absent", got)
+		}
+	}
+}
+
 func TestHandleBarrierStatus_ShamirFields(t *testing.T) {
 	svc := newMockBarrierService()
 	svc.statusFn = func(_ context.Context) (*service.BarrierStatusInfo, error) {

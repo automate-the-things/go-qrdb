@@ -40,6 +40,14 @@ import (
 // mockKVService implements service.KVServicer for testing.
 type mockKVService struct {
 	store map[string][]byte
+	// writeModes records the mode of every PutWithMode call, in order, so a
+	// binding test proves the selected mode reached the service.
+	writeModes []writemode.Mode
+	// readOptions records the options of every GetWithConsistency call.
+	readOptions []consistency.ReadOptions
+	// writeErr, when set, is the answer of PutWithMode, PutIfAbsent and
+	// CompareAndSwap, which then write nothing.
+	writeErr error
 }
 
 // The compile-time interface check lives HERE, next to the type, and so does
@@ -61,6 +69,9 @@ func (m *mockKVService) Put(_ context.Context, key string, value []byte) error {
 }
 
 func (m *mockKVService) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	if m.writeErr != nil {
+		return false, m.writeErr
+	}
 	if _, exists := m.store[key]; exists {
 		return false, nil
 	}
@@ -83,8 +94,17 @@ func (m *mockKVService) CompareAndDelete(_ context.Context, key string, expected
 }
 
 // CompareAndSwap satisfies the guarded-swap half of the interface (go-qrdb#56).
-func (*mockKVService) CompareAndSwap(_ context.Context, _ string, _, _ []byte) (bool, error) {
-	return false, nil
+// It swaps only a present key whose value equals expected.
+func (m *mockKVService) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	if m.writeErr != nil {
+		return false, m.writeErr
+	}
+	cur, ok := m.store[key]
+	if !ok || string(cur) != string(expected) {
+		return false, nil
+	}
+	m.store[key] = next
+	return true, nil
 }
 
 func (m *mockKVService) Get(_ context.Context, key string) ([]byte, error) {
@@ -148,7 +168,11 @@ func (m *mockKVService) ScanStale(ctx context.Context, prefix string) (map[strin
 	return m.Scan(ctx, prefix)
 }
 
-func (m *mockKVService) PutWithMode(_ context.Context, key string, value []byte, _ writemode.Mode) error {
+func (m *mockKVService) PutWithMode(_ context.Context, key string, value []byte, mode writemode.Mode) error {
+	m.writeModes = append(m.writeModes, mode)
+	if m.writeErr != nil {
+		return m.writeErr
+	}
 	m.store[key] = value
 	return nil
 }
@@ -158,7 +182,8 @@ func (m *mockKVService) DeleteWithMode(_ context.Context, key string, _ writemod
 	return nil
 }
 
-func (m *mockKVService) GetWithConsistency(ctx context.Context, key string, _ consistency.ReadOptions) ([]byte, error) {
+func (m *mockKVService) GetWithConsistency(ctx context.Context, key string, opts consistency.ReadOptions) ([]byte, error) {
+	m.readOptions = append(m.readOptions, opts)
 	return m.Get(ctx, key)
 }
 

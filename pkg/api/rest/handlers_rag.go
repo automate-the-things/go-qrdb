@@ -70,8 +70,15 @@ type ragQueryResponse struct {
 	Results []ragQueryResultJSON `json:"results"`
 }
 
+// ragDeleteDocumentRequest is the JSON payload for
+// POST /v1/rag/documents/delete (docs/rag/api.md).
+type ragDeleteDocumentRequest struct {
+	DocumentID string `json:"document_id"`
+	Namespace  string `json:"namespace"`
+}
+
 // ragDeleteDocumentResponse is the JSON payload returned by
-// DELETE /v1/rag/documents/{id}.
+// POST /v1/rag/documents/delete.
 type ragDeleteDocumentResponse struct {
 	DocumentID    string `json:"document_id"`
 	ChunksRemoved int    `json:"chunks_removed"`
@@ -183,25 +190,25 @@ func (s *Server) handleRAGQuery(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, ragQueryResponse{Results: results})
 }
 
-// handleRAGDeleteDocument handles DELETE /v1/rag/documents/{id} — removes a
-// document and all its chunks from the RAG pipeline.
+// handleRAGDeleteDocument handles POST /v1/rag/documents/delete — removes a
+// document and all its chunks from the RAG pipeline. The document id and
+// namespace travel in the JSON body {"document_id", "namespace"}, as
+// docs/rag/api.md specifies and the SDKs send them.
 func (s *Server) handleRAGDeleteDocument(w http.ResponseWriter, r *http.Request) {
 	if s.ragSvc == nil {
 		writeErrorJSON(w, http.StatusNotImplemented, &ServiceNotImplementedError{Service: "rag"})
 		return
 	}
 
-	// Extract document ID from path: /v1/rag/documents/{id}
-	docID := r.PathValue("id")
-	if docID == "" {
-		// Fallback: query param.
-		docID = r.URL.Query().Get("id")
+	var req ragDeleteDocumentRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
+		return
 	}
-	namespace := r.URL.Query().Get("namespace")
 
 	resp, err := s.ragSvc.DeleteDocument(r.Context(), &service.DeleteRAGDocumentRequest{
-		DocumentID: docID,
-		Namespace:  namespace,
+		DocumentID: req.DocumentID,
+		Namespace:  req.Namespace,
 	})
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)

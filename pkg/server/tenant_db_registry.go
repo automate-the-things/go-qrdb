@@ -47,6 +47,12 @@ type TenantHostRegistry struct {
 	tenants    tenantInfoSource
 	logger     *slog.Logger
 
+	// localHomes holds a standalone tenant's home closed while its
+	// encryption migration re-encrypts the home's files
+	// (SetLocalHomeHolder); nil on a node without standalone homes.
+	localHomesMu sync.Mutex
+	localHomes   LocalHomeHolder
+
 	// importSessionCfg bounds a chunked import session on every tenant Host
 	// this registry builds (config.ImportSession, "import_session:" in
 	// YAML). The zero value resolves to the package defaults
@@ -109,6 +115,26 @@ type TenantHostRegistry struct {
 	// them to act at an exact point in a migration without sleeping.
 	onMigrationPhase func(tenantID string, phase seal.MigrationPhase)
 	onHomeDrainWait  func(tenantID string)
+	// onMigrationReattached observes MigrateEncryption once its own Host
+	// reattach under the keyed barrier succeeded, before it returns.
+	onMigrationReattached func(tenantID string)
+	// swapStoreDir, when set, replaces database.SwapStoreDir in the commit
+	// of MigrateEncryption, so a test can fail a swap after the point of no
+	// return.
+	swapStoreDir func(dir string) error
+	// replaceBarrier, when set, replaces the registry's ReplaceTenantBarrier
+	// in the commit of MigrateEncryption, so a test can fail the live
+	// barrier's replacement after the keyed root key is adopted.
+	replaceBarrier func(tenantID string, tb *seal.TenantBarrier) error
+
+	// retainedHomes holds the standalone-home release of each migration
+	// that failed past its commit before its keyed barrier was installed:
+	// the home stays closed until the journal's recovery registers and
+	// unseals a barrier other than the migration's source, with no
+	// unfinished journal, and releaseRetainedHome releases it then. The
+	// observer that does so is registered once, on the first retained hold.
+	retainedHomes   sync.Map // tenantID -> *retainedHome
+	retainedObserve sync.Once
 
 	// raftShards is the server's raft backend factory, which runs a tenant's
 	// dedicated raft shards -- its home group -- beside its Host under the same
@@ -236,7 +262,7 @@ func (s *lookupDataRootSource) isVolumeTenant(ctx context.Context, tenantID stri
 // access. The tenant's barrier must already be registered and unsealed; a
 // sealed or missing barrier returns an error so the request fails closed.
 func (r *TenantHostRegistry) Services(ctx context.Context, tenantID string) (*DatabaseServices, error) {
-	return r.services(ctx, tenantID, true)
+	return r.services(ctx, tenantID, true, nil)
 }
 
 // SetMoveHold installs the volume-pool move hold Services honours. Nil
@@ -253,8 +279,10 @@ func (r *TenantHostRegistry) SetMoveHold(h MoveHold) {
 }
 
 // services is Services; honourMoveHold false is Attach, the move's own
-// reopen, which runs while the move still holds the tenant.
-func (r *TenantHostRegistry) services(ctx context.Context, tenantID string, honourMoveHold bool) (*DatabaseServices, error) {
+// reopen, which runs while the move still holds the tenant. migration is the
+// claim of the encryption migration making the call (attachUnderMigration):
+// the build that migration's claim refuses to everyone else is its own.
+func (r *TenantHostRegistry) services(ctx context.Context, tenantID string, honourMoveHold bool, migration *byte) (*DatabaseServices, error) {
 	if r == nil || r.barrierReg == nil || r.tenants == nil {
 		return nil, &TenantHostError{TenantID: tenantID, Op: "resolve", Err: ErrTenantHostUnavailable}
 	}
@@ -274,7 +302,7 @@ func (r *TenantHostRegistry) services(ctx context.Context, tenantID string, hono
 	// Refuse to (re)build while an encryption migration is recycling this
 	// tenant's barrier: a build here would wrap the host with the stale source
 	// barrier and fail to decrypt the already-keyed at-rest stores. Retryable.
-	if _, migrating := r.migrating.Load(tenantID); migrating {
+	if claim, migrating := r.migrating.Load(tenantID); migrating && (migration == nil || claim != migration) {
 		return nil, &TenantHostError{TenantID: tenantID, Op: "resolve", Err: ErrTenantMigrationInProgress}
 	}
 
@@ -405,7 +433,17 @@ func (r *TenantHostRegistry) StartedHosts() map[string]service.AdminHost {
 // not pay the Host-construction cost. It is idempotent: an already-attached
 // tenant is a no-op.
 func (r *TenantHostRegistry) Attach(ctx context.Context, tenantID string) error {
-	_, err := r.services(ctx, tenantID, false)
+	_, err := r.services(ctx, tenantID, false, nil)
+	return err
+}
+
+// attachUnderMigration is Attach for the encryption migration holding
+// claim on tenantID: it builds the Host under the keyed barrier the
+// migration installed while the claim still excludes every other
+// migration and Host build, so none can start between the install and the
+// migration's own reattach and cleanup.
+func (r *TenantHostRegistry) attachUnderMigration(ctx context.Context, tenantID string, claim *byte) error {
+	_, err := r.services(ctx, tenantID, false, claim)
 	return err
 }
 

@@ -140,11 +140,6 @@ type BaseModule = apimodule.BaseModule
 // chi.Router.
 type ModuleHTTPRegistrar = apimodule.HTTPRegistrar
 
-// ModuleMCPToolPermissioner is the optional ServiceModule extension through
-// which a module declares its MCP tools' permissions, admitting them into
-// the unified server's single MCP authorization path.
-type ModuleMCPToolPermissioner = apimodule.MCPToolPermissioner
-
 // ModuleGRPCPublicMethodLister is the optional ServiceModule extension
 // through which a module declares which of its gRPC methods (registered via
 // RegisterGRPC) must be reachable without authentication, admitting them
@@ -248,6 +243,10 @@ type (
 	// InvalidWebTransportHandlerError is Start's refusal of a
 	// WithWebTransportHandler given a nil handler or a relative path.
 	InvalidWebTransportHandlerError = restapi.InvalidWebTransportHandlerError
+	// HTTP3DisabledError is Start's refusal of a WebTransport handler (or
+	// a pre-bound HTTP/3 socket) on a server whose HTTP/3 is turned off
+	// (protocols.http3: false, node.WithHTTP3(false)).
+	HTTP3DisabledError = restapi.HTTP3DisabledError
 )
 
 // WithWebTransportHandler serves WebTransport sessions on path of the REST

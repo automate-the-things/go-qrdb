@@ -14,7 +14,11 @@
 
 package tenant
 
-import "context"
+import (
+	"context"
+	"errors"
+	"log/slog"
+)
 
 // ---------------------------------------------------------------------------
 // What deleting a tenant has to reach
@@ -95,6 +99,14 @@ type teardownSeams struct {
 	databases DatabaseLister
 	reclaimer KeyspaceReclaimer
 	homes     HomeRetirer
+	// identities releases the tenant's system-side identity-index claims
+	// and auditor records the completed delete; see teardown_identity.go.
+	identities    IdentityReleaser
+	deleteAuditor TeardownAuditor
+	counter       IdentityCounter
+	// credentials revokes what the tenant issued; see
+	// teardown_credentials.go.
+	credentials CredentialRevoker
 }
 
 // TeardownWiring is the post-construction wiring surface for DeleteTenant's
@@ -173,4 +185,24 @@ func WithDatabaseLister(l DatabaseLister) TenantServiceOption {
 // TeardownWiring.
 func WithKeyspaceReclaimer(r KeyspaceReclaimer) TenantServiceOption {
 	return func(s *TenantService) { s.SetKeyspaceReclaimer(r) }
+}
+
+// undoWithoutHome reports whether the bottom-up refusal's listing failure
+// listErr may be passed over: the teardown undoes a create (tomb is an undone
+// tombstone) of a tenant that never left StatusProvisioning, and the listing
+// failed because the tenant's home store, which holds its database catalog,
+// is unavailable. That is the state a create leaves when its home store was
+// refused -- a cluster feature not active yet (#2624) -- and an undo that
+// needed the home store it is undoing would leave the record behind, so the
+// id could never be created again. No caller can have created a database in
+// a provisioning tenant: auth refuses every principal of it. Every other
+// listing failure, and every listing failure of a deletion, still refuses.
+func undoWithoutHome(logger *slog.Logger, info *TenantInfo, tomb *Tombstone, listErr error) bool {
+	var home *TenantHomeUnavailableError
+	if !tomb.Undone() || info.Status != StatusProvisioning || !errors.As(listErr, &home) {
+		return false
+	}
+	logger.Warn("undoing a create whose home store never came up: no database catalog to consult",
+		slog.String("tenant_id", info.ID), slog.String("error", listErr.Error()))
+	return true
 }

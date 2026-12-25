@@ -16,9 +16,15 @@ package service
 
 import (
 	"context"
+	"crypto"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"time"
+
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -94,6 +100,16 @@ type OnboardTenantRequest struct {
 	// SOChainPEM holds intermediates for SOCertPEM. Optional.
 	SOChainPEM []byte
 	SOPIN      []byte
+
+	// PlacementPolicy is an optional signed placement policy at epoch 1, the
+	// JSON of placementpolicy.Policy, signed by the first admin's key. It is
+	// checked before anything is created and recorded once the tenant is.
+	PlacementPolicy []byte
+
+	// beforeActivate runs while the created tenant is still provisioning,
+	// after its first admin is bound (bootstrap.TenantProvisionConfig's
+	// BeforeActivate): a tenant import restores its databases there.
+	beforeActivate func(ctx context.Context, info *tenant.TenantInfo) error
 }
 
 // so is the request's SO, or nil when it names none. The PIN is sealed into
@@ -173,6 +189,16 @@ type TenantOnboardingService struct {
 	soPINs      atomic.Pointer[firstboot.SOPINSetter]
 	// strictSoD is TenantOnboardingDeps.SeparationOfDuties.
 	strictSoD bool
+	// policies is TenantOnboardingDeps.PlacementPolicies.
+	policies PlacementPolicyCreator
+}
+
+// PlacementPolicyCreator checks the placement policy submitted with a
+// tenant's create against the first admin's key before anything is created,
+// and returns the claim that records it once the tenant is
+// (placementpolicy.Service).
+type PlacementPolicyCreator interface {
+	CheckCreatePolicy(ctx context.Context, tenantID string, raw []byte, admin crypto.PublicKey) (func(context.Context) error, error)
 }
 
 // DefaultTenantOnboardingTimeout bounds an onboarding from the service's
@@ -267,6 +293,10 @@ type TenantOnboardingDeps struct {
 	// must differ from the first admin by username and by key, outside it
 	// the SO may be the admin (bootstrap.Dependencies.SeparationOfDuties).
 	SeparationOfDuties bool
+
+	// PlacementPolicies checks and records a placement policy submitted with
+	// a create. Nil refuses a request that carries one.
+	PlacementPolicies PlacementPolicyCreator
 }
 
 // NewTenantOnboardingService returns the production TenantOnboardingServicer.
@@ -293,6 +323,7 @@ func NewTenantOnboardingService(deps TenantOnboardingDeps) *TenantOnboardingServ
 		clientTrust: deps.ClientTrust,
 		pendingSOs:  deps.PendingSOs,
 		strictSoD:   deps.SeparationOfDuties,
+		policies:    deps.PlacementPolicies,
 	}
 	if deps.SOPINs != nil {
 		s.AttachSOPINs(deps.SOPINs)
@@ -356,6 +387,12 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 		// always read it (TenantInfo.EffectiveIsolationType).
 		isolation = tenant.IsolationPrefix
 	}
+	// A submitted placement policy is checked before anything is written: an
+	// invalid one creates nothing.
+	claimPolicy, err := s.checkPlacementPolicy(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 	opts := []tenant.CreateTenantOption{tenant.WithBarrierAutoUnseal(req.BarrierAutoUnseal)}
 	if req.VolumePool != "" {
 		opts = append(opts, tenant.WithVolumePool(req.VolumePool))
@@ -407,6 +444,7 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 		SOPINs:             s.SOPINs(),
 		SeparationOfDuties: s.strictSoD,
 		Logger:             s.logger,
+		HostClosed:         raftHostClosed,
 	}
 	// The service bounds the provisioning; the caller's sooner deadline still
 	// applies. The audit outcome is settled on its own bound, so an
@@ -431,10 +469,20 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 		AdminEnrollment: bootstrap.AdminEnrollCert,
 		Exclusive:       true,
 		SO:              soCfg,
+		BeforeActivate:  req.beforeActivate,
 	}, deps)
 	if err != nil {
 		settle(err)
 		return nil, err
+	}
+	// The policy the check admitted is recorded once its tenant exists. A
+	// claim that fails leaves the tenant with today's placement, as one
+	// created with no policy; the caller sets the policy again.
+	if claimPolicy != nil {
+		if err := claimPolicy(provisionCtx); err != nil {
+			settle(err)
+			return nil, &TenantPlacementPolicyError{TenantID: req.ID, Err: err}
+		}
 	}
 	if result.AdminCompletionDue {
 		// The admin's account is a chain of raft writes after the commit:
@@ -473,6 +521,60 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 	}, nil
 }
 
+// checkPlacementPolicy checks req's placement policy, if it carries one,
+// against its first admin's key, and returns the claim that records it.
+func (s *TenantOnboardingService) checkPlacementPolicy(ctx context.Context, req *OnboardTenantRequest) (func(context.Context) error, error) {
+	if len(req.PlacementPolicy) == 0 {
+		return nil, nil
+	}
+	if s.policies == nil {
+		return nil, &TenantOnboardingFieldError{Field: "placement_policy"}
+	}
+	admin, err := adminPublicKey(req)
+	if err != nil {
+		return nil, err
+	}
+	return s.policies.CheckCreatePolicy(ctx, req.ID, req.PlacementPolicy, admin)
+}
+
+// adminPublicKey is the first admin's public key, from its CSR or its
+// certificate's leaf.
+func adminPublicKey(req *OnboardTenantRequest) (crypto.PublicKey, error) {
+	if len(req.AdminCSRPEM) > 0 {
+		block, _ := pem.Decode(req.AdminCSRPEM)
+		if block == nil {
+			return nil, &TenantOnboardingFieldError{Field: "admin_csr_pem"}
+		}
+		csr, err := x509.ParseCertificateRequest(block.Bytes)
+		if err != nil {
+			return nil, &TenantOnboardingFieldError{Field: "admin_csr_pem"}
+		}
+		return csr.PublicKey, nil
+	}
+	block, _ := pem.Decode(req.AdminCertPEM)
+	if block == nil {
+		return nil, &TenantOnboardingFieldError{Field: "admin_cert_pem"}
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, &TenantOnboardingFieldError{Field: "admin_cert_pem"}
+	}
+	return leaf.PublicKey, nil
+}
+
+// TenantPlacementPolicyError is a tenant created without the placement
+// policy its create carried: the policy's record could not be written.
+type TenantPlacementPolicyError struct {
+	TenantID string
+	Err      error
+}
+
+func (e *TenantPlacementPolicyError) Error() string {
+	return "tenant " + e.TenantID + " created, but its placement policy was not recorded: " + e.Err.Error()
+}
+
+func (e *TenantPlacementPolicyError) Unwrap() error { return e.Err }
+
 // refreshClientTrust rebuilds this node's client-certificate trust so the
 // handshake that follows the answer admits the admin certificate it carries.
 // The tenant is committed whatever this returns, so a failed rebuild is
@@ -488,9 +590,18 @@ func (s *TenantOnboardingService) refreshClientTrust(ctx context.Context, tenant
 	}
 }
 
+// raftHostClosed reports whether err came from a closed Raft host, which
+// never reopens. It is the go-quicraft check bootstrap is handed rather than
+// importing go-quicraft itself.
+func raftHostClosed(err error) bool {
+	return errors.Is(err, quicraft.ErrClosed)
+}
+
 // completeAdmin creates the account of a tenant admin whose barrier was
 // serving when the tenant was committed (bootstrap's AdminCompletionDue),
-// retried within bootstrap's default bounds, and logs how it ended.
+// retried within bootstrap's default bounds, and logs how it ended. It stops
+// at once when the Raft host closes under it: the node is stopping, and the
+// record left pending completes at the tenant's next barrier unseal.
 func (s *TenantOnboardingService) completeAdmin(ctx context.Context, tenantID string, deps bootstrap.Dependencies) {
 	done, err := bootstrap.CompletePendingTenantAdminWithin(ctx, tenantID, deps, bootstrap.AdminCompletionBounds{})
 	switch {

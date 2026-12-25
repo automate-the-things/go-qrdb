@@ -81,6 +81,12 @@ case "$cmd" in
 	/*) ;;
 	*) out="$(pwd)/$out" ;;
 	esac
+	# COVERAGE_MERGE_JOBS bounds how many packages build and run at once;
+	# by default one per CPU.
+	JOBS="${COVERAGE_MERGE_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}"
+	case "$JOBS" in
+	'' | *[!0-9]* | 0) die "COVERAGE_MERGE_JOBS must be a positive integer, not '$JOBS'" ;;
+	esac
 	;;
 *)
 	die "usage: coverage-merge-subprocess.sh --list | --run <out.profile>"
@@ -100,14 +106,47 @@ if [ "$found" -lt "$DISCOVERY_FLOOR" ]; then
 fi
 
 workdir="$(mktemp -d)"
-trap 'rm -rf "$workdir"' EXIT INT TERM
+pids=""
+
+# kill_tree <pid> stops <pid>, kills every descendant of it (a worker's
+# `go test -c`, the compiler and linker under it, a test binary and the
+# children it re-execs), then kills <pid> itself. Stopping it first keeps it
+# from starting a new child while its tree is walked.
+kill_tree() {
+	kill -STOP "$1" 2>/dev/null || return 0
+	for child in $(ps -A -o pid= -o ppid= 2>/dev/null | while read -r p pp; do [ "$pp" = "$1" ] && echo "$p"; done); do
+		kill_tree "$child"
+	done
+	kill -TERM "$1" 2>/dev/null || true
+	kill -CONT "$1" 2>/dev/null || true
+}
+
+# On INT or TERM every worker's whole process tree is killed and waited
+# for BEFORE the EXIT trap removes workdir, so no build or test binary is
+# still writing into a directory that is being removed.
+on_signal() {
+	trap '' INT TERM
+	for p in $pids; do
+		kill_tree "$p"
+	done
+	wait
+	exit 1
+}
+trap 'rm -rf "$workdir"' EXIT
+trap on_signal INT TERM
 
 rawdir="$workdir/rawcounters"
 mkdir -p "$rawdir"
 
-i=0
-for pkg in $packages; do
-	i=$((i + 1))
+# cover_one <i> <pkg> builds and runs one package's coverage-instrumented
+# test binary. The packages run concurrently, as `go test` runs packages
+# (#2179: one after another they set the rest coverage leg's wall time);
+# each writes its own binary, log and exit status under workdir, and the
+# covdata files every process writes into rawdir carry its own pid in
+# their names.
+cover_one() {
+	i=$1
+	pkg=$2
 	bin="$workdir/pkg$i.test"
 	# -c compiles the test binary without running it, exactly as `go test`
 	# would for this package, WITH coverage instrumentation. Running the
@@ -156,8 +195,40 @@ for pkg in $packages; do
 	if ! (cd "$pkgdir" && "$bin" -test.timeout="$TIMEOUT" -test.gocoverdir="$rawdir"); then
 		die "coverage-instrumented test run for $pkg failed (see output above)"
 	fi
-	unset GOCOVERDIR
+}
+
+# JOBS workers share the packages round-robin, so at most JOBS packages
+# build or run at once (#2179 review: nine concurrent -race builds starved
+# the bulk run of CPU).
+w=0
+while [ "$w" -lt "$JOBS" ]; do
+	(
+		i=0
+		for pkg in $packages; do
+			i=$((i + 1))
+			[ $(((i - 1) % JOBS)) -eq "$w" ] || continue
+			rc=0
+			(cover_one "$i" "$pkg") > "$workdir/pkg$i.log" 2>&1 || rc=$?
+			echo "$rc" > "$workdir/pkg$i.rc"
+		done
+	) &
+	pids="$pids $!"
+	w=$((w + 1))
 done
+wait
+
+# Each package's output is printed whole and in discovery order, and every
+# package that failed is named, not only the first.
+failed=""
+i=0
+for pkg in $packages; do
+	i=$((i + 1))
+	cat "$workdir/pkg$i.log"
+	if [ "$(cat "$workdir/pkg$i.rc" 2>/dev/null)" != 0 ]; then
+		failed="$failed $pkg"
+	fi
+done
+[ -z "$failed" ] || die "coverage-instrumented test run failed for:$failed"
 
 fragment="$workdir/fragment.out"
 if ! "$GO" tool covdata textfmt -i="$rawdir" -o="$fragment"; then

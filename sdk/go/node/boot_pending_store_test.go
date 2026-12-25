@@ -42,7 +42,7 @@ func TestBootPendingRecordStore_NoSOIssuedNeedsNoQuorum(t *testing.T) {
 		t.Fatalf("close replica %d: %v", replicas[i+1].id, err)
 	}
 	survivor := nodes[0]
-	svcNode := survivor.Services()
+	svcNode := survivor.svcNode.Load() // pre-admission graph: no quorum, so the release check never admits this node
 	if svcNode == nil {
 		t.Fatal("survivor has no services")
 	}

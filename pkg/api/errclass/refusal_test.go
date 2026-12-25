@@ -16,15 +16,19 @@ package errclass
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
 	"github.com/jeremyhahn/go-qrdb/internal/wireconflict"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	dberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -241,6 +245,242 @@ func TestRefusal_lockOutcomeUnderAnotherClassCarriesNone(t *testing.T) {
 	}
 	if reason, md, ok := Refusal(err); ok || reason != "" || md != nil {
 		t.Fatalf("Refusal() = %q, %v, %v; want none", reason, md, ok)
+	}
+}
+
+// TestRefusal_serverWriteRefusals proves the four refusals a SQLite page
+// store write reads as outcomes cross the wire with a reason and metadata
+// that rebuild the typed error (go-qrdb#926).
+func TestRefusal_serverWriteRefusals(t *testing.T) {
+	tests := []struct {
+		name   string
+		err    error
+		reason string
+		decode func(map[string]string) error
+	}{
+		{
+			name:   "write guard refused",
+			err:    &service.WriteGuardRefusedError{Key: "sqlite/db/writer"},
+			reason: service.ReasonWriteGuardRefused,
+			decode: func(md map[string]string) error { return service.WriteGuardRefusedFromMetadata(md) },
+		},
+		{
+			name:   "command conflict",
+			err:    &service.CommandConflictError{Message: "prefix moved"},
+			reason: service.ReasonCommandConflict,
+			decode: func(md map[string]string) error { return service.CommandConflictFromMetadata(md) },
+		},
+		{
+			name:   "quota exceeded",
+			err:    &quota.ExceededError{TenantID: "t1", Resource: quota.ResourceSQLiteDatabases, Current: 3, Limit: 3},
+			reason: quota.ReasonQuotaExceeded,
+			decode: func(md map[string]string) error { return quota.ExceededFromMetadata(md) },
+		},
+		{
+			name:   "entitlement denied",
+			err:    &quota.EntitlementError{TenantID: "t1", Feature: "sqlite_vfs"},
+			reason: quota.ReasonEntitlementDenied,
+			decode: func(md map[string]string) error { return quota.EntitlementFromMetadata(md) },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reason, md, ok := Refusal(&wrappedError{tt.err})
+			if !ok || reason != tt.reason {
+				t.Fatalf("Refusal() = %q, %v; want %q, true", reason, ok, tt.reason)
+			}
+			if got := tt.decode(md); !reflect.DeepEqual(got, tt.err) {
+				t.Fatalf("metadata decodes to %+v, want %+v", got, tt.err)
+			}
+		})
+	}
+}
+
+// TestRefusal_serverWriteRefusalUnderAnotherClassCarriesNone proves a write
+// refusal wrapped by an error of another class does not reach the client as
+// the refusal.
+func TestRefusal_serverWriteRefusalUnderAnotherClassCarriesNone(t *testing.T) {
+	err := &user.IndexCompensationError{Op: "update", Cause: &quota.ExceededError{TenantID: "t1"}}
+	if got := Classify(err); got != DataLoss {
+		t.Fatalf("Classify() = %v, want DataLoss", got)
+	}
+	if reason, md, ok := Refusal(err); ok || reason != "" || md != nil {
+		t.Fatalf("Refusal() = %q, %v, %v; want none", reason, md, ok)
+	}
+}
+
+// TestRefusal_barrierKeyOutcomes proves a key provider's refusal and outage
+// cross the wire with the barrier alone: the client rebuilds the typed error,
+// and the refusal's reason and the outage's cause stay on the server.
+func TestRefusal_barrierKeyOutcomes(t *testing.T) {
+	tests := []struct {
+		name   string
+		err    error
+		class  Class
+		reason string
+	}{
+		{"refused", &seal.BarrierKeyRefusedError{Barrier: "b1", Reason: "pcr 7 mismatch"}, PermissionDenied, barrierkeywire.ReasonRefused},
+		{"unavailable", &seal.BarrierKeyUnavailableError{Barrier: "b1", Err: errors.New("dial hsm: connection refused")}, Unavailable, barrierkeywire.ReasonUnavailable},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := &wrappedError{tc.err}
+			if got := Classify(err); got != tc.class {
+				t.Fatalf("Classify() = %v, want %v", got, tc.class)
+			}
+			reason, md, ok := Refusal(err)
+			if !ok || reason != tc.reason {
+				t.Fatalf("Refusal() = %q, %v; want %q, true", reason, ok, tc.reason)
+			}
+			if want := barrierkeywire.Metadata("b1"); !reflect.DeepEqual(md, want) {
+				t.Fatalf("metadata = %v, want %v (the barrier alone)", md, want)
+			}
+			rebuilt := transport.RefusalError(reason, md)
+			if rebuilt == nil {
+				t.Fatalf("RefusalError(%q) = nil", reason)
+			}
+			if reflect.TypeOf(rebuilt) != reflect.TypeOf(tc.err) {
+				t.Fatalf("rebuilt %T, want %T", rebuilt, tc.err)
+			}
+			if msg := Message(err); msg != rebuilt.Error() {
+				t.Fatalf("Message() = %q, want %q (the outcome and barrier alone)", msg, rebuilt.Error())
+			}
+			switch e := rebuilt.(type) {
+			case *seal.BarrierKeyRefusedError:
+				if e.Barrier != "b1" || e.Reason != "" {
+					t.Fatalf("rebuilt refusal = %+v; want barrier b1 and no reason", e)
+				}
+			case *seal.BarrierKeyUnavailableError:
+				if e.Barrier != "b1" || e.Err != nil {
+					t.Fatalf("rebuilt outage = %+v; want barrier b1 and no cause", e)
+				}
+			}
+		})
+	}
+}
+
+// TestRefusal_barrierKeyOutcomeUnderAnotherClassCarriesNone proves a key
+// provider outcome wrapped by an error of another class does not reach the
+// client as the outcome.
+func TestRefusal_barrierKeyOutcomeUnderAnotherClassCarriesNone(t *testing.T) {
+	for _, cause := range []error{
+		&seal.BarrierKeyRefusedError{Barrier: "b1", Reason: "pcr 7 mismatch"},
+		&seal.BarrierKeyUnavailableError{Barrier: "b1"},
+	} {
+		err := &user.IndexCompensationError{Op: "update", Cause: cause}
+		if got := Classify(err); got != DataLoss {
+			t.Fatalf("Classify(%T) = %v, want DataLoss", cause, got)
+		}
+		if reason, md, ok := Refusal(err); ok || reason != "" || md != nil {
+			t.Fatalf("Refusal(%T) = %q, %v, %v; want none", cause, reason, md, ok)
+		}
+		// The provider's reason stays on the node whatever class the outer
+		// error answers (SPEC barrier-key-provider).
+		if msg := Message(err); strings.Contains(msg, "pcr 7 mismatch") {
+			t.Fatalf("Message(%T) = %q carries the provider's reason", cause, msg)
+		}
+	}
+}
+
+// TestRefusal_unsealFailureOverBarrierKeyOutcomeKeepsItsReason: an unseal
+// failure whose strategy's error is a key provider outcome answers the
+// unseal failure's class, and its own reason reaches the client --
+// errors.Is(err, seal.ErrUnsealFailed) holds there -- while no field of the
+// provider's outcome or of the cause behind it does.
+func TestRefusal_unsealFailureOverBarrierKeyOutcomeKeepsItsReason(t *testing.T) {
+	for name, cause := range map[string]error{
+		"refused":     &seal.BarrierKeyRefusedError{Barrier: "tenant/acme", Reason: "pcr 7 mismatch"},
+		"unavailable": &seal.BarrierKeyUnavailableError{Barrier: "tenant/acme", Err: errors.New("hsm slot 7 down")},
+		"wrapped":     &wrappedError{&seal.BarrierKeyUnavailableError{Barrier: "tenant/acme", Err: errors.New("hsm slot 7 down")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := &wrappedError{&seal.UnsealError{Strategy: "test-kms", Err: cause}}
+			if got := Classify(err); got != Internal {
+				t.Fatalf("Classify() = %v, want Internal", got)
+			}
+			reason, md, ok := Refusal(err)
+			if !ok || reason != transport.ReasonBarrierUnsealFailed {
+				t.Fatalf("Refusal() = %q, %v, %v; want %q", reason, md, ok, transport.ReasonBarrierUnsealFailed)
+			}
+			if len(md) != 0 {
+				t.Fatalf("Refusal() metadata = %v, want none", md)
+			}
+			rebuilt := transport.RefusalError(reason, md)
+			if !errors.Is(rebuilt, seal.ErrUnsealFailed) {
+				t.Fatalf("the client's error %v is not seal.ErrUnsealFailed", rebuilt)
+			}
+			if errors.Is(rebuilt, seal.ErrBarrierKeyUnavailable) || errors.Is(rebuilt, seal.ErrBarrierKeyRefused) {
+				t.Fatalf("the client's error %v carries the provider's outcome", rebuilt)
+			}
+			if msg := Message(err); strings.Contains(msg, "pcr 7") || strings.Contains(msg, "hsm slot 7") {
+				t.Fatalf("Message() = %q carries the provider's cause", msg)
+			}
+			if d, ok := RetryAfter(err); ok {
+				t.Fatalf("RetryAfter() = %v, want none", d)
+			}
+		})
+	}
+}
+
+// TestPruneKeyErrors_cutsTheProviderOutcome: the pruned chain answers the
+// outer error's own identity and never the provider's outcome or its cause.
+func TestPruneKeyErrors_cutsTheProviderOutcome(t *testing.T) {
+	cause := errors.New("hsm slot 7 down")
+	key := &seal.BarrierKeyUnavailableError{Barrier: "tenant/acme", Err: cause}
+	outer := &seal.UnsealError{Strategy: "test-kms", Err: key}
+	sibling := errors.New("joined beside the outcome")
+	pruned := pruneKeyErrors(&wrappedError{errors.Join(outer, sibling)})
+	if !errors.Is(pruned, seal.ErrUnsealFailed) {
+		t.Fatal("the pruned chain lost the unseal failure")
+	}
+	if got, ok := errors.AsType[*seal.UnsealError](pruned); !ok || got != outer {
+		t.Fatalf("errors.As(*seal.UnsealError) = %v, %v; want the outer error", got, ok)
+	}
+	for _, target := range []error{cause, key, seal.ErrBarrierKeyUnavailable, sibling} {
+		if errors.Is(pruned, target) {
+			t.Fatalf("the pruned chain reaches %v", target)
+		}
+	}
+	if _, ok := errors.AsType[*seal.BarrierKeyUnavailableError](pruned); ok {
+		t.Fatal("the pruned chain reaches the provider's outcome")
+	}
+	if strings.Contains(pruned.Error(), "hsm slot 7") {
+		t.Fatalf("the pruned chain prints the cause: %q", pruned.Error())
+	}
+	if pruneKeyErrors(key) != nil {
+		t.Fatal("a key provider error prunes to nothing")
+	}
+	plain := errors.New("plain")
+	if pruneKeyErrors(plain) != plain {
+		t.Fatal("an error without a key provider error is itself")
+	}
+}
+
+// TestPruneKeyErrors_unwrapsEachWrapperForm: the pruned chain reaches the
+// outer error through each wrapper form its Unwrap reads -- a single %w, and
+// a multi-%w whose Unwrap returns a slice -- and cuts what is joined beside
+// it at every depth.
+func TestPruneKeyErrors_unwrapsEachWrapperForm(t *testing.T) {
+	cause := errors.New("hsm slot 7 down")
+	key := &seal.BarrierKeyUnavailableError{Barrier: "tenant/acme", Err: cause}
+	outer := &seal.UnsealError{Strategy: "test-kms", Err: key}
+	sibling := errors.New("wrapped beside the outcome")
+	for name, err := range map[string]error{
+		"single":            fmt.Errorf("open: %w", outer),
+		"multi":             fmt.Errorf("open: %w; %w", sibling, outer),
+		"single over multi": fmt.Errorf("init: %w", fmt.Errorf("open: %w; %w", outer, sibling)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			pruned := pruneKeyErrors(err)
+			if got, ok := errors.AsType[*seal.UnsealError](pruned); !ok || got != outer {
+				t.Fatalf("errors.As(*seal.UnsealError) = %v, %v; want the outer error", got, ok)
+			}
+			for _, target := range []error{cause, key, seal.ErrBarrierKeyUnavailable, sibling} {
+				if errors.Is(pruned, target) {
+					t.Fatalf("the pruned chain reaches %v", target)
+				}
+			}
+		})
 	}
 }
 

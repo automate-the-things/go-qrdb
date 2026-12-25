@@ -47,6 +47,22 @@ func TestRoleWrites_AdminDoesNotHoldDelete(t *testing.T) {
 	}
 }
 
+// TestAdminDoesNotHoldMovePrefix pins that an Admin-only identity is refused
+// the atomic prefix move. Every transport gates MovePrefix on
+// mvcc:move_prefix alone, and a move carries extra puts and deletes on keys
+// the caller chooses, so granting it to the Admin -- which holds neither
+// kv:put nor transaction:execute -- would let it write tenant data.
+func TestAdminDoesNotHoldMovePrefix(t *testing.T) {
+	for _, p := range []Permission{MVCCMovePrefix, KVPut, TransactionExecute} {
+		if HasRoleGrant(RoleAdmin, p) {
+			t.Errorf("HasRoleGrant(%q, %q): got true, want false", RoleAdmin, p)
+		}
+	}
+	if !HasRoleGrant(RoleOperator, MVCCMovePrefix) {
+		t.Errorf("HasRoleGrant(%q, %q): got false, want true", RoleOperator, MVCCMovePrefix)
+	}
+}
+
 // TestRoleWrites_AreSelfScoped pins the scope that keeps a tenant Admin's
 // role writes in its own tenant. ScopeCross would make the grant inert for
 // every tenant Admin; an undeclared scope would fail open.

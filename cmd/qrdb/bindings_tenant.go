@@ -163,6 +163,40 @@ func (b *TenantBinding) UpdateEntitlements(req *transport.UpdateTenantEntitlemen
 	return resp, nil
 }
 
+// SetRegistration sets the tenant's account registration mode
+// (invite_only, open or inherit).
+func (b *TenantBinding) SetRegistration(req *transport.SetTenantRegistrationRequest) (*transport.TenantRegistration, error) {
+	b.logger.Debug("SetRegistration called")
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("SetRegistration failed", "error", err)
+		return nil, err
+	}
+	resp, err := cl.Tenants().SetTenantRegistration(context.Background(), req)
+	if err != nil {
+		b.logger.Error("SetRegistration failed", "error", err)
+		return nil, err
+	}
+	b.logger.Debug("SetRegistration completed", "id", resp.TenantID, "mode", resp.Mode)
+	return resp, nil
+}
+
+// GetRegistration reads the tenant's own and effective registration mode.
+func (b *TenantBinding) GetRegistration(tenantID string) (*transport.TenantRegistration, error) {
+	b.logger.Debug("GetRegistration called", "id", tenantID)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("GetRegistration failed", "error", err)
+		return nil, err
+	}
+	resp, err := cl.Tenants().GetTenantRegistration(context.Background(), tenantID)
+	if err != nil {
+		b.logger.Error("GetRegistration failed", "error", err)
+		return nil, err
+	}
+	return resp, nil
+}
+
 // BarrierInit initializes the per-tenant cryptographic barrier, proving
 // possession with the key of the active connection's client certificate.
 func (b *TenantBinding) BarrierInit(req *transport.TenantBarrierInitRequest) error {
@@ -218,6 +252,81 @@ func (b *TenantBinding) BarrierStatus(tenantID string) (*transport.TenantBarrier
 	return status, nil
 }
 
+// BarrierSeal seals the per-tenant barrier: the tenant's data is unreadable
+// until the barrier is unsealed again.
+func (b *TenantBinding) BarrierSeal(tenantID string) error {
+	b.logger.Debug("BarrierSeal called", "tenantID", tenantID)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("BarrierSeal failed", "error", err)
+		return err
+	}
+	if err := cl.Tenants().TenantBarrierSeal(context.Background(), &transport.TenantBarrierSealRequest{TenantID: tenantID}); err != nil {
+		b.logger.Error("BarrierSeal failed", "tenantID", tenantID, "error", err)
+		return err
+	}
+	b.logger.Debug("BarrierSeal completed", "tenantID", tenantID)
+	return nil
+}
+
+// ListDeleted returns one page of retired tenant ids: ids of deleted tenants,
+// which can never be used again. A nil request asks for the first page at the
+// server's default size.
+func (b *TenantBinding) ListDeleted(req *transport.ListDeletedTenantsRequest) (*transport.ListDeletedTenantsResponse, error) {
+	b.logger.Debug("ListDeleted called")
+	if req == nil {
+		req = &transport.ListDeletedTenantsRequest{}
+	}
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("ListDeleted failed", "error", err)
+		return nil, err
+	}
+	resp, err := cl.Tenants().ListDeletedTenants(context.Background(), req)
+	if err != nil {
+		b.logger.Error("ListDeleted failed", "error", err)
+		return nil, err
+	}
+	b.logger.Debug("ListDeleted completed", "count", len(resp.Tenants))
+	return resp, nil
+}
+
+// ReconcileDeleted reclaims, on the node the client is connected to, the
+// directories of retired tenant ids. A pass that failed for only some ids
+// answers its report with no error, as the REST route answers 200 with it:
+// the report's failed list names them.
+func (b *TenantBinding) ReconcileDeleted() (*transport.ReconcileDeletedTenantsResponse, error) {
+	b.logger.Debug("ReconcileDeleted called")
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("ReconcileDeleted failed", "error", err)
+		return nil, err
+	}
+	resp, err := cl.Tenants().ReconcileDeletedTenants(context.Background())
+	var partial *transport.ReconcileDeletedTenantsError
+	if err != nil && (resp == nil || !errors.As(err, &partial)) {
+		b.logger.Error("ReconcileDeleted failed", "error", err)
+		return nil, err
+	}
+	if resp == nil {
+		err := &NoReconcileReportError{}
+		b.logger.Error("ReconcileDeleted failed", "error", err)
+		return nil, err
+	}
+	b.logger.Debug("ReconcileDeleted completed", "inspected", resp.Inspected, "failed", len(resp.Failed))
+	return resp, nil
+}
+
+// NoReconcileReportError is returned when the client answers a deleted-tenant
+// reconcile pass with neither a report nor an error: the pass's outcome is
+// unknown, so the binding refuses to report it as an empty success.
+type NoReconcileReportError struct{}
+
+// Error returns a human-readable description.
+func (e *NoReconcileReportError) Error() string {
+	return "qrdb: reconcile deleted tenants: the client returned no report and no error"
+}
+
 // AddTrustAnchors registers the CA certificates in certsPEM as trust anchors
 // of tenantID, which must be the connected caller's own tenant. The tenant is
 // an explicit argument, as on ListTrustAnchors and RemoveTrustAnchor: the
@@ -268,4 +377,87 @@ func (b *TenantBinding) RemoveTrustAnchor(tenantID, fingerprint string) error {
 		return err
 	}
 	return nil
+}
+
+// DEKStatus returns the caller tenant's DEK keyring: its algorithm, current
+// version and every version's state. Never key material. An empty tenantID
+// means the caller's tenant; any other tenant is refused by the server.
+func (b *TenantBinding) DEKStatus(tenantID string) (*transport.TenantDEKStatusResponse, error) {
+	b.logger.Debug("DEKStatus called", "tenantID", tenantID)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("DEKStatus failed", "error", err)
+		return nil, err
+	}
+	st, err := cl.DEK().TenantDEKStatus(context.Background(), &transport.TenantDEKRequest{TenantID: tenantID})
+	if err != nil {
+		b.logger.Error("DEKStatus failed", "error", err)
+		return nil, err
+	}
+	return st, nil
+}
+
+// DEKRotate adds a key version to the caller tenant's keyring and makes it
+// current, returning the keyring as DEKStatus does.
+func (b *TenantBinding) DEKRotate(tenantID string) (*transport.TenantDEKStatusResponse, error) {
+	b.logger.Debug("DEKRotate called", "tenantID", tenantID)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("DEKRotate failed", "error", err)
+		return nil, err
+	}
+	st, err := cl.DEK().TenantDEKRotate(context.Background(), &transport.TenantDEKRequest{TenantID: tenantID})
+	if err != nil {
+		b.logger.Error("DEKRotate failed", "error", err)
+		return nil, err
+	}
+	return st, nil
+}
+
+// DEKRetire destroys an old version's key, irreversibly; the current
+// version is refused. Returns the keyring as DEKStatus does.
+func (b *TenantBinding) DEKRetire(tenantID string, version uint64) (*transport.TenantDEKStatusResponse, error) {
+	b.logger.Debug("DEKRetire called", "tenantID", tenantID, "version", version)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("DEKRetire failed", "error", err)
+		return nil, err
+	}
+	st, err := cl.DEK().TenantDEKRetire(context.Background(), &transport.TenantDEKRetireRequest{TenantID: tenantID, Version: version})
+	if err != nil {
+		b.logger.Error("DEKRetire failed", "error", err)
+		return nil, err
+	}
+	return st, nil
+}
+
+// DEKRewrap re-encrypts a base64 ciphertext under the current version
+// without revealing the plaintext. aadB64 must equal the AAD given at
+// encryption (empty for none). A value that is not base64 is refused before
+// any call, naming the field.
+func (b *TenantBinding) DEKRewrap(tenantID, ciphertextB64, aadB64 string) (*transport.TenantDEKRewrapResponse, error) {
+	b.logger.Debug("DEKRewrap called", "tenantID", tenantID)
+	ciphertext, err := decodeDEKArg("ciphertext", ciphertextB64)
+	if err != nil {
+		return nil, err
+	}
+	aad, err := decodeDEKArg("aad", aadB64)
+	if err != nil {
+		return nil, err
+	}
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("DEKRewrap failed", "error", err)
+		return nil, err
+	}
+	rw, err := cl.DEK().TenantDEKRewrap(context.Background(), &transport.TenantDEKRewrapRequest{
+		TenantID:   tenantID,
+		Ciphertext: ciphertext,
+		AAD:        aad,
+	})
+	if err != nil {
+		b.logger.Error("DEKRewrap failed", "error", err)
+		return nil, err
+	}
+	return rw, nil
 }

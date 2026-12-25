@@ -202,23 +202,21 @@ func TestNewServerPanicsWhenModuleGRPCMethodHasNoPermission(t *testing.T) {
 	)
 }
 
-// TestModuleStreamingMethodIsNotProjected pins the documented streaming gap:
-// a module's streaming RPC (grpc.ServiceDesc.Streams) is not projected onto
-// the QUIC frame protocol, so registering only a streaming method must not
-// panic and must not register any frame handler. This is what keeps a
-// module free to expose streaming operations elsewhere (gRPC, unix) without
-// RegisterQUIC becoming a construction-time error.
-func TestModuleStreamingMethodIsNotProjected(t *testing.T) {
+// TestModuleClientStreamingMethodIsNotProjected pins the remaining streaming
+// gap: a module's client-streaming or bidirectional RPC is not projected onto
+// the QUIC frame protocol (one request per stream), so registering it must
+// not panic and must register no handler -- it carries no permission option
+// here, and is still skipped rather than failing construction. Server
+// streaming is projected (module_stream_test.go).
+func TestModuleClientStreamingMethodIsNotProjected(t *testing.T) {
 	module := &grpcModule{
 		impl: struct{}{},
 		desc: &grpc.ServiceDesc{
 			ServiceName: "testmodule.v1.WidgetService",
 			HandlerType: (*any)(nil),
 			Streams: []grpc.StreamDesc{
-				{
-					StreamName:    "WatchWidgets",
-					ServerStreams: true,
-				},
+				{StreamName: "UploadWidgets", ClientStreams: true},
+				{StreamName: "ChatWidgets", ClientStreams: true, ServerStreams: true},
 			},
 		},
 	}
@@ -230,8 +228,13 @@ func TestModuleStreamingMethodIsNotProjected(t *testing.T) {
 	)
 	t.Cleanup(srv.Stop)
 
-	if _, ok := srv.handlers["/testmodule.v1.WidgetService/WatchWidgets"]; ok {
-		t.Fatal("a streaming method must not be registered in the frame dispatch map")
+	for _, m := range []string{"/testmodule.v1.WidgetService/UploadWidgets", "/testmodule.v1.WidgetService/ChatWidgets"} {
+		if _, ok := srv.handlers[m]; ok {
+			t.Fatalf("%s must not be in the frame dispatch map", m)
+		}
+		if _, ok := srv.streamHandlers[m]; ok {
+			t.Fatalf("%s must not be in the stream dispatch map", m)
+		}
 	}
 }
 

@@ -1021,8 +1021,11 @@ func TestHub_WatcherClose_DuringReplay_DoesNotAwaitScan(t *testing.T) {
 			{rev: 2, key: "replay-close", value: "b"},
 			{rev: 3, key: "replay-close", value: "c"},
 		},
-		gate:   gate,
-		firstN: 1,
+		gate: gate,
+		// Park after the second change: a replayed revision is delivered
+		// once the next one shows it whole, so revision 1 reaches the
+		// channel when the scan reads revision 2, just before it parks.
+		firstN: 2,
 	}
 
 	h := NewHub()

@@ -34,6 +34,21 @@ func lockFile(f *os.File) error {
 	return windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK, 0, lockedRegionBytes, 0, ol)
 }
 
+// tryLockFile takes an exclusive LockFileEx lock on the first byte of f
+// without waiting. It reports false, with a nil error, when another handle
+// holds the lock.
+func tryLockFile(f *os.File) (bool, error) {
+	ol := new(windows.Overlapped)
+	err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, lockedRegionBytes, 0, ol)
+	if err == windows.ERROR_LOCK_VIOLATION {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // unlockFile releases the LockFileEx lock on the first byte of f.
 func unlockFile(f *os.File) error {
 	ol := new(windows.Overlapped)

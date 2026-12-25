@@ -264,7 +264,7 @@ describe('batch format listings over REST', () => {
         vi.unstubAllGlobals();
     });
 
-    // The GUI adds no server API (docs/desktop-gui/api.md): the browser
+    // The GUI adds no server API (qrdb-console repository): the browser
     // client lists the fixed import formats itself, and the codec list is
     // the desktop binding's, so the GUI falls back to its default codec.
     it('lists the import formats without a request and leaves codecs to the desktop', async () => {

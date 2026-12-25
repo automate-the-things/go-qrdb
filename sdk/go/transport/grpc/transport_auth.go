@@ -25,6 +25,7 @@ import (
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/enrollconv"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/pendingttl"
 )
 
 // Compile-time interface assertions.
@@ -79,6 +80,10 @@ func (t *Transport) CreateUser(ctx context.Context, req *transport.CreateUserReq
 	ttlSeconds, err := req.PendingTTLSeconds()
 	if err != nil {
 		return nil, &transport.RequestError{Method: "CreateUser", Err: err}
+	}
+	// A TTL goes only to a server that lists pending-user-ttl as active.
+	if err := pendingttl.Require(ctx, req, t.Capabilities, int(codes.PermissionDenied)); err != nil {
+		return nil, err
 	}
 
 	resp, err := t.client.CreateUser(ctx, &pb.CreateUserRequest{

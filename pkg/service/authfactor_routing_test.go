@@ -24,8 +24,10 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // ---------------------------------------------------------------------------
@@ -74,20 +76,20 @@ var _ authfactors.Factor = (*stubAuthFactor)(nil)
 // ---------------------------------------------------------------------------
 
 type authFactorTenantHarness struct {
-	shared *kvstore.MemoryKVStore
+	shared *kvstoretest.GuardedMemoryStore
 	res    tenant.StoreResolver
 	svc    AuthFactorServicer
 }
 
 func newAuthFactorTenantHarness(t *testing.T, tenantIDs ...string) *authFactorTenantHarness {
 	t.Helper()
-	shared := kvstore.NewMemoryKVStore()
+	shared := kvstoretest.NewGuardedMemoryStore()
 	tenants, err := tenant.NewKVTenantService(shared, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 	for _, id := range tenantIDs {
-		if _, err := tenants.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix); err != nil {
+		if _, err := tenants.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}

@@ -51,7 +51,7 @@ func joinWithoutBarrier(t *testing.T, reg *seal.BarrierRegistry, tenantID string
 func TestRegisterTenantShell_OwnerCustody(t *testing.T) {
 	svc, reg := newPlatformService(t, &bookDouble{}, nil)
 	ctx := context.Background()
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationRaft); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationRaft, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	joinWithoutBarrier(t, reg, "acme")
@@ -91,7 +91,7 @@ func TestRegisterTenantShell_PlatformCustodyThenSelfInit(t *testing.T) {
 		t.Run(string(isolation), func(t *testing.T) {
 			svc, reg := newPlatformService(t, &bookDouble{}, &platformSignerDouble{raw: []byte("signed")})
 			ctx := context.Background()
-			if _, err := svc.CreateTenant(ctx, "acme", "Acme", isolation, WithBarrierAutoUnseal(true)); err != nil {
+			if _, err := svc.CreateTenant(ctx, "acme", "Acme", isolation, WithBarrierAutoUnseal(true), testFirstAdmin()); err != nil {
 				t.Fatalf("CreateTenant: %v", err)
 			}
 			joinWithoutBarrier(t, reg, "acme")
@@ -107,7 +107,7 @@ func TestRegisterTenantShell_PlatformCustodyThenSelfInit(t *testing.T) {
 				t.Fatal("a platform-custody shell must be sealed and hold no key before self-init")
 			}
 
-			if err := svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategySystemBarrier, ""); err != nil {
+			if err := svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategySystemBarrier, "", 1); err != nil {
 				t.Fatalf("TenantBarrierSelfInit: %v", err)
 			}
 			served, err := reg.GetTenant("acme")
@@ -138,7 +138,7 @@ func TestRegisterTenantShell_LeavesOtherTenantsAlone(t *testing.T) {
 		t.Fatalf("an unknown tenant got a barrier: GetTenant = %v", err)
 	}
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationRaft); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationRaft, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	created, err := reg.GetTenant("acme")

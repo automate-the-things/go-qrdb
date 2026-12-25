@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // awaitFeatureActive waits until every node judges feature active
@@ -75,7 +76,7 @@ func TestClusteredNode_FollowersAcknowledgeAnUndoWhileServing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), clusterFormationBudget)
 	defer cancel()
 	tenants := leader.Services().Tenant
-	if _, err := tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix); err != nil {
+	if _, err := tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	undoer, ok := tenants.(tenant.CreateUndoer)
@@ -92,7 +93,7 @@ func TestClusteredNode_FollowersAcknowledgeAnUndoWhileServing(t *testing.T) {
 	poll := time.NewTicker(clusterPollInterval)
 	defer poll.Stop()
 	for {
-		_, err := tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix)
+		_, err := tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin())
 		if err == nil {
 			return
 		}

@@ -61,7 +61,7 @@ func TestPebbleStorage_RealSealRefusesPublicReadsWhileAdmittedWorkCompletes(t *t
 		t.Fatalf("Set: %v", err)
 	}
 
-	adm, err := s.Admit()
+	adm, err := pebblestore.AdmitForTest(s)
 	if err != nil {
 		t.Fatalf("Admit: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestPebbleStorage_AdmittedWritesRefusedAfterDrainTimeoutSeal(t *testing.T) 
 		t.Fatalf("Set: %v", err)
 	}
 
-	adm, err := s.Admit()
+	adm, err := pebblestore.AdmitForTest(s)
 	if err != nil {
 		t.Fatalf("Admit: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestPebbleStorage_AdmittedWritesRefusedAfterDrainTimeoutSeal(t *testing.T) 
 	}
 
 	var refused *pebblestore.SealedError
-	if err := adm.Commit(batch); !errors.As(err, &refused) {
+	if err := batch.Commit(); !errors.As(err, &refused) {
 		t.Fatalf("admitted Commit on a sealed barrier = %v; want a *SealedError", err)
 	}
 	if err := view.Set([]byte("viewed"), []byte("1")); !errors.As(err, &refused) {
@@ -185,7 +185,7 @@ func TestPebbleStorage_AdmittedDecisionReadsRefusedAfterDrainTimeoutSeal(t *test
 		t.Fatalf("Set p/1: %v", err)
 	}
 
-	adm, err := s.Admit()
+	adm, err := pebblestore.AdmitForTest(s)
 	if err != nil {
 		t.Fatalf("Admit: %v", err)
 	}

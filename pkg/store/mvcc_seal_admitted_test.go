@@ -56,8 +56,9 @@ func TestMVCCUpdate_RealSealAfterAdmissionCompletesThePut(t *testing.T) {
 	s, b := openSealedMVCC(t)
 
 	var sealed <-chan error
-	s.admittedHook = func() {
-		s.admittedHook = nil
+	t.Cleanup(func() { mvccUpdateAdmittedHook = nil })
+	mvccUpdateAdmittedHook = func() {
+		mvccUpdateAdmittedHook = nil
 		sealed = startSeal(b)
 	}
 	if err := s.Update(context.Background(), []sm.Entry{mvccPutEntry(2, []byte("k"), []byte("v2"), 0)}, make([]sm.Result, 1)); err != nil {
@@ -83,8 +84,9 @@ func TestMVCCUpdate_RealSealLookupQueuedBehindPublicationIsRefused(t *testing.T)
 
 	var sealed <-chan error
 	hooked := make(chan struct{})
-	s.committedHook = func() {
-		s.committedHook = nil
+	t.Cleanup(func() { updateCommittedHook = nil })
+	updateCommittedHook = func() {
+		updateCommittedHook = nil
 		sealed = startSeal(b)
 		// Held across the Update's RUnlock, this read lock keeps its
 		// exclusive Lock pending, so the test sees it queued.

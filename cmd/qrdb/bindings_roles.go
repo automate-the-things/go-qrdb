@@ -174,3 +174,77 @@ func (b *RoleBinding) ListPermissions() (*transport.ListPermissionsResponse, err
 	b.logger.Debug("ListPermissions completed")
 	return resp, nil
 }
+
+// Reconcile converges the built-in roles of one tenant (req.TenantID; empty
+// means the caller's own tenant) with this build and returns what changed.
+// The server authorizes it (roles:create, and the strict posture's
+// SO-exclusive check); the binding decides nothing.
+func (b *RoleBinding) Reconcile(req *transport.ReconcileRolesRequest) (*transport.ReconcileRolesResponse, error) {
+	tenantID := ""
+	if req != nil {
+		tenantID = req.TenantID
+	}
+	b.logger.Debug("Reconcile called", "tenantID", tenantID)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("Reconcile failed", "error", err)
+		return nil, err
+	}
+	resp, err := cl.Roles().ReconcileBuiltInRoles(context.Background(), req)
+	if err != nil {
+		b.logger.Error("Reconcile failed", "tenantID", tenantID, "error", err)
+		return nil, err
+	}
+	b.logger.Debug("Reconcile completed", "tenantID", resp.TenantID, "changed", len(resp.Roles))
+	return resp, nil
+}
+
+// ReconcileAllTenants converges the built-in roles of every live tenant in
+// one pass (the platform operator's roles:reconcile_all). Sealed and refusing
+// tenants are skipped and a failed tenant is reported, not fatal.
+func (b *RoleBinding) ReconcileAllTenants() (*transport.ReconcileAllTenantsRolesResponse, error) {
+	b.logger.Debug("ReconcileAllTenants called")
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("ReconcileAllTenants failed", "error", err)
+		return nil, err
+	}
+	resp, err := cl.Roles().ReconcileBuiltInRolesAllTenants(context.Background())
+	if err != nil {
+		b.logger.Error("ReconcileAllTenants failed", "error", err)
+		return nil, err
+	}
+	b.logger.Debug("ReconcileAllTenants completed",
+		"tenants", len(resp.Tenants), "skipped", len(resp.Skipped), "failed", len(resp.Failed))
+	return resp, nil
+}
+
+// ListOwnPermissions returns the authenticated caller's own effective
+// permissions, wildcards expanded, each with its tenancy scope. The
+// identity is the connection's; any authenticated caller may read its own
+// grants, so no permission beyond authentication is needed.
+func (b *RoleBinding) ListOwnPermissions() ([]transport.PermissionInfo, error) {
+	b.logger.Debug("ListOwnPermissions called")
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("ListOwnPermissions failed", "error", err)
+		return nil, err
+	}
+	rc := cl.RBAC()
+	if rc == nil {
+		err := &RBACClientUnavailableError{}
+		b.logger.Error("ListOwnPermissions failed", "error", err)
+		return nil, err
+	}
+	perms, err := rc.ListOwnPermissions(context.Background())
+	if err != nil {
+		b.logger.Error("ListOwnPermissions failed", "error", err)
+		return nil, err
+	}
+	if perms == nil {
+		// An empty list, never null, so the desktop page renders its empty state.
+		perms = []transport.PermissionInfo{}
+	}
+	b.logger.Debug("ListOwnPermissions completed", "count", len(perms))
+	return perms, nil
+}

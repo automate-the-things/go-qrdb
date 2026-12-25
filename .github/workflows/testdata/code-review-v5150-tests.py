@@ -37,6 +37,10 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+# v5.20.0: the version history ships beside the workflow (CHANGELOG-code-review.md);
+# the header checks read the header and it, in that order.
+_CL = WORKFLOW.parent / "CHANGELOG-code-review.md"
+CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL.is_file() else ""
 GH = "https://github.com"
 GITEA = "https://gitea.example"
 REPO = "o/r"
@@ -112,9 +116,23 @@ def ctx(server=GH, fork=False, result="success", agent="codex", ran="true", unav
           "head": {"repo": {"full_name": "fork/r" if fork else REPO}, "sha": "a" * 40}, "base": {"ref": "main"}}
     return {"github": {"server_url": server, "repository": REPO,
                        "event": {"action": "synchronize", "pull_request": pr}},
-            "vars": {"CODEX_REVIEWER": "review-codex[bot]", "OLLAMA_URL": "http://ollama.example:11434"},
-            "needs": {"review": {"result": result, "outputs": {
+            "vars": {"CODEX_REVIEWER": "review-codex[bot]", "OLLAMA_URL": "http://ollama.example:11434",
+                     "REVIEW_GPU": "on"},  # v5.16.2: the switch on
+            # v5.20.0 (ruling 1900): the route's gpu output, the only switch.
+            "needs": {"runner": {"result": "success", "outputs": {"gpu": "true"}}, "review": {"result": result, "outputs": {
                 "agent": agent, "model": "m", "codex_ran": ran, "codex_unavailable": unavailable, "round": "1"}}}}
+
+
+def V517(src):
+    """v5.17.0 moved the fallback out of review-opencode: the GPU reviews
+    first and code-review-claude.yml files the fallback verdict. Sections C, E,
+    T, P, Z and H are superseded by code-review-v5170-tests.py (Z's size
+    refusal is removed by the owner order) and apply only below it."""
+    return re.match(r"# code-review-template: v5\.(1[7-9]|[2-9]\d)\.\d+ ", src) is not None
+
+
+def skip(ok, what):
+    print("skip " + what + " (v5.17.0: code-review-v5170-tests.py)")
 
 
 def runs(ev, cond, c):
@@ -132,7 +150,10 @@ def section_a_f_b(src, ev):
     check("github.server_url != 'https://github.com'" not in cond,
           "A1 review-opencode's `if:` has no server_url != GitHub fence")
     check(runs(ev, cond, ctx()), "A2 on GitHub a same-repo head the codex job reviewed runs the pre-review")
-    check(runs(ev, cond, ctx(server=GITEA)), "A3 on Gitea the same head runs the pre-review")
+    c = ctx(server=GITEA); c["needs"]["runner"] = {"result": "skipped", "outputs": {}}
+    check(not runs(ev, cond, c), "A3 on Gitea (no route) the GPU job does not run (ruling 1900)")
+    c = ctx(); c["needs"]["runner"]["outputs"]["gpu"] = "false"
+    check(not runs(ev, cond, c), "A3b REVIEW_GPU=on without the route's gpu starts no GPU job (ruling 1900)")
     check(runs(ev, cond, ctx(agent="opencode", ran="false")), "A4 a head routed agent:opencode runs it on GitHub")
 
     check("&& github.event.pull_request.head.repo.full_name == github.repository" in cond,
@@ -149,19 +170,22 @@ def section_a_f_b(src, ev):
     check(re.search(r"\n    runs-on: qwen  # CUSTOMIZE: [^\n]*# self-hosted: ", "\n" + oc) is not None,
           "F3 review-opencode stays on `runs-on: qwen` with its CUSTOMIZE and self-hosted waivers")
     check(re.search(r"\$\{\{\s*secrets\.", oc) is None, "F4 review-opencode reads no secret")
+    v517 = V517(src)
 
-    mode = once(r"\n      MODE: ([^\n]*)", "\n" + oc, "MODE")
+    if v517:
+        print("skip B1-B4 (v5.17.0: no MODE; the GPU runs first and the fallback is review-claude-post, code-review-v5170-tests.py)")
+    mode = "" if v517 else once(r"\n      MODE: ([^\n]*)", "\n" + oc, "MODE")
     want = {("success", "false", GH): "prereview", ("success", "true", GH): "prereview",
             ("failure", "false", GH): "prereview", ("failure", "true", GH): "fallback",
             ("failure", "true", GITEA): "prereview", ("cancelled", "true", GH): "prereview"}
     bad = [(k, value(ev, mode, ctx(result=k[0], unavailable=k[1], server=k[2])))
-           for k in want if value(ev, mode, ctx(result=k[0], unavailable=k[1], server=k[2])) != want[k]]
+           for k in want if not v517 and value(ev, mode, ctx(result=k[0], unavailable=k[1], server=k[2])) != want[k]]
     check(not bad, f"B1 MODE is fallback only for a red codex job with codex_unavailable on GitHub ({bad})")
-    check(runs(ev, cond, ctx(result="failure", ran="false", unavailable="true")),
+    (check if not v517 else skip)(runs(ev, cond, ctx(result="failure", ran="false", unavailable="true")),
           "B2 a red codex job with Codex unavailable runs the fallback even when codex never ran")
-    check(not runs(ev, cond, ctx(result="failure", ran="false", unavailable="false")),
+    (check if not v517 else skip)(not runs(ev, cond, ctx(result="failure", ran="false", unavailable="false")),
           "B3 a red codex job that never ran Codex, and is not unavailable, runs nothing")
-    check(not runs(ev, cond, ctx(result="failure", ran="false", unavailable="true", server=GITEA)),
+    (check if not v517 else skip)(not runs(ev, cond, ctx(result="failure", ran="false", unavailable="true", server=GITEA)),
           "B4 Gitea has no fallback")
 
     rv = job(src, "review")
@@ -170,11 +194,18 @@ def section_a_f_b(src, ev):
           "B5 the codex job's output codex_unavailable reads only the guard's and the codex step's `unavailable`")
     writes = [m.start() for m in re.finditer(r'echo "unavailable=true"', rv)]
     fn = rv.find("codex_unavailable() {")
-    check(len(writes) == 1 and fn >= 0 and 0 < writes[0] - fn < 200,
-          f"B6 `unavailable=true` is written only inside codex_unavailable() ({len(writes)} writes)")
+    # v5.21.0: and by the two handoffs to Claude (guards 2, 4 and 5: handoff() and the codex step's budget check),
+    # each beside the reason it records in $WORK/codex-unavailable.
+    hf = rv.find("handoff() {")
+    reasoned = all("codex-unavailable" in rv[max(0, w - 200):w + 200] for w in writes)
+    check(len(writes) == 3 and fn >= 0 and 0 < writes[0] - fn < 200 and hf >= 0 and 0 < writes[1] - hf < 200 and reasoned,
+          f"B6 `unavailable=true` is written only inside codex_unavailable(), handoff() and the budget handoff, each with its reason ({len(writes)} writes)")
     calls = re.findall(r"unavailable_text ([^;\n|&]*)", rv)
     check(calls and all("codex.log" not in c and "findings" not in c for c in calls),
           f"B7 the unavailability text is read only from root logs, never codex.log ({calls})")
+    if v517:
+        print("skip B8-B9 (v5.17.0: the fallback post is review-claude-post's, code-review-v5170-tests.py P)")
+        return
     post = step(oc, "Post the opencode review")
     fb = post[post.find("# FALLBACK"):]
     check(fb.find("standing=$(decided") >= 0 and fb.find("standing=$(decided") < fb.find('api POST "/pulls/$PR_NUM/reviews"'),
@@ -269,7 +300,7 @@ def section_o(src):
 def section_v(src):
     check(re.match(r"# code-review-template: v5\.(15\.([1-9]\d*)|(1[6-9]|[2-9]\d)\.\d+) ", src) is not None,
           "V1 line 1 is v5.15.1 or later (v5.15.0 plus ci-template v1.81)")
-    head = src.split("\njobs:\n")[0]
+    head = src.split("\njobs:\n")[0] + "\n" + CHANGELOG
     check("\n# v5.15.0 (" in head and head.find("\n# v5.15.0 (") < head.find("\n# v5.14.8 ("),
           "V2 the v5.15.0 changelog entry comes before v5.14.8's")
     entry = head[head.find("\n# v5.15.0 ("):head.find("\n# v5.14.8 (")]
@@ -361,8 +392,8 @@ def section_z(src):
     ff = fn(oc, "fallback_fits")
     lim_d = int(once(r"\n      FALLBACK_MAX_DIFF_BYTES: ([0-9]+)\n", "\n" + oc, "FALLBACK_MAX_DIFF_BYTES"))
     lim_f = int(once(r"\n      FALLBACK_MAX_FILES_BYTES: ([0-9]+)\n", "\n" + oc, "FALLBACK_MAX_FILES_BYTES"))
-    check(0 < lim_d <= 128 * 1024 and 0 < lim_f <= lim_d,
-          f"Z0 the limits are set and leave the 64k-token context room for the prompt ({lim_d}, {lim_f})")
+    check(0 < lim_d <= 192 * 1024 and 0 < lim_f <= lim_d,
+          f"Z0 the limits are set and leave a model slot room for the prompt ({lim_d}, {lim_f}; v5.16.1: 192 KiB at most)")
     prep = step(oc, "Prepare the reviewer's config, the change and the prompt")
     i, j = prep.find('fallback_fits "$OC_DATA/change.diff" "$OC_DATA/files.txt"'), prep.find("nonce=$(od")
     check(0 < i < j and 'if [ "$MODE" = fallback ]; then' in prep[i - 80:i],
@@ -483,8 +514,12 @@ def section_k(src, ev):
 
 def section_x(src):
     rv = job(src, "review")
-    m = once(r"\[ \"\$FORGE\" = github \] &&\n\s+! jq -e '([^\n]*)' <<<\"\$mine\" >/dev/null; then\n\s+: > \"\$WORK/fallback-approved\"",
+    m = once(r"\[ \"\$FORGE\" = github \] (?:&& \[ \"\$\{frontier:-1\}\" = 1 \] )?&&\n\s+! jq -e (?:\"\$HEAD_APPROVAL_JQ\")?'([^\n]*)' <<<\"\$mine\" >/dev/null; then\n\s+(?:: > \"\$WORK/fallback-approved\"|why=\"it is a GPU approval)",
              rv, "the fallback-approval test")
+    # v5.19.0 (B4): the test is cr_gpu, from the head approval's jq library.
+    if '! jq -e "$HEAD_APPROVAL_JQ"' in rv:
+        lib = re.search(r"\n  HEAD_APPROVAL_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+        m = "".join(l[4:] + "\n" for l in lib.group(1).split("\n")) + m
     sha = "a" * 40
     fb = {"state": "APPROVED", "body": f"<!-- codex-review:verdict head={sha} round=2 -->\n<!-- opencode-review:verdict head={sha} -->\n## Fallback review: APPROVED\n"}
     cx = {"state": "APPROVED", "body": f"<!-- codex-review:verdict head={sha} patch={'b' * 40} round=1 -->\n## Codex review: Approve\n"}
@@ -499,7 +534,8 @@ def section_x(src):
         check((r.returncode == 0) == codex_has,
               f"X1 {name}: {'reused (skip=reviewed)' if codex_has else 'Codex reviews the head'} (jq rc={r.returncode})")
     cu = fn(rv, "codex_unavailable")
-    for has_fb in (True, False):
+    v5170 = '"$WORK/fallback-approved"' not in src
+    for has_fb in ((False,) if v5170 else (True, False)):
         with tempfile.TemporaryDirectory() as d:
             if has_fb:
                 pathlib.Path(d, "fallback-approved").touch()
@@ -512,10 +548,13 @@ def section_x(src):
         else:
             check("RETURNED" in out and "skip=" not in o and "unavailable=true" in o,
                   "X3 Codex unavailable on any other head: unchanged (the caller dies, the fallback runs)")
+    if v5170:
+        print("skip X2 Codex unavailable on a fallback-approved head: the approval stands (v5.17.0, B4: no GPU approval stands in; code-review-v5170p1-tests.py C2, C4)")
+        print("skip X4 the posting step posts nothing on a fallback-approved head (v5.17.0, B4: the path is gone; code-review-v5170p1-tests.py C1)")
     post = step(rv, "Post the verdict")
-    check(post.find('[ -e "$WORK/fallback-approved" ] && [ -s "$WORK/codex-unavailable" ]') < post.find('if [ "$NOCODE" = true ]; then'),
+    v5170 or check(post.find('[ -e "$WORK/fallback-approved" ] && [ -s "$WORK/codex-unavailable" ]') < post.find('if [ "$NOCODE" = true ]; then'),
           "X4 the posting step posts nothing when the review step found Codex unavailable on a fallback-approved head")
-    head = src.split("\njobs:\n")[0]
+    head = src.split("\njobs:\n")[0] + "\n" + CHANGELOG
     entry = head[head.find("\n# v5.15.0 ("):head.find("\n# v5.14.8 (")]
     check("CODEX REVIEWS EVERY PR" in entry and "NOT YET BUILT" in entry,
           "X5 the entry documents the ruling and the missing post-merge path")
@@ -528,15 +567,13 @@ def main():
     ev = load_ev()
     section_v(src)
     section_a_f_b(src, ev)
-    section_c(src)
-    section_e(src)
-    section_o(src)
-    section_u(src)
-    section_t(src)
-    section_p(src)
-    section_z(src)
-    section_r(src)
-    section_h(src)
+    later = V517(src)
+    for name, sec in (("C", section_c), ("E", section_e), ("O", section_o), ("U", section_u), ("T", section_t),
+                      ("P", section_p), ("Z", section_z), ("R", section_r), ("H", section_h)):
+        if later and name in "CETPZH":
+            print(f"skip section {name} (v5.17.0: code-review-v5170-tests.py)")
+        else:
+            sec(src)
     section_k(src, ev)
     section_x(src)
     print(f"{'ALL PASS (code-review v5.15.0)' if not FAILS else f'{len(FAILS)} FAILED'}")

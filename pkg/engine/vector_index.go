@@ -328,15 +328,38 @@ func listVectorNamespaces(stg storage.Storage) (map[string]vector.NamespaceRecor
 
 	out := make(map[string]vector.NamespaceRecord)
 	for it.SeekToFirst(); it.Valid(); it.Next() {
-		name := string(it.Key()[len(prefix):])
-		rec, err := vector.DecodeNamespaceRecord(it.Value())
+		// A seal landing between Valid and a copy makes Key or Value return
+		// nil and records the seal on the iterator: report that, never a
+		// partial map or a decode error. The key is valid only until the
+		// iterator moves or reads again, so the namespace is copied out
+		// before Value, and the record decoded before Next.
+		k := it.Key()
+		if err := it.Error(); err != nil {
+			return nil, err
+		}
+		if len(k) < len(prefix) {
+			return nil, errVectorNamespaceKey
+		}
+		ns := string(k[len(prefix):])
+		v := it.Value()
+		if err := it.Error(); err != nil {
+			return nil, err
+		}
+		rec, err := vector.DecodeNamespaceRecord(v)
 		if err != nil {
 			return nil, err
 		}
-		out[name] = rec
+		out[ns] = rec
 	}
-	return out, it.Error()
+	if err := it.Error(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
+
+// errVectorNamespaceKey reports a namespace scan that read a key shorter than
+// the namespace prefix with no iterator error.
+var errVectorNamespaceKey = errors.New("engine: vector namespace scan read a key outside the namespace prefix")
 
 // rebuildIndexFromStore inserts every vector record in namespace into live,
 // in ascending ID order (the order a storage iterator yields them in: see
@@ -348,11 +371,22 @@ func rebuildIndexFromStore(stg storage.Storage, namespace string, live vector.Li
 	defer func() { _ = it.Close() }()
 
 	for it.SeekToFirst(); it.Valid(); it.Next() {
-		id, err := parseVectorID(it.Key())
+		// A seal landing between Valid and a copy makes Key or Value return
+		// nil and records the seal on the iterator: report the seal, never
+		// a malformed-record error for the nil it left.
+		k := it.Key()
+		if err := it.Error(); err != nil {
+			return err
+		}
+		id, err := parseVectorID(k)
 		if err != nil {
 			return err
 		}
-		rec, err := vector.DecodeVectorRecord(it.Value())
+		v := it.Value()
+		if err := it.Error(); err != nil {
+			return err
+		}
+		rec, err := vector.DecodeVectorRecord(v)
 		if err != nil {
 			return err
 		}

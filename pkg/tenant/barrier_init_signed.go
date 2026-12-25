@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
@@ -297,6 +298,11 @@ func (s *TenantService) TenantBarrierInitBegin(ctx context.Context, req *TenantB
 	strategy := req.Strategy
 	if strategy == "" {
 		strategy = seal.StrategyPassphrase
+	}
+	// No built-in strategy honors a key reference: nothing is prepared for
+	// one named with a reference.
+	if err := seal.CheckKeyRef(string(clusterseal.TenantBarrier(req.TenantID)), strategy, req.KeyRef); err != nil {
+		return nil, &BarrierError{TenantID: req.TenantID, Op: "strategy", Err: err}
 	}
 	if err := s.CheckBarrierMode(ctx, req.TenantID, strategy); err != nil {
 		return nil, err

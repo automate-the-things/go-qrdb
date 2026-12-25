@@ -10,6 +10,7 @@ here for each event:
   python3 -I software/templates/github-actions/testdata/code-review-v51218-tests.py
 """
 import os
+import pathlib
 import re
 import sys
 
@@ -63,7 +64,9 @@ def main():
     # requires the v5.12.18 entry).
     check(re.match(r"# code-review-template: (v5\.12\.(1[89]|[2-9]\d)|v5\.(1[3-9]|[2-9]\d)\.\d+) --", text) is not None,
           "V1 the header names v5.12.18 or later")
-    check("# v5.12.18 (2026-11-29, Tenant Agent order 16:21Z (4)" in text, "V2 the header has the v5.12.18 entry")
+    # v5.20.0: the entry is in CHANGELOG-code-review.md, beside the workflow.
+    cl = pathlib.Path(CR).parent / "CHANGELOG-code-review.md"
+    check("# v5.12.18 (2026-11-29, Tenant Agent order 16:21Z (4)" in text + (cl.read_text() if cl.is_file() else ""), "V2 the header has the v5.12.18 entry")
 
     expr, cancel = workflow_group(text)
     check(expr is not None, "G0 the workflow-level concurrency group is not found")
@@ -116,7 +119,9 @@ def main():
     # infix too (code-review-v5130-tests.py G1, code-review-v5152-tests.py).
     check("${{ format('code-review-{0}{1}-{2}',\n" in rv
           and ("&& !startsWith(github.event.label.name, 'effort:') && 'gate-codex-' || '',\n        github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: false" in rv
-               or "|| (github.event.action == 'unlabeled' && github.event.label.name != 'needs-owner'))\n        && 'gate-codex-' || '',\n        github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: false" in rv),
+               or "|| (github.event.action == 'unlabeled' && github.event.label.name != 'needs-owner'))\n        && 'gate-codex-' || '',\n        github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: false" in rv
+               # v5.18.0: every event but ready_for_review and the code-review label (code-review-v5180-tests.py G).
+               or "&& (github.event.action != 'labeled' || github.event.label.name != 'code-review')\n        && 'gate-codex-' || '',\n        github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: false" in rv),
           "J2 the review job's per-PR-and-head group, not cancelling, is unchanged")
     gt = job(text, "gate")
     check("format('code-review-gate-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: true" in gt,

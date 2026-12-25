@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 func TestBook_ClaimRecordsEpochOne(t *testing.T) {
@@ -167,6 +168,35 @@ func TestBook_ClaimRefusals(t *testing.T) {
 		var storeErr *StoreError
 		if err := NewBook(kv, nil).Claim(ctx, signed(t, admin, unsigned(1, "")), anchors); !errors.As(err, &storeErr) {
 			t.Fatalf("Claim on a failing store = %v, want *StoreError", err)
+		}
+	})
+	t.Run("unguarded store refuses definitively", func(t *testing.T) {
+		kv := newMemKV()
+		kv.fail(&GuardedWritesUnavailableError{})
+		err := NewBook(kv, nil).Claim(ctx, signed(t, admin, unsigned(1, "")), anchors)
+		var (
+			storeErr  *StoreError
+			unguarded *GuardedWritesUnavailableError
+			refusal   tenant.ClaimRefusal
+		)
+		if !errors.As(err, &storeErr) || !errors.As(err, &unguarded) {
+			t.Fatalf("Claim on an unguarded store = %v, want *StoreError over *GuardedWritesUnavailableError", err)
+		}
+		if !errors.As(err, &refusal) || !refusal.ClaimRefused() {
+			t.Fatalf("Claim on an unguarded store = %v, want a tenant.ClaimRefusal", err)
+		}
+		if want := (&StoreError{Op: "claim init record", Err: &GuardedWritesUnavailableError{}}).Error(); err.Error() != want {
+			t.Fatalf("Claim on an unguarded store reads %q, want %q", err, want)
+		}
+		if len(kv.m) != 0 {
+			t.Fatal("an unguarded claim was stored")
+		}
+	})
+	t.Run("unguarded store failure elsewhere stays undecided", func(t *testing.T) {
+		var refusal tenant.ClaimRefusal
+		err := &StoreError{Op: "read init record", Err: &GuardedWritesUnavailableError{}}
+		if errors.As(err, &refusal) {
+			t.Fatalf("%v is a tenant.ClaimRefusal; only Book.Claim decides one", err)
 		}
 	})
 }

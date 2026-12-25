@@ -8,10 +8,13 @@ services:
       dockerfile: build/docker/devcontainer/Dockerfile
       target: gpu
     image: *int-gpu-image
+    # The gpu stage carries the source at /workspace/go-qrdb, not /src.
+    working_dir: /workspace/go-qrdb
     environment:
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       - QRDB_GPU_ENABLED=1
+      - QRDB_CONFIG=/workspace/go-qrdb/test/integration/api/config.test.yaml
     deploy:
       resources:
         reservations:
@@ -43,10 +46,13 @@ services:
       dockerfile: build/docker/devcontainer/Dockerfile
       target: gpu
     image: *int-gpu-image
+    working_dir: /workspace/go-qrdb
     environment:
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       - QRDB_GPU_ENABLED=1
+      # The GPU-tagged CLI this service builds below, not the stack's qrdb-bin one.
+      - QRDB_CLI_BIN=/app/build/bin/qrdb
     deploy:
       resources:
         reservations:

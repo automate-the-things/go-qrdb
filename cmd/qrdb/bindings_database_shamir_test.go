@@ -112,7 +112,7 @@ func TestDatabaseBinding_CreateWithAnUnservedBarrierIsRefused(t *testing.T) {
 // TestBindings_WizardShamirSequence drives, through the desktop bindings the
 // database wizard calls in the desktop app, the wizard's Shamir sequence on a
 // server whose database barrier manager has share-holder custody wired
-// (docs/desktop-gui/engineering.md): the create carries the M-of-N and no
+// (the console's engineering notes, automate-the-things/qrdb-console): the create carries the M-of-N and no
 // secret and leaves the database sealed, exactly N holders are enrolled
 // through the database scope, and initialization splits the key at the
 // create's M-of-N. Initialization refuses before all N are enrolled. No
@@ -228,5 +228,26 @@ func TestDatabaseBinding_BarrierStatusRefusals(t *testing.T) {
 		embedded.WithDatabaseService(fx.Service)))
 	if _, err := b.BarrierStatus("missing"); err == nil {
 		t.Fatal("BarrierStatus of a missing database succeeded")
+	}
+}
+
+// Seal and Unseal report the binding's connection failure and the service's
+// refusal of a database it does not hold.
+func TestDatabaseBinding_SealUnsealRefusals(t *testing.T) {
+	notConnected := NewDatabaseBinding(testLogger(t), NewConnectionBinding(testLogger(t)))
+	if err := notConnected.Seal("vault"); err == nil {
+		t.Fatal("Seal without a connection succeeded")
+	}
+	if err := notConnected.Unseal("vault", "pw"); err == nil {
+		t.Fatal("Unseal without a connection succeeded")
+	}
+	fx := servicetest.NewShamirDatabase(t, "vault", 2, 2)
+	b := NewDatabaseBinding(testLogger(t), newTestConnectionBinding(t, newMockKVService(), newMockAdminService(),
+		embedded.WithDatabaseService(fx.Service)))
+	if err := b.Seal("missing"); err == nil {
+		t.Fatal("Seal of a missing database succeeded")
+	}
+	if err := b.Unseal("missing", "pw"); err == nil {
+		t.Fatal("Unseal of a missing database succeeded")
 	}
 }

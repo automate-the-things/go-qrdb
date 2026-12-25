@@ -23,6 +23,7 @@ import (
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // withMCPTenants is the server option for a tenant service holding tenant t1.
@@ -32,7 +33,7 @@ func withMCPTenants(t *testing.T) mcpapi.ServerOption {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.CreateTenant(context.Background(), "t1", "Tenant t1", tenant.IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "t1", "Tenant t1", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	return mcpapi.WithTenantService(svc)

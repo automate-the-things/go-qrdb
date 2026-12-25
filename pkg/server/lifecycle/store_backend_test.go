@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
@@ -145,6 +146,29 @@ func TestNewLocalStorage_RefusesOtherBackendStore(t *testing.T) {
 		}
 		wantMismatch(t, err, dataDir, database.BackendObjstore, database.BackendPebble)
 	})
+}
+
+// TestNewLocalStorage_RefusesADanglingStoreRoot: another backend's store
+// root that is a symlink to an unavailable target (an unmounted volume) may
+// hold a store, so the configured backend is refused and not created beside
+// it. Standalone only: a raft node's store is chosen by its state machine,
+// not by these roots.
+func TestNewLocalStorage_RefusesADanglingStoreRoot(t *testing.T) {
+	dataDir := t.TempDir()
+	if err := os.Symlink(filepath.Join(t.TempDir(), "unmounted", "file"), filepath.Join(dataDir, "file")); err != nil {
+		t.Fatal(err)
+	}
+	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
+	if err == nil {
+		_ = stg.Close()
+	}
+	var ure *nodestore.UnresolvedRootError
+	if !errors.As(err, &ure) || ure.Path != filepath.Join(dataDir, "file") {
+		t.Fatalf("NewLocalStorage(pebble) over a dangling file root = %v; want a *nodestore.UnresolvedRootError naming it", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(dataDir, nodeStoreRoot[database.BackendPebble])); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("pebble root after the refusal: stat err = %v, want not exist", statErr)
+	}
 }
 
 // TestCheckNodeStoreBackend_EmptyDataDirHoldsNoStore: an ephemeral node has

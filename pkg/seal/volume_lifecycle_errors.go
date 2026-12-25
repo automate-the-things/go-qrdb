@@ -47,6 +47,23 @@ func (e *VolumeUnlockError) Error() string {
 // Unwrap supports errors.Is / errors.As against the wrapped cause.
 func (e *VolumeUnlockError) Unwrap() error { return e.Err }
 
+// VolumeKeyNoRootKeyError reports that a Lockable pool's volume key cannot be
+// derived because the system barrier is in no-encryption mode (seal strategy
+// none), which since go-enclave v0.13 holds no root key. The pool stays
+// locked. The remedy is to enable encryption on the barrier; a pool locked
+// under a key derived from an earlier release's no-encryption root key does
+// not open under the new root key, so its data must be restored from a
+// backup or copied off before the upgrade.
+type VolumeKeyNoRootKeyError struct {
+	Pool string
+}
+
+// Error implements the error interface.
+func (e *VolumeKeyNoRootKeyError) Error() string {
+	return "qrdb/seal: volume pool " + e.Pool + " is Lockable but the system barrier uses seal strategy none, " +
+		"which holds no root key to derive a volume key from: enable encryption on the barrier to use a Lockable pool"
+}
+
 // VolumeLockError reports that a tracked pool's Lockable volume could not be
 // locked while the system barrier was sealing. The system barrier's root
 // key is wiped regardless; this error is reported to the caller and audited

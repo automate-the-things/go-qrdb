@@ -26,7 +26,7 @@ MAKEFILE="$REPO/Makefile"
 DOCKERFILE="$REPO/build/docker/devcontainer/Dockerfile"
 
 # What each copy carries. The gpu stage installs neither trivy nor actionlint,
-# and the dev stage no actionlint.
+# and the dev stage no actionlint. The tools stage reads the pin file itself.
 DOCKERFILE_TOOLS="GOLANGCI_LINT_VERSION GOSEC_VERSION XTOOLS_VERSION XNET_VERSION GOVULNCHECK_VERSION BUF_VERSION TRIVY_VERSION"
 GPU_TOOLS="GOLANGCI_LINT_VERSION GOSEC_VERSION XTOOLS_VERSION XNET_VERSION GOVULNCHECK_VERSION BUF_VERSION"
 ALL_TOOLS="GOLANGCI_LINT_VERSION GOSEC_VERSION XTOOLS_VERSION XNET_VERSION GOVULNCHECK_VERSION BUF_VERSION ACTIONLINT_VERSION TRIVY_VERSION TRIVY_IMAGE"
@@ -116,13 +116,23 @@ for name in $ALL_TOOLS; do
 	esac
 done
 
-# The shared global ARG TRIVY_IMAGE carries no default: a default would be a
-# copy of the image pin that this script does not hold.
-if grep -q '^ARG TRIVY_IMAGE=' "$DOCKERFILE"; then
-	fail "build/docker/devcontainer/Dockerfile gives ARG TRIVY_IMAGE a default."
-	echo "      The dev and CI stages share one TRIVY_IMAGE with no default; make" >&2
-	echo "      passes scripts/tool-pins.sh's pin. Delete the default." >&2
+# trivy is built from source in the tools and dev stages, at TRIVY_VERSION and
+# against XNET_VERSION (#2556): upstream's binary carries a Go and an x/net with
+# fixed HIGH CVEs. No stage may come from TRIVY_IMAGE or copy a trivy out of
+# one, because that would bring the release binary back.
+if grep -q -e 'TRIVY_IMAGE' -e '--from=trivy' "$DOCKERFILE"; then
+	fail "build/docker/devcontainer/Dockerfile names TRIVY_IMAGE or copies --from=trivy."
+	echo "      The images build trivy from source with GO_IMAGE's Go and XNET_VERSION;" >&2
+	echo "      the official image's binary fails the toolchain image's trivy gate." >&2
 fi
+TRIVY_SOURCE_BUILD="go get \"github.com/aquasecurity/trivy/cmd/trivy@\${TRIVY_VERSION}\" \"golang.org/x/net@\${XNET_VERSION}\""
+for stage in tools dev; do
+	if ! stage_block "$stage" | grep -qF "$TRIVY_SOURCE_BUILD"; then
+		fail "build/docker/devcontainer/Dockerfile stage $stage does not build trivy from source."
+		echo "      Want the line: $TRIVY_SOURCE_BUILD" >&2
+		echo "      so the binary is TRIVY_VERSION built against the pinned x/net." >&2
+	fi
+done
 
 # The gpu stage installs no trivy, so an ARG for it would pin nothing.
 if stage_block gpu | grep -q '^ARG TRIVY_VERSION'; then

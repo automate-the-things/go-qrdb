@@ -669,6 +669,11 @@ Examples:
 // abort error immediately so scripts that forget --assume-yes fail
 // loudly instead of hanging.
 func confirmDestructive(cmd *cobra.Command, prompt string) error {
+	return confirmDestructiveOp(cmd, "barrier seal", prompt)
+}
+
+// confirmDestructiveOp is confirmDestructive naming op in the abort error.
+func confirmDestructiveOp(cmd *cobra.Command, op, prompt string) error {
 	stdin := cmd.InOrStdin()
 	if stdin == nil {
 		stdin = os.Stdin
@@ -676,11 +681,11 @@ func confirmDestructive(cmd *cobra.Command, prompt string) error {
 	_, _ = fmt.Fprintf(outputWriter, "%s [y/N]: ", prompt)
 	scanner := bufio.NewScanner(stdin)
 	if !scanner.Scan() {
-		return &UserAbortError{Op: "barrier seal"}
+		return &UserAbortError{Op: op}
 	}
 	answer := strings.ToLower(strings.TrimSpace(scanner.Text()))
 	if answer != "y" && answer != "yes" {
-		return &UserAbortError{Op: "barrier seal"}
+		return &UserAbortError{Op: op}
 	}
 	return nil
 }

@@ -20,6 +20,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
@@ -33,21 +34,24 @@ type countingTxService struct {
 	service.TransactionServicer
 	calls int
 	err   error
+	// compareFailed makes the transaction answer as if its compares did
+	// not hold, so the failure branch ran (Succeeded=false).
+	compareFailed bool
 }
 
 func (c *countingTxService) Execute(context.Context, []service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error) {
 	c.calls++
-	return &service.TransactionResponse{}, c.err
+	return &service.TransactionResponse{Succeeded: !c.compareFailed}, c.err
 }
 
 func (c *countingTxService) ExecuteWithMode(context.Context, []service.Compare, []service.Op, []service.Op, writemode.Mode) (*service.TransactionResponse, error) {
 	c.calls++
-	return &service.TransactionResponse{}, c.err
+	return &service.TransactionResponse{Succeeded: !c.compareFailed}, c.err
 }
 
 func (c *countingTxService) ExecuteEntity(context.Context, *service.TransactionEntityRequest) (*service.TransactionEntityResponse, error) {
 	c.calls++
-	return &service.TransactionEntityResponse{}, c.err
+	return &service.TransactionEntityResponse{Succeeded: !c.compareFailed}, c.err
 }
 
 func TestEntityBranchPutBytes_SelectsLarger(t *testing.T) {
@@ -155,8 +159,8 @@ func TestQuotaTransactionService_ExecuteWithMode_AccountsAndEnforces(t *testing.
 
 // TestQuotaTransactionService_ExecuteWithMode_InnerErrorReleases verifies
 // that reserved bytes are released when the inner service returns an error.
-func TestQuotaTransactionService_ExecuteWithMode_InnerErrorReleases(t *testing.T) {
-	inner := &countingTxService{err: errBoom}
+func TestQuotaTransactionService_ExecuteWithMode_NotStoredErrorReleases(t *testing.T) {
+	inner := &countingTxService{err: errBoomNotStored}
 	acct, _ := newTestAccountant(t, nil)
 	tx := newQuotaTransactionService(inner, acct, "t1", 1000)
 	ctx := context.Background()
@@ -170,10 +174,34 @@ func TestQuotaTransactionService_ExecuteWithMode_InnerErrorReleases(t *testing.T
 	}
 }
 
+// TestQuotaTransactionService_AppliedWriteKeepsBytes proves an error from a
+// write that was applied (the SQLite gate failing to settle a committed
+// create's count) keeps its storage bytes charged and returns the response.
+func TestQuotaTransactionService_AppliedWriteKeepsBytes(t *testing.T) {
+	applied := &sqliteCommittedUsageError{Created: 1, Err: errBoom}
+	inner := &countingTxService{err: applied}
+	acct, _ := newTestAccountant(t, nil)
+	tx := newQuotaTransactionService(inner, acct, "t1", 1000)
+	ops := []service.Op{{Type: service.OpPut, Value: make([]byte, 50)}}
+
+	resp, err := tx.Execute(t.Context(), nil, ops, nil)
+	if !errors.Is(err, applied) || resp == nil {
+		t.Fatalf("Execute = %v, %v, want the response and the applied-write error", resp, err)
+	}
+	resp, err = tx.ExecuteWithMode(t.Context(), nil, ops, nil, writemode.Mode(0))
+	if !errors.Is(err, applied) || resp == nil {
+		t.Fatalf("ExecuteWithMode = %v, %v, want the response and the applied-write error", resp, err)
+	}
+	if got := acct.Usage("t1"); got != 100 {
+		t.Fatalf("usage after applied writes = %d, want 100 (kept)", got)
+	}
+}
+
 // TestQuotaTransactionService_ExecuteEntity_AccountsAndEnforces verifies that
 // ExecuteEntity reserves the larger entity-branch put bytes.
 func TestQuotaTransactionService_ExecuteEntity_AccountsAndEnforces(t *testing.T) {
-	inner := &countingTxService{}
+	// The compares fail, so the failure branch (the larger, 60 bytes) runs.
+	inner := &countingTxService{compareFailed: true}
 	acct, _ := newTestAccountant(t, nil)
 	tx := newQuotaTransactionService(inner, acct, "t1", 100)
 	ctx := context.Background()
@@ -186,9 +214,9 @@ func TestQuotaTransactionService_ExecuteEntity_AccountsAndEnforces(t *testing.T)
 	if err != nil {
 		t.Fatalf("ExecuteEntity within limit: %v", err)
 	}
-	// failure branch is larger (60 bytes) → that's what was reserved.
+	// The failure branch ran (60 bytes), so that is what stays charged.
 	if got := acct.Usage("t1"); got != 60 {
-		t.Fatalf("usage = %d, want 60 (larger branch)", got)
+		t.Fatalf("usage = %d, want 60 (applied failure branch)", got)
 	}
 	if inner.calls != 1 {
 		t.Fatalf("inner calls = %d, want 1", inner.calls)
@@ -216,8 +244,8 @@ func TestQuotaTransactionService_ExecuteEntity_NilReqZeroBytes(t *testing.T) {
 
 // TestQuotaTransactionService_ExecuteEntity_InnerErrorReleases verifies that
 // reserved bytes are released on inner error.
-func TestQuotaTransactionService_ExecuteEntity_InnerErrorReleases(t *testing.T) {
-	inner := &countingTxService{err: errBoom}
+func TestQuotaTransactionService_ExecuteEntity_NotStoredErrorReleases(t *testing.T) {
+	inner := &countingTxService{err: errBoomNotStored}
 	acct, _ := newTestAccountant(t, nil)
 	tx := newQuotaTransactionService(inner, acct, "t1", 1000)
 	ctx := context.Background()
@@ -230,6 +258,86 @@ func TestQuotaTransactionService_ExecuteEntity_InnerErrorReleases(t *testing.T) 
 	}
 	if acct.Usage("t1") != 0 {
 		t.Fatalf("usage after inner error = %d, want 0 (released)", acct.Usage("t1"))
+	}
+}
+
+// memTxnKV is an in-memory transaction service whose compares always hold,
+// with the Get a quotaTransactionService reads prior values through.
+type memTxnKV struct {
+	service.TransactionServicer
+	data map[string][]byte
+}
+
+func (m *memTxnKV) Get(_ context.Context, key string) ([]byte, error) {
+	v, ok := m.data[key]
+	if !ok {
+		return nil, errors.New("not found")
+	}
+	return v, nil
+}
+
+func (m *memTxnKV) Execute(_ context.Context, _ []service.Compare, successOps, _ []service.Op) (*service.TransactionResponse, error) {
+	responses := make([]service.OpResponse, len(successOps))
+	for i, op := range successOps {
+		responses[i].Succeeded = true
+		switch op.Type {
+		case service.OpGet:
+			if v, err := m.Get(context.Background(), string(op.Key)); err == nil {
+				responses[i].Kvs = []*kv.KeyValue{{Key: op.Key, Value: v}}
+				responses[i].Count = 1
+			}
+		case service.OpPut:
+			m.data[string(op.Key)] = op.Value
+		case service.OpDelete:
+			delete(m.data, string(op.Key))
+		}
+	}
+	return &service.TransactionResponse{Succeeded: true, Responses: responses}, nil
+}
+
+func (m *memTxnKV) ExecuteWithMode(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, _ writemode.Mode) (*service.TransactionResponse, error) {
+	return m.Execute(ctx, compares, successOps, failureOps)
+}
+
+// TestQuotaTransactionService_DeletesCreditStorage fills a tenant's quota
+// with staged keys, deletes them through transactions (the stage cleanup
+// and sweep path), and checks the bytes come back: a later write fits.
+func TestQuotaTransactionService_DeletesCreditStorage(t *testing.T) {
+	for _, withMode := range []bool{false, true} {
+		inner := &memTxnKV{data: map[string][]byte{}}
+		acct, _ := newTestAccountant(t, nil)
+		tx := newQuotaTransactionService(inner, acct, "t1", 100)
+		tx.credit = true
+		ctx := context.Background()
+		exec := func(ops []service.Op) error {
+			if withMode {
+				_, err := tx.ExecuteWithMode(ctx, nil, ops, nil, writemode.Mode(0))
+				return err
+			}
+			_, err := tx.Execute(ctx, nil, ops, nil)
+			return err
+		}
+		var dels []service.Op
+		for _, k := range []string{"stage/1", "stage/2", "stage/3", "stage/4"} {
+			if err := exec([]service.Op{{Type: service.OpPut, Key: []byte(k), Value: make([]byte, 25)}}); err != nil {
+				t.Fatalf("stage put %s: %v", k, err)
+			}
+			dels = append(dels, service.Op{Type: service.OpDelete, Key: []byte(k)})
+		}
+		if err := exec([]service.Op{{Type: service.OpPut, Key: []byte("page"), Value: make([]byte, 10)}}); err == nil {
+			t.Fatal("put over a full quota succeeded, want a quota refusal")
+		}
+		// A repeated key and a key that never existed credit nothing more.
+		dels = append(dels, dels[0], service.Op{Type: service.OpDelete, Key: []byte("stage/absent")})
+		if err := exec(dels); err != nil {
+			t.Fatalf("delete stages: %v", err)
+		}
+		if got := acct.Usage("t1"); got != 0 {
+			t.Fatalf("usage after deleting every stage = %d, want 0", got)
+		}
+		if err := exec([]service.Op{{Type: service.OpPut, Key: []byte("page"), Value: make([]byte, 10)}}); err != nil {
+			t.Fatalf("put after the stages were deleted: %v", err)
+		}
 	}
 }
 

@@ -106,6 +106,7 @@ var (
 	CompareCreateRevision = lock.CompareCreateRevision
 	CompareModRevision    = lock.CompareModRevision
 	CompareValue          = lock.CompareValue
+	CompareLease          = lock.CompareLease
 )
 
 // CompareResult specifies the comparison operator for a transaction
@@ -139,12 +140,16 @@ var (
 	OpGet     = lock.OpGet
 	OpDelete  = lock.OpDelete
 	OpRange   = lock.OpRange
+	OpTxn     = lock.OpTxn
 	OpUnknown = lock.OpUnknown
 )
 
 // Op is a single operation within a transaction or batch.
 // The canonical definition lives in pkg/lock.
 type Op = lock.Op
+
+// TxnOp is a nested transaction, the Txn of an OpTxn.
+type TxnOp = lock.TxnOp
 
 // OpResponse is the result of a single operation within a transaction
 // or batch.
@@ -171,6 +176,10 @@ type RangeOption = lock.RangeOption
 // WithMaxResultBytes bound.
 type RangeResultTooLargeError = lock.ResultTooLargeError
 
+// RangePage describes one page of a range; see WithPage.
+// The canonical definition lives in pkg/lock.
+type RangePage = lock.RangePage
+
 // Range option constructors — delegate to pkg/lock.
 var (
 	WithLimit          = lock.WithLimit
@@ -178,6 +187,7 @@ var (
 	WithCountOnly      = lock.WithCountOnly
 	WithKeysOnly       = lock.WithKeysOnly
 	WithMaxResultBytes = lock.WithMaxResultBytes
+	WithPage           = lock.WithPage
 	ApplyRangeOptions  = lock.ApplyRangeOptions
 )
 

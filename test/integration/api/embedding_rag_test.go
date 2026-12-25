@@ -338,8 +338,11 @@ func TestRAGIngestQueryE2E(t *testing.T) {
 	assertTrue(t, strings.Contains(lower, "eiffel") || strings.Contains(lower, "paris"),
 		fmt.Sprintf("top chunk should be the Eiffel Tower fact, got %q", top.ChunkText))
 
-	// Cleanup. The delete handler reads the id + namespace from query params.
-	postJSON(t, cfg, "/v1/rag/documents/delete?id="+docID+"&namespace="+namespace, nil, nil)
+	// Cleanup. The delete request carries the id + namespace in its JSON body.
+	postJSON(t, cfg, "/v1/rag/documents/delete", map[string]any{
+		"document_id": docID,
+		"namespace":   namespace,
+	}, nil)
 }
 
 // TestRAGListDeleteDocumentE2E verifies document lifecycle: ingest, list (doc
@@ -370,10 +373,19 @@ func TestRAGListDeleteDocumentE2E(t *testing.T) {
 	}
 	assertTrue(t, present, "ingested document should appear in the list")
 
-	// The delete handler reads the id + namespace from query params.
-	status = postJSON(t, cfg, "/v1/rag/documents/delete?id="+docID+"&namespace="+namespace, nil, nil)
-	assertTrue(t, status == http.StatusOK || status == http.StatusNoContent,
-		"rag delete should succeed")
+	// The delete request carries the id + namespace in its JSON body
+	// (docs/rag/api.md).
+	var del struct {
+		DocumentID    string `json:"document_id"`
+		ChunksRemoved int    `json:"chunks_removed"`
+	}
+	status = postJSON(t, cfg, "/v1/rag/documents/delete", map[string]any{
+		"document_id": docID,
+		"namespace":   namespace,
+	}, &del)
+	assertEqual(t, http.StatusOK, status, "rag delete should return 200")
+	assertEqual(t, docID, del.DocumentID, "delete should echo document id")
+	assertTrue(t, del.ChunksRemoved > 0, "delete should remove the document's chunks")
 
 	var after ragDocsResp
 	getJSON(t, cfg, "/v1/rag/documents?namespace="+namespace, &after)

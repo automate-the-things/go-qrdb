@@ -218,6 +218,7 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 			MaxTsMetrics:          req.Quotas.MaxTSMetrics,
 			SystemBarrierQuota:    req.Quotas.SystemBarrierQuota,
 			MaxDedicatedWalGroups: req.Quotas.MaxDedicatedWALGroups,
+			MaxSqliteDatabases:    req.Quotas.MaxSQLiteDatabases,
 		},
 	})
 	if err != nil {
@@ -246,6 +247,7 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 			AllowSystemManagedBarrier: req.Entitlements.AllowSystemManagedBarrier,
 			AllowedBarrierModes:       req.Entitlements.AllowedBarrierModes,
 			AllowDedicatedWal:         req.Entitlements.AllowDedicatedWAL,
+			AllowSqliteVfs:            req.Entitlements.AllowSQLiteVFS,
 			AllowedVolumePools:        req.Entitlements.AllowedVolumePools,
 		},
 	})
@@ -254,6 +256,33 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 	}
 
 	return &transport.UpdateTenantEntitlementsResponse{Tenant: tenantconv.ToTenantInfo(resp)}, nil
+}
+
+// SetTenantRegistration sets a tenant's account registration mode.
+func (t *Transport) SetTenantRegistration(ctx context.Context, req *transport.SetTenantRegistrationRequest) (*transport.TenantRegistration, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantRegistration", Err: &transport.NilRequestError{}}
+	}
+	resp, err := t.client.TenantSetRegistration(ctx, &pb.TenantSetRegistrationRequest{Id: req.TenantID, Mode: req.Mode})
+	if err != nil {
+		return nil, mapGRPCError("SetTenantRegistration", err)
+	}
+	return &transport.TenantRegistration{TenantID: resp.GetTenantId(), Mode: resp.GetMode(), Effective: resp.GetEffective()}, nil
+}
+
+// GetTenantRegistration reads a tenant's account registration mode.
+func (t *Transport) GetTenantRegistration(ctx context.Context, tenantID string) (*transport.TenantRegistration, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	resp, err := t.client.TenantGetRegistration(ctx, &pb.TenantGetRegistrationRequest{Id: tenantID})
+	if err != nil {
+		return nil, mapGRPCError("GetTenantRegistration", err)
+	}
+	return &transport.TenantRegistration{TenantID: resp.GetTenantId(), Mode: resp.GetMode(), Effective: resp.GetEffective()}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -431,6 +460,7 @@ func (t *Transport) TenantBarrierStatus(ctx context.Context, req *transport.Tena
 		ClusterSeal:     sealconv.FromProto(resp.GetClusterSeal()),
 		KeyFingerprint:  resp.GetKeyFingerprint(),
 		Nodes:           holderconv.TenantBarrierNodesFromPB(resp.GetNodes()),
+		KeyProvider:     holderconv.TenantBarrierKeyProviderFromPB(resp.GetKeyProvider()),
 	}, nil
 }
 

@@ -22,6 +22,7 @@ import (
 
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
@@ -44,6 +45,8 @@ const tenantHomeShard = uint64(4201)
 type replicatedCluster struct {
 	system []*credentials.CredentialService
 	tenant []*credentials.CredentialService
+	// homes is each node's replica of the tenant home shard.
+	homes []kvstore.KVStore
 	// rotations counts the scheduled rotation values drawn per name,
 	// across every node.
 	rotations sync.Map
@@ -101,11 +104,12 @@ func startReplicatedCluster(t *testing.T) *replicatedCluster {
 		require.NoError(t, err)
 		home, err := credentials.NewKVStore(homeKV)
 		require.NoError(t, err)
-		tenantSvc, err := svc.ForTenant(ctx, home, newNodeBarrier(t, logger))
+		tenantSvc, err := svc.ForTenant(ctx, "tenant-a", home, newNodeBarrier(t, logger))
 		require.NoError(t, err)
 
 		c.system = append(c.system, svc)
 		c.tenant = append(c.tenant, tenantSvc)
+		c.homes = append(c.homes, homeKV)
 	}
 	return c
 }

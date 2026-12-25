@@ -26,7 +26,7 @@ func TestProvisionTenant_SO_StandardPostureTheAdminIsTheSO(t *testing.T) {
 	csr := validAdminCSR(t)
 	users := &fakeCertBindingUsers{}
 	pins := &fakeSOPINs{}
-	result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID: "acme", Isolation: tenant.IsolationPrefix, AdminCSRPEM: csr,
 		SO: &firstboot.SOConfig{Username: "Admin", CSRPEM: csr, PIN: sealedPIN(t, "so-pin-1234")},
 	}, Dependencies{
@@ -61,7 +61,7 @@ func TestProvisionTenant_SO_StandardPostureAdminAsPendingSOIsCompletedOnTheAdmin
 	sos := tenantadmin.NewSOKVStore(store)
 	pins := &fakeSOPINs{}
 	csr := validAdminCSR(t)
-	result, err := ProvisionTenant(ctx, TenantProvisionConfig{
+	result, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID: "acme", AdminCSRPEM: csr,
 		SO: &firstboot.SOConfig{Username: "admin", CSRPEM: csr, PIN: sealedPIN(t, "so-pin-1234")},
 	}, Dependencies{
@@ -130,7 +130,7 @@ func TestProvisionTenant_SO_DistinctSOInBothPostures(t *testing.T) {
 			store := kvstore.NewMemoryKVStore()
 			sos := tenantadmin.NewSOKVStore(store)
 			pins = &fakeSOPINs{}
-			result, err = ProvisionTenant(ctx, TenantProvisionConfig{
+			result, err = ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 				TenantID: "acme", AdminCSRPEM: validAdminCSR(t), SO: soConfig(t),
 			}, Dependencies{
 				Tenants: &fakeTenants{}, Users: &fakeCertBindingUsers{}, Roles: &fakeRoles{},

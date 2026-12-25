@@ -185,7 +185,7 @@ func (idx *StoragePebbleIndex) Put(entityKey []byte, fieldValue []byte) error {
 	idx.metrics.putOps.Inc()
 
 	// Normalize field value if needed
-	normalizedValue, ok := NormalizeFieldValue(fieldValue, idx.config)
+	normalizedValue, ok := idx.entryTerm(fieldValue)
 	if !ok {
 		return nil // non-numeric value; skip silently
 	}
@@ -253,11 +253,15 @@ func (idx *StoragePebbleIndex) getFrom(reader storage.Reader, fieldValue []byte,
 	idx.metrics.getOps.Inc()
 
 	// Normalize field value if needed
-	normalizedValue, ok := NormalizeFieldValue(fieldValue, idx.config)
+	normalizedValue, ok := idx.entryTerm(fieldValue)
 	if !ok {
 		return nil, nil // non-numeric value; nothing to find
 	}
+	return idx.getTermFrom(reader, normalizedValue, op)
+}
 
+// getTermFrom is getFrom for a value already in its stored form (entryTerm).
+func (idx *StoragePebbleIndex) getTermFrom(reader storage.Reader, normalizedValue []byte, op string) ([][]byte, error) {
 	// Build prefix for this field value
 	prefix := idx.buildValuePrefix(normalizedValue)
 
@@ -303,7 +307,7 @@ func (idx *StoragePebbleIndex) Delete(entityKey []byte, fieldValue []byte) error
 	idx.metrics.deleteOps.Inc()
 
 	// Normalize field value if needed
-	normalizedValue, ok := NormalizeFieldValue(fieldValue, idx.config)
+	normalizedValue, ok := idx.entryTerm(fieldValue)
 	if !ok {
 		return nil // non-numeric value; nothing to delete
 	}
@@ -411,7 +415,7 @@ func (idx *StoragePebbleIndex) scanFrom(reader storage.Reader, start, end []byte
 		}
 
 		// Decode the stored field value back to a human-readable string.
-		fieldValueStr := DecodeFieldValue(fieldValue, idx.config)
+		fieldValueStr := idx.entryValue(fieldValue)
 		result[fieldValueStr] = append(result[fieldValueStr], entityKey)
 	}
 
@@ -629,6 +633,29 @@ func (idx *StoragePebbleIndex) ScanWithContext(ctx context.Context, start, end [
 	}
 }
 
+// entryTerm is the stored form of fieldValue: NormalizeFieldValue's term,
+// and for an index recorded at TextEncodingVersion a text term encoded by
+// EncodeTextValue. That encoding is prefix-free and order-preserving, so a
+// value's entries share a prefix no other value's entries carry, and a scan
+// bound encoded the same way is compared by value. The exclusivity marker
+// (a trailing 0x00) needs no special case there, since "a\x00" is the least
+// value above "a". The bool is false when the value cannot be indexed.
+func (idx *StoragePebbleIndex) entryTerm(fieldValue []byte) ([]byte, bool) {
+	term, ok := NormalizeFieldValue(fieldValue, idx.config)
+	if !ok || !idx.config.OrdersText() {
+		return term, ok
+	}
+	return EncodeTextValue(term), true
+}
+
+// entryValue reverses entryTerm for a scan result's field value.
+func (idx *StoragePebbleIndex) entryValue(term []byte) string {
+	if idx.config.OrdersText() {
+		return string(DecodeTextValue(term))
+	}
+	return DecodeFieldValue(term, idx.config)
+}
+
 // resolveScanBound resolves a Scan boundary value for this index's
 // configuration. For non-numeric indexes this defers to
 // NormalizeFieldValue, which passes string values through unchanged (or
@@ -639,7 +666,7 @@ func (idx *StoragePebbleIndex) ScanWithContext(ctx context.Context, start, end [
 // encoding; see ResolveNumericScanBound.
 func (idx *StoragePebbleIndex) resolveScanBound(raw []byte, op string) ([]byte, error) {
 	if idx.config.ValueType != IndexValueTypeNumeric {
-		normalized, _ := NormalizeFieldValue(raw, idx.config)
+		normalized, _ := idx.entryTerm(raw)
 		return normalized, nil
 	}
 	return ResolveNumericScanBound(raw, idx.config.Name, op)
@@ -660,7 +687,15 @@ func (idx *StoragePebbleIndex) checkUniqueConstraintInBatch(batch storage.Batch,
 // checkUniqueConstraintFrom is the shared body of checkUniqueConstraint and
 // checkUniqueConstraintInBatch.
 func (idx *StoragePebbleIndex) checkUniqueConstraintFrom(reader storage.Reader, entityKey []byte, fieldValue []byte) error {
-	existingKeys, err := idx.getFrom(reader, fieldValue, "index.StoragePebbleIndex.checkUniqueConstraint")
+	// fieldValue is the stored term the caller is about to write. A term at
+	// TextEncodingVersion is looked up as it is, since encoding it again
+	// would look up a different value; every other term keeps the lookup it
+	// always had.
+	lookup := idx.getFrom
+	if idx.config.OrdersText() {
+		lookup = idx.getTermFrom
+	}
+	existingKeys, err := lookup(reader, fieldValue, "index.StoragePebbleIndex.checkUniqueConstraint")
 	if err != nil {
 		return err
 	}
@@ -855,6 +890,15 @@ func (idx *StoragePebbleIndex) Config() IndexConfig {
 	return idx.config
 }
 
+// TextEncoding returns the text entry encoding the index stores its entries
+// at; see TextEncodingOf.
+func (idx *StoragePebbleIndex) TextEncoding() int {
+	if idx.config.OrdersText() {
+		return TextEncodingVersion
+	}
+	return 0
+}
+
 // IsUnique reports whether this index enforces a unique constraint. It lets
 // callers (CheckUniqueViolation, CheckUniqueViolationsBatch) pre-validate a
 // write against this index via the uniqueIndexChecker capability, without
@@ -886,7 +930,7 @@ func (idx *StoragePebbleIndex) PutBatch(batch storage.Batch, entityKey []byte, f
 	idx.metrics.putOps.Inc()
 
 	// Normalize field value if needed
-	normalizedValue, ok := NormalizeFieldValue(fieldValue, idx.config)
+	normalizedValue, ok := idx.entryTerm(fieldValue)
 	if !ok {
 		return nil // non-numeric value; skip silently
 	}
@@ -925,7 +969,7 @@ func (idx *StoragePebbleIndex) DeleteBatch(batch storage.Batch, entityKey []byte
 	idx.metrics.deleteOps.Inc()
 
 	// Normalize field value if needed
-	normalizedValue, ok := NormalizeFieldValue(fieldValue, idx.config)
+	normalizedValue, ok := idx.entryTerm(fieldValue)
 	if !ok {
 		return nil // non-numeric value; nothing to delete
 	}

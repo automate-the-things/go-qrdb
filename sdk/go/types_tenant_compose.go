@@ -76,6 +76,22 @@ var WithTenantBarrierKeyProvider = tenant.WithBarrierKeyProvider
 // BarrierKeyProvider for keys on behalf of. (Aliases pkg/tenant.WithNodeID.)
 var WithTenantNodeID = tenant.WithNodeID
 
+// WithTenantUndoGate injects the tenant-undo activation check: while required
+// returns an error, or when none is injected, UndoCreateTenant retires the id
+// as DeleteTenant does. (Aliases pkg/tenant.WithTenantUndoGate.)
+var WithTenantUndoGate = tenant.WithTenantUndoGate
+
+// TenantUndoCleanupRoster lists, by node identity, the serving nodes whose
+// cleanup acknowledgement a reuse of an undone tenant id waits on. (Aliases
+// pkg/tenant.UndoCleanupRoster.)
+type TenantUndoCleanupRoster = tenant.UndoCleanupRoster
+
+// WithTenantUndoCleanupRoster injects the serving-node roster an undone id's
+// reuse is counted against. The service acknowledges under its
+// WithTenantNodeID identity, which must be one the roster lists. (Aliases
+// pkg/tenant.WithUndoCleanupRoster.)
+var WithTenantUndoCleanupRoster = tenant.WithUndoCleanupRoster
+
 // TenantBarrierInitOption configures one tenant barrier initialization.
 // (Aliases pkg/tenant.TenantBarrierInitOption.)
 type TenantBarrierInitOption = tenant.TenantBarrierInitOption
@@ -176,6 +192,42 @@ const (
 // NewBarrierKeyProvider returns the default BarrierKeyProvider over a
 // StrategyRegistry. (Aliases pkg/seal.NewBarrierKeyProvider.)
 var NewBarrierKeyProvider = seal.NewBarrierKeyProvider
+
+// BarrierKeyRefusedError is what a BarrierKeyProvider returns when it will not
+// release the barrier key; its Reason stays in the node's log. It matches
+// ErrBarrierKeyRefused under errors.Is. (Aliases pkg/seal.BarrierKeyRefusedError.)
+type BarrierKeyRefusedError = seal.BarrierKeyRefusedError
+
+// BarrierKeyUnavailableError is what a BarrierKeyProvider returns when it
+// cannot answer; the failure it wraps stays in the node's log. It matches
+// ErrBarrierKeyUnavailable under errors.Is. (Aliases
+// pkg/seal.BarrierKeyUnavailableError.)
+type BarrierKeyUnavailableError = seal.BarrierKeyUnavailableError
+
+// ErrBarrierKeyRefused matches a refused release: a barrier init or unseal
+// failure from a provider that would not release the key. (Aliases
+// pkg/seal.ErrBarrierKeyRefused.)
+var ErrBarrierKeyRefused = seal.ErrBarrierKeyRefused
+
+// ErrBarrierKeyUnavailable matches a provider that could not answer. (Aliases
+// pkg/seal.ErrBarrierKeyUnavailable.)
+var ErrBarrierKeyUnavailable = seal.ErrBarrierKeyUnavailable
+
+// BarrierKeyOutcome is what a key provider answered: released, refused or
+// unavailable. (Aliases pkg/seal.BarrierKeyOutcome.)
+type BarrierKeyOutcome = seal.BarrierKeyOutcome
+
+// The BarrierKeyOutcome values. (Aliases pkg/seal.)
+const (
+	BarrierKeyReleased    = seal.BarrierKeyReleased
+	BarrierKeyRefused     = seal.BarrierKeyRefused
+	BarrierKeyUnavailable = seal.BarrierKeyUnavailable
+)
+
+// BarrierKeyOutcomeOf classifies a provider or barrier error as one of the
+// outcomes (nil is a release); ok is false for any other failure. (Aliases
+// pkg/seal.BarrierKeyOutcomeOf.)
+var BarrierKeyOutcomeOf = seal.BarrierKeyOutcomeOf
 
 // SystemBarrierStrategy seals a tenant root key under the already-unsealed
 // system barrier, enabling credential-free system-managed auto-unseal. (Aliases

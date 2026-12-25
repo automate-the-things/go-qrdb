@@ -28,10 +28,10 @@ import (
 // carries it into the statement.
 var signerSPKI = []byte("admin-spki")
 
-func beginNone(t *testing.T, svc *TenantService, tenantID, keyRef string) *TenantBarrierInitBeginResult {
+func beginNone(t *testing.T, svc *TenantService, tenantID string) *TenantBarrierInitBeginResult {
 	t.Helper()
 	begun, err := svc.TenantBarrierInitBegin(context.Background(), &TenantBarrierInitBeginRequest{
-		TenantID: tenantID, Strategy: seal.StrategyNone, KeyRef: keyRef, SignerPublicKey: signerSPKI,
+		TenantID: tenantID, Strategy: seal.StrategyNone, SignerPublicKey: signerSPKI,
 	})
 	if err != nil {
 		t.Fatalf("TenantBarrierInitBegin: %v", err)
@@ -50,8 +50,14 @@ func complete(svc *TenantService, tenantID string, begun *TenantBarrierInitBegin
 func TestTenantBarrierInitSigned_BeginSignComplete(t *testing.T) {
 	book := &bookDouble{}
 	svc, hook := newClaimService(t, book, "acme")
-	begun := beginNone(t, svc, "acme", "kms://owner-key")
-	if begun.TenantID != "acme" || begun.Strategy != string(seal.StrategyNone) ||
+	entitleKeyStrategy(t, svc, "acme")
+	begun, err := svc.TenantBarrierInitBegin(context.Background(), &TenantBarrierInitBeginRequest{
+		TenantID: "acme", Strategy: keyStatusStrategy, KeyRef: "kms://owner-key", SignerPublicKey: signerSPKI,
+	})
+	if err != nil {
+		t.Fatalf("TenantBarrierInitBegin: %v", err)
+	}
+	if begun.TenantID != "acme" || begun.Strategy != string(keyStatusStrategy) ||
 		len(begun.Reference) != SignedInitReferenceSize || len(begun.Statement) == 0 {
 		t.Fatalf("begin = %+v", begun)
 	}
@@ -62,7 +68,7 @@ func TestTenantBarrierInitSigned_BeginSignComplete(t *testing.T) {
 		t.Fatalf("TenantBarrierInitComplete: %v", err)
 	}
 	got := book.claimed()
-	if len(got) != 1 || got[0].strategy != seal.StrategyNone || got[0].keyRef != "kms://owner-key" ||
+	if len(got) != 1 || got[0].strategy != keyStatusStrategy || got[0].keyRef != "kms://owner-key" ||
 		"msg:"+got[0].statement != string(begun.Statement) {
 		t.Fatalf("claims = %+v, want the begun statement", got)
 	}
@@ -122,7 +128,7 @@ func TestNewSignedInitPassphrase_MovesIntoProtectedMemoryAndWipes(t *testing.T) 
 func TestTenantBarrierInitSigned_WrongSignature(t *testing.T) {
 	book := &bookDouble{}
 	svc, hook := newClaimService(t, book, "acme")
-	begun := beginNone(t, svc, "acme", "")
+	begun := beginNone(t, svc, "acme")
 	if _, err := complete(svc, "acme", begun, []byte("forged")); !errors.Is(err, errBadSignature) {
 		t.Fatalf("complete = %v, want the book's signature refusal", err)
 	}
@@ -139,7 +145,7 @@ func TestTenantBarrierInitSigned_WrongSignature(t *testing.T) {
 func TestTenantBarrierInitSigned_ReplayedStatement(t *testing.T) {
 	book := &bookDouble{}
 	svc, _ := newClaimService(t, book, "acme")
-	begun := beginNone(t, svc, "acme", "")
+	begun := beginNone(t, svc, "acme")
 	sig := signDouble(begun.Statement)
 	if _, err := complete(svc, "acme", begun, sig); err != nil {
 		t.Fatalf("complete: %v", err)
@@ -168,10 +174,10 @@ func TestTenantBarrierInitSigned_CompleteWithoutBegin(t *testing.T) {
 // A reference begun for one tenant does not complete another's init.
 func TestTenantBarrierInitSigned_ReferenceIsBoundToItsTenant(t *testing.T) {
 	svc, _ := newClaimService(t, &bookDouble{}, "acme")
-	if _, err := svc.CreateTenant(context.Background(), "other", "other", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "other", "other", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	begun := beginNone(t, svc, "acme", "")
+	begun := beginNone(t, svc, "acme")
 	var se *SignedInitError
 	if _, err := complete(svc, "other", begun, signDouble(begun.Statement)); !errors.As(err, &se) || se.Reason != SignedInitUnknown {
 		t.Fatalf("complete = %v, want SignedInitUnknown", err)
@@ -182,7 +188,7 @@ func TestTenantBarrierInitSigned_ExpiredReference(t *testing.T) {
 	svc, _ := newClaimService(t, &bookDouble{}, "acme")
 	now := time.Unix(1_800_000_000, 0)
 	svc.signedInits.now = func() time.Time { return now }
-	begun := beginNone(t, svc, "acme", "")
+	begun := beginNone(t, svc, "acme")
 	if !begun.ExpiresAt.Equal(now.Add(SignedInitTTL)) {
 		t.Fatalf("ExpiresAt = %v, want %v", begun.ExpiresAt, now.Add(SignedInitTTL))
 	}
@@ -213,7 +219,7 @@ func TestWithSignedInitTTL(t *testing.T) {
 		WithSignedInitTTL(tc.ttl)(svc)
 		now := time.Unix(1_800_000_000, 0)
 		svc.signedInits.now = func() time.Time { return now }
-		begun := beginNone(t, svc, "acme", "")
+		begun := beginNone(t, svc, "acme")
 		if !begun.ExpiresAt.Equal(now.Add(tc.want)) {
 			t.Fatalf("ttl %v: ExpiresAt = %v, want %v", tc.ttl, begun.ExpiresAt, now.Add(tc.want))
 		}

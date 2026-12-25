@@ -24,7 +24,7 @@
 // declared by the module, not here: this table holds only the built-in
 // operations.
 //
-// Health and invitation redemption are the rows. A load balancer or probe
+// Health, invitation redemption and registration are the rows. A load balancer or probe
 // asks for health before it holds any credential; an invited user redeems an
 // invitation to obtain its first one, the token from InviteUser being the
 // authority.
@@ -45,6 +45,9 @@ const (
 	// VerbInvitationRedeem redeems a one-time invitation token for the
 	// invited user's first certificate.
 	VerbInvitationRedeem Verb = "invitation-redeem"
+	// VerbRegister creates the caller's own account in a tenant whose
+	// registration mode is open. RegistrationService alone decides.
+	VerbRegister Verb = "register"
 )
 
 // Names is one verb's name on every transport.
@@ -71,7 +74,7 @@ type Names struct {
 }
 
 // Verbs lists every row of Table in a fixed order.
-var Verbs = []Verb{VerbHealth, VerbInvitationRedeem}
+var Verbs = []Verb{VerbHealth, VerbInvitationRedeem, VerbRegister}
 
 // Table maps each no-login verb to its name on every transport.
 var Table = map[Verb]Names{
@@ -92,6 +95,17 @@ var Table = map[Verb]Names{
 		QUIC:     "invitation.Redeem",
 		MCP:      "qrdb_invitation_redeem",
 		Embedded: "RedeemInvitation",
+	},
+	// Register is served to a caller with no credential, so it draws on
+	// the users:create bucket keyed by source address before
+	// RegistrationService checks the tenant's mode.
+	VerbRegister: {
+		REST:      "POST /v1/registrations",
+		GRPC:      "Register",
+		QUIC:      "user.Register",
+		MCP:       "qrdb_register",
+		Embedded:  "Register",
+		RateLimit: permission.UsersCreate,
 	},
 }
 

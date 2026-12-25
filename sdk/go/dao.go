@@ -176,6 +176,29 @@ func RegisterDAODelete[E dao.Entity](uow *DAOUnitOfWork, d GenericDAO[E], entity
 	return dao.RegisterDelete(uow, d, entity)
 }
 
+// RegisterDAOSaveIfAbsent queues a save of entity within uow that applies
+// only while its key holds no record, even one with the same natural key
+// (which RegisterDAOSave treats as an update). If the condition fails,
+// Commit writes nothing and returns *DAOGuardRefusedError.
+func RegisterDAOSaveIfAbsent[E dao.Entity](uow *DAOUnitOfWork, d GenericDAO[E], entity E) error {
+	return dao.RegisterSaveIfAbsent(uow, d, entity)
+}
+
+// RegisterDAOCompareAndSwap queues a save of next within uow that applies
+// only while the stored record still equals expected; both share one
+// non-zero ID. If the condition fails, Commit writes nothing and returns
+// *DAOGuardRefusedError.
+func RegisterDAOCompareAndSwap[E dao.Entity](uow *DAOUnitOfWork, d GenericDAO[E], expected, next E) error {
+	return dao.RegisterCompareAndSwap(uow, d, expected, next)
+}
+
+// RegisterDAODeleteIfMatch queues a delete of entity within uow that applies
+// only while the stored record still equals entity. If the condition fails,
+// Commit writes nothing and returns *DAOGuardRefusedError.
+func RegisterDAODeleteIfMatch[E dao.Entity](uow *DAOUnitOfWork, d GenericDAO[E], entity E) error {
+	return dao.RegisterDeleteIfMatch(uow, d, entity)
+}
+
 // ---------------------------------------------------------------------------
 // Database error re-exports
 // ---------------------------------------------------------------------------

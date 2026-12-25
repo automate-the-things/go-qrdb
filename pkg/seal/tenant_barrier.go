@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/jeremyhahn/go-qrdb/internal/sealhook"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
@@ -23,6 +24,40 @@ import (
 type TenantBarrier struct {
 	tenantID string
 	barrier  *StorageBarrier
+	// incarnation names the registration of the tenant this barrier
+	// serves: a migration's replacement barrier (ReplaceTenantBarrier)
+	// carries its predecessor's, a tenant registered again under the same
+	// ID after it was removed gets a new one. See sameIncarnation.
+	incarnation *tenantIncarnation
+}
+
+// tenantIncarnation is the identity of one registration of a tenant. It is
+// not zero-sized, so every allocation is a distinct pointer.
+type tenantIncarnation struct{ _ byte }
+
+// sameIncarnation reports whether t and other serve one incarnation of one
+// tenant: they are the same barrier, or one replaced the other through
+// BarrierRegistry.ReplaceTenantBarrier (an encryption migration) or a
+// volume-pool move's reattach. A tenant removed and registered again under
+// the same ID is a new incarnation, so a handle bound to the first never
+// reaches the second. It is not exported: the module reaches it through
+// internal/homecoord only, so it is no part of the public API.
+func sameIncarnation(t, other *TenantBarrier) bool {
+	return t != nil && other != nil && t.tenantID == other.tenantID && t.incarnation == other.incarnation
+}
+
+// init lends onSealingUnlessBegun and sameIncarnation to the module's
+// internal/homecoord through internal/sealhook.
+func init() {
+	sealhook.OnSealingUnlessBegun = func(b any, fn func(context.Context) error) bool {
+		sb, _ := b.(*StorageBarrier)
+		return sb != nil && onSealingUnlessBegun(sb, fn)
+	}
+	sealhook.SameIncarnation = func(t, other any) bool {
+		a, _ := t.(*TenantBarrier)
+		o, _ := other.(*TenantBarrier)
+		return sameIncarnation(a, o)
+	}
 }
 
 // NewTenantBarrier creates a new tenant-specific barrier with namespace isolation.
@@ -56,8 +91,9 @@ func NewTenantBarrier(
 	}
 
 	return &TenantBarrier{
-		tenantID: tenantID,
-		barrier:  barrier,
+		tenantID:    tenantID,
+		barrier:     barrier,
+		incarnation: new(tenantIncarnation),
 	}, nil
 }
 
@@ -67,7 +103,7 @@ func NewTenantBarrier(
 // (StorageBarrier.ReopenKeyed), the result is wrapped and swapped into the
 // registry via ReplaceTenantBarrier.
 func WrapTenantBarrier(tenantID string, barrier *StorageBarrier) *TenantBarrier {
-	return &TenantBarrier{tenantID: tenantID, barrier: barrier}
+	return &TenantBarrier{tenantID: tenantID, barrier: barrier, incarnation: new(tenantIncarnation)}
 }
 
 // TenantID returns the identifier of this tenant barrier.
@@ -147,6 +183,12 @@ func (t *TenantBarrier) CompareAndDelete(ctx context.Context, key string, expect
 // still equals expected.
 func (t *TenantBarrier) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
 	return t.barrier.CompareAndSwap(ctx, key, expected, next)
+}
+
+// HasGuardedBatch reports whether the tenant's barrier can apply a guarded
+// batch over its backend.
+func (t *TenantBarrier) HasGuardedBatch() bool {
+	return t.barrier.HasGuardedBatch()
 }
 
 // PutAllIfAllUnchanged encrypts the writes with the tenant's DEK and applies
@@ -241,6 +283,12 @@ func (n *NamespacedBackend) CompareAndSwap(ctx context.Context, key string, expe
 		return false, ErrGuardedSwapUnsupported
 	}
 	return guarded.CompareAndSwap(ctx, n.prefix+key, expected, next)
+}
+
+// HasGuardedBatch reports whether the backend under the namespace can apply
+// a guarded batch.
+func (n *NamespacedBackend) HasGuardedBatch() bool {
+	return HasGuardedBatch(n.base)
 }
 
 // PutAllIfAllUnchanged applies the writes under their namespaced keys, only

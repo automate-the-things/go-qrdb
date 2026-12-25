@@ -125,6 +125,9 @@ func TestRotateDue_StoreAfterAFailedScheduledWriteIsNotOverwrittenByTheStagedVal
 				t.Fatalf("%s: %v", tc.name, err)
 			}
 			requireCurrentValue(t, svc, "k-replacement")
+			if got, err := svc.loadBarrierMeta(t.Context(), "k"); err != nil || got.CurrentVersion != next || got.Staged != 0 {
+				t.Fatalf("meta after the store = %+v, %v; want version %d and no staged value", got, err, next)
+			}
 
 			if n, err := svc.RotateDue(t.Context(), due); n != 1 || err != nil {
 				t.Fatalf("RotateDue after the store = %d, %v; want 1, nil", n, err)
@@ -132,11 +135,15 @@ func TestRotateDue_StoreAfterAFailedScheduledWriteIsNotOverwrittenByTheStagedVal
 			if got := calls.Load(); got != 2 {
 				t.Fatalf("value source called %d times, want 2: the staged value is not replayed over a stored one", got)
 			}
+			// The store took the next version and kept no copy of the value
+			// it replaced; the rotation took the version after the store's
+			// and retained the stored value under the store's version.
 			requireCurrentValue(t, svc, "k-rotated-2")
-			requireVersionValue(t, svc, prev, "k-replacement")
-			requireVersionValue(t, svc, next, "k-rotated-2")
-			if got, err := svc.loadBarrierMeta(t.Context(), "k"); err != nil || got.CurrentVersion != next {
-				t.Fatalf("meta after the rotation = %+v, %v; want version %d", got, err, next)
+			requireNoVersion(t, svc, prev)
+			requireVersionValue(t, svc, next, "k-replacement")
+			requireVersionValue(t, svc, next+1, "k-rotated-2")
+			if got, err := svc.loadBarrierMeta(t.Context(), "k"); err != nil || got.CurrentVersion != next+1 {
+				t.Fatalf("meta after the rotation = %+v, %v; want version %d", got, err, next+1)
 			}
 		})
 	}
@@ -209,8 +216,8 @@ func TestRotateDue_StoreEndsTheSupersededRotationOperation(t *testing.T) {
 				t.Fatalf("StoreCredential: %v", err)
 			}
 			requireCurrentValue(t, svc, "k-replacement")
-			if got, err := svc.loadBarrierMeta(t.Context(), "k"); err != nil || got.RotationOp != "" || got.Staged != 0 {
-				t.Fatalf("meta after the store = %+v, %v; want no pending rotation operation or staged value", got, err)
+			if got, err := svc.loadBarrierMeta(t.Context(), "k"); err != nil || got.RotationOp != "" || got.Staged != 0 || got.CurrentVersion != next {
+				t.Fatalf("meta after the store = %+v, %v; want version %d with no pending rotation operation or staged value", got, err, next)
 			}
 
 			if n, err := svc.RotateDue(t.Context(), due); n != 1 || err != nil {
@@ -223,9 +230,24 @@ func TestRotateDue_StoreEndsTheSupersededRotationOperation(t *testing.T) {
 				t.Fatalf("value source issued %d values, want 2: the superseded operation's value is not replayed", got)
 			}
 			requireCurrentValue(t, svc, "k-rotated-2")
-			requireVersionValue(t, svc, prev, "k-replacement")
-			requireVersionValue(t, svc, next, "k-rotated-2")
+			requireNoVersion(t, svc, prev)
+			requireVersionValue(t, svc, next, "k-replacement")
+			requireVersionValue(t, svc, next+1, "k-rotated-2")
 		})
+	}
+}
+
+// requireNoVersion fails unless version of "k" reads as not found: a store
+// over it kept no copy.
+func requireNoVersion(t *testing.T, svc *CredentialService, version uint64) {
+	t.Helper()
+	buf, err := svc.RetrieveCredentialVersionBuffer(t.Context(), "k", version)
+	if err == nil {
+		buf.Destroy()
+		t.Fatalf("RetrieveCredentialVersionBuffer(v%d) succeeded; want ErrVersionNotFound: a store keeps no copy of the value it replaces", version)
+	}
+	if !errors.Is(err, ErrVersionNotFound) {
+		t.Fatalf("RetrieveCredentialVersionBuffer(v%d) = %v; want ErrVersionNotFound", version, err)
 	}
 }
 

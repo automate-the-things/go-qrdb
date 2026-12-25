@@ -1,0 +1,5 @@
+qrdb.example/tenant-a/db/audit
+42
+n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=
+
+— qrdb.example/tenant-a/db/audit g8bHOd2zTMkKNHXYgwHd5PdqquWsICCFKwNQG8wgGduQAhGcWNZiNitdiAnWoPldniBB2xfHiq/M8rs3RStXz9eEcQM=

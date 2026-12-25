@@ -316,6 +316,14 @@ var authFailureRules = []struct {
 		}
 		return AuthFailureUnavailable, true
 	}},
+	// A public call's source names an IPv6 zone whose interface index this
+	// node cannot establish (admit.go): a statement about this node's
+	// interface table, not the caller, so retry. Ahead of the generic rules
+	// because the wrapped cause is the interface read's own error.
+	{"zoneLookupError", func(err error) (AuthFailureClass, bool) {
+		var e *zoneLookupError
+		return AuthFailureUnavailable, errors.As(err, &e)
+	}},
 	// The chain was refused while this node could not read all of the trust
 	// set it verifies against, so the refusal says nothing about the
 	// certificate: retry. Ahead of auth.AuthError for the reason the

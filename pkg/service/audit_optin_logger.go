@@ -86,6 +86,35 @@ func (l *OptInAuditLogger) Emit(ctx context.Context, ev audit.AuditEvent) error 
 	return l.inner.Emit(ctx, ev)
 }
 
+// EmitOnce implements audit.OnceEmitter by delegating to the inner trail's
+// EmitOnce, so a keyed event (a tenant deletion's tenant_deleted) is
+// deduplicated where the inner trail decides it -- for a ReplicatedLogger,
+// in the replicated apply. A tenant whose audit is off drops it, as Emit
+// does (appended false). An inner trail that cannot append once is refused
+// with *OnceEmitUnsupportedError rather than appended without the check.
+func (l *OptInAuditLogger) EmitOnce(ctx context.Context, ev audit.AuditEvent, attr string) (bool, error) {
+	on, err := l.allowed(ctx, routingTenant(ev.TenantID))
+	if err != nil {
+		return false, err
+	}
+	if !on {
+		return false, nil
+	}
+	once, ok := l.inner.(audit.OnceEmitter)
+	if !ok {
+		return false, &OnceEmitUnsupportedError{}
+	}
+	return once.EmitOnce(ctx, ev, attr)
+}
+
+// OnceEmitUnsupportedError is OptInAuditLogger.EmitOnce over an inner trail
+// that is not an audit.OnceEmitter.
+type OnceEmitUnsupportedError struct{}
+
+func (e *OnceEmitUnsupportedError) Error() string {
+	return "audit: the inner trail cannot append an event once"
+}
+
 // Query implements audit.AuditLogger. A tenant whose entitlement is off
 // answers Total: -1, "not answerable here" -- the same convention
 // NoopLogger and SlogSink already use -- rather than an empty Total: 0
@@ -103,6 +132,9 @@ func (l *OptInAuditLogger) Query(ctx context.Context, f audit.Filter) (*audit.Pa
 
 // Close implements audit.AuditLogger, delegating to inner.
 func (l *OptInAuditLogger) Close() error { return l.inner.Close() }
+
+// DestinationID is the gated trail's own (audit.IdentifiedDestination).
+func (l *OptInAuditLogger) DestinationID() string { return audit.DestinationID(l.inner) }
 
 // TenantChainVerifier is implemented by an audit.AuditLogger that can also
 // verify one tenant's replicated hash-chain continuity. *ReplicatedLogger

@@ -118,6 +118,15 @@ func (s *namespacedLeaseService) owned(ctx context.Context, id int64) (*lease.Le
 	if errors.As(err, &stale) {
 		l, err = stale.Lease, nil
 	}
+	// A Raft shard's lease service answers a lease its lessor does not hold
+	// with the lessor's *lease.NotFoundError inside a *service.ReadError. It
+	// is the same refusal the standalone shard types, and the transports
+	// classify only *service.LeaseNotFoundError as not-found: answered
+	// wrapped, a write naming a revoked lease failed as an internal error.
+	var missing *lease.NotFoundError
+	if errors.As(err, &missing) {
+		return nil, nil, &service.LeaseNotFoundError{LeaseID: missing.ID}
+	}
 	if err != nil {
 		return nil, nil, err
 	}

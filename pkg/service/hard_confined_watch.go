@@ -159,9 +159,22 @@ func (w *hardConfinedFilteredWatcher) Close() error {
 
 func (w *hardConfinedFilteredWatcher) Err() error { return w.inner.Err() }
 
+// RequestProgress forwards a progress request to the inner watcher.
+func (w *hardConfinedFilteredWatcher) RequestProgress() { watch.RequestProgress(w.inner) }
+
+// AnswersProgress reports whether the watcher it wraps answers a progress
+// request.
+func (w *hardConfinedFilteredWatcher) AnswersProgress() bool { return watch.AnswersProgress(w.inner) }
+
+// CreatedRevision forwards to the watcher it wraps, availability included:
+// when that one cannot say, neither can this, and the caller falls back.
+func (w *hardConfinedFilteredWatcher) CreatedRevision() (int64, bool) {
+	return watch.CreatedRevision(w.inner)
+}
+
 func (h *hardConfinedWatch) WatchEntity(ctx context.Context, req *WatchEntityRequest) (<-chan WatchEntityEvent, error) {
 	if req != nil {
-		if key := entityKey(req.EntityType, req.ID); isHardConfinedKey(key) {
+		if key := EntityKey(req.EntityType, req.ID); isHardConfinedKey(key) {
 			return nil, &HardConfinedKeyError{Key: key}
 		}
 	}
@@ -211,7 +224,7 @@ func newHardConfinedFilteredEntityEvents(ctx context.Context, inner <-chan Watch
 				if !ok {
 					return
 				}
-				if isHardConfinedKey(entityKey(ev.EntityType, ev.ID)) {
+				if isHardConfinedKey(EntityKey(ev.EntityType, ev.ID)) {
 					continue
 				}
 				select {

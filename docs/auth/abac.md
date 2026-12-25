@@ -194,7 +194,12 @@ equivalents (the identity-rbac feature's [api.md](../identity-rbac/api.md)
 and [cli.md](../identity-rbac/cli.md)). It stores the document as a record
 of the caller's own tenant and returns it unchanged, `enabled` included: the
 gRPC message's `spec.enabled` is an `optional bool`, so an unset field stays
-unset. A stored policy does **not** feed the evaluator; the evaluator reads
+unset. An update whose document carries `metadata.updated` replaces only
+that stored version: if the policy was written since (every write moves
+`updated` forward), the update fails as a conflict and the stored document
+is unchanged, so a client resending a copy it read earlier cannot undo
+another writer's edit. A document without `updated` replaces whatever is
+stored. A stored policy does **not** feed the evaluator; the evaluator reads
 only the two inputs above.
 
 Condition expressions support comparison (`==`, `!=`, `>`, `>=`, `<`,

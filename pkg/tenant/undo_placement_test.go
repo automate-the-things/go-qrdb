@@ -53,7 +53,7 @@ func TestReconcileUndone_ReclaimsADirectoryWhoseAssignmentWasReleased(t *testing
 	WithTenantUndoGate(undoActive)(svc)
 	WithNodeID("node-b")(svc)
 
-	info, err := svc.CreateTenant(ctx, "vund", "Undone", IsolationVolume)
+	info, err := svc.CreateTenant(ctx, "vund", "Undone", IsolationVolume, testFirstAdmin())
 	require.NoError(t, err)
 	dataRoot, err := reg.LocalTenantDataRoot(ctx, "vund")
 	require.NoError(t, err)
@@ -76,7 +76,7 @@ func TestReconcileUndone_ReclaimsABarrierTenantsReleasedDirectory(t *testing.T) 
 	WithTenantUndoGate(undoActive)(svc)
 	WithNodeID("node-b")(svc)
 
-	info, err := svc.CreateTenant(ctx, "bund", "Undone", IsolationBarrier)
+	info, err := svc.CreateTenant(ctx, "bund", "Undone", IsolationBarrier, testFirstAdmin())
 	require.NoError(t, err)
 	assignment, err := volumeAllocatorFor(t, reg).Resolve(ctx, "bund")
 	require.NoError(t, err)
@@ -123,7 +123,7 @@ func TestReconcileDeletedTenants_ReclaimsByTheTombstonesPool(t *testing.T) {
 	WithTenantUndoGate(undoActive)(svc)
 	WithNodeID("node-b")(svc)
 
-	info, err := svc.CreateTenant(ctx, "vund", "Undone", IsolationVolume)
+	info, err := svc.CreateTenant(ctx, "vund", "Undone", IsolationVolume, testFirstAdmin())
 	require.NoError(t, err)
 	dataRoot, err := reg.LocalTenantDataRoot(ctx, "vund")
 	require.NoError(t, err)
@@ -148,7 +148,7 @@ func TestDataRootCandidates_UnknownPoolFailsClosed(t *testing.T) {
 	WithTenantUndoGate(undoActive)(svc)
 	WithNodeID("node-b")(svc)
 
-	info, err := svc.CreateTenant(ctx, "vund", "Undone", IsolationVolume)
+	info, err := svc.CreateTenant(ctx, "vund", "Undone", IsolationVolume, testFirstAdmin())
 	require.NoError(t, err)
 	missedUndoTeardown(t, store, reg, info)
 	info.VolumePool = "no-such-pool"

@@ -382,6 +382,79 @@ func TestPolicyService_UpdateKeepsCreated(t *testing.T) {
 	}
 }
 
+// TestPolicyService_UpdateRefusesStaleVersion pins the version guard: a
+// document carrying the metadata.updated it was read at replaces only that
+// version, so a copy read before another administrator's edit cannot put the
+// old rules back. Re-reading and resubmitting succeeds.
+func TestPolicyService_UpdateRefusesStaleVersion(t *testing.T) {
+	svc, _ := newTestPolicyService(t)
+	ctx := policyCtx(policyTestTenant)
+	if _, err := svc.CreatePolicy(ctx, testPolicy("guarded", nil)); err != nil {
+		t.Fatalf("CreatePolicy: %v", err)
+	}
+	stale, err := svc.GetPolicy(ctx, "", "guarded")
+	if err != nil {
+		t.Fatalf("GetPolicy: %v", err)
+	}
+
+	// Another administrator, holding the same version, changes the rules.
+	edit := *stale
+	edit.Spec.Rules = []abac.Rule{{Name: "deny-keys", Effect: abac.EffectDeny, Actions: []string{"read"}, Resources: []string{"/keys/**"}}}
+	if _, err := svc.UpdatePolicy(ctx, &edit); err != nil {
+		t.Fatalf("UpdatePolicy (current version): %v", err)
+	}
+
+	// The stale copy, only switched off, must not land.
+	off := *stale
+	off.Spec.Enabled = boolPtr(false)
+	var conflict *PolicyConflictError
+	if _, err := svc.UpdatePolicy(ctx, &off); !errors.As(err, &conflict) || conflict.Name != "guarded" || conflict.Tenant != policyTestTenant {
+		t.Fatalf("UpdatePolicy (stale version) = %v, want *PolicyConflictError", err)
+	}
+	got, err := svc.GetPolicy(ctx, "", "guarded")
+	if err != nil {
+		t.Fatalf("GetPolicy: %v", err)
+	}
+	if got.Spec.Rules[0].Name != "deny-keys" || got.Spec.Enabled != nil {
+		t.Fatalf("the refused update changed the record: rules=%v enabled=%v", got.Spec.Rules, got.Spec.Enabled)
+	}
+
+	// Read again, switch off: the current version is accepted.
+	got.Spec.Enabled = boolPtr(false)
+	updated, err := svc.UpdatePolicy(ctx, got)
+	if err != nil {
+		t.Fatalf("UpdatePolicy (re-read version): %v", err)
+	}
+	if updated.Spec.Rules[0].Name != "deny-keys" || !updated.Spec.EnabledSet() || updated.Spec.IsEnabled() {
+		t.Fatalf("updated = %+v, want the edited rules disabled", updated.Spec)
+	}
+}
+
+// TestPolicyService_UpdateVersionAdvancesOnStillClock pins that every write
+// moves metadata.updated forward even when the clock has not, so two writes
+// never share a version and the guard cannot miss the second.
+func TestPolicyService_UpdateVersionAdvancesOnStillClock(t *testing.T) {
+	svc, _ := newTestPolicyService(t)
+	still := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return still }
+	ctx := policyCtx(policyTestTenant)
+	created, err := svc.CreatePolicy(ctx, testPolicy("still", nil))
+	if err != nil {
+		t.Fatalf("CreatePolicy: %v", err)
+	}
+	first, err := svc.UpdatePolicy(ctx, created)
+	if err != nil {
+		t.Fatalf("first UpdatePolicy: %v", err)
+	}
+	if !first.Metadata.Updated.After(created.Metadata.Updated) {
+		t.Fatalf("Updated = %v, not after %v", first.Metadata.Updated, created.Metadata.Updated)
+	}
+	var conflict *PolicyConflictError
+	if _, err := svc.UpdatePolicy(ctx, created); !errors.As(err, &conflict) {
+		t.Fatalf("UpdatePolicy at the replaced version = %v, want *PolicyConflictError", err)
+	}
+}
+
 func TestPolicyService_UpdateNotFoundAndInvalid(t *testing.T) {
 	svc, _ := newTestPolicyService(t)
 	ctx := policyCtx(policyTestTenant)

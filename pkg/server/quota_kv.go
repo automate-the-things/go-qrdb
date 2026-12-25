@@ -222,6 +222,9 @@ func (s *quotaKVService) CompareAndSwap(ctx context.Context, key string, expecte
 	}
 	swapped, err := s.inner.CompareAndSwap(ctx, key, expected, next)
 	if err != nil {
+		if growth > 0 {
+			s.releaseIfProvenNotStored(err, growth)
+		}
 		return swapped, err
 	}
 	if !swapped {

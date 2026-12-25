@@ -38,6 +38,10 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+# v5.20.0: the version history ships beside the workflow (CHANGELOG-code-review.md);
+# the header checks read the header and it, in that order.
+_CL = WORKFLOW.parent / "CHANGELOG-code-review.md"
+CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL.is_file() else ""
 _ENV = WORKFLOW.read_text()
 NON_CODE = re.search(r"\n  NON_CODE_PATHS: '([^']*)'\n", _ENV).group(1)
 ROW_BRANCH = re.search(r"\n  ROW_BRANCH: '([^']*)'\n", _ENV).group(1)
@@ -271,7 +275,8 @@ def context(action, draft, labels, label=None, server=GH, state="open", agent=""
     event = {"action": action, "pull_request": pr}
     if label is not None:
         event["label"] = {"name": label}
-    return {"github": {"server_url": server, "repository": REPO, "event": event},
+    # v5.16.2: these cases test the local-model review with its switch on (REVIEW_GPU).
+    return {"github": {"server_url": server, "repository": REPO, "event": event}, "vars": {"REVIEW_GPU": "on"},
             "needs": {"scope": {"outputs": {"skip": "false", "code": "true", "row": "true"}}, "review": {"outputs": {"agent": agent}}}}
 
 
@@ -347,6 +352,13 @@ def main():
     known = ["supersede", "scope", "review", "review-opencode", "gate"]
     if re.search(r"^# code-review-template: v5\.(1[4-9]|[2-9]\d)\.\d+\b", src, re.M) is not None:
         known.append("queue")
+    # v5.19.0: the codex runner probe before the codex job, the hosted
+    # required check for an absent runner last.
+    if re.search(r"^# code-review-template: v5\.(19|[2-9]\d)\.\d+\b", src, re.M) is not None:
+        known = known[:2] + ["runner"] + known[2:] + ["norunner"]
+    # v5.20.3: the API-only status job of the codex review, before the queue job.
+    if re.search(r"^# code-review-template: v5\.(20\.([3-9]|\d\d)|2[1-9]\.\d+|[3-9]\d\.\d+)\b", src, re.M) is not None:
+        known.insert(known.index("queue"), "review-status")
     check(ids == known, f"S1 the jobs are the known ({ids})")
     # v5.12.11 (ruling 1079): scope runs on every non-draft event the gate
     # runs on; its shared-condition check is superseded by
@@ -377,10 +389,12 @@ def main():
                  "needs.scope.outputs.skip != 'true'"):
         check(kept in rv, f"S7 the review keeps `{kept}`")
     # v5.15.0 lifted the forge fence: review-opencode runs on GitHub too.
-    check("needs.review.outputs.agent == 'opencode'" in block(texts["review-opencode"], "if"),
+    # v5.17.0: the GPU review runs first, on every route (code-review-v5170-tests.py).
+    check(re.search(r"^# code-review-template: v5\.(1[7-9]|[2-9]\d)\.\d+\b", src, re.M) is not None or
+          "needs.review.outputs.agent == 'opencode'" in block(texts["review-opencode"], "if"),
           "S8 review-opencode keeps its route condition")
     check("github.event.pull_request.draft != true" in block(texts["supersede"], "if"), "S9 supersede has the draft clause")
-    check("\n# v5.12.9 (2026-11-21" in src and "Code Review (not requested)" in src.split("\njobs:\n")[0].replace("\n# ", " "),
+    check("\n# v5.12.9 (2026-11-21" in src + CHANGELOG and "Code Review (not requested)" in (src.split("\njobs:\n")[0] + "\n" + CHANGELOG).replace("\n# ", " "),
           "S10 the header has the v5.12.9 entry and names the skipped gate's name")
 
     # A, B, C, D, E over every case.
@@ -425,7 +439,8 @@ def main():
     ctx = context("synchronize", False, ("code-review", "task:ready"))
     check(simulate(jobs, ctx)["supersede"], "E1 a non-draft push on GitHub still runs supersede")
     ctx = context("labeled", False, ("code-review", "task:ready"), "agent:opencode", GITEA, agent="opencode")
-    check(simulate(jobs, ctx)["review-opencode"], "C1 agent:opencode on Gitea still runs review-opencode")
+    # v5.20.0 (ruling 1900): no GPU job without the route's allowlisted review:gpu or review:opencode; Gitea has no route.
+    check(not simulate(jobs, ctx)["review-opencode"], "C1 agent:opencode on Gitea runs no review-opencode (ruling 1900)")
 
     ctx = context("labeled", False, ("code-review", "task:ready", "needs-owner"), "needs-owner")
     check(simulate(jobs, ctx)["gate"] and gate_label(gate_name, ctx) == REQUIRED, "H1 a hold on an approved head re-runs `Code Review (codex)`")

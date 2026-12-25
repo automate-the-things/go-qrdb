@@ -28,13 +28,24 @@ import (
 )
 
 // Status converts a protobuf keyring status. Timestamps travel as Unix
-// seconds; a zero retired_at_unix means the version is live.
+// seconds; a zero retired_at_unix means the version is live, and a zero
+// disabled_at_unix or destroyed_at_unix leaves the named key's DisabledAt or
+// DestroyedAt nil, as the default keyring's always are.
 func Status(resp *pb.TenantDEKStatusResponse) *transport.TenantDEKStatusResponse {
 	out := &transport.TenantDEKStatusResponse{
 		TenantID:       resp.GetTenantId(),
 		Algorithm:      resp.GetAlgorithm(),
 		CurrentVersion: resp.GetCurrentVersion(),
 		Versions:       make([]transport.TenantDEKVersion, 0, len(resp.GetVersions())),
+		KeyName:        resp.GetKeyName(),
+	}
+	if u := resp.GetDisabledAtUnix(); u != 0 {
+		at := time.Unix(u, 0).UTC()
+		out.DisabledAt = &at
+	}
+	if u := resp.GetDestroyedAtUnix(); u != 0 {
+		at := time.Unix(u, 0).UTC()
+		out.DestroyedAt = &at
 	}
 	for _, v := range resp.GetVersions() {
 		tv := transport.TenantDEKVersion{

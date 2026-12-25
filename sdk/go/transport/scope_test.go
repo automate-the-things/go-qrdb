@@ -34,6 +34,10 @@ func TestIsDataPlanePath(t *testing.T) {
 		{"/vector/search", true},
 		{"/vlog/log", true},
 		{"/vlog/append", true},
+		{"/v1/rag/ingest", true},
+		{"/v1/rag/query", true},
+		{"/v1/rag/documents?namespace=x", true},
+		{"/v1/ragged", false}, // not a segment boundary
 		{"/v1/databases", false},
 		{"/v1/tenants", false},
 		{"/health", false},

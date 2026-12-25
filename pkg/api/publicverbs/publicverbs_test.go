@@ -40,7 +40,7 @@ func TestVerbsMatchTable(t *testing.T) {
 			t.Errorf("verb %q has an empty transport name: %+v", v, n)
 		}
 	}
-	want := []Verb{VerbHealth, VerbInvitationRedeem}
+	want := []Verb{VerbHealth, VerbInvitationRedeem, VerbRegister}
 	if !reflect.DeepEqual(Verbs, want) {
 		t.Errorf("Verbs = %v, want %v", Verbs, want)
 	}
@@ -66,6 +66,14 @@ func TestTableRows(t *testing.T) {
 			MCP:      "qrdb_invitation_redeem",
 			Embedded: "RedeemInvitation",
 		}},
+		{VerbRegister, Names{
+			REST:      "POST /v1/registrations",
+			GRPC:      "Register",
+			QUIC:      "user.Register",
+			MCP:       "qrdb_register",
+			Embedded:  "Register",
+			RateLimit: permission.UsersCreate,
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.verb), func(t *testing.T) {
@@ -84,6 +92,7 @@ func TestRESTRoute(t *testing.T) {
 	}{
 		{VerbHealth, "GET", "/health"},
 		{VerbInvitationRedeem, "POST", "/invitations/redeem"},
+		{VerbRegister, "POST", "/v1/registrations"},
 		{Verb("no-such-verb"), "", ""},
 	}
 	for _, tt := range tests {
@@ -98,7 +107,7 @@ func TestRESTRoute(t *testing.T) {
 }
 
 func TestRESTRoutes(t *testing.T) {
-	want := []string{"GET /health", "POST /invitations/redeem"}
+	want := []string{"GET /health", "POST /invitations/redeem", "POST /v1/registrations"}
 	if got := RESTRoutes(); !reflect.DeepEqual(got, want) {
 		t.Errorf("RESTRoutes() = %v, want %v", got, want)
 	}
@@ -109,8 +118,8 @@ func TestGRPCFullMethods(t *testing.T) {
 		service string
 		want    []string
 	}{
-		{"qrdb.v1.QRDB", []string{"/qrdb.v1.QRDB/Health", "/qrdb.v1.QRDB/RedeemInvitation"}},
-		{"svc", []string{"/svc/Health", "/svc/RedeemInvitation"}},
+		{"qrdb.v1.QRDB", []string{"/qrdb.v1.QRDB/Health", "/qrdb.v1.QRDB/RedeemInvitation", "/qrdb.v1.QRDB/Register"}},
+		{"svc", []string{"/svc/Health", "/svc/RedeemInvitation", "/svc/Register"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.service, func(t *testing.T) {
@@ -134,11 +143,11 @@ func TestNameSets(t *testing.T) {
 		got  map[string]struct{}
 		want map[string]struct{}
 	}{
-		{"QUICMethods", QUICMethods(), set("admin.Health", "invitation.Redeem")},
-		{"MCPTools", MCPTools(), set("qrdb_health", "qrdb_invitation_redeem")},
-		{"EmbeddedMethods", EmbeddedMethods(), set("Health", "RedeemInvitation")},
-		{"names/GRPC", names(func(n Names) string { return n.GRPC }), set("Health", "RedeemInvitation")},
-		{"names/REST", names(func(n Names) string { return n.REST }), set("GET /health", "POST /invitations/redeem")},
+		{"QUICMethods", QUICMethods(), set("admin.Health", "invitation.Redeem", "user.Register")},
+		{"MCPTools", MCPTools(), set("qrdb_health", "qrdb_invitation_redeem", "qrdb_register")},
+		{"EmbeddedMethods", EmbeddedMethods(), set("Health", "RedeemInvitation", "Register")},
+		{"names/GRPC", names(func(n Names) string { return n.GRPC }), set("Health", "RedeemInvitation", "Register")},
+		{"names/REST", names(func(n Names) string { return n.REST }), set("GET /health", "POST /invitations/redeem", "POST /v1/registrations")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

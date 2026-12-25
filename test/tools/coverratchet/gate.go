@@ -47,6 +47,13 @@ type Gate struct {
 	// DiscoveryFloor is the minimum number of measured packages. See
 	// DiscoveryFloorError.
 	DiscoveryFloor int
+	// Scoped marks a profile of a subset of the packages (a GO_TEST_PKGS
+	// run). The total of a subset is not the repo-wide total, so RepoMin is
+	// not applied to it: a baselined package below RepoMin that holds its
+	// number would otherwise fail the subset. Every per-package check stays:
+	// a baselined package against its number, a package absent from the
+	// baseline against RepoMin.
+	Scoped bool
 }
 
 // Result describes an evaluation, pass or fail.
@@ -121,7 +128,7 @@ func (g Gate) Evaluate(measured map[string]Stats, baseline map[string]float64) (
 
 	res.RepoPct = repo.Pct()
 	gerr.RepoPct = res.RepoPct
-	gerr.RepoBelow = res.RepoPct < g.RepoMin
+	gerr.RepoBelow = !g.Scoped && res.RepoPct < g.RepoMin
 
 	// Deterministic order, so two runs over the same inputs print the same
 	// report and a CI log diffs cleanly against the last one.

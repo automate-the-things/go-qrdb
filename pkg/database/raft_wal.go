@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/syncwatch"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/securefile"
 )
 
 // WALFormat names how a host's Raft WAL records reach disk. The two formats
@@ -169,7 +170,7 @@ func NewRaftWAL(cfg RaftWALConfig) (*RaftWAL, error) {
 
 	// quicraft threads the collector only into a WAL it opens itself, so the
 	// shared WAL under the multiplex is handed it here.
-	shared, err := waldb.Open(cfg.Dir, waldb.WithBarrier(cfg.SystemBarrier), waldb.WithMetrics(collector))
+	shared, err := OpenWAL(cfg.Dir, waldb.WithBarrier(cfg.SystemBarrier), waldb.WithMetrics(collector))
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +238,11 @@ func walHasContent(entries []os.DirEntry) bool {
 // writeWALFormat records format durably: written to a temporary file, synced,
 // and renamed over the marker by fsync.Rename, which syncs the directory.
 func writeWALFormat(dir, marker string, format WALFormat) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	// securefile.MkdirAll syncs every directory it creates into its parent:
+	// on a first boot this creates the WAL directory, and one never synced
+	// into its parent can vanish in a power loss with every acknowledged
+	// entry the WAL made durable inside it.
+	if err := securefile.MkdirAll(dir, 0o700); err != nil {
 		return &RaftWALMarkerError{Path: dir, Err: err}
 	}
 	tmp := marker + ".tmp"
@@ -249,7 +254,7 @@ func writeWALFormat(dir, marker string, format WALFormat) error {
 		_ = f.Close()
 		return &RaftWALMarkerError{Path: tmp, Err: err}
 	}
-	if err := f.Sync(); err != nil {
+	if err := fsync.File(f); err != nil {
 		_ = f.Close()
 		return &RaftWALMarkerError{Path: tmp, Err: err}
 	}

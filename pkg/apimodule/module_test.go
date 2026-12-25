@@ -179,47 +179,6 @@ func TestBaseModuleHooksAreHarmlessNoOps(t *testing.T) {
 	}
 }
 
-// permissionedModule declares MCP tool permissions, exercising the optional
-// extension interface.
-type permissionedModule struct {
-	apimodule.BaseModule
-}
-
-func (permissionedModule) Name() string { return "permissioned" }
-
-func (permissionedModule) MCPToolPermissions() map[string]permission.Permission {
-	return map[string]permission.Permission{
-		"thing_read":  permission.KVGet,
-		"thing_write": permission.KVPut,
-	}
-}
-
-// TestMCPToolPermissionerIsOptional pins the extension's shape: a module that
-// declares tool permissions is detected by type assertion, and one that does
-// not is simply absent rather than an error. A tool with no declaration stays
-// fail-closed, so the distinction decides whether a module's MCP tools are
-// callable at all.
-func TestMCPToolPermissionerIsOptional(t *testing.T) {
-	var withDecls apimodule.ServiceModule = permissionedModule{}
-	var withoutDecls apimodule.ServiceModule = nameOnlyModule{}
-
-	p, ok := withDecls.(apimodule.MCPToolPermissioner)
-	if !ok {
-		t.Fatal("a module declaring MCPToolPermissions must satisfy MCPToolPermissioner")
-	}
-	perms := p.MCPToolPermissions()
-	if perms["thing_read"] != permission.KVGet {
-		t.Errorf("thing_read = %v, want %v", perms["thing_read"], permission.KVGet)
-	}
-	if perms["thing_write"] != permission.KVPut {
-		t.Errorf("thing_write = %v, want %v", perms["thing_write"], permission.KVPut)
-	}
-
-	if _, ok := withoutDecls.(apimodule.MCPToolPermissioner); ok {
-		t.Error("a module without MCPToolPermissions must not satisfy MCPToolPermissioner")
-	}
-}
-
 // grpcPublicModule declares public gRPC methods, exercising the optional
 // GRPCPublicMethodLister extension interface.
 type grpcPublicModule struct {

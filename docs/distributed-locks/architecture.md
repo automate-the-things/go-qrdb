@@ -74,9 +74,9 @@ same holder revokes the new lease and increments `AcquireCount` on the existing
 one, as a CAS on the `ModRevision` it read; the update moves the key's
 `ModRevision` but not its create revision, so the token is unchanged.
 
-**Acquire (`Lock`, blocking):** the same CAS; on contention, watch the lock key
-and retry the CAS when a release event arrives, until the caller's context is
-done.
+**Acquire (`Lock`, blocking):** the same CAS; on contention, watch the lock key,
+retry the CAS once the watch is open (a release before that is not delivered to
+it), and again when a release event arrives, until the caller's context is done.
 
 **Release:** validate the caller's fencing token against the lock key's create
 revision. A stale token is refused with `NotLockHolderError`: once a lock is
@@ -106,7 +106,9 @@ tenants — see "Tenant isolation" below.
 - Locks are scoped per (tenant, database).
 - Each verb carries its own permission: `locks:acquire`, `locks:release`,
   `locks:extend`, `locks:status`, `locks:list`. `trylock` is authorized as
-  `locks:acquire`.
+  `locks:acquire`. The built-in Operator role holds all five, so a tenant
+  admin can grant them to a tenant role (`qrdb sqlite` takes a lock for every
+  page transaction).
 - **`HolderID` is caller-supplied and is not an authenticated identity.** It
   distinguishes holders for reentrancy; it is not an authorization input. Do not
   build a trust decision on it.

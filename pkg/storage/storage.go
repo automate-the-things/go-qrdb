@@ -17,6 +17,8 @@ package storage
 import (
 	"bytes"
 	"context"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/internal/boundediter"
 )
 
 // Reader is the read half of a key-value view: point lookups and ordered
@@ -103,6 +105,19 @@ type GuardedStorage interface {
 	CompareAndSwap(ctx context.Context, key, expected, next []byte) (swapped bool, err error)
 }
 
+// PendingSettler is optionally implemented by a Storage whose failed batch
+// commit can leave a durable commit pending (the object-store and file
+// engines' journals). It settles that commit on demand, so a caller that reads before
+// it writes (a guard check) decides against the state its own commit will
+// land on, not against the state before the pending commit. A nil error means
+// nothing is pending afterwards; an error means the commit is still pending,
+// and the caller must refuse its write. Assert for it the same way as for
+// Syncer.
+type PendingSettler interface {
+	// SettlePending applies any durable commit a failed batch left pending.
+	SettlePending() error
+}
+
 // Batch groups multiple writes into an atomic operation.
 //
 // A Batch is also a Reader, and it reads its own writes: Get and NewIterator
@@ -134,6 +149,28 @@ type Batch interface {
 
 	// Close releases resources held by the batch.
 	Close() error
+}
+
+// BoundedReader is implemented by a Reader whose iterators read lazily:
+// opening an iterator and stepping it n times reads O(n) entries of the
+// range, never the whole range up front. A reader that loads or enumerates
+// its range before the first step does not implement it, or reports false.
+// Callers that promise a bounded read (SPEC row index-paging) refuse a reader
+// without it rather than iterate it.
+type BoundedReader interface {
+	// IteratesBounded reports whether this reader's iterators read lazily.
+	IteratesBounded() bool
+}
+
+// IteratesBounded reports whether r's iterators read lazily (see
+// BoundedReader): r implements BoundedReader and reports true, or r is a
+// backend's store marked lazy without a public method (boundediter.Marker).
+// Any other reader does not.
+func IteratesBounded(r Reader) bool {
+	if b, ok := r.(BoundedReader); ok {
+		return b.IteratesBounded()
+	}
+	return boundediter.Marked(r)
 }
 
 // Iterator scans key-value pairs within a range.

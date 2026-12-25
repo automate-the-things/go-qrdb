@@ -91,6 +91,12 @@ qrdb credential retrieve-version smtp-password --version 3
 
 `--version 0` means the current version.
 
+**Storing over a value raises its version.** `qrdb credential store` on a name
+that already holds a value makes the new value the next version and keeps no
+copy of the old one: the old version number is no longer retrievable. A
+version number therefore never names two different values. Rotate with a grace
+period instead when you still need the old value.
+
 **Tidy up.** GC reaps only versions whose grace period has elapsed; the current
 one is never touched.
 

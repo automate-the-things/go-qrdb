@@ -35,6 +35,10 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+# v5.20.0: the version history ships beside the workflow (CHANGELOG-code-review.md);
+# the header checks read the header and it, in that order.
+_CL = WORKFLOW.parent / "CHANGELOG-code-review.md"
+CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL.is_file() else ""
 FAILS = []
 SHA = "a" * 40
 CLEAN = (200, {"errors": [{"message": "Pull request is in clean status"}]})
@@ -145,7 +149,7 @@ def body(log, name):
 # v5.14.2: line 1 moves on; V1 accepts v5.14.1 or a later version.
 check(re.match(r"# code-review-template: v5\.(14\.([1-9]|\d\d+)|(1[5-9]|[2-9]\d)\.\d+) ", SRC) is not None,
       "V1 line 1 is v5.14.1 or later")
-head = SRC.split("\njobs:\n", 1)[0]
+head = SRC.split("\njobs:\n", 1)[0] + "\n" + CHANGELOG
 check('\n# v5.14.1 (2026-12-01, owner order: "Require merge queue" on every main' in head,
       "V2 the header has the v5.14.1 entry")
 

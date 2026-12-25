@@ -31,7 +31,7 @@ no bot that performs this step instead.
 | Variable | Default | Meaning |
 |---|---|---|
 | `VERSION` | *(required)* | the release, `vX.Y.Z-alpha`. Must be given on the command line |
-| `RELEASE_REMOTE` | `dev` | the remote to publish to. A remote that points at github.com is refused |
+| `RELEASE_REMOTE` | `dev` | the remote to publish to: `dev`, the GitHub forge. Its fetch and push URLs must be the same |
 | `AGENT_GIT` | a fixed wrapper name set in the Makefile, resolved on `PATH` | the identity and signing wrapper every git write goes through |
 | `REPO_NAME` | `go-qrdb` | the literal repository name handed to the wrapper |
 

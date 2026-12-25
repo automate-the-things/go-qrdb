@@ -169,6 +169,29 @@ func TestModuleRouteGuard_UncoveredDirectRouteStillFailsDefaultDeny(t *testing.T
 	}
 }
 
+// TestModuleRouteGuard_DirectRouteWithTrailingSlashFailsDefaultDeny: a
+// direct route differing from a protected built-in only by a trailing slash
+// is a different route to chi, served by the module's handler, so the
+// built-in's permission does not cover it (go-qrdb#2597 finding 1).
+func TestModuleRouteGuard_DirectRouteWithTrailingSlashFailsDefaultDeny(t *testing.T) {
+	for name, register := range map[string]func(r *apimodule.HTTPRegistrar){
+		"Get":        func(r *apimodule.HTTPRegistrar) { r.Get("/status/", noopHandler) },
+		"HandleFunc": func(r *apimodule.HTTPRegistrar) { r.HandleFunc("/status/", noopHandler) },
+		// chi upper-cases a method; the claim keeps the module's spelling,
+		// which must still be held to exact coverage (go-qrdb#2597 P0).
+		"MethodFunc lower case": func(r *apimodule.HTTPRegistrar) { r.MethodFunc("get", "/status/", noopHandler) },
+		"Method mixed case":     func(r *apimodule.HTTPRegistrar) { r.Method("Get", "/status/", http.HandlerFunc(noopHandler)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := constructPanic(t, &httpModule{name: "slash", register: register})
+			msg, ok := got.(string)
+			if !ok || !strings.Contains(msg, "DEFAULT-DENY") || !strings.Contains(msg, "GET /status/") {
+				t.Fatalf("construction panicked with %#v, want the default-deny assertion naming GET /status/", got)
+			}
+		})
+	}
+}
+
 // TestModuleRouteGuard_LateRegistrationRefused: a module that keeps its
 // registrar and registers after construction presents a surface nobody
 // validated, so it panics instead of reaching the live router.

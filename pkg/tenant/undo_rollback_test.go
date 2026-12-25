@@ -67,7 +67,7 @@ func TestRollbackRegistration_LeavesALaterCreatesRecords(t *testing.T) {
 	store := seal.NewMemoryBackend()
 	svc, reg := newRollbackService(t, store)
 
-	_, err := svc.CreateTenant(ctx, "vund", "Later", IsolationVolume)
+	_, err := svc.CreateTenant(ctx, "vund", "Later", IsolationVolume, testFirstAdmin())
 	require.NoError(t, err)
 	dataRoot, err := reg.LocalTenantDataRoot(ctx, "vund")
 	require.NoError(t, err)
@@ -89,7 +89,7 @@ func TestRollbackRegistration_VoidsTheUndosAcknowledgementsBeforeDestroying(t *t
 	store := seal.NewMemoryBackend()
 	svc, reg := newRollbackService(t, store)
 
-	info, err := svc.CreateTenant(ctx, "vund", "Undone", IsolationVolume)
+	info, err := svc.CreateTenant(ctx, "vund", "Undone", IsolationVolume, testFirstAdmin())
 	require.NoError(t, err)
 	dataRoot, err := reg.LocalTenantDataRoot(ctx, "vund")
 	require.NoError(t, err)
@@ -127,7 +127,7 @@ func TestCreateTenant_RefusesAnUndoWrittenWhileItProvisioned(t *testing.T) {
 		putUndone(t, store.MemoryBackend, &TenantInfo{ID: "vund", IsolationType: IsolationVolume}, "node-a", "node-b")
 	}
 
-	_, err := svc.CreateTenant(ctx, "vund", "Late", IsolationVolume)
+	_, err := svc.CreateTenant(ctx, "vund", "Late", IsolationVolume, testFirstAdmin())
 	var pending *TenantUndoPendingError
 	require.True(t, errors.As(err, &pending), "got %v", err)
 	_, err = store.Get(ctx, metadataPrefix+"vund")
@@ -156,13 +156,13 @@ func TestCreateTenant_RefusesAPendingUndoBeforeProvisioning(t *testing.T) {
 	ctx := context.Background()
 	store := seal.NewMemoryBackend()
 	svc, reg := newRollbackService(t, store)
-	info, err := svc.CreateTenant(ctx, "vund", "Undone", IsolationVolume)
+	info, err := svc.CreateTenant(ctx, "vund", "Undone", IsolationVolume, testFirstAdmin())
 	require.NoError(t, err)
 	require.NoError(t, svc.UndoCreateTenant(ctx, "vund"))
 	before, err := store.Get(ctx, tombstoneKey("vund"))
 	require.NoError(t, err)
 
-	_, err = svc.CreateTenant(ctx, "vund", "Again", IsolationVolume)
+	_, err = svc.CreateTenant(ctx, "vund", "Again", IsolationVolume, testFirstAdmin())
 	var pending *TenantUndoPendingError
 	require.True(t, errors.As(err, &pending), "got %v", err)
 	after, err := store.Get(ctx, tombstoneKey("vund"))
@@ -280,7 +280,7 @@ func TestRollbackRegistration_UnfencedKeepsTheRecords(t *testing.T) {
 	m := seal.NewMemoryBackend()
 	store := &faultyUndoStore{MemoryBackend: m}
 	svc, reg := newRollbackService(t, store)
-	info, err := svc.CreateTenant(ctx, "vund", "Undone", IsolationVolume)
+	info, err := svc.CreateTenant(ctx, "vund", "Undone", IsolationVolume, testFirstAdmin())
 	require.NoError(t, err)
 	require.NoError(t, m.Delete(ctx, metadataPrefix+"vund"))
 	putUndone(t, m, info)

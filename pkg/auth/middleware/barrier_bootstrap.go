@@ -17,6 +17,7 @@ package middleware
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof"
@@ -24,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 // This file is the single home of the tenant-barrier BOOTSTRAP authorization
@@ -296,6 +298,83 @@ type PendingTenantAdmins interface {
 // window admits that admin's certificate and no other.
 func WithPendingTenantAdmins(p PendingTenantAdmins) Option {
 	return func(m *AuthMiddleware) { m.pendingAdmins = p }
+}
+
+// PendingAdminCompleter writes a tenant's pending first admin -- the account
+// and its certificate binding -- from the record tenant onboarding left, in
+// one attempt on the caller's context. It is idempotent: a record another
+// completion already consumed is not an error. *lifecycle.Node implements it.
+type PendingAdminCompleter interface {
+	CompletePendingTenantAdminOnce(ctx context.Context, tenantID string) error
+}
+
+// WithPendingAdminCompleter lets authentication finish a tenant's first admin
+// that onboarding committed but has not yet written (go-qrdb#1851). A tenant
+// create answers once its tenant and pending admin record are committed, and
+// the admin's account and binding are written after it, so the admin's first
+// request can arrive before them. With a completer, a lookup that finds no
+// account, or one without a binding, for the certificate the pending record
+// names writes the account itself and reads it back, instead of refusing a
+// credential the create just issued. It needs WithPendingTenantAdmins.
+func WithPendingAdminCompleter(c PendingAdminCompleter) Option {
+	return func(m *AuthMiddleware) { m.pendingCompleter = c }
+}
+
+// completePendingAdmin reports whether the caller reads the account once
+// more after the lookup that preceded it (u, err) found no account for this
+// request's certificate, or one without a certificate binding. It does when
+// the certificate is the one tenantID's pending first admin was onboarded
+// with -- having run that admin's completion first -- and when the pending
+// record is already gone, since a completion may have consumed it after the
+// lookup read (go-qrdb#2425). Any other request, and every system tenant one,
+// leaves the record to onboarding's own completion.
+func (m *AuthMiddleware) completePendingAdmin(ctx context.Context, tenantID string, u *user.User, err error) bool {
+	if m.pendingCompleter == nil || m.pendingAdmins == nil || tenantid.IsSystem(tenantID) {
+		return false
+	}
+	var unf *user.UserNotFoundError
+	switch {
+	case err == nil && u != nil && len(u.CertBindings) == 0:
+	case err != nil && errors.As(err, &unf):
+	default:
+		return false
+	}
+	presented := presentedThumbprint(ctx)
+	if presented == "" {
+		return false
+	}
+	pending, perr := m.pendingAdmins.Get(ctx, tenantID)
+	if perr != nil {
+		return false
+	}
+	if pending == nil {
+		// No record now does not mean there was none when the lookup read
+		// the account: a completion that ran in between wrote the account
+		// and its binding before it deleted the record, so the record's
+		// absence, read after the lookup, orders that write before a second
+		// read (go-qrdb#2425). Read once more where the lookup's answer
+		// refuses the certificate -- no account, or an unbound one under
+		// the "required" posture; an unbound account is admitted otherwise.
+		return unf != nil || m.bindingPolicy == auth.MTLSBindingRequired
+	}
+	if pending.Thumbprint != presented {
+		return false
+	}
+	if cerr := m.pendingCompleter.CompletePendingTenantAdminOnce(ctx, tenantID); cerr != nil {
+		// A node that does not lead the tenant's home group defers the
+		// completion to the one that does: expected until onboarding
+		// finishes, so it is not a warning. A failed attempt may still have
+		// raced onboarding's own completion, which wrote the account, so the
+		// caller reads it once more either way; that read is judged like any
+		// other (binding policy included), so a failure admits nothing.
+		level := slog.LevelWarn
+		if errors.Is(cerr, tenant.ErrTenantAdminPending) {
+			level = slog.LevelDebug
+		}
+		slog.Log(ctx, level, "auth/middleware: completing a tenant's pending first admin on its first request failed",
+			"tenant", tenantID, "error", cerr)
+	}
+	return true
 }
 
 // FirstAdminPins reads the SPKI thumbprint of the first admin each tenant's

@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -38,7 +39,7 @@ func onboardingFromTenant(svc tenant.TenantServicer) *onboardingFromTenantSvc {
 }
 
 func (o *onboardingFromTenantSvc) OnboardTenant(ctx context.Context, req *service.OnboardTenantRequest) (*service.OnboardTenantResult, error) {
-	info, err := o.tenants.CreateTenant(ctx, req.ID, req.Name, req.IsolationType)
+	info, err := o.tenants.CreateTenant(ctx, req.ID, req.Name, req.IsolationType, tenanttest.FirstAdmin())
 	if err != nil {
 		return nil, err
 	}

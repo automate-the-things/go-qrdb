@@ -17,6 +17,7 @@ package middleware
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -628,6 +629,79 @@ func TestAuthorizeRoleUnassignment(t *testing.T) {
 			tt.check(t, tt.mw.AuthorizeRoleUnassignment(tt.ctx, tt.users, 1, "r1"))
 		})
 	}
+}
+
+// TestGrantRule_TenantAgentCannotUnassignAdmin pins ruling 1876, item 436
+// (c) on the production AuthorizeRoleUnassignment, with the RBAC authorizer
+// over acme's built-in role records and a real user store: a caller holding
+// tenant-agent and not Admin removes no built-in role, Admin and SO first,
+// from another account, from the tenant's first admin, or from itself, and
+// the account keeps the role. It removes a custom role. A caller holding both
+// tenant-agent and Admin is unchanged.
+func TestGrantRule_TenantAgentCannotUnassignAdmin(t *testing.T) {
+	roles := authtest.BuiltInRoles(t, tenantid.System, "acme")
+	mw := newTestMiddleware(rbac.New(roles), WithRoleResolver(roles))
+	users := newRealUserStore(t)
+	admin := role.SystemRoleID("acme", role.RoleNameAdmin)
+	so := role.SystemRoleID("acme", role.RoleNameSO)
+	agentRole := role.SystemRoleID("acme", role.RoleNameTenantAgent)
+	custom := authtest.CustomRole(t, roles, "acme", "kv-reader", permission.KVGet)
+
+	allBuiltIns := make([]string, 0, 8)
+	for _, r := range role.BuiltInRoles("acme") {
+		allBuiltIns = append(allBuiltIns, r.ID)
+	}
+	create := func(name string, roleIDs ...string) uint64 {
+		t.Helper()
+		u, err := users.CreateUser(tenant.WithTenantID(context.Background(), "acme"), &user.CreateUserRequest{
+			Username: name, TenantID: "acme", RoleIDs: roleIDs, WithoutEmailLoginKey: true,
+		})
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		return u.ID
+	}
+	firstAdmin := create("first-admin", admin)
+	other := create("other", append([]string{custom}, allBuiltIns...)...)
+	agentID := create("agent", agentRole)
+
+	agentCtx := func(roleIDs ...string) context.Context {
+		id := &auth.Identity{Subject: "agent", TenantID: "acme", Roles: roleIDs}
+		return tenant.WithTenantID(auth.WithIdentity(context.Background(), id), "acme")
+	}
+	agent := agentCtx(agentRole)
+	wantRefused := func(t *testing.T, userID uint64, roleID string) {
+		t.Helper()
+		var refused *role.TenantAgentBuiltInRoleError
+		err := mw.AuthorizeRoleUnassignment(agent, users, userID, roleID)
+		if !errors.As(err, &refused) || refused.RoleID != roleID || refused.TenantID != "acme" || refused.Op != "unassigned" {
+			t.Fatalf("unassign %s from %d: err = %v, want *role.TenantAgentBuiltInRoleError", roleID, userID, err)
+		}
+		u, err := users.GetUser(tenant.WithTenantID(context.Background(), "acme"), userID)
+		if err != nil {
+			t.Fatalf("get %d: %v", userID, err)
+		}
+		if !slices.Contains(u.RoleIDs, roleID) {
+			t.Fatalf("account %d lost %s after a refused unassign", userID, roleID)
+		}
+	}
+
+	t.Run("Admin from the first admin", func(t *testing.T) { wantRefused(t, firstAdmin, admin) })
+	t.Run("SO from another account", func(t *testing.T) { wantRefused(t, other, so) })
+	for _, r := range role.BuiltInRoles("acme") {
+		t.Run("built-in "+r.Name+" from another account", func(t *testing.T) { wantRefused(t, other, r.ID) })
+	}
+	t.Run("tenant-agent from itself", func(t *testing.T) { wantRefused(t, agentID, agentRole) })
+	t.Run("custom role is unassigned", func(t *testing.T) {
+		if err := mw.AuthorizeRoleUnassignment(agent, users, other, custom); err != nil {
+			t.Fatalf("tenant-agent unassigns a custom role: %v", err)
+		}
+	})
+	t.Run("tenant-agent holding Admin is unchanged", func(t *testing.T) {
+		if err := mw.AuthorizeRoleUnassignment(agentCtx(agentRole, admin), users, other, admin); err != nil {
+			t.Fatalf("tenant-agent holding Admin unassigns Admin: %v", err)
+		}
+	})
 }
 
 // soRoleFixture is the acme tenant's built-in roles with every caller holding

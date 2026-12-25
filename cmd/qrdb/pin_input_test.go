@@ -49,15 +49,20 @@ func writeModeFile(t *testing.T, content string, mode os.FileMode) string {
 	return path
 }
 
+// leakProbePIN is the PIN the leak checks look for in an error. A
+// refusal names the PIN file's path, and a digits-only PIN can occur in
+// the random digits of a t.TempDir() name; '#', '~' and ':' never do.
+const leakProbePIN = "pin#leak~probe:"
+
 func TestReadPINFile_RefusesGroupOrOtherAccess(t *testing.T) {
 	for _, mode := range []os.FileMode{0o640, 0o604, 0o660, 0o644, 0o610, 0o601} {
-		p := &pinInput{flag: "so-pin", label: "SO PIN", file: writeModeFile(t, "1234\n", mode)}
+		p := &pinInput{flag: "so-pin", label: "SO PIN", file: writeModeFile(t, leakProbePIN+"\n", mode)}
 		_, err := readPIN(pinTestCmd(strings.NewReader("")), p, pinRequired)
 		var pe *PINInputError
 		if !errors.As(err, &pe) || !strings.Contains(pe.Reason, "group or other") {
 			t.Fatalf("mode %04o: want PINInputError for group/other access, got %v", mode, err)
 		}
-		if strings.Contains(err.Error(), "1234") {
+		if strings.Contains(err.Error(), leakProbePIN) {
 			t.Fatalf("mode %04o: error leaks the PIN: %v", mode, err)
 		}
 	}

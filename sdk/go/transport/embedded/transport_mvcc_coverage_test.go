@@ -252,22 +252,23 @@ func TestEmbeddedMVCC_RestoreToRevision_BinaryRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RestoreToRevision: %v", err)
 	}
-	if svc.captured == nil || svc.captured.Prefix != string(binaryPrefix) {
-		t.Fatalf("service received prefix %+v, want %v", svc.captured, binaryPrefix)
+	if len(svc.requests) == 0 || svc.requests[0].Prefix != string(binaryPrefix) {
+		t.Fatalf("service received %+v, want first request with prefix %v", svc.requests, binaryPrefix)
 	}
 	if len(result.Changes) != 1 || string(result.Changes[0].Key) != "restored-key" {
 		t.Fatalf("unexpected changes: %+v", result.Changes)
 	}
 
 	// Keys direction, using a genuinely non-UTF-8 key.
+	svc.requests = nil
 	if _, err := tr.RestoreToRevision(context.Background(), &transport.RestoreRevisionRequest{
 		Revision: 5,
 		Keys:     [][]byte{binaryKey},
 	}); err != nil {
 		t.Fatalf("RestoreToRevision (keys): %v", err)
 	}
-	if len(svc.captured.Keys) != 1 || svc.captured.Keys[0] != string(binaryKey) {
-		t.Fatalf("expected service to receive binary key %v, got %v", binaryKey, svc.captured.Keys)
+	if len(svc.requests) == 0 || len(svc.requests[0].Keys) != 1 || svc.requests[0].Keys[0] != string(binaryKey) {
+		t.Fatalf("expected service to receive binary key %v first, got %+v", binaryKey, svc.requests)
 	}
 }
 
@@ -275,11 +276,15 @@ func TestEmbeddedMVCC_RestoreToRevision_BinaryRoundTrip(t *testing.T) {
 // RestoreToRevision request it received.
 type captureRestoreMVCCService struct {
 	*mockMVCCService
-	captured *service.RestoreRevisionRequest
+	// requests holds every restore request the service received, in order.
+	// The transport's SQLite guard plans a restore with a dry run of the
+	// caller's request before it applies the planned keys, so the caller's
+	// request is the first one of each call.
+	requests []*service.RestoreRevisionRequest
 }
 
 func (c *captureRestoreMVCCService) RestoreToRevision(ctx context.Context, req *service.RestoreRevisionRequest) (*service.RestoreRevisionResult, error) {
-	c.captured = req
+	c.requests = append(c.requests, req)
 	return c.mockMVCCService.RestoreToRevision(ctx, req)
 }
 

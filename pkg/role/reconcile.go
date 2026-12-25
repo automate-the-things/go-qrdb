@@ -34,10 +34,9 @@ import (
 // role. A result is only present in a report when the role changed, so a
 // report with no results is the idempotent case.
 type RoleReconcileResult struct {
-	// RoleID is the identifier of the role as persisted. For a role that
-	// reconciliation created it is the canonical deterministic id; for one
-	// that already existed it is whatever id that record carries, which on a
-	// cluster seeded before the UUIDv5 migration is the legacy identifier.
+	// RoleID is the identifier of the role as persisted: always the
+	// built-in's canonical id (SystemRoleID), since reconciliation refuses a
+	// record under the name with any other id (BuiltInRoleIDConflictError).
 	RoleID string `json:"roleID"`
 
 	// Name is the built-in role's name.
@@ -72,6 +71,23 @@ type ReconcileReport struct {
 	// BuiltInRoles orders them. An unchanged role contributes nothing, so an
 	// empty slice means the tenant was already in agreement with the build.
 	Roles []RoleReconcileResult `json:"roles,omitempty"`
+
+	// Failed lists the built-in roles reconciliation refused to converge,
+	// ordered as BuiltInRoles orders them. A refusal of one role does not
+	// stop the others: they converge and appear in Roles. Whenever Failed is
+	// non-empty ReconcileBuiltInRoles also returns an error, so a caller that
+	// checks only the error still sees the refusal.
+	Failed []RoleReconcileFailure `json:"failed,omitempty"`
+}
+
+// RoleReconcileFailure is one built-in role that reconciliation refused to
+// converge, with the reason.
+type RoleReconcileFailure struct {
+	// Name is the built-in role's name.
+	Name string `json:"name"`
+
+	// Error is the refusal's message.
+	Error string `json:"error"`
 }
 
 // Changed reports whether reconciliation wrote anything.
@@ -187,6 +203,12 @@ func (r *Role) RetiredPermissionError() error {
 //   - A role whose name is not a built-in name is never read and never
 //     written. Custom roles, including ones an operator created to work around
 //     the drift this repairs, survive reconciliation untouched.
+//   - A role that holds a built-in's NAME under an id other than the
+//     built-in's canonical id (SystemRoleID) is not the built-in and is
+//     never adopted: nothing is written to it, the refusal
+//     (BuiltInRoleIDConflictError) is listed in the report's Failed, the
+//     tenant's other built-ins still converge, and the method returns the
+//     report together with the joined refusals.
 //
 // TIMING IS PART OF THE CONTRACT. BuiltInRoles resolves its permission sets
 // through the global registry at call time, and modules contribute permissions
@@ -200,16 +222,30 @@ func (s *kvRoleStore) ReconcileBuiltInRoles(ctx context.Context, tenantID string
 
 	report := &ReconcileReport{TenantID: tenantID}
 
+	// A built-in name held under a non-canonical id is refused for that role
+	// alone: the other built-ins still converge, the refusal is carried in
+	// report.Failed, and the joined refusals are returned with the report so
+	// no caller can read the run as a success.
+	var conflicts []error
 	for _, canonical := range reconcilableRoles(tenantID) {
 		result, err := s.reconcileRole(ctx, tenantID, canonical)
 		if err != nil {
-			return nil, err
+			var conflict *BuiltInRoleIDConflictError
+			if !errors.As(err, &conflict) {
+				return nil, err
+			}
+			report.Failed = append(report.Failed, RoleReconcileFailure{Name: canonical.Name, Error: err.Error()})
+			conflicts = append(conflicts, err)
+			continue
 		}
 		if result != nil {
 			report.Roles = append(report.Roles, *result)
 		}
 	}
 
+	if len(conflicts) > 0 {
+		return report, errors.Join(conflicts...)
+	}
 	return report, nil
 }
 
@@ -238,6 +274,19 @@ func (s *kvRoleStore) reconcileRole(ctx context.Context, tenantID string, canoni
 			return nil, err
 		}
 		return s.seedMissingRole(ctx, tenantID, canonical)
+	}
+
+	// The name is the built-in's, the record may not be. A role created
+	// under the name before it was reserved carries another id; adopting it
+	// would rewrite its grants to the built-in's and widen whoever holds it.
+	// Refuse it, writing nothing.
+	if stored.ID != canonical.ID {
+		return nil, &BuiltInRoleIDConflictError{
+			TenantID:    tenantID,
+			Name:        canonical.Name,
+			StoredID:    stored.ID,
+			CanonicalID: canonical.ID,
+		}
 	}
 
 	added, removed := permissionSetDiff(stored.Permissions, canonical.Permissions)

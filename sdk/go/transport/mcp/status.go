@@ -93,6 +93,10 @@ var toolCodePrefixes = map[wire.Code]string{
 // on the RequestError and its message unprefixed, so it degrades to the
 // generic failure this client would have reported anyway and never to a
 // misclassification.
+// permissionDeniedStatus is the RequestError.StatusCode of a tool call the
+// server refused on the caller's permissions.
+const permissionDeniedStatus = int(wire.CodePermissionDenied)
+
 func mapToolError(tool string, payload *wire.ErrorPayload) error {
 	// Unavailable alone also means a draining node; the SEALED reason is what
 	// makes it the sealed node's refusal.

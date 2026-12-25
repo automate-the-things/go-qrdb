@@ -25,12 +25,15 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
@@ -44,6 +47,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/trustanchor"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -234,9 +238,9 @@ type tenantCreatorOnly struct {
 	createCalls []createTenantCall
 }
 
-func (t *tenantCreatorOnly) CreateTenant(_ context.Context, id, name string, isolationType tenant.IsolationType, _ ...tenant.CreateTenantOption) (*tenant.TenantInfo, error) {
+func (t *tenantCreatorOnly) CreateTenant(ctx context.Context, id, name string, isolationType tenant.IsolationType, opts ...tenant.CreateTenantOption) (*tenant.TenantInfo, error) {
 	t.createCalls = append(t.createCalls, createTenantCall{id: id, name: name, isolationType: isolationType})
-	return &tenant.TenantInfo{ID: id, Name: name, IsolationType: isolationType}, nil
+	return tenanttest.Bind(ctx, &tenant.TenantInfo{ID: id, Name: name, IsolationType: isolationType}, nil, opts...)
 }
 
 // userCreatorOnly is a firstboot.UserCreator with no delete capability, for
@@ -286,7 +290,7 @@ var _ tenantadmin.Store = (*pendingAdminsFaulting)(nil)
 // ---------------------------------------------------------------------------
 
 func TestPlanAdmin_RefusesInvalidTrustAnchors(t *testing.T) {
-	_, err := planAdmin(TenantProvisionConfig{
+	_, err := planAdmin(TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:        "acme",
 		TrustAnchorsPEM: []byte("not a certificate"),
 	}, Dependencies{TrustAnchors: trustanchor.NewKVRegistry(kvstore.NewMemoryKVStore())}, AdminEnrollCert, "admin", false)
@@ -297,7 +301,7 @@ func TestPlanAdmin_RefusesInvalidTrustAnchors(t *testing.T) {
 }
 
 func TestPlanAdmin_RefusesACSRThatDoesNotParse(t *testing.T) {
-	_, err := planAdmin(TenantProvisionConfig{
+	_, err := planAdmin(TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		AdminCSRPEM: []byte("not a csr"),
 	}, Dependencies{Signer: &fakeSigner{}, TrustDomain: onboardingTrustDomain}, AdminEnrollCert, "admin", false)
@@ -308,7 +312,7 @@ func TestPlanAdmin_RefusesACSRThatDoesNotParse(t *testing.T) {
 }
 
 func TestProvisionTenant_RefusesACSRThatDoesNotParse(t *testing.T) {
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: []byte("not a csr"),
@@ -328,7 +332,7 @@ func TestProvisionTenant_UsesTheConfiguredClockForAnchorValidity(t *testing.T) {
 	root := newOnboardingRoot(t, "root")
 	// now is after the anchor's validity window: ParseAnchors must refuse it.
 	future := root.cert.NotAfter.Add(time.Hour)
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:        "acme",
 		Isolation:       tenant.IsolationPrefix,
 		AdminCSRPEM:     validAdminCSR(t),
@@ -353,7 +357,7 @@ func TestProvisionPendingAdmin_IssueErrorWrapped(t *testing.T) {
 	fail := func(cause error) (*TenantProvisionResult, error) { return nil, cause }
 	plan := &adminPlan{csrPEM: validAdminCSR(t), signer: &fakeSignerErr{err: signerErr}}
 
-	_, err := provisionPendingAdmin(context.Background(), TenantProvisionConfig{TenantID: "acme"}, Dependencies{
+	_, err := provisionPendingAdmin(context.Background(), TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme"}, Dependencies{
 		TrustDomain:   onboardingTrustDomain,
 		PendingAdmins: tenantadmin.NewKVStore(kvstore.NewMemoryKVStore()),
 		Logger:        discardLogger(),
@@ -378,7 +382,7 @@ func TestProvisionPendingAdmin_RefusesAnInvalidUsernameBeforeSigning(t *testing.
 	plan := &adminPlan{csrPEM: validAdminCSR(t), signer: signer}
 
 	for _, bad := range []string{"", "has a space", strings.Repeat("a", 65)} {
-		_, err := provisionPendingAdmin(ctx, TenantProvisionConfig{TenantID: "acme"}, Dependencies{
+		_, err := provisionPendingAdmin(ctx, TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme"}, Dependencies{
 			TrustDomain:   onboardingTrustDomain,
 			PendingAdmins: pending,
 			Logger:        discardLogger(),
@@ -403,7 +407,7 @@ func TestProvisionPendingAdmin_UndoRemovesTheStoredRecord(t *testing.T) {
 	fail := func(cause error) (*TenantProvisionResult, error) { return nil, cause }
 	plan := &adminPlan{csrPEM: validAdminCSR(t), signer: &fakeSigner{cert: realCertPEM(t)}}
 
-	result, err := provisionPendingAdmin(ctx, TenantProvisionConfig{TenantID: "acme"}, Dependencies{
+	result, err := provisionPendingAdmin(ctx, TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme"}, Dependencies{
 		TrustDomain:   onboardingTrustDomain,
 		PendingAdmins: pending,
 		Logger:        discardLogger(),
@@ -508,7 +512,7 @@ func TestProvisionTenant_BYOCPath_VerifiesAgainstRequestAnchorsAndRegistersThem(
 	leaf := root.clientLeaf(t, "admin", "acme")
 	anchors := trustanchor.NewKVRegistry(kvstore.NewMemoryKVStore())
 
-	result, err := ProvisionTenant(ctx, TenantProvisionConfig{
+	result, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:        "acme",
 		Isolation:       tenant.IsolationPrefix,
 		AdminCertPEM:    onboardingPEM(leaf),
@@ -541,7 +545,7 @@ func TestProvisionTenant_BYOCPath_NotChainingRefusedBeforeCreatingTheTenant(t *t
 	leaf := other.clientLeaf(t, "admin", "acme")
 	tenants := &fakeTenants{}
 
-	_, err := ProvisionTenant(ctx, TenantProvisionConfig{
+	_, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:        "acme",
 		AdminCertPEM:    onboardingPEM(leaf),
 		TrustAnchorsPEM: onboardingPEM(root.cert),
@@ -567,7 +571,7 @@ func TestProvisionTenant_BYOCPath_WrongIdentityRefusedBeforeCreatingTheTenant(t 
 	leaf := root.clientLeaf(t, "mallory", "acme")
 	tenants := &fakeTenants{}
 
-	_, err := ProvisionTenant(ctx, TenantProvisionConfig{
+	_, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:        "acme",
 		AdminCertPEM:    onboardingPEM(leaf),
 		TrustAnchorsPEM: onboardingPEM(root.cert),
@@ -592,7 +596,7 @@ func TestProvisionTenant_BYOCPath_WrongIdentityRefusedBeforeCreatingTheTenant(t 
 // ---------------------------------------------------------------------------
 
 func TestProvisionTenant_MissingSignerForCSRRejected(t *testing.T) {
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: validAdminCSR(t),
@@ -612,8 +616,8 @@ func TestProvisionTenant_MissingSignerForCSRRejected(t *testing.T) {
 // before the tenant exists -- whether the admin brings a CSR or a certificate.
 func TestProvisionTenant_MissingTrustDomainRejectedBeforeCreatingTheTenant(t *testing.T) {
 	cases := map[string]TenantProvisionConfig{
-		"csr":  {TenantID: "acme", AdminCSRPEM: validAdminCSR(t)},
-		"byoc": {TenantID: "acme", AdminCertPEM: realCertPEM(t)},
+		"csr":  {TenantID: "acme", AdminUsername: "admin", AdminCSRPEM: validAdminCSR(t)},
+		"byoc": {TenantID: "acme", AdminUsername: "admin", AdminCertPEM: realCertPEM(t)},
 	}
 	for name, cfg := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -637,7 +641,7 @@ func TestProvisionTenant_MissingTrustDomainRejectedBeforeCreatingTheTenant(t *te
 
 func TestProvisionTenant_MissingTrustAnchorsRegistryRejected(t *testing.T) {
 	root := newOnboardingRoot(t, "root")
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:        "acme",
 		AdminCSRPEM:     validAdminCSR(t),
 		TrustAnchorsPEM: onboardingPEM(root.cert),
@@ -654,7 +658,7 @@ func TestProvisionTenant_MissingTrustAnchorsRegistryRejected(t *testing.T) {
 }
 
 func TestProvisionTenant_MissingBinderRejected(t *testing.T) {
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: validAdminCSR(t),
@@ -672,7 +676,7 @@ func TestProvisionTenant_MissingBinderRejected(t *testing.T) {
 
 func TestProvisionTenant_MissingPendingAdminsForBarrierIsolationRejected(t *testing.T) {
 	// Default isolation keeps IAM behind the tenant's own barrier.
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
@@ -688,7 +692,7 @@ func TestProvisionTenant_MissingPendingAdminsForBarrierIsolationRejected(t *test
 }
 
 func TestProvisionTenant_ExclusiveWithoutUndoCreateTenantSeamRejected(t *testing.T) {
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: validAdminCSR(t),
@@ -706,7 +710,7 @@ func TestProvisionTenant_ExclusiveWithoutUndoCreateTenantSeamRejected(t *testing
 }
 
 func TestProvisionTenant_ExclusiveWithoutDeleteUserSeamRejected(t *testing.T) {
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: validAdminCSR(t),
@@ -729,7 +733,7 @@ func TestProvisionTenant_ExclusiveWithoutDeleteUserSeamRejected(t *testing.T) {
 
 func TestProvisionTenant_ExclusiveRefusesAnExistingTenantWithNothingUndone(t *testing.T) {
 	tenants := &fakeTenants{createAlreadyErr: true}
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: validAdminCSR(t),
@@ -759,7 +763,7 @@ func TestProvisionTenant_ExclusiveCompensatesOnBindingFailure(t *testing.T) {
 	users := &fakeCertBindingUsers{bindErr: bindErr}
 	signer := &fakeSigner{cert: realCertPEM(t)} // does not implement certRevoker.
 
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: validAdminCSR(t),
@@ -793,7 +797,7 @@ func TestProvisionTenant_ExclusiveCompensatesOnSignerFailureAfterUserCreation(t 
 	signerErr := errors.New("key b ca unavailable")
 	signer := &fakeSignerErr{err: signerErr}
 
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: validAdminCSR(t),
@@ -824,7 +828,7 @@ func TestProvisionTenant_ExclusiveRevokesASignedCertificateOnBindingFailure(t *t
 	users := &fakeCertBindingUsers{bindErr: bindErr}
 	signer := &fakeRevokingSigner{fakeSigner: fakeSigner{cert: realCertPEM(t)}}
 
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: validAdminCSR(t),
@@ -854,7 +858,7 @@ func TestProvisionTenant_ExclusiveReportsAFailedUndoStep(t *testing.T) {
 	users.deleteErr = undeleteErr
 	signer := &fakeSigner{cert: realCertPEM(t)}
 
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: validAdminCSR(t),
@@ -903,7 +907,7 @@ func TestProvisionTenant_ExclusiveCompensatesOnAnchorRegistrationFailure(t *test
 	tenants := &fakeTenants{}
 	oneMore := newOnboardingRoot(t, "one-more")
 
-	_, err := ProvisionTenant(ctx, TenantProvisionConfig{
+	_, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:        "acme",
 		Isolation:       tenant.IsolationPrefix,
 		AdminCSRPEM:     validAdminCSR(t),
@@ -932,7 +936,7 @@ func TestProvisionTenant_ExclusiveUndoesRegisteredAnchorsOnALaterFailure(t *test
 	tenants := &fakeTenants{}
 	signerErr := errors.New("key b ca unavailable")
 
-	_, err := ProvisionTenant(ctx, TenantProvisionConfig{
+	_, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:        "acme",
 		Isolation:       tenant.IsolationPrefix,
 		AdminCSRPEM:     validAdminCSR(t),
@@ -969,7 +973,7 @@ func TestProvisionTenant_BarrierIsolation_StoresAPendingRecordAndCreatesNoUser(t
 	users := &fakeUsers{}
 	pending := tenantadmin.NewKVStore(kvstore.NewMemoryKVStore())
 
-	result, err := ProvisionTenant(ctx, TenantProvisionConfig{
+	result, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
@@ -1009,7 +1013,7 @@ func TestProvisionTenant_BarrierIsolation_SignsWithThePendingAdminSigner(t *test
 	keyB := &fakeSigner{cert: realCertPEM(t)}
 	cluster := &fakeSigner{cert: realCertPEM(t)}
 
-	result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
@@ -1039,7 +1043,7 @@ func TestProvisionTenant_PrefixIsolation_SignsWithSigner(t *testing.T) {
 	keyB := &fakeSigner{cert: realCertPEM(t)}
 	cluster := &fakeSigner{cert: realCertPEM(t)}
 
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: validAdminCSR(t),
@@ -1068,7 +1072,7 @@ func TestProvisionTenant_BarrierIsolation_UndoRevokesThroughTheSignerThatSigned(
 	cluster := &fakeRevokingSigner{fakeSigner: fakeSigner{cert: realCertPEM(t)}}
 	pending := &pendingAdminsFaulting{inner: tenantadmin.NewKVStore(kvstore.NewMemoryKVStore()), putErr: errors.New("store unavailable")}
 
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		AdminCSRPEM: validAdminCSR(t),
 		Exclusive:   true,
@@ -1098,7 +1102,7 @@ func TestProvisionTenant_BarrierIsolation_CSRWithoutPendingSignerRefusedBeforeCr
 	tenants := &fakeTenants{}
 	keyB := &fakeSigner{cert: realCertPEM(t)}
 
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		AdminCSRPEM: validAdminCSR(t),
 		Exclusive:   true,
@@ -1130,7 +1134,7 @@ func TestProvisionTenant_BarrierIsolation_NonExclusiveReRunKeepsTheRecordedCrede
 		TrustDomain:   onboardingTrustDomain,
 		PendingAdmins: pending, Logger: discardLogger(),
 	}
-	cfg := TenantProvisionConfig{TenantID: "acme", AdminCSRPEM: validAdminCSR(t)}
+	cfg := TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme", AdminCSRPEM: validAdminCSR(t)}
 
 	first, err := ProvisionTenant(ctx, cfg, deps)
 	if err != nil {
@@ -1167,7 +1171,7 @@ func provisionAutoUnsealTenant(t *testing.T, users firstboot.UserCreator) (*Tena
 		TrustDomain:   onboardingTrustDomain,
 		PendingAdmins: pending, Logger: discardLogger(),
 	}
-	result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		AdminCSRPEM: validAdminCSR(t),
 	}, deps)
@@ -1240,7 +1244,7 @@ func TestProvisionTenant_BarrierIsolation_AutoUnseal_LeavesAdminCompletionDue(t 
 // a self-managed barrier tenant's admin stays with the barrier-ready hook: its
 // barrier is not initialized yet, so nothing can complete the admin now.
 func TestProvisionTenant_BarrierIsolation_SelfManaged_NoAdminCompletionDue(t *testing.T) {
-	result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
@@ -1390,6 +1394,34 @@ func TestCompletePendingTenantAdminWithin_StopsOnAMissingSeam(t *testing.T) {
 	}
 	if reads.gets != 1 {
 		t.Errorf("attempts = %d, want 1: a permanent error stops at once rather than retrying to the budget", reads.gets)
+	}
+}
+
+// TestCompletePendingTenantAdminWithin_StopsOnAClosedHost: an attempt that
+// fails because the node's Raft host has closed is not retried. The node is
+// stopping and the host never reopens, so retrying would spin to the budget
+// and hold the shutdown up; the record stays pending for the next unseal.
+func TestCompletePendingTenantAdminWithin_StopsOnAClosedHost(t *testing.T) {
+	bounds, clk := testAdminCompletionBounds()
+	_, deps, _ := provisionAutoUnsealTenant(t, &fakeUsers{})
+	deps.HostClosed = func(err error) bool { return errors.Is(err, quicraft.ErrClosed) }
+	closed := &pendingAdminsFaulting{inner: deps.PendingAdmins, getErr: fmt.Errorf("read through raft: %w", quicraft.ErrClosed)}
+	// A second attempt would be the closed host retried: the budget runs out
+	// there, so a regression fails this test rather than retrying on a clock
+	// that never moves.
+	reads := &countingPendingAdmins{Store: closed, onGet: func(n int) {
+		if n == 2 {
+			clk.Advance(bounds.Budget)
+		}
+	}}
+	deps.PendingAdmins = reads
+
+	done, err := CompletePendingTenantAdminWithin(context.Background(), "acme", deps, bounds)
+	if done || !errors.Is(err, quicraft.ErrClosed) {
+		t.Fatalf("CompletePendingTenantAdminWithin = %v, %v; want false, quicraft.ErrClosed", done, err)
+	}
+	if reads.gets != 1 {
+		t.Errorf("attempts = %d, want 1: a closed host stops at once rather than retrying to the budget", reads.gets)
 	}
 }
 
@@ -1613,7 +1645,7 @@ func TestProvisionTenant_BarrierIsolation_PendingAdminsReadErrorWrapped(t *testi
 	sentinel := errors.New("store unavailable")
 	pending := &pendingAdminsFaulting{inner: tenantadmin.NewKVStore(kvstore.NewMemoryKVStore()), getErr: sentinel}
 
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
@@ -1632,7 +1664,7 @@ func TestProvisionTenant_BarrierIsolation_PendingAdminsPutErrorWrapped(t *testin
 	sentinel := errors.New("store unavailable")
 	pending := &pendingAdminsFaulting{inner: tenantadmin.NewKVStore(kvstore.NewMemoryKVStore()), putErr: sentinel}
 
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
@@ -1925,7 +1957,7 @@ func TestUserResolver_PrefersTheExplicitDependencyOverUsers(t *testing.T) {
 func TestProvisionTenant_DeferredReRunLookupErrorWrapped(t *testing.T) {
 	sentinel := errors.New("lookup store down")
 	users := &fakeUsersWithLookup{fakeUsers: fakeUsers{exists: true}, lookupErr: sentinel}
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:        "acme",
 		AdminEnrollment: AdminEnrollDeferred,
 	}, Dependencies{

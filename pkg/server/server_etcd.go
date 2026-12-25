@@ -19,6 +19,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"google.golang.org/grpc/codes"
@@ -34,13 +35,19 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 func init() {
-	startEtcdServerFn = startEtcd
+	startEtcdServerFn = startEtcdOn
 	stopEtcdServerFn = stopEtcd
+}
+
+// startEtcd is startEtcdOn for a database it resolves itself.
+func startEtcd(s *Server, tenantID, dbName string, cfg *database.EtcdConfig) (EtcdProtocolServer, error) {
+	return startEtcdOn(s, tenantID, dbName, nil, cfg)
 }
 
 // startEtcd creates and starts an etcd protocol server for tenantID's
@@ -53,8 +60,13 @@ func init() {
 // shard -- or the tenant's own store under volume and raft isolation -- and
 // nothing else. It refuses to start when that confinement or the node's
 // authentication is unavailable, rather than serve the raw store or an
-// unauthenticated port.
-func startEtcd(s *Server, tenantID, dbName string, cfg *database.EtcdConfig) (EtcdProtocolServer, error) {
+// unauthenticated port, and when the database has no transaction service.
+//
+// db is the database the caller already resolved, or nil to have it looked
+// up here (GetOwned). A caller holding etcdMu passes it: GetOwned reconciles
+// the database with its catalog record and can notify the etcd observer --
+// applyEtcdConfig, which takes etcdMu -- on this goroutine.
+func startEtcdOn(s *Server, tenantID, dbName string, db *database.Database, cfg *database.EtcdConfig) (EtcdProtocolServer, error) {
 	if err := etcd.ValidateConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -67,9 +79,12 @@ func startEtcd(s *Server, tenantID, dbName string, cfg *database.EtcdConfig) (Et
 	// The listener serves one tenant's database, so it is looked up as that
 	// tenant's: by name alone it is ambiguous once another tenant holds a
 	// database of the same name.
-	db, err := s.opts.dbManager.GetOwned(dbName, tenantID)
-	if err != nil {
-		return nil, err
+	if db == nil {
+		resolved, err := s.opts.dbManager.GetOwned(dbName, tenantID)
+		if err != nil {
+			return nil, err
+		}
+		db = resolved
 	}
 	owner := tenantid.Normalize(db.TenantID())
 	// The etcd compatibility listener is raft-only (capabilities.Etcd). A
@@ -95,6 +110,11 @@ func startEtcd(s *Server, tenantID, dbName string, cfg *database.EtcdConfig) (Et
 	if s.adminSvc != nil {
 		opts = append(opts, etcd.WithAdmin(s.adminSvc))
 	}
+	group, err := etcdServingGroup(reg, owner, dbName, db.ShardID())
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, etcd.WithServingGroup(group))
 
 	srv := etcd.NewServer(dbName, cfg.ListenAddr, opts...)
 	if err := srv.Start(); err != nil {
@@ -108,21 +128,23 @@ func startEtcd(s *Server, tenantID, dbName string, cfg *database.EtcdConfig) (Et
 }
 
 // etcdScopedServices resolves the etcd listener's engines for (owner, db)
-// through reg. An engine the database does not serve (a capability refusal)
-// is left out, so the listener does not register that etcd service; any
-// other resolution error -- a sealed database, an unwired isolation backend
-// -- refuses the start.
+// through reg. MVCC and transactions are required: every etcd put and delete
+// takes its answer from one transaction entry, so a database without either
+// refuses the start. A watch or lease engine the database does not serve (a
+// capability refusal) is left out, so the listener does not register that
+// etcd service; any other resolution error -- a sealed database, an unwired
+// isolation backend -- refuses the start.
 func etcdScopedServices(reg service.Registry, owner, db string) ([]etcd.ServerOption, error) {
 	mvcc, err := reg.MVCCService(owner, db)
 	if err != nil {
 		return nil, err
 	}
 	opts := []etcd.ServerOption{etcd.WithMVCC(mvcc)}
-	if tx, err := reg.TransactionService(owner, db); err == nil {
-		opts = append(opts, etcd.WithTransaction(tx))
-	} else if !isCapabilityRefusal(err) {
-		return nil, err
+	tx, err := reg.TransactionService(owner, db)
+	if err != nil {
+		return nil, fmt.Errorf("etcd: transaction service of database %q: %w", db, err)
 	}
+	opts = append(opts, etcd.WithTransaction(tx))
 	if w, err := reg.WatchService(owner, db); err == nil {
 		opts = append(opts, etcd.WithWatch(w))
 	} else if !isCapabilityRefusal(err) {
@@ -134,6 +156,48 @@ func etcdScopedServices(reg service.Registry, owner, db string) ([]etcd.ServerOp
 		return nil, err
 	}
 	return opts, nil
+}
+
+// etcdServingGroup returns the Raft group whose store serves db, found the
+// way a data-plane request finds it: a raft-isolated tenant's database is
+// its own dedicated group (issued, its catalog record's ShardID), and a database on the shared
+// store is the system group (shard.ShardKV) that replicates that store,
+// whatever backend its catalog record names. A database served from a store
+// on one node only has no Raft group, so it returns 0 and Status and
+// MemberList refuse with Unavailable.
+func etcdServingGroup(reg service.Registry, owner, dbName string, issued uint64) (uint64, error) {
+	placed, ok := reg.(storePlacementResolver)
+	if !ok {
+		return 0, nil
+	}
+	where, err := placed.storePlacement(owner, dbName)
+	if err != nil {
+		return 0, err
+	}
+	switch where {
+	case service.StorePlacementShard:
+		return issued, nil
+	case service.StorePlacementShared:
+		return shard.ShardKV, nil
+	default:
+		return 0, nil
+	}
+}
+
+// storePlacementResolver reports where a (tenant, database) pair's store
+// lives, resolved exactly as a data-plane request for it is resolved.
+type storePlacementResolver interface {
+	storePlacement(tenantID, db string) (service.StorePlacement, error)
+}
+
+// storePlacement resolves (tenantID, db) as every data-plane view does and
+// reports the placement of the store that serves it.
+func (r *restServiceRegistry) storePlacement(tenantID, db string) (service.StorePlacement, error) {
+	svcs, err := r.resolve(tenantID, db)
+	if err != nil {
+		return "", err
+	}
+	return svcs.Placement, nil
 }
 
 // isCapabilityRefusal reports whether err is the registry's "this database

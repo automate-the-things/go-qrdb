@@ -301,6 +301,9 @@ type MVCCRangeQuery struct {
 	KeysOnly   bool
 	SortOrder  lock.SortOrder
 	SortTarget lock.SortTarget
+	// Page, when set, asks for one page of the range (lock.WithPage). Nil
+	// answers the whole range, as before the field existed.
+	Page *lock.RangePage
 }
 
 // MVCCRevisionQuery retrieves the current global MVCC revision.

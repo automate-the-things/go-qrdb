@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // fakeDataProbe answers a fixed data state and counts the questions.
@@ -55,7 +56,7 @@ func isolationServices(t *testing.T) map[string]interface {
 		IsolationChangeWiring
 	}{"barrier": barrierSvc, "kv": kvSvc.(*kvTenantService)}
 	for name, svc := range out {
-		if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix); err != nil {
+		if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 			t.Fatalf("%s CreateTenant: %v", name, err)
 		}
 	}
@@ -153,5 +154,69 @@ func TestTenantDataProbeError_Message(t *testing.T) {
 	err := &TenantDataProbeError{TenantID: "acme", Err: errors.New("down")}
 	if err.Error() != "tenant: cannot verify tenant acme holds no data: down" {
 		t.Fatalf("Error() = %q", err.Error())
+	}
+}
+
+// A move off a placement that takes identity claims moves the tenant's
+// identity fence once the new record commits. An isolated tenant's teardown
+// writes no fence (fencesTeardown), so without this a claim batch a create
+// prepared under the old prefix placement would still match its guard and
+// could commit a claim and an entry after that teardown listed them
+// (Codex round 5 on #2075, teardown_identity.go:479).
+func TestUpdateTenant_IsolationChangeFencesAClaimPreparedBeforeIt(t *testing.T) {
+	for name, svc := range isolationServices(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			svc.SetTenantDataProbe(&fakeDataProbe{})
+			store := kvstoretest.NewGuardedMemoryStore()
+			idx, err := newLiveIdentityIndex(store)
+			if err != nil {
+				t.Fatalf("NewIdentityIndex: %v", err)
+			}
+			kv := idx.(*kvIdentityIndex)
+			svc.(IdentityTeardownWiring).SetIdentityReleaser(kv)
+			changed := false
+			kv.afterFence = func() {
+				if changed {
+					return
+				}
+				changed = true
+				if _, err := svc.UpdateTenant(ctx, "acme", TenantPatch{IsolationType: IsolationVolume}); err != nil {
+					t.Errorf("UpdateTenant: %v", err)
+				}
+			}
+
+			_, err = kv.Record(ctx, IdentityUser, "u-1", "acme")
+			if !changed {
+				t.Fatal("the isolation change never ran between the fence read and the batch")
+			}
+			if !errors.Is(err, ErrIdentityTenantRetiring) {
+				t.Fatalf("Record err = %v, want ErrIdentityTenantRetiring", err)
+			}
+			assertNoClaimOrEntry(t, ctx, kv, IdentityUser, "u-1", "acme")
+		})
+	}
+}
+
+// An update that changes no placement writes no fence: an isolated tenant
+// gets no key in the system shard (docs/plans/1783.md), and a rename has no
+// claim batch to refuse.
+func TestUpdateTenant_NoPlacementChangeWritesNoFence(t *testing.T) {
+	for name, svc := range isolationServices(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			store := kvstoretest.NewGuardedMemoryStore()
+			idx, err := newLiveIdentityIndex(store)
+			if err != nil {
+				t.Fatalf("NewIdentityIndex: %v", err)
+			}
+			svc.(IdentityTeardownWiring).SetIdentityReleaser(idx.(*kvIdentityIndex))
+			if _, err := svc.UpdateTenant(ctx, "acme", TenantPatch{Name: "Acme Corp"}); err != nil {
+				t.Fatalf("UpdateTenant: %v", err)
+			}
+			if fence, err := store.Get(ctx, identityFenceKey("acme")); err != nil || len(fence) != 0 {
+				t.Fatalf("fence = %q err=%v, want none after a rename", fence, err)
+			}
+		})
 	}
 }

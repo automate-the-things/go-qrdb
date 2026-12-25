@@ -707,6 +707,24 @@ func TestCapabilities_FullDecode(t *testing.T) {
 	}
 }
 
+// TestCapabilities_RAG: RAG reaches the SDK as the node reports it, both
+// ways, through the real MCP server's qrdb_capabilities tool.
+func TestCapabilities_RAG(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		admin := newMockAdminService()
+		admin.rag = want
+		tr, cleanup := connectInProcess(t, newMockKVService(), admin)
+		caps, err := tr.Capabilities(context.Background())
+		cleanup()
+		if err != nil {
+			t.Fatalf("Capabilities (rag=%v): %v", want, err)
+		}
+		if caps.RAG != want {
+			t.Fatalf("RAG = %v, want %v", caps.RAG, want)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // GetTopology live path
 // ---------------------------------------------------------------------------

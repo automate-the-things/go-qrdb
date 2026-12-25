@@ -292,7 +292,7 @@ func (u *undoStack) push(name string, fn func(ctx context.Context) error) {
 // request's own -- a cancelled request is the usual reason to undo -- and
 // returns the steps that failed.
 func (u *undoStack) run(ctx context.Context, logger *slog.Logger, tenantID string) []error {
-	undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	undoCtx, cancel := undoContext(ctx)
 	defer cancel()
 	var failed []error
 	for i := len(u.steps) - 1; i >= 0; i-- {
@@ -343,6 +343,11 @@ type HomeLeader interface {
 // finds the record already gone, or loses the delete to one that finished
 // first, reports false with a nil error.
 //
+// Within one process, calls for the same record (one tenant in one pending
+// store) run one after another: a call that finds another in flight waits
+// for it, until ctx ends, so its caller never reads the account another
+// call has created but not yet bound (go-qrdb#2425).
+//
 // It is safe to call whenever the tenant's barrier becomes usable: on its
 // initialization, and on every unseal, so an attempt that failed part-way is
 // finished by the next one.
@@ -352,6 +357,18 @@ type HomeLeader interface {
 func CompletePendingTenantAdmin(ctx context.Context, tenantID string, deps Dependencies) (bool, error) {
 	if deps.Logger == nil {
 		return false, &MissingLoggerError{}
+	}
+	// One attempt at a time per record: an attempt racing another one's
+	// writes can fail after the other claimed the account and before it
+	// bound it, and its caller would read that half-written account
+	// (go-qrdb#2425). Waiting for the other ends with the record consumed or
+	// left for this attempt to finish.
+	if key, ok := completionKey(tenantID, deps); ok {
+		release, err := completions.acquire(ctx, key)
+		if err != nil {
+			return false, err
+		}
+		defer release()
 	}
 	stores := map[string]tenantadmin.Store{role.RoleNameAdmin: deps.PendingAdmins, role.RoleNameSO: deps.PendingSOs}
 	pendings := make(map[string]*tenantadmin.Pending, len(stores))
@@ -554,9 +571,14 @@ func CompletePendingTenantAdminWithin(ctx context.Context, tenantID string, deps
 	var done bool
 	var prev error // the last attempt's error, for an attempt the budget cuts off
 	err := retry.Do(ctx, &retry.Config{
-		MaxAttempts:   math.MaxInt,
-		Backoff:       &retry.ExponentialBackoff{InitialDelay: b.Delay, MaxDelay: b.MaxDelay, Multiplier: 2},
-		RetryableFunc: adminCompletionRetryable,
+		MaxAttempts: math.MaxInt,
+		Backoff:     &retry.ExponentialBackoff{InitialDelay: b.Delay, MaxDelay: b.MaxDelay, Multiplier: 2},
+		RetryableFunc: func(err error) bool {
+			if deps.HostClosed != nil && deps.HostClosed(err) {
+				return false
+			}
+			return adminCompletionRetryable(err)
+		},
 		OnRetry: func(attempt int, err error, wait time.Duration) {
 			deps.Logger.Warn("bootstrap: tenant admin completion failed; retrying",
 				slog.String("tenant", tenantID), slog.Int("attempt", attempt+1),
@@ -597,11 +619,15 @@ func CompletePendingTenantAdminOnce(ctx context.Context, tenantID string, deps D
 
 // adminCompletionRetryable reports whether a failed
 // CompletePendingTenantAdmin attempt is worth repeating: everything but a
-// sealed tenant and an error no retry can change.
+// sealed tenant and an error no retry can change. A closed Raft host is
+// the other such error; CompletePendingTenantAdminWithin stops on it
+// through Dependencies.HostClosed, so a stopping node is not held
+// up for the whole budget.
 func adminCompletionRetryable(err error) bool {
 	var conflict *PendingAdminAccountConflictError
 	var seam *MissingProvisioningSeamError
-	return !errors.Is(err, tenant.ErrTenantSealed) && !errors.As(err, &conflict) && !errors.As(err, &seam)
+	return !errors.Is(err, tenant.ErrTenantSealed) &&
+		!errors.As(err, &conflict) && !errors.As(err, &seam)
 }
 
 // userResolver returns the username lookup provisioning should use: the

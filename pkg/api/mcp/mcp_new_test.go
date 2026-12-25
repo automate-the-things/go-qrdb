@@ -3012,6 +3012,9 @@ func TestNewServer_AllOptions(t *testing.T) {
 		// The raft-only families are registered unconditionally; lock has no
 		// option here, so its tools are present and refuse at call time.
 		"lock (base)": lockTools(nil),
+		// Public self-registration is served on every node; with no
+		// registration service it refuses like an invite_only tenant.
+		"registration (base)": registrationTools(nil),
 	}
 
 	// Every tool a wired group defines must be on the server. A group whose
@@ -3044,8 +3047,8 @@ func TestNewServer_AllOptions(t *testing.T) {
 func TestMvccTools_ReturnsCorrectCount(t *testing.T) {
 	svc := newMockMVCCService()
 	tools := mvccTools(svc)
-	if len(tools) != 7 {
-		t.Errorf("expected 7 mvcc tools, got %d", len(tools))
+	if len(tools) != 8 {
+		t.Errorf("expected 8 mvcc tools, got %d", len(tools))
 	}
 }
 

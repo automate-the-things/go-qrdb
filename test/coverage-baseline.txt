@@ -18,6 +18,14 @@
 # build-tags: codec_json qrdb_embedded qrdb_etcd qrdb_mysql qrdb_pgsql qrdb_sql qrdb_ts qrdb_vector qrdb_vlog raft
 github.com/jeremyhahn/go-qrdb/cmd/qrdb 91.22
 github.com/jeremyhahn/go-qrdb/cmd/qrdbd 91.27
+github.com/jeremyhahn/go-qrdb/internal/impliedgrant 100.00
+github.com/jeremyhahn/go-qrdb/internal/netport 100.00
+github.com/jeremyhahn/go-qrdb/internal/nodestore 96.46
+github.com/jeremyhahn/go-qrdb/internal/publicpath 100.00
+github.com/jeremyhahn/go-qrdb/internal/useridgen 100.00
+github.com/jeremyhahn/go-qrdb/internal/watchrev 100.00
+github.com/jeremyhahn/go-qrdb/internal/webtransport 80.41
+github.com/jeremyhahn/go-qrdb/internal/wireconflict 100.00
 github.com/jeremyhahn/go-qrdb/pkg/api 99.88
 github.com/jeremyhahn/go-qrdb/pkg/api/connlimit 100.00
 github.com/jeremyhahn/go-qrdb/pkg/api/dbwire 98.30

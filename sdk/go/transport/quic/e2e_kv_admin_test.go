@@ -287,6 +287,24 @@ func TestE2E_Capabilities_HappyPath(t *testing.T) {
 	}
 }
 
+// TestE2E_Capabilities_RAG: RAG reaches the SDK as the QUIC response
+// carries it, both ways.
+func TestE2E_Capabilities_RAG(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		srv, tr := startE2EServer(t)
+		srv.SetResponder("admin.Capabilities", func(_ []byte) (uint16, []byte) {
+			return wire.StatusOK, mustMarshal(&pb.CapabilitiesResponse{Kv: true, Vector: want, Rag: want})
+		})
+		resp, err := tr.Capabilities(context.Background())
+		if err != nil {
+			t.Fatalf("Capabilities (rag=%v): %v", want, err)
+		}
+		if resp.RAG != want {
+			t.Fatalf("RAG = %v, want %v", resp.RAG, want)
+		}
+	}
+}
+
 func TestE2E_StartShard_HappyPath(t *testing.T) {
 	srv, tr := startE2EServer(t)
 	srv.SetResponder("admin.StartShard", func(_ []byte) (uint16, []byte) {

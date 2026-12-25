@@ -1,11 +1,12 @@
 This package contains code from webtransport-go v0.13.0
 (github.com/quic-go/webtransport-go), MIT licensed; see LICENSE. go-qrdb
-patches it to build against quic-go v0.65.0, to bound stream buffering before
+patches it to build against quic-go v0.66.0, to bound stream buffering before
 a session is established, to bound each established session's queue of
 streams waiting to be accepted, to open streams without holding the session
 close lock, to let a local stream cancel end a wait for session shutdown, to
 let CancelWrite and Close return while a Write sends the stream header, to
 wake every waiting acceptor while streams remain queued, to let session
 shutdown reset a stream after a local CancelWrite, to treat a clean CONNECT
-FIN as a close with code 0, and to reject a WT_CLOSE_SESSION message over
+FIN as a close with code 0 and reset the CONNECT stream with the code of
+the session's own close error, and to reject a WT_CLOSE_SESSION message over
 1024 bytes or not UTF-8 with H3_MESSAGE_ERROR; README.md lists the patches.

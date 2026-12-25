@@ -28,7 +28,7 @@ func TestCreateTenant_AnUndoReleasedWhileItProvisionedCannotLetItCommit(t *testi
 		released, releaseErr = releaseUndone(ctx, store.MemoryBackend, rosterOf("node-a", "node-b"), "vund")
 	}
 
-	_, err := svc.CreateTenant(ctx, "vund", "Late", IsolationVolume)
+	_, err := svc.CreateTenant(ctx, "vund", "Late", IsolationVolume, testFirstAdmin())
 	var pending *TenantUndoPendingError
 	assert.False(t, released, "the undo was released while a create of its id provisioned")
 	require.True(t, errors.As(releaseErr, &pending), "got %v", releaseErr)
@@ -56,7 +56,7 @@ func TestCreateTenant_CommitsPastAWithheldAcknowledgementOfAReleasedID(t *testin
 		_ = svc.ReconcileUndone(ctx, "vund")
 	}
 
-	_, err := svc.CreateTenant(ctx, "vund", "Plain", IsolationVolume)
+	_, err := svc.CreateTenant(ctx, "vund", "Plain", IsolationVolume, testFirstAdmin())
 	require.NoError(t, err)
 	_, err = reg.GetTenant("vund")
 	require.NoError(t, err)

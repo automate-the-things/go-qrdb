@@ -19,11 +19,17 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secret"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // fakeRetriever implements CredentialRetriever for unit tests.
@@ -273,5 +279,258 @@ func TestCredentialResolver_FailedRetrieveDestroysItsBuffer(t *testing.T) {
 		if handed == nil || handed.IsAlive() {
 			t.Fatalf("cause %v: the buffer a failing retrieve returned was not destroyed", cause)
 		}
+	}
+}
+
+// memoryHomes is a tenant.HomeStoreSource with one in-memory store per tenant.
+type memoryHomes struct {
+	mu     sync.Mutex
+	stores map[string]*kvstoretest.GuardedMemoryStore
+}
+
+func (h *memoryHomes) EnsureHome(ctx context.Context, tenantID string) error {
+	_, err := h.HomeStore(ctx, tenantID)
+	return err
+}
+
+func (h *memoryHomes) HomeStore(_ context.Context, tenantID string) (kvstore.KVStore, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	store, ok := h.stores[tenantID]
+	if !ok {
+		store = kvstoretest.NewGuardedMemoryStore()
+		h.stores[tenantID] = store
+	}
+	return store, nil
+}
+
+// tenantRetrieveFixture is a node with a system credential store and two
+// tenants, acme and globex, each with a barrier of its own, whose credentials
+// are written through the credential service's verbs.
+type tenantRetrieveFixture struct {
+	registry *seal.BarrierRegistry
+	homes    *memoryHomes
+	system   *credentials.CredentialService
+	svc      service.CredentialServicer
+}
+
+func newTenantRetrieveFixture(t *testing.T) *tenantRetrieveFixture {
+	t.Helper()
+	ctx := context.Background()
+	logger := testDiscardLogger()
+	strategy, err := seal.NewSoftwareStrategy(ctx, []byte("sys-pass"))
+	if err != nil {
+		t.Fatalf("NewSoftwareStrategy: %v", err)
+	}
+	sysBarrier, err := seal.NewStorageBarrier(logger, seal.NewMemoryBackend(), seal.BarrierConfig{RootKeyPath: "system/root"}, strategy)
+	if err != nil {
+		t.Fatalf("NewStorageBarrier: %v", err)
+	}
+	if err := sysBarrier.Initialize(ctx, seal.MustCredentials(ctx, []byte("sys-pass"))); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	registry, err := seal.NewBarrierRegistry(logger, sysBarrier)
+	if err != nil {
+		t.Fatalf("NewBarrierRegistry: %v", err)
+	}
+	for _, id := range []string{"acme", "globex"} {
+		ts, err := seal.NewSoftwareStrategy(ctx, []byte(id+"-pass"))
+		if err != nil {
+			t.Fatalf("NewSoftwareStrategy(%s): %v", id, err)
+		}
+		tb, err := registry.RegisterTenant(ctx, id, seal.NewMemoryBackend(), seal.BarrierConfig{}, ts)
+		if err != nil {
+			t.Fatalf("RegisterTenant(%s): %v", id, err)
+		}
+		if err := tb.Barrier().Initialize(ctx, seal.MustCredentials(ctx, []byte(id+"-pass"))); err != nil {
+			t.Fatalf("Initialize(%s): %v", id, err)
+		}
+	}
+	system, err := credentials.NewCredentialService(&credentials.Config{Strategy: credentials.StrategyBarrier}, sysBarrier, logger)
+	if err != nil {
+		t.Fatalf("NewCredentialService: %v", err)
+	}
+	homes := &memoryHomes{stores: make(map[string]*kvstoretest.GuardedMemoryStore)}
+	svc := service.NewCredentialService(system, service.WithCredentialTenantBarriers(registry))
+	svc.(*service.CredentialService).SetTenantHomes(homes)
+	return &tenantRetrieveFixture{registry: registry, homes: homes, system: system, svc: svc}
+}
+
+func (f *tenantRetrieveFixture) store(t *testing.T, ctx context.Context, name, value string) {
+	t.Helper()
+	if err := f.svc.CredentialStore(ctx, name, []byte(value)); err != nil {
+		t.Fatalf("CredentialStore(%s): %v", name, err)
+	}
+}
+
+// The tenant-scoped retrieve reads the store the credential service's verbs
+// write for the context's tenant: a tenant reads its own value, never another
+// tenant's or the system's value of the same name, and a context with no
+// tenant reads the system store.
+func TestNewTenantScopedCredentialRetrieve_TenantIsolation(t *testing.T) {
+	f := newTenantRetrieveFixture(t)
+	system := context.Background()
+	acme := tenant.WithTenantID(system, "acme")
+	globex := tenant.WithTenantID(system, "globex")
+	f.store(t, acme, "db-pass", "acme-secret")
+	f.store(t, system, "db-pass", "system-secret")
+	f.store(t, globex, "api-key", "globex-key")
+
+	retrieve := secret.NewTenantScopedCredentialRetrieve(f.registry, f.homes, f.system, nil)
+
+	buf, err := retrieve(acme, "db-pass")
+	if err != nil {
+		t.Fatalf("acme reads its own credential: %v", err)
+	}
+	if got := bufferString(t, buf); got != "acme-secret" {
+		t.Errorf("acme read %q, want its own value", got)
+	}
+
+	buf, err = retrieve(system, "db-pass")
+	if err != nil {
+		t.Fatalf("system scope reads the system store: %v", err)
+	}
+	if got := bufferString(t, buf); got != "system-secret" {
+		t.Errorf("system scope read %q, want the system value", got)
+	}
+
+	// globex has no db-pass of its own: neither acme's nor the system's.
+	if buf, err := retrieve(globex, "db-pass"); !errors.Is(err, credentials.ErrCredentialNotFound) {
+		if buf != nil {
+			buf.Destroy()
+		}
+		t.Errorf("globex read another store's db-pass: err = %v", err)
+	}
+	// acme cannot read globex's credential.
+	if buf, err := retrieve(acme, "api-key"); !errors.Is(err, credentials.ErrCredentialNotFound) {
+		if buf != nil {
+			buf.Destroy()
+		}
+		t.Errorf("acme read globex's api-key: err = %v", err)
+	}
+	// The system scope cannot read a tenant's credential.
+	if buf, err := retrieve(system, "api-key"); !errors.Is(err, credentials.ErrCredentialNotFound) {
+		if buf != nil {
+			buf.Destroy()
+		}
+		t.Errorf("system scope read globex's api-key: err = %v", err)
+	}
+}
+
+// A caller-supplied tenantIDFromCtx decides the scope: it is not overridden
+// by the context's tenant, and reporting no tenant selects the system store.
+func TestNewTenantScopedCredentialRetrieve_TenantIDFromCtx(t *testing.T) {
+	f := newTenantRetrieveFixture(t)
+	system := context.Background()
+	f.store(t, tenant.WithTenantID(system, "globex"), "db-pass", "globex-secret")
+	f.store(t, system, "db-pass", "system-secret")
+
+	asGlobex := secret.NewTenantScopedCredentialRetrieve(f.registry, f.homes, f.system,
+		func(context.Context) (string, bool) { return "globex", true })
+	buf, err := asGlobex(system, "db-pass")
+	if err != nil {
+		t.Fatalf("globex retrieve: %v", err)
+	}
+	if got := bufferString(t, buf); got != "globex-secret" {
+		t.Errorf("read %q, want globex's value", got)
+	}
+
+	noTenant := secret.NewTenantScopedCredentialRetrieve(f.registry, f.homes, f.system,
+		func(context.Context) (string, bool) { return "", false })
+	buf, err = noTenant(tenant.WithTenantID(system, "globex"), "db-pass")
+	if err != nil {
+		t.Fatalf("system retrieve: %v", err)
+	}
+	if got := bufferString(t, buf); got != "system-secret" {
+		t.Errorf("read %q, want the system value", got)
+	}
+}
+
+// A tenant request whose tenant store cannot be reached fails: it never
+// falls back to the system store, even when the system holds the name.
+func TestNewTenantScopedCredentialRetrieve_UnreachableTenantStoreFails(t *testing.T) {
+	f := newTenantRetrieveFixture(t)
+	system := context.Background()
+	f.store(t, system, "db-pass", "system-secret")
+
+	cases := []struct {
+		name     string
+		retrieve secret.CredentialRetrieveFunc
+		tenantID string
+		cause    error
+	}{
+		{"unknown tenant", secret.NewTenantScopedCredentialRetrieve(f.registry, f.homes, f.system, nil), "initech", seal.ErrTenantNotFound},
+		{"no barrier registry", secret.NewTenantScopedCredentialRetrieve(nil, f.homes, f.system, nil), "acme", nil},
+		{"no home store source", secret.NewTenantScopedCredentialRetrieve(f.registry, nil, f.system, nil), "acme", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			buf, err := tc.retrieve(tenant.WithTenantID(system, tc.tenantID), "db-pass")
+			if buf != nil {
+				buf.Destroy()
+				t.Error("an unreachable tenant store returned a value")
+			}
+			if !errors.Is(err, secret.ErrTenantCredentialStoreUnavailable) {
+				t.Fatalf("err = %v, want ErrTenantCredentialStoreUnavailable", err)
+			}
+			if tc.cause != nil && !errors.Is(err, tc.cause) {
+				t.Errorf("err = %v, want it to wrap %v", err, tc.cause)
+			}
+		})
+	}
+}
+
+// A sealed tenant barrier refuses its tenant's reads rather than serving
+// them from the system store.
+func TestNewTenantScopedCredentialRetrieve_SealedTenantFails(t *testing.T) {
+	f := newTenantRetrieveFixture(t)
+	system := context.Background()
+	acme := tenant.WithTenantID(system, "acme")
+	f.store(t, acme, "db-pass", "acme-secret")
+	f.store(t, system, "db-pass", "system-secret")
+	tb, err := f.registry.GetTenant("acme")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if err := tb.Barrier().Seal(); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+
+	retrieve := secret.NewTenantScopedCredentialRetrieve(f.registry, f.homes, f.system, nil)
+	buf, err := retrieve(acme, "db-pass")
+	if buf != nil {
+		buf.Destroy()
+		t.Error("a sealed tenant returned a value")
+	}
+	if !errors.Is(err, secret.ErrTenantCredentialStoreUnavailable) || !errors.Is(err, seal.ErrBarrierSealed) {
+		t.Fatalf("err = %v, want ErrTenantCredentialStoreUnavailable wrapping ErrBarrierSealed", err)
+	}
+}
+
+// A retrieve built without a system credential service fails closed rather
+// than panicking, for a system-scope and a tenant-scope request alike.
+func TestNewTenantScopedCredentialRetrieve_NilSystemService(t *testing.T) {
+	retrieve := secret.NewTenantScopedCredentialRetrieve(nil, nil, nil, nil)
+	for _, ctx := range []context.Context{context.Background(), tenant.WithTenantID(context.Background(), "acme")} {
+		if _, err := retrieve(ctx, "name"); !errors.Is(err, secret.ErrNilSystemCredentialService) {
+			t.Fatalf("err = %v, want ErrNilSystemCredentialService", err)
+		}
+	}
+}
+
+// The retrieve plugs into a CredentialResolver: a credential:// reference
+// under a tenant context resolves to the tenant's own value.
+func TestNewTenantScopedCredentialRetrieve_ResolvesThroughCredentialResolver(t *testing.T) {
+	f := newTenantRetrieveFixture(t)
+	acme := tenant.WithTenantID(context.Background(), "acme")
+	f.store(t, acme, "db-pass", "acme-secret")
+
+	resolver := secret.NewCredentialResolver(secret.NewTenantScopedCredentialRetrieve(f.registry, f.homes, f.system, nil))
+	sv, err := resolver.Resolve(acme, "credential://db-pass")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if got := plaintextOf(t, sv); got != "acme-secret" {
+		t.Errorf("resolved %q, want acme's value", got)
 	}
 }

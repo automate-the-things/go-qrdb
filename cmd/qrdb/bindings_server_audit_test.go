@@ -28,7 +28,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
 
 // readEmbeddedTrail returns the events in the trail file at path.
@@ -88,6 +90,39 @@ func TestEmbeddedServerBinding_AuditTrailRecordsTheBarrier(t *testing.T) {
 	}
 	if initialize == nil || initialize.TenantID != tenantid.System || initialize.Attributes["barrier"] != seal.SystemBarrierAuditName {
 		t.Fatalf("system barrier initialize record = %+v", initialize)
+	}
+}
+
+// TestEmbeddedServerBinding_ReplicatedAuditWired drives the desktop's
+// AuditBinding.VerifyReplicatedChain through a real StartEmbedded
+// composition, standalone and raft: the node's replicated audit logger must
+// reach the embedded transport, so the call reaches the entitlement check
+// (the embedded system tenant is not entitled) instead of failing with
+// *embedded.MissingAuditLoggerError before it.
+func TestEmbeddedServerBinding_ReplicatedAuditWired(t *testing.T) {
+	for _, raft := range []bool{false, true} {
+		name := "standalone"
+		if raft {
+			name = "raft"
+		}
+		t.Run(name, func(t *testing.T) {
+			esb := newAuditEmbedded(t)
+			if err := esb.StartEmbedded(&EmbeddedConfig{StorageBackend: "memory", RaftEnabled: raft, DataDir: t.TempDir(), Audit: &EmbeddedAuditConfig{Enabled: true}}); err != nil {
+				t.Fatalf("StartEmbedded: %v", err)
+			}
+			t.Cleanup(func() { _ = esb.StopEmbedded() })
+
+			ab := NewAuditBinding(esb.logger, esb.conn)
+			_, err := ab.VerifyReplicatedChain("")
+			var missing *embedded.MissingAuditLoggerError
+			if errors.As(err, &missing) {
+				t.Fatalf("VerifyReplicatedChain: replicated audit logger not wired: %v", err)
+			}
+			var notEntitled *service.ReplicatedAuditNotEntitledError
+			if !errors.As(err, &notEntitled) {
+				t.Fatalf("VerifyReplicatedChain error = %v (%T), want *service.ReplicatedAuditNotEntitledError", err, err)
+			}
+		})
 	}
 }
 

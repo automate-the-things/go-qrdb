@@ -345,6 +345,8 @@ func (c *Config) ToPebbleOptions() *pebble.Options {
 
 	if c.FS != nil {
 		opts.FS = c.FS
+	} else if fs := defaultVFS(); fs != nil {
+		opts.FS = fs
 	}
 
 	// Route Pebble's internal logging through slog so its operational chatter

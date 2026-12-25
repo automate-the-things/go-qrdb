@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // TenantRoutedRoles is a real role service routed per tenant exactly as a node
@@ -74,6 +75,13 @@ func (r *TenantRoutedRoles) Resolve(_ context.Context, tenantID string) (kvstore
 		return nil, tenant.ErrTenantNotFound
 	}
 	return kv, nil
+}
+
+// InHome implements tenant.HomeLocator and answers what Resolve does: every
+// tenant but the system tenant is routed to an in-memory store of its own,
+// so it takes no identity claim.
+func (r *TenantRoutedRoles) InHome(_ context.Context, tenantID string) (bool, error) {
+	return !tenantid.IsSystem(tenantID), nil
 }
 
 // Resolved returns every tenant resolved so far, in order.

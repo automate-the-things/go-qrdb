@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
@@ -36,50 +35,25 @@ import (
 // seal store's re-encrypted records under before it commits them.
 var StagingPrefix = strings.TrimSuffix(seal.SealStoreDefaultPrefix, "/") + ".migrating/"
 
-// StagedRecords is the seal store's keyspace as an enable-encryption
-// migration journals, stages and commits it.
-func StagedRecords() seal.StagedRecords {
-	return seal.StagedRecords{Prefix: seal.SealStoreDefaultPrefix, StagingPrefix: StagingPrefix}
-}
+// keyRefMarkerPrefix is the keyspace of the tenant barrier key-reference
+// markers (pkg/tenant's barrierKeyRefMarkerPrefix): node-local records the
+// tenant service keeps in the system barrier, beside the seal store's.
+const keyRefMarkerPrefix = "__sys:tenants-barrier-key-ref/"
 
-// SystemStagingPrefix is the key prefix an enable-encryption migration
-// stages the re-encrypted system records (SystemStagedRecords) under before
-// it commits them. It lies outside both live keyspaces and outside
-// StagingPrefix, so no keyspace's staged set counts another's.
-var SystemStagingPrefix = strings.TrimSuffix(kvstore.ReservedPrefixSystem, ":") + ".migrating/"
+// keyRefMarkerStagingPrefix is the key prefix an enable-encryption migration
+// stages the re-encrypted key-reference markers under before it commits them.
+var keyRefMarkerStagingPrefix = strings.TrimSuffix(keyRefMarkerPrefix, "/") + ".migrating/"
 
-// SystemStagedRecords is the credential keyspace under the reserved system
-// prefix (__sys:) of the system barrier's backend, as an enable-encryption
-// migration journals, stages and commits it. The credential service writes
-// its records there through the system barrier, encrypted under its key:
-// its records when the data plane does not encrypt at rest, and its layout
-// move's source marker (__sys:credential-layout-source/ and
-// __sys:credential-layout-moved/) when it does. The tenant service is not
-// among them: it writes its metadata (__sys:tenants/, -deleted/,
-// -undone-ack/) through the data plane KV, and its sealed-window instance
-// over the seal store serves no tenant CRUD. The barrier's own records (the root key, its wrapped copies,
-// metadata and migration journal under the root key path), the PIN records
-// and the retirement markers lie outside __sys: and are not barrier
-// ciphertext, so they are not staged.
-func SystemStagedRecords() seal.StagedRecords {
-	return seal.StagedRecords{Prefix: SystemRecordsPrefix, StagingPrefix: SystemStagingPrefix}
-}
-
-// SystemRecordsPrefix is the credential service's keyspace under __sys:
-// (__sys:credentials/, __sys:credential-meta/, -versions/, -staged/,
-// -migrations/, -migration-imports/, -layout-source/, -layout-moved/). The
-// whole of __sys: is not staged: the barrier's own root key record lives at
-// __sys:seal/root_key, raw, not barrier ciphertext.
-const SystemRecordsPrefix = kvstore.ReservedPrefixSystem + "credential"
-
-// MigratedRecords is every keyspace of the system barrier's backend an
-// enable-encryption migration re-encrypts with its store directories: the
-// seal store's records and the reserved system records. The migration
-// journals all of them before it stages the first record, so crash recovery
-// rolls every keyspace forward or back together and no record is left under
-// the retired key (invariant M3).
-func MigratedRecords() []seal.StagedRecords {
-	return []seal.StagedRecords{StagedRecords(), SystemStagedRecords()}
+// StagedRecords is the system barrier's record keyspaces as an
+// enable-encryption migration journals, stages, verifies and commits them:
+// the seal store's, then the tenant barrier key-reference markers'. A marker
+// left in the none format would be unreadable under the keyed root key, and
+// a marked barrier then stays sealed.
+func StagedRecords() []seal.StagedRecords {
+	return []seal.StagedRecords{
+		{Prefix: seal.SealStoreDefaultPrefix, StagingPrefix: StagingPrefix},
+		{Prefix: keyRefMarkerPrefix, StagingPrefix: keyRefMarkerStagingPrefix},
+	}
 }
 
 // JournalNamesSealStore reports whether a migration journal stages the seal

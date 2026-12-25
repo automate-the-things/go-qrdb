@@ -27,6 +27,19 @@ func TestAckUndoneUnder_RefusesALaterUndo(t *testing.T) {
 	mustReadAck(t, store.Get, "acme", "node-b")
 }
 
+// A pass that finds this node's acknowledgement of the undo already written
+// leaves it as it is: a second pass over the id acknowledges nothing anew.
+func TestAckUndoneUnder_KeepsAnExistingAck(t *testing.T) {
+	ctx := context.Background()
+	store := seal.NewMemoryBackend()
+	ts := putUndone(t, store, &TenantInfo{ID: "acme"}, "node-b")
+
+	require.NoError(t, ackUndoneUnder(ctx, store, "acme", "node-b", ts.Undo))
+	data, err := store.Get(ctx, undoneAckKey("acme", ts.Undo, "node-b"))
+	require.NoError(t, err)
+	assert.Equal(t, "{}", string(data), "the existing acknowledgement was rewritten")
+}
+
 // A pass begun while the tombstone is gone has nothing to do: the id was
 // released, and anything under it is a later tenant's.
 func TestBeginCleanupPass_ReleasedIDIsDone(t *testing.T) {

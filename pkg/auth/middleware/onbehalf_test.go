@@ -23,16 +23,22 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
+	"errors"
 	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -251,6 +257,159 @@ func TestOnBehalf_ForgedSignatureRejected(t *testing.T) {
 	}
 	if rec.Code != http.StatusForbidden && rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401/403, got %d", rec.Code)
+	}
+}
+
+// asRelease runs build with the process stamped as release v -- the release
+// a forwarding node announces in the assertion build signs -- and restores
+// the previous release before returning.
+func asRelease[T any](v string, build func() T) T {
+	restore := releasetest.Set(v)
+	defer restore()
+	return build()
+}
+
+// assertRESTReleaseGap checks a REST on-behalf request was refused with the
+// release gap: 409 naming the channel and both releases, handler not run.
+// A module fallback answering instead would render 401, not 409.
+func assertRESTReleaseGap(t *testing.T, r *http.Request, peer string) {
+	t.Helper()
+	rec, ran, _ := runOnBehalf(t, r, &user.User{ID: obAliceID, Username: "alice", TenantID: "acme", Lifecycle: user.LifecycleActive}, &capturingAuthorizer{})
+	if ran {
+		t.Fatal("handler ran for a forward across a release gap")
+	}
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d (%s); want 409", rec.Code, rec.Body.String())
+	}
+	for _, want := range []string{"replica-forwarding", `0.59.0`, `\"` + peer + `\"`} {
+		if !bytes.Contains(rec.Body.Bytes(), []byte(want)) {
+			t.Fatalf("body %s does not name %s", rec.Body.String(), want)
+		}
+	}
+}
+
+// TestOnBehalf_ReleaseGapIsRefusedWith409 proves the REST ingress refuses a
+// forward from a node two minors away with 409 and the typed gap (channel
+// replica-forwarding, both releases), never the opaque 401 and never by
+// serving it.
+func TestOnBehalf_ReleaseGapIsRefusedWith409(t *testing.T) {
+	cert, key := obNodeCert(t, obNodeID)
+	body := []byte("x")
+	r := asRelease("0.61.0", func() *http.Request {
+		return buildOnBehalfRequest(t, cert, key, obAliceSubject, "acme", obNodeID, time.Now(), body, http.MethodPut, "/kv/foo")
+	})
+	t.Cleanup(releasetest.Set("0.59.0"))
+	assertRESTReleaseGap(t, r, "0.61.0")
+}
+
+// TestOnBehalf_MissingReleaseIsAGap proves an assertion announcing no
+// release (a forwarder from before the field existed) is refused by a
+// stamped receiver the same way.
+func TestOnBehalf_MissingReleaseIsAGap(t *testing.T) {
+	cert, key := obNodeCert(t, obNodeID)
+	body := []byte("x")
+	r := asRelease("", func() *http.Request {
+		return buildOnBehalfRequest(t, cert, key, obAliceSubject, "acme", obNodeID, time.Now(), body, http.MethodPut, "/kv/foo")
+	})
+	t.Cleanup(releasetest.Set("0.59.0"))
+	assertRESTReleaseGap(t, r, "")
+}
+
+// signWithWireVersion signs a with its forwarding wire version replaced by
+// wire ("" for an assertion without the field), as a forwarder of another
+// wire version would.
+func signWithWireVersion(t *testing.T, a forward.CallerAssertion, key *ecdsa.PrivateKey, wire string) (string, string) {
+	t.Helper()
+	a.WireVersion = wire
+	ab, sb, err := forward.Sign(a, key)
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	return ab, sb
+}
+
+// assertWireVersionRefusal checks err is the typed wire-version refusal of
+// the replica-forwarding channel naming this node's wire versions and the
+// forwarder's, and not a release gap: both releases are adjacent.
+func assertWireVersionRefusal(t *testing.T, err error, wire string) {
+	t.Helper()
+	var wv *clusterkeys.WireVersionError
+	if !errors.As(err, &wv) {
+		t.Fatalf("err = %v (%T); want *clusterkeys.WireVersionError", err, err)
+	}
+	var gap *release.GapError
+	if errors.As(err, &gap) {
+		t.Fatalf("err = %v; a wire-version refusal is not a release gap", err)
+	}
+	if wv.Channel != "replica-forwarding" || wv.Local != "0.59.0" || wv.Peer != "0.59.0" {
+		t.Fatalf("WireVersionError = %+v; want replica-forwarding, both releases 0.59.0", wv)
+	}
+	if !slices.Equal(wv.Offered, forward.WireVersions) {
+		t.Fatalf("WireVersionError.Offered = %v; want %v", wv.Offered, forward.WireVersions)
+	}
+	var wantPeer []string
+	if wire != "" {
+		wantPeer = []string{wire}
+	}
+	if !slices.Equal(wv.PeerProtocols, wantPeer) {
+		t.Fatalf("WireVersionError.PeerProtocols = %v; want %v", wv.PeerProtocols, wantPeer)
+	}
+}
+
+// TestOnBehalf_UnknownOrMissingWireVersionRefused pins rolling-upgrades
+// clauses (2) and (3) on REST and MCP replica forwarding: an assertion
+// whose signed wire version this node does not speak, or that names none
+// (no compatibility path, ruling 1354), is refused with the typed
+// wire-version refusal before any handler runs, even between adjacent
+// releases.
+func TestOnBehalf_UnknownOrMissingWireVersionRefused(t *testing.T) {
+	t.Cleanup(releasetest.Set("0.59.0"))
+	cert, key := obNodeCert(t, obNodeID)
+	body := []byte("x")
+	for _, wire := range []string{"", "qrdb-forward/0-test"} {
+		t.Run("wire="+wire, func(t *testing.T) {
+			build := func() *http.Request {
+				a := forward.NewCallerAssertion(obAliceSubject, "acme", http.MethodPut, "/kv/foo", forward.BodyDigest(body), obNodeID, time.Now(), forward.DefaultTTL)
+				ab, sb := signWithWireVersion(t, a, key, wire)
+				r := httptest.NewRequest(http.MethodPut, "/kv/foo", bytes.NewReader(body))
+				r.Header.Set(forward.HeaderAssertion, ab)
+				r.Header.Set(forward.HeaderSignature, sb)
+				r.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{cert}}}
+				return r
+			}
+
+			// MCP's entry point (and the code REST runs): the typed refusal.
+			m := newTestMiddleware(&capturingAuthorizer{}, WithUserService(&mockUserServicer{
+				user: &user.User{ID: obAliceID, Username: "alice", TenantID: "acme", Lifecycle: user.LifecycleActive},
+			}))
+			rec := httptest.NewRecorder()
+			_, id, err := m.AuthenticateHTTP(context.Background(), rec, build())
+			if id != nil {
+				t.Fatalf("identity %+v admitted without a common wire version", id)
+			}
+			assertWireVersionRefusal(t, err, wire)
+
+			// REST: refused before the handler, and not as a release gap.
+			restRec, ran, _ := runOnBehalf(t, build(), &user.User{ID: obAliceID, Username: "alice", TenantID: "acme", Lifecycle: user.LifecycleActive}, &capturingAuthorizer{})
+			if ran {
+				t.Fatal("handler ran for a forward with no common wire version")
+			}
+			// 426 Upgrade Required naming the channel and the versions --
+			// never the opaque 401 that blames the caller's credentials,
+			// never the release-gap 409.
+			if restRec.Code != http.StatusUpgradeRequired {
+				t.Fatalf("status = %d (%s); want 426 Upgrade Required", restRec.Code, restRec.Body.String())
+			}
+			var restBody struct {
+				Error string `json:"error"`
+			}
+			if jerr := json.Unmarshal(restRec.Body.Bytes(), &restBody); jerr != nil {
+				t.Fatalf("body %q: %v", restRec.Body.String(), jerr)
+			}
+			if restBody.Error != err.Error() {
+				t.Fatalf("426 body = %q; want the WireVersionError naming the channel and versions %q", restBody.Error, err.Error())
+			}
+		})
 	}
 }
 

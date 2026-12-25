@@ -474,6 +474,11 @@ func (s *multiGuardedNamespacedKVStore) PutAllIfAllUnchanged(ctx context.Context
 	return s.multiInner.PutAllIfAllUnchanged(ctx, s.routeGuards(guards), s.routeWrites(writes))
 }
 
+// HasGuardedBatch reports what the wrapped store reports (GuardedBatchReporter).
+func (s *multiGuardedNamespacedKVStore) HasGuardedBatch() bool {
+	return HasGuardedBatch(s.multiInner)
+}
+
 // multiGuardedAtomicNamespacedKVStore composes namespacing with the atomic,
 // single-guard, AND multi-guard capability tiers for an inner store that
 // implements all three — true of every guarded adapter this codebase
@@ -493,4 +498,9 @@ func (s *multiGuardedAtomicNamespacedKVStore) PutAllIfAllUnchanged(ctx context.C
 		return false, err
 	}
 	return s.multiInner.PutAllIfAllUnchanged(ctx, s.routeGuards(guards), s.routeWrites(writes))
+}
+
+// HasGuardedBatch reports what the wrapped store reports (GuardedBatchReporter).
+func (s *multiGuardedAtomicNamespacedKVStore) HasGuardedBatch() bool {
+	return HasGuardedBatch(s.multiInner)
 }

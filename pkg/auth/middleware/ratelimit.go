@@ -17,6 +17,7 @@ package middleware
 import (
 	"context"
 
+	"github.com/jeremyhahn/go-qrdb/internal/methodrulecheck"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
@@ -42,10 +43,45 @@ func WithRateLimiter(l ratelimit.Limiter) Option {
 // declarations (ratelimit.Registry) that WithRateLimiter enforces. A
 // permission with no registered Policy is unlimited -- see ratelimit.Registry
 // for why that is opt-in rather than default-deny.
+//
+// Once an MCP listener has checked m's method rules, a replacement is frozen
+// as it is installed (ratelimit.Registry.FreezeMethods) and must carry no
+// method rule: one that does panics, as a RegisterMethod on a frozen registry
+// does. MCP never charges a method rule, and a server built on m, which an
+// embedder may already hold, cannot be refused after the fact: mcp-go hands
+// it a notification before any check runs (#2636).
 func WithRateLimitPolicies(policies *ratelimit.Registry) Option {
 	return func(m *AuthMiddleware) {
-		m.limits = policies
+		m.limitsMu.Lock()
+		defer m.limitsMu.Unlock()
+		if m.methodRulesChecked && len(policies.FreezeMethods()) > 0 {
+			panic("ratelimit: a registry with a method rule replaced the one an MCP listener already checked on this middleware")
+		}
+		m.limits.Store(policies)
 	}
+}
+
+// markMethodRulesChecked marks m's method rules checked, freezes the registry
+// it holds and returns that registry, in one step under limitsMu: no
+// registry WithRateLimitPolicies installs can fall between the freeze and
+// the mark (#2636).
+func markMethodRulesChecked(m *AuthMiddleware) *ratelimit.Registry {
+	m.limitsMu.Lock()
+	defer m.limitsMu.Unlock()
+	m.methodRulesChecked = true
+	limits := m.limits.Load()
+	limits.FreezeMethods()
+	return limits
+}
+
+func init() {
+	methodrulecheck.SetMarkChecked(func(mw any) *ratelimit.Registry {
+		m, ok := mw.(*AuthMiddleware)
+		if !ok || m == nil {
+			return nil
+		}
+		return markMethodRulesChecked(m)
+	})
 }
 
 // rateLimitKey scopes one token bucket to one caller's use of one
@@ -73,11 +109,27 @@ func rateLimitKey(identity *auth.Identity, perm permission.Permission) string {
 //
 // Callers must have already established that identity is non-nil; authorize
 // -- the only caller -- does so before invoking this method.
+// rateLimitIdentity returns identity with its tenant normalized, as every
+// rate-limit bucket is keyed: authorize charges the buckets and audits a
+// refusal with it, so the refusal and its audit record name one tenant, and
+// an empty tenant is the system tenant in both (#2632). identity is copied,
+// never modified, and returned as is when its tenant is already normalized.
+func rateLimitIdentity(identity *auth.Identity) *auth.Identity {
+	tenantID := tenantid.Normalize(identity.TenantID)
+	if tenantID == identity.TenantID {
+		return identity
+	}
+	normalized := *identity
+	normalized.TenantID = tenantID
+	return &normalized
+}
+
 func (m *AuthMiddleware) checkRateLimit(identity *auth.Identity, perm permission.Permission) error {
-	if m.limiter == nil || m.limits == nil {
+	limits := m.limits.Load()
+	if m.limiter == nil || limits == nil {
 		return nil
 	}
-	policy, ok := m.limits.Lookup(perm)
+	policy, ok := limits.Lookup(perm)
 	if !ok {
 		return nil
 	}
@@ -85,11 +137,69 @@ func (m *AuthMiddleware) checkRateLimit(identity *auth.Identity, perm permission
 		return &RateLimitedError{
 			Permission: perm,
 			Subject:    identity.Subject,
-			TenantID:   identity.TenantID,
+			TenantID:   tenantid.Normalize(identity.TenantID),
 			RetryAfter: retryAfter,
 		}
 	}
 	return nil
+}
+
+// RateLimitPolicies returns the rules WithRateLimitPolicies installed, or nil.
+// The server reads them at start to check every method rule against the
+// methods its modules serve.
+func (m *AuthMiddleware) RateLimitPolicies() *ratelimit.Registry {
+	if m == nil {
+		return nil
+	}
+	return m.limits.Load()
+}
+
+// methodRateLimitKey scopes one token bucket to one caller's use of one
+// method, with the tenant normalized as in rateLimitKey. A full method name
+// starts with "/", which no permission does, so a method bucket never shares
+// a key with a permission bucket.
+func methodRateLimitKey(tenantID, subject, fullMethod string) string {
+	return tenantid.Normalize(tenantID) + "\x00" + subject + "\x00" + fullMethod
+}
+
+// checkMethodRateLimit enforces the rule declared for fullMethod, if any,
+// against the bucket of (tenantID, subject). It is a no-op whenever rate
+// limiting is not wired, fullMethod is empty or no rule names it. A refusal
+// names the normalized tenant its bucket is keyed by, so an empty tenantID is
+// reported as the system tenant, as its audit record is (#2632).
+func (m *AuthMiddleware) checkMethodRateLimit(tenantID, subject, fullMethod string, perm permission.Permission) error {
+	limits := m.limits.Load()
+	if m.limiter == nil || limits == nil || fullMethod == "" {
+		return nil
+	}
+	policy, ok := limits.LookupMethod(fullMethod)
+	if !ok {
+		return nil
+	}
+	tenantID = tenantid.Normalize(tenantID)
+	if allowed, retryAfter := m.limiter.Allow(methodRateLimitKey(tenantID, subject, fullMethod), policy); !allowed {
+		return &RateLimitedError{
+			Permission: perm,
+			Method:     fullMethod,
+			Subject:    subject,
+			TenantID:   tenantID,
+			RetryAfter: retryAfter,
+		}
+	}
+	return nil
+}
+
+// checkRateLimits charges the call's method bucket first, when Admit is
+// deciding a call whose method a rule names, and then perm's bucket: a
+// method rule and a permission rule both apply, and both must pass
+// (plan 2357).
+func (m *AuthMiddleware) checkRateLimits(ctx context.Context, identity *auth.Identity, perm permission.Permission) error {
+	if call, ok := admittedCall(ctx); ok {
+		if err := m.checkMethodRateLimit(identity.TenantID, identity.Subject, call.Method, perm); err != nil {
+			return err
+		}
+	}
+	return m.checkRateLimit(identity, perm)
 }
 
 // CheckLoginRateLimit enforces perm's declared Policy against a login

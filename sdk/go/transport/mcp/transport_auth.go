@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/pendingttl"
 )
 
 // Compile-time interface assertions.
@@ -317,7 +318,14 @@ func (t *Transport) CreateUser(ctx context.Context, req *transport.CreateUserReq
 		if _, err := req.PendingTTLDuration(); err != nil {
 			return nil, &transport.RequestError{Method: "CreateUser", Err: err}
 		}
-		args["pending_ttl"] = req.PendingTTL
+		// A TTL goes only to a server that lists pending-user-ttl as active.
+		if err := pendingttl.Require(ctx, req, t.Capabilities, permissionDeniedStatus); err != nil {
+			return nil, err
+		}
+		// A zero TTL ("0s") is no expiry, like an omitted one: no argument.
+		if ttl := pendingttl.Wire(req); ttl != "" {
+			args["pending_ttl"] = ttl
+		}
 	}
 
 	text, err := t.callTool(ctx, "qrdb_user_create", args)

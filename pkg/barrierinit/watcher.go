@@ -43,6 +43,11 @@ type WatcherConfig struct {
 	// Handle initialises this node's own key for b from a verified statement.
 	// It must be idempotent: an error is retried on the next poll.
 	Handle func(ctx context.Context, s InitStatement) error
+	// HostClosed reports whether a poll error means the store's Raft host
+	// is closed: the node is stopping and no later poll can read through
+	// it, so Run returns instead of retrying. The caller that owns the host
+	// supplies it; nil retries every error until ctx ends.
+	HostClosed func(error) bool
 	// PollInterval overrides DefaultPollInterval.
 	PollInterval time.Duration
 	// Clock times the polls; nil is the real clock.
@@ -93,6 +98,15 @@ func (w *Watcher) Run(ctx context.Context) error {
 	defer ticker.Stop()
 	for {
 		if err := w.Poll(ctx); err != nil {
+			// A closed Raft host stays closed: the node is stopping, and
+			// no later poll can read through it.
+			if w.cfg.HostClosed != nil && w.cfg.HostClosed(err) {
+				w.cfg.Logger.Info("barrier init: raft host closed; watcher stopping")
+				return nil
+			}
+			if ctx.Err() != nil {
+				return nil
+			}
 			w.cfg.Logger.Warn("barrier init: poll incomplete; retrying", slog.Any("error", err))
 		}
 		select {

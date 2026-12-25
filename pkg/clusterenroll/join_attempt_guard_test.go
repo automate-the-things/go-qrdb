@@ -100,6 +100,70 @@ func TestJoinAttemptGuard_PackageLevelFunctions(t *testing.T) {
 	RecordJoinAttemptSuccess(source)
 }
 
+func TestJoinAttemptGuard_ReleaseReadsHeldToTheJoinBurst(t *testing.T) {
+	g := newJoinAttemptGuard()
+	defer func() { _ = g.close() }()
+
+	const source = "203.0.113.6"
+	for i := 0; i < joinAttemptRatePolicy.Burst; i++ {
+		if !g.allowRelease(source) {
+			t.Fatalf("release read %d of a fresh source refused within Burst (%d)", i+1, joinAttemptRatePolicy.Burst)
+		}
+	}
+	if g.allowRelease(source) {
+		t.Fatalf("release read past Burst (%d) allowed", joinAttemptRatePolicy.Burst)
+	}
+	// The reads have their own budget: the source's join is not spent.
+	if !g.allow(source) {
+		t.Fatal("release reads spent the source's join attempts")
+	}
+}
+
+func TestJoinAttemptGuard_JoinsDoNotSpendReleaseReads(t *testing.T) {
+	g := newJoinAttemptGuard()
+	defer func() { _ = g.close() }()
+
+	const source = "203.0.113.7"
+	for i := 0; i < joinAttemptRatePolicy.Burst; i++ {
+		g.allow(source)
+	}
+	if g.allow(source) {
+		t.Fatal("join attempt past Burst allowed")
+	}
+	if !g.allowRelease(source) {
+		t.Fatal("join attempts spent the source's release reads")
+	}
+}
+
+func TestJoinAttemptGuard_LockoutRefusesReleaseReads(t *testing.T) {
+	g := newJoinAttemptGuard()
+	defer func() { _ = g.close() }()
+
+	const source = "198.51.100.11"
+	for i := 0; i < joinLockoutThreshold; i++ {
+		g.recordFailure(source)
+	}
+	if g.allowRelease(source) {
+		t.Fatal("a locked-out source must not read the release")
+	}
+}
+
+func TestAllowJoinReleaseRead_SharesThePackageGuard(t *testing.T) {
+	restore := ResetJoinAttemptGuardForTest()
+	defer restore()
+
+	const source = "192.0.2.78"
+	if !AllowJoinReleaseRead(source) {
+		t.Fatal("AllowJoinReleaseRead must allow a fresh source")
+	}
+	for i := 0; i < joinLockoutThreshold; i++ {
+		RecordJoinAttemptFailure(source)
+	}
+	if AllowJoinReleaseRead(source) {
+		t.Fatal("AllowJoinReleaseRead must refuse a source the join route locked out")
+	}
+}
+
 func TestSourceAddr(t *testing.T) {
 	tests := []struct {
 		name string

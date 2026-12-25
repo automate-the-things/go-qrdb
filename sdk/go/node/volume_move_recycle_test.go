@@ -15,6 +15,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -43,7 +44,7 @@ func TestNode_MoveAfterStandaloneEncryptionMigration(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = svc.Tenant.CreateTenant(ctx, "acme", "Acme Corp",
-		tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true))
+		tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 	require.NoError(t, err)
 	hosted, err := n.tenantHosts.Services(ctx, "acme")
 	require.NoError(t, err)

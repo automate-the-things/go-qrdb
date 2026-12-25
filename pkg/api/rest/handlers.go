@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
@@ -116,8 +117,10 @@ type capabilitiesResponse struct {
 	PostgreSQL  bool   `json:"postgresql"`
 	Etcd        bool   `json:"etcd"`
 	FTS         bool   `json:"fts"`
+	RAG         bool   `json:"rag"`
 
 	UnencryptedAtRest []string `json:"unencryptedAtRest,omitempty"`
+	ActiveFeatures    []string `json:"activeFeatures"`
 }
 
 // drainResponse is the JSON payload returned by POST /drain.
@@ -153,6 +156,13 @@ type errorResponse struct {
 	// error, without parsing Error.
 	Code     string            `json:"code,omitempty"`
 	Metadata map[string]string `json:"metadata,omitempty"`
+
+	// Domain is the ErrorInfo domain of a module method's refusal from
+	// outside qrdb's own (replicaforward.ErrorDomain), which is left out:
+	// a Code with a Domain is that domain's reason, never qrdb's, so
+	// neither the replica forwarder (classifyRESTAnswer) nor the Go SDK
+	// (transport.ErrorResponse.IsRefusal) acts on it.
+	Domain string `json:"domain,omitempty"`
 }
 
 // membershipAddRequest is the JSON payload for POST /membership/add.
@@ -335,8 +345,10 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		PostgreSQL:  caps.PostgreSQL,
 		Etcd:        caps.Etcd,
 		FTS:         caps.FTS,
+		RAG:         caps.RAG,
 
 		UnencryptedAtRest: caps.UnencryptedAtRest,
+		ActiveFeatures:    caps.ActiveFeatures,
 	})
 }
 
@@ -697,7 +709,8 @@ func (s *Server) handleKVScan(w http.ResponseWriter, r *http.Request) {
 
 // membershipChangeStatus is the HTTP status for a failed membership change
 // (add, add-observer, promote, remove): the status pkg/api/errclass gives a
-// member-identity refusal, a feature-gate admission refusal or a transient
+// member-identity refusal, a feature-gate admission refusal, a release-gap
+// refusal or a transient
 // (Unavailable) Raft condition when the failure is one of those, else 500. Deliberately
 // narrower than a blanket mapHTTPError(err): a membership change reaches
 // go-quicraft directly, and errclass's Unclassified default (500) is the
@@ -710,6 +723,14 @@ func membershipChangeStatus(err error) int {
 	}
 	var ure *featuregate.UnsupportedReplicaError
 	if errors.As(err, &ure) {
+		return mapHTTPError(err)
+	}
+	var uce *featuregate.UnannouncedCandidateError
+	if errors.As(err, &uce) {
+		return mapHTTPError(err)
+	}
+	var gap *release.GapError
+	if errors.As(err, &gap) {
 		return mapHTTPError(err)
 	}
 	var noe *service.MemberNotObserverError
@@ -1086,6 +1107,10 @@ func (s *Server) forwardToLeader(w http.ResponseWriter, r *http.Request, adminUR
 	}
 	fwdReq.Header.Set(headerForwardedBy, forwardedBy)
 	fwdReq.Header.Set(headerForwardHops, strconv.Itoa(hops+1))
+	// The forward marker: this node's release and forwarding wire version,
+	// which the leader checks (forwardVersionGate) whether or not an
+	// on-behalf assertion follows -- with authentication disabled none does.
+	setForwardVersions(fwdReq.Header)
 
 	// Attach a signed on-behalf-of assertion carrying the ORIGINAL caller's
 	// identity so the leader re-authorizes as the caller rather than as this
@@ -1299,7 +1324,7 @@ func writeErrorJSON(w http.ResponseWriter, code int, err error) {
 	setRetryAfter(w, err)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	body := errorResponse{Error: err.Error()}
+	body := errorResponse{Error: errclass.Message(err)}
 	if reason, md, ok := errclass.Refusal(err); ok {
 		body.Code, body.Metadata = reason, md
 	}

@@ -80,6 +80,36 @@ func WhileSystemShardSettling(ctx context.Context, leaders LeaderSource, op stri
 	return err
 }
 
+// WhileSystemShardSettlingWrites is WhileSystemShardSettling for a startup
+// step whose writes are idempotent (a put-if-absent, a re-registration): it
+// also retries the Raft answers of a system shard electing a leader or moving
+// it (ClusterSealRetryable), such as a proposal that timed out while the
+// cluster formed. Such a proposal may still commit, so fn must tolerate
+// finding its own earlier write.
+func WhileSystemShardSettlingWrites(ctx context.Context, leaders LeaderSource, op string, fn func(context.Context) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	read := StartupRead{
+		Op:        op,
+		Budget:    SystemShardSettleBudget,
+		Delay:     systemShardSettlePoll,
+		Retryable: systemShardWriteSettling,
+	}
+	if leaders != nil {
+		read.Counts = func(ctx context.Context) bool { return systemShardCommitted(ctx, leaders) }
+	}
+	_, err := RunStartupRead(ctx, read, func(actx context.Context) (struct{}, error) {
+		return struct{}{}, fn(actx)
+	})
+	return err
+}
+
+// systemShardWriteSettling is the Retryable of WhileSystemShardSettlingWrites.
+func systemShardWriteSettling(err error) bool {
+	return SystemShardSettling(err) || ClusterSealRetryable(err)
+}
+
 // systemShardCommitted reports whether the system shard has a leader that has
 // committed in its term: leaders knows one, and, when leaders can probe it, a
 // linearizable read answers. A leader without the probe is taken as

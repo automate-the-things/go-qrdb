@@ -112,7 +112,7 @@ Every capability declares its required permission **once**:
 |---|---|
 | gRPC, Unix | the `qrdb.v1.permission` proto option on the RPC, enforced by a shared interceptor |
 | REST | at the route registration site (`Handle`), or `HandlePublic`, or `HandleOptional` |
-| MCP | `MCPToolPermissions()`, or `PublicMCPTools()` for a tool that reaches no data |
+| MCP | the same `qrdb.v1.permission` option: a module's tool is derived from its gRPC method descriptor; `PublicMCPTools()` for a hand-registered tool that reaches no data |
 
 All of them feed one registry with a **default-deny startup assertion**. A
 route, RPC or tool with no declaration fails the assertion at boot rather than
@@ -306,9 +306,10 @@ Before adding to it:
 
 **Version skew.** A client that does not know a status reads it as an
 unrecognised number and falls through to its generic request error, never a
-misclassification. The server
-and the Go SDK ship from one repository, so a mixed deployment loses precision
-on old clients and nothing else.
+misclassification. An older client
+loses status precision and nothing else. A cluster that mixes `qrdbd` releases
+is bounded by the adjacency rule of
+[rolling upgrades](../rolling-upgrades/engineering.md#adjacent-releases);.
 
 ### QUIC protocol version and response acknowledgement
 

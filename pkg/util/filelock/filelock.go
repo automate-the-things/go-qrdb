@@ -68,6 +68,13 @@ func Open(path string) (*File, error) {
 	return &File{f: f}, nil
 }
 
+// FromFile adopts f, an open read-write file, as a lock file. It lets a caller
+// that confines its file access (an os.Root, say) open the lock file its own
+// way. The File owns f from here on: Close closes it.
+func FromFile(f *os.File) *File {
+	return &File{f: f}
+}
+
 // Lock blocks until it holds the exclusive lock. The lock is not reentrant and
 // is not released by a context: a caller that cannot afford to wait indefinitely
 // must bound the critical sections of every process that uses the file.
@@ -76,6 +83,18 @@ func (l *File) Lock() error {
 		return &Error{Op: "lock", Path: l.f.Name(), Err: err}
 	}
 	return nil
+}
+
+// TryLock takes the exclusive lock without waiting. It reports true when it
+// now holds the lock and false, with a nil error, when another holder has it.
+// Like Lock, it is not reentrant: a second TryLock through another File in
+// this process reports false while the first holds the lock.
+func (l *File) TryLock() (bool, error) {
+	ok, err := tryLockFile(l.f)
+	if err != nil {
+		return false, &Error{Op: "lock", Path: l.f.Name(), Err: err}
+	}
+	return ok, nil
 }
 
 // Unlock releases the lock. If the operating system refuses, the file is

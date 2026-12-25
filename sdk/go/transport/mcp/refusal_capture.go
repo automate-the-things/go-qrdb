@@ -118,8 +118,17 @@ func (s *refusalSlot) Refusal() error {
 func httpRefusal(method string, code wire.Code, resp *http.Response, body []byte) *capturedRefusal {
 	var errResp transport.ErrorResponse
 	msg := strings.TrimSpace(string(body))
-	if json.Unmarshal(body, &errResp) == nil && errResp.Error != "" {
+	if json.Unmarshal(body, &errResp) != nil {
+		// A body that fails to decode may still have filled some fields
+		// (a Code before a Domain of the wrong type): none of them is read.
+		errResp = transport.ErrorResponse{}
+	}
+	if errResp.Error != "" {
 		msg = errResp.Error
+	}
+	// Another domain's code is not qrdb's refusal (ErrorResponse.IsRefusal).
+	if !errResp.IsRefusal() {
+		errResp.Code, errResp.Metadata = "", nil
 	}
 	if msg == "" {
 		msg = resp.Status

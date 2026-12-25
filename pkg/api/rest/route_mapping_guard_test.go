@@ -283,6 +283,7 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		{"GET", "/admin/node-compaction", permission.AdminNodeCompaction},
 		{"PUT", "/admin/node-compaction", permission.AdminNodeCompaction},
 		{"GET", "/admin/state-hashes", permission.AdminStateHash},
+		{"POST", "/admin/features/withdraw", permission.AdminFeatureWithdraw},
 		{"DELETE", "/admin/shards/1", permission.AdminStopShard},
 		{"GET", "/admin/shards/1/state", permission.AdminShardState},
 
@@ -397,6 +398,8 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		{"DELETE", "/v1/tenants/t-1", permission.TenantsDelete},
 		{"POST", "/v1/tenants/t-1/quotas", permission.TenantsSetQuotas},
 		{"PATCH", "/v1/tenants/t-1/entitlements", permission.TenantsSetEntitlements},
+		{"PUT", "/v1/tenants/t-1/registration", permission.TenantsSetRegistration},
+		{"GET", "/v1/tenants/t-1/registration", permission.TenantsRead},
 		// status/init/unseal are IdentityGated at the route: a self-managed
 		// tenant's IAM is encrypted behind the very barrier these operate
 		// on, so the RBAC check runs inside the handlers with a
@@ -535,6 +538,10 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		{"POST", "/v1/dek/encrypt", permission.DEKEncrypt},
 		{"POST", "/v1/dek/decrypt", permission.DEKDecrypt},
 		{"POST", "/v1/dek/rewrap", permission.DEKRewrap},
+		{"POST", "/v1/dek/keys/create", permission.DEKCreate},
+		{"GET", "/v1/dek/keys", permission.DEKList},
+		{"POST", "/v1/dek/keys/disable", permission.DEKDisable},
+		{"POST", "/v1/dek/keys/destroy", permission.DEKDestroy},
 		{"POST", "/v1/abac/policies", permission.ABACPoliciesCreate},
 		{"GET", "/v1/abac/policies", permission.ABACPoliciesList},
 		{"GET", "/v1/abac/policies/{name}", permission.ABACPoliciesRead},

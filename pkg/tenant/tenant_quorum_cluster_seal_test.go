@@ -45,7 +45,7 @@ func newClusterQuorumTenant(t *testing.T, sealer *clustersealtest.Sealer) *clust
 		t.Fatal(err)
 	}
 	sealer.OnSeal(func(b clusterseal.Barrier) error { return reg.SealTenant(b.Tenant()) })
-	if _, err := svc.CreateTenant(context.Background(), clusterQuorumTenantID, "Acme", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), clusterQuorumTenantID, "Acme", "", testFirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	holders := []*tenantHolder{newTenantHolder(t, "alice"), newTenantHolder(t, "bob")}

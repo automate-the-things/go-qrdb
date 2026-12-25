@@ -26,14 +26,9 @@ npm test
 
 ## Frontend E2E
 
-The desktop GUI consumes the SDK through a local file dependency. Its E2E suite
-is owned by `docs/desktop-gui/`, but it is also the browser/desktop integration
-proof for this SDK.
-
-```sh
-cd cmd/qrdb/frontend
-npm run test:e2e
-```
+The desktop GUI consumes the SDK as a dependency. Its E2E suite lives in the
+qrdb-console repository (https://github.com/automate-the-things/qrdb-console), and it is also the
+browser/desktop integration proof for this SDK.
 
 ## Parity
 

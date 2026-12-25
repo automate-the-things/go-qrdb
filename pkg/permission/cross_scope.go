@@ -88,6 +88,16 @@ const (
 	// its own tenant).
 	TenantsUpdateCross Permission = "tenants:update:cross"
 
+	// TenantsSetRegistrationCross is TenantsSetRegistration for another
+	// tenant: a platform operator sets a customer tenant's registration
+	// mode. TenantsSetRegistration itself stays ScopeSelf.
+	TenantsSetRegistrationCross Permission = "tenants:set_registration:cross"
+
+	// TenantsSetEnrollmentCross is TenantsSetEnrollment for another tenant:
+	// a platform operator sets a customer tenant's enrollment.ek_required.
+	// TenantsSetEnrollment itself stays ScopeSelf.
+	TenantsSetEnrollmentCross Permission = "tenants:set_enrollment:cross"
+
 	// CertsRevokeCross grants the CA-operator revocation: writing a
 	// cluster-wide deny marker for a serial this node holds NO issued
 	// record for. Reserved for the system tenant.
@@ -206,6 +216,8 @@ func crossScopePermissions() []Permission {
 		TenantsReadCross,
 		TenantsDeleteCross,
 		TenantsUpdateCross,
+		TenantsSetRegistrationCross,
+		TenantsSetEnrollmentCross,
 		// AuditVerify is declared in constants.go (it predates this file and
 		// carries its own audit:verify wire name, unlike the *Cross-suffixed
 		// permissions above), but registered HERE rather than in
