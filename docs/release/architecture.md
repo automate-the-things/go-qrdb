@@ -216,12 +216,13 @@ qrdbd and the headless qrdb CLI twice:
   on the clone), and `-buildvcs=false` keeps the checkout's state out of the
   binary. An SBOM's timestamp is that time too, and it lists what was built or
   resolved, never where. Two builds of one commit with one toolchain therefore
-  give the same assets, SBOMs included, and `make repro-compare` names every file in which two builds
-  differ or which holds its builder's path, home, user or host name
-  ([cli.md](cli.md)). `release.yml` builds the assets twice, on two runners,
-  and publishes the first build only when that comparison passes. The image's
-  SBOM is the exception: the job that builds the image writes it once and both
-  builds carry that file, so the comparison says nothing about the image.
+  give the same assets, SBOMs included, and `make repro-compare` names every
+  file in which two builds differ or which holds its builder's path, home,
+  user or host name ([cli.md](cli.md)). `release.yml` builds the assets twice,
+  on two runners, and publishes the first build only when that comparison
+  passes. The image's SBOM is the exception: the job that builds the image
+  writes it once and both builds carry that file, so the comparison says
+  nothing about the image.
 - **Integrity is `SHA256SUMS`,** over every binary, attached with them. The
   release carries no separate signature; the tag is the provenance of the
   tree the binaries were built from: signed by the operator for a
