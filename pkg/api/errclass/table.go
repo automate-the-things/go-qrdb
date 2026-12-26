@@ -1374,9 +1374,8 @@ var credentialRules = []rule{
 // by the dominant sealed-tenant row; the Unavailable row here covers the
 // keyring's other unreachable causes.
 var dekRules = []rule{
-	// Before ErrKeyringUnavailable, which the wrapping *dek.StoreError also
-	// matches: a store that cannot remove a destroyed key's earlier revisions
-	// never will, so a retry is no answer.
+	// A store that cannot remove a destroyed key's earlier revisions is a
+	// server-side capability gap: a retry is no answer.
 	is(kvstore.ErrHistoryEraseUnsupported, Unimplemented),
 	is(dek.ErrInvalidInput, InvalidArgument),
 	// Another tenant's keyring is refused even for a system-tenant caller.
