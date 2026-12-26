@@ -404,6 +404,10 @@ func (t *Transport) CreateRole(ctx context.Context, req *transport.CreateRoleReq
 		TenantId:    req.TenantID,
 		Name:        req.Name,
 		Permissions: req.Permissions,
+		Attributes:  req.Attributes,
+		DisplayName: req.DisplayName,
+		Description: req.Description,
+		Metadata:    req.Metadata,
 	})
 	if err != nil {
 		return nil, mapGRPCError("CreateRole", err)
@@ -433,9 +437,15 @@ func (t *Transport) UpdateRole(ctx context.Context, req *transport.UpdateRoleReq
 	}
 
 	resp, err := t.client.UpdateRole(ctx, &pb.UpdateRoleProtoRequest{
-		Id:          req.ID,
-		Name:        req.Name,
-		Permissions: req.Permissions,
+		Id:            req.ID,
+		Name:          req.Name,
+		Permissions:   req.Permissions,
+		Attributes:    req.Attributes,
+		HasAttributes: req.Attributes != nil,
+		DisplayName:   req.DisplayName,
+		Description:   req.Description,
+		Metadata:      req.Metadata,
+		HasMetadata:   req.Metadata != nil,
 	})
 	if err != nil {
 		return nil, mapGRPCError("UpdateRole", err)
@@ -731,6 +741,10 @@ func protoToRole(resp *pb.RoleResponse) *transport.Role {
 		CreatedAt:          resp.GetCreatedAt(),
 		UpdatedAt:          resp.GetUpdatedAt(),
 		RetiredPermissions: resp.GetRetiredPermissions(),
+		Attributes:         resp.GetAttributes(),
+		DisplayName:        resp.GetDisplayName(),
+		Description:        resp.GetDescription(),
+		Metadata:           resp.GetMetadata(),
 	}
 }
 

@@ -70,13 +70,13 @@ func strandBuiltIn(t *testing.T, kv kvstore.KVStore, tenantID, name string) {
 	if _, err := ks.ReconcileBuiltInRoles(ctx, tenantID); err != nil {
 		t.Fatalf("seed %s: %v", tenantID, err)
 	}
-	stored, err := ks.GetRoleByName(ctx, tenantID, name)
+	stored, base, err := ks.loadRoleByName(ctx, tenantID, name)
 	if err != nil {
-		t.Fatalf("GetRoleByName(%s, %s): %v", tenantID, name, err)
+		t.Fatalf("loadRoleByName(%s, %s): %v", tenantID, name, err)
 	}
 	stored.Permissions = []permission.Permission{staleRetiredPermission}
-	if err := ks.putRole(ctx, stored, "test_strand"); err != nil {
-		t.Fatalf("putRole: %v", err)
+	if outcome, err := ks.putRole(ctx, base, stored, "test_strand"); outcome != putCommitted {
+		t.Fatalf("putRole = %v, %v; want committed", outcome, err)
 	}
 }
 

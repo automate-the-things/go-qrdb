@@ -1163,7 +1163,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.CreateGroupRequest.Name	field string `json:
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateGroupRequest.RoleIDs	field []string `json:"roleIDs,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateGroupRequest.TenantID	field string `json:"tenantID,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateRoleRequest	type = github.com/jeremyhahn/go-qrdb/pkg/role.CreateRoleRequest
+github.com/jeremyhahn/go-qrdb/sdk/go.CreateRoleRequest.Attributes	field map[string]string
+github.com/jeremyhahn/go-qrdb/sdk/go.CreateRoleRequest.Description	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.CreateRoleRequest.DisplayName	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateRoleRequest.ID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.CreateRoleRequest.Metadata	field map[string]string
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateRoleRequest.Name	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateRoleRequest.Permissions	field []github.com/jeremyhahn/go-qrdb/pkg/permission.Permission
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateRoleRequest.TenantID	field string
@@ -4774,9 +4778,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go.RevocationStateUnavailableError.Error	metho
 github.com/jeremyhahn/go-qrdb/sdk/go.RevocationStateUnavailableError.RevocationStateUnavailable	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.RevocationStateUnavailableError.Unwrap	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.Role	type = github.com/jeremyhahn/go-qrdb/pkg/role.Role
+github.com/jeremyhahn/go-qrdb/sdk/go.Role.Attributes	field map[string]string `json:"attributes,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Role.CreatedAt	field time.Time `json:"createdAt"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Role.Deleting	field bool `json:"deleting,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Role.Description	field string `json:"description,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Role.DisplayName	field string `json:"displayName,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Role.ID	field string `json:"id"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Role.Metadata	field map[string]string `json:"metadata,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Role.Name	field string `json:"name"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Role.Permissions	field []github.com/jeremyhahn/go-qrdb/pkg/permission.Permission `json:"permissions"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Role.RetiredPermissionError	method (*T)() error
@@ -9351,7 +9359,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateNamespaceResponse.Namespace
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateNamespaceResponse.Success	field bool `json:"success"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateNamespaceResponse.Timestamp	field int64 `json:"timestamp"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateRoleRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateRoleRequest.Attributes	field map[string]string `json:"attributes,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateRoleRequest.Description	field string `json:"description,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateRoleRequest.DisplayName	field string `json:"display_name,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateRoleRequest.ID	field string `json:"id,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateRoleRequest.Metadata	field map[string]string `json:"metadata,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateRoleRequest.Name	field string `json:"name"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateRoleRequest.Permissions	field []string `json:"permissions"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateRoleRequest.TenantID	field string `json:"tenant_id,omitempty"`
@@ -10910,8 +10922,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.RevokeResult	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RevokeResult.RecordFound	field bool `json:"recordFound"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RevokeResult.Serial	field string `json:"serial"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Role	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Role.Attributes	field map[string]string `json:"attributes,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Role.CreatedAt	field string `json:"created_at"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Role.Description	field string `json:"description,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Role.DisplayName	field string `json:"display_name,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Role.ID	field string `json:"id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Role.Metadata	field map[string]string `json:"metadata,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Role.Name	field string `json:"name"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Role.Permissions	field []string `json:"permissions"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Role.RetiredPermissions	field []string `json:"retired_permissions,omitempty"`
@@ -11712,7 +11728,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.UpdateNamespaceResponse.RequiresR
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.UpdateNamespaceResponse.Success	field bool `json:"success"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.UpdateNamespaceResponse.Timestamp	field int64 `json:"timestamp"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.UpdateRoleRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.UpdateRoleRequest.Attributes	field map[string]string `json:"attributes"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.UpdateRoleRequest.Description	field *string `json:"description"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.UpdateRoleRequest.DisplayName	field *string `json:"display_name"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.UpdateRoleRequest.ID	field string `json:"id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.UpdateRoleRequest.Metadata	field map[string]string `json:"metadata"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.UpdateRoleRequest.Name	field string `json:"name,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.UpdateRoleRequest.Permissions	field []string `json:"permissions,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.UpdateTenantEntitlementsRequest	type struct

@@ -3581,6 +3581,15 @@ message CreateRoleRequest {
     // id is an optional pre-assigned deterministic identifier. When empty,
     // the server generates a random UUID (preserving legacy behavior).
     string id = 4;
+    // attributes, display_name, description and metadata describe the role and
+    // grant nothing. A value over its limit is refused as INVALID_ARGUMENT:
+    // 64 entries a map, keys of 63 bytes and values of 256, display_name 256
+    // bytes, description 1024 bytes. A metadata key holds only [a-z0-9._-]
+    // and begins and ends with [a-z0-9].
+    map<string, string> attributes = 5;
+    string display_name = 6;
+    string description = 7;
+    map<string, string> metadata = 8;
 }
 
 // GetRoleRequest retrieves a role by ID.
@@ -3655,6 +3664,19 @@ message UpdateRoleProtoRequest {
     string id = 1;
     string name = 2;
     repeated string permissions = 3;
+    // attributes replaces the role's attributes whole when has_attributes is
+    // true, and an empty map then clears them. proto3 maps cannot represent
+    // "absent", so without the flag the map is ignored.
+    map<string, string> attributes = 4;
+    bool has_attributes = 5;
+    // display_name and description: unset leaves the stored value alone, an
+    // empty string clears it.
+    optional string display_name = 6;
+    optional string description = 7;
+    // metadata replaces the role's metadata when has_metadata is true, as
+    // attributes does.
+    map<string, string> metadata = 8;
+    bool has_metadata = 9;
 }
 
 // DeleteRoleRequest removes a role by ID.
@@ -3702,6 +3724,12 @@ message RoleResponse {
     // stored: it is drift between what the tenant was seeded with and what the
     // server now grants, visible before ReconcileBuiltInRoles repairs it.
     repeated string retired_permissions = 8;
+    // attributes, display_name, description and metadata are as they were
+    // written, and empty on a role that has none.
+    map<string, string> attributes = 9;
+    string display_name = 10;
+    string description = 11;
+    map<string, string> metadata = 12;
 }
 
 // CreateGroupRequest creates an IAM group. Every role must be a role of the
