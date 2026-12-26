@@ -120,10 +120,25 @@ func TestHelperProcess_StandaloneNodeBoot1Kill(t *testing.T) {
 // of recovering the one the first boot's data was encrypted under.
 func TestNewStandaloneNode_SurvivesSIGKILLRestart(t *testing.T) {
 	dataDir := t.TempDir()
+	sigkillStandaloneNode(t, dataDir)
+	requireSigkillAckedKVs(t, dataDir)
+}
 
+// helperProcessCommand re-executes this test binary to run the one test named
+// helper, with env added to the environment. helper is a constant of the
+// calling test: the name of a TestHelperProcess_* test of this package.
+func helperProcessCommand(helper string, env ...string) *exec.Cmd {
 	// #nosec G204,G702 -- re-exec of this test binary: argv[0] is os.Args[0], the path `go test` invoked, and every other argument is a compile-time literal. No shell is involved and nothing from outside the process reaches this argv.
-	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperProcess_StandaloneNodeBoot1Kill$", "-test.v")
-	cmd.Env = append(os.Environ(),
+	cmd := exec.Command(os.Args[0], "-test.run=^"+helper+"$", "-test.v")
+	cmd.Env = append(os.Environ(), env...)
+	return cmd
+}
+
+// sigkillStandaloneNode runs TestHelperProcess_StandaloneNodeBoot1Kill on
+// dataDir and requires that it died by SIGKILL.
+func sigkillStandaloneNode(t *testing.T, dataDir string) {
+	t.Helper()
+	cmd := helperProcessCommand("TestHelperProcess_StandaloneNodeBoot1Kill",
 		nodeSigkillHelperEnvVar+"=1",
 		nodeSigkillRootEnvVar+"="+dataDir,
 	)
@@ -135,8 +150,12 @@ func TestNewStandaloneNode_SurvivesSIGKILLRestart(t *testing.T) {
 	ws, ok := exitErr.Sys().(syscall.WaitStatus)
 	require.True(t, ok && ws.Signaled() && ws.Signal() == syscall.SIGKILL,
 		"helper process did not die by SIGKILL: err=%v sys=%v", exitErr, exitErr.Sys())
+}
 
-	// --- Restart: reopen the state SIGKILL left behind -------------------
+// requireSigkillAckedKVs restarts the node on dataDir, the state SIGKILL left
+// behind, and requires every key the helper process saw acknowledged.
+func requireSigkillAckedKVs(t *testing.T, dataDir string) {
+	t.Helper()
 	cfg := sealedStandaloneConfig(t, dataDir)
 	n2, err := NewStandaloneNode(
 		context.Background(), cfg, nil,
