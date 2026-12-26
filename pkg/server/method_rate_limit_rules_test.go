@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -18,12 +17,14 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
+	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -122,7 +123,7 @@ func TestStart_MethodRuleRefusedOnListenerThatIgnoresIt(t *testing.T) {
 		flags protocolFlags
 		want  authmw.Transport
 	}{
-		{"rest", protocolFlags{rest: true, grpc: true}, authmw.TransportREST},
+		{"quic beside rest and grpc", protocolFlags{rest: true, grpc: true, quic: true}, authmw.TransportQUIC},
 		{"quic", protocolFlags{quic: true}, authmw.TransportQUIC},
 		{"mcp", protocolFlags{mcp: true}, authmw.TransportMCP},
 	} {
@@ -134,6 +135,40 @@ func TestStart_MethodRuleRefusedOnListenerThatIgnoresIt(t *testing.T) {
 			}
 			requireNoListener(t, srv)
 		})
+	}
+}
+
+// TestStart_MethodRuleThrottlesRESTListener: a node whose REST listener is
+// the only one starts with a rule on a module method, and the second call
+// through the real listener is throttled (#2357).
+func TestStart_MethodRuleThrottlesRESTListener(t *testing.T) {
+	srv, _, err := startMethodRuleNode(t, testConfigFull(t, protocolFlags{rest: true}, ""), healthpb.Health_Check_FullMethodName, healthModule{})
+	if err != nil {
+		t.Fatalf("Start with a rule the REST listener enforces: %v", err)
+	}
+	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: testServerCAPool(t), ServerName: "localhost", MinVersion: tls.VersionTLS13,
+	}}}
+	t.Cleanup(hc.CloseIdleConnections)
+	check := func() (int, string) {
+		t.Helper()
+		resp, err := hc.Post("https://"+srv.RESTAddr()+healthpb.Health_Check_FullMethodName, "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatalf("POST %s: %v", healthpb.Health_Check_FullMethodName, err)
+		}
+		if err := resp.Body.Close(); err != nil {
+			t.Fatalf("close the response body: %v", err)
+		}
+		return resp.StatusCode, resp.Header.Get("Retry-After")
+	}
+	if code, _ := check(); code != http.StatusOK {
+		t.Fatalf("first call = %d, want 200", code)
+	}
+	// methodRulePolicy refills one call an hour, so the wait is an hour less the
+	// time since the first call.
+	code, retryAfter := check()
+	if seconds, err := strconv.Atoi(retryAfter); code != http.StatusTooManyRequests || err != nil || seconds > 3600 || seconds < 3540 {
+		t.Fatalf("second call = %d, Retry-After %q, want 429 and about 3600", code, retryAfter)
 	}
 }
 
