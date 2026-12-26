@@ -1,16 +1,15 @@
-# Copyright 2026 Jeremy Hahn
+# Copyright (c) 2026 Jeremy Hahn
+# Copyright (c) 2026 Automate The Things, LLC
 #
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
+# This file is part of go-qrdb.
 #
-# http://www.apache.org/licenses/LICENSE-2.0
+# go-qrdb is dual-licensed:
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+#    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+#
+# 2. Commercial License
+#    Contact licensing@automatethethings.com for commercial licensing options.
 
 # ============================================================================
 # Per-feature integration test selection
@@ -52,7 +51,8 @@
 # and cluster topology/membership remain covered by the key_value and
 # clustering entries below, not duplicated here. metrics_test.go scrapes a raft
 # node's Prometheus /metrics (the default gatherer, the WAL fsync histogram,
-# the authentication requirement). grpc_web_test.go calls QRDBService over
+# the authentication requirement); metrics_tenant_names_test.go checks that no
+# name a tenant gives its data is on it. grpc_web_test.go calls QRDBService over
 # native gRPC and over gRPC-Web on the REST listener side by side and holds
 # every caller to the same status code from both. rest_cors_test.go starts
 # a node with a cors: block and checks the REST preflight headers.
@@ -83,9 +83,9 @@
 # pattern rule avoids the question entirely by computing the same
 # substitution on both sides: $(INTTEST_$(subst -,_,$*))).
 
-INTTEST_api_server          := cli_multiprotocol_test.go metrics_test.go grpc_web_test.go rest_cors_test.go
+INTTEST_api_server          := cli_multiprotocol_test.go metrics_test.go metrics_tenant_names_test.go grpc_web_test.go rest_cors_test.go
 INTTEST_attested_caller     :=
-INTTEST_audit               := audit_cli_test.go audit_tenant_confinement_cli_test.go audit_replicated_cluster_test.go
+INTTEST_audit               := audit_cli_test.go audit_tenant_confinement_cli_test.go audit_replicated_cluster_test.go audit_home_cluster_test.go
 INTTEST_auth_factors        := auth_cli_test.go auth_factor_condition_cli_test.go login_no_bearer_cli_test.go
 INTTEST_backup_restore      := backup_cli_test.go backup_restore_test.go backup_destination_cli_test.go backup_raft_database_test.go
 INTTEST_barrier_seal        := barrier_cli_test.go barrier_change_passphrase_cli_test.go barrier_permutations_cli_test.go cluster_seal_cli_test.go cluster_seal_test.go cluster_enable_encryption_test.go cluster_rolling_encryption_test.go enable_encryption_cli_test.go enable_encryption_test.go tenant_barrier_sealed_window_cli_test.go tenant_barrier_restart_cli_test.go fips_kdf_test.go seal_drain_cli_test.go seal_store_sdk_test.go
@@ -96,7 +96,7 @@ INTTEST_clustering          := admin_test.go admin_cluster_cli_test.go admin_sta
 # cluster-verification: the in-CI leader SIGKILL-under-load, leader
 # partition and lease-read-after-leader-change tests. The soak itself
 # (`make cluster-proof`) is not this harness and is never selected here.
-INTTEST_cluster_verification := cluster_crash_test.go cluster_lease_test.go cluster_lease_bound_test.go cluster_partition_test.go cluster_ports_test.go upgrade_refuse_test.go
+INTTEST_cluster_verification := cluster_crash_test.go cluster_lease_test.go cluster_lease_bound_test.go cluster_partition_test.go cluster_ports_test.go upgrade_refuse_test.go upgrade_released_cli_test.go
 INTTEST_collections         := collection_cli_test.go
 INTTEST_configuration       :=
 # coordination: SDK-only by design (see the note above); the per-transport

@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package middleware
 
@@ -102,13 +101,16 @@ func admittedCall(ctx context.Context) (Call, bool) {
 // of refusals is held here, and only here:
 //
 //  1. a public call is throttled by its source address under its policy and
-//     is otherwise admitted, with no authentication or authorization;
+//     is otherwise admitted, with no authentication or authorization,
+//     unless its peer is without standing and the verb is not open to it
+//     (WithPeerStanding), which is audited;
 //  2. no identity: auth.ErrUnauthenticated, not audited (there is no one to
 //     attribute it to, as on every transport before Admit);
 //  3. a method with no permission: *NoPermissionError, audited;
 //  4. authorize: a revoked delegation, then the rate limit (throttled), then
-//     the tenant status and RBAC decision (denied), then the attested-caller
-//     gate, each audited.
+//     the tenant status and RBAC decision (denied), then the open-verbs
+//     check of a peer without standing, then the attested-caller gate, each
+//     audited.
 //
 // Every audit record written for the call names its method and transport.
 // A nil receiver means authentication is disabled, and admits.
@@ -118,7 +120,10 @@ func (m *AuthMiddleware) Admit(ctx context.Context, call Call) error {
 	}
 	ctx = context.WithValue(ctx, admitCallKey{}, call)
 	if call.Public {
-		return m.admitPublic(ctx, call)
+		if err := m.admitPublic(ctx, call); err != nil {
+			return err
+		}
+		return m.checkPublicPeerStanding(ctx, call.Permission)
 	}
 	identity := auth.IdentityFromContext(ctx)
 	if identity == nil {

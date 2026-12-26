@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package auth
 
@@ -81,20 +80,37 @@ type TenantIssuerVerifier interface {
 	VerifyTenantIssuer(ctx context.Context, tenantID string, issuer *x509.Certificate) error
 }
 
-// WithDelegatedPrincipal names the service principal this node accepts
-// tenant-issued delegations for. A delegation naming any other principal is
-// refused, and so is every delegation when no principal is named (the
-// default). See docs/identity-rbac.
-func WithDelegatedPrincipal(name string) MTLSOption {
+// DelegatedPrincipals reports whether this node accepts tenant-issued
+// delegations for the service principal named principal. It is asked at every
+// verification of a delegation and its answer is never kept, so a principal
+// it stops accepting is refused at its next call. An error is a failed
+// lookup, and refuses the delegation.
+type DelegatedPrincipals func(ctx context.Context, principal string) (bool, error)
+
+// WithDelegatedPrincipals sets the lookup that says which service principals
+// this node accepts tenant-issued delegations for. A delegation naming any
+// other principal is refused, and so is every delegation when the lookup is
+// nil (the default). It replaces an earlier WithDelegatedPrincipal, and a
+// later one replaces it.
+func WithDelegatedPrincipals(accepts DelegatedPrincipals) MTLSOption {
 	return func(a *MTLSAuthenticator) {
-		a.delegatedPrincipal = name
+		a.delegatedPrincipals = accepts
 	}
 }
 
+// WithDelegatedPrincipal names the one service principal this node accepts
+// tenant-issued delegations for: WithDelegatedPrincipals with a lookup of
+// that name alone. An empty name accepts none. See docs/identity-rbac.
+func WithDelegatedPrincipal(name string) MTLSOption {
+	return WithDelegatedPrincipals(func(_ context.Context, principal string) (bool, error) {
+		return name != "" && principal == name, nil
+	})
+}
+
 // ErrForeignDelegationPrincipal is the cause of the DelegationRefusedError
-// returned for a delegation naming a principal other than the one this node
-// accepts delegations for (WithDelegatedPrincipal), or for any delegation
-// when it accepts none.
+// returned for a delegation naming a principal this node does not accept
+// delegations for (WithDelegatedPrincipals, WithDelegatedPrincipal), or for
+// any delegation when it accepts none.
 var ErrForeignDelegationPrincipal = errors.New("auth: not the principal this node accepts delegations for")
 
 // DelegationRefusedError reports that a client certificate carrying a
@@ -158,7 +174,8 @@ func (a *MTLSAuthenticator) VerifyDelegation(ctx context.Context, der []byte) (*
 // user login: a certificate issued as a delegation is judged as one or not
 // at all. Every check fails closed:
 //
-//   - the delegation names the principal this node accepts delegations for;
+//   - the delegation names a principal this node accepts delegations for,
+//     asked now (checkDelegatedPrincipal);
 //   - the certificate's lifetime is within delegation.MaxLifetime, whatever
 //     the issuing CA put in it;
 //   - revocation is consulted and must answer. Unlike a user login, a
@@ -174,8 +191,8 @@ func (a *MTLSAuthenticator) VerifyDelegation(ctx context.Context, der []byte) (*
 //   - the leaf's direct issuer is that tenant's own registered login CA.
 func (a *MTLSAuthenticator) authenticateDelegation(ctx context.Context, chain []*x509.Certificate, g delegation.Grant) (*Identity, error) {
 	leaf := chain[0]
-	if a.delegatedPrincipal == "" || g.Principal != a.delegatedPrincipal {
-		return nil, &DelegationRefusedError{Reason: "names principal " + g.Principal, Err: ErrForeignDelegationPrincipal}
+	if err := a.checkDelegatedPrincipal(ctx, g.Principal); err != nil {
+		return nil, err
 	}
 	if err := delegation.CheckLifetime(leaf); err != nil {
 		return nil, &DelegationRefusedError{Reason: "lifetime", Err: err}
@@ -244,6 +261,23 @@ func (a *MTLSAuthenticator) authenticateDelegation(ctx context.Context, chain []
 			Certificate: slices.Clone(leaf.Raw),
 		},
 	}, nil
+}
+
+// checkDelegatedPrincipal refuses a delegation naming a principal the node's
+// lookup does not accept, and any delegation when there is no lookup or it
+// fails: a principal is never admitted on an answer that could not be read.
+func (a *MTLSAuthenticator) checkDelegatedPrincipal(ctx context.Context, principal string) error {
+	accepted := false
+	if a.delegatedPrincipals != nil {
+		var err error
+		if accepted, err = a.delegatedPrincipals(ctx, principal); err != nil {
+			return &DelegationRefusedError{Reason: "accepted principals cannot be read", Err: err}
+		}
+	}
+	if !accepted {
+		return &DelegationRefusedError{Reason: "names principal " + principal, Err: ErrForeignDelegationPrincipal}
+	}
+	return nil
 }
 
 // checkDelegationTenant checks that leaf names g's tenant the way every
