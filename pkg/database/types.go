@@ -752,7 +752,8 @@ type DatabaseMeta struct {
 	DataDir  string         `json:"data_dir,omitempty"`
 	// DataDirDefault records that DataDir is the default the creating node
 	// resolved under its tenant root, not an operator-set data_dir
-	// (DatabaseConfig.DataDirDefault).
+	// (DatabaseConfig.DataDirDefault). The catalog stores it beside the
+	// record, never in it (recordExtension).
 	DataDirDefault bool                      `json:"data_dir_default,omitempty"`
 	Mode           DatabaseMode              `json:"mode,omitempty"`
 	StorageCodec   string                    `json:"storage_codec,omitempty"`
@@ -792,7 +793,9 @@ type DatabaseMeta struct {
 	// tenant's name: one higher than any earlier create of the name, kept
 	// by a per-name counter that a drop leaves (KVCatalog.Create). Zero in
 	// a record written before generations existed. Generations are
-	// monotonic, not dense.
+	// monotonic, not dense. The catalog stores it beside the record, never
+	// in it, since an older binary refuses a field it does not know
+	// (recordExtension).
 	Generation uint64 `json:"generation,omitempty"`
 
 	// OwnerNode is the node that holds a database whose backend is not raft:

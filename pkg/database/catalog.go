@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -105,13 +106,14 @@ func requireCounterPresent(ctx context.Context, store kvstore.KVStore, key strin
 
 // publishNumbered numbers meta and publishes its record in one atomic
 // write, on a store with a multi-key guarded batch: the batch advances the
-// name's counter and creates the record only while the counter still holds
+// name's counter and creates the record, with the extension that holds its
+// generation (recordExtension), only while the counter still holds
 // what was read and the record is absent. The record is never visible with
 // a generation lower than one already issued (invariant D3,
 // docs/plans/923.md): there is no window between numbering and publishing
 // for a later create to publish, be dropped and be seen in. A counter that
 // moved is read again; a record already there is reported as not stored.
-// It returns the bytes it wrote, or last tried to write. Every error is a
+// It returns the record's bytes it wrote, or last tried to write. Every error is a
 // *CatalogWriteError naming the record, the write the create makes; a
 // corrupt counter's cause names the counter.
 func publishNumbered(ctx context.Context, store kvstore.MultiGuardedBatchKVStore, key string, meta DatabaseMeta) ([]byte, bool, error) {
@@ -135,13 +137,13 @@ func publishNumbered(ctx context.Context, store kvstore.MultiGuardedBatchKVStore
 		next := make([]byte, 8)
 		binary.BigEndian.PutUint64(next, last+1)
 		meta.Generation = last + 1
-		data, err := json.Marshal(meta)
+		data, extension, err := encodeCatalogRecord(meta)
 		if err != nil {
 			return nil, false, &CatalogWriteError{Key: key, Err: err}
 		}
 		applied, err := store.PutAllIfAllUnchanged(ctx,
 			[]kvstore.Guard{{Key: genKey, Value: current}, {Key: key}, {Key: revKey, Value: rev}},
-			[]kvstore.KV{{Key: genKey, Value: next}, {Key: key, Value: data}, {Key: revKey, Value: nextRev}})
+			[]kvstore.KV{{Key: genKey, Value: next}, {Key: key, Value: data}, {Key: catalogExtensionKey(key), Value: extension}, {Key: revKey, Value: nextRev}})
 		if err != nil {
 			// An unmarked batch error is an unknown outcome (kvstore
 			// MultiGuardedBatchKVStore): the batch may have committed, so the
@@ -169,6 +171,138 @@ func publishNumbered(ctx context.Context, store kvstore.MultiGuardedBatchKVStore
 			return nil, false, &CatalogWriteError{Key: key, Err: err}
 		}
 	}
+}
+
+// catalogExtensionPrefix is the key prefix of the record extensions
+// (catalogExtensionKey).
+const catalogExtensionPrefix = "__sys:dbrecord/"
+
+// catalogExtensionKey is the key of the extension of the record at
+// recordKey, in the record's store: the fields of DatabaseMeta a released
+// binary does not know (recordExtension). Every reader of a record refuses a
+// field it does not know (decodeCatalogRecord), so a field added to the
+// stored record stops each member still on the older binary at the first
+// record that holds it; a key beside the record does not disturb it.
+func catalogExtensionKey(recordKey string) string {
+	return catalogExtensionPrefix + strings.TrimPrefix(recordKey, CatalogKeyPrefix)
+}
+
+// recordExtension is the stored form of a record's extension. It is written
+// in the guarded batch that writes the record (publishNumbered, swapRecord)
+// and removed in the one that deletes it (deleteRecord). An older binary
+// writes, moves and deletes the record alone, so the extension names what it
+// describes: it says nothing of a record of another incarnation, and its
+// DataDirDefault nothing of another DataDir.
+type recordExtension struct {
+	Incarnation    string `json:"incarnation,omitempty"`
+	DataDir        string `json:"data_dir,omitempty"`
+	DataDirDefault bool   `json:"data_dir_default,omitempty"`
+	Generation     uint64 `json:"generation,omitempty"`
+}
+
+// encodeCatalogRecord returns the stored form of meta: the record, holding
+// only fields every released reader of it knows, and its extension.
+func encodeCatalogRecord(meta DatabaseMeta) (record, extension []byte, err error) {
+	extension, err = json.Marshal(recordExtension{
+		Incarnation:    meta.Incarnation,
+		DataDir:        meta.DataDir,
+		DataDirDefault: meta.DataDirDefault,
+		Generation:     meta.Generation,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	meta.DataDirDefault, meta.Generation = false, 0
+	record, err = json.Marshal(meta)
+	if err != nil {
+		return nil, nil, err
+	}
+	return record, extension, nil
+}
+
+// extendRecord fills meta, the record at recordKey, from data, the value of
+// its extension key (nil when absent). It reports whether the extension was
+// written with the record as it is; when it was not, the two may have been
+// read across a write, and the caller reads them again (readCatalogRecord).
+func extendRecord(recordKey string, meta *DatabaseMeta, data []byte) (bool, error) {
+	if data == nil {
+		return false, nil
+	}
+	var ext recordExtension
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&ext); err != nil {
+		return false, &CatalogReadError{Key: catalogExtensionKey(recordKey), Err: err}
+	}
+	if ext.Incarnation != meta.Incarnation {
+		return false, nil
+	}
+	meta.Generation = ext.Generation
+	if ext.DataDir != meta.DataDir {
+		return false, nil
+	}
+	meta.DataDirDefault = ext.DataDirDefault
+	return true, nil
+}
+
+// storedRecord is a catalog record as one read found it: its bytes, its
+// extension's, and the record both decode to. data is nil when there is no
+// record.
+type storedRecord struct {
+	data, extension []byte
+	meta            DatabaseMeta
+}
+
+// readCatalogRecord reads the record at key and its extension. The two are
+// two reads, so a write may land between them: an extension that was not
+// written with the record is believed only once a second read finds both
+// unchanged. Then an older binary wrote the record, or it was written before
+// extensions existed; until then the record's generation is not settled (D3,
+// docs/plans/923.md) and it is not returned.
+func readCatalogRecord(ctx context.Context, store kvstore.KVStore, key string) (storedRecord, error) {
+	var last storedRecord
+	for {
+		var rec storedRecord
+		var err error
+		if rec.data, err = store.Get(ctx, key); err != nil {
+			return storedRecord{}, &CatalogReadError{Key: key, Err: err}
+		}
+		if rec.data == nil {
+			return storedRecord{}, nil
+		}
+		if rec.meta, err = decodeCatalogRecord(key, rec.data); err != nil {
+			return storedRecord{}, err
+		}
+		extKey := catalogExtensionKey(key)
+		if rec.extension, err = store.Get(ctx, extKey); err != nil {
+			return storedRecord{}, &CatalogReadError{Key: extKey, Err: err}
+		}
+		written, err := extendRecord(key, &rec.meta, rec.extension)
+		if err != nil {
+			return storedRecord{}, err
+		}
+		if written || (bytes.Equal(rec.data, last.data) && bytes.Equal(rec.extension, last.extension)) {
+			return rec, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return storedRecord{}, &CatalogReadError{Key: key, Err: err}
+		}
+		last = rec
+	}
+}
+
+// deleteRecord deletes the record at key while it still holds data, and its
+// extension with it in one guarded batch, so a later create of the name finds
+// neither. A store without a multi-key guarded batch holds no extension
+// (swapRecord) and deletes the record alone.
+func deleteRecord(ctx context.Context, store kvstore.AtomicKVStore, key string, data []byte) (bool, error) {
+	batch, ok := store.(kvstore.MultiGuardedBatchKVStore)
+	if !ok || !kvstore.HasGuardedBatch(store) {
+		return store.CompareAndDelete(ctx, key, data)
+	}
+	return batch.PutAllIfAllUnchanged(ctx,
+		[]kvstore.Guard{{Key: key, Value: data}},
+		[]kvstore.KV{{Key: key, Delete: true}, {Key: catalogExtensionKey(key), Delete: true}})
 }
 
 // batchOutcomeUnknownError marks an error a create's guarded batch returned
@@ -318,11 +452,6 @@ func readRevision(ctx context.Context, store kvstore.KVStore, key string) ([]byt
 // on a record store without a multi-key guarded batch (revisionFenced).
 var errUnfencedClaimMove = errors.New("the record's store has no multi-key guarded batch to fence a root move by revision")
 
-// swapRecord replaces the record at key, read as current with the revision
-// rev, by data, and advances the revision, in one guarded batch applied only
-// while both still hold what was read. A store without a multi-key guarded
-// batch swaps the record alone (its records are never fenced:
-// fenceRecordWriter).
 // revisionFenced reports whether store applies a record write and its
 // revision in one multi-key guarded batch (swapRecord), so that any write
 // of the record refuses every writer that read it before.
@@ -331,14 +460,26 @@ func revisionFenced(store kvstore.KVStore) bool {
 	return ok && kvstore.HasGuardedBatch(store)
 }
 
-func swapRecord(ctx context.Context, store kvstore.AtomicKVStore, key string, current []byte, revKey string, rev, next, data []byte) (bool, error) {
+// swapRecord replaces the record at key, read as current with the revision
+// rev, by meta, with its extension, and advances the revision, in one guarded
+// batch applied only while all three still hold what was read. A store
+// without a multi-key guarded batch swaps the record alone: its records are
+// never fenced (fenceRecordWriter), and have no extension to keep, since
+// Create, the one write that gives a record a generation or a default
+// data_dir, is refused there.
+func swapRecord(ctx context.Context, store kvstore.AtomicKVStore, key string, current storedRecord, revKey string, rev, next []byte, meta DatabaseMeta) (bool, error) {
+	data, extension, err := encodeCatalogRecord(meta)
+	if err != nil {
+		return false, err
+	}
 	batch, ok := store.(kvstore.MultiGuardedBatchKVStore)
 	if !ok || !kvstore.HasGuardedBatch(store) {
-		return store.CompareAndSwap(ctx, key, current, data)
+		return store.CompareAndSwap(ctx, key, current.data, data)
 	}
+	extKey := catalogExtensionKey(key)
 	return batch.PutAllIfAllUnchanged(ctx,
-		[]kvstore.Guard{{Key: key, Value: current}, {Key: revKey, Value: rev}},
-		[]kvstore.KV{{Key: key, Value: data}, {Key: revKey, Value: next}})
+		[]kvstore.Guard{{Key: key, Value: current.data}, {Key: extKey, Value: current.extension}, {Key: revKey, Value: rev}},
+		[]kvstore.KV{{Key: key, Value: data}, {Key: extKey, Value: extension}, {Key: revKey, Value: next}})
 }
 
 // fenceRecordWriter advances the revision of tenantID's record name, at key,
@@ -683,17 +824,14 @@ func (c *KVCatalog) reapStaleClaims(ctx context.Context, tenantID string, store 
 	for _, s := range drifted {
 		// Settled against the record as it is now, not the snapshot.
 		recordKey := CatalogKey(tenantID, s.name)
-		data, err := store.Get(ctx, recordKey)
-		if err != nil {
-			return &CatalogWriteError{Key: s.key, Err: &CatalogReadError{Key: recordKey, Err: err}}
-		}
-		if data == nil {
-			continue
-		}
-		recorded, err := decodeCatalogRecord(recordKey, data)
+		current, err := readCatalogRecord(ctx, store, recordKey)
 		if err != nil {
 			return &CatalogWriteError{Key: s.key, Err: err}
 		}
+		if current.data == nil {
+			continue
+		}
+		recorded := current.meta
 		if recorded.Incarnation != s.claim.Incarnation {
 			continue
 		}
@@ -705,7 +843,7 @@ func (c *KVCatalog) reapStaleClaims(ctx context.Context, tenantID string, store 
 		// no later fence or update can undo; the reservation is
 		// narrowed only when the fence holds (D3, docs/plans/923.md).
 		if s.claim.Prior != nil {
-			fenced, err := fenceRecordWriter(ctx, store, tenantID, s.name, recordKey, data)
+			fenced, err := fenceRecordWriter(ctx, store, tenantID, s.name, recordKey, current.data)
 			if err != nil {
 				return &CatalogWriteError{Key: recordKey, Err: err}
 			}
@@ -940,7 +1078,7 @@ func (c *KVCatalog) Create(ctx context.Context, meta DatabaseMeta) error {
 
 // rollbackCreate undoes a Create whose record write committed but whose
 // claim commit failed: the record is deleted only if it is still the one
-// this create wrote (its incarnation and generation), so a failed create
+// this create wrote (its incarnation), so a failed create
 // leaves no live catalog record and a retry of the name is not refused as
 // AlreadyExists. With the record gone the claim is released. A record the
 // delete cannot remove keeps its claim, so a sealed-tenant root listing
@@ -950,7 +1088,7 @@ func (c *KVCatalog) rollbackCreate(ctx context.Context, store kvstore.AtomicKVSt
 	// gets its own bound regardless.
 	rbCtx, cancel := DropRollbackContext(ctx)
 	defer cancel()
-	deleted, err := store.CompareAndDelete(rbCtx, key, data)
+	deleted, err := deleteRecord(rbCtx, store, key, data)
 	if err != nil {
 		return errors.Join(cause, &CatalogWriteError{Key: key, Err: err})
 	}
@@ -1023,17 +1161,14 @@ func (c *KVCatalog) Update(ctx context.Context, tenantID, name, incarnation stri
 // lock, so a sealed-tenant root listing never misses the root the record
 // names; a swap that loses the race puts the claim back.
 func (c *KVCatalog) updateOnce(ctx context.Context, store kvstore.AtomicKVStore, inHome bool, key, name, incarnation string, mutate func(*DatabaseMeta) error) (bool, error) {
-	current, err := store.Get(ctx, key)
-	if err != nil {
-		return false, &CatalogReadError{Key: key, Err: err}
-	}
-	if current == nil {
-		return false, &NotFoundError{Name: name}
-	}
-	recorded, err := decodeCatalogRecord(key, current)
+	current, err := readCatalogRecord(ctx, store, key)
 	if err != nil {
 		return false, err
 	}
+	if current.data == nil {
+		return false, &NotFoundError{Name: name}
+	}
+	recorded := current.meta
 	if recorded.Incarnation != incarnation {
 		return false, &NotFoundError{Name: name}
 	}
@@ -1049,10 +1184,6 @@ func (c *KVCatalog) updateOnce(ctx context.Context, store kvstore.AtomicKVStore,
 	if err := mutate(&recorded); err != nil {
 		return false, err
 	}
-	data, err := json.Marshal(recorded)
-	if err != nil {
-		return false, &CatalogWriteError{Key: key, Err: err}
-	}
 	claimKey := ""
 	var previous []byte
 	if inHome {
@@ -1063,7 +1194,7 @@ func (c *KVCatalog) updateOnce(ctx context.Context, store kvstore.AtomicKVStore,
 			return false, err
 		}
 	}
-	swapped, err := swapRecord(ctx, store, key, current, revKey, rev, nextRev, data)
+	swapped, err := swapRecord(ctx, store, key, current, revKey, rev, nextRev, recorded)
 	if err != nil {
 		// The record may hold either value: the claim keeps both roots
 		// (movingRootClaim), and the next update of the record, or the
@@ -1206,14 +1337,14 @@ func (c *KVCatalog) Get(ctx context.Context, tenantID, name string) (DatabaseMet
 	if err != nil {
 		return DatabaseMeta{}, err
 	}
-	data, err := store.Get(ctx, key)
+	rec, err := readCatalogRecord(ctx, store, key)
 	if err != nil {
-		return DatabaseMeta{}, &CatalogReadError{Key: key, Err: err}
+		return DatabaseMeta{}, err
 	}
-	if data == nil {
+	if rec.data == nil {
 		return DatabaseMeta{}, &NotFoundError{Name: name}
 	}
-	return decodeCatalogRecord(key, data)
+	return rec.meta, nil
 }
 
 // Delete implements Catalog. It is read, compare, compare-and-delete against
@@ -1247,7 +1378,7 @@ func (c *KVCatalog) Delete(ctx context.Context, tenantID, name, incarnation, dro
 		if recorded.DropClaim != dropClaim {
 			return &DropInProgressError{Name: name}
 		}
-		deleted, err := store.CompareAndDelete(ctx, key, current)
+		deleted, err := deleteRecord(ctx, store, key, current)
 		if err != nil {
 			return &CatalogWriteError{Key: key, Err: err}
 		}
@@ -1448,16 +1579,21 @@ func (c *KVCatalog) indexRootClaims(ctx context.Context, tenantID string, record
 	return nil
 }
 
-// scanCatalog decodes every record under prefix in store. A record that
-// does not decode fails the whole scan: skipping it would hide a database.
+// scanCatalog decodes every record under prefix in store, each with its
+// extension. A record that does not decode fails the whole scan: skipping it
+// would hide a database. A record whose extension the scan did not find
+// written with it is read again on its own (readCatalogRecord), and left out
+// when it was deleted meanwhile.
 func scanCatalog(ctx context.Context, store kvstore.KVStore, prefix string) ([]DatabaseMeta, error) {
-	var metas []DatabaseMeta
+	var keys []string
+	var scanned []DatabaseMeta
 	err := store.Scan(ctx, prefix, func(key string, value []byte) error {
 		meta, err := decodeCatalogRecord(key, value)
 		if err != nil {
 			return err
 		}
-		metas = append(metas, meta)
+		keys = append(keys, key)
+		scanned = append(scanned, meta)
 		return nil
 	})
 	if err != nil {
@@ -1467,10 +1603,40 @@ func scanCatalog(ctx context.Context, store kvstore.KVStore, prefix string) ([]D
 		}
 		return nil, &CatalogReadError{Key: prefix, Err: err}
 	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	extensions := make(map[string][]byte, len(keys))
+	extPrefix := catalogExtensionKey(prefix)
+	if err := store.Scan(ctx, extPrefix, func(key string, value []byte) error {
+		extensions[key] = bytes.Clone(value)
+		return nil
+	}); err != nil {
+		return nil, &CatalogReadError{Key: extPrefix, Err: err}
+	}
+	metas := make([]DatabaseMeta, 0, len(keys))
+	for i, key := range keys {
+		written, err := extendRecord(key, &scanned[i], extensions[catalogExtensionKey(key)])
+		if err != nil {
+			return nil, err
+		}
+		if written {
+			metas = append(metas, scanned[i])
+			continue
+		}
+		rec, err := readCatalogRecord(ctx, store, key)
+		if err != nil {
+			return nil, err
+		}
+		if rec.data != nil {
+			metas = append(metas, rec.meta)
+		}
+	}
 	return metas, nil
 }
 
-// decodeCatalogRecord decodes the record stored under key. A field this
+// decodeCatalogRecord decodes the record stored under key, without its
+// extension (extendRecord). A field this
 // build does not know is refused rather than dropped, so a record written
 // by a newer node is not rewritten without it.
 func decodeCatalogRecord(key string, data []byte) (DatabaseMeta, error) {
