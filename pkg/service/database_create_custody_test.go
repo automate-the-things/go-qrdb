@@ -68,7 +68,7 @@ func TestCreate_ShamirWithoutCustody_ExpiredDeadline(t *testing.T) {
 			svc, mgr := newTestDatabaseServiceWithBarrier(t)
 			WithDatabaseCreateTimeout(time.Nanosecond)(svc)
 			err := create(svc, database.DatabaseConfig{
-				Name: "vault", Backend: database.BackendPebble,
+				Name: "vault", Backend: database.BackendPebble, DataDir: t.TempDir(),
 				Barrier: &database.DatabaseBarrierConfig{Enabled: true, Mode: database.BarrierModeShamir, SharesRequired: 2, SharesTotal: 3},
 			})
 			var custodyErr *database.ShamirCustodyNotConfiguredError
