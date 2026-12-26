@@ -85,11 +85,11 @@ func scopeEnv(extra ...string) []string {
 }
 
 // runMake runs cmd, a make invocation built by the caller, in the repository root with
-// scopeEnv(extra...) and the shared go list answers, and returns its combined output and error.
+// scopeEnv(extra...), and returns its combined output and error.
 func runMake(t *testing.T, cmd *exec.Cmd, extra ...string) (string, error) {
 	t.Helper()
 	cmd.Dir = repoRoot(t)
-	cmd.Env = sharedGoEnv(scopeEnv(extra...))
+	cmd.Env = scopeEnv(extra...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -110,7 +110,7 @@ func mustMake(t *testing.T, cmd *exec.Cmd, extra ...string) string {
 func makeStdout(t *testing.T, cmd *exec.Cmd, extra ...string) string {
 	t.Helper()
 	cmd.Dir = repoRoot(t)
-	cmd.Env = sharedGoEnv(scopeEnv(extra...))
+	cmd.Env = scopeEnv(extra...)
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -124,13 +124,9 @@ func makeStdout(t *testing.T, cmd *exec.Cmd, extra ...string) string {
 // command, exiting with status instead if status is not 0.
 func goWrapper(t *testing.T, line string, status int) string {
 	t.Helper()
-	goBin, err := exec.LookPath("go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tail := fmt.Sprintf("exec %q \"$@\"\n", goBin)
+	tail := fmt.Sprintf("exec %q \"$@\"\n", realGo)
 	if status != 0 {
-		tail = fmt.Sprintf("%q \"$@\" >/dev/null 2>&1\nexit %d\n", goBin, status)
+		tail = fmt.Sprintf("%q \"$@\" >/dev/null 2>&1\nexit %d\n", realGo, status)
 	}
 	path := filepath.Join(t.TempDir(), "go")
 	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' %q >&2\n%s", line, tail)
@@ -167,10 +163,6 @@ const testGoEnv = "env -u GO_BUILD_TAGS -u GO_TEST_PKGS -u MAKEFLAGS -u MFLAGS -
 // and the GO_BUILD_TAGS, GO_TEST_PKGS and MAKEFLAGS of its environment ("<unset>" if unset).
 func goTestRecorder(t *testing.T) (path, log string) {
 	t.Helper()
-	goBin, err := exec.LookPath("go")
-	if err != nil {
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
 	path, log = filepath.Join(dir, "go"), filepath.Join(dir, "go-test.log")
 	var b strings.Builder
@@ -178,7 +170,7 @@ func goTestRecorder(t *testing.T) (path, log string) {
 	for _, name := range []string{"GO_BUILD_TAGS", "GO_TEST_PKGS", "MAKEFLAGS"} {
 		fmt.Fprintf(&b, "\t\tprintf '%s=%%s\\n' \"${%s-<unset>}\"\n", name, name)
 	}
-	fmt.Fprintf(&b, "\t\techo\n\t} >>%q\n\texit 0\nfi\nexec %q \"$@\"\n", log, goBin)
+	fmt.Fprintf(&b, "\t\techo\n\t} >>%q\n\texit 0\nfi\nexec %q \"$@\"\n", log, realGo)
 	if err := os.WriteFile(path, []byte(b.String()), 0o700); err != nil {
 		t.Fatal(err)
 	}
