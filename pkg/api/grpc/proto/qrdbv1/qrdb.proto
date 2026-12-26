@@ -3000,8 +3000,12 @@ message VectorSearchSimilarRequest {
     string namespace = 1;
     repeated float vector = 2;
     int32 k = 3;
+    // ef_search is the hnsw search width for this request only; 0 keeps the
+    // namespace's value. A flat or ivf_flat index ignores it.
     int32 ef_search = 4;
-    double min_score = 5;
+    // min_score is the lowest score a result may have. Absent is no bound; 0
+    // and negative values are bounds.
+    optional double min_score = 5;
     ConsistencyLevel consistency = 6;
     uint64 shard_id = 7;
 }
@@ -3034,16 +3038,30 @@ message VectorHybridSearchRequest {
     repeated float vector = 2;
     string metadata_filters_json = 3;
     int32 k = 4;
-    double vector_weight = 5;
-    double metadata_weight = 6;
+    // vector_weight has no meaning: a request that sets it is refused.
+    optional double vector_weight = 5;
+    // metadata_weight has no meaning: a request that sets it is refused.
+    optional double metadata_weight = 6;
     ConsistencyLevel consistency = 7;
     uint64 shard_id = 8;
+    // min_score is the lowest score a result may have. Absent is no bound; 0
+    // and negative values are bounds.
+    optional double min_score = 9;
+    // ef_search is the hnsw search width for this request only; 0 keeps the
+    // namespace's value. A flat or ivf_flat index ignores it.
+    int32 ef_search = 10;
 }
 
 // VectorHybridSearchResponse contains hybrid search results.
 message VectorHybridSearchResponse {
     repeated VectorSearchResultProto results = 1;
     int64 took = 2;
+    // total_candidates is how many vectors the index offered before the filter
+    // and min_score. On an hnsw index an answer of fewer than k results with
+    // total_candidates below the namespace's vector count may miss a match.
+    int64 total_candidates = 3;
+    // total_filtered is how many of them passed and are in the answer.
+    int64 total_filtered = 4;
 }
 
 // VectorSearchByIDRequest searches using an existing vector's ID.
@@ -3053,6 +3071,12 @@ message VectorSearchByIDRequest {
     int32 k = 3;
     ConsistencyLevel consistency = 4;
     uint64 shard_id = 5;
+    // min_score is the lowest score a result may have. Absent is no bound; 0
+    // and negative values are bounds.
+    optional double min_score = 6;
+    // ef_search is the hnsw search width for this request only; 0 keeps the
+    // namespace's value. A flat or ivf_flat index ignores it.
+    int32 ef_search = 7;
 }
 
 // ---------------------------------------------------------------------------

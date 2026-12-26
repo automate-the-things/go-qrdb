@@ -248,9 +248,14 @@ type vectorSearchSimilarRequest struct {
 	QueryVector []float32 `json:"query_vector"`
 	K           int       `json:"k"`
 	EfSearch    int       `json:"ef_search,omitempty"`
-	MinScore    float32   `json:"min_score,omitempty"`
-	Consistency uint8     `json:"consistency,omitempty"`
-	ShardID     uint64    `json:"shard_id,omitempty"`
+	// MinScore is the lowest score a result may have. Absent is no bound; 0
+	// and negative values are bounds.
+	MinScore        *float32               `json:"min_score,omitempty"`
+	MetadataFilter  map[string]interface{} `json:"metadata_filter,omitempty"`
+	IncludeVectors  bool                   `json:"include_vectors,omitempty"`
+	IncludeMetadata bool                   `json:"include_metadata,omitempty"`
+	Consistency     uint8                  `json:"consistency,omitempty"`
+	ShardID         uint64                 `json:"shard_id,omitempty"`
 }
 
 // vectorSearchSimilarResponse is the JSON payload returned by
@@ -283,14 +288,36 @@ type vectorSearchByMetadataResponse struct {
 // vectorHybridSearchRequest is the JSON payload for
 // POST /vector/search/hybrid.
 type vectorHybridSearchRequest struct {
-	Namespace      string                 `json:"namespace"`
-	QueryVector    []float32              `json:"query_vector"`
-	K              int                    `json:"k"`
-	EfSearch       int                    `json:"ef_search,omitempty"`
-	MinScore       float32                `json:"min_score,omitempty"`
-	MetadataFilter map[string]interface{} `json:"metadata_filter"`
-	Consistency    uint8                  `json:"consistency,omitempty"`
-	ShardID        uint64                 `json:"shard_id,omitempty"`
+	Namespace   string    `json:"namespace"`
+	QueryVector []float32 `json:"query_vector"`
+	K           int       `json:"k"`
+	EfSearch    int       `json:"ef_search,omitempty"`
+	// MinScore is the lowest score a result may have. Absent is no bound; 0
+	// and negative values are bounds.
+	MinScore           *float32               `json:"min_score,omitempty"`
+	MetadataFilter     map[string]interface{} `json:"metadata_filter"`
+	FilterOperator     string                 `json:"filter_operator,omitempty"`
+	RerankingAlgorithm string                 `json:"reranking_algorithm,omitempty"`
+	IncludeVectors     bool                   `json:"include_vectors,omitempty"`
+	Consistency        uint8                  `json:"consistency,omitempty"`
+	ShardID            uint64                 `json:"shard_id,omitempty"`
+	// VectorWeight and MetadataWeight have no meaning: a request that sets
+	// one is refused.
+	VectorWeight   *float64 `json:"vector_weight,omitempty"`
+	MetadataWeight *float64 `json:"metadata_weight,omitempty"`
+}
+
+// refuseWeights refuses a hybrid search that sets a scoring weight: the search
+// has none, and an ignored one would look honoured.
+func (r *vectorHybridSearchRequest) refuseWeights() error {
+	switch {
+	case r.VectorWeight != nil:
+		return &service.InvalidVectorError{Reason: "vector_weight is not supported"}
+	case r.MetadataWeight != nil:
+		return &service.InvalidVectorError{Reason: "metadata_weight is not supported"}
+	default:
+		return nil
+	}
 }
 
 // vectorHybridSearchResponse is the JSON payload returned by
@@ -305,11 +332,19 @@ type vectorHybridSearchResponse struct {
 
 // vectorSearchByIDRequest is the JSON payload for POST /vector/search/by-id.
 type vectorSearchByIDRequest struct {
-	Namespace   string `json:"namespace"`
-	ID          uint64 `json:"id"`
-	K           int    `json:"k"`
-	Consistency uint8  `json:"consistency,omitempty"`
-	ShardID     uint64 `json:"shard_id,omitempty"`
+	Namespace string `json:"namespace"`
+	ID        uint64 `json:"id"`
+	K         int    `json:"k"`
+	EfSearch  int    `json:"ef_search,omitempty"`
+	// MinScore is the lowest score a result may have. Absent is no bound; 0
+	// and negative values are bounds.
+	MinScore        *float32               `json:"min_score,omitempty"`
+	MetadataFilter  map[string]interface{} `json:"metadata_filter,omitempty"`
+	ExcludeSelf     bool                   `json:"exclude_self,omitempty"`
+	IncludeVectors  bool                   `json:"include_vectors,omitempty"`
+	IncludeMetadata bool                   `json:"include_metadata,omitempty"`
+	Consistency     uint8                  `json:"consistency,omitempty"`
+	ShardID         uint64                 `json:"shard_id,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -980,13 +1015,16 @@ func (s *Server) handleVectorSearchSimilar(w http.ResponseWriter, r *http.Reques
 	}
 
 	resp, err := vectorSvc.SearchSimilar(ctx, &service.SearchSimilarRequest{
-		Namespace:   req.Namespace,
-		QueryVector: req.QueryVector,
-		K:           req.K,
-		EfSearch:    req.EfSearch,
-		MinScore:    req.MinScore,
-		Consistency: service.ConsistencyLevel(req.Consistency),
-		ShardID:     req.ShardID,
+		Namespace:       req.Namespace,
+		QueryVector:     req.QueryVector,
+		K:               req.K,
+		EfSearch:        req.EfSearch,
+		MinScore:        req.MinScore,
+		MetadataFilter:  req.MetadataFilter,
+		IncludeVectors:  req.IncludeVectors,
+		IncludeMetadata: req.IncludeMetadata,
+		Consistency:     service.ConsistencyLevel(req.Consistency),
+		ShardID:         req.ShardID,
 	})
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
@@ -1039,8 +1077,7 @@ func (s *Server) handleVectorSearchByMetadata(w http.ResponseWriter, r *http.Req
 }
 
 // handleVectorHybridSearch handles POST /vector/search/hybrid -- combines
-// vector similarity and metadata filtering with configurable weights for
-// each scoring component.
+// vector similarity and metadata filtering.
 func (s *Server) handleVectorHybridSearch(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	vectorSvc := s.vectorSvcFor(w, ctx)
@@ -1057,15 +1094,23 @@ func (s *Server) handleVectorHybridSearch(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if err := req.refuseWeights(); err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+
 	resp, err := vectorSvc.HybridSearch(ctx, &service.HybridSearchRequest{
-		Namespace:      req.Namespace,
-		QueryVector:    req.QueryVector,
-		K:              req.K,
-		EfSearch:       req.EfSearch,
-		MinScore:       req.MinScore,
-		MetadataFilter: req.MetadataFilter,
-		Consistency:    service.ConsistencyLevel(req.Consistency),
-		ShardID:        req.ShardID,
+		Namespace:          req.Namespace,
+		QueryVector:        req.QueryVector,
+		K:                  req.K,
+		EfSearch:           req.EfSearch,
+		MinScore:           req.MinScore,
+		MetadataFilter:     req.MetadataFilter,
+		FilterOperator:     req.FilterOperator,
+		RerankingAlgorithm: req.RerankingAlgorithm,
+		IncludeVectors:     req.IncludeVectors,
+		Consistency:        service.ConsistencyLevel(req.Consistency),
+		ShardID:            req.ShardID,
 	})
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
@@ -1101,11 +1146,17 @@ func (s *Server) handleVectorSearchByID(w http.ResponseWriter, r *http.Request) 
 	}
 
 	resp, err := vectorSvc.SearchByID(ctx, &service.SearchByIDRequest{
-		Namespace:   req.Namespace,
-		ID:          req.ID,
-		K:           req.K,
-		Consistency: service.ConsistencyLevel(req.Consistency),
-		ShardID:     req.ShardID,
+		Namespace:       req.Namespace,
+		ID:              req.ID,
+		K:               req.K,
+		EfSearch:        req.EfSearch,
+		MinScore:        req.MinScore,
+		MetadataFilter:  req.MetadataFilter,
+		ExcludeSelf:     req.ExcludeSelf,
+		IncludeVectors:  req.IncludeVectors,
+		IncludeMetadata: req.IncludeMetadata,
+		Consistency:     service.ConsistencyLevel(req.Consistency),
+		ShardID:         req.ShardID,
 	})
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)

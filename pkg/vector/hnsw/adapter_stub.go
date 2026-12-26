@@ -48,6 +48,12 @@ func (a *IndexAdapter) Search(query []float32, k int) ([]*interfaces.HNSWSearchR
 	return nil, ErrNotCompiled
 }
 
+// SearchWithEf performs k-nearest neighbor search with the search width ef for
+// this call only.
+func (a *IndexAdapter) SearchWithEf(query []float32, k, ef int) ([]*interfaces.HNSWSearchResult, error) {
+	return nil, ErrNotCompiled
+}
+
 // Count returns the number of vectors currently in the index.
 func (a *IndexAdapter) Count() int64 {
 	return 0

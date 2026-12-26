@@ -825,7 +825,7 @@ func (s *Server) handleVectorSearchSimilar(ctx context.Context, payload []byte) 
 		QueryVector: req.GetVector(),
 		K:           int(req.GetK()),
 		EfSearch:    int(req.GetEfSearch()),
-		MinScore:    float32(req.GetMinScore()),
+		MinScore:    minScoreFromProto(req.MinScore),
 		Consistency: vectorConsistencyFromWire(req.GetConsistency()),
 		ShardID:     req.GetShardId(),
 	})
@@ -897,8 +897,7 @@ func (s *Server) handleVectorSearchByMetadata(ctx context.Context, payload []byt
 	return out, nil
 }
 
-// handleVectorHybridSearch combines vector similarity and metadata filtering
-// with configurable weights for each scoring component.
+// handleVectorHybridSearch combines vector similarity and metadata filtering.
 func (s *Server) handleVectorHybridSearch(ctx context.Context, payload []byte) ([]byte, error) {
 	vectorSvc, svcErr := s.vectorSvcFor(ctx)
 	if svcErr != nil {
@@ -908,6 +907,10 @@ func (s *Server) handleVectorHybridSearch(ctx context.Context, payload []byte) (
 	var req pb.VectorHybridSearchRequest
 	if err := proto.Unmarshal(payload, &req); err != nil {
 		return nil, &UnmarshalError{Err: err}
+	}
+
+	if err := refuseHybridWeights(&req); err != nil {
+		return nil, err
 	}
 
 	metadataFilter, err := unmarshalMetadata(req.GetMetadataFiltersJson())
@@ -920,6 +923,8 @@ func (s *Server) handleVectorHybridSearch(ctx context.Context, payload []byte) (
 		QueryVector:    req.GetVector(),
 		MetadataFilter: metadataFilter,
 		K:              int(req.GetK()),
+		MinScore:       minScoreFromProto(req.MinScore),
+		EfSearch:       int(req.GetEfSearch()),
 		Consistency:    vectorConsistencyFromWire(req.GetConsistency()),
 		ShardID:        req.GetShardId(),
 	})
@@ -933,13 +938,36 @@ func (s *Server) handleVectorHybridSearch(ctx context.Context, payload []byte) (
 	}
 
 	out, err := proto.Marshal(&pb.VectorHybridSearchResponse{
-		Results: pbResults,
-		Took:    resp.QueryDuration,
+		Results:         pbResults,
+		Took:            resp.QueryDuration,
+		TotalCandidates: int64(resp.TotalCandidates),
+		TotalFiltered:   int64(resp.TotalFiltered),
 	})
 	if err != nil {
 		return nil, &MarshalError{Err: err}
 	}
 	return out, nil
+}
+
+// minScoreFromProto keeps an absent min_score apart from a bound of 0.
+func minScoreFromProto(minScore *float64) *float32 {
+	if minScore == nil {
+		return nil
+	}
+	return new(float32(*minScore))
+}
+
+// refuseHybridWeights refuses a hybrid search that sets a scoring weight: the
+// search has none, and an ignored one would look honoured.
+func refuseHybridWeights(req *pb.VectorHybridSearchRequest) error {
+	switch {
+	case req.VectorWeight != nil:
+		return &service.InvalidVectorError{Reason: "vector_weight is not supported"}
+	case req.MetadataWeight != nil:
+		return &service.InvalidVectorError{Reason: "metadata_weight is not supported"}
+	default:
+		return nil
+	}
 }
 
 // handleVectorSearchByID performs a k-nearest-neighbor search using an
@@ -964,6 +992,8 @@ func (s *Server) handleVectorSearchByID(ctx context.Context, payload []byte) ([]
 		Namespace:   req.GetNamespace(),
 		ID:          id,
 		K:           int(req.GetK()),
+		MinScore:    minScoreFromProto(req.MinScore),
+		EfSearch:    int(req.GetEfSearch()),
 		Consistency: vectorConsistencyFromWire(req.GetConsistency()),
 		ShardID:     req.GetShardId(),
 	})
