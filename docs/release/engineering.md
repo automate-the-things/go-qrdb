@@ -141,6 +141,12 @@ No `docs/testing/` folder exists, so the per-feature integration-test
 tooling that spans every OTHER folder documents itself here, beside the
 other whole-tree test/buildgates gates this file already tracks.
 
+Two rules hold for any change to this tooling. `lint-gates` keeps `vet` and
+`vet-sdk` until a comparison shows that golangci-lint's `govet` runs the same
+analyzers under the same tag sets. A file of `test/integration/api` moves into
+a self-spawned feature suite only with a table, in the pull request, that maps
+each of its tests to an equal or stronger one.
+
 | File | Holds |
 |---|---|
 | `test/integration/features.mk` | the ONE table mapping every `docs/<feature>/` folder to the integration test files, relative to `test/integration/`, whose `Test` functions belong to it |
