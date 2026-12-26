@@ -24,6 +24,7 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -37,6 +38,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
 // roleFieldsWindow bounds each wait for a node to answer as expected: an
@@ -68,37 +70,64 @@ type roleFieldsTenant struct {
 	want   roleFieldsRole
 }
 
-// onboardRoleFieldsTenant creates a tenant of isolation and seats an account
-// in it that may create, update and read roles in a strict or FIPS build too.
+// onboardRoleFieldsTenant creates a tenant of isolation with an admin and a
+// Security Officer, and returns it with the officer's client: under strict
+// separation of duties, which a FIPS build always enforces, only the tenant's
+// own Security Officer creates and updates its roles.
 func onboardRoleFieldsTenant(t *testing.T, c *iraftCluster, id string, isolation tenant.IsolationType) *roleFieldsTenant {
 	t.Helper()
-	var keyPEM, body []byte
-	var status int
-	if isolation == tenant.IsolationRaft {
-		keyPEM, body, status = createRaftTenant(t, c.sysClient, c.leaderPort, id, "Role fields "+id)
-	} else {
-		key, csrPEM, err := certtest.NewCSR(id + "-admin")
-		if err != nil {
-			t.Fatalf("NewCSR: %v", err)
-		}
-		keyPEM = key
-		body, status = postRetryingRetryable(t, tenantCreateClient(c.sysClient),
-			fmt.Sprintf("https://127.0.0.1:%d/v1/tenants", c.leaderPort), tenantCreateWindow, map[string]any{
-				"id":             id,
-				"name":           "Role fields " + id,
-				"isolation_type": string(isolation),
-				"admin_username": id + "-admin",
-				"admin_csr_pem":  string(csrPEM),
-			})
+	_, adminCSR, err := certtest.NewCSR(id + "-admin")
+	if err != nil {
+		t.Fatalf("NewCSR: %v", err)
 	}
+	soKey, soCSR, err := certtest.NewCSR(id + "-so")
+	if err != nil {
+		t.Fatalf("NewCSR: %v", err)
+	}
+	req := map[string]any{
+		"id":             id,
+		"name":           "Role fields " + id,
+		"isolation_type": string(isolation),
+		"admin_username": id + "-admin",
+		"admin_csr_pem":  string(adminCSR),
+		"so_username":    id + "-so",
+		"so_csr_pem":     string(soCSR),
+		"so_pin":         "so-pin-1234",
+	}
+	if isolation == tenant.IsolationRaft {
+		req["barrier_auto_unseal"] = true
+	}
+	body, status := postRetryingRetryable(t, tenantCreateClient(c.sysClient),
+		fmt.Sprintf("https://127.0.0.1:%d/v1/tenants", c.leaderPort), tenantCreateWindow, req)
 	if status != http.StatusCreated && status != http.StatusOK {
 		t.Fatalf("create %s tenant %s: status %d, body: %s", isolation, id, status, body)
 	}
-	admin := raftTenantAdminClient(t, c.ca, keyPEM, body)
-	for _, port := range c.adminPorts {
-		waitForNodeToTrustClient(t, admin, port, tenantAdminCompletionWindow)
+	var created struct {
+		SO struct {
+			CertPEM string `json:"cert_pem"`
+		} `json:"so"`
 	}
-	return &roleFieldsTenant{id: id, client: seatTenantProvisioner(t, c.ca, c.leaderPort, id, admin, true)}
+	if err := json.Unmarshal(body, &created); err != nil || created.SO.CertPEM == "" {
+		t.Fatalf("create %s tenant %s: no Security Officer certificate: err %v, body: %s", isolation, id, err, body)
+	}
+	cert, err := tls.X509KeyPair([]byte(created.SO.CertPEM), soKey)
+	if err != nil {
+		t.Fatalf("Security Officer key pair of %s: %v", id, err)
+	}
+	so := qrdbdharness.HTTPSClient(c.ca.Pool, &cert, 15*time.Second)
+	// The account behind the certificate is completed just after the create
+	// answers, and each node learns of it in its own time.
+	for _, port := range c.adminPorts {
+		var status int
+		var body []byte
+		if !pollUntil(tenantAdminCompletionWindow, 250*time.Millisecond, func() bool {
+			body, status = roleFieldsCall(t, so, http.MethodGet, fmt.Sprintf("https://127.0.0.1:%d/roles/list", port), nil)
+			return status == http.StatusOK
+		}) {
+			t.Fatalf("the Security Officer of %s is not accepted on port %d: status %d, body: %s", id, port, status, body)
+		}
+	}
+	return &roleFieldsTenant{id: id, client: so}
 }
 
 // roleFieldsCall sends one request and returns status 0 when it got no answer.
