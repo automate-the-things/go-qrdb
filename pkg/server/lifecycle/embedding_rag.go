@@ -225,7 +225,7 @@ func (a *ragRetrieverAdapter) Retrieve(ctx context.Context, req *service.RAGQuer
 
 // buildEmbeddingAndRAG constructs the embedding service (registering one
 // OpenAI-compatible provider per config entry) and the RAG service (Ingestor
-// and Retriever backed by the embedding service, vectorSvc, and kvSvc).
+// and Retriever backed by the embedding service and vectorSvc).
 //
 // Returns (nil, nil, nil) when cfg.Providers is empty, leaving embedding and
 // RAG disabled for this node.
@@ -233,7 +233,6 @@ func buildEmbeddingAndRAG(
 	cfg qrdbconfig.EmbeddingConfig,
 	ragCfg qrdbconfig.RAGConfig,
 	vectorSvc service.VectorServicer,
-	kvSvc service.KVServicer,
 	log *slog.Logger,
 ) (service.EmbeddingServicer, service.RAGServicer, error) {
 	if len(cfg.Providers) == 0 {

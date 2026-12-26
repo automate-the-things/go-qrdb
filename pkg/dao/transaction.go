@@ -14,6 +14,7 @@
 package dao
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -578,17 +579,17 @@ func (tx *daoTransaction[E]) evaluateValueCondition(actual []byte, cond *Conditi
 	var result bool
 	switch cond.Operator {
 	case OpEqual:
-		result = bytesEqual(actual, expected)
+		result = bytes.Equal(actual, expected)
 	case OpNotEqual:
-		result = !bytesEqual(actual, expected)
+		result = !bytes.Equal(actual, expected)
 	case OpGreater:
-		result = bytesCompare(actual, expected) > 0
+		result = bytes.Compare(actual, expected) > 0
 	case OpLess:
-		result = bytesCompare(actual, expected) < 0
+		result = bytes.Compare(actual, expected) < 0
 	case OpGreaterEqual:
-		result = bytesCompare(actual, expected) >= 0
+		result = bytes.Compare(actual, expected) >= 0
 	case OpLessEqual:
-		result = bytesCompare(actual, expected) <= 0
+		result = bytes.Compare(actual, expected) <= 0
 	}
 
 	if !result {
@@ -650,40 +651,4 @@ func toInt64(v interface{}) int64 {
 	default:
 		return 0
 	}
-}
-
-// bytesEqual compares two byte slices for equality.
-func bytesEqual(a, b []byte) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
-// bytesCompare compares two byte slices lexicographically.
-func bytesCompare(a, b []byte) int {
-	minLen := len(a)
-	if len(b) < minLen {
-		minLen = len(b)
-	}
-	for i := 0; i < minLen; i++ {
-		if a[i] < b[i] {
-			return -1
-		}
-		if a[i] > b[i] {
-			return 1
-		}
-	}
-	if len(a) < len(b) {
-		return -1
-	}
-	if len(a) > len(b) {
-		return 1
-	}
-	return 0
 }
