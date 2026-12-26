@@ -2129,7 +2129,7 @@ func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarReq
 	return &SearchSimilarResponse{
 		Results:       outcome.results,
 		Timestamp:     time.Now().UnixNano(),
-		QueryDuration: outcome.duration,
+		QueryDuration: int64(outcome.duration),
 	}, nil
 }
 
@@ -2243,7 +2243,7 @@ func (v *vectorService) HybridSearch(ctx context.Context, req *HybridSearchReque
 		TotalCandidates: outcome.candidates,
 		TotalFiltered:   len(outcome.results),
 		Timestamp:       time.Now().UnixNano(),
-		QueryDuration:   outcome.duration,
+		QueryDuration:   int64(outcome.duration),
 	}, nil
 }
 
@@ -3588,6 +3588,6 @@ func (v *vectorService) SearchByID(ctx context.Context, req *SearchByIDRequest) 
 		SourceID:      req.ID,
 		Results:       outcome.results,
 		Timestamp:     time.Now().UnixNano(),
-		QueryDuration: outcome.duration,
+		QueryDuration: int64(outcome.duration),
 	}, nil
 }

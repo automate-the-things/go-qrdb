@@ -46,8 +46,8 @@ type vectorSearchOutcome struct {
 	// candidates is how many vectors the index offered, before the filter and
 	// the score bound.
 	candidates int
-	// duration is the search time in nanoseconds.
-	duration int64
+	// duration is the time the search took.
+	duration time.Duration
 }
 
 // similarityScore turns the distance an index computed into the similarity a
@@ -153,7 +153,7 @@ func (v *vectorService) searchVectors(ctx context.Context, req *SearchSimilarReq
 		if errors.Is(err, hnsw.ErrEmptyIndex) {
 			return &vectorSearchOutcome{
 				results:  []*VectorSearchResult{},
-				duration: time.Since(searchStart).Nanoseconds(),
+				duration: time.Since(searchStart),
 			}, nil
 		}
 		if untrained, ok := errors.AsType[*VectorIndexUntrainedError](err); ok {
@@ -161,7 +161,7 @@ func (v *vectorService) searchVectors(ctx context.Context, req *SearchSimilarReq
 		}
 		return nil, v.searchFailed("search_failed", err)
 	}
-	outcome.duration = time.Since(searchStart).Nanoseconds()
+	outcome.duration = time.Since(searchStart)
 	return outcome, nil
 }
 
