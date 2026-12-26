@@ -34,6 +34,8 @@ import (
 // version, gitCommit, and buildDate are set at build time via ldflags:
 //
 //	go build -ldflags "-X main.version=... -X main.gitCommit=... -X main.buildDate=..."
+//
+// Read the version through buildVersion, which falls back when it is unset.
 var (
 	version   = "dev"
 	gitCommit = "unknown"
