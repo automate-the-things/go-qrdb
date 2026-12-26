@@ -125,11 +125,12 @@ key and answer the status shape. Neither can be undone:
 - **Destroy** works on an enabled or a disabled key. It removes every
   version's wrapped key, provider ID and key reference from the key's record
   and sets `destroyed_at`. Data sealed under the key cannot be decrypted
-  through the API again. Earlier revisions of the key's record still hold the
-  wrapped keys until the store's next node compaction (#2905). The name stays
-  taken: status and list still show the
-  key, and creating it again is refused (409 / `ALREADY_EXISTS`). Destroying a
-  destroyed key succeeds.
+  again. The same step removes every earlier revision of the key's record, so
+  the store holds the wrapped keys at no revision. Snapshots and backups taken
+  before the destroy still hold them. The name stays taken: status and list
+  still show the key, and creating it again is refused (409 /
+  `ALREADY_EXISTS`). Destroying a destroyed key succeeds, keeps the first time
+  and removes the earlier revisions again: repeat a destroy that failed.
 
 ```json
 // disable or destroy request
@@ -170,6 +171,8 @@ See [key-wrapping](../key-wrapping/architecture.md).
 | Named key does not exist | 404 | `NOT_FOUND` |
 | Named key already exists (create) | 409 | `ALREADY_EXISTS` |
 | Named key disabled or destroyed | 409 | `FAILED_PRECONDITION` |
+| Destroy while a member of the cluster runs a release that cannot remove the key's earlier revisions; nothing is cleared | 503 | `UNAVAILABLE` |
+| Destroy over a store that cannot remove them; nothing is cleared | 501 | `UNIMPLEMENTED` |
 | Invalid key name | 400 | `INVALID_ARGUMENT` |
 | The node's DEK provider has no named keys | 501 | `UNIMPLEMENTED` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
