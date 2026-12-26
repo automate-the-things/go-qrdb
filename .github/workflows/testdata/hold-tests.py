@@ -575,8 +575,8 @@ if __name__ == "__main__":
     qrdb_signatures_cases(open(CI).read(), open(AUTOMERGE).read())   # CUSTOMIZE (go-qrdb)
     # Mutation: the v1.67 signatures job (no needs, draft skip only) fails Q1/Q2.
     _before = len(failures)
-    qrdb_signatures_cases(re.sub(r"\n    needs: \[preflight\]\n(    runs-on: ubuntu-latest\n)    if: [^\n]*\n",
-                                 r"\n\1    if: ${{ !github.event.pull_request.draft }}\n", open(CI).read(), count=1), open(AUTOMERGE).read())
+    qrdb_signatures_cases(re.sub(r"(\n  signatures:\n(?:    [^\n]*\n)*?)    needs: \[preflight\]\n(    runs-on: [^\n]*\n)    if: [^\n]*\n",
+                                 r"\1\2    if: ${{ !github.event.pull_request.draft }}\n", open(CI).read(), count=1), open(AUTOMERGE).read())
     _caught = len(failures) > _before
     del failures[_before:]
     check(_caught, "the mutation 'signatures runs on a held run' passes Q1/Q2")
