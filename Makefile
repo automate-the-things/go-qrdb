@@ -518,9 +518,28 @@ proto:
 		--go_out=. --go_opt=module=github.com/jeremyhahn/go-qrdb \
 		--go-grpc_out=. --go-grpc_opt=module=github.com/jeremyhahn/go-qrdb \
 		$(PROTO_ROOT)/qrdb/v1/permission.proto \
+		$(PROTO_ROOT)/plugin/v1/plugin.proto \
 		pkg/api/grpc/proto/qrdbv1/consistency.proto \
 		pkg/api/grpc/proto/qrdbv1/timeseries.proto \
 		pkg/api/grpc/proto/qrdbv1/qrdb.proto
+	protoc -I $(PROTO_ROOT) --include_imports \
+		--descriptor_set_out=$(PROTO_ROOT)/plugin/v1/plugin.binpb \
+		$(PROTO_ROOT)/plugin/v1/plugin.proto
+	protoc -I $(PLUGIN_REFERENCE)/proto --include_imports \
+		--descriptor_set_out=$(PLUGIN_REFERENCE)/proto/greeter.binpb \
+		$(PLUGIN_REFERENCE)/proto/greeter.proto
+
+# test-plugin-reference takes the reference plugin with no SDK of ours through
+# the plugin protocol. It installs the pinned gRPC wheels for python3 into a
+# directory it removes, so it needs pip and the package index.
+PLUGIN_REFERENCE := test/plugin/reference/python
+
+.PHONY: test-plugin-reference
+test-plugin-reference: ## Protocol test of the reference plugin written in Python
+	@site=$$(mktemp -d) && trap 'rm -rf "$$site"' EXIT && \
+	python3 -m pip install --quiet --disable-pip-version-check --only-binary :all: \
+		--require-hashes --target "$$site" -r $(PLUGIN_REFERENCE)/requirements.txt && \
+	PYTHONPATH="$$site" $(GOTEST) -tags plugin_reference ./$(PLUGIN_REFERENCE)/
 
 # A .proto defined outside go-qrdb must compile with only $(PROTO_ROOT) on the include path.
 PUBLIC_PROTO_FIXTURE := test/buildgates/testdata/publicproto
@@ -529,10 +548,12 @@ PUBLIC_PROTO_FIXTURE := test/buildgates/testdata/publicproto
 check-public-proto:
 	@out=$$(mktemp -d) && trap 'rm -rf "$$out"' EXIT && \
 	protoc -I $(PROTO_ROOT) -I $(PUBLIC_PROTO_FIXTURE) \
-		--descriptor_set_out="$$out/billing.pb" \
+		--descriptor_set_out="$$out/fixtures.pb" \
 		--go_out="$$out" --go-grpc_out="$$out" \
-		$(PUBLIC_PROTO_FIXTURE)/billing/v1/invoice.proto && \
-	echo "check-public-proto: billing/v1/invoice.proto compiles against qrdb/v1/permission.proto"
+		$(PUBLIC_PROTO_FIXTURE)/billing/v1/invoice.proto \
+		$(PUBLIC_PROTO_FIXTURE)/pluginrelay/v1/relay.proto && \
+	echo "check-public-proto: billing/v1/invoice.proto compiles against qrdb/v1/permission.proto" && \
+	echo "check-public-proto: pluginrelay/v1/relay.proto compiles against plugin/v1/plugin.proto"
 
 # Unit tests
 
