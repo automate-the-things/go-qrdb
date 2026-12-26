@@ -42,6 +42,7 @@ package integration_test
 // is faked.
 
 import (
+	"crypto/fips140"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -194,7 +195,12 @@ func startIsolationRaftCluster(t *testing.T, bins []string) *iraftCluster {
 		waitForAdmin(t, ca.Pool, c.adminPorts[i], 90*time.Second)
 	}
 	c.leaderPort = waitForLeaderViaAdmin(t, ca, c.adminPorts, 60*time.Second)
-	warmupWrite(t, ca, c.leaderPort, 15*time.Second)
+	// A FIPS build always enforces strict separation of duties, under which
+	// the system admin holds no data permission: there the volume pool below is
+	// the cluster's first write.
+	if !fips140.Enabled() {
+		warmupWrite(t, ca, c.leaderPort, 15*time.Second)
+	}
 	t.Logf("cluster healthy, leader on admin port %d", c.leaderPort)
 
 	// System-admin mTLS client (CN=admin, OU=system).
