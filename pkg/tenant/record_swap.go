@@ -347,3 +347,56 @@ func setUsage(resource quota.Resource, value int64) tenantRecordMutation {
 		return nil, nil
 	}
 }
+
+// errUsageMoved ends a raiseUsage whose counter changed since it was read.
+var errUsageMoved = errors.New("tenant: quota usage changed since it was read")
+
+// raiseUsage sets the counter from the value it was read at to the counted
+// one, and refuses with errUsageMoved when the committed counter is no longer
+// that value: a create or a delete moved it, so the count may be stale.
+func raiseUsage(resource quota.Resource, from, to int64) tenantRecordMutation {
+	set := setUsage(resource, to)
+	return func(info *TenantInfo) (func(error), error) {
+		var current int64
+		if info.Quotas != nil {
+			var err error
+			if current, err = info.Quotas.CurrentUsage(resource); err != nil {
+				return nil, &StoreError{Op: "count-quota-usage", Err: err}
+			}
+		}
+		if current != from {
+			return nil, errUsageMoved
+		}
+		return set(info)
+	}
+}
+
+// usageRecord is the part of a tenant service countUsage needs.
+type usageRecord interface {
+	GetQuotaUsage(ctx context.Context, tenantID string, resource quota.Resource) (int64, error)
+	swapRecord(ctx context.Context, tenantID string, mutate tenantRecordMutation) (*TenantInfo, error)
+}
+
+// countUsage is CountQuotaUsage's write. The counter is read before the
+// count, so an object deleted after it was counted has moved the counter by
+// the time the count is written, and the count is taken again.
+func countUsage(ctx context.Context, r usageRecord, tenantID string, resource quota.Resource, count func(context.Context) (int64, error)) error {
+	for attempt := 1; attempt <= maxTenantUpdateAttempts; attempt++ {
+		recorded, err := r.GetQuotaUsage(ctx, tenantID, resource)
+		if err != nil {
+			return err
+		}
+		existing, err := count(ctx)
+		if err != nil {
+			return &StoreError{Op: "count-quota-usage", Err: err}
+		}
+		if existing <= recorded {
+			return nil
+		}
+		_, err = r.swapRecord(ctx, tenantID, raiseUsage(resource, recorded, existing))
+		if !errors.Is(err, errUsageMoved) {
+			return err
+		}
+	}
+	return &ConcurrentUpdateError{TenantID: tenantID, Attempts: maxTenantUpdateAttempts}
+}
