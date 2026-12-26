@@ -121,7 +121,7 @@ func goListOutput(dir string, tags []string, flag, pkg string) (string, error) {
 		args = append(args, "-tags", strings.Join(tags, ","))
 	}
 	args = append(args, pkg)
-	cmd := exec.Command("go", args...) // #nosec G204 -- fixed subcommand; flag, tags and pkg are this package's own
+	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
 	var out, errOut bytes.Buffer
 	cmd.Stdout = &out
