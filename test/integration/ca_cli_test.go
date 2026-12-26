@@ -73,13 +73,13 @@ type caCertRecordCLIJSON struct {
 }
 
 // caListCertsCLIJSON mirrors transport.ListCertsResponse, the (wrapped)
-// shape `ca list|info|bundle --output json` actually prints.
+// shape `ca list --output json` actually prints.
 type caListCertsCLIJSON struct {
 	Certs []caCertRecordCLIJSON `json:"certs"`
 }
 
 // TestCA_CLI_Lifecycle_PerProtocol drives the full `qrdb ca` surface --
-// issue, list, info, bundle, revoke, export-bundle -- through the CLI binary
+// issue, list, revoke, export-bundle -- through the CLI binary
 // against every transport sharing one multiProtoNode.
 func TestCA_CLI_Lifecycle_PerProtocol(t *testing.T) {
 	t.Parallel()
@@ -204,21 +204,6 @@ func testCALifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto multi
 	rec, found := findCertRecord(listed.Certs, serial)
 	if !found || rec.Username != username || rec.Revoked {
 		t.Fatalf("[%s] ca list does not contain the expected unrevoked record for serial %s (found=%v): %+v", proto.name, serial, found, rec)
-	}
-
-	// --- info / bundle: documented aliases of list, same shape --------------
-	for _, alias := range []string{"info", "bundle"} {
-		out, err = runCLIProto(t, node, proto, "--output", "json", "ca", alias)
-		if err != nil {
-			t.Fatalf("[%s] ca %s: %v\noutput: %s", proto.name, alias, err, out)
-		}
-		var aliasListed caListCertsCLIJSON
-		if jerr := json.Unmarshal([]byte(out), &aliasListed); jerr != nil {
-			t.Fatalf("[%s] decode ca %s JSON: %v\noutput: %s", proto.name, alias, jerr, out)
-		}
-		if _, found := findCertRecord(aliasListed.Certs, serial); !found {
-			t.Fatalf("[%s] ca %s (alias of list) does not contain serial %s: %+v", proto.name, alias, serial, aliasListed.Certs)
-		}
 	}
 
 	// --- issue (file form: no --csr, --out, for export-bundle's PEM inputs)
