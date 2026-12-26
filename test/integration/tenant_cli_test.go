@@ -1,17 +1,15 @@
-// Copyright 2026 Jeremy Hahn
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -112,6 +110,40 @@ func TestTenant_CLI_Lifecycle_PerProtocol(t *testing.T) {
 		proto := proto
 		t.Run(proto.name, func(t *testing.T) {
 			testTenantLifecycleOverProtocol(t, node, proto)
+		})
+	}
+}
+
+// TestTenant_CLI_DatabaseQuota_PerProtocol sets a tenant's database limit with
+// `tenant update-quotas` and goes past it with `database create`, as the
+// tenant's own admin: the create past the limit is refused and leaves no
+// database, and a drop frees the slot.
+func TestTenant_CLI_DatabaseQuota_PerProtocol(t *testing.T) {
+	t.Parallel()
+	node := startMultiProtocolNode(t)
+	for _, proto := range multiProtocols {
+		t.Run(proto.name, func(t *testing.T) {
+			tenantID := fmt.Sprintf("dbq-%s-%d", proto.name, time.Now().UnixNano())
+			conn := tenantAdminConn(t, node, proto, tenantID)
+			if out, err := runCLIProto(t, node, proto, "tenant", "update-quotas", tenantID, "--max-databases", "1"); err != nil {
+				t.Fatalf("tenant update-quotas: %v\noutput: %s", err, out)
+			}
+			if out, err := runQRDB(t, node.cli, conn, "database", "create", "one", "--backend", "pebble"); err != nil {
+				t.Fatalf("database create one: %v\noutput: %s", err, out)
+			}
+			out, err := runQRDB(t, node.cli, conn, "database", "create", "two", "--backend", "pebble")
+			if err == nil || !strings.Contains(strings.ToLower(out+err.Error()), "quota") {
+				t.Fatalf("database create past the limit = %v, want a quota refusal\noutput: %s", err, out)
+			}
+			if out, err := runQRDB(t, node.cli, conn, "database", "info", "two"); err == nil {
+				t.Fatalf("the refused database exists: %s", out)
+			}
+			if out, err := runQRDB(t, node.cli, conn, "database", "drop", "one"); err != nil {
+				t.Fatalf("database drop one: %v\noutput: %s", err, out)
+			}
+			if out, err := runQRDB(t, node.cli, conn, "database", "create", "two", "--backend", "pebble"); err != nil {
+				t.Fatalf("database create after the drop: %v\noutput: %s", err, out)
+			}
 		})
 	}
 }
