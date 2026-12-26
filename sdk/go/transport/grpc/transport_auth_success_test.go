@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	"net"
+	"reflect"
 	"testing"
 	"time"
 
@@ -98,11 +99,21 @@ func (f *fakeUserServicer) RemoveCertBinding(_ context.Context, _ uint64, _ stri
 // fakeRoleServicer
 // ===========================================================================
 
-type fakeRoleServicer struct{}
+type fakeRoleServicer struct {
+	// lastCreate/lastUpdate record what the server received, and answer, when
+	// set, is the role both return.
+	lastCreate *role.CreateRoleRequest
+	lastUpdate *role.UpdateRoleRequest
+	answer     *role.Role
+}
 
 var _ role.RoleServicer = (*fakeRoleServicer)(nil)
 
 func (f *fakeRoleServicer) CreateRole(_ context.Context, req *role.CreateRoleRequest) (*role.Role, error) {
+	f.lastCreate = req
+	if f.answer != nil {
+		return f.answer, nil
+	}
 	return &role.Role{ID: "r1", Name: req.Name, TenantID: req.TenantID, Permissions: req.Permissions, CreatedAt: time.Unix(1700000000, 0), UpdatedAt: time.Unix(1700000000, 0)}, nil
 }
 
@@ -119,6 +130,10 @@ func (f *fakeRoleServicer) GetRoleByName(_ context.Context, _, name string) (*ro
 }
 
 func (f *fakeRoleServicer) UpdateRole(_ context.Context, req *role.UpdateRoleRequest) (*role.Role, error) {
+	f.lastUpdate = req
+	if f.answer != nil {
+		return f.answer, nil
+	}
 	return &role.Role{ID: req.ID, Name: req.Name, Permissions: req.Permissions, CreatedAt: time.Unix(1700000000, 0), UpdatedAt: time.Unix(1700000000, 0)}, nil
 }
 
@@ -206,12 +221,15 @@ func (f *fakeCertEnrollmentServicer) IssueDelegation(_ context.Context, req *ser
 // inspect exactly what crossed the wire.
 var sharedFakeUserServicer = &fakeUserServicer{}
 
+// sharedFakeRoleServicer is the same for roles.
+var sharedFakeRoleServicer = &fakeRoleServicer{}
+
 func startUserRoleCertServer(t *testing.T) (string, func()) {
 	t.Helper()
 	srv := googlegrpc.NewServer()
 	grpcpkg.RegisterService(srv, nil, nil,
 		grpcpkg.WithRegisterUserService(sharedFakeUserServicer),
-		grpcpkg.WithRegisterRoleService(&fakeRoleServicer{}),
+		grpcpkg.WithRegisterRoleService(sharedFakeRoleServicer),
 		grpcpkg.WithRegisterCertProvider(&fakeCertProvider{}),
 		grpcpkg.WithRegisterCertEnrollment(&fakeCertEnrollmentServicer{}),
 	)
@@ -450,6 +468,88 @@ func TestGRPCCert_AllMethods_Success(t *testing.T) {
 			t.Fatalf("got %d certs", len(resp.Certs))
 		}
 	})
+}
+
+// roleFieldUpdates holds the three states of the descriptive role fields in an
+// update: left alone, cleared and replaced.
+func roleFieldUpdates() map[string]*transport.UpdateRoleRequest {
+	empty, name, text := "", "Résumé", "line 1\nline 2"
+	return map[string]*transport.UpdateRoleRequest{
+		"left alone": {ID: "r1", Name: "n"},
+		"cleared": {
+			ID: "r1", Attributes: map[string]string{}, DisplayName: &empty,
+			Description: &empty, Metadata: map[string]string{},
+		},
+		"replaced": {
+			ID: "r1", Attributes: map[string]string{"Cost Center": "42"}, DisplayName: &name,
+			Description: &text, Metadata: map[string]string{"managed-by": "ops"},
+		},
+	}
+}
+
+// describedCreate is a create that sets each descriptive field.
+func describedCreate() *transport.CreateRoleRequest {
+	return &transport.CreateRoleRequest{
+		Name: "n", TenantID: "t1", Permissions: []string{"kv:read"},
+		Attributes: map[string]string{"a": "1"}, DisplayName: "shown", Description: "why",
+		Metadata: map[string]string{"m": "2"},
+	}
+}
+
+// assertDescribed compares the descriptive fields of a returned role with
+// those of describedCreate.
+func assertDescribed(t *testing.T, call string, got *transport.Role) {
+	t.Helper()
+	want := describedCreate()
+	if !reflect.DeepEqual(got.Attributes, want.Attributes) || !reflect.DeepEqual(got.Metadata, want.Metadata) ||
+		got.DisplayName != want.DisplayName || got.Description != want.Description {
+		t.Errorf("%s returned %+v, want the descriptive fields of %+v", call, got, want)
+	}
+}
+
+// describedRole is the stored role that describedCreate makes.
+func describedRole() *role.Role {
+	c := describedCreate()
+	return &role.Role{
+		ID: "r1", Name: c.Name, TenantID: c.TenantID, Permissions: []permission.Permission{"kv:read"},
+		Attributes: c.Attributes, DisplayName: c.DisplayName, Description: c.Description, Metadata: c.Metadata,
+		CreatedAt: time.Unix(1700000000, 0), UpdatedAt: time.Unix(1700000000, 0),
+	}
+}
+
+func TestGRPCRole_FieldsPassThrough(t *testing.T) {
+	addr, stop := startUserRoleCertServer(t)
+	defer stop()
+	tr, cleanup := connectUserTransport(t, addr)
+	defer cleanup()
+	sharedFakeRoleServicer.answer = describedRole()
+	defer func() { sharedFakeRoleServicer.answer = nil }()
+	ctx := context.Background()
+
+	created, err := tr.CreateRole(ctx, describedCreate())
+	if err != nil {
+		t.Fatalf("CreateRole: %v", err)
+	}
+	assertDescribed(t, "CreateRole", created)
+	if c, want := sharedFakeRoleServicer.lastCreate, describedCreate(); !reflect.DeepEqual(c.Attributes, want.Attributes) ||
+		!reflect.DeepEqual(c.Metadata, want.Metadata) || c.DisplayName != want.DisplayName || c.Description != want.Description {
+		t.Errorf("the service received %+v, want the descriptive fields of %+v", c, want)
+	}
+
+	for name, req := range roleFieldUpdates() {
+		t.Run(name, func(t *testing.T) {
+			updated, err := tr.UpdateRole(ctx, req)
+			if err != nil {
+				t.Fatalf("UpdateRole: %v", err)
+			}
+			assertDescribed(t, "UpdateRole", updated)
+			u := sharedFakeRoleServicer.lastUpdate
+			if !reflect.DeepEqual(u.Attributes, req.Attributes) || !reflect.DeepEqual(u.Metadata, req.Metadata) ||
+				!reflect.DeepEqual(u.DisplayName, req.DisplayName) || !reflect.DeepEqual(u.Description, req.Description) {
+				t.Errorf("the service received %+v, want the descriptive fields of %+v", u, req)
+			}
+		})
+	}
 }
 
 func TestGRPCRoleAssignment_AllMethods_Success(t *testing.T) {
