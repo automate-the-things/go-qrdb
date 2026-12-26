@@ -82,7 +82,9 @@ type TableDef struct {
 	SchemaVersion uint32 `json:"schema_version"`
 
 	// Layout is the physical key layout this table's rows and index entries
-	// were written under. CreateTable records TableLayoutCurrent; a record
+	// were written under. CreateTable records TableLayoutCurrent, or
+	// TableLayoutNanoseconds while the cluster still holds a member of the
+	// previous release (see WithTableLayoutGate); a record
 	// without one was written by v0.20.0 through v0.21.0, before rows and
 	// index entries carried a generation or an index incarnation, and is
 	// refused rather than read (see TableLayoutUnsupportedError).

@@ -621,6 +621,9 @@ type Infra struct {
 // WireTrustAnchors wired, and a copy would share the first and detach the
 // second.
 type Node struct {
+	// sqlDateMicroseconds decides whether SQL tables are created in the
+	// current table layout (see sqlDateGate). Set by BuildServices.
+	sqlDateMicroseconds service.TableLayoutGate
 	// dbManager is the node's database manager, which the catalog watch
 	// (StartCatalogWatch) drives; nil until BuildServices sets it.
 	dbManager *database.Manager
@@ -1004,7 +1007,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		log = slog.Default()
 	}
 
-	n := &Node{}
+	n := &Node{sqlDateMicroseconds: sqlDateGate(infra.Host)}
 
 	// Wire the cluster-wide replicated audit sink (phase 2,
 	// docs/audit/architecture.md#cluster-wide-replicated-trail). The

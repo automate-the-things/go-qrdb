@@ -102,7 +102,7 @@ its fixtures:
 | Seal format sentinel | `seal.CurrentFormatVersion` | `format-sentinel.v1.bin` |
 | Seal holder roster | `seal.rosterVersion` | `holder-roster.v1.json` |
 | Seal wrapped root key | `seal.wrappedRootKeyVersion` | `wrapped-root-key.v2.json` |
-| SQL row | `catalog.rowFormatVersion` | `sql-row.v1.bin` |
+| SQL row | `catalog.rowFormatVersion` | `sql-row.v1.bin`, `sql-row.v2.bin` |
 | SQLite VFS metadata | `sqlitevfs.FormatVersion` | `sqlitevfs-meta.v1.bin` |
 | Vector checkpoint | `engine.checkpointFormatVersion` | `vector-checkpoint.v1.bin` |
 | Vector and vector namespace records | `vector.recordFormatVersion` | `vector-record.v1.bin`, `vector-namespace-record.v1.bin` |

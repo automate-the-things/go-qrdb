@@ -1349,8 +1349,11 @@ func (r *restServiceRegistry) TableService(tenantID, db string) (service.TableSe
 	// system store no option is passed, and those operations refuse rather
 	// than publish a job nothing could find.
 	var opts []service.TableServiceOption
-	if sys := r.dbReg.Default(); sys != nil && sys.Transaction != nil {
-		opts = append(opts, service.WithReclaimIndex(sys.Transaction, svcs.Placement, r.reclaimOrigin))
+	if sys := r.dbReg.Default(); sys != nil {
+		opts = append(opts, service.WithTableLayoutGate(sys.SQLDateMicroseconds))
+		if sys.Transaction != nil {
+			opts = append(opts, service.WithReclaimIndex(sys.Transaction, svcs.Placement, r.reclaimOrigin))
+		}
 	}
 	return service.NewTableService(svcs.KV, svcs.MVCC, svcs.Transaction, seq, opts...), nil
 }
