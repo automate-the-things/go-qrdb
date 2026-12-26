@@ -402,6 +402,14 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	// A Shamir barrier needs the node's share-holder custody. Without it no
+	// retry can succeed, so it is refused here, after the M-of-N Validate
+	// checked and before a directory, a shard ID or the catalog is touched.
+	if m.barrierMgr != nil && cfg.Barrier != nil && cfg.Barrier.Enabled && isShamir(cfg.Barrier) {
+		if _, err := m.barrierMgr.holderCustody(cfg.Name); err != nil {
+			return nil, err
+		}
+	}
 	// The etcd revision counter needs a replicated log: enabling etcd on a
 	// non-raft database is refused here exactly as UpdateEtcd refuses it,
 	// before the catalog or a directory is written.
