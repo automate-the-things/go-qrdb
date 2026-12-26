@@ -193,7 +193,6 @@ func TestSDK_CrossScopePermissions_AreTheCanonicalOnes(t *testing.T) {
 		sdk.PermissionBackupVerify:                permission.BackupVerify,
 		sdk.PermissionSealOfficerRevoke:           permission.SealOfficerRevoke,
 		sdk.PermissionSealStoreManage:             permission.SealStoreManage,
-		sdk.PermissionTenantsSetRegistrationCross: permission.TenantsSetRegistrationCross,
 	}
 	if len(pairs) != len(sdkCrossScopePermissions) {
 		t.Fatalf("%d distinct re-exports, want %d: two SDK names share a value", len(pairs), len(sdkCrossScopePermissions))
