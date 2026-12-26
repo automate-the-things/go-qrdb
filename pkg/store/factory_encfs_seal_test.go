@@ -167,7 +167,11 @@ func assertEveryFileEncrypted(t *testing.T, dir, sentinel string) {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		body, err := os.ReadFile(p) // #nosec G304 -- test temp dir
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		body, err := fs.ReadFile(os.DirFS(dir), filepath.ToSlash(rel))
 		if err != nil {
 			return err
 		}
@@ -210,7 +214,11 @@ func storeDirImage(t *testing.T, root string) []byte {
 		}
 		out.WriteString(p + " " + info.Mode().String() + "\n")
 		if info.Mode().IsRegular() {
-			b, err := os.ReadFile(p) // #nosec G304 -- test temp dir
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				t.Fatalf("rel %s: %v", p, err)
+			}
+			b, err := fs.ReadFile(os.DirFS(root), filepath.ToSlash(rel))
 			if err != nil {
 				t.Fatalf("read %s: %v", p, err)
 			}
