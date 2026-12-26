@@ -367,7 +367,10 @@ and `--memory-swap`, so the stage cannot swap the runner. `CI_CGROUP_PARENT`
 (default empty) places it under a shared host's slice; a hosted runner sets
 none. `IN_IMAGE_COPY_OUT`, a path inside the checkout, is copied out of the
 stage's container once it exits, which is how a coverage leg hands its
-profile to the upload. The jobs also need the `preflight` job: on a docs-only pull
+profile to the upload. The copy of the checkout into the container has
+`IN_IMAGE_COPY_WAIT` seconds (default 240): a shared daemon can accept it and
+never finish it, so past the bound it is tried once more in a new container,
+and a second time out fails the stage by name. The jobs also need the `preflight` job: on a docs-only pull
 request, one whose every changed file matches `DOCS_ONLY_PATTERN` (markdown,
 or under `docs/`), `lint` runs lint and deps-check and `lint-gates` the lint gates, both succeed, and
 `image` is skipped with the unit-suite jobs and `test-typescript`, the code

@@ -52,6 +52,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import urllib.error
@@ -409,6 +410,53 @@ def replace_dirs(workdir):
 MARK = "@@ci-affected tags="
 
 
+STOP_GRACE = 30  # seconds a stopped listing gets to remove its container
+
+
+def last_lines(*texts):
+    """The last three lines the tool wrote, on one line."""
+    for t in texts:
+        lines = [l.strip() for l in (t or "").splitlines() if l.strip()]
+        if lines:
+            return " | ".join(lines[-3:])
+    return "it wrote nothing"
+
+
+def stop_group(p):
+    """End the listing's whole process group: TERM first, so that
+    in-toolchain-image.sh removes its container, then KILL. Returns the
+    output so far."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(p.pid, sig)
+        except ProcessLookupError:
+            pass
+        try:
+            return p.communicate(timeout=STOP_GRACE)
+        except subprocess.TimeoutExpired:
+            continue
+    return "", ""
+
+
+def run_listing(cmd, workdir, timeout):
+    """cmd's exit status and output; All when it does not start or does not
+    end in time, with what it wrote."""
+    try:
+        p = subprocess.Popen(cmd, cwd=workdir, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, start_new_session=True)
+    except OSError as e:
+        raise All(f"go list did not run: {e}")
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        out, err = stop_group(p)
+        raise All(f"the package listing did not end within {timeout} s; its last output: {last_lines(err, out)}")
+    except BaseException:
+        stop_group(p)
+        raise
+    return p.returncode, out, err
+
+
 def golist_runner(args):
     """run([tagstr, ...]) -> {tagstr: [package objects]}."""
     def run(tagsets):
@@ -420,16 +468,12 @@ def golist_runner(args):
         else:
             loop = "; ".join(f"echo '{MARK}{t}' && go list -e -json -tags '{t}' ./..." for t in tagsets)
             cmd = ["scripts/in-toolchain-image.sh", args.image, f"set -e; {loop}"]
-        try:
-            r = subprocess.run(cmd, cwd=args.workdir, capture_output=True, text=True, timeout=args.golist_timeout)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            raise All(f"go list did not run: {e}")
-        if r.returncode != 0:
-            tail = (r.stderr or "").strip().splitlines()[-3:]
-            raise All(f"go list exited {r.returncode}: {' | '.join(tail)}")
+        rc, stdout, stderr = run_listing(cmd, args.workdir, args.golist_timeout)
+        if rc != 0:
+            raise All(f"go list exited {rc}: {last_lines(stderr, stdout)}")
         out, cur, buf = {}, None, []
         try:
-            for line in r.stdout.splitlines(keepends=True):
+            for line in stdout.splitlines(keepends=True):
                 if line.startswith(MARK):
                     if cur is not None:
                         out[cur] = decode_stream("".join(buf))
