@@ -71,6 +71,11 @@ func applyIndexDrop(im IndexManager, payload []byte, revision uint64) (sm.Result
 	return sm.Result{Value: revision}, nil
 }
 
+// indexPageUnsupportedReason is why the state machines of this package refuse
+// an index page: IndexManager has no bounded read, and answering a page from
+// its Scan would read every match (SPEC row index-paging).
+const indexPageUnsupportedReason = "this state machine has no bounded index read"
+
 // queryIndex handles read-only index queries during Lookup. It returns
 // the query result and true if the query type was recognized, or
 // (nil, false) if the query is not an index query.
@@ -89,6 +94,12 @@ func queryIndex(im IndexManager, query interface{}) (interface{}, bool, error) {
 		}
 		result, err := im.Scan(q.IndexName, q.Start, q.End)
 		return result, true, err
+
+	case index.IndexPageRequest:
+		if im == nil {
+			return nil, true, &ServiceNotConfiguredError{Service: "index"}
+		}
+		return nil, true, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: indexPageUnsupportedReason}
 
 	case index.IndexListRequest:
 		if im == nil {
