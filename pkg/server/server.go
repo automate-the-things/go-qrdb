@@ -39,6 +39,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/jeremyhahn/go-qrdb/internal/builtinrule"
+	"github.com/jeremyhahn/go-qrdb/internal/capabilitygate"
 	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
 	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	grpcapi "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
@@ -184,6 +185,10 @@ type Server struct {
 	// grpcWebBackend is the gRPC server the REST server's gRPC-Web handler
 	// calls into, published by startGRPC once it is built; see serveGRPCWeb.
 	grpcWebBackend atomic.Pointer[grpcapi.Server]
+
+	// gate refuses callers the services the node's capability report says the
+	// operator turned off (mvcc.enabled, watch.enabled, lease.enabled).
+	gate capabilitygate.Gate
 
 	config      *config.Config
 	kvSvc       service.KVServicer
@@ -1725,6 +1730,8 @@ func New(cfg *config.Config, kvSvc service.KVServicer, adminSvc service.AdminSer
 		s.adminSvc = s.opts.adminSvc
 	}
 
+	s.gate = capabilitygate.ForNode(context.Background(), s.adminSvc)
+
 	s.wireTenantHostShards()
 	s.wireStoreResolver()
 	s.wireTenantDataProbe()
@@ -1838,7 +1845,7 @@ func (s *Server) wireTenantDataProbe() {
 	if !ok {
 		return
 	}
-	if reg := s.buildServiceRegistry(); reg != nil {
+	if reg := s.nodeServiceRegistry(); reg != nil {
 		w.SetTenantDataProbe(service.NewTenantDataProbe(reg))
 	}
 }
@@ -1875,7 +1882,7 @@ func (s *Server) wireCompactionPolicies() {
 	if !ok {
 		return
 	}
-	if reg := s.buildServiceRegistry(); reg != nil {
+	if reg := s.nodeServiceRegistry(); reg != nil {
 		w.SetCompactionPolicies(service.NewCompactionPolicies(reg))
 	}
 }
@@ -2153,7 +2160,7 @@ func (s *Server) start() error {
 		if s.opts.authMW == nil {
 			opts = append(opts, service.RAGUnauthenticatedTenant(tenantid.System))
 		}
-		binder.BindRegistry(s.buildServiceRegistry(), opts...)
+		binder.BindRegistry(s.nodeServiceRegistry(), opts...)
 	}
 
 	if err := s.checkGRPCWeb(); err != nil {
@@ -2652,13 +2659,13 @@ func (s *Server) startREST() error {
 		restOpts = append(restOpts, rest.WithTransaction(s.opts.txSvc))
 	}
 	if s.opts.mvccSvc != nil {
-		restOpts = append(restOpts, rest.WithMVCC(s.opts.mvccSvc))
+		restOpts = append(restOpts, rest.WithMVCC(s.gate.MVCC(s.opts.mvccSvc)))
 	}
 	if s.opts.leaseSvc != nil {
-		restOpts = append(restOpts, rest.WithLease(s.opts.leaseSvc))
+		restOpts = append(restOpts, rest.WithLease(s.gate.Lease(s.opts.leaseSvc)))
 	}
 	if s.opts.lockSvc != nil {
-		restOpts = append(restOpts, rest.WithLock(s.opts.lockSvc))
+		restOpts = append(restOpts, rest.WithLock(s.gate.Lock(s.opts.lockSvc)))
 	}
 	if s.opts.tsSvc != nil {
 		restOpts = append(restOpts, rest.WithTimeSeries(s.opts.tsSvc))
@@ -2842,7 +2849,8 @@ func (s *Server) ServiceRegistry() service.Registry {
 }
 
 // buildServiceRegistry constructs the transport-neutral per-(tenant, database)
-// service.Registry shared by every protocol (REST, gRPC, Unix). It returns nil
+// service.Registry shared by every protocol (REST, gRPC, QUIC, Unix, MCP and
+// etcd). It refuses the services the operator turned off (s.gate), and it returns nil
 // when no database registry is configured, in which case transports fall back
 // to their singleton service fields (single-database / embedded behaviour).
 //
@@ -2858,6 +2866,21 @@ func (s *Server) ServiceRegistry() service.Registry {
 // allocation, so memoization is not a pure optimization and is not applied
 // here.
 func (s *Server) buildServiceRegistry() service.Registry {
+	if s.opts.dbRegistry == nil {
+		return nil
+	}
+	return NewRESTServiceRegistry(s.opts.dbRegistry, s.opts.barrierRegistry, tenantid.System,
+		append(s.restRegistryOptions(), withCapabilityGate(s.gate))...)
+}
+
+// nodeServiceRegistry is buildServiceRegistry for the node's own use of its
+// databases: it refuses no service the operator turned off, because mvcc,
+// watch and lease set to false turn off what the node serves its callers, not
+// what it runs on. The SQL engine reads rows through MVCC and waits on row
+// locks through leases and watches; the background sweeps, the tenant data
+// probe, the compaction policies and RAG read and write databases the same
+// way. It must never reach a caller that names one of those services.
+func (s *Server) nodeServiceRegistry() service.Registry {
 	if s.opts.dbRegistry == nil {
 		return nil
 	}
@@ -2916,7 +2939,7 @@ func (s *Server) streamAdmitter() service.StreamAdmitter {
 // both configurations. Every watch a listener opens is a client's, so it
 // counts against watch.max_watchers (service.NewCountedWatch).
 func (s *Server) listenerWatch() service.WatchServicer {
-	return service.NewAdmittedWatch(service.NewCountedWatch(s.opts.watchSvc), s.streamAdmitter())
+	return s.gate.Watch(service.NewAdmittedWatch(service.NewCountedWatch(s.opts.watchSvc), s.streamAdmitter()))
 }
 
 // startGRPC creates and starts the gRPC server with configured options.
@@ -3029,7 +3052,7 @@ func (s *Server) startGRPC() error {
 		grpcOpts = append(grpcOpts, grpcapi.WithCollectionService(s.opts.collectionSvc))
 	}
 	if s.opts.mvccSvc != nil {
-		grpcOpts = append(grpcOpts, grpcapi.WithMVCC(s.opts.mvccSvc))
+		grpcOpts = append(grpcOpts, grpcapi.WithMVCC(s.gate.MVCC(s.opts.mvccSvc)))
 	}
 	if s.opts.txSvc != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithTransaction(s.opts.txSvc))
@@ -3041,10 +3064,10 @@ func (s *Server) startGRPC() error {
 		grpcOpts = append(grpcOpts, grpcapi.WithWatch(s.listenerWatch()))
 	}
 	if s.opts.leaseSvc != nil {
-		grpcOpts = append(grpcOpts, grpcapi.WithLease(s.opts.leaseSvc))
+		grpcOpts = append(grpcOpts, grpcapi.WithLease(s.gate.Lease(s.opts.leaseSvc)))
 	}
 	if s.opts.lockSvc != nil {
-		grpcOpts = append(grpcOpts, grpcapi.WithLock(s.opts.lockSvc))
+		grpcOpts = append(grpcOpts, grpcapi.WithLock(s.gate.Lock(s.opts.lockSvc)))
 	}
 	if s.opts.indexSvc != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithIndex(s.opts.indexSvc))
@@ -3192,13 +3215,13 @@ func (s *Server) startQUIC() error {
 		quicOpts = append(quicOpts, quicapi.WithTransaction(s.opts.txSvc))
 	}
 	if s.opts.mvccSvc != nil {
-		quicOpts = append(quicOpts, quicapi.WithMVCC(s.opts.mvccSvc))
+		quicOpts = append(quicOpts, quicapi.WithMVCC(s.gate.MVCC(s.opts.mvccSvc)))
 	}
 	if s.opts.leaseSvc != nil {
-		quicOpts = append(quicOpts, quicapi.WithLease(s.opts.leaseSvc))
+		quicOpts = append(quicOpts, quicapi.WithLease(s.gate.Lease(s.opts.leaseSvc)))
 	}
 	if s.opts.lockSvc != nil {
-		quicOpts = append(quicOpts, quicapi.WithLock(s.opts.lockSvc))
+		quicOpts = append(quicOpts, quicapi.WithLock(s.gate.Lock(s.opts.lockSvc)))
 	}
 	if s.opts.tsSvc != nil {
 		quicOpts = append(quicOpts, quicapi.WithTimeSeries(s.opts.tsSvc))
@@ -3386,7 +3409,7 @@ func (s *Server) startUnix() error {
 		unixOpts = append(unixOpts, unixapi.WithCollectionService(s.opts.collectionSvc))
 	}
 	if s.opts.mvccSvc != nil {
-		unixOpts = append(unixOpts, unixapi.WithMVCC(s.opts.mvccSvc))
+		unixOpts = append(unixOpts, unixapi.WithMVCC(s.gate.MVCC(s.opts.mvccSvc)))
 	}
 	if s.opts.txSvc != nil {
 		unixOpts = append(unixOpts, unixapi.WithTransaction(s.opts.txSvc))
@@ -3398,10 +3421,10 @@ func (s *Server) startUnix() error {
 		unixOpts = append(unixOpts, unixapi.WithWatch(s.listenerWatch()))
 	}
 	if s.opts.leaseSvc != nil {
-		unixOpts = append(unixOpts, unixapi.WithLease(s.opts.leaseSvc))
+		unixOpts = append(unixOpts, unixapi.WithLease(s.gate.Lease(s.opts.leaseSvc)))
 	}
 	if s.opts.lockSvc != nil {
-		unixOpts = append(unixOpts, unixapi.WithLock(s.opts.lockSvc))
+		unixOpts = append(unixOpts, unixapi.WithLock(s.gate.Lock(s.opts.lockSvc)))
 	}
 	if s.opts.indexSvc != nil {
 		unixOpts = append(unixOpts, unixapi.WithIndex(s.opts.indexSvc))
@@ -3598,13 +3621,13 @@ func (s *Server) buildMCP() (*mcpapi.Server, error) {
 		mcpOpts = append(mcpOpts, mcpapi.WithTransaction(s.opts.txSvc))
 	}
 	if s.opts.mvccSvc != nil {
-		mcpOpts = append(mcpOpts, mcpapi.WithMVCC(s.opts.mvccSvc))
+		mcpOpts = append(mcpOpts, mcpapi.WithMVCC(s.gate.MVCC(s.opts.mvccSvc)))
 	}
 	if s.opts.leaseSvc != nil {
-		mcpOpts = append(mcpOpts, mcpapi.WithLease(s.opts.leaseSvc))
+		mcpOpts = append(mcpOpts, mcpapi.WithLease(s.gate.Lease(s.opts.leaseSvc)))
 	}
 	if s.opts.lockSvc != nil {
-		mcpOpts = append(mcpOpts, mcpapi.WithLock(s.opts.lockSvc))
+		mcpOpts = append(mcpOpts, mcpapi.WithLock(s.gate.Lock(s.opts.lockSvc)))
 	}
 	if s.opts.tsSvc != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithTimeSeries(s.opts.tsSvc))

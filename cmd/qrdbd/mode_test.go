@@ -150,6 +150,33 @@ func TestNodeCapabilities_Lock(t *testing.T) {
 	}
 }
 
+// TestResolveStartFlags_EtcdListenerNeedsMVCC: `qrdbd start --config` refuses
+// an etcd listener together with mvcc.enabled: false, naming both keys.
+func TestResolveStartFlags_EtcdListenerNeedsMVCC(t *testing.T) {
+	for _, mode := range []string{capabilities.ModeStandalone, capabilities.ModeRaft} {
+		t.Run(mode, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "qrdbd.yaml")
+			require.NoError(t, os.WriteFile(path, []byte("mode: "+mode+`
+mvcc:
+  enabled: false
+databases:
+  - name: default
+    backend: raft
+    etcd:
+      enabled: true
+`), 0o600))
+			cmd, f := newStartCmdWithFlags()
+			require.NoError(t, cmd.ParseFlags([]string{"--config", path}))
+
+			err := resolveStartFlags(cmd, f)
+			var invalid *qrdbconfig.ValidationError
+			require.ErrorAs(t, err, &invalid)
+			assert.Contains(t, err.Error(), "mvcc.enabled")
+			assert.Contains(t, err.Error(), "databases[0].etcd.enabled")
+		})
+	}
+}
+
 // TestNodeCapabilities_Refusals pins that no profile is reported for flags the
 // node cannot start from.
 func TestNodeCapabilities_Refusals(t *testing.T) {
