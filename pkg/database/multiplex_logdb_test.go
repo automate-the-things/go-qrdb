@@ -227,6 +227,86 @@ func TestTenantWALUnavailableError_Unwrap(t *testing.T) {
 	}
 }
 
+// TestMultiplexLogDB_RemoveNodeData_SharedWALKeepsOtherShards removes one of
+// two shards from a real shared WAL and reads both after a reopen: the other
+// shard is whole, the removed one has nothing and stays retired.
+func TestMultiplexLogDB_RemoveNodeData_SharedWALKeepsOtherShards(t *testing.T) {
+	const kept, purged, replica = uint64(11), uint64(12), uint64(1)
+	dir := t.TempDir()
+	open := func() *MultiplexLogDB {
+		t.Helper()
+		shared, err := OpenWAL(dir)
+		if err != nil {
+			t.Fatalf("OpenWAL: %v", err)
+		}
+		m, err := NewMultiplexLogDB(shared, nil)
+		if err != nil {
+			t.Fatalf("NewMultiplexLogDB: %v", err)
+		}
+		t.Cleanup(func() { _ = m.Close() })
+		return m
+	}
+	members := logdb.Membership{Addresses: map[uint64]string{replica: "127.0.0.1:1"}}
+	m := open()
+	for _, shard := range []uint64{kept, purged} {
+		if err := m.SaveBootstrap(shard, replica, logdb.Bootstrap{Addresses: members.Addresses, DataDir: "/data"}); err != nil {
+			t.Fatalf("SaveBootstrap(%d): %v", shard, err)
+		}
+		if err := m.SaveSnapshot(shard, replica, logdb.Snapshot{Index: 1, Term: 1, Membership: members, Filepath: "/data/snap"}); err != nil {
+			t.Fatalf("SaveSnapshot(%d): %v", shard, err)
+		}
+		if err := m.SaveState([]logdb.Update{{
+			ShardID: shard, ReplicaID: replica,
+			State:   logdb.State{Term: 2, Vote: replica, Commit: 3},
+			Entries: []logdb.Entry{{Index: 2, Term: 2, Cmd: []byte("two")}, {Index: 3, Term: 2, Cmd: []byte("three")}},
+		}}); err != nil {
+			t.Fatalf("SaveState(%d): %v", shard, err)
+		}
+	}
+	if err := m.RemoveNodeData(purged, replica); err != nil {
+		t.Fatalf("RemoveNodeData: %v", err)
+	}
+	if err := m.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	m = open()
+	if st, _, err := m.ReadState(kept, replica); err != nil || st.Term != 2 || st.Vote != replica || st.Commit != 3 {
+		t.Errorf("kept shard's state = %+v, %v", st, err)
+	}
+	entries, _, err := m.IterateEntries(nil, 0, kept, replica, 2, 4, 0)
+	if err != nil || len(entries) != 2 || string(entries[0].Cmd) != "two" || string(entries[1].Cmd) != "three" {
+		t.Errorf("kept shard's entries = %v, %v", entries, err)
+	}
+	if snap, err := m.GetSnapshot(kept, replica); err != nil || snap.Index != 1 || snap.Filepath != "/data/snap" {
+		t.Errorf("kept shard's snapshot = %+v, %v", snap, err)
+	}
+	if _, ok, err := m.GetBootstrap(kept, replica); err != nil || !ok {
+		t.Errorf("kept shard's bootstrap record found = %t, %v", ok, err)
+	}
+	if removed, err := m.NodeRemoved(kept, replica); err != nil || removed {
+		t.Errorf("kept shard retired = %t, %v", removed, err)
+	}
+
+	// A read of a removed shard may report it as absent by an error; what
+	// it must not do is return any of the old state.
+	if st, _, _ := m.ReadState(purged, replica); st.Term != 0 || st.Vote != 0 || st.Commit != 0 {
+		t.Errorf("purged shard's state = %+v; want none", st)
+	}
+	if _, n, _ := m.EntryRange(purged, replica); n != 0 {
+		t.Errorf("purged shard still has %d entries", n)
+	}
+	if snap, _ := m.GetSnapshot(purged, replica); snap.Index != 0 {
+		t.Errorf("purged shard's snapshot = %+v; want none", snap)
+	}
+	if _, ok, err := m.GetBootstrap(purged, replica); err != nil || ok {
+		t.Errorf("purged shard's bootstrap record found = %t, %v", ok, err)
+	}
+	if removed, err := m.NodeRemoved(purged, replica); err != nil || !removed {
+		t.Errorf("purged shard retired = %t, %v", removed, err)
+	}
+}
+
 func TestNewMultiplexLogDB_NilShared(t *testing.T) {
 	if _, err := NewMultiplexLogDB(nil, nil); !errors.Is(err, ErrNilSharedWAL) {
 		t.Fatalf("expected ErrNilSharedWAL, got %v", err)

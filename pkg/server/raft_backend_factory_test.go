@@ -1035,12 +1035,21 @@ func newPlaintextSystemBarrier(t *testing.T) *seal.StorageBarrier {
 // host closes.
 func newSharedTestHostAt(t *testing.T, hostDir string, sysBarrier *seal.StorageBarrier) (*quicraft.Host, *database.MultiplexLogDB) {
 	t.Helper()
+	return newSharedTestHostRTT(t, hostDir, sysBarrier, 0)
+}
+
+// newSharedTestHostRTT is newSharedTestHostAt with the round-trip time the
+// host's election timeouts are counted in (0: go-quicraft's default): a test
+// that starts many hosts would otherwise spend its time in elections.
+func newSharedTestHostRTT(t *testing.T, hostDir string, sysBarrier *seal.StorageBarrier, rttMillis uint64) (*quicraft.Host, *database.MultiplexLogDB) {
+	t.Helper()
 	cfg := quicraftconfig.HostConfig{
-		WALDir:        filepath.Join(hostDir, "wal"),
-		NodeHostDir:   filepath.Join(hostDir, "nodehost"),
-		RaftAddress:   sharedHostRaftAddr,
-		ListenAddress: sharedHostRaftAddr,
-		DeploymentID:  1,
+		RTTMillisecond: rttMillis,
+		WALDir:         filepath.Join(hostDir, "wal"),
+		NodeHostDir:    filepath.Join(hostDir, "nodehost"),
+		RaftAddress:    sharedHostRaftAddr,
+		ListenAddress:  sharedHostRaftAddr,
+		DeploymentID:   1,
 	}
 	// The WAL is decided by database.NewRaftWAL, the path qrdbd and the SDK
 	// node share, on a host with no transport: a single node gets the

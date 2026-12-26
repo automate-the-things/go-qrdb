@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -39,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/syncwatch"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
@@ -273,6 +275,12 @@ type RaftBackendFactory struct {
 	// instead (awaitStartsLocked), so what each caller observes is what it
 	// observed when the start held mu throughout.
 	starting map[raftShardKey]*startingShard
+
+	// purging holds the purges in flight (CloseAndPurge). A start of the
+	// same database waits for its purge, whose directory it would write
+	// into; the start of another leaves a purge in flight to its own caller
+	// (finishPurgesLocked). Guarded by mu.
+	purging map[raftShardKey]*purgingShard
 
 	// rootMoves names, per shard, the pool roots a volume move copied the
 	// tenant's tree between, for the one start the move's reopen makes of
@@ -1107,6 +1115,13 @@ type startingShard struct {
 	ready   chan struct{}
 }
 
+// purgingShard is a purge in flight (RaftBackendFactory.purging). done closes
+// when the purge ends, finished or failed.
+type purgingShard struct {
+	shardID uint64
+	done    chan struct{}
+}
+
 // startPlanned starts plan's shard and caches it, unless the cache moved
 // while the plan was read: another pass started the shard or is starting it
 // (the next pass serves it), a shard was removed (the plan may rest on a
@@ -1124,6 +1139,15 @@ func (f *RaftBackendFactory) startPlanned(ctx context.Context, key raftShardKey,
 	if _, cached := f.shards[key]; cached || f.starting[key] != nil || f.generation != generation {
 		f.mu.Unlock()
 		return nil, true, nil
+	}
+	if purge := f.purging[key]; purge != nil {
+		f.mu.Unlock()
+		select {
+		case <-purge.done:
+			return nil, true, nil
+		case <-ctx.Done():
+			return nil, false, &RaftBackendError{TenantID: plan.tenantID, Database: plan.db, Op: "await-purge", Err: ctx.Err()}
+		}
 	}
 	if _, migrating := f.migrating.Load(key.tenantID); migrating {
 		f.mu.Unlock()
@@ -1377,6 +1401,11 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 	absDir, err := filepath.Abs(plan.dataDir)
 	if err != nil {
 		return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "data-dir", Err: err}
+	}
+	// Before anything of this start is open: a purge a crash cut short may
+	// have left this shard's log, which the start must not replay.
+	if err := f.finishPurgesLocked(filepath.Dir(absDir), shardID); err != nil {
+		return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "finish-purge", Err: err}
 	}
 
 	lessor := lease.NewLessor()
@@ -1652,7 +1681,7 @@ func (f *RaftBackendFactory) openAndRegisterDedicatedWAL(
 		syncwatch.WithLogger(f.logger),
 		syncwatch.WithAttrs(slog.Uint64("shard_id", shardID), slog.String("database", db), slog.String("wal_dir", walDir)),
 	)
-	dedDB, err := waldb.Open(walDir, waldb.WithBarrier(barrier), waldb.WithMetrics(collector))
+	dedDB, err := database.OpenWAL(walDir, waldb.WithBarrier(barrier), waldb.WithMetrics(collector))
 	if err != nil {
 		return unavailable(err)
 	}
@@ -1685,7 +1714,11 @@ func (f *RaftBackendFactory) Close(tenantID, db string) error {
 }
 
 // CloseAndPurge stops the named tenant database's dedicated shard (as Close
-// does) and then removes its on-disk dataDir subtree. It is used by
+// does) and then removes its data: the on-disk dataDir subtree and its log on
+// the host. A crash at any point leaves the shard either whole or marked for
+// purge, and the next start of a shard of the tenant on this node finishes a
+// marked purge (finishPurgesLocked); so does the start that follows a purge
+// that failed. It is used by
 // TenantShardReconciler ONLY for demotion (placement says this node is no
 // longer a replica) and full-database-delete teardown — NEVER for graceful
 // process shutdown (CloseAll), which must leave data on disk for the next
@@ -1705,10 +1738,22 @@ func (f *RaftBackendFactory) CloseAndPurge(tenantID, db string) error {
 	// again, which no longer names the database; the delete event that
 	// called this is consumed, so nothing would stop a shard it started.
 	f.forgetLocked(key)
-	f.mu.Unlock()
 	if !ok {
+		f.mu.Unlock()
 		return nil
 	}
+	purge := &purgingShard{shardID: rs.shardID, done: make(chan struct{})}
+	if f.purging == nil {
+		f.purging = make(map[raftShardKey]*purgingShard)
+	}
+	f.purging[key] = purge
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		delete(f.purging, key)
+		f.mu.Unlock()
+		close(purge.done)
+	}()
 	if err := f.stopShard(rs); err != nil {
 		return err
 	}
@@ -1718,7 +1763,18 @@ func (f *RaftBackendFactory) CloseAndPurge(tenantID, db string) error {
 	if err := f.barrierReg.RequirePathInsideLocalPools(context.Background(), rs.dataDir); err != nil {
 		return &RaftBackendError{TenantID: tenantID, Database: db, Op: "purge-data-dir", Err: err}
 	}
-	if err := os.RemoveAll(rs.dataDir); err != nil {
+	// The rename is what purges the shard: durable before anything is
+	// removed, it takes the whole directory out of the database's reach at
+	// once and marks it for a start to finish. The log goes before the mark,
+	// so a crash between the two still finds the mark.
+	tombstone := filepath.Join(filepath.Dir(rs.dataDir), purgeTombstoneName(rs.shardID, rs.replicaID))
+	if err := fsync.Rename(rs.dataDir, tombstone); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return &RaftBackendError{TenantID: tenantID, Database: db, Op: "purge-data-dir", Err: err}
+	}
+	if err := f.removeShardLog(rs.shardID, rs.replicaID); err != nil {
+		return &RaftBackendError{TenantID: tenantID, Database: db, Op: "purge-log", Err: err}
+	}
+	if err := fsync.RemoveAll(tombstone); err != nil {
 		return &RaftBackendError{TenantID: tenantID, Database: db, Op: "purge-data-dir", Err: err}
 	}
 	f.logger.Info("dedicated raft database shard data purged",
@@ -1726,6 +1782,101 @@ func (f *RaftBackendFactory) CloseAndPurge(tenantID, db string) error {
 		slog.String("database", db),
 		slog.String("data_dir", rs.dataDir))
 	return nil
+}
+
+// purgeTombstonePrefix starts the name of a purged shard's directory. A
+// database name never holds a '.', so no database's directory has it.
+const purgeTombstonePrefix = ".purge-"
+
+// purgeTombstoneName names the directory a purge renames a shard's data to,
+// beside the databases of its tenant. It carries what is needed to finish the
+// purge without the database's placement, which is gone by then.
+func purgeTombstoneName(shardID, replicaID uint64) string {
+	return purgeTombstonePrefix + strconv.FormatUint(shardID, 10) + "-" + strconv.FormatUint(replicaID, 10)
+}
+
+// parsePurgeTombstone reads a name purgeTombstoneName wrote; ok is false for
+// any other.
+func parsePurgeTombstone(name string) (shardID, replicaID uint64, ok bool) {
+	shard, replica, _ := strings.Cut(strings.TrimPrefix(name, purgeTombstonePrefix), "-")
+	shardID, shardErr := strconv.ParseUint(shard, 10, 64)
+	replicaID, replicaErr := strconv.ParseUint(replica, 10, 64)
+	if shardErr != nil || replicaErr != nil || purgeTombstoneName(shardID, replicaID) != name {
+		return 0, 0, false
+	}
+	return shardID, replicaID, true
+}
+
+// finishPurgesLocked finishes the purges a crash or an error cut short in
+// dir, the directory of a tenant's databases, before shard starting starts. A
+// purge still in flight is left to its caller. A purge of starting itself that
+// cannot be finished refuses the start, which would replay the purged log;
+// any other is logged and waits for the next start. The caller holds f.mu, so
+// no shard starts or registers a WAL meanwhile.
+func (f *RaftBackendFactory) finishPurgesLocked(dir string, starting uint64) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	inFlight := make(map[uint64]bool, len(f.purging))
+	for _, purge := range f.purging {
+		inFlight[purge.shardID] = true
+	}
+	for _, entry := range entries {
+		shardID, replicaID, ok := parsePurgeTombstone(entry.Name())
+		if !ok || inFlight[shardID] {
+			continue
+		}
+		tombstone := filepath.Join(dir, entry.Name())
+		if err := f.finishPurge(tombstone, shardID, replicaID); err != nil {
+			if shardID == starting {
+				return err
+			}
+			f.logger.Warn("interrupted purge of a dedicated raft shard not finished; the next start retries it",
+				slog.Uint64("shard_id", shardID),
+				slog.Uint64("replica_id", replicaID),
+				slog.String("tombstone", tombstone),
+				slog.String("error", err.Error()))
+			continue
+		}
+		f.logger.Info("interrupted purge of a dedicated raft shard finished",
+			slog.Uint64("shard_id", shardID),
+			slog.Uint64("replica_id", replicaID),
+			slog.String("tombstone", tombstone))
+	}
+	return nil
+}
+
+// finishPurge removes what is left of the purged shard tombstone marks, in
+// CloseAndPurge's order and inside this node's own pools alone.
+func (f *RaftBackendFactory) finishPurge(tombstone string, shardID, replicaID uint64) error {
+	if err := f.barrierReg.RequirePathInsideLocalPools(context.Background(), tombstone); err != nil {
+		return err
+	}
+	// The rename may be visible yet not durable: were the log removed first,
+	// a power loss could bring the directory back without its log.
+	if err := fsync.Dir(filepath.Dir(tombstone)); err != nil {
+		return err
+	}
+	if err := f.removeShardLog(shardID, replicaID); err != nil {
+		return err
+	}
+	return fsync.RemoveAll(tombstone)
+}
+
+// removeShardLog removes a stopped replica's log and bootstrap record from
+// the host's WAL and retires the pair, so that neither is replayed again. It
+// is idempotent. The multiplex is asked directly where there is one: the
+// host's RemoveData refuses a replica whose files a volume move relocated,
+// and what else it removes lies in the shard's own directory.
+func (f *RaftBackendFactory) removeShardLog(shardID, replicaID uint64) error {
+	if f.walMux != nil {
+		return f.walMux.RemoveNodeData(shardID, replicaID)
+	}
+	return f.host.RemoveData(shardID, replicaID)
 }
 
 // IsShardJoining reports whether shardID is still in its join bootstrap
