@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package buildgates
 
@@ -195,7 +194,7 @@ func TestArm64IntegrationJob_CanFail(t *testing.T) {
 	cases := map[string]struct{ old, new string }{
 		"prebuilt image":   {`make integration-test-standalone INT_PROJECT="$INT_PROJECT"` + "\n", `make integration-test-standalone INT_PROJECT="$INT_PROJECT" IT_PREBUILT=1` + "\n"},
 		"another if":       {"    if: ${{ ((github.event_name != 'workflow_dispatch'", "    if: ${{ github.event_name == 'schedule' && ((github.event_name != 'workflow_dispatch'"},
-		"a second arm job": {"  integration-standalone:\n    name: Integration (standalone stack)\n    runs-on: ubuntu-latest", "  integration-standalone:\n    name: Integration (standalone stack)\n    runs-on: ubuntu-24.04-arm"},
+		"a second arm job": {"  integration-standalone:\n    name: Integration (standalone stack)\n    runs-on: ${{ github.event_name == 'merge_group' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}", "  integration-standalone:\n    name: Integration (standalone stack)\n    runs-on: ubuntu-24.04-arm"},
 		"required":         {"    needs: [preflight, row, toolchain,", "    needs: [" + arm64IntegrationJob + ", preflight, row, toolchain,"},
 		"suite disabled":   {"      - name: Integration tests (standalone stack, arm64)\n        run: |\n", "      - name: Integration tests (standalone stack, arm64)\n        if: ${{ false }}\n        run: |\n"},
 		"no suite":         {"make integration-test-standalone INT_PROJECT=\"$INT_PROJECT\"\n", "make integration-test-cluster INT_PROJECT=\"$INT_PROJECT\"\n"},
