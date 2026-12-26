@@ -17,12 +17,22 @@ package rag
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
+
+	"github.com/jeremyhahn/go-qrdb/internal/ragkey"
 )
 
 // defaultTopK is the number of results returned when TopK is not set.
 const defaultTopK = 5
+
+// keyNotFoundErr matches the store's "no such key" errors, whichever package
+// declares them.
+type keyNotFoundErr interface {
+	error
+	KeyNotFound() string
+}
 
 // Retriever implements the retrieval leg of the RAG pipeline: embed query →
 // vector search → fetch chunk text → return ranked results.
@@ -96,15 +106,19 @@ func (r *Retriever) Retrieve(ctx context.Context, req *RetrieveRequest) (*Retrie
 		return nil, &RetrievalError{Cause: err}
 	}
 
+	keys := ragkey.FromContext(ctx)
 	results := make([]*RetrievalResult, 0, len(searchResp.Results))
 	for _, sr := range searchResp.Results {
 		docID, chunkIdx, meta := extractChunkMeta(sr.Metadata)
 
 		// Fetch chunk text from the KV store.
-		chunkText, kvErr := r.kvStore.Get(ctx, chunkKVKey(req.Namespace, docID, chunkIdx))
+		chunkText, kvErr := r.kvStore.Get(ctx, keys.Chunk(req.Namespace, docID, chunkIdx))
 		if kvErr != nil {
 			// Skip chunks whose text has been evicted or was never stored.
-			continue
+			if _, missing := errors.AsType[keyNotFoundErr](kvErr); missing {
+				continue
+			}
+			return nil, &RetrievalError{Cause: &StoreError{Op: "read chunk text", Cause: kvErr}}
 		}
 
 		results = append(results, &RetrievalResult{

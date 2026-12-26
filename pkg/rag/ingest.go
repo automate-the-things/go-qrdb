@@ -21,28 +21,10 @@ import (
 	"hash/fnv"
 	"slices"
 	"strconv"
-	"strings"
 
+	"github.com/jeremyhahn/go-qrdb/internal/ragkey"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag/chunker"
 )
-
-// chunkKVKey returns the KV key used to store chunk text.
-// Format: rag:{namespace}:{doc_id}:{chunk_idx}.
-func chunkKVKey(namespace, docID string, chunkIdx int) string {
-	return chunkKVPrefix(namespace, docID) + strconv.Itoa(chunkIdx)
-}
-
-// chunkKVPrefix returns the part of every chunk key of the document before
-// the chunk index: rag:{namespace}:{doc_id}:.
-func chunkKVPrefix(namespace, docID string) string {
-	return "rag:" + namespace + ":" + docID + ":"
-}
-
-// docMetaKVKey returns the KV key used to store document metadata.
-// Format: rag:{namespace}:{doc_id}:meta.
-func docMetaKVKey(namespace, docID string) string {
-	return "rag:" + namespace + ":" + docID + ":meta"
-}
 
 // chunkVectorID produces a stable uint64 vector ID from namespace, docID,
 // and chunk index using FNV-64a hashing.
@@ -82,26 +64,18 @@ func NewIngestor(
 
 // staleChunks returns, in ascending order, the indices at or beyond keep of
 // the chunks stored for the document: the chunks a re-ingest that produces
-// keep chunks leaves behind. A key counts only when its suffix is exactly the
-// decimal index chunkKVKey writes, so another document whose ID extends this
-// one is never matched.
+// keep chunks leaves behind.
 func (ing *Ingestor) staleChunks(ctx context.Context, namespace, docID string, keep int) ([]int, error) {
-	prefix := chunkKVPrefix(namespace, docID)
-	stored, err := ing.kvStore.Scan(ctx, prefix)
+	keys := ragkey.FromContext(ctx)
+	stored, err := ing.kvStore.Scan(ctx, keys.ChunkPrefix(namespace, docID))
 	if err != nil {
 		return nil, &StoreError{Op: "list stored chunks", Cause: err}
 	}
 	var stale []int
 	for key := range stored {
-		suffix, ok := strings.CutPrefix(key, prefix)
-		if !ok {
-			continue
+		if idx, ok := keys.ChunkNumber(key, namespace, docID); ok && idx >= keep {
+			stale = append(stale, idx)
 		}
-		idx, err := strconv.Atoi(suffix)
-		if err != nil || idx < keep || strconv.Itoa(idx) != suffix {
-			continue
-		}
-		stale = append(stale, idx)
 	}
 	slices.Sort(stale)
 	return stale, nil
@@ -114,7 +88,7 @@ func (ing *Ingestor) removeChunk(ctx context.Context, namespace, docID string, i
 	if err := ing.vectorStore.DeleteVector(ctx, namespace, chunkVectorID(namespace, docID, idx)); err != nil {
 		return &StoreError{Op: "remove chunk vector", Cause: err}
 	}
-	if err := ing.kvStore.Delete(ctx, chunkKVKey(namespace, docID, idx)); err != nil {
+	if err := ing.kvStore.Delete(ctx, ragkey.FromContext(ctx).Chunk(namespace, docID, idx)); err != nil {
 		return &StoreError{Op: "remove chunk text", Cause: err}
 	}
 	return nil
@@ -213,20 +187,22 @@ func (ing *Ingestor) Ingest(ctx context.Context, req *IngestRequest) (*IngestRes
 	}
 
 	// Store each chunk's vector and text.
+	keys := ragkey.FromContext(ctx)
 	for i, c := range chunks {
 		vecID := chunkVectorID(req.Namespace, req.Document.ID, i)
 
-		meta := map[string]interface{}{
-			"doc_id":      req.Document.ID,
-			"chunk_index": strconv.Itoa(i),
-			"namespace":   req.Namespace,
-		}
+		meta := make(map[string]interface{}, len(req.Document.Metadata)+len(c.Metadata)+3)
 		for k, v := range req.Document.Metadata {
 			meta[k] = v
 		}
 		for k, v := range c.Metadata {
 			meta[k] = v
 		}
+		// Written last: retrieval finds the chunk's text by these, so a
+		// document's own metadata must not replace them.
+		meta["doc_id"] = req.Document.ID
+		meta["chunk_index"] = strconv.Itoa(i)
+		meta["namespace"] = req.Namespace
 
 		_, err = ing.vectorStore.UpsertVector(ctx, &UpsertVecRequest{
 			Namespace: req.Namespace,
@@ -239,7 +215,7 @@ func (ing *Ingestor) Ingest(ctx context.Context, req *IngestRequest) (*IngestRes
 		}
 
 		// Persist chunk text in the KV store.
-		if err = ing.kvStore.Put(ctx, chunkKVKey(req.Namespace, req.Document.ID, i), []byte(c.Text)); err != nil {
+		if err = ing.kvStore.Put(ctx, keys.Chunk(req.Namespace, req.Document.ID, i), []byte(c.Text)); err != nil {
 			return nil, &StoreError{Op: "store chunk text", Cause: err}
 		}
 	}
@@ -264,7 +240,7 @@ func (ing *Ingestor) Ingest(ctx context.Context, req *IngestRequest) (*IngestRes
 	if err != nil {
 		return nil, &StoreError{Op: "encode document record", Cause: err}
 	}
-	if err = ing.kvStore.Put(ctx, docMetaKVKey(req.Namespace, req.Document.ID), docJSON); err != nil {
+	if err = ing.kvStore.Put(ctx, keys.Record(req.Namespace, req.Document.ID), docJSON); err != nil {
 		return nil, &StoreError{Op: "store document record", Cause: err}
 	}
 

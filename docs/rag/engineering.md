@@ -100,12 +100,24 @@ embedding service.
 - **Chunk text lives in the KV store; the vector carries the reference.**
   Retrieval is search-then-fetch, which is why `RAGQueryResult` can return
   `chunk_text` while the vector index stays dense.
+- **The vector's `doc_id`, `chunk_index` and `namespace` are the pipeline's.**
+  They are written over any document metadata of the same name, so a document
+  cannot point its vector at another chunk's text. The document record keeps
+  the metadata as given.
+- **Only a missing chunk text is skipped.** A result whose text the store does
+  not hold is left out; any other read error fails the query. Delete likewise
+  answers not-found only for a missing record. Missing is told from other
+  errors by the store error's `KeyNotFound() string` method.
+- **Documents are listed in ID order**, sorted before `Offset` and `Limit`
+  apply, and a record that cannot be decoded fails the list.
 - **`ChunkIndex` is the chunk's position within its document**, so a caller can
   reassemble neighbouring context.
 - **`Score` is the similarity score from the underlying vector search**, and its
   scale follows the namespace's distance metric — see
   [../vectors/](../vectors/engineering.md).
-- **Results are ordered by score**, best first, bounded by `TopK`.
+- **Results are ordered by score**, best first, bounded by `TopK`. With a
+  filter they are the `TopK` nearest matches among the 10,000 nearest chunks;
+  see [search modes](../vectors/engineering.md#search-modes).
 - **A query embeds with the same provider/model the caller names**, and the
   caller is responsible for that matching the model the corpus was ingested
   with. Mismatched models produce nonsense scores with no error.
@@ -155,8 +167,8 @@ Source: `pkg/service/rag_errors.go`.
 | `*RAGServiceClosedError` | the service has been closed | yes |
 | `*RAGDocumentNotFoundError` | the document does not exist in the namespace | yes |
 | `*RAGIngestError` | ingest failed; wraps the cause: `*rag.DocumentTooLargeError` (a document over `max_document_size`, class TooLarge: 413 / `RESOURCE_EXHAUSTED`), `*rag.ChunkingError` (empty text or a chunk setting the chunker refuses, class InvalidArgument: 400 / `INVALID_ARGUMENT`), `*rag.EmbeddingError` (embedding, namespace creation or a vector write) or `*rag.StoreError` (a KV write), both internal | yes |
-| `*RAGQueryError` | query or list failed; wraps the cause, which for a missing vector namespace is `*NamespaceNotFoundError` | yes |
-| `*RAGDeleteError` | removing a chunk's vector or text, or the document record, failed after the document was found; wraps the cause; the record survives, so the delete is retried | yes |
+| `*RAGQueryError` | query or list failed, a chunk text that cannot be read and a document record that cannot be decoded included; wraps the cause, which for a missing vector namespace is `*NamespaceNotFoundError` | yes |
+| `*RAGDeleteError` | the document record could not be read or decoded, or removing a chunk's vector or text, or the record, failed; wraps the cause; the record survives, so the delete is retried | yes |
 | `*RAGTenantRequiredError` (`rag_scope.go`) | an authenticated node received a call carrying no tenant | yes |
 
 | Condition | Behavior |
@@ -177,9 +189,10 @@ Source: `pkg/service/rag_errors.go`.
   chunk, its number. A string member ends with its own end mark, so no two
   pairs of namespace and document ID share a key, and a list of namespace `a`
   holds no document of `a:b`. A colon is an ordinary character in a namespace
-  and in a document ID. The key builders are declared once.
+  and in a document ID. The key builders are declared once, in
+  `internal/ragkey`.
   Members build keys in this layout only once every member advertises its
-  cluster feature (row `rolling-upgrades`, clause (4)); until then every
+  cluster feature, `rag-key-members` (`featuregate.RAGKeyMembers`) (row `rolling-upgrades`, clause (4)); until then every
   member builds the layout of the previous release, so a document ingested
   through one member is found through every other. A release reads and writes
   only its own key layout once the feature is active:
@@ -220,12 +233,24 @@ corpus, not a migration.
   `rag_scope_store_test.go` and `rag_tenant_test.go` pin that every record
   resolves per call to the request's (tenant, database), and that an unbound
   binding, a call with no tenant, a sealed database and another tenant's
-  database are refused.
+  database are refused. `rag_keys_test.go` pins that documents whose
+  namespace and ID join to one text with a colon stay apart through ingest,
+  re-ingest, query, list and delete, and that the key layout follows the
+  cluster feature and never changes within a call.
+- **Keys** (`internal/ragkey`): `ragkey_test.go` pins both layouts and that
+  no two pairs of namespace and document ID share a key.
+  `pkg/server/lifecycle/rag_key_gates_test.go` pins which layout a
+  standalone node, a gated cluster and a cluster without feature gates use.
 - **Integration**: `TestRAG_CLI_PerProtocol` (`make integration-test-rag`)
   drives every `qrdb rag` verb over REST, gRPC, QUIC, MCP and the Unix socket
   against a node with no embedding provider: flag validation and the
-  not-configured refusal. Ingest, query, list and delete against a configured
-  provider run in the Docker `test/integration/api` suite
+  not-configured refusal. `TestRAG_CLI_Cluster_PerProtocol` runs a
+  three-node cluster with an embedding server inside the test: colon names
+  over every transport, and a delete without a quorum, which fails and is
+  finished by deleting again. `TestRAG_CLI_SealedDatabase_PerProtocol`
+  deletes from a sealed database over every transport and asserts the sealed
+  refusal, not a missing document. Ingest, query, list and delete against a
+  configured provider also run in the Docker `test/integration/api` suite
   (`TestRAGIngestQueryE2E`, `TestRAGListDeleteDocumentE2E`).
 
 ## Observability

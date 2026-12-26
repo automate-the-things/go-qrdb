@@ -50,8 +50,14 @@ chunk field takes the node's `rag` configuration default
   "filter": { "source": "manual.pdf" } }
 ```
 
-`filter` narrows the search by chunk metadata. **It has no CLI flag** — it is
-reachable through the SDK and this API only.
+`filter` keeps only the chunks whose metadata holds every given value. The
+query looks past the nearest chunks that do not match until it has `top_k`
+matches, and stops after the 10,000 nearest chunks; it then returns the matches
+it has. **It has no CLI flag** — it is reachable through the SDK and this API
+only.
+
+`doc_id`, `chunk_index` and `namespace` in a chunk's metadata are always the
+pipeline's own values: a document's metadata cannot replace them.
 
 Response — `RAGQueryResponse`:
 
@@ -79,7 +85,10 @@ Response: `{"document_id": ..., "chunks_removed": 37}`.
 ## Pagination
 
 `RAGListDocuments` is **offset-based**: `limit` and `offset`, with `total`
-reporting the corpus size. `limit: 0` means no limit. Query results are bounded
+reporting the corpus size. `limit: 0` means no limit. Documents are listed in ID
+order, so walking the pages of an unchanged namespace returns each document
+once. A document record that cannot be decoded fails the list with an error that
+names the document. Query results are bounded
 by `top_k` and are not paginated.
 
 ## Status and error mapping
@@ -89,6 +98,7 @@ by `top_k` and are not paginated.
 | Success | 200 | `OK` |
 | Unknown vector namespace on query | 404 | `NOT_FOUND` — `*NamespaceNotFoundError`; ingest creates the namespace on first use |
 | Unknown document on delete | 404 | `NOT_FOUND` — `*RAGDocumentNotFoundError` |
+| A document record or chunk text that cannot be read or decoded | 500, or the status of the cause (a sealed barrier is 503) | `INTERNAL`, or the code of the cause — `*RAGQueryError` on query and list, `*RAGDeleteError` on delete, never not-found |
 | Empty document text, or a chunk setting the chunker refuses | 400 | `INVALID_ARGUMENT` — `*RAGIngestError` wrapping `*rag.ChunkingError` |
 | Document over `max_document_size` | 413 | `RESOURCE_EXHAUSTED` — `*RAGIngestError` wrapping `*rag.DocumentTooLargeError`, refused before chunking |
 | Embedding or store failure during ingest | 500 | `INTERNAL` — `*RAGIngestError` |

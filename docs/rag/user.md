@@ -63,8 +63,11 @@ applies only where they split an oversized sentence or paragraph.
 reranking downstream is a reasonable strategy.
 
 **Metadata filters.** Add metadata at ingest so you can narrow at query time.
-Filtering shrinks the search space and improves relevance. There is no CLI flag
-for it — use the SDK or REST:
+A filtered query returns the `top_k` nearest chunks that match, looking past
+nearer chunks that do not. It looks at no more than the 10,000 nearest chunks,
+so a filter that matches very few chunks of a large namespace can return fewer.
+A separate namespace avoids that limit. There is no CLI flag for filters — use
+the SDK or REST:
 
 ```bash
 curl --cert client.pem --key client-key.pem --cacert ca.pem \
@@ -88,6 +91,8 @@ qrdb rag ingest --namespace docs --id manual-v2 --text "$(cat manual-updated.txt
 qrdb rag list --namespace docs --limit 50 --output json
 ```
 
+Documents come in ID order; add `--offset 50` for the next page.
+
 **Remove a document and its vectors.**
 
 ```bash
@@ -96,7 +101,19 @@ qrdb rag delete --namespace docs --id manual-v1
 
 The response says how many chunks went with it.
 
+**Name namespaces and documents freely.** A colon has no special meaning:
+document `b:c` in namespace `a` and document `c` in namespace `a:b` are two
+documents.
+
 ## Troubleshooting
+
+**Documents are gone after an upgrade.** The release that changed how documents
+are stored does not read those an earlier release ingested: they are not listed
+or found. In a cluster this starts when the last member runs the new release.
+Ingest every document again. Until you do, the old embeddings still
+take part in the search but return no text, so a query can return fewer than
+`top_k` results; ingest a document with the same `--id` and chunk settings to
+replace its embeddings.
 
 **Query results are nonsense but there is no error.** Almost certainly the query
 was embedded with a different model from the corpus. Vectors from different

@@ -17,9 +17,16 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
 	"sync/atomic"
+
+	"github.com/jeremyhahn/go-qrdb/internal/ragkey"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 )
 
 // RAGServicer manages the RAG pipeline: document ingestion, semantic retrieval,
@@ -108,6 +115,15 @@ type RAGRetriever interface {
 // RAGServiceOption is a functional option for NewRAGService.
 type RAGServiceOption func(*ragService)
 
+// WithRAGFeatureGates sets the cluster's feature gates. Until
+// featuregate.RAGKeyMembers is active the service, its ingestor and its
+// retriever keep the documents under the keys of the previous release, so one
+// ingested through this member is found through a member that runs it. Without
+// the option every member is taken to run this release.
+func WithRAGFeatureGates(gates FeatureGatedHost) RAGServiceOption {
+	return func(s *ragService) { s.featureGates = gates }
+}
+
 // ragDocumentMeta is used for JSON serialization of document metadata stored
 // in the KV store. It mirrors the shape of pkg/rag.DocumentInfo but is defined
 // locally to avoid importing the build-tag-guarded package.
@@ -124,6 +140,9 @@ type ragService struct {
 	retriever RAGRetriever
 	kvSvc     *ScopedRAGStore
 	closed    atomic.Bool
+
+	// featureGates is what WithRAGFeatureGates set, or nil.
+	featureGates FeatureGatedHost
 }
 
 // Compile-time assertion that ragService implements RAGServicer.
@@ -159,6 +178,19 @@ func (s *ragService) BindRegistry(reg Registry, opts ...RAGBindOption) {
 	s.kvSvc.binding.Bind(reg, opts...)
 }
 
+// withKeyLayout returns ctx carrying the key layout of one call. It is read
+// here, once per call, and the ingestor and the retriever take it from the
+// context, so a call the feature activates under stays in one layout. The
+// gate is asked for shard 0: the keys are written through whichever group
+// holds the database, so every member of the cluster must support them.
+func (s *ragService) withKeyLayout(ctx context.Context) (context.Context, ragkey.Layout) {
+	layout := ragkey.Members
+	if s.featureGates != nil && !s.featureGates.FeatureEnabled(0, featuregate.RAGKeyMembers) {
+		layout = ragkey.Colon
+	}
+	return ragkey.WithLayout(ctx, layout), layout
+}
+
 // IngestDocument validates the request, delegates to the Ingestor, and
 // returns a summary of the ingestion result.
 func (s *ragService) IngestDocument(ctx context.Context, req *IngestDocumentRequest) (*IngestDocumentResponse, error) {
@@ -166,6 +198,7 @@ func (s *ragService) IngestDocument(ctx context.Context, req *IngestDocumentRequ
 		return nil, &RAGServiceClosedError{}
 	}
 
+	ctx, _ = s.withKeyLayout(ctx)
 	resp, err := s.ingestor.Ingest(ctx, req)
 	if err != nil {
 		return nil, &RAGIngestError{Cause: err}
@@ -185,6 +218,7 @@ func (s *ragService) Query(ctx context.Context, req *RAGQueryRequest) (*RAGQuery
 		return nil, &RAGServiceClosedError{}
 	}
 
+	ctx, _ = s.withKeyLayout(ctx)
 	resp, err := s.retriever.Retrieve(ctx, req)
 	if err != nil {
 		return nil, &RAGQueryError{Cause: err}
@@ -212,10 +246,14 @@ func (s *ragService) DeleteDocument(ctx context.Context, req *DeleteRAGDocumentR
 	}
 
 	// Look up the document metadata to determine chunk count.
-	metaKey := ragDocMetaKey(req.Namespace, req.DocumentID)
+	ctx, keys := s.withKeyLayout(ctx)
+	metaKey := keys.Record(req.Namespace, req.DocumentID)
 	metaBytes, err := s.kvSvc.Get(ctx, metaKey)
 	if err != nil {
-		return nil, &RAGDocumentNotFoundError{ID: req.DocumentID, Namespace: req.Namespace}
+		if _, missing := errors.AsType[keyNotFoundErr](err); missing {
+			return nil, &RAGDocumentNotFoundError{ID: req.DocumentID, Namespace: req.Namespace}
+		}
+		return nil, &RAGDeleteError{ID: req.DocumentID, Cause: err}
 	}
 
 	var docInfo ragDocumentMeta
@@ -239,29 +277,42 @@ func (s *ragService) DeleteDocument(ctx context.Context, req *DeleteRAGDocumentR
 	}, nil
 }
 
-// ListDocuments returns metadata about all ingested documents in a namespace,
-// with optional pagination via Limit/Offset.
+// ragRecordDecodeError reports a stored document record that is not valid.
+type ragRecordDecodeError struct {
+	documentID string
+	cause      error
+}
+
+func (e *ragRecordDecodeError) Error() string {
+	return fmt.Sprintf("decode the record of document %q: %v", e.documentID, e.cause)
+}
+
+func (e *ragRecordDecodeError) Unwrap() error { return e.cause }
+
+// ListDocuments returns metadata about the ingested documents in a namespace
+// in document ID order, so pages taken with Limit and Offset do not overlap.
+// A document record that cannot be decoded fails the call.
 func (s *ragService) ListDocuments(ctx context.Context, req *ListRAGDocumentsRequest) (*ListRAGDocumentsResponse, error) {
 	if s.closed.Load() {
 		return nil, &RAGServiceClosedError{}
 	}
 
-	prefix := "rag:" + req.Namespace + ":"
-	raw, err := s.kvSvc.Scan(ctx, prefix)
+	ctx, keys := s.withKeyLayout(ctx)
+	raw, err := s.kvSvc.Scan(ctx, keys.NamespacePrefix(req.Namespace))
 	if err != nil {
 		return nil, &RAGQueryError{Cause: err}
 	}
 
-	// Collect document metadata entries (keys ending in ":meta").
-	const metaSuffix = ":meta"
+	// The scan also holds the chunk texts.
 	docs := make([]*RAGDocumentInfo, 0, len(raw))
 	for key, val := range raw {
-		if len(key) < len(metaSuffix) || key[len(key)-len(metaSuffix):] != metaSuffix {
+		docID, ok := keys.RecordDocument(key, req.Namespace)
+		if !ok {
 			continue
 		}
 		var info ragDocumentMeta
 		if err = json.Unmarshal(val, &info); err != nil {
-			continue
+			return nil, &RAGQueryError{Cause: &ragRecordDecodeError{documentID: docID, cause: err}}
 		}
 		docs = append(docs, &RAGDocumentInfo{
 			ID:         info.ID,
@@ -270,6 +321,11 @@ func (s *ragService) ListDocuments(ctx context.Context, req *ListRAGDocumentsReq
 			Metadata:   info.Metadata,
 		})
 	}
+
+	// The scan is a map, so its order differs from call to call.
+	slices.SortFunc(docs, func(a, b *RAGDocumentInfo) int {
+		return cmp.Or(cmp.Compare(a.ID, b.ID), cmp.Compare(a.Namespace, b.Namespace))
+	})
 
 	total := len(docs)
 
@@ -296,9 +352,4 @@ func (s *ragService) ListDocuments(ctx context.Context, req *ListRAGDocumentsReq
 func (s *ragService) Close() error {
 	s.closed.CompareAndSwap(false, true)
 	return nil
-}
-
-// ragDocMetaKey mirrors the metadata key format used by the Ingestor.
-func ragDocMetaKey(namespace, docID string) string {
-	return "rag:" + namespace + ":" + docID + ":meta"
 }
