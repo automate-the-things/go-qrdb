@@ -275,6 +275,7 @@ func TestAuditHome_Cluster_IsolatedTenantTrail(t *testing.T) {
 	start("R1")
 	leaderPort := open(func(port int) { initAndUnsealBarrier(t, ca, port, auditHomePassphrase) })
 	waitForFeatureActive(t, logs, featuregate.AuditAppend, 12*featuregate.DefaultRefreshInterval)
+	waitForRaftTenantFeatures(t, logs)
 
 	sysClient := mtlsHTTPClient(t, ca, 30*time.Second)
 	createVolumePoolREST(t, sysClient, leaderPort, "default")

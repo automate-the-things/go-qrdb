@@ -213,13 +213,21 @@ func startIsolationRaftCluster(t *testing.T, bins []string) *iraftCluster {
 	createVolumePoolREST(t, c.sysClient, c.leaderPort, "default")
 	waitForVolumePoolReady(t, c.sysClient, c.leaderPort, "default", len(c.dataDirs), 60*time.Second)
 
-	// Each node learns of a feature's activation on its own, and a tenant's
-	// barrier init runs on every node: one that has not learned of these two
-	// yet refuses it, whatever the node that took the tenant create knows.
-	for _, f := range []feature.Feature{featuregate.GuardedWrites, featuregate.PerNodeBarrierKeys} {
-		waitForFeatureActive(t, c.logs, f, 90*time.Second)
-	}
+	waitForRaftTenantFeatures(t, c.logs)
 	return c
+}
+
+// waitForRaftTenantFeatures waits until every node, whose logs the caller
+// captured from its start, has the features active that the create of a
+// raft-isolated tenant needs. Each node learns of a feature's activation on
+// its own, and a tenant's barrier init runs on every node: one that has not
+// learned of these two yet refuses it, whatever the node that took the tenant
+// create knows.
+func waitForRaftTenantFeatures(t *testing.T, logs []*nodeLog) {
+	t.Helper()
+	for _, f := range []feature.Feature{featuregate.GuardedWrites, featuregate.PerNodeBarrierKeys} {
+		waitForFeatureActive(t, logs, f, 90*time.Second)
+	}
 }
 
 func TestIsolationRaft_EndToEnd(t *testing.T) {
