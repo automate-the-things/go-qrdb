@@ -169,6 +169,8 @@ qrdb database unseal secure --secret "$SECRET"
 | `--enabled` | bool | enable the encryption barrier |
 | `--disabled` | bool | disable it |
 
+One of the two is required; a call with neither is refused.
+
 ## Configuration verbs
 
 ### `qrdb database update-protocol <name>`
@@ -223,7 +225,14 @@ restart and a backup; `qrdb database info` shows it.
 
 ```bash
 qrdb database update-etcd k8s --enabled --listen-addr :2379
+qrdb database update-etcd k8s --disabled
 ```
+
+One of `--enabled` and `--disabled` is required; a call with neither is
+refused. The call replaces the whole etcd setting. `--enabled` without
+`--listen-addr` is refused by the server and the stored setting stays;
+`--disabled` without an address clears the stored address and URLs, so name
+them again when you enable etcd.
 
 Sets the etcd setting alone; the MySQL and PostgreSQL settings stay as they
 were. Change those with

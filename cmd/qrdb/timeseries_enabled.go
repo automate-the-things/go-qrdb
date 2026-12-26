@@ -63,6 +63,10 @@ func newTSWriteCmd() *cobra.Command {
 		Use:   "write",
 		Short: "Write a time-series data point",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			parsed, err := parseTags(tags)
+			if err != nil {
+				return err
+			}
 			if timestamp == 0 {
 				timestamp = time.Now().UnixNano()
 			}
@@ -70,7 +74,7 @@ func newTSWriteCmd() *cobra.Command {
 				Metric:      metric,
 				Value:       value,
 				TimestampNs: timestamp,
-				Tags:        parseTags(tags),
+				Tags:        parsed,
 			}
 			if err := client.TimeSeries().TSWrite(cmd.Context(), point); err != nil {
 				return err
@@ -82,7 +86,7 @@ func newTSWriteCmd() *cobra.Command {
 	cmd.Flags().StringVar(&metric, "metric", "", "Metric name")
 	cmd.Flags().Float64Var(&value, "value", 0, "Data point value")
 	cmd.Flags().Int64Var(&timestamp, "timestamp", 0, "Nanosecond timestamp (default: current time)")
-	cmd.Flags().StringSliceVar(&tags, "tag", nil, "Tags in k=v format (repeatable)")
+	cmd.Flags().StringArrayVar(&tags, "tag", nil, "Tag in k=v format, one per flag (repeatable)")
 	_ = cmd.MarkFlagRequired("metric")
 	_ = cmd.MarkFlagRequired("value")
 	return cmd
@@ -136,11 +140,15 @@ func newTSQueryCmd() *cobra.Command {
 		Use:   "query",
 		Short: "Query time-series data points",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			parsed, err := parseTags(tags)
+			if err != nil {
+				return err
+			}
 			req := &transport.TSQueryRequest{
 				Metric:     metric,
 				StartNs:    startNs,
 				EndNs:      endNs,
-				Tags:       parseTags(tags),
+				Tags:       parsed,
 				Limit:      limit,
 				Descending: descending,
 			}
@@ -176,7 +184,7 @@ func newTSQueryCmd() *cobra.Command {
 	cmd.Flags().StringVar(&metric, "metric", "", "Metric name")
 	cmd.Flags().Int64Var(&startNs, "start", 0, "Start timestamp in nanoseconds")
 	cmd.Flags().Int64Var(&endNs, "end", 0, "End timestamp in nanoseconds")
-	cmd.Flags().StringSliceVar(&tags, "tag", nil, "Filter tags in k=v format (repeatable)")
+	cmd.Flags().StringArrayVar(&tags, "tag", nil, "Filter tag in k=v format, one per flag (repeatable)")
 	cmd.Flags().Int32Var(&limit, "limit", 0, "Maximum number of results")
 	cmd.Flags().BoolVar(&descending, "desc", false, "Descending order")
 	_ = cmd.MarkFlagRequired("metric")
@@ -244,19 +252,20 @@ func newTSAggregateCmd() *cobra.Command {
 	return cmd
 }
 
-func parseTags(tags []string) []transport.TSTag {
+// parseTags reads the values of --tag, one key=value tag each. A value that is
+// not one is refused: a dropped tag stores a point under the wrong series or
+// widens a query.
+func parseTags(tags []string) ([]transport.TSTag, error) {
 	if len(tags) == 0 {
-		return nil
+		return nil, nil
 	}
 	parsed := make([]transport.TSTag, 0, len(tags))
 	for _, t := range tags {
-		parts := strings.SplitN(t, "=", 2)
-		if len(parts) == 2 {
-			parsed = append(parsed, transport.TSTag{
-				Key:   parts[0],
-				Value: parts[1],
-			})
+		key, value, ok := strings.Cut(t, "=")
+		if !ok || key == "" {
+			return nil, &InvalidFlagValueError{Flag: "tag", Value: t, Want: "key=value"}
 		}
+		parsed = append(parsed, transport.TSTag{Key: key, Value: value})
 	}
-	return parsed
+	return parsed, nil
 }

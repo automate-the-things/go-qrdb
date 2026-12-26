@@ -31,8 +31,7 @@ func addDatabaseUpdateEtcdCmd(parent *cobra.Command) {
 // newDatabaseUpdateEtcdCmd creates the "database update-etcd" subcommand.
 func newDatabaseUpdateEtcdCmd() *cobra.Command {
 	var (
-		enabled       bool
-		disabled      bool
+		enabled       func() bool
 		listenAddr    string
 		advertiseURLs []string
 	)
@@ -40,14 +39,16 @@ func newDatabaseUpdateEtcdCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "update-etcd <name>",
 		Short: "Update etcd protocol configuration",
-		Long:  "Update the etcd wire protocol configuration for a database.",
-		Args:  cobra.ExactArgs(1),
+		Long: `Update the etcd wire protocol configuration for a database. Give --enabled or
+--disabled. The call replaces the whole setting: --enabled needs --listen-addr,
+and an address or URL list left out is not kept from before.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 
 			req := transport.UpdateDatabaseEtcdRequest{
 				Name:                name,
-				Enabled:             enabled,
+				Enabled:             enabled(),
 				ListenAddr:          listenAddr,
 				AdvertiseClientURLs: advertiseURLs,
 			}
@@ -61,11 +62,9 @@ func newDatabaseUpdateEtcdCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVar(&enabled, "enabled", false, "Enable etcd wire protocol")
-	cmd.Flags().BoolVar(&disabled, "disabled", false, "Disable etcd wire protocol")
+	enabled = bindEnabledFlags(cmd, "etcd wire protocol")
 	cmd.Flags().StringVar(&listenAddr, "listen-addr", "", "Etcd listen address")
 	cmd.Flags().StringSliceVar(&advertiseURLs, "advertise-urls", nil, "Etcd advertise client URLs")
-	cmd.MarkFlagsMutuallyExclusive("enabled", "disabled")
 
 	return cmd
 }
