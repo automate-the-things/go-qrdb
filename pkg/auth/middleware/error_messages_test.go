@@ -128,15 +128,20 @@ func mustPanic(t *testing.T, name string, fn func()) {
 }
 
 // A middleware with no public limiter wired admits a public request.
-func TestLimitPublicHTTP_UnwiredAdmits(t *testing.T) {
+func TestAdmit_PublicUnwiredAdmits(t *testing.T) {
+	call := Call{
+		Method:     "GET /v1/health",
+		Transport:  TransportREST,
+		Permission: "public:health",
+		Public:     true,
+		Source:     "192.0.2.1:5555",
+	}
 	var nilMW *AuthMiddleware
-	r := httptest.NewRequest(http.MethodGet, "/v1/health", nil)
-	if !nilMW.LimitPublicHTTP(httptest.NewRecorder(), r, "public:health") {
-		t.Fatal("nil middleware refused a public request")
+	if err := nilMW.Admit(context.Background(), call); err != nil {
+		t.Fatalf("nil middleware refused a public request: %v", err)
 	}
-	r = r.WithContext(auth.WithRemoteAddr(r.Context(), "192.0.2.1:5555"))
-	if !(&AuthMiddleware{}).LimitPublicHTTP(httptest.NewRecorder(), r, "public:health") {
-		t.Fatal("unwired limiter refused a public request")
+	if err := (&AuthMiddleware{}).Admit(context.Background(), call); err != nil {
+		t.Fatalf("unwired limiter refused a public request: %v", err)
 	}
-	restRouteNoop(httptest.NewRecorder(), r)
+	restRouteNoop(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/health", nil))
 }
