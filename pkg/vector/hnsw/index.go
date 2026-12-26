@@ -147,8 +147,17 @@ func (idx *HNSWIndex) insertAtLayer(id uint64, vector []float32, layer int) erro
 	return nil
 }
 
-// Search performs k-NN search for the given query vector.
+// Search performs k-NN search for the given query vector with the index's
+// configured search width.
 func (idx *HNSWIndex) Search(query []float32, k int) ([]*SearchResult, error) {
+	return idx.searchWithEf(query, k, 0)
+}
+
+// searchWithEf performs k-NN search with the search width ef for this call
+// only. An ef of 0 or less keeps the index's configured width. The width never
+// falls below k. The index itself is not changed, so searches with different
+// widths may run side by side.
+func (idx *HNSWIndex) searchWithEf(query []float32, k, ef int) ([]*SearchResult, error) {
 	// Check if index is empty first
 	if idx.nodeCount.Load() == 0 {
 		return nil, ErrEmptyIndex
@@ -186,14 +195,16 @@ func (idx *HNSWIndex) Search(query []float32, k int) ([]*SearchResult, error) {
 	}
 
 	// Search layer 0 with ef parameter
-	ef := idx.config.EfSearch
+	if ef <= 0 {
+		ef = idx.config.EfSearch
+	}
 	if k > ef {
 		ef = k
 	}
 	candidates = idx.searchLayer(query, candidates, ef, 0)
 
 	// Convert to results and sort
-	results := make([]*SearchResult, 0, k)
+	results := make([]*SearchResult, 0, min(k, len(candidates)))
 	for i := 0; i < len(candidates) && i < k; i++ {
 		results = append(results, &SearchResult{
 			ID:       candidates[i].id,

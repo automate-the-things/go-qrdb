@@ -911,14 +911,33 @@ func newVectorUpdateMetadataCmd() *cobra.Command {
 // Search commands
 // ---------------------------------------------------------------------------
 
+// vectorSearchFlags are the options every similarity search command takes.
+type vectorSearchFlags struct {
+	efSearch int
+	minScore float64
+}
+
+// register adds the flags to cmd.
+func (f *vectorSearchFlags) register(cmd *cobra.Command) {
+	cmd.Flags().IntVar(&f.efSearch, "ef-search", 0, "Search width of an hnsw index for this request only (0 keeps the namespace's value; other index types ignore it)")
+	cmd.Flags().Float64Var(&f.minScore, "min-score", 0, "Lowest score a result may have; 0 and negative values are bounds (no bound when the flag is not given)")
+}
+
+// bound is the score bound the command line gave, nil when it gave none.
+func (f *vectorSearchFlags) bound(cmd *cobra.Command) *float32 {
+	if !cmd.Flags().Changed("min-score") {
+		return nil
+	}
+	return new(float32(f.minScore))
+}
+
 // newVectorSearchCmd creates the "vector search" subcommand.
 func newVectorSearchCmd() *cobra.Command {
 	var (
 		namespace   string
 		vectorStr   string
 		k           int
-		efSearch    int
-		minScore    float64
+		options     vectorSearchFlags
 		consistency string
 		shardID     uint64
 	)
@@ -941,8 +960,8 @@ func newVectorSearchCmd() *cobra.Command {
 				Namespace:   namespace,
 				QueryVector: vec,
 				K:           k,
-				EfSearch:    efSearch,
-				MinScore:    float32(minScore),
+				EfSearch:    options.efSearch,
+				MinScore:    options.bound(cmd),
 				Consistency: cl,
 				ShardID:     shardID,
 			}
@@ -959,8 +978,7 @@ func newVectorSearchCmd() *cobra.Command {
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Namespace name")
 	cmd.Flags().StringVar(&vectorStr, "vector", "", "Comma-separated float query vector")
 	cmd.Flags().IntVar(&k, "k", 0, "Number of nearest neighbors")
-	cmd.Flags().IntVar(&efSearch, "ef-search", 0, "HNSW ef parameter for search")
-	cmd.Flags().Float64Var(&minScore, "min-score", 0, "Minimum similarity score threshold")
+	options.register(cmd)
 	cmd.Flags().StringVar(&consistency, "consistency", "", "Consistency level: default, leader, any")
 	cmd.Flags().Uint64Var(&shardID, "shard-id", 0, "Target shard ID")
 	_ = cmd.MarkFlagRequired("namespace")
@@ -1051,8 +1069,7 @@ func newVectorSearchHybridCmd() *cobra.Command {
 		vectorStr   string
 		filtersStr  string
 		k           int
-		efSearch    int
-		minScore    float64
+		options     vectorSearchFlags
 		consistency string
 		shardID     uint64
 	)
@@ -1080,8 +1097,8 @@ func newVectorSearchHybridCmd() *cobra.Command {
 				QueryVector:    vec,
 				MetadataFilter: filters,
 				K:              k,
-				EfSearch:       efSearch,
-				MinScore:       float32(minScore),
+				EfSearch:       options.efSearch,
+				MinScore:       options.bound(cmd),
 				Consistency:    cl,
 				ShardID:        shardID,
 			}
@@ -1099,8 +1116,7 @@ func newVectorSearchHybridCmd() *cobra.Command {
 	cmd.Flags().StringVar(&vectorStr, "vector", "", "Comma-separated float query vector")
 	cmd.Flags().StringVar(&filtersStr, "filters", "", "JSON metadata filter object")
 	cmd.Flags().IntVar(&k, "k", 0, "Number of nearest neighbors")
-	cmd.Flags().IntVar(&efSearch, "ef-search", 0, "HNSW ef parameter for search")
-	cmd.Flags().Float64Var(&minScore, "min-score", 0, "Minimum similarity score threshold")
+	options.register(cmd)
 	cmd.Flags().StringVar(&consistency, "consistency", "", "Consistency level: default, leader, any")
 	cmd.Flags().Uint64Var(&shardID, "shard-id", 0, "Target shard ID")
 	_ = cmd.MarkFlagRequired("namespace")
@@ -1117,6 +1133,7 @@ func newVectorSearchByIDCmd() *cobra.Command {
 		namespace   string
 		idStr       string
 		k           int
+		options     vectorSearchFlags
 		consistency string
 		shardID     uint64
 	)
@@ -1139,6 +1156,8 @@ func newVectorSearchByIDCmd() *cobra.Command {
 				Namespace:   namespace,
 				ID:          id,
 				K:           k,
+				EfSearch:    options.efSearch,
+				MinScore:    options.bound(cmd),
 				Consistency: cl,
 				ShardID:     shardID,
 			}
@@ -1155,6 +1174,7 @@ func newVectorSearchByIDCmd() *cobra.Command {
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Namespace name")
 	cmd.Flags().StringVar(&idStr, "id", "", "Source vector ID (uint64)")
 	cmd.Flags().IntVar(&k, "k", 0, "Number of nearest neighbors")
+	options.register(cmd)
 	cmd.Flags().StringVar(&consistency, "consistency", "", "Consistency level: default, leader, any")
 	cmd.Flags().Uint64Var(&shardID, "shard-id", 0, "Target shard ID")
 	_ = cmd.MarkFlagRequired("namespace")

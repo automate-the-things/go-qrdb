@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"strconv"
 
+	"github.com/jeremyhahn/go-qrdb/sdk/go/internal/searchopts"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -823,11 +824,25 @@ func (t *Transport) UpdateMetadata(ctx context.Context, req *transport.UpdateVec
 	}, nil
 }
 
+// addSearchOptions adds the options every vector search tool takes. A bound
+// that is not set is left out: 0 is a bound.
+func addSearchOptions(args map[string]any, efSearch int, minScore *float32) {
+	if efSearch != 0 {
+		args["ef_search"] = efSearch
+	}
+	if minScore != nil {
+		args["min_score"] = *minScore
+	}
+}
+
 // SearchSimilar performs a k-nearest-neighbor search using a query
 // vector. Calls the qrdb_vector_search_similar MCP tool.
 func (t *Transport) SearchSimilar(ctx context.Context, req *transport.SearchSimilarRequest) (*transport.SearchSimilarResponse, error) {
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
+	}
+	if err := searchopts.CheckSimilar(req); err != nil {
+		return nil, err
 	}
 
 	vectorJSON, err := json.Marshal(req.QueryVector)
@@ -840,12 +855,7 @@ func (t *Transport) SearchSimilar(ctx context.Context, req *transport.SearchSimi
 		"vector":    string(vectorJSON),
 		"k":         req.K,
 	}
-	if req.EfSearch > 0 {
-		args["ef_search"] = req.EfSearch
-	}
-	if req.MinScore > 0 {
-		args["min_score"] = req.MinScore
-	}
+	addSearchOptions(args, req.EfSearch, req.MinScore)
 	if req.ShardID != 0 {
 		args["shard_id"] = req.ShardID
 	}
@@ -927,6 +937,9 @@ func (t *Transport) HybridSearch(ctx context.Context, req *transport.HybridSearc
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := searchopts.CheckHybrid(req); err != nil {
+		return nil, err
+	}
 
 	vectorJSON, err := json.Marshal(req.QueryVector)
 	if err != nil {
@@ -944,17 +957,9 @@ func (t *Transport) HybridSearch(ctx context.Context, req *transport.HybridSearc
 		"metadata_filter": string(filterJSON),
 		"k":               req.K,
 	}
-	if req.EfSearch > 0 {
-		args["ef_search"] = req.EfSearch
-	}
-	if req.MinScore > 0 {
-		args["min_score"] = req.MinScore
-	}
+	addSearchOptions(args, req.EfSearch, req.MinScore)
 	if req.FilterOperator != "" {
 		args["filter_operator"] = req.FilterOperator
-	}
-	if req.RerankingAlgorithm != "" {
-		args["reranking_algorithm"] = req.RerankingAlgorithm
 	}
 	if req.ShardID != 0 {
 		args["shard_id"] = req.ShardID
@@ -990,12 +995,16 @@ func (t *Transport) SearchByID(ctx context.Context, req *transport.SearchByIDReq
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := searchopts.CheckByID(req); err != nil {
+		return nil, err
+	}
 
 	args := map[string]any{
 		"namespace": req.Namespace,
 		"id":        req.ID,
 		"k":         req.K,
 	}
+	addSearchOptions(args, req.EfSearch, req.MinScore)
 	if req.ShardID != 0 {
 		args["shard_id"] = req.ShardID
 	}
