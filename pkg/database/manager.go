@@ -1618,9 +1618,9 @@ func (m *Manager) UpdateProtocol(name string, protocol ProtocolConfig) error {
 
 // updateProtocol is UpdateProtocol on a resolved database.
 func (m *Manager) updateProtocol(db *Database, protocol ProtocolConfig) error {
-	db.UpdateProtocol(protocol)
-
-	if err := m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Protocol = meta.Protocol.withSQLProtocols(protocol) }); err != nil {
+	if err := m.updateSettings(db,
+		func(meta *DatabaseMeta) { meta.Protocol = meta.Protocol.withSQLProtocols(protocol) },
+		func() { db.UpdateProtocol(protocol) }); err != nil {
 		return err
 	}
 
@@ -1655,9 +1655,9 @@ func (m *Manager) updateEtcd(db *Database, etcd *EtcdConfig) error {
 			return &EtcdRequiresRaftBackendError{Name: db.Name(), Backend: db.BackendType()}
 		}
 	}
-	db.UpdateEtcd(etcd)
-
-	if err := m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Protocol.Etcd = etcd }); err != nil {
+	if err := m.updateSettings(db,
+		func(meta *DatabaseMeta) { meta.Protocol.Etcd = etcd },
+		func() { db.UpdateEtcd(etcd) }); err != nil {
 		return err
 	}
 	// Every update reaches the observer, whichever transport carried it:
@@ -1953,9 +1953,9 @@ func (m *Manager) updateSQL(db *Database, sqlCfg *SQLConfig) error {
 			return err
 		}
 	}
-	db.updateSQL(sqlCfg)
-
-	if err := m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.SQL = sqlCfg }); err != nil {
+	if err := m.updateSettings(db,
+		func(meta *DatabaseMeta) { meta.SQL = sqlCfg },
+		func() { db.updateSQL(sqlCfg) }); err != nil {
 		return err
 	}
 	m.logger.Info("database sql config updated",
@@ -1987,6 +1987,22 @@ func metaFromConfig(cfg DatabaseConfig, dropping bool, incarnation string) Datab
 		Dropping:     dropping,
 		Incarnation:  incarnation,
 	}
+}
+
+// updateSettings writes a change of db's protocol or SQL settings, those a
+// catalog follow adopts: record applies it to the catalog record, and memory
+// to db once the record is written. Both happen under db.settingsMu, so a
+// follow that read the record before the write cannot adopt it after the
+// change. A write that fails leaves db as it was: if the record was written
+// all the same, the next follow or access adopts it.
+func (m *Manager) updateSettings(db *Database, record func(*DatabaseMeta), memory func()) error {
+	db.settingsMu.Lock()
+	defer db.settingsMu.Unlock()
+	if err := m.rewriteMeta(db, record); err != nil {
+		return err
+	}
+	memory()
+	return nil
 }
 
 // rewriteMeta writes a configuration change to db's catalog record: set

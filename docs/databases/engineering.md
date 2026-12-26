@@ -1287,6 +1287,15 @@ without it.
   proposal), the cheapest that observes every committed drop; a record that
   cannot be read fails the resolution with the read error rather than
   answering from the cache.
+- **Settings** follow the record too: a listing, a resolution and the catalog
+  watch adopt the protocol and SQL settings another node wrote, and tell the
+  etcd observer of a changed etcd setting. An update on this node writes the
+  record first and memory after it, under a lock of that database, so an
+  update whose write fails changes nothing here. An adoption takes the same
+  lock, and one that finds a difference reads the record again under it: a
+  record read before an update is never adopted after it. The lock is
+  released before the etcd observer is called, because the observer resolves
+  the database again.
 
 Dedicated-raft databases additionally have a replicated placement record,
 which places their Raft group. A database with a
