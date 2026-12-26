@@ -125,6 +125,12 @@ type serverRole struct {
 	// RetiredPermissions are the members of Permissions the server build no
 	// longer defines.
 	RetiredPermissions []string `json:"retiredPermissions,omitempty"`
+
+	// These are as they were written, and absent from a role that has none.
+	Attributes  map[string]string `json:"attributes,omitempty"`
+	DisplayName string            `json:"displayName,omitempty"`
+	Description string            `json:"description,omitempty"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
 // serverListRolesResponse mirrors role.ListRolesResponse for JSON decoding.
@@ -243,6 +249,10 @@ func serverRoleToTransport(r *serverRole) *transport.Role {
 		CreatedAt:          r.CreatedAt,
 		UpdatedAt:          r.UpdatedAt,
 		RetiredPermissions: r.RetiredPermissions,
+		Attributes:         r.Attributes,
+		DisplayName:        r.DisplayName,
+		Description:        r.Description,
+		Metadata:           r.Metadata,
 	}
 }
 
@@ -721,6 +731,9 @@ func (t *Transport) CreateRole(ctx context.Context, req *transport.CreateRoleReq
 	if req.ID != "" {
 		args["id"] = req.ID
 	}
+	if err := putRoleFields(args, req.Attributes, req.Metadata, &req.DisplayName, &req.Description); err != nil {
+		return nil, &transport.RequestError{Method: "CreateRole", Err: err}
+	}
 
 	text, err := t.callTool(ctx, "qrdb_role_create", args)
 	if err != nil {
@@ -775,6 +788,9 @@ func (t *Transport) UpdateRole(ctx context.Context, req *transport.UpdateRoleReq
 	}
 	if len(req.Permissions) > 0 {
 		args["permissions"] = strings.Join(req.Permissions, ",")
+	}
+	if err := putRoleFields(args, req.Attributes, req.Metadata, req.DisplayName, req.Description); err != nil {
+		return nil, &transport.RequestError{Method: "UpdateRole", Err: err}
 	}
 
 	text, err := t.callTool(ctx, "qrdb_role_update", args)
@@ -1061,5 +1077,26 @@ func putJSONValue(args map[string]any, key string, v any) error {
 		return &jsonEncodeError{Err: err}
 	}
 	args[key] = string(encoded)
+	return nil
+}
+
+// putRoleFields sets the arguments of a role's descriptive fields. The
+// presence of an argument names its field, so a nil one is left out and an
+// empty one, which clears the field on update, is sent.
+func putRoleFields(args map[string]any, attributes, metadata map[string]string, displayName, description *string) error {
+	if displayName != nil {
+		args["display_name"] = *displayName
+	}
+	if description != nil {
+		args["description"] = *description
+	}
+	if attributes != nil {
+		if err := putJSONValue(args, "attributes", attributes); err != nil {
+			return err
+		}
+	}
+	if metadata != nil {
+		return putJSONValue(args, "metadata", metadata)
+	}
 	return nil
 }
