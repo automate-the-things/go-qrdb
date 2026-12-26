@@ -459,23 +459,8 @@ func TestTheReleaseAssetCheckSeesEachWayDistCanDrift(t *testing.T) {
 // TestTheSDKPackRestoresTheSDKDirectory runs the sdk command with a stand-in
 // npm: however the pack ends, the SDK keeps the files it had and gains none.
 func TestTheSDKPackRestoresTheSDKDirectory(t *testing.T) {
-	root, bin := repoRoot(t), t.TempDir()
-	const npm = `#!/bin/sh
-case "$1" in
-pkg) echo changed >package.json ;;
-pack)
-	[ -z "$NPM_FAILS" ] || exit 1
-	mkdir -p "$STAGE/package/dist"
-	echo x >"$STAGE/package/dist/index.js"
-	cp LICENSE LICENSE-COMMERCIAL.md NOTICE "$STAGE/package/"
-	tar -czf "$3/packed.tgz" -C "$STAGE" package
-	echo packed.tgz
-	;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte(npm), 0o700); err != nil { //nolint:gosec // G306: the stand-in must be executable
-		t.Fatal(err)
-	}
+	root := repoRoot(t)
+	bin := filepath.Join(root, "test", "buildgates", "testdata", "npm-stand-in")
 	for name, fails := range map[string]string{"the pack succeeds": "", "the pack fails": "1"} {
 		t.Run(name, func(t *testing.T) {
 			sdk, dist := t.TempDir(), t.TempDir()
