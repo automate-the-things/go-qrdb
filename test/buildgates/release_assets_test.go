@@ -509,11 +509,10 @@ func TestTheSBOMsAreStampedWithTheCommitsTime(t *testing.T) {
 	}
 }
 
-// makeEpoch runs make at the repository root with env added to an environment
+// makeEpoch runs cmd, a make command or a shell that becomes one, at the repository root with env added to an environment
 // without SOURCE_DATE_EPOCH or the outer make's flags.
-func makeEpoch(t *testing.T, env []string, args ...string) (string, error) {
+func makeEpoch(t *testing.T, env []string, cmd *exec.Cmd) (string, error) {
 	t.Helper()
-	cmd := exec.Command("make", append([]string{"--no-print-directory"}, args...)...) // #nosec G204 -- this file's own targets and values
 	cmd.Dir = repoRoot(t)
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
@@ -546,8 +545,10 @@ func TestABadSourceDateEpochIsRefusedUnread(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			set := "SOURCE_DATE_EPOCH=" + value
 			for from, run := range map[string]func() (string, error){
-				"environment":  func() (string, error) { return makeEpoch(t, []string{set}, "print-build-tags") },
-				"command line": func() (string, error) { return makeEpoch(t, nil, set, "print-build-tags") },
+				"environment": func() (string, error) { return makeEpoch(t, []string{set}, exec.Command("make", "print-build-tags")) },
+				"command line": func() (string, error) {
+					return makeEpoch(t, []string{"TEST_EPOCH=" + value}, exec.Command("sh", "-c", `exec make "SOURCE_DATE_EPOCH=$TEST_EPOCH" print-build-tags`))
+				},
 			} {
 				out, err := run()
 				if err == nil || !strings.Contains(out, "is not a Unix time in seconds") {
@@ -572,15 +573,23 @@ func TestTheBuildDateIsTheCommitsOrTheGivenTime(t *testing.T) {
 		t.Fatalf("read HEAD's time: %v", err)
 	}
 	for name, tc := range map[string]struct {
-		env, args []string
-		want      string
+		env  []string
+		cmd  *exec.Cmd
+		want string
 	}{
-		"unset":            {want: strings.TrimSpace(string(head))},
-		"the environment":  {env: []string{"SOURCE_DATE_EPOCH=86400"}, want: "1970-01-02T00:00:00Z"},
-		"the command line": {args: []string{"SOURCE_DATE_EPOCH=0"}, want: "1970-01-01T00:00:00Z"},
+		"unset": {cmd: exec.Command("make", "-n", "repro-server", "PLATFORM=linux/amd64"), want: strings.TrimSpace(string(head))},
+		"the environment": {
+			env:  []string{"SOURCE_DATE_EPOCH=86400"},
+			cmd:  exec.Command("make", "-n", "repro-server", "PLATFORM=linux/amd64"),
+			want: "1970-01-02T00:00:00Z",
+		},
+		"the command line": {
+			cmd:  exec.Command("make", "SOURCE_DATE_EPOCH=0", "-n", "repro-server", "PLATFORM=linux/amd64"),
+			want: "1970-01-01T00:00:00Z",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			out, err := makeEpoch(t, tc.env, append(tc.args, "-n", "repro-server", "PLATFORM=linux/amd64")...)
+			out, err := makeEpoch(t, tc.env, tc.cmd)
 			if err != nil {
 				t.Fatalf("make -n repro-server: %v\n%s", err, out)
 			}
@@ -604,7 +613,8 @@ func TestAReleaseWithoutACommitTimeIsRefused(t *testing.T) {
 			if err := os.WriteFile(kept, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			out, err := makeEpoch(t, []string{noGit}, target, "PLATFORM=linux/amd64", "GO=false", "RELEASE_DIR="+dist)
+			out, err := makeEpoch(t, []string{noGit, "TEST_TARGET=" + target, "TEST_DIST=" + dist},
+				exec.Command("sh", "-c", `exec make "$TEST_TARGET" PLATFORM=linux/amd64 GO=false "RELEASE_DIR=$TEST_DIST"`))
 			if err == nil || !strings.Contains(out, "release-epoch: no commit time") || !strings.Contains(out, "not a git repository") {
 				t.Errorf("want release-epoch's refusal with git's error, got err %v:\n%s", err, out)
 			}
@@ -613,10 +623,10 @@ func TestAReleaseWithoutACommitTimeIsRefused(t *testing.T) {
 			}
 		})
 	}
-	if out, err := makeEpoch(t, []string{noGit, "SOURCE_DATE_EPOCH=0"}, "release-epoch"); err != nil {
+	if out, err := makeEpoch(t, []string{noGit, "SOURCE_DATE_EPOCH=0"}, exec.Command("make", "release-epoch")); err != nil {
 		t.Errorf("a given time outside a checkout is refused: %v\n%s", err, out)
 	}
-	if out, err := makeEpoch(t, []string{noGit}, "print-build-tags"); err != nil {
+	if out, err := makeEpoch(t, []string{noGit}, exec.Command("make", "print-build-tags")); err != nil {
 		t.Errorf("a target that is no release needs the commit's time: %v\n%s", err, out)
 	}
 }
