@@ -19,7 +19,7 @@ import (
 	"strconv"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -58,10 +58,8 @@ func TestDeclaredDefault_MaxOpenHomes(t *testing.T) {
 // TestDeclaredDefault_ObjstoreProvider: storage.objstore declares the provider
 // an objstore node uses when the key is unset.
 func TestDeclaredDefault_ObjstoreProvider(t *testing.T) {
-	var declared struct {
-		Provider string `yaml:"provider"`
-	}
-	if err := yaml.Unmarshal([]byte(storageDefault(t, "Objstore")), &declared); err != nil {
+	var declared qrdbconfig.ObjstoreConfig
+	if err := gocodecyaml.New[qrdbconfig.ObjstoreConfig]().Unmarshal([]byte(storageDefault(t, "Objstore")), &declared); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := resolveObjstoreSettings(qrdbconfig.ObjstoreConfig{}, t.TempDir()); got != declared.Provider {
