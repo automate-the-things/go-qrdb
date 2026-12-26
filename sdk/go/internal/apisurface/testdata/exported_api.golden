@@ -2639,6 +2639,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrValidation	const github.com/jeremyhahn/g
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrVersionDestroyed	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrVersionExpired	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrVersionNotFound	var error
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrWriterClassRefused	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrorAlreadyExists	var func(op string, resource string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrorCircuitOpen	var func(op string, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrorCode	type = github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode
@@ -5981,6 +5982,32 @@ github.com/jeremyhahn/go-qrdb/sdk/go.WriteMode.IsSynchronous	method (T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.WriteMode.RequiresQuorum	method (T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.WriteMode.String	method (T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.WriteMode.Validate	method (T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterClass	type = github.com/jeremyhahn/go-qrdb/pkg/writerclass.Class
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterClassAPI	const github.com/jeremyhahn/go-qrdb/pkg/writerclass.Class = "api"
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterClassController	const github.com/jeremyhahn/go-qrdb/pkg/writerclass.Class = "controller"
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterClassDescriptor	const github.com/jeremyhahn/go-qrdb/pkg/writerclass.Class = "descriptor"
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterClassSeed	const github.com/jeremyhahn/go-qrdb/pkg/writerclass.Class = "seed"
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterOp	type = github.com/jeremyhahn/go-qrdb/pkg/writerclass.Op
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterOpCreate	const github.com/jeremyhahn/go-qrdb/pkg/writerclass.Op = "create"
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterOpDelete	const github.com/jeremyhahn/go-qrdb/pkg/writerclass.Op = "delete"
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterOpPrune	const github.com/jeremyhahn/go-qrdb/pkg/writerclass.Op = "prune"
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterOpUpdate	const github.com/jeremyhahn/go-qrdb/pkg/writerclass.Op = "update"
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterOwnerReference	type = github.com/jeremyhahn/go-qrdb/pkg/writerclass.OwnerReference
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterOwnerReference.Kind	field string `json:"kind"`
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterOwnerReference.Name	field string `json:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRecord	type = github.com/jeremyhahn/go-qrdb/pkg/writerclass.Record
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRecord.Class	field github.com/jeremyhahn/go-qrdb/pkg/writerclass.Class `json:"class"`
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRecord.Owner	field github.com/jeremyhahn/go-qrdb/pkg/writerclass.OwnerReference `json:"owner,omitzero"`
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRecord.Validate	method (T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/writerclass.RefusedError
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRefusedError.As	method (*T)(target any) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRefusedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRefusedError.Held	field github.com/jeremyhahn/go-qrdb/pkg/writerclass.Record
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRefusedError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRefusedError.Kind	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRefusedError.Name	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRefusedError.Op	field github.com/jeremyhahn/go-qrdb/pkg/writerclass.Op
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRefusedError.Writer	field github.com/jeremyhahn/go-qrdb/pkg/writerclass.Record
 github.com/jeremyhahn/go-qrdb/sdk/go/authfactor.AuthFactorClient	type = github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorClient
 github.com/jeremyhahn/go-qrdb/sdk/go/authfactor.AuthFactorClient.ChallengeFactor	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ChallengeFactorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ChallengeFactorResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/authfactor.AuthFactorClient.EnrollFactor	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollFactorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollFactorResponse, error)
