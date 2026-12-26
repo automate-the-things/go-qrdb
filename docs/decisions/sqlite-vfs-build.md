@@ -2,7 +2,8 @@
 
 > **Status: ACCEPTED — Q1-Q5 A adopted (Tenant Agent ruling 1115), 2026-11-22; SQLite engine dependency `modernc.org/sqlite` approved by owner ruling 1234 and in** · Scope: go-qrdb
 > Last verified: 2026-12-05
-> SPEC row: `sqlite-vfs` (future). This record answers the five open questions
+> SPEC row: `sqlite-vfs`; tier 1 is built (#926), and [../SPEC.md](../SPEC.md)
+> lists the row as `future` until it is flipped. This record answers the five open questions
 > of [../sqlite-vfs/architecture.md](../sqlite-vfs/architecture.md)
 > ("Decided questions"). Each question lists its
 > options, the dependency each option needs, a recommendation and the reason.

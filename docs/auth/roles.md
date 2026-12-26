@@ -333,7 +333,7 @@ The Auditor role exists at the qrdb application layer, not in PKCS#11; key custo
 
 ## Mapping to qrdb RBAC
 
-The five roles are built-in roles of qrdb's RBAC system (`pkg/role/`, `pkg/auth/rbac/`), with the grants listed under [Role Details](#role-details). Beyond those lists:
+The five roles are built-in roles of qrdb's RBAC system (`pkg/role/`, `pkg/auth/rbac/`), with the grants listed under [Role Details](#role-details) and registered in `pkg/permission/builtin_role_grants.go`. Beyond those lists:
 
 - No built-in role holds `backup:*`: cluster backup and restore is granted to no built-in role.
 - `mvcc:restore` -- selective point-in-time restore of a bounded key set -- is Admin's only `kv:*`/`mvcc:*` verb. `mvcc:move_prefix`, the SQLite VFS's staged publish, is the Operator's and not the Admin's: a move writes and deletes caller-chosen keys, a write an Admin without `kv:put` and `transaction:execute` does not hold.
