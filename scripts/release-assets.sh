@@ -49,14 +49,17 @@
 #       npm ci and npm pack the TypeScript SDK (its prepack builds dist/)
 #       with version <version> and the three licence files, into
 #       <dir>/go-qrdb-sdk-<version>.tgz. The SDK directory is restored
-#       afterwards: no version bump is committed.
+#       afterwards, a licence file of its own included: no version bump is
+#       committed.
 #   integrity <file>
 #       Print the file's npm integrity value, sha512-<base64>.
 #   check <dir> <version> <goos/goarch>...
 #       The files in <dir> are exactly `names`, every .sha256 verifies, each
 #       server tarball holds qrdbd and the three licence files under its one
-#       top directory, and each SBOM is CycloneDX and records the checksum of
-#       the file it describes.
+#       top directory, the SDK tarball holds the built SDK and the licence
+#       files, and each SBOM is a CycloneDX 1.6 document that lists components
+#       and describes its own artifact: the name, the version and, for a file,
+#       the checksum. Needs jq.
 #
 # Regression test: test/buildgates/release_assets_test.go.
 
@@ -246,17 +249,37 @@ sums() {
 	echo "$me: wrote a .sha256 beside each of $(echo "$files" | wc -w) assets in $dir"
 }
 
+# sdk_restore puts back the SDK files that sdk replaced and removes those it
+# added. A failed copy stops it before the saved files are removed.
+sdk_restore() {
+	for f in package.json $licences; do
+		rm -f "$sdkdir/$f"
+		if [ -e "$saved/$f" ] || [ -L "$saved/$f" ]; then
+			cp -pP "$saved/$f" "$sdkdir/$f"
+		fi
+	done
+	rm -rf "$saved"
+}
+
 sdk() {
 	dir=$1 ver=$2 sdkdir=$3
 	[ -f "$sdkdir/package.json" ] || die "sdk: $sdkdir has no package.json"
 	mkdir -p "$dir"
 	absdir=$(cd "$dir" && pwd)
-	saved=$(mktemp)
-	cp "$sdkdir/package.json" "$saved"
-	# Put package.json back however this ends: the version is set for the
-	# pack alone and never committed, and so are the licence files.
-	trap 'cp "$saved" "$sdkdir/package.json"; rm -f "$saved"; for l in $licences; do rm -f "$sdkdir/$l"; done' EXIT
-	for l in $licences; do cp "$l" "$sdkdir/$l"; done
+	saved=$(mktemp -d)
+	trap 'rm -rf "$saved"' EXIT
+	for f in package.json $licences; do
+		if [ -e "$sdkdir/$f" ] || [ -L "$sdkdir/$f" ]; then
+			cp -pP "$sdkdir/$f" "$saved/$f"
+		fi
+	done
+	# Put them back however this ends: the version is set for the pack alone
+	# and never committed, and so are the licence files.
+	trap sdk_restore EXIT
+	for l in $licences; do
+		rm -f "$sdkdir/$l"
+		cp "$l" "$sdkdir/$l"
+	done
 	(
 		cd "$sdkdir"
 		npm ci --no-audit --no-fund
@@ -281,10 +304,27 @@ integrity() {
 	printf 'sha512-%s\n' "$(openssl dgst -sha512 -binary "$1" | base64 | tr -d '\n')"
 }
 
+# sbom_subject <version> <SBOM name> prints the type, name and version of the
+# artifact the SBOM must describe, as scripts/sbom writes them.
+sbom_subject() {
+	case "$2" in
+	"$prefix-image-$1.cdx.json") echo "container $prefix $1" ;;
+	*.tgz.cdx.json) echo "library ${2%.cdx.json} $1" ;;
+	"$prefix-module-"*)
+		for m in $modules; do
+			[ "$(module_sbom "$1" "$m")" = "$2" ] || continue
+			echo "library $(sed -n 's/^module //p' "$(dirname "$0")/../$m/go.mod") $1"
+		done
+		;;
+	*) echo "application ${2%.cdx.json} $1" ;;
+	esac
+}
+
 check() {
 	dir=$1 ver=$2
 	shift 2
 	[ -d "$dir" ] || die "check: $dir is not a directory"
+	command -v jq >/dev/null || die "check: jq is not installed"
 	findings=0
 	want=$(names "$ver" "$@")
 	got=$(cd "$dir" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | LC_ALL=C sort)
@@ -335,17 +375,39 @@ check() {
 			}
 		done
 	done
+	tgz="$prefix-sdk-$ver.tgz"
+	if [ -f "$dir/$tgz" ]; then
+		entries=$(tar -tzf "$dir/$tgz") || die "check: $tgz is not a gzipped tar"
+		for e in dist/index.js $licences; do
+			printf '%s\n' "$entries" | grep -qxF "package/$e" || {
+				echo "$me: $tgz: no package/$e" >&2
+				findings=$((findings + 1))
+			}
+		done
+	fi
 	for n in $want; do
 		case "$n" in *.cdx.json) ;; *) continue ;; esac
 		[ -f "$dir/$n" ] || continue
-		grep -q '"bomFormat": "CycloneDX"' "$dir/$n" || {
-			echo "$me: $n: not a CycloneDX SBOM" >&2
+		jq -es 'length == 1 and (.[0] |
+			.bomFormat == "CycloneDX" and .specVersion == "1.6" and
+			(.metadata.component | type == "object") and
+			(.components | type == "array" and length > 0 and all(.[];
+				(.name | type == "string") and (.version | type == "string") and
+				(.purl | type == "string" and startswith("pkg:")))))' "$dir/$n" >/dev/null 2>&1 || {
+			echo "$me: $n: not a CycloneDX SBOM that lists components" >&2
 			findings=$((findings + 1))
 			continue
 		}
+		about=$(jq -r '.metadata.component | "\(.type) \(.name) \(.version)"' "$dir/$n")
+		subject=$(sbom_subject "$ver" "$n")
+		[ "$about" = "$subject" ] || {
+			echo "$me: $n: describes '$about', want '$subject'" >&2
+			findings=$((findings + 1))
+		}
 		f="$dir/${n%.cdx.json}"
 		[ -f "$f" ] || continue # a module's or the image's, or a file reported missing above
-		grep -qF "\"$(sha256sum "$f" | cut -c1-64)\"" "$dir/$n" || {
+		jq -e --arg sum "$(sha256sum "$f" | cut -c1-64)" \
+			'[.metadata.component.hashes[]? | select(.alg == "SHA-256") | .content] == [$sum]' "$dir/$n" >/dev/null || {
 			echo "$me: $n: does not record the checksum of ${n%.cdx.json}" >&2
 			findings=$((findings + 1))
 		}

@@ -70,10 +70,43 @@ func TestClassifyNamesEachLicence(t *testing.T) {
 		{"a GPL notice below a permissive text", mitText + "parts are under the GNU General Public License", "MIT UNKNOWN"},
 		{"Commons Clause on top of Apache", "Commons Clause License Condition\nApache License Version 2.0, January 2004", "Apache-2.0 LicenseRef-Commons-Clause"},
 		{"a stated choice", "SPDX-License-Identifier: Unlicense OR MIT\n\n" + mitText, "Unlicense OR MIT"},
+		{"a choice beside another licence", "SPDX-License-Identifier: Unlicense OR MIT\n\n" + mitText + gplText, "GPL-3.0 Unlicense OR MIT"},
+		{"a choice that names the GNU text", "SPDX-License-Identifier: MIT OR AGPL-3.0-only\n" + mitText + agplText, "MIT OR AGPL-3.0-only"},
+		{"a second stated licence", "SPDX-License-Identifier: MIT OR ISC\nSPDX-License-Identifier: GPL-3.0\n" + mitText, "GPL-3.0 MIT OR ISC"},
+		{"a stated licence that must apply too", "/* SPDX-License-Identifier: (MIT OR ISC) AND GPL-3.0 */\n" + mitText, "GPL-3.0 MIT OR ISC"},
+		{"a stated licence nobody can read", "SPDX-License-Identifier: MIT OR\n" + mitText, "MIT UNKNOWN"},
 		{"unknown", "All rights reserved.", ""},
 	} {
 		if got := strings.Join(classify(c.text), " "); got != c.want {
 			t.Errorf("%s: classify = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestExpressionTermsKeepEveryMandatoryLicence(t *testing.T) {
+	for expression, want := range map[string]string{
+		"MIT":                                    "MIT",
+		"(MIT)":                                  "MIT",
+		"MIT AND ISC":                            "MIT|ISC",
+		"(MIT OR GPL-3.0)":                       "MIT OR GPL-3.0",
+		"(MIT OR ISC) AND (GPL-3.0)":             "MIT OR ISC|GPL-3.0",
+		"(MIT AND GPL-3.0) OR (MIT AND ISC)":     "MIT|MIT OR ISC|GPL-3.0 OR MIT|GPL-3.0 OR ISC",
+		"MIT OR ISC AND GPL-3.0":                 "MIT OR ISC|MIT OR GPL-3.0",
+		"((MIT OR ISC) AND GPL-3.0) AND 0BSD":    "MIT OR ISC|GPL-3.0|0BSD",
+		"Apache-2.0 WITH LLVM-exception":         "Apache-2.0 WITH LLVM-exception",
+		"":                                       unknownLicence,
+		"MIT OR":                                 unknownLicence,
+		"MIT ISC":                                unknownLicence,
+		"(MIT":                                   unknownLicence,
+		"MIT)":                                   unknownLicence,
+		"MIT or GPL-3.0":                         unknownLicence,
+		"MIT WITH":                               unknownLicence,
+		"SEE LICENSE IN LICENSE.txt":             unknownLicence,
+		"MIT/GPL-3.0":                            unknownLicence,
+		strings.Repeat("(a AND b) OR ", 9) + "c": unknownLicence,
+	} {
+		if got := strings.Join(expressionTerms(expression), "|"); got != want {
+			t.Errorf("terms of %q = %q, want %q", expression, got, want)
 		}
 	}
 }
@@ -168,6 +201,7 @@ func TestNpmDependenciesReadsTheLock(t *testing.T) {
 		"":{"version":"1"},
 		"node_modules/a":{"version":"1","license":"(MIT OR GPL-3.0)"},
 		"node_modules/a/node_modules/@s/b":{"version":"2","license":"MIT AND ISC","dev":true},
+		"node_modules/d":{"version":"4","license":"(MIT OR ISC) AND (GPL-3.0)"},
 		"node_modules/c":{"version":"3"}}}`})
 	deps, err := npmDependencies(path)
 	if err != nil {
@@ -181,7 +215,7 @@ func TestNpmDependenciesReadsTheLock(t *testing.T) {
 		}
 		got[d.Name+"@"+d.Version] = scope + ":" + strings.Join(d.Licences, "+")
 	}
-	want := map[string]string{"a@1": "shipped:MIT OR GPL-3.0", "@s/b@2": "build-test:MIT+ISC", "c@3": "shipped:"}
+	want := map[string]string{"a@1": "shipped:MIT OR GPL-3.0", "@s/b@2": "build-test:MIT+ISC", "c@3": "shipped:", "d@4": "shipped:MIT OR ISC+GPL-3.0"}
 	if len(got) != len(want) {
 		t.Fatalf("dependencies %v, want %v", got, want)
 	}
@@ -251,6 +285,39 @@ func TestRunPassesAndFailsOnARealModule(t *testing.T) {
 				t.Fatalf("run = %v, output %q; want a finding naming %q", err, errOut.String(), c.want)
 			}
 		})
+	}
+}
+
+// TestRunExemptsOnlyTheProjectsOwnLicence: a module of the repository that
+// another of its modules resolves is no third party's, but code it bundles is.
+func TestRunExemptsOnlyTheProjectsOwnLicence(t *testing.T) {
+	list := filepath.Join(t.TempDir(), "allow")
+	write(t, filepath.Dir(list), map[string]string{"allow": "licence MIT"})
+	dir := fixtureModule(t, agplText, true)
+	check := func(modules ...string) (string, error) {
+		var errOut bytes.Buffer
+		err := run(append([]string{"-allowlist", list}, modules...), &bytes.Buffer{}, &errOut)
+		return errOut.String(), err
+	}
+	if out, err := check(dir, filepath.Join(dir, "dep")); err != nil {
+		t.Errorf("the project's own module was refused: %v: %s", err, out)
+	}
+	if out, err := check(dir); err == nil || !strings.Contains(out, "example.com/dep@v0.0.0 (shipped): licence AGPL-3.0") {
+		t.Errorf("a replacement that is no checked module passed: %v: %s", err, out)
+	}
+	write(t, dir, map[string]string{"dep/third/COPYING": gplText, "dep/third/a.go": "package third\n"})
+	if err := os.Rename(filepath.Join(dir, "dep"), filepath.Join(dir, "own")); err != nil { // licencesOnce caches by directory
+		t.Fatal(err)
+	}
+	if _, err := output(exec.Command("go", "mod", "edit", "-replace", "example.com/dep=./own"), dir); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := check(dir, filepath.Join(dir, "own")); err == nil || !strings.Contains(out, "(shipped): licence GPL-3.0 is not allowed") {
+		t.Errorf("code the project's module bundles passed: %v: %s", err, out)
+	}
+	bare := t.TempDir()
+	if _, err := withoutOwnLicence([]dependency{{Name: "a", Local: true, Source: bare}}, []string{bare}); err == nil {
+		t.Error("a project module with no LICENSE was accepted")
 	}
 }
 
