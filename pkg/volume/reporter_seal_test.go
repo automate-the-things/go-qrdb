@@ -96,7 +96,7 @@ func TestReporter_CloseWhileSealedLeavesTheLease(t *testing.T) {
 	probe := &fakeSealProbe{}
 	r, mvcc, leases := newTestReporter(t, "node-1", WithReporterSealProbe(probe))
 	ctx := context.Background()
-	if err := r.Start(ctx, func() NodeReport { return NodeReport{} }); err != nil {
+	if err := r.Start(ctx, func() NodeReport { return readyReport("node-1", "fast", StateReady) }); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -126,7 +126,7 @@ func TestReporter_CloseUnsealedRevokes(t *testing.T) {
 	probe := &fakeSealProbe{}
 	r, mvcc, leases := newTestReporter(t, "node-1", WithReporterSealProbe(probe))
 	ctx := context.Background()
-	if err := r.Start(ctx, func() NodeReport { return NodeReport{} }); err != nil {
+	if err := r.Start(ctx, func() NodeReport { return readyReport("node-1", "fast", StateReady) }); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 

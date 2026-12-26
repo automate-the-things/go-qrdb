@@ -11,6 +11,7 @@ package volume
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
@@ -23,6 +24,28 @@ import (
 type fakeMVCC struct {
 	*fakeKV
 	leases *fakeLeases
+
+	// writes counts every Put and PutWithLease asked of the store, failed
+	// ones included; failPut, when set, is what they return.
+	writes  atomic.Int64
+	failPut atomic.Pointer[error]
+}
+
+// setFailPut sets (or, with nil, clears) the error a write returns.
+func (m *fakeMVCC) setFailPut(err error) {
+	if err == nil {
+		m.failPut.Store(nil)
+		return
+	}
+	m.failPut.Store(&err)
+}
+
+func (m *fakeMVCC) Put(ctx context.Context, key string, value []byte) error {
+	m.writes.Add(1)
+	if err := m.failPut.Load(); err != nil {
+		return *err
+	}
+	return m.fakeKV.Put(ctx, key, value)
 }
 
 func newFakeMVCC(leases *fakeLeases) *fakeMVCC {
