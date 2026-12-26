@@ -501,6 +501,10 @@ func (t *Transport) CreateRole(ctx context.Context, req *transport.CreateRoleReq
 		Name:        req.Name,
 		TenantID:    req.TenantID,
 		Permissions: perms,
+		Attributes:  req.Attributes,
+		DisplayName: req.DisplayName,
+		Description: req.Description,
+		Metadata:    req.Metadata,
 	})
 	if err != nil {
 		return nil, err
@@ -547,6 +551,10 @@ func (t *Transport) UpdateRole(ctx context.Context, req *transport.UpdateRoleReq
 		ID:          req.ID,
 		Name:        req.Name,
 		Permissions: perms,
+		Attributes:  req.Attributes,
+		DisplayName: req.DisplayName,
+		Description: req.Description,
+		Metadata:    req.Metadata,
 	})
 	if err != nil {
 		return nil, err
@@ -992,6 +1000,10 @@ func roleToTransport(rl *role.Role) *transport.Role {
 		CreatedAt:          rl.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:          rl.UpdatedAt.Format(time.RFC3339),
 		RetiredPermissions: permissionsToStrings(rl.RetiredPermissions),
+		Attributes:         rl.Attributes,
+		DisplayName:        rl.DisplayName,
+		Description:        rl.Description,
+		Metadata:           rl.Metadata,
 	}
 }
 

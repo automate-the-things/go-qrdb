@@ -357,6 +357,14 @@ type Role struct {
 	// was seeded with and what the server now grants — visible on an ordinary
 	// listing, BEFORE ReconcileBuiltInRoles is run to repair it.
 	RetiredPermissions []string `json:"retired_permissions,omitempty"`
+
+	// Attributes, DisplayName, Description and Metadata describe the role and
+	// grant nothing. Each reads as it was written, and is empty on a role that
+	// never had it set.
+	Attributes  map[string]string `json:"attributes,omitempty"`
+	DisplayName string            `json:"display_name,omitempty"`
+	Description string            `json:"description,omitempty"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
 // CreateRoleRequest holds parameters for creating a role.
@@ -367,6 +375,13 @@ type CreateRoleRequest struct {
 	Name        string   `json:"name"`
 	TenantID    string   `json:"tenant_id,omitempty"`
 	Permissions []string `json:"permissions"`
+
+	// Attributes, DisplayName, Description and Metadata describe the role and
+	// grant nothing. The server checks their limits.
+	Attributes  map[string]string `json:"attributes,omitempty"`
+	DisplayName string            `json:"display_name,omitempty"`
+	Description string            `json:"description,omitempty"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
 // UpdateRoleRequest holds parameters for updating a role.
@@ -374,6 +389,15 @@ type UpdateRoleRequest struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name,omitempty"`
 	Permissions []string `json:"permissions,omitempty"`
+
+	// Each field below is left alone when nil, cleared by an empty value, and
+	// replaced whole by any other. A map is never merged. No `omitempty`, for
+	// the reason UpdateUserRequest.AuthMethods gives: it would drop the empty
+	// map that clears.
+	Attributes  map[string]string `json:"attributes"`
+	DisplayName *string           `json:"display_name"`
+	Description *string           `json:"description"`
+	Metadata    map[string]string `json:"metadata"`
 }
 
 // ListRolesRequest holds parameters for listing roles.
