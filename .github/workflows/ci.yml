@@ -714,8 +714,9 @@ permissions:
 env:
   # v1.78 (DS-11247): the `go test` arguments of the repository's template
   # harness wrappers; `none` when there is none. CUSTOMIZE (go-qrdb,
-  # DS-11253): none. go-qrdb has no Go wrappers: Preflight runs every
-  # testdata/*-tests.py itself with python3 -I on its hosted runner.
+  # DS-11253): none. go-qrdb has no Go wrappers: Preflight runs the
+  # testdata/*-tests.py itself with python3 -I, and template-harness the two
+  # that import PyYAML, on its hosted runner.
   TEMPLATE_HARNESS_TEST: none
   # CUSTOMIZE (go-qrdb): COVER_MIN, the repo-wide floor `make coverage-merge`
   # enforces beside the per-package baseline in test/coverage-baseline.txt (#500).
@@ -1813,11 +1814,6 @@ jobs:
       - name: CI image and cache tests (v1.85.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-v185-tests.py
-      # v1.86.0: the affected-package selector, the component scope, the
-      # queue sweep and the free-disk script (go-qrdb's adaptation).
-      - name: Scoped CI tests (v1.86.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/ci-v186-tests.py
       # v1.63 (Tenant Agent order): preflight's runs-on, when it reads
       # vars.CI_MAIN_RUNNER_LABEL, is also checked with both main-only labels
       # set; [self-hosted, linux, x64, <CI_MAIN_RUNNER_LABEL>] passes there on
@@ -6605,9 +6601,6 @@ jobs:
       # A second review round checks the earlier findings and the fix diff only (code-review v5.22.0, owner ruling 2105).
       - name: Code review workflow tests (v5.22.0)
         run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
-      # CODEX_REVIEW=off creates no Codex job (code-review v5.23.0).
-      - name: Code review workflow tests (v5.23.0)
-        run: python3 -I .github/workflows/testdata/code-review-v5230-tests.py .github/workflows/code-review.yml
       # A task:ready removal starts no review (code-review v5.15.2).
       - name: Code review label-removal tests (v5.15.2)
         run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
@@ -6690,6 +6683,19 @@ jobs:
             exit 1
           fi
           echo "Template harness: $(grep -c '^--- PASS' "$log") wrapper test(s) passed with python3"
+
+      # CUSTOMIZE (go-qrdb): the two suites that import PyYAML run here, not
+      # in Preflight or Code Review Tests: in a merge_group run those jobs are
+      # on the merge queue units, which have python3 without PyYAML; the
+      # hosted image has it. template-harness-tests.py holds the rule (H9).
+      # This job runs only on verdict `run`, so the steps need no held term.
+      # v1.86.0: the affected-package selector, the component scope, the
+      # queue sweep and the free-disk script (go-qrdb's adaptation).
+      - name: Scoped CI tests (v1.86.0)
+        run: python3 -I .github/workflows/testdata/ci-v186-tests.py
+      # CODEX_REVIEW=off creates no Codex job (code-review v5.23.0).
+      - name: Code review workflow tests (v5.23.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5230-tests.py .github/workflows/code-review.yml
 
 
   # v1.80 (ci-template v1.80, Tenant Agent order 2026-12-03 15:33Z): secret
