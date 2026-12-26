@@ -104,10 +104,10 @@ require (
 	github.com/hashicorp/golang-lru v1.0.2 // indirect
 	github.com/jackc/pgx/v5 v5.13.0 // indirect
 	github.com/jeremyhahn/go-codec v1.5.1-alpha // indirect
-	github.com/jeremyhahn/go-enclave v0.13.6-alpha // indirect
+	github.com/jeremyhahn/go-enclave v0.13.24-alpha // indirect
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha // indirect
 	// go-quicraft: the newest tag, in lockstep with the root module (owner ruling 1978, #2299).
-	github.com/jeremyhahn/go-quicraft v1.0.36-alpha // indirect
+	github.com/jeremyhahn/go-quicraft v1.0.110-alpha // indirect
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha // indirect
 	github.com/jeroenrinzema/psql-wire v0.20.0 // indirect
 	github.com/jmespath/go-jmespath v0.4.0 // indirect
@@ -132,7 +132,7 @@ require (
 	github.com/prometheus/common v0.74.0 // indirect
 	github.com/prometheus/procfs v0.23.0 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
-	github.com/quic-go/quic-go v0.66.0 // indirect
+	github.com/quic-go/quic-go v0.67.0 // indirect
 	github.com/rogpeppe/go-internal v1.14.1 // indirect
 	github.com/sagikazarmark/locafero v0.12.0 // indirect
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2 // indirect
