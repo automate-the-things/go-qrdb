@@ -137,7 +137,15 @@ func UsableAsMapKey(store KVStore) bool
 (`pkg/backend/raft/adapter.go`) maps `Strong`, `LeaseRead` and `Linearizable` to
 the same `SyncRead` (ReadIndex) path; with `lease_read` on (the default,
 `pkg/config/config.go`) the leader answers it from its lease without a
-heartbeat round. go-quicraft runs the lease on the monotonic clock, anchored at
+heartbeat round. The node's per-shard `raft` settings (`snapshot_entries`,
+`compaction_overhead`, `max_in_mem_log_size`, `lease_read`, `check_quorum`)
+apply to every shard the node starts: its system shard and each database's own
+shard, on the daemon and on an embedded node (`sdk/go/node`). One function
+turns the `raft` section into the per-shard part of the go-quicraft shard
+configuration, and the daemon, the embedded node and `RaftBackendFactory` all
+take it from there; the factory adds the shard's identity, directory and
+members. The Go names that carry the value inside go-qrdb are no public
+surface (row `public-surface-stability`) and need no row text. go-quicraft runs the lease on the monotonic clock, anchored at
 heartbeat send time, for `ElectionRTT - 2` ticks less 1 %
 (`leaseDriftDivisor = 100`); when the lease is out the read falls back to the
 heartbeat quorum round. Reads are linearizable while the clock rate drift
