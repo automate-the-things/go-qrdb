@@ -23,12 +23,15 @@ import (
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	memorystorage "github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
 
 // rangeDeleter is the method both range-delete paths carry.
@@ -290,4 +293,419 @@ func TestMVCCKVService_PutIfAbsent(t *testing.T) {
 	if stored, err := NewMVCCKVService(unframed, 1).(*MVCCKVService).PutIfAbsent(ctx, string(make([]byte, 65536)), nil); !stderrors.As(err, &encodeErr) || stored || len(*unframedCmds) != 0 {
 		t.Fatalf("an unframeable key = (%v, %v) after %d proposals, want an EncodeRequestError and none", stored, err, len(*unframedCmds))
 	}
+}
+
+// The service boundary for CompareAndSwap, on both implementations that carry
+// it.
+//
+// KVService and MVCCKVService hold identical copies of this method, and every
+// step between them and the state machine was unverified: which command is
+// proposed, how ResultSwapped and ResultNotSwapped are read, whether an
+// encoded application error in result.Data is surfaced or swallowed, and how a
+// proposal failure is translated. Engine and protocol tests cover the ends;
+// nothing covered the join (go-qrdb#56).
+//
+// Both are driven through one table because the requirement is that they agree
+// — two copies of a method is how the two drift apart.
+type swapService interface {
+	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
+}
+
+func swapServices(host Host) map[string]swapService {
+	return map[string]swapService{
+		"KVService":     NewKVService(host, 1).(swapService),
+		"MVCCKVService": NewMVCCKVService(host, 1).(swapService),
+	}
+}
+
+func TestServices_CompareAndSwap(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("proposes the encoded swap and reports it swapped", func(t *testing.T) {
+		for name := range swapServices(&mockHost{}) {
+			t.Run(name, func(t *testing.T) {
+				var proposed []byte
+				host := &mockHost{
+					syncProposeFn: func(_ context.Context, shardID uint64, cmd []byte) (sm.Result, error) {
+						proposed = append([]byte(nil), cmd...)
+						if shardID != 1 {
+							t.Errorf("proposed to shard %d, want 1", shardID)
+						}
+						return sm.Result{Value: protocol.ResultSwapped}, nil
+					},
+				}
+
+				swapped, err := swapServices(host)[name].CompareAndSwap(ctx, "k", []byte("old"), []byte("new"))
+				if err != nil || !swapped {
+					t.Fatalf("CompareAndSwap = (%v, %v), want (true, nil)", swapped, err)
+				}
+
+				// The command must be the guarded swap carrying both operands,
+				// not a plain put: a put would apply unconditionally and the
+				// guard would be gone with nothing reporting its absence.
+				if len(proposed) == 0 {
+					t.Fatal("nothing was proposed")
+				}
+				if proposed[0] != protocol.OpCompareAndSwap {
+					t.Fatalf("proposed opcode %d, want OpCompareAndSwap (%d)",
+						proposed[0], protocol.OpCompareAndSwap)
+				}
+				key, expected, next, derr := protocol.DecodeCompareAndSwap(proposed[1:])
+				if derr != nil {
+					t.Fatalf("the proposed command does not decode: %v", derr)
+				}
+				if string(key) != "k" || !bytes.Equal(expected, []byte("old")) || !bytes.Equal(next, []byte("new")) {
+					t.Errorf("decoded (%q, %q, %q), want (%q, %q, %q)",
+						key, expected, next, "k", "old", "new")
+				}
+			})
+		}
+	})
+
+	t.Run("reports a refused swap without an error", func(t *testing.T) {
+		for name := range swapServices(&mockHost{}) {
+			t.Run(name, func(t *testing.T) {
+				host := &mockHost{
+					syncProposeFn: func(_ context.Context, _ uint64, _ []byte) (sm.Result, error) {
+						return sm.Result{Value: protocol.ResultNotSwapped}, nil
+					},
+				}
+
+				swapped, err := swapServices(host)[name].CompareAndSwap(ctx, "k", []byte("stale"), []byte("new"))
+				// A refused guard is an ANSWER. Reporting it as an error would
+				// make every contended swap look like a fault, and the quota
+				// wrapper above reads the two differently.
+				if err != nil {
+					t.Fatalf("a refused swap returned an error: %v", err)
+				}
+				if swapped {
+					t.Error("a refused swap reported success")
+				}
+			})
+		}
+	})
+
+	t.Run("does not read an unrelated result as swapped", func(t *testing.T) {
+		for name := range swapServices(&mockHost{}) {
+			t.Run(name, func(t *testing.T) {
+				host := &mockHost{
+					syncProposeFn: func(_ context.Context, _ uint64, _ []byte) (sm.Result, error) {
+						// A state machine that applied something else entirely.
+						return sm.Result{Value: 999}, nil
+					},
+				}
+
+				swapped, err := swapServices(host)[name].CompareAndSwap(ctx, "k", []byte("old"), []byte("new"))
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if swapped {
+					t.Error("a result that is not ResultSwapped was reported as a completed swap")
+				}
+			})
+		}
+	})
+
+	t.Run("surfaces an encoded application error", func(t *testing.T) {
+		for name := range swapServices(&mockHost{}) {
+			t.Run(name, func(t *testing.T) {
+				host := &mockHost{
+					syncProposeFn: func(_ context.Context, _ uint64, _ []byte) (sm.Result, error) {
+						// The state machine encodes an application error in
+						// Data rather than failing the apply, which is what
+						// keeps Raft advancing. Swallowing it here would report
+						// a swap that never happened as merely "not swapped".
+						return sm.Result{
+							Value: protocol.ResultSwapped,
+							Data:  protocol.EncodeCapabilityError("subsystem not configured"),
+						}, nil
+					},
+				}
+
+				swapped, err := swapServices(host)[name].CompareAndSwap(ctx, "k", []byte("old"), []byte("new"))
+				if err == nil {
+					t.Fatal("an encoded application error was swallowed")
+				}
+				var notConfigured *CapabilityUnsupportedError
+				if !stderrors.As(err, &notConfigured) {
+					t.Fatalf("error is %T (%v), want *CapabilityUnsupportedError", err, err)
+				}
+				if swapped {
+					t.Error("an application error reported a completed swap")
+				}
+			})
+		}
+	})
+
+	t.Run("translates a NotLeader proposal failure", func(t *testing.T) {
+		for name := range swapServices(&mockHost{}) {
+			t.Run(name, func(t *testing.T) {
+				host := &mockHost{
+					syncProposeFn: func(_ context.Context, _ uint64, _ []byte) (sm.Result, error) {
+						return sm.Result{}, &quicraft.NotLeaderError{ShardID: 1, LeaderID: 2}
+					},
+				}
+
+				swapped, err := swapServices(host)[name].CompareAndSwap(ctx, "k", []byte("old"), []byte("new"))
+				if err == nil {
+					t.Fatal("a proposal failure was reported as a completed call")
+				}
+				var notLeader *NotLeaderError
+				if !stderrors.As(err, &notLeader) {
+					t.Fatalf("error is %T (%v), want *NotLeaderError — a caller that "+
+						"cannot see the leader cannot retry against it", err, err)
+				}
+				if swapped {
+					t.Error("a failed proposal reported a completed swap")
+				}
+			})
+		}
+	})
+
+	t.Run("wraps a generic proposal failure", func(t *testing.T) {
+		for name := range swapServices(&mockHost{}) {
+			t.Run(name, func(t *testing.T) {
+				boom := stderrors.New("consensus unavailable")
+				host := &mockHost{
+					syncProposeFn: func(_ context.Context, _ uint64, _ []byte) (sm.Result, error) {
+						return sm.Result{}, boom
+					},
+				}
+
+				swapped, err := swapServices(host)[name].CompareAndSwap(ctx, "k", []byte("old"), []byte("new"))
+				if err == nil {
+					t.Fatal("a proposal failure was reported as a completed call")
+				}
+				if !stderrors.Is(err, boom) {
+					t.Errorf("error %v does not wrap the underlying failure", err)
+				}
+				if swapped {
+					t.Error("a failed proposal reported a completed swap")
+				}
+			})
+		}
+	})
+
+	t.Run("refuses a key the length field cannot describe", func(t *testing.T) {
+		for name := range swapServices(&mockHost{}) {
+			t.Run(name, func(t *testing.T) {
+				proposed := false
+				host := &mockHost{
+					syncProposeFn: func(_ context.Context, _ uint64, _ []byte) (sm.Result, error) {
+						proposed = true
+						return sm.Result{Value: protocol.ResultSwapped}, nil
+					},
+				}
+
+				// The key length field is two bytes; this key cannot be framed.
+				oversized := string(make([]byte, 65536))
+				swapped, err := swapServices(host)[name].CompareAndSwap(ctx, oversized, []byte("old"), []byte("new"))
+
+				if err == nil {
+					t.Fatal("an unframeable key was accepted")
+				}
+				var encodeErr *EncodeRequestError
+				if !stderrors.As(err, &encodeErr) {
+					t.Fatalf("error is %T (%v), want *EncodeRequestError", err, err)
+				}
+				if swapped {
+					t.Error("a rejected encode reported a completed swap")
+				}
+				if proposed {
+					t.Error("a command that could not be encoded reached consensus")
+				}
+			})
+		}
+	})
+}
+
+// ListAll is the unfiltered peer of List, and the ONE property worth testing
+// on each engine is that the two disagree in exactly one way: ListAll returns
+// the internal keys the discovery guard removes from List, and returns
+// nothing else that List does not.
+//
+// It is tested per engine rather than once, because each implements List
+// separately -- a prefix query, a range scan, and a backend passthrough -- and
+// an engine whose ListAll accidentally filtered would make a database drop a
+// silent no-op on that deployment shape alone (go-qrdb#412).
+
+// tsKey is an internal key the guard removes: it begins with a reserved
+// prefix, and that prefix is not one whose owner enumerates its own records,
+// so nothing waives the filter for it.
+const tsKey = timeseries.KeyPrefixPoints + "acme/reports/cpu:0001"
+
+// userKey is an ordinary key the guard admits.
+const userKey = "acme/reports/greeting"
+
+// TestKVService_ListAll_ReturnsWhatListFilters covers the Raft-backed engine.
+func TestKVService_ListAll_ReturnsWhatListFilters(t *testing.T) {
+	ctx := context.Background()
+	host := &mockHost{
+		syncReadFn: func(_ context.Context, _ uint64, _ interface{}) (interface{}, error) {
+			return []string{tsKey, userKey}, nil
+		},
+	}
+	svc := NewKVService(host, 1)
+
+	filtered, err := svc.List(ctx, "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{userKey}, filtered,
+		"List is the user-facing enumeration and must hide the internal key")
+
+	all, err := svc.ListAll(ctx, "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{tsKey, userKey}, all,
+		"ListAll must return the internal key a teardown has to delete")
+}
+
+// TestKVService_ListAll_PropagatesAReadFailure is the error path: a
+// reclamation must fail loudly rather than read an empty list as "nothing to
+// do".
+func TestKVService_ListAll_PropagatesAReadFailure(t *testing.T) {
+	boom := stderrors.New("read failed")
+	host := &mockHost{
+		syncReadFn: func(_ context.Context, _ uint64, _ interface{}) (interface{}, error) {
+			return nil, boom
+		},
+	}
+
+	_, err := NewKVService(host, 1).ListAll(context.Background(), "")
+	require.Error(t, err)
+}
+
+// TestKVService_ListAll_RefusesAnUnexpectedResult covers the type guard, which
+// must not degrade to an empty list for the same reason.
+func TestKVService_ListAll_RefusesAnUnexpectedResult(t *testing.T) {
+	host := &mockHost{
+		syncReadFn: func(_ context.Context, _ uint64, _ interface{}) (interface{}, error) {
+			return 42, nil
+		},
+	}
+
+	_, err := NewKVService(host, 1).ListAll(context.Background(), "")
+	var want *ReadError
+	require.ErrorAs(t, err, &want)
+}
+
+// TestKVService_ListAll_NilResultIsEmpty pins the third branch: a shard with
+// nothing under the prefix is success with no keys, which is what lets a
+// re-issued drop finish an interrupted one.
+func TestKVService_ListAll_NilResultIsEmpty(t *testing.T) {
+	host := &mockHost{
+		syncReadFn: func(_ context.Context, _ uint64, _ interface{}) (interface{}, error) {
+			return nil, nil
+		},
+	}
+
+	keys, err := NewKVService(host, 1).ListAll(context.Background(), "")
+	require.NoError(t, err)
+	assert.Empty(t, keys)
+}
+
+// TestMVCCKVService_ListAll_ReturnsWhatListFilters covers the MVCC engine,
+// which reaches the same answer through a range scan rather than a prefix
+// query.
+func TestMVCCKVService_ListAll_ReturnsWhatListFilters(t *testing.T) {
+	ctx := context.Background()
+	host := &mockHost{
+		syncReadFn: func(_ context.Context, _ uint64, _ interface{}) (interface{}, error) {
+			return &MVCCRangeResult{KeyValues: []*KeyValue{
+				{Key: []byte(tsKey)},
+				{Key: []byte(userKey)},
+			}}, nil
+		},
+	}
+	svc := NewMVCCKVService(host, 1)
+
+	filtered, err := svc.List(ctx, "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{userKey}, filtered)
+
+	all, err := svc.ListAll(ctx, "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{tsKey, userKey}, all)
+}
+
+// TestMVCCKVService_ListAll_ScopesToThePrefix pins that dropping the filter
+// does not also drop the scope: the range handed to the engine must still be
+// bounded by the requested prefix.
+func TestMVCCKVService_ListAll_ScopesToThePrefix(t *testing.T) {
+	var gotStart, gotEnd []byte
+	host := &mockHost{
+		syncReadFn: func(_ context.Context, _ uint64, query interface{}) (interface{}, error) {
+			q, ok := query.(MVCCRangeQuery)
+			if !ok {
+				t.Fatalf("query = %T, want MVCCRangeQuery", query)
+			}
+			gotStart, gotEnd = q.Start, q.End
+			return &MVCCRangeResult{}, nil
+		},
+	}
+
+	_, err := NewMVCCKVService(host, 1).ListAll(context.Background(), "ts:acme/")
+	require.NoError(t, err)
+	assert.Equal(t, "ts:acme/", string(gotStart))
+	assert.Equal(t, "ts:acme0", string(gotEnd), "the range must end at the prefix successor")
+}
+
+// TestMVCCKVService_ListAll_PropagatesAReadFailure is the error path.
+func TestMVCCKVService_ListAll_PropagatesAReadFailure(t *testing.T) {
+	host := &mockHost{
+		syncReadFn: func(_ context.Context, _ uint64, _ interface{}) (interface{}, error) {
+			return nil, stderrors.New("read failed")
+		},
+	}
+
+	_, err := NewMVCCKVService(host, 1).ListAll(context.Background(), "")
+	require.Error(t, err)
+}
+
+// TestMVCCKVService_ListAll_RefusesAnUnexpectedResult covers the type guard.
+func TestMVCCKVService_ListAll_RefusesAnUnexpectedResult(t *testing.T) {
+	host := &mockHost{
+		syncReadFn: func(_ context.Context, _ uint64, _ interface{}) (interface{}, error) {
+			return "not a range result", nil
+		},
+	}
+
+	_, err := NewMVCCKVService(host, 1).ListAll(context.Background(), "")
+	var want *ReadError
+	require.ErrorAs(t, err, &want)
+}
+
+// TestBackendKVService_ListAll_ReturnsWhatListFilters covers the direct
+// storage-backend engine, the one a dedicated-store database is served from.
+func TestBackendKVService_ListAll_ReturnsWhatListFilters(t *testing.T) {
+	ctx := context.Background()
+	svc, cleanup := newBackendKVService(t)
+	defer cleanup()
+
+	require.NoError(t, svc.Put(ctx, tsKey, []byte("v")))
+	require.NoError(t, svc.Put(ctx, userKey, []byte("v")))
+
+	filtered, err := svc.List(ctx, "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{userKey}, filtered)
+
+	// Sorted, unlike the two engines above, which return the order the state
+	// machine gave them. BackendKVService.List already sorts; ListAll matches
+	// it so the two differ only in the filter.
+	all, err := svc.ListAll(ctx, "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{userKey, tsKey}, all)
+}
+
+// TestBackendKVService_ListAll_ScopesToThePrefix is the peer of the MVCC
+// scoping test.
+func TestBackendKVService_ListAll_ScopesToThePrefix(t *testing.T) {
+	ctx := context.Background()
+	svc, cleanup := newBackendKVService(t)
+	defer cleanup()
+
+	require.NoError(t, svc.Put(ctx, tsKey, []byte("v")))
+	require.NoError(t, svc.Put(ctx, timeseries.KeyPrefixPoints+"other/db/cpu:1", []byte("v")))
+
+	all, err := svc.ListAll(ctx, timeseries.KeyPrefixPoints+"acme/")
+	require.NoError(t, err)
+	assert.Equal(t, []string{tsKey}, all)
 }

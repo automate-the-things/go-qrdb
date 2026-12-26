@@ -151,15 +151,16 @@ func bootFormationCluster(t *testing.T, ca *qrdbdharness.CA, replicas []formatio
 // replica's server.
 func bootFormationClusterWith(t *testing.T, ca *qrdbdharness.CA, replicas []formationReplica, identitiesFor func(uint64) string, configure func(*qrdbconfig.Config), serverOpts ...server.ServerOption) ([]*Node, error) {
 	t.Helper()
-	return bootFormationClusterObserved(t, ca, replicas, identitiesFor, configure, nil, serverOpts...)
+	return bootFormationClusterObserved(t, ca, replicas, identitiesFor, configure, nil, nil, serverOpts...)
 }
 
 // bootFormationClusterObserved is bootFormationClusterWith with onReturn, when
 // non-nil, called on each replica's own boot goroutine the moment its
 // NewClusteredNode returns a node: what onReturn observes is the state the
 // constructor handed out, before the other founders finish booting. It may not
-// t.Fatal; it records what it saw for the test goroutine to judge.
-func bootFormationClusterObserved(t *testing.T, ca *qrdbdharness.CA, replicas []formationReplica, identitiesFor func(uint64) string, configure func(*qrdbconfig.Config), onReturn func(i int, n *Node), serverOpts ...server.ServerOption) ([]*Node, error) {
+// t.Fatal; it records what it saw for the test goroutine to judge. nodeOpts are
+// given to every replica's constructor beside its raft mTLS material.
+func bootFormationClusterObserved(t *testing.T, ca *qrdbdharness.CA, replicas []formationReplica, identitiesFor func(uint64) string, configure func(*qrdbconfig.Config), onReturn func(i int, n *Node), nodeOpts []NodeOption, serverOpts ...server.ServerOption) ([]*Node, error) {
 	t.Helper()
 	caPEM := mustReadCAPEM(t, ca)
 	members := make(map[uint64]string, len(replicas))
@@ -180,7 +181,7 @@ func bootFormationClusterObserved(t *testing.T, ca *qrdbdharness.CA, replicas []
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			nodes[i], errs[i] = NewClusteredNode(context.Background(), cfg, members, serverOpts, WithRaftMTLS(mtls))
+			nodes[i], errs[i] = NewClusteredNode(context.Background(), cfg, members, serverOpts, append([]NodeOption{WithRaftMTLS(mtls)}, nodeOpts...)...)
 			if errs[i] == nil && onReturn != nil {
 				onReturn(i, nodes[i])
 			}
@@ -222,6 +223,18 @@ func awaitAgreedLeader(t *testing.T, nodes []*Node) uint64 {
 			t.Fatalf("replicas did not agree on a leader within %s", clusterFormationBudget)
 		}
 		<-poll.C
+	}
+}
+
+// awaitActivatedFeatures waits until every node has adopted the activation of
+// every feature this binary supports: until then a node refuses the
+// operations that ride on a feature its peers may not implement.
+func awaitActivatedFeatures(t *testing.T, ctx context.Context, nodes []*Node) {
+	t.Helper()
+	for i, n := range nodes {
+		if err := n.featureGate.WaitActivated(ctx, featuregate.Supported()...); err != nil {
+			t.Fatalf("node %d: WaitActivated: %v", i+1, err)
+		}
 	}
 }
 
@@ -290,6 +303,103 @@ func TestNewClusteredNode_ThreeReplicasFormAndReplicate(t *testing.T) {
 		if string(got) != "formed" {
 			t.Fatalf("replica %d read %q, want %q", replicas[i].id, got, "formed")
 		}
+	}
+}
+
+// TestClusteredNode_ConditionalFactorAddsExactlyOneWins races conditional adds
+// of different factors for one user from all three nodes at once, so the
+// guarded commit is decided by the replicated state machine and not by one
+// process's lock: exactly one add succeeds, every other is refused as a failed
+// condition, and every node then lists the winner at factor-set version 1.
+func TestClusteredNode_ConditionalFactorAddsExactlyOneWins(t *testing.T) {
+	ca, replicas := newFormationReplicas(t, 3)
+	nodes, err := bootFormationClusterWith(t, ca, replicas, func(self uint64) string {
+		return peerIdentitySpecs(t, self, replicas)
+	}, nil)
+	if err != nil {
+		t.Fatalf("bootFormationClusterWith: %v", err)
+	}
+	awaitAgreedLeader(t, nodes)
+	ctx, cancel := context.WithTimeout(context.Background(), clusterFormationBudget)
+	defer cancel()
+
+	awaitActivatedFeatures(t, ctx, nodes)
+
+	const addsPerNode = 4
+	unchanged := uint64(0)
+	for _, tc := range []struct {
+		name   string
+		userID uint64
+		cond   auth.FactorAddCondition
+	}{
+		{name: "no active of type", userID: 7001, cond: auth.FactorAddCondition{NoActiveOfType: true}},
+		{name: "expected version 0", userID: 7002, cond: auth.FactorAddCondition{ExpectedVersion: &unchanged}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newFactor := func(id string) *auth.AuthFactor {
+				return &auth.AuthFactor{ID: id, UserID: tc.userID, Type: auth.AuthFactorMTLS, Credential: []byte(id), Label: id}
+			}
+			ids := make([]string, len(nodes)*addsPerNode)
+			errs := make([]error, len(ids))
+			versions := make([]uint64, len(ids))
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for i := range ids {
+				ids[i] = fmt.Sprintf("race-%d-%d", tc.userID, i)
+				factors := nodes[i%len(nodes)].UserAuthFactorService()
+				if factors == nil {
+					t.Fatalf("replica %d serves no user auth-factor service", replicas[i%len(nodes)].id)
+				}
+				wg.Go(func() {
+					<-start
+					versions[i], errs[i] = factors.AddConditional(ctx, tc.userID, newFactor(ids[i]), tc.cond)
+				})
+			}
+			close(start)
+			wg.Wait()
+
+			winner := ""
+			for i, err := range errs {
+				switch {
+				case err == nil && winner != "":
+					t.Fatalf("adds of %s and %s both succeeded, want exactly one", winner, ids[i])
+				case err == nil:
+					winner = ids[i]
+					if versions[i] != 1 {
+						t.Fatalf("the winning add committed version %d, want 1", versions[i])
+					}
+				case !errors.Is(err, auth.ErrFactorConditionFailed):
+					t.Fatalf("add of %s through replica %d = %v (%T), want auth.ErrFactorConditionFailed",
+						ids[i], replicas[i%len(nodes)].id, err, err)
+				}
+			}
+			if winner == "" {
+				t.Fatal("no conditional add succeeded, want exactly one")
+			}
+
+			// The same claim made later on a node that does not lead is refused
+			// from the state the winner replicated.
+			leader := awaitAgreedLeader(t, nodes)
+			follower := nodes[leader%uint64(len(nodes))]
+			late := fmt.Sprintf("late-%d", tc.userID)
+			if _, err := follower.UserAuthFactorService().AddConditional(ctx, tc.userID, newFactor(late), tc.cond); !errors.Is(err, auth.ErrFactorConditionFailed) {
+				t.Fatalf("late add through a follower (leader is replica %d) = %v, want auth.ErrFactorConditionFailed", leader, err)
+			}
+
+			for i, n := range nodes {
+				pollUntilNoErr(t, ctx, func() error {
+					listed, version, err := service.ListAuthFactors(ctx, n.UserAuthFactorService(), tc.userID)
+					if err != nil {
+						return err
+					}
+					if len(listed) != 1 || listed[0].ID != winner || version != 1 {
+						return fmt.Errorf("replica %d lists %d factors at version %d, want only %s at version 1",
+							replicas[i].id, len(listed), version, winner)
+					}
+					return nil
+				})
+			}
+		})
 	}
 }
 
@@ -845,7 +955,7 @@ func TestNewClusteredNode_ServesALinearizableReadOnReturn(t *testing.T) {
 		return peerIdentitySpecs(t, self, replicas)
 	}, nil, func(i int, n *Node) {
 		_, leaderAtReturn[i], _ = n.host.(*quicraft.Host).LeaderID(shard.ShardKV)
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("NewClusteredNode: %v", err)
 	}
