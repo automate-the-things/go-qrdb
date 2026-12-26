@@ -293,6 +293,8 @@ Rows are stored with a **binary** row codec (`catalog.RowCodec`), not as JSON do
 
 `DATE`, `DATETIME` and `TIMESTAMP` values are stored as a signed 64-bit count of microseconds since the Unix epoch, in UTC: little-endian in a row, sign-flipped big-endian in a primary key or an index entry, so keys sort by date. Microseconds are the finest unit either wire protocol carries. Every value of the years 1000 to 9999 is read back as it was written. A value the codec cannot hold is refused with a typed error and nothing is stored. Rows carry format version 2; a row of any other format version is refused with `catalog.UnsupportedRowFormatError` and is never decoded. A table written by an earlier release is not migrated: it is dropped and created again (row `public-surface-stability`; company ruling 1872). Members write format version 2 only once every member advertises its cluster feature (row `rolling-upgrades`, clause (4)); until then every member writes the format of the previous release, so no member is handed a row it refuses.
 
+A new cluster serves SQL some seconds before that feature is active. While it is only pending, `CREATE TABLE` waits for the activation, for at most 30 seconds and no longer than the statement's own context, because a table created in the format of the previous release would be refused soon after. If the wait runs out, nothing is stored and the statement fails with an error to retry: MySQL 1213, SQLSTATE 40001, and `feature.NotActiveError` as the typed cause. In a cluster with a member that does not advertise the feature there is no wait: `CREATE TABLE` writes the format of the previous release at once.
+
 ```sql
 CREATE TABLE users (
     id    BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
