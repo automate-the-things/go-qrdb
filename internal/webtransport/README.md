@@ -11,7 +11,7 @@ only when go-qrdb itself is the main module.
 
 ## Why
 
-- v0.13.0 does not build against quic-go v0.66.0, which go-qrdb uses.
+- v0.13.0 does not build against quic-go v0.66.0 or later; go-qrdb uses v0.67.0.
 - v0.13.0 buffers streams for a session that is not established yet without
   limit, and every new stream moves the cleanup deadline. A peer can flood a
   connection with streams that are never CONNECTed and keep them buffered
@@ -228,7 +228,7 @@ test; their `Upstream:` lines name the evidence.
 
 Watched release: v0.14.0
 
-Adapted to quic-go: v0.66.0
+Adapted to quic-go: v0.67.0
 
 Tracker read to: #393
 
