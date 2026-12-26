@@ -17,8 +17,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
+
+	dberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 )
 
 func owner(kind, name string) OwnerReference {
@@ -208,6 +211,40 @@ func TestRefusedError_Is(t *testing.T) {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("Error() = %q, want it to name %q", msg, want)
 		}
+	}
+}
+
+// TestRefusedError_PresentsErrConflict: a refusal is classified by code, as a
+// conflict no retry resolves, and keeps its own type.
+func TestRefusedError_PresentsErrConflict(t *testing.T) {
+	refusal := Check(Record{Class: ClassDescriptor}, Record{Class: ClassAPI}, OpDelete)
+	for name, err := range map[string]error{
+		"bare":    refusal,
+		"wrapped": fmt.Errorf("store: %w", refusal),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var qe *dberrors.QRDBError
+			if !errors.As(err, &qe) {
+				t.Fatalf("errors.As(%v, *QRDBError) = false", err)
+			}
+			if qe.Code != dberrors.ErrConflict || qe.Retry {
+				t.Fatalf("QRDBError code %s, retry %v; want %s, false", qe.Code, qe.Retry, dberrors.ErrConflict)
+			}
+			if qe.Op != "writerclass.delete" {
+				t.Fatalf("QRDBError.Op = %q, want writerclass.delete", qe.Op)
+			}
+			if !errors.Is(qe, ErrRefused) {
+				t.Fatal("the presented QRDBError does not wrap the refusal")
+			}
+			if dberrors.IsRetryable(err) {
+				t.Fatal("IsRetryable = true, want false")
+			}
+		})
+	}
+
+	var other *strconv.NumError
+	if errors.As(refusal, &other) {
+		t.Fatal("the refusal presented itself as an unrelated type")
 	}
 }
 
