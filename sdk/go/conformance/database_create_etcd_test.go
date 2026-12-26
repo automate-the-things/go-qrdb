@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package conformance
 
@@ -37,13 +36,20 @@ import (
 // its own, can bind the same identity into its own context.
 func seedDatabaseCreateIdentity(t *testing.T, n *node.Node) (roleID string) {
 	t.Helper()
+	return seedDatabaseIdentity(t, n, permission.DatabasesCreate, permission.DatabasesCreateRaft)
+}
+
+// seedDatabaseIdentity grants the matrix's client certificate perms and the
+// health and status reads the cell's boot makes, and returns the role id.
+func seedDatabaseIdentity(t *testing.T, n *node.Node, perms ...permission.Permission) (roleID string) {
+	t.Helper()
 	svc := n.Services()
 	ctx := boundedCtx(t)
 
 	r, err := svc.Role.CreateRole(ctx, &role.CreateRoleRequest{
-		Name:        "conformance-db-create",
+		Name:        "conformance-db",
 		TenantID:    tenantid.System,
-		Permissions: []permission.Permission{permission.DatabasesCreate, permission.DatabasesCreateRaft, permission.AdminHealth, permission.AdminStatus},
+		Permissions: append([]permission.Permission{permission.AdminHealth, permission.AdminStatus}, perms...),
 	})
 	if err != nil {
 		t.Fatalf("create role: %v", err)
@@ -127,6 +133,75 @@ func TestDatabaseCreate_WithEtcd_EveryTransport(t *testing.T) {
 			}
 			if info.Protocol.Etcd.ListenAddr != "127.0.0.1:0" {
 				t.Fatalf("%s: etcd listen addr = %q, want %q", tk, info.Protocol.Etcd.ListenAddr, "127.0.0.1:0")
+			}
+		})
+	}
+}
+
+// TestDatabaseUpdateProtocol_KeepsEtcd_EveryTransport sets etcd at create,
+// updates the MySQL and PostgreSQL setting, and reads etcd back unchanged, on
+// every SDK transport; an etcd update then turns etcd off and leaves the MySQL
+// and PostgreSQL setting as it was. Etcd is set at create because these nodes
+// run in standalone mode, where the etcd update verb refuses to enable it.
+func TestDatabaseUpdateProtocol_KeepsEtcd_EveryTransport(t *testing.T) {
+	if !capabilities.Has("etcd") {
+		t.Skip("etcd cannot be enabled on a build without qrdb_etcd")
+	}
+	for _, tk := range transportKinds {
+		t.Run(string(tk), func(t *testing.T) {
+			var roleID string
+			client := bootAuthorizedCell(t, tk, func(n *node.Node) {
+				roleID = seedDatabaseIdentity(t, n, permission.DatabasesCreate, permission.DatabasesCreateRaft,
+					permission.DatabasesRead, permission.DatabasesUpdate)
+			})
+			ctx := boundedCtx(t)
+			if tk == embeddedTransport {
+				ctx = tenant.WithTenantID(auth.WithIdentity(ctx, &auth.Identity{
+					Subject:  "matrix",
+					TenantID: tenantid.System,
+					Roles:    []string{roleID},
+				}), tenantid.System)
+			}
+			dbs := client.Database()
+			name := "keep-etcd-" + string(tk)
+			if _, err := dbs.CreateDatabase(ctx, transport.CreateDatabaseRequest{
+				Name:    name,
+				Backend: "raft",
+				Protocol: transport.ProtocolConfig{
+					Etcd: &transport.EtcdProtocolConfig{Enabled: true, ListenAddr: "127.0.0.1:0"},
+				},
+			}); err != nil {
+				t.Fatalf("CreateDatabase with etcd: %v", err)
+			}
+
+			if _, err := dbs.UpdateDatabaseProtocol(ctx, transport.UpdateDatabaseProtocolRequest{
+				Name: name, MySQL: true, PostgreSQL: true,
+			}); err != nil {
+				t.Fatalf("UpdateDatabaseProtocol: %v", err)
+			}
+			info, err := dbs.GetDatabase(ctx, name)
+			if err != nil {
+				t.Fatalf("GetDatabase after the protocol update: %v", err)
+			}
+			if !info.Protocol.MySQL || !info.Protocol.PostgreSQL {
+				t.Fatalf("protocol after its update = %+v, want mysql and postgresql on", info.Protocol)
+			}
+			if e := info.Protocol.Etcd; e == nil || !e.Enabled || e.ListenAddr != "127.0.0.1:0" {
+				t.Fatalf("etcd after a protocol update = %+v, want it enabled on 127.0.0.1:0 as set", e)
+			}
+
+			if _, err := dbs.UpdateDatabaseEtcd(ctx, transport.UpdateDatabaseEtcdRequest{Name: name}); err != nil {
+				t.Fatalf("UpdateDatabaseEtcd(disabled): %v", err)
+			}
+			info, err = dbs.GetDatabase(ctx, name)
+			if err != nil {
+				t.Fatalf("GetDatabase after the etcd update: %v", err)
+			}
+			if e := info.Protocol.Etcd; e != nil && e.Enabled {
+				t.Fatalf("etcd after disabling it = %+v, want it off", e)
+			}
+			if !info.Protocol.MySQL || !info.Protocol.PostgreSQL {
+				t.Fatalf("protocol after an etcd update = %+v, want mysql and postgresql still on", info.Protocol)
 			}
 		})
 	}

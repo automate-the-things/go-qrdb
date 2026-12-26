@@ -1,0 +1,7 @@
+apiVersion: v1
+plugins:
+  - id: example.reference
+    repository: example.com/qrdb/reference-plugin
+    version: v1.0.0
+    digest: h1:YhW3p2Vrhzr9HXqDOL4shSISQyphGuE4749Hs0NlaWk=
+    tag: plugin_reference

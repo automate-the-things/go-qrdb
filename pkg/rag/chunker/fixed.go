@@ -82,12 +82,14 @@ func (c *FixedChunker) Chunk(text string) ([]Chunk, error) {
 		}
 	}
 
-	// Merge a trailing chunk that is below MinSize into the previous chunk.
+	// Merge a trailing chunk that is below MinSize into the previous chunk. The
+	// merged text is taken from the source, from the previous chunk's start to
+	// the end, so the overlap the two share appears once.
 	if c.config.MinSize > 0 && len(chunks) > 1 {
 		last := &chunks[len(chunks)-1]
 		if len([]rune(last.Text)) < c.config.MinSize {
 			prev := &chunks[len(chunks)-2]
-			merged := prev.Text + last.Text
+			merged := string(runes[(len(chunks)-2)*step:])
 			prev.Text = merged
 			prev.Length = len(merged)
 			chunks = chunks[:len(chunks)-1]
