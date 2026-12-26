@@ -1115,23 +1115,51 @@ func checkRoleUpdate(existing *Role, req *UpdateRoleRequest) (nameChanged bool, 
 	return nameChanged, nil
 }
 
+// markDeleting marks a role Deleting and returns the record as marked, or as
+// it was found when a previous delete marked it. The mark commits against the
+// record it read, as UpdateRole does: a rename that lands first is read again
+// and kept, so the name the delete then removes is the one the role carries.
+func (s *kvRoleStore) markDeleting(ctx context.Context, id string) (*Role, error) {
+	for attempt := 1; ; attempt++ {
+		existing, base, err := s.loadRole(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if existing.System {
+			return nil, &SystemRoleImmutableError{ID: id, Op: "deleted"}
+		}
+		if s.holders == nil {
+			return nil, &HolderRevokerRequiredError{ID: id}
+		}
+		if existing.Deleting {
+			return existing, nil
+		}
+		existing.Deleting = true
+		existing.UpdatedAt = time.Now().UTC()
+
+		outcome, err := s.putRole(ctx, base, existing, "delete")
+		switch outcome {
+		case putCommitted:
+			return existing, nil
+		case putLost, putOvertaken:
+			if attempt == roleWriteAttempts {
+				return nil, lostRoleWrite(existing.TenantID, "delete")
+			}
+		default:
+			return nil, err
+		}
+		if err := s.waitToRetry(ctx, "delete"); err != nil {
+			return nil, err
+		}
+	}
+}
+
 // DeleteRole removes a role by ID, after stripping it from every account
 // that holds it. System roles cannot be deleted. A failure part-way leaves
 // the role present and marked Deleting; calling DeleteRole again finishes it.
 func (s *kvRoleStore) DeleteRole(ctx context.Context, id string) error {
 	if id == "" {
 		return &ValidationError{Field: "id", Reason: "must not be empty"}
-	}
-
-	existing, err := s.GetRole(ctx, id)
-	if err != nil {
-		return err
-	}
-	if existing.System {
-		return &SystemRoleImmutableError{ID: id, Op: "deleted"}
-	}
-	if s.holders == nil {
-		return &HolderRevokerRequiredError{ID: id}
 	}
 
 	// Strip the role from every holder BEFORE anything is removed, with the
@@ -1143,16 +1171,9 @@ func (s *kvRoleStore) DeleteRole(ctx context.Context, id string) error {
 	// strip that fails part-way leaves the role present and Deleting, and a
 	// retry of this call resumes it. Deleting the record first would leave the
 	// remaining holders with an identifier nothing could find again.
-	if !existing.Deleting {
-		existing.Deleting = true
-		existing.UpdatedAt = time.Now().UTC()
-		data, err := marshalRole(existing)
-		if err != nil {
-			return &StoreError{Op: "delete", Detail: "marshal deleting mark", Err: err}
-		}
-		if err := s.store.Put(ctx, primaryKey(id), data); err != nil {
-			return &StoreError{Op: "delete", Detail: "mark deleting", Err: err}
-		}
+	existing, err := s.markDeleting(ctx, id)
+	if err != nil {
+		return err
 	}
 	revoked, err := s.holders.RevokeRole(ctx, existing.TenantID, id)
 	if err != nil {
