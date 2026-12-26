@@ -174,7 +174,7 @@ system-shard move is refused with `*service.RebalanceSystemShardMoveError`, a
 move to a host that already hosts the shard with
 `*service.RebalanceTargetHostsReplicaError`, and a destination without a
 committed identity with `*service.MemberIdentityError`; each is logged and
-counted as a failed move. A brand-new node's identity has to come
+counted as a failed move. `CreateRebalancePlan` does not plan the first two. A brand-new node's identity has to come
 from outside the cluster for the reason above: the new node's own connection is
 exactly what cannot be trusted to say which replica it is. So adding a
 brand-new node to a running cluster is two steps — print its identity with
@@ -375,7 +375,11 @@ and a `RequestID` rather than an error. `Join`'s own retry loop (`BootstrapOptio
 JoinApprovalPollInterval`, default 15s) keeps re-presenting the identical
 CSR, indefinitely, until an operator decides — a node configured this way
 blocks at startup exactly as a human-gated system is meant to, rather than
-crash-looping the daemon every few seconds.
+crash-looping the daemon every few seconds. Once the member has answered
+"pending", a dropped connection, a timeout or a rate-limit refusal is logged
+and retried at the same interval, so a restart of the signing member does not
+end the wait. A rejection, a certificate or pin failure, and any error before
+the first "pending" answer still end the join.
 
 1. An operator lists queued requests
    (`service.JoinRequestReviewer.ListPendingJoinRequests`, `qrdb admin

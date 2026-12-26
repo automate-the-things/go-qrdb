@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package tenant
 
@@ -21,6 +20,8 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+
+	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -133,12 +134,40 @@ func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-// testSoftwareStrategy creates a SoftwareStrategy for tests.
+// Deliberately weak KDF work factors for the system barrier these tests build
+// first and never examine. At the production cost its derivation dominated the
+// package: under FIPS mode with -race it alone reached the 30-minute limit
+// (#2895). Production never reads these values.
+const (
+	cheapArgon2Time      uint32 = 1
+	cheapArgon2MemoryKiB uint32 = 1024
+	cheapArgon2Threads   uint8  = 1
+	cheapPBKDF2Iters            = 1000
+)
+
+// testSoftwareStrategy creates a SoftwareStrategy with a cheap KDF work factor
+// for tests whose subject is not the key derivation. go-quicraft refuses such
+// a factor unless its test-only bypass is on, which panics outside a test
+// binary; the bypass is process-wide and restored when the test ends, so a
+// test using this helper must not run in parallel. It lifts only the floor: a
+// tenant's own passphrase strategy still derives at the production cost, which
+// TestTenantService_BarrierInitWithStrategy_ExplicitPassphrase pins.
 func testSoftwareStrategy(t *testing.T) *seal.SoftwareStrategy {
 	t.Helper()
-	s, err := seal.NewSoftwareStrategy(context.Background(), []byte("test-master-password"))
+	t.Cleanup(quicraftseal.AllowWeakKDFParams())
+
+	ctx, passphrase := context.Background(), []byte("test-master-password")
+	// Argon2id is refused under FIPS, so the constructor follows the mode.
+	if seal.FIPSEnabled() {
+		s, err := seal.NewSoftwareStrategyFIPS(ctx, passphrase, cheapPBKDF2Iters)
+		if err != nil {
+			t.Fatalf("NewSoftwareStrategyFIPS: %v", err)
+		}
+		return s
+	}
+	s, err := seal.NewSoftwareStrategyWithParams(ctx, passphrase, cheapArgon2Time, cheapArgon2MemoryKiB, cheapArgon2Threads)
 	if err != nil {
-		t.Fatalf("NewSoftwareStrategy: %v", err)
+		t.Fatalf("NewSoftwareStrategyWithParams: %v", err)
 	}
 	return s
 }
@@ -868,6 +897,27 @@ func TestTenantService_BarrierInitWithStrategy_ExplicitPassphrase(t *testing.T) 
 	}
 	if err := svc.TenantBarrierUnseal(WithTenantID(ctx, tenantID), tenantID, []byte(passphrase)); err != nil {
 		t.Fatalf("unseal with supplied passphrase: %v", err)
+	}
+
+	// The derivations above ran at the production cost of the mode, not at
+	// the cheap one testSoftwareStrategy gives the system barrier.
+	resolved, _, err := svc.resolveStrategy(ctx, tenantID, seal.StrategyPassphrase, "", 1)
+	if err != nil {
+		t.Fatalf("resolveStrategy(passphrase): %v", err)
+	}
+	software, ok := resolved.Strategy.(*seal.SoftwareStrategy)
+	if !ok {
+		t.Fatalf("passphrase strategy is a %T, want *seal.SoftwareStrategy", resolved.Strategy)
+	}
+	wantKDF, wantParams := seal.KDFArgon2id, quicraftseal.DefaultKDFParams()
+	if seal.FIPSEnabled() {
+		wantKDF, wantParams = seal.KDFPbkdf2SHA256, quicraftseal.DefaultFIPSKDFParams()
+	}
+	if got := software.KDFVersion(); got != wantKDF {
+		t.Errorf("passphrase KDF = %v, want %v", got, wantKDF)
+	}
+	if got := software.KDFParams(); got != wantParams {
+		t.Errorf("passphrase KDF work factor = %+v, want the production %+v", got, wantParams)
 	}
 }
 

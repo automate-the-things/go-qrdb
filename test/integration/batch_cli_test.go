@@ -1,17 +1,15 @@
-// Copyright 2026 Jeremy Hahn
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -26,6 +24,7 @@
 package integration_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -188,6 +187,42 @@ func testBatchExecuteOverProtocol(t *testing.T, node *multiProtoNode, proto mult
 	out, err = runCLIProto(t, node, proto, "kv", "get", keyE)
 	if err != nil || strings.TrimSpace(out) != "stdin" {
 		t.Fatalf("[%s] kv get %s after stdin batch = %q, err=%v, want %q", proto.name, keyE, out, err, "stdin")
+	}
+
+	// --- binary value: carried byte for byte, or refused whole. --------
+	// REST /batch carries values as JSON strings, so the client refuses a
+	// value that is not valid UTF-8 and writes none of the batch (#2787).
+	keyF, keyG := prefix+"foxtrot", prefix+"golf"
+	binary := []byte{0x00, 0xff, 0xfe, 0x80, 'a'}
+	_, out, err = batchExecuteFile(t, node, proto, transport.BatchRequest{
+		Ops: []transport.Op{
+			{Type: transport.OpPut, Key: []byte(keyF), Value: []byte("text")},
+			{Type: transport.OpPut, Key: []byte(keyG), Value: binary},
+		},
+	})
+	if proto.name == "rest" {
+		if err == nil || !strings.Contains(out, "op 1 value is not valid UTF-8") {
+			t.Fatalf("[%s] batch execute (binary value) err=%v, want the non-UTF-8 refusal\noutput: %s", proto.name, err, out)
+		}
+		for _, key := range []string{keyF, keyG} {
+			out, err = runCLIProto(t, node, proto, "kv", "exists", key)
+			if err != nil || strings.TrimSpace(out) != "false" {
+				t.Fatalf("[%s] kv exists %s after refused batch = %q, err=%v, want %q", proto.name, key, out, err, "false")
+			}
+		}
+	} else {
+		if err != nil {
+			t.Fatalf("[%s] batch execute (binary value): %v\noutput: %s", proto.name, err, out)
+		}
+		resp, out, err = batchExecuteFile(t, node, proto, transport.BatchRequest{
+			Ops: []transport.Op{{Type: transport.OpGet, Key: []byte(keyG)}},
+		})
+		if err != nil {
+			t.Fatalf("[%s] batch execute (binary get): %v\noutput: %s", proto.name, err, out)
+		}
+		if len(resp.Responses) != 1 || len(resp.Responses[0].Kvs) != 1 || !bytes.Equal(resp.Responses[0].Kvs[0].Value, binary) {
+			t.Fatalf("[%s] batch execute (binary get) = %s, want value %x", proto.name, out, binary)
+		}
 	}
 
 	// --- CLI-side validation: --file is required. -----------------------

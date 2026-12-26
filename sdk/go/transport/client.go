@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package transport
 
@@ -1057,6 +1056,12 @@ type InvitationClient interface {
 // current version; Retire destroys an old version and refuses the current
 // one. The keyring cannot know where ciphertexts are stored, so rewrap
 // everything under a version before retiring it.
+//
+// A tenant also keeps named keys beside that default keyring, each a separate
+// key with its own versions. Status, rotate, encrypt and decrypt act on the
+// named key their request's KeyName names, or on the default keyring when it
+// is empty. A node whose DEK provider has no named keys answers a named-key
+// call with Unimplemented (501).
 type DEKClient interface {
 	// TenantDEKStatus returns the keyring's versions. It never returns keys.
 	TenantDEKStatus(ctx context.Context, req *TenantDEKRequest) (*TenantDEKStatusResponse, error)
@@ -1076,6 +1081,25 @@ type DEKClient interface {
 	// TenantDEKRewrap re-seals a ciphertext under the current key version
 	// without returning its plaintext.
 	TenantDEKRewrap(ctx context.Context, req *TenantDEKRewrapRequest) (*TenantDEKRewrapResponse, error)
+
+	// TenantDEKCreateKey creates a named key at version 1. A name that is
+	// taken, by a destroyed key too, is refused with AlreadyExists (409).
+	TenantDEKCreateKey(ctx context.Context, req *TenantDEKKeyRequest) (*TenantDEKKey, error)
+
+	// TenantDEKListKeys lists the named keys, sorted by name. It never
+	// returns keys' material, and does not list the default keyring. The
+	// request's KeyName is not used.
+	TenantDEKListKeys(ctx context.Context, req *TenantDEKRequest) (*TenantDEKListKeysResponse, error)
+
+	// TenantDEKDisableKey disables a named key, one-way: encrypt, decrypt and
+	// rotate under its name are refused with FailedPrecondition (409) from
+	// then on.
+	TenantDEKDisableKey(ctx context.Context, req *TenantDEKKeyRequest) (*TenantDEKStatusResponse, error)
+
+	// TenantDEKDestroyKey destroys the key of every version of a named key,
+	// enabled or disabled. Its ciphertexts can never be decrypted again and
+	// its name stays taken.
+	TenantDEKDestroyKey(ctx context.Context, req *TenantDEKKeyRequest) (*TenantDEKStatusResponse, error)
 }
 
 // ---------------------------------------------------------------------------

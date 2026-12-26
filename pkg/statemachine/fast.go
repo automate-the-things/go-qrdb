@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package statemachine
 
@@ -253,6 +252,7 @@ func (f *FastStateMachine) Update(ctx context.Context, entries []sm.Entry, resul
 //   - kv.ListQuery: returns sorted []string of keys matching the prefix
 //   - index.IndexQueryRequest: exact-match index query returning []uint64
 //   - index.IndexScanRequest: range index scan returning map[string][]uint64
+//   - index.IndexPageRequest: refused with *index.PageUnsupportedError, never answered by a scan
 //   - index.IndexListRequest: list all indexes returning []interface{}
 //   - lease.LeaseTimeToLiveQuery: lease TTL lookup returning *lease.Lease
 //   - lease.LeasesQuery: list all leases returning []*lease.Lease

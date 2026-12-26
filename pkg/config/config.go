@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package config provides Viper-based configuration loading and validation
 // for the QRDB distributed key-value database. Configuration is sourced —
@@ -928,6 +927,14 @@ type StorageConfig struct {
 	// 0 uses the PebbleDB default.
 	MaxOpenFiles int `yaml:"max_open_files"`
 
+	// MaxOpenHomes limits how many tenants' homes a standalone node keeps
+	// open at once. The homes share CacheSize and MaxOpenFiles, and one no
+	// request, lease or watch uses is closed and opened again on its next
+	// use. When every open home is in use, a request to another tenant fails
+	// until one is free. It does not apply to the memory backend.
+	// Zero means use the default (128).
+	MaxOpenHomes int `yaml:"max_open_homes"`
+
 	// VolumePools maps this node's local mounts to catalog pool names.
 	// Each entry must name a pool that already exists in the replicated
 	// catalog (decision D2) to be served; node configuration carries only
@@ -1064,10 +1071,6 @@ type TLSConfig struct {
 	// overrides that derivation on every listener, including /health.
 	ClientAuth string `yaml:"client_auth"`
 
-	// MinVersion specifies the minimum TLS version. Default is "TLS1.3".
-	// Only "TLS1.2" and "TLS1.3" are valid values.
-	MinVersion string `yaml:"min_version"`
-
 	// AdditionalCAs is the list of additional CA PEM file paths layered
 	// onto the server-side ClientCAs pool. The union is deduplicated by
 	// canonical filename so the same CA referenced from multiple paths
@@ -1095,15 +1098,6 @@ func (c *TLSConfig) CryptoTLSClientAuth() tls.ClientAuthType {
 	return v
 }
 
-// CryptoTLSMinVersion converts the MinVersion string to a uint16 TLS version.
-func (c *TLSConfig) CryptoTLSMinVersion() uint16 {
-	v, ok := tlsMinVersions[c.MinVersion]
-	if !ok {
-		return tls.VersionTLS13
-	}
-	return v
-}
-
 // clientAuthModes maps configuration string values to tls.ClientAuthType.
 var clientAuthModes = map[string]tls.ClientAuthType{
 	"none":               tls.NoClientCert,
@@ -1112,24 +1106,12 @@ var clientAuthModes = map[string]tls.ClientAuthType{
 	"require_and_verify": tls.RequireAndVerifyClientCert,
 }
 
-// tlsMinVersions maps configuration string values to TLS version constants.
-var tlsMinVersions = map[string]uint16{
-	"TLS1.2": tls.VersionTLS12,
-	"TLS1.3": tls.VersionTLS13,
-}
-
 // validClientAuthModes contains the accepted client auth mode strings.
 var validClientAuthModes = map[string]struct{}{
 	"none":               {},
 	"request":            {},
 	"require":            {},
 	"require_and_verify": {},
-}
-
-// validTLSMinVersions contains the accepted TLS minimum version strings.
-var validTLSMinVersions = map[string]struct{}{
-	"TLS1.2": {},
-	"TLS1.3": {},
 }
 
 // UnixConfig configures the Unix domain socket server.
@@ -2144,7 +2126,6 @@ func DefaultConfig() *Config {
 			// disables the auth-derived mTLS mode (VerifyClientCertIfGiven
 			// when auth is enabled), which would make cert-exempt endpoints
 			// like /health unreachable without a client certificate.
-			MinVersion: "TLS1.3",
 		},
 		Unix: UnixConfig{
 			SocketPath: "/var/run/qrdbd/qrdbd.sock",
@@ -2650,6 +2631,9 @@ func (c *Config) Validate() error {
 	if c.Storage.MaxOpenFiles < 0 {
 		return &ValidationError{Field: "storage.max_open_files", Reason: "must not be negative"}
 	}
+	if c.Storage.MaxOpenHomes < 0 {
+		return &ValidationError{Field: "storage.max_open_homes", Reason: "must not be negative"}
+	}
 	if err := validateVolumePools(c.Storage.VolumePools, c.Raft.DataDir); err != nil {
 		return err
 	}
@@ -2663,11 +2647,6 @@ func (c *Config) Validate() error {
 	if c.TLS.ClientAuth != "" {
 		if _, ok := validClientAuthModes[c.TLS.ClientAuth]; !ok {
 			return &ValidationError{Field: "tls.client_auth", Reason: "must be one of: none, request, require, require_and_verify"}
-		}
-	}
-	if c.TLS.MinVersion != "" {
-		if _, ok := validTLSMinVersions[c.TLS.MinVersion]; !ok {
-			return &ValidationError{Field: "tls.min_version", Reason: "must be one of: TLS1.2, TLS1.3"}
 		}
 	}
 

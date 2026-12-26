@@ -307,7 +307,7 @@ def main():
         body = re.sub(r"\$\{\{ needs\.([a-z0-9-]+)\.result \}\}", lambda m: results.get(m.group(1), "skipped"), gate)
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "DRAFT": "false", "FULL_TIER": "false",
                "NIGHTLY": "false", "SCHEDULE": "false", "VERDICT": guard_v, "PROOF": "",
-               "DOCS_ONLY": "false", "LINT_GATES_SEL": "true", "PULL": pull,
+               "DOCS_ONLY": "false", "DOCS_PUSH": "false", "LINT_GATES_SEL": "true", "PULL": pull,
                "HOLD_REASON": "label needs-owner"}
         r = subprocess.run(["bash", "-e", "-c", body], env=env, capture_output=True, text=True)
         return r.returncode, r.stdout + r.stderr
