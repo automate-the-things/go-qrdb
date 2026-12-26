@@ -17,24 +17,32 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"debug/buildinfo"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 )
 
 // dependency is one resolved dependency of an artifact or a module.
 type dependency struct {
-	Ecosystem string // "golang" or "npm"
+	Ecosystem string // "golang", "npm" or "deb"
 	Name      string
 	Version   string
 	Licences  []string // all of them apply; each an SPDX id or an OR of ids
 	Shipped   bool     // false only when no released artifact can hold it
+	Arch      string   // a deb package's architecture
+	Distro    string   // a deb package's distribution and release, as debian-12
+	Local     bool     // built from this repository's tree, so at the release's own version
 }
 
 // goModule is the part of `go list -m -json` and `go mod download -json` read here.
@@ -128,7 +136,7 @@ func resolved(module string) ([]dependency, error) {
 			dir = src.Path + "@" + src.Version
 			missing = append(missing, dir)
 		}
-		deps = append(deps, dependency{Ecosystem: "golang", Name: m.Path, Version: m.Version})
+		deps = append(deps, dependency{Ecosystem: "golang", Name: m.Path, Version: m.Version, Local: local})
 		sources = append(sources, dir)
 	}
 	fetched, err := download(module, missing)
@@ -203,4 +211,165 @@ func shippedModules(dir string, tagSets []string) (map[string]bool, error) {
 		}
 	}
 	return shipped, nil
+}
+
+// standardLibrary names the Go standard library as a dependency of a binary.
+const standardLibrary = "stdlib"
+
+// moduleLicences returns the licences of every module the module in dir
+// resolves, and of the Go standard library, keyed "path version" and
+// standardLibrary.
+func moduleLicences(dir string) (map[string][]string, error) {
+	deps, err := resolved(dir)
+	if err != nil {
+		return nil, err
+	}
+	goroot, err := output(exec.Command("go", "env", "GOROOT"), dir)
+	if err != nil {
+		return nil, err
+	}
+	text, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(goroot)), "LICENSE"))
+	if err != nil {
+		return nil, fmt.Errorf("read the Go standard library's licence: %w", err)
+	}
+	licences := map[string][]string{standardLibrary: classify(string(text))}
+	for _, d := range deps {
+		licences[d.Name+" "+d.Version] = d.Licences
+	}
+	return licences, nil
+}
+
+// linkedModules returns the standard library and every module linked into a Go
+// binary, from the build information the linker recorded in it. A module that
+// licences does not hold means the binary was not built from this tree.
+func linkedModules(info *buildinfo.BuildInfo, licences map[string][]string) ([]dependency, error) {
+	version, _, _ := strings.Cut(info.GoVersion, " ") // an experiment list may follow
+	deps := []dependency{{Ecosystem: "golang", Name: standardLibrary, Version: version, Licences: licences[standardLibrary], Shipped: true}}
+	for _, m := range info.Deps {
+		// A directory of this repository; the linker records it as (devel).
+		local := m.Replace != nil && (m.Replace.Version == "" || m.Replace.Version == "(devel)")
+		if m.Replace != nil && !local {
+			return nil, fmt.Errorf("%s was built with %s replaced by %s", info.Path, m.Path, m.Replace.Path)
+		}
+		ids, ok := licences[m.Path+" "+m.Version]
+		if !ok {
+			return nil, fmt.Errorf("%s links %s@%s, which this tree does not resolve", info.Path, m.Path, m.Version)
+		}
+		deps = append(deps, dependency{Ecosystem: "golang", Name: m.Path, Version: m.Version, Licences: ids, Shipped: true, Local: local})
+	}
+	return deps, nil
+}
+
+var (
+	// docFile matches a Debian package's documentation directory, or the
+	// copyright file in it.
+	docFile = regexp.MustCompile(`^usr/share/doc/([^/]+)(/copyright)?$`)
+	// debField is a licence a machine-readable copyright file names.
+	debField = regexp.MustCompile(`(?m)^License:[ \t]*(\S.*?)[ \t]*$`)
+	// debCommon is a reference to a licence text every Debian system holds.
+	debCommon = regexp.MustCompile(`/usr/share/common-licenses/([A-Za-z]+(?:-[0-9]+(?:\.[0-9]+)*)?)`)
+)
+
+// debLicences returns the licences a Debian copyright file names, in Debian's
+// own names where it uses them.
+func debLicences(text string) []string {
+	matches := debField.FindAllStringSubmatch(text, -1)
+	if len(matches) == 0 {
+		matches = debCommon.FindAllStringSubmatch(text, -1)
+	}
+	var ids []string
+	for _, m := range matches {
+		ids = append(ids, m[1])
+	}
+	if len(ids) == 0 {
+		ids = classify(text)
+	}
+	if len(ids) == 0 {
+		ids = []string{unknownLicence}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+// fields reads "key<sep>value" lines; a line that starts with a space
+// continues the value before it and is skipped.
+func fields(text, sep string) map[string]string {
+	f := map[string]string{}
+	for line := range strings.Lines(text) {
+		if k, v, ok := strings.Cut(line, sep); ok && !strings.HasPrefix(line, " ") {
+			f[k] = strings.Trim(strings.TrimSpace(v), `"`)
+		}
+	}
+	return f
+}
+
+// packed returns what the files in a tar hold: the modules linked into each Go
+// binary, and each installed Debian package when it is an image's file system.
+// A tar with no Go binary is refused: every one the release ships has one.
+func packed(r io.Reader, licences map[string][]string) ([]dependency, error) {
+	var deps []dependency
+	var status, release string
+	copyrights := map[string]string{} // Debian package -> its copyright file
+	links := map[string]string{}      // Debian package -> the one whose documentation it shares
+	for tr := tar.NewReader(r); ; {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read the tar: %w", err)
+		}
+		name := strings.TrimPrefix(path.Clean("/"+h.Name), "/")
+		doc := docFile.FindStringSubmatch(name)
+		if h.Typeflag == tar.TypeSymlink || h.Typeflag == tar.TypeLink {
+			if doc != nil {
+				links[doc[1]] = path.Base(strings.TrimSuffix(h.Linkname, "/copyright"))
+			}
+			continue
+		}
+		if h.Typeflag != tar.TypeReg {
+			continue
+		}
+		body, err := io.ReadAll(tr)
+		if err != nil {
+			return nil, fmt.Errorf("read %s in the tar: %w", name, err)
+		}
+		switch {
+		case doc != nil:
+			copyrights[doc[1]] = string(body)
+		case name == "var/lib/dpkg/status":
+			status = string(body)
+		case name == "usr/lib/os-release":
+			release = string(body)
+		case bytes.HasPrefix(body, []byte("\x7fELF")):
+			info, err := buildinfo.Read(bytes.NewReader(body))
+			if err != nil {
+				continue // not a Go binary: a Debian package's
+			}
+			linked, err := linkedModules(info, licences)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", name, err)
+			}
+			deps = append(deps, linked...)
+		}
+	}
+	if len(deps) == 0 {
+		return nil, errors.New("the tar holds no Go binary")
+	}
+	system := fields(release, "=")
+	for stanza := range strings.SplitSeq(status, "\n\n") {
+		f := fields(stanza, ":")
+		if !strings.HasSuffix(f["Status"], " installed") {
+			continue
+		}
+		from := f["Package"]
+		if to, ok := links[from]; ok {
+			from = to
+		}
+		deps = append(deps, dependency{
+			Ecosystem: "deb", Name: f["Package"], Version: f["Version"], Licences: debLicences(copyrights[from]),
+			Shipped: true, Arch: f["Architecture"], Distro: system["ID"] + "-" + system["VERSION_ID"],
+		})
+	}
+	return deps, nil
 }
