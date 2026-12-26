@@ -35,11 +35,14 @@ that is not docs-only — in
 the one toolchain image `docker-build` produces, and executes the unit tests
 of **every package of both modules** (`make test` and `make test-sdk`),
 without `-race`, as parallel matrix shards, one per name in the Makefile's
-`FIPS_LEGS` (#1230). Each shard runs:
+`FIPS_LEGS` (#1230) and module. Every shard runs on two modules (#3118):
+`v1.26.0`, the module the release's `-fips` artifacts are pinned to, and
+`latest`, the toolchain's own, which shows a problem in the next module before
+the pin moves. Each shard runs, `<module>` being its matrix entry's:
 
 ```
-GOFIPS140=latest GODEBUG=fips140=only go build ./...
-GOFIPS140=latest GODEBUG=fips140=only make test-fips-leg FIPS_LEG=<leg>
+GOFIPS140=<module> GODEBUG=fips140=only go build ./...
+GOFIPS140=<module> GODEBUG=fips140=only make test-fips-leg FIPS_LEG=<leg>
 ```
 
 The `go build ./...` line runs in the **root module only**: the job has no
@@ -62,7 +65,8 @@ FedRAMP / PCI DSS v4 / HIPAA gate has to run (handbook
 `software/conventions/configuration.md` §5).
 
 **Scope: the whole suite, sharded (Tenant 12:55Z review of #1902).** The job
-runs every package the unit legs run, each whole and once, never a subset: a
+runs, on each module, every package the unit legs run, each whole and once,
+never a subset: a
 FIPS job over part of the suite cannot tell you the product is FIPS-clean. It
 runs without the race detector (ci-template v1.80): the coverage legs already
 run every package of both modules under `-race`. Speed comes from sharding,
@@ -77,7 +81,7 @@ the shards the Makefile's `FIPS_SHARD_<shard>` gives them. The other
 heaviest first, each to the least loaded shard, by the seconds the package
 measured under FIPS (`FIPS_WEIGHTS`) plus a per-package build cost
 (`make -s print-fips-leg-packages FIPS_LEG=<shard>`), so every test runs in
-exactly one shard and no shard carries two of the slowest. The last shard
+exactly one shard of each module and no shard carries two of the slowest. The last shard
 also runs `make test-clusterproof`. Each shard's limit is 120 minutes, go test's
 per-package budget 5 minutes inside.
 
@@ -86,7 +90,8 @@ per-package budget 5 minutes inside.
 `make test-sdk` or any unit leg is in no shard, a package or split leg is in
 two shards or outside both suites, a split package lacks one of its split
 legs, a shard is empty, `FIPS_WEIGHTS` weighs a package of neither suite,
-ci.yml's matrix is not `FIPS_LEGS`, its step runs `-race`, or a shard has
+ci.yml's matrix is not `FIPS_LEGS` on each of the two modules, its `FIPS_ENV`
+does not select the matrix entry's module, its step runs `-race`, or a shard has
 no limit of its own, one over 350 minutes, or a per-package budget other than
 its limit less 5 minutes. A new package joins a shard on its own; nothing is
 left out.
@@ -98,11 +103,27 @@ The job is in `ci-gate`'s `needs`, and its result is every leg's, so a red leg
 turns CI Gate red; see [Arming the gate](#arming-the-gate).
 
 To reproduce a CI failure locally, prefix the same commands — the failing leg
-alone:
+alone, on the module its job name gives:
 
 ```
-GOFIPS140=latest GODEBUG=fips140=only make test-fips-leg FIPS_LEG=<leg>
+GOFIPS140=<module> GODEBUG=fips140=only make test-fips-leg FIPS_LEG=<leg>
 ```
+
+`make test-fips-touched`, what a change runs before it is pushed, uses the
+pinned module alone; the full tier runs both.
+
+## The release artifacts
+
+A release's `-fips` artifact:
+Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+
+The Makefile's `RELEASE_FIPS_MODULE` selects the module, and
+`scripts/check-release-artifacts.sh` holds the same pin as its own literal, so
+changing one of them alone fails the release. `go version -m` records the pin
+with the start of the module's hash, `GOFIPS140=v1.26.0-cd900eea`; the check
+wants exactly that value on every `-fips` artifact and none on a standard one.
+The standard artifact is not a FIPS artifact. It can still be started with
+`GODEBUG=fips140=only`.
 
 ## Handling a failure
 
@@ -393,7 +414,7 @@ under `-race`. The KDF cost is the mode's contract.
   anchor fetch hands go-truststrap no Noise key. The first test also asserts
   that the runtime refuses X25519 key generation, so a completed join proves
   that X25519 was never reached. It logs the mode it observed, so a `-v` run
-  records which branch it took: under `GOFIPS140=latest GODEBUG=fips140=only`
+  records which branch it took: under `GODEBUG=fips140=only`
   it reads `Enabled=true Enforced=true` and suite `0x2`, the P-256 suite.
 - **A test of a FIPS-dependent selector folds `fips140.Enabled()` into its
   expectation**, as `wantVersion` does for `kdf.DefaultHasher`
@@ -516,13 +537,13 @@ Everything else in `pkg/`, `cmd/` and `sdk/go` passed in the measurement below.
 
 ### Measured status
 
-The job's three steps, and what a green run of each claims:
+The job's three steps, on each module, and what a green run of each claims:
 
 | Module | Step | Green means |
 |---|---|---|
-| root | `GOFIPS140=latest GODEBUG=fips140=only go build ./...` | the root module compiles against the FIPS module |
-| root | `GOFIPS140=latest GODEBUG=fips140=only make test` | every package under `./pkg/...`, `./cmd/...` and `./test/buildgates/...` passes |
-| `sdk/go` | `GOFIPS140=latest GODEBUG=fips140=only make test-sdk` | every `sdk/go` package passes, and none reports `[build failed]` |
+| root | `GOFIPS140=<module> GODEBUG=fips140=only go build ./...` | the root module compiles against the FIPS module |
+| root | `GOFIPS140=<module> GODEBUG=fips140=only make test` | every package under `./pkg/...`, `./cmd/...` and `./test/buildgates/...` passes |
+| `sdk/go` | `GOFIPS140=<module> GODEBUG=fips140=only make test-sdk` | every `sdk/go` package passes, and none reports `[build failed]` |
 
 There is no `go build ./...` step for `sdk/go` (see [The job](#the-job)); the
 SDK is compiled under the FIPS module only by `go test ./...` on its way to
@@ -576,8 +597,8 @@ Zero is also what a broken grep returns, so re-derive each rejection count
 rather than accepting the table:
 
 ```
-GOFIPS140=latest GODEBUG=fips140=only make test 2>&1 | grep -c 'crypto/cipher: use of GCM with arbitrary IVs'
-GOFIPS140=latest GODEBUG=fips140=only make test 2>&1 | grep -c 'crypto/ecdh: use of X25519 is not allowed'
+GOFIPS140=v1.26.0 GODEBUG=fips140=only make test 2>&1 | grep -c 'crypto/cipher: use of GCM with arbitrary IVs'
+GOFIPS140=v1.26.0 GODEBUG=fips140=only make test 2>&1 | grep -c 'crypto/ecdh: use of X25519 is not allowed'
 ```
 
 ### Arming the gate
@@ -601,7 +622,8 @@ introduces it rather than whenever someone thinks to look.
 
 **What a red means.** A failed `fips` on `main` means some unit test of either
 module reached a primitive the FIPS 140-3 module rejects under
-`fips140=only`, or the tree no longer builds with `GOFIPS140=latest`. It is a
+`fips140=only`, or the tree no longer builds on the module the red leg
+names, the pinned `v1.26.0` or `latest`. It is a
 finding, handled by [Handling a failure](#handling-a-failure): fix the call
 site, isolate a protocol-mandated primitive and register it, or fix the
 fixture. `main` is red until that lands, and the commit that introduced it is

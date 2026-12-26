@@ -338,6 +338,7 @@ jobs:
             echo "## Assets"
             echo
             echo "- Server for a GUI's e2e tests: \`go-qrdb-server-${VER}-linux-amd64.tar.gz\`, \`go-qrdb-server-${VER}-linux-arm64.tar.gz\`"
+            echo "- The \`-fips\` binaries: Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode."
             echo "- Container image: \`${IMAGE,,}:${VER}\`"
             echo "- TypeScript SDK: \`go-qrdb-sdk-${VER}.tgz\`, npm integrity \`$(./scripts/release-assets.sh integrity "${SDK}")\`"
             echo "- SBOMs (CycloneDX JSON, not signed): \`<file>.cdx.json\` for each binary and tarball, \`go-qrdb-module-*.cdx.json\` for each Go module, \`go-qrdb-image-${VER}.cdx.json\` for the image"

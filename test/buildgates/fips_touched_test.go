@@ -30,7 +30,8 @@
 //     same for a path git prints quoted;
 //   - BASE or TIP missing, naming no commit, carrying shell code that runs,
 //     or TIP not checked out (HEAD) does not exit 2;
-//   - the environment test-fips-touched sets is not ci.yml's FIPS_ENV, or a
+//   - the environment test-fips-touched sets is not ci.yml's FIPS_ENV on the
+//     module the release is pinned to, or a
 //     range selecting packages does not run each of their go tests under it,
 //     or a failing go test does not fail the target.
 //
@@ -494,8 +495,8 @@ case "$*" in $FIPS_TOUCHED_FAIL) exit 3 ;; esac
 				if len(f) != 4 {
 					t.Fatalf("stub record %q", r)
 				}
-				if f[1] != "latest" || f[2] != "fips140=only" {
-					t.Errorf("go test %q ran with GOFIPS140=%q GODEBUG=%q; want ci.yml's FIPS_ENV", f[3], f[1], f[2])
+				if f[1] != fipsReleasePin || f[2] != "fips140=only" {
+					t.Errorf("go test %q ran with GOFIPS140=%q GODEBUG=%q; want ci.yml's FIPS_ENV on the pinned module", f[3], f[1], f[2])
 				}
 				got := fipsGoTest(strings.Split(strings.TrimSuffix(f[3], "\037"), "\037"), f[0])
 				switch leg, ok := legs[got]; {
@@ -526,8 +527,9 @@ func TestFIPSTouched_NeedsBaseAndTip(t *testing.T) {
 }
 
 // TestFIPSTouched_EnvIsTheFIPSJobs holds the environment test-fips-touched
-// exports equal to ci.yml's FIPS_ENV, so a lane's run and the queue's shards
-// cannot test different modes.
+// exports equal to ci.yml's FIPS_ENV on the release's pinned module, so a
+// lane's run and the queue's shards cannot test different modes. The queue
+// alone also runs the shards on latest.
 func TestFIPSTouched_EnvIsTheFIPSJobs(t *testing.T) {
 	root := repoRoot(t)
 	mk, err := os.ReadFile(filepath.Join(root, "Makefile"))
@@ -547,11 +549,12 @@ func TestFIPSTouched_EnvIsTheFIPSJobs(t *testing.T) {
 		t.Fatal("ci.yml sets no FIPS_ENV")
 	}
 	for _, j := range jobs {
-		if got, want := string(def[0][1]), string(j[1]); got != want {
+		want := strings.Replace(string(j[1]), "${{ matrix.module }}", "$(RELEASE_FIPS_MODULE)", 1)
+		if got := string(def[0][1]); got != want {
 			t.Errorf("Makefile %s is %q; ci.yml's FIPS_ENV is %q: the two must be equal", fipsTouchedEnvVar, got, want)
 		}
 	}
-	if want := "GOFIPS140=latest GODEBUG=fips140=only"; string(def[0][1]) != want {
+	if want := "GOFIPS140=$(RELEASE_FIPS_MODULE) GODEBUG=fips140=only"; string(def[0][1]) != want {
 		t.Errorf("Makefile %s is %q; want %q", fipsTouchedEnvVar, def[0][1], want)
 	}
 

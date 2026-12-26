@@ -16,9 +16,11 @@
 # Regression tests for scripts/check-release-artifacts.sh: it passes a
 # correct release set, with and without SHA256SUMS, and names every file that
 # is not what its name says -- the wrong GOARCH and ELF machine, a plain
-# binary as the -fips one and the reverse, a build without -trimpath, with
+# binary as the -fips one and the reverse, a -fips binary built on another
+# FIPS module than the pinned one, a build without -trimpath, with
 # the checkout's VCS state stamped or with a release tag missing, a missing artifact, a SHA256SUMS with an extra line, a
-# missing line or a wrong hash -- refuses a goarch it has no ELF machine for,
+# missing line or a wrong hash -- refuses a goarch it has no ELF machine for
+# and a build variable that is not its own pin,
 # and reports every finding rather than the first.
 #
 # The fixtures are faithful: a stdlib-only `package main` built by the real
@@ -45,6 +47,8 @@ mkvar() {
 }
 fips=$(mkvar RELEASE_FIPS_MODULE)
 [ -n "$fips" ] && [ "$fips" != off ] || { echo "RELEASE_FIPS_MODULE is '$fips'" >&2; exit 1; }
+# What a binary built on the pinned module records.
+recorded=v1.26.0-cd900eea
 
 ver=1.2.3-fixture
 tags="fixa fixb"
@@ -79,6 +83,7 @@ for arch in amd64 arm64; do
 		cp "$work/fips-$arch" "$good/$b-$ver-linux-$arch-fips"
 	done
 done
+build "$work/latest-arm64" arm64 latest -trimpath -buildvcs=false -tags "$tags"
 build "$work/untrimmed-arm64" arm64 off -tags "$tags"
 build "$work/onetag-arm64" arm64 off -trimpath -buildvcs=false -tags fixa
 # The same build inside a git checkout, with its VCS state stamped.
@@ -109,11 +114,12 @@ copyset() {
 	cp -R "$good" "$d"
 }
 
-# check <dir> <sums> [platforms] runs the script; sets rc and out.
+# check <dir> <sums> [platforms] runs the script on module $cra_fips; sets rc and out.
+cra_fips=$fips
 check() {
 	rc=0
 	CRA_DIR="$1" CRA_VERSION="$ver" CRA_PLATFORMS="${3:-$platforms}" CRA_BINARIES="$bins" \
-		CRA_SUMS="$2" CRA_FIPS_MODULE="$fips" CRA_TAGS="$tags" GO="$GO" \
+		CRA_SUMS="$2" CRA_FIPS_MODULE="$cra_fips" CRA_TAGS="$tags" GO="$GO" \
 		"$CHECK" >"$work/out" 2>&1 || rc=$?
 	out=$(<"$work/out")
 }
@@ -169,12 +175,31 @@ fails "an amd64 binary named -linux-arm64 fails on GOARCH and the ELF machine" "
 copyset
 cp "$d/$a64" "$d/$a64-fips"
 fails "a plain binary named -fips fails on the FIPS setting" "$d" 0 "$platforms" \
-	"$a64-fips: GOFIPS140 is not recorded, want $fips"
+	"$a64-fips: GOFIPS140 is not recorded, want $recorded"
 
 copyset
 cp "$d/$a64-fips" "$d/$a64"
 fails "a FIPS binary under the plain name fails on the FIPS setting" "$d" 0 "$platforms" \
-	"$a64: GOFIPS140 is $fips, want off or none"
+	"$a64: GOFIPS140 is $recorded, want off or none"
+
+copyset
+cp "$work/latest-arm64" "$d/$a64-fips"
+fails "a -fips binary built on another FIPS module fails on the FIPS setting" "$d" 0 "$platforms" \
+	"$a64-fips: GOFIPS140 is latest, want $recorded"
+
+# A changed RELEASE_FIPS_MODULE is refused whatever the artifacts record.
+for m in latest certified v1.0.0 off; do
+	cra_fips=$m
+	label="RELEASE_FIPS_MODULE=$m alone is refused"
+	check "$good" 0
+	want="CRA_FIPS_MODULE is $m, want v1.26.0"
+	if [ "$rc" -ne 2 ]; then
+		bad "$label" "exited $rc, want 2"
+	else
+		case "$out" in *"$want"*) ok "$label" ;; *) bad "$label" "no '$want' in the output" ;; esac
+	fi
+done
+cra_fips=$fips
 
 copyset
 cp "$work/untrimmed-arm64" "$d/$a64"
