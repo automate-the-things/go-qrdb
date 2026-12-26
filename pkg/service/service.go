@@ -513,6 +513,29 @@ func (s *KVService) CompareAndSwap(ctx context.Context, key string, expected, ne
 	return result.Value == protocol.ResultSwapped, nil
 }
 
+// SwapErasingHistory implements kvstore.HistoryEraser: one command replaces
+// the record of a named data key and removes its earlier revisions, and the
+// state machine refuses any other key. It is not part of KVServicer, so no
+// transport reaches it. Until every member of the shard can apply the command
+// it refuses with *feature.NotActiveError and proposes nothing.
+func (s *KVService) SwapErasingHistory(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, featuregate.KeyHistoryErase) {
+		return false, &feature.NotActiveError{Feature: featuregate.KeyHistoryErase, ShardID: s.shardID}
+	}
+	cmd, err := protocol.EncodeSwapErasingHistory([]byte(key), expected, next)
+	if err != nil {
+		return false, &EncodeRequestError{Err: err}
+	}
+	result, err := propose(ctx, s.host, s.shardID, cmd)
+	if err != nil {
+		return false, translateProposeError(err)
+	}
+	if resultErr := checkResultError(result); resultErr != nil {
+		return false, resultErr
+	}
+	return result.Value == protocol.ResultSwapped, nil
+}
+
 // Get retrieves a value by key with a linearizable read through the Raft
 // consensus layer. Returns KeyNotFoundError when the key does not exist.
 // The value is returned verbatim; no codec transformation is applied.
