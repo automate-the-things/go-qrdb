@@ -898,10 +898,19 @@ const quicStopGracePeriod = 5 * time.Second
 
 // quicResponseAckTimeout bounds how long a handler waits, after writing its
 // response, for the client's acknowledgement before giving up and returning
-// anyway. See awaitStreamAck.
-const quicResponseAckTimeout = 2 * time.Second
+// anyway. See awaitStreamAck. It is the whole of quicStopGracePeriod: a client
+// that has not read its answer when Stop closes the connection loses it, and
+// an answer such as a finished init's cannot be asked for again, so Stop's own
+// bound is the only one that may cut the wait short.
+const quicResponseAckTimeout = quicStopGracePeriod
 
-// awaitStreamAck blocks, up to quicResponseAckTimeout, until the client closes
+// quicStreamEndAckTimeout is the same bound for the frame that ends a watch or
+// a module stream. Such a stream is open whenever its client is, so a client
+// that does not acknowledge costs every Stop this wait, and what it can lose
+// is notice of the end, never the result of a request.
+const quicStreamEndAckTimeout = 2 * time.Second
+
+// awaitStreamAck blocks, up to bound, until the client closes
 // its write side of stream -- io.EOF on Read -- or the stream fails.
 //
 // quic-go v0.62 has no public API for "has the peer received this data":
@@ -923,8 +932,8 @@ const quicResponseAckTimeout = 2 * time.Second
 // wait. Bounded rather than indefinite: a client that never closes its stream
 // (a hung process, or a hostile one) must not be able to stall a handler, and
 // by extension Stop's streamWG drain, forever.
-func awaitStreamAck(stream servedStream) {
-	_ = stream.SetReadDeadline(time.Now().Add(quicResponseAckTimeout))
+func awaitStreamAck(stream servedStream, bound time.Duration) {
+	_ = stream.SetReadDeadline(time.Now().Add(bound))
 	var buf [16]byte
 	for {
 		if _, err := stream.Read(buf[:]); err != nil {
@@ -949,7 +958,7 @@ func (s *Server) writeResponse(stream servedStream, requestID uint64, status uin
 		return err
 	}
 	_ = stream.Close()
-	awaitStreamAck(stream)
+	awaitStreamAck(stream, quicResponseAckTimeout)
 	return nil
 }
 
