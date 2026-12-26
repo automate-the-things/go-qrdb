@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/clock"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
@@ -28,6 +29,8 @@ import (
 // never lost: it lands either before Reload copies the deadline or on the
 // replacement lease after it. Both renewal paths hold to it.
 func TestReload_ConcurrentRenewalIsNotLost(t *testing.T) {
+	t.Run("Reload starts inside RenewLocal", reloadDuringLocalRenewal)
+	t.Run("Reload starts inside KeepAlive", reloadDuringReplicatedRenewal)
 	for name, renew := range map[string]func(lr *Lessor, w Writer, id int64) (*Lease, error){
 		"RenewLocal": func(lr *Lessor, _ Writer, id int64) (*Lease, error) { return lr.RenewLocal(id) },
 		"KeepAlive":  func(lr *Lessor, w Writer, id int64) (*Lease, error) { return lr.KeepAlive(w, id) },
@@ -62,6 +65,97 @@ func TestReload_ConcurrentRenewalIsNotLost(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// hookClock runs hook once, on the first Now after it is set.
+type hookClock struct {
+	clock.Clock
+	hook atomic.Pointer[func()]
+}
+
+func (c *hookClock) Now() time.Time {
+	if hook := c.hook.Swap(nil); hook != nil {
+		(*hook)()
+	}
+	return c.Clock.Now()
+}
+
+// hookWriter runs hook ahead of every Set.
+type hookWriter struct {
+	Writer
+	hook func()
+}
+
+func (w hookWriter) Set(key, value []byte) error {
+	w.hook()
+	return w.Writer.Set(key, value)
+}
+
+// reloadBeside returns a function that starts a Reload of lr from st and
+// gives it time to run as far as it can, and one that waits for its end.
+func reloadBeside(t *testing.T, lr *Lessor, st storage.Reader) (start, wait func()) {
+	t.Helper()
+	done := make(chan struct{})
+	start = func() {
+		go func() {
+			defer close(done)
+			if err := lr.Reload(st); err != nil {
+				t.Errorf("Reload: %v", err)
+			}
+		}()
+		select {
+		case <-done:
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	return start, func() { <-done }
+}
+
+// A Reload that starts once RenewLocal has found its lease does not swap the
+// lease out before the renewal reaches it.
+func reloadDuringLocalRenewal(t *testing.T) {
+	st := memory.NewStorage()
+	fake := newFakeClock()
+	clk := &hookClock{Clock: fake}
+	lr := NewLessor(WithClock(clk))
+	leading := func() bool { return true }
+	lr.leader.Store(&leading)
+	l, err := lr.Grant(st, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.Advance(8 * time.Second)
+
+	start, wait := reloadBeside(t, lr, st)
+	clk.hook.Store(&start)
+	if _, err := lr.RenewLocal(l.ID); err != nil {
+		t.Fatalf("RenewLocal: %v", err)
+	}
+	wait()
+	if got := lr.Lookup(l.ID).RemainingTTL; got != 10 {
+		t.Fatalf("remaining after a renewal beside Reload = %d, want 10", got)
+	}
+}
+
+// A Reload that starts while KeepAlive is writing its renewal record takes
+// that record up: read before the write, the table would leave the lease
+// without the index that rejects an older checkpoint.
+func reloadDuringReplicatedRenewal(t *testing.T) {
+	st := memory.NewStorage()
+	lr := NewLessor(WithClock(newFakeClock()))
+	l, err := lr.Grant(st, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := &raftLog{}
+	log.startRecording(t, st, lr)
+
+	start, wait := reloadBeside(t, lr, st)
+	index := log.keepAlive(t, hookWriter{Writer: st, hook: start}, l.ID, lr)
+	wait()
+	if got := lr.leases[l.ID].renewIndex; got != index {
+		t.Fatalf("renewal index after a renewal beside Reload = %d, want %d", got, index)
 	}
 }
 
