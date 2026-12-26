@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
+	"github.com/jeremyhahn/go-qrdb/pkg/rowlock"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/catalog"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
@@ -1220,6 +1221,17 @@ func TestRowMatchesRange_AllTypes(t *testing.T) {
 		{"lessOrEqualOrNull/atBound", lessOrEqualOrNullExpr(int32(10), typ), int32(10), true},
 		{"lessOrEqualOrNull/above", lessOrEqualOrNullExpr(int32(10), typ), int32(11), false},
 		{"lessOrEqualOrNull/null", lessOrEqualOrNullExpr(int32(10), typ), nil, true},
+		{"empty/null", sqle.EmptyRangeColumnExpr(typ), nil, false},
+		{"all/null", sqle.AllRangeColumnExpr(typ), nil, true},
+		{"notNull/null", sqle.NotNullRangeColumnExpr(typ), nil, false},
+		{"notNull/nonNull", sqle.NotNullRangeColumnExpr(typ), int32(5), true},
+		{"greaterThan/null", sqle.GreaterThanRangeColumnExpr(int32(5), typ), nil, false},
+		{"greaterOrEqual/null", sqle.GreaterOrEqualRangeColumnExpr(int32(5), typ), nil, false},
+		{"lessThan/null", sqle.LessThanRangeColumnExpr(int32(10), typ), nil, false},
+		{"lessThan/below", sqle.LessThanRangeColumnExpr(int32(10), typ), int32(9), true},
+		{"lessOrEqual/null", sqle.LessOrEqualRangeColumnExpr(int32(10), typ), nil, false},
+		{"closedClosed/null", sqle.ClosedRangeColumnExpr(int32(5), int32(10), typ), nil, false},
+		{"openOpen/null", sqle.OpenRangeColumnExpr(int32(5), int32(10), typ), nil, false},
 	}
 
 	for _, tc := range tests {
@@ -1227,6 +1239,98 @@ func TestRowMatchesRange_AllTypes(t *testing.T) {
 			got, err := rowMatchesRange(ctx, typ, tc.val, tc.expr)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// nullRangeRows holds a NULL in the first, the second and both columns of
+// the compound index (a, v), and no two equal non-NULL values of v, so every
+// index shape below accepts it.
+const nullRangeRows = "(1,'x','a'), (2,'x',NULL), (3,'x','c'), (4,'x',''), " +
+	"(5,NULL,'d'), (6,'y',NULL), (7,NULL,NULL), (8,'y','m')"
+
+// TestIndexRange_NullMatchesOnlyRangesThatIncludeNull runs each condition
+// over a table without a secondary index, where the engine applies it, and
+// over every index shape, where LookupPartitions alone answers it.
+func TestIndexRange_NullMatchesOnlyRangesThatIncludeNull(t *testing.T) {
+	ids := func(want ...int64) []any {
+		out := make([]any, len(want))
+		for i, id := range want {
+			out[i] = id
+		}
+		return out
+	}
+	conditions := []struct {
+		where string
+		want  []any
+	}{
+		{"v IS NOT NULL", ids(1, 3, 4, 5, 8)},
+		{"v > ''", ids(1, 3, 5, 8)},
+		{"v >= ''", ids(1, 3, 4, 5, 8)},
+		{"v > 'a'", ids(3, 5, 8)},
+		{"v >= 'c'", ids(3, 5, 8)},
+		{"v < 'c'", ids(1, 4)},
+		{"v <= 'c'", ids(1, 3, 4)},
+		{"v BETWEEN 'a' AND 'c'", ids(1, 3)},
+		{"v <> 'c'", ids(1, 4, 5, 8)},
+		{"v IS NULL", ids(2, 6, 7)},
+		{"v < 'c' OR v IS NULL", ids(1, 2, 4, 6, 7)},
+		{"v <= 'c' OR v IS NULL", ids(1, 2, 3, 4, 6, 7)},
+		{"v > 'c' OR v IS NULL", ids(2, 5, 6, 7, 8)},
+		{"a = 'x' AND v IS NOT NULL", ids(1, 3, 4)},
+		{"a = 'x' AND v > ''", ids(1, 3)},
+		{"a = 'x' AND v >= 'a'", ids(1, 3)},
+		{"a = 'x' AND v <> 'a'", ids(3, 4)},
+		{"a > 'w'", ids(1, 2, 3, 4, 6, 8)},
+		{"a > 'w' AND v > 'b'", ids(3, 8)},
+		{"a IS NOT NULL AND v IS NULL", ids(2, 6)},
+	}
+	tables := []struct{ name, index string }{
+		{"without index", ""},
+		{"unique", ", UNIQUE KEY k (v)"},
+		{"non-unique", ", KEY k (v)"},
+		{"compound", ", KEY k (a, v)"},
+		{"compound unique", ", UNIQUE KEY k (a, v)"},
+	}
+
+	for _, tbl := range tables {
+		t.Run(tbl.name, func(t *testing.T) {
+			prov := compositeIndexProvider(t, newDDLHarness(), "shop",
+				"CREATE TABLE u (id BIGINT PRIMARY KEY, a VARCHAR(16) NULL, v VARCHAR(16) NULL"+tbl.index+")",
+				"INSERT INTO u VALUES "+nullRangeRows,
+			)
+			for _, c := range conditions {
+				_, rows := mustExecQuery(t, prov, "shop", "SELECT id FROM u WHERE "+c.where+" ORDER BY id")
+				assert.Equal(t, c.want, rowValues(rows), "WHERE %s", c.where)
+			}
+		})
+	}
+}
+
+// TestIndexRange_LockingReadSkipsNullRows shows that a locking read over an
+// index range neither returns nor locks a row whose indexed value is NULL.
+func TestIndexRange_LockingReadSkipsNullRows(t *testing.T) {
+	h := newLockHarness(t)
+	reader, other := h.conn(t), h.conn(t)
+	reader.must("CREATE TABLE u (id BIGINT PRIMARY KEY, v VARCHAR(16) NULL, UNIQUE KEY k (v))")
+	reader.must("INSERT INTO u VALUES (1, 'a'), (2, NULL)")
+
+	for _, where := range []string{
+		"v IS NOT NULL", "v > ''", "v >= ''", "v < 'b'", "v <= 'b'", "v BETWEEN '' AND 'b'", "v <> 'b'",
+	} {
+		t.Run(where, func(t *testing.T) {
+			reader.must("BEGIN")
+			rows := reader.must("SELECT id FROM u WHERE " + where + " FOR UPDATE")
+			assert.Equal(t, []any{int64(1)}, rowValues(rows))
+
+			other.must("BEGIN")
+			_, err := other.exec("SELECT id FROM u WHERE id = 2 FOR UPDATE NOWAIT")
+			assert.NoError(t, err, "the NULL row is not locked")
+			_, err = other.exec("SELECT id FROM u WHERE id = 1 FOR UPDATE NOWAIT")
+			requireSQLError(t, err, rowlock.SQLCodeLockNowait)
+
+			other.must("ROLLBACK")
+			reader.must("ROLLBACK")
 		})
 	}
 }
