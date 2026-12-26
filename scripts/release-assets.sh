@@ -42,6 +42,9 @@
 #   image-sbom <dir> <version> <epoch> <image>
 #       Write the SBOM of the built container image <image> into <dir>, read
 #       from the image's own file system.
+#   image-sbom-standin <dir> <version> <epoch> <assets> <goos/goarch>
+#       Write a file of that name from the platform's server tarball in the
+#       directory <assets>, where no image is built and nothing is published.
 #   sums <dir> <version> <goos/goarch>...
 #       Write a sha256sum-format .sha256 beside every binary, server
 #       tarball, SDK tarball and SBOM of the release.
@@ -235,6 +238,18 @@ image_sbom() {
 	generate "$ver" "$epoch" -image-id "$id" image "$fsys" "$dir/$prefix-image-$ver.cdx.json"
 }
 
+image_sbom_standin() {
+	dir=$1 ver=$2 epoch=$3 assets=$4
+	platform_parts "$5"
+	tarball="$assets/$prefix-server-$ver-$goos-$goarch.tar.gz"
+	[ -f "$tarball" ] || die "image-sbom-standin: $tarball is missing"
+	mkdir -p "$dir"
+	fsys=$(mktemp)
+	trap 'rm -f "$fsys"' EXIT
+	gzip -dc "$tarball" >"$fsys"
+	generate "$ver" "$epoch" image "$fsys" "$dir/$prefix-image-$ver.cdx.json"
+}
+
 sums() {
 	dir=$1 ver=$2
 	shift 2
@@ -256,8 +271,15 @@ sdk() {
 	# Put package.json back however this ends: the version is set for the
 	# pack alone and never committed, and so are the licence files.
 	trap 'cp "$saved" "$sdkdir/package.json"; rm -f "$saved"; for l in $licences; do rm -f "$sdkdir/$l"; done' EXIT
-	for l in $licences; do cp "$l" "$sdkdir/$l"; done
+	# npm pack keeps the group and other bits of the files it packs, the ones
+	# prepack builds and the licence files alike, so the builder's umask would
+	# change the tarball's bytes (#2783).
+	for l in $licences; do
+		cp "$l" "$sdkdir/$l"
+		chmod 0644 "$sdkdir/$l"
+	done
 	(
+		umask 022
 		cd "$sdkdir"
 		npm ci --no-audit --no-fund
 		npm pkg set version="$ver"
@@ -383,6 +405,11 @@ image-sbom)
 	check_version "$2"
 	image_sbom "$@"
 	;;
+image-sbom-standin)
+	[ "$#" -eq 5 ] || die "usage: image-sbom-standin <dir> <version> <epoch> <assets> <goos/goarch>"
+	check_version "$2"
+	image_sbom_standin "$@"
+	;;
 sums)
 	[ "$#" -ge 3 ] || die "usage: sums <dir> <version> <goos/goarch>..."
 	check_version "$2"
@@ -403,6 +430,6 @@ check)
 	check "$@"
 	;;
 *)
-	die "usage: release-assets.sh names|prerelease|server|sbom|image-sbom|sums|sdk|integrity|check ..."
+	die "usage: release-assets.sh names|prerelease|server|sbom|image-sbom|image-sbom-standin|sums|sdk|integrity|check ..."
 	;;
 esac

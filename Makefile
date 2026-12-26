@@ -9,6 +9,18 @@ unexport REL_ORIGIN_VERSION REL_ORIGIN_REMOTE REL_ORIGIN_REPO
 unexport REL_ORIGIN_AGENT REL_ORIGIN_SUBMOD
 unexport RELEASE_TAG REL_RELEASE_TAG
 
+# A SOURCE_DATE_EPOCH the caller set, empty included, must be digits alone. It is
+# checked here as unexpanded text, before the first $(shell ...): neither Make nor a shell ever reads it as code.
+ifneq "$(origin SOURCE_DATE_EPOCH)" "undefined"
+EPOCH_RAW  := $(value SOURCE_DATE_EPOCH)
+EPOCH_REST := $(subst 0,,$(subst 1,,$(subst 2,,$(subst 3,,$(subst 4,,$(EPOCH_RAW))))))
+EPOCH_REST := $(subst 5,,$(subst 6,,$(subst 7,,$(subst 8,,$(subst 9,,$(EPOCH_REST))))))
+ifneq "$(if $(EPOCH_RAW),,empty)$(EPOCH_REST)" ""
+$(error SOURCE_DATE_EPOCH='$(EPOCH_RAW)' is not a Unix time in seconds)
+endif
+override SOURCE_DATE_EPOCH := $(EPOCH_RAW)
+endif
+
 # Project metadata
 MODULE        := github.com/jeremyhahn/go-qrdb
 SERVER_BINARY := qrdbd
@@ -19,10 +31,12 @@ BUILD_VERSION := $(shell cat VERSION 2>/dev/null || echo "0.0.1-alpha")
 # The full hash: a short one's length depends on the clone's object count.
 GIT_COMMIT    := $(shell git rev-parse HEAD 2>/dev/null || echo "unknown")
 # The build's one time source is the commit's time, never the clock, so two builds of a commit are identical (#2783).
-# SOURCE_DATE_EPOCH in the environment replaces it (reproducible-builds.org); BUILD_DATE is that time in UTC.
-SOURCE_DATE_EPOCH ?= $(shell git log -1 --no-show-signature --format=%ct HEAD 2>/dev/null)
-SOURCE_DATE_EPOCH := $(SOURCE_DATE_EPOCH)
-BUILD_DATE    := $(shell e='$(SOURCE_DATE_EPOCH)'; case "$$e" in ('') echo unknown ;; (*[!0-9]*) ;; \
+# SOURCE_DATE_EPOCH, checked above, replaces it (reproducible-builds.org); BUILD_DATE is that time in UTC.
+# With neither, a development build says unknown and release-epoch refuses a release build.
+ifeq "$(origin SOURCE_DATE_EPOCH)" "undefined"
+SOURCE_DATE_EPOCH := $(shell git log -1 --no-show-signature --format=%ct HEAD 2>/dev/null)
+endif
+BUILD_DATE    := $(shell e='$(SOURCE_DATE_EPOCH)'; case "$$e" in ('') echo unknown ;; \
 	(*) date -u -d "@$$e" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -r "$$e" '+%Y-%m-%dT%H:%M:%SZ' ;; esac)
 ifeq ($(BUILD_DATE),)
 $(error SOURCE_DATE_EPOCH='$(SOURCE_DATE_EPOCH)' is not a Unix time in seconds)
@@ -347,10 +361,19 @@ release-build = for cmd in $(SERVER_BINARY) $(CLIENT_BINARY); do \
 release-platform = $(call release-build,$(word 1,$(subst /, ,$(1))),$(word 2,$(subst /, ,$(1))),,off) && \
 	$(call release-build,$(word 1,$(subst /, ,$(1))),$(word 2,$(subst /, ,$(1))),-fips,$(RELEASE_FIPS_MODULE))
 
+# release-epoch refuses a release build or smoke run without a commit time to stamp or expect, with git's own error.
+.PHONY: release-epoch
+release-epoch:
+	@if [ -z '$(SOURCE_DATE_EPOCH)' ] || [ '$(BUILD_DATE)' = unknown ]; then \
+		git log -1 --no-show-signature --format=%ct HEAD >/dev/null || true; \
+		echo "release-epoch: no commit time to stamp the build with: build from a git checkout or set SOURCE_DATE_EPOCH" >&2; \
+		exit 1; \
+	fi
+
 # release-cross builds one platform, plain and FIPS: make release-cross PLATFORM=linux/arm64
 # It ends with check-release-artifacts for $(PLATFORM) without SHA256SUMS.
 .PHONY: release-cross
-release-cross:
+release-cross: release-epoch
 	@case "$(PLATFORM)" in */*) ;; *) echo "release-cross: set PLATFORM=<goos>/<goarch>, e.g. make release-cross PLATFORM=linux/arm64" >&2; exit 2 ;; esac
 	@mkdir -p $(RELEASE_DIR)
 	$(call release-platform,$(PLATFORM))
@@ -385,7 +408,7 @@ test-test-cross:
 
 # release-artifacts builds every RELEASE_PLATFORMS entry into a clean $(RELEASE_DIR), writes SHA256SUMS and checks the set with check-release-artifacts.
 .PHONY: release-artifacts
-release-artifacts:
+release-artifacts: release-epoch
 	rm -rf $(RELEASE_DIR)
 	mkdir -p $(RELEASE_DIR)
 	$(foreach p,$(RELEASE_PLATFORMS),$(call release-platform,$(p)) && ) true
@@ -413,7 +436,7 @@ RELEASE_ASSETS_SH := ./scripts/release-assets.sh
 # built in a job of its own.
 IMAGE_SBOM_DIR ?= bin
 
-.PHONY: release-assets release-server-tarballs release-sdk-pack release-sums release-assets-check sbom sbom-image
+.PHONY: release-assets release-server-tarballs release-sdk-pack release-sums release-assets-check sbom sbom-image sbom-image-standin
 release-assets:
 	@$(MAKE) --no-print-directory release-artifacts
 	@$(MAKE) --no-print-directory release-server-tarballs
@@ -424,7 +447,7 @@ release-assets:
 
 # release-server-tarballs packs each platform's plain qrdbd and qrdb, the standalone memory configuration and the licence files.
 # Every tarball entry's mtime is SOURCE_DATE_EPOCH, the commit's time.
-release-server-tarballs:
+release-server-tarballs: release-epoch
 	$(RELEASE_ASSETS_SH) server $(RELEASE_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' $(RELEASE_PLATFORMS)
 
 # release-sdk-pack npm-packs sdk/typescript, built, at BUILD_VERSION; package.json is restored after.
@@ -436,13 +459,20 @@ release-sdk-pack:
 sbom:
 	@$(stage-gomodauth) \
 	eval "$${GOMODAUTH:-}"; \
-	GO='$(GO)' $(RELEASE_ASSETS_SH) sbom $(RELEASE_DIR) $(BUILD_VERSION) $(RELEASE_EPOCH) $(IMAGE_SBOM_DIR) $(RELEASE_PLATFORMS)
+	GO='$(GO)' $(RELEASE_ASSETS_SH) sbom $(RELEASE_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' $(IMAGE_SBOM_DIR) $(RELEASE_PLATFORMS)
 
 # sbom-image writes the SBOM of the image docker-build-release built into IMAGE_SBOM_DIR.
 sbom-image:
 	@$(stage-gomodauth) \
 	eval "$${GOMODAUTH:-}"; \
-	GO='$(GO)' $(RELEASE_ASSETS_SH) image-sbom $(IMAGE_SBOM_DIR) $(BUILD_VERSION) $(RELEASE_EPOCH) qrdbd:$(BUILD_VERSION)
+	GO='$(GO)' $(RELEASE_ASSETS_SH) image-sbom $(IMAGE_SBOM_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' qrdbd:$(BUILD_VERSION)
+
+# sbom-image-standin writes that file from the first platform's server tarball in RELEASE_DIR, for a job that compares
+# builds, publishes nothing and has no image (ci.yml's reproducible-a and reproducible-b).
+sbom-image-standin:
+	@$(stage-gomodauth) \
+	eval "$${GOMODAUTH:-}"; \
+	GO='$(GO)' $(RELEASE_ASSETS_SH) image-sbom-standin $(IMAGE_SBOM_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' $(RELEASE_DIR) $(firstword $(RELEASE_PLATFORMS))
 
 # release-sums writes a sha256sum-format .sha256 beside each binary, tarball and SBOM.
 release-sums:
@@ -454,7 +484,7 @@ release-assets-check:
 
 # release-smoke runs every artifact of the host PLATFORM and checks its version and build date, the -fips variant under GODEBUG=fips140=only.
 .PHONY: release-smoke
-release-smoke:
+release-smoke: release-epoch
 	@RS_DIR='$(RELEASE_DIR)' RS_VERSION='$(BUILD_VERSION)' RS_BUILT='$(BUILD_DATE)' RS_PLATFORM='$(PLATFORM)' \
 		RS_BINARIES='$(SERVER_BINARY) $(CLIENT_BINARY)' GO='$(GO)' \
 		./scripts/release-smoke.sh
@@ -483,6 +513,18 @@ repro-compare:
 .PHONY: test-repro-compare
 test-repro-compare:
 	@./scripts/repro-compare_test.sh
+
+# repro-server builds PLATFORM's plain $(SERVER_BINARY) alone, as release-artifacts does, into RELEASE_DIR.
+.PHONY: repro-server
+repro-server: CLIENT_BINARY :=
+repro-server: release-epoch
+	$(call release-build,$(word 1,$(subst /, ,$(PLATFORM))),$(word 2,$(subst /, ,$(PLATFORM))),,off)
+
+# test-repro-put-back builds qrdbd with BUILD_DATE put back to the clock and passes only when repro-compare catches it.
+# It takes four real builds, so it is not in LINT_GATES; ci.yml's reproducible-compare runs it.
+.PHONY: test-repro-put-back
+test-repro-put-back:
+	@./scripts/repro-compare_test.sh put-back
 
 # TypeScript SDK build targets
 .PHONY: install-sdk

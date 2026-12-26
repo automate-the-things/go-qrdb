@@ -33,6 +33,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
 )
 
 // releaseAssetNames is the asset set of 1.2.3-alpha on both platforms, less
@@ -380,6 +382,51 @@ func TestTheReleaseAssetCheckSeesEachWayDistCanDrift(t *testing.T) {
 	}
 }
 
+// fakeNpm stands in for npm in release-assets.sh sdk: pack builds dist/ under
+// the caller's umask, as the SDK's prepack does, and packs it and the licence
+// files keeping each file's mode, as npm pack does.
+const fakeNpm = `#!/bin/sh
+set -eu
+[ "$1" = pack ] || exit 0
+mkdir -p dist
+echo built >dist/index.js
+tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
+	--transform='s|^|package/|' -cf - dist/index.js LICENSE LICENSE-COMMERCIAL.md NOTICE | gzip -n >"$3/sdk.tgz"
+echo sdk.tgz
+`
+
+// TestTheSDKPackageDoesNotDependOnTheUmask packs the SDK as the two
+// reproducible legs do, under umask 022 and 027 (#2783): the bytes must be the
+// same.
+func TestTheSDKPackageDoesNotDependOnTheUmask(t *testing.T) {
+	script := filepath.Join(repoRoot(t), "scripts", "release-assets.sh")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte(fakeNpm), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pack := func(umask string) []byte {
+		t.Helper()
+		dir, sdk := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(sdk, "package.json"), []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", `umask "$1"; shift; exec sh "$@"`, "sh", umask, script, "sdk", dir, "1.2.3-alpha", sdk)
+		cmd.Dir = repoRoot(t) // the licence files are copied from here
+		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("sdk under umask %s: %v\n%s", umask, err, out)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "go-qrdb-sdk-1.2.3-alpha.tgz"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if !bytes.Equal(pack("022"), pack("027")) {
+		t.Fatal("the SDK package differs between umask 022 and 027")
+	}
+}
+
 // TestTheMakefileChecksTheReleaseAssetNames pins the make target release.yml
 // relies on: release-assets ends in release-assets-check, which runs the
 // script's check.
@@ -437,7 +484,8 @@ func TestEveryModuleHasAReleaseSBOM(t *testing.T) {
 
 // TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt: the image
 // exists only in the image job, so its SBOM is written there, before the push,
-// and handed to the publish job before the assets are built.
+// and handed to both reproducible builds before they build the assets, each
+// into the bin/ of its own checkout.
 func TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt(t *testing.T) {
 	wf := parseReleaseWorkflow(t)
 	inOrder := func(job string, wants ...string) {
@@ -452,25 +500,205 @@ func TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt(t *testing.T) 
 		}
 	}
 	inOrder("image", "make docker-build-release", `make sbom-image BUILD_VERSION="${GITHUB_REF_NAME#v}"`, "actions/upload-artifact@", "docker push")
-	inOrder("publish", "actions/download-artifact@", "make release-assets")
+	for leg, dir := range map[string]string{"reproducible-a": "bin", "reproducible-b": "repro-b/go-qrdb/bin"} {
+		if !slices.Contains(wf.Jobs[leg].Needs, "image") {
+			t.Errorf("%s does not need the image job, which writes the image's SBOM", leg)
+		}
+		inOrder(leg, "actions/download-artifact@", "make release-assets BUILD_VERSION=")
+		into := ""
+		for _, s := range wf.Jobs[leg].Steps {
+			if s.With["name"] == "image-sbom" {
+				into = s.With["path"]
+			}
+		}
+		if into != dir {
+			t.Errorf("%s downloads image-sbom into %q, want %q", leg, into, dir)
+		}
+	}
+}
+
+// TestTheSBOMsAreStampedWithTheCommitsTime: every SBOM recipe passes
+// SOURCE_DATE_EPOCH, the build's one time source (#2783), and the Makefile
+// defines it; make expands an undefined variable to nothing.
+func TestTheSBOMsAreStampedWithTheCommitsTime(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := string(raw)
+	for _, command := range []string{"sbom $(RELEASE_DIR)", "image-sbom $(IMAGE_SBOM_DIR)", "image-sbom-standin $(IMAGE_SBOM_DIR)"} {
+		if want := "$(RELEASE_ASSETS_SH) " + command + " $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' "; !strings.Contains(mk, want) {
+			t.Errorf("the Makefile has no recipe with %q", want)
+		}
+	}
+	if !regexp.MustCompile(`(?m)^SOURCE_DATE_EPOCH\s*[?:]?=`).MatchString(mk) {
+		t.Error("the Makefile does not define SOURCE_DATE_EPOCH")
+	}
+}
+
+// makeEpoch runs cmd, a make command or a shell that becomes one, at the repository root with env added to an environment
+// without SOURCE_DATE_EPOCH or the outer make's flags.
+func makeEpoch(t *testing.T, env []string, cmd *exec.Cmd) (string, error) {
+	t.Helper()
+	cmd.Dir = repoRoot(t)
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if name != "SOURCE_DATE_EPOCH" && name != "MAKEFLAGS" && name != "MAKELEVEL" && name != "MFLAGS" {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// TestABadSourceDateEpochIsRefusedUnread: any value but digits, the empty one
+// included, stops every make target, and nothing in it is run on the way.
+func TestABadSourceDateEpochIsRefusedUnread(t *testing.T) {
+	ran := filepath.Join(t.TempDir(), "ran")
+	for name, value := range map[string]string{
+		"empty":            "",
+		"a word":           "yesterday",
+		"digits, a word":   "12a",
+		"two numbers":      "1 2",
+		"a space":          " ",
+		"negative":         "-5",
+		"a second line":    "1\n2",
+		"a shell quote":    "1'; touch " + ran + "; echo '1",
+		"a shell command":  "$$(touch " + ran + ")",
+		"a make function":  "$(shell touch " + ran + ")",
+		"a make reference": "$(MAKE_VERSION)",
+	} {
+		t.Run(name, func(t *testing.T) {
+			set := "SOURCE_DATE_EPOCH=" + value
+			for from, run := range map[string]func() (string, error){
+				"environment": func() (string, error) { return makeEpoch(t, []string{set}, exec.Command("make", "print-build-tags")) },
+				"command line": func() (string, error) {
+					return makeEpoch(t, []string{"TEST_EPOCH=" + value}, exec.Command("sh", "-c", `exec make "SOURCE_DATE_EPOCH=$TEST_EPOCH" print-build-tags`))
+				},
+			} {
+				out, err := run()
+				if err == nil || !strings.Contains(out, "is not a Unix time in seconds") {
+					t.Errorf("%s: want a refusal, got err %v:\n%s", from, err, out)
+				}
+				if _, err := os.Stat(ran); !os.IsNotExist(err) {
+					t.Fatalf("%s: make ran the value (stat: %v)", from, err)
+				}
+			}
+		})
+	}
+}
+
+// TestTheBuildDateIsTheCommitsOrTheGivenTime: the release build is stamped
+// with HEAD's time, read here on its own, or with SOURCE_DATE_EPOCH's.
+func TestTheBuildDateIsTheCommitsOrTheGivenTime(t *testing.T) {
+	git := exec.Command("git", "show", "-s", "--no-show-signature", "--date=format-local:%Y-%m-%dT%H:%M:%SZ", "--format=%cd", "HEAD")
+	git.Dir = repoRoot(t)
+	git.Env = append(os.Environ(), "TZ=UTC")
+	head, err := git.Output()
+	if err != nil {
+		t.Fatalf("read HEAD's time: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		env  []string
+		cmd  *exec.Cmd
+		want string
+	}{
+		"unset": {cmd: exec.Command("make", "-n", "repro-server", "PLATFORM=linux/amd64"), want: strings.TrimSpace(string(head))},
+		"the environment": {
+			env:  []string{"SOURCE_DATE_EPOCH=86400"},
+			cmd:  exec.Command("make", "-n", "repro-server", "PLATFORM=linux/amd64"),
+			want: "1970-01-02T00:00:00Z",
+		},
+		"the command line": {
+			cmd:  exec.Command("make", "SOURCE_DATE_EPOCH=0", "-n", "repro-server", "PLATFORM=linux/amd64"),
+			want: "1970-01-01T00:00:00Z",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := makeEpoch(t, tc.env, tc.cmd)
+			if err != nil {
+				t.Fatalf("make -n repro-server: %v\n%s", err, out)
+			}
+			if !strings.Contains(out, "-X main.buildDate="+tc.want+`"`) {
+				t.Errorf("the build is not stamped %s:\n%s", tc.want, out)
+			}
+		})
+	}
+}
+
+// TestAReleaseWithoutACommitTimeIsRefused: when git cannot read HEAD, every
+// target that stamps, packs or checks a release stops before it does anything.
+func TestAReleaseWithoutACommitTimeIsRefused(t *testing.T) {
+	noGit := "GIT_DIR=" + filepath.Join(t.TempDir(), "none")
+	for _, target := range []string{
+		"release-cross", "release-artifacts", "release-assets", "release-server-tarballs", "release-smoke", "repro-server",
+	} {
+		t.Run(target, func(t *testing.T) {
+			dist := t.TempDir()
+			kept := filepath.Join(dist, "kept")
+			if err := os.WriteFile(kept, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := makeEpoch(t, []string{noGit, "TEST_TARGET=" + target, "TEST_DIST=" + dist},
+				exec.Command("sh", "-c", `exec make "$TEST_TARGET" PLATFORM=linux/amd64 GO=false "RELEASE_DIR=$TEST_DIST"`))
+			if err == nil || !strings.Contains(out, "release-epoch: no commit time") || !strings.Contains(out, "not a git repository") {
+				t.Errorf("want release-epoch's refusal with git's error, got err %v:\n%s", err, out)
+			}
+			if _, err := os.Stat(kept); err != nil {
+				t.Errorf("the refused target touched RELEASE_DIR: %v", err)
+			}
+		})
+	}
+	if out, err := makeEpoch(t, []string{noGit, "SOURCE_DATE_EPOCH=0"}, exec.Command("make", "release-epoch")); err != nil {
+		t.Errorf("a given time outside a checkout is refused: %v\n%s", err, out)
+	}
+	if out, err := makeEpoch(t, []string{noGit}, exec.Command("make", "print-build-tags")); err != nil {
+		t.Errorf("a target that is no release needs the commit's time: %v\n%s", err, out)
+	}
 }
 
 // pinnedUses is an action reference pinned to a full commit SHA.
 var pinnedUses = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40}$`)
 
-// TestTheReleaseWorkflowPublishesTheAssets covers the workflow half: the
-// publish job builds and checks the assets and takes the pre-release flag
-// from the script; only the image job may write packages; every action is
-// pinned by SHA.
+// TestTheReleaseWorkflowPublishesTheAssets covers the workflow half: both
+// reproducible legs build the assets and write their facts; the publish job
+// takes leg a's build, checks it and takes the pre-release flag from the
+// script; only the image job may write packages; every action is pinned by
+// SHA.
 func TestTheReleaseWorkflowPublishesTheAssets(t *testing.T) {
 	wf := parseReleaseWorkflow(t)
+	for _, leg := range []string{"reproducible-a", "reproducible-b"} {
+		job, ok := wf.Jobs[leg]
+		if !ok {
+			t.Fatalf("no %s job", leg)
+		}
+		legRuns := concatRuns(job.Steps)
+		for _, want := range []string{"make release-assets BUILD_VERSION=", "make repro-facts"} {
+			if !strings.Contains(legRuns, want) {
+				t.Errorf("%s does not run %s", leg, want)
+			}
+		}
+	}
+	if !strings.Contains(concatRuns(wf.Jobs["reproducible-compare"].Steps), "make repro-compare") {
+		t.Error("reproducible-compare does not run make repro-compare")
+	}
 	publish, ok := wf.Jobs["publish"]
 	if !ok {
 		t.Fatal("no publish job")
 	}
+	fromLegA := false
+	for _, s := range publish.Steps {
+		if strings.HasPrefix(s.Uses, "actions/download-artifact@") && s.With["name"] == "reproducible-a" {
+			fromLegA = true
+		}
+	}
+	if !fromLegA {
+		t.Error("publish does not take leg a's assets (download-artifact reproducible-a)")
+	}
 	runs := concatRuns(publish.Steps)
 	for _, want := range []string{
-		`make release-assets BUILD_VERSION="${GITHUB_REF_NAME#v}"`,
+		`make release-assets-check BUILD_VERSION="${GITHUB_REF_NAME#v}"`,
 		`./scripts/release-assets.sh prerelease "${GITHUB_REF_NAME}"`,
 		`./scripts/release-assets.sh integrity`,
 		"for f in dist/*",
@@ -508,5 +736,48 @@ func TestTheReleaseWorkflowPublishesTheAssets(t *testing.T) {
 	}
 	if wf.Permissions["packages"] != "" {
 		t.Error("the workflow-level permissions grant packages; only the image job may")
+	}
+}
+
+// TestCIPutsTheClockStampBack: ci.yml's reproducible-compare installs Go and
+// then runs the put-back case, and neither step may be skipped or forgiven.
+func TestCIPutsTheClockStampBack(t *testing.T) {
+	var wf digestWorkflow
+	if err := gocodecyaml.New[digestWorkflow]().Unmarshal(readCIWorkflowBytes(t), &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	var hasGo, putBack bool
+	for _, s := range wf.Jobs["reproducible-compare"].Steps {
+		isGo := strings.HasPrefix(s.Uses, "actions/setup-go@")
+		isPutBack := strings.TrimSpace(s.Run) == "make test-repro-put-back"
+		if (isGo || isPutBack) && (s.If != "" || s.ContinueOnError != "") {
+			t.Errorf("the step %s%s has an if or a continue-on-error", s.Uses, s.Run)
+		}
+		if isPutBack && !hasGo {
+			t.Error("make test-repro-put-back runs before setup-go")
+		}
+		hasGo = hasGo || isGo
+		putBack = putBack || isPutBack
+	}
+	if !putBack {
+		t.Error("reproducible-compare does not run make test-repro-put-back")
+	}
+}
+
+// TestCIsReproducibleBuildsWriteTheSBOMs: ci.yml's two builds make the set the
+// asset check demands, SBOMs included, before the check runs (#2783).
+func TestCIsReproducibleBuildsWriteTheSBOMs(t *testing.T) {
+	var wf digestWorkflow
+	if err := gocodecyaml.New[digestWorkflow]().Unmarshal(readCIWorkflowBytes(t), &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	for _, leg := range []string{"reproducible-a", "reproducible-b"} {
+		found := false
+		for _, s := range wf.Jobs[leg].Steps {
+			found = found || strings.Contains(s.Run, "make release-sdk-pack sbom-image-standin sbom release-sums release-assets-check\n")
+		}
+		if !found {
+			t.Errorf("ci.yml's %s has no step that writes the SBOMs, then the .sha256 files, then checks the set", leg)
+		}
 	}
 }

@@ -120,12 +120,23 @@ release notes, the release binaries and the image
    a question that cannot have changed. What is worth re-running is the
    functional result — a checkout resolving the wrong object, a toolchain
    mismatch on this runner, a race the first run got lucky on.
-3. **`publish`** — needs both of the above green, then builds the release
-   artifacts (`make release-artifacts`, below), lifts the matching
-   `## [X.Y.Z]` section out of `CHANGELOG.md`, publishes it as this tag's
-   release notes through the forge's own releases API, and attaches every
-   artifact to that release through the release's own `upload_url`. The
-   artifacts are built first, so a build failure publishes nothing.
+3. **`reproducible-a`** and **`reproducible-b`** — each needs `validate` and
+   builds the whole asset set (`make release-assets`, below) on a runner of
+   its own; the second builds in another path, as another user, with another
+   home, time zone and umask. Each uploads its `dist/` with the facts of its
+   builder.
+4. **`reproducible-compare`** — downloads both and runs `make repro-compare`,
+   which fails when the two builds differ in any file or a file holds its
+   builder's path, home, user or host name.
+5. **`publish`** — needs `validate`, the gate jobs, the image and
+   `reproducible-compare`. It builds nothing: it downloads the
+   `reproducible-a` artifact, checks that it is exactly the release's asset
+   set (`make release-assets-check`), lifts the matching `## [X.Y.Z]` section
+   out of `CHANGELOG.md` (or lists the commits since the previous release tag
+   when there is none), publishes it as this tag's release notes through the
+   forge's own releases API, and attaches every one of those assets through
+   the release's own `upload_url`. A build that failed, or that the second
+   build does not match, publishes nothing.
 
 ## Release on push
 
@@ -213,10 +224,15 @@ qrdbd and the headless qrdb CLI twice:
   every server tarball entry's mtime are `SOURCE_DATE_EPOCH`, by default the
   commit's time, `gitCommit` is the full hash (a short one's length depends
   on the clone), and `-buildvcs=false` keeps the checkout's state out of the
-  binary. Two builds of one commit with one toolchain therefore give the same
-  `SHA256SUMS`, and `make repro-compare` names every file in which two builds
-  differ or which holds its builder's path, home, user or host name
-  ([cli.md](cli.md)).
+  binary. An SBOM's timestamp is that time too, and it lists what was built or
+  resolved, never where. Two builds of one commit with one toolchain therefore
+  give the same assets, SBOMs included, and `make repro-compare` names every
+  file in which two builds differ or which holds its builder's path, home,
+  user or host name ([cli.md](cli.md)). `release.yml` builds the assets twice,
+  on two runners, and publishes the first build only when that comparison
+  passes. The image's SBOM is the exception: the job that builds the image
+  writes it once and both builds carry that file, so the comparison says
+  nothing about the image.
 - **Integrity is `SHA256SUMS`,** over every binary, attached with them. The
   release carries no separate signature; the tag is the provenance of the
   tree the binaries were built from: signed by the operator for a

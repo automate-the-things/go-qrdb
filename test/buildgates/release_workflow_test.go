@@ -96,8 +96,9 @@ var releaseOnPushTagSteps = map[string]bool{
 var releaseGateJobs = []string{"gate", "gate-sweeps", "gate-tags", "coverage", "coverage-merge"}
 
 // releasePublishNeeds are the jobs publish must need. coverage's legs are
-// reached through coverage-merge, which needs them and fails when one did.
-var releasePublishNeeds = []string{"validate", "gate", "gate-sweeps", "gate-tags", "coverage-merge", "image"}
+// reached through coverage-merge, which needs them and fails when one did;
+// the two reproducible legs through reproducible-compare, which needs both.
+var releasePublishNeeds = []string{"validate", "gate", "gate-sweeps", "gate-tags", "coverage-merge", "image", "reproducible-compare"}
 
 // releaseGateCommands is the ci.yml command each gate job must run.
 var releaseGateCommands = map[string][]string{
@@ -198,6 +199,8 @@ func releaseWorkflowDefects(src []byte) []string {
 		}
 	}
 
+	defects = append(defects, reproCompareDefects(wf.Jobs["reproducible-compare"].Steps)...)
+
 	for _, name := range []string{"image", "publish"} {
 		job := wf.Jobs[name]
 		if job.Env["IMAGE"] != "ghcr.io/${{ github.repository_owner }}/go-qrdb" {
@@ -229,6 +232,33 @@ func releaseWorkflowDefects(src []byte) []string {
 		}
 	}
 
+	return defects
+}
+
+// reproCompareRun matches the comparison and captures its two directories.
+var reproCompareRun = regexp.MustCompile(`(?m)^\s*make repro-compare REPRO_A=(\S+)/dist REPRO_B=(\S+)/dist\s*$`)
+
+// reproCompareDefects returns why the steps do not compare leg a's build with
+// leg b's: each argument must be the directory its own leg's artifact, and no
+// other, was downloaded to.
+func reproCompareDefects(steps []releaseStep) []string {
+	runs := reproCompareRun.FindAllStringSubmatch(concatRuns(steps), -1)
+	if len(runs) != 1 {
+		return []string{fmt.Sprintf("reproducible-compare must run make repro-compare REPRO_A=<dir>/dist REPRO_B=<dir>/dist once, found %d", len(runs))}
+	}
+	var defects []string
+	for i, leg := range []string{"reproducible-a", "reproducible-b"} {
+		dir := runs[0][i+1]
+		var got []string
+		for _, s := range steps {
+			if strings.HasPrefix(s.Uses, "actions/download-artifact@") && s.With["path"] == dir {
+				got = append(got, s.With["name"])
+			}
+		}
+		if len(got) != 1 || got[0] != leg {
+			defects = append(defects, fmt.Sprintf("reproducible-compare reads %s as %s's build, but downloads %q there", dir, leg, got))
+		}
+	}
 	return defects
 }
 
@@ -440,19 +470,44 @@ func TestTheReleaseGateSeesEachWayTheWorkflowCanDrift(t *testing.T) {
 			"contents: write",
 		},
 		"publish stops needing gate": {
-			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image]",
-			"needs: [validate, gate-sweeps, gate-tags, coverage-merge, image]",
+			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image, reproducible-compare]",
+			"needs: [validate, gate-sweeps, gate-tags, coverage-merge, image, reproducible-compare]",
 			"gate included",
 		},
 		"publish stops needing the coverage merge": {
-			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image]",
-			"needs: [validate, gate, gate-sweeps, gate-tags, image]",
+			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image, reproducible-compare]",
+			"needs: [validate, gate, gate-sweeps, gate-tags, image, reproducible-compare]",
 			"coverage-merge included",
 		},
 		"publish stops needing the image": {
-			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image]",
-			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge]",
+			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image, reproducible-compare]",
+			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, reproducible-compare]",
 			"image included",
+		},
+		"publish stops needing the comparison": {
+			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image, reproducible-compare]",
+			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image]",
+			"reproducible-compare included",
+		},
+		"the comparison downloads leg a twice": {
+			"          name: reproducible-b\n          path: repro/b\n",
+			"          name: reproducible-a\n          path: repro/b\n",
+			"as reproducible-b's build",
+		},
+		"the comparison's downloads share a directory": {
+			"          name: reproducible-b\n          path: repro/b\n",
+			"          name: reproducible-b\n          path: repro/a\n",
+			"as reproducible-b's build",
+		},
+		"the comparison reads leg a twice": {
+			"REPRO_B=repro/b/dist",
+			"REPRO_B=repro/a/dist",
+			"as reproducible-b's build",
+		},
+		"the comparison is gone": {
+			"run: make repro-compare REPRO_A=repro/a/dist REPRO_B=repro/b/dist",
+			"run: echo make repro-compare",
+			"found 0",
 		},
 		"publish hardcodes github.com": {
 			"\"${{ github.api_url }}/repos/${{ github.repository }}/releases\"",
