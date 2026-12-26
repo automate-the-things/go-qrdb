@@ -129,8 +129,8 @@ func createDedicatedDatabase(t *testing.T, c *iraftCluster) *dedicatedDatabase {
 	}
 	certPath, keyPath := c.ca.generateClientCertForTenant(t, iraftTenantID)
 	createBoundUser(t, admin, c.leaderPort, map[string]any{
-		"username":  "db-user",
-		"email":     "db-user@" + iraftTenantID + ".example.com",
+		"username":  "admin", // the certificate's common name
+		"email":     "admin@" + iraftTenantID + ".example.com",
 		"tenant_id": iraftTenantID,
 		"role_ids":  []string{role.ID},
 	}, certPath)
