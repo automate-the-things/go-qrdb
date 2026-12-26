@@ -30,7 +30,10 @@ package buildgates
 // docs-only (DOCS_ONLY true) or web-only (WEB_ONLY true). The web tier
 // (test-typescript; owner order via the Tenant Agent 20:53Z 11-30) runs on
 // every event but a docs-only pull request, and the gate passes its skip
-// only when DOCS_ONLY is true.
+// only when DOCS_ONLY is true. A push to main whose files are all
+// documentation (ci-template v1.87.0) runs only the docs checks: preflight
+// says so (DOCS_PUSH true), and the gate then passes the skipped code, web and
+// full jobs and the skipped toolchain, lint-gates and code-review-tests.
 //
 // Every property below is one edit from going false without anything else
 // noticing:
@@ -167,6 +170,11 @@ const (
 
 	// webOnlyGateEnv is ci-gate's WEB_ONLY: the preflight job's web_only.
 	webOnlyGateEnv = "${{ needs.preflight.outputs.web_only }}"
+
+	// docsPushGateEnv is ci-gate's DOCS_PUSH (ci-template v1.87.0): true on a
+	// push to main whose files are all documentation, which runs only the docs
+	// checks. preflight decides it; an empty output reads as false.
+	docsPushGateEnv = "${{ needs.preflight.outputs.docs_push == 'true' }}"
 
 	// codeTierImageJob is the job that builds the images and whose output
 	// every code-tier `if:` tests, so every code-tier job needs it.
@@ -443,6 +451,18 @@ func tierCondition(cond string) string {
 	return c
 }
 
+// docsPushIfs is the `if:` (as tierCondition returns it) of each PR-tier job a
+// docs-only push to main changes (ci-template v1.87.0). Three jobs skip there,
+// and ci-gate excuses exactly those three by name; lint runs without the
+// toolchain image, for its docs steps. Every other PR-tier job carries no
+// tier condition at all.
+var docsPushIfs = map[string]string{
+	"toolchain":         "(" + prProvenRunCondition + ") && !github.event.pull_request.draft && needs.preflight.outputs.docs_push != 'true'",
+	"lint-gates":        prProvenSkipCondition + " && !github.event.pull_request.draft && needs.preflight.outputs.docs_push != 'true'",
+	"code-review-tests": "(" + heldSkipCondition + ") && !github.event.pull_request.draft && needs.preflight.outputs.docs_push != 'true'",
+	"lint":              "!cancelled() && needs.preflight.result == 'success' && (needs.toolchain.result == 'success' || needs.preflight.outputs.docs_push == 'true')",
+}
+
 // prProvenSkipCondition is ci-template v1.80's merge_group skip: a fast-tier
 // job does not run again on a merge_group run whose tree the queued pull
 // request's own run already proved green (verdict `pr-proven`). It selects
@@ -670,6 +690,10 @@ func ciTierProblems(wf ciWorkflow) []string {
 		problems = append(problems, ciGateJob+"'s WEB_ONLY is "+strconv.Quote(got)+", not "+webOnlyGateEnv+
 			": the gate would excuse skips the code jobs' `if:` does not produce on a web-only pull request")
 	}
+	if got := env["DOCS_PUSH"]; got != docsPushGateEnv {
+		problems = append(problems, ciGateJob+"'s DOCS_PUSH is "+strconv.Quote(got)+", not "+docsPushGateEnv+
+			": the gate would excuse skips preflight did not select")
+	}
 
 	checks := gateChecks(run)
 	gateNeeds := needsList(wf.Jobs[ciGateJob].Needs)
@@ -739,7 +763,12 @@ func ciTierProblems(wf ciWorkflow) []string {
 					"gating pull requests")
 			}
 		case tierPR:
-			if tierCondition(job.If) != "" {
+			if want, ok := docsPushIfs[name]; ok {
+				if got := tierCondition(job.If); got != want {
+					problems = append(problems, "job "+name+" is PR tier but its `if:` is "+strconv.Quote(got)+
+						", not ci-template v1.87.0's "+strconv.Quote(want))
+				}
+			} else if tierCondition(job.If) != "" {
 				problems = append(problems, "job "+name+" is PR tier but carries `if: "+tierCondition(job.If)+
 					"`: a PR-tier job must run on every event, and "+ciGateJob+" fails it when skipped")
 			}
@@ -1048,6 +1077,7 @@ jobs:
           NIGHTLY: ` + nightlyIf + `
           DOCS_ONLY: ` + codeTierGateEnv + `
           WEB_ONLY: ` + webOnlyGateEnv + `
+          DOCS_PUSH: ` + docsPushGateEnv + `
           CLUSTERPROOF: ` + clusterproofGateEnv + `
         run: |
           check() { :; }
@@ -1194,6 +1224,10 @@ func TestCITierProblems_CanFail(t *testing.T) {
 		"code job missing from needs": {replace("preflight, test-tags, integration-x", "preflight, integration-x"),
 			ciGateJob + " does not list test-tags in needs"},
 		// The web tier (owner order via the Tenant Agent 20:53Z 11-30).
+		"DOCS_PUSH missing": {replace("          DOCS_PUSH: "+docsPushGateEnv+"\n", ""),
+			"'s DOCS_PUSH is \"\""},
+		"DOCS_PUSH differs": {replace("DOCS_PUSH: "+docsPushGateEnv, "DOCS_PUSH: "+codeTierGateEnv),
+			"'s DOCS_PUSH is "},
 		"WEB_ONLY missing": {replace("          WEB_ONLY: "+webOnlyGateEnv+"\n", ""),
 			"'s WEB_ONLY is \"\""},
 		"WEB_ONLY differs": {replace("WEB_ONLY: "+webOnlyGateEnv, "WEB_ONLY: "+codeTierGateEnv),
@@ -1279,12 +1313,12 @@ func runGate(t *testing.T, run string, env map[string]string, results map[string
 	if err != nil {
 		t.Fatalf("bash is required to execute %s's script: %v", ciGateJob, err)
 	}
-	// PULL (v1.55) defaults to a pull request run and WEB_ONLY to a PR that
-	// is not web-only; an extra PULL=... or WEB_ONLY=... after them wins, as
-	// exec keeps the last value of a duplicate key. INTEGRATION_SEL (v1.76)
+	// PULL (v1.55) defaults to a pull request run, WEB_ONLY to a PR that is
+	// not web-only and DOCS_PUSH (v1.87.0) to a run that is no docs-only push;
+	// an extra PULL=..., WEB_ONLY=... or DOCS_PUSH=... after them wins, as exec keeps the last value of a duplicate key. INTEGRATION_SEL (v1.76)
 	// defaults to a run whose diff matches INTEGRATION_PATTERN.
 	vars := []string{"PATH=" + os.Getenv("PATH"), "FULL_TIER=" + fullTier, "NIGHTLY=" + nightly, "DOCS_ONLY=" + docsOnly,
-		"CLUSTERPROOF=" + clusterproof, "PULL=true", "INTEGRATION_SEL=true", "WEB_ONLY=false"}
+		"CLUSTERPROOF=" + clusterproof, "PULL=true", "INTEGRATION_SEL=true", "WEB_ONLY=false", "DOCS_PUSH=false"}
 	vars = append(vars, extra...)
 	for k, v := range env {
 		m := needsResult.FindStringSubmatch(v)
@@ -1562,6 +1596,52 @@ func TestCIGateScriptHonoursTheTiers(t *testing.T) {
 	for _, tc := range webCases {
 		t.Run(tc.name, func(t *testing.T) {
 			exit := runGate(t, run, env, tc.results, tc.fullTier, "false", tc.docsOnly, "false", "WEB_ONLY="+tc.webOnly)
+			if tc.wantExit && exit == 0 {
+				t.Fatalf("%s passed; want it to fail", ciGateJob)
+			}
+			if !tc.wantExit && exit != 0 {
+				t.Fatalf("%s failed with exit %d; want it to pass", ciGateJob, exit)
+			}
+		})
+	}
+
+	// A docs-only push to main (ci-template v1.87.0) runs the docs checks
+	// alone. DOCS_PUSH=true excuses a skip of the code, web and full tiers and
+	// of the three PR-tier jobs docsPushIfs skips; a job that ran and failed,
+	// and any other skipped PR-tier job, still fails the gate.
+	docsPushJobs := []string{"toolchain", "lint-gates", "code-review-tests"}
+	docsPushRun := func() map[string]string {
+		m := all(docsPushJobs, "skipped")
+		for _, jobs := range [][]string{full, code, web, nightly, selected} {
+			for _, j := range jobs {
+				m[j] = "skipped"
+			}
+		}
+		return m
+	}
+	docsPushCases := []struct {
+		name     string
+		results  map[string]string
+		docsPush string
+		wantExit bool
+	}{
+		{"a docs-only push as the runner sees it", docsPushRun(), "true", false},
+		{"the same skips on a code push", docsPushRun(), "false", true},
+		{"code jobs skipped on a code push", allCode("skipped"), "false", true},
+		{"full jobs skipped on a code push", allFull("skipped"), "false", true},
+		{"lint gates skipped on a code push", all([]string{"lint-gates"}, "skipped"), "false", true},
+		{"lint skipped on a docs-only push", all([]string{"lint"}, "skipped"), "true", true},
+		{"preflight skipped on a docs-only push", all([]string{changesJob}, "skipped"), "true", true},
+		{"lint failed on a docs-only push", all([]string{"lint"}, "failure"), "true", true},
+		{"lint gates failed on a docs-only push", all([]string{"lint-gates"}, "failure"), "true", true},
+		{"full job failed on a docs-only push", map[string]string{full[0]: "failure"}, "true", true},
+		{"code job cancelled on a docs-only push", map[string]string{code[0]: "cancelled"}, "true", true},
+		{"DOCS_PUSH unreadable", nil, "", true},
+		{"DOCS_PUSH not a boolean", docsPushRun(), "maybe", true},
+	}
+	for _, tc := range docsPushCases {
+		t.Run(tc.name, func(t *testing.T) {
+			exit := runGate(t, run, env, tc.results, "true", "false", "false", "false", "PULL=false", "DOCS_PUSH="+tc.docsPush)
 			if tc.wantExit && exit == 0 {
 				t.Fatalf("%s passed; want it to fail", ciGateJob)
 			}
