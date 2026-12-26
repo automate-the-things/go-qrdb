@@ -184,9 +184,8 @@ destroying one leaves the other untouched.
   its status still lists the versions, and every use is
   `*dek.KeyDestroyedError`. Destroying again keeps the first timestamp. A
   disabled key can be destroyed; a destroyed key cannot be disabled.
-  - Not built (#2905). The record is kept in a store with revisions, so its
-    earlier revisions hold the wrapped keys until the next node compaction.
-    Destroy removes them itself:
+  - The record is kept in a store with revisions, so its earlier revisions
+    hold the wrapped keys. Destroy removes them itself:
     - The write of the cleared record and the removal of every earlier
       revision of that one record, with the record's change-log entries,
       commit in one apply batch, as a compaction commits with its apply. No
@@ -196,9 +195,18 @@ destroying one leaves the other untouched.
       never answered as absent.
     - The step is a replicated command of the store for one exact key, behind
       a cluster feature. Until the feature is active on every member, destroy
-      is refused with the feature error and nothing is cleared.
+      is refused with the feature error and nothing is cleared. The feature is
+      `key-history-erase`. A store that has no such command refuses the destroy
+      with `kvstore.ErrHistoryEraseUnsupported`, and nothing is cleared.
+    - A destroy that returns an error is finished by repeating it: destroying a
+      destroyed key runs the same step again.
     - No transport reaches the removal by itself: only the destroy path calls
-      it, and the audit record of the destroy says the history was removed.
+      it, and the audit record of the destroy says the history was removed:
+      action `dek.key_destroy` with `key_name` and `earlier_revisions: removed`.
+      A record that the destroy is permitted comes before it; when that cannot
+      be written and the audit failure policy is fail-closed, the destroy is
+      refused. A composer's DEK device holds its own records, so the audit
+      record of its destroy carries no `earlier_revisions`.
     - The records and history of the tenant's other keys and of its default
       keyring are not touched.
     - Not reached: snapshots and backups taken before the destroy. They hold
