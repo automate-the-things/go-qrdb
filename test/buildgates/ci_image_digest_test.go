@@ -1124,9 +1124,11 @@ func firstLine(s string) string {
 	return s
 }
 
+// readCIWorkflowBytes returns .github/workflows/ci.yml. The readers that parse
+// it (readCIWorkflow, readLogWorkflow) start from here.
 func readCIWorkflowBytes(t *testing.T) []byte {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "ci.yml"))
+	b, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", ciWorkflowName))
 	if err != nil {
 		t.Fatalf("read ci.yml: %v", err)
 	}

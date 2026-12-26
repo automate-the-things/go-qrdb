@@ -14,9 +14,7 @@
 package buildgates
 
 import (
-	"bytes"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -64,17 +62,10 @@ func readStackCompose(t *testing.T) string {
 // itself rather than by parsing the Makefile.
 func exportedBuildTags(t *testing.T) string {
 	t.Helper()
-	cmd := exec.Command("make", "-s",
+	// Untrimmed: the caller compares the exported value byte for byte.
+	return makeRawOutput(t, repoRoot(t), nil,
 		"--eval", `_buildgates_qrdb_build_tags: ; @printf '%s' "$$QRDB_BUILD_TAGS"`,
 		"_buildgates_qrdb_build_tags")
-	cmd.Dir = repoRoot(t)
-	var out, errOut bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errOut
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("make -s _buildgates_qrdb_build_tags: %v\n%s", err, errOut.String())
-	}
-	return out.String()
 }
 
 // TestDockerBuildTags_ArgDefaultMatchesMakefile asserts the tag set the

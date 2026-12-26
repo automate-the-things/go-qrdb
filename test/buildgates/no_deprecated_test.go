@@ -106,6 +106,38 @@ type parsedFile struct {
 	file *ast.File
 }
 
+// goWalkOptions narrows walkGoPaths. The zero value visits every .go file under
+// the directory and stops at the first path it cannot read.
+type goWalkOptions struct {
+	topOnly   bool            // only the directory's own files, not its subdirectories'
+	skipTests bool            // no _test.go files
+	skipDirs  map[string]bool // names of directories not descended into
+	// onError, when set, decides what a path that cannot be walked does: the
+	// error it returns is the walk's, as in fs.WalkDirFunc.
+	onError func(path string, d fs.DirEntry, err error) error
+}
+
+// walkGoPaths calls fn with the path of every .go file under dir that o leaves
+// in. It is the one directory walk behind this package's Go source scans.
+func walkGoPaths(dir string, o goWalkOptions, fn func(path string) error) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil && o.onError != nil:
+			return o.onError(path, d, err)
+		case err != nil:
+			return err
+		case d.IsDir():
+			if o.skipDirs[d.Name()] || (o.topOnly && path != dir) {
+				return filepath.SkipDir
+			}
+			return nil
+		case !strings.HasSuffix(path, ".go"), o.skipTests && strings.HasSuffix(path, "_test.go"):
+			return nil
+		}
+		return fn(path)
+	})
+}
+
 // walkGoFiles parses every non-generated .go file under the given
 // repo-relative directories, skipping skipDirs, and returns the total
 // walked (for discovery floors) and the parsed files keyed by a shared
@@ -121,34 +153,25 @@ func walkGoFiles(t *testing.T, root string, fset *token.FileSet, dirs ...string)
 		t.Fatalf("opening root %s: %v", root, err)
 	}
 	defer func() { _ = rootFS.Close() }()
+	// A path this repository's own checkout cannot read (gone, or a stray
+	// build/data artifact left world-unreadable by an unrelated test) has no
+	// Go source for this gate to see either way. Skipping it is not a vacuous
+	// pass: the discovery floor below still catches a walk that found nothing,
+	// so this only widens what "nothing wrong with it" tolerates, not what
+	// "found nothing" tolerates.
+	skipUnreadable := func(path string, d fs.DirEntry, err error) error {
+		if !os.IsNotExist(err) && !os.IsPermission(err) {
+			return err
+		}
+		t.Logf("walkGoFiles: skipping unreadable path %s: %v", path, err)
+		if d != nil && d.IsDir() {
+			return filepath.SkipDir
+		}
+		return nil
+	}
 	for _, dir := range dirs {
 		start := filepath.Join(root, dir)
-		err := filepath.WalkDir(start, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				// A path this repository's own checkout cannot read (gone, or a
-				// stray build/data artifact left world-unreadable by an unrelated
-				// test) has no Go source for this gate to see either way. Skipping
-				// it is not a vacuous pass: the discovery floor below still catches
-				// a walk that found nothing, so this only widens what "nothing
-				// wrong with it" tolerates, not what "found nothing" tolerates.
-				if os.IsNotExist(err) || os.IsPermission(err) {
-					t.Logf("walkGoFiles: skipping unreadable path %s: %v", path, err)
-					if d != nil && d.IsDir() {
-						return filepath.SkipDir
-					}
-					return nil
-				}
-				return err
-			}
-			if d.IsDir() {
-				if skipDirs[d.Name()] {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if !strings.HasSuffix(path, ".go") {
-				return nil
-			}
+		err := walkGoPaths(start, goWalkOptions{skipDirs: skipDirs, onError: skipUnreadable}, func(path string) error {
 			rel, relErr := filepath.Rel(root, path)
 			if relErr != nil {
 				return relErr

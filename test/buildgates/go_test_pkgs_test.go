@@ -124,13 +124,7 @@ func makeStdout(t *testing.T, cmd *exec.Cmd, extra ...string) string {
 	t.Helper()
 	cmd.Dir = repoRoot(t)
 	cmd.Env = scopeEnv(extra...)
-	var stdout, stderr strings.Builder
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("%s: %v\n%s%s", strings.Join(cmd.Args, " "), err, stdout.String(), stderr.String())
-	}
-	return stdout.String()
+	return cmdStdout(t, cmd)
 }
 
 // goWrapper returns a GO command for make that writes line to stderr and then runs the real go
@@ -224,11 +218,7 @@ func goTestRuns(t *testing.T, log string) []map[string]string {
 // two from drifting silently.
 func makefileAssignment(t *testing.T, name string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return makefileAssignmentIn(string(b), name)
+	return makefileAssignmentIn(readMakefile(t), name)
 }
 
 // makefileAssignmentIn returns "Makefile:<line>: <text>" for the first assignment of name in

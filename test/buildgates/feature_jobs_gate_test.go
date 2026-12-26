@@ -690,15 +690,35 @@ func TestIntegrationFeatureCoverage_EveryFeatureInOneJob(t *testing.T) {
 // makeOutput runs `make -s args...` at root and returns its trimmed stdout.
 func makeOutput(t *testing.T, root string, args ...string) string {
 	t.Helper()
+	return strings.TrimSpace(makeRawOutput(t, root, nil, args...))
+}
+
+// makeRawOutput runs `make -s args...` at root, without the variables named in
+// unset in its environment, and returns its stdout as printed.
+func makeRawOutput(t *testing.T, root string, unset []string, args ...string) string {
+	t.Helper()
 	cmd := exec.Command("make", append([]string{"-s"}, args...)...) // #nosec G204 -- args are this file's own make target and variable names
 	cmd.Dir = root
+	if len(unset) > 0 {
+		cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+			name, _, _ := strings.Cut(kv, "=")
+			return slices.Contains(unset, name)
+		})
+	}
+	return cmdStdout(t, cmd)
+}
+
+// cmdStdout runs cmd and returns its stdout alone. When cmd fails, the test
+// fails with both its streams.
+func cmdStdout(t *testing.T, cmd *exec.Cmd) string {
+	t.Helper()
 	var out, errOut bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errOut
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("make -s %s: %v\n%s", strings.Join(args, " "), err, errOut.String())
+		t.Fatalf("%s: %v\n%s%s", strings.Join(cmd.Args, " "), err, out.String(), errOut.String())
 	}
-	return strings.TrimSpace(out.String())
+	return out.String()
 }
 
 // The legs name no image, so the Makefile's name is the one they share: it
