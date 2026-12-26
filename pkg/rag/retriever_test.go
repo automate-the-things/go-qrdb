@@ -24,12 +24,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/internal/ragkey"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag/chunker"
 )
 
 func TestRetriever_Success(t *testing.T) {
 	kvStore := newMockKVStore()
-	kvStore.store["rag:test-ns:doc1:0"] = []byte("The quick brown fox")
+	kvStore.store[ragkey.Members.Chunk("test-ns", "doc1", 0)] = []byte("The quick brown fox")
 
 	vecStore := newMockVecStore(nil, nil)
 	vecStore.searchFn = func(_ context.Context, _ *SearchVecRequest) (*SearchVecResponse, error) {
@@ -183,7 +184,7 @@ func TestRetriever_ChunkTextReadError_FailsQuery(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			kvStore := newMockKVStore()
 			kvStore.getFn = func(_ context.Context, key string) ([]byte, error) {
-				if key == "rag:ns:doc1:0" {
+				if key == ragkey.Members.Chunk("ns", "doc1", 0) {
 					return []byte("first"), nil
 				}
 				return nil, cause
