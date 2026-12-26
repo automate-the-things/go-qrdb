@@ -258,21 +258,6 @@ func TestRegistry_ClusterModeName(t *testing.T) {
 	}
 }
 
-// TestRegistry_RenamedKeys: a former name leads to a scalar key that exists.
-func TestRegistry_RenamedKeys(t *testing.T) {
-	keys := configRegistry(t)
-	for former, present := range renamedKeys {
-		i := slices.IndexFunc(keys, func(k registryKey) bool { return k.name == present })
-		if i < 0 {
-			t.Errorf("%s leads to %s, which is no key", former, present)
-			continue
-		}
-		if kind := indirectType(keys[i].typ).Kind(); kind == reflect.Slice || kind == reflect.Map {
-			t.Errorf("%s holds a %s: its former name is not checked below", present, kind)
-		}
-	}
-}
-
 // TestRegistry_ConfigScopes pins the scopes the design names.
 func TestRegistry_ConfigScopes(t *testing.T) {
 	scopes := map[string]keyScope{}

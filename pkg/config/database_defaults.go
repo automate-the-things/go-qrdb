@@ -21,7 +21,7 @@ type DatabaseDefaults struct {
 // DatabaseRaftDefaults is the raft part of DatabaseDefaults.
 type DatabaseRaftDefaults struct {
 	// ClusterMode is the default cluster mode: none, local or distributed.
-	// Empty selects none. A file may still name it clusterMode (renamedKeys).
+	// Empty selects none.
 	ClusterMode string `yaml:"cluster_mode,omitempty" json:"clusterMode,omitempty" default:"none" scope:"cluster" apply:"restart"`
 	// StateStorage is the default state storage of the database's group:
 	// pebble, file or memory. Empty selects pebble.
