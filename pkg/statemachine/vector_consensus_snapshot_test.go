@@ -103,8 +103,8 @@ func TestVectorStateMachine_SnapshotBytesUnchanged(t *testing.T) {
 }
 
 // installingFSM returns a node whose storage already holds the namespace's
-// vectors but which built no index over them: the state a snapshot install
-// leaves behind once the storage it shares carries the data.
+// vectors but which applied no command for it: the state a snapshot install
+// starts from once the storage it shares carries the data.
 func installingFSM(t *testing.T, vectors map[uint64][]float32) (*VectorConsensusFSM, *mockVectorStorage) {
 	t.Helper()
 	storage := newMockVectorStorage()
@@ -120,61 +120,26 @@ func installingFSM(t *testing.T, vectors map[uint64][]float32) (*VectorConsensus
 	return fsm, storage
 }
 
-// nearest returns the ID of the vector the namespace index finds nearest to query.
-func nearest(t *testing.T, fsm *VectorConsensusFSM, namespace string, query []float32) uint64 {
-	t.Helper()
-	index, ok := fsm.hnswIndexes[namespace]
-	if !ok {
-		t.Fatalf("namespace %q has no index", namespace)
-	}
-	results, err := index.Search(query, 1)
-	if err != nil {
-		t.Fatalf("Search error = %v", err)
-	}
-	if len(results) != 1 {
-		t.Fatalf("Search returned %d results, want 1", len(results))
-	}
-	return results[0].ID
-}
-
-func TestRecoverFromSnapshot_RebuildsTheIndexFromStorage(t *testing.T) {
+// TestRecoverFromSnapshot_LeavesTheStoredVectors checks that an install
+// restores the namespaces alone: it neither reads nor changes the vectors
+// storage holds, so a failing scan does not disturb it.
+func TestRecoverFromSnapshot_LeavesTheStoredVectors(t *testing.T) {
 	src := newMetricNamespaceFSM(t, "L2")
-	dst, _ := installingFSM(t, map[uint64][]float32{
-		1: {0, 0},
-		2: {10, 10},
-		3: {-10, 5},
-	})
+	dst, storage := installingFSM(t, map[uint64][]float32{1: {0, 0}, 2: {10, 10}})
+	storage.scanNSErr = errScanFailed
 
 	if err := dst.RecoverFromSnapshot(context.Background(), snapshotOf(t, src), nil); err != nil {
 		t.Fatalf("RecoverFromSnapshot error = %v", err)
 	}
 
-	if got := dst.hnswIndexes["ns"].Count(); got != 3 {
-		t.Fatalf("recovered index holds %d vectors, want 3", got)
+	if !reflect.DeepEqual(dst.namespaces, src.namespaces) {
+		t.Errorf("restored namespaces = %+v, want %+v", dst.namespaces, src.namespaces)
 	}
-	for query, want := range map[[2]float32]uint64{{1, 1}: 1, {9, 9}: 2, {-9, 4}: 3} {
-		if got := nearest(t, dst, "ns", query[:]); got != want {
-			t.Errorf("nearest(%v) = %d, want %d", query, got, want)
+	for id, want := range map[uint64][]float32{1: {0, 0}, 2: {10, 10}} {
+		vec := storage.vectors["ns"][id]
+		if vec == nil || !reflect.DeepEqual(vec.Embedding, want) {
+			t.Errorf("stored vector %d = %+v, want embedding %v", id, vec, want)
 		}
-	}
-}
-
-func TestRecoverFromSnapshot_ReplacesAnIndexBuiltBeforeTheInstall(t *testing.T) {
-	src := newMetricNamespaceFSM(t, "L2")
-	dst, storage := installingFSM(t, map[uint64][]float32{7: {3, 4}})
-	// The node's pre-install index holds a vector storage no longer has.
-	applyVectorCmd(t, dst, 1, &VectorCommand{Op: OpUpsertVector, Namespace: "ns", ID: 9, Vector: []float32{100, 100}})
-	delete(storage.vectors["ns"], 9)
-
-	if err := dst.RecoverFromSnapshot(context.Background(), snapshotOf(t, src), nil); err != nil {
-		t.Fatalf("RecoverFromSnapshot error = %v", err)
-	}
-
-	if got := dst.hnswIndexes["ns"].Count(); got != 1 {
-		t.Fatalf("recovered index holds %d vectors, want 1", got)
-	}
-	if got := nearest(t, dst, "ns", []float32{99, 99}); got != 7 {
-		t.Errorf("nearest = %d, want 7", got)
 	}
 }
 
@@ -189,45 +154,6 @@ func TestRecoverFromSnapshot_DropsANamespaceTheSnapshotDoesNotName(t *testing.T)
 
 	if _, ok := dst.namespaces["gone"]; ok {
 		t.Error("a namespace the snapshot does not name survived the install")
-	}
-	if _, ok := dst.hnswIndexes["gone"]; ok {
-		t.Error("an index for a namespace the snapshot does not name survived the install")
-	}
-	if got := nearest(t, dst, "ns", []float32{1, 2}); got != 1 {
-		t.Errorf("nearest = %d, want 1", got)
-	}
-}
-
-func TestRecoverFromSnapshot_SkipsAStoredVectorOfTheWrongDimension(t *testing.T) {
-	src := newMetricNamespaceFSM(t, "L2")
-	dst, _ := installingFSM(t, map[uint64][]float32{
-		1: {1, 1},
-		2: {1, 1, 1},
-	})
-
-	if err := dst.RecoverFromSnapshot(context.Background(), snapshotOf(t, src), nil); err != nil {
-		t.Fatalf("RecoverFromSnapshot error = %v", err)
-	}
-
-	if got := dst.hnswIndexes["ns"].Count(); got != 1 {
-		t.Fatalf("recovered index holds %d vectors, want 1", got)
-	}
-	if got := nearest(t, dst, "ns", []float32{1, 1}); got != 1 {
-		t.Errorf("nearest = %d, want 1", got)
-	}
-}
-
-func TestRecoverFromSnapshot_ScanFailureLeavesTheNamespaceWithoutAnIndex(t *testing.T) {
-	src := newMetricNamespaceFSM(t, "L2")
-	dst, storage := installingFSM(t, map[uint64][]float32{1: {1, 1}})
-	storage.scanNSErr = errScanFailed
-
-	if err := dst.RecoverFromSnapshot(context.Background(), snapshotOf(t, src), nil); err != nil {
-		t.Fatalf("RecoverFromSnapshot error = %v", err)
-	}
-
-	if _, ok := dst.hnswIndexes["ns"]; ok {
-		t.Error("a namespace whose vectors could not be read has an index")
 	}
 	if _, ok := dst.namespaces["ns"]; !ok {
 		t.Error("the namespace the snapshot names is missing")
