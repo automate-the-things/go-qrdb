@@ -365,6 +365,14 @@ func (s *admittedHomeStore) CompareAndSwap(ctx context.Context, key string, expe
 	})
 }
 
+// SwapErasingHistory implements kvstore.HistoryEraser over the home's own; a
+// home without one refuses with kvstore.ErrHistoryEraseUnsupported.
+func (s *admittedHomeStore) SwapErasingHistory(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return admitted(ctx, s, func(inner HomeKVStore) (bool, error) {
+		return kvstore.SwapErasingHistory(ctx, inner, key, expected, next)
+	})
+}
+
 // PutAllIfUnchanged implements kvstore.GuardedBatchKVStore.
 func (s *admittedHomeStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
 	return admitted(ctx, s, func(inner HomeKVStore) (bool, error) {

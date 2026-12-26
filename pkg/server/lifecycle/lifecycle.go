@@ -1936,11 +1936,12 @@ func wireTenantLogsCloser(svc tenant.TenantServicer, logs service.LogService) {
 // registry or provider, key directory, provider ID and key reference infra
 // carries.
 func buildDEKService(resolver tenant.StoreResolver, infra Infra) (service.DEKServicer, error) {
+	audited := service.WithDEKAudit(infra.AuditLogger, infra.AuditFailurePolicy)
 	if infra.DEKProvider != nil {
 		// A composer's device holds its own keys: the key directory, the
 		// key-wrap provider ID and the key reference configure the software
 		// keyring only, so none of them reaches the device.
-		svc, err := service.NewDEKService(infra.DEKProvider)
+		svc, err := service.NewDEKService(infra.DEKProvider, audited)
 		if err != nil {
 			return nil, &DEKServiceError{Err: err}
 		}
@@ -1971,7 +1972,7 @@ func buildDEKService(resolver tenant.StoreResolver, infra Infra) (service.DEKSer
 	if err != nil {
 		return nil, &DEKServiceError{Err: err}
 	}
-	svc, err := service.NewDEKService(keyring)
+	svc, err := service.NewDEKService(keyring, audited)
 	if err != nil {
 		return nil, &DEKServiceError{Err: err}
 	}
