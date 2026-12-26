@@ -112,6 +112,10 @@ func (m *mockIndexSvc) Scan(_ context.Context, indexName string, start, end []by
 	return m.scanResp, nil
 }
 
+func (m *mockIndexSvc) Page(_ context.Context, req index.IndexPageRequest) (*index.Page, error) {
+	return nil, &index.PageUnsupportedError{IndexName: req.IndexName}
+}
+
 func (m *mockIndexSvc) ListIndexes(_ context.Context) ([]string, error) {
 	if m.listErr != nil {
 		return nil, m.listErr

@@ -14,7 +14,11 @@
 
 package server
 
-import "github.com/jeremyhahn/go-qrdb/pkg/database"
+import (
+	"errors"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+)
 
 // managerCatalog adapts a database.Manager to the DatabaseCatalog interface so
 // the REST service registry can resolve any persisted database to a namespaced
@@ -34,8 +38,14 @@ func newManagerCatalog(manager *database.Manager) *managerCatalog {
 }
 
 // DatabaseExists reports whether a database with the given name exists and is
-// accessible to the given tenant.
-func (c *managerCatalog) DatabaseExists(tenantID, name string) bool {
+// accessible to the given tenant. Only *database.NotFoundError means it does
+// not; any other failure, such as a catalog read refused while the leader
+// changes, is returned as it is.
+func (c *managerCatalog) DatabaseExists(tenantID, name string) (bool, error) {
 	_, err := c.manager.GetOwned(name, tenantID)
-	return err == nil
+	var notFound *database.NotFoundError
+	if errors.As(err, &notFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
