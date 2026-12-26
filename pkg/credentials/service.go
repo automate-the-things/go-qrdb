@@ -135,6 +135,11 @@ type CredentialService struct {
 	// (SetSealedFormatGate). Never nil; shared with derived services.
 	sealGate *sealedFormatGate
 
+	// versionGate says whether every member raises the version on a plain
+	// store (SetExpectedVersionGate). Never nil; shared with derived
+	// services.
+	versionGate *expectedVersionGate
+
 	// testHooks are interleaving seams for this package's tests; every
 	// field is nil in production.
 	testHooks serviceTestHooks
@@ -223,6 +228,7 @@ func NewCredentialService(cfg *Config, store Store, logger *slog.Logger, opts ..
 		waiters:     make(map[string][]chan waiterDelivery),
 		now:         time.Now,
 		sealGate:    &sealedFormatGate{},
+		versionGate: &expectedVersionGate{},
 
 		rotationAttemptTimeout: rotationAttemptTimeout,
 	}
@@ -339,6 +345,7 @@ func (s *CredentialService) deriveTenant(tenantID string, home Store, legacy *se
 	out.now = s.now
 	out.rotationAttemptTimeout = s.rotationAttemptTimeout
 	out.sealGate = s.sealGate
+	out.versionGate = s.versionGate
 	if _, done := s.migratedBarriers.Load(legacy); done {
 		out.migrated = true
 		return out, nil
