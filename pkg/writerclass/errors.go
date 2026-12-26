@@ -17,6 +17,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	dberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 )
 
 // ErrRefused is the sentinel every *RefusedError matches under errors.Is.
@@ -50,6 +52,18 @@ func (e *RefusedError) Error() string {
 // Is matches ErrRefused.
 func (e *RefusedError) Is(target error) bool {
 	return target == ErrRefused
+}
+
+// As presents the refusal as a *dberrors.QRDBError with code ErrConflict,
+// not retryable: the same writer is refused again. A caller classifies it by
+// code without naming this type.
+func (e *RefusedError) As(target any) bool {
+	qe, ok := target.(**dberrors.QRDBError)
+	if !ok {
+		return false
+	}
+	*qe = &dberrors.QRDBError{Code: dberrors.ErrConflict, Op: "writerclass." + string(e.Op), Err: e}
+	return true
 }
 
 func display(r Record) string {
