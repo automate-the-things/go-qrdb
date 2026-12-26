@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package conformance
 
@@ -469,6 +468,14 @@ func bootUserCell(t *testing.T, tk transportKind) userClients {
 // identity, for suites that exercise a surface beyond identity.
 func bootCell(t *testing.T, tk transportKind, extraPerms ...permission.Permission) userClients {
 	t.Helper()
+	return bootSeededCell(t, tk, func(*node.Node) {}, extraPerms...)
+}
+
+// bootSeededCell is bootCell with seed run on the node before the client
+// enrols and connects: the place to replace a service, since every request
+// the server handles reads the enrolment written after it.
+func bootSeededCell(t *testing.T, tk transportKind, seed func(*node.Node), extraPerms ...permission.Permission) userClients {
+	t.Helper()
 	var (
 		roleID     string
 		realUserID uint64
@@ -476,6 +483,7 @@ func bootCell(t *testing.T, tk transportKind, extraPerms ...permission.Permissio
 	)
 	c := bootAuthorizedCell(t, tk, func(n *node.Node) {
 		booted = n
+		seed(n)
 		roleID, realUserID = seedIdentityFixtures(t, n, extraPerms...)
 	})
 	return userClients{

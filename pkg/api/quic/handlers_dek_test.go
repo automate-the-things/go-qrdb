@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package quic
 
@@ -359,6 +358,66 @@ func TestQUICDEKDisableKeyAndDestroyKey(t *testing.T) {
 	}
 	refused("destroyed", "dek.Decrypt", decrypt)
 	refused("destroyed", "dek.DisableKey", name)
+}
+
+// TestQUICDEKRewrapKey replaces the wrapping of a key version over a frame:
+// the key's ciphertexts still decrypt, the refusals keep their statuses and
+// the method has its own Admin-only permission.
+func TestQUICDEKRewrapKey(t *testing.T) {
+	const method = "dek.RewrapKey"
+	s := newDEKServer(t)
+	if err := dekFrame(t, s, "dek.CreateKey", &pb.TenantDEKKeyRequest{KeyName: "payments"}, &pb.TenantDEKKey{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"", "payments"} {
+		var enc pb.TenantDEKEncryptResponse
+		if err := dekFrame(t, s, "dek.Encrypt", &pb.TenantDEKEncryptRequest{KeyName: name, Plaintext: []byte("card")}, &enc); err != nil {
+			t.Fatal(err)
+		}
+		var st pb.TenantDEKStatusResponse
+		if err := dekFrame(t, s, method, &pb.TenantDEKRewrapKeyRequest{KeyName: name, Version: 1}, &st); err != nil ||
+			st.GetTenantId() != "acme" || st.GetKeyName() != name || st.GetCurrentVersion() != 1 {
+			t.Fatalf("%s(%q) = %v, %v; want acme's key at version 1", method, name, &st, err)
+		}
+		var dec pb.TenantDEKDecryptResponse
+		if err := dekFrame(t, s, "dek.Decrypt", &pb.TenantDEKDecryptRequest{KeyName: name, Ciphertext: enc.GetCiphertext()}, &dec); err != nil ||
+			!bytes.Equal(dec.GetPlaintext(), []byte("card")) {
+			t.Fatalf("decrypt under %q after the rewrap = %v, %v; want the sealed value", name, &dec, err)
+		}
+	}
+
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainSvc, err := service.NewDEKService(struct{ dek.Provider }{keyring})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := NewServer(&mockKVService{}, &mockAdminService{}, "127.0.0.1:0", WithDEKService(plainSvc))
+	for refusal, c := range map[string]struct {
+		srv  *Server
+		in   *pb.TenantDEKRewrapKeyRequest
+		want uint16
+	}{
+		"unknown name":    {s, &pb.TenantDEKRewrapKeyRequest{KeyName: "nope", Version: 1}, wire.StatusNotFound},
+		"unknown version": {s, &pb.TenantDEKRewrapKeyRequest{KeyName: "payments", Version: 9}, wire.StatusNotFound},
+		"no version":      {s, &pb.TenantDEKRewrapKeyRequest{KeyName: "payments"}, wire.StatusInvalidArgument},
+		"cross tenant":    {s, &pb.TenantDEKRewrapKeyRequest{TenantId: "globex", Version: 1}, wire.StatusPermissionDenied},
+		"unsupported":     {plain, &pb.TenantDEKRewrapKeyRequest{Version: 1}, wire.StatusUnimplemented},
+	} {
+		err := dekFrame(t, c.srv, method, c.in, &pb.TenantDEKStatusResponse{})
+		if code, _ := mapServiceError(err); code != c.want {
+			t.Errorf("%s: status %d (%v), want %d", refusal, code, err, c.want)
+		}
+	}
+	_, err = s.handlers[method](context.Background(), []byte{0xff, 0xff, 0xff})
+	if code, _ := mapServiceError(err); code != wire.StatusInvalidArgument {
+		t.Errorf("undecodable: status %d, want InvalidArgument", code)
+	}
+	if got, ok := s.methodPerms.Lookup(method); !ok || got != permission.DEKRewrapKey {
+		t.Errorf("%s permission = %q (found %v), want %q", method, got, ok, permission.DEKRewrapKey)
+	}
 }
 
 // TestQUICDEK_StatusRotateEncryptDecryptByKeyName drives the four existing

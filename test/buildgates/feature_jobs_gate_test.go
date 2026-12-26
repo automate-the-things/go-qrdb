@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package buildgates
 
@@ -212,19 +211,19 @@ type featureJobSpec struct {
 	} `yaml:"steps"`
 }
 
-// #2228 (Tenant 23:12Z): the Integration jobs run on a GitHub-hosted runner
-// on every event. On a merge_group run preflight's runner_docker could send
-// every shard to the shared self-hosted queue units, where they starved the
-// other repositories' queues; a hosted runner takes the image integration-image
-// uploads as the it-image artifact and never reaches the LAN registry.
+// ci-template v1.89.0: in a merge_group run the Integration jobs take
+// preflight's runner_docker, the merge queue units first and hosted as
+// overflow. On every other event they run GitHub-hosted (#2228). A
+// self-hosted leg pulls the image from the LAN registry; a hosted one cannot
+// reach it and takes the it-image artifact integration-image uploads.
 const (
-	featureRunsOn          = "ubuntu-latest"
+	featureRunsOn          = queueDockerRunsOn
 	featureStandaloneJob   = "integration-standalone"
-	featureRunsOnWantProse = "; want " + featureRunsOn + " (#2228): the Integration jobs run GitHub-hosted on every event, " +
+	featureRunsOnWantProse = "; want " + featureRunsOn + " (#2228): the Integration jobs take the queue units first in a merge group and run GitHub-hosted on every other event, " +
 		"the image handed over by integration-image's it-image artifact"
 )
 
-// featureRunsOnProblems holds one Integration job to the hosted runner.
+// featureRunsOnProblems holds one Integration job to featureRunsOn.
 func featureRunsOnProblems(name string, runsOn yaml.Node) []string {
 	if runsOn.Kind == yaml.ScalarNode && strings.TrimSpace(runsOn.Value) == featureRunsOn {
 		return nil
@@ -294,7 +293,7 @@ func featureJobProblems(body []byte, want []string, legs map[string][]string) []
 	} else {
 		problems = append(problems, featureClusterProblems(cluster, want, legs, legOf)...)
 	}
-	// #2228: the standalone stack runs hosted too. The fixtures may leave
+	// #2228: the standalone stack takes the same route. The fixtures may leave
 	// it out; the real workflow must have it (EveryFeatureInOneJob).
 	if sa, ok := wf.Jobs[featureStandaloneJob]; ok {
 		problems = append(problems, featureRunsOnProblems(featureStandaloneJob, sa.RunsOn)...)
@@ -866,7 +865,7 @@ jobs:
     name: Integration (${{ matrix.group }})
     if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.integration-image.outputs.it_image != ''
     needs: [integration-image, preflight]
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}
     timeout-minutes: 120
     env:
       IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}
@@ -920,7 +919,7 @@ jobs:
     name: Integration (cluster) [${{ matrix.group }}]
     if: needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.integration-image.outputs.it_image != ''
     needs: [integration-image, preflight]
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}
     timeout-minutes: 120
     env:
       IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster-${{ matrix.group }}
@@ -1121,16 +1120,18 @@ func TestIntegrationFeatureCoverage_JobProblemsCanFail(t *testing.T) {
 		{name: "cluster job with no teardown", old: "      - name: Tear down (cluster ${{ matrix.group }})\n        if: always()\n", new: "      - name: Tear down (cluster ${{ matrix.group }})\n"},
 		{name: "cluster job with a fixed list", old: "      - name: Integration tests (cluster ${{ matrix.group }})\n        run: make integration-test-features IT_FEATURES=\"$IT_FEATURES\"", new: "      - name: Integration tests (cluster ${{ matrix.group }})\n        run: make integration-test-features IT_FEATURES=\"clustering\""},
 		{name: "cluster job without the image", old: "          name: it-image\n          path: ${{ runner.temp }}/it-image\n      - name: Load the integration image (cluster)", new: "          name: toolchain-image\n          path: ${{ runner.temp }}/it-image\n      - name: Load the integration image (cluster)"},
-		// #2228: every Integration job runs GitHub-hosted, and a LAN pull
+		// #2228: every Integration job takes featureRunsOn, and a LAN pull
 		// skips a hosted runner.
-		{name: "features on the pool selection", old: "    runs-on: ubuntu-latest\n", new: "    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}\n",
-			text: []string{"integration-features has runs-on \"${{ fromJSON(needs.preflight.outputs.runner_docker) }}\"; want ubuntu-latest (#2228)"}},
-		{name: "features with no runs-on", old: "    runs-on: ubuntu-latest\n", new: "",
-			text: []string{"integration-features has no runs-on; want ubuntu-latest"}},
-		{name: "features on a self-hosted list", old: "    runs-on: ubuntu-latest\n", new: "    runs-on: [self-hosted, linux, x64, bigdisk-docker]\n",
+		{name: "features on the pool selection", old: "    runs-on: ${{ github.event_name == 'merge_group' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}\n", new: "    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}\n",
+			text: []string{"integration-features has runs-on \"${{ fromJSON(needs.preflight.outputs.runner_docker) }}\"; want " + featureRunsOn + " (#2228)"}},
+		{name: "features hosted in a merge group", old: "    runs-on: ${{ github.event_name == 'merge_group' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}\n", new: "    runs-on: ubuntu-latest\n",
+			text: []string{"integration-features has runs-on \"ubuntu-latest\"; want " + featureRunsOn}},
+		{name: "features with no runs-on", old: "    runs-on: ${{ github.event_name == 'merge_group' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}\n", new: "",
+			text: []string{"integration-features has no runs-on; want " + featureRunsOn}},
+		{name: "features on a self-hosted list", old: "    runs-on: ${{ github.event_name == 'merge_group' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}\n", new: "    runs-on: [self-hosted, linux, x64, bigdisk-docker]\n",
 			text: []string{"integration-features has a runs-on that is not one label"}},
 		{name: "cluster on the pool selection",
-			old:  "    runs-on: ubuntu-latest\n    timeout-minutes: 120\n    env:\n      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster",
+			old:  "    runs-on: ${{ github.event_name == 'merge_group' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}\n    timeout-minutes: 120\n    env:\n      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster",
 			new:  "    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}\n    timeout-minutes: 120\n    env:\n      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster",
 			text: []string{"integration-cluster has runs-on \"${{ fromJSON(needs.preflight.outputs.runner_docker) }}\""}},
 		{name: "standalone on the pool selection", old: "  integration-cluster:\n", new: "  integration-standalone:\n    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}\n  integration-cluster:\n",

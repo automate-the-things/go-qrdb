@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package dek
 
@@ -126,8 +125,35 @@ type NamedProvider interface {
 	DecryptKey(ctx context.Context, tenantID, keyName string, ciphertext, aad []byte) (*Opened, error)
 }
 
+// KeyRewrapper is the optional half of the tenant DEK seam that moves a key
+// version to another wrapping key. Like NamedProvider it is a further
+// interface on the value server.WithDEKProvider supplies: a Provider without
+// it is answered with *UnsupportedError.
+//
+// Semantics every implementation preserves:
+//
+//   - The key itself does not change: every ciphertext under the version
+//     still decrypts.
+//   - The replacement is guarded: a rewrap takes effect only if the key's
+//     record has not changed since the rewrap read it, and otherwise fails
+//     with *ConcurrentUpdateError having changed nothing. So of two rewraps
+//     that read the same record, one fails. This is promised for the rewrap
+//     alone: a change it races, such as a rotation, may retry and succeed.
+//   - A disabled key is rewrapped. A destroyed key, a retired version, an
+//     unknown version and an unknown key are refused with
+//     *KeyDestroyedError, *VersionRetiredError, *UnknownVersionError and
+//     *UnknownKeyError.
+//   - A failed unwrap or wrap leaves the stored key as it was.
+//   - It returns no key, wrapped or raw.
+type KeyRewrapper interface {
+	// RewrapKey wraps one key version again under the currently configured
+	// wrapping key. An empty key name is the tenant's default keyring.
+	RewrapKey(ctx context.Context, tenantID, keyName string, version uint64) (*Status, error)
+}
+
 // Compile-time checks that the software default satisfies the seam.
 var (
 	_ Provider      = (*Keyring)(nil)
 	_ NamedProvider = (*Keyring)(nil)
+	_ KeyRewrapper  = (*Keyring)(nil)
 )
