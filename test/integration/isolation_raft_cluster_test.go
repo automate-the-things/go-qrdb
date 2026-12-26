@@ -225,9 +225,33 @@ func startIsolationRaftCluster(t *testing.T, bins []string) *iraftCluster {
 // create knows.
 func waitForRaftTenantFeatures(t *testing.T, logs []*nodeLog) {
 	t.Helper()
-	for _, f := range []feature.Feature{featuregate.GuardedWrites, featuregate.PerNodeBarrierKeys} {
+	for _, f := range raftTenantFeatures {
 		waitForFeatureActive(t, logs, f, 90*time.Second)
 	}
+}
+
+// raftTenantFeatures are the cluster features the create of a raft-isolated
+// tenant needs active on every node.
+var raftTenantFeatures = []feature.Feature{featuregate.GuardedWrites, featuregate.PerNodeBarrierKeys}
+
+// waitForReportedRaftTenantFeatures is waitForRaftTenantFeatures for nodes
+// whose logs the caller did not capture: it asks the capability report behind
+// each admin port.
+func waitForReportedRaftTenantFeatures(t *testing.T, client *http.Client, adminPorts ...int) {
+	t.Helper()
+	waitForReportedFeatures(t, client, adminPorts, 90*time.Second, raftTenantFeatures...)
+}
+
+// waitForNodeRaftTenantFeatures is waitForRaftTenantFeatures for node and the
+// other nodes of its cluster fixture.
+func waitForNodeRaftTenantFeatures(t *testing.T, node *multiProtoNode) {
+	t.Helper()
+	ports := []int{node.restPort}
+	for _, peer := range node.clusterPeers {
+		ports = append(ports, peer.restPort)
+	}
+	waitForReportedRaftTenantFeatures(t,
+		mtlsHTTPClientFromFiles(t, node.ca, node.clientCert, node.clientKey, 15*time.Second), ports...)
 }
 
 func TestIsolationRaft_EndToEnd(t *testing.T) {

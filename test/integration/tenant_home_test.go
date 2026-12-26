@@ -43,11 +43,14 @@ package integration_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -253,6 +256,9 @@ func onboardHomeTenant(t *testing.T, n *qrdbnode.Node, tenantID string, isolatio
 	if err != nil {
 		t.Fatalf("NewCSR: %v", err)
 	}
+	if isolation == tenant.IsolationRaft {
+		waitForEmbeddedRaftTenantFeatures(t, n)
+	}
 	if _, err := n.Services().TenantOnboarding.OnboardTenant(context.Background(), &service.OnboardTenantRequest{
 		ID:                tenantID,
 		Name:              tenantID,
@@ -262,6 +268,27 @@ func onboardHomeTenant(t *testing.T, n *qrdbnode.Node, tenantID string, isolatio
 		AdminCSRPEM:       csrPEM,
 	}); err != nil {
 		t.Fatalf("OnboardTenant(%s, %s): %v", tenantID, isolation, err)
+	}
+}
+
+// waitForEmbeddedRaftTenantFeatures is waitForRaftTenantFeatures for a node in
+// this process with every listener off: it reads the node's capability report
+// from its admin service.
+func waitForEmbeddedRaftTenantFeatures(t *testing.T, n *qrdbnode.Node) {
+	t.Helper()
+	var active []string
+	var err error
+	if !pollUntil(90*time.Second, 200*time.Millisecond, func() bool {
+		caps, capErr := n.AdminService().Capabilities(context.Background())
+		if err = capErr; err != nil {
+			return false
+		}
+		active = caps.ActiveFeatures
+		return !slices.ContainsFunc(raftTenantFeatures, func(f feature.Feature) bool {
+			return !slices.Contains(active, string(f))
+		})
+	}) {
+		t.Fatalf("the node did not report %v active: active %v, err %v", raftTenantFeatures, active, err)
 	}
 }
 
