@@ -195,7 +195,9 @@ The permission is `admin:capabilities`.
 The response carries `mode` (`"standalone"` or `"raft"`) plus per-family
 booleans. `kv` is always true; `lease`, `watch` and `mvcc` are true in both
 modes unless the operator sets `lease.enabled`, `watch.enabled` or
-`mvcc.enabled` to false.
+`mvcc.enabled` to false. A call to a service turned off this way is refused with
+`*transport.CapabilityUnsupportedError` naming the key; locks are off with
+either `lease.enabled` or `watch.enabled`.
 
 A node whose lease service is not composed refuses each lease call with
 `*transport.CapabilityUnsupportedError` on every transport, the embedded one

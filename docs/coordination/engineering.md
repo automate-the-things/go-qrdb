@@ -424,7 +424,8 @@ compare-and-swap.
 Every verb serves in both run modes and on every storage backend: a standalone
 node composes the same MVCC engine over any storage
 (`pkg/server/lifecycle/local.go`). What can switch lease or watch off is
-configuration (`lease.enabled`, `watch.enabled`). Ask, do not probe:
+configuration (`lease.enabled`, `watch.enabled`), and the node then refuses the
+calls that need them, naming the key. Ask, do not probe:
 
 ```go
 caps, err := client.Admin().Capabilities(ctx)
@@ -490,7 +491,7 @@ variables, no flags. What governs it:
 
 | Gate | Effect |
 |---|---|
-| `lease.enabled`, `watch.enabled`, `mvcc.enabled` | narrow the profile in either mode; config can only narrow |
+| `lease.enabled`, `watch.enabled`, `mvcc.enabled` | narrow the profile in either mode and refuse the service's callers; config can only narrow |
 | the granted TTL | passed per call, rounded up to whole seconds, floor 1 s |
 
 See [../run-modes/](../run-modes/) and [../configuration/](../configuration/).
