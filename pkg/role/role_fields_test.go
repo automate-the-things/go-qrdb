@@ -35,6 +35,8 @@ type swapHookKVStore struct {
 	*memKVStore
 	// onSwap, when set, runs instead of the swap. swap performs it.
 	onSwap func(swap func() (bool, error)) (bool, error)
+	// afterGet, when set, runs after every Get has read its answer.
+	afterGet func(key string)
 	// getErr, when set, fails every Get.
 	getErr error
 	// deleteErr, when set, fails every CompareAndDelete.
@@ -63,7 +65,11 @@ func (h *swapHookKVStore) Get(ctx context.Context, key string) ([]byte, error) {
 	if h.getErr != nil {
 		return nil, h.getErr
 	}
-	return h.memKVStore.Get(ctx, key)
+	v, err := h.memKVStore.Get(ctx, key)
+	if h.afterGet != nil {
+		h.afterGet(key)
+	}
+	return v, err
 }
 
 func (h *swapHookKVStore) Put(ctx context.Context, key string, value []byte) error {
@@ -655,6 +661,21 @@ func TestUpdateRole_TwoRenamesToOneNameOneSucceeds(t *testing.T) {
 	kv, svc := newSwapHookStore(t)
 	ctx := context.Background()
 	roles := []*Role{mustCreate(t, svc, describedRequest("a")), mustCreate(t, svc, describedRequest("b"))}
+
+	// The first two lookups of the name wait for each other: both find it free.
+	var lookups atomic.Int64
+	both := make(chan struct{})
+	kv.afterGet = func(key string) {
+		if key != nameIndexKey("acme", "target") {
+			return
+		}
+		switch lookups.Add(1) {
+		case 1:
+			<-both
+		case 2:
+			close(both)
+		}
+	}
 
 	errs := make([]error, len(roles))
 	var wg sync.WaitGroup
