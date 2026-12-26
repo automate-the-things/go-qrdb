@@ -87,10 +87,12 @@ func TestCreateFuncWith_Encryptor_EveryFileEncrypted_SealedRecoveryTouchesNothin
 			if _, err := s.Open(ctx, dir, nil); err != nil {
 				t.Fatalf("reopen: %v", err)
 			}
-			before := storeDirImage(t, dir)
 			if err := barrier.Seal(); err != nil {
 				t.Fatalf("Seal: %v", err)
 			}
+			// Pebble removes its obsolete files in the background after an
+			// open; the seal refuses that too, so the directory stands still.
+			before := storeDirImage(t, dir)
 			if err := s.RecoverFromSnapshot(ctx, bytes.NewReader(snap), nil); !isTypedSealed(err) {
 				t.Errorf("RecoverFromSnapshot under the seal = %v; want a typed sealed error", err)
 			}
