@@ -6601,6 +6601,9 @@ jobs:
       # A second review round checks the earlier findings and the fix diff only (code-review v5.22.0, owner ruling 2105).
       - name: Code review workflow tests (v5.22.0)
         run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
+      # A scoped round keeps its base, a P0 blocks anywhere, reads survive a slow network (code-review v5.24.0).
+      - name: Code review workflow tests (v5.24.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5240-tests.py .github/workflows/code-review.yml
       # A task:ready removal starts no review (code-review v5.15.2).
       - name: Code review label-removal tests (v5.15.2)
         run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
