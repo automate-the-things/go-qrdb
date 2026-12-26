@@ -343,7 +343,7 @@ condition such as absence.
 
 | | The client closes its side of the request stream | What the server does after writing a response |
 |---|---|---|
-| `qrdb-quic/3` | only after it has read the whole response | waits, up to 2 s, for that close before the request counts as finished |
+| `qrdb-quic/3` | only after it has read the whole response | waits, up to 5 s (2 s after the frame that ends a watch), for that close before the request counts as finished |
 
 The client's close is an acknowledgement that the response arrived. The
 server needs one because QUIC gives it no other way to learn that a reply was
