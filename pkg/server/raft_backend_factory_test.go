@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -510,8 +509,8 @@ type raftCatalogStub struct {
 	db       string
 }
 
-func (c raftCatalogStub) DatabaseExists(tenantID, name string) bool {
-	return tenantID == c.tenantID && name == c.db
+func (c raftCatalogStub) DatabaseExists(tenantID, name string) (bool, error) {
+	return tenantID == c.tenantID && name == c.db, nil
 }
 
 // TestRaftBackendFactory_AttachIdempotent proves Attach builds the shard once and
@@ -802,6 +801,34 @@ func TestRaftBackendFactory_StopForRestore_UnmanagedShard(t *testing.T) {
 	}
 	if notManaged.ShardID != shard.ShardKV {
 		t.Fatalf("expected ShardID=%d, got %d", shard.ShardKV, notManaged.ShardID)
+	}
+}
+
+// TestRaftBackendFactory_ShardTenant proves the owner of a dedicated shard is
+// known while it runs, while it starts and while it is stopped for a restore,
+// and that a shard the factory does not manage has none.
+func TestRaftBackendFactory_ShardTenant(t *testing.T) {
+	f, _, _ := newRaftFactory(t)
+	f.mu.Lock()
+	f.shards = map[raftShardKey]*raftShard{{tenantID: "running", database: "db"}: {shardID: 1000}}
+	f.starting = map[raftShardKey]*startingShard{{tenantID: "starting", database: "db"}: {shardID: 1001}}
+	f.pendingRestore = map[uint64]raftShardKey{1002: {tenantID: "stopped", database: "db"}}
+	f.mu.Unlock()
+	t.Cleanup(func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		clear(f.shards)
+		clear(f.starting)
+		clear(f.pendingRestore)
+	})
+
+	for shardID, want := range map[uint64]string{1000: "running", 1001: "starting", 1002: "stopped"} {
+		if got, ok := f.ShardTenant(shardID); !ok || got != want {
+			t.Errorf("ShardTenant(%d) = %q, %v; want %q", shardID, got, ok, want)
+		}
+	}
+	if got, ok := f.ShardTenant(shard.ShardKV); ok {
+		t.Errorf("ShardTenant(system shard) = %q, want no owner", got)
 	}
 }
 

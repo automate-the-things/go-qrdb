@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package dekwire converts tenant DEK keyring results to their transport
 // wire shapes. It is the one conversion every transport shares, so they
@@ -25,13 +24,18 @@ import (
 )
 
 // Status converts keyring status to its wire form. Versions is never nil, so
-// a tenant with no keyring encodes as an empty list rather than null.
+// a tenant with no keyring encodes as an empty list rather than null. The
+// named-key fields are copied as they are: empty and nil for the default
+// keyring, so its JSON carries none of them.
 func Status(st *dek.Status) *transport.TenantDEKStatusResponse {
 	out := &transport.TenantDEKStatusResponse{
 		TenantID:       st.TenantID,
 		Algorithm:      st.Algorithm,
 		CurrentVersion: st.Current,
 		Versions:       make([]transport.TenantDEKVersion, 0, len(st.Versions)),
+		KeyName:        st.KeyName,
+		DisabledAt:     st.DisabledAt,
+		DestroyedAt:    st.DestroyedAt,
 	}
 	for _, v := range st.Versions {
 		out.Versions = append(out.Versions, transport.TenantDEKVersion{
@@ -53,6 +57,13 @@ func StatusProto(st *dek.Status) *pb.TenantDEKStatusResponse {
 		Algorithm:      st.Algorithm,
 		CurrentVersion: st.Current,
 		Versions:       make([]*pb.TenantDEKVersion, 0, len(st.Versions)),
+		KeyName:        st.KeyName,
+	}
+	if st.DisabledAt != nil {
+		out.DisabledAtUnix = st.DisabledAt.Unix()
+	}
+	if st.DestroyedAt != nil {
+		out.DestroyedAtUnix = st.DestroyedAt.Unix()
 	}
 	for _, v := range st.Versions {
 		pv := &pb.TenantDEKVersion{

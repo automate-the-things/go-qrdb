@@ -1,18 +1,17 @@
 //go:build qrdb_etcd
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package etcd provides a per-database etcd-compatible gRPC server. Each
 // database with etcd enabled gets its own Server instance bound to its
@@ -121,7 +120,8 @@ func WithMVCC(svc service.MVCCKVServicer) ServerOption {
 	return func(o *serverOptions) { o.mvccSvc = svc }
 }
 
-// WithTransaction configures the transaction service.
+// WithTransaction configures the transaction service. A server with an MVCC
+// service requires it (see Start).
 func WithTransaction(svc service.TransactionServicer) ServerOption {
 	return func(o *serverOptions) { o.txSvc = svc }
 }
@@ -168,13 +168,21 @@ func NewServer(dbName, addr string, opts ...ServerOption) *Server {
 // RequestAuthorizer is set: the etcd Auth service is a stub, so either gap
 // would serve the database to anyone who can reach the port. It also
 // refuses, with *RevisionHistoryRequiredError, when the MVCC service reports
-// that its state machine keeps no revision history.
+// that its state machine keeps no revision history, and with
+// *service.CapabilityUnsupportedError when there is an MVCC service but no
+// transaction service: every etcd put and delete takes its answer from one
+// transaction entry.
 func (s *Server) Start() error {
 	if s.opts.tlsConfig == nil || s.opts.authorizer == nil {
 		return &AuthRequiredError{Database: s.dbName}
 	}
 	if !keepsRevisionHistory(s.opts.mvccSvc) {
 		return &StartError{Addr: s.addr, Err: &RevisionHistoryRequiredError{}}
+	}
+	if s.opts.mvccSvc != nil && s.opts.txSvc == nil {
+		return &StartError{Addr: s.addr, Err: &service.CapabilityUnsupportedError{
+			Message: "etcd: the etcd API requires the database's transaction service",
+		}}
 	}
 	lis, err := net.Listen("tcp", s.addr)
 	if err != nil {

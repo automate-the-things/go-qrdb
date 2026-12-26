@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package unix implements a gRPC-over-Unix-socket transport for the QRDB
 // SDK. It uses the same protobuf client as the gRPC transport, connecting
@@ -38,6 +37,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/errorinfo"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/replicaconv"
@@ -301,6 +301,13 @@ func (t *Transport) probeHealth(ctx context.Context) error {
 		// The server answered with a typed refusal of the caller -- its
 		// credential, or its address under the client-address rate limit.
 		return mapGRPCError("Health", err)
+	case unconfirmedSealState(err):
+		// Still a failed connection, but one the caller can tell is worth a
+		// retry: the refusal stays in the chain.
+		return &transport.ConnectionError{
+			Address: t.config.Address,
+			Err:     &dialError{Err: mapGRPCError("Health", err)},
+		}
 	}
 	return &transport.ConnectionError{
 		Address: t.config.Address,
@@ -339,6 +346,16 @@ func reachableButUnauthorized(err error) bool {
 func reachableButSealed(err error) bool {
 	st, ok := status.FromError(err)
 	return ok && sealedinfo.Sealed(st)
+}
+
+// unconfirmedSealState reports whether err is the refusal of a node that
+// cannot confirm the cluster seal state (reason SEAL_STATE_UNCONFIRMED).
+func unconfirmedSealState(err error) bool {
+	if err == nil {
+		return false
+	}
+	_, ok := errors.AsType[*clusterseal.SealStateUnconfirmedError](mapGRPCError("Health", err))
+	return ok
 }
 
 // Request performs a generic gRPC request dispatch by method name.

@@ -1,29 +1,28 @@
 #!/usr/bin/env bash
 #
-# Copyright 2026 Jeremy Hahn
+# Copyright (c) 2026 Jeremy Hahn
+# Copyright (c) 2026 Automate The Things, LLC
 #
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
+# This file is part of go-qrdb.
 #
-# http://www.apache.org/licenses/LICENSE-2.0
+# go-qrdb is dual-licensed:
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+#    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+#
+# 2. Commercial License
+#    Contact licensing@automatethethings.com for commercial licensing options.
 #
 # Regression tests for scripts/check-release-artifacts.sh: it passes a
 # correct release set, with and without SHA256SUMS, and names every file that
 # is not what its name says -- the wrong GOARCH and ELF machine, a plain
-# binary as the -fips one and the reverse, a build without -trimpath or with a
-# release tag missing, a missing artifact, a SHA256SUMS with an extra line, a
+# binary as the -fips one and the reverse, a build without -trimpath, with
+# the checkout's VCS state stamped or with a release tag missing, a missing artifact, a SHA256SUMS with an extra line, a
 # missing line or a wrong hash -- refuses a goarch it has no ELF machine for,
 # and reports every finding rather than the first.
 #
 # The fixtures are faithful: a stdlib-only `package main` built by the real
-# toolchain with the release flags (CGO_ENABLED=0, -trimpath, -tags, GOFIPS140
+# toolchain with the release flags (CGO_ENABLED=0, -trimpath, -buildvcs=false, -tags, GOFIPS140
 # off or the Makefile's RELEASE_FIPS_MODULE) for linux/amd64 and linux/arm64,
 # under the release names. Each failure case breaks one property of a copy of
 # that set. No network (GOPROXY=off), no repository module is built.
@@ -73,15 +72,19 @@ build() {
 good="$work/good"
 mkdir -p "$good"
 for arch in amd64 arm64; do
-	build "$work/plain-$arch" "$arch" off -trimpath -tags "$tags"
-	build "$work/fips-$arch" "$arch" "$fips" -trimpath -tags "$tags"
+	build "$work/plain-$arch" "$arch" off -trimpath -buildvcs=false -tags "$tags"
+	build "$work/fips-$arch" "$arch" "$fips" -trimpath -buildvcs=false -tags "$tags"
 	for b in $bins; do
 		cp "$work/plain-$arch" "$good/$b-$ver-linux-$arch"
 		cp "$work/fips-$arch" "$good/$b-$ver-linux-$arch-fips"
 	done
 done
 build "$work/untrimmed-arm64" arm64 off -tags "$tags"
-build "$work/onetag-arm64" arm64 off -trimpath -tags fixa
+build "$work/onetag-arm64" arm64 off -trimpath -buildvcs=false -tags fixa
+# The same build inside a git checkout, with its VCS state stamped.
+(cd "$mod" && git init -q . && git add . &&
+	git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m fixture)
+build "$work/vcs-arm64" arm64 off -trimpath -buildvcs=true -tags "$tags"
 (cd "$good" && sha256sum srv-* cli-* >SHA256SUMS)
 
 pass=0
@@ -177,6 +180,11 @@ copyset
 cp "$work/untrimmed-arm64" "$d/$a64"
 fails "a build without -trimpath fails" "$d" 0 "$platforms" \
 	"$a64: -trimpath is not recorded, want true"
+
+copyset
+cp "$work/vcs-arm64" "$d/$a64"
+fails "a build stamped with the checkout's VCS state fails" "$d" 0 "$platforms" \
+	"$a64: records vcs vcs.revision vcs.time vcs.modified, want none (-buildvcs=false)"
 
 copyset
 cp "$work/onetag-arm64" "$d/$a64"

@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package clusterkeys
 
@@ -74,6 +73,10 @@ type Sender struct {
 	// who revokes a compromised node still watches the leader HPKE-seal that
 	// node's next tenant root key to it.
 	revocation auth.RevocationChecker
+
+	// admission asks the tenant's placement policy whether the target may
+	// hold the tenant's key, before the target is contacted.
+	admission replicaAdmission
 }
 
 // NewSender constructs a Sender. The provided http.Client should be configured
@@ -88,7 +91,11 @@ type Sender struct {
 // enforced", and it is a parameter so the choice is stated rather than
 // defaulted. A leader that skips it will HPKE-seal a tenant root key to a node
 // whose certificate the operator has already withdrawn.
-func NewSender(resolver AdminURLResolver, client *http.Client, caPool *x509.CertPool, pinnedTrustDomain string, revocation auth.RevocationChecker, logger *slog.Logger) (*Sender, error) {
+//
+// admission is a parameter for the same reason: it decides whether a target
+// may serve the tenant (SPEC row serving-set-placement), and nil is "not
+// enforced", the posture of a node that holds no tenant placement policies.
+func NewSender(resolver AdminURLResolver, client *http.Client, caPool *x509.CertPool, pinnedTrustDomain string, revocation auth.RevocationChecker, admission replicaAdmission, logger *slog.Logger) (*Sender, error) {
 	if resolver == nil {
 		return nil, ErrNilResolver
 	}
@@ -110,6 +117,7 @@ func NewSender(resolver AdminURLResolver, client *http.Client, caPool *x509.Cert
 		caPool:            caPool,
 		pinnedTrustDomain: pinnedTrustDomain,
 		revocation:        revocation,
+		admission:         admission,
 		logger:            logger,
 	}, nil
 }
@@ -198,9 +206,17 @@ func (s *Sender) fetchNodeKey(ctx context.Context, adminURL, expectedNodeID stri
 // for callers that persist the per-recipient envelope themselves — e.g. a
 // cluster-migration coordinator embedding it in a replicated record — rather than
 // POSTing it. The same recipient-authentication that protects Deliver applies, so
-// the sealed credential is bound to the genuine target node. The caller owns
-// plaintext and must wipe it after SealFor returns.
+// the sealed credential is bound to the genuine target node.
+//
+// A target the tenant's placement policy refuses is sealed nothing, even when
+// placement still names it, and a tenant whose policy requires attestation
+// never has its owner-sealed blob sealed to any node
+// (*AttestedTenantBlobRefusedError). Both are decided before the target is
+// contacted. The caller owns plaintext and must wipe it after SealFor returns.
 func (s *Sender) SealFor(ctx context.Context, target placement.Replica, meta keydelivery.Meta, plaintext []byte) (*keydelivery.Envelope, error) {
+	if err := admitDelivery(ctx, s.admission, target, meta); err != nil {
+		return nil, err
+	}
 	adminURL := s.resolver.ResolveAdminURL(target.RaftAddr)
 	if adminURL == "" {
 		return nil, ErrResolveURL
@@ -405,8 +421,10 @@ var ownKeyOnEveryNode = map[seal.StrategyID]bool{
 // DistributeTenantKey ships the owner-sealed tenant barrier blob to every
 // follower replica in p (skipping selfNodeID), verbatim: no plaintext root key
 // ever transits. A barrier whose every node holds its own key is not shipped
-// at all; see ownKeyOnEveryNode. All replicas are attempted, concurrently;
-// errors are accumulated via errors.Join.
+// at all; see ownKeyOnEveryNode. A replica the tenant's placement policy
+// refuses gets nothing (SealFor), and its refusal does not hold back the
+// others. All replicas are attempted, concurrently; errors are accumulated
+// via errors.Join.
 func (s *Sender) DistributeTenantKey(
 	ctx context.Context,
 	p *placement.Placement,

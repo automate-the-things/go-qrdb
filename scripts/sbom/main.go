@@ -329,7 +329,7 @@ func generate(args []string, stdout, stderr io.Writer) error {
 	g.released = time.Unix(*epoch, 0).UTC()
 	jobs := slices.Collect(slices.Chunk(fs.Args(), 3))
 	if g.version == "" || len(jobs) == 0 || fs.NArg()%3 != 0 {
-		return errors.New("usage: sbom generate -version <version> [flags] <kind> <source> <output>...")
+		return errors.New("usage: sbom generate -version <version> [flags] (<kind> <source> <output>)..., one group of three per artifact")
 	}
 	errs := make([]error, len(jobs))
 	var wg sync.WaitGroup
