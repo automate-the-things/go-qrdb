@@ -17,6 +17,7 @@ package service
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"math"
 	"reflect"
@@ -362,6 +363,23 @@ func TestExecuteRebalance_GenericMoveTransferFails(t *testing.T) {
 	if len(host.ops) != 0 {
 		t.Fatalf("operations = %v, want none", host.ops)
 	}
+}
+
+// TestRouteGenericMove_RepeatsTheTransfer covers the repeat when a shared
+// shard moves off its leader.
+func TestRouteGenericMove_RepeatsTheTransfer(t *testing.T) {
+	testRepeatedTransfer(t, func(ctx context.Context, r *repeatedTransfer, logger *slog.Logger) error {
+		host := newMovingHost()
+		host.mockHost = r.host()
+		svc := NewRebalanceService(host).(*RebalanceService)
+		svc.logger = logger
+		step, err := svc.routeGenericMove(ctx, host.m, testGenericShard, 1, 1)
+		var nle *NotLeaderError
+		if step == stepLeaderRouting && errors.As(err, &nle) && nle.LeaderID == r.leader && r.leader != 1 {
+			return nil // leadership moved, and the move runs on the new leader
+		}
+		return err
+	})
 }
 
 // TestExecuteRebalance_LeaderRoutingAfterAChangeIsReported pins that once a
