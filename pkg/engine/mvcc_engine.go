@@ -1130,15 +1130,7 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 		if e.indexMgr == nil {
 			return nil, &InvalidQueryError{Reason: "vector index not configured"}
 		}
-		hits, err := e.indexMgr.Search(q.Namespace, q.Query, q.K)
-		if err != nil {
-			return nil, err
-		}
-		results := make([]service.VectorSearchHit, len(hits))
-		for i, h := range hits {
-			results[i] = service.VectorSearchHit{ID: h.ID, Distance: h.Distance}
-		}
-		return results, nil
+		return e.indexMgr.answer(r, q)
 
 	default:
 		return nil, &InvalidQueryError{Reason: "unsupported query type"}
@@ -1495,12 +1487,21 @@ func (e *MVCCEngine) lookupPrefix(r storage.Reader, q *statemachine.PrefixQuery)
 
 	result := make(map[string][]byte)
 	count := 0
+	var readErr error
 	err := mvcc.ForEachMetaKeyWithPrefix(iter, q.Prefix, func(userKey []byte) bool {
 		if !skipFilter && isInternalKey(string(userKey)) {
 			return true
 		}
 		kvResult, getErr := e.store.GetFrom(r, userKey)
-		if getErr != nil || kvResult == nil {
+		if getErr != nil {
+			var knf *mvcc.KeyNotFoundError
+			if errors.As(getErr, &knf) {
+				return true
+			}
+			readErr = getErr
+			return false
+		}
+		if kvResult == nil {
 			return true
 		}
 		result[string(userKey)] = kvResult.Value
@@ -1509,6 +1510,9 @@ func (e *MVCCEngine) lookupPrefix(r storage.Reader, q *statemachine.PrefixQuery)
 	})
 	if err != nil {
 		return nil, err
+	}
+	if readErr != nil {
+		return nil, fmt.Errorf("prefix query: read %q: %w", q.Prefix, readErr)
 	}
 	return result, nil
 }
