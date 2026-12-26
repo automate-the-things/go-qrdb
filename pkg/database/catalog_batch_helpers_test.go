@@ -116,6 +116,8 @@ func (b *testBatch) apply(ctx context.Context, s kvstore.AtomicKVStore, raw *kvs
 func (b *testBatch) write(ctx context.Context, s kvstore.AtomicKVStore, guardOf map[string]kvstore.Guard, w kvstore.KV) (bool, error) {
 	g, guarded := guardOf[w.Key]
 	switch {
+	case w.Delete && guarded && g.Value != nil:
+		return s.CompareAndDelete(ctx, w.Key, g.Value)
 	case w.Delete:
 		return true, s.Delete(ctx, w.Key)
 	case guarded && g.Value == nil:

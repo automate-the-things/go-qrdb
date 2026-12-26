@@ -16,7 +16,8 @@ import (
 // racedBatchStore runs before, once, ahead of the first guarded batch that
 // writes key: another node's create and drop landing between this create's
 // read of the counter and its write. It records the generation of every
-// record value an applied write to key carried.
+// record an applied write to key published, from the extension written with
+// it.
 type racedBatchStore struct {
 	*kvstoretest.GuardedMemoryStore
 	key    string
@@ -38,15 +39,15 @@ func (s *racedBatchStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvs
 		return applied, err
 	}
 	for _, w := range writes {
-		if w.Key != s.key {
+		if w.Delete || w.Key != catalogExtensionKey(s.key) {
 			continue
 		}
-		var meta DatabaseMeta
-		if err := json.Unmarshal(w.Value, &meta); err != nil {
+		var ext recordExtension
+		if err := json.Unmarshal(w.Value, &ext); err != nil {
 			return true, err
 		}
 		s.mu.Lock()
-		s.written = append(s.written, meta.Generation)
+		s.written = append(s.written, ext.Generation)
 		s.mu.Unlock()
 	}
 	return true, nil

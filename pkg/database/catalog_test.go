@@ -14,7 +14,9 @@
 package database
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -472,6 +474,200 @@ func TestKVCatalog_IsolatedTenantGenerationInHome(t *testing.T) {
 	}
 	if v, _ := home.Get(ctx, catalogGenerationKey("iso", "a")); v == nil {
 		t.Fatal("an isolated tenant's generation counter is not in its home store")
+	}
+}
+
+// releasedDatabaseMeta is the record form the released binaries read: a copy
+// of DatabaseMeta as it was before DataDirDefault and Generation. They decode
+// a record with DisallowUnknownFields, so a member still on one stops at the
+// first record holding any other field. Do not add a field here.
+type releasedDatabaseMeta struct {
+	TenantID     string                    `json:"tenant_id,omitempty"`
+	Name         string                    `json:"name"`
+	Backend      BackendType               `json:"backend"`
+	Protocol     ProtocolConfig            `json:"protocol,omitempty"`
+	DataDir      string                    `json:"data_dir,omitempty"`
+	Mode         DatabaseMode              `json:"mode,omitempty"`
+	StorageCodec string                    `json:"storage_codec,omitempty"`
+	Replicas     int                       `json:"replicas,omitempty"`
+	DedicatedWAL bool                      `json:"dedicated_wal,omitempty"`
+	Raft         *DatabaseRaftConfig       `json:"raft,omitempty"`
+	Barrier      *DatabaseBarrierConfig    `json:"barrier,omitempty"`
+	Connection   *DatabaseConnectionConfig `json:"connection,omitempty"`
+	SQL          *SQLConfig                `json:"sql,omitempty"`
+	Dropping     bool                      `json:"dropping,omitempty"`
+	DropClaim    string                    `json:"drop_claim,omitempty"`
+	Incarnation  string                    `json:"incarnation,omitempty"`
+	OwnerNode    string                    `json:"owner_node,omitempty"`
+	Objstore     *DatabaseObjstoreConfig   `json:"objstore,omitempty"`
+}
+
+// readAsReleased decodes the stored record of (tenant, name) the way a
+// released binary does.
+func readAsReleased(t *testing.T, store kvstore.KVStore, tenant, name string) releasedDatabaseMeta {
+	t.Helper()
+	data, err := store.Get(context.Background(), CatalogKey(tenant, name))
+	if err != nil || data == nil {
+		t.Fatalf("Get the record of %s/%s = (%q, %v)", tenant, name, data, err)
+	}
+	var meta releasedDatabaseMeta
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&meta); err != nil {
+		t.Fatalf("a released binary cannot read the record of %s/%s: %v\n%s", tenant, name, err, data)
+	}
+	return meta
+}
+
+// writeAsReleased stores meta the way a released binary does: the record
+// alone, nothing beside it.
+func writeAsReleased(t *testing.T, store kvstore.KVStore, meta releasedDatabaseMeta) {
+	t.Helper()
+	data, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(context.Background(), CatalogKey(meta.TenantID, meta.Name), data); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestKVCatalog_ReleasedBinaryReadsTheRecord pins that a record this binary
+// creates or updates keeps the form released binaries read, while every
+// reader here still gets the generation and the data_dir default.
+func TestKVCatalog_ReleasedBinaryReadsTheRecord(t *testing.T) {
+	ctx := context.Background()
+	cat, system := newTestCatalog(t, nil)
+	meta := DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1", DataDir: "/data/acme/orders", DataDirDefault: true}
+	if err := cat.Create(ctx, meta); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	check := func(when, dataDir string) {
+		t.Helper()
+		if got := readAsReleased(t, system, "acme", "orders"); got.Incarnation != "i1" || got.DataDir != dataDir {
+			t.Fatalf("%s: a released binary reads %+v, want incarnation i1 at %s", when, got, dataDir)
+		}
+		got, err := cat.Get(ctx, "acme", "orders")
+		if err != nil {
+			t.Fatalf("%s: Get: %v", when, err)
+		}
+		all, err := cat.List(ctx)
+		if err != nil || len(all) != 1 {
+			t.Fatalf("%s: List = (%+v, %v), want one record", when, all, err)
+		}
+		of, err := cat.ListTenant(ctx, "acme")
+		if err != nil || len(of) != 1 {
+			t.Fatalf("%s: ListTenant = (%+v, %v), want one record", when, of, err)
+		}
+		for _, m := range []DatabaseMeta{got, all[0], of[0]} {
+			if m.Generation != 1 || !m.DataDirDefault || m.DataDir != dataDir {
+				t.Fatalf("%s: read %+v, want generation 1 with the default data_dir %s", when, m, dataDir)
+			}
+		}
+	}
+	check("after create", "/data/acme/orders")
+	if err := cat.Update(ctx, "acme", "orders", "i1", func(m *DatabaseMeta) error {
+		m.DataDir = "/moved/acme/orders"
+		return nil
+	}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	check("after a relocation", "/moved/acme/orders")
+}
+
+// TestKVCatalog_DeleteRemovesTheExtension pins that a drop leaves nothing
+// beside the record for a later create of the name to find.
+func TestKVCatalog_DeleteRemovesTheExtension(t *testing.T) {
+	cat, system := newTestCatalog(t, nil)
+	createGeneration(t, cat, "acme", "orders", "i1")
+	extKey := catalogExtensionKey(CatalogKey("acme", "orders"))
+	if v, err := system.Get(context.Background(), extKey); err != nil || v == nil {
+		t.Fatalf("extension after create = (%q, %v), want it stored", v, err)
+	}
+	dropGeneration(t, cat, "acme", "orders", "i1")
+	if v, err := system.Get(context.Background(), extKey); err != nil || v != nil {
+		t.Fatalf("extension after drop = (%q, %v), want none", v, err)
+	}
+}
+
+// TestKVCatalog_ReleasedBinaryWritesTheRecord pins what a reader makes of an
+// extension a released binary's write left behind: a relocation loses the
+// data_dir default but not the generation, another create of the name takes
+// neither, and an update here keeps what was read.
+func TestKVCatalog_ReleasedBinaryWritesTheRecord(t *testing.T) {
+	ctx := context.Background()
+	cat, system := newTestCatalog(t, nil)
+	meta := DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1", DataDir: "/data/orders", DataDirDefault: true}
+	if err := cat.Create(ctx, meta); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	check := func(when string, generation uint64) {
+		t.Helper()
+		got, err := cat.Get(ctx, "acme", "orders")
+		if err != nil {
+			t.Fatalf("%s: Get: %v", when, err)
+		}
+		all, err := cat.List(ctx)
+		if err != nil || len(all) != 1 {
+			t.Fatalf("%s: List = (%+v, %v), want one record", when, all, err)
+		}
+		for _, m := range []DatabaseMeta{got, all[0]} {
+			if m.Generation != generation || m.DataDirDefault {
+				t.Fatalf("%s: read %+v, want generation %d and no default data_dir", when, m, generation)
+			}
+		}
+	}
+	rec := readAsReleased(t, system, "acme", "orders")
+	rec.DataDir = "/elsewhere/orders"
+	writeAsReleased(t, system, rec)
+	check("after its relocation", 1)
+	if err := cat.Update(ctx, "acme", "orders", "i1", func(m *DatabaseMeta) error {
+		m.Replicas = 3
+		return nil
+	}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	check("after an update here", 1)
+
+	rec = readAsReleased(t, system, "acme", "orders")
+	rec.Incarnation, rec.DataDir = "i2", "/data/orders"
+	writeAsReleased(t, system, rec)
+	check("after its drop and create", 0)
+}
+
+// interposedStore runs between once, after the first read of key.
+type interposedStore struct {
+	*kvstoretest.GuardedMemoryStore
+	key     string
+	between func()
+}
+
+func (s *interposedStore) Get(ctx context.Context, key string) ([]byte, error) {
+	v, err := s.GuardedMemoryStore.Get(ctx, key)
+	if f := s.between; f != nil && key == s.key {
+		s.between = nil
+		f()
+	}
+	return v, err
+}
+
+// TestKVCatalog_ReadAcrossACreateIsSettled pins D3 for a reader whose two
+// reads a drop and a create of the name land between: it returns the new
+// record with its generation, never a record without its number.
+func TestKVCatalog_ReadAcrossACreateIsSettled(t *testing.T) {
+	store := &interposedStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), key: CatalogKey("acme", "orders")}
+	cat, err := NewKVCatalog(store, nil)
+	if err != nil {
+		t.Fatalf("NewKVCatalog: %v", err)
+	}
+	createGeneration(t, cat, "acme", "orders", "i1")
+	store.between = func() {
+		dropGeneration(t, cat, "acme", "orders", "i1")
+		createGeneration(t, cat, "acme", "orders", "i2")
+	}
+	got, err := cat.Get(context.Background(), "acme", "orders")
+	if err != nil || got.Incarnation != "i2" || got.Generation != 2 {
+		t.Fatalf("Get across a drop and create = (%+v, %v), want incarnation i2, generation 2", got, err)
 	}
 }
 

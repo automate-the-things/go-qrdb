@@ -3417,7 +3417,7 @@ func (m *Manager) foreignCatalogErr(self dbKey, err error) error {
 		keys = append(keys, write.Key)
 	}
 	for _, key := range keys {
-		for _, prefix := range []string{CatalogKeyPrefix, catalogRevisionPrefix, catalogGenerationPrefix} {
+		for _, prefix := range []string{CatalogKeyPrefix, catalogRevisionPrefix, catalogGenerationPrefix, catalogExtensionPrefix} {
 			record, ok := strings.CutPrefix(key, prefix)
 			if !ok {
 				continue
