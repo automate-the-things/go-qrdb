@@ -209,8 +209,9 @@ text.
   walks the namespace the same way, 1,000 IDs a page, so no vector repeats or
   is skipped when the namespace is larger than a page.
 - **Search targets exactly one namespace.** There is no cross-namespace search.
-- **`ef_search` applies to HNSW only** and trades recall against latency; it is
-  ignored by `flat` and has no meaning for it.
+- **`ef_search` applies to HNSW only** and trades recall against latency;
+  `flat` and `ivf_flat` ignore it. A search never changes the index's own
+  value, so searches side by side do not affect each other.
 - **Shard ID selects nothing** (measured). Namespaces live in one node-local
   store; see [architecture.md](architecture.md) "Current state". Removed in the
   target design (OD-14).
@@ -246,6 +247,27 @@ similarity, higher is more similar, and results are ordered by it, best first:
 an `hnsw` index; absent or 0 keeps the namespace's value. An option a transport
 accepts reaches the service or is refused with a typed error.
 
+A filtered search (`HybridSearch`, or a `metadata_filter` on the other two)
+looks at nearest vectors first and asks the index for more until `k` results
+pass the filter and `min_score`, or the index offers no more:
+
+- `flat` and `ivf_flat` offer every vector they hold, so the answer has `k`
+  results whenever at least `k` stored vectors match.
+- `hnsw` is approximate: a vector the graph traversal does not reach is not
+  offered. An answer with fewer than `k` results is short of a match only when
+  `total_candidates` of the hybrid response, the number of vectors the index
+  offered, is below the namespace's vector count. A higher `ef_search`, an index
+  rebuild or a `flat` namespace finds more.
+
+`total_filtered` of the hybrid response is the number of results. Filters are
+combined with AND; `filter_operator` `OR` is refused, on `SearchByMetadata` too.
+`vector_weight`, `metadata_weight` and `reranking_algorithm` have no effect to
+offer yet: a request that sets one, to 0 as well, is refused with
+`service.InvalidVectorError`.
+
+An SDK transport whose request message has no field for an option returns
+`CapabilityUnsupportedError` naming it and sends nothing.
+
 ## Error semantics
 
 | Condition | Behavior | Fails closed? |
@@ -254,6 +276,7 @@ accepts reaches the service or is refused with a typed error.
 | Namespace already exists | `service.NamespaceExistsError` | yes |
 | Unknown namespace, similarity and hybrid search included | `service.NamespaceNotFoundError`, not-found; the same answer for a namespace of another tenant | **yes** — never auto-created, never an empty result |
 | Similarity or hybrid search whose namespace record or vectors cannot be read | `service.VectorOperationError` | **yes** — never an empty result |
+| A search option with no meaning (`vector_weight`, `metadata_weight`, `reranking_algorithm`, `filter_operator` other than `AND`), a negative `ef_search`, a `min_score` that is no number | `service.InvalidVectorError`, invalid-argument, naming the option; an MCP argument of the wrong type is refused as a tool argument error | **yes** — never dropped in silence |
 | Vector length ≠ namespace dimension | `service.DimensionMismatchError`, invalid-argument; a batch upsert is checked whole before any of it is written, so one wrong-length vector refuses the batch and stores none of it | **yes** |
 | Batch upsert whose namespace metadata cannot be read | that read's error (`service.NamespaceNotFoundError` for a namespace that does not exist); nothing is written, never validated against the batch alone | **yes** |
 | Unknown distance metric at namespace create, on any transport | `service.UnknownDistanceMetricError`, invalid-argument (REST 400, gRPC `INVALID_ARGUMENT`) | **yes** |
