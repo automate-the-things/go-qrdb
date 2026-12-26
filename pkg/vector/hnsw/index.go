@@ -132,9 +132,10 @@ func (idx *HNSWIndex) insertAtLayer(id uint64, vector []float32, layer int) erro
 		return nil
 	}
 
-	// Insert the node into the index
-	idx.insert(node)
+	// Store the node before linking it: linking can prune a neighbour, and the
+	// prune drops every connection to a node the index does not hold.
 	idx.nodes.Store(id, node)
+	idx.insert(node)
 	idx.nodeCount.Add(1)
 
 	// Update max layer if necessary
