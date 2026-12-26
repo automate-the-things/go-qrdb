@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package config
 
@@ -131,6 +130,19 @@ func (c *Config) EffectiveCapabilities() capabilities.Capabilities {
 		mode = capabilities.ModeStandalone
 	}
 
+	// Transactions / compare-and-swap are served in EVERY mode (owner
+	// ruling 2026-08-23, go-qrdb#62): consensus is what makes a
+	// compare-and-swap linearizable across REPLICAS, and a standalone
+	// node is engine-direct and single-process with none. Reporting
+	// false here while both the SDK's in-process transport and the
+	// daemon's gated registry serve it would make the capability report
+	// the lie instead of the gate.
+	//
+	// Every local backend composes the MVCC engine (lifecycle.NewLocalEngine).
+	const transaction = true
+	watch := enabled(c.Watch.Enabled)
+	lease := enabled(c.Lease.Enabled)
+
 	return capabilities.Capabilities{
 		Mode: mode,
 
@@ -139,16 +151,7 @@ func (c *Config) EffectiveCapabilities() capabilities.Capabilities {
 		Batch: true,
 		Index: true,
 
-		// Transactions / compare-and-swap are served in EVERY mode (owner
-		// ruling 2026-08-23, go-qrdb#62): consensus is what makes a
-		// compare-and-swap linearizable across REPLICAS, and a standalone
-		// node is engine-direct and single-process with none. Reporting
-		// false here while both the SDK's in-process transport and the
-		// daemon's gated registry serve it would make the capability report
-		// the lie instead of the gate.
-		//
-		// Every local backend composes the MVCC engine (lifecycle.NewLocalEngine).
-		Transaction: true,
+		Transaction: transaction,
 
 		// The coordination families are served in EVERY mode too
 		// (go-qrdb#582): a standalone node composes them over the same
@@ -156,9 +159,13 @@ func (c *Config) EffectiveCapabilities() capabilities.Capabilities {
 		// applying commands in process instead of through the log. Config
 		// toggles narrow them in either mode.
 		MVCC:  enabled(c.MVCC.Enabled),
-		Watch: enabled(c.Watch.Enabled),
-		Lease: enabled(c.Lease.Enabled),
-		Lock:  true,
+		Watch: watch,
+		Lease: lease,
+
+		// A lock is a leased key taken by a transaction and waited on
+		// through a watch, so it is available exactly when all three are;
+		// statemachine.Descriptor.Narrow derives it the same way.
+		Lock: transaction && lease && watch,
 
 		// Cluster-shaped features stay raft-only.
 		Cluster:   raft,

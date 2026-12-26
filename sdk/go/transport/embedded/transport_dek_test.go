@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package embedded
 
@@ -120,6 +119,57 @@ func TestEmbeddedDEK_CreateKeyAndListKeys(t *testing.T) {
 		if !errors.As(err, &nre) {
 			t.Errorf("%s(nil): %v", op, err)
 		}
+	}
+}
+
+func TestEmbeddedDEK_DisableKeyAndDestroyKey(t *testing.T) {
+	tr := newDEKTransport(t)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	name := &transport.TenantDEKKeyRequest{KeyName: "payments"}
+	if _, err := tr.TenantDEKCreateKey(ctx, name); err != nil {
+		t.Fatal(err)
+	}
+	enc, err := tr.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{KeyName: "payments", Plaintext: []byte("card")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cross := &transport.TenantDEKKeyRequest{TenantID: "globex", KeyName: "payments"}
+	for op, call := range map[string]func(context.Context, *transport.TenantDEKKeyRequest) (*transport.TenantDEKStatusResponse, error){
+		"disable": tr.TenantDEKDisableKey, "destroy": tr.TenantDEKDestroyKey,
+	} {
+		var nre *transport.NilRequestError
+		if err := second(call(ctx, nil)); !errors.As(err, &nre) {
+			t.Errorf("%s(nil): %v, want NilRequestError", op, err)
+		}
+		if err := second(call(ctx, cross)); !errors.Is(err, dek.ErrCrossTenant) {
+			t.Errorf("cross-tenant %s: %v, want dek.ErrCrossTenant", op, err)
+		}
+		if err := second(call(ctx, &transport.TenantDEKKeyRequest{KeyName: "nope"})); !errors.Is(err, dek.ErrUnknownKey) {
+			t.Errorf("%s of an unknown key: %v, want dek.ErrUnknownKey", op, err)
+		}
+	}
+
+	st, err := tr.TenantDEKDisableKey(ctx, name)
+	if err != nil || st.KeyName != "payments" || st.DisabledAt == nil || st.DestroyedAt != nil {
+		t.Fatalf("TenantDEKDisableKey = %+v, %v; want payments disabled and not destroyed", st, err)
+	}
+	for op, err := range map[string]error{
+		"encrypt": second(tr.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{KeyName: "payments", Plaintext: []byte("x")})),
+		"decrypt": second(tr.TenantDEKDecrypt(ctx, &transport.TenantDEKDecryptRequest{KeyName: "payments", Ciphertext: enc.Ciphertext})),
+	} {
+		if !errors.Is(err, dek.ErrKeyDisabled) {
+			t.Errorf("%s under a disabled key: %v, want dek.ErrKeyDisabled", op, err)
+		}
+	}
+
+	// The generic Request path reaches the same method.
+	var destroyed *transport.TenantDEKStatusResponse
+	if err := tr.Request(ctx, "TenantDEKDestroyKey", name, &destroyed); err != nil || destroyed == nil ||
+		destroyed.DestroyedAt == nil || len(destroyed.Versions) != 1 {
+		t.Fatalf("Request(TenantDEKDestroyKey) = %+v, %v; want the payments tombstone", destroyed, err)
+	}
+	if v := destroyed.Versions[0]; v.ProviderID != "" || v.KeyRef != "" {
+		t.Errorf("destroyed version names provider %q, key ref %q", v.ProviderID, v.KeyRef)
 	}
 }
 

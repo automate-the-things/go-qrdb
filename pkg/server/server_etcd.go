@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build qrdb_etcd
 
@@ -19,6 +18,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"google.golang.org/grpc/codes"
@@ -59,7 +59,7 @@ func startEtcd(s *Server, tenantID, dbName string, cfg *database.EtcdConfig) (Et
 // shard -- or the tenant's own store under volume and raft isolation -- and
 // nothing else. It refuses to start when that confinement or the node's
 // authentication is unavailable, rather than serve the raw store or an
-// unauthenticated port.
+// unauthenticated port, and when the database has no transaction service.
 //
 // db is the database the caller already resolved, or nil to have it looked
 // up here (GetOwned). A caller holding etcdMu passes it: GetOwned reconciles
@@ -127,21 +127,23 @@ func startEtcdOn(s *Server, tenantID, dbName string, db *database.Database, cfg 
 }
 
 // etcdScopedServices resolves the etcd listener's engines for (owner, db)
-// through reg. An engine the database does not serve (a capability refusal)
-// is left out, so the listener does not register that etcd service; any
-// other resolution error -- a sealed database, an unwired isolation backend
-// -- refuses the start.
+// through reg. MVCC and transactions are required: every etcd put and delete
+// takes its answer from one transaction entry, so a database without either
+// refuses the start. A watch or lease engine the database does not serve (a
+// capability refusal) is left out, so the listener does not register that
+// etcd service; any other resolution error -- a sealed database, an unwired
+// isolation backend -- refuses the start.
 func etcdScopedServices(reg service.Registry, owner, db string) ([]etcd.ServerOption, error) {
 	mvcc, err := reg.MVCCService(owner, db)
 	if err != nil {
 		return nil, err
 	}
 	opts := []etcd.ServerOption{etcd.WithMVCC(mvcc)}
-	if tx, err := reg.TransactionService(owner, db); err == nil {
-		opts = append(opts, etcd.WithTransaction(tx))
-	} else if !isCapabilityRefusal(err) {
-		return nil, err
+	tx, err := reg.TransactionService(owner, db)
+	if err != nil {
+		return nil, fmt.Errorf("etcd: transaction service of database %q: %w", db, err)
 	}
+	opts = append(opts, etcd.WithTransaction(tx))
 	if w, err := reg.WatchService(owner, db); err == nil {
 		opts = append(opts, etcd.WithWatch(w))
 	} else if !isCapabilityRefusal(err) {

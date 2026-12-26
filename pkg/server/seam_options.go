@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -177,10 +176,9 @@ func WithHolderActLimiter(l ratelimit.Limiter) ServerOption {
 // is no source: every node is refused for a tenant whose policy has a
 // selector.
 //
-// Not enforced yet: in this release the option only supplies the dependency
-// the placement slices of row serving-set-placement will ask. No placement,
-// scale, rebalance, key-delivery or init path consults it, so it has no
-// effect on where a tenant's replicas or keys go.
+// Not consulted yet: key delivery and barrier init refuse every node for a
+// tenant whose policy has a selector, as with no source, whether or not one is
+// set here, and no placement, scale or rebalance path asks it.
 func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) ServerOption {
 	return func(o *serverOptions) { o.nodeAttributeSource = src }
 }
@@ -190,10 +188,10 @@ func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) ServerOpti
 // policy requires attestation is served by no node without it. Nil -- the
 // default -- appraises nothing.
 //
-// Not enforced yet: in this release the option only supplies the dependency
-// the placement slices of row serving-set-placement will ask. No placement,
-// scale, rebalance, key-delivery or init path consults it, so it has no
-// effect on where a tenant's replicas or keys go.
+// Not consulted yet: key delivery and barrier init refuse every node for a
+// tenant whose policy requires attestation, as with no appraisal, whether or
+// not one is set here, and admit a tenant with no policy without asking it. No
+// placement, scale or rebalance path asks it.
 func WithNodeAdmission(a placementpolicy.NodeAdmission) ServerOption {
 	return func(o *serverOptions) { o.nodeAdmission = a }
 }

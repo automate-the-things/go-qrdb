@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
@@ -31,6 +30,10 @@ import (
 // takes. The service refuses any tenant but the caller's own.
 const dekTenantArg = "Optional. The caller's own tenant ID; any other tenant is refused."
 
+// dekKeyNameArg describes the optional key name the status, rotate, encrypt
+// and decrypt tools take.
+const dekKeyNameArg = "Optional. One of the caller's named keys; empty or absent means the tenant's default keyring."
+
 // dekTools returns the MCP tool registrations for the tenant DEK keyring.
 // Every result is the JSON body the REST transport returns, byte fields
 // base64-encoded.
@@ -44,19 +47,22 @@ func dekTools(svc service.DEKServicer) []serverTool {
 		{Tool: toolDEKRewrap(), Perm: permission.DEKRewrap, Handler: handleDEKRewrap(svc)},
 		{Tool: toolDEKCreateKey(), Perm: permission.DEKCreate, Handler: handleDEKCreateKey(svc)},
 		{Tool: toolDEKListKeys(), Perm: permission.DEKList, Handler: handleDEKListKeys(svc)},
+		{Tool: toolDEKDisableKey(), Perm: permission.DEKDisable, Handler: handleDEKDisableKey(svc)},
+		{Tool: toolDEKDestroyKey(), Perm: permission.DEKDestroy, Handler: handleDEKDestroyKey(svc)},
 	}
 }
 
 func toolDEKStatus() mcp.Tool {
 	return mcp.NewTool("qrdb_dek_status",
-		mcp.WithDescription("Report the caller's tenant DEK keyring versions. Never returns key material."),
+		mcp.WithDescription("Report the versions of the caller's tenant DEK keyring, or of one of its named keys. Never returns key material."),
 		mcp.WithString("tenant_id", mcp.Description(dekTenantArg)),
+		mcp.WithString("key_name", mcp.Description(dekKeyNameArg)),
 	)
 }
 
 func handleDEKStatus(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		st, err := svc.Status(ctx, mcp.ParseString(req, "tenant_id", ""))
+		st, err := svc.Status(ctx, mcp.ParseString(req, "tenant_id", ""), mcp.ParseString(req, "key_name", ""))
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_dek_status", Err: err}
 		}
@@ -66,14 +72,15 @@ func handleDEKStatus(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
 
 func toolDEKRotate() mcp.Tool {
 	return mcp.NewTool("qrdb_dek_rotate",
-		mcp.WithDescription("Add a tenant DEK version and make it current. Earlier versions keep decrypting until retired."),
+		mcp.WithDescription("Add a version to the tenant DEK keyring, or to one of its named keys, and make it current. Earlier versions keep decrypting until retired."),
 		mcp.WithString("tenant_id", mcp.Description(dekTenantArg)),
+		mcp.WithString("key_name", mcp.Description(dekKeyNameArg)),
 	)
 }
 
 func handleDEKRotate(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		st, err := svc.Rotate(ctx, mcp.ParseString(req, "tenant_id", ""))
+		st, err := svc.Rotate(ctx, mcp.ParseString(req, "tenant_id", ""), mcp.ParseString(req, "key_name", ""))
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_dek_rotate", Err: err}
 		}
@@ -101,8 +108,9 @@ func handleDEKRetire(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
 
 func toolDEKEncrypt() mcp.Tool {
 	return mcp.NewTool("qrdb_dek_encrypt",
-		mcp.WithDescription("Encrypt data under the caller's current tenant DEK version. The key never leaves the server."),
+		mcp.WithDescription("Encrypt data under the current version of the caller's tenant DEK keyring, or of one of its named keys. The key never leaves the server."),
 		mcp.WithString("tenant_id", mcp.Description(dekTenantArg)),
+		mcp.WithString("key_name", mcp.Description(dekKeyNameArg)),
 		mcp.WithString("plaintext", mcp.Required(), mcp.Description("The data to encrypt, base64-encoded (RFC 4648).")),
 		mcp.WithString("aad", mcp.Description("Optional associated data, base64-encoded. It must be presented unchanged to decrypt and rewrap.")),
 	)
@@ -114,7 +122,7 @@ func handleDEKEncrypt(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
 		if failure != nil {
 			return failure, nil
 		}
-		sealed, err := svc.Encrypt(ctx, mcp.ParseString(req, "tenant_id", ""), plaintext, aad)
+		sealed, err := svc.Encrypt(ctx, mcp.ParseString(req, "tenant_id", ""), mcp.ParseString(req, "key_name", ""), plaintext, aad)
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_dek_encrypt", Err: err}
 		}
@@ -124,8 +132,9 @@ func handleDEKEncrypt(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
 
 func toolDEKDecrypt() mcp.Tool {
 	return mcp.NewTool("qrdb_dek_decrypt",
-		mcp.WithDescription("Decrypt a ciphertext produced by qrdb_dek_encrypt or qrdb_dek_rewrap for the caller's tenant."),
+		mcp.WithDescription("Decrypt a ciphertext produced by qrdb_dek_encrypt or qrdb_dek_rewrap for the caller's tenant, under the key it was sealed with."),
 		mcp.WithString("tenant_id", mcp.Description(dekTenantArg)),
+		mcp.WithString("key_name", mcp.Description(dekKeyNameArg)),
 		mcp.WithString("ciphertext", mcp.Required(), mcp.Description("The ciphertext, base64-encoded.")),
 		mcp.WithString("aad", mcp.Description("The associated data given at encryption, base64-encoded.")),
 	)
@@ -137,7 +146,7 @@ func handleDEKDecrypt(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
 		if failure != nil {
 			return failure, nil
 		}
-		opened, err := svc.Decrypt(ctx, mcp.ParseString(req, "tenant_id", ""), ciphertext, aad)
+		opened, err := svc.Decrypt(ctx, mcp.ParseString(req, "tenant_id", ""), mcp.ParseString(req, "key_name", ""), ciphertext, aad)
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_dek_decrypt", Err: err}
 		}
@@ -200,6 +209,42 @@ func handleDEKListKeys(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
 			return nil, &ToolError{Tool: "qrdb_dek_list_keys", Err: err}
 		}
 		return toolJSONResult("qrdb_dek_list_keys", dekwire.ListKeys(keys))
+	}
+}
+
+func toolDEKDisableKey() mcp.Tool {
+	return mcp.NewTool("qrdb_dek_disable_key",
+		mcp.WithDescription("Disable one of the caller's named tenant DEKs. Encrypt, decrypt and rotate under its name are refused from then on; there is no enable. Never returns key material."),
+		mcp.WithString("tenant_id", mcp.Description(dekTenantArg)),
+		mcp.WithString("key_name", mcp.Required(), mcp.Description("The named key to disable.")),
+	)
+}
+
+func handleDEKDisableKey(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		st, err := svc.DisableKey(ctx, mcp.ParseString(req, "tenant_id", ""), mcp.ParseString(req, "key_name", ""))
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_dek_disable_key", Err: err}
+		}
+		return toolJSONResult("qrdb_dek_disable_key", dekwire.Status(st))
+	}
+}
+
+func toolDEKDestroyKey() mcp.Tool {
+	return mcp.NewTool("qrdb_dek_destroy_key",
+		mcp.WithDescription("Destroy every version of one of the caller's named tenant DEKs. Irreversible: nothing it encrypted can be decrypted again, and the name stays taken. Never returns key material."),
+		mcp.WithString("tenant_id", mcp.Description(dekTenantArg)),
+		mcp.WithString("key_name", mcp.Required(), mcp.Description("The named key to destroy.")),
+	)
+}
+
+func handleDEKDestroyKey(svc service.DEKServicer) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		st, err := svc.DestroyKey(ctx, mcp.ParseString(req, "tenant_id", ""), mcp.ParseString(req, "key_name", ""))
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_dek_destroy_key", Err: err}
+		}
+		return toolJSONResult("qrdb_dek_destroy_key", dekwire.Status(st))
 	}
 }
 

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package dekwire
 
@@ -124,5 +123,39 @@ func TestStatusProtoCarriesRetirement(t *testing.T) {
 	}})
 	if got.GetCurrentVersion() != 2 || got.GetVersions()[0].GetRetiredAtUnix() != 200 || got.GetVersions()[1].GetRetiredAtUnix() != 0 {
 		t.Fatalf("StatusProto = %v", got)
+	}
+}
+
+// TestStatusCarriesTheKeyNameAndLifecycleTimes: a named key's status carries
+// its name and its disabled and destroyed times on both wires; the default
+// keyring's carries none of them, and its JSON has no such key.
+func TestStatusCarriesTheKeyNameAndLifecycleTimes(t *testing.T) {
+	disabled := time.Unix(200, 0).UTC()
+	destroyed := time.Unix(300, 0).UTC()
+	named := &dek.Status{TenantID: "acme", KeyName: "payments", Algorithm: dek.Algorithm, Current: 1,
+		DisabledAt: &disabled, DestroyedAt: &destroyed,
+		Versions: []dek.VersionInfo{{Version: 1, CreatedAt: time.Unix(100, 0).UTC()}}}
+	js := Status(named)
+	if js.KeyName != "payments" || js.DisabledAt == nil || !js.DisabledAt.Equal(disabled) ||
+		js.DestroyedAt == nil || !js.DestroyedAt.Equal(destroyed) {
+		t.Fatalf("Status(named) = %+v, want payments disabled at 200 and destroyed at 300", js)
+	}
+	pb := StatusProto(named)
+	if pb.GetKeyName() != "payments" || pb.GetDisabledAtUnix() != 200 || pb.GetDestroyedAtUnix() != 300 {
+		t.Fatalf("StatusProto(named) = %v, want payments disabled at 200 and destroyed at 300", pb)
+	}
+
+	def := &dek.Status{TenantID: "acme", Algorithm: dek.Algorithm}
+	if pb := StatusProto(def); pb.GetKeyName() != "" || pb.GetDisabledAtUnix() != 0 || pb.GetDestroyedAtUnix() != 0 {
+		t.Fatalf("StatusProto(default) = %v, want no key name or lifecycle times", pb)
+	}
+	raw, err := json.Marshal(Status(def))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"key_name", "disabled_at", "destroyed_at"} {
+		if strings.Contains(string(raw), `"`+f+`"`) {
+			t.Errorf("default keyring status JSON %s carries %q", raw, f)
+		}
 	}
 }

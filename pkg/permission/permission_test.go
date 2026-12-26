@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package permission
 
@@ -640,7 +639,9 @@ func TestAll_TotalCount(t *testing.T) {
 	// + 2 tenants:set_enrollment (ScopeSelf) and
 	//   tenants:set_enrollment:cross (ScopeCross), enrollment.ek_required
 	//   (row iam-ek-required, #2165) = 438 total.
-	const expectedTotal = 438
+	// + 2 dek:disable and dek:destroy, a tenant's named data-encryption keys
+	//   (ScopeSelf; row dek-named-lifecycle, #2560) = 440 total.
+	const expectedTotal = 440
 	all := All()
 	if len(all) != expectedTotal {
 		t.Fatalf("All() count: got %d, want %d", len(all), expectedTotal)

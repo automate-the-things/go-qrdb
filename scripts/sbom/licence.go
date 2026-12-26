@@ -198,6 +198,10 @@ func licencesIn(dir string) ([]string, error) {
 var licenceCache sync.Map
 
 func licencesOnce(dir string) ([]string, error) {
-	once, _ := licenceCache.LoadOrStore(dir, sync.OnceValues(func() ([]string, error) { return licencesIn(dir) }))
-	return once.(func() ([]string, error))()
+	cached, _ := licenceCache.LoadOrStore(dir, sync.OnceValues(func() ([]string, error) { return licencesIn(dir) }))
+	once, ok := cached.(func() ([]string, error))
+	if !ok {
+		return nil, fmt.Errorf("read the licences in %s: the cache holds a %T", dir, cached)
+	}
+	return once()
 }

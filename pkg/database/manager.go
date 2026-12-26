@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package database
 
@@ -1605,8 +1604,10 @@ func (m *Manager) rollbackDropFence(ctx context.Context, name string, db *Databa
 	return true
 }
 
-// UpdateProtocol updates the wire protocol configuration for a database.
-// It updates both the in-memory config and the catalog record.
+// UpdateProtocol updates the MySQL and PostgreSQL wire protocol settings of a
+// database, in the in-memory config and the catalog record. It leaves the etcd
+// setting and its listener as they are: protocol.Etcd is ignored, and
+// UpdateEtcd is the verb that changes it.
 func (m *Manager) UpdateProtocol(name string, protocol ProtocolConfig) error {
 	db, err := m.loadDatabase(name)
 	if err != nil {
@@ -1617,18 +1618,10 @@ func (m *Manager) UpdateProtocol(name string, protocol ProtocolConfig) error {
 
 // updateProtocol is UpdateProtocol on a resolved database.
 func (m *Manager) updateProtocol(db *Database, protocol ProtocolConfig) error {
-	prior := db.ProtocolConfig().Etcd
 	db.UpdateProtocol(protocol)
 
-	if err := m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Protocol = protocol }); err != nil {
+	if err := m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Protocol = meta.Protocol.withSQLProtocols(protocol) }); err != nil {
 		return err
-	}
-	// The protocol record carries the etcd setting too: replacing it with
-	// another setting moves the listener as UpdateEtcd would.
-	if !sameEtcd(prior, protocol.Etcd) {
-		if err := m.notifyEtcd(db.TenantID(), db.Name(), protocol.Etcd); err != nil {
-			return err
-		}
 	}
 
 	m.logger.Info("database protocol config updated",
@@ -1639,7 +1632,8 @@ func (m *Manager) updateProtocol(db *Database, protocol ProtocolConfig) error {
 }
 
 // UpdateEtcd updates the etcd wire protocol configuration for a database.
-// It updates both the in-memory config and the catalog record.
+// It updates both the in-memory config and the catalog record, and leaves the
+// MySQL and PostgreSQL settings as they are.
 func (m *Manager) UpdateEtcd(name string, etcd *EtcdConfig) error {
 	db, err := m.loadDatabase(name)
 	if err != nil {

@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package middleware
 
@@ -79,6 +78,33 @@ func TestRevalidateDelegation_RevokedAfterAdmissionIsRefusedAtEveryDecision(t *t
 				t.Fatalf("%d audit records for the refusal; want one", len(sink.entries)-before)
 			}
 		})
+	}
+}
+
+// TestRevalidateDelegation_RemovedPrincipalRefusedAtTheNextDecision: a
+// principal taken off the node's accepted list after its identity was
+// admitted is refused at that identity's next decision.
+func TestRevalidateDelegation_RemovedPrincipalRefusedAtTheNextDecision(t *testing.T) {
+	d := authtest.NewDelegation(t, dlgGrant)
+	var removed atomic.Bool
+	accepts := func(_ context.Context, principal string) (bool, error) {
+		return principal == dlgPrincipal && !removed.Load(), nil
+	}
+	m := dlgMiddleware(t, &mockAuthenticator{name: "mtls", err: auth.ErrNoPeerCertificate},
+		WithAuditLogger(&mockAuditLogger{}), WithDelegationVerifier(d.NewAuthenticator(auth.WithDelegatedPrincipals(accepts))))
+	ctx, id, err := m.AuthenticateDelegation(context.Background(), []*x509.Certificate{d.Certificate})
+	if err != nil {
+		t.Fatalf("AuthenticateDelegation: %v", err)
+	}
+	if err := m.authorize(ctx, id, permission.KVGet); err != nil {
+		t.Fatalf("while listed = %v; want allowed", err)
+	}
+	removed.Store(true)
+	if err := m.authorize(ctx, id, permission.KVGet); !errors.Is(err, auth.ErrForeignDelegationPrincipal) {
+		t.Fatalf("authorize after the removal = %v; want auth.ErrForeignDelegationPrincipal", err)
+	}
+	if err := m.AuthorizeTenantTarget(ctx, "acme", permission.KVGet); !errors.Is(err, auth.ErrForeignDelegationPrincipal) {
+		t.Fatalf("AuthorizeTenantTarget after the removal = %v; want auth.ErrForeignDelegationPrincipal", err)
 	}
 }
 

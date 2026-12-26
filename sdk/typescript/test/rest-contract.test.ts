@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 /**
  * REST contract tests: verify that the SDK sends exactly the URLs and JSON
@@ -402,6 +401,73 @@ describe('Bug 3 – index query parameter naming', () => {
         expect(url.searchParams.get('start')).toBe('aaa');
         expect(url.searchParams.get('end')).toBe('zzz');
         expect(url.searchParams.get('indexName')).toBeNull();
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Answers keyed by user data (indexed values, KV keys, SQL column names) keep
+// their keys as the server sent them: the snake_case to camelCase conversion
+// would rename them, and merge two that differ only by it (#2944).
+// ---------------------------------------------------------------------------
+
+describe('Inbound — answers keyed by user data keep their keys', () => {
+    beforeEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('index.scan returns each indexed value as sent', async () => {
+        const client = await connectedClient();
+        installMockFetch({ entries: { a_b: ['k1'], _x: ['k2'], a__b: ['k3'], cD: ['k4'] } });
+
+        const result = await client.index.scan('my-index', '', '');
+
+        expect(result.entries).toEqual([
+            { value: 'a_b', keys: ['k1'] },
+            { value: '_x', keys: ['k2'] },
+            { value: 'a__b', keys: ['k3'] },
+            { value: 'cD', keys: ['k4'] },
+        ]);
+    });
+
+    it('index.scan keeps a_b and aB as two entries, each with its own keys', async () => {
+        const client = await connectedClient();
+        installMockFetch({ entries: { a_b: ['k1', 'k2'], aB: ['k3'] } });
+
+        const result = await client.index.scan('my-index', '', '');
+
+        expect(result.entries).toEqual([
+            { value: 'a_b', keys: ['k1', 'k2'] },
+            { value: 'aB', keys: ['k3'] },
+        ]);
+    });
+
+    it('kv.scan returns each key as sent, a_b and aB as two pairs', async () => {
+        const client = await connectedClient();
+        // "MQ==", "Mg==" and "Mw==" are base64("1"), base64("2") and base64("3").
+        installMockFetch({ pairs: { a_b: 'MQ==', aB: 'Mg==', _x: 'Mw==' } });
+
+        const result = await client.kv.scan('');
+
+        expect(result).toEqual({ a_b: '1', aB: '2', _x: '3' });
+    });
+
+    it('sql.query keys each row by the column names as sent', async () => {
+        const client = await connectedClient();
+        installMockFetch({
+            columns: ['user_id', 'userId'],
+            rows: [{ user_id: '1', userId: '2' }],
+            rowCount: 1,
+            duration: '1ms',
+        });
+
+        const result = await client.sql.query('SELECT user_id, "userId" FROM t', 'app');
+
+        expect(result).toEqual({
+            columns: ['user_id', 'userId'],
+            rows: [{ user_id: '1', userId: '2' }],
+            rowCount: 1,
+            duration: '1ms',
+        });
     });
 });
 

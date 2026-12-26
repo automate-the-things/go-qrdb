@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package tenant
 
@@ -456,6 +455,20 @@ func (s *kvTenantService) UpdateEntitlements(ctx context.Context, tenantID strin
 	return info, nil
 }
 
+// Quotas returns the tenant's resource limits. The no-seal service configures
+// no operator defaults, so a tenant without its own is unlimited. Implements
+// quota.QuotaProvider, without which the node enforces no database quota.
+func (s *kvTenantService) Quotas(ctx context.Context, tenantID string) (*quota.Quotas, error) {
+	info, err := s.GetTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if info.Quotas != nil {
+		return info.Quotas, nil
+	}
+	return &quota.Quotas{}, nil
+}
+
 // CheckIsolation returns nil if the tenant is entitled to the given isolation
 // mode, or a *quota.EntitlementError otherwise. The system tenant is implicitly
 // entitled to every mode. The no-seal KV service configures no operator
@@ -598,6 +611,15 @@ func (s *kvTenantService) SetQuotaUsage(ctx context.Context, tenantID string, re
 		slog.String("resource", resource.String()),
 		slog.Int64("value", value))
 	return info, nil
+}
+
+// CountQuotaUsage raises the current-usage counter for the given resource to
+// the number of objects count finds, when the counter is below it. It never
+// lowers the counter, which may hold the reservation of a create in flight,
+// and it does not enforce the limit. A metered create calls it before its
+// reservation, so an object that predates the metering is counted.
+func (s *kvTenantService) CountQuotaUsage(ctx context.Context, tenantID string, resource quota.Resource, count func(context.Context) (int64, error)) error {
+	return countUsage(ctx, s, tenantID, resource, count)
 }
 
 // GetQuotaUsage returns the current-usage value for the given resource and

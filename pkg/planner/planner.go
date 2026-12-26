@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package planner
 
@@ -53,7 +52,7 @@ type candidate struct {
 //  2. For each predicate, find the first index whose FieldName matches
 //     the predicate's Field, then derive the plan type and cost:
 //     - OpEq  → PlanIndexLookup (costUniqueLookup if unique, costIndexLookup otherwise)
-//     - OpIn  → PlanIndexLookup (treated as a set of point lookups; non-unique cost)
+//     - OpIn  → PlanIndexLookup (a set of point lookups, one per value; non-unique cost)
 //     - OpGt, OpGte, OpLt, OpLte, OpBetween, OpPrefix → PlanIndexScan
 //     - OpNeq, and OpPrefix over a numeric index → no index usable; skip
 //  3. Select the candidate with the lowest estimated cost whose cost is
@@ -249,13 +248,15 @@ func (p *Planner) planCompoundIndex(predicates []Predicate, indexes []IndexInfo)
 			pred := predicates[predIdx]
 
 			switch pred.Op {
-			case OpEq, OpIn:
+			case OpEq:
 				// Exact match on this field — extends the prefix.
 				exactValues = append(exactValues, pred.Value)
 				consumed[predIdx] = true
 				fieldsMatched++
-			case OpNeq:
-				break fieldLoop // Inequality cannot use index.
+			case OpNeq, OpIn:
+				// Inequality cannot use an index, and a compound lookup holds
+				// one value per field, so a set stays a post-filter.
+				break fieldLoop
 			default:
 				// Range operator (Gt, Gte, Lt, Lte, Between, Prefix) on
 				// this field. This is valid only as the LAST matched field.
@@ -353,7 +354,12 @@ func buildCandidate(pred Predicate, idx IndexInfo, predicateIdx int) *candidate 
 
 	switch pt {
 	case PlanIndexLookup:
-		plan.ExactValue = pred.Value
+		if pred.Op == OpIn {
+			// Never nil, so an empty set is not read as one nil value.
+			plan.ExactValues = append([]interface{}{}, pred.Values...)
+		} else {
+			plan.ExactValue = pred.Value
+		}
 	case PlanIndexScan:
 		applyRangeBounds(&plan, pred)
 	}
