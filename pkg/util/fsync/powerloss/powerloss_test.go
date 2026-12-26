@@ -24,6 +24,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync/powerloss"
@@ -453,17 +455,37 @@ func rawSyncScenario(t *testing.T, base string) bool {
 	writeFile(t, root, "routed", "synced through fsync.File", true)
 	mustDir(t, root)
 
-	got, err := r.Unobserved()
-	if errors.Is(err, errors.ErrUnsupported) {
-		t.Logf("%s: %v", base, err)
-		return false
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The kernel may write dirty's pages back at any moment, and Unobserved
+	// then reports it by contract. Pages still unwritten after the call were
+	// unwritten during it, because only this loop dirties them: such an
+	// attempt decides that a dirty file is not reported. Any other attempt
+	// decides only the other files, and dirty is dirtied again.
+	const attempts = 100
 	want := []string{filepath.Join(r.Root(), "raw")}
-	if !slices.Equal(got, want) {
-		t.Fatalf("Unobserved = %q, want %q", got, want)
+	dirty := filepath.Join(r.Root(), "dirty")
+	for attempt := 1; ; attempt++ {
+		appendFile(t, root, "dirty", ".")
+		got, err := r.Unobserved()
+		if errors.Is(err, errors.ErrUnsupported) {
+			t.Logf("%s: %v", base, err)
+			return false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		decided := hasUnwrittenPages(t, filepath.Join(root, "dirty"))
+		if !decided {
+			got = slices.DeleteFunc(got, func(p string) bool { return p == dirty })
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("Unobserved = %q, want %q", got, want)
+		}
+		if decided {
+			break
+		}
+		if attempt == attempts {
+			t.Fatalf("the kernel wrote %s back during each of %d checks", dirty, attempts)
+		}
 	}
 
 	// Not trusted: the raw sync's bytes are dropped like any unsynced write.
@@ -471,6 +493,22 @@ func rawSyncScenario(t *testing.T, base string) bool {
 	wantContent(t, root, "raw", "")
 	wantContent(t, root, "routed", "synced through fsync.File")
 	return true
+}
+
+// hasUnwrittenPages reports whether the kernel still has a page of path to
+// write back.
+func hasUnwrittenPages(t *testing.T, path string) bool {
+	t.Helper()
+	f, err := os.Open(path) // #nosec G304 -- test path
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	var st unix.Cachestat_t
+	if err := unix.Cachestat(uint(f.Fd()), &unix.CachestatRange{}, &st, 0); err != nil {
+		t.Fatal(err)
+	}
+	return st.Dirty > 0 || st.Writeback > 0
 }
 
 func TestImageDirInsideRootIsRefused(t *testing.T) {
