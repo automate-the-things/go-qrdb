@@ -59,8 +59,8 @@
 //     to live delivery gap-free. A start revision at or below the store's
 //     compacted floor now fails closed with watch.ErrCompacted (surfaced to
 //     the CLI as a request-time error on REST, or a terminal Canceled
-//     WatchResponse -- "watch canceled: ...compacted..." -- on
-//     gRPC/QUIC/Unix/MCP; see TestWatchReplay_CLI_Compacted).
+//     WatchResponse on gRPC/QUIC/Unix/MCP, a non-zero exit either way; see
+//     TestWatchReplay_CLI_Compacted).
 //  2. Because of (1), MCP's polling-based watch transport
 //     (sdk/go/transport/mcp/transport_watch.go) used to have an
 //     unrecoverable event-loss gap: it tore down and recreated its bounded
@@ -715,12 +715,11 @@ func TestWatchReplay_CLI_RestartSurvival(t *testing.T) {
 
 // TestWatchReplay_CLI_Compacted proves a watch requesting a start revision
 // at or below the store's compacted floor fails closed rather than silently
-// hanging or returning nothing. The failure surfaces differently per
-// transport (see the package doc above): REST returns a request-time error
-// (non-zero CLI exit), while gRPC/QUIC/Unix/MCP deliver a terminal Canceled
-// WatchResponse mid-stream, which `qrdb watch` prints as "watch canceled:
-// ..." and exits 0 -- both are asserted, per transport, to actually surface
-// the compacted condition rather than masking it.
+// hanging or returning nothing. The failure arrives differently per
+// transport (see the package doc above): REST returns a request-time error,
+// while gRPC/QUIC/Unix/MCP deliver a terminal Canceled WatchResponse
+// mid-stream. On every transport `qrdb watch` must exit non-zero and name the
+// compacted condition rather than masking it.
 func TestWatchReplay_CLI_Compacted(t *testing.T) {
 	t.Parallel()
 	node := startMultiProtocolNode(t)
@@ -753,37 +752,16 @@ func testWatchReplayCompactedOverProtocol(t *testing.T, node *multiProtoNode, pr
 	out, err := runCLIProto(t, node, proto, "watch", key, "--start-revision", strconv.FormatInt(belowFloor, 10), "--timeout", watchReplayTimeout)
 	lower := strings.ToLower(out)
 
-	switch proto.name {
-	case "rest":
-		// REST's handler calls watchSvc.Watch synchronously before writing
-		// any SSE frame, so a compacted start revision is a request-time
-		// error: the CLI process must exit non-zero.
-		if err == nil {
-			t.Fatalf("[%s] watch %s --start-revision %d (compacted floor) succeeded, want a non-zero exit; output: %s",
-				proto.name, key, belowFloor, out)
-		}
-		if !strings.Contains(lower, "compact") {
-			t.Fatalf("[%s] watch %s --start-revision %d (compacted floor) error output = %q, want it to mention compaction",
-				proto.name, key, belowFloor, out)
-		}
-	default:
-		// gRPC/QUIC/Unix/MCP surface the server-side failure as a terminal
-		// Canceled WatchResponse delivered mid-stream (see readGRPCWatchResponses
-		// / quic's readWatchResponses / MCP's classifyWatchPollError), which
-		// watch.go prints as "watch canceled: <reason>" and then returns nil
-		// -- a clean exit 0, not a process error.
-		if err != nil {
-			t.Fatalf("[%s] watch %s --start-revision %d (compacted floor): %v, want a clean exit 0 with a "+
-				"'watch canceled' message; output: %s", proto.name, key, belowFloor, err, out)
-		}
-		if !strings.Contains(out, "watch canceled") {
-			t.Fatalf("[%s] watch %s --start-revision %d (compacted floor) output = %q, want it to contain %q",
-				proto.name, key, belowFloor, out, "watch canceled")
-		}
-		if !strings.Contains(lower, "compact") {
-			t.Fatalf("[%s] watch %s --start-revision %d (compacted floor) output = %q, want it to mention compaction",
-				proto.name, key, belowFloor, out)
-		}
+	// REST refuses at request time, before any SSE frame. gRPC, QUIC, Unix and
+	// MCP deliver the failure as a terminal Canceled WatchResponse. Either way
+	// the watch failed, so the CLI process must exit non-zero.
+	if err == nil {
+		t.Fatalf("[%s] watch %s --start-revision %d (compacted floor) succeeded, want a non-zero exit; output: %s",
+			proto.name, key, belowFloor, out)
+	}
+	if !strings.Contains(lower, "compact") {
+		t.Fatalf("[%s] watch %s --start-revision %d (compacted floor) error output = %q, want it to mention compaction",
+			proto.name, key, belowFloor, out)
 	}
 }
 
@@ -861,10 +839,10 @@ func TestWatch_CLI_MaxWatchersRefusesPastTheCap(t *testing.T) {
 				t.Fatalf("[%s] watch %s past max_watchers 1: err = %v, output = %q, want the watcher-limit refusal",
 					proto.name, key, err, out)
 			}
-			// REST refuses before the event stream opens: a non-zero exit, as
-			// for any request-time watch error (see the compacted case).
-			if proto.name == "rest" && err == nil {
-				t.Fatalf("[rest] watch %s past max_watchers 1 exited 0, want a non-zero exit; output: %s", key, out)
+			// A refused watch is a failure on every transport (see the
+			// compacted case).
+			if err == nil {
+				t.Fatalf("[%s] watch %s past max_watchers 1 exited 0, want a non-zero exit; output: %s", proto.name, key, out)
 			}
 		})
 	}

@@ -94,8 +94,12 @@ func newWatchCmd() *cobra.Command {
 					}
 
 					if resp.Canceled {
-						_, _ = fmt.Fprintf(outputWriter, "watch canceled: %s\n", resp.CancelReason)
-						return nil
+						// A transport may report the end of the local context
+						// as a cancellation: that is still the graceful exit.
+						if ctx.Err() != nil {
+							return nil
+						}
+						return resp.Err()
 					}
 
 					if outputFormat == "json" {
