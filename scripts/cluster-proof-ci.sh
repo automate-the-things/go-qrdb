@@ -136,6 +136,11 @@ write_inventory() {
 		printf '  "network": "%s",\n' "$network"
 		printf '  "memory": "%s",\n' "$node_memory"
 		printf '  "cpus": "%s",\n' "$node_cpus"
+		# CLUSTERPROOF_STATE_MACHINE names each node's --sm; unset, the
+		# image default stands. The etcd listener needs mvcc.
+		if [ -n "${CLUSTERPROOF_STATE_MACHINE:-}" ]; then
+			printf '  "state_machine": "%s",\n' "$CLUSTERPROOF_STATE_MACHINE"
+		fi
 		printf '  "credentials": {\n'
 		printf '    "ca_file": "%s/tls/ca.pem",\n' "$dir"
 		printf '    "cert_file": "%s/admin.pem",\n' "$dir"

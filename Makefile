@@ -837,6 +837,74 @@ test-fips-touched:
 test-clusterproof:
 	cd test/clusterproof && $(GOTEST) -tags "$(MIN_TAGS),clusterproof" ./...
 
+# Unit tests of the etcd conformance harness, a separate module under the etcdconformance tag.
+.PHONY: test-etcdconformance
+test-etcdconformance:
+	cd test/etcdconformance && $(GOTEST) -tags "$(MIN_TAGS),etcdconformance" ./...
+	cd test/etcdconformance/storage && $(GOTEST) -tags "$(MIN_TAGS),etcdconformance" ./...
+
+# The conformance harness command, run in its module; arguments are paths from there.
+ETCD_CONFORMANCE_RUN = cd test/etcdconformance && $(GO) run -tags "$(MIN_TAGS),etcdconformance" ./cmd/etcdconformance
+
+# Fail unless versions.json pins the newest stable Kubernetes minors and tags the module proxy serves (network).
+.PHONY: etcd-conformance-versions-check
+etcd-conformance-versions-check:
+	$(ETCD_CONFORMANCE_RUN) versions-check
+
+# Assemble the legs' reports in ETCD_CONFORMANCE_LEGS into result.json and print the summary; fail unless every leg passed.
+# ETCD_CONFORMANCE_DIGEST is the image under test, empty for a run of the versions suite alone.
+ETCD_CONFORMANCE_LEGS ?= build/etcd-conformance/legs
+ETCD_CONFORMANCE_OUT ?= build/etcd-conformance/result.json
+ETCD_CONFORMANCE_SUITES ?= versions
+ETCD_CONFORMANCE_COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null)
+ETCD_CONFORMANCE_DIGEST ?=
+.PHONY: etcd-conformance-result
+etcd-conformance-result:
+	@$(ETCD_CONFORMANCE_RUN) result -suites "$(ETCD_CONFORMANCE_SUITES)" -legs "$(abspath $(ETCD_CONFORMANCE_LEGS))" \
+		-commit "$(ETCD_CONFORMANCE_COMMIT)" -image-digest "$(ETCD_CONFORMANCE_DIGEST)" -out "$(abspath $(ETCD_CONFORMANCE_OUT))"
+
+# The conformance cluster: the release image with the etcd listener built in, three nodes on the
+# mvcc state machine and one etcd-enabled database (scripts/etcd-conformance.sh). Every leg past
+# `versions` starts from etcd-conformance-up and reads $(ETCD_CONFORMANCE_DIR)/etcd.env.
+ETCD_CONFORMANCE_IMAGE ?= qrdbd-etcd:$(BUILD_VERSION)
+ETCD_CONFORMANCE_DIR ?= build/etcd-conformance/cluster
+.PHONY: etcd-conformance-image
+etcd-conformance-image:
+	$(MAKE) docker-build-release RELEASE_IMAGE="$(ETCD_CONFORMANCE_IMAGE)" \
+		RELEASE_IMAGE_TAGS="codec_json raft qrdb_ts qrdb_vector qrdb_etcd"
+
+.PHONY: etcd-conformance-up
+etcd-conformance-up:
+	GO="$(GO)" ETCD_CONFORMANCE_TAGS="$(MIN_TAGS),etcdconformance" \
+		scripts/etcd-conformance.sh up "$(ETCD_CONFORMANCE_DIR)" "$(ETCD_CONFORMANCE_IMAGE)"
+
+# Every node's log in $(ETCD_CONFORMANCE_DIR)/logs, with no key, PIN or token in it.
+.PHONY: etcd-conformance-logs
+etcd-conformance-logs:
+	scripts/etcd-conformance.sh logs "$(ETCD_CONFORMANCE_DIR)"
+
+# Remove the cluster and throw away the run's admin certificate, keys and PINs.
+.PHONY: etcd-conformance-down
+etcd-conformance-down:
+	scripts/etcd-conformance.sh down "$(ETCD_CONFORMANCE_DIR)"
+
+# The `cluster` suite: every node serves the database's etcd listener.
+.PHONY: etcd-conformance-cluster
+etcd-conformance-cluster:
+	set -a && . "$(abspath $(ETCD_CONFORMANCE_DIR))/etcd.env" && set +a && \
+		cd test/etcdconformance && $(GOTEST) -tags "$(MIN_TAGS),etcdconformance,etcdconformance_cluster" \
+		-run '^TestCluster_' ./cluster/
+
+# The `storage` suite: one Kubernetes minor's storage helpers, K8S_MINOR of versions.json, with that minor's store and client.
+K8S_MINOR ?=
+.PHONY: etcd-conformance-storage
+etcd-conformance-storage:
+	@test -n "$(K8S_MINOR)" || { echo "etcd-conformance-storage: set K8S_MINOR to a minor of test/etcdconformance/versions.json" >&2; exit 2; }
+	set -a && . "$(abspath $(ETCD_CONFORMANCE_DIR))/etcd.env" && set +a && \
+		cd test/etcdconformance/storage && $(GOTEST) -modfile="k8s/$(K8S_MINOR).mod" \
+		-tags "$(MIN_TAGS),etcdconformance,etcdconformance_cluster,k8s_$(subst .,_,$(K8S_MINOR))" \
+		-run '^TestStorageHelpers$$' .
+
 # Unit tests of the synthetic N+1 release behind the test-only qrdb_upgrade_probe tag (docs/rolling-upgrades/engineering.md).
 UPGRADE_PROBE_PKGS := ./pkg/service ./pkg/store ./pkg/cluster/featuregate ./pkg/api/quic/wire
 # With GO_TEST_PKGS set, the probe runs only the probe packages it names, and nothing when it names none.
@@ -2403,7 +2471,7 @@ vet:
 	$(GOVET) $(TAG_FLAG) ./...
 
 # Supported build-tag combinations
-SUPPORTED_TAG_SETS := $(MIN_TAGS) $(MIN_TAGS),integration $(MIN_TAGS),clusterproof $(MIN_TAGS),clusterproof,clusterproof_container $(LINT_TAGS) $(LINT_TAGS),integration $(LINT_TAGS),qrdb_fts $(NOMYSQL_TAGS) $(NOMYSQL_TAGS),integration $(NOPGSQL_TAGS) $(NOPGSQL_TAGS),integration $(NOSQLFAMILY_TAGS) $(NOSQLFAMILY_TAGS),integration $(NOETCD_TAGS) $(NOETCD_TAGS),integration
+SUPPORTED_TAG_SETS := $(MIN_TAGS) $(MIN_TAGS),integration $(MIN_TAGS),clusterproof $(MIN_TAGS),clusterproof,clusterproof_container $(MIN_TAGS),etcdconformance $(MIN_TAGS),etcdconformance,etcdconformance_cluster $(LINT_TAGS) $(LINT_TAGS),integration $(LINT_TAGS),qrdb_fts $(NOMYSQL_TAGS) $(NOMYSQL_TAGS),integration $(NOPGSQL_TAGS) $(NOPGSQL_TAGS),integration $(NOSQLFAMILY_TAGS) $(NOSQLFAMILY_TAGS),integration $(NOETCD_TAGS) $(NOETCD_TAGS),integration
 
 # TEST_TAGS_SETS is the subset of SUPPORTED_TAG_SETS that `make test-tags` runs.
 # CI runs it in the legs TEST_TAGS_LEGS, one job each (ci.yml's test-tags
@@ -2784,8 +2852,8 @@ security: gosec gosec-sdk vuln mod-verify trivy
 # Every direct requirement is at its latest release unless its go.mod line says why it is held.
 .PHONY: deps-check
 # deps-check and deps-bump use the shared depscheck tool.
-DEPS_CHECK_MODULES ?= . sdk/go sdk/go/gorm/conformance test/clusterproof test/performance/cmd/kvcompare test/performance/etcd-benchmark test/performance/qrdb test/performance/tikv test/vanguardprobe
-DEPS_CHECK_VULN_TAGS ?= gormconformance,clusterproof,benchmark
+DEPS_CHECK_MODULES ?= . sdk/go sdk/go/gorm/conformance test/clusterproof test/etcdconformance test/etcdconformance/storage test/performance/cmd/kvcompare test/performance/etcd-benchmark test/performance/qrdb test/performance/tikv test/vanguardprobe
+DEPS_CHECK_VULN_TAGS ?= gormconformance,clusterproof,etcdconformance,benchmark
 
 deps-check:
 	@$(stage-gomodauth) \
@@ -2817,6 +2885,9 @@ test-deps-check:
 # Docker
 
 # docker-build-release builds the release image with the module-credential prelude.
+# RELEASE_IMAGE names it; RELEASE_IMAGE_TAGS, when set, replaces the Dockerfile's BUILD_TAGS.
+RELEASE_IMAGE ?= qrdbd:$(BUILD_VERSION)
+RELEASE_IMAGE_TAGS ?=
 .PHONY: docker-build-release
 docker-build-release:
 	@$(stage-gomodauth) \
@@ -2824,7 +2895,8 @@ docker-build-release:
 	  --secret id=gomodauth,env=GOMODAUTH \
 	  $(DEVCACHE_APT_SECRET) \
 	  --build-arg BUILD_VERSION=$(BUILD_VERSION) \
-	  -t qrdbd:$(BUILD_VERSION) .
+	  $(if $(RELEASE_IMAGE_TAGS),--build-arg BUILD_TAGS="$(RELEASE_IMAGE_TAGS)") \
+	  -t $(RELEASE_IMAGE) .
 
 .PHONY: docker-run-release
 docker-run-release:
@@ -2838,7 +2910,7 @@ docker-run-devcontainer:
 # The CI image
 DEVCONTAINER_DIR     := build/docker/devcontainer
 DEVCONTAINER_COMPOSE := $(DEVCONTAINER_DIR)/compose.yaml
-DEVCONTAINER_MODULES := . sdk/go sdk/go/gorm/conformance test/clusterproof \
+DEVCONTAINER_MODULES := . sdk/go sdk/go/gorm/conformance test/clusterproof test/etcdconformance test/etcdconformance/storage \
 	test/performance/cmd/kvcompare test/performance/etcd-benchmark \
 	test/performance/qrdb test/performance/tikv test/vanguardprobe \
 	test/integration/testdata/released

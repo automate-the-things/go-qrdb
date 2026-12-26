@@ -1,5 +1,6 @@
 # Each line is the fingerprint of one reviewed gitleaks finding that is not a
 # secret: commit:file:rule:line. Only that finding in that commit is ignored.
+# An entry without a commit, file:rule:line, ignores that line in every commit.
 
 # #2621: TestProcess_Outcomes_MapKeysNeverSerialized keys a map by the fixed
 # test value "tok-7c1e0a9b2d4f" to prove Outcomes never disclose a map key.
@@ -18,3 +19,21 @@ c6965e9124268f4d870eb4181fafedcb9456b7ae:pkg/secret/outcome_test.go:generic-api-
 # lines cover only the commit that added it and its forge bot copy.
 2c7c0ab33254f46681ba474625e3f4ef42cf1141:pkg/api/mcp/so_factor_request_test.go:generic-api-key:37
 1a5ab2d8aa46734826a40470736b3c8dd4404f57:pkg/api/mcp/so_factor_request_test.go:generic-api-key:37
+
+# #2209: the go.sum of each Kubernetes minor's modfile. Every line holds the
+# public h1: checksum of a module whose path the generic-api-key rule reads as
+# a key name (golang.org/x/oauth2, k8s.io/api, apimachinery, apiserver); the
+# scanner skips such lines only in a file named go.sum. The merge queue gives
+# the commit a new hash, so these name the file and the line, not the commit.
+test/etcdconformance/storage/k8s/1.36.sum:generic-api-key:188
+test/etcdconformance/storage/k8s/1.36.sum:generic-api-key:236
+test/etcdconformance/storage/k8s/1.36.sum:generic-api-key:238
+test/etcdconformance/storage/k8s/1.36.sum:generic-api-key:240
+test/etcdconformance/storage/k8s/1.37.sum:generic-api-key:192
+test/etcdconformance/storage/k8s/1.37.sum:generic-api-key:225
+test/etcdconformance/storage/k8s/1.37.sum:generic-api-key:227
+test/etcdconformance/storage/k8s/1.37.sum:generic-api-key:229
+test/etcdconformance/storage/k8s/1.38.sum:generic-api-key:162
+test/etcdconformance/storage/k8s/1.38.sum:generic-api-key:193
+test/etcdconformance/storage/k8s/1.38.sum:generic-api-key:195
+test/etcdconformance/storage/k8s/1.38.sum:generic-api-key:197
