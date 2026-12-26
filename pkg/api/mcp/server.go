@@ -150,6 +150,11 @@ type Server struct {
 	// with DEFAULT-DENY semantics.
 	toolPerms *authmw.MCPToolRegistry
 
+	// toolMethods maps the name of each tool derived from a module method to
+	// that method's full gRPC name (serverTool.Method). addTools fills it as
+	// the server is built; it is only read after that.
+	toolMethods map[string]string
+
 	// publicToolsErr is the refusal of a module's public-tool declaration
 	// (registerPublicTools), surfaced by Start so the server never serves a
 	// surface it refused.
@@ -159,7 +164,7 @@ type Server struct {
 	// decided as the options are applied, before any tool handler exists: Start
 	// returns it and every tool call is refused with it, so neither this
 	// server's listener nor an embedder serving MCPServer on its own
-	// dispatches through rules MCP never charges (#2632).
+	// dispatches through a rule no call of this server is charged to (#2632).
 	methodRuleErr error
 
 	// methodRuleMW and methodRuleLimits are the middleware, and the rule
@@ -852,7 +857,7 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	// rule, so a server allowed now is never refused later (#2636).
 	s.methodRuleMW = s.authMW
 	s.methodRuleLimits = methodrulecheck.MarkChecked(s.authMW)
-	s.methodRuleErr = unenforcedMethodRuleError(s.methodRuleLimits)
+	s.methodRuleErr = unenforcedMethodRuleError(s.methodRuleLimits, s.modules...)
 	if s.sealedWindowDispatch != nil {
 		s.sealedPath = NewSealedWindowServer(s.addr, s.barrierSvc, s.ceremonySvc, s.credentialSvc, s.sealedWindowDispatch, func(sealed *Server) {
 			// What the sealed tools themselves read, as this server's
@@ -883,11 +888,12 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	s.toolMiddlewares = []mcpserver.ToolHandlerMiddleware{errorCodeMiddleware()}
 	// SECOND, and unconditional: the method-rule gate defers the wipe of the
 	// request's SO factor before any middleware below it can return early,
-	// and refuses every call while the middleware carries a method rule MCP
-	// never charges -- ahead of the awaiting-admin-credential gate, so the
-	// refusal is the permanent one, not that gate's retryable unavailable
-	// (#2636). It is registered whatever the server was built with: a
-	// middleware applied after NewServer is checked by it too.
+	// and refuses every call while the middleware carries a method rule this
+	// server refuses (methodRuleVerdict) -- ahead of the
+	// awaiting-admin-credential gate, so the refusal is the permanent one, not
+	// that gate's retryable unavailable (#2636). It is registered whatever the
+	// server was built with: a middleware applied after NewServer is checked by
+	// it too.
 	s.toolMiddlewares = append(s.toolMiddlewares, s.methodRuleGateMiddleware())
 	// The awaiting-admin-credential gate (go-qrdb#548 review item 3) runs
 	// BEFORE toolAuthzMiddleware so it can admit its two allowed tools with
@@ -1165,7 +1171,8 @@ func (s *Server) Start() error {
 		return s.publicToolsErr
 	}
 	// A method rate-limit rule on the effective middleware is refused before
-	// the listener binds: MCP would never charge it (#2632).
+	// the listener binds when it names no method the server's modules serve on
+	// some transport (#2632).
 	if err := s.methodRuleRefusal(); err != nil {
 		return err
 	}

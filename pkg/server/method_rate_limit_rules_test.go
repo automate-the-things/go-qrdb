@@ -123,7 +123,6 @@ func TestStart_MethodRuleRefusedOnListenerThatIgnoresIt(t *testing.T) {
 	}{
 		{"rest", protocolFlags{rest: true, grpc: true}, authmw.TransportREST},
 		{"quic", protocolFlags{quic: true}, authmw.TransportQUIC},
-		{"mcp", protocolFlags{mcp: true}, authmw.TransportMCP},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _, err := startMethodRuleNode(t, testConfigFull(t, tc.flags, ""), healthpb.Health_Check_FullMethodName, healthModule{})
@@ -133,6 +132,19 @@ func TestStart_MethodRuleRefusedOnListenerThatIgnoresIt(t *testing.T) {
 			}
 			requireNoListener(t, srv)
 		})
+	}
+}
+
+// TestStart_MethodRuleAcceptedOnMCP: the MCP listener admits through
+// AuthMiddleware.Admit, so a node serving it starts with a rule on a module
+// method.
+func TestStart_MethodRuleAcceptedOnMCP(t *testing.T) {
+	srv, _, err := startMethodRuleNode(t, testConfigFull(t, protocolFlags{mcp: true}, ""), healthpb.Health_Check_FullMethodName, healthModule{})
+	if err != nil {
+		t.Fatalf("Start with a rule on the module method %s: %v", healthpb.Health_Check_FullMethodName, err)
+	}
+	if srv.MCPAddr() == "" {
+		t.Fatal("the MCP listener did not open")
 	}
 }
 
@@ -364,8 +376,9 @@ func TestStart_ModuleServiceInBuiltinProtoPackageAccepted(t *testing.T) {
 
 // TestStart_MCPOptionMiddlewareMethodRuleRefused: a middleware an embedder
 // installs on the MCP listener through WithMCPServerOptions is checked too: a
-// method rule on it stops the node, naming the MCP listener, though the
-// node's own middleware declares none (#2632).
+// method rule on it naming a method of a module that listener does not serve
+// stops the node, naming the MCP listener, though the node's own middleware
+// declares none (#2632).
 func TestStart_MCPOptionMiddlewareMethodRuleRefused(t *testing.T) {
 	policies := ratelimit.NewRegistry()
 	policies.RegisterMethod(healthpb.Health_Check_FullMethodName, methodRulePolicy)
@@ -377,7 +390,7 @@ func TestStart_MCPOptionMiddlewareMethodRuleRefused(t *testing.T) {
 		WithCeremonyCA(testServerCA),
 		WithAuthMiddleware(authmw.New(allowAll{})),
 		WithModule(healthModule{}),
-		WithMCPServerOptions(mcpapi.WithAuthMiddleware(mcpMW)))
+		WithMCPServerOptions(mcpapi.WithServiceModules(nil), mcpapi.WithAuthMiddleware(mcpMW)))
 	err := srv.Start()
 	if err == nil {
 		srv.Stop()
@@ -413,7 +426,7 @@ func TestStart_MCPOptionMiddlewareMethodRuleRefusedBeforeAnyListener(t *testing.
 		WithCeremonyCA(testServerCA),
 		WithAuthMiddleware(authmw.New(allowAll{})),
 		WithModule(healthModule{}),
-		WithMCPServerOptions(mcpapi.WithListener(mcpLn), mcpapi.WithAuthMiddleware(mcpMW)))
+		WithMCPServerOptions(mcpapi.WithServiceModules(nil), mcpapi.WithListener(mcpLn), mcpapi.WithAuthMiddleware(mcpMW)))
 	err = srv.Start()
 	if err == nil {
 		srv.Stop()
@@ -469,7 +482,7 @@ func TestStart_MCPServerOptionsRunOnce(t *testing.T) {
 			WithCeremonyCA(testServerCA),
 			WithAuthMiddleware(authmw.New(allowAll{})),
 			WithModule(healthModule{}),
-			WithMCPServerOptions(mcpapi.WithAuthMiddleware(mcpMW), func(*mcpapi.Server) { runs.Add(1) }))
+			WithMCPServerOptions(mcpapi.WithServiceModules(nil), mcpapi.WithAuthMiddleware(mcpMW), func(*mcpapi.Server) { runs.Add(1) }))
 		err := srv.Start()
 		if err == nil {
 			srv.Stop()
@@ -502,7 +515,7 @@ func TestStart_MCPMethodRuleRefusedOnAnOccupiedPort(t *testing.T) {
 		WithCeremonyCA(testServerCA),
 		WithAuthMiddleware(authmw.New(allowAll{})),
 		WithModule(healthModule{}),
-		WithMCPServerOptions(mcpapi.WithAuthMiddleware(mcpMW)))
+		WithMCPServerOptions(mcpapi.WithServiceModules(nil), mcpapi.WithAuthMiddleware(mcpMW)))
 	err := srv.Start()
 	if err == nil {
 		srv.Stop()

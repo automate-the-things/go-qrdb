@@ -18,23 +18,29 @@ import (
 	"net"
 	"slices"
 
+	"google.golang.org/grpc"
+
 	"github.com/jeremyhahn/go-qrdb/internal/builtinmethod"
 	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
+	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 )
 
-// unenforcedMethodRuleError returns the refusal of a method rate-limit rule
-// in limits, the registry of the middleware this listener admits through,
-// and nil when it declares none. MCP authorizes a tool call through AuthorizeMCP, which never
-// charges a method rule's bucket, so a rule on it would be accepted and then
-// ignored on every call. The listener checks the middleware it was actually
-// given -- by the node, by WithAuthMiddleware in a WithMCPServerOptions
-// option, or by an embedder starting the server on its own -- so no rule
-// escapes the check. NewServer runs it as the options are applied, before
-// any tool handler exists. The rules are frozen as they are read
-// (ratelimit.Registry.FreezeMethods), so none joins after it (#2632).
-func unenforcedMethodRuleError(limits *ratelimit.Registry) error {
+// unenforcedMethodRuleError returns the refusal of a method rate-limit rule in
+// limits, the registry of the middleware a listener serving modules admits
+// through, and nil when it takes every rule limits declares. A tool derived
+// from a module method is admitted under the method's name (AuthorizeMCP), so
+// a rule naming a method the modules serve on some transport is taken
+// (moduleMethods), the rule a node takes for its gRPC and Unix listeners. A
+// rule on any other name is refused: no call would ever be charged to it. The
+// listener checks the middleware it was actually given -- by the node, by
+// WithAuthMiddleware in a WithMCPServerOptions option, or by an embedder
+// starting the server on its own -- so no rule escapes the check. NewServer
+// runs it as the options are applied, before any tool handler exists. The
+// rules are frozen as they are read (ratelimit.Registry.FreezeMethods), so
+// none joins after it (#2632).
+func unenforcedMethodRuleError(limits *ratelimit.Registry, modules ...apimodule.ServiceModule) error {
 	rules := limits.FreezeMethods()
 	if len(rules) == 0 {
 		return nil
@@ -51,7 +57,54 @@ func unenforcedMethodRuleError(limits *ratelimit.Registry) error {
 			return err
 		}
 	}
-	return &ratelimit.UnenforcedMethodRuleError{Method: methods[0], Transport: string(authmw.TransportMCP)}
+	served := moduleMethods(modules)
+	for _, method := range methods {
+		if _, ok := served[method]; !ok {
+			return &ratelimit.UnenforcedMethodRuleError{Method: method, Transport: string(authmw.TransportMCP)}
+		}
+	}
+	return nil
+}
+
+// moduleMethods returns the full names of the methods modules register
+// through RegisterGRPC and RegisterQUIC that some transport serves, the set a
+// node checks its own rules against. A streaming method, and one a module
+// registers for QUIC alone, counts though it has no tool: this listener never
+// charges its rule, and serves no call of it that could escape the rule. A
+// stream registered for QUIC alone that QUIC does not serve is left out: no
+// transport serves it.
+func moduleMethods(modules []apimodule.ServiceModule) map[string]struct{} {
+	served := &servedMethods{names: make(map[string]struct{})}
+	for _, m := range modules {
+		served.fromQUICHook = false
+		m.RegisterGRPC(served)
+		served.fromQUICHook = true
+		m.RegisterQUIC(served)
+	}
+	return served.names
+}
+
+// servedMethods is a grpc.ServiceRegistrar that records the full name of every
+// method and stream it is handed that some transport serves, and serves
+// nothing.
+type servedMethods struct {
+	names map[string]struct{}
+	// fromQUICHook is set while the registrar is handed to RegisterQUIC.
+	fromQUICHook bool
+}
+
+// RegisterService implements grpc.ServiceRegistrar.
+func (r *servedMethods) RegisterService(desc *grpc.ServiceDesc, _ any) {
+	for _, m := range desc.Methods {
+		r.names["/"+desc.ServiceName+"/"+m.MethodName] = struct{}{}
+	}
+	for _, st := range desc.Streams {
+		// QUIC serves server-streaming methods only (quicapi.ProjectsStream).
+		if r.fromQUICHook && (st.ClientStreams || !st.ServerStreams) {
+			continue
+		}
+		r.names["/"+desc.ServiceName+"/"+st.StreamName] = struct{}{}
+	}
 }
 
 // methodRuleVerdict is the refusal of a method rate-limit rule on the
@@ -72,7 +125,7 @@ func unenforcedMethodRuleError(limits *ratelimit.Registry) error {
 func (s *Server) methodRuleVerdict() error {
 	mw := s.authMW
 	if mw != s.methodRuleMW {
-		if err := unenforcedMethodRuleError(mw.RateLimitPolicies()); err != nil {
+		if err := unenforcedMethodRuleError(mw.RateLimitPolicies(), s.modules...); err != nil {
 			return err
 		}
 		return replacedMiddlewareError{}
@@ -80,13 +133,14 @@ func (s *Server) methodRuleVerdict() error {
 	// The verdict is decided on this one snapshot of the registry and cached
 	// against it. Every registry installed after NewServer marked the
 	// middleware is frozen (authmw.WithRateLimitPolicies), so the verdict of a
-	// cached registry cannot change.
+	// cached registry cannot change. A registry not cached yet is judged on the
+	// modules s serves, as NewServer judged the first.
 	limits := mw.RateLimitPolicies()
 	s.methodRuleMu.Lock()
 	defer s.methodRuleMu.Unlock()
 	if limits != s.methodRuleLimits {
 		s.methodRuleLimits = limits
-		s.methodRuleErr = unenforcedMethodRuleError(limits)
+		s.methodRuleErr = unenforcedMethodRuleError(limits, s.modules...)
 	}
 	return s.methodRuleErr
 }
