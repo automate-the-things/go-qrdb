@@ -177,6 +177,23 @@ is assigning yourself a role carrying a permission you lack, the built-in
 `user` role included. Assigning `user` to somebody else is how their account
 gets crypto-use ([architecture.md](architecture.md#the-grant-rule)).
 
+**Say what a role is for.** A role can carry a display name, a description,
+attributes and metadata labels. They grant nothing; they tell the next
+administrator what the role is.
+
+```bash
+ROLE=$(qrdb roles get-by-name readonly --tenant-id acme --output json | jq -r .id)
+qrdb roles update "$ROLE" --display-name "Read only" \
+     --description "Reads data, changes none" --metadata team=platform
+qrdb roles get "$ROLE"
+```
+
+An update changes only what you name. Give a flag as `""` to clear it.
+`--attribute` and `--metadata` replace every entry, so repeat the ones you want
+to keep ([cli.md](cli.md#qrdb-roles-update-id)). While you are upgrading a
+cluster, wait until every node runs the new release before you set them: a node
+that is still on an older one drops them from any role it updates.
+
 **Let a release team activate and confirm updates on your devices.** The
 `ota:activate` and `ota:confirm` permissions belong to your tenant, so a custom
 role carrying them in `acme` reaches `acme`'s devices and no other tenant's.
