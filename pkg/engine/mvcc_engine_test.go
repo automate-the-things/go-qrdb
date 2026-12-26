@@ -3790,8 +3790,8 @@ func TestMVCCEngine_TSApplyRetention_DeletesExpiredPoints(t *testing.T) {
 	oldPoint := now.Add(-2 * time.Hour)
 	newPoint := now.Add(-time.Minute)
 
-	writeOld := mustEncode(protocol.EncodeTSWrite("cpu.usage", oldPoint.UnixNano(), 1, nil))
-	writeNew := mustEncode(protocol.EncodeTSWrite("cpu.usage", newPoint.UnixNano(), 2, nil))
+	writeOld := protocol.AppendTSMetricCap(mustEncode(protocol.EncodeTSWrite("cpu.usage", oldPoint.UnixNano(), 1, nil)), 0, true)
+	writeNew := protocol.AppendTSMetricCap(mustEncode(protocol.EncodeTSWrite("cpu.usage", newPoint.UnixNano(), 2, nil)), 0, true)
 	wEntries := []sm.Entry{{Index: 1, Cmd: writeOld}, {Index: 2, Cmd: writeNew}}
 	wResults := make([]sm.Result, 2)
 	if err := eng.Update(context.Background(), wEntries, wResults); err != nil {

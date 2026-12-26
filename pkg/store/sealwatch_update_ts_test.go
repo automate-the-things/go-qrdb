@@ -60,8 +60,8 @@ func TestPebbleStateMachine_TSWriteAcrossGateCloseAfterUpdateAdmits(t *testing.T
 		name string
 		cmd  []byte
 	}{
-		{"TSWrite", mustEncode(protocol.EncodeTSWrite("cpu.usage", at.UnixNano(), 1.5, nil))},
-		{"TSWritePoint", mustEncode(protocol.EncodeTSWritePoint("cpu.usage", at.UnixNano(), 1.5, nil))},
+		{"TSWrite", mustEncodeTS(protocol.EncodeTSWrite("cpu.usage", at.UnixNano(), 1.5, nil))},
+		{"TSWritePoint", mustEncodeTS(protocol.EncodeTSWritePoint("cpu.usage", at.UnixNano(), 1.5, nil))},
 	}
 	for _, w := range writes {
 		t.Run(w.name, func(t *testing.T) {

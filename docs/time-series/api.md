@@ -84,7 +84,9 @@ wins. With `default_retention` at zero, its default, such metrics keep every
 point.
 
 `TSDeleteRequest`: `metric`, optional `tags`, optional `start_ns`/`end_ns`.
-**With no range, the whole series is deleted.**
+**With no range, the whole series is deleted.** The default end is the largest
+timestamp, so points dated in the future go too. Points of another metric, such
+as `disk:0` for `disk`, stay.
 
 `TSListMetricsRequest`: optional `prefix` and `limit`.
 

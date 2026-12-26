@@ -43,6 +43,8 @@ type Storage struct {
 	reader storage.Reader
 	// closed is shared with every View of this Storage.
 	closed *atomic.Bool
+	// previousKeys asks for the previous release's keys (SelectKeys).
+	previousKeys bool
 }
 
 // New creates a new time-series Storage over the given storage.Storage. The
@@ -61,7 +63,7 @@ func New(stg storage.Storage) (*Storage, error) {
 // go to the batch each write method is given. The view shares s's closed
 // state.
 func (s *Storage) View(r storage.Reader) *Storage {
-	return &Storage{stg: s.stg, reader: r, closed: s.closed}
+	return &Storage{stg: s.stg, reader: r, closed: s.closed, previousKeys: s.previousKeys}
 }
 
 // Write stages a single data point into batch.
@@ -95,12 +97,25 @@ func (s *Storage) WritePoint(batch storage.Batch, point *DataPoint) error {
 }
 
 // writePointInBatch stages a point's record and its metric/tag index entries
-// into batch. The caller has already validated point.
+// into batch. The caller has already validated point. A key that is too long
+// is refused before anything is staged.
 func (s *Storage) writePointInBatch(batch storage.Batch, point *DataPoint) error {
-	key := buildDataPointKey(point.Metric, point.Timestamp, point.Tags)
+	previous, err := s.usesPreviousKeys(batch)
+	if err != nil {
+		return err
+	}
+	key, err := newPointKey(point, previous)
+	if err != nil {
+		return err
+	}
 	encoded, err := encodeDataPoint(point)
 	if err != nil {
 		return err
+	}
+	if !previous {
+		if err := recordKeyLayout(batch); err != nil {
+			return err
+		}
 	}
 	if err := batch.Set(key, encoded); err != nil {
 		return &WriteError{Err: err}
@@ -108,11 +123,12 @@ func (s *Storage) writePointInBatch(batch storage.Batch, point *DataPoint) error
 	if err := s.updateMetricIndexInBatch(batch, point.Metric); err != nil {
 		return err
 	}
-	return s.updateTagIndexesInBatch(batch, point.Tags)
+	return s.updateTagIndexesInBatch(batch, point.Tags, previous)
 }
 
 // WriteBatch stages multiple data points into batch, along with the metric
-// and tag index entries their metrics and tags require.
+// and tag index entries their metrics and tags require. One point whose key is
+// too long refuses the whole batch before anything is staged.
 func (s *Storage) WriteBatch(batch storage.Batch, points []DataPoint) error {
 	if s.closed.Load() {
 		return &ClosedError{}
@@ -127,22 +143,43 @@ func (s *Storage) WriteBatch(batch storage.Batch, points []DataPoint) error {
 		}
 	}
 
+	if len(points) == 0 {
+		return nil
+	}
+
+	previous, err := s.usesPreviousKeys(batch)
+	if err != nil {
+		return err
+	}
+	keys := make([][]byte, len(points))
+	for i := range points {
+		key, err := newPointKey(&points[i], previous)
+		if err != nil {
+			return err
+		}
+		keys[i] = key
+	}
+	if !previous {
+		if err := recordKeyLayout(batch); err != nil {
+			return err
+		}
+	}
+
 	uniqueMetrics := make(map[string]bool)
 	uniqueTags := make(map[string]bool)
 
 	for i := range points {
-		key := buildDataPointKey(points[i].Metric, points[i].Timestamp, points[i].Tags)
 		encoded, err := encodeDataPoint(&points[i])
 		if err != nil {
 			return err
 		}
-		if err := batch.Set(key, encoded); err != nil {
+		if err := batch.Set(keys[i], encoded); err != nil {
 			return &WriteError{Err: err}
 		}
 
 		uniqueMetrics[points[i].Metric] = true
 		for k, v := range points[i].Tags {
-			uniqueTags[k+":"+v] = true
+			uniqueTags[string(tagIndexKey(k, v, previous))] = true
 		}
 	}
 
@@ -153,9 +190,8 @@ func (s *Storage) WriteBatch(batch storage.Batch, points []DataPoint) error {
 		}
 	}
 
-	for tagKV := range uniqueTags {
-		idxKey := []byte(KeyPrefixTagIndex + tagKV)
-		if err := batch.Set(idxKey, []byte{1}); err != nil {
+	for idxKey := range uniqueTags {
+		if err := batch.Set([]byte(idxKey), []byte{1}); err != nil {
 			return &WriteError{Err: err}
 		}
 	}
@@ -183,19 +219,21 @@ func (s *Storage) Query(metric string, start, end time.Time, opts ...TSQueryOpti
 
 	qo := ApplyTSQueryOptions(opts)
 
-	lowerBound := buildRangeStartKey(metric, start)
-	// Upper bound is exclusive; use end+1ns to include data points at exactly end.
-	upperBound := buildRangeStartKey(metric, end.Add(time.Nanosecond))
+	previous, err := s.usesPreviousKeys(s.reader)
+	if err != nil {
+		return nil, err
+	}
+	keys := closedPointRange(metric, start, end, previous)
 
-	iter := s.reader.NewIterator(&storage.IteratorOptions{
-		LowerBound: lowerBound,
-		UpperBound: upperBound,
-	})
+	iter := s.reader.NewIterator(keys.iteratorOptions())
 	defer func() { _ = iter.Close() }()
 
 	var results []DataPoint
 
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
+		if !keys.holds(iter.Key()) {
+			continue
+		}
 		// A seal during the copy leaves Value nil with the seal on Error:
 		// that is a retryable read failure, not a corrupt point.
 		raw := iter.Value()
@@ -245,17 +283,20 @@ func (s *Storage) QueryRich(req *QueryRequest) (*QueryResult, error) {
 		return nil, err
 	}
 
-	lowerBound := buildRangeStartKey(req.Metric, req.StartTime)
-	upperBound := buildRangeStartKey(req.Metric, req.EndTime.Add(time.Nanosecond))
+	previous, err := s.usesPreviousKeys(s.reader)
+	if err != nil {
+		return nil, err
+	}
+	keys := closedPointRange(req.Metric, req.StartTime, req.EndTime, previous)
 
-	iter := s.reader.NewIterator(&storage.IteratorOptions{
-		LowerBound: lowerBound,
-		UpperBound: upperBound,
-	})
+	iter := s.reader.NewIterator(keys.iteratorOptions())
 	defer func() { _ = iter.Close() }()
 
 	points := make([]*DataPoint, 0)
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
+		if !keys.holds(iter.Key()) {
+			continue
+		}
 		// A seal during the copy leaves Value nil with the seal on Error:
 		// that is a retryable read failure, not a corrupt point.
 		raw := iter.Value()
@@ -303,6 +344,16 @@ func (s *Storage) QueryRich(req *QueryRequest) (*QueryResult, error) {
 // The matching scan reads through batch itself (not the Storage's own
 // storage.Reader), so a delete sees points an earlier entry of the same apply
 // batch already wrote.
+//
+// A request with no start time begins at the smallest timestamp a point key
+// can hold and one with no end time ends at the largest, never at a time taken
+// from the clock: the same request over the same points deletes the same set
+// wherever and whenever it is applied.
+//
+// On the previous release's keys (SelectKeys) the delete keeps that release's
+// rules, so that every member of a group agrees: the default start is 1970,
+// the default end is one hundred years after the applying node's clock, and
+// every point in the key range is deleted whatever its metric.
 func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest) error {
 	if s.closed.Load() {
 		return &ClosedError{}
@@ -311,22 +362,30 @@ func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest) error {
 		return err
 	}
 
-	startTime := req.StartTime
+	previous, err := s.usesPreviousKeys(batch)
+	if err != nil {
+		return err
+	}
+	startTime, endTime := req.StartTime, req.EndTime
 	if startTime.IsZero() {
-		startTime = time.Unix(0, 0)
+		startTime = time.Unix(0, math.MinInt64)
+		if previous {
+			startTime = time.Unix(0, 0)
+		}
 	}
-	endTime := req.EndTime
 	if endTime.IsZero() {
-		endTime = time.Now().Add(100 * 365 * 24 * time.Hour)
+		endTime = time.Unix(0, math.MaxInt64)
+		if previous {
+			endTime = time.Now().Add(100 * 365 * 24 * time.Hour)
+		}
+	}
+	if !previous {
+		if err := recordKeyLayout(batch); err != nil {
+			return err
+		}
 	}
 
-	lowerBound := buildRangeStartKey(req.Metric, startTime)
-	upperBound := buildRangeStartKey(req.Metric, endTime.Add(time.Nanosecond))
-
-	iter := batch.NewIterator(&storage.IteratorOptions{
-		LowerBound: lowerBound,
-		UpperBound: upperBound,
-	})
+	iter := batch.NewIterator(closedPointRange(req.Metric, startTime, endTime, previous).iteratorOptions())
 	defer func() { _ = iter.Close() }()
 
 	var toDelete [][]byte
@@ -425,6 +484,9 @@ const MaxRetentionDeletesPerApply = 10000
 // MaxRetentionDeletesPerApply of them, and the remainder is left for a later
 // call. The scan reads through batch, so it sees points an earlier entry of
 // the same apply batch already wrote.
+//
+// On the previous release's keys (SelectKeys) a point of another metric inside
+// the key range is deleted and counted, as that release does.
 func (s *Storage) ApplyRetention(batch storage.Batch, metric string, cutoff time.Time) error {
 	if s.closed.Load() {
 		return &ClosedError{}
@@ -433,13 +495,17 @@ func (s *Storage) ApplyRetention(batch storage.Batch, metric string, cutoff time
 		return &InvalidMetricError{}
 	}
 
-	lowerBound := buildRangeStartKey(metric, time.Unix(0, 0))
-	upperBound := buildRangeStartKey(metric, cutoff)
+	previous, err := s.usesPreviousKeys(batch)
+	if err != nil {
+		return err
+	}
+	if !previous {
+		if err := recordKeyLayout(batch); err != nil {
+			return err
+		}
+	}
 
-	iter := batch.NewIterator(&storage.IteratorOptions{
-		LowerBound: lowerBound,
-		UpperBound: upperBound,
-	})
+	iter := batch.NewIterator(expiredPointRange(metric, cutoff, previous).iteratorOptions())
 	defer func() { _ = iter.Close() }()
 
 	var toDelete [][]byte
@@ -513,13 +579,13 @@ func (s *Storage) Aggregate(metric string, start, end time.Time, fn AggFunc, int
 		return nil, &InvalidTimeRangeError{Start: start, End: end}
 	}
 
-	lowerBound := buildRangeStartKey(metric, start)
-	upperBound := buildRangeStartKey(metric, end.Add(time.Nanosecond))
+	previous, err := s.usesPreviousKeys(s.reader)
+	if err != nil {
+		return nil, err
+	}
+	keys := closedPointRange(metric, start, end, previous)
 
-	iter := s.reader.NewIterator(&storage.IteratorOptions{
-		LowerBound: lowerBound,
-		UpperBound: upperBound,
-	})
+	iter := s.reader.NewIterator(keys.iteratorOptions())
 	defer func() { _ = iter.Close() }()
 
 	// Collect points into time buckets keyed by bucket index.
@@ -533,6 +599,9 @@ func (s *Storage) Aggregate(metric string, start, end time.Time, fn AggFunc, int
 	intervalNanos := int64(interval)
 
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
+		if !keys.holds(iter.Key()) {
+			continue
+		}
 		// A seal during the copy leaves Value nil with the seal on Error:
 		// that is a retryable read failure, not a corrupt point.
 		raw := iter.Value()
@@ -614,7 +683,7 @@ func (s *Storage) updateMetricIndexInBatch(batch storage.Batch, metric string) e
 }
 
 // updateTagIndexesInBatch stages each tag key:value pair into the tag index.
-func (s *Storage) updateTagIndexesInBatch(batch storage.Batch, tags map[string]string) error {
+func (s *Storage) updateTagIndexesInBatch(batch storage.Batch, tags map[string]string, previous bool) error {
 	if len(tags) == 0 {
 		return nil
 	}
@@ -625,15 +694,14 @@ func (s *Storage) updateTagIndexesInBatch(batch storage.Batch, tags map[string]s
 	sort.Strings(tagKeys)
 
 	for _, k := range tagKeys {
-		key := []byte(KeyPrefixTagIndex + k + ":" + tags[k])
-		if err := batch.Set(key, []byte{1}); err != nil {
+		if err := batch.Set(tagIndexKey(k, tags[k], previous), []byte{1}); err != nil {
 			return &WriteError{Err: err}
 		}
 	}
 	return nil
 }
 
-// buildDataPointKey constructs a composite key for a data point.
+// buildDataPointKey constructs the previous release's key of a data point.
 // Format: "ts:" + metric + ":" + timestamp_ns(8 bytes BE) + ":" + tag_hash(16 hex chars).
 func buildDataPointKey(metric string, timestamp time.Time, tags map[string]string) []byte {
 	tagHash := hashTags(tags)
@@ -656,8 +724,26 @@ func buildDataPointKey(metric string, timestamp time.Time, tags map[string]strin
 	return key
 }
 
-// buildRangeStartKey constructs a key prefix for range scans starting at the
-// given metric and timestamp.
+// pointKeySuffixLen is the length of what follows the timestamp in a point
+// key: ':' and the 16 hex characters of the tag hash.
+const pointKeySuffixLen = 1 + 16
+
+// isOwnPointKey reports whether key, met in a scan of the previous release's
+// keys that starts at rangeStart (a buildRangeStartKey result), is a point of
+// the scanned metric.
+//
+// A metric name may contain ':', so the keys of "cpu:user" lie inside a wide
+// time range of "cpu". Every key of a range shares the prefix "ts:<metric>:",
+// so a point of another metric there has a name that continues past that ':'
+// and a key longer than the scanned metric's own. The length alone therefore
+// decides, exactly as comparing the metric stored in the value would, and it
+// needs neither a value read nor a decode.
+func isOwnPointKey(key, rangeStart []byte) bool {
+	return len(key) == len(rangeStart)+pointKeySuffixLen
+}
+
+// buildRangeStartKey constructs a key prefix for range scans of the previous
+// release's keys starting at the given metric and timestamp.
 // Format: "ts:" + metric + ":" + timestamp_ns(8 bytes BE).
 func buildRangeStartKey(metric string, t time.Time) []byte {
 	keyLen := len(KeyPrefixPoints) + len(metric) + 1 + 8

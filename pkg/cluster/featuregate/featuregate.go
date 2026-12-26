@@ -419,6 +419,20 @@ const IndexNameRanges feature.Feature = "index-name-ranges"
 // every replica rebuilds alike (docs/secondary-indexes/engineering.md).
 const IndexNameRangesRebuild feature.Feature = "index-name-ranges-rebuild"
 
+// timeSeriesCompoundKeys is the time-series write, delete and retention
+// command that works on the compound keys (go-qrdb#2931): the key of a point
+// holds the metric and every tag as members of the compound encoder, so two
+// tag sets never share a key and a range never reaches another metric, and a
+// delete with no start or end runs to a fixed timestamp instead of one read
+// from the applying node's clock. The command carries a trailing compound-keys
+// marker (protocol.AppendTSMetricCap, protocol.EncodeTSDeleteSeries,
+// protocol.EncodeTSApplyRetention). A binary from before it builds the previous
+// release's keys, so until every member of the group advertises this feature
+// the command is proposed without the marker, every replica applies the old
+// keys and rules, and reads use the old keys (docs/time-series/engineering.md).
+// pkg/service holds the same name for the proposer.
+const timeSeriesCompoundKeys feature.Feature = "timeseries-compound-keys"
+
 // CredentialSealedValues is the sealed credential value format: a value under
 // a credential key written as the sealed magic and an AEAD body under the
 // credential data key (pkg/credentials keywrap.go). A binary without it
@@ -443,7 +457,7 @@ const ServingSetPlacement feature.Feature = "serving-set-placement"
 
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, timeSeriesCompoundKeys}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {

@@ -98,7 +98,7 @@ func TestPebbleStateMachine_LookupAdmittedTimeSeriesAcrossGateCloseFinishes(t *t
 			}
 			defer func() { _ = s.Close(context.Background()) }()
 			defer gate.Reopen()
-			applyExtEntries(t, s, []sm.Entry{{Index: 1, Cmd: mustEncode(protocol.EncodeTSWrite("cpu.usage", at.UnixNano(), 1.5, nil))}})
+			applyExtEntries(t, s, []sm.Entry{{Index: 1, Cmd: mustEncodeTS(protocol.EncodeTSWrite("cpu.usage", at.UnixNano(), 1.5, nil))}})
 			applyExtEntries(t, s, []sm.Entry{{Index: 2, Cmd: mustEncode(protocol.EncodeTSSetRetention("cpu.usage", int64(time.Hour), 0, 0))}})
 
 			var closed bool

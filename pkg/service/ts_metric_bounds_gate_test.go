@@ -1,0 +1,281 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package service
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+)
+
+// boundsGatedHost is a clustered host on which every feature but
+// timeSeriesCompoundKeys is active, and that one as active says: a group with
+// a member that ignores the marker.
+type boundsGatedHost struct {
+	*mockHost
+	active bool
+}
+
+func (h *boundsGatedHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return f != timeSeriesCompoundKeys || h.active
+}
+
+var _ FeatureGatedHost = (*boundsGatedHost)(nil)
+
+// The proposer asks for the feature by a name of its own; were it not the
+// name the gate advertises, the marker would never be proposed.
+func TestTimeSeriesCompoundKeys_IsAdvertised(t *testing.T) {
+	if !slices.Contains(featuregate.Supported(), timeSeriesCompoundKeys) {
+		t.Fatalf("featuregate.Supported() lacks %q", timeSeriesCompoundKeys)
+	}
+}
+
+func TestTimeSeriesService_MarkerFollowsTheGate(t *testing.T) {
+	var proposed []byte
+	inner := &mockHost{
+		syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+			proposed = bytes.Clone(cmd)
+			return sm.Result{Value: 1}, nil
+		},
+	}
+	cutoff := time.Unix(0, 1700000000000000000)
+	encode := func(cmd []byte, err error) []byte {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		return cmd
+	}
+	for _, tc := range []struct {
+		name   string
+		host   Host
+		marked bool
+	}{
+		{name: "not active", host: &boundsGatedHost{mockHost: inner}, marked: false},
+		{name: "active", host: &boundsGatedHost{mockHost: inner, active: true}, marked: true},
+		{name: "host that gates nothing", host: inner, marked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewTimeSeriesService(tc.host, 1)
+
+			if err := svc.DeleteSeries(context.Background(), &DeleteRequest{Metric: "disk"}); err != nil {
+				t.Fatalf("DeleteSeries: %v", err)
+			}
+			if want := encode(protocol.EncodeTSDeleteSeries("disk", 0, 0, nil, tc.marked)); !bytes.Equal(proposed, want) {
+				t.Fatalf("DeleteSeries proposed %x, want %x", proposed, want)
+			}
+
+			if err := svc.ApplyRetention(context.Background(), "disk", cutoff); err != nil {
+				t.Fatalf("ApplyRetention: %v", err)
+			}
+			if want := encode(protocol.EncodeTSApplyRetention("disk", cutoff.UnixNano(), tc.marked)); !bytes.Equal(proposed, want) {
+				t.Fatalf("ApplyRetention proposed %x, want %x", proposed, want)
+			}
+		})
+	}
+}
+
+// TestTimeSeriesService_WriteAndReadKeysFollowTheGate: writes carry the marker
+// and reads ask for the compound keys at the same moment, so a read finds what
+// the group writes.
+func TestTimeSeriesService_WriteAndReadKeysFollowTheGate(t *testing.T) {
+	var (
+		proposed []byte
+		previous bool
+	)
+	inner := &mockHost{
+		syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+			proposed = bytes.Clone(cmd)
+			return sm.Result{Value: 1}, nil
+		},
+	}
+	answer := func(query any) (any, error) {
+		switch q := query.(type) {
+		case TSQueryRequest:
+			previous = q.PreviousKeys
+			return []DataPoint{}, nil
+		case TSAggregateRequest:
+			previous = q.PreviousKeys
+			return []AggResult{}, nil
+		case TSRichQueryRequest:
+			previous = q.PreviousKeys
+			return &QueryResult{}, nil
+		default:
+			t.Errorf("unexpected query %T", query)
+			return nil, nil
+		}
+	}
+	inner.syncReadFn = func(_ context.Context, _ uint64, query any) (any, error) { return answer(query) }
+	inner.readWithConsistencyFn = func(_ context.Context, _ uint64, query any, _ consistency.ReadOptions) (any, error) {
+		return answer(query)
+	}
+
+	ctx := context.Background()
+	at := time.Unix(0, 1700000000000000000)
+	rich := &QueryRequest{Metric: "disk", StartTime: at, EndTime: at.Add(1)}
+	var opts consistency.ReadOptions
+	for _, tc := range []struct {
+		name   string
+		host   Host
+		marked bool
+	}{
+		{name: "not active", host: &boundsGatedHost{mockHost: inner}, marked: false},
+		{name: "active", host: &boundsGatedHost{mockHost: inner, active: true}, marked: true},
+		{name: "host that gates nothing", host: inner, marked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewTimeSeriesService(tc.host, 1)
+			point := DataPoint{Metric: "disk", Value: 1, Timestamp: at}
+			for name, write := range map[string]func() error{
+				"Write":      func() error { return svc.Write(ctx, "disk", 1, at, nil) },
+				"WritePoint": func() error { return svc.WritePoint(ctx, &point) },
+				"WriteBatch": func() error { return svc.WriteBatch(ctx, []DataPoint{point}) },
+			} {
+				if err := write(); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				var params protocol.TSWriteParams
+				var err error
+				if proposed[0] == protocol.OpTSWriteBatch {
+					var batch []protocol.TSWriteParams
+					if batch, _, err = protocol.DecodeTSWriteBatch(proposed[1:]); err == nil {
+						params = batch[0]
+					}
+				} else {
+					params, err = protocol.DecodeTSWrite(proposed[1:])
+				}
+				if err != nil {
+					t.Fatalf("%s: decode the proposal: %v", name, err)
+				}
+				if params.CompoundKeys != tc.marked {
+					t.Errorf("%s proposed marker %v, want %v", name, params.CompoundKeys, tc.marked)
+				}
+			}
+			for name, read := range map[string]func() error{
+				"Query": func() error { _, err := svc.Query(ctx, "disk", at, at); return err },
+				"QueryWithConsistency": func() error {
+					_, err := svc.QueryWithConsistency(ctx, "disk", at, at, opts)
+					return err
+				},
+				"Aggregate": func() error { _, err := svc.Aggregate(ctx, "disk", at, at, AggSum, 0); return err },
+				"AggregateWithConsistency": func() error {
+					_, err := svc.AggregateWithConsistency(ctx, "disk", at, at, AggSum, 0, opts)
+					return err
+				},
+				"QueryRich": func() error { _, err := svc.QueryRich(ctx, rich); return err },
+				"QueryRichWithConsistency": func() error {
+					_, err := svc.QueryRichWithConsistency(ctx, rich, opts)
+					return err
+				},
+			} {
+				previous = tc.marked
+				if err := read(); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				if previous == tc.marked {
+					t.Errorf("%s asked for the previous keys: %v, want %v", name, previous, !tc.marked)
+				}
+			}
+		})
+	}
+}
+
+// TestTimeSeriesService_ConsistencyReads_ReturnFailures: a read the host
+// refuses, or answers with another type, is an error and not an empty result.
+func TestTimeSeriesService_ConsistencyReads_ReturnFailures(t *testing.T) {
+	refused := errors.New("read refused")
+	ctx := context.Background()
+	at := time.Unix(0, 1700000000000000000)
+	var opts consistency.ReadOptions
+	for name, read := range map[string]func(svc TimeSeriesServicer) error{
+		"QueryWithConsistency": func(svc TimeSeriesServicer) error {
+			_, err := svc.QueryWithConsistency(ctx, "disk", at, at, opts)
+			return err
+		},
+		"AggregateWithConsistency": func(svc TimeSeriesServicer) error {
+			_, err := svc.AggregateWithConsistency(ctx, "disk", at, at, AggSum, time.Second, opts)
+			return err
+		},
+		"QueryRichWithConsistency": func(svc TimeSeriesServicer) error {
+			_, err := svc.QueryRichWithConsistency(ctx, &QueryRequest{Metric: "disk"}, opts)
+			return err
+		},
+		"ListMetricsWithConsistency": func(svc TimeSeriesServicer) error {
+			_, err := svc.ListMetricsWithConsistency(ctx, "", 1, opts)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var answer any
+			var answerErr error
+			svc := NewTimeSeriesService(&mockHost{
+				readWithConsistencyFn: func(context.Context, uint64, any, consistency.ReadOptions) (any, error) {
+					return answer, answerErr
+				},
+			}, 1)
+
+			answerErr = refused
+			if err := read(svc); !errors.Is(err, refused) {
+				t.Errorf("refused read = %v, want %v", err, refused)
+			}
+			answer, answerErr = "another type", nil
+			var typeErr *unexpectedResultTypeError
+			if err := read(svc); !errors.As(err, &typeErr) {
+				t.Errorf("read answered with another type = %v, want *unexpectedResultTypeError", err)
+			}
+		})
+	}
+}
+
+// TestTimeSeriesService_MetricTooLongForItsField_IsRefused: a metric the
+// command's length field cannot describe is refused before it is proposed.
+func TestTimeSeriesService_MetricTooLongForItsField_IsRefused(t *testing.T) {
+	proposals := 0
+	svc := NewTimeSeriesService(&mockHost{
+		syncProposeFn: func(context.Context, uint64, []byte) (sm.Result, error) {
+			proposals++
+			return sm.Result{Value: 1}, nil
+		},
+	}, 1)
+	ctx := context.Background()
+	at := time.Unix(0, 1700000000000000000)
+	metric := strings.Repeat("m", 1<<16)
+	for name, err := range map[string]error{
+		"Write":          svc.Write(ctx, metric, 1, at, nil),
+		"WritePoint":     svc.WritePoint(ctx, &DataPoint{Metric: metric, Value: 1, Timestamp: at}),
+		"WriteBatch":     svc.WriteBatch(ctx, []DataPoint{{Metric: metric, Value: 1, Timestamp: at}}),
+		"DeleteSeries":   svc.DeleteSeries(ctx, &DeleteRequest{Metric: metric}),
+		"ApplyRetention": svc.ApplyRetention(ctx, metric, at),
+	} {
+		var encErr *EncodeRequestError
+		if !errors.As(err, &encErr) {
+			t.Errorf("%s = %v, want *EncodeRequestError", name, err)
+		}
+	}
+	if proposals != 0 {
+		t.Errorf("%d commands were proposed, want none", proposals)
+	}
+}

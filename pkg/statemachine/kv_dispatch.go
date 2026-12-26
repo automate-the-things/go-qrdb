@@ -291,7 +291,9 @@ func (k *KVStateMachine) handleTSDeleteSeries(payload []byte, revision uint64) (
 		return sm.Result{}, &ServiceNotConfiguredError{Service: "timeseries"}
 	}
 
-	p, err := protocol.DecodeTSDeleteSeries(payload)
+	// The compound-keys marker chooses the built-in engine's keys; a
+	// configured TimeSeriesStore lays out its own.
+	p, _, err := protocol.DecodeTSDeleteSeries(payload)
 	if err != nil {
 		return sm.Result{}, &IncompleteDataError{Reason: "ts delete series: " + err.Error()}
 	}
