@@ -53,11 +53,3 @@ func newRecoveryStrategyForTest(key []byte, delegate SealingStrategy) (*recovery
 	}
 	return newRecoveryStrategyFromBuffer(context.Background(), buf, delegate)
 }
-
-func TestItoa(t *testing.T) {
-	for in, want := range map[int]string{0: "0", 42: "42", -7: "-7"} {
-		if got := itoa(in); got != want {
-			t.Errorf("itoa(%d) = %q, want %q", in, got, want)
-		}
-	}
-}

@@ -15,6 +15,7 @@ package audit
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -43,7 +44,7 @@ func TestRingBuffer_Overflow(t *testing.T) {
 	// Emit 10 events into a capacity-5 buffer.
 	for i := 0; i < 10; i++ {
 		ev := testEvent("overflower", "kv", "put")
-		ev.RequestID = itoa(i)
+		ev.RequestID = strconv.Itoa(i)
 		r.Emit(ctx, ev)
 	}
 
@@ -58,7 +59,7 @@ func TestRingBuffer_Overflow(t *testing.T) {
 		seen[ev.RequestID] = true
 	}
 	for i := 5; i < 10; i++ {
-		if !seen[itoa(i)] {
+		if !seen[strconv.Itoa(i)] {
 			t.Errorf("expected event with requestID %d to be present", i)
 		}
 	}
