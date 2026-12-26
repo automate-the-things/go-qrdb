@@ -177,7 +177,7 @@ func (p RatePolicyConfig) resolved(field string, def RatePolicyConfig) (RatePoli
 }
 
 // Config is the top-level QRDB configuration. It is loaded from a YAML
-// file and validated before use.//
+// file and validated before use.
 // Every field is a configuration key and its tags are the key's whole
 // declaration (see buildRegistry): yaml is the name, default the built-in
 // value, scope whether the value is one node's ("node") or the deployment's
@@ -2283,9 +2283,6 @@ func Load(path string) (*Config, error) {
 	v, err := newConfigViper(path)
 	if err != nil {
 		return nil, err
-	}
-	if err := applyRenamedKeys(v, data); err != nil {
-		return nil, &LoadError{Path: path, Err: err}
 	}
 
 	// Start from defaults so any field absent from every source retains its

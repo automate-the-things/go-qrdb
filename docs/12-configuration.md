@@ -553,7 +553,7 @@ database_defaults:
 - `backend`, when non-empty, must be one of: `memory`, `file`, `pebble`, `raft`, `objstore`.
 - `replicas` must not be negative (>= 0).
 - `raft.cluster_mode`, when non-empty, must be one of: `none`, `local`, `distributed`.
-- The former spelling `raft.clusterMode` is still read; a file with both spellings is refused.
+- `raft.clusterMode`, the spelling of earlier alpha releases, is refused as an unknown key.
 - `raft.state_storage`, when non-empty, must be one of: `pebble`, `file`, `memory`.
 - `replicas` and `raft.*` apply only to a database whose backend is `raft`.
 

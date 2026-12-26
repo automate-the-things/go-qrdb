@@ -64,17 +64,19 @@ func loadDatabaseDefaults(t *testing.T, raft string) (*Config, error) {
 	return Load(path)
 }
 
-// TestLoadDatabaseDefaults: a file may name the cluster mode cluster_mode or,
-// as before, clusterMode, with the same result.
+// TestLoadDatabaseDefaults: a file names the cluster mode cluster_mode, and the
+// environment overrides it.
 func TestLoadDatabaseDefaults(t *testing.T) {
-	for _, tc := range []struct{ name, raft, want string }{
-		{"present name", "    cluster_mode: distributed\n", "distributed"},
-		{"former name", "    clusterMode: distributed\n", "distributed"},
-		{"former name merged in", "    <<: {clusterMode: distributed}\n", "distributed"},
-		{"former name without a value", "    clusterMode:\n", ""},
-		{"neither", "", ""},
+	const env = "QRDB_DATABASE_DEFAULTS_RAFT_CLUSTER_MODE"
+	for _, tc := range []struct{ name, raft, env, want string }{
+		{"set", "    cluster_mode: distributed\n", "", "distributed"},
+		{"absent", "", "", ""},
+		{"environment", "    cluster_mode: distributed\n", "local", "local"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.env != "" {
+				t.Setenv(env, tc.env)
+			}
 			cfg, err := loadDatabaseDefaults(t, tc.raft)
 			if err != nil {
 				t.Fatalf("Load() = %v", err)
@@ -88,52 +90,36 @@ func TestLoadDatabaseDefaults(t *testing.T) {
 	}
 }
 
-// TestLoadDatabaseDefaults_FormerNameEnv: the environment still overrides a
-// cluster mode the file gives under its former name, by either name.
-func TestLoadDatabaseDefaults_FormerNameEnv(t *testing.T) {
-	for _, name := range []string{"QRDB_DATABASE_DEFAULTS_RAFT_CLUSTERMODE", "QRDB_DATABASE_DEFAULTS_RAFT_CLUSTER_MODE"} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv(name, "local")
-			cfg, err := loadDatabaseDefaults(t, "    clusterMode: distributed\n")
-			if err != nil {
-				t.Fatalf("Load() = %v", err)
-			}
-			if got := cfg.DatabaseDefaults.Raft.ClusterMode; got != "local" {
-				t.Fatalf("ClusterMode = %q, want local", got)
+// TestLoadDatabaseDefaults_RefusesOtherSpellings: any other spelling of
+// cluster_mode, clusterMode among them, is an unknown key wherever it stands.
+func TestLoadDatabaseDefaults_RefusesOtherSpellings(t *testing.T) {
+	for _, tc := range []struct{ name, raft, key string }{
+		{"clusterMode", "    clusterMode: distributed\n", "clusterMode"},
+		{"clusterMode without a value", "    clusterMode:\n", "clusterMode"},
+		{"clusterMode merged in", "    <<: {clusterMode: local}\n", "clusterMode"},
+		{"both", "    cluster_mode: local\n    clusterMode: local\n", "clusterMode"},
+		{"ClusterMode", "    ClusterMode: local\n", "ClusterMode"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := loadDatabaseDefaults(t, tc.raft)
+			var unknown *UnknownFieldError
+			if !errors.As(err, &unknown) || unknown.Path != "database_defaults.raft."+tc.key {
+				t.Fatalf("Load() = %v, want an *UnknownFieldError on database_defaults.raft.%s", err, tc.key)
 			}
 		})
 	}
 }
 
-// TestLoadDatabaseDefaults_Refuses: both names in one file, a former name's
-// bad value, and any other spelling are refused, each naming its key.
-func TestLoadDatabaseDefaults_Refuses(t *testing.T) {
-	for _, tc := range []struct {
-		name, raft string
-	}{
-		{"both names", "    cluster_mode: local\n    clusterMode: local\n"},
-		{"both names, one without a value", "    cluster_mode: local\n    clusterMode:\n"},
-		{"both names, one merged in", "    <<: {clusterMode: local}\n    cluster_mode: local\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := loadDatabaseDefaults(t, tc.raft)
-			var ve *ValidationError
-			if !errors.As(err, &ve) || ve.Field != "database_defaults.raft.cluster_mode" {
-				t.Fatalf("Load() = %v, want a *ValidationError on database_defaults.raft.cluster_mode", err)
-			}
-		})
-	}
-	_, err := loadDatabaseDefaults(t, "    clusterMode: global\n")
+// TestLoadDatabaseDefaults_RefusesBadValue: a bad cluster mode is refused with
+// the key and the value named.
+func TestLoadDatabaseDefaults_RefusesBadValue(t *testing.T) {
+	_, err := loadDatabaseDefaults(t, "    cluster_mode: global\n")
 	var de *DatabaseDefaultsError
 	if !errors.As(err, &de) || de.Field != "database_defaults.raft.cluster_mode" {
-		t.Errorf("Load() with a bad value = %v, want a *DatabaseDefaultsError on database_defaults.raft.cluster_mode", err)
-	} else if !strings.Contains(err.Error(), `database_defaults.raft.cluster_mode "global"`) {
-		t.Errorf("Load() with a bad value = %q, want the key and the value named", err)
+		t.Fatalf("Load() = %v, want a *DatabaseDefaultsError on database_defaults.raft.cluster_mode", err)
 	}
-	_, err = loadDatabaseDefaults(t, "    ClusterMode: local\n")
-	var unknown *UnknownFieldError
-	if !errors.As(err, &unknown) || unknown.Path != "database_defaults.raft.ClusterMode" {
-		t.Errorf("Load() with another spelling = %v, want an *UnknownFieldError", err)
+	if !strings.Contains(err.Error(), `database_defaults.raft.cluster_mode "global"`) {
+		t.Errorf("Load() = %q, want the key and the value named", err)
 	}
 }
 

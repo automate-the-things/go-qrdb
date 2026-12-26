@@ -16,11 +16,9 @@ package config
 
 import (
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
 )
 
@@ -145,9 +143,6 @@ func checkStructNode(node *yaml.Node, t reflect.Type, path, file string) error {
 		}
 		field, ok := fields[keyNode.Value]
 		if !ok {
-			if _, renamed := renamedKeys[joinField(path, keyNode.Value)]; renamed {
-				continue
-			}
 			return &UnknownFieldError{File: file, Path: joinField(path, keyNode.Value), Line: keyNode.Line}
 		}
 		if err := checkNode(valNode, field.Type, joinField(path, keyNode.Value), file); err != nil {
@@ -155,56 +150,6 @@ func checkStructNode(node *yaml.Node, t reflect.Type, path, file string) error {
 		}
 	}
 	return nil
-}
-
-// renamedKeys maps the former name of a key to its present one, both in full. A
-// file may still use the former name. Only a key with a scalar value may be
-// listed: checkStructNode looks no deeper under a former name.
-var renamedKeys = map[string]string{
-	"database_defaults.raft.clusterMode": "database_defaults.raft.cluster_mode",
-}
-
-// applyRenamedKeys gives v, which has read the file holding data, the value of
-// each key the file names by its former name, under the present name. A file
-// that uses both names of one key is refused with a *ValidationError.
-func applyRenamedKeys(v *viper.Viper, data []byte) error {
-	var doc map[string]any
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return err
-	}
-	for former, present := range renamedKeys {
-		if !hasKey(doc, former) {
-			continue
-		}
-		if hasKey(doc, present) {
-			return &ValidationError{Field: present, Reason: "also given by its former name " + former + "; keep only " + present}
-		}
-		value := v.Get(former)
-		if value == nil {
-			continue
-		}
-		parts := strings.Split(present, ".")
-		last := len(parts) - 1
-		merged := map[string]any{parts[last]: value}
-		for _, part := range slices.Backward(parts[:last]) {
-			merged = map[string]any{part: merged}
-		}
-		if err := v.MergeConfigMap(merged); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// hasKey reports whether doc has the dotted key name, with any value.
-func hasKey(doc map[string]any, name string) bool {
-	section, rest, nested := strings.Cut(name, ".")
-	value, ok := doc[section]
-	if !nested || !ok {
-		return ok
-	}
-	sub, _ := value.(map[string]any)
-	return hasKey(sub, rest)
 }
 
 // checkMergeValue validates the value of a "<<" merge key: either a single
