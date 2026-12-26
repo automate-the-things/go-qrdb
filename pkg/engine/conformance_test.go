@@ -434,7 +434,8 @@ func conformanceWatch(t *testing.T, eng *MVCCEngine, hub *watch.Hub) {
 // Storage's own storage.Reader.
 func conformanceTimeSeries(t *testing.T, eng *MVCCEngine) {
 	now := time.Now().UnixNano()
-	tsCmd := mustEncode(protocol.EncodeTSWrite("conf.metric", now, 42.5, map[string]string{"host": "a"}))
+	tsCmd := protocol.AppendTSMetricCap(
+		mustEncode(protocol.EncodeTSWrite("conf.metric", now, 42.5, map[string]string{"host": "a"})), 0, true)
 	results := applyMVCCEntries(t, eng, []sm.Entry{{Index: 100, Cmd: tsCmd}})
 	if results[0].Value != 1 {
 		t.Fatalf("TS write result = %d, want 1", results[0].Value)

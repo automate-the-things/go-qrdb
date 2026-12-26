@@ -207,3 +207,9 @@ func mustEncode(cmd []byte, err error) []byte {
 	}
 	return cmd
 }
+
+// mustEncodeTS is mustEncode for a time-series write in the compound-key
+// layout, the one a read uses unless it asks for the previous keys.
+func mustEncodeTS(cmd []byte, err error) []byte {
+	return protocol.AppendTSMetricCap(mustEncode(cmd, err), 0, true)
+}

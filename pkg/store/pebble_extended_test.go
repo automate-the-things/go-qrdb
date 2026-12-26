@@ -1115,7 +1115,7 @@ func TestPebbleStateMachine_Lookup_TSQuery(t *testing.T) {
 
 	// Write a data point.
 	now := time.Now()
-	writeCmd := mustEncode(protocol.EncodeTSWrite("qry.metric", now.UnixNano(), 42.5, nil))
+	writeCmd := mustEncodeTS(protocol.EncodeTSWrite("qry.metric", now.UnixNano(), 42.5, nil))
 	applyExtEntries(t, s, []sm.Entry{{Index: 1, Cmd: writeCmd}})
 
 	// Query the data.

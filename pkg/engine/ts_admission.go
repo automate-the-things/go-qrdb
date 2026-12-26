@@ -20,6 +20,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
 
@@ -34,6 +35,18 @@ func MetricLimitResult(err error) (sm.Result, bool) {
 		return sm.Result{}, false
 	}
 	return sm.Result{Data: protocol.EncodeLimitRefusal(protocol.LimitMetrics, limit.Max)}, true
+}
+
+// tsWriteRefusal reports whether err is a time-series write refused on its
+// own merits, by the metric cap or for a point key that is too long, and the
+// application result that carries the refusal. Both are decided before the
+// write stages anything.
+func tsWriteRefusal(err error) (sm.Result, bool) {
+	var tooLong *protocol.KeyTooLongError
+	if errors.As(err, &tooLong) {
+		return statemachine.RefusalResult(err), true
+	}
+	return MetricLimitResult(err)
 }
 
 // TSBatchMetrics returns the metric name of every point in points, the

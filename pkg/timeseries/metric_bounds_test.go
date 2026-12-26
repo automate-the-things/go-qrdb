@@ -42,7 +42,7 @@ func storedValues(t *testing.T, s *Storage, metric string) []float64 {
 	var out []float64
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
 		key := string(iter.Key())
-		if len(key) < len(KeyPrefixPoints) || key[:len(KeyPrefixPoints)] != KeyPrefixPoints {
+		if len(key) < len(KeyPrefixPoints) || key[:len(KeyPrefixPoints)] != KeyPrefixPoints || key == string(layoutRecordKey) {
 			continue
 		}
 		dp, err := decodeDataPoint(iter.Value())
@@ -237,13 +237,13 @@ func TestStorage_ApplyRetention_BoundCountsOwnPoints(t *testing.T) {
 }
 
 // TestStorage_Legacy_KeepsTheOldRules pins what a state machine asks for when
-// a command carries no metric-bounds marker: exactly what a member from
+// a command carries no compound-keys marker: exactly what a member from
 // before the marker does with it, so that both hold the same points.
 func TestStorage_Legacy_KeepsTheOldRules(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		at := time.Now()
 		beyond := at.AddDate(102, 0, 0)
-		s := newStorage(t)
+		s := SelectKeys(newStorage(t), false)
 		writeSeries(t, s, "disk", at, nil, 1)
 		writeSeries(t, s, "disk", beyond, nil, 2)
 		writeSeries(t, s, "disk:0", at, nil, 10)
@@ -252,10 +252,10 @@ func TestStorage_Legacy_KeepsTheOldRules(t *testing.T) {
 
 		b := s.stg.Batch()
 		defer func() { _ = b.Close() }()
-		if err := s.DeleteSeries(b, &DeleteRequest{Metric: "disk"}, true); err != nil {
+		if err := s.DeleteSeries(b, &DeleteRequest{Metric: "disk"}); err != nil {
 			t.Fatalf("DeleteSeries: %v", err)
 		}
-		if err := s.ApplyRetention(b, "cpu", largestTime, true); err != nil {
+		if err := s.ApplyRetention(b, "cpu", largestTime); err != nil {
 			t.Fatalf("ApplyRetention: %v", err)
 		}
 		if err := b.Commit(); err != nil {

@@ -288,6 +288,10 @@ type TSQueryRequest struct {
 	Start  time.Time
 	End    time.Time
 	Opts   []TSQueryOption
+	// PreviousKeys asks for the previous release's keys. A cluster sets it
+	// until every member of the group builds the compound keys; it has no
+	// effect on a store that already uses them.
+	PreviousKeys bool
 }
 
 // TSAggregateRequest computes an aggregation over time-series data points.
@@ -297,11 +301,19 @@ type TSAggregateRequest struct {
 	End      time.Time
 	Func     AggFunc
 	Interval time.Duration
+	// PreviousKeys asks for the previous release's keys. A cluster sets it
+	// until every member of the group builds the compound keys; it has no
+	// effect on a store that already uses them.
+	PreviousKeys bool
 }
 
 // TSRichQueryRequest performs a rich query via SyncRead/Lookup dispatch.
 type TSRichQueryRequest struct {
 	Request *QueryRequest
+	// PreviousKeys asks for the previous release's keys. A cluster sets it
+	// until every member of the group builds the compound keys; it has no
+	// effect on a store that already uses them.
+	PreviousKeys bool
 }
 
 // TSGetRetentionRequest retrieves the retention policy for a metric
@@ -426,7 +438,7 @@ func (s *Storage) QueryRich(req *QueryRequest) (*QueryResult, error) {
 
 // DeleteSeries stages the deletion of data points matching the given
 // DeleteRequest criteria.
-func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest, legacy ...bool) error {
+func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest) error {
 	return ErrNotCompiled
 }
 
@@ -446,7 +458,7 @@ func (s *Storage) SetRetentionPolicy(batch storage.Batch, metric string, policy 
 const MaxRetentionDeletesPerApply = 10000
 
 // ApplyRetention stages the deletion of points for metric older than cutoff.
-func (s *Storage) ApplyRetention(batch storage.Batch, metric string, cutoff time.Time, legacy ...bool) error {
+func (s *Storage) ApplyRetention(batch storage.Batch, metric string, cutoff time.Time) error {
 	return ErrNotCompiled
 }
 
@@ -465,6 +477,11 @@ func (s *Storage) Aggregate(metric string, start, end time.Time, fn AggFunc, int
 // Close releases stub storage resources. It never fails.
 func (s *Storage) Close() error {
 	return nil
+}
+
+// SelectKeys is a no-op without qrdb_ts; the stub builds no keys.
+func SelectKeys(s *Storage, _ bool) *Storage {
+	return s
 }
 
 // View is a no-op without qrdb_ts; the stub reads nothing.

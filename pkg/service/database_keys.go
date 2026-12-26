@@ -95,8 +95,9 @@ import (
 // with its time-series points, metric index and retention policies.
 //
 // It does NOT return timeseries.KeyPrefixTagIndex: a tag index key is
-// KeyPrefixTagIndex + tagKey + ":" + tagValue and carries no metric, so it is
-// shared by every metric in every database and no single database owns it.
+// KeyPrefixTagIndex, the tag key and the tag value. It carries no metric, so
+// it is shared by every metric in every database and no single database owns
+// it.
 // Nor does it return the pre-tenant-namespace collection prefixes, which are
 // not namespaced and are reclaimed by nothing — see
 // LegacyCollectionKeyPrefixes and the note above. A collection created today
