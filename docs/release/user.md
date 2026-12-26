@@ -168,6 +168,12 @@ Each release carries these files, `<v>` being `VERSION` (for example
 | `qrdbd-<v>-linux-arm64-fips` | the server, 64-bit Arm, Go FIPS 140-3 module |
 | `qrdb-<v>-linux-amd64`, `-linux-amd64-fips`, `-linux-arm64`, `-linux-arm64-fips` | the headless `qrdb` CLI, the same four ways |
 | `SHA256SUMS` | the SHA-256 of every binary above |
+| `go-qrdb-server-<v>-linux-amd64.tar.gz`, `-linux-arm64.tar.gz` | the server for a GUI's end-to-end tests |
+| `go-qrdb-sdk-<v>.tgz` | the TypeScript SDK's npm package |
+| `<file>.cdx.json` | the SBOM of each binary, tarball and npm package above |
+| `go-qrdb-module-<v>.cdx.json`, `go-qrdb-module-<directory>-<v>.cdx.json` | the SBOM of the root Go module and of each nested one, `/` in its directory written `-` |
+| `go-qrdb-image-<v>.cdx.json` | the SBOM of the container image |
+| `<file>.sha256` | the SHA-256 of each file above except `SHA256SUMS` |
 
 Every binary is statically linked (no cgo) and built with the default feature
 set (`make -s print-build-tags`) plus `gms_pure_go`. Because of that tag, the
@@ -195,5 +201,22 @@ selects the module at build time; the enforcement level is still the
 operator's, `GODEBUG=fips140=only` at run time, as
 [seal/fips140-mode.md](../seal/fips140-mode.md) explains.
 
-To build the same files locally, run `make release-artifacts`; to build one
+To build the binaries locally, run `make release-artifacts`; to build one
 platform, `make release-cross PLATFORM=linux/arm64` ([cli.md](cli.md)).
+
+### Software bills of materials
+
+Each SBOM is a CycloneDX 1.6 JSON file that lists the dependencies of one
+artifact with their versions and licences. The release build writes it from the
+artifact it has just built: a binary's from the build information Go linked
+into it, a tarball's from the binaries it holds, the image's from its
+filesystem (the Go binaries and the Debian packages), a Go module's from what
+the module resolves, and the npm package's from the SDK's lock file. An SBOM
+beside a file names that file's SHA-256, so the two can be matched.
+
+**The SBOMs are not signed.** Their `.sha256` files detect a damaged download,
+not a replaced one.
+
+`make release-assets` builds every file above. It needs the image's SBOM
+first, so run `make docker-build-release` and `make sbom-image` before it;
+`make sbom` alone rewrites the SBOMs of what is already in `dist/`.
