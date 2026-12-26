@@ -80,7 +80,7 @@ func TestRelationalTable_AddColumn_MetadataOnly_OldRowsDecodeViaDefaults(t *test
 	require.NoError(t, err)
 	require.Len(t, raw, 1)
 	for _, data := range raw {
-		atLeast, verr := catalog.RowSchemaVersionAtLeast("users", data, after.SchemaVersion)
+		atLeast, verr := catalog.RowSchemaVersionAtLeast(after, data, after.SchemaVersion)
 		require.NoError(t, verr)
 		assert.False(t, atLeast, "an ADD COLUMN must not re-encode the row at the new schema version")
 	}
@@ -152,7 +152,7 @@ func TestRelationalTable_DropColumn_Rewrites(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, raw, 2)
 	for _, data := range raw {
-		atLeast, verr := catalog.RowSchemaVersionAtLeast("users", data, after.SchemaVersion)
+		atLeast, verr := catalog.RowSchemaVersionAtLeast(after, data, after.SchemaVersion)
 		require.NoError(t, verr)
 		assert.True(t, atLeast)
 	}

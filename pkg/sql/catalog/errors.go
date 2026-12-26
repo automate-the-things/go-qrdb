@@ -16,6 +16,11 @@
 
 package catalog
 
+import (
+	"strconv"
+	"time"
+)
+
 // NilTableDefError is returned when a nil *service.TableDef is passed to a
 // constructor that requires one.
 type NilTableDefError struct{}
@@ -204,8 +209,21 @@ func (e *InvalidRowMagicError) Error() string {
 	return "catalog: invalid row magic for " + e.Table
 }
 
+// TimeOutOfRangeError is returned when a DATE, DATETIME or TIMESTAMP value
+// lies outside what the table's row format can count. Nothing is stored. A
+// ColumnEncodeError around it names the table and the column.
+type TimeOutOfRangeError struct {
+	Value time.Time
+}
+
+// Error implements the error interface.
+func (e *TimeOutOfRangeError) Error() string {
+	return "catalog: date " + e.Value.Format(time.RFC3339Nano) + " is outside the range this table's row format holds"
+}
+
 // UnsupportedRowFormatError is returned when an encoded row declares a
-// format version this codec does not understand.
+// format version other than the one its table is written in. The row is never
+// decoded: the table is dropped and created again.
 type UnsupportedRowFormatError struct {
 	Table   string
 	Version byte
@@ -213,7 +231,8 @@ type UnsupportedRowFormatError struct {
 
 // Error implements the error interface.
 func (e *UnsupportedRowFormatError) Error() string {
-	return "catalog: unsupported row format version for " + e.Table
+	return "catalog: unsupported row format version " + strconv.Itoa(int(e.Version)) + " for " + e.Table +
+		": drop the table and create it again"
 }
 
 // DecimalParseError is returned when a decoded DECIMAL value's canonical

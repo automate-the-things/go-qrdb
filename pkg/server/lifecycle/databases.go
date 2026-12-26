@@ -14,7 +14,11 @@
 
 package lifecycle
 
-import "github.com/jeremyhahn/go-qrdb/pkg/server"
+import (
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+)
 
 // SystemDatabase is the name of the node's own database: the default entry
 // of the server's database service registry, served by the node's service
@@ -45,5 +49,25 @@ func (n *Node) DatabaseServices(name string, shardID uint64) *server.DatabaseSer
 		Watch:       n.Watch,
 		Collection:  n.Collection,
 		Vector:      n.Vector,
+
+		SQLDateMicroseconds: n.sqlDateMicroseconds,
 	}
+}
+
+// SQLDateMicrosecondsActive returns the check service.WithTableLayoutGate
+// takes on host. A nil host, or a standalone node, which is its own whole
+// cluster, gets nil: SQL tables are created in the current layout from the
+// first start. A clustered node creates them in it once
+// featuregate.SQLDateMicroseconds is active cluster-wide, because a member
+// that predates it refuses such a table. A clustered host that gates no
+// features cannot tell, so it keeps the previous release's layout.
+func SQLDateMicrosecondsActive(host service.Host) func() bool {
+	if host == nil || standaloneHost(host) {
+		return nil
+	}
+	gated, ok := host.(service.FeatureGatedHost)
+	if !ok {
+		return func() bool { return false }
+	}
+	return func() bool { return gated.FeatureEnabled(0, featuregate.SQLDateMicroseconds) }
 }

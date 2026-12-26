@@ -188,6 +188,10 @@ type TableService struct {
 	// they refuse rather than publish a job the sweeper could never find:
 	// see WithReclaimIndex.
 	reclaimIndex *tableReclaimIndex
+
+	// layoutActive reports whether tables are created in TableLayoutCurrent;
+	// nil means they always are: see WithTableLayoutGate.
+	layoutActive func() bool
 }
 
 // tableReclaimIndex holds what a reclaim-publishing operation needs to
@@ -205,7 +209,7 @@ type tableReclaimIndex struct {
 }
 
 // TableServiceOption configures optional TableService behavior not every
-// composition needs -- currently only WithReclaimIndex.
+// composition needs.
 type TableServiceOption func(*TableService)
 
 // WithReclaimIndex configures reclaim-publishing operations to write their
@@ -218,6 +222,17 @@ type TableServiceOption func(*TableService)
 func WithReclaimIndex(systemTxn TransactionServicer, placement StorePlacement, origin string) TableServiceOption {
 	return func(s *TableService) {
 		s.reclaimIndex = &tableReclaimIndex{txn: systemTxn, placement: placement, origin: origin}
+	}
+}
+
+// WithTableLayoutGate makes active decide which layout tables are created and
+// read in: TableLayoutCurrent once it reports true, TableLayoutNanoseconds
+// until then. A cluster passes the state of the feature
+// featuregate.SQLDateMicroseconds. A nil active, or no gate at all, is a
+// process that is its own whole cluster: the current layout from the start.
+func WithTableLayoutGate(active func() bool) TableServiceOption {
+	return func(s *TableService) {
+		s.layoutActive = active
 	}
 }
 
@@ -256,9 +271,14 @@ func (s *TableService) CreateTable(ctx context.Context, req *CreateTableRequest)
 		indexes[i].Incarnation = uint64(i) + 1
 	}
 
+	layout := TableLayoutCurrent
+	if !s.currentLayoutActive() {
+		layout = TableLayoutNanoseconds
+	}
+
 	now := time.Now().UTC()
 	def := &TableDef{
-		Layout:            TableLayoutCurrent,
+		Layout:            layout,
 		IndexIncarnations: uint64(len(indexes)),
 		TableID:           tableID,
 		Name:              req.Name,
@@ -309,9 +329,9 @@ func (s *TableService) CreateTable(ctx context.Context, req *CreateTableRequest)
 // stale error instead of dropping a state the caller never saw.
 //
 // It deliberately does not check the key layout: dropping a table created
-// by v0.20.0 through v0.21.0 is the remedy TableLayoutUnsupportedError
-// names. Such a table's old-layout data lives under LegacyTableKeyPrefixes,
-// which the job names as well.
+// by an earlier release is the remedy TableLayoutUnsupportedError names. One
+// created by v0.20.0 through v0.21.0 keeps its data under
+// LegacyTableKeyPrefixes, which the job names as well.
 func (s *TableService) DropTable(ctx context.Context, req *DropTableRequest) error {
 	if err := validateTableRef(req.Database, req.Name); err != nil {
 		return err
@@ -349,7 +369,7 @@ func (s *TableService) DropTable(ctx context.Context, req *DropTableRequest) err
 			tableDataPrefixFor(req.Database, def.TableID, generation),
 			tableIndexGenerationPrefixFor(req.Database, def.TableID, generation),
 		}
-		if def.Layout != TableLayoutCurrent {
+		if def.Layout < TableLayoutNanoseconds {
 			prefixes = append(prefixes, LegacyTableKeyPrefixes(req.Database, def.TableID)...)
 		}
 
@@ -493,7 +513,7 @@ func (s *TableService) TruncateTable(ctx context.Context, database, name string,
 		if err := json.Unmarshal(metaRev.Value, &def); err != nil {
 			return nil, &TableMetadataError{Op: "unmarshal", Err: err}
 		}
-		if err := checkTableLayout(&def, database, name); err != nil {
+		if err := s.checkLayout(&def, database, name); err != nil {
 			return nil, err
 		}
 
@@ -608,7 +628,7 @@ func (s *TableService) RenameIndex(ctx context.Context, req *RenameTableIndexReq
 		if err := json.Unmarshal(metaRev.Value, &def); err != nil {
 			return nil, nil, &TableMetadataError{Op: "unmarshal", Err: err}
 		}
-		if err := checkTableLayout(&def, req.Database, req.Table); err != nil {
+		if err := s.checkLayout(&def, req.Database, req.Table); err != nil {
 			return nil, nil, err
 		}
 
@@ -793,7 +813,7 @@ func (s *TableService) GetTable(ctx context.Context, database, name string) (*Ta
 	// v0.20.0 through v0.21.0 whose rewrite was interrupted must still
 	// resolve as what it is -- droppable -- not as a rewrite that can never
 	// be resumed.
-	if err := checkTableLayout(&def, database, name); err != nil {
+	if err := s.checkLayout(&def, database, name); err != nil {
 		return nil, err
 	}
 	if inRewrite {
@@ -956,7 +976,7 @@ func (s *TableService) AlterTable(ctx context.Context, req *AlterTableRequest) (
 		if err := json.Unmarshal(rev.Value, &def); err != nil {
 			return nil, nil, &TableMetadataError{Op: "unmarshal", Err: err}
 		}
-		if err := checkTableLayout(&def, req.Database, req.Name); err != nil {
+		if err := s.checkLayout(&def, req.Database, req.Name); err != nil {
 			return nil, nil, err
 		}
 
@@ -1342,7 +1362,7 @@ func (s *TableService) CreateIndex(ctx context.Context, req *CreateTableIndexReq
 		if err := json.Unmarshal(rev.Value, &def); err != nil {
 			return nil, nil, &TableMetadataError{Op: "unmarshal", Err: err}
 		}
-		if err := checkTableLayout(&def, req.Database, req.Table); err != nil {
+		if err := s.checkLayout(&def, req.Database, req.Table); err != nil {
 			return nil, nil, err
 		}
 
@@ -1408,7 +1428,7 @@ func (s *TableService) DropIndex(ctx context.Context, database, table, index str
 		if err := json.Unmarshal(rev.Value, &def); err != nil {
 			return nil, &TableMetadataError{Op: "unmarshal", Err: err}
 		}
-		if err := checkTableLayout(&def, database, table); err != nil {
+		if err := s.checkLayout(&def, database, table); err != nil {
 			return nil, err
 		}
 
@@ -1486,7 +1506,7 @@ func (s *TableService) RewriteJournal(ctx context.Context, database, name string
 	if err := json.Unmarshal(currentData, &current); err != nil {
 		return nil, nil, &TableMetadataError{Op: "unmarshal", Err: err}
 	}
-	if err := checkTableLayout(&current, database, name); err != nil {
+	if err := s.checkLayout(&current, database, name); err != nil {
 		return nil, nil, err
 	}
 	readAt := time.Now()
@@ -1604,7 +1624,7 @@ func (s *TableService) CompleteRewrite(ctx context.Context, database, name strin
 		if journal.Target == nil {
 			return nil, &TableRewriteTargetMissingError{Database: database, Name: name}
 		}
-		if err := checkTableLayout(journal.Target, database, name); err != nil {
+		if err := s.checkLayout(journal.Target, database, name); err != nil {
 			return nil, err
 		}
 		// Target was derived from the metadata record AlterTable read;

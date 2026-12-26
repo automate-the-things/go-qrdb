@@ -605,6 +605,166 @@ func TestRowCodec_Decode_JSONMalformed(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// Dates: the full DATETIME range
+// ---------------------------------------------------------------------------
+
+// fullRangeTimes are the ends of the DATETIME range, the ends of the range a
+// nanosecond count can hold with their neighbours outside it, and both sides
+// of the epoch, in ascending order.
+func fullRangeTimes() []time.Time {
+	const us = 999999 * int(time.Microsecond)
+	return []time.Time{
+		time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(1000, 1, 1, 0, 0, 0, 1000, time.UTC),
+		time.Date(1677, 9, 21, 0, 0, 0, 0, time.UTC),
+		time.Date(1678, 1, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(1969, 12, 31, 23, 59, 59, us, time.UTC),
+		time.Unix(0, 0).UTC(),
+		time.Date(1970, 1, 1, 0, 0, 0, 1000, time.UTC),
+		time.Date(2262, 4, 11, 0, 0, 0, 0, time.UTC),
+		time.Date(2262, 4, 12, 0, 0, 0, 0, time.UTC),
+		time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC),
+		time.Date(9999, 12, 31, 23, 59, 59, us, time.UTC),
+	}
+}
+
+// nanosecondTable is a one-column date table of the previous release's layout.
+func nanosecondTable(sqlType string) *service.TableDef {
+	return &service.TableDef{
+		Name:       "t",
+		Layout:     service.TableLayoutNanoseconds,
+		Columns:    []service.ColumnDef{{Name: "v", Type: sqlType}},
+		PrimaryKey: []service.PKColumn{{Name: "v"}},
+	}
+}
+
+func TestRowCodec_DatetimeFullRange(t *testing.T) {
+	for _, sqlType := range []string{"DATE", "DATETIME(6)", "TIMESTAMP(6)"} {
+		rc := singleColumnCodec(t, sqlType, false)
+		for _, want := range fullRangeTimes() {
+			data, err := rc.Encode(sqle.Row{want})
+			if err != nil {
+				t.Fatalf("%s: Encode(%v): %v", sqlType, want, err)
+			}
+			if data[2] != 2 {
+				t.Fatalf("%s: format version byte = %d, want 2", sqlType, data[2])
+			}
+			if got := int64(binary.LittleEndian.Uint64(data[len(data)-8:])); got != want.UnixMicro() {
+				t.Fatalf("%s: stored count of %v = %d, want %d microseconds", sqlType, want, got, want.UnixMicro())
+			}
+			row, err := rc.Decode(data)
+			if err != nil {
+				t.Fatalf("%s: Decode: %v", sqlType, err)
+			}
+			if got := row[0].(time.Time); !got.Equal(want) || got.Location() != time.UTC {
+				t.Fatalf("%s: read back %v, want %v", sqlType, got, want)
+			}
+		}
+	}
+}
+
+// TestRowCodec_DatetimeFractionBelowMicrosecond pins that a fraction finer
+// than the stored unit is cut toward the past on both sides of the epoch.
+func TestRowCodec_DatetimeFractionBelowMicrosecond(t *testing.T) {
+	for _, base := range []time.Time{
+		time.Date(2024, 5, 1, 12, 0, 0, 123456000, time.UTC),
+		time.Date(1900, 5, 1, 12, 0, 0, 123456000, time.UTC),
+	} {
+		if !rowRoundTripEqual(t, "DATETIME(6)", base.Add(999), func(a, _ any) bool {
+			return a.(time.Time).Equal(base)
+		}) {
+			t.Fatalf("%v plus 999ns did not read back as %v", base, base)
+		}
+	}
+}
+
+// TestRowCodec_DatetimeOutOfRange checks that a value the count cannot hold is
+// refused in both format versions, with the column named.
+func TestRowCodec_DatetimeOutOfRange(t *testing.T) {
+	nanoseconds, err := NewRowCodec(nanosecondTable("DATETIME(6)"))
+	if err != nil {
+		t.Fatalf("NewRowCodec: %v", err)
+	}
+	cases := []struct {
+		name string
+		rc   *RowCodec
+		v    time.Time
+	}{
+		{"microseconds, after", singleColumnCodec(t, "DATETIME(6)", false), time.Date(300000, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{"microseconds, before", singleColumnCodec(t, "DATETIME(6)", false), time.Date(-300000, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{"nanoseconds, after", nanoseconds, time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)},
+		{"nanoseconds, before", nanoseconds, time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			data, err := c.rc.Encode(sqle.Row{c.v})
+			requireTimeOutOfRange(t, err, c.v)
+			if data != nil {
+				t.Fatalf("Encode returned %d bytes beside the refusal", len(data))
+			}
+		})
+	}
+}
+
+// requireTimeOutOfRange asserts err is the typed refusal of v, wrapped with
+// the column that held it.
+func requireTimeOutOfRange(t *testing.T, err error, v time.Time) {
+	t.Helper()
+	var outOfRange *TimeOutOfRangeError
+	if !errors.As(err, &outOfRange) || !outOfRange.Value.Equal(v) {
+		t.Fatalf("got %T: %v, want *TimeOutOfRangeError for %v", err, err, v)
+	}
+	var column *ColumnEncodeError
+	if !errors.As(err, &column) || column.Column != "v" {
+		t.Fatalf("refusal %v does not name column v", err)
+	}
+}
+
+// TestRowCodec_NanosecondLayout checks the previous release's row format, the
+// one written until every member advertises sql-date-microseconds: version 1,
+// nanoseconds. Neither version's codec decodes the other's row.
+func TestRowCodec_NanosecondLayout(t *testing.T) {
+	old, err := NewRowCodec(nanosecondTable("DATETIME(6)"))
+	if err != nil {
+		t.Fatalf("NewRowCodec: %v", err)
+	}
+	current := singleColumnCodec(t, "DATETIME(6)", false)
+	want := time.Date(2024, 5, 1, 12, 0, 0, 123456000, time.UTC)
+
+	oldRow, err := old.Encode(sqle.Row{want})
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	if got := int64(binary.LittleEndian.Uint64(oldRow[len(oldRow)-8:])); oldRow[2] != 1 || got != want.UnixNano() {
+		t.Fatalf("got version %d count %d, want version 1 count %d", oldRow[2], got, want.UnixNano())
+	}
+	row, err := old.Decode(oldRow)
+	if err != nil || !row[0].(time.Time).Equal(want) {
+		t.Fatalf("Decode: got %v, %v, want %v", row, err, want)
+	}
+	currentRow, err := current.Encode(sqle.Row{want})
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+
+	requireVersionRefused := func(err error, version byte) {
+		t.Helper()
+		var refused *UnsupportedRowFormatError
+		if !errors.As(err, &refused) || refused.Table != "t" || refused.Version != version {
+			t.Fatalf("got %T: %v, want *UnsupportedRowFormatError for version %d", err, err, version)
+		}
+	}
+	_, err = current.Decode(oldRow)
+	requireVersionRefused(err, 1)
+	_, err = old.Decode(currentRow)
+	requireVersionRefused(err, 2)
+	_, err = RowSchemaVersionAtLeast(&service.TableDef{Name: "t", Layout: service.TableLayoutCurrent}, oldRow, 0)
+	requireVersionRefused(err, 1)
+	_, err = RowSchemaVersionAtLeast(nanosecondTable("DATETIME(6)"), currentRow, 0)
+	requireVersionRefused(err, 2)
+}
+
+// ---------------------------------------------------------------------------
 // RowSchemaVersionAtLeast
 // ---------------------------------------------------------------------------
 
@@ -624,7 +784,7 @@ func TestRowSchemaVersionAtLeast(t *testing.T) {
 		t.Fatalf("Encode: %v", err)
 	}
 
-	atLeast, err := RowSchemaVersionAtLeast("t", data, 3)
+	atLeast, err := RowSchemaVersionAtLeast(def, data, 3)
 	if err != nil {
 		t.Fatalf("RowSchemaVersionAtLeast(3): %v", err)
 	}
@@ -632,7 +792,7 @@ func TestRowSchemaVersionAtLeast(t *testing.T) {
 		t.Fatal("expected true: row was encoded at exactly version 3")
 	}
 
-	atLeast, err = RowSchemaVersionAtLeast("t", data, 4)
+	atLeast, err = RowSchemaVersionAtLeast(def, data, 4)
 	if err != nil {
 		t.Fatalf("RowSchemaVersionAtLeast(4): %v", err)
 	}
@@ -640,7 +800,7 @@ func TestRowSchemaVersionAtLeast(t *testing.T) {
 		t.Fatal("expected false: row was encoded below version 4")
 	}
 
-	atLeast, err = RowSchemaVersionAtLeast("t", data, 1)
+	atLeast, err = RowSchemaVersionAtLeast(def, data, 1)
 	if err != nil {
 		t.Fatalf("RowSchemaVersionAtLeast(1): %v", err)
 	}
@@ -650,7 +810,7 @@ func TestRowSchemaVersionAtLeast(t *testing.T) {
 }
 
 func TestRowSchemaVersionAtLeast_Truncated(t *testing.T) {
-	_, err := RowSchemaVersionAtLeast("t", []byte{'Q', 'R'}, 1)
+	_, err := RowSchemaVersionAtLeast(&service.TableDef{Name: "t"}, []byte{'Q', 'R'}, 1)
 	var e *TruncatedRowError
 	if !errors.As(err, &e) {
 		t.Fatalf("expected TruncatedRowError, got %T: %v", err, err)
@@ -660,7 +820,7 @@ func TestRowSchemaVersionAtLeast_Truncated(t *testing.T) {
 func TestRowSchemaVersionAtLeast_InvalidMagic(t *testing.T) {
 	bad := make([]byte, rowHeaderLen)
 	bad[0], bad[1] = 'X', 'X'
-	_, err := RowSchemaVersionAtLeast("t", bad, 1)
+	_, err := RowSchemaVersionAtLeast(&service.TableDef{Name: "t"}, bad, 1)
 	var e *InvalidRowMagicError
 	if !errors.As(err, &e) {
 		t.Fatalf("expected InvalidRowMagicError, got %T: %v", err, err)
@@ -671,7 +831,7 @@ func TestRowSchemaVersionAtLeast_UnsupportedFormat(t *testing.T) {
 	bad := make([]byte, rowHeaderLen)
 	bad[0], bad[1] = rowMagic0, rowMagic1
 	bad[2] = 99
-	_, err := RowSchemaVersionAtLeast("t", bad, 1)
+	_, err := RowSchemaVersionAtLeast(&service.TableDef{Name: "t"}, bad, 1)
 	var e *UnsupportedRowFormatError
 	if !errors.As(err, &e) {
 		t.Fatalf("expected UnsupportedRowFormatError, got %T: %v", err, err)
