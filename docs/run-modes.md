@@ -83,7 +83,7 @@ errors, not silent no-ops).
 |---|---|---|
 | Build tag | Compiled in? | Tag-gated `init()` → `capabilities.Register` (`qrdb_sql`, `qrdb_mysql`, `qrdb_pgsql`, `qrdb_etcd`, `qrdb_fts`, `qrdb_vector`, `qrdb_ts`) |
 | Run mode | Structurally possible? | `mode: standalone \| raft` (config, daemon and SDK); raft-only features are not composed in standalone |
-| Config | Operator-enabled? | Feature sections plus `enabled` on `mvcc`/`watch`/`lease`, which disables each in either mode |
+| Config | Operator-enabled? | Feature sections plus `enabled` on `mvcc`/`watch`/`lease`, which turns each off for callers in either mode; locks go off with `watch` or `lease` |
 
 There is deliberately **no `qrdb_raft` build tag**: raft code is always
 compiled and the mode selects it at runtime — a tag would bifurcate the
@@ -122,7 +122,10 @@ mode: raft   # "standalone" | "raft"; absent = raft
 
 - `mode: standalone` + `raft.join` or a multi-member `raft.peers` list →
   validation error: `requires mode: raft (a standalone node has no cluster to
-  join)`. `mvcc`/`watch`/`lease.enabled` are valid in both modes.
+  join)`. `mvcc`/`watch`/`lease.enabled` are valid in both modes; a call to
+  a service one of them turns off is refused with an error naming the key, while
+  the node's own uses keep working. `mvcc.enabled: false` with an etcd listener
+  is a validation error.
   Transactions have no config gate: they are a standard database operation in
   both modes. Standalone skips the raft identity requirements (only
   `raft.data_dir` stays mandatory). Etcd is enabled per-database at runtime,

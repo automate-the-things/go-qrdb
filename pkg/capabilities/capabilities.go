@@ -94,6 +94,26 @@ type Capabilities struct {
 	// field that needs a gated feature only when the feature is listed
 	// (docs/rolling-upgrades/engineering.md, Q5).
 	ActiveFeatures []string `json:"activeFeatures"`
+
+	// turnedOff lists the config keys that turned a service off, as
+	// WithTurnedOff records them. A false field alone does not say why it is
+	// false -- the state machine may not serve the feature -- and only a key
+	// the operator set makes the node refuse the service.
+	turnedOff []string
+}
+
+// WithTurnedOff returns c marked as having had a service turned off by the
+// config key key (for example "lease.enabled"). The mark is what a node's
+// refusal of that service reads (internal/capabilitygate), so the refusal and
+// the report come from one profile. It is not part of the report.
+func WithTurnedOff(c Capabilities, key string) Capabilities {
+	c.turnedOff = append(slices.Clone(c.turnedOff), key)
+	return c
+}
+
+// TurnedOff reports whether the config key key turned a service of c off.
+func TurnedOff(c Capabilities, key string) bool {
+	return slices.Contains(c.turnedOff, key)
 }
 
 var (

@@ -1278,15 +1278,17 @@ type DiscoveryConfig struct {
 // platform's policy -- both replicated records set through the API, never a
 // node's configuration (see docs/key-value/).
 type MVCCConfig struct {
-	// Enabled toggles the MVCC service in either mode. Nil means
-	// enabled.
+	// Enabled toggles the MVCC service in either mode. Nil means enabled;
+	// false makes the node refuse the service to every caller while its own
+	// uses of the engine keep working. Refused beside an etcd listener.
 	Enabled *bool `yaml:"enabled"`
 }
 
 // WatchConfig configures the real-time watch notification system.
 type WatchConfig struct {
-	// Enabled toggles the watch service in either mode. Nil means
-	// enabled; false removes the watch capability.
+	// Enabled toggles the watch service in either mode. Nil means enabled;
+	// false makes the node refuse the service, and the lock service, to every
+	// caller while its own watches keep working.
 	Enabled *bool `yaml:"enabled"`
 
 	// BufferSize is the per-watcher event channel buffer size. Larger
@@ -1300,8 +1302,9 @@ type WatchConfig struct {
 
 // LeaseConfig configures the distributed lease management system.
 type LeaseConfig struct {
-	// Enabled toggles the lease service in either mode. Nil means
-	// enabled.
+	// Enabled toggles the lease service in either mode. Nil means enabled;
+	// false makes the node refuse the service, and the lock service, to every
+	// caller while its own leases keep working.
 	Enabled *bool `yaml:"enabled"`
 
 	// MinTTL is the minimum lease TTL in seconds that the server
@@ -2954,6 +2957,9 @@ func (c *Config) Validate() error {
 		}
 		if _, dup := seen[db.Name]; dup {
 			return &DatabaseConfigError{Name: db.Name, Message: "duplicate database name"}
+		}
+		if err := c.validateEtcdNeedsMVCC(i, db); err != nil {
+			return err
 		}
 		seen[db.Name] = struct{}{}
 	}
