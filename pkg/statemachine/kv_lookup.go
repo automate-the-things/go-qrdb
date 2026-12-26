@@ -30,6 +30,7 @@ import (
 //   - kv.ListQuery: returns sorted []string of keys matching the prefix
 //   - index.IndexQueryRequest: exact-match index query
 //   - index.IndexScanRequest: range index scan
+//   - index.IndexPageRequest: refused with *index.PageUnsupportedError, never answered by a scan
 //   - index.IndexListRequest: list all indexes
 //   - lease.LeaseTimeToLiveQuery: lease TTL lookup
 //   - lease.LeasesQuery: list all leases
@@ -152,6 +153,11 @@ func (k *KVStateMachine) listKeys(prefix string) ([]string, error) {
 // Index lookups
 // ---------------------------------------------------------------------------
 
+// indexPageUnsupportedReason is why the state machines of this package refuse
+// an index page: IndexManager has no bounded read, and answering a page from
+// its Scan would read every match (SPEC row index-paging).
+const indexPageUnsupportedReason = "this state machine has no bounded index read"
+
 func (k *KVStateMachine) lookupIndex(query interface{}) (interface{}, bool, error) {
 	switch q := query.(type) {
 	case index.IndexQueryRequest:
@@ -167,6 +173,12 @@ func (k *KVStateMachine) lookupIndex(query interface{}) (interface{}, bool, erro
 		}
 		result, err := k.indexManager.Scan(q.IndexName, q.Start, q.End)
 		return result, true, err
+
+	case index.IndexPageRequest:
+		if k.indexManager == nil {
+			return nil, true, &ServiceNotConfiguredError{Service: "index"}
+		}
+		return nil, true, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: indexPageUnsupportedReason}
 
 	case index.IndexListRequest:
 		if k.indexManager == nil {
