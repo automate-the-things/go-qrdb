@@ -400,10 +400,12 @@ func (lr *Lessor) KeepAlive(w Writer, id int64) (*Lease, error) {
 		return nil, &LessorClosedError{}
 	}
 
+	// lr.mu is held across the renewal, not only the lookup: Reload copies
+	// each kept lease's deadline into its replacement under lr.mu, and a
+	// renewal of the old object after that copy would be lost with it.
 	lr.mu.RLock()
+	defer lr.mu.RUnlock()
 	l, ok := lr.leases[id]
-	lr.mu.RUnlock()
-
 	if !ok {
 		return nil, &NotFoundError{ID: id}
 	}
@@ -470,10 +472,10 @@ func (lr *Lessor) RenewLocal(id int64) (*Lease, error) {
 		return nil, &NotPrimaryError{}
 	}
 
+	// lr.mu is held across the renewal for the reason KeepAlive gives.
 	lr.mu.RLock()
+	defer lr.mu.RUnlock()
 	l, ok := lr.leases[id]
-	lr.mu.RUnlock()
-
 	if !ok {
 		return nil, &NotFoundError{ID: id}
 	}
@@ -762,6 +764,38 @@ func (lr *Lessor) LeaseOf(key []byte) int64 {
 //
 // A table that fails to read or validate leaves the Lessor unchanged.
 func (lr *Lessor) Restore(r storage.Reader) error {
+	return lr.install(r, false)
+}
+
+// Reload takes up the lease table in storage after records were imported
+// into it beside live state (an online restore). Unlike Restore, a lease the
+// Lessor already holds under the same id and granted TTL keeps its deadline:
+// the import did not renew it, so it still expires when it would have. It
+// also keeps the mark of a checkpoint this replica proposed and has not
+// applied, so RenewLocal goes on refusing it until that checkpoint settles. A
+// lease the import brought in starts its effective TTL now, and one the table
+// no longer holds is revoked, as Restore does.
+//
+// Renewals may run beside Reload. The caller keeps every change staged in an
+// apply batch out until Reload returns: r does not show a batch that has not
+// committed, so a lease granted in one would be dropped.
+//
+// A table that fails to read or validate leaves the Lessor unchanged.
+func (lr *Lessor) Reload(r storage.Reader) error {
+	return lr.install(r, true)
+}
+
+// install replaces the Lessor's state with the lease table r holds. With
+// keepLive, a lease held under the same id and granted TTL keeps the state
+// only this replica has: its deadline and its pending checkpoint mark.
+//
+// lr.mu is held from the read of the table to the swap, so a change written
+// to the table and to memory under lr.mu is in both the old state and the new
+// one, or in neither.
+func (lr *Lessor) install(r storage.Reader, keepLive bool) error {
+	lr.mu.Lock()
+	defer lr.mu.Unlock()
+
 	t, err := readTable(r)
 	if err != nil {
 		return err
@@ -777,14 +811,18 @@ func (lr *Lessor) Restore(r storage.Reader) error {
 		leases[id].keys[k] = struct{}{}
 	}
 
-	lr.mu.Lock()
-	defer lr.mu.Unlock()
 	// A lease the snapshot keeps keeps its revokec, so a renewal waiting on
 	// it still learns of its revoke; one the snapshot drops is revoked.
 	for id, old := range lr.leases {
 		if l, ok := leases[id]; ok {
 			if old.revokec != nil {
 				l.revokec = old.revokec
+			}
+			if keepLive && old.ttl == l.ttl {
+				old.mu.RLock()
+				l.expiry = old.expiry
+				l.pending = old.pending
+				old.mu.RUnlock()
 			}
 			continue
 		}
