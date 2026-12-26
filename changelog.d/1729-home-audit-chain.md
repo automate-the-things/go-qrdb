@@ -1,0 +1,3 @@
+Changed:
+
+- **A standalone node keeps a barrier tenant's replicated audit chain in the tenant's own home (#1729).** Its events are appended to, and read and verified from, the engine of its home, under the tenant's barrier, where they were on the system shard. On a standalone node and in a cluster, an event about a tenant that is sealed is recorded on the system tenant's chain with the attribute `sealed_tenant` naming the tenant, so an operator's action on a sealed tenant is recorded and does not fail. A chain an earlier build wrote for a barrier tenant on the system shard is not carried over.

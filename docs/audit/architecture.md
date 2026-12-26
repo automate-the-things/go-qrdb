@@ -485,18 +485,32 @@ What proposes `OpAuditAppend`, and how a caller reads back what it proposed:
   tenant, a shared (`prefix`) tenant and an unregistered tenant id resolve to
   the system shard; an isolated tenant (`barrier`, `volume`, `raft`) resolves
   to its home group, so its trail is in that group's state machine, WAL and
-  snapshots, under the tenant's own barrier. An isolated tenant whose home
-  cannot serve is refused, never sent to the system shard: a sealed barrier
-  with `tenant.ErrTenantSealed`, a home still joining on this node with
+  snapshots, under the tenant's own barrier. The resolver refuses an isolated
+  tenant whose home cannot serve, and never answers the system shard for it:
+  a sealed barrier with `tenant.ErrTenantSealed`, a home still joining on this node with
   `*lifecycle.TenantHomeCatchingUpError`, an absent one with
   `*service.BarrierStoreUnavailableError`. The `tenant.onboard` event emitted
   before a tenant is created names an id with no record yet, so that one event
   is in the system shard. Nothing moves a trail: events an earlier binary
   appended for a barrier tenant stay in the system shard, and the tenant's
-  chain in its home group starts at its own first event. A standalone node
-  binds `service.SystemShardAuditResolver`, which keeps a barrier tenant's
-  trail in the system shard and refuses a volume or raft tenant with
+  chain in its home group starts at its own first event. On a standalone node
+  the resolver routes a barrier tenant to the engine of its standalone home
+  (`auditGroups`), refused with `tenant.ErrTenantSealed` while the barrier is
+  sealed, and refuses a volume or raft tenant with
   `*service.DedicatedTenantAuditNotSupportedError`.
+- **A sealed tenant.** While a barrier tenant is sealed its home takes no
+  write, so `ReplicatedLogger.Emit` records the event on the system tenant's
+  chain instead, with the attribute `sealed_tenant` naming the tenant. An
+  operator's action on a sealed tenant is therefore recorded, and a
+  fail-closed trail does not stop the unseal. The tenant's own chain resumes,
+  without a gap, once it is unsealed; reads of it are refused until then.
+  `EmitOnce` does not do this: it is refused, and its caller retries.
+- **A standalone node at its open-home limit.** An idle home the node closed
+  is opened again by the tenant's next event, and the chain goes on from its
+  head. While every one of the `storage.max_open_homes` homes is in use, an
+  event of a tenant whose home is closed is refused with an error that is a
+  home-unavailable error. The tenant is not sealed, so the event is not
+  recorded on the system tenant's chain.
 - `service.ReplicatedLogger` — the `audit.AuditLogger` that actually encodes
   and proposes `protocol.OpAuditAppend` from an ordinary `Emit` call (and
   answers `Query`/`VerifyTenantChain` by reading back through

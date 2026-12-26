@@ -1020,9 +1020,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// route share one resolver, so an isolated tenant's audit instance
 	// (system/audit) is written and read in its home group, under its barrier
 	// (n.logGroups, attached with the home groups): a sealed tenant barrier
-	// refuses its audit appends and reads as it refuses its other writes.
-	// Prefix, system and unregistered tenants keep the system shard, and so
-	// does a barrier tenant of a standalone node, which has no home groups.
+	// refuses its audit appends and reads as it refuses its other writes, and
+	// the logger then records the event on the system tenant's chain
+	// (service.ReplicatedLogger.Emit). On a standalone node a barrier tenant's
+	// is in the engine of its standalone home. Prefix, system and unregistered
+	// tenants keep the system shard.
 	// logResolver routes a tenant's other logs.
 	n.logGroups = &logGroups{host: infra.Host}
 	logResolver := service.NewSystemShardLogResolver(infra.Host, shard.ShardKV, &nodeAuditIsolationLookup{node: n}, n.logGroups)

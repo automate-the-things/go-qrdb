@@ -122,13 +122,15 @@ func TestHomeAuditResolver_FailsClosedWithoutAHome(t *testing.T) {
 		refuses(t, newTestAuditResolver(nil), "broken", func(err error) bool { return errors.Is(err, errMetadataUnread) })
 	})
 	t.Run("standalone", func(t *testing.T) {
-		// A standalone node has no home groups: a barrier tenant's trail
-		// stays on its one system shard, and a dedicated tenant is refused.
+		// A standalone node has no home groups: a barrier tenant's trail is in
+		// its standalone home, refused while no homes are attached or the
+		// node holds no barrier for it, and a dedicated tenant is refused.
 		r := newTestAuditResolver(fakeIsolation{"vault": tenant.IsolationBarrier, "disk": tenant.IsolationVolume})
-		r.groups.attachLocal(&seal.BarrierRegistry{}, nil)
-		if _, shardID, err := r.ResolveAuditShard(context.Background(), "vault"); err != nil || shardID != auditSystemShard {
-			t.Fatalf("ResolveAuditShard(vault) = %d, %v; want the system shard", shardID, err)
-		}
+		reg := &seal.BarrierRegistry{}
+		r.groups.attachLocal(reg, nil, nil)
+		refuses(t, r, "vault", unavailable)
+		r.groups.attachLocal(reg, nil, &LocalTenantHomes{registry: reg})
+		refuses(t, r, "vault", func(err error) bool { return errors.Is(err, seal.ErrTenantNotFound) })
 		refuses(t, r, "disk", func(err error) bool {
 			var e *service.DedicatedTenantAuditNotSupportedError
 			return errors.As(err, &e)
