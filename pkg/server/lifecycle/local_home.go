@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/objstore"
@@ -73,7 +74,10 @@ type LocalTenantHome struct {
 	// to exit (close's drain deadline); stopExp joins it.
 	cancelExp context.CancelFunc
 	services  LocalTenantHomeServices
-	store     tenant.HomeKVStore
+	// bundle is services as pkg/server takes them, built once: the caches
+	// built over it are keyed by its address (homeServiceSource).
+	bundle *server.DatabaseServices
+	store  tenant.HomeKVStore
 	// memory is set on a memory home: its records live only in this
 	// process, so close returns them encrypted under the tenant's barrier
 	// (sealMemory) and LocalTenantHomes restores them at the next open over
@@ -128,21 +132,30 @@ func (h *LocalTenantHome) Services() LocalTenantHomeServices { return h.services
 // runs; close waits for it. It fails with ErrLocalHomeClosing once close has
 // begun. The caller holds LocalTenantHomes.mu, so a home it finds in the
 // open set is not closing.
-func (h *LocalTenantHome) lease() (func(), error) {
+func (h *LocalTenantHome) lease() (func(), error) { return h.hold(true) }
+
+// hold is lease; with use false the operation does not count as a use of the
+// home, so the pool still closes the home once it has been idle for long
+// enough.
+func (h *LocalTenantHome) hold(use bool) (func(), error) {
 	h.gateMu.Lock()
 	defer h.gateMu.Unlock()
 	if h.closing {
 		return nil, &LocalTenantHomeError{TenantID: h.tenantID, Err: ErrLocalHomeClosing}
 	}
 	h.inflight++
-	h.lastUsed = time.Now()
+	if use {
+		h.lastUsed = time.Now()
+	}
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			h.gateMu.Lock()
 			defer h.gateMu.Unlock()
 			h.inflight--
-			h.lastUsed = time.Now()
+			if use {
+				h.lastUsed = time.Now()
+			}
 			if h.inflight == 0 && h.idle != nil {
 				close(h.idle)
 				h.idle = nil
@@ -1080,12 +1093,16 @@ func (l *LocalTenantHomes) open(tb *seal.TenantBarrier) (*LocalTenantHome, error
 		stopExp:   StartLocalLeaseExpiry(expCtx, lr, svcs.Lease, l.logger),
 		cancelExp: cancelExp,
 		services:  svcs,
-		store:     store,
-		memory:    memory,
-		writes:    writes,
-		gen:       localHomeGen.Add(1),
-		released:  make(chan struct{}),
-		lastUsed:  time.Now(),
+		bundle: &server.DatabaseServices{
+			Name: database.TenantHomeName, KV: svcs.KV, MVCC: svcs.MVCC, Index: svcs.Index,
+			Transaction: svcs.Transaction, Lease: svcs.Lease, Watch: svcs.Watch,
+		},
+		store:    store,
+		memory:   memory,
+		writes:   writes,
+		gen:      localHomeGen.Add(1),
+		released: make(chan struct{}),
+		lastUsed: time.Now(),
 	}, nil
 }
 

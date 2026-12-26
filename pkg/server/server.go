@@ -240,6 +240,10 @@ type Server struct {
 	// nil when none is running.
 	sweeperCancel context.CancelFunc
 
+	// homeWork is which standalone tenant homes may hold collection work
+	// (see collection_sweeper.go).
+	homeWork *homeWork
+
 	// compactorCancel stops the compaction scheduler (see
 	// compaction_scheduler.go); nil when none is running.
 	compactorCancel context.CancelFunc
@@ -1696,6 +1700,7 @@ func New(cfg *config.Config, kvSvc service.KVServicer, adminSvc service.AdminSer
 		kvSvc:    kvSvc,
 		adminSvc: adminSvc,
 		logger:   slog.Default(),
+		homeWork: newHomeWork(),
 	}
 
 	s.opts.gatherer = MetricsGatherer()
@@ -1902,17 +1907,21 @@ func (s *Server) wireTenantHostShards() {
 //   - a raft-isolated tenant's database has a shard of its own, so its drop
 //     fence goes into that shard -- the Raft group its writes are guarded
 //     in;
-//   - a barrier-isolated tenant's logs are proposed to its home group, so
-//     the drop fence of each of its databases goes there.
+//   - a barrier-isolated tenant's collections and logs are in its home, so
+//     the drop fence of each of its databases goes there, and its
+//     collections are reclaimed from there.
 //
 // It is a no-op without the reclaim service, because then there is nothing to
-// attach it to, and without either registry, because then every database's
+// attach it to, and without any of those stores, because then every database's
 // data is in the system store the reclaim service already targets.
 func (s *Server) wireStoreResolver() {
-	if s.opts.keyspaceReclaim == nil || (s.opts.tenantHosts == nil && s.opts.raftBackend == nil) {
+	dataStores := s.opts.tenantHosts != nil || s.opts.raftBackend != nil
+	if s.opts.keyspaceReclaim == nil || (!dataStores && homeSourceOf(s.opts.barrierRegistry) == nil) {
 		return
 	}
 	resolver := &storeResolver{
+		homes:        s.opts.barrierRegistry,
+		homesOnly:    !dataStores,
 		tenantSvc:    s.opts.tenantSvc,
 		systemTenant: tenantid.System,
 		objstore:     catalogObjstoreLookup(s.opts.dbManager),
@@ -2867,7 +2876,7 @@ func (s *Server) buildServiceRegistry() service.Registry {
 // server builds is configured with -- the transports' per-call registries
 // and the reclaim-store resolver's long-lived one alike.
 func (s *Server) restRegistryOptions() []RESTRegistryOption {
-	regOpts := []RESTRegistryOption{withReclaimOrigin(s.reclaimOrigin())}
+	regOpts := []RESTRegistryOption{withReclaimOrigin(s.reclaimOrigin()), withHomeWork(s.homeWork)}
 	if s.opts.tenantSvc != nil {
 		regOpts = append(regOpts, WithTenantServicer(s.opts.tenantSvc))
 	}

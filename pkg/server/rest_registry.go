@@ -105,6 +105,15 @@ type restServiceRegistry struct {
 	// compositeCollectionCache and Server.buildServiceRegistry.
 	collections *compositeCollectionCache
 
+	// homeCollectionCache is collections for the services built over barrier
+	// tenants' homes (homeCollections). It is separate because the shared
+	// store's service of the same database is cached under the same prefix.
+	homeCollectionCache *compositeCollectionCache
+
+	// homeWork is the server's record of the homes that may hold collection
+	// work, shared by every registry it builds. nil outside a server.
+	homeWork *homeWork
+
 	// clusterSeal refuses a tenant or database whose cluster seal record is
 	// sealed, and ends a watch when its barrier is sealed or this node is cut
 	// off. nil when the server enforces no cluster seals.
@@ -129,6 +138,11 @@ type restServiceRegistry struct {
 // WithClusterSeal.
 func withClusterSealRegistry(cs ClusterSeal) RESTRegistryOption {
 	return func(r *restServiceRegistry) { r.clusterSeal = cs }
+}
+
+// withHomeWork makes the collection services over tenant homes report to w.
+func withHomeWork(w *homeWork) RESTRegistryOption {
+	return func(r *restServiceRegistry) { r.homeWork = w }
 }
 
 // withNodeRefusal makes StreamRefusal ask the server's node refusal (the
@@ -180,6 +194,8 @@ func newRESTRegistry(
 		systemTenant:   systemTenant,
 		dedicatedStore: newDedicatedStoreServiceCache(),
 		collections:    newCompositeCollectionCache(),
+
+		homeCollectionCache: newCompositeCollectionCache(),
 	}
 	for _, opt := range opts {
 		opt(r)
@@ -513,7 +529,8 @@ func (r *restServiceRegistry) resolveShared(tenantID, db string, info *tenant.Te
 	if err != nil {
 		return nil, err
 	}
-	out := r.applyQuota(r.applyComposite(svcs, tenantID, db, fence), tenantID, info)
+	view := r.homeCollections(r.applyComposite(svcs, tenantID, db, fence), tenantID, db, info, fence)
+	out := r.applyQuota(view, tenantID, info)
 	out.Placement = service.StorePlacementShared
 	return out, nil
 }
