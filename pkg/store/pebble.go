@@ -3509,7 +3509,7 @@ func (s *PebbleStateMachine) restoreIndexes() error {
 // data. A scan failure or a single entry's insert failure must not fail the
 // create apply (that would stall consensus), so both are logged and the
 // index is left as complete as the backfill could make it -- mirroring
-// pkg/engine's BackfillIndex contract for the "mvcc"/engine-backed state
+// pkg/engine's backfillIndexComplete contract for the "mvcc"/engine-backed state
 // machines.
 func (s *PebbleStateMachine) backfillIndex(src pebble.Reader, idx index.Index, fieldName string, scope []byte) {
 	start, end := pebbleBackfillRange(scope)

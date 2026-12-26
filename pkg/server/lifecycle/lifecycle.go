@@ -1491,7 +1491,6 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		infra.EmbeddingConfig,
 		infra.RAGConfig,
 		n.Vector,
-		n.KV,
 		log,
 	)
 	if err != nil {
@@ -2881,9 +2880,9 @@ func newKVStoreAdapter(svc service.KVServicer, idx service.IndexServicer) kvstor
 	return &kvStoreAdapter{svc: svc, idx: idx}
 }
 
-// newMinimalLogger wraps a *slog.Logger as a *logger.Logger for packages
-// that require the project's structured logger type. A warn-level JSON
-// logger is created from the slog.Logger's handler level.
+// newMinimalLogger returns a *logger.Logger for packages that require the
+// project's structured logger type. It ignores log: the logger always writes
+// JSON to stderr at the warn level.
 func newMinimalLogger(log *slog.Logger) *logger.Logger {
 	_ = log // slog.Logger attrs not currently extractable into LogConfig
 	l, err := logger.New(logger.LogConfig{

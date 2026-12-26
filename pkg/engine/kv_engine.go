@@ -2464,9 +2464,9 @@ func (e *KVEngine) markRestoredIndexes() {
 }
 
 // indexedFieldValue returns the value a single-field index on field over
-// scope takes from the record (key, value), as its backfill takes it
-// (backfillEach): ok is false for a record out of scope, empty, not a JSON
-// object, or without the field.
+// scope takes from the record (key, value); the backfills (backfillEach,
+// backfillIndexInBatchStrict) take it from here. ok is false for a record
+// out of scope, empty, not a JSON object, or without the field.
 func indexedFieldValue(key, value []byte, field string, scope []byte) ([]byte, bool) {
 	if len(value) == 0 || !KeyInScope(scope, key) {
 		return nil, false
@@ -2760,7 +2760,7 @@ func (e *KVEngine) lookupCompoundIndexScan(q index.CompoundIndexScanRequest) (in
 // ---------------------------------------------------------------------------
 
 // scanAllKVs scans all key-value pairs in the storage for use by
-// BackfillIndex.
+// backfillIndexComplete.
 func (e *KVEngine) scanAllKVs() ([]*service.KeyValue, error) {
 	iter := e.stg.NewIterator(nil)
 	defer func() { _ = iter.Close() }()

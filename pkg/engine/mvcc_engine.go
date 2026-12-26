@@ -4627,13 +4627,13 @@ func backfillStrictPut(batch storage.Batch, idx interface {
 	return idx.PutBatch(batch, key, value)
 }
 
-// backfillIndexInBatchStrict is BackfillIndexInBatch for a value-ordered text
-// create of the revised form: a scan failure and an insert failure are
-// returned rather than logged, so the create fails and its batch does not
-// commit. A unique create carrying KeyOrderUnique or UniqueStrict whose
-// records hold a value twice is refused before it reaches here
-// (revisedUniqueDuplicates). A unique conflict the backfill still meets is
-// returned too when uniqueStrict is set
+// backfillIndexInBatchStrict is backfillIndexInBatchComplete for a
+// value-ordered text create of the revised form: a scan failure and an
+// insert failure are returned rather than logged, so the create fails and
+// its batch does not commit. A unique create carrying KeyOrderUnique or
+// UniqueStrict whose records hold a value twice is refused before it reaches
+// here (revisedUniqueDuplicates). A unique conflict the backfill still meets
+// is returned too when uniqueStrict is set
 // (protocol.IndexCreateOptions.UniqueStrict): the index would otherwise
 // commit without an entry for a record in its scope. Without the flag the
 // conflicting entry is logged and skipped, as the release before the flag
@@ -4646,18 +4646,11 @@ func backfillIndexInBatchStrict(batch storage.Batch, scanner func() ([]*service.
 		return fmt.Errorf("engine: index backfill scan of field %q: %w", fieldName, err)
 	}
 	for _, kv := range kvs {
-		if len(kv.Value) == 0 || !KeyInScope(scope, kv.Key) {
+		val, ok := indexedFieldValue(kv.Key, kv.Value, fieldName, scope)
+		if !ok {
 			continue
 		}
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(kv.Value, &fields) != nil {
-			continue
-		}
-		raw, exists := fields[fieldName]
-		if !exists {
-			continue
-		}
-		if err := backfillStrictPut(batch, idx, kv.Key, UnquoteJSON(raw)); err != nil {
+		if err := backfillStrictPut(batch, idx, kv.Key, val); err != nil {
 			if !uniqueStrict && qrdberrors.Is(err, qrdberrors.ErrConflict) {
 				slog.Warn("engine: index backfill entry failed; index built without this entry",
 					"field", fieldName, "key", string(kv.Key), "error", err)

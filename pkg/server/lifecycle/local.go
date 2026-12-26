@@ -129,9 +129,9 @@ func newLocalStorage(backendType database.BackendType, dataDir string, enc *atre
 // by the first open survives a power loss once a write under it is
 // acknowledged. It keeps the file engine's mkdirAllDurable contract: the
 // engine stops recursing at an existing dataDir, so the ancestors this
-// call creates are durable only if this call syncs them. An existing dir
-// has its parent synced too, so a caller that lost the creation race
-// returns only once the entry is durable.
+// call creates are durable only if this call syncs them. A dir that already
+// exists returns at once and is not synced; one that appears between that
+// check and the mkdir has its parent synced like one this call created.
 func mkdirAllDurable(dir string) error {
 	dir = filepath.Clean(dir)
 	info, err := os.Stat(dir)
@@ -284,6 +284,15 @@ func resolveObjstoreSettings(objCfg qrdbconfig.ObjstoreConfig, dataDir string) (
 	return provider, settings
 }
 
+// LocalEngineKeepsLeases reports whether the engine NewLocalEngine composes
+// for backendType keeps leases. Every backend now composes the MVCC-capable
+// engine, which always does; the predicate stays so the composers that gate
+// lease-backed features on it -- the volume-pool health Reporter among them --
+// do not need their own copy of this reasoning.
+func LocalEngineKeepsLeases(_ database.BackendType) bool {
+	return true
+}
+
 // NewLocalEngine creates the store engine for a raft-free composition. Every
 // backend -- memory, file, pebble and objstore alike -- composes the
 // MVCC-capable engine: secondary indexes and time series are storage-backed
@@ -302,24 +311,14 @@ func resolveObjstoreSettings(objCfg qrdbconfig.ObjstoreConfig, dataDir string) (
 // the engine rebuilds the durable leases into it on open, and an engine whose
 // lessor nothing sweeps grants leases whose keys are never deleted.
 //
-// LocalEngineKeepsLeases reports whether the engine NewLocalEngine composes
-// for backendType keeps leases. Every backend now composes the MVCC-capable
-// engine, which always does; the predicate stays so the composers that gate
-// lease-backed features on it -- the volume-pool health Reporter among them --
-// do not need their own copy of this reasoning.
-func LocalEngineKeepsLeases(_ database.BackendType) bool {
-	return true
-}
-
 // The MVCC engine also always gets a fresh log registry, vlog.Chain, the
 // replicated audit chain's instance among its logs (engine.WithMVCCLogs):
-// unlike hub and lr, nothing outside the engine
-// needs to share this instance, so one is constructed here rather than
-// threaded in from the caller. It is attached unconditionally for the same
-// reason the raft composition in cmd/qrdbd/start.go attaches one
-// unconditionally to every mvcc/pebble state machine: a standalone node is a
-// single replica, so there is no sibling to diverge from, but the opcode
-// handler itself has no notion of "standalone" and would otherwise refuse
+// unlike hub and lr, nothing outside the engine needs to share this instance,
+// so one is constructed here rather than threaded in from the caller.
+// It is attached unconditionally for the same reason the raft composition in
+// cmd/qrdbd/start.go attaches one unconditionally to every mvcc/pebble state
+// machine: a standalone node is a single replica, so there is no sibling to
+// diverge from, but the opcode handler itself has no notion of "standalone" and would otherwise refuse
 // every protocol.OpAuditAppend this composition root receives with
 // *statemachine.ServiceNotConfiguredError.
 func NewLocalEngine(_ database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor) (backend.SMAdapter, error) {

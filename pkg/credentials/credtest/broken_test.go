@@ -142,8 +142,6 @@ func hideFrom(name string, from int) func(string) bool {
 	}
 }
 
-// faultyLocal is a local-backend target whose two services share one
-// store that misbehaves as fs says.
 // warmSealedStore gives st its data key and value-format record through a
 // service with no fault, so a fault aimed at a credential operation meets
 // that operation, not the store's one-time sealing setup.
@@ -163,6 +161,8 @@ func warmSealedStore(t *testing.T, tenant string, st credentials.Store) {
 	}
 }
 
+// faultyLocal is a local-backend target whose two services share one
+// store that misbehaves as fs says.
 func faultyLocal(fs faultStore) credtest.Target {
 	return credtest.Target{
 		Backend: localDescriptor,

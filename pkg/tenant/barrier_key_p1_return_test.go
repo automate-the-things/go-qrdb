@@ -124,10 +124,6 @@ func TestTenantBarrierUnseal_KeyRefStrategyNeedsCredentialRecordedAsRefusal(t *t
 		"refused attempt at %v, want after the release at %v", st.KeyProvider.AttemptedAt, released.KeyProvider.AttemptedAt)
 }
 
-// TestTenantBarrierSelfInit_OutageWrappingAlreadyInitializedIsAnOutage: a
-// released strategy whose init answers an outage wrapping
-// seal.ErrAlreadyInitialized is an outage, recorded as one, and the barrier
-// is not acknowledged as initialized.
 // sealFaultStrategy is a sealtest device strategy whose seal answers err.
 type sealFaultStrategy struct {
 	*sealtest.DeviceStrategy
@@ -142,6 +138,10 @@ func (s *sealFaultStrategy) SealRootKeyProtected(context.Context, enclave.ByteAc
 	return nil, s.err
 }
 
+// TestTenantBarrierSelfInit_OutageWrappingAlreadyInitializedIsAnOutage: a
+// released strategy whose init answers an outage wrapping
+// seal.ErrAlreadyInitialized is an outage, recorded as one, and the barrier
+// is not acknowledged as initialized.
 func TestTenantBarrierSelfInit_OutageWrappingAlreadyInitializedIsAnOutage(t *testing.T) {
 	device, err := sealtest.NewDeviceStrategy(keyStatusStrategy)
 	require.NoError(t, err)

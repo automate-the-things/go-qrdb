@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -111,6 +112,26 @@ func TestCoverage_UnboundedAttemptContexts(t *testing.T) {
 	assert.NoError(t, parent.Err(), "cancelling the attempt leaves the caller's context")
 
 	require.NoError(t, svc.MigrateLegacy(context.Background()))
+}
+
+func TestCoverage_BoundedAttemptContexts(t *testing.T) {
+	svc := boundService(t, newHomeStore(t))
+	svc.rotationAttemptTimeout = time.Hour
+	for name, derive := range map[string]func(context.Context) (context.Context, context.CancelFunc){
+		"migration": svc.migrationContext,
+		"attempt":   svc.attemptContext,
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := time.Now()
+			ctx, cancel := derive(context.Background())
+			defer cancel()
+			deadline, ok := ctx.Deadline()
+			require.True(t, ok, "the attempt timeout sets a deadline")
+			assert.WithinRange(t, deadline, before.Add(time.Hour), time.Now().Add(time.Hour))
+			cancel()
+			assert.ErrorIs(t, ctx.Err(), context.Canceled)
+		})
+	}
 }
 
 func TestCoverage_BindStoreFromKeepsBindWhenMigrationFails(t *testing.T) {

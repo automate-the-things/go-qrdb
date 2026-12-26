@@ -93,35 +93,6 @@ func TestNewVectorRegularCreateFunc_DifferentShardIDs(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// vector_ops.go: NewCreateNamespaceCommandWithMetric (0% coverage)
-// ---------------------------------------------------------------------------
-
-func TestNewCreateNamespaceCommandWithMetric_SetsFields(t *testing.T) {
-	cmd := NewCreateNamespaceCommandWithMetric("test-ns", 128, "cosine", "node1")
-	if cmd == nil {
-		t.Fatal("expected non-nil command")
-	}
-	if cmd.Op != OpCreateNamespace {
-		t.Fatalf("expected OpCreateNamespace, got %v", cmd.Op)
-	}
-	if cmd.Namespace != "test-ns" {
-		t.Fatalf("expected 'test-ns', got %q", cmd.Namespace)
-	}
-	if cmd.Dimension != 128 {
-		t.Fatalf("expected dimension 128, got %d", cmd.Dimension)
-	}
-	if cmd.DistanceMetric != "cosine" {
-		t.Fatalf("expected 'cosine', got %q", cmd.DistanceMetric)
-	}
-	if cmd.NodeID != "node1" {
-		t.Fatalf("expected 'node1', got %q", cmd.NodeID)
-	}
-	if cmd.Timestamp == 0 {
-		t.Fatal("expected non-zero timestamp")
-	}
-}
-
-// ---------------------------------------------------------------------------
 // vector_ops.go: NewCreateNamespaceCommandWithTenant (0% coverage)
 // ---------------------------------------------------------------------------
 

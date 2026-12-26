@@ -552,10 +552,13 @@ func (l *IndexTransactionLog) buildKeyPrefix(txnID string) string {
 	return prefixTxnPending + l.namespace + ":" + txnID
 }
 
+// sequenceWidth is the number of digits a log entry's key ends with.
+const sequenceWidth = 20
+
 // formatSequence formats a sequence number for lexicographic sorting.
 func formatSequence(seq int64) string {
 	// Use fixed-width formatting for proper lexicographic sorting
-	return padLeft(seq, 20)
+	return padLeft(seq, sequenceWidth)
 }
 
 // padLeft pads a number with leading zeros.
@@ -608,10 +611,13 @@ func (l *IndexTransactionLog) persistTxnState(txnID string, state TxnState) erro
 	return nil
 }
 
-// clearPersistedEntries removes all persisted entries for a transaction.
+// clearPersistedEntries removes all persisted entries for a transaction, and
+// those of no other: the range ends each ID at its ":", so "tx1" does not
+// reach "tx10", and the key length tells "tx1" from an ID such as "tx1:a".
 func (l *IndexTransactionLog) clearPersistedEntries(txnID string) error {
-	prefix := []byte(l.buildKeyPrefix(txnID))
-	upperBound := append(prefix, 0xFF)
+	prefix := []byte(l.buildKeyPrefix(txnID) + ":")
+	upperBound := []byte(l.buildKeyPrefix(txnID) + ";") // ";" follows ":"
+	keyLen := len(prefix) + sequenceWidth
 
 	opts := &storage.IteratorOptions{
 		LowerBound: prefix,
@@ -635,6 +641,9 @@ func (l *IndexTransactionLog) clearPersistedEntries(txnID string) error {
 			}
 		}
 
+		if len(iter.Key()) != keyLen {
+			continue
+		}
 		keyCopy := make([]byte, len(iter.Key()))
 		copy(keyCopy, iter.Key())
 		keysToDelete = append(keysToDelete, keyCopy)

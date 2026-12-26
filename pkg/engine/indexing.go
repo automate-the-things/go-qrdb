@@ -81,11 +81,10 @@ type uniqueIndexChecker interface {
 // must not be able to reject the write, which would let one tenant's stored
 // value deny another tenant's -- and, by denying it, reveal that it exists.
 //
-// It mirrors the constraint UpdateIndexes enforces but as a read-only
-// pre-check, so an update
-// handler can reject the write via an application-error result instead of
-// letting idx.Put return a fatal error from the Raft apply path (which would
-// stall consensus). It returns a *UniqueConstraintError on conflict, a
+// It mirrors the constraint UpdateIndexesBatch enforces but as a read-only
+// pre-check, so an update handler can reject the write via an
+// application-error result instead of letting PutBatch return a fatal error
+// from the Raft apply path (which would stall consensus). It returns a *UniqueConstraintError on conflict, a
 // non-typed error if an index read fails (a genuine IO fault the caller may
 // treat as fatal), or nil when the write is admissible.
 func CheckUniqueViolation(batch storage.Batch, indexes map[string]index.Index, indexFields map[string]string, indexScopes map[string][]byte, key, value []byte) error {
@@ -503,65 +502,6 @@ func releaseCompoundUniqueEntries(released map[uniqueHolder]struct{}, compoundIn
 	}
 }
 
-// UpdateIndexes extracts JSON field values from the written value and updates
-// every registered secondary index whose key scope covers key (see
-// indexScopes and ComposeIndexScope; an index with no scope covers the whole
-// state machine). If the key had a previous value with different indexed
-// fields, the old index entries are removed first. The new value need not be
-// JSON: one that is not a JSON object, or lacks an indexed field, adds no
-// entry for it, and the old entries are removed all the same.
-//
-// Old index entry deletions are best-effort: failures are ignored so that a
-// stale entry in a non-unique index does not block the write. New index entry
-// insertions are strict: any error (including unique constraint violations) is
-// returned immediately so the caller can abort the write before it commits.
-func UpdateIndexes(indexes map[string]index.Index, indexFields map[string]string, indexScopes map[string][]byte, key, value []byte, prevKv *service.KeyValue) error {
-	if len(indexes) == 0 || !anyIndexInScope(indexes, indexScopes, key) {
-		return nil
-	}
-
-	// Parse the new value as a flat JSON object. A value that is not one
-	// indexes nothing, but the previous value's entries are still removed
-	// below, so overwriting a record with non-JSON bytes releases them.
-	newFields := parseIndexFields(value)
-
-	// Parse the old value (if any) for index cleanup.
-	var oldFields map[string]json.RawMessage
-	if prevKv != nil && len(prevKv.Value) > 0 {
-		_ = json.Unmarshal(prevKv.Value, &oldFields) // best-effort
-	}
-
-	for idxName, idx := range indexes {
-		if !KeyInScope(indexScopes[idxName], key) {
-			continue
-		}
-		fieldName, ok := indexFields[idxName]
-		if !ok {
-			continue
-		}
-
-		// Remove old index entry if the field existed in the previous value.
-		// Deletion failures are best-effort: a stale reverse mapping does not
-		// affect correctness of new writes.
-		if oldFields != nil {
-			if oldRaw, exists := oldFields[fieldName]; exists {
-				oldVal := UnquoteJSON(oldRaw)
-				_ = idx.Delete(key, oldVal)
-			}
-		}
-
-		// Add new index entry if the field exists in the new value.
-		// Propagate errors so unique constraint violations surface immediately.
-		if newRaw, exists := newFields[fieldName]; exists {
-			newVal := UnquoteJSON(newRaw)
-			if err := idx.Put(key, newVal); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 // UpdateIndexesBatch extracts JSON field values from the written value and
 // queues index updates into the provided batch for atomic commit. Only the
 // indexes whose key scope covers key are touched (see indexScopes). If the key
@@ -712,17 +652,6 @@ func RemoveIndexesBatch(batch storage.Batch, indexes map[string]index.Index, ind
 	return nil
 }
 
-// BackfillIndex scans the key-value pairs returned by the scanner function
-// and populates the given index with entries for any JSON values containing
-// the specified field name whose key falls inside scope. Errors on individual
-// entries are silently skipped to ensure partial data doesn't prevent index
-// creation.
-//
-// The scope filter is what keeps index CREATION from doing in one step what
-// unscoped maintenance did over time: a backfill that ignored it would seed a
-// new index with every matching key in the state machine, including keys
-// belonging to other databases and other tenants (go-qrdb#410). A nil scope
-// backfills everything, which is the unscoped index.
 // systemKeyPrefix is kvstore.ReservedPrefixSystem, the namespace the
 // credential store (__sys:credentials/, __sys:credential-meta/,
 // __sys:credential-versions/, __sys:credential-staged/) and every other
@@ -764,29 +693,27 @@ func dropSystemEntries(entries map[string][][]byte) map[string][][]byte {
 	return entries
 }
 
-func BackfillIndex(scanner func() ([]*service.KeyValue, error), idx index.Index, fieldName string, scope []byte) {
-	backfillIndexComplete(scanner, idx, fieldName, scope)
-}
-
-// backfillIndexComplete is BackfillIndex reporting whether the backfill
-// wrote every entry the scanned records give the index (backfillEach).
+// backfillIndexComplete scans the key-value pairs returned by the scanner
+// function and populates the given index with entries for any JSON values
+// containing the specified field name whose key falls inside scope. It
+// reports whether the backfill wrote every entry the scanned records give
+// the index (backfillEach); a failure on an individual entry does not stop
+// the ones after it.
+//
+// The scope filter is what keeps index CREATION from doing in one step what
+// unscoped maintenance did over time: a backfill that ignored it would seed a
+// new index with every matching key in the state machine, including keys
+// belonging to other databases and other tenants (go-qrdb#410). A nil scope
+// backfills everything, which is the unscoped index.
 func backfillIndexComplete(scanner func() ([]*service.KeyValue, error), idx index.Index, fieldName string, scope []byte) bool {
 	return backfillEach(scanner, fieldName, scope, idx.Put)
 }
 
-// BackfillIndexInBatch is BackfillIndex with every entry queued into the
-// apply batch through PutBatch instead of written straight to storage, so a
-// rebuild cleared through the same batch commits atomically with the entries
-// applied before it.
-func BackfillIndexInBatch(batch storage.Batch, scanner func() ([]*service.KeyValue, error), idx interface {
-	PutBatch(storage.Batch, []byte, []byte) error
-}, fieldName string, scope []byte) {
-	backfillIndexInBatchComplete(batch, scanner, idx, fieldName, scope)
-}
-
-// backfillIndexInBatchComplete is BackfillIndexInBatch reporting whether
-// the backfill queued every entry the scanned records give the index
-// (backfillEach).
+// backfillIndexInBatchComplete is backfillIndexComplete with every entry
+// queued into the apply batch through PutBatch instead of written straight to
+// storage, so a rebuild cleared through the same batch commits atomically
+// with the entries applied before it. It reports whether every entry was
+// queued.
 func backfillIndexInBatchComplete(batch storage.Batch, scanner func() ([]*service.KeyValue, error), idx interface {
 	PutBatch(storage.Batch, []byte, []byte) error
 }, fieldName string, scope []byte) bool {
@@ -812,21 +739,10 @@ func backfillEach(scanner func() ([]*service.KeyValue, error), fieldName string,
 
 	complete := true
 	for _, kv := range kvs {
-		if len(kv.Value) == 0 || !KeyInScope(scope, kv.Key) {
+		val, ok := indexedFieldValue(kv.Key, kv.Value, fieldName, scope)
+		if !ok {
 			continue
 		}
-
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(kv.Value, &fields) != nil {
-			continue
-		}
-
-		raw, exists := fields[fieldName]
-		if !exists {
-			continue
-		}
-
-		val := UnquoteJSON(raw)
 		if err := put(kv.Key, val); err != nil {
 			// A single entry's insert must not abort the backfill (that would
 			// leave the index even more incomplete), but the resulting gap is
@@ -914,8 +830,8 @@ func RescopeConflictResult(name string) sm.Result {
 
 // BackfillIndexWithPrefix scans key-value pairs matching the given prefix
 // and populates the index with entries for any JSON values containing the
-// specified field name. Unlike BackfillIndex, it uses a storage iterator
-// with prefix bounds for efficient scanning of entity-scoped keys.
+// specified field name. Unlike backfillIndexComplete, it uses a storage
+// iterator with prefix bounds for efficient scanning of entity-scoped keys.
 // Empty values, non-JSON values and values without the field are skipped;
 // any error from idx.Put (a unique violation among existing records or a
 // storage write failure) stops the backfill and is returned wrapped with

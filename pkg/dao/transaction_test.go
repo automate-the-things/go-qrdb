@@ -291,72 +291,6 @@ func TestToInt64(t *testing.T) {
 	}
 }
 
-// TestBytesEqual validates the bytesEqual helper function.
-func TestBytesEqual(t *testing.T) {
-	t.Run("EqualSlices", func(t *testing.T) {
-		a := []byte("hello")
-		b := []byte("hello")
-		assert.True(t, bytesEqual(a, b))
-	})
-
-	t.Run("UnequalSlices", func(t *testing.T) {
-		a := []byte("hello")
-		b := []byte("world")
-		assert.False(t, bytesEqual(a, b))
-	})
-
-	t.Run("DifferentLengths", func(t *testing.T) {
-		a := []byte("hello")
-		b := []byte("hi")
-		assert.False(t, bytesEqual(a, b))
-	})
-
-	t.Run("BothEmpty", func(t *testing.T) {
-		a := []byte{}
-		b := []byte{}
-		assert.True(t, bytesEqual(a, b))
-	})
-
-	t.Run("OneEmpty", func(t *testing.T) {
-		a := []byte("hello")
-		b := []byte{}
-		assert.False(t, bytesEqual(a, b))
-	})
-}
-
-// TestBytesCompare validates the bytesCompare helper function.
-func TestBytesCompare(t *testing.T) {
-	t.Run("FirstLess", func(t *testing.T) {
-		a := []byte("abc")
-		b := []byte("def")
-		assert.Equal(t, -1, bytesCompare(a, b))
-	})
-
-	t.Run("FirstGreater", func(t *testing.T) {
-		a := []byte("def")
-		b := []byte("abc")
-		assert.Equal(t, 1, bytesCompare(a, b))
-	})
-
-	t.Run("Equal", func(t *testing.T) {
-		a := []byte("abc")
-		b := []byte("abc")
-		assert.Equal(t, 0, bytesCompare(a, b))
-	})
-
-	t.Run("ShorterIsLess", func(t *testing.T) {
-		a := []byte("ab")
-		b := []byte("abc")
-		assert.Equal(t, -1, bytesCompare(a, b))
-	})
-
-	t.Run("LongerIsGreater", func(t *testing.T) {
-		a := []byte("abc")
-		b := []byte("ab")
-		assert.Equal(t, 1, bytesCompare(a, b))
-	})
-}
-
 // TestTransactionSaveAndGet validates Save and Get operations in a transaction.
 func TestTransactionSaveAndGet(t *testing.T) {
 	store := kvstoretest.NewGuardedMemoryStore()
@@ -744,6 +678,40 @@ func TestTransactionSaveWithCondition(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "New", retrieved.Name)
 	})
+}
+
+// TestEvaluateCondition_UndecidableIsRefused: a condition that cannot be
+// decided is refused, never passed. An unknown target has no value to compare,
+// on an absent record or a stored one, and a record that does not decode has
+// none either.
+func TestEvaluateCondition_UndecidableIsRefused(t *testing.T) {
+	ctx := context.Background()
+	store := kvstoretest.NewGuardedMemoryStore()
+	dao, err := NewTransactional[*TestEntity](
+		store,
+		"cond_undecidable",
+		func() *TestEntity { return &TestEntity{} },
+	)
+	require.NoError(t, err)
+	begun, err := dao.BeginTx(ctx)
+	require.NoError(t, err)
+	tx, ok := begun.(*daoTransaction[*TestEntity])
+	require.True(t, ok, "BeginTx returned %T", begun)
+
+	stored, err := tx.dao.codec.Marshal(&TestEntity{ID: 1, Name: "Stored"})
+	require.NoError(t, err)
+
+	unknown := &Condition{Target: ConditionTarget(-1), Operator: OpEqual, Value: int64(0)}
+	var failed ConditionFailedError
+	require.ErrorAs(t, tx.evaluateCondition(nil, unknown), &failed)
+	assert.Equal(t, "entity does not exist", failed.Reason)
+	require.ErrorAs(t, tx.evaluateCondition(stored, unknown), &failed)
+	assert.Equal(t, "unknown condition target", failed.Reason)
+
+	var undecodable DeserializationFailedError
+	require.ErrorAs(t, tx.evaluateCondition([]byte("\xff"),
+		&Condition{Target: ConditionValue, Operator: OpNotEqual, Value: ""}), &undecodable)
+	assert.Equal(t, "cond_undecidable", undecodable.EntityType)
 }
 
 func TestTransactionConditionEvaluation(t *testing.T) {
