@@ -81,12 +81,34 @@ func TestTenantCall_RefusalKept(t *testing.T) {
 	}
 }
 
-// TestEveryCall_RefusalKept calls every method of the transport with empty
-// arguments and holds each one that reached the server to the same rule.
+// TestEveryCall_RefusalKept calls every method of the transport and holds each
+// one to the same rule. The few a frame transport refuses before the wire are
+// named with the refusal each gives, so a method that stops reaching the
+// server fails here.
 func TestEveryCall_RefusalKept(t *testing.T) {
 	ctx := context.Background()
 	ctxType := reflect.TypeFor[context.Context]()
 	errType := reflect.TypeFor[error]()
+
+	noStream := func(err error) bool { return errors.Is(err, errFrameStream) }
+	embedded := func(err error) bool { return errors.Is(err, transport.ErrEmbeddedOnly) }
+	unserved := func(err error) bool {
+		var e *transport.NotImplementedError
+		return errors.As(err, &e)
+	}
+	refusedLocally := map[string]func(error) bool{
+		"Watch":           noStream,
+		"WatchPrefix":     noStream,
+		"SealStoreDelete": embedded,
+		"SealStoreGet":    embedded,
+		"SealStoreList":   embedded,
+		"SealStorePut":    embedded,
+		"SealStoreReseal": embedded,
+		"SealStoreStatus": embedded,
+		"EmitAudit":       unserved,
+		"Request":         unserved,
+	}
+	policy := &transport.SetTenantPlacementPolicyRequest{TenantID: "acme", Policy: []byte(`{"tenant":"acme"}`)}
 
 	reached := 0
 	typ := reflect.TypeFor[*Transport]()
@@ -100,18 +122,35 @@ func TestEveryCall_RefusalKept(t *testing.T) {
 			frames := newRefusingFrames(t)
 			args := []reflect.Value{reflect.ValueOf(NewFrameTransport("", frames.send)), reflect.ValueOf(ctx)}
 			for n := 2; n < sig.NumIn() && (n < sig.NumIn()-1 || !sig.IsVariadic()); n++ {
-				if in := sig.In(n); in.Kind() == reflect.Pointer {
-					args = append(args, reflect.New(in.Elem()))
-				} else {
+				switch in := sig.In(n); {
+				case in == reflect.TypeOf(policy):
+					args = append(args, reflect.ValueOf(policy))
+				case in.Kind() == reflect.Pointer:
+					req := reflect.New(in.Elem())
+					if in.Elem().Kind() == reflect.Struct {
+						if db := req.Elem().FieldByName("Database"); db.Kind() == reflect.String {
+							db.SetString("acme")
+						}
+					}
+					args = append(args, req)
+				case in.Kind() == reflect.String:
+					args = append(args, reflect.ValueOf("acme").Convert(in))
+				default:
 					args = append(args, reflect.Zero(in))
 				}
 			}
 			out := m.Func.Call(args)
+			err, _ := out[len(out)-1].Interface().(error)
+			if refused, ok := refusedLocally[m.Name]; ok {
+				if frames.last != "" || !refused(err) {
+					t.Errorf("error = %v after frame %q, want the method's own refusal and no frame", err, frames.last)
+				}
+				return
+			}
 			if frames.last == "" {
-				t.Skip("refused before the wire")
+				t.Fatalf("the call reached no server: %v", err)
 			}
 			reached++
-			err, _ := out[len(out)-1].Interface().(error)
 			assertRefusalKept(t, err)
 		})
 	}
