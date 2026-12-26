@@ -60,6 +60,10 @@ func (idx *HNSWIndex) insert(node *HNSWNode) {
 
 		// Add bidirectional connections
 		for _, neighbor := range neighbors {
+			// A concurrent insert may already link to this node.
+			if neighbor.id == node.ID {
+				continue
+			}
 			node.AddConnection(layer, neighbor.id)
 
 			// Add reverse connection

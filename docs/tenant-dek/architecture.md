@@ -184,6 +184,25 @@ destroying one leaves the other untouched.
   its status still lists the versions, and every use is
   `*dek.KeyDestroyedError`. Destroying again keeps the first timestamp. A
   disabled key can be destroyed; a destroyed key cannot be disabled.
+  - Not built (#2905). The record is kept in a store with revisions, so its
+    earlier revisions hold the wrapped keys until the next node compaction.
+    Destroy removes them itself:
+    - The write of the cleared record and the removal of every earlier
+      revision of that one record, with the record's change-log entries,
+      commit in one apply batch, as a compaction commits with its apply. No
+      state exists in which the key is marked destroyed and its history
+      remains.
+    - A read of the record at an earlier revision is refused as compacted,
+      never answered as absent.
+    - The step is a replicated command of the store for one exact key, behind
+      a cluster feature. Until the feature is active on every member, destroy
+      is refused with the feature error and nothing is cleared.
+    - No transport reaches the removal by itself: only the destroy path calls
+      it, and the audit record of the destroy says the history was removed.
+    - The records and history of the tenant's other keys and of its default
+      keyring are not touched.
+    - Not reached: snapshots and backups taken before the destroy. They hold
+      the record as it was.
 - **KeyStatus** and **ListKeys** (sorted by name, never the default keyring)
   return names, versions, timestamps, provider IDs and key references, never
   a raw or wrapped key. ListKeys takes the names from the store's key
