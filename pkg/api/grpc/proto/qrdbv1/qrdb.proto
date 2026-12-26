@@ -3030,12 +3030,14 @@ message VectorSearchByMetadataResponse {
 
 // VectorHybridSearchRequest combines vector similarity and metadata filtering.
 message VectorHybridSearchRequest {
+    // vector_weight and metadata_weight were declared and never read.
+    reserved 5, 6;
+    reserved "vector_weight", "metadata_weight";
+
     string namespace = 1;
     repeated float vector = 2;
     string metadata_filters_json = 3;
     int32 k = 4;
-    double vector_weight = 5;
-    double metadata_weight = 6;
     ConsistencyLevel consistency = 7;
     uint64 shard_id = 8;
 }
@@ -6435,11 +6437,12 @@ message DatabaseBarrierStatusResponse {
 
 // SQLQueryRequest executes an ad-hoc SQL query against a named database.
 message SQLQueryRequest {
+    // consistency was declared and never read.
+    reserved 3;
+    reserved "consistency";
+
     string query = 1;
     string database = 2;
-    // consistency is an optional read-consistency level ("linearizable",
-    // "sequential", "eventual"); empty defaults to the server's default.
-    string consistency = 3;
 }
 
 // SQLRow is a single result row, keyed by column name. All cell values are
