@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
@@ -38,8 +39,8 @@ func TestInitialize_SystemBarrier_FreshNodeUnsealsIt(t *testing.T) {
 	secretBuf, err := secure.NewBufferFromBytes([]byte("test-master-password"))
 	require.NoError(t, err)
 	_, err = svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-		SOPin:         "test-so-pin",
-		UserPin:       "test-user-pin",
+		SOPin:         pintest.Seal(t, "test-so-pin"),
+		UserPin:       pintest.Seal(t, "test-user-pin"),
 		Secret:        secretBuf,
 		AdminGenerate: true,
 	})
@@ -66,8 +67,8 @@ func TestInitialize_SystemBarrier_RetryAfterCrashConverges(t *testing.T) {
 	secretBuf, err := secure.NewBufferFromBytes(secret)
 	require.NoError(t, err)
 	_, err = svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-		SOPin:         "test-so-pin",
-		UserPin:       "test-user-pin",
+		SOPin:         pintest.Seal(t, "test-so-pin"),
+		UserPin:       pintest.Seal(t, "test-user-pin"),
 		Secret:        secretBuf,
 		AdminGenerate: true,
 	})
@@ -102,8 +103,8 @@ func TestInitialize_SystemBarrier_WrongSecretOnRetryFails(t *testing.T) {
 	wrongSecretBuf, err := secure.NewBufferFromBytes([]byte("a-completely-different-password"))
 	require.NoError(t, err)
 	_, err = svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-		SOPin:         "test-so-pin",
-		UserPin:       "test-user-pin",
+		SOPin:         pintest.Seal(t, "test-so-pin"),
+		UserPin:       pintest.Seal(t, "test-user-pin"),
 		Secret:        wrongSecretBuf,
 		AdminGenerate: true,
 	})
@@ -127,8 +128,8 @@ func TestInitialize_SystemBarrier_AlreadyUnsealedIsANoOp(t *testing.T) {
 	svc := newTestCeremonyService(t, defaultConfig(), barrier)
 
 	_, err := svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-		SOPin:         "test-so-pin",
-		UserPin:       "test-user-pin",
+		SOPin:         pintest.Seal(t, "test-so-pin"),
+		UserPin:       pintest.Seal(t, "test-user-pin"),
 		AdminGenerate: true,
 	})
 	require.NoError(t, err)
@@ -171,8 +172,8 @@ func TestInitialize_SystemBarrier_AlreadyUnsealedWrongSecretRefused(t *testing.T
 	p2SecretBuf, err := secure.NewBufferFromBytes(append([]byte(nil), p2Secret...))
 	require.NoError(t, err)
 	_, err = svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-		SOPin:         "test-so-pin",
-		UserPin:       "test-user-pin",
+		SOPin:         pintest.Seal(t, "test-so-pin"),
+		UserPin:       pintest.Seal(t, "test-user-pin"),
 		Secret:        p2SecretBuf,
 		AdminGenerate: true,
 	})
@@ -228,7 +229,7 @@ func TestInitialize_RefusedAdminCredential_NoSideEffects(t *testing.T) {
 	}{
 		"conflicting": {
 			&InitializeOptions{
-				SOPin: "test-so-pin", UserPin: "test-user-pin",
+				SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"),
 				AdminCSRPEM: []byte("csr"), AdminGenerate: true,
 			},
 			&ConflictingAdminCredentialInputsError{},
@@ -236,14 +237,14 @@ func TestInitialize_RefusedAdminCredential_NoSideEffects(t *testing.T) {
 			false,
 		},
 		"none selected": {
-			&InitializeOptions{SOPin: "test-so-pin", UserPin: "test-user-pin"},
+			&InitializeOptions{SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin")},
 			&NoAdminCredentialSelectedError{},
 			"no admin credential path selected",
 			false,
 		},
 		"byoc untrusted": {
 			&InitializeOptions{
-				SOPin: "test-so-pin", UserPin: "test-user-pin",
+				SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"),
 				AdminCertPEM: []byte("not-a-cert"),
 			},
 			&AdminCredentialRejectedError{},
@@ -257,7 +258,7 @@ func TestInitialize_RefusedAdminCredential_NoSideEffects(t *testing.T) {
 		// tries to sign it.
 		"malformed csr": {
 			&InitializeOptions{
-				SOPin: "test-so-pin", UserPin: "test-user-pin",
+				SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"),
 				AdminCSRPEM: []byte("not-a-csr"),
 			},
 			&CSRParseError{},

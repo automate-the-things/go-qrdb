@@ -50,8 +50,8 @@ func TestPendingSystemSO_SurvivesARestartUntilForgotten(t *testing.T) {
 
 	svc := newTestCeremonyService(t, defaultConfig(), barrier)
 	_, err := svc.Initialize(ctx, ca, &InitializeOptions{
-		SOPin:            "test-so-pin",
-		UserPin:          "test-user-pin",
+		SOPin:            pintest.Seal(t, "test-so-pin"),
+		UserPin:          pintest.Seal(t, "test-user-pin"),
 		AdminCSRPEM:      adminCSR,
 		AdminCertPoolPEM: poolPEM,
 		SOUsername:       "secofficer",
@@ -94,7 +94,7 @@ func TestPendingSystemSO_ReportsUnreadableRecords(t *testing.T) {
 	barrier := testBarrier(t)
 	svc := newTestCeremonyService(t, defaultConfig(), barrier)
 	adminCSR, _ := generateCSRPEM(t, "ignored-cn")
-	_, err := svc.Initialize(ctx, newMockCA(t), &InitializeOptions{SOPin: "test-so-pin", UserPin: "test-user-pin", AdminCSRPEM: adminCSR})
+	_, err := svc.Initialize(ctx, newMockCA(t), &InitializeOptions{SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminCSRPEM: adminCSR})
 	require.NoError(t, err)
 
 	restarted := newTestCeremonyService(t, defaultConfig(), barrier)
@@ -130,8 +130,8 @@ func TestInitialize_SystemSO_UnusablePoolRefused(t *testing.T) {
 	adminCSR, _ := generateCSRPEM(t, "ignored-cn")
 	svc := newTestCeremonyService(t, defaultConfig(), testBarrier(t))
 	_, err := svc.Initialize(context.Background(), ca, &InitializeOptions{
-		SOPin:            "test-so-pin",
-		UserPin:          "test-user-pin",
+		SOPin:            pintest.Seal(t, "test-so-pin"),
+		UserPin:          pintest.Seal(t, "test-user-pin"),
 		AdminCSRPEM:      adminCSR,
 		AdminCertPoolPEM: []byte("no certificates here"),
 		SOUsername:       "secofficer",
@@ -151,8 +151,8 @@ func TestInitialize_SystemSO_SigningFaultIssuesNoSO(t *testing.T) {
 	soCSR, _ := generateCSRPEM(t, "ignored-too")
 	svc := newTestCeremonyService(t, defaultConfig(), testBarrier(t))
 	_, err := svc.Initialize(ctx, &failAfterNCA{CeremonyCA: newMockCA(t), n: 1}, &InitializeOptions{
-		SOPin:       "test-so-pin",
-		UserPin:     "test-user-pin",
+		SOPin:       pintest.Seal(t, "test-so-pin"),
+		UserPin:     pintest.Seal(t, "test-user-pin"),
 		AdminCSRPEM: adminCSR,
 		SOUsername:  "secofficer",
 		SOCSRPEM:    soCSR,
@@ -218,8 +218,8 @@ func TestInitialize_SystemSO_CAFaultsRecordNoSO(t *testing.T) {
 			ca.CeremonyCA = newMockCA(t)
 			svc := newTestCeremonyService(t, defaultConfig(), testBarrier(t))
 			_, err := svc.Initialize(ctx, ca, &InitializeOptions{
-				SOPin:       "test-so-pin",
-				UserPin:     "test-user-pin",
+				SOPin:       pintest.Seal(t, "test-so-pin"),
+				UserPin:     pintest.Seal(t, "test-user-pin"),
 				AdminCSRPEM: adminCSR,
 				SOUsername:  "secofficer",
 				SOCSRPEM:    soCSR,
@@ -241,7 +241,7 @@ func TestSystemSO_IssueAndPersistRefusals(t *testing.T) {
 	ctx := context.Background()
 	ca := newMockCA(t)
 	so, err := issueSystemSO(ctx, ca, testTrustDomain, &InitializeOptions{
-		SOPin:            "test-so-pin",
+		SOPin:            pintest.Seal(t, "test-so-pin"),
 		SOUsername:       "secofficer",
 		SOCertPEM:        systemLeafPEM(t, ca, "secofficer", newDeviceSigner(t).Public()),
 		AdminCertPoolPEM: []byte("no certificates here"),
@@ -340,8 +340,8 @@ func TestInitialize_SystemSO_HolderCertificateRefused(t *testing.T) {
 			barrier := testBarrier(t)
 			svc := newTestCeremonyService(t, defaultConfig(), barrier)
 			_, err = svc.Initialize(ctx, ca, &InitializeOptions{
-				SOPin:            "test-so-pin",
-				UserPin:          "test-user-pin",
+				SOPin:            pintest.Seal(t, "test-so-pin"),
+				UserPin:          pintest.Seal(t, "test-user-pin"),
 				AdminCSRPEM:      adminCSR,
 				AdminCertPoolPEM: poolPEM,
 				SOUsername:       "secofficer",
@@ -383,8 +383,8 @@ func TestInitialize_SystemSO_ServerOnlyCertificateRefused(t *testing.T) {
 	svc := newTestCeremonyService(t, defaultConfig(), barrier)
 	opts := func(soCert []byte) *InitializeOptions {
 		return &InitializeOptions{
-			SOPin:            "test-so-pin",
-			UserPin:          "test-user-pin",
+			SOPin:            pintest.Seal(t, "test-so-pin"),
+			UserPin:          pintest.Seal(t, "test-user-pin"),
 			AdminCSRPEM:      adminCSR,
 			AdminCertPoolPEM: poolPEM,
 			SOUsername:       "secofficer",
@@ -455,8 +455,8 @@ func TestInitialize_SystemSO_SigningFaultIsRetriableAcrossRestart(t *testing.T) 
 	soCSR, _ := generateCSRPEM(t, "ignored-too")
 	opts := func() *InitializeOptions {
 		return &InitializeOptions{
-			SOPin:       "test-so-pin",
-			UserPin:     "test-user-pin",
+			SOPin:       pintest.Seal(t, "test-so-pin"),
+			UserPin:     pintest.Seal(t, "test-user-pin"),
 			AdminCSRPEM: adminCSR,
 			SOUsername:  "secofficer",
 			SOCSRPEM:    soCSR,

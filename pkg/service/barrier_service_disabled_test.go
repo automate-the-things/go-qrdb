@@ -18,6 +18,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
@@ -112,11 +113,11 @@ func TestSealDisabledBarrierService_RefusesEveryChangingVerb(t *testing.T) {
 			return err
 		},
 		"rekey start": func() error {
-			_, err := svc.BarrierRekeyStart(ctx, domain, 2, noFactorPolicy, "pin")
+			_, err := svc.BarrierRekeyStart(ctx, domain, 2, noFactorPolicy, pintest.Seal(t, "pin"))
 			return err
 		},
 		"officer revoke": func() error {
-			_, err := svc.BarrierOfficerRevoke(ctx, domain, "u", 2, "pin")
+			_, err := svc.BarrierOfficerRevoke(ctx, domain, "u", 2, pintest.Seal(t, "pin"))
 			return err
 		},
 	}

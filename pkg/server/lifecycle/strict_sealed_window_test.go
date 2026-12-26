@@ -64,8 +64,8 @@ func TestBuildSealServicesOnly_StrictAcceptsCeremonyWithoutSO(t *testing.T) {
 		t.Fatal("CeremonyServiceCore: core service not exposed")
 	}
 	_, err = core.Initialize(ctx, ca, &ceremony.InitializeOptions{
-		SOPin:       "test-so-pin",
-		UserPin:     "test-user-pin",
+		SOPin:       pintest.Seal(t, "test-so-pin"),
+		UserPin:     pintest.Seal(t, "test-user-pin"),
 		AdminCSRPEM: strictTestCSRPEM(t),
 	})
 	if err != nil {
@@ -114,8 +114,8 @@ func TestBuildSealServicesOnly_StrictRefusesAdminAsSO(t *testing.T) {
 		t.Fatal("CeremonyServiceCore: core service not exposed")
 	}
 	_, err = core.Initialize(ctx, ca, &ceremony.InitializeOptions{
-		SOPin:       "test-so-pin",
-		UserPin:     "test-user-pin",
+		SOPin:       pintest.Seal(t, "test-so-pin"),
+		UserPin:     pintest.Seal(t, "test-user-pin"),
 		AdminCSRPEM: strictTestCSRPEM(t),
 		SOUsername:  "admin",
 		SOCSRPEM:    strictTestCSRPEM(t),

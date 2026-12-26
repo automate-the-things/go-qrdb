@@ -41,8 +41,8 @@ func TestInitialize_AdminCredential_Generate(t *testing.T) {
 	svc := newTestCeremonyService(t, defaultConfig(), testBarrier(t))
 
 	result, err := svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-		SOPin:         "test-so-pin",
-		UserPin:       "test-user-pin",
+		SOPin:         pintest.Seal(t, "test-so-pin"),
+		UserPin:       pintest.Seal(t, "test-user-pin"),
 		AdminGenerate: true,
 	})
 	require.NoError(t, err)
@@ -66,8 +66,8 @@ func TestInitialize_AdminCredential_CSR(t *testing.T) {
 
 	csrPEM, _ := generateCSRPEM(t, "ignored-cn")
 	result, err := svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-		SOPin:       "test-so-pin",
-		UserPin:     "test-user-pin",
+		SOPin:       pintest.Seal(t, "test-so-pin"),
+		UserPin:     pintest.Seal(t, "test-user-pin"),
 		AdminCSRPEM: csrPEM,
 	})
 	require.NoError(t, err)
@@ -97,8 +97,8 @@ func TestInitialize_AdminCredential_NoTrustDomainRefuses(t *testing.T) {
 	svc.SetPINBackend(pintest.NewBackend(t))
 
 	result, err := svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-		SOPin:         "test-so-pin",
-		UserPin:       "test-user-pin",
+		SOPin:         pintest.Seal(t, "test-so-pin"),
+		UserPin:       pintest.Seal(t, "test-user-pin"),
 		AdminGenerate: true,
 	})
 	require.Error(t, err)
@@ -138,8 +138,8 @@ func TestInitialize_AdminCredential_BYOC(t *testing.T) {
 	svc := newTestCeremonyService(t, defaultConfig(), testBarrier(t))
 
 	result, err := svc.Initialize(context.Background(), ca, &InitializeOptions{
-		SOPin:            "test-so-pin",
-		UserPin:          "test-user-pin",
+		SOPin:            pintest.Seal(t, "test-so-pin"),
+		UserPin:          pintest.Seal(t, "test-user-pin"),
 		AdminCertPEM:     presented,
 		AdminCertPoolPEM: poolPEM,
 	})
@@ -169,8 +169,8 @@ func TestInitialize_AdminCredential_BYOC_DefaultsToClusterCA(t *testing.T) {
 	svc := newTestCeremonyService(t, defaultConfig(), testBarrier(t))
 
 	result, err := svc.Initialize(context.Background(), ca, &InitializeOptions{
-		SOPin:        "test-so-pin",
-		UserPin:      "test-user-pin",
+		SOPin:        pintest.Seal(t, "test-so-pin"),
+		UserPin:      pintest.Seal(t, "test-user-pin"),
 		AdminCertPEM: presented,
 	})
 	require.NoError(t, err)
@@ -196,8 +196,8 @@ func TestInitialize_AdminCredential_BYOC_Untrusted(t *testing.T) {
 	// The ceremony's own CA is a DIFFERENT CA than the one that issued
 	// presented, so the default (cluster-CA) pool must reject it.
 	_, err = svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-		SOPin:        "test-so-pin",
-		UserPin:      "test-user-pin",
+		SOPin:        pintest.Seal(t, "test-so-pin"),
+		UserPin:      pintest.Seal(t, "test-user-pin"),
 		AdminCertPEM: presented.CertPEM,
 	})
 	var rejected *AdminCredentialRejectedError
@@ -275,8 +275,8 @@ func TestInitialize_AdminCredential_BYOC_ProfileChecklist(t *testing.T) {
 			svc := newTestCeremonyService(t, defaultConfig(), testBarrier(t))
 
 			_, err = svc.Initialize(context.Background(), ca, &InitializeOptions{
-				SOPin:            "test-so-pin",
-				UserPin:          "test-user-pin",
+				SOPin:            pintest.Seal(t, "test-so-pin"),
+				UserPin:          pintest.Seal(t, "test-user-pin"),
 				AdminCertPEM:     presented.CertPEM,
 				AdminCertPoolPEM: poolPEM,
 			})
@@ -388,7 +388,7 @@ func TestInitialize_AdminCredential_SPIFFEIdentityRefusedWithoutSideEffects(t *t
 			svc := newTestCeremonyService(t, defaultConfig(), barrier)
 			svc.SetTrustDomain(tc.trustDomain)
 			opts := tc.opts
-			opts.SOPin, opts.UserPin = "test-so-pin", "test-user-pin"
+			opts.SOPin, opts.UserPin = pintest.Seal(t, "test-so-pin"), pintest.Seal(t, "test-user-pin")
 
 			result, err := svc.Initialize(context.Background(), ca, &opts)
 			require.Error(t, err)
@@ -422,8 +422,8 @@ func TestInitialize_AdminCredential_ConflictingInputs(t *testing.T) {
 
 	csrPEM, _ := generateCSRPEM(t, "admin")
 	_, err := svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-		SOPin:        "test-so-pin",
-		UserPin:      "test-user-pin",
+		SOPin:        pintest.Seal(t, "test-so-pin"),
+		UserPin:      pintest.Seal(t, "test-user-pin"),
 		AdminCSRPEM:  csrPEM,
 		AdminCertPEM: []byte("not used"),
 	})
@@ -459,13 +459,13 @@ func TestReissueAdminCredential_Succeeds(t *testing.T) {
 	svc := newTestCeremonyService(t, defaultConfig(), testBarrier(t))
 
 	first, err := svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-		SOPin:         "test-so-pin",
-		UserPin:       "test-user-pin",
+		SOPin:         pintest.Seal(t, "test-so-pin"),
+		UserPin:       pintest.Seal(t, "test-user-pin"),
 		AdminGenerate: true,
 	})
 	require.NoError(t, err)
 
-	second, err := svc.ReissueAdminCredential(context.Background(), &InitializeOptions{SOPin: "test-so-pin", AdminGenerate: true})
+	second, err := svc.ReissueAdminCredential(context.Background(), &InitializeOptions{SOPin: pintest.Seal(t, "test-so-pin"), AdminGenerate: true})
 	require.NoError(t, err)
 	assert.NotEmpty(t, second.AdminCertPEM)
 	assert.NotEmpty(t, second.AdminKeyPEM)
@@ -512,7 +512,7 @@ func TestReissueAdminCredential_BYOTLSBYOCBinds(t *testing.T) {
 	// BYO-TLS init via BYOC: ca is nil throughout, exactly as a real
 	// BYO-TLS composition calls Initialize.
 	first, err := svc.Initialize(context.Background(), nil, &InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin",
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"),
 		AdminCertPEM: firstAdminLeaf,
 	})
 	require.NoError(t, err)
@@ -525,7 +525,7 @@ func TestReissueAdminCredential_BYOTLSBYOCBinds(t *testing.T) {
 	secondAdminLeaf := adminLeafPEM(t, operatorCA, testTrustDomain)
 
 	second, err := svc.ReissueAdminCredential(context.Background(), &InitializeOptions{
-		SOPin:        "test-so-pin",
+		SOPin:        pintest.Seal(t, "test-so-pin"),
 		AdminCertPEM: secondAdminLeaf,
 	})
 	require.NoError(t, err, "BYOC reissue on a BYO-TLS node (deps.CA == nil) must not refuse or panic")
@@ -544,14 +544,14 @@ func TestReissueAdminCredential_HonoursCSRPath(t *testing.T) {
 	svc := newTestCeremonyService(t, defaultConfig(), testBarrier(t))
 
 	_, err := svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-		SOPin:         "test-so-pin",
-		UserPin:       "test-user-pin",
+		SOPin:         pintest.Seal(t, "test-so-pin"),
+		UserPin:       pintest.Seal(t, "test-user-pin"),
 		AdminGenerate: true,
 	})
 	require.NoError(t, err)
 
 	csrPEM, _ := generateCSRPEM(t, "ignored-cn")
-	result, err := svc.ReissueAdminCredential(context.Background(), &InitializeOptions{SOPin: "test-so-pin", AdminCSRPEM: csrPEM})
+	result, err := svc.ReissueAdminCredential(context.Background(), &InitializeOptions{SOPin: pintest.Seal(t, "test-so-pin"), AdminCSRPEM: csrPEM})
 	require.NoError(t, err)
 	assert.Empty(t, result.AdminKeyPEM)
 	assert.Equal(t, AdminCredentialCSR, result.AdminCredentialSource)
@@ -575,15 +575,15 @@ func TestReissueAdminCredential_UnprovisionedBackendRefuses(t *testing.T) {
 	svc := newTestCeremonyService(t, defaultConfig(), testBarrier(t))
 
 	_, err := svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-		SOPin:         "test-so-pin",
-		UserPin:       "test-user-pin",
+		SOPin:         pintest.Seal(t, "test-so-pin"),
+		UserPin:       pintest.Seal(t, "test-user-pin"),
 		AdminGenerate: true,
 	})
 	require.NoError(t, err)
 
 	svc.SetPINBackend(pintest.NewBackend(t))
 
-	_, err = svc.ReissueAdminCredential(context.Background(), &InitializeOptions{SOPin: "whatever", AdminGenerate: true})
+	_, err = svc.ReissueAdminCredential(context.Background(), &InitializeOptions{SOPin: pintest.Seal(t, "whatever"), AdminGenerate: true})
 	assert.ErrorIs(t, err, pin.ErrPINNotSet)
 }
 
@@ -594,17 +594,17 @@ func TestVerifyReissueSOPIN(t *testing.T) {
 	svc := newTestCeremonyService(t, defaultConfig(), testBarrier(t))
 
 	_, err := svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-		SOPin:         "test-so-pin",
-		UserPin:       "test-user-pin",
+		SOPin:         pintest.Seal(t, "test-so-pin"),
+		UserPin:       pintest.Seal(t, "test-user-pin"),
 		AdminGenerate: true,
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, svc.VerifyReissueSOPIN(context.Background(), "test-so-pin"))
-	assert.ErrorIs(t, svc.VerifyReissueSOPIN(context.Background(), "wrong-so-pin"), pin.ErrPINInvalid)
+	require.NoError(t, svc.VerifyReissueSOPIN(context.Background(), pintest.Seal(t, "test-so-pin")))
+	assert.ErrorIs(t, svc.VerifyReissueSOPIN(context.Background(), pintest.Seal(t, "wrong-so-pin")), pin.ErrPINInvalid)
 
 	svc.SetPINBackend(pintest.NewBackend(t))
-	assert.ErrorIs(t, svc.VerifyReissueSOPIN(context.Background(), "test-so-pin"), pin.ErrPINNotSet)
+	assert.ErrorIs(t, svc.VerifyReissueSOPIN(context.Background(), pintest.Seal(t, "test-so-pin")), pin.ErrPINNotSet)
 }
 
 // TestReissueAdminCredential_WrongPINRefusedBeforeAnyCredentialWork is the
@@ -622,14 +622,14 @@ func TestReissueAdminCredential_WrongPINRefusedBeforeAnyCredentialWork(t *testin
 		svc := newTestCeremonyService(t, defaultConfig(), testBarrier(t))
 
 		first, err := svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-			SOPin:         "test-so-pin",
-			UserPin:       "test-user-pin",
+			SOPin:         pintest.Seal(t, "test-so-pin"),
+			UserPin:       pintest.Seal(t, "test-user-pin"),
 			AdminGenerate: true,
 		})
 		require.NoError(t, err)
 
 		_, err = svc.ReissueAdminCredential(context.Background(), &InitializeOptions{
-			SOPin:         "definitely-the-wrong-pin",
+			SOPin:         pintest.Seal(t, "definitely-the-wrong-pin"),
 			AdminGenerate: true,
 		})
 		require.ErrorIs(t, err, pin.ErrPINInvalid)
@@ -654,13 +654,13 @@ func TestReissueAdminCredential_WrongPINRefusedBeforeAnyCredentialWork(t *testin
 
 		svc := newTestCeremonyService(t, byoTLSConfig(serverLeaf.CertPEM, clientCACertPEM), testBarrier(t))
 		first, err := svc.Initialize(context.Background(), nil, &InitializeOptions{
-			SOPin: "test-so-pin", UserPin: "test-user-pin",
+			SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"),
 			AdminCertPEM: adminLeaf,
 		})
 		require.NoError(t, err)
 
 		_, err = svc.ReissueAdminCredential(context.Background(), &InitializeOptions{
-			SOPin:        "definitely-the-wrong-pin",
+			SOPin:        pintest.Seal(t, "definitely-the-wrong-pin"),
 			AdminCertPEM: adminLeaf,
 		})
 		require.ErrorIs(t, err, pin.ErrPINInvalid)
@@ -687,8 +687,8 @@ func TestCACertPool_AfterInitialize(t *testing.T) {
 	svc := newTestCeremonyService(t, defaultConfig(), testBarrier(t))
 
 	_, err := svc.Initialize(context.Background(), ca, &InitializeOptions{
-		SOPin:         "test-so-pin",
-		UserPin:       "test-user-pin",
+		SOPin:         pintest.Seal(t, "test-so-pin"),
+		UserPin:       pintest.Seal(t, "test-user-pin"),
 		AdminGenerate: true,
 	})
 	require.NoError(t, err)
