@@ -17,6 +17,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -196,6 +197,53 @@ func TestTimeSeriesService_WriteAndReadKeysFollowTheGate(t *testing.T) {
 				if previous == tc.marked {
 					t.Errorf("%s asked for the previous keys: %v, want %v", name, previous, !tc.marked)
 				}
+			}
+		})
+	}
+}
+
+// TestTimeSeriesService_ConsistencyReads_ReturnFailures: a read the host
+// refuses, or answers with another type, is an error and not an empty result.
+func TestTimeSeriesService_ConsistencyReads_ReturnFailures(t *testing.T) {
+	refused := errors.New("read refused")
+	ctx := context.Background()
+	at := time.Unix(0, 1700000000000000000)
+	var opts consistency.ReadOptions
+	for name, read := range map[string]func(svc TimeSeriesServicer) error{
+		"QueryWithConsistency": func(svc TimeSeriesServicer) error {
+			_, err := svc.QueryWithConsistency(ctx, "disk", at, at, opts)
+			return err
+		},
+		"AggregateWithConsistency": func(svc TimeSeriesServicer) error {
+			_, err := svc.AggregateWithConsistency(ctx, "disk", at, at, AggSum, time.Second, opts)
+			return err
+		},
+		"QueryRichWithConsistency": func(svc TimeSeriesServicer) error {
+			_, err := svc.QueryRichWithConsistency(ctx, &QueryRequest{Metric: "disk"}, opts)
+			return err
+		},
+		"ListMetricsWithConsistency": func(svc TimeSeriesServicer) error {
+			_, err := svc.ListMetricsWithConsistency(ctx, "", 1, opts)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var answer any
+			var answerErr error
+			svc := NewTimeSeriesService(&mockHost{
+				readWithConsistencyFn: func(context.Context, uint64, any, consistency.ReadOptions) (any, error) {
+					return answer, answerErr
+				},
+			}, 1)
+
+			answerErr = refused
+			if err := read(svc); !errors.Is(err, refused) {
+				t.Errorf("refused read = %v, want %v", err, refused)
+			}
+			answer, answerErr = "another type", nil
+			var typeErr *unexpectedResultTypeError
+			if err := read(svc); !errors.As(err, &typeErr) {
+				t.Errorf("read answered with another type = %v, want *unexpectedResultTypeError", err)
 			}
 		})
 	}
