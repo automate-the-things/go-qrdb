@@ -6507,7 +6507,7 @@ jobs:
     needs: [preflight]
     if: ${{ (needs.preflight.outputs.verdict != 'held') && !github.event.pull_request.draft && needs.preflight.outputs.docs_push != 'true' }}   # ruling 214: a draft PR runs no CI
     runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ubuntu-latest' }}   # v1.89.0: a queue unit in a merge_group run (python3 and bash alone)
-    timeout-minutes: 15
+    timeout-minutes: 30   # CUSTOMIZE (go-qrdb): the template's 15; 7 min on a hosted runner, 11 to over 15 on a loaded queue unit
     permissions:
       contents: read
     steps:
