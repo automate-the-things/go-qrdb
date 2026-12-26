@@ -410,6 +410,44 @@ func TestTheMakefileChecksTheReleaseAssetNames(t *testing.T) {
 	}
 }
 
+// TestTheReleaseRecipesPassEveryArgument runs the recipes that take the
+// commit's time, with a stand-in for release-assets.sh that prints its
+// arguments. An undefined variable in a recipe expands to nothing and shifts
+// the arguments after it, which failed every release run (#3179).
+func TestTheReleaseRecipesPassEveryArgument(t *testing.T) {
+	stub := filepath.Join(t.TempDir(), "release-assets-args")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nprintf 'arg:%s\\n' \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const version, epoch = "1.2.3-alpha", "1700000000"
+	for target, want := range map[string][]string{
+		"release-server-tarballs": {"server", "out", version, epoch, "linux/amd64", "linux/arm64"},
+		"sbom":                    {"sbom", "out", version, epoch, "images", "linux/amd64", "linux/arm64"},
+		"sbom-image":              {"image-sbom", "images", version, epoch, "qrdbd:" + version},
+	} {
+		t.Run(target, func(t *testing.T) {
+			cmd := exec.Command("make", "-s", "--no-print-directory", target,
+				"RELEASE_ASSETS_SH="+stub, "BUILD_VERSION="+version, "RELEASE_DIR=out",
+				"IMAGE_SBOM_DIR=images", "RELEASE_PLATFORMS=linux/amd64 linux/arm64")
+			cmd.Dir = repoRoot(t)
+			cmd.Env = append(os.Environ(), "SOURCE_DATE_EPOCH="+epoch)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("make %s: %v\n%s", target, err, out)
+			}
+			var got []string
+			for line := range strings.Lines(string(out)) {
+				if arg, ok := strings.CutPrefix(line, "arg:"); ok {
+					got = append(got, strings.TrimSuffix(arg, "\n"))
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("make %s runs release-assets.sh with %q, want %q", target, got, want)
+			}
+		})
+	}
+}
+
 // TestEveryModuleHasAReleaseSBOM holds the script's module list to the
 // Makefile's, which deps_modules_test.go holds to the go.mod files.
 func TestEveryModuleHasAReleaseSBOM(t *testing.T) {
