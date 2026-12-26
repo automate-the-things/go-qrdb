@@ -225,12 +225,30 @@ Build flag: `WITH_QRDB_TS=1`.
 
 ## Persistence
 
-- Points: composite keys under `ts:` — metric, tags and timestamp encoded so a
-  metric's time range is a contiguous seek.
-- Tag indexes: `idx:metric:` and `idx:tag:`.
+- Points: composite keys under `ts:`, built by the compound key encoder
+  (`index.EncodeCompoundValue`, `pkg/index/encoding.go`), the one the SQL key
+  codec uses: the metric as a string member, the timestamp as a `Fixed64`
+  member, then every tag in key order as two string members, key and value.
+  A string member ends with its own end mark, so a metric's time range is a
+  contiguous seek and the range of `disk` holds no key of `disk:0`.
+- Two different tag sets never share a key: the key holds the tag set itself,
+  not a hash of it. `:` and `;` are ordinary characters in a metric, a tag key
+  and a tag value; none is refused.
+- A point key is held to `protocol.MaxClientKeyLength`; a longer one is
+  refused with `KeyTooLongError`.
+- Tag indexes: `idx:metric:` and `idx:tag:`. An `idx:tag:` key is the tag key
+  and the tag value as two string members of the same encoder.
 - Retention policies: `retention:`.
-- **Compatibility**: the composite key encoding and the `AggFunc` numbering are
-  both on-disk/on-wire format. Changing either is a breaking change.
+- Rolling upgrade: write, delete and retention commands use this layout only
+  once every member of the group advertises its cluster feature (row
+  `rolling-upgrades`, clause (4)); until then every replica applies the layout
+  of the previous release, and reads build keys in the layout the group is in.
+- **Compatibility**: the key layout and the `AggFunc` numbering are both
+  on-disk/on-wire format. A release reads and writes only its own key layout.
+  Points stored in the layout of an earlier release are not migrated: they are
+  not returned by a query or an aggregate and not removed by a delete or by
+  retention, and they go when their database is dropped (row
+  `public-surface-stability`; company ruling 1872).
 
 ## The time-series engine over the storage interface
 
