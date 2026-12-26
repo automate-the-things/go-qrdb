@@ -90,6 +90,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if deps, err = withoutOwnLicence(deps, fs.Args()); err != nil {
+		return err
+	}
 	// Every Go dependency counts as shipped unless an exception asks for the
 	// difference and no released package imports it.
 	shipped := map[string]bool{}
@@ -140,6 +143,36 @@ func goDependencies(dirs []string) ([]dependency, error) {
 	return all, errors.Join(errs...)
 }
 
+// withoutOwnLicence drops from deps each module that is itself one of the
+// checked directories dirs: the project's own licence is not a dependency's.
+// Any other licence in such a module is of code it bundles, and stays.
+func withoutOwnLicence(deps []dependency, dirs []string) ([]dependency, error) {
+	own := map[string]bool{}
+	for _, dir := range dirs {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return nil, fmt.Errorf("resolve the module directory %s: %w", dir, err)
+		}
+		own[abs] = true
+	}
+	var out []dependency
+	for _, d := range deps {
+		if d.Local && own[d.Source] {
+			text, err := os.ReadFile(filepath.Join(licenceRoot(d.Source), "LICENSE"))
+			if err != nil {
+				return nil, fmt.Errorf("read the project's licence for %s: %w", d.Name, err)
+			}
+			ours := classify(string(text))
+			d.Licences = slices.DeleteFunc(slices.Clone(d.Licences), func(id string) bool { return slices.Contains(ours, id) })
+			if len(d.Licences) == 0 {
+				continue
+			}
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
 // npmDependencies reads every package of a package-lock.json (version 2 or 3).
 // npm records each package's licence, and marks one only devDependencies need.
 func npmDependencies(path string) ([]dependency, error) {
@@ -167,8 +200,8 @@ func npmDependencies(path string) ([]dependency, error) {
 		}
 		name := at[strings.LastIndex("/"+at, "/node_modules/")+len("node_modules/"):]
 		d := dependency{Ecosystem: "npm", Name: name, Version: p.Version, Shipped: !p.Dev}
-		if l := strings.Trim(p.License, "()"); l != "" {
-			d.Licences = strings.Split(l, " AND ")
+		if p.License != "" {
+			d.Licences = expressionTerms(p.License)
 		}
 		deps = append(deps, d)
 	}

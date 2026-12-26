@@ -155,8 +155,7 @@ func TestAnAlphaTagPublishesAPreRelease(t *testing.T) {
 }
 
 // writeReleaseFixture fills dir with the asset set of version on platforms:
-// stand-in binaries and SDK tarball, real server tarballs under their top
-// directory, an SBOM for each artifact, and a correct .sha256 beside each asset
+// stand-in binaries, real server and SDK tarballs under their top directory, an SBOM for each artifact, and a correct .sha256 beside each asset
 // that has one.
 func writeReleaseFixture(t *testing.T, dir, version string, platforms ...string) {
 	t.Helper()
@@ -173,6 +172,8 @@ func writeReleaseFixture(t *testing.T, dir, version string, platforms ...string)
 		case strings.HasSuffix(n, ".tar.gz"):
 			top := strings.TrimSuffix(n, ".tar.gz")
 			body = serverTarball(t, top, serverTarballFiles(top))
+		case strings.HasSuffix(n, ".tgz"):
+			body = serverTarball(t, "package", sdkTarballFiles)
 		default:
 			body = []byte("stand-in " + n + "\n")
 		}
@@ -182,7 +183,7 @@ func writeReleaseFixture(t *testing.T, dir, version string, platforms ...string)
 	}
 	for _, n := range names {
 		if strings.HasSuffix(n, ".cdx.json") {
-			writeSBOM(t, dir, strings.TrimSuffix(n, ".cdx.json"))
+			writeSBOM(t, dir, version, strings.TrimSuffix(n, ".cdx.json"))
 		}
 	}
 	for _, n := range names {
@@ -192,16 +193,34 @@ func writeReleaseFixture(t *testing.T, dir, version string, platforms ...string)
 	}
 }
 
+// sdkTarballFiles are the files the SDK's npm package of the fixture holds.
+var sdkTarballFiles = []string{"package/dist/index.js", "package/LICENSE", "package/LICENSE-COMMERCIAL.md", "package/NOTICE"}
+
 // writeSBOM writes the SBOM of the file name in dir, or of a module or the
 // image when there is no such file.
-func writeSBOM(t *testing.T, dir, name string) {
+func writeSBOM(t *testing.T, dir, version, name string) {
 	t.Helper()
-	sum := ""
+	kind, subject, hashes := "application", name, ""
 	if body, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
 		h := sha256.Sum256(body)
-		sum = hex.EncodeToString(h[:])
+		hashes = `,"hashes":[{"alg":"SHA-256","content":"` + hex.EncodeToString(h[:]) + `"}]`
 	}
-	text := "{\n  \"bomFormat\": \"CycloneDX\",\n  \"content\": \"" + sum + "\"\n}\n"
+	switch {
+	case strings.HasSuffix(name, ".tgz"):
+		kind = "library"
+	case name == "go-qrdb-image-"+version:
+		kind, subject = "container", "go-qrdb"
+	case strings.HasPrefix(name, "go-qrdb-module-"):
+		kind, subject = "library", "github.com/jeremyhahn/go-qrdb"
+		// No module's directory name holds a "-" but etcd-benchmark.
+		at := strings.TrimSuffix(strings.TrimPrefix(name, "go-qrdb-module-"), version)
+		if at = strings.TrimSuffix(at, "-"); at != "" {
+			subject += "/" + strings.ReplaceAll(strings.ReplaceAll(at, "-", "/"), "etcd/benchmark", "etcd-benchmark")
+		}
+	}
+	text := `{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"metadata":{"component":{"type":"` + kind +
+		`","name":"` + subject + `","version":"` + version + `"` + hashes +
+		`}},"components":[{"type":"library","name":"a","version":"v1","purl":"pkg:golang/a@v1"}]}`
 	if err := os.WriteFile(filepath.Join(dir, name+".cdx.json"), []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -284,10 +303,67 @@ func TestTheReleaseAssetCheckSeesEachWayDistCanDrift(t *testing.T) {
 			packServer(t, dir, files)
 		}
 	}
+	// sdkWithout returns a mutation that packs the SDK tarball without name.
+	sdkWithout := func(name string) func(t *testing.T, dir string) {
+		return func(t *testing.T, dir string) {
+			t.Helper()
+			files := slices.DeleteFunc(slices.Clone(sdkTarballFiles), func(f string) bool { return f == "package/"+name })
+			tgz := "go-qrdb-sdk-" + ver + ".tgz"
+			if err := os.WriteFile(filepath.Join(dir, tgz), serverTarball(t, "package", files), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			writeSHA256(t, dir, tgz)
+			writeSBOM(t, dir, ver, tgz)
+			writeSHA256(t, dir, tgz+".cdx.json")
+		}
+	}
+	// editSBOM returns a mutation that replaces old by with in the SBOM of name.
+	editSBOM := func(name, old, with string) func(t *testing.T, dir string) {
+		return func(t *testing.T, dir string) {
+			t.Helper()
+			path := filepath.Join(dir, name+".cdx.json")
+			text, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(text), old) {
+				t.Fatalf("%s holds no %q to replace", path, old)
+			}
+			if err := os.WriteFile(path, []byte(strings.Replace(string(text), old, with, 1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			writeSHA256(t, dir, name+".cdx.json")
+		}
+	}
+	const binary, module, notSBOM = "qrdb-" + ver + "-linux-amd64", "go-qrdb-module-sdk-go-" + ver, "not a CycloneDX SBOM"
 	for name, tc := range map[string]struct {
 		mutate func(t *testing.T, dir string)
 		want   string
 	}{
+		"the SDK tarball has no LICENSE":               {sdkWithout("LICENSE"), ".tgz: no package/LICENSE\n"},
+		"the SDK tarball has no LICENSE-COMMERCIAL.md": {sdkWithout("LICENSE-COMMERCIAL.md"), ".tgz: no package/LICENSE-COMMERCIAL.md\n"},
+		"the SDK tarball has no NOTICE":                {sdkWithout("NOTICE"), ".tgz: no package/NOTICE\n"},
+		"the SDK tarball is unbuilt":                   {sdkWithout("dist/index.js"), ".tgz: no package/dist/index.js\n"},
+		"the SDK tarball is no tarball": {
+			func(t *testing.T, dir string) {
+				if err := os.WriteFile(filepath.Join(dir, "go-qrdb-sdk-"+ver+".tgz"), []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				writeSHA256(t, dir, "go-qrdb-sdk-"+ver+".tgz")
+			},
+			"is not a gzipped tar",
+		},
+		"an SBOM is cut short":                            {editSBOM(binary, `"components":[`, ""), notSBOM},
+		"an SBOM is two documents":                        {editSBOM(binary, `{"bomFormat"`, `{}{"bomFormat"`), notSBOM},
+		"an SBOM is another format":                       {editSBOM(binary, `"CycloneDX"`, `"SPDX","note":"CycloneDX"`), notSBOM},
+		"an SBOM is another CycloneDX":                    {editSBOM(binary, `"1.6"`, `"1.0"`), notSBOM},
+		"an SBOM lists no component":                      {editSBOM(binary, `{"type":"library","name":"a","version":"v1","purl":"pkg:golang/a@v1"}`, ""), notSBOM},
+		"an SBOM's component has no purl":                 {editSBOM(binary, `"purl":`, `"url":`), notSBOM},
+		"an SBOM describes another release":               {editSBOM(module, ver, "1.2.2"), "describes 'library github.com/jeremyhahn/go-qrdb/sdk/go 1.2.2'"},
+		"a module's SBOM is another's":                    {editSBOM(module, "/sdk/go", ""), "want 'library github.com/jeremyhahn/go-qrdb/sdk/go " + ver + "'"},
+		"the image's SBOM is a binary's":                  {editSBOM("go-qrdb-image-"+ver, "container", "application"), "want 'container go-qrdb " + ver + "'"},
+		"an SBOM names another file":                      {editSBOM(binary, binary, "qrdbd"), "want 'application " + binary + " " + ver + "'"},
+		"the checksum is not under SHA-256":               {editSBOM(binary, "SHA-256", "SHA-512"), "does not record the checksum of " + binary},
 		"the server tarball has no LICENSE":               {without("LICENSE"), "no " + top + "/LICENSE\n"},
 		"the server tarball has no LICENSE-COMMERCIAL.md": {without("LICENSE-COMMERCIAL.md"), "no " + top + "/LICENSE-COMMERCIAL.md\n"},
 		"the server tarball has no NOTICE":                {without("NOTICE"), "no " + top + "/NOTICE\n"},
@@ -375,6 +451,52 @@ func TestTheReleaseAssetCheckSeesEachWayDistCanDrift(t *testing.T) {
 			}
 			if !strings.Contains(errOut, tc.want) {
 				t.Fatalf("check's findings miss %q:\n%s", tc.want, errOut)
+			}
+		})
+	}
+}
+
+// TestTheSDKPackRestoresTheSDKDirectory runs the sdk command with a stand-in
+// npm: however the pack ends, the SDK keeps the files it had and gains none.
+func TestTheSDKPackRestoresTheSDKDirectory(t *testing.T) {
+	root := repoRoot(t)
+	bin := filepath.Join(root, "test", "buildgates", "testdata", "npm-stand-in")
+	for name, fails := range map[string]string{"the pack succeeds": "", "the pack fails": "1"} {
+		t.Run(name, func(t *testing.T) {
+			sdk, dist := t.TempDir(), t.TempDir()
+			had := map[string]string{"package.json": "{}\n", "LICENSE": "the SDK's own\n"}
+			for f, text := range had {
+				if err := os.WriteFile(filepath.Join(sdk, f), []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("sh", "scripts/release-assets.sh", "sdk", dist, "1.2.3", sdk)
+			cmd.Dir = root
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "STAGE="+t.TempDir(), "NPM_FAILS="+fails)
+			if out, err := cmd.CombinedOutput(); (err != nil) != (fails != "") {
+				t.Fatalf("sdk: %v: %s", err, out)
+			}
+			entries, err := os.ReadDir(sdk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != len(had) {
+				t.Errorf("the SDK directory holds %v, want only what it had", entries)
+			}
+			for f, want := range had {
+				if got, err := os.ReadFile(filepath.Join(sdk, f)); err != nil || string(got) != want {
+					t.Errorf("%s = %q, %v; want %q back", f, got, err, want)
+				}
+			}
+			if fails != "" {
+				return
+			}
+			packed, err := exec.Command("tar", "-xzOf", filepath.Join(dist, "go-qrdb-sdk-1.2.3.tgz"), "package/LICENSE").Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want, err := os.ReadFile(filepath.Join(root, "LICENSE")); err != nil || !bytes.Equal(packed, want) {
+				t.Errorf("the package's LICENSE is not the project's: %v", err)
 			}
 		})
 	}
