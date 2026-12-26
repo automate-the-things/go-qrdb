@@ -698,7 +698,7 @@ func makeOutput(t *testing.T, root string, args ...string) string {
 // unset in its environment, and returns its stdout as printed.
 func makeRawOutput(t *testing.T, root string, unset []string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("make", append([]string{"-s"}, args...)...) // #nosec G204 -- args are this package's own make targets and variable names
+	cmd := exec.Command("make", append([]string{"-s"}, args...)...) // #nosec G204 -- args are this file's own make target and variable names
 	cmd.Dir = root
 	if len(unset) > 0 {
 		cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
