@@ -37,15 +37,26 @@ const itUploadIf = "${{ steps.registry.outputs.it_tag == '' || " +
 	"(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && " +
 	"needs.preflight.outputs.integration_paths != 'false') }}"
 
-// itTransferMaxMinutes bounds the time limit of one attempt to move the
-// image tar: two attempts must fit well inside the job's own limit.
-const itTransferMaxMinutes = 20
+const (
+	// itDownloadMaxMinutes bounds the time limit of one download of the image tar.
+	itDownloadMaxMinutes = 20
+	// itUploadMinMinutes is the least time limit of the first upload: one that
+	// moved slowly took 23 minutes and succeeded. A shorter limit ends such
+	// uploads, and a retry on the same slow link ends the same way.
+	itUploadMinMinutes = 25
+	// itUploadsMaxMinutes bounds both uploads together: what a slow build and
+	// save leave of the job's 90 minutes.
+	itUploadsMaxMinutes = 50
+)
 
-// itTransferLimited reports whether s has a literal step time limit in
-// 1..itTransferMaxMinutes.
-func itTransferLimited(s digestStep) bool {
+// itStepLimit returns s's literal step time limit in minutes, or 0 when it
+// has none.
+func itStepLimit(s digestStep) int {
 	n, err := strconv.Atoi(strings.TrimSpace(s.TimeoutMinutes))
-	return err == nil && n >= 1 && n <= itTransferMaxMinutes
+	if err != nil || n < 1 {
+		return 0
+	}
+	return n
 }
 
 // itUploadRetryProblems checks that upload tolerates its failure and that
@@ -71,10 +82,18 @@ func itUploadRetryProblems(upload, retry digestStep) []string {
 			"want the first attempt's pinned action and inputs, and overwrite: true")
 	}
 	for _, s := range []digestStep{upload, retry} {
-		if !itTransferLimited(s) {
-			problems = append(problems, strconv.Quote(s.Name)+" has no step time limit of 1 to "+
-				strconv.Itoa(itTransferMaxMinutes)+" minutes: a stalled upload would run to the job's limit")
+		if itStepLimit(s) == 0 {
+			problems = append(problems, strconv.Quote(s.Name)+" has no step time limit: a stalled upload would run to the job's limit")
 		}
+	}
+	first, second := itStepLimit(upload), itStepLimit(retry)
+	if first > 0 && first < itUploadMinMinutes {
+		problems = append(problems, strconv.Quote(upload.Name)+" is ended after "+strconv.Itoa(first)+" minutes; want at least "+
+			strconv.Itoa(itUploadMinMinutes)+": a slow upload that still moves would be ended")
+	}
+	if first+second > itUploadsMaxMinutes {
+		problems = append(problems, "integration-image's two it-image uploads may take "+strconv.Itoa(first+second)+" minutes; want at most "+
+			strconv.Itoa(itUploadsMaxMinutes)+": the job's limit would end the retry")
 	}
 	return problems
 }
@@ -143,9 +162,9 @@ func itDownloadLimitProblems(wf digestWorkflow) (problems []string, seen int) {
 				continue
 			}
 			seen++
-			if !itTransferLimited(s) {
+			if n := itStepLimit(s); n == 0 || n > itDownloadMaxMinutes {
 				problems = append(problems, name+"'s "+strconv.Quote(s.Name)+" has no step time limit of 1 to "+
-					strconv.Itoa(itTransferMaxMinutes)+" minutes: a stalled download would run to the job's limit")
+					strconv.Itoa(itDownloadMaxMinutes)+" minutes: a stalled download would run to the job's limit")
 			}
 		}
 	}
@@ -250,7 +269,7 @@ func TestCIITImage_UploadGateCanFail(t *testing.T) {
 	const retry = `      - name: Upload the integration image (retry)
         if: ${{ steps.upload_it.outcome == 'failure' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        timeout-minutes: 15
+        timeout-minutes: 20
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image/image.tar
@@ -265,7 +284,7 @@ func TestCIITImage_UploadGateCanFail(t *testing.T) {
 `, "", 1) + `      - name: Upload the integration image
         id: upload_it
 ` + upload + `        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        timeout-minutes: 15
+        timeout-minutes: 30
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image/image.tar
@@ -291,10 +310,13 @@ func TestCIITImage_UploadGateCanFail(t *testing.T) {
 			"          overwrite: true\n        continue-on-error: true\n", 1), "retry sets continue-on-error"},
 		"retry on any outcome":    {strings.Replace(fixed, "steps.upload_it.outcome == 'failure'", "always()", 1), "retry runs under"},
 		"retry without overwrite": {strings.Replace(fixed, "          overwrite: true\n", "", 1), "other inputs"},
-		"first attempt unlimited": {strings.Replace(fixed, "        timeout-minutes: 15\n", "", 1), `"Upload the integration image" has no step time limit`},
-		"retry unlimited": {strings.Replace(fixed, retry, strings.Replace(retry, "        timeout-minutes: 15\n", "", 1), 1),
+		"first attempt unlimited": {strings.Replace(fixed, "        timeout-minutes: 30\n", "", 1), `"Upload the integration image" has no step time limit`},
+		"retry unlimited": {strings.Replace(fixed, retry, strings.Replace(retry, "        timeout-minutes: 20\n", "", 1), 1),
 			`"Upload the integration image (retry)" has no step time limit`},
-		"limit past the bound": {strings.Replace(fixed, "timeout-minutes: 15", "timeout-minutes: 90", 1), "no step time limit"},
+		"first attempt cut short": {strings.Replace(fixed, "timeout-minutes: 30", "timeout-minutes: 15", 1), "still moves would be ended"},
+		"first limit too long":    {strings.Replace(fixed, "timeout-minutes: 30", "timeout-minutes: 31", 1), "may take 51 minutes"},
+		"retry limit too long":    {strings.Replace(fixed, "timeout-minutes: 20", "timeout-minutes: 21", 1), "may take 51 minutes"},
+		"limit is an expression":  {strings.Replace(fixed, "timeout-minutes: 30", "timeout-minutes: ${{ env.LIMIT }}", 1), "no step time limit"},
 		"tolerated save failure": {strings.Replace(fixed, "        id: save\n",
 			"        id: save\n        continue-on-error: true\n", 1), "a real build failure must fail"},
 		"no upload": {itUploadFixture[:strings.Index(itUploadFixture, "      - name: Upload")] +
