@@ -474,7 +474,7 @@ func rawSyncScenario(t *testing.T, base string) bool {
 		if err != nil {
 			t.Fatal(err)
 		}
-		decided := hasUnwrittenPages(t, filepath.Join(root, "dirty"))
+		decided := hasUnwrittenPages(t, root, "dirty")
 		if !decided {
 			got = slices.DeleteFunc(got, func(p string) bool { return p == dirty })
 		}
@@ -496,11 +496,16 @@ func rawSyncScenario(t *testing.T, base string) bool {
 	return true
 }
 
-// hasUnwrittenPages reports whether the kernel still has a page of path to
-// write back.
-func hasUnwrittenPages(t *testing.T, path string) bool {
+// hasUnwrittenPages reports whether the kernel still has a page of name under
+// dir to write back.
+func hasUnwrittenPages(t *testing.T, dir, name string) bool {
 	t.Helper()
-	f, err := os.Open(path) // #nosec G304 -- test path
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(name)
 	if err != nil {
 		t.Fatal(err)
 	}
