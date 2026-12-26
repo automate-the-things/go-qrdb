@@ -81,7 +81,9 @@ make build WITH_QRDB_FTS=1
 
 **Turn something off that is compiled in.** Config can narrow, never widen:
 `mvcc.enabled`, `watch.enabled` and `lease.enabled` can be set false in either
-mode.
+mode. A call to a service that is off is refused with a typed error that names
+the key; the server keeps using the engine itself. Locks need `lease` and
+`watch`, and are off when either is.
 
 ## What survives a restart
 
