@@ -16,11 +16,61 @@
 package hnsw
 
 import (
+	"math/rand"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// TestHNSWIndex_InsertedVectorsStayReachable fills the gaps of a sorted line
+// of vectors in a random order, as an index build does with the writes made
+// during its scan. The neighbours of a gap were linked alike, so they reach
+// their connection limit together and prune while the gap is being filled.
+func TestHNSWIndex_InsertedVectorsStayReachable(t *testing.T) {
+	const last = 1202
+	for seed := int64(1); seed <= 8; seed++ {
+		idx, err := NewHNSWIndex(&Config{M: 16, MMax: 32, EfConstruction: 200, EfSearch: 50, DistanceMetric: L2Distance})
+		require.NoError(t, err)
+		at := func(id uint64) []float32 { return []float32{float32(id), 1} }
+		for id := uint64(2); id <= last; id += 2 {
+			require.NoError(t, idx.Insert(id, at(id)))
+		}
+		for _, i := range rand.New(rand.NewSource(seed)).Perm(200) { //nolint:gosec // G404: a fixed insert order
+			id := uint64(2*i + 1) //nolint:gosec // G115: i is below 200
+			require.NoError(t, idx.Insert(id, at(id)))
+
+			node, err := idx.Get(id)
+			require.NoError(t, err)
+			linked := 0
+			for _, neighbor := range node.GetConnections(0) {
+				n, err := idx.Get(neighbor)
+				require.NoError(t, err)
+				if slices.Contains(n.GetConnections(0), id) {
+					linked++
+				}
+			}
+			assert.NotZero(t, linked, "seed %d: no neighbour of new vector %d links to it", seed, id)
+		}
+
+		// k is the whole index, so only a vector no path leads to is missing.
+		results, err := idx.Search(at(1), int(idx.Count()))
+		require.NoError(t, err)
+		found := make(map[uint64]bool, len(results))
+		for _, r := range results {
+			found[r.ID] = true
+		}
+		var missing []uint64
+		idx.nodes.Range(func(key, _ any) bool {
+			if id, ok := key.(uint64); ok && !found[id] {
+				missing = append(missing, id)
+			}
+			return true
+		})
+		assert.Empty(t, missing, "seed %d: vectors in the index that no search can find", seed)
+	}
+}
 
 func TestHNSWIndex_insert(t *testing.T) {
 	t.Run("insert creates connections", func(t *testing.T) {
