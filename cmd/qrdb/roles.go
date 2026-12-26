@@ -15,6 +15,8 @@ package main
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -101,12 +103,73 @@ func newRolesListCmd() *cobra.Command {
 	return cmd
 }
 
+// roleFieldFlags holds the values of the flags that set a role's descriptive
+// fields, which "roles create" and "roles update" share.
+type roleFieldFlags struct {
+	displayName string
+	description string
+	attributes  []string
+	metadata    []string
+}
+
+// roleFieldFlags' flag names.
+const (
+	roleDisplayNameFlag = "display-name"
+	roleDescriptionFlag = "description"
+	roleAttributeFlag   = "attribute"
+	roleMetadataFlag    = "metadata"
+)
+
+// register adds the flags to cmd. emptyNote says in each flag's help what an
+// empty value does.
+func (f *roleFieldFlags) register(cmd *cobra.Command, emptyNote string) {
+	cmd.Flags().StringVar(&f.displayName, roleDisplayNameFlag, "", "Name shown to people"+emptyNote)
+	cmd.Flags().StringVar(&f.description, roleDescriptionFlag, "", "What the role is for"+emptyNote)
+	cmd.Flags().StringArrayVar(&f.attributes, roleAttributeFlag, nil, "Attribute key=value; repeatable, sets the whole map"+emptyNote)
+	cmd.Flags().StringArrayVar(&f.metadata, roleMetadataFlag, nil, "Metadata entry key=value; repeatable, sets the whole map"+emptyNote)
+}
+
+// maps returns the attributes and the metadata cmd was given: nil for a flag
+// that was not given, and a non-nil empty map for one given as "".
+func (f *roleFieldFlags) maps(cmd *cobra.Command) (attributes, metadata map[string]string, err error) {
+	if cmd.Flags().Changed(roleAttributeFlag) {
+		if attributes, err = parseRoleMap(roleAttributeFlag, f.attributes); err != nil {
+			return nil, nil, err
+		}
+	}
+	if cmd.Flags().Changed(roleMetadataFlag) {
+		if metadata, err = parseRoleMap(roleMetadataFlag, f.metadata); err != nil {
+			return nil, nil, err
+		}
+	}
+	return attributes, metadata, nil
+}
+
+// parseRoleMap turns the key=value entries of flag into a map. One empty entry
+// alone is the empty map; anywhere else it is refused, as every other entry
+// that names no key is.
+func parseRoleMap(flag string, entries []string) (map[string]string, error) {
+	out := make(map[string]string, len(entries))
+	if len(entries) == 1 && entries[0] == "" {
+		return out, nil
+	}
+	for _, e := range entries {
+		k, v, ok := strings.Cut(e, "=")
+		if !ok || k == "" {
+			return nil, &InvalidFlagValueError{Flag: flag, Value: e, Want: "key=value"}
+		}
+		out[k] = v
+	}
+	return out, nil
+}
+
 // newRolesCreateCmd creates the "roles create" subcommand.
 func newRolesCreateCmd() *cobra.Command {
 	var (
 		name        string
 		tenantID    string
 		permissions string
+		fields      roleFieldFlags
 	)
 
 	cmd := &cobra.Command{
@@ -114,9 +177,17 @@ func newRolesCreateCmd() *cobra.Command {
 		Short: "Create a new role",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			attributes, metadata, err := fields.maps(cmd)
+			if err != nil {
+				return err
+			}
 			req := &transport.CreateRoleRequest{
-				Name:     name,
-				TenantID: tenantID,
+				Name:        name,
+				TenantID:    tenantID,
+				Attributes:  attributes,
+				DisplayName: fields.displayName,
+				Description: fields.description,
+				Metadata:    metadata,
 			}
 
 			if permissions != "" {
@@ -137,6 +208,7 @@ func newRolesCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&permissions, "permissions", "", "Comma-separated permissions")
 	_ = cmd.MarkFlagRequired("permissions")
 	cmd.Flags().StringVar(&tenantID, "tenant-id", "", "Tenant ID")
+	fields.register(cmd, "")
 
 	return cmd
 }
@@ -191,16 +263,33 @@ func newRolesUpdateCmd() *cobra.Command {
 	var (
 		name        string
 		permissions string
+		fields      roleFieldFlags
 	)
 
 	cmd := &cobra.Command{
 		Use:   "update <id>",
 		Short: "Update an existing role",
-		Args:  cobra.ExactArgs(1),
+		Long: "Update an existing role.\n\n" +
+			"A flag that is not given leaves its field as it is. --display-name,\n" +
+			"--description, --attribute and --metadata clear their field when given as\n" +
+			"\"\"; --attribute and --metadata otherwise replace the whole map.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			attributes, metadata, err := fields.maps(cmd)
+			if err != nil {
+				return err
+			}
 			req := &transport.UpdateRoleRequest{
-				ID:   args[0],
-				Name: name,
+				ID:         args[0],
+				Name:       name,
+				Attributes: attributes,
+				Metadata:   metadata,
+			}
+			if cmd.Flags().Changed(roleDisplayNameFlag) {
+				req.DisplayName = &fields.displayName
+			}
+			if cmd.Flags().Changed(roleDescriptionFlag) {
+				req.Description = &fields.description
 			}
 
 			if permissions != "" {
@@ -218,6 +307,7 @@ func newRolesUpdateCmd() *cobra.Command {
 
 	cmd.Flags().StringVar(&name, "name", "", "New role name")
 	cmd.Flags().StringVar(&permissions, "permissions", "", "Comma-separated permissions")
+	fields.register(cmd, " (\"\" clears it)")
 
 	return cmd
 }
@@ -604,6 +694,7 @@ func printRole(r *transport.Role) error {
 		_, _ = fmt.Fprintf(outputWriter, "System:      %s\n", strconv.FormatBool(r.System))
 		_, _ = fmt.Fprintf(outputWriter, "CreatedAt:   %s\n", r.CreatedAt)
 		_, _ = fmt.Fprintf(outputWriter, "UpdatedAt:   %s\n", r.UpdatedAt)
+		printRoleFields(r)
 		if len(r.RetiredPermissions) > 0 {
 			// Drift, not an error: the role carries verbs this server build no
 			// longer defines. `qrdb roles reconcile` is the repair.
@@ -611,6 +702,33 @@ func printRole(r *transport.Role) error {
 		}
 		return nil
 	}
+}
+
+// printRoleFields writes the descriptive fields r carries, one line each. The
+// values are free text another administrator wrote, so they are quoted: a
+// space, a comma or a terminal control character in one shows as itself.
+func printRoleFields(r *transport.Role) {
+	if r.DisplayName != "" {
+		_, _ = fmt.Fprintf(outputWriter, "DisplayName: %q\n", r.DisplayName)
+	}
+	if r.Description != "" {
+		_, _ = fmt.Fprintf(outputWriter, "Description: %q\n", r.Description)
+	}
+	if len(r.Attributes) > 0 {
+		_, _ = fmt.Fprintf(outputWriter, "Attributes:  %s\n", formatRoleMap(r.Attributes))
+	}
+	if len(r.Metadata) > 0 {
+		_, _ = fmt.Fprintf(outputWriter, "Metadata:    %s\n", formatRoleMap(r.Metadata))
+	}
+}
+
+// formatRoleMap renders m as quoted key=value entries in key order.
+func formatRoleMap(m map[string]string) string {
+	entries := make([]string, 0, len(m))
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		entries = append(entries, strconv.Quote(k)+"="+strconv.Quote(m[k]))
+	}
+	return strings.Join(entries, ", ")
 }
 
 // roleRow converts a Role into a table row for tabular output.
