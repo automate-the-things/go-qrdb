@@ -260,9 +260,18 @@ type leaseProbe struct {
 // that fails before stopping it does not leave its clients reading.
 func (c *faultCluster) startLeaseProbe(t *testing.T, i int, key string) *leaseProbe {
 	t.Helper()
+	return startLeaseReaders(t,
+		func() *http.Client { return mtlsHTTPClient(t, c.ca, faultWriteTimeout) },
+		func(client *http.Client) (string, error) { return c.readLinearizable(client, i, key) })
+}
+
+// startLeaseReaders starts leaseReaders clients made by newClient, each
+// calling read over and over. The probe is stopped when t ends.
+func startLeaseReaders(t *testing.T, newClient func() *http.Client, read func(*http.Client) (string, error)) *leaseProbe {
+	t.Helper()
 	p := &leaseProbe{done: make(chan struct{})}
 	for range leaseReaders {
-		client := mtlsHTTPClient(t, c.ca, faultWriteTimeout)
+		client := newClient()
 		transport, ok := client.Transport.(*http.Transport)
 		if !ok {
 			t.Fatalf("lease probe client transport is %T, want *http.Transport", client.Transport)
@@ -283,7 +292,7 @@ func (c *faultCluster) startLeaseProbe(t *testing.T, i int, key string) *leasePr
 				default:
 				}
 				r := leaseRead{call: time.Now()}
-				r.value, r.err = c.readLinearizable(client, i, key)
+				r.value, r.err = read(client)
 				p.mu.Lock()
 				p.reads = append(p.reads, r)
 				p.mu.Unlock()

@@ -84,12 +84,15 @@ type iraftCluster struct {
 	cmds          []*exec.Cmd
 	leaderPort    int
 	sysClient     *http.Client
+
+	// extraArgs end every node's start arguments.
+	extraArgs []string
 }
 
 // args returns node i's start arguments; they are the same on a restart.
 func (c *iraftCluster) args(t *testing.T, i int) []string {
 	t.Helper()
-	return []string{
+	return append([]string{
 		"start",
 		"--config", c.configPaths[i],
 		"--listen", fmt.Sprintf("0.0.0.0:%d", c.raftPorts[i]),
@@ -107,18 +110,19 @@ func (c *iraftCluster) args(t *testing.T, i int) []string {
 		"--tls-ca-file", c.ca.CertPath,
 		"--tls-cert-file", c.nodeCertPaths[i],
 		"--tls-key-file", c.nodeKeyPaths[i],
-	}
+	}, c.extraArgs...)
 }
 
 // startIsolationRaftCluster starts node i on bins[i], initializes and
 // unseals every node's system barrier, waits for a leader, and creates the
-// "default" volume pool on every node.
-func startIsolationRaftCluster(t *testing.T, bins []string) *iraftCluster {
+// "default" volume pool on every node. extraArgs end every node's start
+// arguments.
+func startIsolationRaftCluster(t *testing.T, bins []string, extraArgs ...string) *iraftCluster {
 	t.Helper()
 	if len(bins) != 3 {
 		t.Fatalf("startIsolationRaftCluster: %d binaries, want 3", len(bins))
 	}
-	c := &iraftCluster{ca: generateTestCA(t)}
+	c := &iraftCluster{ca: generateTestCA(t), extraArgs: extraArgs}
 	ca := c.ca
 
 	// Allocate ports: 3 raft (UDP), 3 admin (TCP), 3 gRPC (TCP).

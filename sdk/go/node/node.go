@@ -106,6 +106,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
+	"github.com/jeremyhahn/go-qrdb/internal/shardconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -2270,6 +2271,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 			WatchHub:             n.watchHubOpts,
 			Index:                pending.cfg.Index,
 			TimeSeries:           pending.cfg.TimeSeries,
+			Raft:                 pending.cfg.Raft,
 			VolumeNodeID:         strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10),
 			// Phase 1: Host, Manager, ReplicaID, RaftAddr, SystemTenant,
 			// PlacementStore, MultiplexLogDB are all left zero — IsolationRaft
@@ -3018,10 +3020,9 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 			PlacementStore: svcNode.PlacementStore,
 			FeatureGate:    n.featureGate,
 			ClusterSealer:  n.clusterSeal,
-			// Dedicated shards snapshot on the system shard's cadence.
-			SnapshotEntries:    pending.cfg.Raft.SnapshotEntries,
-			CompactionOverhead: pending.cfg.Raft.CompactionOverhead,
-			VolumeNodeID:       strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10),
+			// Tenant shards run with the system shard's raft settings.
+			Raft:         pending.cfg.Raft,
+			VolumeNodeID: strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10),
 		})
 		if tiErr != nil {
 			n.stopTenantMoveWorker()
@@ -6267,13 +6268,9 @@ func buildClusteredRaftConfigs(
 		hostCfg.TransportConfig.MTLSConfig = mtls
 	}
 
-	shardCfg := quicraftconfig.Config{
-		ShardID:            cfg.Raft.ShardID,
-		ReplicaID:          cfg.Raft.ReplicaID,
-		MaxInMemLogSize:    cfg.Raft.MaxInMemLogSize,
-		SnapshotEntries:    cfg.Raft.SnapshotEntries,
-		CompactionOverhead: cfg.Raft.CompactionOverhead,
-	}
+	shardCfg := shardconfig.FromRaft(cfg.Raft)
+	shardCfg.ShardID = cfg.Raft.ShardID
+	shardCfg.ReplicaID = cfg.Raft.ReplicaID
 	if shardCfg.ShardID == 0 {
 		shardCfg.ShardID = shard.ShardKV
 	}
