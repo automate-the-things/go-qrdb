@@ -180,10 +180,14 @@ func (v *vectorService) homeIndex(ctx context.Context, home generationStorage, s
 	if cached && known && seen.index == index && seen.ver == ver {
 		return index, nil
 	}
-	built, _, err := v.buildHNSWIndex(ctx, home, scoped, true)
+	build, err := v.newLazyBuild(ctx, home, scoped)
 	if err != nil {
 		return nil, homeReadError(scoped, err)
 	}
+	if err := v.scanIntoBuild(ctx, build, nil); err != nil {
+		return nil, homeReadError(scoped, err)
+	}
+	built := build.index
 	v.indexMu.Lock()
 	if cur, ok := v.hnswIndexes[scoped]; ok {
 		if seen, known := v.homeGens[scoped]; known && seen.index == cur &&

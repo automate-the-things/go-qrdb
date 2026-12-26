@@ -129,7 +129,7 @@ func mapServiceError(err error) error {
 	if err == nil {
 		return nil
 	}
-	st := status.New(ServiceErrorCode(err), err.Error())
+	st := status.New(ServiceErrorCode(err), errclass.Message(err))
 	if delay, ok := errclass.RetryAfter(err); ok {
 		if detailed, derr := st.WithDetails(&errdetails.RetryInfo{RetryDelay: durationpb.New(delay)}); derr == nil {
 			st = detailed

@@ -2081,6 +2081,9 @@ type failingBatch struct {
 	failSet    bool
 	failDelete bool
 	failCommit bool
+	// commitApplied makes a failing commit apply the batch before it
+	// returns its error, as a sync that fails after the write does.
+	commitApplied bool
 }
 
 func (b *failingBatch) Set(key, value []byte) error {
@@ -2099,6 +2102,11 @@ func (b *failingBatch) Delete(key []byte) error {
 
 func (b *failingBatch) Commit() error {
 	if b.failCommit {
+		if b.commitApplied {
+			if err := b.Batch.Commit(); err != nil {
+				return err
+			}
+		}
 		return &injectedError{msg: "injected batch commit error"}
 	}
 	return b.Batch.Commit()
@@ -2110,14 +2118,17 @@ type failingStorage struct {
 	failBatchSet    bool
 	failBatchDelete bool
 	failBatchCommit bool
+	// failBatchCommitApplied fails each batch commit after applying it.
+	failBatchCommitApplied bool
 }
 
 func (f *failingStorage) Batch() storage.Batch {
 	return &failingBatch{
-		Batch:      f.Storage.Batch(),
-		failSet:    f.failBatchSet,
-		failDelete: f.failBatchDelete,
-		failCommit: f.failBatchCommit,
+		Batch:         f.Storage.Batch(),
+		failSet:       f.failBatchSet,
+		failDelete:    f.failBatchDelete,
+		failCommit:    f.failBatchCommit || f.failBatchCommitApplied,
+		commitApplied: f.failBatchCommitApplied,
 	}
 }
 

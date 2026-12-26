@@ -425,6 +425,14 @@ type ProtocolConfig struct {
 	Etcd       *EtcdConfig `yaml:"etcd"       json:"etcd,omitempty"`
 }
 
+// withSQLProtocols returns c with the MySQL and PostgreSQL settings of update
+// and c's own etcd setting, which has its own update verb.
+func (c ProtocolConfig) withSQLProtocols(update ProtocolConfig) ProtocolConfig {
+	c.MySQL = update.MySQL
+	c.PostgreSQL = update.PostgreSQL
+	return c
+}
+
 // EtcdConfig holds per-database etcd wire protocol configuration.
 type EtcdConfig struct {
 	Enabled             bool     `yaml:"enabled"               json:"enabled"`

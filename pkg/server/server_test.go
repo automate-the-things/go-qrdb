@@ -815,7 +815,7 @@ func TestStop_AllProtocols(t *testing.T) {
 	if srv.unixSrv == nil {
 		t.Fatal("expected unixSrv to be created")
 	}
-	if srv.mcpSrv == nil {
+	if srv.mcpSrv.Load() == nil {
 		t.Fatal("expected mcpSrv to be created")
 	}
 
@@ -1647,7 +1647,7 @@ func TestStart_QUICFail_NoOtherProtocols(t *testing.T) {
 	if srv.unixSrv != nil {
 		t.Fatal("expected unixSrv to be nil")
 	}
-	if srv.mcpSrv != nil {
+	if srv.mcpSrv.Load() != nil {
 		t.Fatal("expected mcpSrv to be nil")
 	}
 }
@@ -1839,7 +1839,7 @@ func TestStop_AllFiveProtocols(t *testing.T) {
 	if srv.unixSrv == nil {
 		t.Fatal("expected unixSrv to be created")
 	}
-	if srv.mcpSrv == nil {
+	if srv.mcpSrv.Load() == nil {
 		t.Fatal("expected mcpSrv to be created")
 	}
 

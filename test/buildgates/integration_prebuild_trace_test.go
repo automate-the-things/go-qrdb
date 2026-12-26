@@ -36,8 +36,10 @@ var integrationSpecializedBuilds = map[string]struct {
 	calls int
 	why   string
 }{
+	"entity_bridge_test.go":               {1, "qrdbd-bridgetest under DefaultBuildTags plus qrdb_bridgetest"},
 	"etcd_test.go":                        {1, "qrdbd under DefaultBuildTags plus qrdb_etcd"},
 	"objstore_credentials_cli_test.go":    {2, "qrdbd under DefaultBuildTags plus awss3 (storage engine)"},
+	"released_binary_helpers_test.go":     {1, "the released qrdbd test/integration/testdata/released pins, from its own module"},
 	"rolling_upgrade_helpers_test.go":     {2, "qrdbd at release N, and qrdbd-next under qrdb_upgrade_probe at release N+1"},
 	"rolling_upgrade_version_cli_test.go": {1, "qrdbd at a release version (-ldflags -X)"},
 	"seal_drain_cli_test.go":              {1, "qrdbd-sealtest under DefaultBuildTags plus qrdb_sealtest"},

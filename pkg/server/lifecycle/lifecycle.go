@@ -69,6 +69,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/logger"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -549,6 +550,21 @@ type Infra struct {
 	// first Encrypt/Rotate) without disabling the keyring service itself.
 	DEKKeyDir string
 
+	// DEKProviderID is the keywrap.Provider ID the software tenant DEK
+	// keyring wraps every new version's key under (dek.WithProviderID). The
+	// provider must be reachable through KeyWrapRegistry or KeyWrapProvider,
+	// or be the built-in "software" one. Empty keeps the built-in
+	// "software" provider. Existing versions keep the provider they were
+	// wrapped under. Ignored when DEKProvider is set.
+	DEKProviderID string
+
+	// DEKKeyRef maps a tenant ID to the key reference the software tenant
+	// DEK keyring wraps that tenant's new versions under (dek.WithKeyRef).
+	// It must return a reference the DEKProviderID provider resolves. Nil
+	// keeps the tenant ID itself as the reference. Ignored when DEKProvider
+	// is set.
+	DEKKeyRef func(tenantID string) string
+
 	// ClusterSealer makes node, tenant and database seals reach every node
 	// once the cluster has activated cluster-seal, and lets an unseal clear
 	// a cluster seal record. A composer passes a clusterseal.Deferred here
@@ -632,6 +648,21 @@ type Node struct {
 	// becomes readable here, so its pass finds that tenant's records (see
 	// StartCatalogWatch); nil without a barrier registry.
 	tenantUnsealed tenantUnsealNotifier
+	// homeBackend and homeDataDir are the node's storage backend and data
+	// directory, with which AttachLocalTenantHomes opens each isolated
+	// tenant's standalone home; set by BuildServices.
+	homeBackend database.BackendType
+	homeDataDir string
+	// homeMaxIndexes is the node's secondary-index cap (index.max_indexes),
+	// which each standalone home's index service enforces as a Raft
+	// tenant's does; set by BuildServices.
+	homeMaxIndexes int
+	// homeStorage is the node's storage section, with which each standalone
+	// home opens; recorded through internal/homestorage before
+	// AttachLocalTenantHomes.
+	homeStorage qrdbconfig.StorageConfig
+	// localHomes opens the standalone homes; set by AttachLocalTenantHomes.
+	localHomes *LocalTenantHomes
 
 	// hostRoleSeeder is the in-process host's built-in role seeder (ruling
 	// 1957), set when the tenant service is composed; see BuiltInRoleSeeder.
@@ -775,6 +806,11 @@ type Node struct {
 	// (pkg/barrierinit) every tenant barrier init claims its owner's
 	// statement through. Nil exactly when Tenant is.
 	BarrierInit *BarrierInit
+
+	// PlacementPolicy is the tenants' signed placement policies
+	// (pkg/placementpolicy) every transport sets and reads them through, and
+	// tenant create checks a submitted one with. Nil exactly when Tenant is.
+	PlacementPolicy *placementpolicy.Service
 
 	// CertEnrollment is the certificate issue/enrol and trust-anchor service
 	// every transport delegates to; TenantOnboarding the tenant-create one.
@@ -1029,18 +1065,28 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// composition has one at all -- is already set, so the lookups pick it
 	// up automatically with no restart.
 	//
-	// The replicated audit logger and the verifiable-log service share one
-	// resolver, so a barrier tenant's audit instance (system/audit) is
-	// written and read in its home group, under its barrier (n.logGroups,
-	// attached with the home groups): a sealed tenant barrier refuses its
-	// audit appends and reads as it refuses its other writes. Prefix,
-	// system and unregistered tenants keep the system shard.
+	// The replicated audit logger and the verifiable-log service's audit
+	// route share one resolver, so an isolated tenant's audit instance
+	// (system/audit) is written and read in its home group, under its barrier
+	// (n.logGroups, attached with the home groups): a sealed tenant barrier
+	// refuses its audit appends and reads as it refuses its other writes.
+	// Prefix, system and unregistered tenants keep the system shard, and so
+	// does a barrier tenant of a standalone node, which has no home groups.
+	// logResolver routes a tenant's other logs.
 	n.logGroups = &logGroups{host: infra.Host}
 	logResolver := service.NewSystemShardLogResolver(infra.Host, shard.ShardKV, &nodeAuditIsolationLookup{node: n}, n.logGroups)
 	n.homeGroupRouters = append(n.homeGroupRouters, logResolver)
-	auditResolver := service.NewSystemShardAuditResolver(infra.Host, shard.ShardKV, &nodeAuditIsolationLookup{node: n})
-	n.homeGroupRouters = append(n.homeGroupRouters, auditResolver)
+	auditResolver := &homeAuditResolver{
+		host:      infra.Host,
+		shardID:   shard.ShardKV,
+		isolation: &nodeAuditIsolationLookup{node: n},
+		groups:    n.logGroups,
+	}
 	n.TenantTrail = service.NewReplicatedLogger(auditResolver)
+	// auditRoutes answers a strict tightening's probe: a barrier tenant with
+	// a chain on the system shard, under the node key, is not tightened.
+	auditRoutes := service.NewSystemShardAuditResolver(infra.Host, shard.ShardKV, &nodeAuditIsolationLookup{node: n})
+	n.homeGroupRouters = append(n.homeGroupRouters, auditRoutes)
 	n.ReplicatedAudit = service.NewOptInAuditLogger(
 		n.TenantTrail,
 		&nodeAuditEntitlementLookup{node: n},
@@ -1238,6 +1284,8 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		n.addCloser(func() error { return dbManager.Close() })
 	}
 	n.dbManager = dbManager
+	n.homeBackend, n.homeDataDir = infra.Backend, infra.DataDir
+	n.homeMaxIndexes = infra.Index.MaxIndexes
 	// An isolated tenant's catalog records live in its home, which the
 	// system catalog does not list: the catalog pass asks every tenant with
 	// a barrier here for its records, and re-runs when one unseals.
@@ -1552,6 +1600,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 				return nil, &UserServiceError{Err: err}
 			}
 			n.StoreResolver = resolver
+			// The host seeder writes an isolated tenant's roles to its home
+			// store through the same resolver.
+			if n.hostRoleSeeder != nil {
+				n.hostRoleSeeder.resolver = resolver
+			}
 			if werr := wireIdentityTeardown(n.Tenant, resolver, infra.AuditLogger); werr != nil {
 				return nil, &UserServiceError{Err: werr}
 			}
@@ -1723,14 +1776,14 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			}
 		}
 		w.SetNodeKeyLogProbe(service.NewNodeKeyLogProbe(dbManager, probeOpts...))
-		w.SetAuditRouteProbe(auditResolver)
+		w.SetAuditRouteProbe(auditRoutes)
 	}
 
 	// The tenant DEK keyring rides the StoreResolver both branches above
 	// build, so it is served whether or not the seal subsystem is enabled.
 	// An injected DEKProvider does not need the resolver, so it is served too.
 	if n.StoreResolver != nil || infra.DEKProvider != nil {
-		dekSvc, err := buildDEKService(infra.DEKProvider, n.StoreResolver, infra.KeyWrapRegistry, infra.KeyWrapProvider, infra.DEKKeyDir)
+		dekSvc, err := buildDEKService(n.StoreResolver, infra)
 		if err != nil {
 			return nil, err
 		}
@@ -1915,9 +1968,6 @@ func infraClock(infra Infra) clock.Clock {
 	return infra.Clock
 }
 
-// buildDEKService builds the tenant DEK service. A non-nil provider is the
-// composer's dek.Provider seam and is served as is; otherwise the software
-// dek.Keyring is built over resolver.
 // buildLogService builds the verifiable-log service over the audit resolver
 // and the node's databases with the composer's head-signer provider; a nil
 // provider is the software default. It returns a nil service and no error when
@@ -2019,27 +2069,43 @@ func wireBackupStrictShards(n *Node) {
 	b.SetStrictShardResolver(service.NewPlacementStrictShards(n.PlacementStore, tenants, floor))
 }
 
-func buildDEKService(provider dek.Provider, resolver tenant.StoreResolver, keyWrapRegistry keywrap.Registry, keyWrapProvider keywrap.Provider, keyDir string) (service.DEKServicer, error) {
-	if provider != nil {
-		svc, err := service.NewDEKService(provider)
+// buildDEKService builds the tenant DEK service. A non-nil infra.DEKProvider
+// is the composer's dek.Provider seam and is served as is; otherwise the
+// software dek.Keyring is built over resolver, wrapping under the key-wrap
+// registry or provider, key directory, provider ID and key reference infra
+// carries.
+func buildDEKService(resolver tenant.StoreResolver, infra Infra) (service.DEKServicer, error) {
+	if infra.DEKProvider != nil {
+		// A composer's device holds its own keys: the key directory, the
+		// key-wrap provider ID and the key reference configure the software
+		// keyring only, so none of them reaches the device.
+		svc, err := service.NewDEKService(infra.DEKProvider)
 		if err != nil {
 			return nil, &DEKServiceError{Err: err}
 		}
 		return svc, nil
 	}
 	opts := []dek.KeyringOption{}
-	if keyWrapRegistry != nil {
+	if infra.KeyWrapRegistry != nil {
 		// A shared registry is already populated with whatever extras its
 		// composer (or the Backup service, built just above, which
 		// applies KeyWrapProvider to this SAME registry first) wants --
 		// registering KeyWrapProvider into it a second time here would
 		// collide. WithKeyWrapProvider's own doc comment reserves it for
 		// "no registry of its own"; a shared registry already covers it.
-		opts = append(opts, dek.WithKeyWrapRegistry(keyWrapRegistry))
-	} else if keyWrapProvider != nil {
-		opts = append(opts, dek.WithKeyWrapProvider(keyWrapProvider))
+		opts = append(opts, dek.WithKeyWrapRegistry(infra.KeyWrapRegistry))
+	} else if infra.KeyWrapProvider != nil {
+		opts = append(opts, dek.WithKeyWrapProvider(infra.KeyWrapProvider))
 	}
-	opts = append(opts, dek.WithKeyDir(keyDir))
+	opts = append(opts, dek.WithKeyDir(infra.DEKKeyDir))
+	// Unset, the keyring keeps its defaults: the built-in "software"
+	// provider, and the tenant ID as the key reference.
+	if infra.DEKProviderID != "" {
+		opts = append(opts, dek.WithProviderID(infra.DEKProviderID))
+	}
+	if infra.DEKKeyRef != nil {
+		opts = append(opts, dek.WithKeyRef(infra.DEKKeyRef))
+	}
 	keyring, err := dek.NewKeyring(resolver, opts...)
 	if err != nil {
 		return nil, &DEKServiceError{Err: err}
@@ -2521,7 +2587,9 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		n.hostRoleSeeder.tenants = tenantSvcInst
 		barrierInit.selfInit = tenantSvcInst
 		barrierInit.tenants = tenantSvcInst
+		barrierInit.members = infra.Host
 		n.BarrierInit = barrierInit
+		n.PlacementPolicy = barrierInit.placementPolicies(infra.Host, servingSetPlacementRequired(infra.Host))
 
 		// One-time, non-fatal compatibility migration: older builds persisted
 		// TenantInfo to the node-local seal store. Copy any such records that are
@@ -2657,6 +2725,9 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 	// against is the first admin onboarding records.
 	if n.BarrierInit != nil {
 		onboardingDeps.BarrierAnchors = n.BarrierInit.Anchors
+	}
+	if n.PlacementPolicy != nil {
+		onboardingDeps.PlacementPolicies = n.PlacementPolicy
 	}
 	// The resolver routes isolated tenants to their home stores, so it is
 	// also what provisions one; its source is attached once the data plane

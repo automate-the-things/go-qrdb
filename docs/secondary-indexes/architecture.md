@@ -195,7 +195,8 @@ full scans over a store that was only briefly unavailable.
 |---|---|---|
 | `lifecycle.kvStoreAdapter` (system tenant, via `StoreResolver`) | **yes**, when built with the node's `IndexServicer` | It routes to the same engine host that applies its writes (`engine.MVCCEngine` on every backend — see [../databases/](../databases/)), so index entries are maintained inside the Raft-applied batch, backfilled on registration, and replicated |
 | `kvstore.MemoryKVStore` | **yes** | Maintains entries on the write path from the value's JSON fields; single-process |
-| `seal.tenantBarrierKVStore` (an isolated tenant's home store on a standalone node, via `StoreResolver`) | no — refuses | Stores only ciphertext under the tenant's barrier, so nothing beneath it can read a field value to index. See below |
+| `lifecycle.LocalTenantHome` (an isolated tenant's home store on a standalone node, via `StoreResolver`) | **yes** | A store of the tenant's own, every file encrypted under the tenant's barrier, with its own engine: index entries, the index catalog and guarded batches work as in a Raft home group. See below |
+| `seal.tenantBarrierKVStore` | no — refuses | Stores only ciphertext under the tenant's barrier, so nothing beneath it can read a field value to index. See below |
 | `lifecycle.NewKVStoreAdapter` (volume-pool cursor) | no — refuses | Built without an `IndexServicer`; its record is a single cluster-wide scalar with nothing to index |
 | `standalone.serverKVAdapter` | no — refuses | Wraps a bare `KVServicer` with no index subsystem behind it |
 
@@ -216,7 +217,21 @@ definition produces a real case-insensitive index everywhere, so a lookup
 for `Alpha` over a stored `alpha` matches instead of returning empty with a
 nil error. `MemoryKVStore` honours the flag the same way.
 
-**Barrier-encrypted tenant stores maintain no indexes.** The `seal` store exists
+**An isolated tenant's standalone home maintains indexes.** On a standalone
+node, `lifecycle.LocalTenantHomes` opens each isolated tenant's home when the
+tenant's barrier unseals: a Pebble store (memory or objstore on those
+backends) under the tenant's data root (`{dataRoot}/home`, or
+`{dataDir}/tenant-homes/{tenant}` for a tenant without one), its engine
+(`engine.MVCCEngine`, so the same index, transaction, lease and watch code as
+a Raft home group) and the services over it. The encryption sits below the
+engine, at the file layer, under the tenant's barrier: records, index entries
+and the index catalog are all plaintext to the engine and ciphertext on disk,
+so the home indexes like any other engine store and no key or value is
+readable in its files. Sealing the barrier quiesces and closes the home; an
+encryption migration recodes the home's files with the tenant's other stores
+(`TenantHostRegistry.MigrateEncryption`).
+
+**Barrier-encrypted KV stores maintain no indexes.** The `seal` store exists
 to guarantee that an operator reading the shared store sees only ciphertext. An
 index built above the encryption — the only layer where plaintext exists —
 would place the indexed field value into an index KEY in that same shared

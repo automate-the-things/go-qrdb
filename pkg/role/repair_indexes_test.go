@@ -277,7 +277,7 @@ func TestRepairIndexes_Atomic(t *testing.T) {
 		t.Helper()
 		mem := newMemKVStore()
 		fkv := &repairFaultKV{memKVStore: mem, failGet: map[string]bool{}}
-		idx, err := tenant.NewIdentityIndex(fkv)
+		idx, err := newLiveIdentityIndex(fkv)
 		if err != nil {
 			t.Fatalf("tenant.NewIdentityIndex: %v", err)
 		}

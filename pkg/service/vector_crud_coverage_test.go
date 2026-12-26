@@ -1644,7 +1644,7 @@ func TestPerformIndexRebuild_PagesEveryVectorOnce(t *testing.T) {
 			svc.rebuildJobs[job.JobID] = job
 			svc.jobMu.Unlock()
 
-			require.NoError(t, svc.performIndexRebuild(context.Background(), job.JobID, ns, &vector.NamespaceInfo{Name: ns, Dimension: 2}, nil))
+			require.NoError(t, svc.performIndexRebuild(context.Background(), job.JobID, ns, nil))
 
 			job.mu.RLock()
 			defer job.mu.RUnlock()
@@ -1931,4 +1931,57 @@ func TestVectorCountMetric_LocalSingleIDWritesCountOnceUnderAWideRace(t *testing
 		require.Equal(t, float64(rounds-i-1), storedVectors(t, storage))
 		require.Equal(t, storedVectors(t, storage), tenantGauge(t, reg, "qrdb_vector_vector_count", "tenant-c"), "delete round %d", i)
 	}
+}
+
+// TestVectorCountMetric_TenantTotalOnly verifies that the
+// qrdb_vector_vector_count gauge carries the tenant alone, never a namespace
+// name, and holds the tenant's total as namespaces gain vectors and are
+// created and deleted beside each other.
+func TestVectorCountMetric_TenantTotalOnly(t *testing.T) {
+	reg := isolatedRegistry(t)
+	svc, err := NewVectorService(newMockVectorStorage(), newMockLogger())
+	require.NoError(t, err)
+
+	ctx := tenant.WithTenantID(context.Background(), "tenant-x")
+	other := tenant.WithTenantID(context.Background(), "tenant-y")
+	create := func(ctx context.Context, ns string) {
+		t.Helper()
+		_, cerr := svc.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: ns, Dimension: 2})
+		require.NoError(t, cerr)
+	}
+	upsert := func(ctx context.Context, ns string, id uint64) {
+		t.Helper()
+		_, uerr := svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: ns, ID: id, Vector: []float32{1, 2}})
+		require.NoError(t, uerr)
+	}
+	counts := func() map[string]float64 {
+		t.Helper()
+		mf := gatherGaugeVec(t, reg, "qrdb_vector_vector_count")
+		require.NotNil(t, mf)
+		got := map[string]float64{}
+		for _, m := range mf.GetMetric() {
+			require.Len(t, m.GetLabel(), 1, "the tenant is the only label")
+			got[labelValue(m, "tenant")] = m.GetGauge().GetValue()
+		}
+		return got
+	}
+
+	create(ctx, "payroll")
+	upsert(ctx, "payroll", 1)
+	upsert(ctx, "payroll", 2)
+	create(ctx, "claims")
+	assert.Equal(t, map[string]float64{"tenant-x": 2}, counts(), "a new empty namespace leaves the total")
+	upsert(ctx, "claims", 1)
+	create(other, "payroll")
+	upsert(other, "payroll", 1)
+	assert.Equal(t, map[string]float64{"tenant-x": 3, "tenant-y": 1}, counts())
+
+	_, err = svc.DeleteVector(ctx, &DeleteVectorRequest{Namespace: "payroll", ID: 1})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{"tenant-x": 2, "tenant-y": 1}, counts())
+
+	_, err = svc.DeleteNamespace(ctx, &DeleteNamespaceRequest{Namespace: "payroll"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{"tenant-x": 1, "tenant-y": 1}, counts(),
+		"a deleted namespace takes only its own vectors")
 }

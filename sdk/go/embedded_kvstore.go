@@ -70,7 +70,14 @@ func NewEmbeddedKVStore(stg storage.Storage) (KVStore, error) {
 	if stg == nil {
 		return nil, errEmbeddedStorageRequired
 	}
-	return &embeddedKVStore{stg: stg, eng: engine.NewKVEngine(stg)}, nil
+	eng := engine.NewKVEngine(stg)
+	// An engine that could not restore the index catalog storage records
+	// refuses every write; the open reports it rather than handing out a
+	// store whose writes would all fail.
+	if err := eng.Update(context.Background(), nil, nil); err != nil {
+		return nil, err
+	}
+	return &embeddedKVStore{stg: stg, eng: eng}, nil
 }
 
 // embeddedKVStore is the KVStore NewEmbeddedKVStore returns.

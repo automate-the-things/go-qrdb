@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
 // countingAdmission is a HomeAdmission that refuses with err when set and
@@ -70,10 +71,7 @@ func admittedHomeFixture(t *testing.T, admission HomeAdmission) (*homeFixture, k
 	t.Helper()
 	f := newHomeFixture(t)
 	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
-	homes, err := NewLocalHomes(f.reg, WithHomeAdmission(admission))
-	if err != nil {
-		t.Fatalf("NewLocalHomes: %v", err)
-	}
+	homes := newTestLocalHomes(t, f.reg, WithHomeAdmission(admission))
 	store, err := homes.HomeStore(context.Background(), "vault")
 	if err != nil {
 		t.Fatalf("HomeStore: %v", err)
@@ -140,11 +138,11 @@ func homeStoreOpsWithContext(ctx context.Context, t *testing.T, store kvstore.KV
 	}
 }
 
-// indexOps are the homeStoreOps the barrier store refuses as unsupported
-// once admitted, which is its answer and not the admission's.
-var indexOps = map[string]bool{
-	"QueryIndex": true, "ScanIndex": true, "QueryCompoundIndex": true, "ScanCompoundIndex": true,
-}
+// compoundIndexOps are the homeStoreOps this package's in-memory test home
+// answers as unsupported once admitted (kvstore.MemoryKVStore keeps no
+// compound indexes): that is the home's answer, not the admission's. The
+// standalone engine's own indexes are covered in pkg/server/lifecycle.
+var compoundIndexOps = map[string]bool{"QueryCompoundIndex": true, "ScanCompoundIndex": true}
 
 // A refused admission refuses every data operation with its own error,
 // unchanged, and nothing reaches the barrier.
@@ -175,6 +173,12 @@ func TestLocalHomes_WithHomeAdmission_RefusesEveryOperation(t *testing.T) {
 	if err != nil || len(keys) != 0 {
 		t.Fatalf("barrier holds %v (%v) under a refused admission; want nothing", keys, err)
 	}
+	if home := homeOpenerOf(f.reg).home(tb); home != nil {
+		keys, err := home.List(context.Background(), "")
+		if err != nil || len(keys) != 0 {
+			t.Fatalf("home holds %v (%v) under a refused admission; want nothing", keys, err)
+		}
+	}
 }
 
 // An admitted operation runs against the barrier and releases its admission
@@ -183,14 +187,20 @@ func TestLocalHomes_WithHomeAdmission_AdmitsAndReleasesEachOperation(t *testing.
 	admission := &countingAdmission{}
 	f, store := admittedHomeFixture(t, admission)
 
+	// The index the index operations name, declared on an entity type the
+	// operations never write: the declaration takes no admission and reaches
+	// the home inside the first admitted operation.
+	if err := store.RegisterEntityIndexes("groups", []kvstore.EntityIndex{{FieldName: "Name", JSONFieldName: "name", IndexName: "by-name"}}); err != nil {
+		t.Fatalf("RegisterEntityIndexes: %v", err)
+	}
 	ops := homeStoreOps(t, store)
 	for _, name := range []string{"Put", "Get", "Exists", "List", "Scan", "PutIfAbsent", "CompareAndSwap",
 		"CompareAndDelete", "Delete", "PutAllIfUnchanged", "PutAllIfAllUnchanged",
 		"QueryIndex", "ScanIndex", "QueryCompoundIndex", "ScanCompoundIndex"} {
 		err := ops[name]()
-		if indexOps[name] {
+		if compoundIndexOps[name] {
 			if !errors.Is(err, kvstore.ErrIndexUnsupported) {
-				t.Errorf("%s = %v, want the barrier store's kvstore.ErrIndexUnsupported", name, err)
+				t.Errorf("%s admitted = %v, want the test home's kvstore.ErrIndexUnsupported", name, err)
 			}
 			continue
 		}
@@ -202,15 +212,12 @@ func TestLocalHomes_WithHomeAdmission_AdmitsAndReleasesEachOperation(t *testing.
 	if admitted != len(ops) || released != admitted || inflight != 0 {
 		t.Fatalf("admitted %d, released %d, in flight %d; want %d, %d, 0", admitted, released, inflight, len(ops), len(ops))
 	}
-	tb, err := f.reg.GetTenant("vault")
-	if err != nil {
-		t.Fatalf("GetTenant: %v", err)
-	}
+	home := tenantHome(t, f, "vault")
 	ctx := context.Background()
 	for key, want := range map[string]string{"users/alice": "w", "users/bob": "b", "users/dave": "d", "users/erin": "e"} {
-		got, err := tb.Get(ctx, HomeName+"/"+key)
+		got, err := home.Get(ctx, key)
 		if err != nil || string(got) != want {
-			t.Errorf("barrier Get(%s/%s) = (%q, %v), want %q", HomeName, key, got, err, want)
+			t.Errorf("home Get(%s) = (%q, %v), want %q", key, got, err, want)
 		}
 	}
 }
@@ -241,16 +248,149 @@ func TestLocalHomes_WithHomeAdmission_ScanHoldsAdmissionThroughCallbacks(t *test
 }
 
 // RegisterEntityIndexes reads and writes no record and so asks no
-// admission; it still answers with the barrier store's own capability.
+// admission; it answers with the home's own capability: the home indexes,
+// so the registration succeeds.
 func TestLocalHomes_WithHomeAdmission_RegisterEntityIndexesNeedsNoAdmission(t *testing.T) {
 	admission := &countingAdmission{err: errors.New("fenced")}
 	_, store := admittedHomeFixture(t, admission)
 	err := store.RegisterEntityIndexes("user", []kvstore.EntityIndex{{FieldName: "Name", JSONFieldName: "name"}})
-	if !errors.Is(err, kvstore.ErrIndexUnsupported) {
-		t.Fatalf("RegisterEntityIndexes = %v, want the barrier store's kvstore.ErrIndexUnsupported", err)
+	if err != nil {
+		t.Fatalf("RegisterEntityIndexes = %v, want success on an indexing home", err)
 	}
 	if n := len(admission.tenants); n != 0 {
 		t.Fatalf("RegisterEntityIndexes asked admission %d times, want 0", n)
+	}
+}
+
+// An index declared while the home is fenced reaches the home inside the
+// first operation admitted after the fence, before that operation runs: the
+// records it writes are indexed.
+func TestLocalHomes_WithHomeAdmission_DeclaredIndexReachesTheHomeWhenAdmitted(t *testing.T) {
+	ctx := context.Background()
+	admission := &switchAdmission{}
+	admission.refuse.Store(true)
+	_, store := admittedHomeFixture(t, admission)
+	if err := store.RegisterEntityIndexes("groups", []kvstore.EntityIndex{{FieldName: "Name", JSONFieldName: "name", IndexName: "by-name"}}); err != nil {
+		t.Fatalf("RegisterEntityIndexes while fenced: %v", err)
+	}
+	if err := store.Put(ctx, "groups/1", []byte(`{"name":"ops"}`)); err == nil {
+		t.Fatal("Put while fenced = nil, want the refusal")
+	}
+
+	admission.refuse.Store(false)
+	if err := store.Put(ctx, "groups/1", []byte(`{"name":"ops"}`)); err != nil {
+		t.Fatalf("Put admitted: %v", err)
+	}
+	got, err := store.QueryIndex(ctx, "by-name", []byte("ops"))
+	if err != nil {
+		t.Fatalf("QueryIndex(by-name): %v", err)
+	}
+	if len(got) != 1 || string(got[0]) != "groups/1" {
+		t.Fatalf("QueryIndex(by-name, ops) = %q, want the record written after the fence", got)
+	}
+}
+
+// TestLocalHomes_MigrationKeepsTheHandleAndItsDeclarations: a barrier a
+// migration installs (ReplaceTenantBarrier) serves the same incarnation of
+// the tenant, so HomeStore keeps handing out the store the declarations
+// were made on, and the first write through the replacement barrier takes
+// them (review finding 9).
+func TestLocalHomes_MigrationKeepsTheHandleAndItsDeclarations(t *testing.T) {
+	ctx := context.Background()
+	admission := &switchAdmission{}
+	admission.refuse.Store(true)
+	f := newHomeFixture(t)
+	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
+	homes := newTestLocalHomes(t, f.reg, WithHomeAdmission(admission))
+	store, err := homes.HomeStore(ctx, "vault")
+	if err != nil {
+		t.Fatalf("HomeStore: %v", err)
+	}
+	if err := store.RegisterEntityIndexes("groups", []kvstore.EntityIndex{{FieldName: "Name", JSONFieldName: "name", IndexName: "by-name"}}); err != nil {
+		t.Fatalf("RegisterEntityIndexes while fenced: %v", err)
+	}
+	tb, err := f.reg.GetTenant("vault")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if err := f.reg.ReplaceTenantBarrier("vault", seal.WrapTenantBarrier("vault", tb.Barrier())); err != nil {
+		t.Fatalf("ReplaceTenantBarrier: %v", err)
+	}
+	again, err := homes.HomeStore(ctx, "vault")
+	if err != nil {
+		t.Fatalf("HomeStore after the migration: %v", err)
+	}
+	if again != store {
+		t.Fatal("the migration's barrier got a new home store, without the declarations made on the first")
+	}
+	admission.refuse.Store(false)
+	if err := again.Put(ctx, "groups/1", []byte(`{"name":"ops"}`)); err != nil {
+		t.Fatalf("Put admitted: %v", err)
+	}
+	got, err := again.QueryIndex(ctx, "by-name", []byte("ops"))
+	if err != nil || len(got) != 1 {
+		t.Fatalf("QueryIndex(by-name, ops) = %q, %v; want the record written through the replacement barrier", got, err)
+	}
+}
+
+// TestLocalHomes_WithHomeIndexCheck_RefusesUnsupportedIndexAtTheCall pins
+// the kvstore.KVStore contract under an admission: registration is where a
+// caller learns the capability, so an unsupported definition is refused at
+// the call, with the home's typed error and no admission, and is never
+// recorded; a supported one passes the same check and is recorded.
+func TestLocalHomes_WithHomeIndexCheck_RefusesUnsupportedIndexAtTheCall(t *testing.T) {
+	ctx := context.Background()
+	f := newHomeFixture(t)
+	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
+	admission := &countingAdmission{}
+	var checked int
+	check := func(_ string, indexes []kvstore.EntityIndex) error {
+		checked++
+		for _, ei := range indexes {
+			if ei.IsCompound() {
+				return kvstore.ErrIndexUnsupported
+			}
+		}
+		return nil
+	}
+	homes := newTestLocalHomes(t, f.reg, WithHomeAdmission(admission), WithHomeIndexCheck(check))
+	store, err := homes.HomeStore(ctx, "vault")
+	if err != nil {
+		t.Fatalf("HomeStore: %v", err)
+	}
+	admitted, ok := store.(*admittedHomeStore)
+	if !ok {
+		t.Fatalf("HomeStore = %T, want *admittedHomeStore", store)
+	}
+
+	compound := []kvstore.EntityIndex{{FieldNames: []string{"Team", "Name"}, JSONFieldNames: []string{"team", "name"}}}
+	if err := store.RegisterEntityIndexes("groups", compound); !errors.Is(err, kvstore.ErrIndexUnsupported) {
+		t.Fatalf("RegisterEntityIndexes(compound) = %v, want kvstore.ErrIndexUnsupported at the call", err)
+	}
+	if checked != 1 {
+		t.Fatalf("capability checked %d times, want 1", checked)
+	}
+	if n := len(admission.tenants); n != 0 {
+		t.Fatalf("RegisterEntityIndexes asked admission %d times, want 0", n)
+	}
+	admitted.indexes.mu.Lock()
+	recorded := len(admitted.indexes.decls)
+	admitted.indexes.mu.Unlock()
+	if recorded != 0 {
+		t.Fatalf("refused declaration recorded: %d declarations, want 0", recorded)
+	}
+	if err := store.Put(ctx, "groups/1", []byte(`{"name":"ops"}`)); err != nil {
+		t.Fatalf("Put after the refused registration: %v", err)
+	}
+
+	if err := store.RegisterEntityIndexes("groups", []kvstore.EntityIndex{{FieldName: "Name", JSONFieldName: "name", IndexName: "by-name"}}); err != nil {
+		t.Fatalf("RegisterEntityIndexes(supported) = %v, want nil", err)
+	}
+	admitted.indexes.mu.Lock()
+	recorded = len(admitted.indexes.decls)
+	admitted.indexes.mu.Unlock()
+	if recorded != 1 {
+		t.Fatalf("supported declaration: %d declarations recorded, want 1", recorded)
 	}
 }
 
@@ -278,24 +418,25 @@ func TestLocalHomes_WithHomeAdmission_ResolvesTheCurrentBarrier(t *testing.T) {
 	}
 }
 
-// Without WithHomeAdmission the home store is the namespaced barrier store
-// itself, with no admitted layer between them.
+// Without WithHomeAdmission no admission is asked: the home store runs each
+// operation on the tenant's home directly.
 func TestLocalHomes_WithoutAdmission_StoreIsUnadmitted(t *testing.T) {
 	f := newHomeFixture(t)
 	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
-	homes, err := NewLocalHomes(f.reg)
-	if err != nil {
-		t.Fatalf("NewLocalHomes: %v", err)
+	homes := newTestLocalHomes(t, f.reg)
+	if homes.admission != nil {
+		t.Fatal("LocalHomes without WithHomeAdmission holds an admission")
 	}
-	if _, err := homes.HomeStore(context.Background(), "vault"); err != nil {
+	ctx := context.Background()
+	store, err := homes.HomeStore(ctx, "vault")
+	if err != nil {
 		t.Fatalf("HomeStore: %v", err)
 	}
-	cached, ok := homes.stores.Load("vault")
-	if !ok {
-		t.Fatal("HomeStore cached no entry")
+	if err := store.Put(ctx, "users/alice", []byte("v")); err != nil {
+		t.Fatalf("Put without admission: %v", err)
 	}
-	if entry := cached.(*localHomeEntry); entry.guarded != nil {
-		t.Fatal("an unadmitted LocalHomes must not build the admitted layer")
+	if got, err := tenantHome(t, f, "vault").Get(ctx, "users/alice"); err != nil || string(got) != "v" {
+		t.Fatalf("home Get(users/alice) = (%q, %v), want the record written without admission", got, err)
 	}
 }
 

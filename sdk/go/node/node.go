@@ -87,7 +87,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -102,6 +104,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -245,8 +248,10 @@ func WithJoinAttestation(gate *joinattest.Gate) NodeOption {
 // method no module serves (*UnknownMethodError) or a built-in operation
 // (*BuiltinMethodRuleError, which names the permission to rule on instead),
 // and on a method rule while an enabled listener does not yet enforce method
-// rules (*UnenforcedMethodRuleError). The method rules are fixed when the
-// node starts: a RegisterMethod on policies after Start panics.
+// rules (*UnenforcedMethodRuleError, naming the listener) or request
+// authentication is disabled (*UnenforcedMethodRuleError naming no
+// listener). The method rules are fixed when the node's server starts, with
+// authentication on or off: a RegisterMethod on policies after Start panics.
 func WithRateLimitPolicies(policies *ratelimit.Registry) NodeOption {
 	return func(o *nodeOptions) { o.rateLimitPolicies = policies }
 }
@@ -403,6 +408,25 @@ func WithDEKProvider(p dek.Provider) NodeOption {
 	return func(o *nodeOptions) { o.dekProvider = p }
 }
 
+// WithDEKProviderID sets the keywrap.Provider ID the software tenant DEK
+// keyring wraps every new version's key under. The provider must be
+// registered through server.WithKeyWrapRegistry or
+// server.WithKeyWrapProvider, or be the built-in "software" one. Empty keeps
+// the built-in "software" provider. Equivalent to server.WithDEKProviderID;
+// forwarded in both boot paths. A WithDEKProvider device ignores it.
+func WithDEKProviderID(id string) NodeOption {
+	return func(o *nodeOptions) { o.dekProviderID = id }
+}
+
+// WithDEKKeyRef sets the function that maps a tenant ID to the key reference
+// the software tenant DEK keyring wraps that tenant's new versions under. It
+// must return a reference the WithDEKProviderID provider resolves. Nil keeps
+// the tenant ID itself. Equivalent to server.WithDEKKeyRef; forwarded in both
+// boot paths. A WithDEKProvider device ignores it.
+func WithDEKKeyRef(fn func(tenantID string) string) NodeOption {
+	return func(o *nodeOptions) { o.dekKeyRef = fn }
+}
+
 // WithCredentialRotationValueSource supplies the source the credential
 // core draws new values from when a rotation policy falls due. go-qrdb
 // generates no credential values: without this option every due rotation
@@ -446,10 +470,9 @@ func WithHolderActLimiter(l ratelimit.Limiter) NodeOption {
 // server.WithNodeAttributeSource. Without it every node is refused for a
 // tenant whose policy has a selector: go-qrdb appraises nothing.
 //
-// Not enforced yet: in this release the option only supplies the dependency
-// the placement slices of row serving-set-placement will ask. No placement,
-// scale, rebalance, key-delivery or init path consults it, so it has no
-// effect on where a tenant's replicas or keys go.
+// Not consulted yet: key delivery and barrier init refuse every node for a
+// tenant whose policy has a selector, as with no source, whether or not one is
+// set here, and no placement, scale or rebalance path asks it.
 func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) NodeOption {
 	return func(o *nodeOptions) { o.nodeAttributeSource = src }
 }
@@ -459,10 +482,10 @@ func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) NodeOption
 // placement policy requires attestation is served by no node without it.
 // Equivalent to server.WithNodeAdmission.
 //
-// Not enforced yet: in this release the option only supplies the dependency
-// the placement slices of row serving-set-placement will ask. No placement,
-// scale, rebalance, key-delivery or init path consults it, so it has no
-// effect on where a tenant's replicas or keys go.
+// Not consulted yet: key delivery and barrier init refuse every node for a
+// tenant whose policy requires attestation, as with no appraisal, whether or
+// not one is set here, and admit a tenant with no policy without asking it. No
+// placement, scale or rebalance path asks it.
 func WithNodeAdmission(a placementpolicy.NodeAdmission) NodeOption {
 	return func(o *nodeOptions) { o.nodeAdmission = a }
 }
@@ -477,6 +500,8 @@ func mergeSeamOptions(n nodeOptions, serverOpts []server.ServerOption) []server.
 		server.WithClock(n.clock),
 		server.WithStorageFactory(n.storageFactory),
 		server.WithDEKProvider(n.dekProvider),
+		server.WithDEKProviderID(n.dekProviderID),
+		server.WithDEKKeyRef(n.dekKeyRef),
 		server.WithHeadSignerProvider(n.headSignerProvider),
 		server.WithInvitationRedeemLimiter(n.invitationRedeemLimiter),
 		server.WithRegistrationGate(n.registrationGate),
@@ -641,6 +666,8 @@ type nodeOptions struct {
 	objectStorageNamespace  database.ObjectStorageNamespacer
 	objectStorageCheck      database.ObjectStorageMarkerCheck
 	dekProvider             dek.Provider
+	dekProviderID           string
+	dekKeyRef               func(tenantID string) string
 	credentialRotation      credentials.RotationValueSource
 	credentialKeyWrapper    credentials.KeyWrapper
 	headSignerProvider      vlog.HeadSignerProvider
@@ -1144,6 +1171,8 @@ func withCryptoInfra(infra lifecycle.Infra, cfg *qrdbconfig.Config, serverOpts [
 	infra.StrategyRegistry = crypto.StrategyRegistry
 	infra.BarrierKeyProvider = crypto.BarrierKeyProvider
 	infra.DEKProvider = crypto.DEKProvider
+	infra.DEKProviderID = crypto.DEKProviderID
+	infra.DEKKeyRef = crypto.DEKKeyRef
 	infra.HeadSignerProvider = crypto.HeadSignerProvider
 	infra.InvitationRedeemLimiter = crypto.InvitationRedeemLimiter
 	infra.RegistrationGate = crypto.RegistrationGate
@@ -1573,7 +1602,7 @@ type Node struct {
 	peerAttestation *middleware.PeerAttestationGate
 
 	// joinAttestation carries WithJoinAttestation from the node constructor
-	// to the feature gate (raftbackend.NewFeatureGate).
+	// to the feature gate (newFeatureGate).
 	joinAttestation *joinattest.Gate
 
 	// trustPool is the dynamic client-auth trust pool (pkg/clienttrust)
@@ -1592,6 +1621,12 @@ type Node struct {
 	// WithRateLimiter from the node constructor to wireClientAndServer.
 	rateLimitPolicies *ratelimit.Registry
 	rateLimiter       ratelimit.Limiter
+	// ownedRateLimiter is the token bucket wireClientAndServer built for the
+	// rate-limit rules when the embedder supplied no WithRateLimiter. The
+	// node owns it: Close and teardownDataPlane stop it, with its reaper
+	// goroutine, once the server that charges it has stopped (#2632). Nil
+	// when the embedder's limiter is used or no rules are declared.
+	ownedRateLimiter *ratelimit.TokenBucketLimiter
 
 	// authMethods is THIS node's permitted-method vocabulary, handed to every
 	// user store BuildServices creates and bound to the node's own auth
@@ -2203,6 +2238,10 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 	// An isolated tenant's records live in its home store, on a standalone
 	// node its own barrier's backend at its data root; until it is attached
 	// they fail closed.
+	//
+	// The node store's storage section: a tenant's standalone home opens on
+	// the same objstore provider as the node store.
+	homestorage.Set(svcNode, pending.cfg.Storage)
 	if barrierRegistry != nil && !lifecycle.AttachLocalTenantHomes(svcNode, barrierRegistry, n.tenantHostsHolder) {
 		n.logger.Warn("isolated tenants' home stores are not available on this node; their requests fail closed")
 	}
@@ -2640,6 +2679,42 @@ func (n *Node) stopTrustPool() {
 	}
 }
 
+// adoptRateLimiter makes bucket the token bucket the node owns and stops the
+// one it owned before, so a re-wired node does not leave the previous
+// bucket's reaper goroutine running; nil only stops the one it owned (Close).
+func (n *Node) adoptRateLimiter(bucket *ratelimit.TokenBucketLimiter) {
+	if prev := n.ownedRateLimiter; prev != nil && prev != bucket {
+		_ = prev.Close()
+	}
+	n.ownedRateLimiter = bucket
+}
+
+// refuseUnauthenticatedMethodRules runs unauthenticatedMethodRuleRefusal over
+// the node's method rules when cfg disables authentication, and is a no-op
+// otherwise (the server the node starts checks them then). Every start path
+// calls it before it opens anything that listens -- the sealed-window
+// listener, the Raft host's transport, the cluster join listener and the
+// multi-protocol server -- so a refused rule leaves no port bound (#2632).
+func (n *Node) refuseUnauthenticatedMethodRules(cfg *qrdbconfig.Config) error {
+	if cfg == nil || cfg.Auth.IsEnabled() {
+		return nil
+	}
+	return unauthenticatedMethodRuleRefusal(n.rateLimitPolicies)
+}
+
+// unauthenticatedMethodRuleRefusal fixes the method rules of a node starting
+// with authentication disabled and refuses the first, in name order: no
+// listener admits a call through the rate limiter then, so no rule would be
+// charged (*ratelimit.UnenforcedMethodRuleError, naming no listener). A nil
+// policies declares none (#2632).
+func unauthenticatedMethodRuleRefusal(policies *ratelimit.Registry) error {
+	rules := policies.FreezeMethods()
+	if len(rules) == 0 {
+		return nil
+	}
+	return &ratelimit.UnenforcedMethodRuleError{Method: slices.Sorted(maps.Keys(rules))[0]}
+}
+
 // completeClusteredBoot finishes wiring the clustered node after the barrier
 // is unsealed: creates the quicraft host, calls BuildServices, and wires the
 // server.
@@ -2729,6 +2804,11 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 	barrier := n.barrier.Load()
 	barrierRegistry := n.barrierRegistry.Load()
 
+	// Before the Raft host binds its transport (#2632).
+	if err := n.refuseUnauthenticatedMethodRules(pending.cfg); err != nil {
+		return err
+	}
+
 	var encryptor *atrest.Encryptor
 	if barrier != nil {
 		encryptor = atrest.New(barrier)
@@ -2775,7 +2855,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		n.databaseObjstoreOpener(pending.cfg.Raft.DataDir, pending.cfg))
 	n.dbManager = dbManager
 
-	gate, err := raftbackend.NewFeatureGate(host, pending.cfg.Raft.ReplicaID, shard.ShardKV, pending.cfg.Raft.DataDir, n.joinAttestation)
+	gate, err := n.newFeatureGate(host, pending.cfg)
 	if err != nil {
 		_ = host.Close()
 		_ = dbManager.Close()
@@ -2976,6 +3056,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		// service.RestoreShardOnline). Mirrors cmd/qrdbd/start.go's wiring.
 		if n.raftBackend != nil && svcNode.Backup != nil {
 			service.SetShardRestarter(svcNode.Backup, n.raftBackend)
+			service.SetPlatformBackupGuard(svcNode.Backup, n.raftBackend, svcNode.Tenant)
 		}
 		reconciler = ti.Reconciler
 		// A node placement assigns to a tenant's group registers the
@@ -3160,6 +3241,24 @@ func (n *Node) attachVolumeCatalog(host service.Host) error {
 		}
 	}
 	return nil
+}
+
+// newFeatureGate returns the feature gate for the groups of host, logging to
+// the node's logger, or nil when host has no transport: its groups hold only
+// this process and need no gate. It is raftbackend.NewFeatureGate with the
+// node's logger, and both clustered start paths build their gate here.
+func (n *Node) newFeatureGate(host *quicraft.Host, cfg *qrdbconfig.Config) (*featuregate.Gate, error) {
+	if host.NodeIdentity() == "" {
+		return nil, nil
+	}
+	return featuregate.New(featuregate.Config{
+		Self:            featuregate.Self{ReplicaID: cfg.Raft.ReplicaID},
+		SystemShardID:   shard.ShardKV,
+		Members:         featuregate.HostMembership(host),
+		LedgerDir:       cfg.Raft.DataDir,
+		JoinAttestation: n.joinAttestation,
+		Logger:          n.logger,
+	})
 }
 
 // startTenantMoves wires tenant moves between volume pools over the catalog
@@ -3395,6 +3494,9 @@ func (n *Node) Close() error {
 	if srv := n.srv.Swap(nil); srv != nil {
 		srv.Stop()
 	}
+	// The token bucket the node built for its rate-limit rules: no server
+	// charges it any longer, so its reaper goroutine stops with the node.
+	n.adoptRateLimiter(nil)
 	// The node owns the sockets its caller pre-bound across every server
 	// lifetime (a migration rebuilds the server on them), so it — not a
 	// server's Stop — closes them, once no server is left to use them.
@@ -3510,6 +3612,25 @@ func closePreboundOnError(errp *error, serverOpts []server.ServerOption) {
 	}
 }
 
+// checkAuthDisabledMethodRules refuses a method rule on a node whose request
+// authentication is disabled (*ratelimit.UnenforcedMethodRuleError naming no
+// listener) before the constructor builds anything. The start paths refuse
+// the same rule (refuseUnauthenticatedMethodRules), and fix the rules as they
+// do, but a constructor that returns a node pending operator unseal starts
+// none of them: without this check it would accept the rule (#2636). It reads
+// the rules without fixing them, as no server has started. It returns nil
+// when authentication is enabled, where the server's start-time checks
+// decide each rule.
+func checkAuthDisabledMethodRules(cfg *qrdbconfig.Config, policies *ratelimit.Registry) error {
+	if cfg.Auth.IsEnabled() {
+		return nil
+	}
+	if _, err := wiring.BuildAuthMiddleware(wiring.AuthMiddlewareConfig{RateLimitPolicies: policies}); err != nil {
+		return &AuthMiddlewareWiringError{Err: err}
+	}
+	return nil
+}
+
 // NewStandaloneNode builds a fully initialised standalone QRDB node backed
 // by a LocalBackend (engine-direct, no Raft state machine). The storage
 // backend is selected from cfg.Storage.Backend (pebble when empty; see
@@ -3566,6 +3687,9 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	}
 	servicePrincipal, err := parseServicePrincipal(nOpts.servicePrincipal)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkAuthDisabledMethodRules(cfg, nOpts.rateLimitPolicies); err != nil {
 		return nil, err
 	}
 	// An objstore section the node would fail to open is refused before
@@ -3860,6 +3984,9 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	for _, o := range nodeOpts {
 		o(nOpts)
 	}
+	if err := checkAuthDisabledMethodRules(cfg, nOpts.rateLimitPolicies); err != nil {
+		return nil, err
+	}
 	// backup.destination becomes the backup sink seam; a failed constructor
 	// closes the store it opened, a built node closes it in Close.
 	backupStore, err := openNodeBackupDestination(cfg, nOpts, serverOpts)
@@ -3985,7 +4112,11 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		return n, nil
 	}
 
-	// Seal disabled: build the host and services immediately.
+	// Seal disabled: build the host and services immediately, once the
+	// method rules pass: before the Raft host binds its transport (#2632).
+	if err := n.refuseUnauthenticatedMethodRules(cfg); err != nil {
+		return nil, err
+	}
 	watchHub := watch.NewHub(n.watchHubOpts...)
 	lr := lease.NewLessor(lease.WithClock(n.clock))
 
@@ -4011,7 +4142,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	}
 	n.host = host
 
-	gate, err := raftbackend.NewFeatureGate(host, cfg.Raft.ReplicaID, shard.ShardKV, cfg.Raft.DataDir, n.joinAttestation)
+	gate, err := n.newFeatureGate(host, cfg)
 	if err != nil {
 		_ = host.Close()
 		return nil, &HostCreateError{Err: err}
@@ -4372,6 +4503,7 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	perTenantReg := pebbleStorage.NewPerTenantRegistry()
 	barrierRegistry.Attach(
 		seal.WithVolumeResolver(openVolumes),
+		seal.WithConfiguredVolumePools(len(cfg.Storage.VolumePools)),
 		seal.WithPerTenantRegistry(perTenantReg),
 	)
 
@@ -4602,6 +4734,15 @@ func attemptAutoUnseal(ctx context.Context, barrier *seal.StorageBarrier, sealCf
 // and multi-protocol server. Used by both standalone and clustered builders
 // after the service graph is ready.
 func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node, cfg *qrdbconfig.Config, callerOpts []server.ServerOption, standalone bool) error {
+	// With authentication disabled no server check reads the method rules,
+	// so the node fixes them here, as the server it starts would with
+	// authentication on, before the cluster join listener or the server
+	// binds anything: a rule registered after Start panics, and one
+	// registered since the node was built sealed is refused rather than
+	// accepted and never charged (#2632).
+	if err := n.refuseUnauthenticatedMethodRules(cfg); err != nil {
+		return err
+	}
 	// Resolve caller-supplied crypto options once so the same instances back
 	// both the multi-protocol server and the in-process transport.
 	crypto := server.ResolveCryptoOptions(callerOpts...)
@@ -4842,9 +4983,22 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// node's identity recorded as admitted whenever it holds a cluster CA
 	// key (its own Key A, or a WithClusterCAKeyProvider provider), and, with
 	// cluster_join.enabled, the join listener and the join-token verb bound
-	// to one store. Started once for the node's life.
+	// to one store. Started once for the node's life. A join this call
+	// starts is stopped when the boot fails after it (a refused method rule
+	// at srv.Start, say), so its listener does not keep its port for the
+	// life of the process (#2632).
+	joinBefore := n.clusterJoin
 	if err := n.startClusterJoin(ctx, svcNode, cfg, standalone); err != nil {
 		return err
+	}
+	wired := false
+	if cj := n.clusterJoin; cj != nil && cj != joinBefore {
+		defer func() {
+			if !wired {
+				cj.Stop()
+				n.clusterJoin = joinBefore
+			}
+		}()
 	}
 
 	// The node's long-lived watchers (Key B cache eviction, undone tenant
@@ -4908,7 +5062,6 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// below stops it before its caller closes that storage.
 	n.startTrustPoolRefresh(pool)
 	n.trustPool.Store(pool)
-	wired := false
 	defer func() {
 		if !wired {
 			n.stopTrustPool()
@@ -4927,6 +5080,25 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// doc comments for exactly which of a resolver's two failure shapes
 	// still widens Key B and which does not.
 	var issuerVerifier auth.IssuerVerifier = pool
+	// The engine the rate-limit rules run through. With rules and no
+	// WithRateLimiter the node builds the token bucket itself rather than
+	// leaving it to BuildAuthMiddleware, and owns it: a boot refused after
+	// this point (a method rule the MCP listener cannot enforce, say) stops
+	// the bucket's reaper goroutine here, and a node that started hands the
+	// bucket to Close, which stops it after the server (#2632). Either way
+	// the reaper does not outlive the node.
+	rateLimiter := n.rateLimiter
+	if rateLimiter == nil && n.rateLimitPolicies != nil && cfg.Auth.IsEnabled() {
+		bucket := ratelimit.NewTokenBucketLimiter()
+		rateLimiter = bucket
+		defer func() {
+			if !wired {
+				_ = bucket.Close()
+				return
+			}
+			n.adoptRateLimiter(bucket)
+		}()
+	}
 	authMW, err := wiring.BuildAuthMiddleware(wiring.AuthMiddlewareConfig{
 		Enabled:             cfg.Auth.IsEnabled(),
 		Authorizer:          n.authorizer,
@@ -4964,7 +5136,7 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 		MTLSBindingPolicy:     bindingPolicy,
 		PeerAttestation:       n.peerAttestation,
 		RateLimitPolicies:     n.rateLimitPolicies,
-		RateLimiter:           n.rateLimiter,
+		RateLimiter:           rateLimiter,
 		// A principal of a suspended or disabled tenant is refused.
 		TenantStatusReader: svcNode.Tenant,
 		// unix.peer_credentials: a Unix-socket caller's SO_PEERCRED uid/gid
@@ -5485,6 +5657,9 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 	if svcNode.TenantOnboarding != nil {
 		opts = append(opts, embedded.WithTenantOnboarding(svcNode.TenantOnboarding))
 	}
+	if svcNode.PlacementPolicy != nil {
+		opts = append(opts, embedded.WithPlacementPolicies(svcNode.PlacementPolicy))
+	}
 	if n.auditLogger != nil {
 		opts = append(opts, embedded.WithAuditLogger(n.auditLogger))
 	}
@@ -5793,6 +5968,9 @@ func buildServerOptsOn(dbRegistry *server.DatabaseServiceRegistry, svcNode *life
 			svcNode.TenantOnboarding = soPINOptionOnboarding{inner: svcNode.TenantOnboarding}
 		}
 		opts = append(opts, server.WithTenantOnboarding(svcNode.TenantOnboarding))
+	}
+	if svcNode.PlacementPolicy != nil {
+		opts = append(opts, server.WithPlacementPolicies(svcNode.PlacementPolicy))
 	}
 	if svcNode.Embedding != nil {
 		opts = append(opts, server.WithEmbedding(svcNode.Embedding))

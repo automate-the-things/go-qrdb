@@ -15,10 +15,13 @@
 package secret
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -61,8 +64,9 @@ type ProcessResult struct {
 	// and, when it failed, that field's own error. Every path counted in
 	// Resolved has a ReferenceResolved outcome and every path in Unresolved
 	// that held a reference has a ReferenceFailed or ReferenceSkipped one. A
-	// protected target that held nothing fails closed in Unresolved,
-	// ProtectedUnresolved and Errors but has no outcome: it held no reference.
+	// protected target that held no reference — nothing, an inline
+	// "literal://" secret, or a bare or unclaimed value — fails closed in
+	// Unresolved, ProtectedUnresolved and Errors but has no outcome.
 	// No outcome carries a value or a resolved secret.
 	Outcomes []ReferenceOutcome
 }
@@ -89,7 +93,14 @@ const (
 // carries the reference's resolved value.
 type ReferenceOutcome struct {
 	// Path is the dot-notation path of the field (e.g. "Database.Password",
-	// "Extra[api]"), as used in ProcessResult.Unresolved.
+	// "Extra[#0]"), as used in ProcessResult.Unresolved except that a map
+	// entry is named by its position, "[#n]", and never by its key: a
+	// configuration may key a map by a token, and an outcome is safe to log or
+	// serialize. n counts from 0 over the map's keys sorted by their dynamic type,
+	// then by value (numbers numerically, strings lexically, pointers and
+	// channels by identity, structs and arrays field by field), so the same map
+	// yields the same path on
+	// every walk.
 	Path string
 
 	// State is what became of the reference.
@@ -98,30 +109,448 @@ type ReferenceOutcome struct {
 	// Err is the error for this field when State is ReferenceFailed, and nil
 	// otherwise. It is safe to log or serialize: an error the walker raises
 	// itself (an *UnresolvableTargetError, *UnwritableTargetError or
-	// *ResolvedReadError) appears as recorded, while a resolver's failure
-	// appears as a *ResolutionFailedError naming only the resolver's scheme,
-	// with neither the reference nor the resolver's own error, which may hold
+	// *ResolvedReadError) appears as recorded with its path spelled as Path
+	// is, while a resolver's failure
+	// appears as a *ResolutionFailedError naming the resolver's scheme and
+	// wrapping only the category of the failure — an *InvalidSecretURIError
+	// for a malformed reference, a *SecretNotFoundError for a missing secret,
+	// the context's error, or else a backend failure — with neither the
+	// reference, the secret's name nor the resolver's own error, which may hold
 	// credential material. The original error stays in ProcessResult.Errors.
 	Err error
 }
 
 // addOutcome appends one field's outcome to the result.
-func (r *ProcessResult) addOutcome(path string, state ReferenceState, err error) {
-	r.Outcomes = append(r.Outcomes, ReferenceOutcome{Path: path, State: state, Err: outcomeError(err)})
+func (r *ProcessResult) addOutcome(path walkPath, state ReferenceState, err error) {
+	r.Outcomes = append(r.Outcomes, ReferenceOutcome{Path: path.outcome, State: state, Err: outcomeError(err, path.outcome)})
+}
+
+// walkPath is the path of the value the walk is at, in two spellings. full
+// names a map entry by its key and is what Unresolved, ProtectedUnresolved,
+// PlaintextSkipped and Errors record, as they always have. outcome names a map
+// entry by its position instead, "[#n]", and is what a ReferenceOutcome
+// carries: a configuration may key a map by a token, and an outcome is a
+// report a caller logs or serializes, so a key never appears in it.
+//
+// unwritable marks a value held inside the value of a map entry that cannot
+// be written back (see processMap): a struct value and its fields, which the
+// walk can read but never store. A field inherits it from its struct, and an
+// interface's dynamic value from the interface, since a non-pointer dynamic
+// value is never addressable and so stays in the entry's own storage. A
+// pointer's target, slice element or map entry does not, since each is
+// reached by reference or decides for itself.
+type walkPath struct {
+	full       string
+	outcome    string
+	unwritable bool
+}
+
+// field returns the path of the struct field name below w.
+func (w walkPath) field(name string) walkPath {
+	if w.full == "" {
+		return walkPath{full: name, outcome: name, unwritable: w.unwritable}
+	}
+	return walkPath{full: w.full + "." + name, outcome: w.outcome + "." + name, unwritable: w.unwritable}
+}
+
+// byReference returns w for a pointer's target, the only value the walk
+// reaches by reference: it no longer sits in an unwritable map entry's own
+// storage. An interface's dynamic value is not reached by reference and keeps
+// w as it is.
+func (w walkPath) byReference() walkPath {
+	w.unwritable = false
+	return w
+}
+
+// index returns the path of slice element i below w.
+func (w walkPath) index(i int) walkPath {
+	return walkPath{full: fmt.Sprintf("%s[%d]", w.full, i), outcome: fmt.Sprintf("%s[%d]", w.outcome, i)}
+}
+
+// entry returns the path of the map entry under key below w: the key itself
+// in full, and in outcome only ord, the key's position in sortedMapEntries.
+func (w walkPath) entry(key reflect.Value, ord int) walkPath {
+	return walkPath{full: fmt.Sprintf("%s[%v]", w.full, key.Interface()), outcome: fmt.Sprintf("%s[#%d]", w.outcome, ord)}
+}
+
+// mapEntry is one key and its value, taken together from a map iteration, so a
+// value is never looked up again by a key that may not equal itself.
+type mapEntry struct {
+	key reflect.Value
+	val reflect.Value
+}
+
+// sortedMapEntries returns the entries of map v in a deterministic order of
+// their keys (see compareMapKeys), so a map entry's position, and with it its
+// outcome path, is the same on every walk of the same map. Each value is the
+// one iterated with its key, so an entry whose key does not equal itself (a
+// NaN) keeps its value.
+func sortedMapEntries(v reflect.Value) []mapEntry {
+	entries := make([]mapEntry, 0, v.Len())
+	iter := v.MapRange()
+	for iter.Next() {
+		entries = append(entries, mapEntry{key: iter.Key(), val: iter.Value()})
+	}
+	slices.SortStableFunc(entries, compareMapEntries)
+	return entries
+}
+
+// compareMapEntries orders two entries of one map by their keys. Keys that
+// compare equal are NaNs with the same bits, which a map holds as distinct
+// entries; no two distinct reflexive keys compare equal (see compareMapKeys).
+// Entries under NaN keys are ordered by their values, compared the same
+// shallow way as keys (see compareShallow). Such an entry is never written
+// back (its key cannot find it again), and the shallow comparison never
+// follows a pointer, a slice, a map or any other reference into what
+// resolution fills in, so the order it gives is the same before and after a
+// walk. It never formats a value either, so a value that reaches itself (a
+// map holding itself) is compared by address and never recursed into.
+func compareMapEntries(a, b mapEntry) int {
+	if c := compareMapKeys(a.key, b.key); c != 0 {
+		return c
+	}
+	return compareShallow(a.val, b.val)
+}
+
+// mapKeyIsReflexive reports whether map key k equals itself, so the entry can
+// be looked up and written back under it. A key does not when it is or holds
+// a NaN: a float or complex NaN, or one inside an interface, struct or array.
+func mapKeyIsReflexive(k reflect.Value) bool {
+	switch k.Kind() {
+	case reflect.Interface:
+		return k.IsNil() || mapKeyIsReflexive(k.Elem())
+	case reflect.Float32, reflect.Float64:
+		return !math.IsNaN(k.Float())
+	case reflect.Complex64, reflect.Complex128:
+		c := k.Complex()
+		return !math.IsNaN(real(c)) && !math.IsNaN(imag(c))
+	case reflect.Struct:
+		for i := 0; i < k.NumField(); i++ {
+			if !mapKeyIsReflexive(k.Field(i)) {
+				return false
+			}
+		}
+	case reflect.Array:
+		for i := 0; i < k.Len(); i++ {
+			if !mapKeyIsReflexive(k.Index(i)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// compareMapKeys orders two keys of one map: first by the key's dynamic type
+// (see compareTypes), then by compareSameTypeKeys. It never formats a key, so
+// two distinct keys that format alike (the int 1 and the string "1" of a
+// map[any], or two pointers to equal structs) still compare unequal, and it
+// compares the whole key, however deep, so two distinct keys that equal
+// themselves never compare equal. Only NaNs with the same bits do (see
+// compareMapEntries).
+//
+// The comparison terminates without a depth bound. A map key's type is
+// comparable, so it holds no map, slice or function, and the only kinds
+// through which a key can reach itself are pointers, channels and unsafe
+// pointers, which compareSameTypeKeys compares by address and never follows.
+// Structs, arrays and interfaces hold their contents by value, so recursing
+// through them descends a finite tree.
+func compareMapKeys(a, b reflect.Value) int {
+	return compareShallow(a, b)
+}
+
+// compareShallow orders two values of one static type by their dynamic type
+// (see compareTypes) and then by compareSameTypeKeys. Two values of distinct
+// types that compareTypes cannot tell apart (same-named types declared inside
+// two functions, with one shape) are compared by their contents the same way,
+// and only when the whole of both values, nested interfaces included, is equal
+// too by the address of their type descriptors (see compareTypeIdentities).
+// It never follows a reference, so it terminates on any value (see
+// compareMapKeys).
+func compareShallow(a, b reflect.Value) int {
+	if c := compareKeyContents(a, b); c != 0 {
+		return c
+	}
+	return compareTypeIdentities(a, b)
+}
+
+// compareKeyContents orders two values by their dynamic type (see
+// compareTypes) and then by compareSameTypeKeys, at every depth, and never
+// by the address of a type descriptor: two values whose same-named types
+// compareTypes cannot tell apart, anywhere inside them, compare equal here
+// only when every part of them does.
+func compareKeyContents(a, b reflect.Value) int {
+	a, b = dynamicMapKey(a), dynamicMapKey(b)
+	if c := compareTypes(a, b); c != 0 {
+		return c
+	}
+	if !a.IsValid() {
+		return 0 // both are the nil interface
+	}
+	return compareSameTypeKeys(a, b)
+}
+
+// compareTypeIdentities breaks the tie between two values compareKeyContents
+// found equal: it walks them in the same order, through the dynamic values of
+// interfaces and the fields and elements of structs and arrays, and orders
+// them by the address of the first pair of type descriptors that differ. It
+// runs only after the whole of both values compared equal, so the build's
+// layout of type descriptors never decides between two keys that differ in
+// any part.
+func compareTypeIdentities(a, b reflect.Value) int {
+	a, b = dynamicMapKey(a), dynamicMapKey(b)
+	if !a.IsValid() || !b.IsValid() {
+		return 0
+	}
+	if a.Type() != b.Type() {
+		return cmp.Compare(typeIdentity(a.Type()), typeIdentity(b.Type()))
+	}
+	switch a.Kind() {
+	case reflect.Struct:
+		for i := 0; i < a.NumField(); i++ {
+			if c := compareTypeIdentities(a.Field(i), b.Field(i)); c != 0 {
+				return c
+			}
+		}
+	case reflect.Array:
+		for i := 0; i < a.Len(); i++ {
+			if c := compareTypeIdentities(a.Index(i), b.Index(i)); c != 0 {
+				return c
+			}
+		}
+	}
+	return 0
+}
+
+// compareTypes orders the dynamic types of a and b by package path and name
+// first, then, for two distinct types that share both (types declared inside
+// two functions), by their shape (see compareTypeShapes). It never looks at an
+// address, so the order it gives, and with it an outcome's position, is the
+// same in every build and every process. Two types it returns 0 for have one
+// kind tree, so compareSameTypeKeys can compare their values field by field.
+func compareTypes(a, b reflect.Value) int {
+	if c := strings.Compare(mapKeyTypeName(a), mapKeyTypeName(b)); c != 0 {
+		return c
+	}
+	if !a.IsValid() || !b.IsValid() {
+		return 0
+	}
+	return compareTypeShapes(a.Type(), b.Type())
+}
+
+// compareTypeShapes orders two types by what a value of each holds: the
+// package path and name, the kind, and for a struct its fields in declaration
+// order (name, package path of an unexported name, embedding, tag and the
+// field's own type, compared the same way), for an array its length and
+// element type. A pointer, channel, map, slice, function or interface is
+// compared by its name alone, since compareSameTypeKeys never follows one, so
+// the recursion only descends values held in place and always terminates.
+func compareTypeShapes(a, b reflect.Type) int {
+	if a == b {
+		return 0
+	}
+	if c := strings.Compare(a.PkgPath()+" "+a.String(), b.PkgPath()+" "+b.String()); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.Kind(), b.Kind()); c != 0 {
+		return c
+	}
+	switch a.Kind() {
+	case reflect.Struct:
+		if c := cmp.Compare(a.NumField(), b.NumField()); c != 0 {
+			return c
+		}
+		for i := 0; i < a.NumField(); i++ {
+			fa, fb := a.Field(i), b.Field(i)
+			if c := strings.Compare(fa.PkgPath+" "+fa.Name, fb.PkgPath+" "+fb.Name); c != 0 {
+				return c
+			}
+			if fa.Anonymous != fb.Anonymous {
+				if fb.Anonymous {
+					return -1
+				}
+				return 1
+			}
+			if c := strings.Compare(string(fa.Tag), string(fb.Tag)); c != 0 {
+				return c
+			}
+			if c := compareTypeShapes(fa.Type, fb.Type); c != 0 {
+				return c
+			}
+		}
+	case reflect.Array:
+		if c := cmp.Compare(a.Len(), b.Len()); c != 0 {
+			return c
+		}
+		return compareTypeShapes(a.Elem(), b.Elem())
+	}
+	return 0
+}
+
+// typeIdentity returns the address of t's type descriptor. It decides only
+// between keys of two distinct types that nothing else tells apart: same name,
+// same shape and equal contents.
+func typeIdentity(t reflect.Type) uintptr {
+	if rv := reflect.ValueOf(t); rv.Kind() == reflect.Pointer {
+		return rv.Pointer()
+	}
+	return 0
+}
+
+// dynamicMapKey returns the value an interface-typed key holds, or the invalid
+// Value for a nil interface; any other key is returned as it is.
+func dynamicMapKey(k reflect.Value) reflect.Value {
+	for k.Kind() == reflect.Interface {
+		if k.IsNil() {
+			return reflect.Value{}
+		}
+		k = k.Elem()
+	}
+	return k
+}
+
+// mapKeyTypeName names the dynamic type of k for ordering; the nil interface
+// has a name of its own.
+func mapKeyTypeName(k reflect.Value) string {
+	if !k.IsValid() {
+		return "<nil>"
+	}
+	return k.Type().PkgPath() + " " + k.Type().String()
+}
+
+// compareSameTypeKeys compares two values of the same type, or of two types
+// compareTypes cannot tell apart (one kind tree), by their own bits,
+// never by what they refer to: numbers numerically, strings and booleans by
+// value, pointers, channels, unsafe pointers, maps and functions by the address
+// they hold, slices by their data address, length and capacity, interfaces by
+// compareKeyContents, and structs and arrays field by field and element by
+// element, unexported fields included. Key kinds are a subset of these.
+func compareSameTypeKeys(a, b reflect.Value) int {
+	switch a.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return cmp.Compare(a.Int(), b.Int())
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return cmp.Compare(a.Uint(), b.Uint())
+	case reflect.Float32, reflect.Float64:
+		return compareFloats(a.Float(), b.Float())
+	case reflect.Complex64, reflect.Complex128:
+		if c := compareFloats(real(a.Complex()), real(b.Complex())); c != 0 {
+			return c
+		}
+		return compareFloats(imag(a.Complex()), imag(b.Complex()))
+	case reflect.String:
+		return strings.Compare(a.String(), b.String())
+	case reflect.Bool:
+		switch {
+		case a.Bool() == b.Bool():
+			return 0
+		case b.Bool():
+			return -1
+		}
+		return 1
+	case reflect.Pointer, reflect.Chan, reflect.UnsafePointer, reflect.Map, reflect.Func:
+		return cmp.Compare(a.Pointer(), b.Pointer())
+	case reflect.Slice:
+		if c := cmp.Compare(a.Pointer(), b.Pointer()); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Len(), b.Len()); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Cap(), b.Cap())
+	case reflect.Interface:
+		return compareKeyContents(a, b)
+	case reflect.Struct:
+		for i := 0; i < a.NumField(); i++ {
+			if c := compareSameTypeKeys(a.Field(i), b.Field(i)); c != 0 {
+				return c
+			}
+		}
+	case reflect.Array:
+		for i := 0; i < a.Len(); i++ {
+			if c := compareSameTypeKeys(a.Index(i), b.Index(i)); c != 0 {
+				return c
+			}
+		}
+	}
+	return 0
+}
+
+// compareFloats orders floats numerically, NaNs first, and NaNs among
+// themselves by their bits.
+func compareFloats(a, b float64) int {
+	if c := cmp.Compare(a, b); c != 0 {
+		return c
+	}
+	if math.IsNaN(a) {
+		return cmp.Compare(math.Float64bits(a), math.Float64bits(b))
+	}
+	return 0
 }
 
 // outcomeError returns the per-field diagnostic an outcome carries for err. A
-// resolver failure is reduced to its scheme: the resolver interface places no
-// limit on what its error says, so neither that error nor the reference
-// travels into an outcome a caller may log or serialize. Errors the walker
-// raises itself carry only a path and the walker's own causes, and pass
-// through unchanged.
-func outcomeError(err error) error {
+// resolver failure keeps its scheme and the category of what went wrong, and
+// nothing else: the resolver interface places no limit on what its error says,
+// so neither that error, the credential name nor the reference travels into an
+// outcome a caller may log or serialize. The category is the wrapped cause:
+//
+//   - *InvalidSecretURIError, with Raw empty: the reference itself is malformed,
+//     a configuration fix;
+//   - *SecretNotFoundError, with Name empty: the backend holds no such secret,
+//     a configuration or provisioning fix;
+//   - context.Canceled or context.DeadlineExceeded: the walk's context ended;
+//   - otherwise an unexported sentinel: the backend or the resolver failed, and
+//     a retry may succeed.
+//
+// The scheme is the one the registry recorded for the resolver it called, never
+// a field of the resolver's own error.
+//
+// A *ResolutionFailedError anywhere in err's chain is classified first. The
+// registry wraps every resolver failure in one, so a resolver whose own error
+// is, or wraps, one of the walker's error types still yields a
+// *ResolutionFailedError naming its scheme, and that walker type is only its
+// cause, reduced to the withheld category like any other. An error the walker
+// raises itself (an *UnresolvableTargetError, *UnwritableTargetError or
+// *ResolvedReadError, none of which wraps a resolver failure) keeps its type
+// and its read cause, with its path rewritten to outcomePath, the field's
+// outcome path, so a map key never reaches an outcome.
+func outcomeError(err error, outcomePath string) error {
 	var rfe *ResolutionFailedError
-	if errors.As(err, &rfe) {
-		return &ResolutionFailedError{Scheme: rfe.Scheme, Err: errResolverDetailWithheld}
+	var unresolvable *UnresolvableTargetError
+	var unwritable *UnwritableTargetError
+	var readErr *ResolvedReadError
+	switch {
+	case errors.As(err, &rfe):
+		return &ResolutionFailedError{Scheme: rfe.Scheme, Err: resolverFailureCategory(rfe.Scheme, rfe.Err)}
+	case errors.As(err, &unresolvable):
+		return &UnresolvableTargetError{Path: outcomePath}
+	case errors.As(err, &unwritable):
+		return &UnwritableTargetError{Path: outcomePath}
+	case errors.As(err, &readErr):
+		return &ResolvedReadError{Path: outcomePath, Err: readErr.Err}
 	}
 	return err
+}
+
+// resolverFailureCategory reduces a resolver's error to a category that is safe
+// to log: one of the error types or sentinels outcomeError documents, with
+// every field that could hold a name, a reference or a value left empty. scheme
+// is the registry's scheme for the resolver; nothing is copied from err itself.
+func resolverFailureCategory(scheme string, err error) error {
+	var invalid *InvalidSecretURIError
+	if errors.As(err, &invalid) {
+		return &InvalidSecretURIError{}
+	}
+	var notFound *SecretNotFoundError
+	if errors.As(err, &notFound) {
+		return &SecretNotFoundError{Scheme: scheme}
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	}
+	return errResolverDetailWithheld
 }
 
 // ProcessorOption is a functional option for ConfigProcessor.
@@ -222,7 +651,7 @@ func (p *ConfigProcessor) Process(ctx context.Context, cfgPtr any) (*ProcessResu
 		Errors:              make([]error, 0),
 		Outcomes:            make([]ReferenceOutcome, 0),
 	}
-	p.processValue(ctx, elem, "", result, 0)
+	p.processValue(ctx, elem, walkPath{}, result, 0)
 
 	// A protected target that did not resolve fails the call whatever the
 	// options say. Choosing the type IS the request to fail closed on it, and a
@@ -247,9 +676,9 @@ const maxWalkDepth = 64
 // processValue dispatches to the type-appropriate handler. depth is the current
 // recursion depth; when it exceeds maxWalkDepth the walk records an error and
 // stops descending, guarding against cyclic config graphs.
-func (p *ConfigProcessor) processValue(ctx context.Context, v reflect.Value, path string, result *ProcessResult, depth int) {
+func (p *ConfigProcessor) processValue(ctx context.Context, v reflect.Value, path walkPath, result *ProcessResult, depth int) {
 	if depth > maxWalkDepth {
-		result.Errors = append(result.Errors, &MaxDepthExceededError{Path: path})
+		result.Errors = append(result.Errors, &MaxDepthExceededError{Path: path.full})
 		return
 	}
 	// A SecretValue is a protected leaf, resolved into its own enclave and
@@ -278,7 +707,7 @@ func (p *ConfigProcessor) processValue(ctx context.Context, v reflect.Value, pat
 		// secret-resolution.md, "The boundary: requiredness only for a leaf
 		// the walk reaches").
 		if !v.IsNil() {
-			p.processValue(ctx, v.Elem(), path, result, depth+1)
+			p.processValue(ctx, v.Elem(), path.byReference(), result, depth+1)
 		}
 	case reflect.Slice:
 		p.processSlice(ctx, v, path, result, depth)
@@ -288,6 +717,10 @@ func (p *ConfigProcessor) processValue(ctx context.Context, v reflect.Value, pat
 		p.processString(ctx, v, path, result)
 	case reflect.Interface:
 		if !v.IsNil() {
+			// The path passes unchanged: a non-pointer dynamic value is a
+			// copy that sits in the storage holding the interface, so inside
+			// an unwritable map entry it stays unwritable. A pointer dynamic
+			// value leaves that storage in the Pointer case above.
 			p.processInterface(ctx, v, path, result, depth)
 		}
 	}
@@ -298,7 +731,7 @@ func (p *ConfigProcessor) processValue(ctx context.Context, v reflect.Value, pat
 // where it sits: it is resolved through an addressable copy that is assigned
 // back when the interface itself is settable, and recorded as unresolved when
 // it is not. Every other dynamic type is walked exactly as before.
-func (p *ConfigProcessor) processInterface(ctx context.Context, v reflect.Value, path string, result *ProcessResult, depth int) {
+func (p *ConfigProcessor) processInterface(ctx context.Context, v reflect.Value, path walkPath, result *ProcessResult, depth int) {
 	elem := v.Elem()
 	if elem.Type() != secretValueType {
 		p.processValue(ctx, elem, path, result, depth+1)
@@ -323,25 +756,36 @@ func (p *ConfigProcessor) processInterface(ctx context.Context, v reflect.Value,
 // is precisely what the target exists to prevent — and an empty value or an
 // unclaimed scheme means no secret arrives at all. None of those can be
 // honoured, so none of them is passed over in silence.
-func (p *ConfigProcessor) resolvableTarget(raw, path string, result *ProcessResult) bool {
-	if raw != "" && !strings.HasPrefix(raw, literalPrefix) && p.registry.IsSecretURI(raw) {
+func (p *ConfigProcessor) resolvableTarget(raw string, path walkPath, result *ProcessResult) bool {
+	if p.holdsReference(raw) {
 		return true
 	}
-	err := &UnresolvableTargetError{Path: path}
-	if raw == "" {
-		// An empty target fails closed like any other, but it holds no
-		// reference, so the per-reference outcome report has nothing to list.
-		recordProtectedAggregates(path, err, result)
-		return false
-	}
-	p.recordProtectedFailure(path, err, result)
+	// What the target holds instead fails closed like any other unresolved
+	// target, but it is not a reference — nothing, an inline value or a word
+	// no resolver claims — so the per-reference outcome report has nothing to
+	// list. An outcome for it would add a field that held only an inline value
+	// to the reference inventory.
+	recordProtectedAggregates(path, &UnresolvableTargetError{Path: path.full}, result)
 	return false
+}
+
+// holdsReference reports whether raw, the Raw of a protected target, is a
+// secret reference: a scheme a registered resolver claims. An empty value, an
+// inline "literal://" secret and a bare or unclaimed value are not.
+func (p *ConfigProcessor) holdsReference(raw string) bool {
+	return raw != "" && !strings.HasPrefix(raw, literalPrefix) && p.registry.IsSecretURI(raw)
 }
 
 // recordUnwritableTarget reports a protected target the walk can reach but
 // cannot write to, so a fail-closed boot sees it instead of silently accepting
 // a config whose secret was never resolved.
-func (p *ConfigProcessor) recordUnwritableTarget(v reflect.Value, path string, result *ProcessResult) {
+//
+// The target's existing enclave is destroyed first, as processSecretValue
+// does before it refills a target: the copy shares the enclave with the value
+// the walk cannot replace, so destroying it through the copy leaves nothing a
+// previous walk resolved usable there. A refresh that cannot write a target
+// fails, and a failed refresh never leaves the previous secret usable.
+func (p *ConfigProcessor) recordUnwritableTarget(v reflect.Value, path walkPath, result *ProcessResult) {
 	if !v.CanInterface() {
 		return
 	}
@@ -349,8 +793,9 @@ func (p *ConfigProcessor) recordUnwritableTarget(v reflect.Value, path string, r
 	if !ok {
 		return
 	}
-	err := &UnwritableTargetError{Path: path}
-	if sv.Raw == "" {
+	sv.Clear()
+	err := &UnwritableTargetError{Path: path.full}
+	if !p.holdsReference(sv.Raw) {
 		recordProtectedAggregates(path, err, result)
 		return
 	}
@@ -358,7 +803,7 @@ func (p *ConfigProcessor) recordUnwritableTarget(v reflect.Value, path string, r
 }
 
 // processStruct iterates over exported struct fields and recurses into each.
-func (p *ConfigProcessor) processStruct(ctx context.Context, v reflect.Value, path string, result *ProcessResult, depth int) {
+func (p *ConfigProcessor) processStruct(ctx context.Context, v reflect.Value, path walkPath, result *ProcessResult, depth int) {
 	t := v.Type()
 	for i := 0; i < v.NumField(); i++ {
 		field := v.Field(i)
@@ -366,32 +811,50 @@ func (p *ConfigProcessor) processStruct(ctx context.Context, v reflect.Value, pa
 		if !ft.IsExported() {
 			continue
 		}
-		fieldPath := ft.Name
-		if path != "" {
-			fieldPath = path + "." + ft.Name
-		}
-		p.processValue(ctx, field, fieldPath, result, depth+1)
+		p.processValue(ctx, field, path.field(ft.Name), result, depth+1)
 	}
 }
 
 // processSlice iterates over slice elements.
-func (p *ConfigProcessor) processSlice(ctx context.Context, v reflect.Value, path string, result *ProcessResult, depth int) {
+func (p *ConfigProcessor) processSlice(ctx context.Context, v reflect.Value, path walkPath, result *ProcessResult, depth int) {
 	for i := 0; i < v.Len(); i++ {
-		p.processValue(ctx, v.Index(i), fmt.Sprintf("%s[%d]", path, i), result, depth+1)
+		p.processValue(ctx, v.Index(i), path.index(i), result, depth+1)
 	}
 }
 
-// processMap iterates map key-value pairs. String map values are resolved and
-// written back via SetMapIndex because map values are not addressable. Struct
-// map values — including a SecretValue target — are processed via an
-// addressable copy that is then stored back. Other value kinds are recursed
-// into directly.
-func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path string, result *ProcessResult, depth int) {
-	iter := v.MapRange()
-	for iter.Next() {
-		key := iter.Key()
-		val := iter.Value()
-		keyPath := fmt.Sprintf("%s[%v]", path, key.Interface())
+// processMap iterates map key-value pairs in sortedMapEntries order, each value
+// taken with its key, never looked up again by it. String map values are
+// resolved and written back via SetMapIndex because map values are not
+// addressable. Struct map values — including a SecretValue target — are
+// processed via an addressable copy that is then stored back. Other value
+// kinds are recursed into directly.
+//
+// An entry whose key does not equal itself (a NaN, or a key holding one) can
+// be neither looked up nor written back: SetMapIndex would add a new entry
+// beside it. Its value is walked as an unwritable one: a reference in a
+// string value is not fetched and fails as an *UnwritableTargetError, and
+// anything else is walked in place, where the walk reports what it cannot
+// write.
+func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path walkPath, result *ProcessResult, depth int) {
+	for ord, e := range sortedMapEntries(v) {
+		key, val := e.key, e.val
+		keyPath := path.entry(key, ord)
+		writable := mapKeyIsReflexive(key)
+		if writable {
+			// The sorted list fixes only the order. The value is read again
+			// here, just before it is processed: a walk of an earlier entry can
+			// reach this same map (a cycle, or a second path to it) and store a
+			// resolved SecretValue under this key. Processing the copy taken
+			// before that walk would resolve a fresh enclave from the stale
+			// value and overwrite the stored one without destroying its
+			// enclave. A key that is not reflexive cannot be looked up, but its
+			// entry is never written either, so its listed value stays current.
+			cur := v.MapIndex(key)
+			if !cur.IsValid() {
+				continue
+			}
+			val = cur
+		}
 
 		switch val.Kind() {
 		case reflect.String:
@@ -400,15 +863,22 @@ func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path 
 				continue
 			}
 			if p.noPlaintextStrings {
-				result.PlaintextSkipped = append(result.PlaintextSkipped, keyPath)
-				result.Unresolved = append(result.Unresolved, keyPath)
+				result.PlaintextSkipped = append(result.PlaintextSkipped, keyPath.full)
+				result.Unresolved = append(result.Unresolved, keyPath.full)
 				result.addOutcome(keyPath, ReferenceSkipped, nil)
+				continue
+			}
+			if !writable {
+				err := &UnwritableTargetError{Path: keyPath.full}
+				result.Errors = append(result.Errors, err)
+				result.Unresolved = append(result.Unresolved, keyPath.full)
+				result.addOutcome(keyPath, ReferenceFailed, err)
 				continue
 			}
 			sv, err := p.registry.Resolve(ctx, raw)
 			if err != nil {
 				result.Errors = append(result.Errors, err)
-				result.Unresolved = append(result.Unresolved, keyPath)
+				result.Unresolved = append(result.Unresolved, keyPath.full)
 				result.addOutcome(keyPath, ReferenceFailed, err)
 				continue
 			}
@@ -425,6 +895,16 @@ func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path 
 			result.Resolved++
 			result.addOutcome(keyPath, ReferenceResolved, nil)
 		case reflect.Struct:
+			if !writable {
+				// Walked as it is: its fields cannot be set, so the walk
+				// reports what it cannot write instead of resolving into a
+				// copy that could never be stored back. The path carries the
+				// condition, so a string field holding a reference fails as
+				// unwritable, exactly as a string value under this key does.
+				keyPath.unwritable = true
+				p.processValue(ctx, val, keyPath, result, depth+1)
+				continue
+			}
 			// Map struct values are not addressable; work on an addressable copy
 			// and store it back once processing completes.
 			newVal := reflect.New(val.Type())
@@ -435,19 +915,31 @@ func (p *ConfigProcessor) processMap(ctx context.Context, v reflect.Value, path 
 			// A SecretValue boxed in an interface map value is doubly
 			// unaddressable, so it gets the same addressable-copy treatment and
 			// is stored back under its key. Any other dynamic type is walked as
-			// before.
+			// before. Under a key that cannot be written back, the boxed
+			// SecretValue is reported as unwritable, and any other dynamic value
+			// is walked with the path marked unwritable: a non-pointer dynamic
+			// value stays in the entry's own storage, so a reference in a string
+			// or a struct's field fails exactly as under a struct value.
 			if val.IsNil() {
 				continue
 			}
 			if dyn := val.Elem(); dyn.Type() == secretValueType {
+				if !writable {
+					p.recordUnwritableTarget(dyn, keyPath, result)
+					continue
+				}
 				newVal := reflect.New(dyn.Type()).Elem()
 				newVal.Set(dyn)
 				p.processValue(ctx, newVal, keyPath, result, depth+1)
 				v.SetMapIndex(key, newVal)
 				continue
 			}
+			keyPath.unwritable = !writable
 			p.processValue(ctx, val, keyPath, result, depth+1)
 		default:
+			// The path stays writable: a pointer's target, a slice's elements
+			// and a map's entries are reached by reference, not held in this
+			// entry's storage, and each decides for itself (see walkPath).
 			p.processValue(ctx, val, keyPath, result, depth+1)
 		}
 	}
@@ -469,7 +961,7 @@ var secretValueType = reflect.TypeOf(SecretValue{})
 // enclave into — is recorded rather than skipped, and so is one that holds
 // nothing resolvable. Silence is reserved for the nil pointer, which is how an
 // optional secret is spelled.
-func (p *ConfigProcessor) processSecretValue(ctx context.Context, v reflect.Value, path string, result *ProcessResult) {
+func (p *ConfigProcessor) processSecretValue(ctx context.Context, v reflect.Value, path walkPath, result *ProcessResult) {
 	if !v.CanAddr() || !v.CanInterface() {
 		p.recordUnwritableTarget(v, path, result)
 		return
@@ -501,7 +993,7 @@ func (p *ConfigProcessor) processSecretValue(ctx context.Context, v reflect.Valu
 // resolved. Every such target lands in Unresolved and in ProtectedUnresolved,
 // which is what makes Process return an error whether or not the caller asked
 // for WithFailClosed.
-func (p *ConfigProcessor) recordProtectedFailure(path string, err error, result *ProcessResult) {
+func (p *ConfigProcessor) recordProtectedFailure(path walkPath, err error, result *ProcessResult) {
 	recordProtectedAggregates(path, err, result)
 	result.addOutcome(path, ReferenceFailed, err)
 }
@@ -510,19 +1002,25 @@ func (p *ConfigProcessor) recordProtectedFailure(path string, err error, result 
 // in Errors, Unresolved and ProtectedUnresolved without adding an outcome. It
 // is used on its own for a target that held no reference at all: the target
 // still fails closed, but an outcome reports a reference and there is none.
-func recordProtectedAggregates(path string, err error, result *ProcessResult) {
+func recordProtectedAggregates(path walkPath, err error, result *ProcessResult) {
 	result.Errors = append(result.Errors, err)
-	result.Unresolved = append(result.Unresolved, path)
-	result.ProtectedUnresolved = append(result.ProtectedUnresolved, path)
+	result.Unresolved = append(result.Unresolved, path.full)
+	result.ProtectedUnresolved = append(result.ProtectedUnresolved, path.full)
 }
 
 // processString resolves a settable string field in place when it contains a
 // known-scheme secret URI. A non-settable string holding one is left alone and
-// reported as a ReferenceSkipped outcome only. Under
+// reported as a ReferenceSkipped outcome only, unless it sits inside the value
+// of a map entry that cannot be written back: that one is reported by
+// recordUnwritableString and fails closed. Under
 // WithNoPlaintextStrings the field is recorded and left untouched instead.
-func (p *ConfigProcessor) processString(ctx context.Context, v reflect.Value, path string, result *ProcessResult) {
+func (p *ConfigProcessor) processString(ctx context.Context, v reflect.Value, path walkPath, result *ProcessResult) {
 	raw := v.String()
 	if raw == "" || !p.registry.IsSecretURI(raw) {
+		return
+	}
+	if !v.CanSet() && path.unwritable {
+		p.recordUnwritableString(path, result)
 		return
 	}
 	if !v.CanSet() {
@@ -535,15 +1033,15 @@ func (p *ConfigProcessor) processString(ctx context.Context, v reflect.Value, pa
 		return
 	}
 	if p.noPlaintextStrings {
-		result.PlaintextSkipped = append(result.PlaintextSkipped, path)
-		result.Unresolved = append(result.Unresolved, path)
+		result.PlaintextSkipped = append(result.PlaintextSkipped, path.full)
+		result.Unresolved = append(result.Unresolved, path.full)
 		result.addOutcome(path, ReferenceSkipped, nil)
 		return
 	}
 	sv, err := p.registry.Resolve(ctx, raw)
 	if err != nil {
 		result.Errors = append(result.Errors, err)
-		result.Unresolved = append(result.Unresolved, path)
+		result.Unresolved = append(result.Unresolved, path.full)
 		result.addOutcome(path, ReferenceFailed, err)
 		return
 	}
@@ -556,6 +1054,24 @@ func (p *ConfigProcessor) processString(ctx context.Context, v reflect.Value, pa
 	result.addOutcome(path, ReferenceResolved, nil)
 }
 
+// recordUnwritableString reports a string holding a reference inside the value
+// of a map entry that cannot be written back, as processMap reports a string
+// value under such a key: under WithNoPlaintextStrings it is skipped and
+// recorded in PlaintextSkipped, and otherwise it is not fetched and fails as an
+// *UnwritableTargetError. Either way it lands in Unresolved, so WithFailClosed
+// refuses the config.
+func (p *ConfigProcessor) recordUnwritableString(path walkPath, result *ProcessResult) {
+	result.Unresolved = append(result.Unresolved, path.full)
+	if p.noPlaintextStrings {
+		result.PlaintextSkipped = append(result.PlaintextSkipped, path.full)
+		result.addOutcome(path, ReferenceSkipped, nil)
+		return
+	}
+	err := &UnwritableTargetError{Path: path.full}
+	result.Errors = append(result.Errors, err)
+	result.addOutcome(path, ReferenceFailed, err)
+}
+
 // readResolved reads a resolved plain-string value out of its sealed form and
 // destroys the SecretValue either way. A value that exists but cannot be read
 // fails CLOSED: it is recorded as a *ResolvedReadError and the path as
@@ -563,13 +1079,13 @@ func (p *ConfigProcessor) processString(ctx context.Context, v reflect.Value, pa
 // reference. Writing "" there instead would erase the reference and count an
 // empty credential as resolved, indistinguishable from a secret that is
 // legitimately empty.
-func (p *ConfigProcessor) readResolved(ctx context.Context, sv *SecretValue, path string, result *ProcessResult) (string, bool) {
+func (p *ConfigProcessor) readResolved(ctx context.Context, sv *SecretValue, path walkPath, result *ProcessResult) (string, bool) {
 	defer sv.Clear()
 	plain, err := sv.readString(ctx)
 	if err != nil {
-		readErr := &ResolvedReadError{Path: path, Err: err}
+		readErr := &ResolvedReadError{Path: path.full, Err: err}
 		result.Errors = append(result.Errors, readErr)
-		result.Unresolved = append(result.Unresolved, path)
+		result.Unresolved = append(result.Unresolved, path.full)
 		result.addOutcome(path, ReferenceFailed, readErr)
 		return "", false
 	}

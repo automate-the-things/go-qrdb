@@ -129,3 +129,163 @@ func sameKeyOrderAnswers(a, b map[string]map[string][]string) bool {
 		return maps.EqualFunc(x, y, slices.Equal)
 	})
 }
+
+// TestPebbleStateMachine_KeyOrderRebuildFailedCommitKeepsEarlierIndexWrites
+// proves the index writes an earlier entry of the same Update makes to an
+// index a later create of the revised form rebuilds are staged in the
+// rebuild's apply batch (go-qrdb#2677): an Update whose commit fails leaves
+// the index as committed storage held it before the Update, not with the
+// entries of a put whose record never committed.
+func TestPebbleStateMachine_KeyOrderRebuildFailedCommitKeepsEarlierIndexWrites(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "db")
+	open := func() *PebbleStateMachine {
+		t.Helper()
+		s := NewPebbleStateMachine(nil)
+		if _, err := s.Open(context.Background(), dir, nil); err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		return s
+	}
+	s := open()
+	applyExtEntries(t, s, append(keyOrderPuts(t, 1), keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true})))
+	wantAnswers := storeAnswers(t, s)
+
+	// doc/0 moves from "a" to "a1": its put deletes one entry and writes
+	// another before the rescope rebuilds the index. The Update's commit
+	// fails.
+	commitFailed := errors.New("commit failed")
+	orig := commitPebbleBatch
+	commitPebbleBatch = func(*pebble.Batch) error { return commitFailed }
+	entries := []sm.Entry{
+		keyOrderPut(t, 11, 0, "a1"),
+		keyOrderCreate(12, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Rescope: true, KeyPrefix: "doc/"}),
+	}
+	err := s.Update(context.Background(), entries, make([]sm.Result, len(entries)))
+	commitPebbleBatch = orig
+	if !errors.Is(err, commitFailed) {
+		t.Fatalf("Update with a failed commit: err = %v, want %v", err, commitFailed)
+	}
+
+	// The failed Update forgot the index; a restart restores it from
+	// committed storage.
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	s = open()
+	defer func() { _ = s.Close(context.Background()) }()
+	if got := storeAnswers(t, s); !sameKeyOrderAnswers(got, wantAnswers) {
+		t.Fatalf("index after a failed Update = %v, want the entries before it %v", got, wantAnswers)
+	}
+}
+
+// TestPebbleStateMachine_PrebindingCoversEveryRevisedRebuildForm proves the
+// prebinding pass (bindRevisedRebuilds) finds a revised rebuild in every form
+// an Update carries it: top-level or inside an OpGuarded entry,
+// carrying the key-order record flag, the key-order flag alone, or neither
+// over an index the revised form recorded -- a create proposed before
+// featuregate.IndexKeyOrderRecord that commits late, which the handler
+// rebuilds by the value-ordered path all the same (go-qrdb#2677). In each,
+// the index writes of a put ahead of the rebuild are staged in the apply
+// batch the rebuild commits: an Update whose commit fails leaves the index as
+// committed storage held it before the Update.
+func TestPebbleStateMachine_PrebindingCoversEveryRevisedRebuildForm(t *testing.T) {
+	rescope := protocol.IndexCreateOptions{Rescope: true, KeyPrefix: "doc/"}
+	revised := rescope
+	revised.KeyOrder, revised.KeyOrderRecord = true, true
+	keyOrder := rescope
+	keyOrder.KeyOrder = true
+	guard := func(t *testing.T, inner sm.Entry) sm.Entry {
+		t.Helper()
+		c, err := protocol.EncodeCompare([]byte("fence"), protocol.CompareTargetVersion, protocol.CompareResultEqual, nil, 0, 0, 0)
+		if err != nil {
+			t.Fatalf("EncodeCompare: %v", err)
+		}
+		cmd, err := protocol.EncodeGuarded([][]byte{c}, inner.Cmd)
+		if err != nil {
+			t.Fatalf("EncodeGuarded: %v", err)
+		}
+		return sm.Entry{Index: inner.Index, Cmd: cmd}
+	}
+	// Each form pebbleHandleIndexCreate rebuilds by the value-ordered path
+	// over an index the revised form built: OpGuarded is the only command
+	// that carries another, and no guard carries a guard (OpBatch and
+	// OpTransaction carry put and delete operations alone), and a text create rebuilds by that path when it
+	// carries KeyOrderRecord or applies over an index the revised form
+	// recorded, whatever key-order flag it names.
+	forms := []struct {
+		name    string
+		rebuild func(t *testing.T) sm.Entry
+	}{
+		{"revised", func(*testing.T) sm.Entry { return keyOrderCreate(12, "n", revised) }},
+		{"key order without the record flag", func(*testing.T) sm.Entry { return keyOrderCreate(12, "n", keyOrder) }},
+		{"no key-order flag", func(*testing.T) sm.Entry { return keyOrderCreate(12, "n", rescope) }},
+		{"guarded revised", func(t *testing.T) sm.Entry { return guard(t, keyOrderCreate(12, "n", revised)) }},
+		{"guarded key order without the record flag", func(t *testing.T) sm.Entry { return guard(t, keyOrderCreate(12, "n", keyOrder)) }},
+		{"guarded no key-order flag", func(t *testing.T) sm.Entry { return guard(t, keyOrderCreate(12, "n", rescope)) }},
+	}
+	for _, form := range forms {
+		t.Run(form.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "db")
+			open := func() *PebbleStateMachine {
+				t.Helper()
+				s := NewPebbleStateMachine(nil)
+				if _, err := s.Open(context.Background(), dir, nil); err != nil {
+					t.Fatalf("Open: %v", err)
+				}
+				return s
+			}
+			s := open()
+			applyExtEntries(t, s, append(keyOrderPuts(t, 1), keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true})))
+			wantAnswers := storeAnswers(t, s)
+			wantRecord := catalogRecord(t, s)
+
+			// The pass binds the index the rebuild names before the first
+			// entry applies.
+			entries := []sm.Entry{keyOrderPut(t, 11, 0, "a1"), form.rebuild(t)}
+			batch := s.db.NewIndexedBatch()
+			s.bindRevisedRebuilds(batch, entries)
+			b, bound := s.batchBound["by_n"]
+			s.unbindIndexes(false)
+			_ = batch.Close()
+			if !bound || !b.early {
+				_ = s.Close(context.Background())
+				t.Fatalf("the prebinding pass left by_n unbound (bound=%v)", bound)
+			}
+
+			// doc/0 moves from "a" to "a1" ahead of the rebuild, whose
+			// Update's commit fails: neither the put's index writes nor the
+			// rebuild reach storage.
+			commitFailed := errors.New("commit failed")
+			orig := commitPebbleBatch
+			commitPebbleBatch = func(*pebble.Batch) error { return commitFailed }
+			err := s.Update(context.Background(), entries, make([]sm.Result, len(entries)))
+			commitPebbleBatch = orig
+			if !errors.Is(err, commitFailed) {
+				t.Fatalf("Update with a failed commit: err = %v, want %v", err, commitFailed)
+			}
+			if err := s.Close(context.Background()); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			s = open()
+			defer func() { _ = s.Close(context.Background()) }()
+			if got := catalogRecord(t, s); !bytes.Equal(got, wantRecord) {
+				t.Fatalf("catalog record after a failed Update = %q, want %q", got, wantRecord)
+			}
+			if got := storeAnswers(t, s); !sameKeyOrderAnswers(got, wantAnswers) {
+				t.Fatalf("index after a failed Update = %v, want the entries before it %v", got, wantAnswers)
+			}
+
+			// The same Update, committed, takes the value-ordered path: the
+			// rebuild records its definition.
+			if err := s.Update(context.Background(), entries, make([]sm.Result, len(entries))); err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			if got := storeAnswers(t, s); sameKeyOrderAnswers(got, wantAnswers) {
+				t.Fatal("the committed Update changed no answer; the test proves nothing")
+			}
+			if catalogRecord(t, s) == nil {
+				t.Fatal("the committed rebuild left no catalog record")
+			}
+		})
+	}
+}

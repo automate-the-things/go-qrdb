@@ -72,6 +72,11 @@ func (e *InitStatementError) Error() string {
 
 func (e *InitStatementError) Unwrap() error { return e.Err }
 
+// ClaimRefused reports that a claim refused with e was decided before
+// anything was written: a refused statement is never stored, so the claim
+// cannot commit afterward (tenant.ClaimRefusal).
+func (e *InitStatementError) ClaimRefused() bool { return true }
+
 // BarrierAlreadyInitializedError is returned by Book.Claim when another
 // statement already claimed the barrier's first epoch.
 type BarrierAlreadyInitializedError struct {
@@ -81,6 +86,10 @@ type BarrierAlreadyInitializedError struct {
 func (e *BarrierAlreadyInitializedError) Error() string {
 	return "barrierinit: barrier " + string(e.Barrier) + " is already initialised"
 }
+
+// ClaimRefused reports that a claim refused with e cannot commit afterward:
+// another statement holds the barrier's first epoch (tenant.ClaimRefusal).
+func (e *BarrierAlreadyInitializedError) ClaimRefused() bool { return true }
 
 // NoInitStatementError is returned by Claimer.TenantInit when the barrier has
 // no recorded init statement, so nothing signed says which strategy, key
@@ -119,6 +128,10 @@ func (e *EpochConflictError) Error() string {
 		"; statement for epoch " + strconv.FormatUint(e.Epoch, 10) + " does not follow it"
 }
 
+// ClaimRefused reports that a claim refused with e was decided before
+// anything was written, or lost to the epoch that won (tenant.ClaimRefusal).
+func (e *EpochConflictError) ClaimRefused() bool { return true }
+
 // CorruptRecordError is returned when a stored init record does not decode, or
 // decodes to versions that are not this barrier's dense epochs from 1.
 type CorruptRecordError struct {
@@ -150,6 +163,23 @@ type GuardedWritesUnavailableError struct{}
 func (e *GuardedWritesUnavailableError) Error() string {
 	return "barrierinit: guarded writes are not active on this cluster"
 }
+
+// unguardedClaimError is what Book.Claim's StoreError wraps when its KV
+// refused the claim with *GuardedWritesUnavailableError. The KV refuses the
+// guarded write rather than send it, so the claim was decided before anything
+// was proposed and cannot commit afterward (tenant.ClaimRefusal). It reads and
+// unwraps as the KV's error.
+type unguardedClaimError struct {
+	err error
+}
+
+func (e *unguardedClaimError) Error() string { return e.err.Error() }
+
+func (e *unguardedClaimError) Unwrap() error { return e.err }
+
+// ClaimRefused reports that the unguarded claim is a definitive refusal
+// (tenant.ClaimRefusal).
+func (e *unguardedClaimError) ClaimRefused() bool { return true }
 
 // ConfigError is returned by NewWatcher for a missing seam.
 type ConfigError struct {

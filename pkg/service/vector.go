@@ -65,7 +65,11 @@ type vectorService struct {
 	// so the index applies writes of an ID in the order storage (or the
 	// Raft log) took them; it also makes an upsert's existence check and
 	// write one step.
-	writeMu        sync.Mutex
+	writeMu sync.Mutex
+	// indexBuilds holds every index being built from a storage scan. A
+	// vector write records its IDs in the builds of its namespace, so a
+	// build can apply them before it goes live. Guarded by writeMu.
+	indexBuilds    map[*indexBuild]struct{}
 	closed         bool
 	indexMu        sync.RWMutex
 	rebuildJobs    map[string]*RebuildJobState
@@ -787,14 +791,14 @@ func (v *vectorService) initMetrics() {
 			Namespace: "qrdb",
 			Subsystem: "vector",
 			Name:      "index_size_bytes",
-			Help:      "Size of HNSW indexes in bytes, summed per tenant",
+			Help:      "Size of a tenant's HNSW indexes in bytes",
 		}, []string{"tenant"}),
 
 		vectorCount: metrics.NewGaugeVec(metrics.GaugeOpts{
 			Namespace: "qrdb",
 			Subsystem: "vector",
 			Name:      "vector_count",
-			Help:      "Number of vectors, summed over the tenant's namespaces",
+			Help:      "Number of vectors a tenant holds, over all its namespaces",
 		}, []string{"tenant"}),
 	}
 }
@@ -820,7 +824,7 @@ func (v *vectorService) loadNamespaces() error {
 		// forever, so a restart would come up with an empty index under the
 		// wrong metric and nothing would ever rebuild it (go-qrdb vector
 		// restart blocker).
-		if _, err := v.ensureHNSWIndexFrom(ctx, v.storage, ns.Name); err != nil {
+		if _, err := v.ensureNamespaceIndexFrom(ctx, v.storage, ns.Name, false); err != nil {
 			// A namespace this server cannot serve stays unindexed: every
 			// operation on it re-reads the record and returns the typed
 			// refusal, so the failure reaches callers rather than this log
@@ -867,6 +871,19 @@ func (v *vectorService) seedNamespaceMetrics(ctx context.Context, st vector.Stor
 // ensureHNSWIndex ensures that an HNSW index exists for the given namespace.
 func (v *vectorService) ensureHNSWIndex(ctx context.Context, namespace string) (interfaces.HNSWIndex, error) {
 	// A cached index is served only to a tenant its home store admits, as an uncached one is.
+	return v.ensureNamespaceIndex(ctx, namespace, false)
+}
+
+// ensureHNSWIndexLocked is ensureHNSWIndex for a caller that holds writeMu.
+func (v *vectorService) ensureHNSWIndexLocked(ctx context.Context, namespace string) (interfaces.HNSWIndex, error) {
+	return v.ensureNamespaceIndex(ctx, namespace, true)
+}
+
+// ensureNamespaceIndex returns namespace's live index: the one homeIndex
+// keeps for a namespace in a tenant's home store, and otherwise the one
+// ensureNamespaceIndexFrom builds. writeLocked says whether the caller holds
+// writeMu.
+func (v *vectorService) ensureNamespaceIndex(ctx context.Context, namespace string, writeLocked bool) (interfaces.HNSWIndex, error) {
 	st, err := v.storageForNamespace(ctx, namespace)
 	if err != nil {
 		return nil, err
@@ -874,11 +891,14 @@ func (v *vectorService) ensureHNSWIndex(ctx context.Context, namespace string) (
 	if home, ok := st.(generationStorage); ok && st != v.storage {
 		return v.homeIndex(ctx, home, namespace)
 	}
-	return v.ensureHNSWIndexFrom(ctx, v.routed, namespace)
+	return v.ensureNamespaceIndexFrom(ctx, st, namespace, writeLocked)
 }
 
-// ensureHNSWIndexFrom builds namespace's index from st when none is cached.
-func (v *vectorService) ensureHNSWIndexFrom(ctx context.Context, st vector.Storage, namespace string) (interfaces.HNSWIndex, error) {
+// ensureNamespaceIndexFrom returns namespace's live index, building it from
+// st when there is none. A build whose scan fails or is cancelled returns
+// the error and leaves no index, so the next call builds again. writeLocked
+// says whether the caller holds writeMu.
+func (v *vectorService) ensureNamespaceIndexFrom(ctx context.Context, st vector.Storage, namespace string, writeLocked bool) (interfaces.HNSWIndex, error) {
 	// First check if index already exists
 	v.indexMu.RLock()
 	index, exists := v.hnswIndexes[namespace]
@@ -888,67 +908,269 @@ func (v *vectorService) ensureHNSWIndexFrom(ctx context.Context, st vector.Stora
 		return index, nil
 	}
 
-	newIndex, loaded, err := v.buildHNSWIndex(ctx, st, namespace, false)
+	build, err := v.newLazyBuild(ctx, st, namespace)
 	if err != nil {
 		return nil, err
 	}
 
-	// Store the index (check again in case another goroutine created it)
-	v.indexMu.Lock()
-	if existingIndex, exists := v.hnswIndexes[namespace]; exists {
-		v.indexMu.Unlock()
-		return existingIndex, nil
+	var live interfaces.HNSWIndex
+	if writeLocked {
+		// No vector write can run beside this build.
+		if err := v.scanIntoBuild(ctx, build, nil); err != nil {
+			return nil, err
+		}
+		live, err = v.publishIndexLocked(ctx, build, false)
+	} else {
+		v.startIndexBuild(build)
+		defer v.endIndexBuild(build)
+		if err := v.scanIntoBuild(ctx, build, nil); err != nil {
+			return nil, err
+		}
+		live, err = v.finishIndexBuild(ctx, build, false)
 	}
-	v.hnswIndexes[namespace] = newIndex
-	v.indexMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 
 	v.logger.WithFields(map[string]interface{}{
 		"namespace": namespace,
-		"vectors":   loaded,
+		"vectors":   live.Count(),
 	}).Info("lazily created index for namespace")
 
-	return newIndex, nil
+	return live, nil
 }
 
-// buildHNSWIndex builds namespace's index from the vectors st holds and
-// reports how many it loaded; strict fails the build when the scan fails.
-func (v *vectorService) buildHNSWIndex(ctx context.Context, st vector.Storage, namespace string, strict bool) (interfaces.HNSWIndex, int, error) {
+const (
+	// indexBuildPageSize is the number of vectors a build scans at a time.
+	indexBuildPageSize = 1000
+
+	// indexBuildFinalReplay is the number of recorded IDs a build applies
+	// while it holds writeMu. A longer record is first shortened without
+	// the lock, in at most indexBuildCatchUpRounds rounds, so vector writes
+	// do not wait for it.
+	indexBuildFinalReplay   = 64
+	indexBuildCatchUpRounds = 8
+)
+
+// indexBuild is an index being filled from a storage scan while writes to
+// its namespace go on.
+type indexBuild struct {
+	namespace string // scoped
+	index     interfaces.HNSWIndex
+
+	// st is the store the build reads.
+	st vector.Storage
+
+	// insert adds a vector to index; an error it returns fails the build.
+	insert func(id uint64, embedding []float32) error
+
+	// written holds the IDs written or deleted since the build last applied
+	// them. Guarded by vectorService.writeMu.
+	written map[uint64]struct{}
+
+	// dropped is set when the namespace is deleted during the build.
+	// Guarded by vectorService.writeMu.
+	dropped bool
+}
+
+// startIndexBuild registers build. Every write that finished before it
+// returns is in storage for the scan to find; every later one is recorded.
+func (v *vectorService) startIndexBuild(build *indexBuild) {
+	v.writeMu.Lock()
+	defer v.writeMu.Unlock()
+	if v.indexBuilds == nil {
+		v.indexBuilds = make(map[*indexBuild]struct{})
+	}
+	v.indexBuilds[build] = struct{}{}
+}
+
+// endIndexBuild stops recording writes for build.
+func (v *vectorService) endIndexBuild(build *indexBuild) {
+	v.writeMu.Lock()
+	defer v.writeMu.Unlock()
+	delete(v.indexBuilds, build)
+}
+
+// recordWriteLocked notes ids in every build of namespace. The caller holds
+// writeMu and calls it before the storage write, so a write that reports an
+// error after taking effect is recorded too.
+func (v *vectorService) recordWriteLocked(namespace string, ids ...uint64) {
+	for build := range v.indexBuilds {
+		if build.namespace != namespace {
+			continue
+		}
+		if build.written == nil {
+			build.written = make(map[uint64]struct{}, len(ids))
+		}
+		for _, id := range ids {
+			build.written[id] = struct{}{}
+		}
+	}
+}
+
+// dropIndexLocked removes namespace's live index and marks its running
+// builds, so none of them goes live, not even for a namespace created again
+// under the same name. The caller holds writeMu.
+func (v *vectorService) dropIndexLocked(namespace string) {
+	for build := range v.indexBuilds {
+		if build.namespace == namespace {
+			build.dropped = true
+		}
+	}
+	v.indexMu.Lock()
+	delete(v.hnswIndexes, namespace)
+	delete(v.homeGens, namespace)
+	v.indexMu.Unlock()
+}
+
+// scanIntoBuild inserts every stored vector of the build's namespace into its
+// index. onInserted, when not nil, is called after each one.
+func (v *vectorService) scanIntoBuild(ctx context.Context, build *indexBuild, onInserted func()) error {
+	opts := &vector.ScanOptions{Limit: indexBuildPageSize}
+
+	// Page by ID: each page starts one past the previous page's last ID, so a
+	// vector written during the build cannot shift the rest of the walk.
+	for {
+		// Close cancels an async rebuild's context; stop between pages
+		// rather than scan storage its owner is about to close.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		vecs, err := build.st.ScanNamespace(ctx, build.namespace, opts)
+		if err != nil {
+			return err
+		}
+
+		for _, vec := range vecs {
+			if err := build.insert(vec.ID, vec.Embedding); err != nil {
+				return err
+			}
+			if onInserted != nil {
+				onInserted()
+			}
+		}
+
+		if len(vecs) < opts.Limit {
+			return nil
+		}
+		lastID := vecs[len(vecs)-1].ID
+		if lastID == math.MaxUint64 {
+			return nil
+		}
+		opts.FromID = lastID + 1
+	}
+}
+
+// finishIndexBuild applies the writes recorded during the scan and makes the
+// index live. It returns the live index.
+func (v *vectorService) finishIndexBuild(ctx context.Context, build *indexBuild, replace bool) (interfaces.HNSWIndex, error) {
+	for range indexBuildCatchUpRounds {
+		written := v.takeLongRecord(build)
+		if written == nil {
+			break
+		}
+		if err := v.replayWrites(ctx, build, written); err != nil {
+			return nil, err
+		}
+	}
+
+	v.writeMu.Lock()
+	defer v.writeMu.Unlock()
+	if err := v.replayWrites(ctx, build, build.written); err != nil {
+		return nil, err
+	}
+	return v.publishIndexLocked(ctx, build, replace)
+}
+
+// takeLongRecord takes the build's recorded IDs when there are too many to
+// apply under writeMu, and returns nil otherwise.
+func (v *vectorService) takeLongRecord(build *indexBuild) map[uint64]struct{} {
+	v.writeMu.Lock()
+	defer v.writeMu.Unlock()
+	if len(build.written) <= indexBuildFinalReplay {
+		return nil
+	}
+	written := build.written
+	build.written = nil
+	return written
+}
+
+// replayWrites brings each of ids in the build's index to its stored state.
+func (v *vectorService) replayWrites(ctx context.Context, build *indexBuild, ids map[uint64]struct{}) error {
+	for id := range ids {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		vec, err := build.st.GetVector(ctx, build.namespace, id)
+		if err != nil && !errors.Is(err, vector.ErrVectorNotFound) {
+			return err
+		}
+		// An HNSW index refuses an ID it already holds, so the scanned
+		// value goes first.
+		if delErr := build.index.Delete(id); delErr != nil && !errors.Is(delErr, hnsw.ErrNotFound) {
+			return delErr
+		}
+		if err != nil {
+			continue // deleted
+		}
+		if err := build.insert(id, vec.Embedding); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// publishIndexLocked makes the build's index live, unless its namespace is
+// gone. With replace unset an index that went live meanwhile is kept. It
+// returns the live index. The caller holds writeMu.
+func (v *vectorService) publishIndexLocked(ctx context.Context, build *indexBuild, replace bool) (interfaces.HNSWIndex, error) {
+	if build.dropped {
+		return nil, vector.ErrNamespaceNotFound
+	}
+	// A delete another node proposed reaches storage without passing
+	// through this service.
+	if _, err := build.st.GetNamespaceInfo(ctx, build.namespace); err != nil {
+		return nil, err
+	}
+
+	v.indexMu.Lock()
+	defer v.indexMu.Unlock()
+	if live, exists := v.hnswIndexes[build.namespace]; exists && !replace {
+		return live, nil
+	}
+	v.hnswIndexes[build.namespace] = build.index
+	return build.index, nil
+}
+
+// newLazyBuild returns a build of namespace's index from the vectors st holds,
+// with nothing scanned yet. A stored vector the index refuses is skipped, as
+// it is on a live write: failing instead would make the whole namespace
+// unsearchable.
+func (v *vectorService) newLazyBuild(ctx context.Context, st vector.Storage, namespace string) (*indexBuild, error) {
 	info, err := st.GetNamespaceInfo(ctx, namespace)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 
 	if err := checkStoredGeometry(namespace, info); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 
 	newIndex, err := v.newNamespaceIndex(info, nil)
 	if err != nil {
-		return nil, 0, &api.OperationFailedError{Operation: "create namespace index", Cause: err}
+		return nil, &api.OperationFailedError{Operation: "create namespace index", Cause: err}
 	}
 
-	// Load all vectors from storage into the index
-	vectors, err := st.ScanNamespace(ctx, namespace, nil)
-	if err != nil {
-		v.logger.WithFields(map[string]interface{}{
-			"namespace": namespace,
-			"error":     err,
-		}).Warn("failed to scan vectors for HNSW index rebuild")
-		if strict {
-			return nil, 0, err
-		}
-		return newIndex, 0, nil
-	}
-	for _, vec := range vectors {
-		if err := newIndex.Insert(vec.ID, vec.Embedding); err != nil {
+	return &indexBuild{namespace: namespace, st: st, index: newIndex, insert: func(id uint64, embedding []float32) error {
+		if err := newIndex.Insert(id, embedding); err != nil {
 			v.logger.WithFields(map[string]interface{}{
 				"namespace": namespace,
-				"vector_id": vec.ID,
+				"vector_id": id,
 				"error":     err,
 			}).Warn("failed to insert vector into HNSW index")
 		}
-	}
-	return newIndex, len(vectors), nil
+		return nil
+	}}, nil
 }
 
 // =============================================================================
@@ -1494,6 +1716,11 @@ func (v *vectorService) DeleteNamespace(ctx context.Context, req *DeleteNamespac
 		vectorsDeleted = info.VectorCount
 	}
 
+	// The delete and the removal of the index are one step under writeMu, so
+	// an index build either goes live before them or not at all.
+	v.writeMu.Lock()
+	defer v.writeMu.Unlock()
+
 	if v.raftNode != nil {
 		if err := v.refuseRaftIsolatedHome(ctx, scoped); err != nil {
 			return nil, err
@@ -1506,7 +1733,7 @@ func (v *vectorService) DeleteNamespace(ctx context.Context, req *DeleteNamespac
 			return nil, err
 		}
 
-		v.forgetIndex(scoped)
+		v.dropIndexLocked(scoped)
 
 		if v.metrics != nil {
 			v.metrics.namespacesDeleted.Inc()
@@ -1529,7 +1756,7 @@ func (v *vectorService) DeleteNamespace(ctx context.Context, req *DeleteNamespac
 		return nil, vectorStorageError("delete namespace", req.Namespace, 0, err)
 	}
 
-	v.forgetIndex(scoped)
+	v.dropIndexLocked(scoped)
 
 	if v.metrics != nil {
 		v.metrics.namespacesDeleted.Inc()
@@ -1754,6 +1981,7 @@ func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, r
 		// The proposal and its index insert are one step under writeMu
 		// (held by the caller), so a concurrent delete of the ID cannot
 		// land between them.
+		v.recordWriteLocked(scoped, req.ID)
 		// applied is 1 when the committed entry stored a new id and 0 on a
 		// re-upsert, as the state machine counted it in log order.
 		applied, err := v.proposeToRaftResult(ctx, cmd, &result)
@@ -1764,7 +1992,7 @@ func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, r
 			return nil, err
 		}
 
-		index, err := v.ensureHNSWIndex(ctx, scoped)
+		index, err := v.ensureHNSWIndexLocked(ctx, scoped)
 		if err != nil {
 			v.logger.WithFields(map[string]interface{}{
 				"namespace": req.Namespace,
@@ -1826,6 +2054,7 @@ func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, r
 	// is not ordered by writeMu, so on a guarded store the commit itself
 	// decides created (and the gauge delta) below.
 	created := v.vectorIsNew(ctx, scoped, req.ID)
+	v.recordWriteLocked(scoped, req.ID)
 	// The write re-validates the namespace record it commits to, so a
 	// namespace deleted and re-created since the check above (another
 	// replica's, or another dimension) refuses it.
@@ -1984,6 +2213,7 @@ func (v *vectorService) DeleteVector(ctx context.Context, req *DeleteVectorReque
 		cmd := statemachine.NewDeleteCommand(scoped, req.ID, v.nodeID)
 		// The proposal and its index delete are one step under writeMu.
 		v.writeMu.Lock()
+		v.recordWriteLocked(scoped, req.ID)
 		// applied is 1 when the committed entry removed a stored id and 0
 		// when the id was missing, as the state machine counted it.
 		applied, err := v.proposeToRaft(ctx, cmd)
@@ -2038,6 +2268,7 @@ func (v *vectorService) DeleteVector(ctx context.Context, req *DeleteVectorReque
 		removed = -1
 	}
 
+	v.recordWriteLocked(scoped, req.ID)
 	home, err := v.writeVectors(ctx, scoped, func(ctx context.Context, st vector.Storage) error {
 		return st.DeleteVector(ctx, scoped, req.ID)
 	}, func(index interfaces.HNSWIndex) error {
@@ -2157,6 +2388,7 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 		cmd := statemachine.NewBatchUpsertCommand(scoped, batchIDs, batchVectors, v.nodeID)
 		// The proposal and its index inserts are one step under writeMu.
 		v.writeMu.Lock()
+		v.recordWriteLocked(scoped, ids...)
 		// applied is the number of distinct ids the committed entry stored
 		// that were not stored before, as the state machine counted them.
 		applied, err := v.proposeToRaft(ctx, cmd)
@@ -2168,7 +2400,7 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 			return nil, err
 		}
 
-		index, err := v.ensureHNSWIndex(ctx, scoped)
+		index, err := v.ensureHNSWIndexLocked(ctx, scoped)
 		if err != nil {
 			v.logger.WithFields(map[string]interface{}{
 				"namespace": req.Namespace,
@@ -2233,6 +2465,7 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 		added = float64(distinct - stored)
 	}
 
+	v.recordWriteLocked(scoped, ids...)
 	// The write re-validates the namespace record it commits to, so a
 	// namespace deleted and re-created since the check above (another
 	// replica's, or another dimension) refuses the whole batch.
@@ -2347,15 +2580,15 @@ func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarReq
 			}
 			return nil, homeErr
 		}
-		v.logger.WithFields(map[string]interface{}{
-			"namespace": req.Namespace,
-			"error":     err,
-		}).Debug("namespace not available on this node yet, returning empty results")
-		return &SearchSimilarResponse{
-			Results:       []*VectorSearchResult{},
-			QueryDuration: 0,
-			Timestamp:     time.Now().UnixNano(),
-		}, nil
+		typed := vectorStorageError("open namespace index", req.Namespace, 0, err)
+		if v.metrics != nil {
+			reason := "index_unavailable"
+			if _, ok := errors.AsType[*NamespaceNotFoundError](typed); ok {
+				reason = "namespace_not_found"
+			}
+			v.metrics.operationErrors.With("search_similar", reason).Inc()
+		}
+		return nil, typed
 	}
 
 	searchStart := time.Now()
@@ -2596,7 +2829,7 @@ func (v *vectorService) RebuildIndex(ctx context.Context, req *RebuildIndexReque
 		// background context rather than ctx, which ends when the request
 		// returns: Close cancels it and waits.
 		err := v.startBackground(func(bgCtx context.Context) {
-			if err := v.performIndexRebuild(bgCtx, jobID, scoped, info, req.IndexConfig); err != nil {
+			if err := v.performIndexRebuild(bgCtx, jobID, scoped, req.IndexConfig); err != nil {
 				v.logger.WithFields(map[string]interface{}{
 					"job_id":    jobID,
 					"namespace": req.Namespace,
@@ -2623,7 +2856,7 @@ func (v *vectorService) RebuildIndex(ctx context.Context, req *RebuildIndexReque
 		}, nil
 	}
 
-	if err := v.performIndexRebuild(ctx, jobID, scoped, info, req.IndexConfig); err != nil {
+	if err := v.performIndexRebuild(ctx, jobID, scoped, req.IndexConfig); err != nil {
 		return nil, err
 	}
 
@@ -2742,7 +2975,7 @@ func (v *vectorService) GetRebuildProgress(ctx context.Context, req *GetRebuildP
 }
 
 // performIndexRebuild performs the actual index rebuild operation.
-func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespace string, info *vector.NamespaceInfo, indexConfig map[string]string) error {
+func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespace string, indexConfig map[string]string) error {
 	v.jobMu.RLock()
 	job, exists := v.rebuildJobs[jobID]
 	v.jobMu.RUnlock()
@@ -2751,90 +2984,17 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 		return &VectorJobNotFoundError{Job: "rebuild", ID: jobID}
 	}
 
-	defer func() {
-		job.mu.Lock()
-		job.InProgress = false
-		now := time.Now()
-		job.CompletedAt = &now
-		job.mu.Unlock()
-	}()
+	err := v.rebuildNamespaceIndex(ctx, job, namespace, indexConfig)
 
-	fail := func(op string, err error) error {
-		job.mu.Lock()
-		job.Error = err
-		job.mu.Unlock()
-		return &VectorOperationError{Op: op, Err: err}
-	}
+	job.mu.Lock()
+	job.Error = err
+	job.InProgress = false
+	now := time.Now()
+	job.CompletedAt = &now
+	job.mu.Unlock()
 
-	// A home-backed namespace's cached index is reused only while it
-	// matches the home store's generation (homeIndex), and is otherwise
-	// rebuilt from the stored IndexConfig: the requested config is
-	// persisted first, and the rebuilt index is published with the
-	// generation that includes it.
-	home, ver, homeInfo, err := v.prepareHomeRebuild(ctx, namespace, indexConfig)
 	if err != nil {
-		return fail("persist index config", err)
-	}
-	if home != nil {
-		info, indexConfig = homeInfo, nil
-	}
-
-	newIndex, err := v.newNamespaceIndex(info, indexConfig)
-	if err != nil {
-		return fail("create new index", err)
-	}
-
-	opts := &vector.ScanOptions{
-		Limit: 1000,
-	}
-
-	// Page by ID: each page starts one past the previous page's last ID, so a
-	// vector written during the rebuild cannot shift the rest of the walk.
-	for {
-		// Close cancels an async rebuild's context; stop between pages
-		// rather than scan storage its owner is about to close.
-		if err := ctx.Err(); err != nil {
-			return fail("scan vectors", err)
-		}
-		vecs, err := v.routed.ScanNamespace(ctx, namespace, opts)
-		if err != nil {
-			return fail("scan vectors", err)
-		}
-
-		if len(vecs) == 0 {
-			break
-		}
-
-		for _, vec := range vecs {
-			if err := newIndex.Insert(vec.ID, vec.Embedding); err != nil {
-				v.logger.WithFields(map[string]interface{}{
-					"namespace": namespace,
-					"id":        vec.ID,
-					"error":     err,
-				}).Warn("failed to insert vector into new index")
-			}
-
-			job.mu.Lock()
-			job.VectorsProcessed++
-			job.mu.Unlock()
-		}
-
-		lastID := vecs[len(vecs)-1].ID
-		if len(vecs) < opts.Limit || lastID == math.MaxUint64 {
-			break
-		}
-		opts.FromID = lastID + 1
-	}
-
-	v.indexMu.Lock()
-	if home == nil {
-		v.hnswIndexes[namespace] = newIndex
-	} else {
-		v.publishHomeIndex(namespace, newIndex, ver)
-	}
-	v.indexMu.Unlock()
-	if home != nil {
-		v.refreshIndexSizeMetric(namespace)
+		return err
 	}
 
 	v.logger.WithFields(map[string]interface{}{
@@ -2910,6 +3070,86 @@ func (v *vectorService) publishHomeIndex(namespace string, index interfaces.HNSW
 	}
 	v.hnswIndexes[namespace] = index
 	v.homeGens[namespace] = homeIndexGeneration{index: index, ver: ver}
+}
+
+// rebuildNamespaceIndex builds a new index from namespace's stored vectors,
+// and from the writes that run beside the scan, and replaces the live one.
+// On an error the live index stays as it was.
+func (v *vectorService) rebuildNamespaceIndex(ctx context.Context, job *RebuildJobState, namespace string, indexConfig map[string]string) error {
+	home, ver, homeInfo, err := v.prepareHomeRebuild(ctx, namespace, indexConfig)
+	if err != nil {
+		return rebuildError("persist index config", job.Namespace, err)
+	}
+	if home != nil {
+		return v.rebuildHomeIndex(ctx, job, home, ver, homeInfo, namespace)
+	}
+
+	build := &indexBuild{namespace: namespace, st: v.routed}
+	v.startIndexBuild(build)
+	defer v.endIndexBuild(build)
+
+	// Read after the build is registered: a namespace deleted and created
+	// again before that is rebuilt under its new record.
+	info, err := v.routed.GetNamespaceInfo(ctx, namespace)
+	if err != nil {
+		return vectorStorageError("find namespace", job.Namespace, 0, err)
+	}
+	build.index, err = v.newNamespaceIndex(info, indexConfig)
+	if err != nil {
+		return &VectorOperationError{Op: "create new index", Err: err}
+	}
+	err = v.scanRebuild(ctx, job, build)
+	if err != nil {
+		return rebuildError("scan vectors", job.Namespace, err)
+	}
+	if _, err := v.finishIndexBuild(ctx, build, true); err != nil {
+		return rebuildError("finish index rebuild", job.Namespace, err)
+	}
+	v.refreshIndexSizeMetric(namespace)
+	return nil
+}
+
+// rebuildHomeIndex builds a new index from a home-backed namespace's store
+// and publishes it with ver, the generation read before info and the scan,
+// so homeIndex reuses it only while no later write reached the home.
+func (v *vectorService) rebuildHomeIndex(ctx context.Context, job *RebuildJobState, home generationStorage, ver vector.NamespaceVersion, info *vector.NamespaceInfo, namespace string) error {
+	index, err := v.newNamespaceIndex(info, nil)
+	if err != nil {
+		return &VectorOperationError{Op: "create new index", Err: err}
+	}
+	if err := v.scanRebuild(ctx, job, &indexBuild{namespace: namespace, st: home, index: index}); err != nil {
+		return rebuildError("scan vectors", job.Namespace, err)
+	}
+	v.indexMu.Lock()
+	v.publishHomeIndex(namespace, index, ver)
+	v.indexMu.Unlock()
+	v.refreshIndexSizeMetric(namespace)
+	return nil
+}
+
+// scanRebuild fills a rebuild's index from its store, counting each vector in
+// job. A vector the index refuses fails the rebuild.
+func (v *vectorService) scanRebuild(ctx context.Context, job *RebuildJobState, build *indexBuild) error {
+	build.insert = func(id uint64, embedding []float32) error {
+		if err := build.index.Insert(id, embedding); err != nil {
+			return &VectorOperationError{Op: fmt.Sprintf("insert vector %d into new index", id), Err: err}
+		}
+		return nil
+	}
+	return v.scanIntoBuild(ctx, build, func() {
+		job.mu.Lock()
+		job.VectorsProcessed++
+		job.mu.Unlock()
+	})
+}
+
+// rebuildError types a rebuild's failure: a refused insert already is, and a
+// storage error is translated.
+func rebuildError(op, namespace string, err error) error {
+	if opErr, ok := errors.AsType[*VectorOperationError](err); ok {
+		return opErr
+	}
+	return vectorStorageError(op, namespace, 0, err)
 }
 
 // GetIndexStats retrieves statistics about the vector index.
@@ -3608,6 +3848,7 @@ func (v *vectorService) BatchDeleteVectors(ctx context.Context, req *BatchDelete
 			// The proposal and its index removal are one step under writeMu.
 			v.writeMu.Lock()
 			defer v.writeMu.Unlock()
+			v.recordWriteLocked(scoped, req.IDs...)
 			cmd := statemachine.NewBatchDeleteCommand(scoped, req.IDs, v.nodeID)
 			// removed is the number of distinct stored ids the committed
 			// entry deleted, as the state machine counted them.
@@ -3653,6 +3894,7 @@ func (v *vectorService) BatchDeleteVectors(ctx context.Context, req *BatchDelete
 			_, stored := v.storedVectorIDs(ctx, scoped, req.IDs)
 			removed = -float64(stored)
 		}
+		v.recordWriteLocked(scoped, req.IDs...)
 		home, err := v.writeVectors(ctx, scoped, func(ctx context.Context, st vector.Storage) error {
 			return st.BatchDeleteVectors(ctx, scoped, req.IDs)
 		}, func(index interfaces.HNSWIndex) error {

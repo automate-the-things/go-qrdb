@@ -133,7 +133,8 @@ func TestTxnExt_DecodeRefusesMalformedOpExtension(t *testing.T) {
 		ext  []byte
 		want string
 	}{
-		{"unknown flag", []byte{0x02}, "unknown op flags"},
+		{"unknown flag", []byte{0x04}, "unknown op flags"},
+		{"read options on a put", []byte{OpFlagReadOptions}, "read options on a write"},
 		{"two bytes", []byte{OpFlagPrevKV, 0}, "trailing bytes after op"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -325,4 +326,56 @@ func TestDecodeTxnResult_RefusesMalformed(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTxnExt_ReadOptions round-trips a read's options through an extended
+// entry and pins the payloads the decoder refuses.
+func TestTxnExt_ReadOptions(t *testing.T) {
+	ro := ReadOptions{Limit: 7, KeysOnly: true, CountOnly: true, OpenEnd: true}
+	rng := EncodeOpExt(mustEncode(EncodeOp(OpMVCCRange, []byte("a"), EncodeReadOptions(ro), []byte{0}, 0)), OpFlagReadOptions)
+	del := EncodeOpExt(mustEncode(EncodeOp(OpMVCCDelete, []byte("b"), EncodeReadOptions(ReadOptions{OpenEnd: true}), []byte{0}, 0)), OpFlagReadOptions|OpFlagPrevKV)
+	dt, err := decodeExtTxn(t, nil, [][]byte{rng}, [][]byte{del})
+	if err != nil {
+		t.Fatalf("DecodeTransaction: %v", err)
+	}
+	if got := dt.SuccessOps[0]; got.Read != ro || got.Value != nil || got.Flags != OpFlagReadOptions {
+		t.Fatalf("range = %+v, want read options %+v and no value", got, ro)
+	}
+	if got := dt.FailureOps[0]; got.Read != (ReadOptions{OpenEnd: true}) || got.Flags != OpFlagReadOptions|OpFlagPrevKV {
+		t.Fatalf("delete = %+v, want an open end with prev_kv", got)
+	}
+
+	negative := binary.LittleEndian.AppendUint64([]byte{0}, ^uint64(0))
+	for _, tc := range []struct {
+		name string
+		typ  byte
+		val  []byte
+		want string
+	}{
+		{"short payload", OpMVCCRange, []byte{1}, "read options length"},
+		{"unknown option", OpMVCCRange, binary.LittleEndian.AppendUint64([]byte{0x10}, 0), "unknown read options"},
+		{"negative limit", OpMVCCRange, negative, "negative read limit"},
+		{"limit on a delete", OpMVCCDelete, EncodeReadOptions(ReadOptions{Limit: 1}), "read options on a delete"},
+		{"keys only on a delete", OpMVCCDelete, EncodeReadOptions(ReadOptions{KeysOnly: true}), "read options on a delete"},
+		{"options on a put", OpMVCCPut, EncodeReadOptions(ReadOptions{}), "read options on a write"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			op := EncodeOpExt(mustEncode(EncodeOp(tc.typ, []byte("k"), tc.val, nil, 0)), OpFlagReadOptions)
+			_, err := decodeExtTxn(t, nil, [][]byte{op}, nil)
+			wantInvalid(t, err, tc.want)
+		})
+	}
+}
+
+// TestReadOptions_SQLiteNamespace round-trips a delete's SQLite namespace and
+// pins that a namespace without ExcludeSQLite is refused.
+func TestReadOptions_SQLiteNamespace(t *testing.T) {
+	want := ReadOptions{ExcludeSQLite: true, SQLiteNamespace: "t1/db/"}
+	got, err := DecodeReadOptions(EncodeReadOptions(want))
+	if err != nil || got != want {
+		t.Fatalf("round trip = %+v, %v; want %+v", got, err, want)
+	}
+	bad := append(EncodeReadOptions(ReadOptions{OpenEnd: true}), "t1/db/"...)
+	_, err = DecodeReadOptions(bad)
+	wantInvalid(t, err, "SQLite namespace without ExcludeSQLite")
 }

@@ -143,3 +143,36 @@ func MemberIdentities(ctx context.Context, host MemberIdentityHost, shardID, rep
 	}
 	return out, nil
 }
+
+// ClusterMemberIdentities returns the committed member identity of each node
+// that holds the system shard's data (its voters and observers; witnesses hold
+// none), as ResolveMemberIdentity resolves it. A member the cluster has
+// committed no identity for carries none and is left out, as is every member
+// on a host without a transport, which commits no identities: a placement
+// policy's named set counts only identities, never Raft addresses. A
+// membership that cannot be read, or an identity the cluster contradicts, is
+// the *MemberIdentityError.
+func ClusterMemberIdentities(ctx context.Context, host MemberIdentityHost) ([]string, error) {
+	if host.NodeIdentity() == "" {
+		return nil, nil
+	}
+	m, err := host.SyncGetShardMembership(ctx, shard.ShardKV)
+	if err != nil {
+		return nil, &MemberIdentityError{ShardID: shard.ShardKV, Err: &cluster.MembershipReadError{ShardID: shard.ShardKV, Err: err}}
+	}
+	var out []string
+	for _, set := range []map[uint64]string{m.Nodes, m.Observers} {
+		for id, addr := range set {
+			identity, rerr := ResolveMemberIdentity(ctx, host, shard.ShardKV, id, addr, "")
+			if rerr != nil {
+				var mie *MemberIdentityError
+				if errors.As(rerr, &mie) && mie.Refusal() == IdentityUnknown {
+					continue
+				}
+				return nil, rerr
+			}
+			out = append(out, identity)
+		}
+	}
+	return out, nil
+}

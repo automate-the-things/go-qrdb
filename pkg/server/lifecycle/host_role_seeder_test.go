@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/identityidx"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -34,6 +35,18 @@ func (f failingTenants) GetTenantRecord(context.Context, string) ([]byte, *tenan
 	return nil, nil, f.err
 }
 
+// newLiveIdentityIndex builds an identity index over store that reads the
+// tenants' tombstones from it, as the daemon's index reads them from its
+// tenant service: an index without a reader refuses a deletable tenant's
+// claim (Codex round 3 on #2075, finding 3).
+func newLiveIdentityIndex(store kvstore.KVStore) (tenant.IdentityIndex, error) {
+	live, err := tenant.NewKVTenantService(store, nil)
+	if err != nil {
+		return nil, err
+	}
+	return tenant.NewIdentityIndex(store, live)
+}
+
 // tenantRoleStore opens tenantID's role store over shared exactly as the
 // seeder and the first-boot adapter do, for reading back what they wrote.
 func tenantRoleStore(t *testing.T, shared kvstore.KVStore, tenantID string) role.RoleServicer {
@@ -42,7 +55,7 @@ func tenantRoleStore(t *testing.T, shared kvstore.KVStore, tenantID string) role
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
-	idx, err := tenant.NewIdentityIndex(ns)
+	idx, err := newLiveIdentityIndex(ns)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -128,6 +141,189 @@ func TestBuiltInRoleSeeder_SeedsFreshTenantWithoutIdentity(t *testing.T) {
 	}
 	if got := len(ring.Snapshot()); got != len(events) {
 		t.Errorf("second reconcile audited %d more events, want none", got-len(events))
+	}
+}
+
+// TestBuiltInRoleSeeder_HostFirstClaimsLandInTheSystemNamespace seeds a
+// tenant through the host seeder before any other seeder runs (Codex round 3
+// finding 4 on #2075): its claims and per-tenant entries must land in the
+// system namespace, where the CreateTenant seeder finds them held by the same
+// tenant and DeleteTenant's RemoveTenantClaims frees them.
+func TestBuiltInRoleSeeder_HostFirstClaimsLandInTheSystemNamespace(t *testing.T) {
+	ctx := context.Background()
+	shared := newGuardedMemKVStore()
+	storeRecord(t, shared, "acme")
+	seeder := &BuiltInRoleSeeder{shared: shared, tenants: stubTenants{"acme": true}}
+
+	if _, err := seeder.ReconcileBuiltInRoles(ctx, "acme"); err != nil {
+		t.Fatalf("host ReconcileBuiltInRoles: %v", err)
+	}
+	assertBuiltInRolesIndexedInSystem(t, shared, "acme")
+
+	// The CreateTenant seeder running after the host's sees every built-in
+	// claimed by acme already and converges without a conflict.
+	if err := (roleSeederAdapter{shared: shared}).ReconcileBuiltInRoles(ctx, "acme"); err != nil {
+		t.Fatalf("adapter ReconcileBuiltInRoles after the host seeder: %v", err)
+	}
+	assertBuiltInRolesIndexedInSystem(t, shared, "acme")
+
+	system, err := kvstore.NewNamespacedKVStore(shared, "system/")
+	if err != nil {
+		t.Fatalf("NewNamespacedKVStore: %v", err)
+	}
+	index, err := newLiveIdentityIndex(system)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	releaser, ok := index.(tenant.IdentityReleaser)
+	if !ok {
+		t.Fatal("the identity index is not an IdentityReleaser")
+	}
+	if err := releaser.RemoveTenantClaims(ctx, "acme"); err != nil {
+		t.Fatalf("RemoveTenantClaims: %v", err)
+	}
+	assertNoIdentityKeysFor(t, shared, "acme")
+}
+
+// isolatedTenants reports every tenant it holds as barrier-isolated.
+type isolatedTenants map[string]bool
+
+func (s isolatedTenants) GetTenantRecord(_ context.Context, tenantID string) ([]byte, *tenant.TenantInfo, error) {
+	if !s[tenantID] {
+		return nil, nil, fmt.Errorf("tenant %q: %w", tenantID, tenant.ErrTenantNotFound)
+	}
+	return recordBytes(tenantID), &tenant.TenantInfo{ID: tenantID, IsolationType: tenant.IsolationBarrier}, nil
+}
+
+// homeResolver resolves the isolated tenant to its home store, and every
+// other tenant to its namespace of the shared store.
+type homeResolver struct {
+	shared   kvstore.KVStore
+	home     kvstore.KVStore
+	isolated string
+}
+
+func (r homeResolver) Resolve(_ context.Context, tenantID string) (kvstore.KVStore, error) {
+	if tenantID == r.isolated {
+		return r.home, nil
+	}
+	return kvstore.NewNamespacedKVStore(r.shared, tenant.IdentityNamespace(tenantID))
+}
+
+func (r homeResolver) InHome(_ context.Context, tenantID string) (bool, error) {
+	return tenantID == r.isolated, nil
+}
+
+// An isolated tenant's built-ins are seeded in its home store, and nothing
+// of them -- no role record, claim or per-tenant entry -- lands in the
+// shared store (Codex round 4 on #2075).
+func TestBuiltInRoleSeeder_IsolatedTenantSeedsItsHomeStore(t *testing.T) {
+	ctx := context.Background()
+	shared := newGuardedMemKVStore()
+	home := newGuardedMemKVStore()
+	storeRecord(t, shared, "iso")
+	seeder := &BuiltInRoleSeeder{
+		shared:   shared,
+		tenants:  isolatedTenants{"iso": true},
+		resolver: homeResolver{shared: shared, home: home, isolated: "iso"},
+	}
+
+	if _, err := seeder.ReconcileBuiltInRoles(ctx, "iso"); err != nil {
+		t.Fatalf("host ReconcileBuiltInRoles: %v", err)
+	}
+	homeRoles, err := role.NewStore(home)
+	if err != nil {
+		t.Fatalf("role.NewStore: %v", err)
+	}
+	names := roleNames(t, homeRoles, "iso")
+	for _, r := range role.BuiltInRoles("iso") {
+		if !names[r.Name] {
+			t.Errorf("built-in role %q is not in the home store", r.Name)
+		}
+	}
+	if keys := seededIdentityKeys(t, shared, "system/"+identityidx.Keyspace); len(keys) != 0 {
+		t.Errorf("isolated tenant's keys in the system namespace: %v", keys)
+	}
+	if keys := identityKeys(t, shared, "iso"); len(keys) != 0 {
+		t.Errorf("isolated tenant's keys in the shared store: %v", keys)
+	}
+
+	// Without a resolver the isolated tenant is refused, never written to
+	// the shared store.
+	bare := &BuiltInRoleSeeder{shared: shared, tenants: isolatedTenants{"iso": true}}
+	var refused *HostRoleSeederError
+	if _, err := bare.ReconcileBuiltInRoles(ctx, "iso"); !errors.As(err, &refused) {
+		t.Fatalf("no resolver: err = %v, want *HostRoleSeederError", err)
+	}
+	if keys := seededIdentityKeys(t, shared, "system/"+identityidx.Keyspace); len(keys) != 0 {
+		t.Errorf("no resolver: keys in the system namespace: %v", keys)
+	}
+}
+
+// swappingTenants answers an isolated tenant's record from a pointer, so a
+// test can replace or remove it mid-call.
+type swappingTenants struct {
+	id     string
+	record *[]byte
+}
+
+func (s swappingTenants) GetTenantRecord(_ context.Context, tenantID string) ([]byte, *tenant.TenantInfo, error) {
+	if tenantID != s.id || *s.record == nil {
+		return nil, nil, fmt.Errorf("tenant %q: %w", tenantID, tenant.ErrTenantNotFound)
+	}
+	return *s.record, &tenant.TenantInfo{ID: tenantID, IsolationType: tenant.IsolationBarrier}, nil
+}
+
+// resolveHookResolver is homeResolver with a hook that runs inside Resolve.
+type resolveHookResolver struct {
+	homeResolver
+	during func()
+}
+
+func (r resolveHookResolver) Resolve(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
+	if r.during != nil {
+		r.during()
+	}
+	return r.homeResolver.Resolve(ctx, tenantID)
+}
+
+// An isolated tenant whose record is replaced (its id reused after an undone
+// create) or removed while its home store resolves gets no role: the home
+// resolved may be the replacement's, which the seeder never judged, so the
+// record is read again after Resolve and must be the one checked (Codex
+// round 5 on #2075, host_role_seeder.go:328).
+func TestBuiltInRoleSeeder_IsolatedRecordChangedDuringResolveWritesNothing(t *testing.T) {
+	for name, next := range map[string][]byte{
+		"replaced": []byte(`{"id":"iso","created_at":"later"}`),
+		"removed":  nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			shared := newGuardedMemKVStore()
+			home := newGuardedMemKVStore()
+			record := recordBytes("iso")
+			seeder := &BuiltInRoleSeeder{
+				shared:  shared,
+				tenants: swappingTenants{id: "iso", record: &record},
+				resolver: resolveHookResolver{
+					homeResolver: homeResolver{shared: shared, home: home, isolated: "iso"},
+					during:       func() { record = next },
+				},
+			}
+
+			_, err := seeder.ReconcileBuiltInRoles(ctx, "iso")
+			var gone *HostRoleSeederError
+			if !errors.As(err, &gone) {
+				t.Fatalf("err = %v, want *HostRoleSeederError", err)
+			}
+			homeRoles, err := role.NewStore(home)
+			if err != nil {
+				t.Fatalf("role.NewStore: %v", err)
+			}
+			if names := roleNames(t, homeRoles, "iso"); len(names) != 0 {
+				t.Fatalf("roles seeded in a home whose record changed: %v", names)
+			}
+		})
 	}
 }
 

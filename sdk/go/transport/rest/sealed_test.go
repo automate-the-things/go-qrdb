@@ -15,11 +15,15 @@
 package rest
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -66,5 +70,50 @@ func TestDecodeErrorResponse_NotSealedWithoutBoth(t *testing.T) {
 		if transport.IsBarrierSealed(err) {
 			t.Errorf("%s: reported as sealed: %v", name, err)
 		}
+	}
+}
+
+// TestRequest_ForeignDomainCodeIsNotQrdbs: a module method refusing 503 with
+// another domain's SEALED or BARRIER_NOT_INITIALIZED is that domain's reason, so
+// Request rebuilds no qrdb error from it and leaves RequestError's Reason
+// empty; the same code with no domain, or qrdb's own, is qrdb's refusal
+// (go-qrdb#2597 finding 4).
+func TestRequest_ForeignDomainCodeIsNotQrdbs(t *testing.T) {
+	for name, c := range map[string]struct {
+		body       string
+		wantSealed bool
+		wantReason string
+	}{
+		"foreign SEALED":                  {`{"error":"vault sealed","code":"SEALED","domain":"example.com"}`, false, ""},
+		"foreign BARRIER_NOT_INITIALIZED": {`{"error":"not mine","code":"BARRIER_NOT_INITIALIZED","domain":"example.com"}`, false, ""},
+		"SEALED, no domain":               {`{"error":"barrier sealed","code":"SEALED"}`, true, ""},
+		// A Domain that fails to decode leaves the Code decoded beside
+		// it unread: the body is no refusal at all (review finding P1).
+		"SEALED, domain undecodable": {`{"error":"x","code":"SEALED","domain":7}`, false, ""},
+		"qrdb BARRIER_NOT_INITIALIZED": {`{"error":"no root key","code":"BARRIER_NOT_INITIALIZED","domain":"` + transport.RefusalDomain + `"}`,
+			false, transport.ReasonBarrierNotInitialized},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(c.body))
+			}))
+			t.Cleanup(srv.Close)
+			err := newWiredTransport(srv).Request(context.Background(), "mod/Call", nil, nil)
+			if got := transport.IsBarrierSealed(err); got != c.wantSealed {
+				t.Fatalf("IsBarrierSealed(%v) = %v, want %v", err, got, c.wantSealed)
+			}
+			if c.wantSealed {
+				return
+			}
+			var reqErr *transport.RequestError
+			if !errors.As(err, &reqErr) || reqErr.StatusCode != http.StatusServiceUnavailable || reqErr.Reason != c.wantReason {
+				t.Fatalf("err = %#v, want a 503 *transport.RequestError with Reason %q", err, c.wantReason)
+			}
+			if got, want := errors.Is(err, seal.ErrNotInitialized), c.wantReason != ""; got != want {
+				t.Fatalf("err = %v: seal.ErrNotInitialized rebuilt = %v, want %v", err, got, want)
+			}
+		})
 	}
 }

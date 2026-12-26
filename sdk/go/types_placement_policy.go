@@ -32,6 +32,9 @@ type (
 	// signer anchors, the acceptance time and the cluster's allowed signature
 	// algorithms.
 	PlacementPolicyTrust = placementpolicy.Trust
+	// PlacementPolicyAnchors are the tenant's signer anchors, the same as its
+	// barrier's: the first admin for epoch 1, the tenant's CA after it.
+	PlacementPolicyAnchors = barrierinit.Anchors
 	// PlacementPolicyAlgorithm names a policy's signature algorithm, carried
 	// inside the signed bytes.
 	PlacementPolicyAlgorithm = placementpolicy.Algorithm
@@ -95,8 +98,9 @@ var DefaultPlacementPolicyAlgorithms = placementpolicy.DefaultAlgorithms
 // owns the policy, its signer chain and the evaluator; it appraises no node
 // itself. The two seams the evaluator asks are go-xkms's, supplied by the
 // composer with node.WithNodeAttributeSource and node.WithNodeAdmission. In
-// this release those options only supply the dependencies for the row's
-// placement slices: no running node's placement or key delivery asks them yet.
+// this release those options only supply the dependencies: key delivery and
+// barrier init enforce a named set, and refuse every node under a selector or
+// a required attestation, without asking them; placement asks nothing yet.
 type (
 	// NodeAttributeSource returns a node's attested attributes. go-xkms
 	// implements it.

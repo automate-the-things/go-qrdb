@@ -15,9 +15,11 @@
 package placementpolicy
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 )
@@ -124,7 +126,8 @@ func TestBook_WritesAtTheDefaultClock(t *testing.T) {
 		return p
 	}
 	ctx := context.Background()
-	book := NewBook(newMemKV(), nil)
+	kv := newMemKV()
+	book := NewBook(kv, nil)
 	if err := book.Claim(ctx, signed(t, admin, at(unsigned(1))), tr); err != nil {
 		t.Fatalf("Claim at the default clock: %v", err)
 	}
@@ -137,5 +140,24 @@ func TestBook_WritesAtTheDefaultClock(t *testing.T) {
 	expired := tenantCA.issueValid(t, holder.Public(), wall.Add(-time.Hour), wall.Add(-time.Second))
 	backdated := unsigned(3, "node-g", "node-h", "node-i")
 	backdated.IssuedAt = issued.Unix()
+	before := kv.snapshot()
 	requireReason(t, book.Advance(ctx, certified(t, holder, expired, backdated), tr), ReasonCertificateNotValidNow)
+	if after := kv.snapshot(); !maps.EqualFunc(before, after, bytes.Equal) {
+		t.Fatalf("store changed by a refused Advance at the default clock")
+	}
+
+	// A certified first policy whose platform certificate was valid at its
+	// issue time and has expired since is refused the same way, and nothing
+	// is stored for its tenant.
+	platform := newCAValid(t, "cluster CA", wall.Add(-time.Hour), wall.Add(time.Hour))
+	custody := trust("", nil, platform.pool)
+	custody.At = time.Time{}
+	lapsed := platform.issueValid(t, holder.Public(), wall.Add(-time.Hour), wall.Add(-time.Second))
+	first := unsigned(1)
+	first.Tenant = "globex"
+	first.IssuedAt = issued.Unix()
+	requireReason(t, book.Claim(ctx, certified(t, holder, lapsed, first), custody), ReasonCertificateNotValidNow)
+	if after := kv.snapshot(); !maps.EqualFunc(before, after, bytes.Equal) {
+		t.Fatalf("store changed by a refused Claim at the default clock")
+	}
 }

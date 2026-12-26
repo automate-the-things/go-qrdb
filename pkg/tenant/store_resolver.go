@@ -161,7 +161,8 @@ func NewStoreResolver(shared kvstore.KVStore, registry *seal.BarrierRegistry, te
 	// assertions are in tombstone.go). A foreign TenantServicer does not and
 	// cannot -- the method is unexported -- so such a composition gets
 	// metadata-only resolution and relies on CreateTenant's refusal alone.
-	if tl, ok := tenants.(tombstoneLookup); ok {
+	// A typed nil service is no reader: its deletedAt would panic.
+	if tl := usableLiveness(tenants); tl != nil {
 		r.tombstones = tl
 	}
 	// The registry is OPTIONAL, because keyspace isolation must not depend on

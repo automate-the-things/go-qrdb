@@ -152,3 +152,49 @@ func TestWebTransportErrorsAreNamed(t *testing.T) {
 		t.Fatal("WebTransportStreamErrorCode read a code out of a non-stream error")
 	}
 }
+
+func TestKeyProviderFailuresAreTyped(t *testing.T) {
+	ctx := context.Background()
+	req := sdk.BarrierKeyRequest{Barrier: "tenant/acme", KeyRef: "kms://acme"}
+
+	_, err := AttestedKeys{Refuse: true}.BarrierStrategy(ctx, req)
+	var refused *sdk.BarrierKeyRefusedError
+	if !errors.As(err, &refused) || refused.Barrier != req.Barrier {
+		t.Fatalf("refusal = %v; want a *BarrierKeyRefusedError for %s", err, req.Barrier)
+	}
+	if got, ok := sdk.BarrierKeyOutcomeOf(err); !ok || got != sdk.BarrierKeyRefused {
+		t.Fatalf("BarrierKeyOutcomeOf(refusal) = %q, %v; want refused", got, ok)
+	}
+
+	down := errors.New("hsm unreachable")
+	_, err = AttestedKeys{Down: down}.BarrierStrategy(ctx, req)
+	var unavailable *sdk.BarrierKeyUnavailableError
+	if !errors.As(err, &unavailable) || !errors.Is(err, down) {
+		t.Fatalf("outage = %v; want a *BarrierKeyUnavailableError wrapping the cause", err)
+	}
+	if got, ok := sdk.BarrierKeyOutcomeOf(err); !ok || got != sdk.BarrierKeyUnavailable {
+		t.Fatalf("BarrierKeyOutcomeOf(outage) = %q, %v; want unavailable", got, ok)
+	}
+
+	// What a node answers a barrier init or unseal with carries the outcome
+	// only; the sentinels still name it.
+	for _, tc := range []struct {
+		err  error
+		want sdk.BarrierKeyOutcome
+	}{
+		{fmt.Errorf("init: %w", &sdk.BarrierKeyRefusedError{Barrier: req.Barrier}), sdk.BarrierKeyRefused},
+		{fmt.Errorf("unseal: %w", &sdk.BarrierKeyUnavailableError{Barrier: req.Barrier}), sdk.BarrierKeyUnavailable},
+		{errors.New("other"), ""},
+	} {
+		if got := BarrierKeyFailure(tc.err); got != tc.want {
+			t.Fatalf("BarrierKeyFailure(%v) = %q; want %q", tc.err, got, tc.want)
+		}
+	}
+	if _, ok := sdk.BarrierKeyOutcomeOf(nil); !ok {
+		t.Fatal("BarrierKeyOutcomeOf(nil) is not an outcome; want released")
+	}
+	if !errors.Is(&sdk.BarrierKeyRefusedError{}, sdk.ErrBarrierKeyRefused) ||
+		!errors.Is(&sdk.BarrierKeyUnavailableError{}, sdk.ErrBarrierKeyUnavailable) {
+		t.Fatal("the typed failures do not match their sentinels")
+	}
+}

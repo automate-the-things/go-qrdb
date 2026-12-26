@@ -32,8 +32,10 @@ import (
 	"context"
 	"crypto/fips140"
 	"errors"
+	"slices"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
@@ -254,6 +256,13 @@ type AuthMiddlewareConfig struct {
 	// each is a check it cannot be admitted without.
 	DelegatedPrincipal string
 
+	// DelegatedPrincipals, when non-nil, is the lookup that says which
+	// service principals the node accepts tenant-issued delegations for
+	// (auth.WithDelegatedPrincipals), asked at every verification. It takes
+	// the place of DelegatedPrincipal, which is then not consulted. The same
+	// other checks must be wired.
+	DelegatedPrincipals auth.DelegatedPrincipals
+
 	// PendingTenantAdmins, when non-nil, confines the trust-on-first-init
 	// window of a tenant barrier (middleware.WithPendingTenantAdmins): a
 	// dedicated-isolation tenant onboarded with a first admin may have its
@@ -349,6 +358,17 @@ type AuthMiddlewareConfig struct {
 	// Nil -- the default -- gates nothing.
 	PeerAttestation *middleware.PeerAttestationGate
 
+	// PeerStanding, when its Registry is non-nil, restricts a peer the
+	// Registry holds as without standing to the permissions and methods
+	// OpenVerbs names, each up to its Policy (middleware.WithPeerStanding).
+	// The limits run on RateLimiter, or on the limiter built in its absence,
+	// in buckets apart from those of RateLimitPolicies. A nil Registry, the
+	// default, restricts no one.
+	PeerStanding struct {
+		Registry  *peerstanding.Registry
+		OpenVerbs *ratelimit.Registry
+	}
+
 	// RateLimitPolicies declares, per permission, the request-throttling
 	// Policy go-qrdb#201's centralized rate limiter enforces
 	// (middleware.WithRateLimitPolicies). Nil -- the default -- declares no
@@ -364,7 +384,7 @@ type AuthMiddlewareConfig struct {
 	// runs one shared limiter across other subsystems may supply it here
 	// instead so go-qrdb#201's mechanism reuses that instance rather than
 	// starting a second background reaper goroutine and a second bucket set.
-	// Ignored when RateLimitPolicies is nil.
+	// Ignored when RateLimitPolicies and PeerStanding.Registry are both nil.
 	RateLimiter ratelimit.Limiter
 
 	// ExtraAuthenticators places embedder-supplied authenticators in the
@@ -430,6 +450,9 @@ func revocationChecker(provider cert.CertProvider, ttl time.Duration) auth.Revoc
 // When cfg.Enabled is false, BuildAuthMiddleware returns (nil, nil): the
 // caller must skip installing the middleware, matching qrdbd's own
 // --auth-enabled=false posture (auth explicitly disabled by the operator).
+// A method rule in cfg.RateLimitPolicies is then refused with
+// *ratelimit.UnenforcedMethodRuleError, naming no listener: without the
+// middleware no call would charge it. The registry is read, not frozen.
 // When cfg.Enabled is true, UserService is always REQUIRED, and RoleService
 // is required unless cfg.Authorizer is set: their absence returns a
 // *MissingServiceError so an embedder (e.g. an SDK node whose service graph
@@ -465,8 +488,35 @@ func (d tenantDirectory) TenantExists(ctx context.Context, tenantID string) (boo
 	return info != nil, nil
 }
 
+// unauthenticatedMethodRuleError returns the refusal of the first method rule,
+// in name order, in policies, and nil when it declares none. The rules are
+// read through ratelimit.Registry.MethodEntries, which does not freeze them:
+// building the middleware starts no server, so the caller's registry stays
+// open (the node fixes it when its server starts). A nil policies declares
+// none.
+func unauthenticatedMethodRuleError(policies *ratelimit.Registry) error {
+	rules := policies.MethodEntries()
+	if len(rules) == 0 {
+		return nil
+	}
+	methods := make([]string, 0, len(rules))
+	for m := range rules {
+		methods = append(methods, m)
+	}
+	slices.Sort(methods)
+	// No Transport: with authentication disabled no listener admits through
+	// the middleware, so none enforces the rule.
+	return &ratelimit.UnenforcedMethodRuleError{Method: methods[0]}
+}
+
 func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, error) {
 	if !cfg.Enabled {
+		// No middleware runs without authentication, so a method rule the
+		// caller supplied would be dropped with it and never charged: it is
+		// refused, not discarded (#2632).
+		if err := unauthenticatedMethodRuleError(cfg.RateLimitPolicies); err != nil {
+			return nil, err
+		}
 		return nil, nil
 	}
 	// The role store is required even when an embedder supplies its own
@@ -516,6 +566,9 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 	}
 	if cfg.DelegatedPrincipal != "" {
 		mtlsOpts = append(mtlsOpts, auth.WithDelegatedPrincipal(cfg.DelegatedPrincipal))
+	}
+	if cfg.DelegatedPrincipals != nil {
+		mtlsOpts = append(mtlsOpts, auth.WithDelegatedPrincipals(cfg.DelegatedPrincipals))
 	}
 	mtlsAuthenticator := auth.NewMTLSAuthenticator(mtlsOpts...)
 	if cfg.ClusterTrustDomain != "" {
@@ -567,7 +620,7 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 		// check above (go-qrdb#560 review, B2-1).
 		opts = append(opts, middleware.WithIssuerVerifier(cfg.IssuerVerifier))
 	}
-	if cfg.DelegatedPrincipal != "" {
+	if cfg.DelegatedPrincipal != "" || cfg.DelegatedPrincipals != nil {
 		// A forwarded delegated request is verified by the same
 		// authenticator a presented delegation is, on this node.
 		opts = append(opts, middleware.WithDelegationVerifier(mtlsAuthenticator))
@@ -621,15 +674,18 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 			middleware.WithAuditFailurePolicy(cfg.AuditFailurePolicy),
 		)
 	}
-	if cfg.RateLimitPolicies != nil {
+	if cfg.RateLimitPolicies != nil || cfg.PeerStanding.Registry != nil {
 		limiter := cfg.RateLimiter
 		if limiter == nil {
 			limiter = ratelimit.NewTokenBucketLimiter()
 		}
-		opts = append(opts,
-			middleware.WithRateLimiter(limiter),
-			middleware.WithRateLimitPolicies(cfg.RateLimitPolicies),
-		)
+		opts = append(opts, middleware.WithRateLimiter(limiter))
+	}
+	if cfg.RateLimitPolicies != nil {
+		opts = append(opts, middleware.WithRateLimitPolicies(cfg.RateLimitPolicies))
+	}
+	if cfg.PeerStanding.Registry != nil {
+		opts = append(opts, middleware.WithPeerStanding(cfg.PeerStanding.Registry, cfg.PeerStanding.OpenVerbs))
 	}
 
 	return middleware.New(authorizer, opts...), nil

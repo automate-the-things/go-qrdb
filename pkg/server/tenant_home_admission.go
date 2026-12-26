@@ -96,6 +96,43 @@ func (r *TenantHostRegistry) AdmitHome(tenantID string) (func(), error) {
 	return func() { once.Do(g.release) }, nil
 }
 
+// LocalHomeHolder closes a standalone tenant's home and keeps it closed
+// until the returned release runs (lifecycle.LocalTenantHomes): an encryption
+// migration holds the home while it re-encrypts the home's files, so neither
+// a request nor the barrier's unseal reopens it under the old key. storeDir
+// is the directory of the home's store to re-encrypt, read once the home is
+// held ("" when the tenant has no home); a home that cannot be re-encrypted
+// is refused with an error and not held.
+type LocalHomeHolder interface {
+	HoldHome(tenantID string) (storeDir string, release func(), err error)
+}
+
+// SetLocalHomeHolder sets the holder of the node's standalone homes, which
+// MigrateEncryption closes and re-encrypts with the tenant's other stores.
+// A nil registry, which admits every home operation, has no migration to
+// hold homes for, so it ignores the holder.
+func (r *TenantHostRegistry) SetLocalHomeHolder(h LocalHomeHolder) {
+	if r == nil {
+		return
+	}
+	r.localHomesMu.Lock()
+	defer r.localHomesMu.Unlock()
+	r.localHomes = h
+}
+
+// holdLocalHome closes tenantID's standalone home until release runs and
+// returns the directory of its store to re-encrypt; with no holder set it
+// holds nothing and reports no store.
+func (r *TenantHostRegistry) holdLocalHome(tenantID string) (string, func(), error) {
+	r.localHomesMu.Lock()
+	h := r.localHomes
+	r.localHomesMu.Unlock()
+	if h == nil {
+		return "", func() {}, nil
+	}
+	return h.HoldHome(tenantID)
+}
+
 // drainHomeOps waits until no home-store operation of tenantID is in flight.
 // The caller has already set the tenant's migrating guard, so AdmitHome
 // admits none after the count is read and the wait is bounded by the
@@ -133,4 +170,21 @@ func (r *TenantHostRegistry) drainHomeOps(ctx context.Context, tenantID string) 
 // run, so every operation is admitted.
 func (h *TenantHostRegistryHolder) AdmitHome(tenantID string) (func(), error) {
 	return h.Load().AdmitHome(tenantID)
+}
+
+// SetLocalHomeHolder sets the holder of the node's standalone homes on the
+// registry h holds, and on every registry Store publishes later: a composer
+// attaches the homes before BuildTenantInfra builds the registry, and an
+// encryption migration must still close a tenant's home before it recodes
+// the home's files.
+func (h *TenantHostRegistryHolder) SetLocalHomeHolder(homes LocalHomeHolder) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.localHomes = homes
+	if r := h.p.Load(); r != nil {
+		r.SetLocalHomeHolder(homes)
+	}
 }

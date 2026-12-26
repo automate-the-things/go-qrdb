@@ -62,6 +62,8 @@ COPY test/performance/etcd-benchmark/go.mod test/performance/etcd-benchmark/go.s
 COPY test/performance/qrdb/go.mod test/performance/qrdb/go.sum test/performance/qrdb/
 COPY test/performance/tikv/go.mod test/performance/tikv/go.sum test/performance/tikv/
 COPY test/vanguardprobe/go.mod test/vanguardprobe/go.sum test/vanguardprobe/
+# The released qrdbd the upgrade tests run against, pinned in its own module (#1628).
+COPY test/integration/testdata/released/go.mod test/integration/testdata/released/go.sum test/integration/testdata/released/
 
 # Download the module caches in their own layer.
 RUN --mount=type=secret,id=goproxy --mount=type=secret,id=gomodauth \
@@ -77,7 +79,8 @@ RUN --mount=type=secret,id=goproxy --mount=type=secret,id=gomodauth \
     fi; \
     for m in . sdk/go sdk/go/gorm/conformance test/clusterproof \
         test/performance/cmd/kvcompare test/performance/etcd-benchmark \
-        test/performance/qrdb test/performance/tikv test/vanguardprobe; do \
+        test/performance/qrdb test/performance/tikv test/vanguardprobe \
+        test/integration/testdata/released; do \
       echo "==> go mod download ($m)"; \
       (cd "$m" && go mod download); \
     done
@@ -89,7 +92,8 @@ RUN --mount=type=secret,id=goproxy \
     export GOPROXY; \
     for m in . sdk/go sdk/go/gorm/conformance test/clusterproof \
         test/performance/cmd/kvcompare test/performance/etcd-benchmark \
-        test/performance/qrdb test/performance/tikv test/vanguardprobe; do \
+        test/performance/qrdb test/performance/tikv test/vanguardprobe \
+        test/integration/testdata/released; do \
       (cd "$m" && go mod verify); \
     done
 
@@ -143,6 +147,7 @@ RUN --mount=type=bind,target=/src \
     itdeps sealtest -tags "${IT_HARNESS_TAGS} qrdb_sealtest" ./cmd/qrdbd; \
     itdeps upgradeprobe -tags "${IT_HARNESS_TAGS} qrdb_upgrade_probe" ./cmd/qrdbd; \
     itdeps awss3 -tags "${IT_HARNESS_TAGS} awss3" ./cmd/qrdbd; \
+    itdeps bridgetest -tags "${IT_HARNESS_TAGS} qrdb_bridgetest" ./cmd/qrdbd; \
     rm -f "$list"; \
     cp go.mod go.sum /itdeps/; \
     mkdir -p /itdeps/sdk/go; \
@@ -169,6 +174,9 @@ RUN set -eu; \
     apk upgrade --no-cache; \
     apk add --no-cache curl jq openssl
 COPY --from=integration-deps-list /itdeps/ /itdeps/
+# The released qrdbd the upgrade tests start (#1628). Its pin alone decides
+# what is built, never this tree, so it is built here, in the cached stage.
+COPY test/integration/testdata/released/go.mod test/integration/testdata/released/go.sum /released/
 # The find opens the files the builds create to any uid, and leaves base's
 # /gocache, already open, out of this layer.
 RUN set -eu; \
@@ -181,8 +189,11 @@ RUN set -eu; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_sealtest" ./sealtest; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_upgrade_probe" ./upgradeprobe; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} awss3" ./awss3; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_bridgetest" ./bridgetest; \
+    cd /released; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" -o "$out/qrdbd-released" github.com/jeremyhahn/go-qrdb/cmd/qrdbd; \
     cd /; \
-    rm -rf "$out" /itdeps; \
+    rm -rf "$out" /itdeps /released; \
     find /gocache ! -perm -0666 -exec chmod a+rwX {} +
 
 # ---------------------------------------------------------------------------
@@ -212,8 +223,8 @@ COPY --chown=root:root . ./
 # IT_TAGS (`go test -c` also fills the vet cache `go test` reads), and qrdbd and
 # qrdb exactly as qrdbdharness.BuildBinary builds them (`go build -buildvcs=false
 # -tags <DefaultBuildTags>` from /src), with the other harness builds the
-# suites ask for: qrdbd under the etcd, sealtest, upgrade-probe and awss3
-# tags. The build cache they fill in /gocache seeds each run's
+# suites ask for: qrdbd under the etcd, sealtest, upgrade-probe, awss3 and
+# bridgetest tags. The build cache they fill in /gocache seeds each run's
 # gocache volume (compose.yaml), so a feature run finds every compile in the
 # cache instead of rebuilding it. test/buildgates/integration_image_warm_test.go
 # holds this list to the BuildBinary calls of test/integration. The packages
@@ -232,6 +243,7 @@ RUN set -eu; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_sealtest" -o "$out/qrdbd-sealtest" ./cmd/qrdbd; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_upgrade_probe" -o "$out/qrdbd-next" ./cmd/qrdbd; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} awss3" -o "$out/qrdbd-awss3" ./cmd/qrdbd; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_bridgetest" -o "$out/qrdbd-bridgetest" ./cmd/qrdbd; \
     rm -rf "$out"; \
     find /gocache ! -perm -0666 -exec chmod a+rwX {} +
 # HOME on /tmp because the root filesystem is read-only.

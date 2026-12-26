@@ -90,7 +90,7 @@ func TestPut_RevokedLeaseIsLeaseNotFound(t *testing.T) {
 // A value compare on an absent key fails, as etcd's does, whether it asks for
 // the empty value or for any other: the failure branch runs and the success
 // branch's put creates nothing. On a present empty value the compare holds.
-func TestTxn_ValueCompareOnAbsentKeyFails(t *testing.T) {
+func TestTxn_ValueCompareOnAbsentKeyFailsAnyOperand(t *testing.T) {
 	s := newTxnStack(t)
 	ctx := context.Background()
 	for _, result := range []pb.Compare_CompareResult{pb.Compare_EQUAL, pb.Compare_NOT_EQUAL} {

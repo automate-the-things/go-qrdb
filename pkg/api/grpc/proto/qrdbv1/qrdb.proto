@@ -20,6 +20,8 @@ option go_package = "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1";
 
 import "google/protobuf/empty.proto";
 import "google/protobuf/wrappers.proto";
+import "pkg/api/grpc/proto/qrdbv1/consistency.proto";
+import "pkg/api/grpc/proto/qrdbv1/timeseries.proto";
 import "qrdb/v1/permission.proto";
 
 // QRDBService is the gRPC API for the QRDB distributed key-value database.
@@ -1330,6 +1332,20 @@ service QRDBService {
         option (qrdb.v1.permission) = "tenants:update:cross";
     }
 
+    // SetTenantPlacementPolicy records a tenant's signed placement policy
+    // (docs/plans/2210.md). Epoch 1 is claimed once; a later epoch replaces
+    // the current one only when it is the next. The signature is checked
+    // against the tenant's pinned signers before anything is written.
+    rpc SetTenantPlacementPolicy(SetTenantPlacementPolicyRequest) returns (TenantPlacementPolicyResponse) {
+        option (qrdb.v1.permission) = "tenants:update";
+    }
+
+    // GetTenantPlacementPolicy returns a tenant's current signed placement
+    // policy, or found=false when it has none.
+    rpc GetTenantPlacementPolicy(GetTenantPlacementPolicyRequest) returns (TenantPlacementPolicyResponse) {
+        option (qrdb.v1.permission) = "tenants:read";
+    }
+
     // TenantDelete removes a tenant and its metadata.
     rpc TenantDelete(TenantDeleteRequest) returns (google.protobuf.Empty) {
         option (qrdb.v1.permission) = "tenants:delete";
@@ -1597,6 +1613,33 @@ service QRDBService {
     // without returning its plaintext.
     rpc TenantDEKRewrap(TenantDEKRewrapRequest) returns (TenantDEKRewrapResponse) {
         option (qrdb.v1.permission) = "dek:rewrap";
+    }
+
+    // TenantDEKCreateKey creates a named key at version 1 beside the caller's
+    // default keyring. A taken name is AlreadyExists; a DEK provider without
+    // named keys is Unimplemented. Never returns key material.
+    rpc TenantDEKCreateKey(TenantDEKKeyRequest) returns (TenantDEKKey) {
+        option (qrdb.v1.permission) = "dek:create";
+    }
+
+    // TenantDEKListKeys lists the caller's named keys, sorted by name. The
+    // default keyring is not listed. Never returns key material.
+    rpc TenantDEKListKeys(TenantDEKRequest) returns (TenantDEKListKeysResponse) {
+        option (qrdb.v1.permission) = "dek:list";
+    }
+
+    // TenantDEKDisableKey disables the caller's named key key_name: from then
+    // on encrypt, decrypt and rotate under that name are FailedPrecondition.
+    // There is no enable. Answers the key's status, never key material.
+    rpc TenantDEKDisableKey(TenantDEKKeyRequest) returns (TenantDEKStatusResponse) {
+        option (qrdb.v1.permission) = "dek:disable";
+    }
+
+    // TenantDEKDestroyKey destroys the key of every version of the caller's
+    // named key key_name; what it sealed can never be decrypted again. The
+    // name stays taken. Answers the tombstone's status, never key material.
+    rpc TenantDEKDestroyKey(TenantDEKKeyRequest) returns (TenantDEKStatusResponse) {
+        option (qrdb.v1.permission) = "dek:destroy";
     }
 
     // -----------------------------------------------------------------------
@@ -2008,16 +2051,6 @@ enum SortTarget {
     SORT_BY_CREATE_REVISION = 2;
     SORT_BY_MOD_REVISION = 3;
     SORT_BY_VALUE = 4;
-}
-
-// ConsistencyLevel selects the read-consistency guarantee for a read
-// operation. UNSPECIFIED lets the server choose its default (linearizable),
-// keeping older clients that omit the field unaffected.
-enum ConsistencyLevel {
-    CONSISTENCY_LEVEL_UNSPECIFIED = 0;
-    CONSISTENCY_LEVEL_STRONG = 1;
-    CONSISTENCY_LEVEL_LINEARIZABLE = 2;
-    CONSISTENCY_LEVEL_EVENTUAL = 3;
 }
 
 // WriteMode selects the durability guarantee for a write operation.
@@ -2495,154 +2528,6 @@ message IndexScanResponse {
 // IndexListResponse returns the names of all registered indexes.
 message IndexListResponse {
     repeated string names = 1;
-}
-
-// ===========================================================================
-// Time-series messages (Tier 2)
-// ===========================================================================
-
-// TSTag is a key-value label for time-series data.
-message TSTag {
-    string key = 1;
-    string value = 2;
-}
-
-// TSDataPoint is a single time-series measurement.
-message TSDataPoint {
-    string metric = 1;
-    double value = 2;
-    int64 timestamp_ns = 3;
-    repeated TSTag tags = 4;
-}
-
-// TSWriteRequest stores a single data point.
-message TSWriteRequest {
-    TSDataPoint point = 1;
-}
-
-// TSWriteBatchRequest stores multiple data points.
-message TSWriteBatchRequest {
-    repeated TSDataPoint points = 1;
-}
-
-// TSQueryRequest retrieves data points in a time range.
-message TSQueryRequest {
-    string metric = 1;
-    int64 start_ns = 2;
-    int64 end_ns = 3;
-    repeated TSTag tags = 4;
-    int32 limit = 5;
-    bool descending = 6;
-    ConsistencyLevel consistency = 7;
-}
-
-// TSQueryResponse returns matching data points.
-message TSQueryResponse {
-    repeated TSDataPoint points = 1;
-}
-
-// AggFunc identifies an aggregation function.
-enum AggFunc {
-    AGG_AVG = 0;
-    AGG_SUM = 1;
-    AGG_MIN = 2;
-    AGG_MAX = 3;
-    AGG_COUNT = 4;
-    AGG_PERCENTILE = 5;
-}
-
-// TSAggregateRequest computes an aggregation over a time range.
-message TSAggregateRequest {
-    string metric = 1;
-    int64 start_ns = 2;
-    int64 end_ns = 3;
-    AggFunc function = 4;
-    int64 interval_ns = 5;
-    ConsistencyLevel consistency = 6;
-}
-
-// TSAggResult is an aggregation result for a single interval.
-message TSAggResult {
-    int64 timestamp_ns = 1;
-    double value = 2;
-    int64 count = 3;
-}
-
-// TSAggregateResponse returns the aggregation results.
-message TSAggregateResponse {
-    repeated TSAggResult results = 1;
-}
-
-// TSRichQueryRequest performs a rich query with aggregation, downsampling, and grouping.
-message TSRichQueryRequest {
-    string metric = 1;
-    repeated TSTag tags = 2;
-    int64 start_ns = 3;
-    int64 end_ns = 4;
-    AggFunc aggregation = 5;
-    int64 interval_ns = 6;
-    repeated string group_by = 7;
-    int32 limit = 8;
-    double percentile = 9;
-    ConsistencyLevel consistency = 10;
-}
-
-// TSRichQueryResponse returns the result of a rich query.
-message TSRichQueryResponse {
-    string metric = 1;
-    repeated TSTag tags = 2;
-    repeated TSDataPoint points = 3;
-    double aggregated_value = 4;
-    bool has_aggregated_value = 5;
-    repeated TSGroupedResult grouped_results = 6;
-}
-
-// TSGroupedResult is a grouped query result containing tags, points, and optional aggregation.
-message TSGroupedResult {
-    repeated TSTag tags = 1;
-    repeated TSDataPoint points = 2;
-    double aggregated_value = 3;
-    bool has_aggregated_value = 4;
-}
-
-// TSDeleteSeriesRequest deletes time-series data matching the criteria.
-message TSDeleteSeriesRequest {
-    string metric = 1;
-    repeated TSTag tags = 2;
-    int64 start_ns = 3;
-    int64 end_ns = 4;
-}
-
-// TSGetRetentionRequest retrieves the retention policy for a metric.
-message TSGetRetentionRequest {
-    string metric = 1;
-}
-
-// TSRetentionPolicyResponse returns the retention policy for a metric.
-message TSRetentionPolicyResponse {
-    int64 duration_ns = 1;
-    int64 resolution_ns = 2;
-    AggFunc aggregation = 3;
-}
-
-// TSSetRetentionRequest sets the retention policy for a metric.
-message TSSetRetentionRequest {
-    string metric = 1;
-    int64 duration_ns = 2;
-    int64 resolution_ns = 3;
-    AggFunc aggregation = 4;
-}
-
-// TSListMetricsRequest lists metric names matching a prefix.
-message TSListMetricsRequest {
-    string prefix = 1;
-    int32 limit = 2;
-    ConsistencyLevel consistency = 3;
-}
-
-// TSListMetricsResponse returns matching metric names.
-message TSListMetricsResponse {
-    repeated string metrics = 1;
 }
 
 // ===========================================================================
@@ -5413,6 +5298,29 @@ message TenantCreateRequest {
     // so_pin is the SO's second factor (auth.so_dual_factor), the PIN the
     // SO gate asks the SO for.
     string so_pin = 16;
+    // placement_policy is an optional signed placement policy at epoch 1
+    // (the JSON of pkg/placementpolicy.Policy), signed by the admin's key.
+    // It is checked before anything is created: an invalid policy creates
+    // nothing.
+    bytes placement_policy = 17;
+}
+
+// SetTenantPlacementPolicyRequest carries a signed placement policy, the
+// JSON of pkg/placementpolicy.Policy; its tenant field names the tenant.
+message SetTenantPlacementPolicyRequest {
+    bytes policy = 1;
+}
+
+// GetTenantPlacementPolicyRequest names the tenant whose policy is read.
+message GetTenantPlacementPolicyRequest {
+    string tenant_id = 1;
+}
+
+// TenantPlacementPolicyResponse is a tenant's current signed placement
+// policy as JSON; found is false, and policy empty, when it has none.
+message TenantPlacementPolicyResponse {
+    bool found = 1;
+    bytes policy = 2;
 }
 
 // TenantCreateResponse is the created tenant and its first admin's
@@ -5788,9 +5696,12 @@ message RegisterResponse {
 // ===========================================================================
 
 // TenantDEKRequest names the tenant a keyring call acts on. Empty means the
-// caller's own tenant, which is also the only tenant accepted.
+// caller's own tenant, which is also the only tenant accepted. key_name, on
+// status and rotate, names one of the tenant's named keys; empty means the
+// tenant's default keyring.
 message TenantDEKRequest {
     string tenant_id = 1;
+    string key_name  = 2;
 }
 
 // TenantDEKRetireRequest names the key version to retire.
@@ -5811,20 +5722,28 @@ message TenantDEKVersion {
     string key_ref         = 5;
 }
 
-// TenantDEKStatusResponse describes a tenant's keyring. current_version 0
-// means the tenant has no keyring yet.
+// TenantDEKStatusResponse describes a tenant's default keyring or one of its
+// named keys. current_version 0 means the tenant has no default keyring yet.
+// key_name is empty for the default keyring; disabled_at_unix and
+// destroyed_at_unix are 0 until a named key is disabled or destroyed.
 message TenantDEKStatusResponse {
-    string                    tenant_id       = 1;
-    string                    algorithm       = 2;
-    uint64                    current_version = 3;
-    repeated TenantDEKVersion versions        = 4;
+    string                    tenant_id         = 1;
+    string                    algorithm         = 2;
+    uint64                    current_version   = 3;
+    repeated TenantDEKVersion versions          = 4;
+    string                    key_name          = 5;
+    int64                     disabled_at_unix  = 6;
+    int64                     destroyed_at_unix = 7;
 }
 
 // TenantDEKEncryptRequest carries data to seal and its associated data.
+// key_name names the named key to seal under; empty means the tenant's
+// default keyring.
 message TenantDEKEncryptRequest {
     string tenant_id = 1;
     bytes  plaintext = 2;
     bytes  aad       = 3;
+    string key_name  = 4;
 }
 
 // TenantDEKEncryptResponse carries the opaque ciphertext and its version.
@@ -5834,10 +5753,13 @@ message TenantDEKEncryptResponse {
 }
 
 // TenantDEKDecryptRequest carries a ciphertext and its associated data.
+// key_name names the named key it was sealed under; empty means the tenant's
+// default keyring.
 message TenantDEKDecryptRequest {
     string tenant_id  = 1;
     bytes  ciphertext = 2;
     bytes  aad        = 3;
+    string key_name   = 4;
 }
 
 // TenantDEKDecryptResponse carries the plaintext and the version it was
@@ -5859,6 +5781,36 @@ message TenantDEKRewrapResponse {
     bytes  ciphertext   = 1;
     uint64 from_version = 2;
     uint64 to_version   = 3;
+}
+
+// TenantDEKKeyRequest names one of the caller's named keys. key_name is 1 to
+// 128 bytes of [A-Za-z0-9._-], starting with a letter or digit.
+message TenantDEKKeyRequest {
+    string tenant_id = 1;
+    string key_name  = 2;
+}
+
+// TenantDEKKey describes one named key: its name, current version and state.
+// provider_id and key_ref name the KEK (pkg/keywrap) that wrapped the current
+// version's key, for audit -- never the key itself; both are empty once the
+// key is destroyed. disabled_at_unix and destroyed_at_unix are 0 until the
+// key is disabled or destroyed.
+message TenantDEKKey {
+    string tenant_id         = 1;
+    string name              = 2;
+    string algorithm         = 3;
+    uint64 current_version   = 4;
+    int64  created_at_unix   = 5;
+    int64  disabled_at_unix  = 6;
+    int64  destroyed_at_unix = 7;
+    string provider_id       = 8;
+    string key_ref           = 9;
+}
+
+// TenantDEKListKeysResponse lists the caller's named keys, sorted by name.
+// Each key names its tenant.
+message TenantDEKListKeysResponse {
+    repeated TenantDEKKey keys = 1;
 }
 
 // ABACPolicy is one ABAC policy document, field for field the document the
@@ -6336,8 +6288,8 @@ message RebalanceMoveFailure {
     uint64 shard_id  = 1;
     string from_node = 2;
     string to_node   = 3;
-    // step is the dedicated-group move phase that failed; empty for a
-    // generic shard move.
+    // step is the move phase that failed; empty for a move refused before
+    // it started.
     string step      = 4;
     string error     = 5;
 }

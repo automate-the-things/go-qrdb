@@ -50,8 +50,9 @@ var (
 	_ storage.Storage = (*Engine)(nil)
 	_ storage.Syncer  = (*Engine)(nil)
 
-	_ storage.Exclusive  = (*Engine)(nil)
-	_ storage.ReadWriter = lockedView{}
+	_ storage.Exclusive      = (*Engine)(nil)
+	_ storage.PendingSettler = (*Engine)(nil)
+	_ storage.ReadWriter     = lockedView{}
 )
 
 // Engine is a file-based storage engine with a hashed, flat on-disk layout.
@@ -466,6 +467,18 @@ func (e *Engine) unlockWrites(err error) error {
 	err = e.unlockFiles(err)
 	e.lease.Release()
 	return err
+}
+
+// SettlePending implements storage.PendingSettler: it finishes the commit a
+// failed batch left journaled (commitBufferedOps keeps the journal when its
+// apply fails), as the next write would before it is admitted (lockWrites).
+// A nil error means no journal is left; an error means the commit is still
+// pending.
+func (e *Engine) SettlePending() error {
+	if err := e.lockWrites(); err != nil {
+		return err
+	}
+	return e.unlockWrites(nil)
 }
 
 // unlockFiles releases what lockFiles took and returns err, or the unlock's

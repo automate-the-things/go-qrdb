@@ -338,21 +338,26 @@ func TestTenantHomeUnavailableError_Message(t *testing.T) {
 }
 
 func TestNewLocalHomes_RefusesANilRegistry(t *testing.T) {
-	if _, err := NewLocalHomes(nil); !errors.Is(err, ErrNilRegistry) {
+	if _, err := NewLocalHomes(nil, newMemHomeOpener()); !errors.Is(err, ErrNilRegistry) {
 		t.Fatalf("NewLocalHomes(nil) = %v, want ErrNilRegistry", err)
 	}
 }
 
-// The standalone home store is the tenant barrier's own backend, under the
-// HomeName keyspace, through the resolver; nothing reaches the shared store.
-func TestLocalHomes_RecordsLiveInTheTenantBarrier(t *testing.T) {
+func TestNewLocalHomes_RefusesANilOpener(t *testing.T) {
+	_, _, reg, _ := newResolverFixture(t)
+	if _, err := NewLocalHomes(reg, nil); !errors.Is(err, ErrNilHomeOpener) {
+		t.Fatalf("NewLocalHomes(reg, nil) = %v, want ErrNilHomeOpener", err)
+	}
+}
+
+// The standalone home store is the home the opener opened over the tenant's
+// barrier, through the resolver; nothing reaches the shared store, and the
+// barrier's own store keeps no record (it holds seal material only).
+func TestLocalHomes_RecordsLiveInTheTenantHome(t *testing.T) {
 	f := newHomeFixture(t)
 	ctx := context.Background()
 	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
-	homes, err := NewLocalHomes(f.reg)
-	if err != nil {
-		t.Fatalf("NewLocalHomes: %v", err)
-	}
+	homes := newTestLocalHomes(t, f.reg)
 	f.router.SetHomeStoreSource(homes)
 	if err := f.router.EnsureHome(ctx, "vault"); err != nil {
 		t.Fatalf("EnsureHome: %v", err)
@@ -372,9 +377,12 @@ func TestLocalHomes_RecordsLiveInTheTenantBarrier(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTenant: %v", err)
 	}
-	got, err := tb.Get(ctx, HomeName+"/users/alice")
+	got, err := tenantHome(t, f, "vault").Get(ctx, "users/alice")
 	if err != nil || string(got) != "v" {
-		t.Fatalf("barrier Get(%s/users/alice) = (%q, %v), want the record", HomeName, got, err)
+		t.Fatalf("home Get(users/alice) = (%q, %v), want the record", got, err)
+	}
+	if keys, err := tb.List(ctx, HomeName+"/"); err != nil || len(keys) != 0 {
+		t.Fatalf("barrier store holds home records %v (%v); want none", keys, err)
 	}
 	if len(f.shared.data) != 0 {
 		t.Fatalf("shared store holds %v; want nothing", sharedKeys(f.shared))
@@ -393,12 +401,43 @@ func TestLocalHomes_RecordsLiveInTheTenantBarrier(t *testing.T) {
 	}
 }
 
+// TestLocalHomes_ConcurrentFirstLookupsShareOneHandle pins that concurrent
+// first HomeStore calls for one barrier all get the same store, so an index
+// declared through one constrains writes through every other.
+func TestLocalHomes_ConcurrentFirstLookupsShareOneHandle(t *testing.T) {
+	f := newHomeFixture(t)
+	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
+	for round := 0; round < 50; round++ {
+		homes := newTestLocalHomes(t, f.reg)
+		const callers = 16
+		stores := make([]kvstore.KVStore, callers)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range callers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				s, err := homes.HomeStore(context.Background(), "vault")
+				if err != nil {
+					t.Errorf("HomeStore: %v", err)
+				}
+				stores[i] = s
+			}()
+		}
+		close(start)
+		wg.Wait()
+		for i := 1; i < callers; i++ {
+			if stores[i] != stores[0] {
+				t.Fatalf("round %d: caller %d got a store of its own", round, i)
+			}
+		}
+	}
+}
+
 func TestLocalHomes_UnregisteredTenantFails(t *testing.T) {
 	_, _, reg, _ := newResolverFixture(t)
-	homes, err := NewLocalHomes(reg)
-	if err != nil {
-		t.Fatalf("NewLocalHomes: %v", err)
-	}
+	homes := newTestLocalHomes(t, reg)
 	ctx := context.Background()
 	if err := homes.EnsureHome(ctx, "ghost"); err == nil {
 		t.Fatal("EnsureHome for a tenant with no barrier here must fail")

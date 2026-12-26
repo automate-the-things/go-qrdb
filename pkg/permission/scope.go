@@ -150,7 +150,11 @@ var (
 // Caller-defined, per-tenant scope overrides must NOT use this function;
 // they belong in a TenantScopeStore so two tenants cannot collide on the
 // same permission name.
+//
+// Like Register, it panics on a permission inside the reserved "ext." prefix.
 func RegisterScope(scope Scope, perms ...Permission) {
+	assertNotReserved(perms)
+
 	scopeMu.Lock()
 	defer scopeMu.Unlock()
 	for _, p := range perms {

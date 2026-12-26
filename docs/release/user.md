@@ -79,6 +79,7 @@ is available; nothing is installed on the host.
 | `make docker-down-it` | removes an integration run's stack (`IT_PROJECT`) and keeps the image, which later runs of the same tree reuse |
 | `make -s it-image` | prints the integration image's content-addressed name, `qrdb-ci-it:<hash>` (`IT_IMAGE`) |
 | `make deps-check` | fails when a direct requirement is behind a latest release at least seven days old with no reason in its `go.mod`; a younger release is reported, not failed |
+| `make licence-check` | fails when a resolved Go or npm dependency has a licence `docs/licence-allowlist` does not allow, or one the check cannot identify; an exception there names the owner ruling that approved it |
 
 To raise a tool, change its line in `scripts/tool-pins.sh`, the only copy of
 the pin; `make check-tool-versions` fails when ci.yml or the Makefile carries
@@ -86,6 +87,18 @@ a second one. To hold a module below its latest release, put the reason in a `//
 comment on its `require` line, or on the comment line directly above it.
 
 ## Cutting a release
+
+**Every green push to `main` is released as an alpha without a hand step.**
+When CI passes on a push to `main`, `.github/workflows/release-on-push.yml`
+tags that commit with the next PATCH `-alpha` version after the highest `v*`
+tag (or `VERSION`, if that is higher), tags the lockstep modules with it, and
+dispatches the Release workflow on the tag. The result is a pre-release with
+the binaries, `SHA256SUMS` and the container image
+`ghcr.io/<repository owner>/go-qrdb:<version>`. A commit that already carries
+a `v*` tag is not tagged again, and no tag is ever moved. These tags are
+annotated by `github-actions[bot]`, not signed by an operator; cut a release
+by hand, as below, for a version that should carry its own changelog section
+and signed tags.
 
 1. **Prepare it as a change.** On a branch from `main`, run `make
    changelog-assemble VERSION=0.22.0-alpha`. It moves every `changelog.d`
@@ -98,7 +111,11 @@ comment on its `require` line, or on the comment line directly above it.
 2. **Once CI is green on that commit, run `make release-alpha
    VERSION=v0.22.0-alpha`** from a clone whose `HEAD` is exactly that commit.
    It creates the three signed tags and pushes them together in one atomic
-   push. This is the whole release action — nothing else to dispatch.
+   push. This is the whole release action — nothing else to dispatch. If
+   release-on-push has already tagged the commit with that version,
+   `release-alpha` refuses with `tag ... already exists` and the release is
+   already under way; if `release-alpha` tagged it first, release-on-push sees
+   the tag and does nothing.
 3. **Watch the Release workflow.** The tag push just started it. It
    re-validates the tag, VERSION and CHANGELOG, re-runs the build/lint/test
    gate against the tagged tree, builds the release artifacts, and publishes
@@ -106,6 +123,28 @@ comment on its `require` line, or on the comment line directly above it.
    fails, the tags are already published and immutable: diagnose from its
    logs, repair the cause, and release the next PATCH version. Never move or
    delete a tag.
+
+## When a tag has no release
+
+If a "Release on push" run fails after it pushed its tags, the version is
+tagged but has no release, and the next push to `main` takes the next version.
+Re-run the failed run. It creates no new tag: it starts the Release workflow
+for the tag it already pushed, and does nothing if that tag has a release or a
+Release run is queued or in progress.
+
+If the run can no longer be re-run, start the Release workflow by hand. First
+check that the tag has no release and no Release run under way, because a hand
+dispatch does not check:
+
+```
+gh release view v0.59.2-alpha
+gh run list --workflow release.yml --branch v0.59.2-alpha
+gh workflow run release.yml --ref v0.59.2-alpha
+```
+
+`--ref` must name the root `v*` tag; a dispatch on a branch fails in `validate`.
+If the Release run itself started and failed, see
+[When the Release workflow refuses](#when-the-release-workflow-refuses).
 
 ## When `release-alpha` refuses
 
@@ -151,6 +190,12 @@ Each release carries these files, `<v>` being `VERSION` (for example
 | `qrdbd-<v>-linux-arm64-fips` | the server, 64-bit Arm, Go FIPS 140-3 module |
 | `qrdb-<v>-linux-amd64`, `-linux-amd64-fips`, `-linux-arm64`, `-linux-arm64-fips` | the headless `qrdb` CLI, the same four ways |
 | `SHA256SUMS` | the SHA-256 of every binary above |
+| `go-qrdb-server-<v>-linux-amd64.tar.gz`, `-linux-arm64.tar.gz` | the server for a GUI's end-to-end tests |
+| `go-qrdb-sdk-<v>.tgz` | the TypeScript SDK's npm package |
+| `<file>.cdx.json` | the SBOM of each binary, tarball and npm package above |
+| `go-qrdb-module-<v>.cdx.json`, `go-qrdb-module-<directory>-<v>.cdx.json` | the SBOM of the root Go module and of each nested one, `/` in its directory written `-` |
+| `go-qrdb-image-<v>.cdx.json` | the SBOM of the container image |
+| `<file>.sha256` | the SHA-256 of each file above except `SHA256SUMS` |
 
 Every binary is statically linked (no cgo) and built with the default feature
 set (`make -s print-build-tags`) plus `gms_pure_go`. Because of that tag, the
@@ -178,5 +223,22 @@ selects the module at build time; the enforcement level is still the
 operator's, `GODEBUG=fips140=only` at run time, as
 [seal/fips140-mode.md](../seal/fips140-mode.md) explains.
 
-To build the same files locally, run `make release-artifacts`; to build one
+To build the binaries locally, run `make release-artifacts`; to build one
 platform, `make release-cross PLATFORM=linux/arm64` ([cli.md](cli.md)).
+
+### Software bills of materials
+
+Each SBOM is a CycloneDX 1.6 JSON file that lists the dependencies of one
+artifact with their versions and licences. The release build writes it from the
+artifact it has just built: a binary's from the build information Go linked
+into it, a tarball's from the binaries it holds, the image's from its
+filesystem (the Go binaries and the Debian packages), a Go module's from what
+the module resolves, and the npm package's from the SDK's lock file. An SBOM
+beside a file names that file's SHA-256, so the two can be matched.
+
+**The SBOMs are not signed.** Their `.sha256` files detect a damaged download,
+not a replaced one.
+
+`make release-assets` builds every file above. It needs the image's SBOM
+first, so run `make docker-build-release` and `make sbom-image` before it;
+`make sbom` alone rewrites the SBOMs of what is already in `dist/`.

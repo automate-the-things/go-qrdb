@@ -1057,6 +1057,12 @@ type InvitationClient interface {
 // current version; Retire destroys an old version and refuses the current
 // one. The keyring cannot know where ciphertexts are stored, so rewrap
 // everything under a version before retiring it.
+//
+// A tenant also keeps named keys beside that default keyring, each a separate
+// key with its own versions. Status, rotate, encrypt and decrypt act on the
+// named key their request's KeyName names, or on the default keyring when it
+// is empty. A node whose DEK provider has no named keys answers a named-key
+// call with Unimplemented (501).
 type DEKClient interface {
 	// TenantDEKStatus returns the keyring's versions. It never returns keys.
 	TenantDEKStatus(ctx context.Context, req *TenantDEKRequest) (*TenantDEKStatusResponse, error)
@@ -1076,6 +1082,25 @@ type DEKClient interface {
 	// TenantDEKRewrap re-seals a ciphertext under the current key version
 	// without returning its plaintext.
 	TenantDEKRewrap(ctx context.Context, req *TenantDEKRewrapRequest) (*TenantDEKRewrapResponse, error)
+
+	// TenantDEKCreateKey creates a named key at version 1. A name that is
+	// taken, by a destroyed key too, is refused with AlreadyExists (409).
+	TenantDEKCreateKey(ctx context.Context, req *TenantDEKKeyRequest) (*TenantDEKKey, error)
+
+	// TenantDEKListKeys lists the named keys, sorted by name. It never
+	// returns keys' material, and does not list the default keyring. The
+	// request's KeyName is not used.
+	TenantDEKListKeys(ctx context.Context, req *TenantDEKRequest) (*TenantDEKListKeysResponse, error)
+
+	// TenantDEKDisableKey disables a named key, one-way: encrypt, decrypt and
+	// rotate under its name are refused with FailedPrecondition (409) from
+	// then on.
+	TenantDEKDisableKey(ctx context.Context, req *TenantDEKKeyRequest) (*TenantDEKStatusResponse, error)
+
+	// TenantDEKDestroyKey destroys the key of every version of a named key,
+	// enabled or disabled. Its ciphertexts can never be decrypted again and
+	// its name stays taken.
+	TenantDEKDestroyKey(ctx context.Context, req *TenantDEKKeyRequest) (*TenantDEKStatusResponse, error)
 }
 
 // ---------------------------------------------------------------------------
@@ -1385,6 +1410,18 @@ type TenantClient interface {
 	// GetTenantRegistration reads a tenant's own registration mode and the
 	// effective mode Register enforces (tenants:read on the target).
 	GetTenantRegistration(ctx context.Context, tenantID string) (*TenantRegistration, error)
+
+	// SetTenantPlacementPolicy records req.Policy, a placement policy signed
+	// by the tenant's own signer, as req.TenantID's: epoch 1 when it has
+	// none, else the next epoch. It needs tenants:update on the tenant. A
+	// refused policy is a typed *PlacementPolicyRefusedError,
+	// *PlacementPolicyEpochConflictError, *PlacementPolicyTooFewNodesError
+	// or *PlacementPolicyTenantMismatchError on every transport.
+	SetTenantPlacementPolicy(ctx context.Context, req *SetTenantPlacementPolicyRequest) (*TenantPlacementPolicy, error)
+
+	// GetTenantPlacementPolicy reads tenantID's current signed placement
+	// policy (tenants:read on the tenant); Found is false when it has none.
+	GetTenantPlacementPolicy(ctx context.Context, tenantID string) (*TenantPlacementPolicy, error)
 
 	// AddTrustAnchors registers CA certificates as trust anchors of
 	// req.TenantID, which must be the caller's own tenant: certificates
