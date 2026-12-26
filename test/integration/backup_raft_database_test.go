@@ -83,6 +83,8 @@ func startRaftDatabaseBackupNode(t *testing.T, bin, cli, backupDir, backupKeyDir
 	n.adminCertPath, n.adminKeyPath = ca.boundAdminCert(t, t.TempDir())
 	n.connArgs = restConnArgs(ca, n.adminCertPath, n.adminKeyPath, n.adminPort)
 	createVolumePoolCLI(t, cli, n.connArgs, "default")
+	waitForReportedRaftTenantFeatures(t,
+		mtlsHTTPClientFromFiles(t, ca, n.adminCertPath, n.adminKeyPath, 15*time.Second), n.adminPort)
 	return n
 }
 

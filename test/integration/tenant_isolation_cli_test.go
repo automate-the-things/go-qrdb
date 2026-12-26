@@ -155,6 +155,9 @@ func createTenantWithAdminCert(t *testing.T, node *multiProtoNode, proto multiPr
 	// 20 s request timeout would cancel it first. The later --timeout wins.
 	args = append(args, "--timeout", tenantCreateResponseBound.String())
 	full := append(append([]string{}, node.cliArgsFor(proto)...), args...)
+	if isolationType == "raft" {
+		waitForNodeRaftTenantFeatures(t, node)
+	}
 	// A raft tenant's barrier key needs per-node-barrier-keys, which the
 	// cluster activates only once every member has committed it -- on a
 	// fresh or loaded cluster that can trail the first create. Until then
