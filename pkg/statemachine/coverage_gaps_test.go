@@ -960,7 +960,7 @@ func TestDiskBackend_RecoverSnapshot_ValLenReadError(t *testing.T) {
 	data := snapBuf.Bytes()
 	// count(4) + keyLen(4) + key(1) = 9 bytes — truncated before val-len
 	if len(data) < 9 {
-		t.Skip("snapshot too short for this test")
+		t.Fatalf("snapshot is %d bytes, want at least 9: the source saved no entry", len(data))
 	}
 	truncated := bytes.NewReader(data[:9])
 	dst := NewDiskBackend(newMemStorage())
@@ -1332,7 +1332,7 @@ func TestStandardBackend_RecoverSnapshot_KeyDataReadError(t *testing.T) {
 	data := snapBuf.Bytes()
 	// count(4) + keyLen(4) = 8 bytes but no actual key data
 	if len(data) < 8 {
-		t.Skip("snapshot too short")
+		t.Fatalf("snapshot is %d bytes, want at least 8: the source saved no entry", len(data))
 	}
 	truncated := bytes.NewReader(data[:8])
 	dst := NewStandardBackend()

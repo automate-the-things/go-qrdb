@@ -643,8 +643,9 @@ func TestGRPC_GetUserByUsername_NilService(t *testing.T) {
 }
 
 func TestGRPC_GetUserByUsername_Success(t *testing.T) {
-	userSvc := &mockUserService{
-		getResult: &user.User{
+	userSvc := &userLookupStub{
+		mockUserService: &mockUserService{},
+		u: &user.User{
 			ID:        1,
 			Username:  "alice",
 			TenantID:  "t1",
@@ -653,14 +654,6 @@ func TestGRPC_GetUserByUsername_Success(t *testing.T) {
 			UpdatedAt: testTime,
 		},
 	}
-	// GetUserByUsername calls GetUserByUsername on the service.
-	// mockUserService.GetUserByUsername always returns nil error, nil user
-	// but we override getResult for GetUser. For GetUserByUsername we need
-	// a dedicated mockUserService that returns getResult from GetUserByUsername.
-	userSvc2 := &struct{ *mockUserService }{userSvc}
-	_ = userSvc2
-	// Use the userSvc directly — its GetUserByUsername returns nil,nil which is fine
-	// for the nil-user -> nil proto path.
 	client, cleanup := startTestServerFull(t, WithUserService(userSvc))
 	defer cleanup()
 
@@ -670,8 +663,12 @@ func TestGRPC_GetUserByUsername_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetUserByUsername failed: %v", err)
 	}
-	// mockUserService.GetUserByUsername returns nil,nil so userToProto(nil)=nil
-	_ = resp
+	if resp.GetId() != 1 || resp.GetTenantId() != "t1" || resp.GetUsername() != "alice" {
+		t.Fatalf("resp = %+v, want id 1, tenant t1, username alice", resp)
+	}
+	if resp.GetLifecycle() != string(user.LifecycleActive) {
+		t.Fatalf("lifecycle = %q, want %q", resp.GetLifecycle(), user.LifecycleActive)
+	}
 }
 
 func TestGRPC_GetUserByUsername_Error(t *testing.T) {
@@ -710,8 +707,17 @@ func TestGRPC_GetUserByCertThumbprint_NilService(t *testing.T) {
 }
 
 func TestGRPC_GetUserByCertThumbprint_Success(t *testing.T) {
-	// mockUserService.UserByCertThumbprint returns nil,nil
-	userSvc := &mockUserService{}
+	userSvc := &userLookupStub{
+		mockUserService: &mockUserService{},
+		u: &user.User{
+			ID:        2,
+			Username:  "bob",
+			TenantID:  "t2",
+			Lifecycle: user.LifecycleActive,
+			CreatedAt: testTime,
+			UpdatedAt: testTime,
+		},
+	}
 	client, cleanup := startTestServerFull(t, WithUserService(userSvc))
 	defer cleanup()
 
@@ -721,8 +727,12 @@ func TestGRPC_GetUserByCertThumbprint_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetUserByCertThumbprint failed: %v", err)
 	}
-	// nil user -> nil proto response
-	_ = resp
+	if resp.GetId() != 2 || resp.GetTenantId() != "t2" || resp.GetUsername() != "bob" {
+		t.Fatalf("resp = %+v, want id 2, tenant t2, username bob", resp)
+	}
+	if resp.GetLifecycle() != string(user.LifecycleActive) {
+		t.Fatalf("lifecycle = %q, want %q", resp.GetLifecycle(), user.LifecycleActive)
+	}
 }
 
 func TestGRPC_GetUserByCertThumbprint_Error(t *testing.T) {
