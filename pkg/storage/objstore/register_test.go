@@ -226,14 +226,15 @@ func TestNewRegistrationAfterResolve(t *testing.T) {
 	const name = "register-test-race"
 	forgetProviders(t, name)
 	var calls, hooks int
-	providerResolved = func(provider string) {
-		hooks++
-		assert.Equal(t, name, provider)
-		assert.NoError(t, RegisterProvider(name, ProviderCredentials{}, memoryCreator(&calls)))
+	hook := func(o *options) {
+		o.providerResolved = func(provider string) {
+			hooks++
+			assert.Equal(t, name, provider)
+			assert.NoError(t, RegisterProvider(name, ProviderCredentials{}, memoryCreator(&calls)))
+		}
 	}
-	t.Cleanup(func() { providerResolved = func(string) {} })
 
-	_, err := New(name, map[string]string{}, WithCredentialFiles(fakeFiles(t)))
+	_, err := New(name, map[string]string{}, WithCredentialFiles(fakeFiles(t)), hook)
 	var unsupported *UnsupportedProviderError
 	require.ErrorAs(t, err, &unsupported)
 	assert.Equal(t, name, unsupported.Provider)

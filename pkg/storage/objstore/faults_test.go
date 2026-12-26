@@ -92,7 +92,7 @@ func newFaultEngine(t *testing.T) (*Engine, *faultStore) {
 		listFails: map[string]bool{},
 	}
 	e := &Engine{store: fs, journal: fs, provider: "memory"}
-	require.NoError(t, e.ensureFormatMarker())
+	require.NoError(t, e.ensureFormatMarkerFor(""))
 	return e, fs
 }
 
@@ -100,18 +100,18 @@ func TestEnsureFormatMarker_ProviderFaults(t *testing.T) {
 	t.Run("marker read fails", func(t *testing.T) {
 		e, fs := newFaultEngine(t)
 		fs.getFails[formatMarkerName] = true
-		assert.ErrorIs(t, e.ensureFormatMarker(), errProvider)
+		assert.ErrorIs(t, e.ensureFormatMarkerFor(""), errProvider)
 	})
 	t.Run("marker body unreadable", func(t *testing.T) {
 		e, fs := newFaultEngine(t)
 		fs.readFails[formatMarkerName] = true
-		assert.ErrorIs(t, e.ensureFormatMarker(), errProvider)
+		assert.ErrorIs(t, e.ensureFormatMarkerFor(""), errProvider)
 	})
 	t.Run("emptiness check fails", func(t *testing.T) {
 		e, fs := newFaultEngine(t)
 		require.NoError(t, fs.Storage.Delete(formatMarkerName))
 		fs.listFails[""] = true
-		assert.ErrorIs(t, e.ensureFormatMarker(), errProvider)
+		assert.ErrorIs(t, e.ensureFormatMarkerFor(""), errProvider)
 	})
 }
 

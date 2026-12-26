@@ -62,7 +62,7 @@ func newReclaimEngine(t *testing.T) (*Engine, *reclaimStore, *reclaimStore) {
 	t.Helper()
 	store, journal := newReclaimStore(t), newReclaimStore(t)
 	e := &Engine{store: store, journal: journal, provider: "memory"}
-	require.NoError(t, e.ensureFormatMarker())
+	require.NoError(t, e.ensureFormatMarkerFor(""))
 	require.NoError(t, e.Set([]byte("a"), []byte("1")))
 	require.NoError(t, e.Set([]byte("b"), []byte("2")))
 	require.NoError(t, journal.Storage.Put(journalName, strings.NewReader("pending")))
@@ -97,7 +97,7 @@ func TestReclaim_DeletesEveryObject(t *testing.T) {
 func TestReclaim_EmptyStoreWithoutJournal(t *testing.T) {
 	store, journal := newReclaimStore(t), newReclaimStore(t)
 	e := &Engine{store: store, journal: journal, provider: "memory"}
-	require.NoError(t, e.ensureFormatMarker())
+	require.NoError(t, e.ensureFormatMarkerFor(""))
 
 	// No journal object exists: its not-found delete is not an error.
 	require.NoError(t, e.Reclaim())
