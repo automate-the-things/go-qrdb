@@ -25,7 +25,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
+	"github.com/jeremyhahn/go-qrdb/internal/anonreq"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors"
 	"github.com/jeremyhahn/go-qrdb/pkg/clock"
@@ -1499,7 +1499,7 @@ func (s *CeremonyService) enrollmentOpenLocked(ctx context.Context) bool {
 // anonymous registration can slip in once enrollment has closed. Must be
 // called with s.mu held.
 func (s *CeremonyService) refuseClosedAnonymousEnrollmentLocked(ctx context.Context) error {
-	if sealedwindow.Anonymous(ctx) && !s.enrollmentOpenLocked(ctx) {
+	if anonreq.Is(ctx) && !s.enrollmentOpenLocked(ctx) {
 		return ErrEnrollmentClosed
 	}
 	return nil

@@ -83,9 +83,6 @@ var leanStandaloneForbidden = []leanRule{
 // gate, and so does a listed edge the fixture no longer has -- delete it in the
 // change that removes it, so the table only shrinks.
 var leanStandaloneEdges = map[string]bool{
-	// Sealed-window contract types.
-	"pkg/auth -> pkg/api/sealedwindow": true,
-
 	// The gRPC proto and chi types in the shared auth chain.
 	"pkg/auth/middleware -> github.com/go-chi/chi/v5": true,
 
@@ -96,9 +93,6 @@ var leanStandaloneEdges = map[string]bool{
 	// The Raft backend, reached through pkg/service.
 	"pkg/backend/raft -> github.com/jeremyhahn/go-quicraft/pkg": true,
 	"pkg/backend/raft -> pkg/cluster/featuregate":               true,
-
-	// Sealed-window contract types.
-	"pkg/ceremony -> pkg/api/sealedwindow": true,
 
 	// Cluster feature gates and membership.
 	"pkg/clusterenroll -> pkg/cluster/featuregate": true,
