@@ -74,7 +74,8 @@ qrdb admin capabilities --output json
 
 Read `mode`, `lease` and `watch` from the result. Every verb is served in both
 run modes and on every storage backend; `lease` or `watch` reads false only
-where the operator set `lease.enabled` or `watch.enabled` to false. See
+where the operator set `lease.enabled` or `watch.enabled` to false, and the node
+then refuses the calls, naming the key. See
 [api.md](api.md) and [../run-modes/cli.md](../run-modes/cli.md).
 
 ## Parity

@@ -106,6 +106,7 @@ registry ([architecture.md](architecture.md#what-the-spec-row-stored-configurati
 | A wire protocol enabled without its build tag | boot-time error **naming the tag** (`ValidateCapabilities`) |
 | `protocols.mysql` or `protocols.postgresql` with `tls.enabled` or `auth.enabled` false | `*ValidationError` on `tls.enabled` or `auth.enabled` from `Validate`; the node does not start |
 | etcd enabled on a database | any backend serves etcd |
+| `mvcc.enabled: false` with `etcd.enabled: true` on a database | `*ValidationError` on that database's `etcd.enabled`, naming `mvcc.enabled` |
 | Objstore as `raft.sm_storage` | refused — snapshot/backup tier only |
 | Non-pebble `sm_storage` with a state machine that carries its own storage (anything but `disk`, `fast`) | refused |
 | Per-database barrier on a database sharing the default store | refused |
