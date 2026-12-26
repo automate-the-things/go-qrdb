@@ -153,7 +153,7 @@ key usage, or another set of extended key usages).
 
 `ThresholdInitializer` supports hardware-native threshold ceremonies;
 implementations are registered through `ThresholdRegistry` and ship in go-xkms.
-qrdb ships only `NoopThresholdInitializer`.
+qrdb ships none.
 
 ## Relationship to firstboot
 

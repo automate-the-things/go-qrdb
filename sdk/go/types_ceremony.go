@@ -124,9 +124,6 @@ type ThresholdStatus = ceremony.ThresholdStatus
 // ThresholdInitializer is the interface for HSM threshold implementations.
 type ThresholdInitializer = ceremony.ThresholdInitializer
 
-// NoopThresholdInitializer is a no-op threshold initializer for non-HSM modes.
-type NoopThresholdInitializer = ceremony.NoopThresholdInitializer
-
 // ThresholdFactory creates ThresholdInitializer instances.
 type ThresholdFactory = ceremony.ThresholdFactory
 
