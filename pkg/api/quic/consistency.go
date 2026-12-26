@@ -37,6 +37,25 @@ func readOptsFromWire(level pb.ConsistencyLevel) (consistency.ReadOptions, bool)
 	}
 }
 
+// readOptsFromString parses the consistency level a JSON payload names. An
+// empty string returns (zero, false, nil), signalling the handler to use the
+// default read path. A name that is not a level returns the parse error, which
+// the handler wraps. A level returns its ReadOptions, with AllowStale set when
+// the level is Eventual.
+func readOptsFromString(level string) (consistency.ReadOptions, bool, error) {
+	if level == "" {
+		return consistency.ReadOptions{}, false, nil
+	}
+	parsed, err := consistency.ParseLevel(level)
+	if err != nil {
+		return consistency.ReadOptions{}, false, err
+	}
+	return consistency.ReadOptions{
+		Consistency: parsed,
+		AllowStale:  parsed == consistency.Eventual,
+	}, true, nil
+}
+
 // vectorConsistencyFromWire maps a proto ConsistencyLevel to the vector
 // service's ConsistencyLevel. UNSPECIFIED maps to ConsistencyStrong, which
 // is the zero value and preserves the behavior of clients that formerly sent

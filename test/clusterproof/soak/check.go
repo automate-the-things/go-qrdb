@@ -257,11 +257,11 @@ func memberDigest(dir, rel string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	sum := sha256.New()
-	if _, err := io.Copy(sum, f); err != nil {
+	sum, err := readerDigest(f)
+	if err != nil {
 		return "", &BundleError{Path: dir, Reason: "cannot read " + rel, Err: err}
 	}
-	return hex.EncodeToString(sum.Sum(nil)), nil
+	return sum, nil
 }
 
 // fileDigest is the hex SHA-256 of the file at p, hashed as it is read.
@@ -271,8 +271,13 @@ func fileDigest(p string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
+	return readerDigest(f)
+}
+
+// readerDigest is the hex SHA-256 of what r yields, hashed as it is read.
+func readerDigest(r io.Reader) (string, error) {
 	sum := sha256.New()
-	if _, err := io.Copy(sum, f); err != nil {
+	if _, err := io.Copy(sum, r); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(sum.Sum(nil)), nil

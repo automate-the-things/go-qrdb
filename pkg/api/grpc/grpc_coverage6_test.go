@@ -1317,14 +1317,6 @@ func TestGRPC_DatabaseSeal_NilService(t *testing.T) {
 }
 
 func TestGRPC_DatabaseSeal_Error(t *testing.T) {
-	svc := newMockDatabaseService()
-	svc.dropErr = errors.New("seal failed") // Use dropErr as a proxy; we need SealDatabase to error.
-	// Inline mock override:
-	type sealableDB struct {
-		*mockDatabaseService
-	}
-	_ = sealableDB{}
-
 	// Use a direct server call to inject error
 	server := &qrdbServiceServer{databaseSvc: &sealErrorDatabaseService{}}
 	_, err := server.DatabaseSeal(context.Background(), &pb.DatabaseSealRequest{Name: "testdb"})

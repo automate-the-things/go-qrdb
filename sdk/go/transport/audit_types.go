@@ -127,8 +127,8 @@ type ChainContinuityResult struct {
 // AuditClient is the interface for audit event emission and retrieval over
 // any transport.
 // Authorization: EmitAudit requires "audit:emit"; QueryAudit requires
-// "audit:query".
-// TODO: switch to permission.AuditEmit/AuditQuery constants once Phase 2 lands.
+// "audit:query" (permission.AuditQuery). pkg/permission declares no constant
+// for "audit:emit".
 type AuditClient interface {
 	// EmitAudit records a compliance-grade audit event. The underlying
 	// logger contract is best-effort and non-blocking; the error return

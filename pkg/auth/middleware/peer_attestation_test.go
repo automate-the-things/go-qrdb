@@ -512,13 +512,6 @@ func grpcPeerContext(ck certKey) context.Context {
 // middleware answered 403": REST reports through the response, not an error.
 var errRESTRefusedByGate = errors.New("REST: refused with 403 before the handler")
 
-type fakeServerStream struct {
-	grpc.ServerStream
-	ctx context.Context
-}
-
-func (s *fakeServerStream) Context() context.Context { return s.ctx }
-
 func TestPeerAttestationGate_ReachesEveryTransportWithAPeer(t *testing.T) {
 	const unaryMethod = "/qrdb.v1.QRDBService/Get"
 	const streamMethod = "/qrdb.v1.QRDBService/Watch"
@@ -558,7 +551,7 @@ func TestPeerAttestationGate_ReachesEveryTransportWithAPeer(t *testing.T) {
 			return err
 		}},
 		"gRPC and unix (stream)": {streamPerm, func(m *AuthMiddleware, ck certKey) error {
-			return m.StreamInterceptor()(nil, &fakeServerStream{ctx: grpcPeerContext(ck)}, &grpc.StreamServerInfo{FullMethod: streamMethod},
+			return m.StreamInterceptor()(nil, &mockServerStream{ctx: grpcPeerContext(ck)}, &grpc.StreamServerInfo{FullMethod: streamMethod},
 				func(any, grpc.ServerStream) error { return nil })
 		}},
 		"QUIC": {gatedPerm, func(m *AuthMiddleware, ck certKey) error {

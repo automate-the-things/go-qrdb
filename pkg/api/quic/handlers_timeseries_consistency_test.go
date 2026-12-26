@@ -16,6 +16,7 @@ package quic
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -353,5 +354,33 @@ func TestHandleTSListMetrics_EmptyConsistency_RoutesToPlain(t *testing.T) {
 
 	if !plainCalled {
 		t.Fatal("plain ListMetrics was not called")
+	}
+}
+
+// TestHandleTSConsistency_UnknownLevelIsRefused verifies that both JSON
+// handlers refuse a consistency string that names no level, and read nothing.
+func TestHandleTSConsistency_UnknownLevelIsRefused(t *testing.T) {
+	tsSvc := &mockTimeSeriesService{
+		queryRichFn: func(context.Context, *timeseries.QueryRequest) (*timeseries.QueryResult, error) {
+			t.Error("QueryRich must not be called for an unknown level")
+			return &timeseries.QueryResult{}, nil
+		},
+		listMetricsFn: func(string, int) ([]string, error) {
+			t.Error("ListMetrics must not be called for an unknown level")
+			return nil, nil
+		},
+	}
+	srv := newTestServer(&mockKVService{}, &mockAdminService{}, WithTimeSeries(tsSvc))
+
+	for name, handle := range map[string]func(context.Context, []byte) ([]byte, error){
+		"rich query":   srv.handleTSRichQuery,
+		"list metrics": srv.handleTSListMetrics,
+	} {
+		_, err := handle(context.Background(), []byte(`{"consistency":"sometimes"}`))
+		var refused *UnmarshalError
+		var unknown *consistency.UnknownLevelError
+		if !errors.As(err, &refused) || !errors.As(err, &unknown) {
+			t.Errorf("%s: error = %v, want *UnmarshalError wrapping *consistency.UnknownLevelError", name, err)
+		}
 	}
 }

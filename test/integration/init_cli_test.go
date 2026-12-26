@@ -225,10 +225,11 @@ func TestInit_CLI_PINSources(t *testing.T) {
 //
 // Fixed: WithCeremonyCA (gRPC, QUIC, Unix) plus WithRegisterCeremonyCA (the
 // Unix/gRPC shared qrdbServiceServer registration path) now thread the same
-// ceremony.CeremonyCA pkg/server passes to REST and MCP. Each transport's
-// CeremonyInitialize/handleCeremonyInitialize also fails closed with a typed
-// *CeremonyCANotConfiguredError instead of dereferencing a nil CA if the
-// server option was never applied. ceremonyInitProtocols is therefore back
+// ceremony.CeremonyCA pkg/server passes to REST and MCP. If the server option
+// was never applied, each transport fails closed with a typed error instead of
+// dereferencing a nil CA: gRPC and Unix with *CeremonyCANotConfiguredError,
+// QUIC with *ceremony.AdminCredentialRequiresCAError on the paths that need a
+// CA to sign with. ceremonyInitProtocols is therefore back
 // to the full set, and TestInit_CLI_CeremonyCAGap_GRPCQUICUnix (the former
 // panic reproduction) has been removed in favor of this file's positive
 // per-protocol coverage below.

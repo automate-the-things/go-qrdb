@@ -1793,7 +1793,7 @@ func TestSnapshotRequestError(t *testing.T) {
 	}
 }
 
-func TestHttpStatusText(t *testing.T) {
+func TestFetchResponseError_StatusCodes(t *testing.T) {
 	tests := []struct {
 		code int
 		want string
@@ -1802,11 +1802,17 @@ func TestHttpStatusText(t *testing.T) {
 		{404, "404"},
 		{503, "503"},
 		{100, "100"},
+		// Outside the three-digit range the code is still printed as it is.
+		{0, "0"},
+		{99, "99"},
+		{1000, "1000"},
+		{-1, "-1"},
 	}
 	for _, tt := range tests {
-		got := httpStatusText(tt.code)
-		if got != tt.want {
-			t.Fatalf("httpStatusText(%d) = %q, want %q", tt.code, got, tt.want)
+		err := &FetchResponseError{URL: "http://localhost/status", StatusCode: tt.code}
+		want := "rest: unexpected status " + tt.want + " for http://localhost/status"
+		if got := err.Error(); got != want {
+			t.Errorf("FetchResponseError{StatusCode: %d}.Error() = %q, want %q", tt.code, got, want)
 		}
 	}
 }

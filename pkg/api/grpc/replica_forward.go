@@ -46,9 +46,10 @@ import (
 )
 
 // WithReplicaForwarding makes this listener forward a unary request it
-// refuses because the node holds no replica of the database to a node that
-// does, on the caller's behalf (docs/replica-forwarding). Without it the
-// listener answers the refusal. Streaming methods are never forwarded.
+// refuses, on the caller's behalf (docs/replica-forwarding): to a node that
+// holds a replica when this node holds none of the database, and to the leader
+// the refusal names when this node is not the leader. Without it the listener
+// answers the refusal. Streaming methods are never forwarded.
 func WithReplicaForwarding(cfg replicaforward.Config) ServerOption {
 	return func(s *Server) {
 		c := cfg
@@ -57,8 +58,9 @@ func WithReplicaForwarding(cfg replicaforward.Config) ServerOption {
 }
 
 // ReplicaForwarder forwards a gRPC request this node refused with
-// NotAReplica to a replica, carrying a signed assertion of the caller, and
-// relays the replica's answer. The TCP listener installs it through
+// NotAReplica to a replica, and one it refused with NotLeader to the leader
+// that refusal names, carrying a signed assertion of the caller, and relays
+// the answer. The TCP listener installs it through
 // WithReplicaForwarding; the Unix socket listener, which serves the same
 // services, installs it directly and forwards over gRPC.
 type ReplicaForwarder struct {
