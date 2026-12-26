@@ -4,19 +4,18 @@
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
-Copyright 2026 Jeremy Hahn
+Copyright (c) 2026 Jeremy Hahn
+Copyright (c) 2026 Automate The Things, LLC
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+This file is part of go-qrdb.
 
-http://www.apache.org/licenses/LICENSE-2.0
+go-qrdb is dual-licensed:
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact licensing@automatethethings.com for commercial licensing options.
 -->
 
 ## Where it lives
@@ -140,6 +139,12 @@ Release workflow's `publish` job uses the run's own token, scoped by its
 No `docs/testing/` folder exists, so the per-feature integration-test
 tooling that spans every OTHER folder documents itself here, beside the
 other whole-tree test/buildgates gates this file already tracks.
+
+Two rules hold for any change to this tooling. `lint-gates` keeps `vet` and
+`vet-sdk` until a comparison shows that golangci-lint's `govet` runs the same
+analyzers under the same tag sets. A file of `test/integration/api` moves into
+a self-spawned feature suite only with a table, in the pull request, that maps
+each of its tests to an equal or stronger one.
 
 | File | Holds |
 |---|---|
@@ -712,6 +717,15 @@ test on arm64 or runs a shipped binary. Three steps close that gap:
   step that executes what ships. A foreign binary cannot run natively, so it
   refuses a `PLATFORM` that is not the host's. `make test-release-smoke` (a
   lint gate) pins it with stub artifacts.
+- The release's SBOMs come from `scripts/sbom`, run by
+  `scripts/release-assets.sh`. `make sbom` writes one for each binary, tarball
+  and Go module into `dist/`; `make sbom-image` writes the image's into `bin/`
+  (`IMAGE_SBOM_DIR`), because the Release workflow builds the image in a job
+  of its own, which hands the file to the publish job. `make
+  release-assets-check` fails when an artifact has no SBOM, when an SBOM is
+  not CycloneDX, or when it names another build's SHA-256.
+  `test/buildgates/release_assets_test.go` pins those refusals, and that a new
+  `go.mod` gets an SBOM. They are not signed yet.
 
 ### Cluster stage, locally
 

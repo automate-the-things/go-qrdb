@@ -291,6 +291,8 @@ Beyond the fixed `kv` table, QRDB supports user-defined relational tables create
 
 Rows are stored with a **binary** row codec (`catalog.RowCodec`), not as JSON documents the way `entity_table.go` stores entities: JSON round-trips `int64` through `float64` (silent loss above 2^53) and cannot represent `DECIMAL` exactly. Primary keys are encoded with an **order-preserving** codec (`catalog.KeyCodec`), so a prefix scan of the table's data prefix returns rows in primary key order and a leading-prefix match on a composite key is a bounded scan rather than a full scan.
 
+`DATE`, `DATETIME` and `TIMESTAMP` values are stored as a signed 64-bit count of microseconds since the Unix epoch, in UTC: little-endian in a row, sign-flipped big-endian in a primary key or an index entry, so keys sort by date. Microseconds are the finest unit either wire protocol carries. Every value of the years 1000 to 9999 is read back as it was written. A value the codec cannot hold is refused with a typed error and nothing is stored. Rows carry format version 2; a row of any other format version is refused with `catalog.UnsupportedRowFormatError` and is never decoded. A table written by an earlier release is not migrated: it is dropped and created again (row `public-surface-stability`; company ruling 1872). Members write format version 2 only once every member advertises its cluster feature (row `rolling-upgrades`, clause (4)); until then every member writes the format of the previous release, so no member is handed a row it refuses.
+
 ```sql
 CREATE TABLE users (
     id    BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
