@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package clusterenroll
 
@@ -1125,6 +1124,25 @@ type JoinClientOptions struct {
 
 	// Timeout bounds the dial, handshake and exchange. Zero uses DefaultTimeout.
 	Timeout time.Duration
+
+	// releasePassedAt, when set, holds when the member's release last passed
+	// the probe with no answered join since. JoinCSR writes it, and skips
+	// the probe while it is recent (releaseRecentlyPassed).
+	releasePassedAt *time.Time
+}
+
+// joinReleaseReuse is how long a tokenless joiner relies on a release probe
+// whose join connection was then dropped. The probe and the join each spend
+// one attempt of joinAttemptRatePolicy, so a joiner polling faster than two
+// attempts are refilled would otherwise spend every one on the probe and
+// never present its CSR: this is the time the policy takes to refill two.
+const joinReleaseReuse = 10 * time.Second
+
+// releaseRecentlyPassed reports whether this join may skip the release
+// probe. A join that carries a token never does: the probe is what keeps the
+// token from a member outside the joiner's set.
+func (o *JoinClientOptions) releaseRecentlyPassed() bool {
+	return o.Token == "" && o.releasePassedAt != nil && time.Since(*o.releasePassedAt) < joinReleaseReuse
 }
 
 func (o *JoinClientOptions) timeout() time.Duration {
@@ -1152,8 +1170,13 @@ func JoinCSR(ctx context.Context, opts *JoinClientOptions, csrDER []byte, nodeUR
 
 	// The member's release first, on its own connection: a member outside
 	// the joiner's set never receives the token.
-	if err := probeMemberRelease(ctx, opts, suite, serverKey); err != nil {
-		return nil, err
+	if !opts.releaseRecentlyPassed() {
+		if err := probeMemberRelease(ctx, opts, suite, serverKey); err != nil {
+			return nil, err
+		}
+		if opts.releasePassedAt != nil {
+			*opts.releasePassedAt = time.Now()
+		}
 	}
 
 	dialer := net.Dialer{Timeout: opts.timeout()}

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package main
 
@@ -24,10 +23,14 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
+// consistencyUsage is the --consistency help text of every kv read command. It
+// names every value transport.ParseConsistencyLevel accepts.
+const consistencyUsage = "Read consistency: strong, linearizable, eventual (alias stale), or follower_read"
+
 // readConsistencyOpts converts a --consistency flag string into SDK read
 // options. An empty string yields no option, letting the server apply its
 // default (linearizable). Accepted values: strong, linearizable, eventual
-// (alias: stale).
+// (alias: stale), follower_read.
 func readConsistencyOpts(level string) ([]transport.ReadOption, error) {
 	if level == "" {
 		return nil, nil
@@ -188,7 +191,7 @@ func newKVGetCmd() *cobra.Command {
 
 	cmd.Flags().BoolVar(&showRevision, "revision", false, "Include MVCC revision metadata")
 	cmd.Flags().Int64Var(&atRevision, "at-revision", 0, "Retrieve key at a specific historical revision")
-	cmd.Flags().StringVar(&consistency, "consistency", "", "Read consistency: strong, linearizable, or eventual")
+	cmd.Flags().StringVar(&consistency, "consistency", "", consistencyUsage)
 
 	return cmd
 }
@@ -248,7 +251,7 @@ func newKVListCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&consistency, "consistency", "", "Read consistency: strong, linearizable, or eventual")
+	cmd.Flags().StringVar(&consistency, "consistency", "", consistencyUsage)
 
 	return cmd
 }
@@ -281,7 +284,7 @@ func newKVExistsCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&consistency, "consistency", "", "Read consistency: strong, linearizable, or eventual")
+	cmd.Flags().StringVar(&consistency, "consistency", "", consistencyUsage)
 
 	return cmd
 }
@@ -376,7 +379,7 @@ func newKVRangeCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&keysOnly, "keys-only", false, "Return only keys without values")
 	cmd.Flags().StringVar(&sortOrder, "sort-order", "", "Sort order: asc, desc")
 	cmd.Flags().StringVar(&sortBy, "sort-by", "", "Sort target: key, value, version, create, mod")
-	cmd.Flags().StringVar(&consistency, "consistency", "", "Read consistency: strong, linearizable, or eventual")
+	cmd.Flags().StringVar(&consistency, "consistency", "", consistencyUsage)
 
 	return cmd
 }
