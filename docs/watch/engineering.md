@@ -174,7 +174,7 @@ ordinary service error would hand back a generic `RequestError` and break
 | Missing `watch:watch` | stream refused at open | **yes** |
 | Barrier sealed | stream refused | **yes** |
 | Start revision above current | accepted at open; delivers once a change reaches that revision | n/a — nothing to fail; the revision has simply not happened yet |
-| Start revision at or below the watched database's compaction floor | `WatchCompactedError` | **yes** — never silently starts live instead. The floor is the one covering the watched key or range, so another database's compaction never cancels this watch |
+| Start revision at or below the watched database's compaction floor | `WatchCompactedError` | **yes** — never silently starts live instead. A start revision equal to the floor is refused too, though etcd accepts one: compaction deletes the change log at the floor, so that revision's events cannot be replayed. The floor is the one covering the watched key or range, so another database's compaction never cancels this watch |
 | Every `watch.max_watchers` slot held | `WatcherLimitError` at open | **yes** — no watcher is registered |
 | Caller context cancelled | stream ends, channel closed | n/a |
 
