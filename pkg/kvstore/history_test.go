@@ -83,6 +83,30 @@ func TestSwapErasingHistory_MemoryStoreSwapsOnTheExpectedValueOnly(t *testing.T)
 	require.Equal(t, []byte("v2"), got)
 }
 
+// failingSwapStore is a memory store whose own CompareAndSwap fails.
+type failingSwapStore struct {
+	*MemoryKVStore
+	err error
+}
+
+func (s failingSwapStore) CompareAndSwap(context.Context, string, []byte, []byte) (bool, error) {
+	return false, s.err
+}
+
+// A type that embeds the memory store swaps through its own CompareAndSwap.
+func TestSwapErasingHistory_WrapperOfAMemoryStoreUsesItsOwnSwap(t *testing.T) {
+	ctx := context.Background()
+	store := failingSwapStore{MemoryKVStore: NewMemoryKVStore(), err: context.DeadlineExceeded}
+	require.NoError(t, store.Put(ctx, "k", []byte("v1")))
+
+	swapped, err := SwapErasingHistory(ctx, store, "k", []byte("v1"), []byte("v2"))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.False(t, swapped)
+	got, err := store.Get(ctx, "k")
+	require.NoError(t, err)
+	require.Equal(t, []byte("v1"), got)
+}
+
 // Every namespaced form -- over an atomic store and over one that also takes
 // guarded batches -- confines the key and hands back the inner store's answer.
 func TestSwapErasingHistory_NamespacedStoreConfinesTheKey(t *testing.T) {
