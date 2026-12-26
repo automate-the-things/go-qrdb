@@ -125,13 +125,7 @@ func (s *qrdbServiceServer) DatabaseUpdateEtcd(ctx context.Context, req *pb.Data
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "database"})
 	}
 
-	etcd := &database.EtcdConfig{
-		Enabled:             req.GetEnabled(),
-		ListenAddr:          req.GetListenAddr(),
-		AdvertiseClientURLs: req.GetAdvertiseClientUrls(),
-	}
-
-	info, err := s.databaseSvc.UpdateEtcdForTenant(ctx, req.GetName(), etcd)
+	info, err := s.databaseSvc.UpdateEtcdForTenant(ctx, req.GetName(), protoEtcdConfigToDomain(req))
 	if err != nil {
 		return nil, mapServiceError(err)
 	}
@@ -336,14 +330,24 @@ func protoProtocolConfigToDomain(p *pb.DatabaseProtocolConfig) database.Protocol
 	}
 
 	if e := p.GetEtcd(); e != nil {
-		pc.Etcd = &database.EtcdConfig{
-			Enabled:             e.GetEnabled(),
-			ListenAddr:          e.GetListenAddr(),
-			AdvertiseClientURLs: e.GetAdvertiseClientUrls(),
-		}
+		pc.Etcd = protoEtcdConfigToDomain(e)
 	}
 
 	return pc
+}
+
+// protoEtcdConfigToDomain converts the etcd settings of a message that carries
+// them, DatabaseEtcdConfig or DatabaseUpdateEtcdRequest, to a domain EtcdConfig.
+func protoEtcdConfigToDomain(e interface {
+	GetEnabled() bool
+	GetListenAddr() string
+	GetAdvertiseClientUrls() []string
+}) *database.EtcdConfig {
+	return &database.EtcdConfig{
+		Enabled:             e.GetEnabled(),
+		ListenAddr:          e.GetListenAddr(),
+		AdvertiseClientURLs: e.GetAdvertiseClientUrls(),
+	}
 }
 
 // protoRaftConfigToDomain converts a DatabaseRaftConfig proto to a domain

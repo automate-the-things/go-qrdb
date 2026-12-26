@@ -530,7 +530,7 @@ func (s *tenantBarrierServer) ShareClaimComplete(ctx context.Context, req *pb.Te
 }
 
 // ---------------------------------------------------------------------------
-// Error mapping helpers for tenant barrier ceremony operations
+// Quorum / rekey handlers
 // ---------------------------------------------------------------------------
 
 // QuorumBegin issues a quorum challenge to a tenant share holder. It is
