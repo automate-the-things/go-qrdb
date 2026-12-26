@@ -1115,39 +1115,54 @@ func TestSearchSimilar_WithFilters(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.SearchSimilar(context.Background(), &transport.SearchSimilarRequest{
-		Namespace:       "ns1",
-		QueryVector:     []float32{0.1, 0.2},
-		K:               10,
-		EfSearch:        100,
-		MinScore:        0.5,
-		MetadataFilter:  map[string]interface{}{"k": "v"},
-		IncludeVectors:  true,
-		IncludeMetadata: true,
+		Namespace:   "ns1",
+		QueryVector: []float32{0.1, 0.2},
+		K:           10,
+		EfSearch:    100,
+		MinScore:    new(float32(0)),
 	})
 	if err != nil {
 		t.Fatalf("SearchSimilar: %v", err)
 	}
+
+	_, err = tr.SearchSimilar(context.Background(), &transport.SearchSimilarRequest{
+		Namespace:      "ns1",
+		QueryVector:    []float32{0.1, 0.2},
+		K:              10,
+		MetadataFilter: map[string]interface{}{"k": "v"},
+	})
+	if _, ok := errors.AsType[*transport.CapabilityUnsupportedError](err); !ok {
+		t.Fatalf("SearchSimilar with a filter the tool does not take: %v", err)
+	}
 }
 
-func TestHybridSearch_WithReranking(t *testing.T) {
+func TestHybridSearch_RefusesReranking(t *testing.T) {
 	svc := newMockVectorSvc()
 	tr, cleanup := connectVectorInProcess(t, svc)
 	defer cleanup()
 
 	_, err := tr.HybridSearch(context.Background(), &transport.HybridSearchRequest{
-		Namespace:          "ns1",
-		QueryVector:        []float32{0.1},
-		K:                  10,
-		EfSearch:           100,
-		MinScore:           0.5,
-		MetadataFilter:     map[string]interface{}{"k": "v"},
-		FilterOperator:     "AND",
-		RerankingAlgorithm: "weighted",
-		IncludeVectors:     true,
-		IncludeMetadata:    true,
+		Namespace:       "ns1",
+		QueryVector:     []float32{0.1},
+		K:               10,
+		EfSearch:        100,
+		MinScore:        new(float32(-0.5)),
+		MetadataFilter:  map[string]interface{}{"k": "v"},
+		FilterOperator:  "AND",
+		IncludeMetadata: true,
 	})
 	if err != nil {
 		t.Fatalf("HybridSearch: %v", err)
+	}
+
+	_, err = tr.HybridSearch(context.Background(), &transport.HybridSearchRequest{
+		Namespace:          "ns1",
+		QueryVector:        []float32{0.1},
+		K:                  10,
+		RerankingAlgorithm: "weighted",
+	})
+	if _, ok := errors.AsType[*transport.CapabilityUnsupportedError](err); !ok {
+		t.Fatalf("HybridSearch with a reranking algorithm: %v", err)
 	}
 }
 

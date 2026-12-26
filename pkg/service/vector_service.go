@@ -728,11 +728,14 @@ type SearchSimilarRequest struct {
 	// K is the number of nearest neighbors to return
 	K int
 
-	// EfSearch is the HNSW search parameter (higher = more accurate, slower)
+	// EfSearch is the search width on an HNSW index for this request only
+	// (higher = more accurate, slower). 0 keeps the namespace's value; other
+	// index types ignore it.
 	EfSearch int
 
-	// MinScore filters results by minimum similarity score
-	MinScore float32
+	// MinScore drops every result whose Score is below it. Nil is no bound; 0
+	// and negative values are bounds like any other.
+	MinScore *float32
 
 	// IncludeVectors includes embedding values in results
 	IncludeVectors bool
@@ -767,7 +770,9 @@ type VectorSearchResult struct {
 	// ID is the vector identifier
 	ID uint64
 
-	// Score is the similarity score (higher = more similar)
+	// Score is the similarity (higher = more similar): 1 - Distance for
+	// cosine, -Distance for dot product, 1 / (1 + Distance) for Euclidean and
+	// Manhattan.
 	Score float32
 
 	// Vector contains the embedding values (if requested)
@@ -776,7 +781,7 @@ type VectorSearchResult struct {
 	// Metadata contains user-defined attributes (if requested)
 	Metadata map[string]interface{}
 
-	// Distance is the distance metric value
+	// Distance is the value the index computed for the namespace's metric
 	Distance float32
 
 	// Rank is the result rank (1-based)
@@ -791,7 +796,8 @@ type SearchByMetadataRequest struct {
 	// Filters contains metadata filter criteria
 	Filters map[string]interface{}
 
-	// FilterOperator specifies how to combine filters (AND/OR)
+	// FilterOperator is empty or AND: filters are always combined with AND.
+	// Any other value is refused.
 	FilterOperator string
 
 	// Limit restricts the number of results
@@ -839,19 +845,24 @@ type HybridSearchRequest struct {
 	// K is the number of nearest neighbors to return
 	K int
 
-	// EfSearch is the HNSW search parameter
+	// EfSearch is the search width on an HNSW index for this request only
+	// (higher = more accurate, slower). 0 keeps the namespace's value; other
+	// index types ignore it.
 	EfSearch int
 
-	// MinScore filters results by minimum similarity score
-	MinScore float32
+	// MinScore drops every result whose Score is below it. Nil is no bound; 0
+	// and negative values are bounds like any other.
+	MinScore *float32
 
 	// MetadataFilter filters results by metadata
 	MetadataFilter map[string]interface{}
 
-	// FilterOperator specifies how to combine filters (AND/OR)
+	// FilterOperator is empty or AND: filters are always combined with AND.
+	// Any other value is refused.
 	FilterOperator string
 
-	// RerankingAlgorithm specifies the reranking strategy
+	// RerankingAlgorithm must be empty: there is no reranking, and a request
+	// that names an algorithm is refused.
 	RerankingAlgorithm string
 
 	// IncludeVectors includes embedding values in results
@@ -872,7 +883,9 @@ type HybridSearchResponse struct {
 	// Results contains the matching vectors with scores
 	Results []*VectorSearchResult
 
-	// TotalCandidates is the number of candidates before filtering
+	// TotalCandidates is how many vectors the index offered before filtering.
+	// Fewer than K results with TotalCandidates below the namespace's vector
+	// count mean an HNSW search may have missed a match.
 	TotalCandidates int
 
 	// TotalFiltered is the number of results after filtering
@@ -896,11 +909,14 @@ type SearchByIDRequest struct {
 	// K is the number of nearest neighbors to return
 	K int
 
-	// EfSearch is the HNSW search parameter (higher = more accurate, slower)
+	// EfSearch is the search width on an HNSW index for this request only
+	// (higher = more accurate, slower). 0 keeps the namespace's value; other
+	// index types ignore it.
 	EfSearch int
 
-	// MinScore filters results by minimum similarity score
-	MinScore float32
+	// MinScore drops every result whose Score is below it. Nil is no bound; 0
+	// and negative values are bounds like any other.
+	MinScore *float32
 
 	// IncludeVectors includes embedding values in results
 	IncludeVectors bool
@@ -911,7 +927,7 @@ type SearchByIDRequest struct {
 	// MetadataFilter filters results by metadata
 	MetadataFilter map[string]interface{}
 
-	// ExcludeSelf excludes the source vector from results (default: true)
+	// ExcludeSelf excludes the source vector from results (default: false)
 	ExcludeSelf bool
 
 	// ShardID is the target shard

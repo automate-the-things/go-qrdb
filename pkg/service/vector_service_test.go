@@ -2008,14 +2008,15 @@ func TestVectorService_SearchSimilar_WithMinScore(t *testing.T) {
 		Namespace:   "filter-namespace",
 		QueryVector: []float32{1.0, 0.0, 0.0},
 		K:           5,
-		MinScore:    0.5, // Filter by minimum score
+		MinScore:    new(float32(0.5)),
 		ShardID:     1,
 	}
 
 	resp, err := svc.SearchSimilar(ctx, req)
 
 	require.NoError(t, err)
-	assert.NotNil(t, resp)
+	require.Len(t, resp.Results, 1, "an identical vector scores 1")
+	assert.InDelta(t, 1, resp.Results[0].Score, 1e-6)
 }
 
 func TestVectorService_BatchUpsert_LargeBatch(t *testing.T) {

@@ -10011,7 +10011,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.IncludeMetada
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.IncludeVectors	field bool `json:"include_vectors,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.K	field int `json:"k"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.MetadataFilter	field map[string]interface{} `json:"metadata_filter,omitempty"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.MinScore	field float32 `json:"min_score,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.MinScore	field *float32 `json:"min_score,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.Namespace	field string `json:"namespace"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.QueryVector	field []float32 `json:"query_vector"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.RerankingAlgorithm	field string `json:"reranking_algorithm,omitempty"`
@@ -11024,7 +11024,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.IncludeMetadata
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.IncludeVectors	field bool `json:"include_vectors,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.K	field int `json:"k"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.MetadataFilter	field map[string]interface{} `json:"metadata_filter,omitempty"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.MinScore	field float32 `json:"min_score,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.MinScore	field *float32 `json:"min_score,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.Namespace	field string `json:"namespace"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.ShardID	field uint64 `json:"shard_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDResponse	type struct
@@ -11054,7 +11054,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.IncludeMetad
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.IncludeVectors	field bool `json:"include_vectors,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.K	field int `json:"k"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.MetadataFilter	field map[string]interface{} `json:"metadata_filter,omitempty"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.MinScore	field float32 `json:"min_score,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.MinScore	field *float32 `json:"min_score,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.Namespace	field string `json:"namespace"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.QueryVector	field []float32 `json:"query_vector"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.ShardID	field uint64 `json:"shard_id,omitempty"`

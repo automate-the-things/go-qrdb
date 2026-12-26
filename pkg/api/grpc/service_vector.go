@@ -639,7 +639,7 @@ func (s *qrdbServiceServer) VectorSearchSimilar(ctx context.Context, req *pb.Vec
 		QueryVector: req.GetVector(),
 		K:           int(req.GetK()),
 		EfSearch:    int(req.GetEfSearch()),
-		MinScore:    float32(req.GetMinScore()),
+		MinScore:    minScoreFromProto(req.MinScore),
 		Consistency: vectorConsistencyFromProto(req.GetConsistency()),
 		ShardID:     req.GetShardId(),
 	})
@@ -697,12 +697,15 @@ func (s *qrdbServiceServer) VectorSearchByMetadata(ctx context.Context, req *pb.
 	}, nil
 }
 
-// VectorHybridSearch combines vector similarity and metadata filtering with
-// configurable weights for each scoring component.
+// VectorHybridSearch combines vector similarity and metadata filtering.
 func (s *qrdbServiceServer) VectorHybridSearch(ctx context.Context, req *pb.VectorHybridSearchRequest) (*pb.VectorHybridSearchResponse, error) {
 	vectorSvc, svcErr := s.vectorSvcFor(ctx)
 	if svcErr != nil {
 		return nil, mapServiceError(svcErr)
+	}
+
+	if err := refuseHybridWeights(req); err != nil {
+		return nil, mapServiceError(err)
 	}
 
 	metadataFilter, err := unmarshalMetadata(req.GetMetadataFiltersJson())
@@ -715,6 +718,8 @@ func (s *qrdbServiceServer) VectorHybridSearch(ctx context.Context, req *pb.Vect
 		QueryVector:    req.GetVector(),
 		MetadataFilter: metadataFilter,
 		K:              int(req.GetK()),
+		MinScore:       minScoreFromProto(req.MinScore),
+		EfSearch:       int(req.GetEfSearch()),
 		Consistency:    vectorConsistencyFromProto(req.GetConsistency()),
 		ShardID:        req.GetShardId(),
 	})
@@ -728,8 +733,10 @@ func (s *qrdbServiceServer) VectorHybridSearch(ctx context.Context, req *pb.Vect
 	}
 
 	return &pb.VectorHybridSearchResponse{
-		Results: pbResults,
-		Took:    resp.QueryDuration,
+		Results:         pbResults,
+		Took:            resp.QueryDuration,
+		TotalCandidates: int64(resp.TotalCandidates),
+		TotalFiltered:   int64(resp.TotalFiltered),
 	}, nil
 }
 
@@ -750,6 +757,8 @@ func (s *qrdbServiceServer) VectorSearchByID(ctx context.Context, req *pb.Vector
 		Namespace:   req.GetNamespace(),
 		ID:          id,
 		K:           int(req.GetK()),
+		MinScore:    minScoreFromProto(req.MinScore),
+		EfSearch:    int(req.GetEfSearch()),
 		Consistency: vectorConsistencyFromProto(req.GetConsistency()),
 		ShardID:     req.GetShardId(),
 	})
@@ -766,6 +775,27 @@ func (s *qrdbServiceServer) VectorSearchByID(ctx context.Context, req *pb.Vector
 		Results: pbResults,
 		Took:    resp.QueryDuration,
 	}, nil
+}
+
+// minScoreFromProto keeps an absent min_score apart from a bound of 0.
+func minScoreFromProto(minScore *float64) *float32 {
+	if minScore == nil {
+		return nil
+	}
+	return new(float32(*minScore))
+}
+
+// refuseHybridWeights refuses a hybrid search that sets a scoring weight: the
+// search has none, and an ignored one would look honoured.
+func refuseHybridWeights(req *pb.VectorHybridSearchRequest) error {
+	switch {
+	case req.VectorWeight != nil:
+		return &service.InvalidVectorError{Reason: "vector_weight is not supported"}
+	case req.MetadataWeight != nil:
+		return &service.InvalidVectorError{Reason: "metadata_weight is not supported"}
+	default:
+		return nil
+	}
 }
 
 // searchResultsToProto converts a slice of service-layer VectorSearchResult
