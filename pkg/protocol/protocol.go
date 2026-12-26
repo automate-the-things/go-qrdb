@@ -1333,6 +1333,7 @@ func EncodeTSWriteBatch(points []TSWriteParams) ([]byte, error) {
 
 // DecodeTSWriteBatch decodes a Time-Series WriteBatch payload into individual
 // TSWriteParams and the metric cap the command carries (AppendTSMetricCap).
+// Every point reports the compound-keys marker of the command it came in.
 func DecodeTSWriteBatch(payload []byte) (points []TSWriteParams, maxMetrics uint32, err error) {
 	if len(payload) < 2 {
 		return nil, 0, &InvalidCommandError{Reason: "ts write batch: payload too short"}
@@ -1360,38 +1361,48 @@ func DecodeTSWriteBatch(payload []byte) (points []TSWriteParams, maxMetrics uint
 		off += pLen
 	}
 
-	maxMetrics, err = decodeTSMetricCap(payload[off:], "ts write batch")
+	maxMetrics, compoundKeys, err := decodeTSWriteTrailer(payload[off:], "ts write batch")
 	if err != nil {
 		return nil, 0, err
+	}
+	for i := range points {
+		points[i].CompoundKeys = compoundKeys
 	}
 	return points, maxMetrics, nil
 }
 
 // AppendTSMetricCap appends the shard's metric cap (timeseries.max_metrics)
 // to an encoded OpTSWrite, OpTSWritePoint or OpTSWriteBatch command, as its
-// trailing extension; a zero cap, unlimited, leaves cmd as it is. The apply
+// trailing extension; a zero cap, unlimited, appends no cap. The apply
 // path refuses a write that would take the shard past the cap with
 // EncodeLimitRefusal(LimitMetrics, ...): checked there rather than by the
 // proposer, because two nodes proposing writes for the same shard each see
 // the metric count before the other's write applies (go-qrdb#1088).
-func AppendTSMetricCap(cmd []byte, maxMetrics uint32) []byte {
-	if maxMetrics == 0 {
-		return cmd
+//
+// compoundKeys, when true, appends the compound-keys marker after the cap: a
+// replica then stores the points under the compound keys. A binary from before
+// the marker refuses the command as malformed, so a proposer sets it only once
+// every replica of the group supports the timeseries-compound-keys feature.
+func AppendTSMetricCap(cmd []byte, maxMetrics uint32, compoundKeys ...bool) []byte {
+	if maxMetrics != 0 {
+		cmd = binary.LittleEndian.AppendUint32(cmd, maxMetrics)
 	}
-	return binary.LittleEndian.AppendUint32(cmd, maxMetrics)
+	return appendTSCompoundKeys(cmd, compoundKeys)
 }
 
-// decodeTSMetricCap reads the metric cap trailing a time-series write: none,
-// unlimited, or exactly four bytes.
-func decodeTSMetricCap(rest []byte, op string) (uint32, error) {
-	switch len(rest) {
-	case 0:
-		return 0, nil
-	case 4:
-		return binary.LittleEndian.Uint32(rest), nil
-	default:
-		return 0, &InvalidCommandError{Reason: op + ": malformed metric cap"}
+// decodeTSWriteTrailer reads what trails a time-series write
+// (AppendTSMetricCap): the metric cap, none (unlimited) or exactly four bytes,
+// then the compound-keys marker, none or exactly its one byte.
+func decodeTSWriteTrailer(rest []byte, op string) (maxMetrics uint32, compoundKeys bool, err error) {
+	if len(rest) >= 4 {
+		maxMetrics = binary.LittleEndian.Uint32(rest)
+		rest = rest[4:]
 	}
+	compoundKeys, err = decodeTSCompoundKeys(rest, op)
+	if err != nil {
+		return 0, false, err
+	}
+	return maxMetrics, compoundKeys, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -2091,6 +2102,10 @@ type TSWriteParams struct {
 	// the command's, returned by DecodeTSWriteBatch, and EncodeTSWriteBatch
 	// does not read this field off its points.
 	MaxMetrics uint32
+
+	// CompoundKeys reports that the decoded command carries the compound-keys
+	// marker (see AppendTSMetricCap). EncodeTSWriteBatch does not read it.
+	CompoundKeys bool
 }
 
 // DecodeTSWrite extracts time-series write parameters from a payload.
@@ -2145,17 +2160,18 @@ func DecodeTSWrite(payload []byte) (TSWriteParams, error) {
 		tags[k] = v
 	}
 
-	maxMetrics, err := decodeTSMetricCap(payload[off:], "ts write")
+	maxMetrics, compoundKeys, err := decodeTSWriteTrailer(payload[off:], "ts write")
 	if err != nil {
 		return TSWriteParams{}, err
 	}
 
 	return TSWriteParams{
-		Metric:     metric,
-		Timestamp:  timestamp,
-		Value:      value,
-		Tags:       tags,
-		MaxMetrics: maxMetrics,
+		Metric:       metric,
+		Timestamp:    timestamp,
+		Value:        value,
+		Tags:         tags,
+		MaxMetrics:   maxMetrics,
+		CompoundKeys: compoundKeys,
 	}, nil
 }
 
@@ -2578,15 +2594,15 @@ type TSDeleteParams struct {
 }
 
 // EncodeTSDeleteSeries creates a binary Time-Series DeleteSeries command.
-// Format: [op:1][metricLen:2 LE][metric][startNs:8 LE][endNs:8 LE][tagCount:2 LE][tags...][metricBounds:1, optional].
+// Format: [op:1][metricLen:2 LE][metric][startNs:8 LE][endNs:8 LE][tagCount:2 LE][tags...][compoundKeys:1, optional].
 //
-// metricBounds, when true, appends the metric-bounds marker: a replica then
-// deletes points of metric only and reads a zero endNs as the largest
-// timestamp. Without the marker the command has the bytes, and the effect, it
+// compoundKeys, when true, appends the compound-keys marker: a replica then
+// works on the compound keys, deletes points of metric only, and reads a zero
+// startNs as the smallest and a zero endNs as the largest timestamp. Without the marker the command has the bytes, and the effect, it
 // had before the marker existed. A binary from before the marker ignores it
 // and applies the old rules, so a proposer sets it only once every replica of
-// the group supports the timeseries-metric-bounds feature.
-func EncodeTSDeleteSeries(metric string, startNs, endNs int64, tags map[string]string, metricBounds ...bool) ([]byte, error) {
+// the group supports the timeseries-compound-keys feature.
+func EncodeTSDeleteSeries(metric string, startNs, endNs int64, tags map[string]string, compoundKeys ...bool) ([]byte, error) {
 	metricBytes := []byte(metric)
 
 	// Measure and validate together, before anything is allocated.
@@ -2643,39 +2659,39 @@ func EncodeTSDeleteSeries(metric string, startNs, endNs int64, tags map[string]s
 		off += len(v)
 	}
 
-	return appendTSMetricBounds(buf, metricBounds), nil
+	return appendTSCompoundKeys(buf, compoundKeys), nil
 }
 
-// tsMetricBoundsMarker is the value of the one trailing byte that marks a
-// time-series delete or retention command as bounded to its own metric.
-const tsMetricBoundsMarker = 1
+// tsCompoundKeysMarker is the value of the one trailing byte that marks a
+// time-series write, delete or retention command as one for the compound keys.
+const tsCompoundKeysMarker = 1
 
-// appendTSMetricBounds appends the metric-bounds marker to cmd when the
+// appendTSCompoundKeys appends the compound-keys marker to cmd when the
 // encoder's optional argument asks for it.
-func appendTSMetricBounds(cmd []byte, metricBounds []bool) []byte {
-	if len(metricBounds) > 0 && metricBounds[0] {
-		return append(cmd, tsMetricBoundsMarker)
+func appendTSCompoundKeys(cmd []byte, compoundKeys []bool) []byte {
+	if len(compoundKeys) > 0 && compoundKeys[0] {
+		return append(cmd, tsCompoundKeysMarker)
 	}
 	return cmd
 }
 
-// decodeTSMetricBounds reads the metric-bounds marker trailing a time-series
-// delete or retention command: none, or exactly the one marker byte.
-func decodeTSMetricBounds(rest []byte, op string) (bool, error) {
+// decodeTSCompoundKeys reads the compound-keys marker trailing a time-series
+// command: none, or exactly the one marker byte.
+func decodeTSCompoundKeys(rest []byte, op string) (bool, error) {
 	switch {
 	case len(rest) == 0:
 		return false, nil
-	case len(rest) == 1 && rest[0] == tsMetricBoundsMarker:
+	case len(rest) == 1 && rest[0] == tsCompoundKeysMarker:
 		return true, nil
 	default:
-		return false, &InvalidCommandError{Reason: op + ": malformed metric-bounds marker"}
+		return false, &InvalidCommandError{Reason: op + ": malformed compound-keys marker"}
 	}
 }
 
 // DecodeTSDeleteSeries decodes a Time-Series DeleteSeries payload.
-// metricBounds reports whether it carries the metric-bounds marker (see
+// compoundKeys reports whether it carries the compound-keys marker (see
 // EncodeTSDeleteSeries).
-func DecodeTSDeleteSeries(payload []byte) (params TSDeleteParams, metricBounds bool, err error) {
+func DecodeTSDeleteSeries(payload []byte) (params TSDeleteParams, compoundKeys bool, err error) {
 	if len(payload) < 2 {
 		return TSDeleteParams{}, false, &InvalidCommandError{Reason: "ts delete: payload too short"}
 	}
@@ -2729,7 +2745,7 @@ func DecodeTSDeleteSeries(payload []byte) (params TSDeleteParams, metricBounds b
 		tags[k] = v
 	}
 
-	metricBounds, err = decodeTSMetricBounds(payload[off:], "ts delete")
+	compoundKeys, err = decodeTSCompoundKeys(payload[off:], "ts delete")
 	if err != nil {
 		return TSDeleteParams{}, false, err
 	}
@@ -2738,7 +2754,7 @@ func DecodeTSDeleteSeries(payload []byte) (params TSDeleteParams, metricBounds b
 		StartNs: startNs,
 		EndNs:   endNs,
 		Tags:    tags,
-	}, metricBounds, nil
+	}, compoundKeys, nil
 }
 
 // TSRetentionParams holds decoded parameters for a time-series retention policy.
@@ -2826,15 +2842,15 @@ type TSApplyRetentionParams struct {
 
 // EncodeTSApplyRetention creates a binary Time-Series ApplyRetention
 // command. Format:
-// [op:1][metricLen:2 LE][metric][cutoffNs:8 LE][metricBounds:1, optional]. cutoffNs
+// [op:1][metricLen:2 LE][metric][cutoffNs:8 LE][compoundKeys:1, optional]. cutoffNs
 // is computed by the proposing leader's clock, never a replica's own
 // clock, so every replica deletes the identical set of points (see
 // docs/time-series/engineering.md "Retention enforcement").
 //
-// metricBounds, when true, appends the metric-bounds marker as
-// EncodeTSDeleteSeries does: a replica then deletes, and counts towards the
-// per-command bound, points of metric only.
-func EncodeTSApplyRetention(metric string, cutoffNs int64, metricBounds ...bool) ([]byte, error) {
+// compoundKeys, when true, appends the compound-keys marker as
+// EncodeTSDeleteSeries does: a replica then works on the compound keys and
+// deletes, and counts towards the per-command bound, points of metric only.
+func EncodeTSApplyRetention(metric string, cutoffNs int64, compoundKeys ...bool) ([]byte, error) {
 	metricBytes := []byte(metric)
 	if err := checkUint16Len(len(metricBytes), "metric"); err != nil {
 		return nil, err
@@ -2856,13 +2872,13 @@ func EncodeTSApplyRetention(metric string, cutoffNs int64, metricBounds ...bool)
 
 	binary.LittleEndian.PutUint64(buf[off:], uint64(cutoffNs))
 
-	return appendTSMetricBounds(buf, metricBounds), nil
+	return appendTSCompoundKeys(buf, compoundKeys), nil
 }
 
 // DecodeTSApplyRetention decodes a Time-Series ApplyRetention payload.
-// metricBounds reports whether it carries the metric-bounds marker (see
+// compoundKeys reports whether it carries the compound-keys marker (see
 // EncodeTSApplyRetention).
-func DecodeTSApplyRetention(payload []byte) (params TSApplyRetentionParams, metricBounds bool, err error) {
+func DecodeTSApplyRetention(payload []byte) (params TSApplyRetentionParams, compoundKeys bool, err error) {
 	if len(payload) < 2 {
 		return TSApplyRetentionParams{}, false, &InvalidCommandError{Reason: "ts apply retention: payload too short"}
 	}
@@ -2882,12 +2898,12 @@ func DecodeTSApplyRetention(payload []byte) (params TSApplyRetentionParams, metr
 	cutoffNs := int64(binary.LittleEndian.Uint64(payload[off:]))
 	off += 8
 
-	metricBounds, err = decodeTSMetricBounds(payload[off:], "ts apply retention")
+	compoundKeys, err = decodeTSCompoundKeys(payload[off:], "ts apply retention")
 	if err != nil {
 		return TSApplyRetentionParams{}, false, err
 	}
 	return TSApplyRetentionParams{
 		Metric:   metric,
 		CutoffNs: cutoffNs,
-	}, metricBounds, nil
+	}, compoundKeys, nil
 }

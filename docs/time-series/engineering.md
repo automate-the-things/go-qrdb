@@ -147,11 +147,11 @@ it as a number. REST and MCP take names and gRPC has its own enum
   `qrdb_ts_set_retention_policy`, which takes `duration_seconds` and
   `resolution_seconds`.
 - **Ranges are `[start_ns, end_ns]`** — both ends inclusive.
-- **Every range stays inside one metric.** Metric names may contain `:`, so the
-  key range of `disk` can also hold points of `disk:0`. `Query`, `QueryRich`,
-  `Aggregate`, `DeleteSeries` and `ApplyRetention` skip a point stored under
-  another metric before they count, return or delete it; see
-  [Persistence](#persistence).
+- **Every range stays inside one metric.** The key range of `disk` holds no key
+  of `disk:0`; see [Persistence](#persistence). In the layout of the previous
+  release it can, so while a group is in that layout `Query`, `QueryRich` and
+  `Aggregate` skip a point stored under another metric before they count or
+  return it.
 - **`AggFunc` values are fixed numbers** on the SDK types and in a stored
   retention policy. Renumbering them is a breaking wire and disk change. The
   other transports' forms are in [api.md](api.md#wire-forms-per-transport).
@@ -174,15 +174,21 @@ it as a number. REST and MCP take names and gRPC has its own enum
   optionally a time range. With no range it deletes the whole series. The
   default end is the largest timestamp, 2^63-1, a constant: the points a
   command removes do not depend on when a replica applies it.
-- **What a delete or retention command removes changes only behind a feature
-  gate.** `TimeSeriesService` ends an `OpTSDeleteSeries` or
-  `OpTSApplyRetention` command with a one-byte marker once the group activates
-  `timeseries-metric-bounds`; a standalone node marks from its first command.
+- **The key layout changes only behind a feature gate.** `TimeSeriesService`
+  marks every write, delete and retention command once the group activates
+  `timeseries-compound-keys`; a standalone node marks from its first command.
   A command without the marker, which is every command already in a log, is
-  applied by the rules of the binaries before it: other metrics in the key
-  range are removed too, and a delete's default end is the applying replica's
-  clock. So an old and a new member treat one command alike. Reads change no
-  replicated state and need no gate.
+  applied by the rules of the binaries before it: the previous layout, other
+  metrics in a delete's or a sweep's key range removed too, and a delete's
+  default end taken from the applying replica's clock. So an old and a new
+  member treat one command alike. A read carries `PreviousKeys` until the
+  feature is active, and then builds its keys in the previous layout.
+- **A store never goes back to the previous layout.** The first marked write,
+  delete or retention command stores a layout record under `ts:` (the key
+  prefix of an empty metric name, which no point can have). Once it is there,
+  a command without the marker and a read with `PreviousKeys` use the new
+  layout too, so a command proposed before the switch and ordered after it adds
+  no point that no read returns.
 - **Time-series keys live under reserved prefixes** (`ts:`, `idx:metric:`,
   `idx:tag:`, `retention:`) and are granted **no** enumeration escape — the
   subsystem reads through `pkg/timeseries`, never through KV enumeration.
@@ -190,8 +196,9 @@ it as a number. REST and MCP take names and gRPC has its own enum
   `kv restore`.
 - **Metric names are capped at `timeseries.max_metrics` per shard.**
   `TimeSeriesService` (`pkg/service`) carries the cap in every `TSWrite`,
-  `TSWritePoint` and `TSWriteBatch` command (a 4-byte trailer,
-  `protocol.AppendTSMetricCap`, absent when uncapped) and reads nothing before
+  `TSWritePoint` and `TSWriteBatch` command (a trailer,
+  `protocol.AppendTSMetricCap`, which also carries the key-layout marker) and
+  reads nothing before
   proposing. The apply path (`timeseries.AdmitMetrics`, in `MVCCEngine` and
   the Pebble store) decides it against the metric index the write applies
   over: a write naming only held metrics costs one point read per metric and
@@ -229,6 +236,7 @@ it as a number. REST and MCP take names and gRPC has its own enum
 | Missing `timeseries:*` permission | permission denied | **yes** |
 | Barrier sealed | refused | **yes** |
 | Write that would create a metric past `timeseries.max_metrics` | `*service.MetricLimitError` (429 / `RESOURCE_EXHAUSTED`) | **yes** — refused at apply, nothing written |
+| Point key longer than `protocol.MaxClientKeyLength` (65535 bytes: metric, tags and their end marks) | `*protocol.KeyTooLongError` | **yes** — refused at apply, nothing of the command written |
 
 ## Configuration
 
@@ -283,12 +291,17 @@ func New(stg storage.Storage) (*Storage, error)
 // storage; writes still go to the batch each write method is given.
 func (s *Storage) View(r storage.Reader) *Storage
 
+// SelectKeys returns s with its key layout chosen: true, the default of New,
+// is the layout under "Persistence"; false is the one of the previous
+// release, unless the store has already left it.
+func SelectKeys(s *Storage, compound bool) *Storage
+
 func (s *Storage) Write(batch storage.Batch, metric string, value float64, timestamp time.Time, tags map[string]string) error
 func (s *Storage) WritePoint(batch storage.Batch, point *DataPoint) error
 func (s *Storage) WriteBatch(batch storage.Batch, points []DataPoint) error
-func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest, legacy ...bool) error
+func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest) error
 func (s *Storage) SetRetentionPolicy(batch storage.Batch, metric string, policy *RetentionPolicy) error
-func (s *Storage) ApplyRetention(batch storage.Batch, metric string, cutoff time.Time, legacy ...bool) error
+func (s *Storage) ApplyRetention(batch storage.Batch, metric string, cutoff time.Time) error
 
 func (s *Storage) Query(metric string, start, end time.Time, opts ...TSQueryOption) ([]DataPoint, error)
 func (s *Storage) QueryRich(req *QueryRequest) (*QueryResult, error)
@@ -316,9 +329,8 @@ func (s *Storage) Close() error
 
 Other facts:
 
-- `legacy` on `DeleteSeries` and `ApplyRetention` is set by the apply path
-  alone, for a command without the `timeseries-metric-bounds` marker. Every
-  other caller leaves it out.
+- Only the state machines call `SelectKeys` with `false`: for a command without
+  the `timeseries-compound-keys` marker and for a read with `PreviousKeys`.
 - A standalone embedder that wants a directory-backed store uses the SDK
   (`NewTimeSeriesStorageWithDir`, and
   `NewTimeSeriesStorageWithEncryptor`, which takes an
@@ -357,10 +369,12 @@ Shipped:
 5. **One metric per range.** A delete of `<name>` leaves `<name>:0` whole over
    REST, gRPC, QUIC, MCP and the Unix socket, and three replicas hold the same
    state afterwards
-   (`test/integration.TestTS_Cluster_DeleteStaysInsideOneMetric`). Each scan,
-   the fixed default end and the unmarked command are tested in
-   `pkg/timeseries/metric_bounds_test.go` and in `ts_metric_bounds_test.go` of
-   `pkg/engine` and `pkg/store`.
+   (`test/integration.TestTS_Cluster_DeleteStaysInsideOneMetric`). The same test
+   writes two tag sets that shared a key in the previous layout and a point
+   whose key is too long. The key bytes, each read, delete and retention path,
+   and the change from the previous layout are tested in
+   `pkg/timeseries/layout_test.go` and `metric_bounds_test.go`, the unmarked
+   command in `ts_metric_bounds_test.go` of `pkg/engine` and `pkg/store`.
 
 Not yet tested:
 

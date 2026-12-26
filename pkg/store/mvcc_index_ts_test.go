@@ -55,7 +55,7 @@ func indexDropEntry(index uint64, name string) sm.Entry {
 func tsWriteEntry(index uint64, metric string, ts int64, value float64, tags map[string]string) sm.Entry {
 	return sm.Entry{
 		Index: index,
-		Cmd:   mustEncode(protocol.EncodeTSWrite(metric, ts, value, tags)),
+		Cmd:   mustEncodeTS(protocol.EncodeTSWrite(metric, ts, value, tags)),
 	}
 }
 
@@ -63,7 +63,7 @@ func tsWriteEntry(index uint64, metric string, ts int64, value float64, tags map
 func tsWriteBatchEntry(index uint64, params []protocol.TSWriteParams) sm.Entry {
 	return sm.Entry{
 		Index: index,
-		Cmd:   mustEncode(protocol.EncodeTSWriteBatch(params)),
+		Cmd:   mustEncodeTS(protocol.EncodeTSWriteBatch(params)),
 	}
 }
 
@@ -916,7 +916,7 @@ func TestMVCCStateMachine_IndexList_EmptyAfterCleanup(t *testing.T) {
 func tsWritePointEntry(index uint64, metric string, ts int64, value float64, tags map[string]string) sm.Entry {
 	return sm.Entry{
 		Index: index,
-		Cmd:   mustEncode(protocol.EncodeTSWritePoint(metric, ts, value, tags)),
+		Cmd:   mustEncodeTS(protocol.EncodeTSWritePoint(metric, ts, value, tags)),
 	}
 }
 

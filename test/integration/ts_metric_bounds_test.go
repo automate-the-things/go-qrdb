@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,9 +30,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// tsMetricBoundsFeature is the cluster feature behind which a delete leaves
-// the points of a metric with a longer name alone.
-const tsMetricBoundsFeature = "timeseries-metric-bounds"
+// tsCompoundKeysFeature is the cluster feature behind which the key of a
+// point holds its metric and tags apart.
+const tsCompoundKeysFeature = "timeseries-compound-keys"
 
 // TestTS_Cluster_DeleteStaysInsideOneMetric deletes "<name>" beside
 // "<name>:0" on a 3-node cluster, over every transport and through a
@@ -46,7 +47,7 @@ func TestTS_Cluster_DeleteStaysInsideOneMetric(t *testing.T) {
 	for i, n := range nodes {
 		logs[i] = n.log
 	}
-	waitForFeatureActive(t, logs, tsMetricBoundsFeature, 5*time.Minute)
+	waitForFeatureActive(t, logs, tsCompoundKeysFeature, 5*time.Minute)
 
 	for i, proto := range multiProtocols {
 		t.Run(proto.name, func(t *testing.T) {
@@ -64,6 +65,12 @@ func TestTS_Cluster_DeleteStaysInsideOneMetric(t *testing.T) {
 			})
 			t.Run("tag filter", func(t *testing.T) {
 				testTSDeleteStaysInsideOneMetric(t, ctx, ts, "net_"+proto.name, []transport.TSTag{{Key: "host", Value: "a"}})
+			})
+			t.Run("colliding tag sets", func(t *testing.T) {
+				testTSTagSetsStayApart(t, ctx, ts, "mem:"+proto.name)
+			})
+			t.Run("key too long", func(t *testing.T) {
+				testTSTooLongKeyRefused(t, ctx, ts, "long_"+proto.name)
 			})
 			requireReplicasAgree(t, nodes[:], proto)
 		})
@@ -116,6 +123,54 @@ func testTSDeleteStaysInsideOneMetric(t *testing.T, ctx context.Context, ts tran
 	}
 	requireTSValues(t, ctx, ts, metric)
 	requireTSValues(t, ctx, ts, other, 10, 20, 30)
+}
+
+// testTSTagSetsStayApart writes one timestamp under two tag sets that had one
+// key before the compound keys, then removes one of the two.
+func testTSTagSetsStayApart(t *testing.T, ctx context.Context, ts transport.TimeSeriesClient, metric string) {
+	t.Helper()
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano()
+	joined := []transport.TSTag{{Key: "a", Value: "1;b:2"}}
+	if err := ts.TSWriteBatch(ctx, []transport.TSDataPoint{
+		{Metric: metric, Value: 1, TimestampNs: at, Tags: joined},
+		{Metric: metric, Value: 2, TimestampNs: at, Tags: []transport.TSTag{{Key: "a", Value: "1"}, {Key: "b", Value: "2"}}},
+	}); err != nil {
+		t.Fatalf("write batch: %v", err)
+	}
+	resp, err := ts.TSQuery(ctx, &transport.TSQueryRequest{Metric: metric, StartNs: 1, EndNs: math.MaxInt64})
+	if err != nil {
+		t.Fatalf("query %s: %v", metric, err)
+	}
+	got := tsValues(resp.Points)
+	slices.Sort(got)
+	if !slices.Equal(got, []float64{1, 2}) {
+		t.Fatalf("points of %s = %v, want 1 and 2", metric, got)
+	}
+	if _, err := ts.TSDeleteSeries(ctx, &transport.TSDeleteRequest{Metric: metric, Tags: joined}); err != nil {
+		t.Fatalf("delete %s: %v", metric, err)
+	}
+	requireTSValues(t, ctx, ts, metric, 2)
+}
+
+// testTSTooLongKeyRefused writes a point whose key is over the limit: the
+// write fails, nothing is stored and the shard goes on.
+func testTSTooLongKeyRefused(t *testing.T, ctx context.Context, ts transport.TimeSeriesClient, metric string) {
+	t.Helper()
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano()
+	// Every zero byte takes two in the key.
+	tags := []transport.TSTag{{Key: "k", Value: strings.Repeat("\x00", 40000)}}
+	err := ts.TSWriteBatch(ctx, []transport.TSDataPoint{
+		{Metric: metric, Value: 1, TimestampNs: at},
+		{Metric: metric, Value: 2, TimestampNs: at, Tags: tags},
+	})
+	if err == nil {
+		t.Fatal("a point with a key over the limit was accepted")
+	}
+	requireTSValues(t, ctx, ts, metric)
+	if err := ts.TSWriteBatch(ctx, []transport.TSDataPoint{{Metric: metric, Value: 3, TimestampNs: at}}); err != nil {
+		t.Fatalf("write after the refusal: %v", err)
+	}
+	requireTSValues(t, ctx, ts, metric, 3)
 }
 
 // requireTSValues requires metric's points over every timestamp from the

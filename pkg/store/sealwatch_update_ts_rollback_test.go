@@ -63,7 +63,7 @@ func TestPebbleStateMachine_TSWriteCommitFailureRollsBack(t *testing.T) {
 				return s
 			}
 			update := func(s *PebbleStateMachine, index uint64, ts time.Time, v float64) (sm.Result, error) {
-				cmd := mustEncode(w.encode(ts.UnixNano(), v))
+				cmd := mustEncodeTS(w.encode(ts.UnixNano(), v))
 				results := make([]sm.Result, 1)
 				err := s.Update(context.Background(), []sm.Entry{{Index: index, Cmd: cmd}}, results)
 				return results[0], err

@@ -802,8 +802,8 @@ func TestNamespacedKeyPrefixes_CoversEveryNamespacedShape(t *testing.T) {
 
 // TestNamespacedKeyPrefixes_OmitsTheTagIndex is the deliberate exclusion,
 // stated as a test so a later "completeness" change has to argue with it. A
-// tag index key is "idx:tag:" + tagKey + ":" + tagValue and carries no metric,
-// so it belongs to every database at once and to none in particular.
+// tag index key is "idx:tag:", the tag key and the tag value. It carries no
+// metric, so it belongs to every database at once and to none in particular.
 func TestNamespacedKeyPrefixes_OmitsTheTagIndex(t *testing.T) {
 	for _, p := range NamespacedKeyPrefixes(tenant.ComposeNamespace("acme", "reports")) {
 		assert.False(t, strings.HasPrefix(p, timeseries.KeyPrefixTagIndex),

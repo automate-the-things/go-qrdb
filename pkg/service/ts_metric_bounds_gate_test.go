@@ -24,12 +24,13 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 )
 
 // boundsGatedHost is a clustered host on which every feature but
-// timeSeriesMetricBounds is active, and that one as active says: a group with
+// timeSeriesCompoundKeys is active, and that one as active says: a group with
 // a member that ignores the marker.
 type boundsGatedHost struct {
 	*mockHost
@@ -37,20 +38,20 @@ type boundsGatedHost struct {
 }
 
 func (h *boundsGatedHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
-	return f != timeSeriesMetricBounds || h.active
+	return f != timeSeriesCompoundKeys || h.active
 }
 
 var _ FeatureGatedHost = (*boundsGatedHost)(nil)
 
 // The proposer asks for the feature by a name of its own; were it not the
 // name the gate advertises, the marker would never be proposed.
-func TestTimeSeriesMetricBounds_IsAdvertised(t *testing.T) {
-	if !slices.Contains(featuregate.Supported(), timeSeriesMetricBounds) {
-		t.Fatalf("featuregate.Supported() lacks %q", timeSeriesMetricBounds)
+func TestTimeSeriesCompoundKeys_IsAdvertised(t *testing.T) {
+	if !slices.Contains(featuregate.Supported(), timeSeriesCompoundKeys) {
+		t.Fatalf("featuregate.Supported() lacks %q", timeSeriesCompoundKeys)
 	}
 }
 
-func TestTimeSeriesService_MetricBoundsMarkerFollowsTheGate(t *testing.T) {
+func TestTimeSeriesService_MarkerFollowsTheGate(t *testing.T) {
 	var proposed []byte
 	inner := &mockHost{
 		syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
@@ -90,6 +91,111 @@ func TestTimeSeriesService_MetricBoundsMarkerFollowsTheGate(t *testing.T) {
 			}
 			if want := encode(protocol.EncodeTSApplyRetention("disk", cutoff.UnixNano(), tc.marked)); !bytes.Equal(proposed, want) {
 				t.Fatalf("ApplyRetention proposed %x, want %x", proposed, want)
+			}
+		})
+	}
+}
+
+// TestTimeSeriesService_WriteAndReadKeysFollowTheGate: writes carry the marker
+// and reads ask for the compound keys at the same moment, so a read finds what
+// the group writes.
+func TestTimeSeriesService_WriteAndReadKeysFollowTheGate(t *testing.T) {
+	var (
+		proposed []byte
+		previous bool
+	)
+	inner := &mockHost{
+		syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+			proposed = bytes.Clone(cmd)
+			return sm.Result{Value: 1}, nil
+		},
+	}
+	answer := func(query any) (any, error) {
+		switch q := query.(type) {
+		case TSQueryRequest:
+			previous = q.PreviousKeys
+			return []DataPoint{}, nil
+		case TSAggregateRequest:
+			previous = q.PreviousKeys
+			return []AggResult{}, nil
+		case TSRichQueryRequest:
+			previous = q.PreviousKeys
+			return &QueryResult{}, nil
+		default:
+			t.Errorf("unexpected query %T", query)
+			return nil, nil
+		}
+	}
+	inner.syncReadFn = func(_ context.Context, _ uint64, query any) (any, error) { return answer(query) }
+	inner.readWithConsistencyFn = func(_ context.Context, _ uint64, query any, _ consistency.ReadOptions) (any, error) {
+		return answer(query)
+	}
+
+	ctx := context.Background()
+	at := time.Unix(0, 1700000000000000000)
+	rich := &QueryRequest{Metric: "disk", StartTime: at, EndTime: at.Add(1)}
+	var opts consistency.ReadOptions
+	for _, tc := range []struct {
+		name   string
+		host   Host
+		marked bool
+	}{
+		{name: "not active", host: &boundsGatedHost{mockHost: inner}, marked: false},
+		{name: "active", host: &boundsGatedHost{mockHost: inner, active: true}, marked: true},
+		{name: "host that gates nothing", host: inner, marked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewTimeSeriesService(tc.host, 1)
+			point := DataPoint{Metric: "disk", Value: 1, Timestamp: at}
+			for name, write := range map[string]func() error{
+				"Write":      func() error { return svc.Write(ctx, "disk", 1, at, nil) },
+				"WritePoint": func() error { return svc.WritePoint(ctx, &point) },
+				"WriteBatch": func() error { return svc.WriteBatch(ctx, []DataPoint{point}) },
+			} {
+				if err := write(); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				var params protocol.TSWriteParams
+				var err error
+				if proposed[0] == protocol.OpTSWriteBatch {
+					var batch []protocol.TSWriteParams
+					if batch, _, err = protocol.DecodeTSWriteBatch(proposed[1:]); err == nil {
+						params = batch[0]
+					}
+				} else {
+					params, err = protocol.DecodeTSWrite(proposed[1:])
+				}
+				if err != nil {
+					t.Fatalf("%s: decode the proposal: %v", name, err)
+				}
+				if params.CompoundKeys != tc.marked {
+					t.Errorf("%s proposed marker %v, want %v", name, params.CompoundKeys, tc.marked)
+				}
+			}
+			for name, read := range map[string]func() error{
+				"Query": func() error { _, err := svc.Query(ctx, "disk", at, at); return err },
+				"QueryWithConsistency": func() error {
+					_, err := svc.QueryWithConsistency(ctx, "disk", at, at, opts)
+					return err
+				},
+				"Aggregate": func() error { _, err := svc.Aggregate(ctx, "disk", at, at, AggSum, 0); return err },
+				"AggregateWithConsistency": func() error {
+					_, err := svc.AggregateWithConsistency(ctx, "disk", at, at, AggSum, 0, opts)
+					return err
+				},
+				"QueryRich": func() error { _, err := svc.QueryRich(ctx, rich); return err },
+				"QueryRichWithConsistency": func() error {
+					_, err := svc.QueryRichWithConsistency(ctx, rich, opts)
+					return err
+				},
+			} {
+				previous = tc.marked
+				if err := read(); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				if previous == tc.marked {
+					t.Errorf("%s asked for the previous keys: %v, want %v", name, previous, !tc.marked)
+				}
 			}
 		})
 	}

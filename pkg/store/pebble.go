@@ -1051,19 +1051,19 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 		if s.ts == nil {
 			return nil, &InvalidQueryError{Reason: "time-series storage not configured"}
 		}
-		return s.ts.View(rd).Query(q.Metric, q.Start, q.End, q.Opts...)
+		return timeseries.SelectKeys(s.ts.View(rd), !q.PreviousKeys).Query(q.Metric, q.Start, q.End, q.Opts...)
 
 	case timeseries.TSAggregateRequest:
 		if s.ts == nil {
 			return nil, &InvalidQueryError{Reason: "time-series storage not configured"}
 		}
-		return s.ts.View(rd).Aggregate(q.Metric, q.Start, q.End, q.Func, q.Interval)
+		return timeseries.SelectKeys(s.ts.View(rd), !q.PreviousKeys).Aggregate(q.Metric, q.Start, q.End, q.Func, q.Interval)
 
 	case timeseries.TSRichQueryRequest:
 		if s.ts == nil {
 			return nil, &InvalidQueryError{Reason: "time-series storage not configured"}
 		}
-		return s.ts.View(rd).QueryRich(q.Request)
+		return timeseries.SelectKeys(s.ts.View(rd), !q.PreviousKeys).QueryRich(q.Request)
 
 	case timeseries.TSGetRetentionRequest:
 		if s.ts == nil {
@@ -3936,7 +3936,7 @@ func (s *PebbleStateMachine) pebbleHandleTSWrite(_ *PebbleStateMachine, batch *p
 		if err := timeseries.AdmitMetrics(b, []string{params.Metric}, params.MaxMetrics); err != nil {
 			return err
 		}
-		return s.ts.Write(b, params.Metric, params.Value, time.Unix(0, params.Timestamp), params.Tags)
+		return timeseries.SelectKeys(s.ts, params.CompoundKeys).Write(b, params.Metric, params.Value, time.Unix(0, params.Timestamp), params.Tags)
 	}); err != nil {
 		return tsRefusalResult(err)
 	}
@@ -3969,7 +3969,7 @@ func (s *PebbleStateMachine) pebbleHandleTSWriteBatch(_ *PebbleStateMachine, bat
 		if err := timeseries.AdmitMetrics(b, engine.TSBatchMetrics(params), maxMetrics); err != nil {
 			return err
 		}
-		return s.ts.WriteBatch(b, points)
+		return timeseries.SelectKeys(s.ts, len(params) > 0 && params[0].CompoundKeys).WriteBatch(b, points)
 	}); err != nil {
 		return tsRefusalResult(err)
 	}
@@ -3998,7 +3998,7 @@ func (s *PebbleStateMachine) pebbleHandleTSWritePoint(_ *PebbleStateMachine, bat
 		if err := timeseries.AdmitMetrics(b, []string{params.Metric}, params.MaxMetrics); err != nil {
 			return err
 		}
-		return s.ts.WritePoint(b, dp)
+		return timeseries.SelectKeys(s.ts, params.CompoundKeys).WritePoint(b, dp)
 	}); err != nil {
 		return tsRefusalResult(err)
 	}
@@ -4012,7 +4012,7 @@ func (s *PebbleStateMachine) pebbleHandleTSDeleteSeries(_ *PebbleStateMachine, b
 		return statemachine.RefusalResult(&statemachine.ServiceNotConfiguredError{Service: "timeseries"}), nil, nil
 	}
 
-	params, metricBounds, err := protocol.DecodeTSDeleteSeries(payload)
+	params, compoundKeys, err := protocol.DecodeTSDeleteSeries(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
@@ -4029,9 +4029,9 @@ func (s *PebbleStateMachine) pebbleHandleTSDeleteSeries(_ *PebbleStateMachine, b
 	}
 
 	if err := s.tsStage(batch, func(b storage.Batch) error {
-		// Without the metric-bounds marker, the rules of every release
+		// Without the compound-keys marker, the rules of every release
 		// before it, so members of both kinds agree.
-		return s.ts.DeleteSeries(b, req, !metricBounds)
+		return timeseries.SelectKeys(s.ts, compoundKeys).DeleteSeries(b, req)
 	}); err != nil {
 		return tsFailure(err, statemachine.RefusalResult)
 	}

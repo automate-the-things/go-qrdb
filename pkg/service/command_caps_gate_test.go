@@ -89,7 +89,8 @@ func TestTimeSeriesService_CapsActive_RefusesPastMaxMetrics(t *testing.T) {
 	}
 }
 
-// An uncapped shard carries no cap whatever the gate says, and does not ask.
+// An uncapped shard carries no cap whatever the gate says, and does not ask
+// for the cap's feature.
 func TestTimeSeriesService_Uncapped_DoesNotAskTheGate(t *testing.T) {
 	host := &capsGatedMetricHost{metricIndexHost: newMetricIndexHost(), active: true}
 	svc := NewTimeSeriesService(host, 1)
@@ -101,8 +102,8 @@ func TestTimeSeriesService_Uncapped_DoesNotAskTheGate(t *testing.T) {
 	if got := host.proposedCaps(); !slices.Equal(got, []uint32{0, 0, 0}) {
 		t.Fatalf("proposed caps = %v, want [0 0 0]", got)
 	}
-	if len(host.asked) != 0 {
-		t.Fatalf("asked %v, want nothing", host.asked)
+	if slices.Contains(host.asked, featuregate.CommandCaps) {
+		t.Fatalf("asked %v, want no question about %s", host.asked, featuregate.CommandCaps)
 	}
 }
 

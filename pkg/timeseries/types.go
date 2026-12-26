@@ -276,6 +276,10 @@ type TSQueryRequest struct {
 	Start  time.Time
 	End    time.Time
 	Opts   []TSQueryOption
+	// PreviousKeys asks for the previous release's keys. A cluster sets it
+	// until every member of the group builds the compound keys; it has no
+	// effect on a store that already uses them.
+	PreviousKeys bool
 }
 
 // TSAggregateRequest computes an aggregation over time-series data points.
@@ -285,11 +289,19 @@ type TSAggregateRequest struct {
 	End      time.Time
 	Func     AggFunc
 	Interval time.Duration
+	// PreviousKeys asks for the previous release's keys. A cluster sets it
+	// until every member of the group builds the compound keys; it has no
+	// effect on a store that already uses them.
+	PreviousKeys bool
 }
 
 // TSRichQueryRequest performs a rich query via SyncRead/Lookup dispatch.
 type TSRichQueryRequest struct {
 	Request *QueryRequest
+	// PreviousKeys asks for the previous release's keys. A cluster sets it
+	// until every member of the group builds the compound keys; it has no
+	// effect on a store that already uses them.
+	PreviousKeys bool
 }
 
 // TSGetRetentionRequest retrieves the retention policy for a metric
