@@ -80,6 +80,35 @@ func TestHNSWIndex_insert(t *testing.T) {
 	})
 }
 
+// TestInsertAtLayer_PruneKeepsTheNewNode inserts vectors between ones already
+// indexed, so that linking a new node pushes its neighbours over the
+// connection limit. Each new node is among the nearest to the neighbours it is
+// linked from, so their pruning must keep the link to it: without one, no
+// search finds the node.
+func TestInsertAtLayer_PruneKeepsTheNewNode(t *testing.T) {
+	idx, err := NewHNSWIndex(nil)
+	require.NoError(t, err)
+
+	vector := func(id uint64) []float32 { return []float32{float32(id), 1} }
+	for id := uint64(2); id <= 600; id += 2 {
+		require.NoError(t, idx.InsertAtLayer(id, vector(id), 0))
+	}
+
+	for id := uint64(3); id <= 401; id += 2 {
+		require.NoError(t, idx.InsertAtLayer(id, vector(id), 0))
+
+		for _, neighbour := range []uint64{id - 1, id + 1} {
+			node, err := idx.Get(neighbour)
+			require.NoError(t, err)
+			assert.Contains(t, node.GetConnections(0), id, "node %d lost its link to the new node", neighbour)
+		}
+		found, err := idx.Search(vector(id), 1)
+		require.NoError(t, err)
+		require.Len(t, found, 1)
+		assert.Equal(t, id, found[0].ID, "the node just inserted is not found")
+	}
+}
+
 func TestSelectNeighborsHeuristic(t *testing.T) {
 	idx, err := NewHNSWIndex(nil)
 	require.NoError(t, err)
