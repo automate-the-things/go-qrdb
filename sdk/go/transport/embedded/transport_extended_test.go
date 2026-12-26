@@ -1062,12 +1062,13 @@ func TestEmbeddedTenant_UpdateQuotas(t *testing.T) {
 			MaxBackups:      11,
 			MaxVectorDims:   12,
 			MaxTSMetrics:    13,
+			MaxABACPolicies: 14,
 		},
 	})
 	if err != nil {
 		t.Fatalf("UpdateTenantQuotas: %v", err)
 	}
-	if resp.Tenant.Quotas == nil || resp.Tenant.Quotas.MaxDatabases != 3 {
+	if resp.Tenant.Quotas == nil || resp.Tenant.Quotas.MaxDatabases != 3 || resp.Tenant.Quotas.MaxABACPolicies != 14 {
 		t.Errorf("Quotas = %+v", resp.Tenant.Quotas)
 	}
 }

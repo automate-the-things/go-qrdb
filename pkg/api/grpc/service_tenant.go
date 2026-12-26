@@ -292,6 +292,7 @@ func (s *qrdbServiceServer) TenantUpdateQuotas(ctx context.Context, req *pb.Tena
 		SystemBarrierQuota:    pbQ.GetSystemBarrierQuota(),
 		MaxDedicatedWALGroups: pbQ.GetMaxDedicatedWalGroups(),
 		MaxSQLiteDatabases:    pbQ.GetMaxSqliteDatabases(),
+		MaxABACPolicies:       pbQ.GetMaxAbacPolicies(),
 	}
 
 	if err := s.authorizeTenantTarget(ctx, req.GetId(), permission.TenantsSetQuotas); err != nil {
@@ -453,6 +454,7 @@ func quotaToProto(q *quota.Quotas) *pb.TenantQuotas {
 		SystemBarrierQuota:    q.SystemBarrierQuota,
 		MaxDedicatedWalGroups: q.MaxDedicatedWALGroups,
 		MaxSqliteDatabases:    q.MaxSQLiteDatabases,
+		MaxAbacPolicies:       q.MaxABACPolicies,
 	}
 }
 

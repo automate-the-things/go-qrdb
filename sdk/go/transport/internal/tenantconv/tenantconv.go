@@ -86,6 +86,7 @@ func ToTenantInfo(resp *pb.TenantResponse) transport.TenantInfo {
 			SystemBarrierQuota:    pbQ.GetSystemBarrierQuota(),
 			MaxDedicatedWALGroups: pbQ.GetMaxDedicatedWalGroups(),
 			MaxSQLiteDatabases:    pbQ.GetMaxSqliteDatabases(),
+			MaxABACPolicies:       pbQ.GetMaxAbacPolicies(),
 		}
 	}
 

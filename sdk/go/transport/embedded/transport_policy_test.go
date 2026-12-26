@@ -20,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -38,7 +39,7 @@ func (p policyStores) Resolve(_ context.Context, tenantID string) (kvstore.KVSto
 
 func newPolicyTransport(t *testing.T) *Transport {
 	t.Helper()
-	svc, err := service.NewPolicyService(policyStores{"acme": kvstore.NewMemoryKVStore()})
+	svc, err := service.NewPolicyService(policyStores{"acme": kvstoretest.NewGuardedMemoryStore()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,6 +97,30 @@ func TestEmbeddedPolicy_LifecycleForTheBoundTenant(t *testing.T) {
 	var nf *service.PolicyNotFoundError
 	if _, err := tr.GetABACPolicy(ctx, &transport.ABACPolicyRequest{Name: "p"}); !errors.As(err, &nf) {
 		t.Fatalf("get after delete = %v, want *PolicyNotFoundError", err)
+	}
+}
+
+// TestEmbeddedPolicy_ListPages lists more policies than the page size: one
+// page with the total and a token, and the token returns the rest once.
+func TestEmbeddedPolicy_ListPages(t *testing.T) {
+	tr := newPolicyTransport(t)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	for _, name := range []string{"c", "a", "b"} {
+		if _, err := tr.CreateABACPolicy(ctx, embeddedTestPolicy(name, nil)); err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+	}
+	first, err := tr.ListABACPolicies(ctx, &transport.ABACPolicyListRequest{PageSize: 2})
+	if err != nil || len(first.Policies) != 2 || first.Policies[0].Metadata.Name != "a" || first.Policies[1].Metadata.Name != "b" ||
+		first.NextPageToken == "" || first.Total != 3 {
+		t.Fatalf("first page = %+v, %v; want a and b, a token and total 3", first, err)
+	}
+	last, err := tr.ListABACPolicies(ctx, &transport.ABACPolicyListRequest{PageSize: 2, PageToken: first.NextPageToken})
+	if err != nil || len(last.Policies) != 1 || last.Policies[0].Metadata.Name != "c" || last.NextPageToken != "" || last.Total != 3 {
+		t.Fatalf("last page = %+v, %v; want c, no token and total 3", last, err)
+	}
+	if _, err := tr.ListABACPolicies(ctx, &transport.ABACPolicyListRequest{PageToken: "%%"}); err == nil {
+		t.Fatal("a page token the server did not issue must be refused")
 	}
 }
 

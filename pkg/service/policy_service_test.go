@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -43,7 +44,9 @@ type plainKVStore struct{ kvstore.KVStore }
 
 // racingStore loses every guarded write, as a store whose record changed
 // between the service's read and its write does.
-type racingStore struct{ *kvstore.MemoryKVStore }
+type racingStore struct {
+	*kvstoretest.GuardedMemoryStore
+}
 
 func (racingStore) CompareAndSwap(context.Context, string, []byte, []byte) (bool, error) {
 	return false, nil
@@ -55,7 +58,7 @@ func (racingStore) CompareAndDelete(context.Context, string, []byte) (bool, erro
 
 // failingStore fails every store call with err.
 type failingStore struct {
-	*kvstore.MemoryKVStore
+	*kvstoretest.GuardedMemoryStore
 	err error
 }
 
@@ -63,10 +66,6 @@ func (f failingStore) Get(context.Context, string) ([]byte, error) { return nil,
 
 func (f failingStore) Scan(context.Context, string, func(string, []byte) error) error {
 	return f.err
-}
-
-func (f failingStore) PutIfAbsent(context.Context, string, []byte) (bool, error) {
-	return false, f.err
 }
 
 const policyTestTenant = "acme"
@@ -95,9 +94,9 @@ func testPolicy(name string, enabled *bool) *abac.Policy {
 	}
 }
 
-func newTestPolicyService(t *testing.T) (*PolicyService, *kvstore.MemoryKVStore) {
+func newTestPolicyService(t *testing.T) (*PolicyService, *kvstoretest.GuardedMemoryStore) {
 	t.Helper()
-	store := kvstore.NewMemoryKVStore()
+	store := kvstoretest.NewGuardedMemoryStore()
 	svc, err := NewPolicyService(policyStores{policyTestTenant: store})
 	if err != nil {
 		t.Fatalf("NewPolicyService: %v", err)
@@ -173,10 +172,11 @@ func TestPolicyService_EnabledPresenceRoundTrips(t *testing.T) {
 			}
 		})
 	}
-	list, err := svc.ListPolicies(ctx, policyTestTenant)
+	page, err := svc.ListPolicies(ctx, policyTestTenant, "", 0)
 	if err != nil {
 		t.Fatalf("ListPolicies: %v", err)
 	}
+	list := page.Policies
 	if len(list) != len(cases) {
 		t.Fatalf("ListPolicies returned %d, want %d", len(list), len(cases))
 	}
@@ -272,7 +272,7 @@ func TestPolicyService_CrossTenantRefused(t *testing.T) {
 	_, createErr := svc.CreatePolicy(ctx, other)
 	_, updateErr := svc.UpdatePolicy(ctx, other)
 	_, getErr := svc.GetPolicy(ctx, "other", "x")
-	_, listErr := svc.ListPolicies(ctx, "other")
+	_, listErr := svc.ListPolicies(ctx, "other", "", 0)
 	deleteErr := svc.DeletePolicy(ctx, "other", "x")
 	for op, err := range map[string]error{"create": createErr, "update": updateErr, "get": getErr, "list": listErr, "delete": deleteErr} {
 		var cross *PolicyCrossTenantError
@@ -298,7 +298,7 @@ func TestPolicyService_OwnTenantNamedExplicitly(t *testing.T) {
 // TestPolicyService_TenantsAreConfined pins that one tenant's policies are
 // invisible to another: each resolves to its own store.
 func TestPolicyService_TenantsAreConfined(t *testing.T) {
-	stores := policyStores{"acme": kvstore.NewMemoryKVStore(), "globex": kvstore.NewMemoryKVStore()}
+	stores := policyStores{"acme": kvstoretest.NewGuardedMemoryStore(), "globex": kvstoretest.NewGuardedMemoryStore()}
 	svc, err := NewPolicyService(stores)
 	if err != nil {
 		t.Fatalf("NewPolicyService: %v", err)
@@ -311,9 +311,9 @@ func TestPolicyService_TenantsAreConfined(t *testing.T) {
 	if !errors.As(err, &nf) || nf.Tenant != "globex" {
 		t.Fatalf("globex GetPolicy = %v, want *PolicyNotFoundError", err)
 	}
-	list, err := svc.ListPolicies(policyCtx("globex"), "")
-	if err != nil || len(list) != 0 {
-		t.Fatalf("globex ListPolicies = %v, %v; want empty", list, err)
+	page, err := svc.ListPolicies(policyCtx("globex"), "", "", 0)
+	if err != nil || len(page.Policies) != 0 || page.Total != 0 {
+		t.Fatalf("globex ListPolicies = %+v, %v; want empty", page, err)
 	}
 	if _, err := svc.CreatePolicy(policyCtx("globex"), testPolicy("shared-name", nil)); err != nil {
 		t.Fatalf("CreatePolicy globex: %v", err)
@@ -338,21 +338,21 @@ func TestPolicyService_GetNotFoundAndInvalidName(t *testing.T) {
 func TestPolicyService_ListSortedAndEmpty(t *testing.T) {
 	svc, _ := newTestPolicyService(t)
 	ctx := policyCtx(policyTestTenant)
-	list, err := svc.ListPolicies(ctx, "")
-	if err != nil || list == nil || len(list) != 0 {
-		t.Fatalf("empty ListPolicies = %v, %v; want empty non-nil", list, err)
+	page, err := svc.ListPolicies(ctx, "", "", 0)
+	if err != nil || page.Policies == nil || len(page.Policies) != 0 || page.Total != 0 || page.NextPageToken != "" {
+		t.Fatalf("empty ListPolicies = %+v, %v; want an empty non-nil page and no token", page, err)
 	}
 	for _, name := range []string{"zeta", "alpha", "mid"} {
 		if _, err := svc.CreatePolicy(ctx, testPolicy(name, nil)); err != nil {
 			t.Fatalf("CreatePolicy %s: %v", name, err)
 		}
 	}
-	list, err = svc.ListPolicies(ctx, "")
+	page, err = svc.ListPolicies(ctx, "", "", 0)
 	if err != nil {
 		t.Fatalf("ListPolicies: %v", err)
 	}
 	var names []string
-	for _, p := range list {
+	for _, p := range page.Policies {
 		names = append(names, p.Metadata.Name)
 	}
 	if strings.Join(names, ",") != "alpha,mid,zeta" {
@@ -490,7 +490,7 @@ func TestPolicyService_DeleteAndNotFound(t *testing.T) {
 }
 
 func TestPolicyService_LostGuardedWriteIsConflict(t *testing.T) {
-	inner := kvstore.NewMemoryKVStore()
+	inner := kvstoretest.NewGuardedMemoryStore()
 	svc, err := NewPolicyService(policyStores{policyTestTenant: racingStore{inner}})
 	if err != nil {
 		t.Fatalf("NewPolicyService: %v", err)
@@ -536,7 +536,7 @@ func TestPolicyService_ResolverErrorPropagates(t *testing.T) {
 	if _, err := svc.GetPolicy(ctx, "", "p"); !errors.Is(err, tenant.ErrTenantSealed) {
 		t.Fatalf("GetPolicy = %v, want ErrTenantSealed", err)
 	}
-	if _, err := svc.ListPolicies(ctx, ""); !errors.Is(err, tenant.ErrTenantSealed) {
+	if _, err := svc.ListPolicies(ctx, "", "", 0); !errors.Is(err, tenant.ErrTenantSealed) {
 		t.Fatalf("ListPolicies = %v, want ErrTenantSealed", err)
 	}
 	if err := svc.DeletePolicy(ctx, "", "p"); !errors.Is(err, tenant.ErrTenantSealed) {
@@ -546,7 +546,7 @@ func TestPolicyService_ResolverErrorPropagates(t *testing.T) {
 
 func TestPolicyService_StoreErrorPropagates(t *testing.T) {
 	storeErr := errors.New("store down")
-	svc, err := NewPolicyService(policyStores{policyTestTenant: failingStore{kvstore.NewMemoryKVStore(), storeErr}})
+	svc, err := NewPolicyService(policyStores{policyTestTenant: failingStore{kvstoretest.NewGuardedMemoryStore(), storeErr}})
 	if err != nil {
 		t.Fatalf("NewPolicyService: %v", err)
 	}
@@ -557,7 +557,7 @@ func TestPolicyService_StoreErrorPropagates(t *testing.T) {
 	if _, err := svc.GetPolicy(ctx, "", "p"); !errors.Is(err, storeErr) {
 		t.Fatalf("GetPolicy = %v", err)
 	}
-	if _, err := svc.ListPolicies(ctx, ""); !errors.Is(err, storeErr) {
+	if _, err := svc.ListPolicies(ctx, "", "", 0); !errors.Is(err, storeErr) {
 		t.Fatalf("ListPolicies = %v", err)
 	}
 	if _, err := svc.UpdatePolicy(ctx, testPolicy("p", nil)); !errors.Is(err, storeErr) {
@@ -587,7 +587,7 @@ func TestPolicyService_CorruptRecordsRefused(t *testing.T) {
 			t.Fatalf("GetPolicy(%s) = %v, want *PolicyCorruptError", name, err)
 		}
 	}
-	if _, err := svc.ListPolicies(ctx, ""); !errors.As(err, &corrupt) {
+	if _, err := svc.ListPolicies(ctx, "", "", 0); !errors.As(err, &corrupt) {
 		t.Fatalf("ListPolicies = %v, want *PolicyCorruptError", err)
 	}
 	if _, err := svc.UpdatePolicy(ctx, testPolicy("garbage", nil)); !errors.As(err, &corrupt) {

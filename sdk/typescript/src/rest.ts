@@ -299,6 +299,8 @@ import type {
     UpdateTenantEntitlementsResponse,
     VolumePool,
     ABACPolicy,
+    ListABACPoliciesRequest,
+    ListABACPoliciesResponse,
     VolumePoolDetail,
     ListVolumePoolsResponse,
     CreateVolumePoolRequest,
@@ -398,6 +400,7 @@ import {
     type UserAuthFactorListWire,
 } from './user-factor-wire.js';
 import { parsePrometheusText } from './metrics.js';
+import { abacPolicyPage, type ABACPolicyPageWire } from './abac-policy-wire.js';
 
 // ---------------------------------------------------------------------------
 // SDK version constant
@@ -3535,12 +3538,16 @@ export class RestClient implements Client {
                 this.ensureConnected();
                 return this.fetchRawJSON<ABACPolicy>(one(name, tenantId));
             },
-            list: async (tenantId?: string): Promise<ABACPolicy[]> => {
+            list: async (req?: ListABACPoliciesRequest): Promise<ListABACPoliciesResponse> => {
                 this.ensureConnected();
-                const resp = await this.fetchRawJSON<{ policies: ABACPolicy[] | null }>(
-                    `/v1/abac/policies${buildQuery({ tenant_id: tenantId })}`,
+                const resp = await this.fetchRawJSON<ABACPolicyPageWire>(
+                    `/v1/abac/policies${buildQuery({
+                        tenant_id: req?.tenantId,
+                        page_size: req?.pageSize,
+                        page_token: req?.pageToken,
+                    })}`,
                 );
-                return resp.policies ?? [];
+                return abacPolicyPage(resp);
             },
             update: async (policy: ABACPolicy): Promise<ABACPolicy> => {
                 this.ensureConnected();

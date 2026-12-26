@@ -303,6 +303,7 @@ func (s *Server) handleTenantUpdateQuotas(ctx context.Context, payload []byte) (
 		SystemBarrierQuota:    pbQ.GetSystemBarrierQuota(),
 		MaxDedicatedWALGroups: pbQ.GetMaxDedicatedWalGroups(),
 		MaxSQLiteDatabases:    pbQ.GetMaxSqliteDatabases(),
+		MaxABACPolicies:       pbQ.GetMaxAbacPolicies(),
 	}
 
 	if err := s.authorizeTenantTarget(ctx, req.GetId(), permission.TenantsSetQuotas); err != nil {
@@ -465,6 +466,7 @@ func tenantInfoToProto(info *tenant.TenantInfo) *pb.TenantResponse {
 			SystemBarrierQuota:    info.Quotas.SystemBarrierQuota,
 			MaxDedicatedWalGroups: info.Quotas.MaxDedicatedWALGroups,
 			MaxSqliteDatabases:    info.Quotas.MaxSQLiteDatabases,
+			MaxAbacPolicies:       info.Quotas.MaxABACPolicies,
 		}
 	}
 	if info.Entitlements != nil {
