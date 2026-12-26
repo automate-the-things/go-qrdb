@@ -509,6 +509,30 @@ func TestRaftBackendFactory_FinishPurge_Refusals(t *testing.T) {
 	if !p.f.HasReplicaRecord(purgeShardB, sharedHostReplicaID) {
 		t.Fatal("a mark outside the local pools removed a shard's log")
 	}
+
+	mark := filepath.Join(filepath.Dir(p.dir("b")), purgeTombstoneName(purgeShardB, sharedHostReplicaID))
+	if err := os.Rename(p.dir("b"), mark); err != nil {
+		t.Fatalf("mark b for purge: %v", err)
+	}
+	undo := fsync.SetForTest(func(string) error { return errPurgeFault })
+	err := p.f.finishPurge(mark, purgeShardB, sharedHostReplicaID)
+	undo()
+	if !errors.Is(err, errPurgeFault) {
+		t.Fatalf("finishPurge with a mark it could not sync = %v; want the injected fault", err)
+	}
+	if !p.f.HasReplicaRecord(purgeShardB, sharedHostReplicaID) {
+		t.Fatal("the log was removed before the mark was durable")
+	}
+	mux := p.f.walMux
+	p.f.walMux = closedMultiplex(t, p.sys)
+	err = p.f.finishPurge(mark, purgeShardB, sharedHostReplicaID)
+	p.f.walMux = mux
+	if err == nil {
+		t.Fatal("finishPurge passed a log it could not remove")
+	}
+	if !pathExists(t, mark) {
+		t.Fatal("the mark was removed before the log")
+	}
 	file := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatalf("write %s: %v", file, err)
