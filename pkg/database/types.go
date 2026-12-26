@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package database
 
@@ -423,6 +422,14 @@ type ProtocolConfig struct {
 	MySQL      bool        `yaml:"mysql"      json:"mysql"`
 	PostgreSQL bool        `yaml:"postgresql" json:"postgresql"`
 	Etcd       *EtcdConfig `yaml:"etcd"       json:"etcd,omitempty"`
+}
+
+// withSQLProtocols returns c with the MySQL and PostgreSQL settings of update
+// and c's own etcd setting, which has its own update verb.
+func (c ProtocolConfig) withSQLProtocols(update ProtocolConfig) ProtocolConfig {
+	c.MySQL = update.MySQL
+	c.PostgreSQL = update.PostgreSQL
+	return c
 }
 
 // EtcdConfig holds per-database etcd wire protocol configuration.
