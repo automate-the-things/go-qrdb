@@ -763,6 +763,17 @@ the server can re-apply them against whatever committed first.
   "created_at": "…", "updated_at": "…" }
 ```
 
+A custom role can also carry the four [role fields](#role-fields):
+
+```json
+{ "id": "…", "name": "readonly", "tenant_id": "acme",
+  "permissions": ["kv:get"], "system": false,
+  "display_name": "Read only", "description": "Reads data, changes none",
+  "attributes": { "clearance": "internal" },
+  "metadata": { "team": "platform" },
+  "created_at": "…", "updated_at": "…" }
+```
+
 `retired_permissions` is **derived on read** from the server's live permission
 registry and is never stored: it lists the members of `permissions` that this
 build no longer defines. It is drift between what the tenant was seeded with and
@@ -772,6 +783,41 @@ and a whole-segment wildcard (`keys:*`) never appears in it, because the
 authorizer matches wildcards at authorization time (`permission.Granted`,
 re-exported as `sdk.PermissionGranted`) and there is no registry entry for one
 to lose.
+
+### Role fields
+
+`CreateRole` and `UpdateRole` take four fields that describe a role, and every
+read of the role returns them exactly as they were written:
+
+| Field | Limit |
+|---|---|
+| `display_name` | 256 bytes; need not be unique |
+| `description` | 1024 bytes |
+| `attributes` | 64 entries; a key is 1 to 63 bytes, a value at most 256 bytes |
+| `metadata` | as `attributes`, and a key holds only `[a-z0-9._-]`, beginning and ending with `[a-z0-9]` |
+
+Sizes are bytes of UTF-8. A value over a limit, or not valid UTF-8, is refused
+with `role.ValidationError` (REST 400, `INVALID_ARGUMENT`) and nothing is
+written. The fields grant nothing, and a built-in role refuses them. An empty
+field is absent from a JSON answer, as it is for a role written before the
+fields existed.
+
+On `UpdateRole` a field the request does not name keeps its value:
+
+| Intent | REST / QUIC JSON | gRPC | MCP tool arguments |
+|---|---|---|---|
+| Leave alone | key absent, or `null` | `display_name`/`description` not set; `has_attributes`/`has_metadata` false | argument absent |
+| Clear | `""` / `{}` | field set to `""`; flag `true` with no entries | `""` / `"{}"` |
+| Replace | `"text"` / `{"k":"v"}` | field set; flag `true` + entries | `"text"` / `"<json object>"` |
+
+A map is replaced whole, never merged. In the Go SDK `transport.UpdateRoleRequest`
+says the same with a nil pointer or map for "leave alone" and an empty one for
+"clear".
+
+**During a rolling upgrade, set the fields only once every node runs a release
+that has them.** An older node does not know the fields. It leaves them out of
+what it answers, and a role it updates loses them. See
+[architecture.md](architecture.md#what-describes-a-role).
 
 `ReconcileRolesResponse` — the body of `POST /roles/reconcile`:
 
@@ -1116,6 +1162,7 @@ of its own, and the listing never contains one.
 | Granting or revoking the `so` role when the tenant's `so` role cannot be looked up (`SORoleUnresolvedError`) | 503 | `UNAVAILABLE` |
 | Role-assignment write names a role that does not exist, or belongs to another tenant | 400 | `INVALID_ARGUMENT` |
 | `roleBindings` entry naming a tenant other than the user's own, system-tenant users included (`user.RoleBindingTenantError`) | 400 | `INVALID_ARGUMENT` |
+| `CreateRole` or `UpdateRole` with a [role field](#role-fields) over its limit, a malformed metadata key, or text that is not valid UTF-8 (`role.ValidationError`) | 400 | `INVALID_ARGUMENT` |
 | Role-assignment write names a role but the node has no role service | 501 | `UNIMPLEMENTED` |
 | Role-assignment write, or an update to the role itself, while a delete of that role is in progress (`role.RoleDeletingError`) | 400 | `INVALID_ARGUMENT` |
 | Deleting a role on a node whose role service cannot reach the user store to strip holders (`role.HolderRevokerRequiredError`) | 501 | `UNIMPLEMENTED` |

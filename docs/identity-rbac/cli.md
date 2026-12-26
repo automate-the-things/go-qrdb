@@ -252,11 +252,21 @@ cover.
 | `--name` | string | role name |
 | `--tenant-id` | string | tenant |
 | `--permissions` | string | comma-separated permissions, `resource:action` |
+| `--display-name` | string | name shown to people |
+| `--description` | string | what the role is for |
+| `--attribute` | `key=value`, repeatable | attributes |
+| `--metadata` | `key=value`, repeatable | metadata labels |
 
 ```bash
 qrdb roles create --name readonly --tenant-id acme \
-     --permissions "kv:get,kv:list,kv:range"
+     --permissions "kv:get,kv:list,kv:range" \
+     --display-name "Read only" --description "Reads data, changes none" \
+     --attribute clearance=internal --metadata team=platform
 ```
+
+The last four describe the role and grant nothing; their limits are in
+[api.md](api.md#role-fields). An entry is split at its first `=`, so a value may
+hold one and a key set here may not; use the API for such a key.
 
 Permission strings are validated against the registry; an unregistered one is
 refused.
@@ -292,6 +302,10 @@ qrdb roles get-by-name operator --tenant-id system
 qrdb roles delete 7a1b...        # refused for the five built-in roles
 ```
 
+Both reads print the `DisplayName:`, `Description:`, `Attributes:` and
+`Metadata:` lines a role has values for. The values are quoted in this text form;
+`--output json` and `--output yaml` carry them as they were written.
+
 `get-by-name` takes `--tenant-id`, defaulting to the system tenant. **It is how
 you turn a role name into the ID the other verbs want.**
 
@@ -307,10 +321,21 @@ Flags: `--tenant-id`, `--page`, `--page-size`.
 
 ### `qrdb roles update <id>`
 
-| Flag | Type |
-|---|---|
-| `--name` | string |
-| `--permissions` | string — comma-separated |
+| Flag | Type | Given as `""` |
+|---|---|---|
+| `--name` | string | leaves the name alone |
+| `--permissions` | string — comma-separated | leaves the permissions alone |
+| `--display-name` | string | clears it |
+| `--description` | string | clears it |
+| `--attribute` | `key=value`, repeatable | clears every attribute |
+| `--metadata` | `key=value`, repeatable | clears every label |
+
+A flag that is not given leaves its field as it is. `--attribute` and
+`--metadata` replace the whole map, so name every entry to keep:
+
+```bash
+qrdb roles update 7a1b... --description "Reads data" --metadata ""
+```
 
 ### `qrdb roles assign` / `unassign`
 
