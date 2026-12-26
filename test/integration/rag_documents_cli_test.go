@@ -1,4 +1,4 @@
-//go:build integration
+//go:build integration && qrdb_vector
 
 // rag_documents_cli_test.go drives `qrdb rag` against daemons whose RAG
 // service has an embedding provider: a small server inside the test that answers the OpenAI embeddings call with a vector computed
