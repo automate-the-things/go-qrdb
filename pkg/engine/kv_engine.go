@@ -441,15 +441,16 @@ func (e *KVEngine) buildHandlers() map[byte]kvHandler {
 // opcodes are absent and will trigger UnsupportedOperationError.
 func (e *KVEngine) buildExtHandlers() map[byte]extHandler {
 	return map[byte]extHandler{
-		protocol.OpIndexCreate:      e.handleIndexCreate,
-		protocol.OpIndexDrop:        e.handleIndexDrop,
-		protocol.OpBatch:            e.handleBatch,
-		protocol.OpDeleteRange:      e.handleDeleteRange,
-		protocol.OpCompareAndDelete: e.handleCompareAndDelete,
-		protocol.OpCompareAndSwap:   e.handleCompareAndSwap,
-		protocol.OpTransaction:      e.handleTransaction,
-		protocol.OpGuarded:          e.handleGuarded,
-		protocol.OpImportStage:      e.handleImportStage,
+		protocol.OpIndexCreate:        e.handleIndexCreate,
+		protocol.OpIndexDrop:          e.handleIndexDrop,
+		protocol.OpBatch:              e.handleBatch,
+		protocol.OpDeleteRange:        e.handleDeleteRange,
+		protocol.OpCompareAndDelete:   e.handleCompareAndDelete,
+		protocol.OpCompareAndSwap:     e.handleCompareAndSwap,
+		protocol.OpSwapErasingHistory: e.handleSwapErasingHistory,
+		protocol.OpTransaction:        e.handleTransaction,
+		protocol.OpGuarded:            e.handleGuarded,
+		protocol.OpImportStage:        e.handleImportStage,
 
 		// Vector engine: the file/objstore backends compose KVEngine (no
 		// MVCC), and "every engine on every backend" includes them
@@ -788,6 +789,19 @@ func (e *KVEngine) handleCompareAndSwap(payload []byte) (sm.Result, error) {
 	}
 
 	return sm.Result{Value: protocol.ResultSwapped}, nil
+}
+
+// handleSwapErasingHistory applies an OpSwapErasingHistory entry. This engine
+// keeps no revisions, so once the key is accepted it is the plain swap.
+func (e *KVEngine) handleSwapErasingHistory(payload []byte) (sm.Result, error) {
+	res, refused, err := statemachine.SwapErasingHistoryRefusal(payload)
+	if err != nil {
+		return sm.Result{Value: 1}, err
+	}
+	if refused {
+		return res, nil
+	}
+	return e.handleCompareAndSwap(payload)
 }
 
 // handleTransaction applies an etcd-style compare-and-execute transaction over

@@ -119,8 +119,40 @@ func (s *Store) loadFloors() error {
 		}
 		floors = floors.withNode(rev)
 	}
+	byKey, err := s.loadKeyFloors()
+	if err != nil {
+		return err
+	}
+	if len(byKey) > 0 {
+		loaded := *floors
+		loaded.byKey = byKey
+		floors = &loaded
+	}
 	s.floors.Store(floors)
 	return nil
+}
+
+// loadKeyFloors reads the persisted floor of every single key whose history
+// was erased.
+func (s *Store) loadKeyFloors() (map[string]int64, error) {
+	iter := s.storage.NewIterator(&storage.IteratorOptions{
+		LowerBound: []byte{prefixKeyComp},
+		UpperBound: []byte{prefixKeyComp + 1},
+	})
+	defer func() { _ = iter.Close() }()
+
+	byKey := map[string]int64{}
+	for iter.SeekToFirst(); iter.Valid(); iter.Next() {
+		rev, err := DecodeRevision(iter.Value())
+		if err != nil {
+			return nil, err
+		}
+		byKey[string(iter.Key()[1:])] = rev
+	}
+	if err := iter.Error(); err != nil {
+		return nil, &StoreError{Op: "load key compaction floors", Err: err}
+	}
+	return byKey, nil
 }
 
 // nextRevision atomically increments and returns the next revision.

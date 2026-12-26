@@ -175,8 +175,9 @@ func NewFastStateMachine(shardID, replicaID uint64, store storage.Storage, opts 
 		// since they were added; these four maps did not, so every sm_type
 		// served by this package refused them with "unknown opcode: 66"
 		// (go-qrdb#175).
-		protocol.OpCompareAndDelete: f.handleCompareAndDelete,
-		protocol.OpCompareAndSwap:   f.handleCompareAndSwap,
+		protocol.OpCompareAndDelete:   f.handleCompareAndDelete,
+		protocol.OpCompareAndSwap:     f.handleCompareAndSwap,
+		protocol.OpSwapErasingHistory: f.handleSwapErasingHistory,
 
 		// A write wrapped with a guard evaluated at this entry's log
 		// position -- the drop fence rides on it. See guarded_write.go.

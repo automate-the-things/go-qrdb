@@ -697,22 +697,24 @@ func (e *MVCCEngine) UpdateEntries(batch storage.Batch, entries []sm.Entry, resu
 // the batch is still being built, state that LookupAt reads beside the
 // published snapshot: the index catalog (handleIndexCreate, handleIndexDrop
 // replace e.indexes), the lessor's lease table (Grant, Revoke, KeepAlive,
-// ApplyCheckpoints) and the compaction floors (CompactPrefixInBatch and
-// CompactNodeKeyspaceInBatch publish theirs before the batch commits) and the
+// ApplyCheckpoints) and the compaction floors (CompactPrefixInBatch,
+// CompactNodeKeyspaceInBatch and EraseKeyHistoryInBatch publish theirs before
+// the batch commits) and the
 // audit chain's head (audit.Chain.Append and Prune advance it in memory, and
 // audit.Chain.Verify reads the head from there, not from the snapshot it is
 // handed, so a verify beside a stalled append would match the old events
 // against the new head and report a healthy chain broken).
 var exclusiveApplyOps = map[byte]struct{}{
-	protocol.OpAuditAppend:       {},
-	protocol.OpIndexCreate:       {},
-	protocol.OpIndexDrop:         {},
-	protocol.OpLeaseGrant:        {},
-	protocol.OpLeaseRevoke:       {},
-	protocol.OpLeaseKeepAlive:    {},
-	protocol.OpLeaseCheckpoint:   {},
-	protocol.OpMVCCCompactPrefix: {},
-	protocol.OpMVCCCompactNode:   {},
+	protocol.OpAuditAppend:        {},
+	protocol.OpIndexCreate:        {},
+	protocol.OpIndexDrop:          {},
+	protocol.OpLeaseGrant:         {},
+	protocol.OpLeaseRevoke:        {},
+	protocol.OpLeaseKeepAlive:     {},
+	protocol.OpLeaseCheckpoint:    {},
+	protocol.OpMVCCCompactPrefix:  {},
+	protocol.OpMVCCCompactNode:    {},
+	protocol.OpSwapErasingHistory: {},
 }
 
 // RequiresExclusiveApply reports whether entries must be applied with no
@@ -1541,37 +1543,38 @@ func (e *MVCCEngine) Close(_ context.Context) error {
 // buildUpdateHandlers constructs the op code to handler dispatch map.
 func (e *MVCCEngine) buildUpdateHandlers() map[byte]mvccHandler {
 	return map[byte]mvccHandler{
-		kv.OpPut:                     e.handleBaseKVPut,
-		kv.OpPutIfAbsent:             e.handleBaseKVPutIfAbsent,
-		kv.OpDelete:                  e.handleBaseKVDelete,
-		protocol.OpMVCCPut:           e.handleMVCCPut,
-		protocol.OpMVCCPutIfAbsent:   e.handleMVCCPutIfAbsent,
-		protocol.OpMVCCDelete:        e.handleMVCCDelete,
-		protocol.OpMVCCCompactPrefix: handleMVCCCompactPrefix,
-		protocol.OpMVCCCompactNode:   handleMVCCCompactNode,
-		protocol.OpCompactionState:   handleCompactionState,
-		protocol.OpImportStage:       handleImportStage,
-		protocol.OpTransaction:       e.handleTransaction,
-		protocol.OpCompareAndDelete:  e.handleCompareAndDelete,
-		protocol.OpCompareAndSwap:    e.handleCompareAndSwap,
-		protocol.OpGuarded:           e.handleGuarded,
-		protocol.OpBatch:             e.handleBatch,
-		protocol.OpDeleteRange:       e.handleDeleteRange,
-		protocol.OpMVCCMovePrefix:    e.handleMovePrefix,
-		protocol.OpLeaseGrant:        handleLeaseGrant,
-		protocol.OpLeaseRevoke:       e.handleLeaseRevoke,
-		protocol.OpLeaseKeepAlive:    handleLeaseKeepAlive,
-		protocol.OpLeaseCheckpoint:   handleLeaseCheckpoint,
-		protocol.OpAuditAppend:       e.handleAuditAppend,
-		protocol.OpVerifiableLog:     e.handleVerifiableLog,
-		protocol.OpIndexCreate:       e.handleIndexCreate,
-		protocol.OpIndexDrop:         e.handleIndexDrop,
-		protocol.OpTSWrite:           e.handleTSWrite,
-		protocol.OpTSWriteBatch:      e.handleTSWriteBatch,
-		protocol.OpTSWritePoint:      e.handleTSWritePoint,
-		protocol.OpTSDeleteSeries:    e.handleTSDeleteSeries,
-		protocol.OpTSSetRetention:    e.handleTSSetRetention,
-		protocol.OpTSApplyRetention:  e.handleTSApplyRetention,
+		kv.OpPut:                      e.handleBaseKVPut,
+		kv.OpPutIfAbsent:              e.handleBaseKVPutIfAbsent,
+		kv.OpDelete:                   e.handleBaseKVDelete,
+		protocol.OpMVCCPut:            e.handleMVCCPut,
+		protocol.OpMVCCPutIfAbsent:    e.handleMVCCPutIfAbsent,
+		protocol.OpMVCCDelete:         e.handleMVCCDelete,
+		protocol.OpMVCCCompactPrefix:  handleMVCCCompactPrefix,
+		protocol.OpMVCCCompactNode:    handleMVCCCompactNode,
+		protocol.OpCompactionState:    handleCompactionState,
+		protocol.OpImportStage:        handleImportStage,
+		protocol.OpTransaction:        e.handleTransaction,
+		protocol.OpCompareAndDelete:   e.handleCompareAndDelete,
+		protocol.OpCompareAndSwap:     e.handleCompareAndSwap,
+		protocol.OpSwapErasingHistory: e.handleSwapErasingHistory,
+		protocol.OpGuarded:            e.handleGuarded,
+		protocol.OpBatch:              e.handleBatch,
+		protocol.OpDeleteRange:        e.handleDeleteRange,
+		protocol.OpMVCCMovePrefix:     e.handleMovePrefix,
+		protocol.OpLeaseGrant:         handleLeaseGrant,
+		protocol.OpLeaseRevoke:        e.handleLeaseRevoke,
+		protocol.OpLeaseKeepAlive:     handleLeaseKeepAlive,
+		protocol.OpLeaseCheckpoint:    handleLeaseCheckpoint,
+		protocol.OpAuditAppend:        e.handleAuditAppend,
+		protocol.OpVerifiableLog:      e.handleVerifiableLog,
+		protocol.OpIndexCreate:        e.handleIndexCreate,
+		protocol.OpIndexDrop:          e.handleIndexDrop,
+		protocol.OpTSWrite:            e.handleTSWrite,
+		protocol.OpTSWriteBatch:       e.handleTSWriteBatch,
+		protocol.OpTSWritePoint:       e.handleTSWritePoint,
+		protocol.OpTSDeleteSeries:     e.handleTSDeleteSeries,
+		protocol.OpTSSetRetention:     e.handleTSSetRetention,
+		protocol.OpTSApplyRetention:   e.handleTSApplyRetention,
 
 		// Vector engine (docs/vectors/engineering.md "Target: the vector
 		// engine"). Every handler is a plain function over the shared
@@ -1912,7 +1915,28 @@ func (e *MVCCEngine) handleCompareAndDelete(s *mvcc.Store, lr *lease.Lessor, bat
 // lifetime that nobody asked for. The write half otherwise mirrors
 // handleMVCCPut: unique pre-check, index update, a fresh revision, and a PUT
 // notification carrying the previous value.
-func (e *MVCCEngine) handleCompareAndSwap(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
+func (e *MVCCEngine) handleCompareAndSwap(s *mvcc.Store, _ *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
+	return e.swap(s, batch, payload, false)
+}
+
+// handleSwapErasingHistory applies an OpSwapErasingHistory entry: the swap,
+// and the removal of every earlier revision of the key into the same batch, so
+// the two commit together. A swap that does not apply erases nothing.
+func (e *MVCCEngine) handleSwapErasingHistory(s *mvcc.Store, _ *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
+	res, refused, err := statemachine.SwapErasingHistoryRefusal(payload)
+	if err != nil {
+		return sm.Result{}, nil, err
+	}
+	if refused {
+		return res, nil, nil
+	}
+	return e.swap(s, batch, payload, true)
+}
+
+// swap is the body of handleCompareAndSwap and handleSwapErasingHistory. With
+// eraseHistory set, the key's earlier revisions go in the same batch and the
+// notification carries no previous value: that value is what is destroyed.
+func (e *MVCCEngine) swap(s *mvcc.Store, batch storage.Batch, payload []byte, eraseHistory bool) (sm.Result, []Notification, error) {
 	key, expected, next, err := protocol.DecodeCompareAndSwap(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
@@ -1947,11 +1971,19 @@ func (e *MVCCEngine) handleCompareAndSwap(s *mvcc.Store, lr *lease.Lessor, batch
 	}
 	s.SetRevision(kvResult.ModRevision)
 
+	prev := current
+	if eraseHistory {
+		if eerr := s.EraseKeyHistoryInBatch(batch, key, kvResult.ModRevision); eerr != nil {
+			return sm.Result{}, nil, eerr
+		}
+		prev = nil
+	}
+
 	notifs := []Notification{{
 		EventType: service.EventPut,
 		Key:       key,
 		KV:        kvResult,
-		PrevKV:    current,
+		PrevKV:    prev,
 	}}
 	return sm.Result{Value: protocol.ResultSwapped}, notifs, nil
 }

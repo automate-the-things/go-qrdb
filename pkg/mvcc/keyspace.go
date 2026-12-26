@@ -22,6 +22,7 @@
 //	FloorKey:     [0x04][prefix]          (compaction floor of a keyspace prefix)
 //	RevIndexKey:  [0x05][revision:8 BE ASCENDING][key]
 //	NodeFloorKey: [0x06]                  (compaction floor of the node keyspace)
+//	KeyFloorKey:  [0x07][key]             (compaction floor of one exact key)
 //	Metadata:     [createRev:8][modRev:8][version:8][leaseID:8]  (32 bytes fixed)
 //	Entry:        [flag:flagLive|flagTombstone][value]
 //	ChangeRecord: [eventType:1][createRev:8][version:8][leaseID:8]  (25 bytes fixed)
@@ -56,6 +57,7 @@ const (
 	prefixCompact  = byte(0x04)
 	prefixRevIndex = byte(0x05)
 	prefixNodeComp = byte(0x06)
+	prefixKeyComp  = byte(0x07)
 )
 
 // Change event types recorded in the revision index. These mirror the watch
@@ -248,6 +250,15 @@ func DecodeCompactionFloorKey(encoded []byte) ([]byte, error) {
 	prefix := make([]byte, len(encoded)-1)
 	copy(prefix, encoded[1:])
 	return prefix, nil
+}
+
+// keyFloorKey returns the storage key holding the compaction floor of the
+// single key key: [0x07][key].
+func keyFloorKey(key []byte) []byte {
+	buf := make([]byte, 1+len(key))
+	buf[0] = prefixKeyComp
+	copy(buf[1:], key)
+	return buf
 }
 
 // EncodeRevision serializes a revision as 8-byte big-endian.
