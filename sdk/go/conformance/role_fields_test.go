@@ -20,10 +20,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -161,40 +165,55 @@ func assertRoleReads(t *testing.T, ctx context.Context, roles transport.RoleClie
 }
 
 func TestRoleFields_RoundTripOnEveryTransport(t *testing.T) {
-	for _, tk := range userNotFoundTransports {
-		t.Run(string(tk), func(t *testing.T) {
-			c := bootCell(t, tk, permission.RolesUpdate)
-			ctx := c.callerCtx(t, tk)
+	forEachPostureAndTransport(t, func(t *testing.T, configure func(*qrdbconfig.Config), tk transportKind) {
+		c := bootOfficerCell(t, configure, tk)
+		ctx, roles := c.ctx(t, tk), c.roles[tk]
 
-			create := roleFieldsCreate("role-fields")
-			var want transport.Role
-			applyRoleRequest(t, &want, create)
-			got, err := c.roles.CreateRole(ctx, create)
+		create := roleFieldsCreate("role-fields")
+		var want transport.Role
+		applyRoleRequest(t, &want, create)
+		got, err := roles.CreateRole(ctx, create)
+		if err != nil {
+			t.Fatalf("CreateRole: %v", err)
+		}
+		assertRole(t, "create", got, want)
+		assertRoleReads(t, ctx, roles, "create", want)
+
+		update := func(step string, req *transport.UpdateRoleRequest) {
+			t.Helper()
+			applyRoleRequest(t, &want, req)
+			got, err := roles.UpdateRole(ctx, req)
 			if err != nil {
-				t.Fatalf("CreateRole: %v", err)
+				t.Fatalf("%s: UpdateRole: %v", step, err)
 			}
-			assertRole(t, "create", got, want)
-			assertRoleReads(t, ctx, c.roles, "create", want)
+			assertRole(t, step, got, want)
+			assertRoleReads(t, ctx, roles, step, want)
+		}
 
-			update := func(step string, req *transport.UpdateRoleRequest) {
-				t.Helper()
-				applyRoleRequest(t, &want, req)
-				got, err := c.roles.UpdateRole(ctx, req)
-				if err != nil {
-					t.Fatalf("%s: UpdateRole: %v", step, err)
-				}
-				assertRole(t, step, got, want)
-				assertRoleReads(t, ctx, c.roles, step, want)
-			}
+		// An update that names one other field leaves the four alone.
+		update("leave alone", &transport.UpdateRoleRequest{ID: want.ID, Name: "role-fields-renamed"})
+		update("replace", roleFieldsUpdate(want.ID, "role-fields-replaced"))
+		// Each is cleared by itself, beside the others that stay.
+		for name, req := range roleFieldsClears(want.ID) {
+			update("clear "+name, req)
+		}
+	})
+}
 
-			// An update that names one other field leaves the four alone.
-			update("leave alone", &transport.UpdateRoleRequest{ID: want.ID, Name: "role-fields-renamed"})
-			update("replace", roleFieldsUpdate(want.ID, "role-fields-replaced"))
-			// Each is cleared by itself, beside the others that stay.
-			for name, req := range roleFieldsClears(want.ID) {
-				update("clear "+name, req)
-			}
-		})
+// rolePostures holds, by name, what each separation-of-duties posture sets. A
+// FIPS build is strict in both.
+var rolePostures = map[string]func(*qrdbconfig.Config){
+	"standard": func(*qrdbconfig.Config) {},
+	"strict":   strictSeparation,
+}
+
+// forEachPostureAndTransport runs test in each posture on every transport.
+func forEachPostureAndTransport(t *testing.T, test func(*testing.T, func(*qrdbconfig.Config), transportKind)) {
+	t.Helper()
+	for posture, configure := range rolePostures {
+		for _, tk := range userNotFoundTransports {
+			t.Run(posture+"/"+string(tk), func(t *testing.T) { test(t, configure, tk) })
+		}
 	}
 }
 
@@ -255,37 +274,65 @@ func TestRoleFields_EverySettableFieldIsCovered(t *testing.T) {
 // TestRoleFields_WrittenOnOneReadOnEveryOther writes a role through each
 // client of one node and reads it through all six.
 func TestRoleFields_WrittenOnOneReadOnEveryOther(t *testing.T) {
-	c, clients := bootEveryTransport(t, permission.RolesUpdate)
-	for _, writer := range userNotFoundTransports {
-		t.Run(string(writer), func(t *testing.T) {
-			create := roleFieldsCreate("written-on-" + string(writer))
-			create.ID = "" // one role for each writer
-			var want transport.Role
-			applyRoleRequest(t, &want, create)
-			got, err := clients[writer].CreateRole(c.callerCtx(t, writer), create)
-			if err != nil {
-				t.Fatalf("CreateRole: %v", err)
-			}
-			want.ID = got.ID
-			for _, reader := range userNotFoundTransports {
-				assertRoleReads(t, c.callerCtx(t, reader), clients[reader], "created, read on "+string(reader), want)
-			}
+	for posture, configure := range rolePostures {
+		t.Run(posture, func(t *testing.T) {
+			c := bootOfficerCell(t, configure, userNotFoundTransports...)
+			for _, writer := range userNotFoundTransports {
+				t.Run(string(writer), func(t *testing.T) {
+					create := roleFieldsCreate("written-on-" + string(writer))
+					create.ID = "" // one role for each writer
+					var want transport.Role
+					applyRoleRequest(t, &want, create)
+					got, err := c.roles[writer].CreateRole(c.ctx(t, writer), create)
+					if err != nil {
+						t.Fatalf("CreateRole: %v", err)
+					}
+					want.ID = got.ID
+					for _, reader := range userNotFoundTransports {
+						assertRoleReads(t, c.ctx(t, reader), c.roles[reader], "created, read on "+string(reader), want)
+					}
 
-			update := roleFieldsUpdate(want.ID, "updated-on-"+string(writer))
-			applyRoleRequest(t, &want, update)
-			if _, err := clients[writer].UpdateRole(c.callerCtx(t, writer), update); err != nil {
-				t.Fatalf("UpdateRole: %v", err)
-			}
-			for _, reader := range userNotFoundTransports {
-				assertRoleReads(t, c.callerCtx(t, reader), clients[reader], "updated, read on "+string(reader), want)
+					update := roleFieldsUpdate(want.ID, "updated-on-"+string(writer))
+					applyRoleRequest(t, &want, update)
+					if _, err := c.roles[writer].UpdateRole(c.ctx(t, writer), update); err != nil {
+						t.Fatalf("UpdateRole: %v", err)
+					}
+					for _, reader := range userNotFoundTransports {
+						assertRoleReads(t, c.ctx(t, reader), c.roles[reader], "updated, read on "+string(reader), want)
+					}
+				})
 			}
 		})
 	}
 }
 
-// bootEveryTransport is bootCell with every listener on one node, and returns
-// the role client of each transport.
-func bootEveryTransport(t *testing.T, extraPerms ...permission.Permission) (userClients, map[transportKind]transport.RoleClient) {
+// officerCell is one node and, for each of its transports, a role client that
+// acts as a security officer of the system tenant: under strict separation of
+// duties only an officer creates a role.
+type officerCell struct {
+	roles   map[transportKind]transport.RoleClient
+	roleIDs []string // what the officer holds
+}
+
+// ctx returns a bounded context to call tk with. A remote client is known by
+// its certificate; the embedded one authenticates nobody, so its context
+// carries the officer.
+func (c officerCell) ctx(t *testing.T, tk transportKind) context.Context {
+	t.Helper()
+	ctx := boundedCtx(t)
+	if tk == embeddedTransport {
+		ctx = tenant.WithTenantID(auth.WithIdentity(ctx, &auth.Identity{
+			Subject:  "conformance-embedded",
+			TenantID: tenantid.System,
+			Roles:    c.roleIDs,
+		}), tenantid.System)
+	}
+	return ctx
+}
+
+// bootOfficerCell boots one node, changed by configure, with a listener for
+// each of kinds, and enrols the client certificate as a security officer.
+func bootOfficerCell(t *testing.T, configure func(*qrdbconfig.Config), kinds ...transportKind) officerCell {
 	t.Helper()
 	cfg := qrdbconfig.DefaultConfig()
 	cfg.Raft.DataDir = t.TempDir()
@@ -294,11 +341,23 @@ func bootEveryTransport(t *testing.T, extraPerms ...permission.Permission) (user
 	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
 	cfg.Seal.Enabled = true
 	cfg.Seal.Strategy = "none"
-	cfg.Protocols.REST, cfg.Server.AdminPort = true, freeTCPPort(t)
-	cfg.Protocols.GRPC, cfg.Server.GRPCPort = true, freeTCPPort(t)
-	cfg.Protocols.QUIC, cfg.Server.QUICPort = true, freeUDPPort(t)
-	cfg.Protocols.Unix, cfg.Unix.SocketPath = true, unixSocketPath(t)
-	cfg.Protocols.MCP, cfg.MCP.Port = true, freeTCPPort(t)
+	// REST and gRPC are on by default, each on a fixed port.
+	cfg.Protocols.REST, cfg.Protocols.GRPC = false, false
+	for _, tk := range kinds {
+		switch tk {
+		case restTransport:
+			cfg.Protocols.REST, cfg.Server.AdminPort = true, freeTCPPort(t)
+		case grpcTransport:
+			cfg.Protocols.GRPC, cfg.Server.GRPCPort = true, freeTCPPort(t)
+		case quicTransport:
+			cfg.Protocols.QUIC, cfg.Server.QUICPort = true, freeUDPPort(t)
+		case unixTransport:
+			cfg.Protocols.Unix, cfg.Unix.SocketPath = true, unixSocketPath(t)
+		case mcpTransport:
+			cfg.Protocols.MCP, cfg.MCP.Port = true, freeTCPPort(t)
+		}
+	}
+	configure(cfg)
 
 	ca, clientKP, serverOpts := remoteServerTLS(t, tenantid.System)
 	n, err := node.NewStandaloneNode(context.Background(), cfg, serverOpts)
@@ -306,16 +365,24 @@ func bootEveryTransport(t *testing.T, extraPerms ...permission.Permission) (user
 		t.Fatalf("boot: %v", err)
 	}
 	t.Cleanup(func() { _ = n.Close() })
-	roleID, _ := seedIdentityFixtures(t, n, extraPerms...)
+	roleID, userID := seedIdentityFixtures(t, n, permission.RolesUpdate)
+	if _, err := n.Services().Role.ReconcileBuiltInRoles(boundedCtx(t), tenantid.System); err != nil {
+		t.Fatalf("write the built-in roles: %v", err)
+	}
+	roleIDs := []string{roleID, role.SystemRoleID(tenantid.System, role.RoleNameSO)}
+	if _, err := n.Services().User.UpdateUser(boundedCtx(t), &user.UpdateUserRequest{ID: userID, RoleIDs: roleIDs}); err != nil {
+		t.Fatalf("make the caller a security officer: %v", err)
+	}
 	enrollMatrixCert(t, n, tenantid.System, clientKP)
 
 	clientCert, err := clientKP.TLSCertificate()
 	if err != nil {
 		t.Fatalf("client TLS cert: %v", err)
 	}
-	clients := map[transportKind]transport.RoleClient{embeddedTransport: n.Client().Roles()}
-	for _, tk := range userNotFoundTransports {
+	clients := make(map[transportKind]transport.RoleClient, len(kinds))
+	for _, tk := range kinds {
 		if !tk.remote() {
+			clients[tk] = n.Client().Roles()
 			continue
 		}
 		client, err := sdk.NewClient(tk.dial(t, n, &tls.Config{
@@ -333,5 +400,5 @@ func bootEveryTransport(t *testing.T, extraPerms ...permission.Permission) (user
 		}
 		clients[tk] = client.Roles()
 	}
-	return userClients{roleID: roleID}, clients
+	return officerCell{roles: clients, roleIDs: roleIDs}
 }
