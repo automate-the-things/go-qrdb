@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -246,5 +247,35 @@ func TestTimeSeriesService_ConsistencyReads_ReturnFailures(t *testing.T) {
 				t.Errorf("read answered with another type = %v, want *unexpectedResultTypeError", err)
 			}
 		})
+	}
+}
+
+// TestTimeSeriesService_MetricTooLongForItsField_IsRefused: a metric the
+// command's length field cannot describe is refused before it is proposed.
+func TestTimeSeriesService_MetricTooLongForItsField_IsRefused(t *testing.T) {
+	proposals := 0
+	svc := NewTimeSeriesService(&mockHost{
+		syncProposeFn: func(context.Context, uint64, []byte) (sm.Result, error) {
+			proposals++
+			return sm.Result{Value: 1}, nil
+		},
+	}, 1)
+	ctx := context.Background()
+	at := time.Unix(0, 1700000000000000000)
+	metric := strings.Repeat("m", 1<<16)
+	for name, err := range map[string]error{
+		"Write":          svc.Write(ctx, metric, 1, at, nil),
+		"WritePoint":     svc.WritePoint(ctx, &DataPoint{Metric: metric, Value: 1, Timestamp: at}),
+		"WriteBatch":     svc.WriteBatch(ctx, []DataPoint{{Metric: metric, Value: 1, Timestamp: at}}),
+		"DeleteSeries":   svc.DeleteSeries(ctx, &DeleteRequest{Metric: metric}),
+		"ApplyRetention": svc.ApplyRetention(ctx, metric, at),
+	} {
+		var encErr *EncodeRequestError
+		if !errors.As(err, &encErr) {
+			t.Errorf("%s = %v, want *EncodeRequestError", name, err)
+		}
+	}
+	if proposals != 0 {
+		t.Errorf("%d commands were proposed, want none", proposals)
 	}
 }
