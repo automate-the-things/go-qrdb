@@ -1,4 +1,8 @@
-# ci-template: v1.89.0 — canonical CI for all first-party Go repos.
+# ci-template: v1.89.1 — canonical CI for all first-party Go repos.
+# v1.89.1 (Tenant Agent order 2026-12-26 16:29Z): Preflight, Gitleaks and Queue
+# sweep run on ubuntu-latest on every event again, a merge_group run included.
+# v1.89.0 sent them to a merge queue unit with no hosted overflow, and every
+# job of a group waits for Preflight.
 # v1.89.0 (Tenant Agent order 2026-12-26 06:46Z): a merge_group run took the
 # hosted pool first (ruling 1914) while the merge queue units stood ready, and
 # its jobs waited hours for a hosted runner. With CI_QUEUE_RUNNER_LABEL set and
@@ -11,10 +15,6 @@
 # ubuntu-latest itself, or excludes merge_group in its runs-on, does not
 # follow this choice; each repository changes those lines.
 # testdata/runner-select-tests.py part M.
-# Preflight, Gitleaks and Queue sweep, which name their runner themselves, take
-# a merge queue unit in a merge_group run when the label is `merge-queue`
-# (Preflight's v1.76 ubuntu-latest stays on every other event). They have no
-# hosted overflow: no job has run yet that could measure the wait.
 # v1.88.0 (Tenant Agent order 2026-12-26 03:45Z): GitHub hands a runner any
 # queued job whose labels it covers, so a merge queue unit ([bigdisk-docker,
 # merge-queue]) took pull request and push jobs that asked only for
@@ -957,9 +957,7 @@ jobs:
     # v1.76 (Tenant Agent order 17:34Z, item 412): ubuntu-latest on every
     # event. The v1.65/v1.66 CI_RUNNER_POOL=balanced placement and the
     # CI_PREFLIGHT_RUNS_ON fallback described above are withdrawn here.
-    # v1.89.0: a merge_group run with CI_QUEUE_RUNNER_LABEL `merge-queue` starts
-    # on a merge queue unit; every job of the group waits for this one.
-    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0
+    runs-on: ubuntu-latest   # v1.76
     timeout-minutes: 15   # CUSTOMIZE (go-qrdb): the template's 10, plus the full-tree gates
     # v1.48 (ruling 1024): actions: read lets the selection step count this
     # repository's hosted jobs with the job token.
@@ -6715,7 +6713,7 @@ jobs:
   gitleaks:
     if: ${{ !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI
     name: Gitleaks [pull request diff]
-    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0: a queue unit in a merge_group run; else ruling 999's literal hosted label
+    runs-on: ubuntu-latest   # ruling 999: the literal hosted label, no host split
     needs: [preflight]
     timeout-minutes: 10
     permissions:
@@ -7279,7 +7277,7 @@ jobs:
   # nothing out and runs no repository code. Not in CI Gate's needs.
   queue-sweep:
     name: Queue sweep [merge_group, v1.86.0]
-    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0: a queue unit; API calls only
+    runs-on: ubuntu-latest   # v1.86.0: hosted, API calls only
     # CUSTOMIZE (go-qrdb): CI runs on github.com alone, so this if: has no
     # host term (test/buildgates/ci_runners_test.go).
     if: ${{ github.event_name == 'merge_group' }}
