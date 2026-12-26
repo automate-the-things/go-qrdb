@@ -21,9 +21,12 @@
   },
   "files": [
     "dist",
-    "src"
+    "src",
+    "LICENSE",
+    "LICENSE-COMMERCIAL.md",
+    "NOTICE"
   ],
-  "license": "Apache-2.0",
+  "license": "AGPL-3.0-only OR LicenseRef-Commercial",
   "peerDependencies": {
     "@wailsapp/runtime": "^2.x"
   },

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package errclass
 
@@ -57,7 +56,7 @@ var refusals = []refusalEncoder{
 	backendIsolationRefusal,
 	vlogRefusal,
 	vectorRefusal,
-	featureWithdrawRefusal,
+	featureGateRefusal,
 	placementPolicyRefusal,
 	indexPageRefusal,
 }
@@ -80,16 +79,20 @@ func indexPageRefusal(err error) (string, map[string]string, bool) {
 	return "", nil, false
 }
 
-// featureWithdrawRefusal names the feature a withdrawal was refused for --
-// one whose activation committed, or one the node does not gate -- so the
-// SDK rebuilds the typed *featuregate.WithdrawActivatedError and
-// *featuregate.UnknownFeatureError on every transport (go-qrdb#2124).
-func featureWithdrawRefusal(err error) (string, map[string]string, bool) {
+// featureGateRefusal names the feature a withdrawal was refused for -- one
+// whose activation committed, or one the node does not gate -- so the SDK
+// rebuilds the typed *featuregate.WithdrawActivatedError and
+// *featuregate.UnknownFeatureError on every transport (go-qrdb#2124), and
+// the activated feature a binary lacks (*featuregate.UnsupportedFeatureError).
+func featureGateRefusal(err error) (string, map[string]string, bool) {
 	if e, ok := errors.AsType[*featuregate.WithdrawActivatedError](err); ok {
 		return featuregate.ReasonWithdrawActivated, e.Metadata(), true
 	}
 	if e, ok := errors.AsType[*featuregate.UnknownFeatureError](err); ok {
 		return featuregate.ReasonUnknownFeature, e.Metadata(), true
+	}
+	if e, ok := errors.AsType[*featuregate.UnsupportedFeatureError](err); ok {
+		return featuregate.ReasonUnsupportedFeature, e.Metadata(), true
 	}
 	return "", nil, false
 }

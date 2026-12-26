@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 // ci_runners_test.go is the gate over where the workflows run (DS-7377;
 // owner rulings 999 and 1006, which supersede Tenant Agent rulings 833 and
 // 834 and their two-pool rule).
@@ -121,8 +134,23 @@ const (
 	// ruling862RunsOn (DS-10476, ruling 862): the legs that load no toolchain
 	// image on the pool (ruling862Jobs: native make there, the artifact
 	// download hosted-only) take preflight's balanced selection for a push to
-	// main and a same-repository head, and ubuntu-latest otherwise.
-	ruling862RunsOn = `${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}`
+	// main, a same-repository head and a merge group (ci-template v1.89.0),
+	// and ubuntu-latest otherwise.
+	ruling862RunsOn = `${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}`
+	// queueRunsOn (ci-template v1.89.0): the template's own literal, for the
+	// jobs that cannot read preflight's choice or make none (queueUnitJobs).
+	// A merge_group run asks for a merge queue unit; every other event, and
+	// a repository without the queue label, stays on ubuntu-latest.
+	queueRunsOn = `${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}`
+	// queueDockerRunsOn (ci-template v1.89.0): the Integration jobs take
+	// preflight's docker selection in a merge_group run, the queue units
+	// first and hosted as overflow, and ubuntu-latest on every other event
+	// (#2228).
+	queueDockerRunsOn = `${{ github.event_name == 'merge_group' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}`
+	// queuePlainRunsOn (ci-template v1.89.0): the jobs that need no docker
+	// and no toolchain image take preflight's plain selection in a
+	// merge_group run, only where that means the queue units.
+	queuePlainRunsOn = `${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ubuntu-latest' }}`
 	// templateHarnessRunsOn (ci-template v1.78, DS-11253): the
 	// template-harness job's runs-on, verbatim: template-harness-tests.py H0
 	// pins it. On github.com, the only forge ci.yml runs on, it is the hosted
@@ -168,6 +196,13 @@ var reviewRunnerLabels = map[string]string{"codex": reviewJob, "qwen": "review-o
 const localWorkflowPrefix = "./.github/workflows/"
 
 var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "coverage-fts", "coverage", "test-tags", "fips"}
+
+// The only ci.yml jobs each ci-template v1.89.0 route may stand on.
+var (
+	queueUnitJobs        = []string{"preflight", "gitleaks", "queue-sweep"}
+	integrationQueueJobs = []string{"integration-features", "integration-cluster", "integration-standalone"}
+	queuePlainJobs       = []string{typescriptJob, "code-review-tests", "signatures"}
+)
 
 // releaseLabel is the release pool's runner label, which no job may name.
 const releaseLabel = "release"
@@ -382,6 +417,11 @@ func runnerProblems(file string, body []byte) (problems []string, jobs int) {
 		case file == ciFile && slices.Contains(ruling862Jobs, name) && runsOn == ruling862RunsOn:
 			// DS-10476 (ruling 862): the no-image legs on the pool for main
 			// and same-repository heads, hosted otherwise.
+		case file == ciFile && slices.Contains(queueUnitJobs, name) && runsOn == queueRunsOn,
+			file == ciFile && slices.Contains(integrationQueueJobs, name) && runsOn == queueDockerRunsOn,
+			file == ciFile && slices.Contains(queuePlainJobs, name) && runsOn == queuePlainRunsOn:
+			// ci-template v1.89.0: the merge queue units first in a
+			// merge_group run, hosted on every other event.
 		case file == ciFile && name == arm64IntegrationJob && runsOn == arm64HostedRunner:
 			// #2155: GitHub-hosted arm64, the standalone suite on arm64.
 		case file == ciFile && name == templateHarnessJob && runsOn == templateHarnessRunsOn:
@@ -719,7 +759,7 @@ func TestCIRunners(t *testing.T) {
 		// The literal hosted runner, or preflight's balanced selection
 		// (ruling 1137), hosted whenever it cannot count.
 		switch job.RunsOn.Value {
-		case hostedRunner, runnerDockerRunsOn, runnerRunsOn, ruling862RunsOn:
+		case hostedRunner, runnerDockerRunsOn, runnerRunsOn, ruling862RunsOn, queueRunsOn, queueDockerRunsOn, queuePlainRunsOn:
 			hosted++
 		}
 	}
@@ -1018,7 +1058,7 @@ func jobAtLine(t *testing.T, body string, line int) string {
 		}
 	}
 	switch runsOn {
-	case preflightRunsOn, runnerDockerRunsOn, runnerRunsOn, ruling862RunsOn:
+	case preflightRunsOn, runnerDockerRunsOn, runnerRunsOn, ruling862RunsOn, queueRunsOn, queueDockerRunsOn, queuePlainRunsOn:
 	default:
 		t.Fatalf("line %d of %s is in job %q, which runs on %q, not a runner-selection expression", line, ciFile, name, runsOn)
 	}
@@ -1061,6 +1101,12 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 		{ciFile, "build", gateRunsOn},
 		// DS-10476: the ruling 862 route holds only on ruling862Jobs.
 		{ciFile, "build", ruling862RunsOn},
+		// ci-template v1.89.0: each queue route holds only on its own jobs.
+		{ciFile, "build", queueRunsOn},
+		{ciFile, "build", queueDockerRunsOn},
+		{ciFile, "build", queuePlainRunsOn},
+		{ciFile, "gitleaks", queueDockerRunsOn},
+		{reviewWorkflow, "build", queueRunsOn},
 		{reviewWorkflow, "build", reviewRunsOn},
 	} {
 		if p, _ := runnerProblems(c.file, []byte(label(c.job, c.runsOn))); len(p) == 0 {
@@ -1075,6 +1121,16 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 	for _, job := range ruling862Jobs {
 		if p, _ := runnerProblems(ciFile, []byte(label(job, ruling862RunsOn))); len(p) != 0 {
 			t.Errorf("ci.yml's %s keeps its DS-10476 route, got %v", job, p)
+		}
+	}
+	for _, route := range []struct {
+		jobs   []string
+		runsOn string
+	}{{queueUnitJobs, queueRunsOn}, {integrationQueueJobs, queueDockerRunsOn}, {queuePlainJobs, queuePlainRunsOn}} {
+		for _, job := range route.jobs {
+			if p, _ := runnerProblems(ciFile, []byte(label(job, route.runsOn))); len(p) != 0 {
+				t.Errorf("ci.yml's %s keeps its ci-template v1.89.0 queue route, got %v", job, p)
+			}
 		}
 	}
 	if p, _ := runnerProblems(ciFile, []byte(label("ci-gate", gateRunsOn))); len(p) != 0 {

@@ -1,17 +1,15 @@
-// Copyright 2026 Jeremy Hahn
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package main
 
@@ -100,7 +98,8 @@ func startFeatureGate(ctx context.Context, gate *featuregate.Gate, svc *lifecycl
 // checkFeatureLedger refuses a data directory whose activation ledger names a
 // feature this binary lacks (featuregate.CheckLedger), before any shard
 // starts. On a standalone node it then records every feature this build
-// supports as activated (owner decision QR-4c Q6, ruling 1888): a single node
+// supports, except the data features (featuregate.StartupFeatures), as
+// activated (owner decision QR-4c Q6, ruling 1888): a single node
 // has no cluster to activate a feature and uses each one from its first start
 // (its feature gate is nil), so the ledger is written before any shard can
 // apply an entry, and an older binary that lacks one of those features
@@ -114,7 +113,7 @@ func checkFeatureLedger(dataDir string, standalone bool) error {
 	if !standalone {
 		return nil
 	}
-	return featuregate.RecordCommitted(dataDir, featuregate.Supported()...)
+	return featuregate.RecordCommitted(dataDir, featuregate.StartupFeatures()...)
 }
 
 // withdrawFeatures withdraws this node's feature advertisement and stops the
