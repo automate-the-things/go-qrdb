@@ -28,6 +28,7 @@ package integration_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -47,6 +48,45 @@ type roleCLIJSON struct {
 	System      bool     `json:"system"`
 	CreatedAt   string   `json:"created_at"`
 	UpdatedAt   string   `json:"updated_at"`
+	roleCLIFields
+}
+
+// roleCLIFields holds the fields that describe a role.
+type roleCLIFields struct {
+	DisplayName string            `json:"display_name"`
+	Description string            `json:"description"`
+	Attributes  map[string]string `json:"attributes"`
+	Metadata    map[string]string `json:"metadata"`
+}
+
+// wantRoleCLIFields fails unless every read of the role through the CLI -- by
+// id, by name and in the list -- and the answer r itself carry exactly want.
+func wantRoleCLIFields(t *testing.T, node *multiProtoNode, proto multiProtocol, step string, r roleCLIJSON, want roleCLIFields) {
+	t.Helper()
+	same := func(source string, got roleCLIFields) {
+		if got.DisplayName != want.DisplayName || got.Description != want.Description ||
+			!maps.Equal(got.Attributes, want.Attributes) || !maps.Equal(got.Metadata, want.Metadata) {
+			t.Fatalf("[%s] %s: %s answered fields %+v, want %+v", proto.name, step, source, got, want)
+		}
+	}
+	same("the write", r.roleCLIFields)
+	conn := node.cliArgsFor(proto)
+	same("get", runRoleCLI(t, node, proto, conn, "get", r.ID).roleCLIFields)
+	same("get-by-name", runRoleCLI(t, node, proto, conn, "get-by-name", r.Name).roleCLIFields)
+
+	out, err := runCLIProto(t, node, proto, "--output", "json", "roles", "list")
+	if err != nil {
+		t.Fatalf("[%s] %s: roles list: %v\noutput: %s", proto.name, step, err, out)
+	}
+	var listed roleListCLIJSON
+	if jerr := json.Unmarshal([]byte(out), &listed); jerr != nil {
+		t.Fatalf("[%s] %s: decode roles list JSON: %v\noutput: %s", proto.name, step, jerr, out)
+	}
+	i := slices.IndexFunc(listed.Roles, func(l roleCLIJSON) bool { return l.ID == r.ID })
+	if i < 0 {
+		t.Fatalf("[%s] %s: roles list does not contain %s", proto.name, step, r.ID)
+	}
+	same("list", listed.Roles[i].roleCLIFields)
 }
 
 // roleListCLIJSON mirrors transport.ListRolesResponse, the (wrapped) shape
@@ -96,6 +136,10 @@ func testRolesLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto mu
 	out, err := runCLIProto(t, node, proto, "--output", "json", "roles", "create",
 		"--name", roleName,
 		"--permissions", "users:read,users:list",
+		"--display-name", " User reader ",
+		"--description", "Reads users, changes none",
+		"--attribute", "Clearance Level=a=b", "--attribute", "region=eu",
+		"--metadata", "team=identity",
 	)
 	if err != nil {
 		t.Fatalf("[%s] roles create: %v\noutput: %s", proto.name, err, out)
@@ -109,6 +153,13 @@ func testRolesLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto mu
 		t.Fatalf("[%s] roles create result = %+v, want name=%q permissions=[users:read users:list]", proto.name, created, roleName)
 	}
 	roleID := created.ID
+	fields := roleCLIFields{
+		DisplayName: " User reader ",
+		Description: "Reads users, changes none",
+		Attributes:  map[string]string{"Clearance Level": "a=b", "region": "eu"},
+		Metadata:    map[string]string{"team": "identity"},
+	}
+	wantRoleCLIFields(t, node, proto, "create", created, fields)
 
 	// --- get -----------------------------------------------------------
 	out, err = runCLIProto(t, node, proto, "--output", "json", "roles", "get", roleID)
@@ -165,6 +216,24 @@ func testRolesLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto mu
 	if updated.Name != updatedName ||
 		!stringSliceEqualUnordered(updated.Permissions, []string{"users:read", "users:list", "audit:query"}) {
 		t.Fatalf("[%s] roles update result = %+v, want name=%q permissions=[users:read users:list audit:query]", proto.name, updated, updatedName)
+	}
+	wantRoleCLIFields(t, node, proto, "update naming no field", updated, fields)
+
+	// --- update: one field replaced, one cleared, two left alone -----------
+	out, err = runCLIProto(t, node, proto, "--output", "json", "roles", "update", roleID,
+		"--description", "", "--attribute", "region=us")
+	if err != nil {
+		t.Fatalf("[%s] roles update of the fields: %v\noutput: %s", proto.name, err, out)
+	}
+	var described roleCLIJSON
+	if jerr := json.Unmarshal([]byte(out), &described); jerr != nil {
+		t.Fatalf("[%s] decode roles update JSON: %v\noutput: %s", proto.name, jerr, out)
+	}
+	fields.Description = ""
+	fields.Attributes = map[string]string{"region": "us"}
+	wantRoleCLIFields(t, node, proto, "update of two fields", described, fields)
+	if described.Name != updatedName || !stringSliceEqualUnordered(described.Permissions, updated.Permissions) {
+		t.Fatalf("[%s] an update of the fields changed the role: %+v, want the name and permissions of %+v", proto.name, described, updated)
 	}
 
 	// --- permissions (registry listing) -----------------------------------
