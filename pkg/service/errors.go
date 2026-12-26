@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	dberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 )
@@ -269,10 +270,10 @@ func (e *WriteGuardRefusedError) Error() string {
 	return "service: write guard refused on key " + strconv.Quote(e.Key)
 }
 
-// Is reports the ErrNotStored marker: the entry committed and applied
-// nothing.
+// Is reports the ErrNotStored marker and kvstore.ErrNotApplied: the entry
+// committed, its condition did not hold, and it applied nothing.
 func (e *WriteGuardRefusedError) Is(target error) bool {
-	return target == ErrNotStored
+	return target == ErrNotStored || target == kvstore.ErrNotApplied
 }
 
 // CapabilityUnsupportedError reports that the state machine serving this
@@ -409,7 +410,9 @@ func (e *ProposeError) Is(target error) bool {
 
 // translateProposeError converts a QuicRaft proposal error into the service
 // layer's typed vocabulary: a not-leader refusal keeps its routing detail as
-// NotLeaderError, and every other failure is a ProposeError.
+// NotLeaderError, a write refused before it was proposed keeps its own error,
+// and every other failure is a ProposeError. A ProposeError says the outcome is
+// unknown, which a refusal marked ErrNotStored disproves.
 //
 // It is the one translation every proposing service uses. Seven services each
 // used to carry an identical method of their own, and the vector service,
@@ -418,6 +421,9 @@ func (e *ProposeError) Is(target error) bool {
 func translateProposeError(err error) error {
 	if nle, ok := notLeaderRefusal(err); ok {
 		return nle
+	}
+	if errors.Is(err, ErrNotStored) && !quicraft.MaybeApplied(err) {
+		return err
 	}
 	return &ProposeError{Err: err}
 }
