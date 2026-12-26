@@ -125,17 +125,17 @@ func UsableAsMapKey(store KVStore) bool
 
 `consistency.Level` is an `iota` enum, in this order:
 
-| Constant | `String()` | Mechanism | Typical latency |
+| Constant | `String()` | Mechanism | Cost |
 |---|---|---|---|
-| `Strong` | `strong` | full Raft consensus (SyncRead) | 10–50 ms |
-| `Linearizable` | `linearizable` | Raft ReadIndex — **the default** | 1–5 ms |
-| `LeaseRead` | `lease_read` | leader serves locally under a valid leadership lease | sub-ms |
-| `Eventual` | `eventual` | local state machine, no coordination | <1 ms |
-| `FollowerRead` | `follower_read` | follower confirms applied index via ReadIndex, then reads locally | between `Eventual` and `Strong` |
+| `Strong` | `strong` | `SyncRead` (Raft ReadIndex); served stale when `AllowStale` is also set | same as `Linearizable` |
+| `Linearizable` | `linearizable` | `SyncRead` (Raft ReadIndex) — **the default** | one heartbeat quorum round, or none while the shard's lease holds |
+| `LeaseRead` | `lease_read` | `SyncRead` (Raft ReadIndex) | same as `Linearizable` |
+| `Eventual` | `eventual` | local state machine, no coordination | local lookup |
+| `FollowerRead` | `follower_read` | any replica waits until it has applied the commit index it knows, then reads locally; no ReadIndex round trip, so it can miss newer writes during a partition | wait for the local replica to apply |
 
 `LeaseRead` has no staleness window. The raft adapter
-(`pkg/backend/raft/adapter.go`) maps `LeaseRead` and `Linearizable` to the same
-`SyncRead` (ReadIndex) path; with `lease_read` on (the default,
+(`pkg/backend/raft/adapter.go`) maps `Strong`, `LeaseRead` and `Linearizable` to
+the same `SyncRead` (ReadIndex) path; with `lease_read` on (the default,
 `pkg/config/config.go`) the leader answers it from its lease without a
 heartbeat round. The node's per-shard `raft` settings (`snapshot_entries`,
 `compaction_overhead`, `max_in_mem_log_size`, `lease_read`, `check_quorum`)
@@ -162,9 +162,13 @@ Re-exported from go-quicraft; qrdb does not define its own:
 
 | Constant | Meaning |
 |---|---|
-| `writemode.Sync` | fsync before acknowledging |
-| `writemode.WALDurable` | WAL-durable, deferred data fsync |
-| `writemode.Batched` | group-committed by the batch aggregator |
+| `writemode.Sync` | acknowledged once a quorum has committed the write and it is applied (`SyncPropose`) — **the default** |
+| `writemode.WALDurable` | accepted; served exactly like `Sync` |
+| `writemode.Batched` | accepted; served exactly like `Sync`, one proposal per write |
+
+`HostAdapter.ProposeWithMode` (`pkg/backend/raft/adapter.go`) sends all three
+modes to `SyncPropose`, so no mode is faster or less durable than another. To
+group writes into one Raft entry, use `batch.Aggregator` (`pkg/batch`).
 
 ### Internal key guard — `pkg/service`
 

@@ -22,6 +22,7 @@ github.com/jeremyhahn/go-qrdb/internal/impliedgrant 100.00
 github.com/jeremyhahn/go-qrdb/internal/netport 100.00
 github.com/jeremyhahn/go-qrdb/internal/nodestore 96.46
 github.com/jeremyhahn/go-qrdb/internal/publicpath 100.00
+github.com/jeremyhahn/go-qrdb/internal/shardconfig 100.00
 github.com/jeremyhahn/go-qrdb/internal/useridgen 100.00
 github.com/jeremyhahn/go-qrdb/internal/watchrev 100.00
 github.com/jeremyhahn/go-qrdb/internal/webtransport 80.41

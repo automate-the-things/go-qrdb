@@ -119,10 +119,35 @@ func TestBuildClusteredRaftConfigs_SingleMemberPassesQuicraftValidation(t *testi
 		t.Errorf("HostConfig.Validate(): %v", err)
 	}
 
-	shardCfg.LeaseRead = true // --lease-read defaults to true
+	if !shardCfg.LeaseRead {
+		t.Error("LeaseRead = false, want lease_read on by default")
+	}
 	shardCfg.SetDefaults()
 	if err := shardCfg.Validate(); err != nil {
 		t.Errorf("Config.Validate(): %v", err)
 	}
 	var _ quicraftconfig.Config = shardCfg
+}
+
+// TestBuildClusteredRaftConfigs_TakesRaftSettings reads the embedded node's
+// system shard configuration: every per-shard setting of the raft section is
+// in it, lease reads and the quorum check included.
+func TestBuildClusteredRaftConfigs_TakesRaftSettings(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		cfg := tuningTestConfig(t)
+		cfg.Raft.SnapshotEntries, cfg.Raft.CompactionOverhead, cfg.Raft.MaxInMemLogSize = 40, 10, 1<<20
+		cfg.Raft.LeaseRead, cfg.Raft.CheckQuorum = qrdbconfig.BoolPtr(on), qrdbconfig.BoolPtr(on)
+
+		_, got, _, err := buildClusteredRaftConfigs(cfg, threeMembers(), nil)
+		if err != nil {
+			t.Fatalf("buildClusteredRaftConfigs: %v", err)
+		}
+		if got.SnapshotEntries != 40 || got.CompactionOverhead != 10 || got.MaxInMemLogSize != 1<<20 {
+			t.Errorf("snapshot, overhead, in-memory log = %d, %d, %d; want 40, 10, %d",
+				got.SnapshotEntries, got.CompactionOverhead, got.MaxInMemLogSize, 1<<20)
+		}
+		if got.LeaseRead != on || got.CheckQuorum == nil || *got.CheckQuorum != on {
+			t.Errorf("LeaseRead = %v, CheckQuorum = %v; want both %v", got.LeaseRead, got.CheckQuorum, on)
+		}
+	}
 }

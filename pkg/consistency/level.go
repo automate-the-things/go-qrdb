@@ -22,20 +22,23 @@ import "strconv"
 type Level int
 
 const (
-	// Strong requires full Raft consensus on every read (SyncRead).
-	// Guarantees linearizable reads but has highest latency (10-50ms).
-	// Use for: financial transactions, critical data where stale reads
-	// are unacceptable.
+	// Strong guarantees linearizable reads. On a Raft shard it takes the same
+	// path as Linearizable (SyncRead), at the same cost. The one difference:
+	// Strong is the zero value and cannot be told apart from an unset level,
+	// so a Strong read that also sets AllowStale is served stale.
 	Strong Level = iota
 
-	// Linearizable uses Raft ReadIndex optimization. Guarantees
-	// linearizable reads with much lower latency (1-5ms). Leader
-	// confirms it is still leader, then reads from local state machine.
-	// This is the recommended default for most applications.
+	// Linearizable guarantees linearizable reads through Raft ReadIndex
+	// (SyncRead): the leader confirms it is still leader, by a heartbeat
+	// round to a quorum or by a valid lease when the shard has lease reads
+	// on, then the read is served from the local state machine. AllowStale
+	// does not downgrade it. This is the default.
 	Linearizable
 
 	// LeaseRead allows the Raft leader to serve reads directly when its
-	// leadership lease is still valid, skipping the ReadIndex round-trip.
+	// leadership lease is still valid, skipping the heartbeat round. It takes
+	// the same path as Linearizable (SyncRead): the shard's lease setting,
+	// not this level, decides whether the lease may answer the read.
 	// The lease is measured on the leader's monotonic clock, so reads stay
 	// linearizable, with no stale-read window, while replica clock rates
 	// differ by less than 1%; near or after lease expiry the read falls back
@@ -48,13 +51,13 @@ const (
 	// staleness is acceptable.
 	Eventual
 
-	// FollowerRead reads from the local state machine after the node
-	// confirms it has applied up to the committed index via ReadIndex.
-	// Unlike Eventual (StaleRead), this guarantees the read reflects
-	// all committed entries without requiring the client to contact the
-	// leader. Provides stronger guarantees than Eventual with lower
-	// latency than SyncRead on followers since the leader does not
-	// need to execute the query itself.
+	// FollowerRead reads from the local state machine of any replica once it
+	// has applied up to the commit index that replica knows. There is no
+	// ReadIndex round trip and leadership is not confirmed. Unlike Eventual
+	// (StaleRead), the read reflects every entry the replica knew to be
+	// committed when the read began; it can miss newer writes the replica
+	// has not heard of, for example during a network partition. Use
+	// Linearizable where that is not acceptable.
 	FollowerRead
 )
 

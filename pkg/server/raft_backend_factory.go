@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb/waldb"
 
+	"github.com/jeremyhahn/go-qrdb/internal/shardconfig"
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -335,13 +336,11 @@ type RaftBackendFactory struct {
 	// WithWatchHubOptions.
 	watchHubOpts []watch.HubOption
 
-	// snapshotEntries and compactionOverhead are the automatic snapshot
-	// cadence of every shard this factory starts: the system shard's
-	// raft.snapshot_entries and raft.compaction_overhead. Zero takes
-	// go-quicraft's default, exactly as it does for the system shard. See
-	// WithSnapshotSettings.
-	snapshotEntries    uint64
-	compactionOverhead uint64
+	// raftCfg is the node's "raft" section. Every shard this factory starts
+	// takes its per-shard settings from it, as the system shard does. The
+	// zero value is go-quicraft's defaults with lease reads and the quorum
+	// check on. See withRaftConfig.
+	raftCfg qrdbconfig.RaftConfig
 
 	// leaseCfg sets the lease checkpoint interval and failover grace of every
 	// shard this factory builds (config.Lease, "lease:" in YAML). The zero
@@ -400,18 +399,12 @@ func WithWatchHubOptions(opts ...watch.HubOption) RaftBackendOption {
 	return func(f *RaftBackendFactory) { f.watchHubOpts = opts }
 }
 
-// WithSnapshotSettings gives every shard the factory starts the system
-// shard's automatic snapshot cadence: a snapshot every snapshotEntries
-// applied entries, keeping compactionOverhead entries of log behind it. A
-// dedicated shard, an isolated tenant's home group among them, then compacts its
-// log as the system shard does, and a replica that falls behind the
-// compacted log catches up by snapshot install. Zero takes go-quicraft's
-// default for that field.
-func WithSnapshotSettings(snapshotEntries, compactionOverhead uint64) RaftBackendOption {
-	return func(f *RaftBackendFactory) {
-		f.snapshotEntries = snapshotEntries
-		f.compactionOverhead = compactionOverhead
-	}
+// withRaftConfig gives every shard the factory starts, an isolated tenant's
+// home group among them, the per-shard settings of the node's "raft" section
+// (shardconfig.FromRaft): the ones its system shard runs with. The rest of
+// the section, the node's own identity and addresses, is not read.
+func withRaftConfig(cfg qrdbconfig.RaftConfig) RaftBackendOption {
+	return func(f *RaftBackendFactory) { f.raftCfg = cfg }
 }
 
 // WithLeaseConfig sets the checkpoint interval and failover grace the lease
@@ -1358,6 +1351,19 @@ func (f *RaftBackendFactory) StartedAsObserver(tenantID, db string) bool {
 	return ok && rs.startedObserver
 }
 
+// shardConfig is the go-quicraft configuration plan's shard starts with, its
+// data at dataDir: the node's per-shard raft settings and the shard's own
+// identity and members.
+func (f *RaftBackendFactory) shardConfig(plan *shardStartPlan, dataDir string) quicraftconfig.Config {
+	cfg := shardconfig.FromRaft(f.raftCfg)
+	cfg.ShardID = plan.shardID
+	cfg.ReplicaID = plan.replicaID
+	cfg.DataDir = dataDir
+	cfg.IsObserver = plan.isObserver
+	cfg.MemberIdentities = plan.identities
+	return cfg
+}
+
 // startShardAsMember builds the per-shard subsystems and starts plan's shard
 // on the shared host with explicit membership control. plan.replicaID is the
 // placement-assigned replica ID for the local node (the factory's own for a
@@ -1411,16 +1417,7 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 		return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "relocate-bootstrap", Err: err}
 	}
 
-	shardCfg := quicraftconfig.Config{
-		ShardID:    shardID,
-		ReplicaID:  replicaID,
-		DataDir:    absDir,
-		IsObserver: isObserver,
-
-		SnapshotEntries:    f.snapshotEntries,
-		CompactionOverhead: f.compactionOverhead,
-		MemberIdentities:   plan.identities,
-	}
+	shardCfg := f.shardConfig(plan, absDir)
 	// Only the start itself is held against a seal's pause: once StartShard
 	// returns, the pause lists the shard and pauses it, so a slow election
 	// below never holds a seal back.
