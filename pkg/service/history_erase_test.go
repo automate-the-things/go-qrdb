@@ -28,10 +28,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 )
 
-const erasedRecordKey = "acme/system/__sys:dek/keys/orders"
+const erasedRecordKey = "acme/__sys:dek/keys/orders"
 
 func swapErasing(host Host, key string) (bool, error) {
-	return kvstore.SwapErasingHistory(context.Background(), NewKVService(host, 1), key, []byte("old"), []byte("new"))
+	return SwapErasingHistory(context.Background(), NewKVService(host, 1), key, []byte("old"), []byte("new"))
 }
 
 // The swap is one command, so the write and the removal commit together; its
@@ -79,6 +79,18 @@ func TestKVService_SwapErasingHistory_RefusedUntilTheGateIsActive(t *testing.T) 
 	}
 	if len(*cmds) != 0 {
 		t.Fatalf("an inactive gate still proposed %d commands", len(*cmds))
+	}
+}
+
+// A service that is not a *KVService cannot send the command, and a plain
+// swap in its place would leave the earlier revisions behind.
+func TestSwapErasingHistory_RefusesAnotherService(t *testing.T) {
+	inner, cmds := recordingHost(sm.Result{Value: protocol.ResultSwapped})
+	wrapped := struct{ KVServicer }{NewKVService(inner, 1)}
+
+	swapped, err := SwapErasingHistory(context.Background(), wrapped, erasedRecordKey, []byte("old"), []byte("new"))
+	if swapped || !stderrors.Is(err, kvstore.ErrHistoryEraseUnsupported) || len(*cmds) != 0 {
+		t.Fatalf("SwapErasingHistory = %v, %v after %d proposals; want ErrHistoryEraseUnsupported and none", swapped, err, len(*cmds))
 	}
 }
 

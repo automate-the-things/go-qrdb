@@ -174,10 +174,11 @@ func (a *kvServiceAdapter) CompareAndSwap(ctx context.Context, key string, expec
 	return a.svc.CompareAndSwap(ctx, key, expected, next)
 }
 
-// SwapErasingHistory implements kvstore.HistoryEraser over the KV service's
-// own; a service without one refuses with kvstore.ErrHistoryEraseUnsupported.
+// SwapErasingHistory implements kvstore.HistoryEraser through
+// service.SwapErasingHistory, which refuses a service that cannot do it with
+// kvstore.ErrHistoryEraseUnsupported.
 func (a *kvServiceAdapter) SwapErasingHistory(ctx context.Context, key string, expected, next []byte) (bool, error) {
-	return kvstore.SwapErasingHistory(ctx, a.svc, key, expected, next)
+	return service.SwapErasingHistory(ctx, a.svc, key, expected, next)
 }
 
 // Get retrieves a value by key. Returns nil, nil when the key does not
