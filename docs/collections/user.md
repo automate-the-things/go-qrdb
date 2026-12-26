@@ -45,6 +45,17 @@ With `field_hash`, inserting the same `sku` twice lands on the same ID rather
 than creating a duplicate — that is the point of it, and it is the only case
 where an insert replaces a document instead of refusing.
 
+- **Every inserted document needs the field**, unless it carries its own `_id`.
+  Without either there is nothing to derive an ID from, and the insert is
+  refused.
+- **`null` counts as a value.** All documents whose field is `null` share one
+  ID, so each replaces the one before it. Over SQL a `NULL` column counts as
+  missing instead, and the insert is refused.
+- **An update does not change the ID.** Changing the `sku` of a stored document
+  leaves it under the ID it already has. Inserting the new `sku` later creates
+  a second document.
+- **`_id` cannot be the hash field.**
+
 ## Supplying your own document ID
 
 Put an `_id` in the document and it is used instead of a generated one. This
@@ -258,7 +269,22 @@ or correct the `--database` value.
 
 **`--id-strategy field_hash` was rejected.** It needs `--field-hash <field>`
 naming which document field to hash. Without it there is nothing to derive the
-ID from.
+ID from. `_id` is refused as the field: it is the ID, not a field of the
+document.
+
+**"the document has no ... field to derive its ID from" on an insert.** The
+collection uses `field_hash`, and the document lacks the field the message
+names. Add the field, or supply an `_id`.
+
+**A `field_hash` collection lists a document with ID `0`.** An earlier version
+stored every document without the hash field there, each overwriting the last.
+It cannot be read, updated or deleted by its ID. Copy out what you need, drop
+the collection and create it again.
+
+**A get, update or delete failed with something other than "not found".** The
+server could not read the document, so it cannot say whether it exists. Nothing
+was changed. Fix the cause the error names, then retry; do not treat the
+document as missing.
 
 **"document already exists" on an insert.** The ID the insert resolved to is
 already in use. If you supplied an `_id`, pick another one or use `update` to

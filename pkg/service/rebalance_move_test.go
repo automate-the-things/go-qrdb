@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -93,11 +92,9 @@ func newTestPlacement(tenantID, database string, shardID uint64) *placement.Plac
 	}
 }
 
-// hostForMove returns a mockHost configured for a successful GENERIC
-// (system-shard) rebalance move: RequestAddNode returns success. Dedicated-
-// tenant MOVE tests instead construct a *fakeRaftHost directly --
-// moveTenantGroupShard no longer calls RequestAddNode/RequestRemoveNode on
-// the generic Host.
+// hostForMove returns the generic host of a dedicated-tenant MOVE test. It
+// hosts no shard: moveTenantGroupShard changes membership through the
+// *fakeRaftHost the test constructs. See movingHost for generic moves.
 func hostForMove(t *testing.T) *mockHost {
 	t.Helper()
 	return &mockHost{
@@ -330,6 +327,10 @@ func TestRebalanceMoveError_ErrorAndUnwrap(t *testing.T) {
 	}
 	if !errors.Is(e, inner) {
 		t.Fatal("errors.Is must match through Unwrap")
+	}
+	e.TenantID = ""
+	if msg := e.Error(); msg != "service: rebalance move shard 7 failed at key-delivery: dial timeout" {
+		t.Fatalf("unexpected message without a tenant: %s", msg)
 	}
 }
 
@@ -1518,28 +1519,10 @@ func TestMoveTenantGroupShard_PlacementBeforeKeyDeliveryBeforeAddObserverOrderin
 // ---------------------------------------------------------------------------
 
 func TestExecuteRebalance_GenericShard_NoPlacementStore(t *testing.T) {
-	host := &mockHost{
-		getNodeHostInfoFn: func(_ quicraft.NodeHostInfoOption) *quicraft.NodeHostInfo {
-			return &quicraft.NodeHostInfo{
-				ShardInfoList: []quicraft.ShardInfo{
-					{ShardID: 5, Nodes: map[uint64]string{1: "node-a:9100"}},
-				},
-			}
-		},
-		staleReadFn: func(_ context.Context, _ uint64, _ interface{}) (interface{}, error) {
-			return map[string][]byte{}, nil
-		},
-		requestAddNodeFn: func(_ context.Context, _ uint64, _ uint64, _ string) (*quicraft.RequestState, error) {
-			return newCompletedRequestState(quicraft.RequestResult{}), nil
-		},
-	}
-
 	// No placementStore wired → generic path.
-	svc := NewRebalanceService(host)
+	svc := NewRebalanceService(newMovingHost())
 	result, err := svc.ExecuteRebalance(context.Background(), &RebalancePlanResult{
-		Moves: []RebalanceMovePlan{
-			{ShardID: 5, FromNode: "node-a:9100", ToNode: "node-b:9100"},
-		},
+		Moves: []RebalanceMovePlan{moveOff(moveNode2)},
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1630,26 +1613,10 @@ func TestExecuteRebalance_MixedMoves(t *testing.T) {
 	p := newTestPlacement("acme", "db1", 10)
 	store := newTestPlacementStore(t, p)
 
-	// The generic system-shard path (shard 5) still goes through the
-	// generic Host's RequestAddNode; the dedicated-tenant path (shard 10)
-	// goes through raftHost's AddObserver/RemoveFollowerNode.
-	host := &mockHost{
-		getNodeHostInfoFn: func(_ quicraft.NodeHostInfoOption) *quicraft.NodeHostInfo {
-			return &quicraft.NodeHostInfo{
-				ShardInfoList: []quicraft.ShardInfo{
-					// Generic shard 5.
-					{ShardID: 5, Nodes: map[uint64]string{1: "node-a:9100"}},
-				},
-			}
-		},
-		staleReadFn: func(_ context.Context, _ uint64, _ interface{}) (interface{}, error) {
-			return map[string][]byte{}, nil
-		},
-		requestAddNodeFn: func(_ context.Context, _ uint64, _ uint64, _ string) (*quicraft.RequestState, error) {
-			return newCompletedRequestState(quicraft.RequestResult{}), nil
-		},
-	}
-
+	// The shared shard's move goes through the generic Host; the
+	// dedicated-tenant path (shard 10) goes through raftHost's
+	// AddObserver/RemoveFollowerNode.
+	host := newMovingHost()
 	svc := NewRebalanceService(host,
 		WithRebalancePlacementStore(store),
 		WithRebalanceSelfNodeID("node-b:9100"),
@@ -1659,8 +1626,8 @@ func TestExecuteRebalance_MixedMoves(t *testing.T) {
 		Moves: []RebalanceMovePlan{
 			// Dedicated-tenant move.
 			{ShardID: 10, FromNode: "node-a:9100", ToNode: "node-c:9100"},
-			// Generic system-shard move.
-			{ShardID: 5, FromNode: "node-a:9100", ToNode: "node-b:9100"},
+			// Shared shard move.
+			moveOff(moveNode2),
 		},
 	})
 	if err != nil {
@@ -1671,6 +1638,49 @@ func TestExecuteRebalance_MixedMoves(t *testing.T) {
 	}
 	if result.MovesFailed != 0 {
 		t.Fatalf("expected 0 failures, got %d", result.MovesFailed)
+	}
+	if len(host.ops) != 3 {
+		t.Fatalf("operations on the shared shard = %v, want add, promote and remove", host.ops)
+	}
+}
+
+// TestExecuteRebalance_SharedRoutingAfterDedicatedMove pins that a shared
+// shard led elsewhere redirects the call only while no dedicated move has
+// changed anything: past that, a redirect would lose the dedicated result.
+func TestExecuteRebalance_SharedRoutingAfterDedicatedMove(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		from      string
+		redirects bool
+	}{
+		{"dedicated move completed", "node-a:9100", false},
+		{"dedicated move refused before a change", "node-z:9100", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := newMovingHost()
+			host.leader = 3
+			svc := NewRebalanceService(host,
+				WithRebalancePlacementStore(newTestPlacementStore(t, newTestPlacement("acme", "db1", 10))),
+				WithRebalanceSelfNodeID("node-b:9100"),
+				WithRebalanceRaftHost(&fakeRaftHost{leaderID: 2, leaderOK: true}),
+			)
+			result, err := svc.ExecuteRebalance(context.Background(), &RebalancePlanResult{
+				Moves: []RebalanceMovePlan{
+					{ShardID: 10, FromNode: tc.from, ToNode: "node-c:9100"},
+					moveOff(moveNode2),
+				},
+			})
+			if tc.redirects {
+				var nle *NotLeaderError
+				if !errors.As(err, &nle) || nle.LeaderAddress != moveNode3 {
+					t.Fatalf("ExecuteRebalance = (%+v, %v), want *NotLeaderError naming %s", result, err, moveNode3)
+				}
+				return
+			}
+			if err != nil || result.MovesCompleted != 1 || len(result.Failures) != 1 || result.Failures[0].Step != "leader-routing" {
+				t.Fatalf("ExecuteRebalance = (%+v, %v), want the dedicated move completed and a leader-routing failure", result, err)
+			}
+		})
 	}
 }
 
