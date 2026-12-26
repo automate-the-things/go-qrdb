@@ -32529,12 +32529,9 @@ func (x *DatabaseBarrierStatusResponse) GetClusterSeal() *ClusterSealState {
 
 // SQLQueryRequest executes an ad-hoc SQL query against a named database.
 type SQLQueryRequest struct {
-	state    protoimpl.MessageState `protogen:"open.v1"`
-	Query    string                 `protobuf:"bytes,1,opt,name=query,proto3" json:"query,omitempty"`
-	Database string                 `protobuf:"bytes,2,opt,name=database,proto3" json:"database,omitempty"`
-	// consistency is an optional read-consistency level ("linearizable",
-	// "sequential", "eventual"); empty defaults to the server's default.
-	Consistency   string `protobuf:"bytes,3,opt,name=consistency,proto3" json:"consistency,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Query         string                 `protobuf:"bytes,1,opt,name=query,proto3" json:"query,omitempty"`
+	Database      string                 `protobuf:"bytes,2,opt,name=database,proto3" json:"database,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -32579,13 +32576,6 @@ func (x *SQLQueryRequest) GetQuery() string {
 func (x *SQLQueryRequest) GetDatabase() string {
 	if x != nil {
 		return x.Database
-	}
-	return ""
-}
-
-func (x *SQLQueryRequest) GetConsistency() string {
-	if x != nil {
-		return x.Consistency
 	}
 	return ""
 }
@@ -39414,11 +39404,10 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\bstrategy\x18\x02 \x01(\tR\bstrategy\x12'\n" +
 	"\x0fhardware_backed\x18\x03 \x01(\bR\x0ehardwareBacked\x12.\n" +
 	"\x13initialized_at_unix\x18\x04 \x01(\x03R\x11initializedAtUnix\x12<\n" +
-	"\fcluster_seal\x18\x05 \x01(\v2\x19.qrdb.v1.ClusterSealStateR\vclusterSeal\"e\n" +
+	"\fcluster_seal\x18\x05 \x01(\v2\x19.qrdb.v1.ClusterSealStateR\vclusterSeal\"V\n" +
 	"\x0fSQLQueryRequest\x12\x14\n" +
 	"\x05query\x18\x01 \x01(\tR\x05query\x12\x1a\n" +
-	"\bdatabase\x18\x02 \x01(\tR\bdatabase\x12 \n" +
-	"\vconsistency\x18\x03 \x01(\tR\vconsistency\"x\n" +
+	"\bdatabase\x18\x02 \x01(\tR\bdatabaseJ\x04\b\x03\x10\x04R\vconsistency\"x\n" +
 	"\x06SQLRow\x123\n" +
 	"\x06values\x18\x01 \x03(\v2\x1b.qrdb.v1.SQLRow.ValuesEntryR\x06values\x1a9\n" +
 	"\vValuesEntry\x12\x10\n" +

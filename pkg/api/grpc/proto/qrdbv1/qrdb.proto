@@ -6434,11 +6434,12 @@ message DatabaseBarrierStatusResponse {
 
 // SQLQueryRequest executes an ad-hoc SQL query against a named database.
 message SQLQueryRequest {
+    // consistency was declared and never read.
+    reserved 3;
+    reserved "consistency";
+
     string query = 1;
     string database = 2;
-    // consistency is an optional read-consistency level ("linearizable",
-    // "sequential", "eventual"); empty defaults to the server's default.
-    string consistency = 3;
 }
 
 // SQLRow is a single result row, keyed by column name. All cell values are

@@ -488,20 +488,21 @@ func (e *MissingAdminPortError) Error() string {
 		": no admin port configured; set server.admin_port (or --admin-port)"
 }
 
-// EnrollmentUnavailableError is returned when this node is configured to
-// join an existing cluster (bootstrap flags set). Joining is unavailable in
-// this release, and the refusal is raised before any network dial and before
-// anything touches the data directory.
+// EnrollmentUnavailableError is returned when this node is told to join an
+// existing cluster (bootstrap flags set) but member-side join is not
+// configured (BootstrapOptions.JoinConfigured reports false), and by
+// ResolveCA for every joining node, which never holds the cluster CA key. The
+// refusal is raised before any network dial and before anything touches the
+// data directory.
 //
 // Earlier releases enrolled a joining node by handing it the cluster CA
 // PRIVATE KEY -- over /v1/ca/bootstrap, a public route -- and letting it mint
 // its own leaf. That made every node, and anyone who could reach a first
 // node's admin port, a holder of the key that mints every cluster identity.
-// The key is no longer distributed in any form, and member-side issuance --
-// the joining node generates its key locally and submits a CSR that a running
-// member signs -- has not shipped yet. Until it does, the only way to add a
-// node is to issue its certificate on the node that holds the cluster CA and
-// start it with the explicit TLS file flags.
+// The key is no longer distributed in any form. A joining node generates its
+// key locally and submits a CSR that a running member signs: see Join. A node
+// without that configuration is added by issuing its certificate on the node
+// that holds the cluster CA and starting it with the explicit TLS file flags.
 type EnrollmentUnavailableError struct{}
 
 // Error returns a human-readable description that names the remedy.
@@ -574,7 +575,8 @@ func Resolve(ctx context.Context, opts *Options, logger *slog.Logger) (*clustert
 		return mat, nil, nil
 	}
 
-	// Path 4: joining an existing cluster. Refused in this release; see
+	// Path 4: joining an existing cluster by submitting a CSR to a running
+	// member; refused when member-side join is not configured. See Join and
 	// EnrollmentUnavailableError.
 	if opts.Bootstrap.HasFlags() {
 		mat, err := Join(ctx, opts, logger)

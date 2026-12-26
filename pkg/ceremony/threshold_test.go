@@ -21,36 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// --- NoopThresholdInitializer tests ---
-
-func TestNoopThresholdInitializer_VendorName(t *testing.T) {
-	noop := &NoopThresholdInitializer{}
-	assert.Equal(t, "noop", noop.VendorName())
-}
-
-func TestNoopThresholdInitializer_InitializeThreshold(t *testing.T) {
-	noop := &NoopThresholdInitializer{}
-	err := noop.InitializeThreshold(context.Background(), &ThresholdOptions{
-		Threshold: 2,
-		Total:     3,
-		SOPIN:     "test-pin",
-	})
-	assert.ErrorIs(t, err, ErrThresholdNotSupported)
-}
-
-func TestNoopThresholdInitializer_ImportShare(t *testing.T) {
-	noop := &NoopThresholdInitializer{}
-	err := noop.ImportShare(context.Background(), []byte("share-data"))
-	assert.ErrorIs(t, err, ErrThresholdNotSupported)
-}
-
-func TestNoopThresholdInitializer_ThresholdStatus(t *testing.T) {
-	noop := &NoopThresholdInitializer{}
-	status, err := noop.ThresholdStatus(context.Background())
-	assert.Nil(t, status)
-	assert.ErrorIs(t, err, ErrThresholdNotSupported)
-}
-
 // --- ThresholdRegistry tests ---
 
 // availableThresholdInitializer is a test implementation that reports
@@ -71,6 +41,14 @@ func (a *availableThresholdInitializer) ThresholdStatus(_ context.Context) (*Thr
 	return &ThresholdStatus{Ready: true}, nil
 }
 
+// unavailableThresholdInitializer is a test implementation whose hardware is
+// not present.
+type unavailableThresholdInitializer struct {
+	availableThresholdInitializer
+}
+
+func (u *unavailableThresholdInitializer) Available() bool { return false }
+
 func TestThresholdRegistry_GetUnregistered(t *testing.T) {
 	reg := NewThresholdRegistry()
 
@@ -81,11 +59,11 @@ func TestThresholdRegistry_GetUnregistered(t *testing.T) {
 func TestThresholdRegistry_GetUnavailableVendor(t *testing.T) {
 	reg := NewThresholdRegistry()
 
-	reg.Register("noop", func() ThresholdInitializer {
-		return &NoopThresholdInitializer{}
+	reg.Register("absent", func() ThresholdInitializer {
+		return &unavailableThresholdInitializer{}
 	})
 
-	_, err := reg.Get("noop")
+	_, err := reg.Get("absent")
 	assert.ErrorIs(t, err, ErrVendorNotAvailable)
 }
 
@@ -111,7 +89,7 @@ func TestThresholdRegistry_Overwrite(t *testing.T) {
 	reg := NewThresholdRegistry()
 
 	reg.Register("vendor-a", func() ThresholdInitializer {
-		return &NoopThresholdInitializer{}
+		return &unavailableThresholdInitializer{}
 	})
 
 	// Overwrite with an available implementation.

@@ -162,17 +162,8 @@ another tenant is refused for everyone, `system` included. Leave it off:
 qrdb ca list --output json
 ```
 
-## `qrdb ca info` and `qrdb ca bundle`
-
-**Both are aliases for `list`:**
-
-- `info` — CA-only metadata such as DN, fingerprint and validity is **not yet
-  exposed through the SDK**.
-- `bundle` — a standalone CA+chain bundle export is **not yet exposed through
-  the SDK**.
-
-Both take `--tenant-id` (default: your own tenant). Do not read their names as
-descriptions of what they return.
+The CA's own metadata (DN, fingerprint, validity) and a standalone CA+chain
+bundle are not exposed through the SDK, so no command prints them.
 
 ## `qrdb ca revoke`
 
