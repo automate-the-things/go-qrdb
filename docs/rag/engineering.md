@@ -181,9 +181,23 @@ Source: `pkg/service/rag_errors.go`.
 
 ## Persistence
 
-- **Chunk text and metadata**: KV entries at
-  `<tenant>/<database>/rag:{namespace}:{document}:{chunk}` and
-  `...:meta`, barrier-encrypted. `service.ScopedRAGStore` resolves the KV
+- **Chunk text and metadata**: KV entries under `<tenant>/<database>/rag:`,
+  barrier-encrypted. The key after `rag:` is built by the compound key
+  encoder (`index.EncodeCompoundValue`, `pkg/index/encoding.go`), the one the
+  SQL key codec uses: the namespace and the document ID as string members,
+  then the member that tells the document record from a chunk and, for a
+  chunk, its number. A string member ends with its own end mark, so no two
+  pairs of namespace and document ID share a key, and a list of namespace `a`
+  holds no document of `a:b`. A colon is an ordinary character in a namespace
+  and in a document ID. The key builders are declared once.
+  Members build keys in this layout only once every member advertises its
+  cluster feature (row `rolling-upgrades`, clause (4)); until then every
+  member builds the layout of the previous release, so a document ingested
+  through one member is found through every other. A release reads and writes
+  only its own key layout once the feature is active:
+  documents ingested by an earlier release are not migrated, are not listed
+  or found, and are ingested again (row `public-surface-stability`; company
+  ruling 1872). `service.ScopedRAGStore` resolves the KV
   servicer for the request's (tenant, database) through the node's registry
   on every call (`service.RAGBinding`, bound by the server at start), and is
   the only store `service.NewRAGService` accepts, so the pipeline cannot be
