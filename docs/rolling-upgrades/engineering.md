@@ -4,19 +4,18 @@
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
-Copyright 2026 Jeremy Hahn
+Copyright (c) 2026 Jeremy Hahn
+Copyright (c) 2026 Automate The Things, LLC
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+This file is part of go-qrdb.
 
-http://www.apache.org/licenses/LICENSE-2.0
+go-qrdb is dual-licensed:
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact licensing@automatethethings.com for commercial licensing options.
 -->
 
 This document goes with the SPEC row `rolling-upgrades` ([SPEC.md](../SPEC.md),
@@ -87,7 +86,7 @@ predate the catalog").
 | QUIC frame protocol (clients and replica forwarding) | TLS ALPN (RFC 7301) from `wire.Protocols()`: the current identifier first and at most one previous; today `qrdb-quic/3` only (`protocols_release.go`; the test-only `qrdb_upgrade_probe` and `qrdb_upgrade_gap` builds swap the list) | the TLS 1.3 handshake | alert 120 `no_application_protocol` (QUIC error `0x178`), never a decode failure; the Go SDK reports it as a typed, non-retryable refusal; the replica `FrameForwarder` returns `*clusterkeys.WireVersionError`, channel `quic`, at once without retrying | `pkg/api/quic/wire`, `pkg/api/quic` (`replica_forward.go`), `sdk/go/transport/quic` |
 | Raft transport | ALPN `quicraft`; each message batch and snapshot chunk carries the sender's go-quicraft `WireVersion`. In v1.0.0-rc.2, which `go.mod` requires, `WireVersion` and `PreviousWireVersion` are both 1, so the window (`WireWindow`) has one member | go-quicraft, before the message reaches the shard | go-quicraft `*WireVersionMismatchError` (`errors.Is` `proto.ErrUnsupportedVersion`): the peer's messages are dropped while it is outside the window. go-qrdb does not read it or `Host.WireWindow` | go-quicraft (Q3, clause (7), open) |
 | Raft command encoding | `[op:1][payload]`, no version; a new command is used only after its feature activates (clause (4)) | the feature gate, before proposing | `UnsupportedFeatureError` / the documented pre-activation fallback | `pkg/protocol`, `pkg/cluster/featuregate` |
-| SDK request fields | `activeFeatures` in the capability report (ruling 1888, Q5 (b)): `pending-user-ttl` is listed once that feature is active | every Go SDK transport (REST, gRPC, QUIC, Unix, MCP), before a TTL-bearing `CreateUser` (`pendingttl.Require`): it reads the server's capability report and does not send the TTL unless the report lists `pending-user-ttl`; any failed read refuses it, a read refused on permissions included (review finding #2465), and `users:create` also grants the capability report (`internal/impliedgrant`) so a provisioner without `admin:capabilities` still sends its TTL. REST, QUIC and MCP omit a zero TTL from the wire (`pendingttl.Wire`). After the create, `transport.EnforcePendingTTL` still checks the answer: one without `PendingExpiresAt` means the server dropped the TTL, so the account is deleted again; after a `status`-filtered tenant list (`transport.EnforceStatusFilter`, #1651): a returned tenant outside the filter means the server dropped it, so no tenants are returned | `*transport.CapabilityUnsupportedError`, before the send or after the account is deleted again, never success; a failed report read is returned wrapped, the create unsent | `sdk/go/transport/internal/pendingttl`, each transport's `CreateUser`; the post-response checks in `sdk/go/transport` (on main from #1587 and #1651) |
+| SDK request fields | `activeFeatures` in the capability report (ruling 1888, Q5 (b)): `pending-user-ttl` and `serving-set-placement` are each listed once that feature is active | every Go SDK transport (REST, gRPC, QUIC, Unix, MCP), before a TTL-bearing `CreateUser` (`pendingttl.Require`): it reads the server's capability report and does not send the TTL unless the report lists `pending-user-ttl`; any failed read refuses it, a read refused on permissions included (review finding #2465), and `users:create` also grants the capability report (`internal/impliedgrant`) so a provisioner without `admin:capabilities` still sends its TTL. REST, QUIC and MCP omit a zero TTL from the wire (`pendingttl.Wire`). Before a `CreateTenant` that carries a placement policy, every one of those transports reads the same report and does not send the create unless it lists `serving-set-placement` (`placementsend.Require`): a server without the feature drops the field and would create the tenant unrestricted; any failed read refuses it too. After the TTL-bearing create, `transport.EnforcePendingTTL` still checks the answer: one without `PendingExpiresAt` means the server dropped the TTL, so the account is deleted again; after a `status`-filtered tenant list (`transport.EnforceStatusFilter`, #1651): a returned tenant outside the filter means the server dropped it, so no tenants are returned | `*transport.CapabilityUnsupportedError`, before the send or after the account is deleted again, never success; a failed report read is returned wrapped, the create unsent | `sdk/go/transport/internal/pendingttl`, each transport's `CreateUser`; `sdk/go/transport/internal/placementsend`, each transport's `CreateTenant`; the post-response checks in `sdk/go/transport` (on main from #1587 and #1651) |
 
 **Feature gate (clause (4)).** Each node advertises its features.
 `Gate.Enabled` is true only once a feature is activated cluster-wide (every
@@ -172,8 +171,8 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    A standalone node (a single-node configuration, whose Raft host has no
    transport and so no feature gate) has no cluster to decide an
    activation and uses every feature of its build from its first start.
-   Its `qrdbd` start therefore commits every feature it supports to the
-   ledger right after `featuregate.CheckLedger` passes and before any shard
+   Its `qrdbd` start therefore commits every feature it supports, except
+   the data features below, to the ledger right after `featuregate.CheckLedger` passes and before any shard
    starts (`checkFeatureLedger`, `cmd/qrdbd/feature_gate.go`; owner
    decision QR-4c Q6, ruling 1888). An older binary that lacks one of those
    features refuses the data directory with `UnsupportedFeatureError`: a
@@ -182,9 +181,25 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    SDK's embedded standalone node (`node.NewStandaloneNode`, engine-direct,
    no feature gate) does the same: it checks the ledger before it opens or
    claims anything, refusing a feature it lacks or a ledger it cannot read,
-   and once its run mode is claimed commits every feature of its build
+   and once its run mode is claimed commits the same features
    before its store opens. Tested by `TestNewStandaloneNode_*Ledger*` and
    `TestNewStandaloneNode_OlderBinaryRefusesTheDataDir` (`sdk/go/node`).
+
+   Four features say that a data directory holds, or its cluster may write,
+   the data of a build tag, and only a build with the tag supports them
+   (`pkg/cluster/featuregate/data_features.go`, row `feature-data-manifest`,
+   [plans/2781.md](../plans/2781.md)): `timeseries-data` (`qrdb_ts`),
+   `vector-data` (`qrdb_vector`), `vlog-data` (`qrdb_vlog`) and `sql-data`
+   (`qrdb_sql`). The start-up recording of a standalone node leaves them out
+   (`featuregate.StartupFeatures`), because a standalone directory that never
+   held such data must still start on a build without the tag. A cluster
+   member's ledger gives no such guarantee: the gate activates a data feature
+   like any other, once every system-shard member's build supports it, and
+   each member commits it to its ledger then, before any data of the tag is
+   written. After that activation a build without the tag refuses the
+   directory whether or not it holds such data. A build without the tag
+   refuses a ledger that records one, with an `UnsupportedFeatureError`
+   that names the feature and the tag.
 
    Activation is decided once per feature, by a cluster decision record at
    `__sys:cluster/features/decision/<feature>` with the state `activated`
@@ -433,9 +448,9 @@ PR #2076 delivers, on the row branch:
    operator's `qrdb cluster features withdraw`) and
    its automatic clear once every withdrawing member is removed.
 4. The standalone ledger (Q6 (a), ruling 1888): a standalone `qrdbd`
-   commits every feature of its build to the data directory's ledger
-   before its shards start (`checkFeatureLedger`,
-   `cmd/qrdbd/feature_gate.go`), so an older binary refuses the data
+   commits every feature of its build, except the four data features, to
+   the data directory's ledger before its shards start
+   (`checkFeatureLedger`, `cmd/qrdbd/feature_gate.go`), so an older binary refuses the data
    directory naming the feature (`TestRollingUpgrade_StandaloneBack`).
    The Go SDK's embedded standalone node (`node.NewStandaloneNode`) checks
    and writes the same ledger.

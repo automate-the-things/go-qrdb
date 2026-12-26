@@ -91,7 +91,9 @@ Similarity search:
   "k": 10, "min_score": 0.75, "ef_search": 200, "shard_id": 0 }
 ```
 
-`ef_search` applies to HNSW indexes only. `min_score` is a post-filter. gRPC
+`ef_search` applies to HNSW indexes only. `min_score` is a lower bound on
+`score`; absent means no bound ([engineering.md](engineering.md), "Search
+modes"). gRPC
 and MCP name the query vector `vector`.
 
 Hybrid search adds `metadata_filter` (a JSON metadata filter object). Metadata search

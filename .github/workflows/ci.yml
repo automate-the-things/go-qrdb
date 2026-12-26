@@ -1,4 +1,40 @@
-# ci-template: v1.86.3 — canonical CI for all first-party Go repos.
+# ci-template: v1.89.0 — canonical CI for all first-party Go repos.
+# v1.89.0 (Tenant Agent order 2026-12-26 06:46Z): a merge_group run took the
+# hosted pool first (ruling 1914) while the merge queue units stood ready, and
+# its jobs waited hours for a hosted runner. With CI_QUEUE_RUNNER_LABEL set and
+# valid under `balanced`, `Balanced runner pool (ruling 1137)` now sends a
+# merge_group run to the self-hosted queue units first. Hosted is the overflow:
+# only when a job of this repository that asks for the queue label has waited
+# past CI_OVERFLOW_WAIT_SECONDS and longer than its oldest queued hosted job.
+# The jobs of pull requests and pushes no longer count against a merge_group
+# run. Label unset, or another event: unchanged. A job that names
+# ubuntu-latest itself, or excludes merge_group in its runs-on, does not
+# follow this choice; each repository changes those lines.
+# testdata/runner-select-tests.py part M.
+# Preflight, Gitleaks and Queue sweep, which name their runner themselves, take
+# a merge queue unit in a merge_group run when the label is `merge-queue`
+# (Preflight's v1.76 ubuntu-latest stays on every other event). They have no
+# hosted overflow: no job has run yet that could measure the wait.
+# v1.88.0 (Tenant Agent order 2026-12-26 03:45Z): GitHub hands a runner any
+# queued job whose labels it covers, so a merge queue unit ([bigdisk-docker,
+# merge-queue]) took pull request and push jobs that asked only for
+# bigdisk-docker, and merge_group jobs waited. With the repository variable
+# CI_PR_RUNNER_LABEL set (`pr-tier`), `Balanced runner pool (ruling 1137)`
+# appends it to each self-hosted list of a pull request and of a push to
+# main: [self-hosted, linux, x64, bigdisk, pr-tier]. No merge queue unit
+# carries that label. Unset or empty changes nothing: the Infra Department
+# labels the units first and sets the variable after. A merge_group run, a
+# hosted selection and the main-only lists never take it.
+# testdata/runner-select-tests.py part P.
+# v1.87.0 (owner order 2026-12-26): a push to main whose diff from the
+# previous main commit (github.event.before) is documentation only, by
+# DOCS_ONLY_PATTERN and the same file list a pull request uses, runs only the
+# docs checks: preflight, and in Lint the SPEC and ROADMAP agreement. No
+# toolchain image, build, test or integration job runs, and CI Gate counts
+# those skips as passed (output docs_push). A previous commit that is missing
+# or cannot be fetched, or an empty diff, runs everything, as before.
+# signatures.yml v2.3, codeql.yml v1.4 and toolchain-image.yml v2.2 start no
+# run on such a push. testdata/ci-docs-push-tests.py.
 # v1.86.3 (owner ruling 12-14): a download-artifact step that fails or times
 # out is retried once, ten minutes each try; only when the retry fails too
 # does the job go on to the registry pull it already has (IMAGE_TAR is set
@@ -119,7 +155,8 @@
 # (toolchain, integration-image and publish from mf2192a; unit tests in the
 # coverage legs; feature-matrix integration jobs; scripts/ci-cache-dir.sh
 # caches), so of v1.85.2 and v1.85.3 it takes the hosted-first runner pool,
-# ci-image-history v2 and ci-image-cache v8; its toolchain job never skips,
+# ci-image-history v2 and ci-image-cache v8; its toolchain job skips on a
+# documentation-only push to main alone (v1.87.0),
 # its image checks already ran on every runner kind and its integration job
 # already builds with make docker-build-it. Of v1.86.0 it takes the component
 # scope (test-typescript reads sdkts), lint's package selection
@@ -132,6 +169,11 @@
 # request proof (verdict `pr-proven`) is whole-run here, so a pull request
 # run in which lint or a coverage leg annotated a scoped `ci-scope` proves
 # nothing: its merge_group run runs every job (MQ_SCOPE_JOBS).
+# go-qrdb (CUSTOMIZE, v1.87.0 port): lint-gates and code-review-tests test
+# docs_push themselves (this repository has no lint_gates output), the jobs
+# that test docs_only skip on it too, and the Signatures and Gitleaks jobs
+# still run on such a push. preflight's checkout is a full clone, so the
+# previous commit is fetched only when the clone lacks it.
 # v1.85.1 (adoption notes from the go-enclave canary; ci.yml changes only its
 # version line). v1.85.0 (Tenant Agent order, rulings 1894, 1901 and 1906):
 # every CI image is built at most once per run, and normally not at all.
@@ -548,10 +590,11 @@
 #     coverage profile is measured in matrix legs and gated by coverage-merge
 #   - release-cross linux/arm64 runs on the full tier only (ruling 211)
 #   - integration is integration-standalone and integration-features (#674);
-#     with integration-cluster they run on ubuntu-latest on every event, not
-#     on runner_docker (#2228): their merge_group shards had starved the
-#     shared self-hosted queue units. Each loads integration-image's it-image
-#     artifact and skips the LAN registry pull on a hosted runner
+#     with integration-cluster they take runner_docker in a merge_group run,
+#     the queue units first and hosted as overflow (v1.89.0), and
+#     ubuntu-latest on every other event (#2228). A self-hosted leg pulls the
+#     image from the LAN registry; a hosted one skips that pull and loads
+#     integration-image's it-image artifact
 #   - a fips job runs both unit suites under FIPS 140-3 mode, full tier
 #   - test-typescript is a job of its own
 #   - no revert-red-main.yml beside this file
@@ -671,8 +714,9 @@ permissions:
 env:
   # v1.78 (DS-11247): the `go test` arguments of the repository's template
   # harness wrappers; `none` when there is none. CUSTOMIZE (go-qrdb,
-  # DS-11253): none. go-qrdb has no Go wrappers: Preflight runs every
-  # testdata/*-tests.py itself with python3 -I on its hosted runner.
+  # DS-11253): none. go-qrdb has no Go wrappers: Preflight runs the
+  # testdata/*-tests.py itself with python3 -I, and template-harness the two
+  # that import PyYAML, on its hosted runner.
   TEMPLATE_HARNESS_TEST: none
   # CUSTOMIZE (go-qrdb): COVER_MIN, the repo-wide floor `make coverage-merge`
   # enforces beside the per-package baseline in test/coverage-baseline.txt (#500).
@@ -816,7 +860,8 @@ env:
 jobs:
   # v1.24: a PR whose every changed file matches DOCS_ONLY_PATTERN runs lint
   # only. Off pull_request, or on a PR labelled ci:full (CI_FULL_LABEL, v1.41),
-  # docs_only is always false. Any
+  # docs_only is false, except on a push to main that changes documentation
+  # only (docs_push, v1.87.0). Any
   # doubt (a failed diff, an empty list) reads as false, so the tier fails
   # toward running the tests.
   #
@@ -912,7 +957,9 @@ jobs:
     # v1.76 (Tenant Agent order 17:34Z, item 412): ubuntu-latest on every
     # event. The v1.65/v1.66 CI_RUNNER_POOL=balanced placement and the
     # CI_PREFLIGHT_RUNS_ON fallback described above are withdrawn here.
-    runs-on: ubuntu-latest   # v1.76
+    # v1.89.0: a merge_group run with CI_QUEUE_RUNNER_LABEL `merge-queue` starts
+    # on a merge queue unit; every job of the group waits for this one.
+    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0
     timeout-minutes: 15   # CUSTOMIZE (go-qrdb): the template's 10, plus the full-tree gates
     # v1.48 (ruling 1024): actions: read lets the selection step count this
     # repository's hosted jobs with the job token.
@@ -924,6 +971,7 @@ jobs:
       packages: read          # v1.85.0: the toolchain image lookup on ghcr.io (read-only)
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
+      docs_push: ${{ steps.diff.outputs.docs_push }}     # v1.87.0: true only on a push to main that changes documentation only
       gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum
       web_only: ${{ steps.diff.outputs.web_only }}
       clusterproof: ${{ steps.diff.outputs.clusterproof }}
@@ -1343,6 +1391,7 @@ jobs:
           ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}                # v1.63
           MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}        # v1.63
           QL: ${{ vars.CI_QUEUE_RUNNER_LABEL }}               # v1.67; v1.68 merge_group only
+          PL: ${{ vars.CI_PR_RUNNER_LABEL }}                  # v1.88.0 pull request and push to main only
         run: |
           set -uo pipefail
           HOSTED='"ubuntu-latest"'
@@ -1372,6 +1421,17 @@ jobs:
                   echo "::warning::runner selection: CI_QUEUE_RUNNER_LABEL='$shown' is not a runner label (^[a-z0-9][a-z0-9-]{0,38}\$); the queue label is not used (ci-template v1.68)"
                 fi
               fi ;;
+            # v1.88.0: a pull request or push job asks for one more label,
+            # which no merge queue unit carries, so it cannot take one.
+            pull_request|pull_request_target|push)
+              if [ -n "${PL:-}" ]; then
+                if [[ "$PL" =~ ^[a-z0-9][a-z0-9-]{0,38}$ ]]; then
+                  QEXTRA=$PL
+                else
+                  shown=$(printf '%s' "$PL" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
+                  echo "::warning::runner selection: CI_PR_RUNNER_LABEL='$shown' is not a runner label (^[a-z0-9][a-z0-9-]{0,38}\$); the label is not used (ci-template v1.88.0)"
+                fi
+              fi ;;
           esac
           selfhosted() { printf '["self-hosted","linux","x64","%s"]' "$1"; }
           # queued <runs-on JSON>: v1.82 (Tenant Agent order 2026-12-09
@@ -1391,7 +1451,11 @@ jobs:
             local r=$1 rd=$2
             if [ -n "$QEXTRA" ] && { [ "${r:0:1}" = "[" ] || [ "${rd:0:1}" = "[" ]; }; then
               r=$(queued "$r") rd=$(queued "$rd")
-              echo "::notice::runner selection: a merge_group run; every self-hosted job of this run runs only on a runner with its pool label and the queue runner label $QEXTRA from CI_QUEUE_RUNNER_LABEL (ci-template v1.82)"
+              if [ "$EVENT" != merge_group ]; then
+                echo "::notice::runner selection: a $EVENT run; every self-hosted job of this run runs only on a runner with its pool label and the label $QEXTRA from CI_PR_RUNNER_LABEL, which no merge queue runner carries (ci-template v1.88.0)"
+              else
+                echo "::notice::runner selection: a merge_group run; every self-hosted job of this run runs only on a runner with its pool label and the queue runner label $QEXTRA from CI_QUEUE_RUNNER_LABEL (ci-template v1.82)"
+              fi
             fi
             echo "runner: $r; runner_docker: $rd"
             { echo "runner=$r"; echo "runner_docker=$rd"; } >> "$GITHUB_OUTPUT"
@@ -1464,6 +1528,7 @@ jobs:
             done
             if [ "$mainok" = 1 ]; then
               echo "::notice::runner selection: a push to main with CI_MAIN_RUNNER_LABEL=$ML and CI_MAIN_RUNNER_LABEL_DOCKER=$MLD set; this run's jobs run on the main-only runners, which no pull request job can take, and no count is made (ci-template v1.63)"
+              QEXTRA=   # v1.88.0: a main-only unit carries its own label only
               emit "$(selfhosted "$ML")" "$(selfhosted "$MLD")"
               exit 0
             fi
@@ -1538,12 +1603,14 @@ jobs:
           # queued bigdisk and bigdisk-docker job has waited (0 for none,
           # v1.62). A job of this run is not counted.
           # v1.79: HW, the seconds the oldest queued hosted job has waited.
-          read -r H S1 S2 HQ SQ W1 W2 HW < <(jq -rs --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
+          # v1.89.0: QW, the same for a job that asks for the queue label.
+          read -r H S1 S2 HQ SQ W1 W2 HW QW < <(jq -rs --arg ql "$QEXTRA" --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
               [.[] | select(.run_id != $run and (.status == "queued" or .status == "in_progress"))
                    | (.labels // []) as $l
                    | {q: (.status == "queued"),
                       w: ((try (.created_at | sub("\\.[0-9]+"; "") | fromdateiso8601) catch $now) as $c
                           | if $now > $c then ($now - $c | floor) else 0 end),
+                      m: ($ql != "" and ($l | any(. == "self-hosted")) and ($l | any(. == $ql))),
                       p: (if ($l | any(. == "self-hosted")) then
                             (if ($l | any(. == "bigdisk-docker")) then "s2"
                              elif ($l | any(. == "bigdisk")) then "s1" else "x" end)
@@ -1554,9 +1621,10 @@ jobs:
                n((.p == "s1" or .p == "s2") and .q),
                ([$j[] | select(.p == "s1" and .q) | .w] | max // 0),
                ([$j[] | select(.p == "s2" and .q) | .w] | max // 0),
-               ([$j[] | select(.p == "h" and .q) | .w] | max // 0)]
+               ([$j[] | select(.p == "h" and .q) | .w] | max // 0),
+               ([$j[] | select(.m and .q) | .w] | max // 0)]
               | map(tostring) | join(" ")' "$RUNNER_TEMP/sel-jobs.jsonl") || hosted "the job list could not be counted"
-          [ -n "${HW:-}" ] || hosted "the job list could not be counted"
+          [ -n "${QW:-}" ] || hosted "the job list could not be counted"
           echo "this repository: hosted $H of CI_HOSTED_SHARE=$HS ($HQ queued); bigdisk $S1 of CI_SELF_HOSTED_BIGDISK=$C1, bigdisk-docker $S2 of CI_SELF_HOSTED_BIGDISK_DOCKER=$C2 ($SQ self-hosted queued); oldest queued bigdisk ${W1}s, bigdisk-docker ${W2}s"
           # v1.59: a short listing is a lower bound; still choose.
           [ -z "$SHORT" ] || echo "::notice::runner selection: the listing returned fewer entries than its total ($SHORT); the counts are a lower bound and the choice below uses them (ci-template v1.59)"
@@ -1570,7 +1638,16 @@ jobs:
           hback=0 sback=0
           [ "$HW" -gt "$OW" ] && [ "$hfull" = 1 ] && hback=1
           { [ "$W1" -gt "$OW" ] || [ "$W2" -gt "$OW" ]; } && sback=1
-          if [ "${PRIVATE:-}" = false ] && [ "$sback" = 1 ] && [ "$hback" = 0 ]; then
+          # v1.89.0: a merge_group run with the queue label: the queue units
+          # first, whatever the counts of the other events' jobs say.
+          if [ "$EVENT" = merge_group ] && [ -n "$QEXTRA" ]; then
+            if [ "$QW" -gt "$OW" ] && [ "$HW" -lt "$QW" ]; then
+              why="merge queue overflow (v1.89.0): the oldest queued job that asks for $QEXTRA waited ${QW}s, past ${OW}s, and the oldest queued hosted job ${HW}s"
+            else
+              pick=self
+              why="merge queue units first (v1.89.0): the oldest queued job that asks for $QEXTRA waited ${QW}s (overflow past ${OW}s when hosted waits less), the oldest queued hosted job ${HW}s"
+            fi
+          elif [ "${PRIVATE:-}" = false ] && [ "$sback" = 1 ] && [ "$hback" = 0 ]; then
             why="two-way overflow (v1.79), self-hosted backlogged: the oldest queued self-hosted job waited past ${OW}s (bigdisk ${W1}s, bigdisk-docker ${W2}s) and no hosted job waits past it (oldest ${HW}s; hosted $H, CI_HOSTED_SHARE $HS)"
           elif [ "${PRIVATE:-}" = false ] && [ "$hback" = 1 ] && [ "$sback" = 0 ] && [ "$sfull" = 0 ]; then
             # v1.86.1 (owner order 12-11): overflow both ways. A hosted
@@ -1696,6 +1773,9 @@ jobs:
       - name: SPEC and ROADMAP check tests (ci-template v1.56)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/spec-roadmap-check-tests.py
+      - name: Docs-only push tests (ci-template v1.87.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/ci-docs-push-tests.py
       # v1.70 / automerge v13.7: the hold step, the guard, CI Gate's held step
       # and automerge's restart of a held run (and go-qrdb's Signatures job).
       - name: Hold tests (v1.70)
@@ -1734,11 +1814,6 @@ jobs:
       - name: CI image and cache tests (v1.85.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-v185-tests.py
-      # v1.86.0: the affected-package selector, the component scope, the
-      # queue sweep and the free-disk script (go-qrdb's adaptation).
-      - name: Scoped CI tests (v1.86.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/ci-v186-tests.py
       # v1.63 (Tenant Agent order): preflight's runs-on, when it reads
       # vars.CI_MAIN_RUNNER_LABEL, is also checked with both main-only labels
       # set; [self-hosted, linux, x64, <CI_MAIN_RUNNER_LABEL>] passes there on
@@ -2417,6 +2492,10 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
           EVENT: ${{ github.event_name }}
           MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}   # v1.84.0
+          REF: ${{ github.ref }}                    # v1.87.0
+          BEFORE: ${{ github.event.before }}        # v1.87.0
+          PUSH_SHA: ${{ github.sha }}               # v1.87.0
+          READ_TOKEN: ${{ github.token }}           # v1.87.0: contents: read, for the one fetch below
         run: |
           # v1.76: integration_paths is false only on a ci:full PR whose
           # changed files all miss INTEGRATION_PATTERN; any doubt (the diff
@@ -2463,8 +2542,30 @@ jobs:
               printf '%s\n' "$files"
             fi
           fi
+          # v1.87.0 (owner order 2026-12-26): a push to main is compared with
+          # the main commit before it. CUSTOMIZE (go-qrdb): the checkout is a
+          # full clone, so the commit is fetched only when it is absent.
+          docs_push=false
+          if [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] &&
+             [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && ! [[ "$BEFORE" =~ ^0+$ ]]; then
+            auth=$(printf 'x-access-token:%s' "$READ_TOKEN" | base64 -w0)
+            echo "::add-mask::$auth"
+            if { git cat-file -e "$BEFORE^{commit}" 2>/dev/null ||
+                 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
+                 GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+                 timeout 120 git fetch -q --no-tags --depth=1 origin "$BEFORE"; } &&
+               files=$(git diff --name-only --no-renames "$BEFORE" "$PUSH_SHA") && [ -n "$files" ]; then
+              if ! printf '%s\n' "$files" | grep -qvE "$DOCS_ONLY_PATTERN"; then
+                docs_push=true docs_only=true
+                printf '%s\n' "$files"
+              fi
+            else
+              echo "::notice title=docs-only push::the diff from the previous main commit is empty or unreadable; every job runs"
+            fi
+          fi
           echo "docs only: $docs_only"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "docs_push=$docs_push" >> "$GITHUB_OUTPUT"
           # v1.74: gomod is true on a PR whose diff changes a go.mod or go.sum,
           # ci:full or not, and on a PR whose diff cannot be read.
           gomod=false
@@ -2655,7 +2756,7 @@ jobs:
     # job that runs only the toolchain needs this job alone, so none waits
     # for the integration image build. Same `if:` as docker-build had: never
     # on a held run, a proven push to main, or a draft; pr-proven still runs.
-    if: ${{ (needs.preflight.outputs.verdict == 'run' || needs.preflight.outputs.verdict == 'pr-proven') && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI; v1.80: pr-proven still builds for the full tier
+    if: ${{ (needs.preflight.outputs.verdict == 'run' || needs.preflight.outputs.verdict == 'pr-proven') && !github.event.pull_request.draft && needs.preflight.outputs.docs_push != 'true' }}   # ruling 214: a draft PR runs no CI; v1.80: pr-proven still builds for the full tier
     name: Toolchain image
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     needs: [preflight]
@@ -3130,8 +3231,9 @@ jobs:
       # self-hosted consumers (image, soak, publish) pull from the LAN CI
       # registry first and check the image ID, so a run whose push set a tag
       # uploads nothing for them. The integration jobs, though, run on
-      # GitHub-hosted runners on every event (#2228) and cannot reach the LAN
-      # registry, so the artifact is their only copy: the upload still runs
+      # GitHub-hosted runners outside a merge group (#2228) and as a group's
+      # overflow (v1.89.0). A hosted leg cannot reach the LAN registry, so the
+      # artifact is its only copy: the upload still runs
       # whenever one of them will run (integration-cluster off a pr-proven
       # verdict; integration-features and integration-standalone under their
       # own event, ci:full and INTEGRATION_PATTERN conditions, mirrored here).
@@ -3441,7 +3543,9 @@ jobs:
   # lint-gates are the PR tier and are all a docs-only PR runs of the stages;
   # image is the code tier (DS-3160).
   lint:
-    if: ${{ needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI; v1.80 pr-proven
+    # v1.87.0: a documentation-only push to main builds no toolchain image, and
+    # Lint still runs its docs checks; every step that needs the image skips.
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && (needs.toolchain.result == 'success' || needs.preflight.outputs.docs_push == 'true') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI; v1.80 pr-proven
     name: Devcontainer image [lint]
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     needs: [preflight, toolchain]
@@ -3484,7 +3588,7 @@ jobs:
       # while it loads (7 GiB), and the lint caches (a 5.9 GiB archive, about
       # 13 GiB unpacked): 20 GiB.
       - name: Free the runner's disk
-        if: runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted' && needs.preflight.outputs.docs_push != 'true'
         env:
           NEED_GIB: "20"
           MARGIN_GIB: "4"
@@ -3504,7 +3608,7 @@ jobs:
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the toolchain image from the LAN CI registry
         id: pull_toolchain
-        if: ${{ needs.toolchain.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ needs.toolchain.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' && needs.preflight.outputs.docs_push != 'true' }}
         env:
           TAG: ${{ needs.toolchain.outputs.registry_toolchain_tag }}
           IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
@@ -3525,7 +3629,7 @@ jobs:
 
       - name: Download the toolchain image
         id: download_toolchain
-        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
+        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' && needs.preflight.outputs.docs_push != 'true' }}
         continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
@@ -3534,14 +3638,14 @@ jobs:
           path: ${{ runner.temp }}/toolchain-image
 
       - name: Download the toolchain image (retry)
-        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' && steps.download_toolchain.outcome == 'failure' }}
+        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' && steps.download_toolchain.outcome == 'failure' && needs.preflight.outputs.docs_push != 'true' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
       - name: Record the download path (v1.86.3)
-        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
+        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' && needs.preflight.outputs.docs_push != 'true' }}
         env:
           WHAT: "Download the toolchain image"
           FIRST: ${{ steps.download_toolchain.outcome }}
@@ -3555,6 +3659,7 @@ jobs:
           echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Load the toolchain image
+        if: ${{ needs.preflight.outputs.docs_push != 'true' }}
         env:
           IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
           ID: ${{ needs.toolchain.outputs.toolchain_id }}
@@ -3577,7 +3682,7 @@ jobs:
       # request or merge_group run writes an entry a trusted run restores.
       - name: Name the hosted Go cache (v1.85.0)
         id: gocache
-        if: ${{ !cancelled() && runner.environment == 'github-hosted' }}   # CUSTOMIZE (go-qrdb): CI runs on github.com alone
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' && needs.preflight.outputs.docs_push != 'true' }}   # CUSTOMIZE (go-qrdb): CI runs on github.com alone
         env:
           GO_CACHE_JOB: lint   # CUSTOMIZE (go-qrdb, #2182): lint, build, cover: one class per build-flag set, one saver each
         run: |
@@ -3603,6 +3708,7 @@ jobs:
             ${{ steps.gocache.outputs.class }}
 
       - name: Point the stages at the Go caches
+        if: ${{ needs.preflight.outputs.docs_push != 'true' }}
         run: bash scripts/ci-cache-dir.sh >> "$GITHUB_ENV"
 
       # v1.86.0 (ruling 1926): the affected-package selection,
@@ -3732,7 +3838,7 @@ jobs:
 
   # v1.27.0 (ruling 211): `make lint-gates` beside `make lint`, on the PR tier.
   lint-gates:
-    if: ${{ needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI; v1.80 pr-proven
+    if: ${{ needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft && needs.preflight.outputs.docs_push != 'true' }}   # ruling 214: a draft PR runs no CI; v1.80 pr-proven
     name: Lint Gates [toolchain image] (${{ matrix.leg }})
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     needs: [preflight, toolchain]
@@ -4390,7 +4496,7 @@ jobs:
   # slowdown, the slowest fits the 180-minute limit.
   coverage:
     name: Unit [make coverage-leg ${{ matrix.leg }}]
-    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
     if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [preflight, toolchain]
     timeout-minutes: 180
@@ -4676,7 +4782,7 @@ jobs:
     # On the self-hosted bigdisk pool (no Docker daemon) for a push to main
     # and a same-repository PR; hosted otherwise. Hosted steps keep the
     # toolchain image; the pool runs the same target natively.
-    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
     if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [preflight, toolchain, coverage]
     timeout-minutes: 30
@@ -4816,7 +4922,7 @@ jobs:
     # On the self-hosted bigdisk pool (no Docker daemon) for a push to main
     # and a same-repository PR; hosted otherwise. Hosted steps keep the
     # toolchain image; the pool runs the same target natively.
-    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
     if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [preflight, toolchain]
     timeout-minutes: 20
@@ -4914,7 +5020,7 @@ jobs:
     # On the self-hosted bigdisk pool (no Docker daemon) for a push to main
     # and a same-repository PR; hosted otherwise. Hosted steps keep the
     # toolchain image; the pool runs the same target natively.
-    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
     if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [preflight, toolchain]
     timeout-minutes: 20
@@ -5008,7 +5114,7 @@ jobs:
 
   test-tags:
     name: Unit [make test-tags] (${{ matrix.leg }})
-    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
     if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [preflight, toolchain]
     timeout-minutes: 90
@@ -5246,7 +5352,7 @@ jobs:
   # limit with room to spare.
   integration-features:
     name: Integration (${{ matrix.group }})
-    runs-on: ubuntu-latest   # #2228 (Tenant 23:12Z): GitHub-hosted on every event; the image comes by artifact from integration-image
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.89.0: a merge_group run takes preflight's choice, queue units first; hosted on every other event (#2228)
     if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.integration-image.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.76 (item 412): a ci:full PR also needs a changed file matching INTEGRATION_PATTERN
     needs: [integration-image, preflight]
     timeout-minutes: 120
@@ -5438,7 +5544,7 @@ jobs:
   # leg taking every test no other leg names, so none runs over 10 minutes.
   integration-cluster:
     name: Integration (cluster) [${{ matrix.group }}]
-    runs-on: ubuntu-latest   # #2228 (Tenant 23:12Z): GitHub-hosted on every event; the image comes by artifact from integration-image
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.89.0: a merge_group run takes preflight's choice, queue units first; hosted on every other event (#2228)
     if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.integration-image.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [integration-image, preflight]
     timeout-minutes: 120
@@ -5592,7 +5698,7 @@ jobs:
   # teardown, and `make integration-down` removes the run's image.
   integration-standalone:
     name: Integration (standalone stack)
-    runs-on: ubuntu-latest   # #2228 (Tenant 23:12Z): GitHub-hosted on every event; the image comes by artifact from integration-image
+    runs-on: ${{ github.event_name == 'merge_group' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.89.0: a merge_group run takes preflight's choice, queue units first; hosted on every other event (#2228)
     if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.integration-image.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.76 (item 412): a ci:full PR also needs a changed file matching INTEGRATION_PATTERN
     needs: [integration-image, preflight]
     timeout-minutes: 120
@@ -5648,7 +5754,7 @@ jobs:
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the integration image from the LAN CI registry
         id: pull_it
-        if: ${{ needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' && runner.environment != 'github-hosted' }}
         env:
           TAG: ${{ needs.integration-image.outputs.registry_it_tag }}
           IMAGE: ${{ needs.integration-image.outputs.it_image }}
@@ -5731,7 +5837,7 @@ jobs:
   # (integration-image -> docker-build-it), from the multi-arch GO_IMAGE.
   integration-standalone-arm64:
     name: Integration (standalone stack, arm64)
-    runs-on: ubuntu-24.04-arm   # #2155: GitHub-hosted arm64, every event; not a required check
+    runs-on: ubuntu-24.04-arm   # #2155: GitHub-hosted arm64, every event; not a required check; hosted: the queue units are x64
     if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.integration-image.outputs.it_image != '') && !github.event.pull_request.draft }}   # integration-standalone's (#2155)
     needs: [integration-image, preflight]
     timeout-minutes: 180
@@ -5834,7 +5940,7 @@ jobs:
   # that shard runs it.
   fips:
     name: FIPS 140-3 (${{ matrix.leg }})
-    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
     if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && !github.event.pull_request.draft }}   # ruling 214
     needs: [preflight, toolchain]   # v1.48: runs-on reads preflight's runner_docker
     strategy:
@@ -6042,7 +6148,7 @@ jobs:
   # tiers moved to the qrdb-console repository (#2351).
   test-typescript:
     name: Test (TypeScript SDK)
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ubuntu-latest' }}   # v1.89.0: a queue unit in a merge_group run (setup-node brings node)
     # v1.86.0 (CUSTOMIZE, go-qrdb): it tests the sdkts component alone, so a
     # pull request under the merge queue that does not touch it skips it
     # (preflight's components; ",all," on every other run).
@@ -6253,7 +6359,7 @@ jobs:
     # its own PR before it reaches main.
     if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && needs.preflight.outputs.clusterproof == 'true')) && !github.event.pull_request.draft }}   # ruling 214
     needs: [preflight]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest   # hosted: never part of a merge_group run
     # Image builds ~15 min, boot ~5, the 30 min soak, the check ~5: the
     # boot/soak/check step's own 60 min cap leaves the logs, upload and
     # tear-down steps their time inside the job's 100.
@@ -6379,7 +6485,7 @@ jobs:
     # the maintenance row branch, so the two would dispatch each other. Outside ci-gate
     # for the same reason (test/buildgates/ci_tiers_test.go outsideGate).
     if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest   # hosted: schedule only, never a merge_group run
     timeout-minutes: 5
     permissions:
       actions: write
@@ -6399,8 +6505,8 @@ jobs:
   code-review-tests:
     name: Code Review Tests [hosted, python3]
     needs: [preflight]
-    if: ${{ (needs.preflight.outputs.verdict != 'held') && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI
-    runs-on: ubuntu-latest
+    if: ${{ (needs.preflight.outputs.verdict != 'held') && !github.event.pull_request.draft && needs.preflight.outputs.docs_push != 'true' }}   # ruling 214: a draft PR runs no CI
+    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ubuntu-latest' }}   # v1.89.0: a queue unit in a merge_group run (python3 and bash alone)
     timeout-minutes: 15
     permissions:
       contents: read
@@ -6578,6 +6684,19 @@ jobs:
           fi
           echo "Template harness: $(grep -c '^--- PASS' "$log") wrapper test(s) passed with python3"
 
+      # CUSTOMIZE (go-qrdb): the two suites that import PyYAML run here, not
+      # in Preflight or Code Review Tests: in a merge_group run those jobs are
+      # on the merge queue units, which have python3 without PyYAML; the
+      # hosted image has it. template-harness-tests.py holds the rule (H9).
+      # This job runs only on verdict `run`, so the steps need no held term.
+      # v1.86.0: the affected-package selector, the component scope, the
+      # queue sweep and the free-disk script (go-qrdb's adaptation).
+      - name: Scoped CI tests (v1.86.0)
+        run: python3 -I .github/workflows/testdata/ci-v186-tests.py
+      # CODEX_REVIEW=off creates no Codex job (code-review v5.23.0).
+      - name: Code review workflow tests (v5.23.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5230-tests.py .github/workflows/code-review.yml
+
 
   # v1.80 (ci-template v1.80, Tenant Agent order 2026-12-03 15:33Z): secret
   # scanning stays on the pull request, on its diff only. On a pull_request
@@ -6587,8 +6706,8 @@ jobs:
   # head, merges excluded. A pinned gitleaks release is downloaded and its
   # SHA-256 checked before it runs; a mismatch fails the job. Any finding
   # fails it, with the secret redacted. .gitleaks.toml and .gitleaksignore at
-  # the root are read; a change to either is reviewed like code. Hosted,
-  # read-only token, no credentials persisted.
+  # the root are read; a change to either is reviewed like code. Read-only
+  # token, no credentials persisted.
   # CUSTOMIZE (go-qrdb): the template's `diff` gate class is not one of
   # ci_tiers_test.go's tiers, so the job is pr tier (no `if:` but the draft
   # skip): on every event other than pull_request and merge_group it checks
@@ -6596,7 +6715,7 @@ jobs:
   gitleaks:
     if: ${{ !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI
     name: Gitleaks [pull request diff]
-    runs-on: ubuntu-latest   # ruling 999: the literal hosted label, no host split
+    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0: a queue unit in a merge_group run; else ruling 999's literal hosted label
     needs: [preflight]
     timeout-minutes: 10
     permissions:
@@ -6691,7 +6810,7 @@ jobs:
     # removing needs-owner never restarted it. testdata/hold-tests.py holds
     # the go-qrdb case.
     needs: [preflight]
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ubuntu-latest' }}   # v1.89.0: a queue unit in a merge_group run (git and ssh-keygen alone)
     if: ${{ (needs.preflight.outputs.verdict != 'held') && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI
     timeout-minutes: 5
     permissions:
@@ -6995,13 +7114,18 @@ jobs:
           # v1.24: a `nightly` job runs on schedule and workflow_dispatch only.
           NIGHTLY: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
           # CUSTOMIZE (go-qrdb, DS-3160): a `code` job runs on every event but
-          # a docs-only PR (the preflight job's docs_only, false off
-          # pull_request and on a PR labelled ci:full, CI_FULL_LABEL).
+          # a docs-only PR and a docs-only push to main (the preflight job's
+          # docs_only, false on every other event and on a PR labelled
+          # ci:full, CI_FULL_LABEL).
           DOCS_ONLY: ${{ needs.preflight.outputs.docs_only }}
+          # v1.87.0: true only on a push to main that changes documentation
+          # only. It excuses the skip of every build, test and integration
+          # job; preflight, Lint, Signatures and Gitleaks still have to pass.
+          DOCS_PUSH: ${{ needs.preflight.outputs.docs_push == 'true' }}
           # Owner order (Tenant Agent 20:53Z 11-30): a `code` job is also
           # skipped on a web-only PR (preflight's web_only, false off
           # pull_request, on ci:full and on a docs-only PR); a `web` job
-          # runs on every event but a docs-only PR.
+          # runs on every event but a docs-only PR or push to main.
           WEB_ONLY: ${{ needs.preflight.outputs.web_only }}
           # v1.86.0: false only on a PR under the merge queue whose files do
           # not touch the sdkts component (test-typescript skips).
@@ -7045,6 +7169,10 @@ jobs:
             true|false) ;;
             *) echo "FAIL: DOCS_ONLY is unreadable ('${DOCS_ONLY}')"; BAD=1;;
           esac
+          case "${DOCS_PUSH}" in   # v1.87.0
+            true|false) ;;
+            *) echo "FAIL: DOCS_PUSH is unreadable ('${DOCS_PUSH}')"; BAD=1;;
+          esac
           case "${WEB_ONLY}" in
             true|false) ;;
             *) echo "FAIL: WEB_ONLY is unreadable ('${WEB_ONLY}')"; BAD=1;;
@@ -7069,7 +7197,9 @@ jobs:
             case "$2" in
               success) echo "OK   $1";;
               skipped)
-                if [ "${VERDICT}" = proven ] && [ -n "${PROOF}" ] && [ "$3" != nightly ]; then
+                if [ "${DOCS_PUSH}" = true ] && { [[ " code web full publish " == *" $3 "* ]] || [[ " toolchain lint-gates code-review-tests " == *" $1 "* ]]; }; then
+                  echo "SKIP $1 (docs-only push to main: only the docs checks run)"
+                elif [ "${VERDICT}" = proven ] && [ -n "${PROOF}" ] && [ "$3" != nightly ]; then
                   echo "SKIP $1 (commit proven by merge_group run ${PROOF})"
                 elif [ "${VERDICT}" = pr-proven ] && [ -n "${PROOF}" ] && [[ " ${PR_PROVEN_JOBS} " == *" $1 "* ]]; then
                   echo "SKIP $1 (same tree proven by pull request run ${PROOF})"
@@ -7149,7 +7279,7 @@ jobs:
   # nothing out and runs no repository code. Not in CI Gate's needs.
   queue-sweep:
     name: Queue sweep [merge_group, v1.86.0]
-    runs-on: ubuntu-latest   # v1.86.0: hosted, API calls only
+    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0: a queue unit; API calls only
     # CUSTOMIZE (go-qrdb): CI runs on github.com alone, so this if: has no
     # host term (test/buildgates/ci_runners_test.go).
     if: ${{ github.event_name == 'merge_group' }}
@@ -7220,7 +7350,7 @@ jobs:
   # not this run. It checks out go.mod and the script only.
   affected-audit:
     name: Selection audit [nightly, v1.86.0]
-    runs-on: ubuntu-latest   # v1.86.0: hosted, API reads only
+    runs-on: ubuntu-latest   # v1.86.0: hosted, API reads only; hosted: never part of a merge_group run
     needs: [preflight, coverage]   # CUSTOMIZE (go-qrdb): the unit legs run make coverage-leg
     # The nightly's failures are its input: it runs whether image passed or
     # failed, and not when image never ran.
