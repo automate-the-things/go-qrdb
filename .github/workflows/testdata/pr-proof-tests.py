@@ -26,6 +26,9 @@ fake curl on PATH that answers by URL:
        proof, and ends the search; a `full` annotation or none proves as
        before; a failed scope read leaves `run` with the warning;
        MQ_SCOPE_JOBS names every job that runs the selector
+  R12  (#3044) a short pull request run, whose queue_runs jobs skipped, is no
+       proof, nor is a run with any one PR_PROVEN_JOBS job skipped or
+       missing; FAST names every PR_PROVEN_JOBS job; a full run proves
 """
 import json
 import os
@@ -81,7 +84,7 @@ FAST = ["Preflight", "Devcontainer images", "Devcontainer image [lint]", "Lint G
         "Devcontainer image [build]"] + [f"Unit [make coverage-leg {l}]" for l in ("tenant", "sdk")] + [
         "Unit [make coverage-merge]", "Unit [make test-clusterproof]", "Unit [make coverage-fts]",
         "Unit [make test-tags]", "Test (TypeScript SDK)", "Integration (cluster)",
-        "Template Harness [hosted, python3]", "Signatures", "CI Gate"]
+        "Vet every tag set and run the secure analyzer", "Template Harness [hosted, python3]", "Signatures", "CI Gate"]
 GREEN = [(n, "success") for n in FAST]
 
 
@@ -243,6 +246,33 @@ def main():
         cond = jm.group(1) if jm else ""
         check("pr-proven" in cond or "verdict == 'run'" in cond, f"R10a {j} skips on pr-proven: {cond[:120]!r}")
     check("needs.preflight.outputs.verdict == 'pr-proven'" in text, "R10b docker-build runs on pr-proven")
+
+    # R12 (#3044): a job the merge group may skip ran in full on the PR.
+    fast = (re.search(r"\n          FAST='([^']*)'", text) or [None, ""])[1].split("|")
+    names = {}
+    # a matrix job's name is read up to its first expression
+    same = lambda n, x: bool(x) and (n.startswith(x) or x.startswith(n))
+    for j in jobs:
+        nm = re.search(r"\n  " + re.escape(j) + r":\n(?:    [^\n]*\n|\s*#[^\n]*\n)*?    name: ([^\n]*)", text)
+        names[j] = nm.group(1).split("${{")[0].strip() if nm else ""
+        check(names[j] and any(names[j].startswith(f.strip()) or f.startswith(names[j]) for f in fast),
+              f"R12 FAST names {j} ({names[j]!r})")
+        mine = [n for n, _ in GREEN if same(n, names[j])]
+        check(bool(mine), f"R12 the fixture has {j}'s checks: {mine}")
+        for label, js in (("skipped", [(n, "skipped" if n in mine else c) for n, c in GREEN]),
+                          ("missing", [(n, c) for n, c in GREEN if n not in mine])):
+            v, p, _, _ = run(guard, runs=(200, [prun(7)]), jobs={7: (200, js)})
+            check(v == "run" and p == "", f"R12a {j} {label}: no proof: {v!r} {p!r}")
+    m = re.search(r"queue_runs\(\) \{[\s\S]*?for q in ([a-z0-9 -]+); do", text)
+    queued = m.group(1).split() if m else []
+    check(bool(queued), f"R12b CI Gate lists the jobs a short run leaves to the queue: {queued}")
+    left = [names[j] for j in queued if names.get(j)]
+    js = [(n, "skipped" if any(same(n, x) for x in left) else c) for n, c in GREEN]
+    v, p, out, _ = run(guard, runs=(200, [prun(7)]), jobs={7: (200, js)})
+    check(bool(left) and v == "run" and p == "" and "full suite runs" in out,
+          f"R12c a green short run is no proof: {v!r} {p!r}")
+    v, p, _, _ = run(guard, runs=(200, [prun(9), prun(8)]), jobs={9: (200, js), 8: (200, GREEN)})
+    check(v == "pr-proven" and p == "8", f"R12d a ci:full run of the same tree proves: {v!r} {p!r}")
 
     print(f"\n{len(failures)} failure(s)")
     sys.exit(1 if failures else 0)

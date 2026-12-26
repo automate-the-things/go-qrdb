@@ -548,13 +548,20 @@
 #     coverage profile is measured in matrix legs and gated by coverage-merge
 #   - release-cross linux/arm64 runs on the full tier only (ruling 211)
 #   - integration is integration-standalone and integration-features (#674);
-#     with integration-cluster they run on ubuntu-latest on every event, not
+#     with integration-cluster they run on ubuntu-latest, never
 #     on runner_docker (#2228): their merge_group shards had starved the
 #     shared self-hosted queue units. Each loads integration-image's it-image
 #     artifact and skips the LAN registry pull on a hosted runner
 #   - a fips job runs both unit suites under FIPS 140-3 mode, full tier
 #   - test-typescript is a job of its own
 #   - no revert-red-main.yml beside this file
+#   - a pull_request run under the merge queue without `ci:full` is short
+#     (#3044): the format check, lint, the build, the unit tests of the
+#     touched packages and the cheap checks. The jobs in CI Gate's queue_runs
+#     (lint-gates, lint-sweeps, integration-image, coverage-merge,
+#     test-clusterproof, coverage-fts, test-tags, integration-cluster,
+#     template-harness) skip on it and run in the merge_group run, which runs
+#     the full suite once
 #
 # Runners (DS-7377, ruling 617). A GitHub-hosted ubuntu-latest runner, a
 # fork's PR's and the schedule's, is an ephemeral VM with 4 vCPUs, 16 GB of
@@ -621,8 +628,8 @@ on:
     # run that the `concurrency` block lets cancel the PR's run in progress,
     # and a run whose jobs an `if:` skips would post `skipped` over the real
     # run's `CI / *` contexts, CI Gate included. Since v1.41 a label selects
-    # no tier (every non-draft PR runs the full tier); `ci:full` only keeps a
-    # PR off the docs-only path from its next push or update-branch. A draft runs no CI; `ready_for_review` starts the
+    # no tier by itself; `ci:full` makes a PR run full (v1.67, #3044) and
+    # keeps it off the docs-only path from its next push or update-branch. A draft runs no CI; `ready_for_review` starts the
     # run when it is marked ready (v1.35.3, DS-8544), so no empty commit is
     # needed. test/buildgates/ci_tiers_test.go holds this line.
     types: [opened, synchronize, reopened, ready_for_review]
@@ -699,7 +706,8 @@ env:
   # (test/buildgates/ci_tiers_test.go).
   # v1.67 (the Tenant Agent's order 2026-12-01 18:17Z, replacing ruling
   # 742 (2)): a pull_request run is the fast tier unless the PR is labelled
-  # ci:full; the merge_group (queue) run is the full tier, as are a push to
+  # ci:full (#3044: under the queue it runs less still, CI Gate's
+  # queue_runs); the merge_group (queue) run is the full tier, as are a push to
   # main, a schedule run and a dispatch on main.
   CI_FULL_TIER: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
   # v1.41: `ci:full` on a PR turns off the docs-only path. v1.67: it also
@@ -1116,8 +1124,10 @@ jobs:
           # annotated a scoped selection in that run (scoped <token>: 0 when
           # one did, 1 when none did, 2 when an annotation read failed); the
           # run that tested the tree with a selection ends the search, since
-          # an older run of the same head is no newer proof.
-          FAST='Devcontainer image [lint]|Lint Gates [toolchain image]|Devcontainer image [build]|Unit [make coverage-leg |Unit [make coverage-merge]|Unit [make test-clusterproof]|Unit [make coverage-fts]|Unit [make test-tags]|Test (TypeScript SDK)|Integration (cluster)|Template Harness [hosted, python3]'
+          # an older run of the same head is no newer proof. #3044: FAST names
+          # every PR_PROVEN_JOBS job, so a short pull request run, which skips
+          # the jobs it leaves to the queue, proves nothing.
+          FAST='Devcontainer image [lint]|Lint Gates [toolchain image]|Devcontainer image [build]|Unit [make coverage-leg |Unit [make coverage-merge]|Unit [make test-clusterproof]|Unit [make coverage-fts]|Unit [make test-tags]|Test (TypeScript SDK)|Integration (cluster)|Template Harness [hosted, python3]|Vet every tag set and run the secure analyzer'
           # tree_of <token> <sha>: prints the commit's tree; 1 on a failed read.
           tree_of() {
             local tr
@@ -2914,7 +2924,7 @@ jobs:
     # toolchain image). A docs-only or web-only PR, or a PR under the merge
     # queue whose diff misses CODE_PATTERN, builds none: the job skips, and
     # so does every job that needs it (CI Gate excuses it as a code-tier job).
-    if: ${{ (needs.preflight.outputs.verdict == 'run' || needs.preflight.outputs.verdict == 'pr-proven') && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !github.event.pull_request.draft }}   # ruling 214; v1.80 pr-proven; v1.84.0 code_paths
+    if: ${{ (needs.preflight.outputs.verdict == 'run' || needs.preflight.outputs.verdict == 'pr-proven') && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !github.event.pull_request.draft && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}   # ruling 214; v1.80 pr-proven; v1.84.0 code_paths; #3044: the queue runs it
     name: Integration image
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     needs: [preflight]
@@ -3624,6 +3634,12 @@ jobs:
           CI_AFFECTED_SELECTION: ${{ vars.CI_AFFECTED_SELECTION }}   # `off` turns selection off
         run: python3 -I scripts/ci-affected.py select --event "$EVENT" --image "$TOOLCHAIN_IMAGE" --makefile-var GO_LINT_PKGS
 
+      # #3044: `make fmt` is part of lint-gates, which a short pull request
+      # run leaves to the merge queue; the format check stays on the PR.
+      - name: make fmt-check
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make fmt-check"
+
       - name: make lint
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.affected.outputs.scope != 'scoped' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint GO_BUILD_TAGS='$GO_BUILD_TAGS'"
@@ -3732,7 +3748,7 @@ jobs:
 
   # v1.27.0 (ruling 211): `make lint-gates` beside `make lint`, on the PR tier.
   lint-gates:
-    if: ${{ needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI; v1.80 pr-proven
+    if: ${{ needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}   # ruling 214: a draft PR runs no CI; v1.80 pr-proven; #3044: the queue runs it
     name: Lint Gates [toolchain image] (${{ matrix.leg }})
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     needs: [preflight, toolchain]
@@ -3953,7 +3969,7 @@ jobs:
   # the same make commands as release.yml; a `code` job: a docs-only or a
   # web-only pull request skips it, and the merge queue runs it.
   lint-sweeps:
-    if: ${{ needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false' && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI; v1.80 pr-proven
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false' && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}   # ruling 214: a draft PR runs no CI; v1.80 pr-proven; #3044: the queue runs it
     name: Vet every tag set and run the secure analyzer (${{ matrix.sweep }})
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     needs: [preflight, toolchain]
@@ -4110,7 +4126,11 @@ jobs:
   image:
     name: Devcontainer image [build]
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.integration-image.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
+    # #3044: a short pull request run leaves integration-image to the merge
+    # queue and still builds here (only the full tier's steps read that
+    # image). A skipped need would skip this job, so its `if:` reads each
+    # need's result itself; every other run requires the image as before.
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.toolchain.result == 'success' && ((needs.integration-image.result == 'success' && needs.integration-image.outputs.it_image != '') || (github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && !contains(github.event.pull_request.labels.*.name, 'ci:full'))) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false' && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [preflight, toolchain, integration-image]   # mf2192a: the full tier also loads the integration image
     timeout-minutes: 90
     env:
@@ -4677,7 +4697,7 @@ jobs:
     # and a same-repository PR; hosted otherwise. Hosted steps keep the
     # toolchain image; the pool runs the same target natively.
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}   # ruling 214; v1.29.2; v1.80 pr-proven; #3044: the queue runs it
     needs: [preflight, toolchain, coverage]
     timeout-minutes: 30
     env:
@@ -4817,7 +4837,7 @@ jobs:
     # and a same-repository PR; hosted otherwise. Hosted steps keep the
     # toolchain image; the pool runs the same target natively.
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}   # ruling 214; v1.29.2; v1.80 pr-proven; #3044: the queue runs it
     needs: [preflight, toolchain]
     timeout-minutes: 20
     env:
@@ -4915,7 +4935,7 @@ jobs:
     # and a same-repository PR; hosted otherwise. Hosted steps keep the
     # toolchain image; the pool runs the same target natively.
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}   # ruling 214; v1.29.2; v1.80 pr-proven; #3044: the queue runs it
     needs: [preflight, toolchain]
     timeout-minutes: 20
     env:
@@ -5009,7 +5029,7 @@ jobs:
   test-tags:
     name: Unit [make test-tags] (${{ matrix.leg }})
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}   # ruling 214; v1.29.2; v1.80 pr-proven; #3044: the queue runs it
     needs: [preflight, toolchain]
     timeout-minutes: 90
     # CUSTOMIZE (go-qrdb): the tag sets run in the Makefile's legs
@@ -5439,7 +5459,7 @@ jobs:
   integration-cluster:
     name: Integration (cluster) [${{ matrix.group }}]
     runs-on: ubuntu-latest   # #2228 (Tenant 23:12Z): GitHub-hosted on every event; the image comes by artifact from integration-image
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.integration-image.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.integration-image.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}   # ruling 214; v1.29.2; v1.80 pr-proven; #3044: the queue runs it
     needs: [integration-image, preflight]
     timeout-minutes: 120
     env:
@@ -6509,7 +6529,7 @@ jobs:
     name: Template Harness [hosted, python3]
     needs: [preflight]
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}   # v1.78: hosted on every event, python3 on the runner
-    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
+    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}   # #3044: the queue runs it
     timeout-minutes: 15       # CUSTOMIZE: ceil(1.5 x this job's 72-hour p95), ci-standard.md §12
     permissions:
       contents: read
@@ -7027,6 +7047,10 @@ jobs:
           # and every nightly or clusterproof rule are unchanged.
           PR_PROVEN_JOBS: lint lint-gates lint-sweeps image coverage coverage-merge test-clusterproof coverage-fts test-tags test-typescript integration-cluster template-harness
           PROOF: ${{ needs.preflight.outputs.proof }}   # v1.72
+          # #3044: true on a pull request under the merge queue without the
+          # label ci:full. The jobs in queue_runs below skip on it and run in
+          # the merge_group run; any other value excuses nothing.
+          SHORT_PR: ${{ github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: |
           # v1.70: a held pull request run is `Report a held run (v1.70)`'s,
           # and this step skips on it. A `held` verdict reaching this step
@@ -7065,6 +7089,16 @@ jobs:
             true|false) ;;
             *) echo "FAIL: CLUSTERPROOF is unreadable ('${CLUSTERPROOF}')"; BAD=1;;
           esac
+          # #3044: the jobs whose `if:` leaves them to the merge queue on a
+          # short pull request run. test/buildgates/ci_pr_gate_test.go holds
+          # this list and those conditions equal.
+          queue_runs() {
+            local q
+            for q in lint-gates lint-sweeps integration-image coverage-merge test-clusterproof coverage-fts test-tags integration-cluster template-harness; do
+              [ "$q" != "$1" ] || return 0
+            done
+            return 1
+          }
           check() { # <job> <result> <pr|code|web|full|pull|nightly|clusterproof>
             case "$2" in
               success) echo "OK   $1";;
@@ -7093,6 +7127,8 @@ jobs:
                   echo "SKIP $1 (no sdkts component file changed; the merge queue runs it)"
                 elif [ "$3" = publish ] && [ "${CI_PUBLISH}" != true ]; then
                   echo "SKIP $1 (publishes on a push to main only)"
+                elif [ "${SHORT_PR:-}" = true ] && queue_runs "$1"; then
+                  echo "SKIP $1 (short pull request run; the merge queue runs it)"
                 else
                   echo "FAIL $1 (skipped)"; BAD=1
                 fi;;

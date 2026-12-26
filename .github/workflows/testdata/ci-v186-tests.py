@@ -413,6 +413,16 @@ check(ca.audit(ca.Api("x", "", fx2), R, MOD, "2026-12-09T04:00:00Z") == [], "A14
 fx3 = dict(fx)
 fx3[f"/repos/{R}/check-runs/600/annotations?per_page=100"] = []
 check(ca.audit(ca.Api("x", "", fx3), R, MOD, "2026-12-09T04:00:00Z") == [], "A14 a PR run before v1.86.0 (no annotation) tested everything")
+# CUSTOMIZE (go-qrdb, #3044): a short PR run lists the jobs it left to the
+# queue as skipped; the audit still reads the selection of the job that ran.
+fx4 = dict(fx)
+for run_id, job_id in ((50, 500), (60, 600)):
+    fx4[f"/repos/{R}/actions/runs/{run_id}/jobs?per_page=30&page=1"] = {"total_count": 3, "jobs": [
+        {"id": 1, "name": "Lint Gates [toolchain image]", "conclusion": "skipped"},
+        {"id": job_id, "name": "Devcontainer image [build, test]", "conclusion": "success"},
+        {"id": 2, "name": "Unit [make test-tags]", "conclusion": "skipped"}]}
+found = ca.audit(ca.Api("x", "", fx4), R, MOD, "2026-12-09T04:00:00Z")
+check(sorted(ip for _, ip, _ in found) == [MOD + "/gen", MOD + "/util"], f"A14 a short PR run's selection is audited: {found}")
 # A run of 31 jobs, of 2 pages: the failing job is on page 2.
 fx5 = dict(fx)
 J10 = f"/repos/{R}/actions/runs/10/jobs?per_page=30&page="
