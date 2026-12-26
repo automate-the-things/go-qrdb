@@ -323,7 +323,7 @@ func (e *goListError) Unwrap() error { return e.err }
 // listPackages runs go list under tags in dir and returns the import paths it
 // prints, or a *goListError holding go list's stderr.
 func listPackages(dir, tags string, patterns ...string) ([]string, error) {
-	cmd := exec.Command(filepath.Join(goListShim, "go"), append([]string{"list", "-tags", tags}, patterns...)...) // #nosec G204 -- patterns come from the Makefile's own TEST_PKGS
+	cmd := exec.Command("go", append([]string{"list", "-tags", tags}, patterns...)...) // #nosec G204 -- patterns come from the Makefile's own TEST_PKGS
 	cmd.Dir = dir
 	var out, errOut bytes.Buffer
 	cmd.Stdout = &out

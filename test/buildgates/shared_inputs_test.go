@@ -1,6 +1,19 @@
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package buildgates
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -22,79 +35,68 @@ import (
 //
 // Sharing is sound because no test changes the repository's own files. A test that changes its
 // inputs does so in a copy, and a test of what make does when the go command misbehaves passes its
-// own GO= command (goWrapper, goTestRecorder), which never reads the shared answers.
+// own GO= command around realGo, which never reads the shared answers.
 
-// goListShim is the directory whose `go` script answers a repeated `go list` from the first one's
-// output. TestMain makes it; sharedGoEnv puts it first on a command's PATH.
-var goListShim string
+const (
+	// goListShimDir holds the `go` script that answers a repeated `go list` from the first one's
+	// output. TestMain puts it first on the PATH of this process, and so of every command it runs.
+	goListShimDir = "testdata/golist"
+	// realGoEnv and goListAnswersEnv tell that script the go command it stands in for and the
+	// directory that keeps its answers.
+	realGoEnv        = "BUILDGATES_REAL_GO"
+	goListAnswersEnv = "BUILDGATES_GO_LIST_ANSWERS"
+)
 
-// TestMain gives the run its goListShim and removes it afterwards.
+// realGo is the go command itself, for a test that must not get a shared answer.
+var realGo string
+
+// TestMain shares the run's go list answers and removes them afterwards.
 func TestMain(m *testing.M) {
 	os.Exit(runWithGoListShim(m))
 }
 
 func runWithGoListShim(m *testing.M) int {
-	dir, err := os.MkdirTemp("", "buildgates-go-list-")
+	answers, err := os.MkdirTemp("", "buildgates-go-list-")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "buildgates: make the go list shim directory: %v\n", err)
+		fmt.Fprintf(os.Stderr, "buildgates: make the go list answers directory: %v\n", err)
 		return 1
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	goBin, err := exec.LookPath("go")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "buildgates: find the go command: %v\n", err)
+	defer func() { _ = os.RemoveAll(answers) }()
+	if err := useGoListShim(answers); err != nil {
+		fmt.Fprintf(os.Stderr, "buildgates: use the go list shim: %v\n", err)
 		return 1
 	}
-	if err := writeGoListShim(dir, goBin); err != nil {
-		fmt.Fprintf(os.Stderr, "buildgates: write the go list shim: %v\n", err)
-		return 1
-	}
-	goListShim = dir
 	return m.Run()
 }
 
-// goListShimScript runs the real go command for everything but `go list`. A `go list` is answered
-// from the stdout of the first run with the same directory, arguments and GO*/CGO_* environment
-// (the GO_* names are the Makefile's own, which the go command does not read). Its stderr is the
-// first caller's alone, and a failed run is stored for nobody: each caller sees its own failure.
-// flock, where there is one, makes tests that ask at the same time wait for one run.
-const goListShimScript = `#!/bin/sh
-real=%s
-dir=%s
-[ "$1" = list ] || exec "$real" "$@"
-key=$({ pwd -P; printf '<%%s>\n' "$@"; env | LC_ALL=C grep -E '^(GO[A-Z0-9]|CGO_)' | LC_ALL=C sort; } | sha256sum) || exit 1
-out=$dir/${key%%%% *}
-if [ ! -f "$out" ]; then
-	exec 9>"$out.lock"
-	if command -v flock >/dev/null 2>&1; then flock 9 || exit 1; fi
-	if [ ! -f "$out" ]; then
-		"$real" "$@" >"$out.$$" 9>&-
-		rc=$?
-		if [ "$rc" -ne 0 ]; then
-			cat "$out.$$"
-			exit "$rc"
-		fi
-		mv "$out.$$" "$out" || exit 1
-	fi
-	exec 9>&-
-fi
-exec cat "$out"
-`
-
-// writeGoListShim writes goListShimScript for goBin as dir/go, with its answers in dir/answers.
-func writeGoListShim(dir, goBin string) error {
-	answers := filepath.Join(dir, "answers")
-	if err := os.Mkdir(answers, 0o700); err != nil {
+// useGoListShim sets realGo and makes the shim this process's go command, with its answers in
+// answers. In a run that a command of another such run started, PATH already finds a shim: the
+// real go command is then the one that run found.
+func useGoListShim(answers string) error {
+	realGo = os.Getenv(realGoEnv)
+	if realGo == "" {
+		var err error
+		if realGo, err = exec.LookPath("go"); err != nil {
+			return err
+		}
+	}
+	shim, err := filepath.Abs(goListShimDir)
+	if err != nil {
 		return err
 	}
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-	script := fmt.Sprintf(goListShimScript, quote(goBin), quote(answers))
-	return os.WriteFile(filepath.Join(dir, "go"), []byte(script), 0o700) // #nosec G306 -- a script this process's children run
-}
-
-// sharedGoEnv returns env with the go list shim first on its PATH.
-func sharedGoEnv(env []string) []string {
-	return append(slices.Clone(env), "PATH="+goListShim+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for name, value := range map[string]string{
+		realGoEnv:        realGo,
+		goListAnswersEnv: answers,
+		"PATH":           shim + string(os.PathListSeparator) + os.Getenv("PATH"),
+	} {
+		if err := os.Setenv(name, value); err != nil {
+			return err
+		}
+	}
+	if found, err := exec.LookPath("go"); err != nil || found != filepath.Join(shim, "go") {
+		return fmt.Errorf("PATH finds %q (%v), want the shim in %s", found, err, shim)
+	}
+	return nil
 }
 
 // repoFile is one entry of the repository walk: a Go file and its source, or a path the walk could
@@ -236,16 +238,9 @@ func inParallel(n int, do func(i int)) {
 // and passes every other go command through.
 func TestGoListShim(t *testing.T) {
 	t.Parallel()
-	dir, log := t.TempDir(), filepath.Join(t.TempDir(), "runs")
-	fake := filepath.Join(t.TempDir(), "go")
-	// The fake go command logs each run, prints its question to stdout and a warning to stderr,
-	// and fails for the package ./broken.
-	script := "#!/bin/sh\necho run >>'" + log + "'\necho \"$(pwd -P) $* $GOFLAGS\"\necho warning >&2\n" +
-		"case \"$*\" in *./broken*) exit 3 ;; esac\n"
-	if err := os.WriteFile(fake, []byte(script), 0o700); err != nil { // #nosec G306 -- a script this test runs
-		t.Fatal(err)
-	}
-	if err := writeGoListShim(dir, fake); err != nil {
+	answers, log := t.TempDir(), filepath.Join(t.TempDir(), "runs")
+	fake, err := filepath.Abs("testdata/golistfake/go")
+	if err != nil {
 		t.Fatal(err)
 	}
 	a, b := t.TempDir(), t.TempDir()
@@ -270,11 +265,16 @@ func TestGoListShim(t *testing.T) {
 		if err := os.WriteFile(log, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.Command(filepath.Join(dir, "go"), step.args...) // #nosec G204 -- the shim this test wrote
-		cmd.Dir = step.dir
-		cmd.Env = append(os.Environ(), "GOFLAGS=", step.env)
-		out, err := cmd.Output()
-		if status := cmd.ProcessState.ExitCode(); status != step.status {
+		// The arguments hold no quote; stderr is the shim's own business, not part of the answer.
+		out, err := runStep(step.dir, "go '"+strings.Join(step.args, "' '")+"' 2>/dev/null",
+			realGoEnv+"="+fake, goListAnswersEnv+"="+answers, "BUILDGATES_FAKE_GO_LOG="+log, "GOFLAGS=", step.env)
+		status := 0
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+			status = exit.ExitCode()
+		} else if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if status != step.status {
 			t.Errorf("%s: exit status %d (%v), want %d", step.name, status, err, step.status)
 		}
 		real, err := filepath.EvalSymlinks(step.dir)
@@ -285,7 +285,7 @@ func TestGoListShim(t *testing.T) {
 		if strings.HasPrefix(step.env, "GO_") {
 			flags = ""
 		}
-		if want := real + " " + strings.Join(step.args, " ") + " " + flags + "\n"; string(out) != want {
+		if want := real + " " + strings.Join(step.args, " ") + " " + flags + "\n"; out != want {
 			t.Errorf("%s: printed %q, want %q", step.name, out, want)
 		}
 		ran, err := os.ReadFile(log)

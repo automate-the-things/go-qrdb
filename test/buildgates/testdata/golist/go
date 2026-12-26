@@ -1,0 +1,40 @@
+#!/bin/sh
+# Copyright (c) 2025 Automate The Things, LLC
+#
+# This file is part of go-qrdb.
+#
+# go-qrdb is dual-licensed:
+#
+# 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+#    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+#
+# 2. Commercial License
+#    Contact licensing@automatethethings.com for commercial licensing options.
+
+# The go command of this package's tests (shared_inputs_test.go puts it first on their PATH). It
+# runs the real go command, BUILDGATES_REAL_GO, for everything but `go list`. A `go list` is
+# answered from the stdout of the first run with the same directory, arguments and GO*/CGO_*
+# environment, kept in the directory BUILDGATES_GO_LIST_ANSWERS (the GO_* names are the Makefile's
+# own, which the go command does not read). Its stderr is the first caller's alone, and a failed
+# run is stored for nobody: each caller sees its own failure. flock, where there is one, makes
+# tests that ask at the same time wait for one run.
+real=${BUILDGATES_REAL_GO:?names no go command}
+[ "$1" = list ] || exec "$real" "$@"
+dir=${BUILDGATES_GO_LIST_ANSWERS:?names no directory}
+key=$({ pwd -P; printf '<%s>\n' "$@"; env | LC_ALL=C grep -E '^(GO[A-Z0-9]|CGO_)' | LC_ALL=C sort; } | sha256sum) || exit 1
+out=$dir/${key%% *}
+if [ ! -f "$out" ]; then
+	exec 9>"$out.lock"
+	if command -v flock >/dev/null 2>&1; then flock 9 || exit 1; fi
+	if [ ! -f "$out" ]; then
+		"$real" "$@" >"$out.$$" 9>&-
+		rc=$?
+		if [ "$rc" -ne 0 ]; then
+			cat "$out.$$"
+			exit "$rc"
+		fi
+		mv "$out.$$" "$out" || exit 1
+	fi
+	exec 9>&-
+fi
+exec cat "$out"
