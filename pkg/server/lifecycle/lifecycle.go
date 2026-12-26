@@ -1661,10 +1661,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	//
 	// The reclaimer is the SAME service DROP DATABASE uses. A tenant's
 	// keyspace and a database's are the same shapes of key over different
-	// scopes, so there is one walk, not two.
+	// scopes, so there is one walk, not two. A tenant's also releases the
+	// cluster's records about it (tenantRecordReclaimer).
 	if w, ok := n.Tenant.(tenant.TeardownWiring); ok {
 		w.SetDatabaseLister(dbManager)
-		w.SetKeyspaceReclaimer(n.KeyspaceReclaim)
+		w.SetKeyspaceReclaimer(n.tenantReclaimer(n.KeyspaceReclaim))
 	}
 
 	// The tenant DEK keyring rides the StoreResolver both branches above
@@ -1721,7 +1722,10 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// before provisioning a tenant-scoped database. System-tenant creates
 	// short-circuit ahead of both checks.
 	if n.Tenant != nil {
-		dbOpts := buildDatabaseQuotaOpts(n.Tenant, log)
+		dbOpts, err := buildDatabaseQuotaOpts(n.Tenant, infra.SealBarrier != nil, log)
+		if err != nil {
+			return nil, err
+		}
 		if len(dbOpts) > 0 {
 			// Rebuild with both the quota/entitlement options and the placement
 			// options so neither set is dropped when the tenant service exists.
@@ -1987,48 +1991,53 @@ func buildPolicyService(resolver tenant.StoreResolver) (service.PolicyServicer, 
 // buildDatabaseQuotaOpts derives the DatabaseService options that wire the
 // tenant service's quota and entitlement enforcement. Returns nil when the
 // tenant service is not a QuotaProvider (no enforcement possible).
-func buildDatabaseQuotaOpts(tenantSvc tenant.TenantServicer, log *slog.Logger) []service.DatabaseServiceOption {
+//
+// entitlements also holds creates to the tenant's plan. A node without a seal
+// passes false: it enforces the numeric limits only.
+func buildDatabaseQuotaOpts(tenantSvc tenant.TenantServicer, entitlements bool, log *slog.Logger) ([]service.DatabaseServiceOption, error) {
 	provider, ok := tenantSvc.(quota.QuotaProvider)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	quotaSvc, err := quota.NewService(provider, log)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	// Current-usage counters read the persisted per-tenant usage record.
-	quotaSvc.RegisterCounter(quota.ResourceDatabases, func(ctx context.Context, tenantID string) (int64, error) {
-		return tenantSvc.GetQuotaUsage(ctx, tenantID, quota.ResourceDatabases)
-	})
-	quotaSvc.RegisterCounter(quota.ResourceRaftGroups, func(ctx context.Context, tenantID string) (int64, error) {
-		return tenantSvc.GetQuotaUsage(ctx, tenantID, quota.ResourceRaftGroups)
-	})
-	quotaSvc.RegisterCounter(quota.ResourceTotalReplicas, func(ctx context.Context, tenantID string) (int64, error) {
-		return tenantSvc.GetQuotaUsage(ctx, tenantID, quota.ResourceTotalReplicas)
-	})
-	quotaSvc.RegisterCounter(quota.ResourceSQLiteDatabases, func(ctx context.Context, tenantID string) (int64, error) {
-		return tenantSvc.GetQuotaUsage(ctx, tenantID, quota.ResourceSQLiteDatabases)
-	})
+	for _, resource := range []quota.Resource{
+		quota.ResourceDatabases,
+		quota.ResourceRaftGroups,
+		quota.ResourceTotalReplicas,
+		quota.ResourceDedicatedWALGroups,
+		quota.ResourceSQLiteDatabases,
+	} {
+		quotaSvc.RegisterCounter(resource, func(ctx context.Context, tenantID string) (int64, error) {
+			return tenantSvc.GetQuotaUsage(ctx, tenantID, resource)
+		})
+	}
 	// ResourceReplicasPerGroup is a per-group cap evaluated against a zero
 	// current usage; the counter always reports zero so a CheckN reduces to
 	// "requested replicas <= MaxReplicasPerGroup".
 	quotaSvc.RegisterCounter(quota.ResourceReplicasPerGroup, func(ctx context.Context, tenantID string) (int64, error) {
 		return 0, nil
 	})
+	if err := quotaSvc.RequireCounters(service.DatabaseQuotaResources()...); err != nil {
+		return nil, err
+	}
 	opts := []service.DatabaseServiceOption{service.WithQuotaChecker(quotaSvc)}
-	if ec, ok := tenantSvc.(quota.EntitlementChecker); ok {
+	if ec, ok := tenantSvc.(quota.EntitlementChecker); ok && entitlements {
 		opts = append(opts, service.WithEntitlementChecker(ec))
 	}
 	// Route IsolationVolume database storage under the tenant's DataRoot.
 	if lookup, ok := tenantSvc.(service.TenantInfoLookup); ok {
 		opts = append(opts, service.WithTenantInfoLookup(lookup))
 	}
-	// Record per-database raft-group usage so MaxRaftGroups is enforced for each
-	// dedicated-raft (IsolationRaft) database.
+	// Record per-database usage, so the database, raft-group, replica and
+	// dedicated-WAL limits hold.
 	if rec, ok := tenantSvc.(service.QuotaUsageRecorder); ok {
 		opts = append(opts, service.WithQuotaUsageRecorder(rec))
 	}
-	return opts
+	return opts, nil
 }
 
 // credentialServiceOptions binds the barrier registry, when the node has one,
@@ -2441,7 +2450,7 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		barrierInit.tenants = tenantSvcInst
 		barrierInit.members = infra.Host
 		n.BarrierInit = barrierInit
-		n.PlacementPolicy = barrierInit.placementPolicies(infra.Host, servingSetPlacementRequired(infra.Host))
+		n.PlacementPolicy = barrierInit.placementPolicies(infra.Host, servingSetPlacementRequired(infra.Host), n.tenantCA)
 
 		// One-time, non-fatal compatibility migration: older builds persisted
 		// TenantInfo to the node-local seal store. Copy any such records that are
@@ -2571,7 +2580,7 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 	// The anchor every node verifies a tenant barrier's epoch-1 init statement
 	// against is the first admin onboarding records.
 	if n.BarrierInit != nil {
-		onboardingDeps.BarrierAnchors = n.BarrierInit.Anchors
+		onboardingDeps.BarrierAnchors = onboardingPins{Pins: n.BarrierInit.Anchors, kv: n.BarrierInit.KV}
 	}
 	if n.PlacementPolicy != nil {
 		onboardingDeps.PlacementPolicies = n.PlacementPolicy
