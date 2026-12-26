@@ -162,10 +162,9 @@ func AttachTenantHomes(n *Node, services TenantHomeServices, served ...tenant.St
 	// A barrier tenant's and a barrier database's verifiable logs are
 	// applied in the same barrier-sealed groups.
 	n.logGroups.attach(services)
-	// An isolated tenant's audit trail and verifiable logs apply in its
-	// home group (architecture.md decision S9). A barrier tenant's audit
-	// route is recorded on the system shard, so a chain already there stays
-	// there.
+	// An isolated tenant's verifiable logs apply in its home group
+	// (architecture.md decision S9), and the audit route probe a strict
+	// tightening asks reads the same homes and the recorded routes.
 	routes := newKVStoreAdapter(n.KV, nil)
 	for _, r := range n.homeGroupRouters {
 		r.SetHomeGroupSource(homes, routes)
