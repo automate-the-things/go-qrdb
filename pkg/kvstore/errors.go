@@ -67,6 +67,26 @@ func (atomicWriteUnsupportedError) Error() string {
 // Is reports ErrNotApplied: a refused capability wrote nothing.
 func (atomicWriteUnsupportedError) Is(target error) bool { return target == ErrNotApplied }
 
+// ErrHistoryEraseUnsupported is returned by SwapErasingHistory when the store
+// cannot remove a record's earlier revisions together with the write that
+// replaces it. The refusal comes before any write, so it also matches
+// ErrNotApplied. A caller that must leave no earlier revision behind fails
+// with it; falling back to CompareAndSwap would leave them in place and
+// report success.
+var ErrHistoryEraseUnsupported error = historyEraseUnsupportedError{}
+
+// historyEraseUnsupportedError is ErrHistoryEraseUnsupported's type, a
+// comparable value type as atomicWriteUnsupportedError is.
+type historyEraseUnsupportedError struct{}
+
+// Error returns the marker's message.
+func (historyEraseUnsupportedError) Error() string {
+	return "kvstore: store cannot remove a record's earlier revisions"
+}
+
+// Is reports ErrNotApplied: a refused capability wrote nothing.
+func (historyEraseUnsupportedError) Is(target error) bool { return target == ErrNotApplied }
+
 // ErrInvalidScanBound is the cause carried by an
 // index.InvalidNumericBoundError when a range-scan bound cannot be encoded
 // into the index's value space.

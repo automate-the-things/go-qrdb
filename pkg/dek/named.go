@@ -271,19 +271,31 @@ func (k *Keyring) DisableKey(ctx context.Context, tenantID, keyName string) (*St
 
 // DestroyKey destroys the named key's material, enabled or disabled: every
 // version loses its wrapped key, provider ID and key reference, and the
-// record stays as a tombstone that keeps the name taken. Ciphertexts under
-// the key can never be decrypted again. Destroying a destroyed key succeeds.
+// record stays as a tombstone that keeps the name taken. The same write
+// removes every earlier revision of the record, so the store holds the wrapped
+// keys at no revision; snapshots and backups taken before still do. Destroying
+// a destroyed key removes the earlier revisions again and keeps the first
+// timestamp, so a destroy that failed is finished by repeating it.
+//
+// A store that cannot remove them refuses the destroy, and nothing is cleared:
+// *StoreError wrapping kvstore.ErrHistoryEraseUnsupported, or
+// *feature.NotActiveError until every member of the cluster can.
 func (k *Keyring) DestroyKey(ctx context.Context, tenantID, keyName string) (*Status, error) {
 	store, err := k.namedStore(ctx, "DestroyKey", tenantID, keyName)
 	if err != nil {
 		return nil, err
 	}
-	rec, err := k.updateAt(ctx, tenantID, store, keyName, func(rec *keyringRecord) (bool, error) {
+	erase := func(ctx context.Context, key string, expected, next []byte) (bool, error) {
+		return kvstore.SwapErasingHistory(ctx, store, key, expected, next)
+	}
+	rec, err := k.updateBy(ctx, tenantID, store, keyName, erase, func(rec *keyringRecord) (bool, error) {
 		switch {
 		case len(rec.Versions) == 0:
 			return false, &UnknownKeyError{TenantID: tenantID, KeyName: keyName}
 		case rec.DestroyedAt != nil:
-			return false, nil
+			// The record is written back as it is: earlier revisions a failed
+			// or an older destroy left are removed by the same step.
+			return true, nil
 		}
 		for i := range rec.Versions {
 			v := &rec.Versions[i]

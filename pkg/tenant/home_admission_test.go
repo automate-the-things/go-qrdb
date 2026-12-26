@@ -126,6 +126,10 @@ func homeStoreOpsWithContext(ctx context.Context, t *testing.T, store kvstore.KV
 			_, err := atomicStore.CompareAndSwap(ctx, "users/alice", []byte("v"), []byte("w"))
 			return err
 		},
+		"SwapErasingHistory": func() error {
+			_, err := kvstore.SwapErasingHistory(ctx, store, "users/alice", []byte("w"), []byte("x"))
+			return err
+		},
 		"PutAllIfUnchanged": func() error {
 			_, err := guarded.PutAllIfUnchanged(ctx, "users/guard", nil, []kvstore.KV{{Key: "users/dave", Value: []byte("d")}})
 			return err
@@ -193,7 +197,7 @@ func TestLocalHomes_WithHomeAdmission_AdmitsAndReleasesEachOperation(t *testing.
 		t.Fatalf("RegisterEntityIndexes: %v", err)
 	}
 	ops := homeStoreOps(t, store)
-	for _, name := range []string{"Put", "Get", "Exists", "List", "Scan", "PutIfAbsent", "CompareAndSwap",
+	for _, name := range []string{"Put", "Get", "Exists", "List", "Scan", "PutIfAbsent", "CompareAndSwap", "SwapErasingHistory",
 		"CompareAndDelete", "Delete", "PutAllIfUnchanged", "PutAllIfAllUnchanged",
 		"QueryIndex", "ScanIndex", "QueryCompoundIndex", "ScanCompoundIndex"} {
 		err := ops[name]()
@@ -213,7 +217,7 @@ func TestLocalHomes_WithHomeAdmission_AdmitsAndReleasesEachOperation(t *testing.
 	}
 	home := tenantHome(t, f, "vault")
 	ctx := context.Background()
-	for key, want := range map[string]string{"users/alice": "w", "users/bob": "b", "users/dave": "d", "users/erin": "e"} {
+	for key, want := range map[string]string{"users/alice": "x", "users/bob": "b", "users/dave": "d", "users/erin": "e"} {
 		got, err := home.Get(ctx, key)
 		if err != nil || string(got) != want {
 			t.Errorf("home Get(%s) = (%q, %v), want %q", key, got, err, want)

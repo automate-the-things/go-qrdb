@@ -253,6 +253,16 @@ const (
 	// featuregate.PrefixMove: a replica that does not understand this opcode
 	// must never be sent it. (82 is OpVerifiableLog, in vlog.go.)
 	OpMVCCMovePrefix byte = 83
+
+	// OpSwapErasingHistory is OpCompareAndSwap that also removes every
+	// earlier revision of the key, with those revisions' change-log entries,
+	// in the same apply batch: the destruction of a tenant's named key
+	// (docs/tenant-dek/architecture.md). The payload is OpCompareAndSwap's.
+	// It takes one exact key, the record of a named key; every replica
+	// refuses any other key at apply. A state machine that keeps no revisions
+	// applies it as the plain swap. Gated behind featuregate.KeyHistoryErase:
+	// a replica that does not understand this opcode must never be sent it.
+	OpSwapErasingHistory byte = 84
 )
 
 // Range flags (bit mask for OpMVCCRange).
@@ -481,6 +491,22 @@ func EncodeCompareAndSwap(key, expected, next []byte) ([]byte, error) {
 	off += len(expected)
 
 	copy(buf[off:], next)
+	return buf, nil
+}
+
+// EncodeSwapErasingHistory creates an OpSwapErasingHistory command: replace
+// key's value with next while it still equals expected, and remove every
+// earlier revision of key. An empty key is refused. The payload is
+// EncodeCompareAndSwap's, so DecodeCompareAndSwap reads it.
+func EncodeSwapErasingHistory(key, expected, next []byte) ([]byte, error) {
+	if len(key) == 0 {
+		return nil, &InvalidCommandError{Reason: "swap erasing history: empty key"}
+	}
+	buf, err := EncodeCompareAndSwap(key, expected, next)
+	if err != nil {
+		return nil, err
+	}
+	buf[0] = OpSwapErasingHistory
 	return buf, nil
 }
 
