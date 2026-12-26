@@ -722,8 +722,10 @@ test on arm64 or runs a shipped binary. Three steps close that gap:
   and Go module into `dist/`; `make sbom-image` writes the image's into `bin/`
   (`IMAGE_SBOM_DIR`), because the Release workflow builds the image in a job
   of its own, which hands the file to the publish job. `make
-  release-assets-check` fails when an artifact has no SBOM, when an SBOM is
-  not CycloneDX, or when it names another build's SHA-256.
+  release-assets-check` (which needs `jq`) fails when an artifact has no SBOM,
+  when an SBOM is not a CycloneDX 1.6 document that lists components, when it
+  describes another artifact or version, or when it names another build's
+  SHA-256. It also fails when the SDK tarball lacks a licence file.
   `test/buildgates/release_assets_test.go` pins those refusals, and that a new
   `go.mod` gets an SBOM. They are not signed yet.
 

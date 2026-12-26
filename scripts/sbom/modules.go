@@ -43,6 +43,7 @@ type dependency struct {
 	Arch      string   // a deb package's architecture
 	Distro    string   // a deb package's distribution and release, as debian-12
 	Local     bool     // built from this repository's tree, so at the release's own version
+	Source    string   // the directory a Local one is built from
 }
 
 // goModule is the part of `go list -m -json` and `go mod download -json` read here.
@@ -129,14 +130,15 @@ func resolved(module string) ([]dependency, error) {
 		if !sums[src.Path+" "+src.Version] && !local {
 			continue // only its go.mod was read: no package of it is resolved
 		}
-		dir := src.Dir
+		dir, source := src.Dir, ""
 		if local {
+			source = src.Dir
 			dir = licenceRoot(dir)
 		} else if dir == "" {
 			dir = src.Path + "@" + src.Version
 			missing = append(missing, dir)
 		}
-		deps = append(deps, dependency{Ecosystem: "golang", Name: m.Path, Version: m.Version, Local: local})
+		deps = append(deps, dependency{Ecosystem: "golang", Name: m.Path, Version: m.Version, Local: local, Source: source})
 		sources = append(sources, dir)
 	}
 	fetched, err := download(module, missing)
