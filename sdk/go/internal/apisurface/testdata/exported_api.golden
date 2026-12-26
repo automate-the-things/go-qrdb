@@ -5395,6 +5395,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Get	method (*T)(ctx context.
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.GetMasterKey	method (*T)(ctx context.Context) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.HasGuardedBatch	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.HasRecoveryKeys	method (*T)(ctx context.Context) (bool, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.HasRootKey	method (*T)(ctx context.Context) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.HolderRoster	method (*T)(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain) (*github.com/jeremyhahn/go-qrdb/pkg/seal.HolderRoster, []byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Initialize	method (*T)(ctx context.Context, creds github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.InitializeShamir	method (*T)(ctx context.Context, policy github.com/jeremyhahn/go-qrdb/pkg/seal.FactorPolicy) (*github.com/jeremyhahn/go-qrdb/pkg/seal.ShamirInitParams, error)
