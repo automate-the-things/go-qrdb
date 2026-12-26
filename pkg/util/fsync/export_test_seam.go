@@ -63,11 +63,13 @@ func ObserveForTest(obs Observer) (restore func()) {
 }
 
 // SetRemoveForTest replaces the single-entry removal RemoveAll uses
-// (os.Remove) with fn and returns a function that restores it.
+// (os.Remove), and the one RemoveAllIn uses, with fn, called with the
+// entry's path, and returns a function that restores both.
 func SetRemoveForTest(fn func(string) error) (restore func()) {
-	prev := removeFn
+	prev, prevIn := removeFn, removeInFn
 	removeFn = fn
-	return func() { removeFn = prev }
+	removeInFn = func(_ *os.Root, _, path string) error { return fn(path) }
+	return func() { removeFn, removeInFn = prev, prevIn }
 }
 
 // SetRemoveInForTest replaces the single-entry removal RemoveAllIn uses

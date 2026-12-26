@@ -38,7 +38,7 @@ func TestDefaultsFromConfig(t *testing.T) {
 }
 
 func TestDefaultsFill(t *testing.T) {
-	d := Defaults{Backend: BackendRaft, Replicas: 3, RaftClusterMode: RaftDistributed, RaftStateStorage: BackendFile}
+	d := Defaults{Backend: BackendRaft, Replicas: 3, RaftClusterMode: RaftDistributed, RaftStateStorage: BackendMemory}
 	tests := []struct {
 		name string
 		d    Defaults
@@ -50,7 +50,7 @@ func TestDefaultsFill(t *testing.T) {
 			d:    d,
 			cfg:  DatabaseConfig{Name: "app", Raft: &DatabaseRaftConfig{}},
 			want: DatabaseConfig{Name: "app", Backend: BackendRaft, Replicas: 3,
-				Raft: &DatabaseRaftConfig{ClusterMode: RaftDistributed, StateStorage: BackendFile}},
+				Raft: &DatabaseRaftConfig{ClusterMode: RaftDistributed, StateStorage: BackendMemory}},
 		},
 		{
 			name: "recorded state storage kept",
@@ -65,14 +65,14 @@ func TestDefaultsFill(t *testing.T) {
 			cfg: DatabaseConfig{Name: "app", Backend: BackendRaft, Replicas: 5,
 				Raft: &DatabaseRaftConfig{ClusterMode: RaftLocal}},
 			want: DatabaseConfig{Name: "app", Backend: BackendRaft, Replicas: 5,
-				Raft: &DatabaseRaftConfig{ClusterMode: RaftLocal, StateStorage: BackendFile}},
+				Raft: &DatabaseRaftConfig{ClusterMode: RaftLocal, StateStorage: BackendMemory}},
 		},
 		{
 			name: "raft block added for a raft backend",
 			d:    d,
 			cfg:  DatabaseConfig{Name: "app"},
 			want: DatabaseConfig{Name: "app", Backend: BackendRaft, Replicas: 3,
-				Raft: &DatabaseRaftConfig{ClusterMode: RaftDistributed, StateStorage: BackendFile}},
+				Raft: &DatabaseRaftConfig{ClusterMode: RaftDistributed, StateStorage: BackendMemory}},
 		},
 		{
 			name: "added raft block falls back to cluster mode none",
@@ -82,16 +82,16 @@ func TestDefaultsFill(t *testing.T) {
 		},
 		{
 			name: "supplied state-storage-only block falls back to cluster mode none",
-			cfg:  DatabaseConfig{Name: "app", Backend: BackendRaft, Raft: &DatabaseRaftConfig{StateStorage: BackendFile}},
+			cfg:  DatabaseConfig{Name: "app", Backend: BackendRaft, Raft: &DatabaseRaftConfig{StateStorage: BackendMemory}},
 			want: DatabaseConfig{Name: "app", Backend: BackendRaft,
-				Raft: &DatabaseRaftConfig{ClusterMode: RaftNone, StateStorage: BackendFile}},
+				Raft: &DatabaseRaftConfig{ClusterMode: RaftNone, StateStorage: BackendMemory}},
 		},
 		{
 			name: "supplied state-storage-only block takes the node cluster mode",
 			d:    Defaults{RaftClusterMode: RaftLocal},
-			cfg:  DatabaseConfig{Name: "app", Backend: BackendRaft, Raft: &DatabaseRaftConfig{StateStorage: BackendFile}},
+			cfg:  DatabaseConfig{Name: "app", Backend: BackendRaft, Raft: &DatabaseRaftConfig{StateStorage: BackendMemory}},
 			want: DatabaseConfig{Name: "app", Backend: BackendRaft,
-				Raft: &DatabaseRaftConfig{ClusterMode: RaftLocal, StateStorage: BackendFile}},
+				Raft: &DatabaseRaftConfig{ClusterMode: RaftLocal, StateStorage: BackendMemory}},
 		},
 		{
 			name: "raft defaults skip a non-raft backend",
@@ -244,13 +244,13 @@ func TestManagerCreateStateStorageOnlyRaftBlock(t *testing.T) {
 	t.Cleanup(func() { _ = m.Close() })
 
 	db, err := m.CreateWithCredentials(context.Background(),
-		DatabaseConfig{Name: "stateonly", Backend: BackendRaft, Raft: &DatabaseRaftConfig{StateStorage: BackendFile}},
+		DatabaseConfig{Name: "stateonly", Backend: BackendRaft, Raft: &DatabaseRaftConfig{StateStorage: BackendMemory}},
 		seal.Credentials{})
 	if err != nil {
 		t.Fatalf("CreateWithCredentials() = %v", err)
 	}
 	raft := db.Config().Raft
-	if raft == nil || raft.StateStorage != BackendFile || raft.ClusterMode != RaftNone {
+	if raft == nil || raft.StateStorage != BackendMemory || raft.ClusterMode != RaftNone {
 		t.Fatalf("recorded raft = %+v, want state storage %q and cluster mode %q", raft, BackendFile, RaftNone)
 	}
 }

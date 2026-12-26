@@ -590,6 +590,49 @@ func TestDatabaseObjstore_DestroyTwice(t *testing.T) {
 	}
 }
 
+// TestDatabaseObjstore_DestroyKeepsADirectorySwappedInDuringDelete pins
+// round 7 finding 2 of go-qrdb#923: Destroy removes the local state of the
+// directory it read the instance marker from, through the directory it
+// opened, never of one renamed into DataDir's place while the provider
+// deleted the prefix.
+func TestDatabaseObjstore_DestroyKeepsADirectorySwappedInDuringDelete(t *testing.T) {
+	f := newDBObjstoreFixture(t, nil)
+	s := dbObjstoreStore(t, dbObjstoreName)
+	writeDBObjstore(t, openDBObjstore(t, f.opener, s), 3)
+	prefix := objstoreDatabasePrefix + instanceOf(t, s)
+	moved := s.DataDir + ".moved"
+	theirs := []string{objstoreLSMDir, objstoreLSMCacheDir}
+	objstorePrefixDeletedHook = func(database.ObjstoreStore) {
+		if err := os.Rename(s.DataDir, moved); err != nil {
+			t.Errorf("rename: %v", err)
+			return
+		}
+		for _, dir := range theirs {
+			if err := os.MkdirAll(filepath.Join(s.DataDir, dir), 0o750); err != nil {
+				t.Errorf("mkdir: %v", err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(s.DataDir, objstoreInstanceFile), []byte("theirs"), 0o600); err != nil {
+			t.Errorf("write: %v", err)
+		}
+	}
+	t.Cleanup(func() { objstorePrefixDeletedHook = nil })
+	if err := f.opener.Destroy(context.Background(), s); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+	if got := f.objectsUnder(t, prefix); len(got) != 0 {
+		t.Fatalf("objects under the destroyed prefix: %v", got)
+	}
+	for _, name := range append(theirs, objstoreInstanceFile) {
+		if _, err := os.Stat(filepath.Join(s.DataDir, name)); err != nil {
+			t.Fatalf("the swapped-in directory's %s: %v; want it kept", name, err)
+		}
+		if _, err := os.Stat(filepath.Join(moved, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("the destroyed directory's %s: stat err = %v; want it removed", name, err)
+		}
+	}
+}
+
 func TestDatabaseObjstore_DestroyThenOpenIsANewInstance(t *testing.T) {
 	f := newDBObjstoreFixture(t, nil)
 	s := dbObjstoreStore(t, dbObjstoreName)
@@ -632,6 +675,129 @@ func TestDatabaseObjstore_DestroyProviderErrorReturned(t *testing.T) {
 	}
 	if got := f.objectsUnder(t, prefix); len(got) != 0 {
 		t.Fatalf("objects after the retry: %v", got)
+	}
+}
+
+// destroyRefusedKeepsEverything asserts that Destroy refused s and left its
+// objects under prefix and its marker in place.
+func destroyRefusedKeepsEverything(t *testing.T, f *dbObjstoreFixture, s database.ObjstoreStore, prefix string) {
+	t.Helper()
+	if err := f.opener.Destroy(context.Background(), s); err == nil {
+		t.Fatal("Destroy succeeded; want it refused")
+	}
+	if len(f.objectsUnder(t, prefix)) == 0 {
+		t.Fatal("objects removed by a refused Destroy")
+	}
+}
+
+func TestDatabaseObjstore_DestroyWithoutDataDirRefused(t *testing.T) {
+	f := newDBObjstoreFixture(t, nil)
+	err := f.opener.Destroy(context.Background(), database.ObjstoreStore{TenantID: dbObjstoreTenant, Name: dbObjstoreName})
+	var ie *ObjstoreInstanceError
+	if !errors.As(err, &ie) || !errors.Is(err, errObjstoreDataDirRequired) {
+		t.Fatalf("Destroy without a data directory = %v, want errObjstoreDataDirRequired", err)
+	}
+}
+
+// A data directory that cannot be opened is not "already gone".
+func TestDatabaseObjstore_DestroyUnopenableDataDirRefused(t *testing.T) {
+	f := newDBObjstoreFixture(t, nil)
+	s := dbObjstoreStore(t, dbObjstoreName)
+	if err := os.WriteFile(s.DataDir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := f.opener.Destroy(context.Background(), s)
+	var ie *ObjstoreInstanceError
+	if !errors.As(err, &ie) || ie.Path != s.DataDir || errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Destroy of a data directory that is a file = %v, want an ObjstoreInstanceError on %s", err, s.DataDir)
+	}
+	if _, err := os.Stat(s.DataDir); err != nil {
+		t.Fatalf("data directory path after a refused Destroy: %v", err)
+	}
+}
+
+// A marker that cannot be read, or does not parse, names no instance: Destroy
+// refuses and deletes nothing.
+func TestDatabaseObjstore_DestroyUnreadableMarkerRefused(t *testing.T) {
+	f := newDBObjstoreFixture(t, nil)
+	s := dbObjstoreStore(t, dbObjstoreName)
+	stg := openDBObjstore(t, f.opener, s)
+	writeDBObjstore(t, stg, 3)
+	_ = stg.Close()
+	prefix := objstoreDatabasePrefix + instanceOf(t, s)
+	marker := filepath.Join(s.DataDir, objstoreInstanceFile)
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(marker, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	destroyRefusedKeepsEverything(t, f, s, prefix)
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("not-an-instance"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	destroyRefusedKeepsEverything(t, f, s, prefix)
+	if err := f.opener.Destroy(context.Background(), s); !errors.Is(err, errObjstoreInstanceMalformed) {
+		t.Fatalf("Destroy over a malformed marker = %v, want errObjstoreInstanceMalformed", err)
+	}
+}
+
+// chmodHeld sets dir's mode and puts owner rwx back at cleanup.
+func chmodHeld(t *testing.T, dir string, mode os.FileMode) {
+	t.Helper()
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if err := os.Chmod(dir, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A local removal that fails after the prefix is deleted is returned, and the
+// marker stays, so a retry finishes the destroy.
+func TestDatabaseObjstore_DestroyLocalRemovalFailureKeepsTheMarker(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes entries of a read-only directory")
+	}
+	for _, tc := range []struct {
+		name     string
+		lsmFirst bool
+	}{{"lsm directory", false}, {"marker", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDBObjstoreFixture(t, nil)
+			s := dbObjstoreStore(t, dbObjstoreName)
+			stg := openDBObjstore(t, f.opener, s)
+			writeDBObjstore(t, stg, 3)
+			_ = stg.Close()
+			prefix := objstoreDatabasePrefix + instanceOf(t, s)
+			if tc.lsmFirst {
+				for _, dir := range []string{objstoreLSMDir, objstoreLSMCacheDir} {
+					if err := os.RemoveAll(filepath.Join(s.DataDir, dir)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			chmodHeld(t, s.DataDir, 0o500)
+			if err := f.opener.Destroy(context.Background(), s); !errors.Is(err, fs.ErrPermission) {
+				t.Fatalf("Destroy = %v, want the removal's ErrPermission", err)
+			}
+			if _, err := os.Stat(filepath.Join(s.DataDir, objstoreInstanceFile)); err != nil {
+				t.Fatalf("marker after a failed removal: %v; want it kept for the retry", err)
+			}
+			if err := os.Chmod(s.DataDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.opener.Destroy(context.Background(), s); err != nil {
+				t.Fatalf("retry Destroy: %v", err)
+			}
+			if got := f.objectsUnder(t, prefix); len(got) != 0 {
+				t.Fatalf("objects after the retry: %v", got)
+			}
+			if _, err := os.Stat(filepath.Join(s.DataDir, objstoreInstanceFile)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("marker after the retry: stat err = %v; want it removed", err)
+			}
+		})
 	}
 }
 

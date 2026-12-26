@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // followFaultCatalog is a Catalog whose List fails with listErr when it is
@@ -52,7 +52,7 @@ func (c *followFaultCatalog) ListTenant(ctx context.Context, tenantID string) ([
 // wrapped in a followFaultCatalog.
 func newFollowFaultManager(t *testing.T) (*Manager, *followFaultCatalog) {
 	t.Helper()
-	inner, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	inner, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}

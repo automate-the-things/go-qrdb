@@ -16,8 +16,14 @@ package database
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -35,6 +41,423 @@ func CatalogKey(tenantID, name string) string {
 	return CatalogKeyPrefix + tenantid.Normalize(tenantID) + "/" + name
 }
 
+// catalogGenerationPrefix is the key prefix of the per-name generation
+// counters (catalogGenerationKey).
+const catalogGenerationPrefix = "__sys:dbgeneration/"
+
+// catalogGenerationKey is the key of the generation counter of tenantID's
+// database name: the highest generation any create of the name was given,
+// as 8 big-endian bytes. It lives in the same store as the name's record
+// and Delete never removes it, so there is one key per name ever created
+// and a name created again after a drop counts on from its last create.
+func catalogGenerationKey(tenantID, name string) string {
+	return catalogGenerationPrefix + tenantid.Normalize(tenantID) + "/" + name
+}
+
+// generationCounter is the last generation the counter at key holds:
+// zero for an absent counter (nil, kvstore.KVStore.Get's absent value),
+// its big-endian value for an 8-byte one. Any other value, a stored empty
+// one included, cannot say which generations were issued: restarting it
+// would hand a recreated name a generation an earlier create already had,
+// so it is refused (*CatalogGenerationCorruptError).
+func generationCounter(key string, current []byte) (uint64, error) {
+	switch {
+	case current == nil:
+		return 0, nil
+	case len(current) == 8:
+		return binary.BigEndian.Uint64(current), nil
+	default:
+		return 0, &CatalogGenerationCorruptError{Key: key, Size: len(current)}
+	}
+}
+
+// requireCounterPresent tells, after a write guarded on the counter at
+// key being absent (current nil) was refused, a counter another create
+// wrote meanwhile, which a retry reads, from one that is present but
+// stored empty, which every retry would be refused by again: a store whose
+// Get reports a stored empty value as absent. The latter is refused
+// (*CatalogGenerationCorruptError) rather than retried until the context
+// ends.
+func requireCounterPresent(ctx context.Context, store kvstore.KVStore, key string, current []byte) error {
+	if current != nil {
+		return nil
+	}
+	// A Get cannot tell an absent counter from a stored empty one; Exists
+	// can. An absent counter -- a record written before counters existed,
+	// dropped since -- is no fault: the create retries. Only a counter that
+	// is present and empty is refused.
+	present, err := store.Exists(ctx, key)
+	if err != nil {
+		return err
+	}
+	if !present {
+		return nil
+	}
+	again, err := store.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	if len(again) == 0 {
+		return &CatalogGenerationCorruptError{Key: key, Size: 0}
+	}
+	return nil
+}
+
+// publishNumbered numbers meta and publishes its record in one atomic
+// write, on a store with a multi-key guarded batch: the batch advances the
+// name's counter and creates the record only while the counter still holds
+// what was read and the record is absent. The record is never visible with
+// a generation lower than one already issued (invariant D3,
+// docs/plans/923.md): there is no window between numbering and publishing
+// for a later create to publish, be dropped and be seen in. A counter that
+// moved is read again; a record already there is reported as not stored.
+// It returns the bytes it wrote, or last tried to write. Every error is a
+// *CatalogWriteError naming the record, the write the create makes; a
+// corrupt counter's cause names the counter.
+func publishNumbered(ctx context.Context, store kvstore.MultiGuardedBatchKVStore, key string, meta DatabaseMeta) ([]byte, bool, error) {
+	genKey := catalogGenerationKey(meta.TenantID, meta.Name)
+	revKey := catalogRevisionKey(meta.TenantID, meta.Name)
+	for {
+		current, err := store.Get(ctx, genKey)
+		if err != nil {
+			return nil, false, &CatalogWriteError{Key: key, Err: err}
+		}
+		// The record's revision advances with it (catalogRevisionKey): a
+		// name created again counts on from its last record's revision.
+		rev, nextRev, err := readRevision(ctx, store, revKey)
+		if err != nil {
+			return nil, false, &CatalogWriteError{Key: key, Err: err}
+		}
+		last, err := generationCounter(genKey, current)
+		if err != nil {
+			return nil, false, &CatalogWriteError{Key: key, Err: err}
+		}
+		next := make([]byte, 8)
+		binary.BigEndian.PutUint64(next, last+1)
+		meta.Generation = last + 1
+		data, err := json.Marshal(meta)
+		if err != nil {
+			return nil, false, &CatalogWriteError{Key: key, Err: err}
+		}
+		applied, err := store.PutAllIfAllUnchanged(ctx,
+			[]kvstore.Guard{{Key: genKey, Value: current}, {Key: key}, {Key: revKey, Value: rev}},
+			[]kvstore.KV{{Key: genKey, Value: next}, {Key: key, Value: data}, {Key: revKey, Value: nextRev}})
+		if err != nil {
+			// An unmarked batch error is an unknown outcome (kvstore
+			// MultiGuardedBatchKVStore): the batch may have committed, so the
+			// create settles it by reading back (createOutcomeUnknown). Only
+			// kvstore.ErrNotApplied proves nothing was written.
+			if !errors.Is(err, kvstore.ErrNotApplied) {
+				err = &batchOutcomeUnknownError{Err: err}
+			}
+			return data, false, &CatalogWriteError{Key: key, Err: err}
+		}
+		if applied {
+			return data, true, nil
+		}
+		existing, err := store.Get(ctx, key)
+		if err != nil {
+			return nil, false, &CatalogWriteError{Key: key, Err: err}
+		}
+		if existing != nil {
+			return nil, false, nil
+		}
+		if err := requireCounterPresent(ctx, store, genKey, current); err != nil {
+			return nil, false, &CatalogWriteError{Key: key, Err: err}
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, false, &CatalogWriteError{Key: key, Err: err}
+		}
+	}
+}
+
+// batchOutcomeUnknownError marks an error a create's guarded batch returned
+// without kvstore.ErrNotApplied: the batch may have committed, and the
+// caller must read back before it treats the create as failed.
+type batchOutcomeUnknownError struct {
+	Err error
+}
+
+func (e *batchOutcomeUnknownError) Error() string { return e.Err.Error() }
+
+func (e *batchOutcomeUnknownError) Unwrap() error { return e.Err }
+
+// RootClaimKeyPrefix is the system-store key prefix of the root claims of
+// databases whose records live in an isolated tenant's home store. A claim
+// holds only a record's placement (tenant, incarnation, backend, protocol,
+// mode, data_dir), never its connection, SQL or barrier settings, so the
+// store roots a database owns stay readable while its tenant's home is
+// sealed: a root-collision check never needs to unseal a tenant to keep
+// another tenant's database off its roots. A claim's key is
+// RootClaimKeyPrefix + <tenant> + "/" + <incarnation>. Neither the key nor
+// the record holds the database's name: the system store never names an
+// isolated tenant's database, and the incarnation finds its record in the
+// tenant's home. An explicit data_dir is claimed as it is, since the
+// collision check compares it.
+const RootClaimKeyPrefix = "__sys:dbrootclaim/"
+
+// RootClaimIndexedPrefix marks, per tenant, that the tenant's root claims
+// cover every record in its home store: ListAll writes it after it has
+// claimed every record it read there. A sealed tenant without the marker
+// (records created before claims existed, never listed since, or a record
+// with no incarnation to claim it by) cannot be skipped and fails a root
+// listing closed.
+const RootClaimIndexedPrefix = "__sys:dbrootclaim-indexed/"
+
+func rootClaimKey(tenantID, incarnation string) string {
+	return RootClaimKeyPrefix + tenantid.Normalize(tenantID) + "/" + incarnation
+}
+
+// rootClaimIncarnationError refuses to claim the root of a record with no
+// incarnation: a claim names its record by incarnation alone, so nothing
+// could tell whose the claim is.
+type rootClaimIncarnationError struct{ TenantID string }
+
+func (e *rootClaimIncarnationError) Error() string {
+	return fmt.Sprintf("database: root claim of tenant %q names no database incarnation", tenantid.Normalize(e.TenantID))
+}
+
+func rootClaimIndexedKey(tenantID string) string {
+	return RootClaimIndexedPrefix + tenantid.Normalize(tenantID)
+}
+
+// rootClaim is the placement-only projection of meta a root claim stores.
+func rootClaim(meta DatabaseMeta, state string, claimedAt time.Time) ([]byte, error) {
+	return json.Marshal(rootClaimRecord{
+		DatabaseMeta: claimPlacement(meta),
+		State:        state,
+		ClaimedAt:    claimedAt.UTC(),
+	})
+}
+
+// movingRootClaim is the committed claim of an update moving before's root
+// to after's: it holds both, so a sealed-tenant root listing sees whichever
+// root the record holds until the update's outcome is established
+// (updateOnce), and both while it cannot be.
+func movingRootClaim(before, after DatabaseMeta, claimedAt time.Time) ([]byte, error) {
+	prior := claimPlacement(before)
+	return json.Marshal(rootClaimRecord{
+		DatabaseMeta: claimPlacement(after),
+		Prior:        &prior,
+		State:        claimCommitted,
+		ClaimedAt:    claimedAt.UTC(),
+	})
+}
+
+// catalogRevisionPrefix is the key prefix of the per-name record revisions
+// (catalogRevisionKey).
+const catalogRevisionPrefix = "__sys:dbrevision/"
+
+// catalogRevisionKey is the key of the revision of tenantID's record name:
+// a count, as 8 big-endian bytes, that every write of the record advances
+// from the value it read, in the same guarded batch as the record write
+// (Create, updateOnce -- a drop's fence and its rollback are updates --
+// and fenceRecordWriter). It only ever grows, so no later write can bring
+// back a (record, revision) pair a paused writer is guarded on, as the
+// record's bytes alone can come back (a reverted update, a second fence): a
+// writer whose read predates any other write of the record is refused (D3,
+// docs/plans/923.md). It lives in the record's store and, like the
+// generation counter, Delete never removes it.
+func catalogRevisionKey(tenantID, name string) string {
+	return catalogRevisionPrefix + tenantid.Normalize(tenantID) + "/" + name
+}
+
+// nextRevision is the revision after current, the value read at key: one
+// for an absent revision (a record written before revisions existed, or
+// none yet), the big-endian successor of an 8-byte one. Any other value
+// cannot be advanced past every earlier one and is refused.
+func nextRevision(key string, current []byte) ([]byte, error) {
+	var last uint64
+	switch {
+	case current == nil:
+	case len(current) == 8:
+		last = binary.BigEndian.Uint64(current)
+	default:
+		return nil, &CatalogReadError{Key: key, Err: fmt.Errorf("record revision holds %d bytes, want 8", len(current))}
+	}
+	next := make([]byte, 8)
+	binary.BigEndian.PutUint64(next, last+1)
+	return next, nil
+}
+
+// readRevision reads the revision at key and its successor.
+func readRevision(ctx context.Context, store kvstore.KVStore, key string) ([]byte, []byte, error) {
+	current, err := store.Get(ctx, key)
+	if err != nil {
+		return nil, nil, &CatalogReadError{Key: key, Err: err}
+	}
+	if current == nil {
+		// A Get cannot tell an absent revision from a stored empty one,
+		// which every guard on "absent" is refused by: the write would be
+		// retried until its context ends. Exists can (requireCounterPresent);
+		// a revision present by then may be one another writer has just
+		// written, so it is read again, and only an empty one is refused.
+		present, err := store.Exists(ctx, key)
+		if err != nil {
+			return nil, nil, &CatalogReadError{Key: key, Err: err}
+		}
+		if present {
+			again, err := store.Get(ctx, key)
+			if err != nil {
+				return nil, nil, &CatalogReadError{Key: key, Err: err}
+			}
+			if len(again) == 0 {
+				return nil, nil, &CatalogReadError{Key: key, Err: errors.New("record revision is stored empty, want 8 bytes")}
+			}
+			current = again
+		}
+	}
+	next, err := nextRevision(key, current)
+	if err != nil {
+		return nil, nil, err
+	}
+	return current, next, nil
+}
+
+// errUnfencedClaimMove refuses an update that moves a record's root claim
+// on a record store without a multi-key guarded batch (revisionFenced).
+var errUnfencedClaimMove = errors.New("the record's store has no multi-key guarded batch to fence a root move by revision")
+
+// swapRecord replaces the record at key, read as current with the revision
+// rev, by data, and advances the revision, in one guarded batch applied only
+// while both still hold what was read. A store without a multi-key guarded
+// batch swaps the record alone (its records are never fenced:
+// fenceRecordWriter).
+// revisionFenced reports whether store applies a record write and its
+// revision in one multi-key guarded batch (swapRecord), so that any write
+// of the record refuses every writer that read it before.
+func revisionFenced(store kvstore.KVStore) bool {
+	_, ok := store.(kvstore.MultiGuardedBatchKVStore)
+	return ok && kvstore.HasGuardedBatch(store)
+}
+
+func swapRecord(ctx context.Context, store kvstore.AtomicKVStore, key string, current []byte, revKey string, rev, next, data []byte) (bool, error) {
+	batch, ok := store.(kvstore.MultiGuardedBatchKVStore)
+	if !ok || !kvstore.HasGuardedBatch(store) {
+		return store.CompareAndSwap(ctx, key, current, data)
+	}
+	return batch.PutAllIfAllUnchanged(ctx,
+		[]kvstore.Guard{{Key: key, Value: current}, {Key: revKey, Value: rev}},
+		[]kvstore.KV{{Key: key, Value: data}, {Key: revKey, Value: next}})
+}
+
+// fenceRecordWriter advances the revision of tenantID's record name, at key,
+// while the record still holds data, so a writer that read the record
+// before -- an update paused between moveClaim and its record swap -- has
+// its guarded swap refused (swapRecord) and retries from the record as it
+// is now. The revision never returns to a value a writer read, whatever
+// later fences or updates write (catalogRevisionKey). It reports false when
+// the record changed since data was read, or when the store has no
+// multi-key guarded batch: the claim then keeps both roots.
+func fenceRecordWriter(ctx context.Context, store kvstore.KVStore, tenantID, name, key string, data []byte) (bool, error) {
+	batch, ok := store.(kvstore.MultiGuardedBatchKVStore)
+	if !ok || !kvstore.HasGuardedBatch(store) {
+		return false, nil
+	}
+	revKey := catalogRevisionKey(tenantID, name)
+	rev, next, err := readRevision(ctx, store, revKey)
+	if err != nil {
+		return false, err
+	}
+	return batch.PutAllIfAllUnchanged(ctx,
+		[]kvstore.Guard{{Key: key, Value: data}, {Key: revKey, Value: rev}},
+		[]kvstore.KV{{Key: revKey, Value: next}})
+}
+
+// claimPlacement is the placement-only projection of meta a claim holds. It
+// carries no name (RootClaimKeyPrefix). A default data_dir ends in the
+// database's name, so the claim holds its parent: that covers the default,
+// and refuses every root the default itself would refuse.
+func claimPlacement(meta DatabaseMeta) DatabaseMeta {
+	dataDir := meta.DataDir
+	if meta.DataDirDefault && dataDir != "" {
+		dataDir = filepath.Dir(filepath.Clean(dataDir))
+	}
+	return DatabaseMeta{
+		TenantID:       meta.TenantID,
+		Incarnation:    meta.Incarnation,
+		Backend:        meta.Backend,
+		Protocol:       meta.Protocol,
+		Mode:           meta.Mode,
+		DataDir:        dataDir,
+		DataDirDefault: meta.DataDirDefault,
+	}
+}
+
+// claimMatches reports whether claim names exactly meta's placement: a
+// committed claim of meta's root alone, with no prior root a move left.
+func claimMatches(claim rootClaimRecord, meta DatabaseMeta) bool {
+	if claim.Prior != nil || claim.State != claimCommitted {
+		return false
+	}
+	have, err := json.Marshal(claim.DatabaseMeta)
+	if err != nil {
+		return false
+	}
+	want, err := json.Marshal(claimPlacement(meta))
+	return err == nil && bytes.Equal(have, want)
+}
+
+// Root claim states: Create writes a claim pending and marks it committed
+// once its record is written; indexRootClaims writes committed claims.
+const (
+	claimPending   = "pending"
+	claimCommitted = "committed"
+)
+
+// pendingClaimReapAge is how old a pending claim with no record must be
+// before the reaper frees it, so a create in flight in another process
+// keeps its claim between its claim put and its record put.
+const pendingClaimReapAge = 10 * time.Minute
+
+// rootClaimRecord is the stored form of a root claim: the claimed
+// record's root fields, its state and its creation time.
+type rootClaimRecord struct {
+	DatabaseMeta
+	// Prior is the placement an update moving the record's root replaces,
+	// kept claimed until the update's outcome is established (updateOnce).
+	Prior     *DatabaseMeta `json:"prior,omitempty"`
+	State     string        `json:"claim_state"`
+	ClaimedAt time.Time     `json:"claimed_at"`
+}
+
+func decodeRootClaim(key string, data []byte) (rootClaimRecord, error) {
+	var claim rootClaimRecord
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&claim); err != nil {
+		return rootClaimRecord{}, &CatalogReadError{Key: key, Err: err}
+	}
+	if claim.State != claimPending && claim.State != claimCommitted {
+		return rootClaimRecord{}, &CatalogReadError{Key: key, Err: fmt.Errorf("unknown root claim state %q", claim.State)}
+	}
+	return claim, nil
+}
+
+// scanRootClaims decodes every root claim under prefix in the system store.
+func (c *KVCatalog) scanRootClaims(ctx context.Context, prefix string) ([]DatabaseMeta, error) {
+	var metas []DatabaseMeta
+	err := c.system.Scan(ctx, prefix, func(key string, value []byte) error {
+		claim, err := decodeRootClaim(key, value)
+		if err != nil {
+			return err
+		}
+		metas = append(metas, claim.DatabaseMeta)
+		if claim.Prior != nil {
+			metas = append(metas, *claim.Prior)
+		}
+		return nil
+	})
+	if err != nil {
+		var readErr *CatalogReadError
+		if errors.As(err, &readErr) {
+			return nil, err
+		}
+		return nil, &CatalogReadError{Key: prefix, Err: err}
+	}
+	return metas, nil
+}
+
 // Catalog is the replicated record of every database: what Manager reads to
 // open a database and writes when one is created, reconfigured or dropped.
 // It replaces any record on a node's own disk, so every node sees the
@@ -42,7 +465,10 @@ func CatalogKey(tenantID, name string) string {
 type Catalog interface {
 	// Create records meta. It returns *AlreadyExistsError when a record of
 	// the same tenant and name exists, so two nodes creating one name cannot
-	// both succeed.
+	// both succeed. The record it writes carries the create's generation
+	// (DatabaseMeta.Generation), one higher than any earlier create of the
+	// tenant's name, whatever meta.Generation holds; a drop does not reset
+	// the count.
 	Create(ctx context.Context, meta DatabaseMeta) error
 
 	// Update applies mutate to the record of tenantID's database name and
@@ -138,6 +564,211 @@ type CatalogHomes interface {
 type KVCatalog struct {
 	system kvstore.AtomicKVStore
 	homes  CatalogHomes
+
+	// claimLocks holds one mutex per tenant, serializing this process's
+	// creates and reaps of a tenant. Across processes a create's claim is
+	// pending until its record is written, and the reaper re-reads a
+	// claim's record before freeing it, so no reaper frees the claim of a
+	// create in flight elsewhere.
+	claimMu    sync.Mutex
+	claimLocks map[string]*sync.Mutex
+}
+
+// claimReleaseTimeout bounds the best-effort root claim release of a create
+// whose record write failed.
+const claimReleaseTimeout = 10 * time.Second
+
+// lockClaims locks tenantID's root claims and returns the unlock.
+func (c *KVCatalog) lockClaims(tenantID string) func() {
+	id := tenantid.Normalize(tenantID)
+	c.claimMu.Lock()
+	if c.claimLocks == nil {
+		c.claimLocks = make(map[string]*sync.Mutex)
+	}
+	mu, ok := c.claimLocks[id]
+	if !ok {
+		mu = &sync.Mutex{}
+		c.claimLocks[id] = mu
+	}
+	c.claimMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
+// releaseClaim deletes the root claim of a create whose record write did
+// not land. It runs on a fresh bounded context, so a cancelled create still
+// frees its root.
+func (c *KVCatalog) releaseClaim(ctx context.Context, claimKey string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseTimeout)
+	defer cancel()
+	if err := c.system.Delete(ctx, claimKey); err != nil {
+		return &CatalogWriteError{Key: claimKey, Err: err}
+	}
+	return nil
+}
+
+// reapStaleClaims deletes each of tenantID's root claims that no record in
+// records backs (same incarnation): the claim of a failed create,
+// or of a delete that crashed between its record delete and its claim
+// delete. records must be the tenant home's records read under the claim
+// lock, which the caller holds. A sealed tenant is never reaped: its home
+// is unreadable.
+func (c *KVCatalog) reapStaleClaims(ctx context.Context, tenantID string, store kvstore.KVStore, records []DatabaseMeta) error {
+	live := make(map[string]DatabaseMeta, len(records))
+	for _, meta := range records {
+		live[meta.Incarnation] = meta
+	}
+	// name is the name of the record that backs a drifted claim: the claim
+	// itself holds none.
+	type staleClaim struct {
+		key   string
+		value []byte
+		claim rootClaimRecord
+		name  string
+	}
+	var stale, drifted []staleClaim
+	now := time.Now()
+	prefix := RootClaimKeyPrefix + tenantid.Normalize(tenantID) + "/"
+	err := c.system.Scan(ctx, prefix, func(key string, value []byte) error {
+		claim, err := decodeRootClaim(key, value)
+		if err != nil {
+			return err
+		}
+		if rec, ok := live[claim.Incarnation]; ok {
+			// A committed claim that names another root than its record,
+			// or a prior root too, is what an update of unknown outcome
+			// left (updateOnce): it is settled to the record's root. A
+			// claim holding a prior root is also what an update in flight
+			// writes before its record swap (moveClaim), in this process or
+			// another, whose claim lock does not reach here: it keeps both
+			// roots until it is older than pendingClaimReapAge, as a
+			// pending create's claim does, so no reaper narrows it to the
+			// root the record is about to stop naming.
+			if claim.Prior != nil && now.Sub(claim.ClaimedAt) < pendingClaimReapAge {
+				return nil
+			}
+			if claim.State == claimCommitted && !claimMatches(claim, rec) {
+				drifted = append(drifted, staleClaim{key: key, value: bytes.Clone(value), claim: claim, name: rec.Name})
+			}
+			return nil
+		}
+		if claim.State == claimPending && now.Sub(claim.ClaimedAt) < pendingClaimReapAge {
+			return nil
+		}
+		stale = append(stale, staleClaim{key: key, value: bytes.Clone(value), claim: claim})
+		return nil
+	})
+	if err != nil {
+		var readErr *CatalogReadError
+		if errors.As(err, &readErr) {
+			return &CatalogWriteError{Key: readErr.Key, Err: readErr}
+		}
+		return &CatalogWriteError{Key: prefix, Err: err}
+	}
+	for _, s := range stale {
+		// The records snapshot may predate a record another process wrote
+		// since; re-read the home before freeing its claim. The claim names
+		// no key to read, only the incarnation a record of it carries.
+		backed, err := homeHoldsIncarnation(ctx, store, tenantID, s.claim.Incarnation)
+		if err != nil {
+			return &CatalogWriteError{Key: s.key, Err: err}
+		}
+		if backed {
+			continue
+		}
+		if _, err := c.system.CompareAndDelete(ctx, s.key, s.value); err != nil {
+			return &CatalogWriteError{Key: s.key, Err: err}
+		}
+	}
+	for _, s := range drifted {
+		// Settled against the record as it is now, not the snapshot.
+		recordKey := CatalogKey(tenantID, s.name)
+		data, err := store.Get(ctx, recordKey)
+		if err != nil {
+			return &CatalogWriteError{Key: s.key, Err: &CatalogReadError{Key: recordKey, Err: err}}
+		}
+		if data == nil {
+			continue
+		}
+		recorded, err := decodeCatalogRecord(recordKey, data)
+		if err != nil {
+			return &CatalogWriteError{Key: s.key, Err: err}
+		}
+		if recorded.Incarnation != s.claim.Incarnation {
+			continue
+		}
+		// A moving claim may still be an update in flight that paused
+		// between moveClaim and its record swap: narrowed now, the swap
+		// could still commit the root the claim stopped reserving. The
+		// writer is fenced first, by an advance of the record's revision
+		// that refuses the paused writer's swap (fenceRecordWriter), which
+		// no later fence or update can undo; the reservation is
+		// narrowed only when the fence holds (D3, docs/plans/923.md).
+		if s.claim.Prior != nil {
+			fenced, err := fenceRecordWriter(ctx, store, tenantID, s.name, recordKey, data)
+			if err != nil {
+				return &CatalogWriteError{Key: recordKey, Err: err}
+			}
+			if !fenced {
+				continue
+			}
+		}
+		settled, err := rootClaim(recorded, claimCommitted, now)
+		if err != nil {
+			return &CatalogWriteError{Key: s.key, Err: err}
+		}
+		if _, err := c.system.CompareAndSwap(ctx, s.key, s.value, settled); err != nil {
+			return &CatalogWriteError{Key: s.key, Err: err}
+		}
+	}
+	return nil
+}
+
+// homeHoldsIncarnation reports whether a record of incarnation is in store,
+// tenantID's home, now.
+func homeHoldsIncarnation(ctx context.Context, store kvstore.KVStore, tenantID, incarnation string) (bool, error) {
+	records, err := scanCatalog(ctx, store, CatalogKeyPrefix+tenantid.Normalize(tenantID)+"/")
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(records, func(meta DatabaseMeta) bool { return meta.Incarnation == incarnation }), nil
+}
+
+// reapTenantHome reads tenantID's records from its home store under the
+// claim lock and reaps the claims none of them backs.
+func (c *KVCatalog) reapTenantHome(ctx context.Context, tenantID string, store kvstore.KVStore) error {
+	unlock := c.lockClaims(tenantID)
+	defer unlock()
+	records, err := scanCatalog(ctx, store, CatalogKeyPrefix+tenantid.Normalize(tenantID)+"/")
+	if err != nil {
+		return err
+	}
+	return c.reapStaleClaims(ctx, tenantID, store, records)
+}
+
+// readAndReapTenant lists an isolated tenant's records from its readable
+// home, reaps the root claims none of them backs, then indexes the claims
+// of the records it holds. The record read and the reap share the claim
+// lock, so a create in flight in this process keeps its claim.
+func (c *KVCatalog) readAndReapTenant(ctx context.Context, tenantID string) ([]DatabaseMeta, error) {
+	unlock := c.lockClaims(tenantID)
+	defer unlock()
+	store, err := c.store(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	metas, err := scanCatalog(ctx, store, CatalogKeyPrefix+tenantid.Normalize(tenantID)+"/")
+	if err != nil {
+		return nil, err
+	}
+	if err := c.reapStaleClaims(ctx, tenantID, store, metas); err != nil {
+		return nil, err
+	}
+	read := func() ([]DatabaseMeta, error) { return metas, nil }
+	if err := c.indexRootClaims(ctx, tenantID, read); err != nil {
+		return nil, err
+	}
+	return metas, nil
 }
 
 var _ Catalog = (*KVCatalog)(nil)
@@ -155,44 +786,200 @@ func NewKVCatalog(system kvstore.AtomicKVStore, homes CatalogHomes) (*KVCatalog,
 
 // store returns the store holding tenantID's records.
 func (c *KVCatalog) store(ctx context.Context, tenantID string) (kvstore.AtomicKVStore, error) {
+	store, _, err := c.storeFor(ctx, tenantID)
+	return store, err
+}
+
+// storeFor is store, and whether the store is the tenant's home (not the
+// system store).
+// createClaimReleaser is implemented by a catalog whose Create keeps a root
+// claim when the record write's outcome is unknown. The manager calls it once
+// settlement finds no record of that create, so the claim is released only
+// when the record is definitively absent.
+type createClaimReleaser interface {
+	ReleaseCreateClaim(ctx context.Context, meta DatabaseMeta) error
+}
+
+// ReleaseCreateClaim deletes the root claim a Create with an unknown outcome
+// kept, after the caller has settled that no record of meta's incarnation
+// survives. A record of meta's incarnation still in the tenant's home keeps
+// the claim. It is a no-op for a tenant whose records are not in its home.
+func (c *KVCatalog) ReleaseCreateClaim(ctx context.Context, meta DatabaseMeta) error {
+	store, inHome, err := c.storeFor(ctx, meta.TenantID)
+	if err != nil {
+		return err
+	}
+	if !inHome {
+		return nil
+	}
+	unlock := c.lockClaims(meta.TenantID)
+	defer unlock()
+	data, err := store.Get(ctx, CatalogKey(meta.TenantID, meta.Name))
+	if err != nil {
+		return err
+	}
+	if data != nil {
+		var stored DatabaseMeta
+		if err := json.Unmarshal(data, &stored); err != nil {
+			return err
+		}
+		if stored.Incarnation == meta.Incarnation {
+			return nil
+		}
+	}
+	return c.releaseClaim(ctx, rootClaimKey(meta.TenantID, meta.Incarnation))
+}
+
+func (c *KVCatalog) storeFor(ctx context.Context, tenantID string) (kvstore.AtomicKVStore, bool, error) {
 	if c.homes == nil || tenantid.IsSystem(tenantID) {
-		return c.system, nil
+		return c.system, false, nil
 	}
 	inHome, err := c.homes.InHome(ctx, tenantID)
 	if err != nil {
-		return nil, &CatalogStoreError{TenantID: tenantID, Err: err}
+		return nil, false, &CatalogStoreError{TenantID: tenantID, Err: err}
 	}
 	if !inHome {
-		return c.system, nil
+		return c.system, false, nil
 	}
 	home, err := c.homes.Resolve(ctx, tenantID)
 	if err != nil {
-		return nil, &CatalogStoreError{TenantID: tenantID, Err: err}
+		return nil, false, &CatalogStoreError{TenantID: tenantID, Err: err}
 	}
 	atomicHome, ok := home.(kvstore.AtomicKVStore)
 	if !ok {
-		return nil, &CatalogStoreNotAtomicError{TenantID: tenantID}
+		return nil, false, &CatalogStoreNotAtomicError{TenantID: tenantID}
 	}
-	return atomicHome, nil
+	return atomicHome, true, nil
 }
 
 // Create implements Catalog.
 func (c *KVCatalog) Create(ctx context.Context, meta DatabaseMeta) error {
 	key := CatalogKey(meta.TenantID, meta.Name)
-	data, err := json.Marshal(meta)
-	if err != nil {
-		return &CatalogWriteError{Key: key, Err: err}
-	}
-	store, err := c.store(ctx, meta.TenantID)
+	store, inHome, err := c.storeFor(ctx, meta.TenantID)
 	if err != nil {
 		return err
 	}
-	stored, err := store.PutIfAbsent(ctx, key, data)
+	// The record is numbered and published in one write on a store with a
+	// multi-key guarded batch (publishNumbered), so no reader ever sees it
+	// with a generation that is not final (invariant D3,
+	// docs/plans/923.md). A store without one could only number and
+	// publish in two writes, which exposes, and after a crash leaves, an
+	// unsettled generation: it is refused before anything is written.
+	batch, numberedAtomically := store.(kvstore.MultiGuardedBatchKVStore)
+	if !numberedAtomically || !kvstore.HasGuardedBatch(store) {
+		return &kvstore.GuardedBatchUnsupportedError{
+			Err: fmt.Errorf("database: the catalog store of tenant %q cannot number and publish a record in one write", meta.TenantID),
+		}
+	}
+	// A record in an isolated tenant's home is claimed in the system store
+	// first, so no instant exists in which the record holds a root that a
+	// sealed-tenant root listing cannot see. A failed record write releases
+	// the claim; a claim a crash leaves is reaped by the next read of the
+	// tenant's records (reapStaleClaims).
+	claimKey := ""
+	var claimValue []byte
+	if inHome {
+		if meta.Incarnation == "" {
+			return &CatalogWriteError{Key: key, Err: &rootClaimIncarnationError{TenantID: meta.TenantID}}
+		}
+		// The home is readable now: claim the records it already holds
+		// (once per tenant), so the tenant is indexed when it seals.
+		existing := func() ([]DatabaseMeta, error) {
+			return scanCatalog(ctx, store, CatalogKeyPrefix+tenantid.Normalize(meta.TenantID)+"/")
+		}
+		if err := c.indexRootClaims(ctx, meta.TenantID, existing); err != nil {
+			return err
+		}
+		pending, err := rootClaim(meta, claimPending, time.Now())
+		if err != nil {
+			return &CatalogWriteError{Key: key, Err: err}
+		}
+		// The claim is written pending: a reaper in any process keeps a
+		// pending claim with no record until pendingClaimReapAge passes.
+		unlock := c.lockClaims(meta.TenantID)
+		defer unlock()
+		claimKey = rootClaimKey(meta.TenantID, meta.Incarnation)
+		if err := c.system.Put(ctx, claimKey, pending); err != nil {
+			return &CatalogWriteError{Key: claimKey, Err: err}
+		}
+		claimValue = pending
+	}
+	data, stored, err := publishNumbered(ctx, batch, key, meta)
 	if err != nil {
-		return &CatalogWriteError{Key: key, Err: err}
+		var writeErr *CatalogWriteError
+		if !errors.As(err, &writeErr) {
+			writeErr = &CatalogWriteError{Key: key, Err: err}
+		}
+		// A write that may have committed keeps its claim: the record
+		// it may have left must stay visible to a sealed-tenant root
+		// listing. The manager releases the claim once settlement finds
+		// the record definitively absent (ReleaseCreateClaim); a crash
+		// before that leaves a claim the reaper frees.
+		if claimKey != "" && !createOutcomeUnknown(writeErr) {
+			if releaseErr := c.releaseClaim(ctx, claimKey); releaseErr != nil {
+				return errors.Join(writeErr, releaseErr)
+			}
+		}
+		return writeErr
 	}
 	if !stored {
+		if claimKey != "" {
+			if err := c.releaseClaim(ctx, claimKey); err != nil {
+				return err
+			}
+		}
 		return &AlreadyExistsError{Name: meta.Name}
+	}
+	if claimKey != "" {
+		if err := c.commitClaim(ctx, meta, claimKey, claimValue); err != nil {
+			return c.rollbackCreate(ctx, store, key, data, claimKey, err)
+		}
+	}
+	return nil
+}
+
+// rollbackCreate undoes a Create whose record write committed but whose
+// claim commit failed: the record is deleted only if it is still the one
+// this create wrote (its incarnation and generation), so a failed create
+// leaves no live catalog record and a retry of the name is not refused as
+// AlreadyExists. With the record gone the claim is released. A record the
+// delete cannot remove keeps its claim, so a sealed-tenant root listing
+// still sees it.
+func (c *KVCatalog) rollbackCreate(ctx context.Context, store kvstore.AtomicKVStore, key string, data []byte, claimKey string, cause error) error {
+	// The claim commit may have failed because ctx ended; the rollback
+	// gets its own bound regardless.
+	rbCtx, cancel := DropRollbackContext(ctx)
+	defer cancel()
+	deleted, err := store.CompareAndDelete(rbCtx, key, data)
+	if err != nil {
+		return errors.Join(cause, &CatalogWriteError{Key: key, Err: err})
+	}
+	if !deleted || claimKey == "" {
+		return cause
+	}
+	if err := c.releaseClaim(rbCtx, claimKey); err != nil {
+		return errors.Join(cause, err)
+	}
+	return cause
+}
+
+// commitClaim marks the pending claim of a written record committed. A
+// claim a reaper freed meanwhile is written again, committed, since the
+// record now holds its root.
+func (c *KVCatalog) commitClaim(ctx context.Context, meta DatabaseMeta, claimKey string, pending []byte) error {
+	committed, err := rootClaim(meta, claimCommitted, time.Now())
+	if err != nil {
+		return &CatalogWriteError{Key: claimKey, Err: err}
+	}
+	swapped, err := c.system.CompareAndSwap(ctx, claimKey, pending, committed)
+	if err != nil {
+		return &CatalogWriteError{Key: claimKey, Err: err}
+	}
+	if swapped {
+		return nil
+	}
+	if _, err := c.system.PutIfAbsent(ctx, claimKey, committed); err != nil {
+		return &CatalogWriteError{Key: claimKey, Err: err}
 	}
 	return nil
 }
@@ -204,43 +991,212 @@ func (c *KVCatalog) Create(ctx context.Context, meta DatabaseMeta) error {
 // holds. Nothing the caller held before the read is ever written back.
 func (c *KVCatalog) Update(ctx context.Context, tenantID, name, incarnation string, mutate func(*DatabaseMeta) error) error {
 	key := CatalogKey(tenantID, name)
-	store, err := c.store(ctx, tenantID)
+	store, inHome, err := c.storeFor(ctx, tenantID)
 	if err != nil {
 		return err
 	}
+	if inHome {
+		// The record's root claim follows the record (a relocation moves
+		// DataDir): claim the home's records first, once per tenant, so
+		// the claim this update rewrites exists to be rewritten.
+		existing := func() ([]DatabaseMeta, error) {
+			return scanCatalog(ctx, store, CatalogKeyPrefix+tenantid.Normalize(tenantID)+"/")
+		}
+		if err := c.indexRootClaims(ctx, tenantID, existing); err != nil {
+			return err
+		}
+	}
 	for {
-		current, err := store.Get(ctx, key)
-		if err != nil {
-			return &CatalogReadError{Key: key, Err: err}
-		}
-		if current == nil {
-			return &NotFoundError{Name: name}
-		}
-		recorded, err := decodeCatalogRecord(key, current)
-		if err != nil {
+		swapped, err := c.updateOnce(ctx, store, inHome, key, name, incarnation, mutate)
+		if err != nil || swapped {
 			return err
-		}
-		if recorded.Incarnation != incarnation {
-			return &NotFoundError{Name: name}
-		}
-		if err := mutate(&recorded); err != nil {
-			return err
-		}
-		data, err := json.Marshal(recorded)
-		if err != nil {
-			return &CatalogWriteError{Key: key, Err: err}
-		}
-		swapped, err := store.CompareAndSwap(ctx, key, current, data)
-		if err != nil {
-			return &CatalogWriteError{Key: key, Err: err}
-		}
-		if swapped {
-			return nil
 		}
 		if err := ctx.Err(); err != nil {
 			return &CatalogWriteError{Key: key, Err: err}
 		}
 	}
+}
+
+// updateOnce is one read, mutate and compare-and-swap of Update. A record
+// in an isolated tenant's home whose claimed fields change has its root
+// claim in the system store rewritten first, under the tenant's claim
+// lock, so a sealed-tenant root listing never misses the root the record
+// names; a swap that loses the race puts the claim back.
+func (c *KVCatalog) updateOnce(ctx context.Context, store kvstore.AtomicKVStore, inHome bool, key, name, incarnation string, mutate func(*DatabaseMeta) error) (bool, error) {
+	current, err := store.Get(ctx, key)
+	if err != nil {
+		return false, &CatalogReadError{Key: key, Err: err}
+	}
+	if current == nil {
+		return false, &NotFoundError{Name: name}
+	}
+	recorded, err := decodeCatalogRecord(key, current)
+	if err != nil {
+		return false, err
+	}
+	if recorded.Incarnation != incarnation {
+		return false, &NotFoundError{Name: name}
+	}
+	// The revision read with the record guards the swap: a fence or any
+	// other write of the record since this read refuses it, even one that
+	// left the record's bytes as they were (catalogRevisionKey).
+	revKey := catalogRevisionKey(recorded.TenantID, name)
+	rev, nextRev, err := readRevision(ctx, store, revKey)
+	if err != nil {
+		return false, err
+	}
+	before := recorded
+	if err := mutate(&recorded); err != nil {
+		return false, err
+	}
+	data, err := json.Marshal(recorded)
+	if err != nil {
+		return false, &CatalogWriteError{Key: key, Err: err}
+	}
+	claimKey := ""
+	var previous []byte
+	if inHome {
+		unlock := c.lockClaims(recorded.TenantID)
+		defer unlock()
+		claimKey, previous, err = c.moveClaim(ctx, before, recorded, revisionFenced(store))
+		if err != nil {
+			return false, err
+		}
+	}
+	swapped, err := swapRecord(ctx, store, key, current, revKey, rev, nextRev, data)
+	if err != nil {
+		// The record may hold either value: the claim keeps both roots
+		// (movingRootClaim), and the next update of the record, or the
+		// next read of the tenant's records (reapStaleClaims), settles it
+		// to the root the record holds.
+		return false, &CatalogWriteError{Key: key, Err: err}
+	}
+	if !swapped {
+		if claimKey != "" {
+			if err := c.system.Put(ctx, claimKey, previous); err != nil {
+				return false, &CatalogWriteError{Key: claimKey, Err: err}
+			}
+		}
+		return false, nil
+	}
+	if inHome {
+		// The record now holds recorded's root: the claim names it alone,
+		// whether this update moved it or an earlier one whose outcome
+		// was unknown left both roots claimed.
+		if err := c.settleClaim(ctx, recorded, revisionFenced(store)); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
+}
+
+// settleClaim rewrites the root claim of the committed record meta to name
+// meta's placement alone, when it names anything else: a prior root an
+// update of unknown outcome kept, or another root. An absent claim is
+// written. The caller holds the tenant's claim lock.
+//
+// A moving claim (one with a Prior) may belong to another writer paused
+// between its moveClaim and its record swap. It is narrowed only when
+// fenced reports that the record's store refuses that swap once the record
+// was written since the writer read it (a revision in a multi-key guarded
+// batch, swapRecord): on a store that compares the record's bytes alone, a
+// write that left them as they were does not stop the paused swap, which
+// would commit a root the claim no longer reserves (D3, docs/plans/923.md).
+// There the claim keeps both roots, as a reap leaves it (fenceRecordWriter).
+//
+// A record with no incarnation has no claim to settle: its tenant is never
+// marked indexed (indexRootClaims).
+func (c *KVCatalog) settleClaim(ctx context.Context, meta DatabaseMeta, fenced bool) error {
+	if meta.Incarnation == "" {
+		return nil
+	}
+	claimKey := rootClaimKey(meta.TenantID, meta.Incarnation)
+	current, err := c.system.Get(ctx, claimKey)
+	if err != nil {
+		return &CatalogWriteError{Key: claimKey, Err: &CatalogReadError{Key: claimKey, Err: err}}
+	}
+	settled, err := rootClaim(meta, claimCommitted, time.Now())
+	if err != nil {
+		return &CatalogWriteError{Key: claimKey, Err: err}
+	}
+	if current == nil {
+		if _, err := c.system.PutIfAbsent(ctx, claimKey, settled); err != nil {
+			return &CatalogWriteError{Key: claimKey, Err: err}
+		}
+		return nil
+	}
+	claim, err := decodeRootClaim(claimKey, current)
+	if err != nil {
+		return &CatalogWriteError{Key: claimKey, Err: err}
+	}
+	if claimMatches(claim, meta) {
+		return nil
+	}
+	if claim.Prior != nil && !fenced {
+		return nil
+	}
+	// A claim another process rewrote since the read is that process's
+	// to settle.
+	if _, err := c.system.CompareAndSwap(ctx, claimKey, current, settled); err != nil {
+		return &CatalogWriteError{Key: claimKey, Err: err}
+	}
+	return nil
+}
+
+// moveClaim rewrites the committed root claim of before to name after's
+// root when an update changes a claimed field. It returns the claim's key
+// and its earlier value, or an empty key when nothing changed. The root of a
+// record with no incarnation moves unclaimed while its tenant is not marked
+// indexed, since a root listing then never serves the tenant from its claims
+// (ListRoots); under a marker the move is refused.
+func (c *KVCatalog) moveClaim(ctx context.Context, before, after DatabaseMeta, fenced bool) (string, []byte, error) {
+	was, err := rootClaim(before, claimCommitted, time.Time{})
+	if err != nil {
+		return "", nil, &CatalogWriteError{Key: rootClaimKey(before.TenantID, before.Incarnation), Err: err}
+	}
+	now, err := rootClaim(after, claimCommitted, time.Time{})
+	if err != nil {
+		return "", nil, &CatalogWriteError{Key: rootClaimKey(after.TenantID, after.Incarnation), Err: err}
+	}
+	if bytes.Equal(was, now) {
+		return "", nil, nil
+	}
+	if after.Incarnation == "" {
+		marker := rootClaimIndexedKey(after.TenantID)
+		indexed, err := c.system.Exists(ctx, marker)
+		if err != nil {
+			return "", nil, &CatalogReadError{Key: marker, Err: err}
+		}
+		if indexed {
+			return "", nil, &CatalogWriteError{Key: marker, Err: &rootClaimIncarnationError{TenantID: after.TenantID}}
+		}
+		return "", nil, nil
+	}
+	claimKey := rootClaimKey(after.TenantID, after.Incarnation)
+	if !fenced {
+		// The claim is changed only by a write its record's store fences
+		// by revision (swapRecord): every writer of a record whose root
+		// moves then sees every other's write, so no settle narrows a
+		// claim a paused writer's swap still depends on (D3).
+		return "", nil, &CatalogWriteError{Key: claimKey, Err: errUnfencedClaimMove}
+	}
+	previous, err := c.system.Get(ctx, claimKey)
+	if err != nil {
+		return "", nil, &CatalogReadError{Key: claimKey, Err: err}
+	}
+	if previous == nil {
+		if previous, err = rootClaim(before, claimCommitted, time.Now()); err != nil {
+			return "", nil, &CatalogWriteError{Key: claimKey, Err: err}
+		}
+	}
+	next, err := movingRootClaim(before, after, time.Now())
+	if err != nil {
+		return "", nil, &CatalogWriteError{Key: claimKey, Err: err}
+	}
+	if err := c.system.Put(ctx, claimKey, next); err != nil {
+		return "", nil, &CatalogWriteError{Key: claimKey, Err: err}
+	}
+	return claimKey, previous, nil
 }
 
 // Get implements Catalog.
@@ -266,7 +1222,7 @@ func (c *KVCatalog) Get(ctx context.Context, tenantID, name string) (DatabaseMet
 // successor's, or a claim another drop took over.
 func (c *KVCatalog) Delete(ctx context.Context, tenantID, name, incarnation, dropClaim string) error {
 	key := CatalogKey(tenantID, name)
-	store, err := c.store(ctx, tenantID)
+	store, inHome, err := c.storeFor(ctx, tenantID)
 	if err != nil {
 		return err
 	}
@@ -296,7 +1252,16 @@ func (c *KVCatalog) Delete(ctx context.Context, tenantID, name, incarnation, dro
 			return &CatalogWriteError{Key: key, Err: err}
 		}
 		if deleted {
-			return nil
+			if !inHome {
+				return nil
+			}
+			// The record is gone: release its root claim. A crash before
+			// this leaves a claim the next reap of this tenant frees.
+			claimKey := rootClaimKey(tenantID, incarnation)
+			if err := c.system.Delete(ctx, claimKey); err != nil {
+				return &CatalogWriteError{Key: claimKey, Err: err}
+			}
+			return c.reapTenantHome(ctx, tenantID, store)
 		}
 		if err := ctx.Err(); err != nil {
 			return &CatalogWriteError{Key: key, Err: err}
@@ -316,6 +1281,171 @@ func (c *KVCatalog) ListTenant(ctx context.Context, tenantID string) ([]Database
 		return nil, err
 	}
 	return scanCatalog(ctx, store, CatalogKeyPrefix+tenantid.Normalize(tenantID)+"/")
+}
+
+// CatalogTenantLister lists the id of every tenant the registry holds. A
+// CatalogHomes that implements it lets ListAll reach the records held in
+// every isolated tenant's home store, opened here or not.
+type CatalogTenantLister interface {
+	TenantIDs(ctx context.Context) ([]string, error)
+}
+
+// AllTenantsCatalog is a Catalog that can list the records of every tenant,
+// those in isolated tenants' home stores included, not only those List
+// returns from the system store.
+type AllTenantsCatalog interface {
+	ListAll(ctx context.Context) ([]DatabaseMeta, error)
+}
+
+// RootListingCatalog is a Catalog that lists the placement of every record,
+// a sealed tenant's included (from its root claims), for root-collision
+// checks.
+type RootListingCatalog interface {
+	ListRoots(ctx context.Context) ([]DatabaseMeta, error)
+}
+
+var (
+	_ AllTenantsCatalog  = (*KVCatalog)(nil)
+	_ RootListingCatalog = (*KVCatalog)(nil)
+)
+
+// ListAll returns every record the catalog holds: List's, and those of
+// every isolated tenant in its home store. A catalog whose homes cannot
+// list tenants has no isolated tenant to reach, and returns List's. A
+// tenant whose home is sealed is skipped: the records read are returned
+// with a *TenantsSkippedError naming it, so one sealed tenant does not hide
+// every other tenant's databases. Any other failure fails the listing. A
+// caller guarding store roots uses ListRoots, which never skips a root.
+func (c *KVCatalog) ListAll(ctx context.Context) ([]DatabaseMeta, error) {
+	metas, sealed, err := c.listAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(sealed) > 0 {
+		return metas, &TenantsSkippedError{Tenants: sealed}
+	}
+	return metas, nil
+}
+
+// ListRoots returns the placement of every record the catalog holds: ListAll's
+// records, and for a tenant whose home is sealed, the root claims the system
+// store holds for it (RootClaimKeyPrefix). A sealed tenant whose claims were
+// never indexed (RootClaimIndexedPrefix) fails the listing closed, so a
+// root-collision check guarded on it never misses a root.
+func (c *KVCatalog) ListRoots(ctx context.Context) ([]DatabaseMeta, error) {
+	metas, sealed, err := c.listAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, skipped := range sealed {
+		indexed, err := c.system.Exists(ctx, rootClaimIndexedKey(skipped.TenantID))
+		if err != nil {
+			return nil, &CatalogReadError{Key: rootClaimIndexedKey(skipped.TenantID), Err: err}
+		}
+		if !indexed {
+			return nil, &CatalogStoreError{TenantID: skipped.TenantID, Err: skipped.Err}
+		}
+		claims, err := c.scanRootClaims(ctx, RootClaimKeyPrefix+tenantid.Normalize(skipped.TenantID)+"/")
+		if err != nil {
+			return nil, err
+		}
+		metas = append(metas, claims...)
+	}
+	return metas, nil
+}
+
+// listAll is ListAll's records and the tenants skipped because their home is
+// sealed (tenant.ErrTenantSealed). Every other failure is returned. Each
+// readable home's records are claimed in the system store and the tenant is
+// marked indexed, so ListRoots can serve its roots once it seals.
+func (c *KVCatalog) listAll(ctx context.Context) ([]DatabaseMeta, []SkippedTenant, error) {
+	metas, err := c.List(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	lister, ok := c.homes.(CatalogTenantLister)
+	if !ok {
+		return metas, nil, nil
+	}
+	ids, err := lister.TenantIDs(ctx)
+	if err != nil {
+		return nil, nil, &CatalogStoreError{Err: err}
+	}
+	var sealed []SkippedTenant
+	for _, id := range ids {
+		if tenantid.IsSystem(id) {
+			continue
+		}
+		inHome, err := c.homes.InHome(ctx, id)
+		if err != nil {
+			if errors.Is(err, tenant.ErrTenantSealed) {
+				sealed = append(sealed, SkippedTenant{TenantID: id, Err: err})
+				continue
+			}
+			return nil, nil, &CatalogStoreError{TenantID: id, Err: err}
+		}
+		if !inHome {
+			// A shared tenant's records are in the system store List read.
+			continue
+		}
+		tenantMetas, err := c.readAndReapTenant(ctx, id)
+		if err != nil {
+			if errors.Is(err, tenant.ErrTenantSealed) {
+				sealed = append(sealed, SkippedTenant{TenantID: id, Err: err})
+				continue
+			}
+			return nil, nil, err
+		}
+		metas = append(metas, tenantMetas...)
+	}
+	return metas, sealed, nil
+}
+
+// indexRootClaims claims, in the system store, every record of tenantID its
+// home holds (records reads them) and marks the tenant indexed, unless it is
+// already. It only adds claims: a claim
+// without a record is a create in flight or a delete a crash interrupted,
+// and over-reserves a root rather than freeing one a record still holds. A
+// record with no incarnation (written before incarnations existed) cannot be
+// claimed, and leaves the tenant unmarked: its databases are still listed,
+// updated and dropped, and once it seals ListRoots fails closed rather than
+// miss that record's root.
+func (c *KVCatalog) indexRootClaims(ctx context.Context, tenantID string, records func() ([]DatabaseMeta, error)) error {
+	marker := rootClaimIndexedKey(tenantID)
+	indexed, err := c.system.Exists(ctx, marker)
+	if err != nil {
+		return &CatalogReadError{Key: marker, Err: err}
+	}
+	if indexed {
+		// Create claims every record made since the marker was written.
+		return nil
+	}
+	metas, err := records()
+	if err != nil {
+		return err
+	}
+	unclaimed := false
+	for _, meta := range metas {
+		if meta.Incarnation == "" {
+			unclaimed = true
+			continue
+		}
+		claim, err := rootClaim(meta, claimCommitted, time.Now())
+		if err != nil {
+			return &CatalogWriteError{Key: CatalogKey(meta.TenantID, meta.Name), Err: err}
+		}
+		key := rootClaimKey(meta.TenantID, meta.Incarnation)
+		if _, err := c.system.PutIfAbsent(ctx, key, claim); err != nil {
+			return &CatalogWriteError{Key: key, Err: err}
+		}
+	}
+	if unclaimed {
+		return nil
+	}
+	if err := c.system.Put(ctx, marker, []byte("1")); err != nil {
+		return &CatalogWriteError{Key: marker, Err: err}
+	}
+	return nil
 }
 
 // scanCatalog decodes every record under prefix in store. A record that
@@ -351,4 +1481,35 @@ func decodeCatalogRecord(key string, data []byte) (DatabaseMeta, error) {
 		return DatabaseMeta{}, &CatalogReadError{Key: key, Err: err}
 	}
 	return meta, nil
+}
+
+// SkippedTenant is a tenant a listing skipped because its home store is
+// sealed on this node; Err matches tenant.ErrTenantSealed.
+type SkippedTenant struct {
+	TenantID string
+	Err      error
+}
+
+// TenantsSkippedError is the partial result of ListAll: the records it
+// returns alongside it are every readable tenant's, and Tenants are the
+// tenants whose sealed homes it could not read. It matches
+// tenant.ErrTenantSealed.
+type TenantsSkippedError struct {
+	Tenants []SkippedTenant
+}
+
+func (e *TenantsSkippedError) Error() string {
+	msg := "database catalog: listing skipped sealed tenants:"
+	for i, t := range e.Tenants {
+		if i > 0 {
+			msg += ","
+		}
+		msg += " " + t.TenantID
+	}
+	return msg
+}
+
+// Unwrap returns tenant.ErrTenantSealed.
+func (e *TenantsSkippedError) Unwrap() error {
+	return tenant.ErrTenantSealed
 }

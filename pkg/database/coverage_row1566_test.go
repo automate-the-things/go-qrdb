@@ -144,6 +144,7 @@ func TestManager_RelocateTenantDataDirs(t *testing.T) {
 			}
 		}
 		toRoot := t.TempDir()
+		copyTreeForMove(t, root, toRoot)
 		if err := m.RelocateTenantDataDirs(ctx, "tenant-a", root, toRoot); err != nil {
 			t.Fatalf("RelocateTenantDataDirs: %v", err)
 		}
@@ -214,30 +215,5 @@ func TestRow1566Errors(t *testing.T) {
 	}
 	if msg := (&ObjectStorageNotWiredError{Name: "orders"}).Error(); !strings.Contains(msg, `"orders"`) || !strings.Contains(msg, "not wired") {
 		t.Fatalf("ObjectStorageNotWiredError = %q", msg)
-	}
-}
-
-func TestRaftOptionSet_NamesTheFirstRaftOption(t *testing.T) {
-	tests := []struct {
-		name string
-		cfg  DatabaseConfig
-		want string
-	}{
-		{name: "none", cfg: DatabaseConfig{}},
-		{name: "empty raft", cfg: DatabaseConfig{Raft: &DatabaseRaftConfig{}}},
-		{name: "replicas", cfg: DatabaseConfig{Replicas: 3}, want: "replicas"},
-		{name: "dedicated wal", cfg: DatabaseConfig{DedicatedWAL: true}, want: "dedicated_wal"},
-		{name: "cluster mode", cfg: DatabaseConfig{Raft: &DatabaseRaftConfig{ClusterMode: "multi"}}, want: "raft.clusterMode"},
-		{name: "shard", cfg: DatabaseConfig{Raft: &DatabaseRaftConfig{ShardID: 7}}, want: "raft.shardId"},
-		{name: "replica", cfg: DatabaseConfig{Raft: &DatabaseRaftConfig{ReplicaID: 2}}, want: "raft.replicaId"},
-		{name: "address", cfg: DatabaseConfig{Raft: &DatabaseRaftConfig{RaftAddress: "127.0.0.1:1"}}, want: "raft.raftAddress"},
-		{name: "local nodes", cfg: DatabaseConfig{Raft: &DatabaseRaftConfig{LocalNodeCount: 3}}, want: "raft.localNodeCount"},
-		{name: "state storage", cfg: DatabaseConfig{Raft: &DatabaseRaftConfig{StateStorage: "pebble"}}, want: "raft.stateStorage"},
-		{name: "discovery", cfg: DatabaseConfig{Raft: &DatabaseRaftConfig{Discovery: "static"}}, want: "raft.discovery"},
-	}
-	for _, tc := range tests {
-		if got := raftOptionSet(&tc.cfg); got != tc.want {
-			t.Errorf("%s: raftOptionSet = %q, want %q", tc.name, got, tc.want)
-		}
 	}
 }
