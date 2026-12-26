@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package mcp provides a Model Context Protocol server for QRDB.
 // It exposes KV and admin operations as MCP tools, enabling AI agent
@@ -33,6 +32,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/listenerid"
 	"github.com/jeremyhahn/go-qrdb/internal/methodrulecheck"
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
@@ -193,6 +193,10 @@ type Server struct {
 	// higher layers (e.g. go-xkms) the same MCP transport reach as REST, gRPC,
 	// QUIC, and Unix without standing up a parallel server.
 	modules []apimodule.ServiceModule
+
+	// peerStanding tracks this listener's connections by peer; nil tracks
+	// nothing. See WithPeerStanding.
+	peerStanding *peerstanding.Registry
 
 	// sealedWindowProbe controls the sealed-window tool-handler middleware.
 	// While the probe reports sealed, every tool call not on
@@ -797,6 +801,13 @@ func WithServiceRegistry(reg service.Registry) ServerOption {
 	return func(s *Server) { s.registry = reg }
 }
 
+// WithPeerStanding tracks every connection that presents a client certificate
+// in r, so that r.Close ends the open connections of one peer. A nil r tracks
+// nothing.
+func WithPeerStanding(r *peerstanding.Registry) ServerOption {
+	return func(s *Server) { s.peerStanding = r }
+}
+
 // WithServiceModules registers ServiceModule instances (see pkg/apimodule)
 // whose MCP tools are added to the shared mcp-go server after the built-in
 // tool sets. This lets higher layers inject capabilities that reach the MCP
@@ -1234,6 +1245,7 @@ func (s *Server) Start() error {
 	// JSON-RPC, enrollment and discovery alike -- before routing,
 	// authentication or the sealed window does work on its behalf.
 	s.httpSrv = newHTTPServer(s.clientLimit.HTTP(mux))
+	s.httpSrv.ConnState = s.peerStanding.ConnState()
 
 	proto := "HTTP"
 	if s.tlsConfig != nil {

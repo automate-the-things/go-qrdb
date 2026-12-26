@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package embedded
 
@@ -37,9 +36,12 @@ type ReplicaForwarder interface {
 	// leader-only error (service.AdminCredentialNotLeaderError and its
 	// siblings) to the leader at leaderAddr, as caller, and returns the
 	// status and payload of the frame the leader answered. forwarded is
-	// false when the leader could not be resolved or reached; the call is
-	// then answered the refusal. Unlike Forward it is a single hop by
-	// address, not a placement-based retry across a replica set.
+	// false only when the frame was not sent: the leader could not be
+	// resolved or reached. The call is then answered the refusal. A frame
+	// that was sent and got no answer may have been applied, so forwarded is
+	// true and the status is that failure's: unavailable, or deadline
+	// exceeded. Unlike Forward it is a single hop by address, not a
+	// placement-based retry across a replica set.
 	ForwardToLeader(ctx context.Context, caller *auth.Identity, method, database string, payload []byte, leaderAddr string) (status uint16, body []byte, forwarded bool)
 }
 

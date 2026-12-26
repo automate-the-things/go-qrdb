@@ -1,16 +1,15 @@
 // Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package lifecycle
 
@@ -49,7 +48,7 @@ type homeFixture struct {
 // newHomeFixture builds the registry with its system barrier sealed under
 // sysStrat, unsealed, and a pebble LocalTenantHomes over it. Tenants inherit
 // the system barrier's posture: a software strategy encrypts, none does not.
-func newHomeFixture(t *testing.T, sysStrat seal.SealingStrategy) *homeFixture {
+func newHomeFixture(t testing.TB, sysStrat seal.SealingStrategy) *homeFixture {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
 	system, err := seal.NewStorageBarrier(logger, seal.NewMemoryBackend(),
@@ -78,7 +77,7 @@ func encryptedHomeFixture(t *testing.T) *homeFixture {
 
 // newHomes returns a LocalTenantHomes over the fixture's registry, as a
 // node (re)started over the same data would build.
-func (f *homeFixture) newHomes(t *testing.T) *LocalTenantHomes {
+func (f *homeFixture) newHomes(t testing.TB) *LocalTenantHomes {
 	t.Helper()
 	homes, err := NewLocalTenantHomes(LocalTenantHomesConfig{
 		Backend:  database.BackendPebble,
@@ -93,7 +92,7 @@ func (f *homeFixture) newHomes(t *testing.T) *LocalTenantHomes {
 }
 
 // addTenant reserves, registers and initializes an isolated tenant.
-func (f *homeFixture) addTenant(t *testing.T, id string) *seal.TenantBarrier {
+func (f *homeFixture) addTenant(t testing.TB, id string) *seal.TenantBarrier {
 	t.Helper()
 	ctx := context.Background()
 	sealtest.ReserveVolumeTenant(t, f.alloc, id)
@@ -107,7 +106,7 @@ func (f *homeFixture) addTenant(t *testing.T, id string) *seal.TenantBarrier {
 }
 
 // barrier returns the tenant's live barrier.
-func (f *homeFixture) barrier(t *testing.T, id string) *seal.TenantBarrier {
+func (f *homeFixture) barrier(t testing.TB, id string) *seal.TenantBarrier {
 	t.Helper()
 	tb, err := f.reg.GetTenant(id)
 	if err != nil {
