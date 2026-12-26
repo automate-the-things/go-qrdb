@@ -16,6 +16,7 @@ package service
 import (
 	"strings"
 
+	"github.com/jeremyhahn/go-qrdb/internal/holds"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 )
@@ -157,6 +158,12 @@ var hardConfinedMaterialPrefixes = []string{
 // no databases:* authorization, so the whole prefix is refused.
 // database.KVCatalog writes it through the node's own store, never through
 // the embedded decorators, and its own scans are rooted at this prefix.
+//
+// holds.KeyPrefix holds the hold records: a target is out of service while
+// one stands, and only its source lifts it. One deleted through the embedded
+// KV would lift another source's hold, and one forged would take a target out
+// of service, so the whole prefix is refused. holds.Store reaches it through
+// the node's own store, never through the embedded decorators.
 var hardConfinedWholePrefixes = []string{
 	InternalKeyPrefixSystem + "credentials/",
 	credentials.MigrationClaimPrefix,
@@ -171,6 +178,7 @@ var hardConfinedWholePrefixes = []string{
 	pendingSystemSOConfinedKey,
 	pendingAdminCertConfinedKey,
 	database.CatalogKeyPrefix,
+	holds.KeyPrefix,
 }
 
 // pendingSystemSOConfinedKey is the raw key of the ceremony -> first-boot
