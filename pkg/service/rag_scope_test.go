@@ -58,6 +58,13 @@ func (v *ragVectors) UpsertVector(_ context.Context, req *UpsertVectorRequest) (
 	return &UpsertVectorResponse{Success: true}, nil
 }
 
+func (v *ragVectors) DeleteVector(_ context.Context, req *DeleteVectorRequest) (*DeleteVectorResponse, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.vecs[req.Namespace], req.ID)
+	return &DeleteVectorResponse{Success: true}, nil
+}
+
 func (v *ragVectors) SearchSimilar(_ context.Context, req *SearchSimilarRequest) (*SearchSimilarResponse, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()

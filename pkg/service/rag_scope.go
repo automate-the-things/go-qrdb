@@ -153,8 +153,8 @@ type RAGKVStore interface {
 // the database's "<tenant>/<database>/" keyspace. A database drop therefore
 // reclaims its RAG records with the rest of its keyspace.
 //
-// The RAG service is a node-wide singleton, and its keys are
-// "rag:{namespace}:{document}:{chunk}", which name no tenant: read from the
+// The RAG service is a node-wide singleton, and its keys (internal/ragkey)
+// hold the namespace, the document and the chunk, and name no tenant: read from the
 // node's shared store, two tenants using the same namespace and document ID
 // overwrote each other's chunk text. It is the only store NewRAGService
 // accepts, so the service cannot be composed unscoped.

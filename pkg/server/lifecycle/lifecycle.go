@@ -1492,6 +1492,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		infra.RAGConfig,
 		n.Vector,
 		n.KV,
+		infra.Host,
 		log,
 	)
 	if err != nil {
