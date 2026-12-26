@@ -14,6 +14,8 @@
 
 package rest
 
+import "strconv"
+
 // healthCheckError is returned when the initial health check during
 // Connect fails.
 type healthCheckError struct{}
@@ -46,6 +48,19 @@ func (e *jsonEncodeError) Error() string {
 // Unwrap returns the underlying error.
 func (e *jsonEncodeError) Unwrap() error {
 	return e.Err
+}
+
+// uncarriableTagError is returned for a tag filter the comma-separated
+// key=value query parameter cannot carry unchanged.
+type uncarriableTagError struct {
+	Key   string
+	Value string
+}
+
+// Error returns a human-readable description.
+func (e *uncarriableTagError) Error() string {
+	return "tag " + strconv.Quote(e.Key) + "=" + strconv.Quote(e.Value) +
+		" cannot be sent in a REST query: a key must not be empty or contain \",\" or \"=\", a value must not contain \",\", and neither may start or end with space"
 }
 
 // jsonDecodeError is returned when JSON unmarshaling fails.

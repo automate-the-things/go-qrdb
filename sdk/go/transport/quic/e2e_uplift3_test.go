@@ -49,9 +49,11 @@ func TestE2E_Auth_EnableUser_RPCError(t *testing.T) {
 
 func TestE2E_Auth_DisableUser_RPCError(t *testing.T) {
 	srv, tr := startE2EServer(t)
-	srv.SetResponder("user.Disable", func(_ []byte) (uint16, []byte) {
-		return wire.StatusError, []byte("forbidden")
-	})
+	for _, method := range []string{"user.Disable", "user.Suspend", "user.Unsuspend"} {
+		srv.SetResponder(method, func(_ []byte) (uint16, []byte) {
+			return wire.StatusError, []byte("forbidden")
+		})
+	}
 	assertQuicRequestError(t, tr.DisableUser(context.Background(), 1))
 	assertQuicRequestError(t, tr.SuspendUser(context.Background(), 1))
 	assertQuicRequestError(t, tr.UnsuspendUser(context.Background(), 1))

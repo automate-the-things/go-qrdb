@@ -61,7 +61,7 @@ func (t *Transport) RAGIngestDocument(ctx context.Context, req *transport.RAGIng
 	}
 	respBytes, err := t.call(ctx, "rag.IngestDocument", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "RAGIngestDocument", Err: err}
+		return nil, err
 	}
 	var resp pb.RAGIngestDocumentResponse
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
@@ -92,7 +92,7 @@ func (t *Transport) RAGQuery(ctx context.Context, req *transport.RAGQueryRequest
 	}
 	respBytes, err := t.call(ctx, "rag.Query", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "RAGQuery", Err: err}
+		return nil, err
 	}
 	var resp pb.RAGQueryResponse
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
@@ -125,7 +125,7 @@ func (t *Transport) RAGDeleteDocument(ctx context.Context, req *transport.RAGDel
 	}
 	respBytes, err := t.call(ctx, "rag.DeleteDocument", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "RAGDeleteDocument", Err: err}
+		return nil, err
 	}
 	var resp pb.RAGDeleteDocumentResponse
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
@@ -152,7 +152,7 @@ func (t *Transport) RAGListDocuments(ctx context.Context, req *transport.RAGList
 	}
 	respBytes, err := t.call(ctx, "rag.ListDocuments", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "RAGListDocuments", Err: err}
+		return nil, err
 	}
 	var resp pb.RAGListDocumentsResponse
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {

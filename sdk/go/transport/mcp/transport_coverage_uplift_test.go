@@ -45,6 +45,7 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -878,14 +879,16 @@ func TestWatchPoll_DeliversFullEvent(t *testing.T) {
 }
 
 // TestWatchPoll_TransientErrorRetries exercises the qrdb_watch error branch
-// followed by recovery. The first call returns an error result; the second
+// followed by recovery. The first call returns an unavailable node; the second
 // returns a valid (empty) result. The poll loop must retry after the
 // transient error.
 func TestWatchPoll_TransientErrorRetries(t *testing.T) {
 	scripts := map[string][]func() (*mcp.CallToolResult, error){
 		"qrdb_watch": {
 			func() (*mcp.CallToolResult, error) {
-				return mcp.NewToolResultError("temporary"), nil
+				res := mcp.NewToolResultError("node is draining")
+				res.StructuredContent = wire.ErrorEnvelope{Error: &wire.ErrorPayload{Code: wire.CodeUnavailable, Message: "node is draining"}}
+				return res, nil
 			},
 			func() (*mcp.CallToolResult, error) {
 				return mcp.NewToolResultText(`{"events":[{"type":"PUT","kv":{"Key":"a2V5","Value":"dg=="}}],"revision":3,"watch_id":1}`), nil

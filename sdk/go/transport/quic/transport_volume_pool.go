@@ -36,7 +36,7 @@ func (t *Transport) ListPools(ctx context.Context) ([]transport.VolumePool, erro
 	}
 	respBytes, err := t.call(ctx, "volumepool.List", nil)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "ListPools", Err: err}
+		return nil, err
 	}
 	var resp pb.VolumePoolListResponse
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
@@ -60,7 +60,7 @@ func (t *Transport) GetPool(ctx context.Context, name string) (*transport.Volume
 	}
 	respBytes, err := t.call(ctx, "volumepool.Get", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "GetPool", Err: err}
+		return nil, err
 	}
 	var resp pb.VolumePoolDetail
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
@@ -87,7 +87,7 @@ func (t *Transport) CreatePool(ctx context.Context, req *transport.CreateVolumeP
 	}
 	respBytes, err := t.call(ctx, "volumepool.Create", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "CreatePool", Err: err}
+		return nil, err
 	}
 	var resp pb.VolumePool
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
@@ -122,7 +122,7 @@ func (t *Transport) UpdatePool(ctx context.Context, req *transport.UpdateVolumeP
 	}
 	respBytes, err := t.call(ctx, "volumepool.Update", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "UpdatePool", Err: err}
+		return nil, err
 	}
 	var resp pb.VolumePool
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
@@ -143,7 +143,7 @@ func (t *Transport) DeletePool(ctx context.Context, name string) error {
 		return &transport.RequestError{Method: "DeletePool", Err: err}
 	}
 	if _, err := t.call(ctx, "volumepool.Delete", payload); err != nil {
-		return &transport.RequestError{Method: "DeletePool", Err: err}
+		return err
 	}
 	return nil
 }
@@ -167,7 +167,7 @@ func (t *Transport) ListPoolTenants(ctx context.Context, req *transport.ListVolu
 	}
 	respBytes, err := t.call(ctx, "volumepool.ListTenants", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "ListPoolTenants", Err: err}
+		return nil, err
 	}
 	var resp pb.VolumePoolListTenantsResponse
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
@@ -215,7 +215,7 @@ func (t *Transport) volumeMoveCall(ctx context.Context, method, quicMethod strin
 	}
 	respBytes, err := t.call(ctx, quicMethod, payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: method, Err: err}
+		return nil, err
 	}
 	var m pb.VolumePoolMove
 	if err := proto.Unmarshal(respBytes, &m); err != nil {

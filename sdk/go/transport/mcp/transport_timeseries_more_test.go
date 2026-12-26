@@ -17,6 +17,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -195,6 +196,36 @@ func TestTSSetRetention_ServiceError(t *testing.T) {
 		Policy: &transport.TSRetentionPolicy{DurationNs: int64(time.Hour)},
 	}); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+// TestTSSetRetention_InexactSecondsRefused pins that a policy the tool's
+// whole-second fields cannot carry is refused before the wire: cut to zero, a
+// duration would keep every point and a resolution would turn downsampling
+// off.
+func TestTSSetRetention_InexactSecondsRefused(t *testing.T) {
+	for name, policy := range map[string]*transport.TSRetentionPolicy{
+		"sub-second duration":       {DurationNs: 500_000_000},
+		"fractional duration":       {DurationNs: 1_500_000_000},
+		"negative duration":         {DurationNs: -int64(time.Hour)},
+		"sub-second resolution":     {DurationNs: int64(time.Hour), ResolutionNs: 500_000_000, Aggregation: transport.AggAvg},
+		"fractional resolution":     {DurationNs: int64(time.Hour), ResolutionNs: 1_500_000_000, Aggregation: transport.AggAvg},
+		"negative resolution":       {DurationNs: int64(time.Hour), ResolutionNs: -int64(time.Second)},
+		"negative part of a second": {DurationNs: -1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := newMockTSSvc()
+			// A policy that reached the service fails with this instead.
+			svc.setRetentErr = errors.New("reached the service")
+			tr, cleanup := connectTSInProcess(t, svc)
+			defer cleanup()
+
+			err := tr.TSSetRetention(context.Background(), &transport.TSSetRetentionRequest{Metric: "cpu", Policy: policy})
+			var re *transport.RequestError
+			if !errors.As(err, &re) || re.Method != "TSSetRetention" || !strings.Contains(err.Error(), "whole number of seconds") {
+				t.Fatalf("error = %v, want a TSSetRetention RequestError before the wire", err)
+			}
+		})
 	}
 }
 

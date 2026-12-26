@@ -1,0 +1,3 @@
+Fixed:
+
+- **The Go SDK's transports refuse or carry what they were given (#3046).** `WatchPrefix("")` over gRPC and unix watches every key. The MCP transport refuses a retention that is not a whole number of seconds and ends a watch the tool refuses instead of polling it for ever. QUIC calls before `Connect` return a `ConnectionError`, and QUIC refusals keep their status, reason and retry delay for `errors.As`; the `Method` of such a `RequestError` is now the wire method, such as `tenant.Get`. The REST barrier and ceremony verbs refuse a nil request, and REST time-series calls refuse a tag the query form cannot carry. `CreateNamespace` over gRPC, unix and QUIC reads the vector index type in any case and refuses an unknown one instead of building HNSW.

@@ -64,6 +64,30 @@ func TestNilRequest_RefusedBeforeTheWire(t *testing.T) {
 			_, err := rt.RecoveryShareClaimComplete(ctx, nil)
 			return err
 		},
+		"BarrierInitializeShamir": func() error {
+			_, err := rt.BarrierInitializeShamir(ctx, nil)
+			return err
+		},
+		"BarrierGenerateRecoveryKeys": func() error {
+			_, err := rt.BarrierGenerateRecoveryKeys(ctx, nil)
+			return err
+		},
+		"BarrierRekeyStart": func() error {
+			_, err := rt.BarrierRekeyStart(ctx, nil)
+			return err
+		},
+		"BarrierOfficerRevoke": func() error {
+			_, err := rt.BarrierOfficerRevoke(ctx, nil)
+			return err
+		},
+		"CeremonyInitialize": func() error {
+			_, err := rt.CeremonyInitialize(ctx, nil)
+			return err
+		},
+		"CeremonySignCSR": func() error {
+			_, err := rt.CeremonySignCSR(ctx, nil)
+			return err
+		},
 	}
 	for method, call := range cases {
 		t.Run(method, func(t *testing.T) {

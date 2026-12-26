@@ -22,7 +22,7 @@ func (t *Transport) callJSON(ctx context.Context, method, op string, req, out an
 	}
 	data, err := t.call(ctx, op, payload)
 	if err != nil {
-		return &transport.RequestError{Method: method, Err: err}
+		return err
 	}
 	if out == nil {
 		return nil
