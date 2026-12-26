@@ -184,6 +184,13 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    and once its run mode is claimed commits the same features
    before its store opens. Tested by `TestNewStandaloneNode_*Ledger*` and
    `TestNewStandaloneNode_OlderBinaryRefusesTheDataDir` (`sdk/go/node`).
+   Every other start without a clustered Raft host reads the ledger too,
+   before `lifecycle.ClaimRunMode` makes the first write under the directory:
+   `qrdbd` (`cmd/qrdbd/start.go`), the Go SDK's in-process server
+   (`sdk/go/standalone/server.go`) and the desktop application's embedded
+   server (`cmd/qrdb/bindings_server.go`). A refused start leaves the
+   directory as it was. Tested by
+   `TestStandaloneStart_RefusesUnsupportedLedgerFeature` in each of the three.
 
    Four features say that a data directory holds, or its cluster may write,
    the data of a build tag, and only a build with the tag supports them
