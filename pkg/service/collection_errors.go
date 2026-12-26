@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -104,12 +103,20 @@ func (e *CollectionInvalidIDStrategyError) Error() string {
 	return "service: invalid collection ID strategy: " + e.Strategy
 }
 
-// CollectionMissingFieldHashError is returned when the field_hash ID
-// strategy is specified but no field name is provided.
-type CollectionMissingFieldHashError struct{}
+// CollectionMissingFieldHashError is returned when the field_hash ID strategy
+// has nothing to hash: no field name is provided, the name provided is the
+// document identity itself, or a document to be inserted does not carry the
+// named field.
+type CollectionMissingFieldHashError struct {
+	// reason describes the case; empty means no field name was provided.
+	reason string
+}
 
 // Error returns a human-readable description.
 func (e *CollectionMissingFieldHashError) Error() string {
+	if e.reason != "" {
+		return "service: field_hash ID strategy: " + e.reason
+	}
 	return "service: field_hash ID strategy requires a field_hash field name"
 }
 

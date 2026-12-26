@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package node provides turnkey builders for embedding QRDB as either a
 // standalone (engine-direct, no Raft state machine) or a clustered (full
@@ -1600,7 +1599,7 @@ type Node struct {
 	peerAttestation *middleware.PeerAttestationGate
 
 	// joinAttestation carries WithJoinAttestation from the node constructor
-	// to the feature gate (raftbackend.NewFeatureGate).
+	// to the feature gate (newFeatureGate).
 	joinAttestation *joinattest.Gate
 
 	// trustPool is the dynamic client-auth trust pool (pkg/clienttrust)
@@ -2853,7 +2852,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		n.databaseObjstoreOpener(pending.cfg.Raft.DataDir, pending.cfg))
 	n.dbManager = dbManager
 
-	gate, err := raftbackend.NewFeatureGate(host, pending.cfg.Raft.ReplicaID, shard.ShardKV, pending.cfg.Raft.DataDir, n.joinAttestation)
+	gate, err := n.newFeatureGate(host, pending.cfg)
 	if err != nil {
 		_ = host.Close()
 		_ = dbManager.Close()
@@ -3054,6 +3053,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		// service.RestoreShardOnline). Mirrors cmd/qrdbd/start.go's wiring.
 		if n.raftBackend != nil && svcNode.Backup != nil {
 			service.SetShardRestarter(svcNode.Backup, n.raftBackend)
+			service.SetPlatformBackupGuard(svcNode.Backup, n.raftBackend, svcNode.Tenant)
 		}
 		reconciler = ti.Reconciler
 		// A node placement assigns to a tenant's group registers the
@@ -3236,6 +3236,24 @@ func (n *Node) attachVolumeCatalog(host service.Host) error {
 		}
 	}
 	return nil
+}
+
+// newFeatureGate returns the feature gate for the groups of host, logging to
+// the node's logger, or nil when host has no transport: its groups hold only
+// this process and need no gate. It is raftbackend.NewFeatureGate with the
+// node's logger, and both clustered start paths build their gate here.
+func (n *Node) newFeatureGate(host *quicraft.Host, cfg *qrdbconfig.Config) (*featuregate.Gate, error) {
+	if host.NodeIdentity() == "" {
+		return nil, nil
+	}
+	return featuregate.New(featuregate.Config{
+		Self:            featuregate.Self{ReplicaID: cfg.Raft.ReplicaID},
+		SystemShardID:   shard.ShardKV,
+		Members:         featuregate.HostMembership(host),
+		LedgerDir:       cfg.Raft.DataDir,
+		JoinAttestation: n.joinAttestation,
+		Logger:          n.logger,
+	})
 }
 
 // startTenantMoves wires tenant moves between volume pools over the catalog
@@ -4120,7 +4138,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	}
 	n.host = host
 
-	gate, err := raftbackend.NewFeatureGate(host, cfg.Raft.ReplicaID, shard.ShardKV, cfg.Raft.DataDir, n.joinAttestation)
+	gate, err := n.newFeatureGate(host, cfg)
 	if err != nil {
 		_ = host.Close()
 		return nil, &HostCreateError{Err: err}

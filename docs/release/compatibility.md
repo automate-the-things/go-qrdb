@@ -3,19 +3,18 @@
 > **Status: NORMATIVE; choices A to G adopted as recommended** · Scope: go-qrdb · Last verified: 2026-12-10
 
 <!--
-Copyright 2026 Jeremy Hahn
+Copyright (c) 2026 Jeremy Hahn
+Copyright (c) 2026 Automate The Things, LLC
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+This file is part of go-qrdb.
 
-http://www.apache.org/licenses/LICENSE-2.0
+go-qrdb is dual-licensed:
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact licensing@automatethethings.com for commercial licensing options.
 -->
 
 What go-qrdb promises its users about change: which surfaces are public, what
@@ -79,7 +78,7 @@ with `make format-fixtures`; an existing fixture is never edited.
 | `sdk/go` exported API | the module's semantic version | `TestExportedAPI_MatchesGolden` (`sdk/go/internal/apisurface`, golden `exported_api.golden`) |
 | Protobuf services | the package version, `qrdb.v1` | `scripts/check-proto-breaking.sh` |
 | REST routes | the release's semantic version (paths carry no version prefix) | `TestRouteTable_MatchesGolden` (`pkg/api/rest`, golden `route_table.golden`) |
-| Node-to-node wire protocol | `capabilities.WireVersion`; per channel: the ALPN identifiers `clusterenroll.ProtocolV1` (`qrdb-enroll/1`) and `keydelivery.ProtocolV1` (`qrdb-keydelivery/1`), the signed forward assertion's `forward.WireVersion` (`qrdb-forward/1`), and the Raft wire version of go-quicraft (see [rolling-upgrades](../rolling-upgrades/engineering.md)) | `capabilities.v1.json` |
+| Node-to-node wire protocol | `capabilities.WireVersion`; per channel: the ALPN identifiers `clusterenroll.ProtocolV1` (`qrdb-enroll/1`) and `keydelivery.ProtocolV1` (`qrdb-keydelivery/1`), the signed forward assertion's `forward.WireVersion` (`qrdb-forward/1`), and the Raft wire version of go-quicraft (see [rolling-upgrades](../rolling-upgrades/engineering.md)) | `capabilities.v1.json`, `capabilities.v2.json` |
 | etcd-compatible surface | the etcd v3 API it serves, reported by `Maintenance.Status` as `etcd.ServerVersion` (`3.5.13`) | `TestMaintenanceServer_Status_ServingGroupFields` (`pkg/api/etcd`) pins the reported version; the upstream etcd client (`go.etcd.io/etcd/client/v3`) in the integration suite; the upstream etcd client suites arrive with [etcd-kubernetes-conformance](../etcd-kubernetes-conformance/README.md) |
 | Seed document | `seed.DocumentVersion` (1) | `TestSeedDocument_Current` and `TestSeedDocument_Fixtures` (`pkg/firstboot/seed`, fixture `seed-document.v1.json`) |
 

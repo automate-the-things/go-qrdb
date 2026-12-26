@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package index
 
@@ -53,6 +52,18 @@ type IndexServicer interface {
 	// to their matching entry keys. Returns IndexNotFoundError if the
 	// index does not exist.
 	Scan(ctx context.Context, indexName string, start, end []byte) (map[string][][]byte, error)
+
+	// Page returns one page of the specified index: at most req.Limit
+	// entries, in value then key order, and the position the next page
+	// continues from (see IndexPageRequest and Page). A page may hold fewer
+	// entries than the limit, or none, while more follow: continue on
+	// Page.More, not on the count. A limit outside 1..MaxPageLimit is refused
+	// with *PageLimitError before anything is read, a position that is not
+	// one of this index with *InvalidPagePositionError, and an index that
+	// cannot read a bounded page with *PageUnsupportedError, never answered
+	// from a full scan. Returns IndexNotFoundError if the index does not
+	// exist.
+	Page(ctx context.Context, req IndexPageRequest) (*Page, error)
 
 	// ListIndexes returns the names of all registered indexes.
 	ListIndexes(ctx context.Context) ([]string, error)
