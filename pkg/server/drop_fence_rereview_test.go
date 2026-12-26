@@ -42,13 +42,13 @@ type droppingCatalog struct {
 	once bool
 }
 
-func (c *droppingCatalog) DatabaseExists(tenantID, name string) bool {
-	exists := c.managerCatalog.DatabaseExists(tenantID, name)
+func (c *droppingCatalog) DatabaseExists(tenantID, name string) (bool, error) {
+	exists, err := c.managerCatalog.DatabaseExists(tenantID, name)
 	if !c.once {
 		c.once = true
 		c.drop()
 	}
-	return exists
+	return exists, err
 }
 
 // A drop that completes between resolve's refusal check and the moment it
