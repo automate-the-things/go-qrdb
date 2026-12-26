@@ -30,6 +30,7 @@ import (
 
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -326,17 +327,17 @@ func writeAndAwaitLogRange(ctx context.Context, t *testing.T, host *quicraft.Hos
 	return lr
 }
 
-// TestRaftBackendFactory_WithSnapshotSettings_CompactsLog proves a dedicated
+// TestRaftBackendFactory_RaftConfig_CompactsLog proves a dedicated
 // shard takes the snapshot cadence it is given: with a snapshot every 20
 // entries and 5 retained, writing well past the cadence compacts the log, so
 // its first index rises above one. A replica that falls behind that index can
 // only catch up by snapshot install.
-func TestRaftBackendFactory_WithSnapshotSettings_CompactsLog(t *testing.T) {
+func TestRaftBackendFactory_RaftConfig_CompactsLog(t *testing.T) {
 	host, _ := newSharedTestHost(t)
 	reg := newVolumePooledRegistry(t)
 	src := newFakeRaftInfoSource()
 	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger(),
-		WithSnapshotSettings(20, 5))
+		withRaftConfig(qrdbconfig.RaftConfig{SnapshotEntries: 20, CompactionOverhead: 5}))
 	t.Cleanup(func() { _ = f.CloseAll() })
 
 	ctx := context.Background()
@@ -362,11 +363,8 @@ func TestRaftBackendFactory_DefaultSnapshotSettings_KeepsLog(t *testing.T) {
 	reg := newVolumePooledRegistry(t)
 	src := newFakeRaftInfoSource()
 	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger(),
-		WithSnapshotSettings(0, 0))
+		withRaftConfig(qrdbconfig.RaftConfig{}))
 	t.Cleanup(func() { _ = f.CloseAll() })
-	if f.snapshotEntries != 0 || f.compactionOverhead != 0 {
-		t.Fatalf("snapshot settings = (%d, %d), want the zero defaults", f.snapshotEntries, f.compactionOverhead)
-	}
 
 	ctx := context.Background()
 	dataRoot, _ := registerVolumeTenant(t, reg, "sd")
