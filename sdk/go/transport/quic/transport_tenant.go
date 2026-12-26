@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/enrollconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/holderconv"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/placementsend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantinit"
 )
@@ -43,6 +44,12 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	}
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
+	}
+
+	// A placement policy goes only to a server that lists
+	// serving-set-placement as active: another would drop it.
+	if err := placementsend.Require(ctx, req, t.Capabilities, permissionDeniedStatus); err != nil {
+		return nil, err
 	}
 
 	payload, err := proto.Marshal(enrollconv.TenantCreateRequest(req))
