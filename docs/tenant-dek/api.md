@@ -125,7 +125,9 @@ key and answer the status shape. Neither can be undone:
 - **Destroy** works on an enabled or a disabled key. It removes every
   version's wrapped key, provider ID and key reference from the key's record
   and sets `destroyed_at`. Data sealed under the key cannot be decrypted
-  through the API again. The name stays taken: status and list still show the
+  through the API again. Earlier revisions of the key's record still hold the
+  wrapped keys until the store's next node compaction (#2905). The name stays
+  taken: status and list still show the
   key, and creating it again is refused (409 / `ALREADY_EXISTS`). Destroying a
   destroyed key succeeds.
 
