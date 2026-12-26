@@ -655,6 +655,9 @@ func testTenantIsolationTypeSuccessOverProtocol(t *testing.T, node *multiProtoNo
 
 	for _, tc := range cases {
 		id := fmt.Sprintf("%s-%s-auto%v", base, tc.isolationType, tc.autoUnseal)
+		if tc.isolationType == "raft" {
+			waitForNodeRaftTenantFeatures(t, node)
+		}
 
 		// A system-managed tenant's CA serves from create and signs the
 		// admin's CSR. A self-managed one is sealed at create, and this node

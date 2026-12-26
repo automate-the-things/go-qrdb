@@ -113,6 +113,9 @@ func TestTenantAdmin_ReadableTheMomentTheCreateAnswers(t *testing.T) {
 					if err != nil {
 						t.Fatalf("NewCSR: %v", err)
 					}
+					if tc.isolation == tenant.IsolationRaft {
+						waitForEmbeddedRaftTenantFeatures(t, n)
+					}
 					res, err := svc.TenantOnboarding.OnboardTenant(ctx, &service.OnboardTenantRequest{
 						ID:                tc.id,
 						Name:              tc.id,
