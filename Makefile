@@ -2140,7 +2140,8 @@ LINT_GATES_LEGS       := gates buildgates analyzer
 LINT_GATES_buildgates := check-action-pins test-it-prebuild-trace
 LINT_GATES_analyzer   := test-secure-analyzer
 LINT_GATES_gates      := test-require-tool check-bundled-gosec test-bundled-gosec \
-	check-tool-versions test-tool-versions check-proto-breaking test-proto-breaking test-deps-check test-trivy-db \
+	check-tool-versions test-tool-versions check-proto-breaking test-proto-breaking \
+	check-licence-headers test-licence-headers test-deps-check test-trivy-db \
 	test-cluster-cpus test-build-webui test-ci-image test-in-toolchain-image \
 	test-nightly-signal test-coverratchet test-coverage-merge-subprocess \
 	check-publication-bound test-publication-bound test-public-releasable \
@@ -2327,6 +2328,17 @@ check-proto-breaking:
 .PHONY: test-proto-breaking
 test-proto-breaking:
 	@./scripts/check-proto-breaking_test.sh
+
+# A line added against LICENCE_HEADER_BASE must not bring back the Apache header (#3010).
+LICENCE_HEADER_BASE ?= HEAD^1
+
+.PHONY: check-licence-headers
+check-licence-headers:
+	@./scripts/check-licence-headers.sh '$(LICENCE_HEADER_BASE)'
+
+.PHONY: test-licence-headers
+test-licence-headers:
+	@./scripts/check-licence-headers_test.sh
 
 # The gosec bundled in golangci-lint is read from the binary and compared with GOLANGCI_GOSEC_VERSION.
 .PHONY: check-bundled-gosec
