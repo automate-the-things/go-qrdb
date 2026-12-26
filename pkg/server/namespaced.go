@@ -28,8 +28,10 @@ import (
 // *DatabaseServices to be pre-registered.
 type DatabaseCatalog interface {
 	// DatabaseExists reports whether a database with the given name exists
-	// and is accessible to the given tenant.
-	DatabaseExists(tenantID, name string) bool
+	// and is accessible to the given tenant. A lookup that fails returns its
+	// error: false with a nil error only ever means there is no such database
+	// for the tenant.
+	DatabaseExists(tenantID, name string) (bool, error)
 }
 
 // isRangeOp reports whether op addresses a range of keys rather than a single
