@@ -15,7 +15,6 @@ package tenant
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -93,6 +92,12 @@ func swapTenantRecord(ctx context.Context, r tenantRecordReader, swapper tenantR
 		if err != nil {
 			return nil, err
 		}
+		// The create owner is no field of info, so a rewrite carries it over
+		// from the bytes it read.
+		owner, err := recordOwner(read)
+		if err != nil {
+			return nil, err
+		}
 		inherited := inheritQuotas(r, info)
 		settle, err := mutate(info)
 		if err != nil {
@@ -104,7 +109,7 @@ func swapTenantRecord(ctx context.Context, r tenantRecordReader, swapper tenantR
 		}
 		info.UpdatedAt = time.Now().UTC()
 
-		next, err := json.Marshal(info)
+		next, err := encodeRecord(info, owner)
 		if err != nil {
 			serr := &StoreError{Op: "marshal", Err: err}
 			settle(serr)

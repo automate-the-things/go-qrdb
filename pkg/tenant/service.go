@@ -178,6 +178,9 @@ type createTenantConfig struct {
 	// record has committed (WithFirstAdmin). CreateTenant refuses a create
 	// with none unless FirstAdminExempt holds (requireFirstAdmin).
 	firstAdmin FirstAdminBinder
+
+	// owner is stamped on the record as its create owner (WithCreateOwner).
+	owner string
 }
 
 // WithIsolationPolicy opts the new tenant into TenantIsolationPolicyStrict
@@ -1053,9 +1056,9 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	// Check for existing tenant metadata. Like the tombstone check this is a
 	// fast refusal before provisioning; the fenced commit decides.
 	key := metadataPrefix + id
-	_, err = s.store.Get(ctx, key)
+	existing, err := s.store.Get(ctx, key)
 	if err == nil {
-		return nil, ErrTenantAlreadyExists
+		return resumeCreate(ctx, s.logger, cfg, id, existing, s.UndoCreateTenant, s.activate)
 	}
 	if !errors.Is(err, seal.ErrSecretNotFound) {
 		return nil, &StoreError{Op: "check-exists", Err: err}
@@ -1166,7 +1169,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		info.Quotas = &quota.Quotas{CurrentRaftGroups: 1}
 	}
 
-	data, err := json.Marshal(info)
+	data, err := encodeRecord(info, cfg.owner)
 	if err != nil {
 		// Roll back barrier registration on marshal failure.
 		_ = s.registry.UnregisterTenant(id)
@@ -1810,13 +1813,14 @@ func (s *TenantService) checkLocalResolution(ctx context.Context, info *TenantIn
 // record. That is strictly less work than DROP DATABASE already performs
 // synchronously on the same key-at-a-time path.
 func (s *TenantService) DeleteTenant(ctx context.Context, tenantID string) error {
-	return s.deleteTenant(ctx, tenantID, newTombstone)
+	return s.deleteTenant(ctx, tenantID, newTombstone, "")
 }
 
 // deleteTenant is DeleteTenant with the tombstone its fence writes built by
 // mint: newTombstone for a deletion, newUndoneTombstone for an undone create
-// (see UndoCreateTenant). Every other step is the same for both.
-func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint tombstoneMinter) error {
+// (see UndoCreateTenant). Every other step is the same for both. A non-empty
+// owner limits it to a tenant created under that owner; see UndoOwnedCreate.
+func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint tombstoneMinter, owner string) error {
 	if tenantID == "" {
 		return ErrEmptyTenantID
 	}
@@ -1833,7 +1837,7 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 
 	// Read the tenant BEFORE anything is destroyed: the tombstone records
 	// what the tenant was, and the reclamation needs to know where it lived.
-	info, err := s.GetTenant(ctx, tenantID)
+	data, info, err := s.GetTenantRecord(ctx, tenantID)
 	if err != nil {
 		if errors.Is(err, ErrTenantNotFound) {
 			// A tenant whose metadata is already gone but whose id is
@@ -1846,6 +1850,10 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 				return s.finishTeardown(ctx, tenantID)
 			}
 		}
+		return err
+	}
+
+	if err := requireRecordOwner(data, owner); err != nil {
 		return err
 	}
 
@@ -1878,7 +1886,12 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 	if err != nil {
 		return err
 	}
-	if err := s.fence(ctx, tenantID, ts); err != nil {
+	if owner != "" {
+		err = fenceOwned(ctx, s.store, tenantID, owner, ts)
+	} else {
+		err = s.fence(ctx, tenantID, ts)
+	}
+	if err != nil {
 		return err
 	}
 

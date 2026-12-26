@@ -16,6 +16,7 @@ package seedsvc
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot/seed"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -57,6 +59,12 @@ type fakeTenants struct {
 	listErr error
 	undoErr error
 	undone  []string
+	// undoOwner is the owner the last undo was limited to.
+	undoOwner string
+	// owner and status are every served tenant's; foreign and active when
+	// unset.
+	owner  string
+	status tenant.Status
 }
 
 func (f *fakeTenants) GetTenant(_ context.Context, id string) (*tenant.TenantInfo, error) {
@@ -66,7 +74,19 @@ func (f *fakeTenants) GetTenant(_ context.Context, id string) (*tenant.TenantInf
 	if !slices.Contains(f.ids, id) {
 		return nil, tenant.ErrTenantNotFound
 	}
-	return &tenant.TenantInfo{ID: id}, nil
+	status := f.status
+	if status == "" {
+		status = tenant.StatusActive
+	}
+	return &tenant.TenantInfo{ID: id, Status: status}, nil
+}
+
+func (f *fakeTenants) GetTenantWithOwner(ctx context.Context, id string) (*tenant.TenantInfo, string, error) {
+	info, err := f.GetTenant(ctx, id)
+	if err != nil {
+		return nil, "", err
+	}
+	return info, f.owner, nil
 }
 
 func (f *fakeTenants) ListTenants(context.Context) ([]tenant.TenantInfo, error) {
@@ -80,8 +100,9 @@ func (f *fakeTenants) ListTenants(context.Context) ([]tenant.TenantInfo, error) 
 	return infos, nil
 }
 
-func (f *fakeTenants) UndoCreateTenant(_ context.Context, id string) error {
+func (f *fakeTenants) UndoOwnedCreate(_ context.Context, id, owner string) error {
 	f.undone = append(f.undone, id)
+	f.undoOwner = owner
 	return f.undoErr
 }
 
@@ -246,7 +267,7 @@ func newFixture(t *testing.T) *fixture {
 		databases: newDatabases(),
 	}
 	f.target = &Target{Onboarding: f.onboard, Tenants: f.tenants, Roles: f.roles, Users: f.users,
-		Databases: f.databases, UserWait: time.Second}
+		Databases: f.databases, Digest: "d1", UserWait: time.Second}
 	return f
 }
 
@@ -283,6 +304,7 @@ func TestEnsureTenantReturnsTheCertificateIssuedForACSR(t *testing.T) {
 
 func TestEnsureTenantLeavesAnExistingTenantWithItsAdmin(t *testing.T) {
 	f := newFixture(t)
+	f.tenants.owner = "firstboot-seed/d1"
 	f.tenants.ids = []string{"acme"}
 	f.users.users["acme/alice"] = &user.User{ID: 1}
 	created, issued, err := f.target.EnsureTenant(context.Background(),
@@ -292,20 +314,69 @@ func TestEnsureTenantLeavesAnExistingTenantWithItsAdmin(t *testing.T) {
 	}
 }
 
-func TestEnsureTenantRefusesAnExistingTenantWithoutTheSeedsAdmin(t *testing.T) {
+func TestEnsureTenantRefusesATenantTheSeedDidNotCreate(t *testing.T) {
+	for _, owner := range []string{"", "firstboot-seed/other"} {
+		for _, status := range []tenant.Status{tenant.StatusActive, tenant.StatusProvisioning} {
+			f := newFixture(t)
+			f.tenants.ids, f.tenants.owner, f.tenants.status = []string{"acme"}, owner, status
+			f.users.users["acme/alice"] = &user.User{ID: 1}
+			_, _, err := f.target.EnsureTenant(context.Background(),
+				seed.Tenant{ID: "acme", FirstAdmin: seed.FirstAdmin{Username: "alice"}})
+			var conflict *ConflictError
+			if !errors.As(err, &conflict) || conflict.Item != (seed.Item{Kind: seed.KindTenant, Tenant: "acme"}) {
+				t.Fatalf("owner %q, %s: err = %v, want *ConflictError for tenant acme", owner, status, err)
+			}
+			if f.onboard.req != nil {
+				t.Fatalf("owner %q, %s: a conflicting tenant was onboarded", owner, status)
+			}
+			if err := f.target.Remove(context.Background(), conflict.Item); err != nil || len(f.tenants.undone) != 0 {
+				t.Fatalf("owner %q, %s: Remove = %v, undone %v; want the tenant left alone", owner, status, err, f.tenants.undone)
+			}
+		}
+	}
+}
+
+func TestEnsureTenantOnboardsItsOwnProvisioningTenantAgain(t *testing.T) {
 	f := newFixture(t)
-	f.tenants.ids = []string{"acme"}
-	_, _, err := f.target.EnsureTenant(context.Background(),
+	f.tenants.ids, f.tenants.owner, f.tenants.status = []string{"acme"}, "firstboot-seed/d1", tenant.StatusProvisioning
+	created, _, err := f.target.EnsureTenant(context.Background(),
 		seed.Tenant{ID: "acme", FirstAdmin: seed.FirstAdmin{Username: "alice"}})
-	var conflict *ConflictError
-	if !errors.As(err, &conflict) || conflict.Item != (seed.Item{Kind: seed.KindTenant, Tenant: "acme"}) {
-		t.Fatalf("err = %v, want *ConflictError for tenant acme", err)
+	if err != nil || !created || f.onboard.req == nil || f.onboard.req.CreateOwner != "firstboot-seed/d1" {
+		t.Fatalf("EnsureTenant = %v, %v (onboarded %+v); want it onboarded under the seed's owner", created, err, f.onboard.req)
 	}
-	if msg := err.Error(); !strings.Contains(msg, "tenant acme") || !strings.Contains(msg, `"alice"`) {
-		t.Fatalf("message %q names neither the tenant nor the admin", msg)
+}
+
+// A refusal about the seed's own tenant never reports ItemExisted, so the
+// rollback removes the tenant.
+func TestEnsureTenantFailureOnItsOwnTenantIsNotAConflict(t *testing.T) {
+	for name, arrange := range map[string]func(*fixture){
+		"no admin":          func(f *fixture) {},
+		"suspended":         func(f *fixture) { f.tenants.status = tenant.StatusSuspended },
+		"onboarding failed": func(f *fixture) { f.tenants.status = tenant.StatusProvisioning; f.onboard.err = errInjected },
+	} {
+		f := newFixture(t)
+		f.tenants.ids, f.tenants.owner = []string{"acme"}, "firstboot-seed/d1"
+		arrange(f)
+		_, _, err := f.target.EnsureTenant(context.Background(),
+			seed.Tenant{ID: "acme", FirstAdmin: seed.FirstAdmin{Username: "alice"}})
+		var existed seed.ExistedError
+		if err == nil || errors.As(err, &existed) {
+			t.Fatalf("%s: err = %v, want an error that does not report ItemExisted", name, err)
+		}
 	}
-	if f.onboard.req != nil {
-		t.Fatal("a conflicting tenant was onboarded")
+}
+
+func TestTenantWritesNeedTheSeedsDigest(t *testing.T) {
+	f := newFixture(t)
+	f.target.Digest = ""
+	if _, _, err := f.target.EnsureTenant(context.Background(), seed.Tenant{ID: "acme"}); !errors.Is(err, errNoDigest) {
+		t.Fatalf("EnsureTenant: err = %v", err)
+	}
+	if err := f.target.Remove(context.Background(), seed.Item{Kind: seed.KindTenant, Tenant: "acme"}); !errors.Is(err, errNoDigest) {
+		t.Fatalf("Remove: err = %v", err)
+	}
+	if f.onboard.req != nil || len(f.tenants.undone) != 0 {
+		t.Fatal("a target with no digest wrote")
 	}
 }
 
@@ -565,6 +636,11 @@ func TestInitialisedTenantsOmitsTheSystemTenant(t *testing.T) {
 	}
 }
 
+// ownTenant serves id as a tenant this fixture's seed created.
+func (f *fixture) ownTenant(id string) {
+	f.tenants.ids, f.tenants.owner = []string{id}, "firstboot-seed/d1"
+}
+
 func TestRemoveTenantUndoesItsCreate(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
@@ -573,6 +649,9 @@ func TestRemoveTenantUndoesItsCreate(t *testing.T) {
 	}
 	if !slices.Equal(f.tenants.undone, []string{"acme"}) {
 		t.Fatalf("undone = %v, want [acme]", f.tenants.undone)
+	}
+	if f.tenants.undoOwner != "firstboot-seed/d1" {
+		t.Fatalf("the undo was limited to owner %q, want the seed's", f.tenants.undoOwner)
 	}
 	f.tenants.undoErr = tenant.ErrTenantNotFound
 	if err := f.target.Remove(ctx, seed.Item{Kind: seed.KindTenant, Tenant: "acme"}); err != nil {
@@ -588,6 +667,7 @@ func TestRemoveRoleDeletesItOnlyWhenPresent(t *testing.T) {
 	ctx := context.Background()
 	item := seed.Item{Kind: seed.KindRole, Tenant: "acme", Name: "reader"}
 	f := newFixture(t)
+	f.ownTenant("acme")
 	if err := f.target.Remove(ctx, item); err != nil || len(f.roles.deleted) != 0 {
 		t.Fatalf("absent role: err %v, deleted %v", err, f.roles.deleted)
 	}
@@ -615,6 +695,7 @@ func TestRemoveAssignmentRevokesOnlyTheSeedsRole(t *testing.T) {
 	item := seed.Item{Kind: seed.KindAssignment, Tenant: "acme", Name: "alice", Role: "reader"}
 
 	f := newFixture(t)
+	f.ownTenant("acme")
 	if err := f.target.Remove(ctx, item); err != nil {
 		t.Fatalf("absent user: %v", err)
 	}
@@ -669,6 +750,7 @@ func TestRemoveDatabaseDropsItOnlyWhenPresent(t *testing.T) {
 	ctx := context.Background()
 	item := seed.Item{Kind: seed.KindDatabase, Tenant: "acme", Name: "orders"}
 	f := newFixture(t)
+	f.ownTenant("acme")
 	if err := f.target.Remove(ctx, item); err != nil || len(f.databases.dropped) != 0 {
 		t.Fatalf("absent database: err %v, dropped %v", err, f.databases.dropped)
 	}
@@ -688,6 +770,147 @@ func TestRemoveDatabaseDropsItOnlyWhenPresent(t *testing.T) {
 	f.databases.getErr = errInjected
 	if err := f.target.Remove(ctx, item); !errors.Is(err, errInjected) {
 		t.Fatalf("read failure: err = %v", err)
+	}
+}
+
+// tenantItems is one item of every kind in id, each present in f.
+func (f *fixture) tenantItems(id string) []seed.Item {
+	f.roles.roles[id+"/reader"] = &role.Role{ID: "r1"}
+	f.users.users[id+"/alice"] = &user.User{ID: 7, RoleIDs: []string{"admin", "r1"}}
+	f.databases.dbs[id+"/orders"] = true
+	return []seed.Item{
+		{Kind: seed.KindDatabase, Tenant: id, Name: "orders"},
+		{Kind: seed.KindAssignment, Tenant: id, Name: "alice", Role: "reader"},
+		{Kind: seed.KindRole, Tenant: id, Name: "reader"},
+		{Kind: seed.KindTenant, Tenant: id},
+	}
+}
+
+// requireRemoved checks how many items were removed from f.
+func (f *fixture) requireRemoved(t *testing.T, databases, assignments, roles, tenants int) {
+	t.Helper()
+	if len(f.databases.dropped) != databases || len(f.users.updates) != assignments ||
+		len(f.roles.deleted) != roles || len(f.tenants.undone) != tenants {
+		t.Fatalf("dropped %v, %d assignments revoked, roles deleted %v, tenants undone %v; want %d, %d, %d, %d",
+			f.databases.dropped, len(f.users.updates), f.roles.deleted, f.tenants.undone,
+			databases, assignments, roles, tenants)
+	}
+}
+
+func TestRemoveChangesOnlyATenantTheSeedOwns(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct{ id, owner string }{
+		"another seed's":               {"acme", "firstboot-seed/other"},
+		"unmarked":                     {"acme", ""},
+		"the system tenant, unmarked":  {"system", ""},
+		"another subsystem's own mark": {"acme", "d1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.tenants.ids, f.tenants.owner = []string{tc.id}, tc.owner
+			for _, item := range f.tenantItems(tc.id) {
+				if err := f.target.Remove(ctx, item); err != nil {
+					t.Fatalf("Remove(%s): %v", item, err)
+				}
+			}
+			f.requireRemoved(t, 0, 0, 0, 0)
+		})
+	}
+	t.Run("the seed's own", func(t *testing.T) {
+		f := newFixture(t)
+		f.ownTenant("acme")
+		for _, item := range f.tenantItems("acme") {
+			if err := f.target.Remove(ctx, item); err != nil {
+				t.Fatalf("Remove(%s): %v", item, err)
+			}
+		}
+		f.requireRemoved(t, 1, 1, 1, 1)
+	})
+}
+
+// What is stored under an absent tenant's id cannot be told to be the
+// seed's; only the tenant's own item is passed on, to finish an undo.
+func TestRemoveLeavesTheItemsOfAnAbsentTenant(t *testing.T) {
+	f := newFixture(t)
+	for _, item := range f.tenantItems("acme") {
+		if err := f.target.Remove(context.Background(), item); err != nil {
+			t.Fatalf("Remove(%s): %v", item, err)
+		}
+	}
+	f.requireRemoved(t, 0, 0, 0, 1)
+}
+
+func TestRemoveStopsWhenTheOwnerCannotBeRead(t *testing.T) {
+	f := newFixture(t)
+	f.ownTenant("acme")
+	f.tenants.getErr = errInjected
+	for _, item := range f.tenantItems("acme") {
+		if err := f.target.Remove(context.Background(), item); !errors.Is(err, errInjected) {
+			t.Fatalf("Remove(%s) = %v, want the read failure", item, err)
+		}
+	}
+	f.requireRemoved(t, 0, 0, 0, 0)
+}
+
+func TestRemoveNeedsTheSeedsDigest(t *testing.T) {
+	f := newFixture(t)
+	f.target.Digest = ""
+	f.tenants.ids, f.tenants.owner = []string{"acme"}, "firstboot-seed/"
+	for _, item := range f.tenantItems("acme") {
+		if err := f.target.Remove(context.Background(), item); !errors.Is(err, errNoDigest) {
+			t.Fatalf("Remove(%s) = %v, want errNoDigest", item, err)
+		}
+	}
+	f.requireRemoved(t, 0, 0, 0, 0)
+}
+
+// replacedTenants runs replace once GetTenantWithOwner has answered.
+type replacedTenants struct {
+	Tenants
+	replace func()
+}
+
+func (r *replacedTenants) GetTenantWithOwner(ctx context.Context, id string) (*tenant.TenantInfo, string, error) {
+	info, owner, err := r.Tenants.GetTenantWithOwner(ctx, id)
+	r.replace()
+	return info, owner, err
+}
+
+// A tenant another caller creates between the owner read and the undo is
+// left as it is, by the real tenant service.
+func TestRemoveLeavesATenantCreatedAfterTheOwnerRead(t *testing.T) {
+	ctx := context.Background()
+	store := kvstore.NewMemoryKVStore()
+	svc, err := tenant.NewKVTenantService(store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noAdmin := tenant.WithFirstAdmin(tenant.FirstAdminBinderFunc(func(context.Context, *tenant.TenantInfo) error { return nil }))
+	create := func(opts ...tenant.CreateTenantOption) {
+		t.Helper()
+		if _, err := svc.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, append(opts, noAdmin)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create(tenant.WithCreateOwner("firstboot-seed/d1"))
+
+	f := newFixture(t)
+	var foreign *tenant.TenantInfo
+	f.target.Tenants = &replacedTenants{Tenants: svc.(Tenants), replace: func() {
+		if err := store.Delete(ctx, tenant.MetadataKey("acme")); err != nil {
+			t.Fatal(err)
+		}
+		create()
+		if foreign, err = svc.GetTenant(ctx, "acme"); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	if err := f.target.Remove(ctx, seed.Item{Kind: seed.KindTenant, Tenant: "acme"}); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	got, err := svc.GetTenant(ctx, "acme")
+	if err != nil || !reflect.DeepEqual(got, foreign) {
+		t.Fatalf("tenant = %+v, %v; want the other caller's %+v unchanged", got, err, foreign)
 	}
 }
 

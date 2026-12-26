@@ -109,7 +109,7 @@ func NewKVTenantService(store kvstore.KVStore, logger *slog.Logger) (TenantServi
 // and cannot honor barrier isolation. Failing closed here prevents persisting
 // a barrier-isolated tenant whose barrier never exists.
 func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, isolationType IsolationType, opts ...CreateTenantOption) (*TenantInfo, error) {
-	// Only the first-admin binder applies here: the no-seal service has no
+	// Only the first-admin binder and the create owner apply here: the no-seal service has no
 	// barrier, volume pool or isolation policy to honour.
 	cfg := resolveCreateTenantOptions(opts)
 	if id == "" {
@@ -152,7 +152,7 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 		return nil, &StoreError{Op: "check-exists", Err: err}
 	}
 	if existing != nil {
-		return nil, ErrTenantAlreadyExists
+		return resumeCreate(ctx, s.logger, cfg, id, existing, s.UndoCreateTenant, s.activate)
 	}
 
 	now := time.Now().UTC()
@@ -165,7 +165,7 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 		UpdatedAt:     now,
 	}
 
-	data, err := json.Marshal(info)
+	data, err := encodeRecord(info, cfg.owner)
 	if err != nil {
 		return nil, &StoreError{Op: "marshal", Err: err}
 	}
@@ -294,12 +294,12 @@ func (s *kvTenantService) ListTenants(ctx context.Context) ([]TenantInfo, error)
 
 // DeleteTenant removes tenant metadata from the KV store.
 func (s *kvTenantService) DeleteTenant(ctx context.Context, tenantID string) error {
-	return s.deleteTenant(ctx, tenantID, newTombstone)
+	return s.deleteTenant(ctx, tenantID, newTombstone, "")
 }
 
 // deleteTenant is DeleteTenant with the fence's tombstone built by mint. See
 // TenantService.deleteTenant.
-func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, mint tombstoneMinter) error {
+func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, mint tombstoneMinter, owner string) error {
 	if tenantID == "" {
 		return ErrEmptyTenantID
 	}
@@ -328,6 +328,9 @@ func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, min
 			return s.finishTeardown(ctx, tenantID)
 		}
 		return ErrTenantNotFound
+	}
+	if err := requireRecordOwner(data, owner); err != nil {
+		return err
 	}
 	var info TenantInfo
 	if uerr := json.Unmarshal(data, &info); uerr != nil {
@@ -360,11 +363,17 @@ func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, min
 	if err != nil {
 		return err
 	}
-	if err := putTombstone(ctx, s.store, tenantID, ts); err != nil {
-		return err
-	}
-	if err := s.store.Delete(ctx, key); err != nil {
-		return &StoreError{Op: "delete", Err: err}
+	if owner != "" {
+		if err := fenceOwned(ctx, s.store, tenantID, owner, ts); err != nil {
+			return err
+		}
+	} else {
+		if err := putTombstone(ctx, s.store, tenantID, ts); err != nil {
+			return err
+		}
+		if err := s.store.Delete(ctx, key); err != nil {
+			return &StoreError{Op: "delete", Err: err}
+		}
 	}
 
 	s.logger.Info("tenant retired", slog.String("tenant_id", tenantID))

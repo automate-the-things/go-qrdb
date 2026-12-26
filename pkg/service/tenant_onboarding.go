@@ -106,6 +106,11 @@ type OnboardTenantRequest struct {
 	// placed for the tenant.
 	PlacementPolicy []byte
 
+	// CreateOwner is set by an internal caller only, never from a transport's
+	// request: it marks the tenant as that caller's and lets the call finish
+	// the caller's own interrupted onboarding (tenant.WithCreateOwner).
+	CreateOwner string `json:"-"`
+
 	// beforeActivate runs while the created tenant is still provisioning,
 	// after its first admin is bound (bootstrap.TenantProvisionConfig's
 	// BeforeActivate): a tenant import restores its databases there.
@@ -402,6 +407,9 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 	opts := []tenant.CreateTenantOption{tenant.WithBarrierAutoUnseal(req.BarrierAutoUnseal)}
 	if req.VolumePool != "" {
 		opts = append(opts, tenant.WithVolumePool(req.VolumePool))
+	}
+	if req.CreateOwner != "" {
+		opts = append(opts, tenant.WithCreateOwner(req.CreateOwner))
 	}
 
 	ev := onboardEvent(ctx, req)
