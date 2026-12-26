@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -206,7 +205,7 @@ func TestCreateScaleRebalance_EachNewReplicaMakesItsOwnKey(t *testing.T) {
 
 	// Create: two replicas, two keys.
 	createScaleDB(t, svc, "db1", 2)
-	p := placed("create", 2)
+	placed("create", 2)
 	created := cluster.fingerprints(scaleTenantID)
 	if len(created) != 2 {
 		t.Fatalf("create: %d nodes keyed, want 2", len(created))
@@ -216,7 +215,7 @@ func TestCreateScaleRebalance_EachNewReplicaMakesItsOwnKey(t *testing.T) {
 	if _, err := svc.ScaleForTenant(ctx, "db1", 3); err != nil {
 		t.Fatalf("ScaleForTenant: %v", err)
 	}
-	p = placed("scale", 3)
+	p := placed("scale", 3)
 	scaled := cluster.fingerprints(scaleTenantID)
 	if len(scaled) != 3 {
 		t.Fatalf("scale: %d nodes keyed, want 3", len(scaled))
