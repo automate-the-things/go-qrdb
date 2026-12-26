@@ -21,6 +21,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
@@ -110,6 +111,47 @@ func TestInitialize_SystemBarrier_FailedWriteSealsAndRetryConverges(t *testing.T
 			res, err := initialize()
 			require.NoError(t, err, "a retry with the same secret must complete")
 			requireSOHandedOff(t, barrier, svc, res)
+		})
+	}
+}
+
+// TestInitializeShamir_FailedWriteCanBeCompleted proves a store write that
+// fails after a Shamir initialization's root key may be stored leaves a barrier
+// that can be initialized: the enrolled holders then claim their shares, and a
+// quorum of them opens it.
+func TestInitializeShamir_FailedWriteCanBeCompleted(t *testing.T) {
+	const rootKeyPath = "test/root-key"
+	cases := map[string]failOnceBackend{
+		"root key stored, error returned": {key: rootKeyPath, keep: true},
+		"metadata not stored":             {key: rootKeyPath + ".meta"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			tc.StorageBackend = seal.NewMemoryBackend()
+			tc.err = errors.New("disk full")
+			e := &holderEnv{t: t, backend: &tc, ca: testCA(t), pins: pintest.NewBackend(t), factors: testFactors(t)}
+			e.barrier = shamirBarrier(t, &tc, 2, 3)
+			e.svc = e.newService(e.barrier)
+			a, b, c := newHolder(t, "alice", ""), newHolder(t, "bob", ""), newHolder(t, "carol", "")
+			e.register(seal.DomainUnseal, a, b, c)
+
+			_, err := e.barrier.InitializeShamir(ctx, "")
+			require.ErrorIs(t, err, tc.err)
+			require.True(t, tc.failed, "the injected write failure was not reached")
+			require.True(t, e.barrier.IsSealed())
+
+			_, err = e.barrier.InitializeShamir(ctx, "")
+			require.NoError(t, err, "the initialization must be completable")
+			for _, h := range []*testHolder{a, b, c} {
+				e.claim(seal.DomainUnseal, h)
+			}
+			restarted, svc := e.restart(2, 3)
+			for _, h := range []*testHolder{a, c} {
+				_, err := e.submit(svc, restarted, seal.DomainUnseal, seal.OpUnseal, h, "")
+				require.NoError(t, err, h.username)
+			}
+			require.False(t, restarted.IsSealed())
 		})
 	}
 }
