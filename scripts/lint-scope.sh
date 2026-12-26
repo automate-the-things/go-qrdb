@@ -25,8 +25,9 @@
 #
 #   nothing   no Go package changed (a docs-only change): nothing is linted or vetted.
 #   ALL       go.mod, go.sum, go.work, a .golangci config, the Makefile or one
-#             of the scoping scripts changed, or the package list could not be
-#             computed: the full gate runs, exactly as without a base.
+#             of the scoping scripts changed, a whole package was deleted, or
+#             the package list could not be computed: the full gate runs,
+#             exactly as without a base.
 #   lines     ./<dir> for each root-module package scripts/touched-packages.sh
 #             selects (the changed packages plus their direct importers, under
 #             the default tags and each optional test tag), plus the root
@@ -138,7 +139,16 @@ scope() {
 		*/testdata/*) d=${p%%/testdata/*} ;;
 		*) d=${p%/*} ;;
 		esac
-		compgen -G "$d/*.go" >/dev/null || continue
+		if ! compgen -G "$d/*.go" >/dev/null; then
+			# A .go file whose directory holds no .go file now: the
+			# package was deleted, and which root packages imported it is
+			# not looked up (touched-packages.sh does the same for the root).
+			if [ "$d" = "${p%/*}" ] && [ "${p%.go}" != "$p" ]; then
+				echo ALL
+				return 0
+			fi
+			continue
+		fi
 		if ! mod=$(cd "$n" && "$GO" list -m); then
 			echo "lint-scope.sh: go list -m in $n failed; scope is ALL" >&2
 			echo ALL

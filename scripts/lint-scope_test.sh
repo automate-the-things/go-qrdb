@@ -26,6 +26,8 @@
 #                   importer ./cmd/qrdb
 #   nested, no      sdk/go/credentials/credentials.go prints ./sdk/go/... and
 #   root importer   no root package
+#   nested package  sdk/go/nosuchpkg/x.go, a .go path with no .go file left
+#   deleted         beside it, prints ALL; a deleted non-Go or testdata file does not
 #   go fails        a go whose every command fails prints ALL
 #   lint none       --lint HEAD HEAD runs no golangci-lint
 #   lint ALL        --lint with a tip that is not HEAD runs the full lint (./...)
@@ -88,6 +90,22 @@ if [ "$rc" -eq 0 ] && [ "$got" = ./sdk/go/... ]; then
 	pass "nested change, no root importer"
 else
 	fail "nested change, no root importer: rc=$rc got [$got]"
+fi
+
+# No .go file is left at the path: the package was deleted, and a root package
+# may still import it.
+got=$(scope sdk/go/nosuchpkg/x.go)
+rc=$?
+if [ "$rc" -eq 0 ] && [ "$got" = ALL ]; then pass "nested package deleted"; else fail "nested package deleted: rc=$rc got [$got]"; fi
+
+# A deleted file that is no Go file, or that is a testdata fixture of a package
+# still there, deletes no package.
+got=$(scope sdk/go/nosuchpkg/x.txt sdk/go/credentials/testdata/gone.go)
+rc=$?
+if [ "$rc" -eq 0 ] && [ "$got" = ./sdk/go/... ]; then
+	pass "nested deletion of no package"
+else
+	fail "nested deletion of no package: rc=$rc got [$got]"
 fi
 
 mkdir -p "$tmp/bin"
