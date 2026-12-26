@@ -130,9 +130,7 @@ func retrieveDeclarations(file *ast.File) (deprecated []deprecatedDeclaration, r
 // repository reintroduces one of the deleted []byte credential retrieval
 // methods.
 func TestNoInRepoCallerOfDeprecatedCredentialRetrieve(t *testing.T) {
-	root := repoRoot(t)
-	fset := token.NewFileSet()
-	walked, parsed := walkGoFiles(t, root, fset, ".")
+	fset, walked, parsed := walkGoFiles(t, ".")
 
 	if walked < minGoFilesScanned {
 		t.Fatalf("scanned %d non-generated .go files, floor is %d; either the scan is "+

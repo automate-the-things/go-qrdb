@@ -187,6 +187,7 @@ func fipsTestNames(t *testing.T, root, tags, pkg string) []string {
 }
 
 func TestFIPSLegs_SplitPackagesRunEachTestOnce(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	tags := makeOutput(t, root, "print-build-tags")
 	filters := map[string]fipsFilter{}

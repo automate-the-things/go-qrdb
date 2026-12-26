@@ -362,6 +362,7 @@ func coverSuite(t *testing.T, root string) []string {
 // moving a package to a leg of its own (powerloss, #2420) neither drops nor
 // repeats one.
 func TestCoverageLegs_PartitionThePackages(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	legs := strings.Fields(makeOutput(t, root, "print-coverage-legs"))
 	if len(legs) < coverLegFloor {
