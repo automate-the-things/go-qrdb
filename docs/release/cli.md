@@ -4,19 +4,18 @@
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
-Copyright 2026 Jeremy Hahn
+Copyright (c) 2026 Jeremy Hahn
+Copyright (c) 2026 Automate The Things, LLC
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+This file is part of go-qrdb.
 
-http://www.apache.org/licenses/LICENSE-2.0
+go-qrdb is dual-licensed:
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact licensing@automatethethings.com for commercial licensing options.
 -->
 
 The release surface is `make` targets. `qrdb` and `qrdbd` have no release
@@ -78,7 +77,8 @@ Both end with `make check-release-artifacts`
 its name says before anything publishes: the file exists for every binary,
 platform and variant; the `GOOS`/`GOARCH` that `go version -m` reads out of
 it and the ELF header's machine (62 amd64, 183 arm64) match the name; it was
-built with `CGO_ENABLED=0`, `-trimpath` and every release build tag; the
+built with `CGO_ENABLED=0`, `-trimpath` and every release build tag, and
+records no VCS state (`-buildvcs=false`); the
 `-fips` variant records `GOFIPS140=latest` and the plain one no `GOFIPS140`.
 `release-artifacts` also requires `SHA256SUMS` to list exactly those
 artifacts and every checksum to verify; `release-cross` checks its one
@@ -91,7 +91,7 @@ the check against real fixture builds.
 runs the artifacts of one platform natively from `dist/`: for each binary
 and variant the file must exist and be executable, and `<file> version` must
 exit 0 and print a `<name> v<VERSION>` version line whose last field is
-exactly `v<VERSION>`. The plain variant runs with `GODEBUG` unset,
+exactly `v<VERSION>`, and a `built:` line with the commit's time in UTC. The plain variant runs with `GODEBUG` unset,
 the `-fips` one under `GODEBUG=fips140=only`, so the FIPS module's
 self-test runs. `PLATFORM` must be the host's (exit 2 otherwise); neither
 `release-cross` nor `release-artifacts` calls it, since they cross-build.
@@ -105,6 +105,24 @@ stub `GO` and shell-script artifacts, and builds nothing.
 | `PLATFORM` | *(required by `release-cross` and `release-smoke`)* | the one platform `release-cross` builds and `release-smoke` runs (the host's) |
 | `PLATFORMS` | `$(RELEASE_PLATFORMS)` | the platforms `check-release-artifacts` checks |
 | `CRA_SUMS` | `1` | `check-release-artifacts` also checks `SHA256SUMS` (`0` skips it) |
+| `SOURCE_DATE_EPOCH` | the commit's time (`git log -1 --format=%ct`) | Unix time stamped as the build date (`built:` in `qrdbd version` and `qrdb version`) and as every server tarball entry's mtime; anything but digits is refused |
+
+## `make repro-facts` / `make repro-compare REPRO_A=<dir> REPRO_B=<dir>`
+
+`repro-compare` (`scripts/repro-compare.sh`) fails when two builds of one
+commit gave different release assets: a file in one directory and not the
+other, a file whose SHA-256 differs, or a file holding the checkout path,
+home directory, user name or host name of the job that built it. Every
+finding prints one line naming the file; the target fails after reporting
+them all. Each build records its own four values with `make repro-facts`,
+which writes `dist.facts` beside `dist/`; copy the two together. A directory
+that is missing or empty, or one without complete facts, is refused (exit 2).
+
+A user name can be an ordinary word of the program, so a value counts as the
+builder's unless the other build had a different one and its copy of the file
+holds the same word. Run the two builds in different paths, under different
+users and on different hosts: a value they share cannot be told apart, and a
+file holding it fails. `make test-repro-compare` (a lint gate) pins this.
 
 ## `make test-cross PLATFORM=<goos>/<goarch>`
 

@@ -58,8 +58,10 @@ var dataFeatureTags = map[feature.Feature]string{
 	SQLData:           "qrdb_sql",
 }
 
-// IsDataFeature reports whether f is a data feature: one a data directory
-// records when its data is first written, and never at start.
+// IsDataFeature reports whether f is a data feature: one that the start-up
+// recording of a standalone node leaves out (StartupFeatures). A cluster
+// member records it when the gate activates it, which can be before any of
+// its data is written.
 func IsDataFeature(f feature.Feature) bool {
 	_, ok := dataFeatureTags[f]
 	return ok

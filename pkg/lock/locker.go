@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package lock
 
@@ -448,7 +447,8 @@ func (s *Service) reenter(ctx context.Context, key string, createRevision, modRe
 // Lock acquires the distributed lock, blocking until the lock is available
 // or the context is canceled. When TryLock succeeds on the first attempt,
 // it returns immediately. On LockHeldError, Lock watches the key for delete
-// events and retries TryLock on each release.
+// events, retries TryLock once the watch is open, so that a release before it
+// opened is not missed, and then retries on each release.
 func (s *Service) Lock(ctx context.Context, opts LockOptions) (*Lock, error) {
 	acquired, err := s.TryLock(ctx, opts)
 	if err == nil {
@@ -467,6 +467,17 @@ func (s *Service) Lock(ctx context.Context, opts LockOptions) (*Lock, error) {
 	defer func() {
 		_ = watcher.Close()
 	}()
+
+	// The watch delivers only events published after it opened, so a release
+	// that landed since the first TryLock is not among them: try once more
+	// before waiting. A release from here on reaches the watch.
+	acquired, err = s.TryLock(ctx, opts)
+	if err == nil {
+		return acquired, nil
+	}
+	if !errors.As(err, &held) {
+		return nil, err
+	}
 
 	for {
 		select {

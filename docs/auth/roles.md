@@ -4,8 +4,18 @@
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 <!--
-Copyright 2026 Jeremy Hahn
-Licensed under the Apache License, Version 2.0
+Copyright (c) 2026 Jeremy Hahn
+Copyright (c) 2026 Automate The Things, LLC
+
+This file is part of go-qrdb.
+
+go-qrdb is dual-licensed:
+
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact licensing@automatethethings.com for commercial licensing options.
 -->
 
 Role definitions and enforced separation of duties for go-qrdb, aligned with FIPS 140-3 AS10.03 (Module Roles, Services, and Authentication). go-qrdb is the foundation library for compliance-grade downstream systems (go-xkms). Roles apply to barrier operations, ceremony enrollment, KV store access, tenant management, key lifecycle, and audit visibility.
@@ -227,7 +237,7 @@ With `auth.so_dual_factor` set and an SO authenticator wired (`server.WithSOAuth
 1. **mTLS client certificate** — proves possession of the SO's private key
 2. **SO PIN** — proves knowledge of the PIN set during initialization
 
-The mTLS certificate is verified at the TLS layer. The SO PIN is verified in-band on each such request and is kept only as a hash commitment (Argon2id, or PBKDF2-SHA256 in FIPS mode), with a per-tenant lockout on failed checks. It travels in the `X-QRDB-SO-PIN` header (REST, MCP), the `x-qrdb-so-pin` metadata key (gRPC, Unix socket), or the request message's `so_pin` field (QUIC). Other SO operations need the certificate alone.
+The mTLS certificate is verified at the TLS layer. The SO PIN is verified in-band on each such request and is kept only as a hash commitment (Argon2id, or PBKDF2-SHA256 in FIPS mode) that records its KDF and costs, with a per-tenant lockout on failed checks. It travels in the `X-QRDB-SO-PIN` header (REST, MCP), the `x-qrdb-so-pin` metadata key (gRPC, Unix socket), or the request message's `so_pin` field (QUIC). Other SO operations need the certificate alone.
 
 ### Share Holders
 

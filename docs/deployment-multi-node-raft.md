@@ -4,8 +4,18 @@
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 <!--
-Copyright 2026 Jeremy Hahn
-Licensed under the Apache License, Version 2.0
+Copyright (c) 2026 Jeremy Hahn
+Copyright (c) 2026 Automate The Things, LLC
+
+This file is part of go-qrdb.
+
+go-qrdb is dual-licensed:
+
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact licensing@automatethethings.com for commercial licensing options.
 -->
 
 This guide covers the operational considerations and deployment patterns for
@@ -339,7 +349,9 @@ Adds or removes replicas of one database, observer-first on the way up.
 - The database remains accessible on the leader.
 - Write latency may increase while the new replica catches up.
 - The `execute` result lists each failed move with the phase it failed in and
-  why; generate a new plan to retry.
+  why; generate a new plan to retry. A shared shard's move that already added
+  its replica is finished by hand, see
+  [clustering/user.md](clustering/user.md#when-a-move-fails).
 
 ---
 

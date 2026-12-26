@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 import {
     ceremonyOfficerWire,
@@ -723,7 +722,7 @@ export class RestClient implements Client {
      * data-plane request carries an `X-QRDB-Database` header so the server
      * namespaces the operation under `{tenant}/{database}/`. An empty value
      * (the default) leaves the header off, so the server falls back to the
-     * `default` database.
+     * `system` database.
      */
     private readonly activeDatabase: string;
 
@@ -731,7 +730,7 @@ export class RestClient implements Client {
      * @param baseUrl - The base URL of the QRDB REST API (e.g. `https://localhost:8443`).
      *   Trailing slashes are stripped automatically.
      * @param activeDatabase - Optional database scope. When empty the client is
-     *   unscoped and data-plane requests target the server's `default` database.
+     *   unscoped and data-plane requests target the server's `system` database.
      */
     constructor(baseUrl: string, activeDatabase = '') {
         this.baseUrl = baseUrl.replace(/\/$/, '');
@@ -859,7 +858,8 @@ export class RestClient implements Client {
             },
             scan: async (prefix: string): Promise<Record<string, string>> => {
                 this.ensureConnected();
-                const resp = await this.fetchJSON<KVScanResponse>(`/kv/scan${buildQuery({ prefix })}`,
+                // The pairs are keyed by the user's keys, so they are read as sent.
+                const resp = await this.fetchRawJSON<KVScanResponse>(`/kv/scan${buildQuery({ prefix })}`,
                 );
                 // Wire values are base64 (Go marshals the `map[string][]byte`
                 // payload as base64). Decode each to plaintext so the result
@@ -1601,7 +1601,8 @@ export class RestClient implements Client {
                 // the SDK contract declares (which matches the desktop/Wails
                 // transport). Convert it here so callers can always iterate
                 // scanResult.entries as an array regardless of transport.
-                const raw = await this.fetchJSON<{ entries?: Record<string, string[]> }>(
+                // Its keys are the indexed values, so they are read as sent.
+                const raw = await this.fetchRawJSON<{ entries?: Record<string, string[]> }>(
                     `/index/scan${buildQuery({ index_name: indexName, start, end })}`,
                 );
                 const entries = raw.entries ?? {};
@@ -2900,7 +2901,9 @@ export class RestClient implements Client {
         return {
             query: async (query: string, database: string): Promise<SQLQueryResult> => {
                 this.ensureConnected();
-                return this.fetchJSON<SQLQueryResult>('/sql/query', {
+                // Each row is keyed by column name, so it is read as sent; the
+                // answer's own fields are camelCase on the wire already.
+                return this.fetchRawJSON<SQLQueryResult>('/sql/query', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ query, database }),
