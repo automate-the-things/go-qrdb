@@ -1163,7 +1163,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.CreateGroupRequest.Name	field string `json:
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateGroupRequest.RoleIDs	field []string `json:"roleIDs,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateGroupRequest.TenantID	field string `json:"tenantID,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateRoleRequest	type = github.com/jeremyhahn/go-qrdb/pkg/role.CreateRoleRequest
+github.com/jeremyhahn/go-qrdb/sdk/go.CreateRoleRequest.Attributes	field map[string]string
+github.com/jeremyhahn/go-qrdb/sdk/go.CreateRoleRequest.Description	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.CreateRoleRequest.DisplayName	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateRoleRequest.ID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.CreateRoleRequest.Metadata	field map[string]string
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateRoleRequest.Name	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateRoleRequest.Permissions	field []github.com/jeremyhahn/go-qrdb/pkg/permission.Permission
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateRoleRequest.TenantID	field string
@@ -4774,9 +4778,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go.RevocationStateUnavailableError.Error	metho
 github.com/jeremyhahn/go-qrdb/sdk/go.RevocationStateUnavailableError.RevocationStateUnavailable	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.RevocationStateUnavailableError.Unwrap	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.Role	type = github.com/jeremyhahn/go-qrdb/pkg/role.Role
+github.com/jeremyhahn/go-qrdb/sdk/go.Role.Attributes	field map[string]string `json:"attributes,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Role.CreatedAt	field time.Time `json:"createdAt"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Role.Deleting	field bool `json:"deleting,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Role.Description	field string `json:"description,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Role.DisplayName	field string `json:"displayName,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Role.ID	field string `json:"id"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Role.Metadata	field map[string]string `json:"metadata,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Role.Name	field string `json:"name"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Role.Permissions	field []github.com/jeremyhahn/go-qrdb/pkg/permission.Permission `json:"permissions"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Role.RetiredPermissionError	method (*T)() error
