@@ -14,11 +14,13 @@
 package sdk
 
 import (
+	"context"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	dberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // ---------------------------------------------------------------------------
@@ -97,6 +99,23 @@ func NewDAO[E dao.Entity](store KVStore, entityType string, newEntity func() E, 
 // KVStore.
 func NewDAOTransactional[E dao.Entity](store KVStore, entityType string, newEntity func() E, opts ...DAOOption) (DAOTransactional[E], error) {
 	return dao.NewTransactional(store, entityType, newEntity, opts...)
+}
+
+// OpenTenantDAO opens a GenericDAO for entityType in tenantID's own store,
+// resolved through resolver (Node.Services().StoreResolver) on every open. A
+// sealed or unreachable tenant is refused with ErrTenantStoreSealed and a
+// deleted one with TenantDeletedError; no other store ever answers for it.
+// The empty tenantID is the system tenant. A resolver of your own must return a
+// store that implements AtomicKVStore: any other is refused with
+// ErrKVAtomicWriteUnsupported.
+//
+// The entity type's tagged indexes are registered once in that store, so
+// opening a DAO per request proposes nothing after the first. The records are
+// apart from the tenant's databases: read them through this opener too. Open
+// again rather than keep the DAO across an isolation change: it stays on the
+// store it was opened on.
+func OpenTenantDAO[E dao.Entity](ctx context.Context, resolver TenantStoreResolver, tenantID, entityType string, newEntity func() E, opts ...DAOOption) (GenericDAO[E], error) {
+	return tenant.OpenDAO(ctx, resolver, tenantID, entityType, newEntity, opts...)
 }
 
 // NewDatabaseDAO creates a GenericDAO for entityType in the named database,

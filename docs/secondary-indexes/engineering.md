@@ -49,6 +49,10 @@ func NewDatabaseDAOTransactional[E](factory *DAOFactory, database, entityType st
 func NewClientDAOFactory(c *Client) *DAOFactory
 type DAODatabaseStoreUnresolvedError
 
+// A DAO in one tenant's own store (Node.Services().StoreResolver is the
+// resolver). See "Opening a DAO in a tenant's store" below.
+func OpenTenantDAO[E](ctx context.Context, resolver TenantStoreResolver, tenantID, entityType string, newEntity func() E, opts ...DAOOption) (GenericDAO[E], error)
+
 // DAOUnitOfWork.Commit REQUIRES the underlying store to implement
 // kvstore.MultiGuardedBatchKVStore: every queued save/delete lands as ONE
 // guarded batch proposal (unconditional -- no guards -- but still atomic).
@@ -195,6 +199,51 @@ writes of one transaction that share a tuple are refused with `ErrConflict` and
 write nothing; a tuple moved from one key to another in op order is admitted.
 An unflagged transaction keeps the committed-storage check, so an existing log
 replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`).
+
+### Opening a DAO in a tenant's store
+
+`sdk.OpenTenantDAO` (`tenant.OpenDAO`) opens a DAO for one entity type in one
+tenant's own store, on a standalone and on a Raft node.
+
+- **It resolves the store on every open.** A sealed tenant, or one whose home
+  cannot be reached, is refused with an error matching
+  `sdk.ErrTenantStoreSealed`; a deleted one with `*sdk.TenantDeletedError`. No
+  other store answers. The empty tenant id is the system tenant.
+- **It asks the store on every open.** A home that was reachable at an earlier
+  open and has lost its quorum since is refused like a sealed tenant.
+- **It keeps its records apart from every database.** They live in the tenant's
+  store under `~dao/{epoch}/{entityType}/{id}`. No database name can contain
+  `~`, so creating or dropping a database of any name leaves them alone. They
+  count as tenant data: an isolation change is refused while one exists.
+- **A reused tenant id is another keyspace.** The first open draws a random
+  epoch and stores it at `~dao/epoch`; the tenant's removal reclaims it. A DAO
+  kept from the removed tenant reaches none of its successor's records. An open
+  that an undone create overtakes is refused, with `*sdk.TenantDeletedError` or
+  `sdk.ErrTenantMissing`: once it holds the epoch, it checks that the tenant it
+  resolved the store for is still the current one.
+- **It needs a store that can compare.** Two processes could otherwise each
+  draw an epoch, and one would lose sight of its records. A store without
+  `sdk.AtomicKVStore` is refused with `sdk.ErrKVAtomicWriteUnsupported` before
+  anything is written. The stores a node resolves all have it.
+- **It registers the entity type's tagged and compound indexes once.** The
+  definitions that were registered are recorded in the same store, at
+  `~dao/{epoch}.indexes/{entityType}`, so a later open proposes nothing,
+  whichever resolver, process or node it comes through. Concurrent first opens
+  in one process register once. An open with other definitions, such as another
+  `DAOWithDatabase` name, registers those too, and one that changes an index's
+  definition replaces that index.
+- **It records only what the store applied.** Each open probes its indexes with
+  an empty scan. A definition that failed, that a home refused after accepting
+  it, or whose index has been dropped since is registered again. A refusal of
+  another caller's definition does not fail the open; that caller's next
+  operation on the home reports it.
+- **A store that keeps no index is served without one.** The DAO's `Find`
+  scans it and returns the same records.
+- **It checks no caller permission.** Like `Resolve`, it trusts the tenant id
+  it is given.
+
+An open DAO stays on the store it was opened on: open again after the tenant's
+isolation changes.
 
 ## Invariants
 

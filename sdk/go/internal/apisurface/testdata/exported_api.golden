@@ -4067,6 +4067,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.OpenSSLConfig.Locality	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.OpenSSLConfig.Organization	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.OpenSSLConfig.OrganizationalUnit	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.OpenSSLConfig.Province	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.OpenTenantDAO	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](ctx context.Context, resolver github.com/jeremyhahn/go-qrdb/sdk/go.TenantStoreResolver, tenantID string, entityType string, newEntity func() E, opts ...github.com/jeremyhahn/go-qrdb/sdk/go.DAOOption) (github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Operation	var func(err error) string
 github.com/jeremyhahn/go-qrdb/sdk/go.OwnObject	var func(ctx context.Context, owner string, op string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.OwnTenant	var func(ctx context.Context, requested string, op string) (string, error)
