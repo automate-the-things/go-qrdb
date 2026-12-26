@@ -40,7 +40,7 @@ import (
 // codes name — one wire status per gRPC code, seventeen of each, no condition
 // in either that the other cannot express. That correspondence is written down
 // once, in statusByGRPCCode (StatusForGRPCCode, GRPCCodeForStatus), and asserted to be a bijection by
-// TestWireStatusByGRPCCode_IsABijection.
+// TestStatusByGRPCCode_IsABijection.
 //
 // It was chosen rather than a smaller set for three measured reasons:
 //
