@@ -101,6 +101,7 @@ func (m *Manager) ListForTenant(ctx context.Context) ([]DatabaseInfo, error) {
 // joined into failed, for the catalog pass to retry. err is the catalog read's
 // own failure, when nothing could be followed.
 func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string) (infos []DatabaseInfo, failed, err error) {
+	readAt := m.settingsClock.Load()
 	metas, lerr := cat.ListTenant(ctx, tenantID)
 	if lerr != nil {
 		return nil, nil, lerr
@@ -136,8 +137,8 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 		if !ok && refused[k.name] {
 			return true
 		}
-		if _, rerr := m.reconcile(ctx, cat, k, db, meta, ok); rerr != nil {
-			m.logger.Warn("obsolete database entry not released; it is refused until it is",
+		if _, rerr := m.reconcile(ctx, cat, k, db, meta, ok, readAt); rerr != nil {
+			m.logger.Warn("database entry not brought in line with its catalog record; an obsolete one is refused until it is released",
 				slog.String("tenant", k.tenant), slog.String("name", k.name),
 				slog.String("error", rerr.Error()))
 			failures = append(failures, rerr)
@@ -180,17 +181,28 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 // A record of db's incarnation also carries the protocol and SQL settings a
 // settings update through any node last wrote, and db takes them, so every
 // consumer reading the reconciled entry sees them.
+// readAt is the settings clock loaded before meta was read: a record that a
+// settings update on this node, or another reader, overtook is read again
+// rather than put back over the newer settings (settleRecord).
 // It reports whether db was handed to release, so a caller resolving the name
 // goes back through Open. A release that had to keep the obsolete entry is
 // returned as a StaleDatabaseError: the entry is marked obsolete, and Open
 // refuses it rather than serve it, until a later release removes it.
-func (m *Manager) reconcile(ctx context.Context, cat Catalog, key dbKey, db *Database, meta DatabaseMeta, recorded bool) (bool, error) {
-	if !recorded || meta.Incarnation != db.Incarnation() {
+func (m *Manager) reconcile(ctx context.Context, cat Catalog, key dbKey, db *Database, meta DatabaseMeta, recorded bool, readAt uint64) (bool, error) {
+	current := recorded && meta.Incarnation == db.Incarnation()
+	var etcdChanged bool
+	if current {
+		var err error
+		if meta, current, etcdChanged, err = m.settleRecord(ctx, cat, key, db, meta, readAt); err != nil {
+			return false, err
+		}
+	}
+	if !current {
 		db.obsolete.Store(true)
 		return true, m.release(ctx, cat, key, db)
 	}
 	db.obsolete.Store(false)
-	if db.adoptSettings(meta.Protocol, meta.SQL) && !meta.Dropping {
+	if etcdChanged && !meta.Dropping {
 		// Another node updated the etcd setting: this node's listener
 		// follows the record it now applies.
 		m.observeEtcd(key.tenant, key.name, meta.Protocol.Etcd)
@@ -202,6 +214,40 @@ func (m *Manager) reconcile(ctx context.Context, cat Catalog, key dbKey, db *Dat
 		m.clearDropFence(ctx, cat, key, db)
 	}
 	return false, nil
+}
+
+// settleRecord makes db's protocol and SQL settings those of meta, a catalog
+// record of db's incarnation whose read or write began at readAt on the
+// settings clock. When db was settled with another record since, meta may be
+// the older of the two: the record is read again, with no lock held, until one
+// read overlaps no other settlement that disagrees with it. A read that begins
+// after a settlement is at least as new as the record settled, because the
+// catalog's reads are linearizable.
+//
+// It returns the record db was settled with and whether db's etcd setting
+// changed. current is false, and db is left as it was, when a second read
+// finds the record gone or of another incarnation.
+func (m *Manager) settleRecord(ctx context.Context, cat Catalog, key dbKey, db *Database, meta DatabaseMeta, readAt uint64) (settled DatabaseMeta, current, etcdChanged bool, err error) {
+	for {
+		changed, stale := db.settleSettings(&m.settingsClock, readAt, meta.Protocol, meta.SQL)
+		if !stale {
+			return meta, true, changed, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return DatabaseMeta{}, false, false, &CatalogReadError{Key: CatalogKey(key.tenant, key.name), Err: err}
+		}
+		readAt = m.settingsClock.Load()
+		meta, err = cat.Get(ctx, key.tenant, key.name)
+		var notFound *NotFoundError
+		switch {
+		case errors.As(err, &notFound):
+			return DatabaseMeta{}, false, false, nil
+		case err != nil:
+			return DatabaseMeta{}, false, false, err
+		case meta.Incarnation != db.Incarnation():
+			return DatabaseMeta{}, false, false, nil
+		}
+	}
 }
 
 // release forgets a local entry whose catalog record is gone or was

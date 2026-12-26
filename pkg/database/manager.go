@@ -111,6 +111,10 @@ type Manager struct {
 	// followTimeout bounds the catalog read and each tenant's follow in one
 	// FollowCatalog pass, every one on its own clock; zero is catalogTimeout.
 	followTimeout time.Duration
+	// settingsClock counts the times a database's settings were settled with
+	// a catalog record. Whoever reads a record to reconcile an entry with it
+	// loads the clock first (see Database.settleSettings).
+	settingsClock atomic.Uint64
 	// defaults are the node's database_defaults, filled into a new
 	// database's record at create (WithDefaults).
 	defaults Defaults
@@ -931,6 +935,7 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	db.incarnation = meta.Incarnation
 	db.ownerNode = meta.OwnerNode
 
+	db.settledAt = m.settingsClock.Add(1)
 	if actual, loaded := m.databases.LoadOrStore(key, db); loaded {
 		// Another goroutine opened it concurrently.
 		_ = db.Backend().Close()
@@ -967,6 +972,7 @@ func (m *Manager) registerUnopenedDrop(key dbKey, cfg DatabaseConfig, dataDir st
 	db.SetDropping(true)
 	db.incarnation = meta.Incarnation
 	db.ownerNode = meta.OwnerNode
+	db.settledAt = m.settingsClock.Add(1)
 	if actual, loaded := m.databases.LoadOrStore(key, db); loaded {
 		return mustDatabase(actual)
 	}
@@ -995,6 +1001,7 @@ func (m *Manager) registerRefused(key dbKey, cfg DatabaseConfig, dataDir string,
 	}
 	db.incarnation = meta.Incarnation
 	db.ownerNode = meta.OwnerNode
+	db.settledAt = m.settingsClock.Add(1)
 	if actual, loaded := m.databases.LoadOrStore(key, db); loaded {
 		return mustDatabase(actual)
 	}
@@ -1618,10 +1625,12 @@ func (m *Manager) UpdateProtocol(name string, protocol ProtocolConfig) error {
 
 // updateProtocol is UpdateProtocol on a resolved database.
 func (m *Manager) updateProtocol(db *Database, protocol ProtocolConfig) error {
-	db.UpdateProtocol(protocol)
-
-	if err := m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Protocol = meta.Protocol.withSQLProtocols(protocol) }); err != nil {
+	etcdChanged, err := m.updateSettings(db, func(meta *DatabaseMeta) { meta.Protocol = meta.Protocol.withSQLProtocols(protocol) })
+	if err != nil {
 		return err
+	}
+	if etcdChanged {
+		m.observeEtcd(db.TenantID(), db.Name(), db.ProtocolConfig().Etcd)
 	}
 
 	m.logger.Info("database protocol config updated",
@@ -1655,9 +1664,7 @@ func (m *Manager) updateEtcd(db *Database, etcd *EtcdConfig) error {
 			return &EtcdRequiresRaftBackendError{Name: db.Name(), Backend: db.BackendType()}
 		}
 	}
-	db.UpdateEtcd(etcd)
-
-	if err := m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Protocol.Etcd = etcd }); err != nil {
+	if _, err := m.updateSettings(db, func(meta *DatabaseMeta) { meta.Protocol.Etcd = etcd }); err != nil {
 		return err
 	}
 	// Every update reaches the observer, whichever transport carried it:
@@ -1953,10 +1960,12 @@ func (m *Manager) updateSQL(db *Database, sqlCfg *SQLConfig) error {
 			return err
 		}
 	}
-	db.updateSQL(sqlCfg)
-
-	if err := m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.SQL = sqlCfg }); err != nil {
+	etcdChanged, err := m.updateSettings(db, func(meta *DatabaseMeta) { meta.SQL = sqlCfg })
+	if err != nil {
 		return err
+	}
+	if etcdChanged {
+		m.observeEtcd(db.TenantID(), db.Name(), db.ProtocolConfig().Etcd)
 	}
 	m.logger.Info("database sql config updated",
 		slog.String("name", db.Name()),
@@ -1987,6 +1996,41 @@ func metaFromConfig(cfg DatabaseConfig, dropping bool, incarnation string) Datab
 		Dropping:     dropping,
 		Incarnation:  incarnation,
 	}
+}
+
+// updateSettings writes a protocol or SQL settings change to db's catalog
+// record (rewriteMeta), then settles db with the record as written. The record
+// comes first: a write that fails leaves db on the settings it had, and a
+// reader of the older record cannot put them back afterwards (settleRecord).
+// The record may carry an etcd setting another node wrote; db takes that too,
+// and etcdChanged reports it for the caller to tell the observer.
+//
+// An error after the write means the setting is recorded but db could not be
+// settled with it: applying it again, the next lookup or the catalog watch
+// does so. *NotFoundError is the answer when the record is gone by then.
+func (m *Manager) updateSettings(db *Database, set func(*DatabaseMeta)) (etcdChanged bool, err error) {
+	cat, err := m.catalog("update database")
+	if err != nil {
+		return false, err
+	}
+	readAt := m.settingsClock.Load()
+	var written DatabaseMeta
+	if err := m.rewriteMeta(db, func(meta *DatabaseMeta) {
+		set(meta)
+		written = *meta
+	}); err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), catalogTimeout)
+	defer cancel()
+	_, current, etcdChanged, err := m.settleRecord(ctx, cat, keyFor(db.TenantID(), db.Name()), db, written, readAt)
+	if err != nil {
+		return false, err
+	}
+	if !current {
+		return false, &NotFoundError{Name: db.Name()}
+	}
+	return etcdChanged, nil
 }
 
 // rewriteMeta writes a configuration change to db's catalog record: set
