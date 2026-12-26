@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package grpc
 
@@ -21,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -223,10 +223,10 @@ func (f *ReplicaForwarder) forward(ctx context.Context, fullMethod string, req a
 // refusal (*service.NotLeaderError, service.AdminCredentialNotLeaderError)
 // already names by address. It resolves that address through the SAME member records
 // forward's Locator reads, signs the identical on-behalf assertion, and
-// relays the leader's answer. ok is false whenever the write was not
-// forwarded (no forwarder, unresolvable leader, or a transport failure
-// before any request reached it), and the caller falls back to its own
-// refusal, exactly as REST's tryForwardWrite does on the same conditions.
+// relays the leader's answer. ok is false whenever the write was not sent --
+// the leader could not be resolved, or the connection to it was never ready --
+// and the caller falls back to its own refusal. Once the connection is ready
+// any error is the answer: see the end of the function.
 func (f *ReplicaForwarder) forwardAdminWrite(ctx context.Context, fullMethod string, req any, leaderAddr string) (any, error, bool) {
 	if leaderAddr == "" {
 		slog.Warn("admin forwarding: refusal names no leader", "method", fullMethod)
@@ -282,15 +282,15 @@ func (f *ReplicaForwarder) forwardAdminWrite(ctx context.Context, fullMethod str
 	if ierr == nil {
 		return reply, nil, true
 	}
-	// The served-by marker is set only once the leader's own handler ran:
-	// its absence means the request never reached it (a dial/transport
-	// failure), and the caller falls back to its own refusal, exactly as
-	// forward does above for the per-database case. Its presence means the
-	// leader answered -- with an error, here -- and that answer, not this
-	// node's stale refusal, is relayed as the final result.
+	// The connection was ready, so the leader may have applied the request
+	// whatever the error: it is relayed, and never replaced by this node's
+	// refusal, which would invite sending the request again. The served-by
+	// marker only tells which error it is. Present, the leader's own handler
+	// answered. Absent, the answer was lost, or one of the leader's
+	// interceptors outside the marker refused the caller; both carry their
+	// own code.
 	if len(header.Get(replicaforward.MetadataServedBy))+len(trailer.Get(replicaforward.MetadataServedBy)) == 0 {
-		slog.Warn("admin forwarding: could not reach leader", "leader_raft_addr", leaderAddr, "endpoint", endpoint, "error", ierr)
-		return nil, nil, false
+		slog.Warn("admin forwarding: the leader's handler did not answer", "leader_raft_addr", leaderAddr, "endpoint", endpoint, "error", ierr)
 	}
 	return nil, ierr, true
 }
@@ -307,14 +307,7 @@ func (f *ReplicaForwarder) conn(ctx context.Context, endpoint string) (*grpc.Cli
 	cc, ok := f.conns[endpoint]
 	if !ok {
 		var err error
-		cc, err = grpc.NewClient(endpoint,
-			grpc.WithTransportCredentials(credentials.NewTLS(f.clientTLS)),
-			grpc.WithConnectParams(grpc.ConnectParams{Backoff: backoff.Config{
-				BaseDelay: replicaforward.ReconnectBaseDelay, Multiplier: replicaforward.ReconnectMultiplier,
-				Jitter: replicaforward.ReconnectJitter, MaxDelay: replicaforward.ReconnectMaxDelay,
-			}}),
-			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(service.MaxReplyBytes), grpc.MaxCallSendMsgSize(DefaultMaxMessageBytes)),
-		)
+		cc, err = grpc.NewClient(endpoint, f.dialOptions(credentials.NewTLS(f.clientTLS))...)
 		if err != nil {
 			f.mu.Unlock()
 			return nil, false
@@ -323,6 +316,83 @@ func (f *ReplicaForwarder) conn(ctx context.Context, endpoint string) (*grpc.Cli
 	}
 	f.mu.Unlock()
 	return cc, awaitReady(ctx, cc, f.cfg.ConnectTimeout())
+}
+
+// dialOptions are the options of a connection to a target, secured by creds.
+//
+// gRPC closes a connection attempt that outlasts its bound, and does not look
+// at the bound again before it reports the connection ready
+// (internal/transport.NewHTTP2Client): an attempt that completes just as the
+// bound passes is reported ready and is closed already, and the request sent
+// on it is lost. An attempt outlives the forward that started it, so its
+// bound can pass while a later forward waits on the same connection, whatever
+// the bound is. attemptCreds therefore ends an attempt at half its bound,
+// and then never reports it ready. MinConnectTimeout is the whole forward's
+// budget, so half of it is the connection budget (Config.ConnectTimeout); left
+// at zero, gRPC would bound an attempt by the reconnect delay alone and close
+// every handshake slower than that.
+func (f *ReplicaForwarder) dialOptions(creds credentials.TransportCredentials) []grpc.DialOption {
+	return []grpc.DialOption{
+		grpc.WithTransportCredentials(attemptCreds{creds}),
+		grpc.WithConnectParams(grpc.ConnectParams{
+			Backoff: backoff.Config{
+				BaseDelay: replicaforward.ReconnectBaseDelay, Multiplier: replicaforward.ReconnectMultiplier,
+				Jitter: replicaforward.ReconnectJitter, MaxDelay: replicaforward.ReconnectMaxDelay,
+			},
+			MinConnectTimeout: f.cfg.ForwardTimeout(),
+		}),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(service.MaxReplyBytes), grpc.MaxCallSendMsgSize(DefaultMaxMessageBytes)),
+	}
+}
+
+// errAttemptExpired fails a connection attempt that attemptCreds ended.
+var errAttemptExpired = errors.New("replicaforward: the connection attempt ran out of time")
+
+// attemptCreds ends a connection attempt whose handshake, or whose target's
+// first bytes after it, are not there by half the time gRPC gives the
+// attempt. An attempt it ended fails; one it did not end is ready with the
+// other half still to go before gRPC would close it.
+type attemptCreds struct {
+	credentials.TransportCredentials
+}
+
+func (c attemptCreds) Clone() credentials.TransportCredentials {
+	return attemptCreds{c.TransportCredentials.Clone()}
+}
+
+func (c attemptCreds) ClientHandshake(ctx context.Context, authority string, raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return c.TransportCredentials.ClientHandshake(ctx, authority, raw)
+	}
+	expire := time.AfterFunc(time.Until(deadline)/2, func() { _ = raw.Close() })
+	conn, info, err := c.TransportCredentials.ClientHandshake(ctx, authority, raw)
+	if err != nil {
+		expire.Stop()
+		return nil, nil, err
+	}
+	return &attemptConn{Conn: conn, expire: expire}, info, nil
+}
+
+// attemptConn is the connection of an attempt that expire ends. The attempt
+// is over at the first bytes read, the target's HTTP/2 preface. gRPC reads a
+// connection from one goroutine.
+type attemptConn struct {
+	net.Conn
+	expire *time.Timer
+	open   bool
+}
+
+func (c *attemptConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if c.open || (n == 0 && err == nil) {
+		return n, err
+	}
+	c.open = true
+	if !c.expire.Stop() {
+		return 0, errAttemptExpired
+	}
+	return n, err
 }
 
 // awaitReady waits until cc is ready, for at most wait. A connection in

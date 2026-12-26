@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package errclass
 
@@ -213,13 +212,16 @@ var dominantRules = []rule{
 	// Placement policies. A policy its tenant's signer did not sign, or that
 	// is malformed, is refused outright; one whose epoch does not follow the
 	// recorded one is a conflict the caller re-reads; one that admits too
-	// few nodes, or names another tenant, is an invalid argument.
+	// few nodes, or names another tenant, is an invalid argument. A stored
+	// record that does not verify is the server's corruption, not the
+	// caller's refusal: it wraps the *PolicyError its verification met, so
+	// it is matched first.
+	as(&placementpolicy.CorruptRecordError{}, Internal),
 	as(&placementpolicy.PolicyError{}, PermissionDenied),
 	as(&placementpolicy.EpochConflictError{}, Aborted),
 	as(&placementpolicy.PolicyExistsError{}, AlreadyExists),
 	as(&placementpolicy.TooFewNodesError{}, InvalidArgument),
 	as(&placementpolicy.TenantMismatchError{}, InvalidArgument),
-	as(&placementpolicy.CorruptRecordError{}, Internal),
 
 	// A system-scope encryption migration is rebuilding the data plane; the
 	// service is back once it finishes. It can arrive wrapped in whatever
@@ -745,6 +747,7 @@ var placementRules = []rule{
 	// A rebalance whose placement records could not be read was refused
 	// whole, nothing changed: retryable, as a membership read failure is.
 	as(&service.RebalancePlacementReadError{}, Unavailable),
+	as(&service.InvalidTargetBalanceError{}, InvalidArgument),
 	as(&tenant.InvalidTenantIDCharError{}, InvalidArgument),
 	// A replica refused on a node that does not advertise a feature the group
 	// uses: the request is well formed and conflicts with the node's release,
@@ -757,6 +760,9 @@ var placementRules = []rule{
 	as(&featuregate.WithdrawActivatedError{}, FailedPrecondition),
 	// A withdrawal naming a feature this node's binary does not gate.
 	as(&featuregate.UnknownFeatureError{}, InvalidArgument),
+	// An activated feature this node's binary lacks: the operator resolves it
+	// by running a binary that has it.
+	as(&featuregate.UnsupportedFeatureError{}, FailedPrecondition),
 	// A peer runs a release that is not adjacent to this node's (SPEC row
 	// rolling-upgrades): the request is well formed and the operator
 	// resolves it by running an adjacent release.
@@ -892,6 +898,9 @@ var backupRules = []rule{
 	// A shard snapshot export found no exportable snapshot within its poll
 	// bound behind a concurrent request: retryable, nothing was exported.
 	as(&service.ShardSnapshotTimeoutError{}, Unavailable),
+	// A strict tenant's groups are not the platform's to back up or restore.
+	as(&service.BackupStrictTenantError{}, PermissionDenied),
+	as(&service.BackupShardOwnerUnresolvedError{}, PermissionDenied),
 	as(&service.BackupEmptyDestinationError{}, InvalidArgument),
 	as(&service.BackupEmptyIDError{}, InvalidArgument),
 	as(&service.BackupEncryptionKeyRequiredError{}, InvalidArgument),

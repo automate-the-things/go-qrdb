@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -41,6 +40,17 @@ type catalogGatedHost struct {
 func newCatalogGatedHost(t *testing.T, active bool) *catalogGatedHost {
 	t.Helper()
 	h := &catalogGatedHost{active: active}
+	// The shard holds no index yet.
+	h.syncReadFn = func(_ context.Context, _ uint64, query interface{}) (interface{}, error) {
+		switch q := query.(type) {
+		case IndexDefinitionRequest:
+			return nil, &index.NotFoundError{Name: q.IndexName}
+		case IndexScanRequest:
+			return nil, &index.NotFoundError{Name: q.IndexName}
+		}
+		t.Fatalf("CreateIndex read %T; want an index definition or scan alone", query)
+		return nil, nil
+	}
 	h.syncProposeFn = func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
 		_, _, opts, err := protocol.DecodeIndexCreateOpts(cmd[1:])
 		if err != nil {
@@ -937,5 +947,44 @@ func TestIndexService_CreateIndex_NameRangesFollowsTheGate(t *testing.T) {
 	}
 	if _, _, opts, err := protocol.DecodeIndexCreateOpts(proposed[1:]); err != nil || !opts.NameRanges {
 		t.Fatalf("ungated create = %+v (%v), want NameRanges set", opts, err)
+	}
+}
+
+// nameRangesRebuildGatedHost is a FeatureGatedHost that answers
+// index-name-ranges-rebuild as active or not, and every other feature as
+// active.
+type nameRangesRebuildGatedHost struct {
+	*catalogGatedHost
+}
+
+func (h nameRangesRebuildGatedHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return f != featuregate.IndexNameRangesRebuild || h.active
+}
+
+// A release that has index-name-ranges alone rebuilds an index sharing its
+// range (go-qrdb#2825), so on a gated host the create carries
+// NameRangesRebuild exactly when index-name-ranges-rebuild is active, and
+// NameRanges whether it is or not; on a host that gates nothing always both.
+func TestIndexService_CreateIndex_NameRangesRebuildFollowsTheGate(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		host := nameRangesRebuildGatedHost{newCatalogGatedHost(t, active)}
+		if err := NewIndexService(host, 1).CreateIndex(context.Background(), "a:b", "f", IndexConfig{}); err != nil {
+			t.Fatalf("CreateIndex (gate %v): %v", active, err)
+		}
+		if len(host.creates) != 1 || host.creates[0].NameRangesRebuild != active || !host.creates[0].NameRanges {
+			t.Fatalf("gate %v: proposed creates %+v, want one with NameRanges and NameRangesRebuild=%v", active, host.creates, active)
+		}
+	}
+
+	var proposed []byte
+	ungated := &mockHost{syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+		proposed = cmd
+		return sm.Result{Value: 1}, nil
+	}}
+	if err := NewIndexService(ungated, 1).CreateIndex(context.Background(), "a:b", "f", IndexConfig{}); err != nil {
+		t.Fatalf("CreateIndex on an ungated host: %v", err)
+	}
+	if _, _, opts, err := protocol.DecodeIndexCreateOpts(proposed[1:]); err != nil || !opts.NameRangesRebuild || !opts.NameRanges {
+		t.Fatalf("ungated create = %+v (%v), want NameRanges and NameRangesRebuild set", opts, err)
 	}
 }
