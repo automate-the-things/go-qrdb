@@ -129,8 +129,8 @@ type Promoter interface {
 // BarrierReadiness checks whether a tenant's barrier is registered and unsealed.
 // It is satisfied by *seal.BarrierRegistry. When the reconciler is wired with a
 // BarrierReadiness it defers starting a shard whose barrier is absent/sealed
-// rather than propagating the error — the key-delivery (Phase 4c-1c) and a
-// later reconcile tick converge.
+// rather than propagating the error — this node's own barrier init or unseal
+// and a later reconcile tick converge.
 type BarrierReadiness interface {
 	// GetTenant returns the registered TenantBarrier for tenantID, or an error
 	// when no barrier is registered.
@@ -280,7 +280,8 @@ func WithPurgeOnDemotion(purge bool) TenantShardReconcilerOption {
 //     5 s) until ctx is cancelled.
 //
 // A shard whose tenant barrier is absent or sealed is silently deferred to the
-// next reconcile pass; the 4c-1c key delivery and a later tick converge.
+// next reconcile pass; this node's own barrier init or unseal and a later
+// tick converge.
 //
 // TenantShardReconciler is safe for concurrent use.
 type TenantShardReconciler struct {

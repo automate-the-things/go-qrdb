@@ -27,6 +27,42 @@ func newBarrierOver(t *testing.T, base StorageBackend) *StorageBarrier {
 	return b
 }
 
+// TestHasRootKey_ReportsTheRecord: the answer follows the root key record
+// whether the barrier is open or sealed, and a store that cannot be read is an
+// error, never "no key".
+func TestHasRootKey_ReportsTheRecord(t *testing.T) {
+	ctx := context.Background()
+	config := BarrierConfig{RootKeyPath: "test/root-key"}
+	has := func(b *StorageBarrier, want bool) {
+		t.Helper()
+		if got, err := b.HasRootKey(ctx); err != nil || got != want {
+			t.Fatalf("HasRootKey = %v, %v; want %v", got, err, want)
+		}
+	}
+
+	empty, err := NewStorageBarrier(testLogger(), NewMemoryBackend(), config, testSoftwareStrategy(t))
+	if err != nil {
+		t.Fatalf("NewStorageBarrier: %v", err)
+	}
+	has(empty, false)
+
+	keyed := newBarrierOver(t, NewMemoryBackend())
+	has(keyed, true)
+	if err := keyed.Seal(); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	has(keyed, true)
+
+	errRead := errors.New("store unread")
+	unread, err := NewStorageBarrier(testLogger(), &failingGetBackend{StorageBackend: NewMemoryBackend(), err: errRead}, config, testSoftwareStrategy(t))
+	if err != nil {
+		t.Fatalf("NewStorageBarrier: %v", err)
+	}
+	if got, err := unread.HasRootKey(ctx); got || !errors.Is(err, errRead) {
+		t.Fatalf("HasRootKey over an unread store = %v, %v; want the read failure", got, err)
+	}
+}
+
 // TestHasGuardedBatch_ReportsTheBackend: every layer from the engine to the
 // tenant KV store reports what the backend under it can do, so a barrier
 // over a backend without the batch says so before any write.

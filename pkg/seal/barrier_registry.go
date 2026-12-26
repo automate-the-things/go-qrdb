@@ -1100,22 +1100,6 @@ func (r *BarrierRegistry) awaitRegistration(ctx context.Context, tenantID string
 	}
 }
 
-// waitRegistration waits until no registration of tenantID is running. It
-// returns ctx's error, wrapped, when ctx ends first.
-func (r *BarrierRegistry) waitRegistration(ctx context.Context, tenantID string) error {
-	v, busy := r.registering.Load(tenantID)
-	if !busy {
-		return nil
-	}
-	running, _ := v.(chan struct{})
-	select {
-	case <-running:
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("seal: wait for tenant %s registration: %w", tenantID, ctx.Err())
-	}
-}
-
 // registerTenant is RegisterTenant once the caller holds tenantID's
 // registration (reserveRegistration). inherited, when non-nil, is the
 // incarnation the new barrier serves: the one a volume-pool move's close
@@ -1378,8 +1362,8 @@ func (r *BarrierRegistry) loadTenantBarrierPosture(ctx context.Context, tenantID
 // This is the boot-time complement to reattachRaftTenants: while
 // reattachRaftTenants handles the node that was the cluster leader during
 // the original tenant CREATE (it has TenantInfo in its local seal store),
-// RestoreVolumeTenants handles FOLLOWER nodes that received key delivery
-// but never stored TenantInfo. Their barrier key material is persisted
+// RestoreVolumeTenants handles FOLLOWER nodes that keyed the barrier
+// themselves but never stored TenantInfo. Their barrier key material is persisted
 // on-disk under the pool; this method re-opens it.
 //
 // The method is idempotent: tenants already present in the registry are

@@ -3153,8 +3153,8 @@ func scaleInfoFromPlacement(db *database.Database, p *placement.Placement) *data
 // scaleUp implements the observer-first B.2 scale-up sequence (see the
 // elastic-scaling design doc §B.2/§D.4): quota check, quota reserve,
 // PlaceAdditional, then per new replica (ascending ReplicaID, one at a time)
-// placement-put -> key-delivery (bounded-retried, see
-// deliverTenantKeyToReplicaWithRetry) -> AddObserver. Each new replica is
+// placement-put -> AddObserver. The new replica's node keys the tenant's
+// barrier itself; no key is sent to it. Each new replica is
 // admitted as a NON-VOTING observer, never directly as a voter: adding a
 // voter to a small group can transiently shrink the effective quorum below
 // what the ALREADY-established leader controls (RF=1 -> 2 requires 2/2
@@ -3168,15 +3168,10 @@ func scaleInfoFromPlacement(db *database.Database, p *placement.Placement) *data
 // by the shard's current leader) state machine -- see
 // TenantShardReconciler.maybePromoteToObserverReady/maybePromoteReadyObservers.
 //
-// Placement MUST be persisted before key delivery is attempted -- the
-// receiver's placement gate (pkg/clusterkeys/receiver.go) only authorizes a
-// delivery once its own copy of the replicated placement table lists it as
-// the assigned replica, so delivering the key first would have the receiver
-// reject every attempt unconditionally (see the loop's own comment).
-// Key-delivery errors are logged non-fatally (the follower reconciles and
-// pulls the key during its own shard start sequence). A placement-put OR
-// AddObserver failure fails the call and stops processing further replicas:
-// unlike key delivery, nothing else in the system retries a config change
+// Placement is persisted before the add: the new replica's node starts the
+// shard from its own copy of the replicated placement table. A placement-put
+// OR AddObserver failure fails the call and stops processing further
+// replicas: nothing else in the system retries a config change
 // that RequestAddObserverWithIdentity itself reported as failed, so silently continuing
 // here would return a false success to the caller while the replica never
 // actually joined the group. Only the unconsumed portion of the quota

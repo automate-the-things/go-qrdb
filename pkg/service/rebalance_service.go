@@ -673,8 +673,7 @@ func (s *RebalanceService) cannotHost(ctx context.Context, shardID uint64, held 
 //
 //   - Dedicated-tenant shard: routes through moveTenantGroupShard, which
 //     routes to the group's current Raft leader, admits the destination
-//     observer-first, delivers the barrier key, updates the placement, and
-//     evicts the source. The placement update drives orphan teardown on the
+//     observer-first, updates the placement, and evicts the source. The placement update drives orphan teardown on the
 //     source node via TenantShardReconciler. See moveTenantGroupShard's doc
 //     comment for the full step sequence.
 //
@@ -1167,9 +1166,8 @@ func (s *RebalanceService) buildShardPlacementIndex(ctx context.Context) (map[ui
 //     it as a NON-VOTING OBSERVER (placement.ReplicaStateObserver): admitting
 //     it directly as a voter can transiently break the group's existing
 //     quorum before it has caught up -- see addObserverReplica's doc comment.
-//  4. addObserverReplica: persist placement (dst added) -> best-effort key
-//     delivery -> RaftHost.AddObserver. Placement MUST be persisted before
-//     key delivery -- see addObserverReplica.
+//  4. addObserverReplica: persist placement (dst added) ->
+//     RaftHost.AddObserver -- see addObserverReplica.
 //  5. removeReplicaFromGroup: RaftHost.RemoveFollowerNode -> persist
 //     placement (src removed). The source is evicted from Raft before its
 //     placement entry goes, because the placement is what stops it -- see
