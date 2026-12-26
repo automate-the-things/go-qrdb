@@ -189,9 +189,10 @@ Source: `pkg/service/rag_errors.go`.
   chunk, its number. A string member ends with its own end mark, so no two
   pairs of namespace and document ID share a key, and a list of namespace `a`
   holds no document of `a:b`. A colon is an ordinary character in a namespace
-  and in a document ID. The key builders are declared once.
+  and in a document ID. The key builders are declared once, in
+  `internal/ragkey`.
   Members build keys in this layout only once every member advertises its
-  cluster feature (row `rolling-upgrades`, clause (4)); until then every
+  cluster feature, `rag-key-members` (`featuregate.RAGKeyMembers`) (row `rolling-upgrades`, clause (4)); until then every
   member builds the layout of the previous release, so a document ingested
   through one member is found through every other. A release reads and writes
   only its own key layout once the feature is active:
@@ -232,11 +233,21 @@ corpus, not a migration.
   `rag_scope_store_test.go` and `rag_tenant_test.go` pin that every record
   resolves per call to the request's (tenant, database), and that an unbound
   binding, a call with no tenant, a sealed database and another tenant's
-  database are refused.
+  database are refused. `rag_keys_test.go` pins that documents whose
+  namespace and ID join to one text with a colon stay apart through ingest,
+  re-ingest, query, list and delete, and that the key layout follows the
+  cluster feature and never changes within a call.
+- **Keys** (`internal/ragkey`): `ragkey_test.go` pins both layouts and that
+  no two pairs of namespace and document ID share a key.
+  `pkg/server/lifecycle/rag_key_gates_test.go` pins which layout a
+  standalone node, a gated cluster and a cluster without feature gates use.
 - **Integration**: `TestRAG_CLI_PerProtocol` (`make integration-test-rag`)
   drives every `qrdb rag` verb over REST, gRPC, QUIC, MCP and the Unix socket
   against a node with no embedding provider: flag validation and the
-  not-configured refusal. Ingest, query, list and delete against a configured
+  not-configured refusal. `TestRAG_CLI_Cluster_PerProtocol` runs a
+  three-node cluster with an embedding server inside the test: colon names
+  over every transport, and a delete without a quorum, which reports the
+  failed read and not a missing document. Ingest, query, list and delete against a configured
   provider run in the Docker `test/integration/api` suite
   (`TestRAGIngestQueryE2E`, `TestRAGListDeleteDocumentE2E`).
 
