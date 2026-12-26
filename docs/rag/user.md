@@ -101,7 +101,19 @@ qrdb rag delete --namespace docs --id manual-v1
 
 The response says how many chunks went with it.
 
+**Name namespaces and documents freely.** A colon has no special meaning:
+document `b:c` in namespace `a` and document `c` in namespace `a:b` are two
+documents.
+
 ## Troubleshooting
+
+**Documents are gone after an upgrade.** The release that changed how documents
+are stored does not read those an earlier release ingested: they are not listed
+or found. In a cluster this starts when the last member runs the new release.
+Ingest every document again. Until you do, the old embeddings still
+take part in the search but return no text, so a query can return fewer than
+`top_k` results; ingest a document with the same `--id` and chunk settings to
+replace its embeddings.
 
 **Query results are nonsense but there is no error.** Almost certainly the query
 was embedded with a different model from the corpus. Vectors from different

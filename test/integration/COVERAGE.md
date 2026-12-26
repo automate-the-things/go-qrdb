@@ -88,7 +88,7 @@ itself (it is, deliberately, the CLI-selectable set).
 | [vectors](../../docs/vectors/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `_PerProtocol`. |
 | [time-series](../../docs/time-series/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `_PerProtocol`. |
 | [embeddings](../../docs/embeddings/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `_PerProtocol`, but only the "provider not configured" refusal path — no suite drives a configured embedding provider end to end. `test/integration/api/embedding_rag_test.go` (Docker, `docker-compose.embedding.yml`, a real Ollama sidecar) is the one suite that does, and it is out of scope for this mapping. |
-| [rag](../../docs/rag/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | Same shape as embeddings: `_PerProtocol` refusal path only here; the configured path is Docker-only (`embedding_rag_test.go`). |
+| [rag](../../docs/rag/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `_PerProtocol`: the refusal path with no provider, and `TestRAG_CLI_Cluster_PerProtocol` for ingest, query, list and delete on a three-node cluster with an embedding server inside the test. The path with a real model is Docker-only (`embedding_rag_test.go`). |
 | [etcd-compatibility](../../docs/etcd-compatibility/) | — | — | — | — | — | — | **Gap** on the qrdb-transport axis: `etcd_test.go` drives the etcd v3 wire protocol directly with a real etcd client; no qrdb CLI command exists to select here, so there is nothing to run over REST/gRPC/QUIC/MCP/Unix/embedded. |
 
 ## Storage and operations
