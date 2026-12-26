@@ -138,10 +138,10 @@ func engineCreateTableError(err error, name string) error {
 // table state the statement never saw -- and never leaking a generation
 // whose job nobody would publish.
 //
-// A table created by v0.20.0 through v0.21.0 (service.
+// A table an earlier release created in a layout no longer read (service.
 // TableLayoutUnsupportedError) is dropped the same way, unfenced: dropping
-// it is the one operation it still supports, and the service names its
-// old-layout prefixes in the job.
+// it is the one operation it still supports, and the service names the
+// prefixes of its layout in the job.
 func (d *Database) DropTable(ctx *sqle.Context, name string) error {
 	if d.registry == nil {
 		return &RelationalCatalogUnavailableError{Operation: "DROP TABLE"}
@@ -377,6 +377,8 @@ func indexValueKeyCodec(def *service.TableDef, cols []sqle.IndexColumn) (*catalo
 		Name:       def.Name,
 		Columns:    def.Columns,
 		PrimaryKey: pk,
+		// An index entry counts dates in the unit its table's rows do.
+		Layout: def.Layout,
 	}
 	return catalog.NewKeyCodec(synthetic)
 }

@@ -427,6 +427,15 @@ const IndexNameRangesRebuild feature.Feature = "index-name-ranges-rebuild"
 // plaintext format; it reads both formats at all times.
 const CredentialSealedValues feature.Feature = "credential-sealed-values"
 
+// SQLDateMicroseconds is SQL row format version 2, and the table layout that
+// carries it (service.TableLayoutCurrent): a DATE, DATETIME or TIMESTAMP
+// counted in microseconds rather than nanoseconds, in rows, primary keys and
+// index entries. A binary from before it refuses such a table, so until every
+// member advertises this feature tables are created and written in the
+// previous release's layout; once it is active a table of that layout is
+// refused until it is dropped and created again (docs/sql/engineering.md).
+const SQLDateMicroseconds feature.Feature = "sql-date-microseconds"
+
 // ServingSetPlacement is a tenant's signed placement policy: the record under
 // "__sys:cluster/placement-policy/<tenant>" (see pkg/placementpolicy) naming
 // the nodes that may hold the tenant's Raft groups. It adds no Raft command --
@@ -443,7 +452,7 @@ const ServingSetPlacement feature.Feature = "serving-set-placement"
 
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {

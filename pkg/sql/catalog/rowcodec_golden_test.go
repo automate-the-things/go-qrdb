@@ -18,6 +18,7 @@ package catalog
 
 import (
 	"encoding/binary"
+	"errors"
 	"reflect"
 	"testing"
 
@@ -71,11 +72,28 @@ func TestSQLRowGolden_Current(t *testing.T) {
 	formatgolden.Current(t, sqlRowFormat, sqlRowVersionConst, uint64(rowFormatVersion), "bin", got)
 }
 
-// TestSQLRowGolden_Fixtures reads every checked-in row fixture with current
-// code.
+// TestSQLRowGolden_Fixtures reads every checked-in row fixture with the codec
+// of the table layout that holds that format version, and checks that the
+// codec of the other layout refuses it.
 func TestSQLRowGolden_Fixtures(t *testing.T) {
-	rc := goldenRowCodec(t)
 	for _, f := range formatgolden.Fixtures(t, sqlRowFormat) {
+		def, other := goldenRowTable(), goldenRowTable()
+		def.Layout, other.Layout = service.TableLayoutCurrent, service.TableLayoutNanoseconds
+		if f.Data[2] == rowFormatVersionNanoseconds {
+			def, other = other, def
+		}
+		rc, err := NewRowCodec(def)
+		if err != nil {
+			t.Fatalf("NewRowCodec: %v", err)
+		}
+		otherCodec, err := NewRowCodec(other)
+		if err != nil {
+			t.Fatalf("NewRowCodec: %v", err)
+		}
+		var refused *UnsupportedRowFormatError
+		if _, err := otherCodec.Decode(f.Data); !errors.As(err, &refused) {
+			t.Fatalf("golden fixture %s: codec of layout %d returned %v, want *UnsupportedRowFormatError", f.Path, other.Layout, err)
+		}
 		row, err := rc.Decode(f.Data)
 		if err != nil {
 			formatgolden.DecodeFailed(t, sqlRowFormat, sqlRowVersionConst, f, err)
@@ -86,7 +104,7 @@ func TestSQLRowGolden_Fixtures(t *testing.T) {
 			formatgolden.Field(t, sqlRowFormat, sqlRowVersionConst, f, "row", row, goldenRow())
 			t.Fatalf("golden fixture %s: decoded row %#v, want %#v", f.Path, row, goldenRow())
 		}
-		ok, err := RowSchemaVersionAtLeast("orders", f.Data, goldenRowTable().SchemaVersion)
+		ok, err := RowSchemaVersionAtLeast(def, f.Data, goldenRowTable().SchemaVersion)
 		if err != nil || !ok {
 			formatgolden.DecodeFailed(t, sqlRowFormat, sqlRowVersionConst, f, err)
 		}

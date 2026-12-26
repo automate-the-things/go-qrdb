@@ -117,22 +117,41 @@ func TableIndexPrefix(database string, tableID, generation, incarnation uint64) 
 	return tableIndexPrefixFor(database, tableID, generation, incarnation)
 }
 
-// TableLayoutCurrent is the physical key layout every table this build
-// creates is written under (TableDef.Layout): rows under
-// TableDataPrefix(database, tableID, generation), index entries under
-// TableIndexPrefix(database, tableID, generation, incarnation).
-const TableLayoutCurrent uint32 = 1
+// The physical layouts of a table's rows and index entries (TableDef.Layout).
+// Both address rows under TableDataPrefix(database, tableID, generation) and
+// index entries under TableIndexPrefix(database, tableID, generation,
+// incarnation); they differ in how a DATE, DATETIME or TIMESTAMP is counted.
+const (
+	// TableLayoutCurrent is the layout this build creates every table in:
+	// row format version 2, dates in microseconds.
+	TableLayoutCurrent uint32 = 2
 
-// checkTableLayout refuses a definition written under any layout other than
-// TableLayoutCurrent. Reading one would address keys that were never
-// written -- an empty table -- and, since such a record carries no index
-// incarnations, would make every one of its indexes share one keyspace.
-func checkTableLayout(def *TableDef, database, name string) error {
-	if def.Layout == TableLayoutCurrent {
+	// TableLayoutNanoseconds is the previous release's layout: row format
+	// version 1, dates in nanoseconds. Tables are created, written and read
+	// in it only until the cluster feature featuregate.SQLDateMicroseconds
+	// is active, so that no member of the previous release is handed a row
+	// it refuses; from then on such a table is refused.
+	TableLayoutNanoseconds uint32 = 1
+)
+
+// checkLayout refuses a definition written under a layout this TableService
+// does not read. Reading a table older than TableLayoutNanoseconds would
+// address keys that were never written -- an empty table -- and, since such a
+// record carries no index incarnations, would make every one of its indexes
+// share one keyspace. Reading a TableLayoutNanoseconds table by the current
+// layout would search its date keys in the wrong unit and find nothing.
+func (s *TableService) checkLayout(def *TableDef, database, name string) error {
+	if def.Layout == TableLayoutCurrent || (def.Layout == TableLayoutNanoseconds && !s.currentLayoutActive()) {
 		return nil
 	}
-	legacy := *def
-	return &TableLayoutUnsupportedError{Database: database, Name: name, TableID: def.TableID, Layout: def.Layout, Definition: &legacy}
+	refused := *def
+	return &TableLayoutUnsupportedError{Database: database, Name: name, TableID: def.TableID, Layout: def.Layout, Definition: &refused}
+}
+
+// currentLayoutActive reports whether tables are created in
+// TableLayoutCurrent; see WithTableLayoutGate.
+func (s *TableService) currentLayoutActive() bool {
+	return s.layoutActive == nil || s.layoutActive()
 }
 
 // LegacyTableKeyPrefixes returns the prefixes a table written under the

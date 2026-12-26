@@ -202,7 +202,7 @@ func runRewrite(ctx context.Context, kvSvc service.KVServicer, txnSvc service.Tr
 	// earlier pass or by this one, for the index rebuild.
 	newRows := make(map[string]sqle.Row, len(data))
 	for key, raw := range data {
-		alreadyMigrated, verr := catalog.RowSchemaVersionAtLeast(target.Name, raw, target.SchemaVersion)
+		alreadyMigrated, verr := catalog.RowSchemaVersionAtLeast(target, raw, target.SchemaVersion)
 		if verr != nil {
 			return &RowRewriteError{Key: key, Err: verr}
 		}
