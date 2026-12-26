@@ -77,8 +77,8 @@ func startPgSQL(s *Server) error {
 	// have: without it, relational tables are invisible and every
 	// registry-backed resolution (barrier/quota/isolation enforcement,
 	// IsolationRaft/IsolationVolume routing) is bypassed entirely. See
-	// buildServiceRegistry.
-	if reg := s.buildServiceRegistry(); reg != nil {
+	// nodeServiceRegistry.
+	if reg := s.nodeServiceRegistry(); reg != nil {
 		pgsqlOpts = append(pgsqlOpts, pgsqlapi.WithServiceRegistry(reg))
 	}
 

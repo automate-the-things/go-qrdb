@@ -33,7 +33,7 @@ func init() {
 // full-DML surface is served separately by the MySQL/PostgreSQL wire
 // protocol listeners (pkg/sql/mysql, pkg/sql/pgsql), which authenticate a
 // dedicated per-connection session. When a service.Registry is configured
-// (buildServiceRegistry), every query is additionally resolved per-(tenant,
+// (nodeServiceRegistry), every query is additionally resolved per-(tenant,
 // db) through it — exactly like the KV/MVCC/Batch data-plane paths — so
 // barrier/quota/isolation are enforced and IsolationRaft/IsolationVolume
 // tenants route to their dedicated backend instead of the shared system
@@ -42,7 +42,7 @@ func init() {
 func newSQLService(s *Server) service.SQLServicer {
 	opts := []sqlquery.Option{
 		sqlquery.WithReadOnly(),
-		sqlquery.WithRegistry(s.buildServiceRegistry()),
+		sqlquery.WithRegistry(s.nodeServiceRegistry()),
 	}
 	if s.config.SQL.DefaultDatabase != "" {
 		opts = append(opts, sqlquery.WithSharedDefaultDatabase(s.config.SQL.DefaultDatabase))

@@ -15,6 +15,7 @@
 package config
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
@@ -23,6 +24,13 @@ import (
 // standaloneReason is the remedy text shared by every raft-only setting
 // refused under mode "standalone".
 const standaloneReason = "requires mode: raft (a standalone node has no cluster to join)"
+
+// The keys that turn off what a node serves of the engines it always builds.
+const (
+	mvccEnabledKey  = "mvcc.enabled"
+	watchEnabledKey = "watch.enabled"
+	leaseEnabledKey = "lease.enabled"
+)
 
 // IsStandalone reports whether the configuration selects the raft-free
 // standalone run mode. An empty Mode means "raft" for backward
@@ -49,6 +57,20 @@ func (c *Config) validateMode() error {
 		return &ValidationError{Field: "mode", Reason: `must be "standalone" or "raft"`}
 	}
 	return nil
+}
+
+// validateEtcdNeedsMVCC refuses an etcd listener on database i of a node
+// whose MVCC service is turned off: every etcd call reads or writes
+// revisions, so the listener could answer nothing. The reason names the
+// other key.
+func (c *Config) validateEtcdNeedsMVCC(i int, db DatabaseConfig) error {
+	if db.Etcd == nil || !db.Etcd.Enabled || c.MVCC.Enabled == nil || *c.MVCC.Enabled {
+		return nil
+	}
+	return &ValidationError{
+		Field:  "databases[" + strconv.Itoa(i) + "].etcd.enabled",
+		Reason: "needs the MVCC service, which " + mvccEnabledKey + ": false turns off; set " + mvccEnabledKey + ": true or remove the etcd listener",
+	}
 }
 
 // ValidateCapabilities checks the configuration against the build-tag
@@ -144,7 +166,7 @@ func (c *Config) EffectiveCapabilities() capabilities.Capabilities {
 	watch := enabled(c.Watch.Enabled)
 	lease := enabled(c.Lease.Enabled)
 
-	return capabilities.Capabilities{
+	caps := capabilities.Capabilities{
 		Mode: mode,
 
 		// The always-compiled core.
@@ -186,4 +208,20 @@ func (c *Config) EffectiveCapabilities() capabilities.Capabilities {
 		// vector build with at least one embedding provider configured.
 		RAG: capabilities.Has("vector") && len(c.Embedding.Providers) > 0,
 	}
+
+	// The profile carries which keys turned a service off: the refusal of
+	// that service reads them from here and names them.
+	for _, gate := range []struct {
+		key string
+		on  bool
+	}{
+		{mvccEnabledKey, caps.MVCC},
+		{watchEnabledKey, watch},
+		{leaseEnabledKey, lease},
+	} {
+		if !gate.on {
+			caps = capabilities.WithTurnedOff(caps, gate.key)
+		}
+	}
+	return caps
 }

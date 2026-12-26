@@ -104,6 +104,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/capabilitygate"
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
@@ -5225,6 +5226,10 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// The caller's watch is a client's: it holds a watch.max_watchers slot
 	// like one opened over the network. The feature client above does not.
 	embeddedOpts = append(embeddedOpts, embedded.WithCountedWatch())
+	// The caller's client refuses the services the operator turned off, as the
+	// network listeners do. The feature client above does not: the node's own
+	// membership runs on those engines whether or not they are served.
+	embeddedOpts = append(embeddedOpts, gatedServiceOptions(ctx, svcNode)...)
 
 	tp, err := embedded.New(svcNode.KV, svcNode.Admin, embeddedOpts...)
 	if err != nil {
@@ -5400,6 +5405,19 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	n.srv.Store(srv)
 	wired = true
 	return nil
+}
+
+// gatedServiceOptions wires svcNode's MVCC, lease, watch and lock services
+// again, refusing the ones the node's capability report says the operator
+// turned off. It overrides buildEmbeddedOpts' services for the caller's client.
+func gatedServiceOptions(ctx context.Context, svcNode *lifecycle.Node) []embedded.Option {
+	gate := capabilitygate.ForNode(ctx, svcNode.Admin)
+	return []embedded.Option{
+		embedded.WithMVCCService(gate.MVCC(svcNode.MVCC)),
+		embedded.WithLeaseService(gate.Lease(svcNode.Lease)),
+		embedded.WithWatchService(gate.Watch(svcNode.Watch)),
+		embedded.WithLockService(gate.Lock(svcNode.Lock)),
+	}
 }
 
 // buildEmbeddedOpts constructs the embedded transport options from the

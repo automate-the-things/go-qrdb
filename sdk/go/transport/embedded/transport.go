@@ -28,6 +28,7 @@ import (
 
 	objpool "github.com/jeremyhahn/go-objstore/pkg/pool"
 
+	"github.com/jeremyhahn/go-qrdb/internal/capabilitygate"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -510,7 +511,7 @@ func (t *Transport) sqliteRestoreLocks() (sqlitevfs.LockServiceLocker, error) {
 	if t.lockSvc == nil {
 		return nil, &NilServiceError{Service: "LockServicer"}
 	}
-	return t.lockSvc, nil
+	return capabilitygate.NodeLock(t.lockSvc), nil
 }
 
 // admitWatch wraps svc so every event it delivers is re-admitted through
