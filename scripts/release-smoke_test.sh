@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
 #
-# Copyright 2026 Jeremy Hahn
+# Copyright (c) 2026 Jeremy Hahn
+# Copyright (c) 2026 Automate The Things, LLC
 #
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
+# This file is part of go-qrdb.
 #
-# http://www.apache.org/licenses/LICENSE-2.0
+# go-qrdb is dual-licensed:
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+#    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+#
+# 2. Commercial License
+#    Contact licensing@automatethethings.com for commercial licensing options.
 #
 # Regression tests for scripts/release-smoke.sh (make release-smoke): it runs
 # `<artifact> version` over every plain and -fips artifact of the host
@@ -60,8 +59,8 @@ setup() {
 	: >"$LOG"
 	for b in qrdbd qrdb; do
 		case $b in
-		qrdbd) title='QuicRaft DB' extra='' ;;
-		*) title='QRDB CLI' extra='echo "  commit: stub"; echo "  built:  stub"' ;;
+		qrdbd) title='QuicRaft DB' ;;
+		*) title='QRDB CLI' ;;
 		esac
 		for v in '' -fips; do
 			f="$dist/$b-$ver-linux-amd64$v"
@@ -72,7 +71,8 @@ want=v$ver
 [ ! -f "\$0.ver" ] || want=\$(cat "\$0.ver")
 echo "boot line one"
 if [ -f "\$0.line" ]; then cat "\$0.line"; else echo "$title \$want"; fi
-$extra
+echo "  commit: stub"
+if [ -f "\$0.built" ]; then cat "\$0.built"; else echo "  built:  stub"; fi
 [ ! -f "\$0.exit" ] || { echo "panic: stub failure" >&2; exit "\$(cat "\$0.exit")"; }
 exit 0
 EOF
@@ -99,7 +99,7 @@ bad() {
 # run <platform> runs release-smoke.sh on $dist; sets rc, output in $work/out.
 run() {
 	rc=0
-	GODEBUG=inherited=1 RS_DIR="$dist" RS_VERSION="$ver" RS_PLATFORM="$1" \
+	GODEBUG=inherited=1 RS_DIR="$dist" RS_VERSION="$ver" RS_BUILT=stub RS_PLATFORM="$1" \
 		RS_BINARIES='qrdbd qrdb' GO="$work/go" "$SMOKE" >"$work/out" 2>&1 || rc=$?
 }
 
@@ -150,7 +150,7 @@ setup
 echo 1 >"$dist/$a-fips.exit"
 run linux/amd64
 expect "an artifact exiting 1 is a finding with its output tail" 1 \
-	"release-smoke: $a-fips: version exited 1; last output: boot line one|QuicRaft DB v$ver|panic: stub failure|" \
+	"release-smoke: $a-fips: version exited 1; last output: boot line one|QuicRaft DB v$ver|  commit: stub|  built:  stub|panic: stub failure|" \
 	"release-smoke: FAILED linux/amd64: 1 findings"
 
 setup
@@ -185,7 +185,7 @@ setup
 echo "QuicRaft DB v9.9.9 (from v$ver)" >"$dist/$a.line"
 run linux/amd64
 expect "the version outside the version field is a finding" 1 \
-	"release-smoke: $a: no version line; last output: boot line one|QuicRaft DB v9.9.9 (from v$ver)|" \
+	"release-smoke: $a: no version line; last output: boot line one|QuicRaft DB v9.9.9 (from v$ver)|  commit: stub|  built:  stub|" \
 	"release-smoke: FAILED linux/amd64: 1 findings"
 
 setup
@@ -194,6 +194,15 @@ run linux/amd64
 expect "no version line is a finding" 1 \
 	"release-smoke: $c: no version line; last output: boot line one|QuicRaft DB|  commit: stub|  built:  stub|" \
 	"release-smoke: FAILED linux/amd64: 1 findings"
+
+setup
+echo "  built:  2026-12-23T00:00:00Z" >"$dist/$a.built"
+: >"$dist/$c-fips.built"
+run linux/amd64
+expect "a build date other than the commit's, or none, is a finding" 1 \
+	"release-smoke: $a: version printed '  built:  2026-12-23T00:00:00Z', want '  built:  stub'" \
+	"release-smoke: $c-fips: version printed 'no built line', want '  built:  stub'" \
+	"release-smoke: FAILED linux/amd64: 2 findings"
 
 setup
 rm "$dist/$a"

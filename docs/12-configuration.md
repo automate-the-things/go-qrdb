@@ -89,7 +89,6 @@ tls:
   ca_file: ""
   cert_file: ""
   key_file: ""
-  min_version: "TLS1.3"
   # Leaving ca_file/cert_file/key_file empty auto-resolves TLS material
   # (generate for single-node, or enroll into an existing cluster); there is
   # no separate "auto_tls" toggle. See the "tls" section below.
@@ -506,14 +505,18 @@ omitted. Ignored for a single-node cluster.
 - When `listen_address` is empty, `raft_address` is used as the bind address.
 - Setting `snapshot_entries` to `0` uses go-quicraft's default of 100000
   entries; it does not disable snapshots. `18446744073709551615`
-  (go-quicraft's `SnapshotsDisabled`) disables automatic snapshots.
+  (go-quicraft's `SnapshotsDisabled`) disables automatic snapshots, except the
+  ones a set `max_in_mem_log_size` starts (below).
 - Setting `compaction_overhead` to `0` uses the system default of 5000 entries.
 - `snapshot_entries` must be greater than `compaction_overhead` when both are set.
 - `snapshot_entries` and `compaction_overhead` apply to every raft group the
   node starts: the system shard, each dedicated database shard, and each strict
   tenant's home group.
 - Setting `max_in_mem_log_size` or `max_total_in_mem_log_size` to `0` means no
-  limit, which is go-quicraft's default.
+  limit, which is go-quicraft's default. A set limit counts the entries not yet
+  saved and the entries the log store keeps in memory; a shard whose stored log
+  reaches half of `max_in_mem_log_size` takes a snapshot so the log can be
+  compacted. The gauge `quicraft_logdb_memory_bytes` reads the stored part.
 - go-quicraft's own `TransportConfig` (stream pool sizing, snapshot receive
   limits, and the inbound message-receive budget) has no field here:
   `buildHostConfig` sets only the mTLS material, so those knobs run at
@@ -631,7 +634,6 @@ Configures TLS for all network listeners (REST, gRPC, Raft).
 | `cert_file`      | string   | `""`      | no       | `--tls-cert-file` | Path to TLS certificate PEM file                    |
 | `key_file`       | string   | `""`      | no       | `--tls-key-file`  | Path to TLS private key PEM file                    |
 | `client_auth`    | string   | `""`      | no       | `--tls-client-auth` | Client certificate requirement; see below        |
-| `min_version`    | string   | `"TLS1.3"`| no       | N/A               | Minimum TLS version: `"TLS1.2"` or `"TLS1.3"`       |
 | `additional_cas` | []string | `[]`      | no       | N/A               | Extra CA PEM files layered onto the client-CA pool  |
 
 TLS material comes from `resolveTLS` (`cmd/qrdbd/bootstrap.go`), an ordered
@@ -652,7 +654,8 @@ of the three is not a supported partial state.
 - `client_auth`, when non-empty, must be one of: `none`, `request`, `require`,
   `require_and_verify`. Empty derives the mode from whether `auth.enabled` is
   true (see [identity-rbac](identity-rbac/architecture.md)).
-- `min_version`, when non-empty, must be one of: `TLS1.2`, `TLS1.3`.
+- Nothing selects a TLS version: every listener is TLS 1.3. A file that still
+  has the removed `min_version` key is refused as an unknown field.
 - When `enabled` is `false`, no TLS validation is performed.
 
 **Notes:**

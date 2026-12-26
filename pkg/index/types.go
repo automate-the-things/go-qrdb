@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package index
 
@@ -336,6 +335,13 @@ func NameRangeCollision[V any](name string, held map[string]V) (string, bool) {
 // range collision carries: it names both indexes.
 func NameRangeConflictMessage(name, other string) string {
 	return fmt.Sprintf("index %q shares its key range with index %q: an index name extended by ':' is refused beside the other", name, other)
+}
+
+// NameRangeReplaceMessage is the reason a create that would rebuild the held
+// index name is refused while the held index other shares its key range: the
+// rebuild clears that range, the entries of other in it included.
+func NameRangeReplaceMessage(name, other string) string {
+	return fmt.Sprintf("rebuilding index %q would clear entries of index %q, which shares its key range: drop both and create them under names that do not extend one another by ':'", name, other)
 }
 
 // CheckDropOwner decides a drop of an existing index recorded under owner
