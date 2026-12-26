@@ -3030,14 +3030,12 @@ message VectorSearchByMetadataResponse {
 
 // VectorHybridSearchRequest combines vector similarity and metadata filtering.
 message VectorHybridSearchRequest {
-    // vector_weight and metadata_weight were declared and never read.
-    reserved 5, 6;
-    reserved "vector_weight", "metadata_weight";
-
     string namespace = 1;
     repeated float vector = 2;
     string metadata_filters_json = 3;
     int32 k = 4;
+    double vector_weight = 5;
+    double metadata_weight = 6;
     ConsistencyLevel consistency = 7;
     uint64 shard_id = 8;
 }

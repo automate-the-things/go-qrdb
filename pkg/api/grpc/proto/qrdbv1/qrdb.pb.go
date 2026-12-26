@@ -8916,6 +8916,8 @@ type VectorHybridSearchRequest struct {
 	Vector              []float32              `protobuf:"fixed32,2,rep,packed,name=vector,proto3" json:"vector,omitempty"`
 	MetadataFiltersJson string                 `protobuf:"bytes,3,opt,name=metadata_filters_json,json=metadataFiltersJson,proto3" json:"metadata_filters_json,omitempty"`
 	K                   int32                  `protobuf:"varint,4,opt,name=k,proto3" json:"k,omitempty"`
+	VectorWeight        float64                `protobuf:"fixed64,5,opt,name=vector_weight,json=vectorWeight,proto3" json:"vector_weight,omitempty"`
+	MetadataWeight      float64                `protobuf:"fixed64,6,opt,name=metadata_weight,json=metadataWeight,proto3" json:"metadata_weight,omitempty"`
 	Consistency         ConsistencyLevel       `protobuf:"varint,7,opt,name=consistency,proto3,enum=qrdb.v1.ConsistencyLevel" json:"consistency,omitempty"`
 	ShardId             uint64                 `protobuf:"varint,8,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
 	unknownFields       protoimpl.UnknownFields
@@ -8976,6 +8978,20 @@ func (x *VectorHybridSearchRequest) GetMetadataFiltersJson() string {
 func (x *VectorHybridSearchRequest) GetK() int32 {
 	if x != nil {
 		return x.K
+	}
+	return 0
+}
+
+func (x *VectorHybridSearchRequest) GetVectorWeight() float64 {
+	if x != nil {
+		return x.VectorWeight
+	}
+	return 0
+}
+
+func (x *VectorHybridSearchRequest) GetMetadataWeight() float64 {
+	if x != nil {
+		return x.MetadataWeight
 	}
 	return 0
 }
@@ -37538,14 +37554,16 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\bshard_id\x18\x06 \x01(\x04R\ashardId\"j\n" +
 	"\x1eVectorSearchByMetadataResponse\x122\n" +
 	"\aresults\x18\x01 \x03(\v2\x18.qrdb.v1.VectorDataProtoR\aresults\x12\x14\n" +
-	"\x05total\x18\x02 \x01(\x03R\x05total\"\x97\x02\n" +
+	"\x05total\x18\x02 \x01(\x03R\x05total\"\xb9\x02\n" +
 	"\x19VectorHybridSearchRequest\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x16\n" +
 	"\x06vector\x18\x02 \x03(\x02R\x06vector\x122\n" +
 	"\x15metadata_filters_json\x18\x03 \x01(\tR\x13metadataFiltersJson\x12\f\n" +
-	"\x01k\x18\x04 \x01(\x05R\x01k\x12;\n" +
+	"\x01k\x18\x04 \x01(\x05R\x01k\x12#\n" +
+	"\rvector_weight\x18\x05 \x01(\x01R\fvectorWeight\x12'\n" +
+	"\x0fmetadata_weight\x18\x06 \x01(\x01R\x0emetadataWeight\x12;\n" +
 	"\vconsistency\x18\a \x01(\x0e2\x19.qrdb.v1.ConsistencyLevelR\vconsistency\x12\x19\n" +
-	"\bshard_id\x18\b \x01(\x04R\ashardIdJ\x04\b\x05\x10\x06J\x04\b\x06\x10\aR\rvector_weightR\x0fmetadata_weight\"l\n" +
+	"\bshard_id\x18\b \x01(\x04R\ashardId\"l\n" +
 	"\x1aVectorHybridSearchResponse\x12:\n" +
 	"\aresults\x18\x01 \x03(\v2 .qrdb.v1.VectorSearchResultProtoR\aresults\x12\x12\n" +
 	"\x04took\x18\x02 \x01(\x03R\x04took\"\xad\x01\n" +
