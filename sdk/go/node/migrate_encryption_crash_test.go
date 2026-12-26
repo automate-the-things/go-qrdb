@@ -1,5 +1,17 @@
 // Copyright (c) 2025 Jeremy Hahn
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build !integration
 
 package node
 
@@ -127,7 +139,8 @@ func (b *migrateKillBackend) Put(ctx context.Context, key string, value []byte) 
 // runs on its own.
 func TestHelperProcess_MigrateEncryptionKill(t *testing.T) {
 	if os.Getenv(migrateKillHelperEnv) != "1" {
-		t.Skip("helper process; only runs when re-exec'd by TestMigrateEncryption_SIGKILLMidMigration_ResumesOrRollsBack")
+		t.Log("helper process; only runs when re-exec'd by TestMigrateEncryption_SIGKILLMidMigration_ResumesOrRollsBack")
+		return
 	}
 	ctx := context.Background()
 	dataDir := os.Getenv(migrateKillRootEnv)
@@ -184,9 +197,7 @@ func TestHelperProcess_MigrateEncryptionKill(t *testing.T) {
 // or nil when the migration ran past every kill point.
 func runMigrateKillChild(t *testing.T, dataDir string, killAt int) *migrateKillPoint {
 	t.Helper()
-	// #nosec G204,G702 -- re-exec of this test binary: argv[0] is os.Args[0], the path `go test` invoked, and every other argument is a compile-time literal. No shell is involved.
-	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperProcess_MigrateEncryptionKill$", "-test.v")
-	cmd.Env = append(os.Environ(),
+	cmd := helperProcessCommand("TestHelperProcess_MigrateEncryptionKill",
 		migrateKillHelperEnv+"=1",
 		migrateKillRootEnv+"="+dataDir,
 		migrateKillAtEnv+"="+strconv.Itoa(killAt),
@@ -264,9 +275,6 @@ func requireOneKey(t *testing.T, dataDir string, p *migrateKillPoint, label stri
 // recodeSystemBarrier, killed the same way by
 // TestRecodeSystemBarrier_SIGKILLMidMigration_ResumesOrRollsBack.
 func TestMigrateEncryption_SIGKILLMidMigration_ResumesOrRollsBack(t *testing.T) {
-	if testing.Short() {
-		t.Skip("re-execs the test binary once per kill point")
-	}
 	sawRollback, sawRollForward, sawSwaps := false, false, false
 	for killAt := 1; ; killAt++ {
 		require.LessOrEqualf(t, killAt, migrateKillMaxPoints, "the migration never ran past its kill points")
