@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
+
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/quic-go/quicvarint"
@@ -146,9 +148,14 @@ func (s *Server) serve(conn net.PacketConn) error {
 	} else {
 		quicConf = &quic.Config{}
 	}
+	if quicConf.Allow0RTT {
+		return &tlsconfig.OptionError{Option: "QUICConfig.Allow0RTT", Reason: "early data can be replayed and is never allowed"}
+	}
 	quicConf.EnableDatagrams = true
 	quicConf.EnableStreamResetPartialDelivery = true
-	ln, err := quic.ListenEarly(conn, s.H3.TLSConfig, quicConf)
+	// Not ListenEarly: a connection is served only once its handshake is
+	// complete, and with it the check of any client certificate.
+	ln, err := quic.Listen(conn, s.H3.TLSConfig, quicConf)
 	if err != nil {
 		return err
 	}
@@ -343,15 +350,25 @@ func (s *Server) ListenAndServe() error {
 	return s.serve(conn)
 }
 
+// ListenAndServeTLS listens on H3.Addr with the certificate in certFile and
+// keyFile. Without an H3.TLSConfig, pkg/tlsconfig builds one for HTTP/3.
 func (s *Server) ListenAndServeTLS(certFile, keyFile string) error {
 	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
 		return err
 	}
+	certs := []tls.Certificate{cert}
 	if s.H3.TLSConfig == nil {
-		s.H3.TLSConfig = &tls.Config{}
+		s.H3.TLSConfig, err = tlsconfig.Server(tlsconfig.ServerOptions{
+			Certificates: certs,
+			NextProtos:   []string{http3.NextProtoH3},
+		})
+		if err != nil {
+			return err
+		}
+	} else {
+		s.H3.TLSConfig.Certificates = certs
 	}
-	s.H3.TLSConfig.Certificates = []tls.Certificate{cert}
 	return s.ListenAndServe()
 }
 

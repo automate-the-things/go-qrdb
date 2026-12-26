@@ -50,6 +50,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	tenantpkg "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -2527,7 +2528,7 @@ func TestApplyTLSClientAuth_RequestAttachesClientCAs(t *testing.T) {
 	require.NoError(t, err)
 
 	f := &startFlags{tlsClientAuth: "request", tlsClientAuthSet: true}
-	applyTLSClientAuth(f, bundle)
+	require.NoError(t, applyTLSClientAuth(f, bundle))
 
 	assert.Equal(t, tls.RequestClientCert, bundle.TLSConfig.ClientAuth)
 	assert.Same(t, bundle.CACertPool, bundle.TLSConfig.ClientCAs)
@@ -2538,7 +2539,7 @@ func TestApplyTLSClientAuth_NoneLeavesClientCAsUnset(t *testing.T) {
 	require.NoError(t, err)
 
 	f := &startFlags{tlsClientAuth: "none", tlsClientAuthSet: true}
-	applyTLSClientAuth(f, bundle)
+	require.NoError(t, applyTLSClientAuth(f, bundle))
 
 	assert.Equal(t, tls.NoClientCert, bundle.TLSConfig.ClientAuth)
 	assert.Nil(t, bundle.TLSConfig.ClientCAs)
@@ -2549,10 +2550,23 @@ func TestApplyTLSClientAuth_RequireAndVerify(t *testing.T) {
 	require.NoError(t, err)
 
 	f := &startFlags{tlsClientAuth: "require_and_verify", tlsClientAuthSet: true, host: testBindHost}
-	applyTLSClientAuth(f, bundle)
+	require.NoError(t, applyTLSClientAuth(f, bundle))
 
 	assert.Equal(t, tls.RequireAndVerifyClientCert, bundle.TLSConfig.ClientAuth)
 	assert.Same(t, bundle.CACertPool, bundle.TLSConfig.ClientCAs)
+	assert.True(t, bundle.TLSConfig.SessionTicketsDisabled, "a listener that checks client certificates issues no ticket")
+	assert.Equal(t, []string{"h3", "h2", "http/1.1"}, bundle.TLSConfig.NextProtos)
+}
+
+func TestApplyTLSClientAuth_VerifyingModeNeedsAPool(t *testing.T) {
+	bundle, err := generateCATLS()
+	require.NoError(t, err)
+	bundle.ClientCACertPool = nil
+
+	f := &startFlags{tlsClientAuth: "require_and_verify", tlsClientAuthSet: true}
+	var refused *tlsconfig.OptionError
+	require.ErrorAs(t, applyTLSClientAuth(f, bundle), &refused)
+	assert.Equal(t, tls.NoClientCert, bundle.TLSConfig.ClientAuth)
 }
 
 // ---------------------------------------------------------------------------

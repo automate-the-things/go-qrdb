@@ -29,6 +29,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -43,6 +44,7 @@ func startPeerStandingServer(t *testing.T, reg *peerstanding.Registry, opts ...S
 	t.Helper()
 	serverCfg := selfSignedTLSConfig(t)
 	serverCfg.ClientAuth = tls.RequireAnyClientCert
+	serverCfg = tlstest.Rebuild(t, serverCfg)
 	srv := NewServer(newMockKVService(), &mockAdminService{}, filepath.Join(t.TempDir(), "qrdb.sock"),
 		append([]ServerOption{WithTLS(serverCfg), WithPeerStanding(reg)}, opts...)...)
 	if err := srv.Start(); err != nil {
