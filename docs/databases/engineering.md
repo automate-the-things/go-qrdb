@@ -1183,7 +1183,7 @@ database_defaults:
   backend: raft            # when unset: raft in raft mode, pebble in standalone
   replicas: 3              # raft only
   raft:
-    clusterMode: distributed
+    cluster_mode: distributed
     state_storage: pebble
 
 databases:                 # provisioned at boot; each entry is a full create
