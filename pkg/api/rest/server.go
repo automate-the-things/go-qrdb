@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package rest provides the HTTP/2 and HTTP/3 REST API server for QRDB.
 // It delegates all data-plane and control-plane operations to the service
@@ -256,6 +255,10 @@ type Server struct {
 	// embedded web UI (when configured) or 404.
 	router chi.Router
 
+	// peerStanding tracks this listener's connections by peer; nil tracks
+	// nothing. See WithPeerStanding.
+	peerStanding *peerstanding.Registry
+
 	// modules are capability modules whose HTTP routes are registered on the chi
 	// router. Set via WithServiceModules by the server orchestrator.
 	modules    []apimodule.ServiceModule
@@ -461,6 +464,13 @@ func WithGatherer(g prometheus.Gatherer) ServerOption {
 	return func(s *Server) {
 		s.gatherer = g
 	}
+}
+
+// WithPeerStanding tracks every HTTP/1.1 and HTTP/2 connection that presents a
+// client certificate in r, so that r.Close ends the open connections of one peer. A nil r tracks
+// nothing.
+func WithPeerStanding(r *peerstanding.Registry) ServerOption {
+	return func(s *Server) { s.peerStanding = r }
 }
 
 // WithServiceModules registers capability modules whose HTTP routes are attached
@@ -1652,6 +1662,8 @@ func (s *Server) Start() error {
 			origHandler.ServeHTTP(w, r)
 		})
 	}
+
+	s.server.ConnState = s.peerStanding.ConnState()
 
 	proto := "HTTP"
 	if s.tlsConfig != nil {

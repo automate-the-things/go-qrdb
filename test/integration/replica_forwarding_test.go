@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -254,9 +253,9 @@ func TestReplicaForwarding_KillTheLeader(t *testing.T) {
 }
 
 // TestFwdActivationPending: the tenant create in startFwdClusterWith retries
-// the two feature-activation refusals and nothing else -- go-qrdb#2524's 503
-// from a node that had not yet observed guarded-writes was the test's verdict
-// before.
+// the two feature-activation refusals and the wait for an undone create's
+// cleanup that the guarded-writes one can leave behind (go-qrdb#2524, #2949),
+// and nothing else.
 func TestFwdActivationPending(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -268,6 +267,10 @@ func TestFwdActivationPending(t *testing.T) {
 			`{"error":"bootstrap: tenant record creation failed: barrierinit: claim init record: barrierinit: guarded writes are not active on this cluster"}`, true},
 		{"per-node-barrier-keys not active", http.StatusServiceUnavailable,
 			`{"error":"featuregate: cluster feature \"per-node-barrier-keys\" is not active yet: every node must run a release that supports it"}`, true},
+		{"undone create awaiting cleanup (#2949)", http.StatusServiceUnavailable,
+			`{"error":"bootstrap: tenant record creation failed: tenant: id fwd-t1 was undone and awaits cleanup by 127.0.0.1:7001, 127.0.0.1:7003; retry"}`, true},
+		{"undone create text on a 409", http.StatusConflict,
+			`{"error":"tenant: id fwd-t1 was undone and awaits cleanup by 127.0.0.1:7001; retry"}`, false},
 		{"other 503", http.StatusServiceUnavailable, `{"error":"barrier is sealed"}`, false},
 		{"guarded writes text on a 500", http.StatusInternalServerError,
 			`{"error":"barrierinit: guarded writes are not active on this cluster"}`, false},
