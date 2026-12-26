@@ -118,7 +118,7 @@ post-initialization enrolment — so there is exactly one registration path,
 not two that could drift apart.
 
 `ThresholdInitializer` implementations register through `ThresholdRegistry`;
-qrdb ships only `NoopThresholdInitializer`.
+qrdb ships none.
 
 ## States
 

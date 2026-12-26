@@ -3996,12 +3996,6 @@ github.com/jeremyhahn/go-qrdb/sdk/go.NonceTrackerProvider.IsEnabled	method() boo
 github.com/jeremyhahn/go-qrdb/sdk/go.NonceTrackerProvider.SetEnabled	method(enabled bool)
 github.com/jeremyhahn/go-qrdb/sdk/go.NoopAuthorizer	type = github.com/jeremyhahn/go-qrdb/pkg/auth.NoopAuthorizer
 github.com/jeremyhahn/go-qrdb/sdk/go.NoopAuthorizer.Authorize	method (*T)(_ context.Context, _ *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity, _ string, _ string) error
-github.com/jeremyhahn/go-qrdb/sdk/go.NoopThresholdInitializer	type = github.com/jeremyhahn/go-qrdb/pkg/ceremony.NoopThresholdInitializer
-github.com/jeremyhahn/go-qrdb/sdk/go.NoopThresholdInitializer.Available	method (*T)() bool
-github.com/jeremyhahn/go-qrdb/sdk/go.NoopThresholdInitializer.ImportShare	method (*T)(_ context.Context, _ []byte) error
-github.com/jeremyhahn/go-qrdb/sdk/go.NoopThresholdInitializer.InitializeThreshold	method (*T)(_ context.Context, _ *github.com/jeremyhahn/go-qrdb/pkg/ceremony.ThresholdOptions) error
-github.com/jeremyhahn/go-qrdb/sdk/go.NoopThresholdInitializer.ThresholdStatus	method (*T)(_ context.Context) (*github.com/jeremyhahn/go-qrdb/pkg/ceremony.ThresholdStatus, error)
-github.com/jeremyhahn/go-qrdb/sdk/go.NoopThresholdInitializer.VendorName	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.NormalizeAuthMethods	var func(methods []string) ([]string, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NormalizeEmail	var func(email string) string
 github.com/jeremyhahn/go-qrdb/sdk/go.NormalizeTenantID	var func(id string) string
