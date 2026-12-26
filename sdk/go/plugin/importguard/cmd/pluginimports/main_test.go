@@ -20,7 +20,20 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/tools/go/analysis"
+
+	"github.com/jeremyhahn/go-qrdb/sdk/go/plugin/importguard"
 )
+
+func TestMain_RunsTheImportGuard(t *testing.T) {
+	original := checker
+	t.Cleanup(func() { checker = original })
+	var ran []*analysis.Analyzer
+	checker = func(a *analysis.Analyzer) { ran = append(ran, a) }
+	main()
+	require.Len(t, ran, 1)
+	require.Same(t, importguard.Analyzer, ran[0])
+}
 
 // TestCommand runs the built command as a plugin's CI does, over a module whose
 // go-qrdb is a stub.

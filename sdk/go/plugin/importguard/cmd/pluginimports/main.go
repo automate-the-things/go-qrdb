@@ -27,4 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/plugin/importguard"
 )
 
-func main() { singlechecker.Main(importguard.Analyzer) }
+// checker is a variable because singlechecker.Main always ends the process.
+var checker = singlechecker.Main
+
+func main() { checker(importguard.Analyzer) }
