@@ -347,7 +347,11 @@ func memdirImage(t *testing.T, root string) []byte {
 		}
 		out.WriteString(p + " " + info.Mode().String() + "\n")
 		if info.Mode().IsRegular() {
-			b, err := os.ReadFile(p) // #nosec G304 -- test temp dir
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			b, err := fs.ReadFile(os.DirFS(root), filepath.ToSlash(rel))
 			if err != nil {
 				return err
 			}

@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
@@ -40,14 +41,18 @@ const (
 )
 
 // openHook runs its function on the first file open after it is armed, once
-// the encrypting file system has already let the open through.
+// the encrypting file system has already let the open through. armAfter's
+// function runs once that open has succeeded instead.
 type openHook struct {
-	fn atomic.Pointer[func() error]
+	fn    atomic.Pointer[func() error]
+	after atomic.Pointer[func() error]
 }
 
 func (h *openHook) arm(fn func() error) { h.fn.Store(&fn) }
 
-func (h *openHook) fired() bool { return h.fn.Load() == nil }
+func (h *openHook) armAfter(fn func() error) { h.after.Store(&fn) }
+
+func (h *openHook) fired() bool { return h.fn.Load() == nil && h.after.Load() == nil }
 
 // hookedFS is the base file system under encfs; its opens pass through an
 // openHook.
@@ -62,7 +67,17 @@ func (fs hookedFS) Open(name string) (filesys.File, error) {
 			return nil, err
 		}
 	}
-	return fs.FS.Open(name)
+	f, err := fs.FS.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	if fn := fs.hook.after.Swap(nil); fn != nil {
+		if err := (*fn)(); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+	}
+	return f, nil
 }
 
 // hookedEncryptor encrypts through the barrier over a hooked base.
@@ -315,35 +330,43 @@ func TestSealedReads_AFaultUnderAnUnsealedBarrierIsUnchanged(t *testing.T) {
 	}
 }
 
+// A regular file takes the place of the store's directory once the read has
+// opened its first file, so every shard the read still has to reach fails with
+// ENOTDIR, a fault no permission bit grants, so it holds as root. The scans
+// have listed the shards by then and meet it in their walk.
 func TestSealedReads_AnUnreadableShardIsNotASeal(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("running as root: permission denial cannot be exercised")
-	}
-	e, _, _, dir := newHookedStore(t)
-	assertValue(t, e, presentKey, presentValue)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("ReadDir: %v", err)
-	}
-	for _, ent := range entries {
-		if !ent.IsDir() {
-			continue
-		}
-		shard := filepath.Join(dir, ent.Name())
-		if err := os.Chmod(shard, 0); err != nil {
-			t.Fatalf("Chmod: %v", err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(shard, 0o700) })
-	}
 	for _, r := range storeReads() {
-		if strings.HasSuffix(r.name, " absent") {
-			continue // the absent key has no shard to be refused at
-		}
-		err := r.run(e)
-		var sealed *file.SealedError
-		if !errors.Is(err, os.ErrPermission) || errors.As(err, &sealed) {
-			t.Errorf("%s = %v; want a permission error, not a *file.SealedError", r.name, err)
-		}
+		t.Run(r.name, func(t *testing.T) {
+			e, _, hook, dir := newHookedStore(t)
+			hook.armAfter(func() error {
+				if err := os.Rename(dir, dir+".moved"); err != nil {
+					return err
+				}
+				return os.WriteFile(dir, nil, 0o600)
+			})
+			run := r.run
+			if r.name == "NewIterator" {
+				// The iterator keeps the record it read before the fault, so
+				// only its error is checked here.
+				run = func(e *file.Engine) error {
+					it := e.NewIterator(nil)
+					defer func() { _ = it.Close() }()
+					return it.Error()
+				}
+			}
+			err := run(e)
+			if !hook.fired() {
+				t.Fatal("the read opened no file")
+			}
+			var sealed *file.SealedError
+			if !errors.Is(err, syscall.ENOTDIR) || errors.As(err, &sealed) {
+				t.Fatalf("%s = %v; want ENOTDIR, not a *file.SealedError", r.name, err)
+			}
+			var pe *os.PathError
+			if !errors.As(err, &pe) || !strings.HasPrefix(pe.Path, dir+string(filepath.Separator)) {
+				t.Fatalf("%s = %v; want the fault of a path in a shard of %s", r.name, err, dir)
+			}
+		})
 	}
 }
 

@@ -164,10 +164,13 @@ func treeImage(t *testing.T, root string) []byte {
 		if err != nil {
 			t.Fatalf("lstat %s: %v", p, err)
 		}
-		rel, _ := filepath.Rel(root, p)
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			t.Fatalf("rel %s: %v", p, err)
+		}
 		out.WriteString(rel + " " + info.Mode().String() + "\n")
 		if info.Mode().IsRegular() {
-			b, err := os.ReadFile(p) // #nosec G304 -- test temp dir
+			b, err := fs.ReadFile(os.DirFS(root), filepath.ToSlash(rel))
 			if err != nil {
 				t.Fatalf("read %s: %v", p, err)
 			}
