@@ -79,7 +79,7 @@ head -1 "$f" | tr -d '\n'; tail -n +2 "$f" > "${out:-/dev/null}"
 
 FAST = ["Preflight", "Devcontainer images", "Devcontainer image [lint]", "Lint Gates [toolchain image]",
         "Devcontainer image [build]"] + [f"Unit [make coverage-leg {l}]" for l in ("tenant", "sdk")] + [
-        "Unit [make coverage-merge]", "Unit [make test-clusterproof]", "Unit [make coverage-fts]",
+        "Unit [make coverage-merge]", "Unit [make test-clusterproof]", "Unit [make test-etcdconformance]", "Unit [make coverage-fts]",
         "Unit [make test-tags]", "Test (TypeScript SDK)", "Integration (cluster)",
         "Template Harness [hosted, python3]", "Signatures", "CI Gate"]
 GREEN = [(n, "success") for n in FAST]
@@ -236,7 +236,8 @@ def main():
     m = re.search(r"PR_PROVEN_JOBS: ([^\n]*)", text)
     jobs = m.group(1).split() if m else []
     check(bool(jobs) and not {"preflight", "docker-build", "signatures", "row", "integration-standalone",
-                              "integration-features", "fips", "soak", "clusterproof-soak"} & set(jobs),
+                              "integration-features", "fips", "soak", "clusterproof-soak",
+                              "etcd-conformance", "etcd-conformance-result"} & set(jobs),
           f"R10 PR_PROVEN_JOBS excuses no build, full-tier or nightly job: {jobs}")
     for j in jobs:
         jm = re.search(r"\n  " + re.escape(j) + r":\n(?:    [^\n]*\n|\s*#[^\n]*\n)*?    if: ([^\n]*)", text)

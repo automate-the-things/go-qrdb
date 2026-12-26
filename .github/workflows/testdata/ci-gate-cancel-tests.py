@@ -94,6 +94,7 @@ def run_gate(script, results, guard="run", proof="", pull="true", **extra):
            "DOCS_ONLY": "false", "LINT_GATES_SEL": "true", "PULL": pull,
            "HOLD_REASON": "label needs-owner",
            "CLUSTERPROOF": "false",   # CUSTOMIZE (go-qrdb): the #1619 cluster proof selection
+           "CONFORMANCE": "false",   # CUSTOMIZE (go-qrdb): the #2209 etcd conformance selection
            "WEB_ONLY": "false"}   # CUSTOMIZE (go-qrdb): the gate fails closed on an unreadable web-only selection
     env.update(extra)
     r = subprocess.run(["bash", "-e", "-c", body], env=env, capture_output=True, text=True)
