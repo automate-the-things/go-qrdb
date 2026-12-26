@@ -111,6 +111,27 @@ func TestHostAdapter_FeatureEnabledWithoutAGateOrHost(t *testing.T) {
 	assert.True(t, a.FeatureEnabled(1, featuregate.GuardedWrites))
 }
 
+// AwaitFeature waits on the gate; an adapter without one answers at once.
+func TestHostAdapter_AwaitFeature(t *testing.T) {
+	gate := gateOver(t, groups{1: {ConfigChangeID: 1, Replicas: map[uint64]string{1: "n1", 2: "n2"}}})
+	gated := NewWithInner(nil, &mockQuicraftHost{})
+	WithFeatureGate(gate)(gated)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	active, err := gated.AwaitFeature(ctx, featuregate.GuardedWrites)
+	require.ErrorIs(t, err, context.Canceled, "nothing is known of node 2: the activation is pending")
+	assert.False(t, active)
+
+	require.NoError(t, gate.CheckActivated(context.Background(), guardedWritesActivatedKV{}))
+	active, err = gated.AwaitFeature(ctx, featuregate.GuardedWrites)
+	require.NoError(t, err)
+	assert.True(t, active)
+
+	active, err = NewWithInner(nil, &mockQuicraftHost{}).AwaitFeature(ctx, featuregate.GuardedWrites)
+	require.NoError(t, err)
+	assert.True(t, active)
+}
+
 // A host with no transport needs no gate: NewFeatureGate returns none and
 // the adapter over it enables every feature.
 func TestNewFeatureGate_TransportlessHostNeedsNone(t *testing.T) {

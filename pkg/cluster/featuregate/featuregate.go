@@ -2117,6 +2117,63 @@ func (g *Gate) WaitActivated(ctx context.Context, features ...feature.Feature) e
 	}
 }
 
+// awaitRecheck is how often AwaitActivation looks again for a member that
+// cannot run the feature: such a member's record can arrive during the wait.
+const awaitRecheck = 250 * time.Millisecond
+
+// AwaitActivation waits for f, as WaitActivated does, but only while its
+// activation is pending. It returns true once f is active, and false without
+// waiting any longer when the cluster is known not to activate it now: a
+// committed member's live record does not name f, a member withdrew f to roll
+// back, or this gate only admits releases and activates nothing. A member
+// with no live record, and a decision that cannot be read, are not known and
+// keep the wait going. When ctx ends first it returns *NotActivatedError,
+// which unwraps to the context's error.
+func (g *Gate) AwaitActivation(ctx context.Context, f feature.Feature) (bool, error) {
+	for {
+		if !g.Activated(f) && g.activationBlocked(ctx, f) {
+			return false, nil
+		}
+		step, cancel := context.WithTimeout(ctx, awaitRecheck)
+		err := g.WaitActivated(step, f)
+		cancel()
+		if err == nil {
+			return true, nil
+		}
+		var pending *NotActivatedError
+		if !errors.As(err, &pending) {
+			return false, err
+		}
+		if cause := ctx.Err(); cause != nil {
+			return false, &NotActivatedError{Missing: pending.Missing, Cause: cause}
+		}
+	}
+}
+
+// activationBlocked reports whether f is known not to activate while the
+// cluster stays as it is; see AwaitActivation.
+func (g *Gate) activationBlocked(ctx context.Context, f feature.Feature) bool {
+	if g.unleased.Load() {
+		return true
+	}
+	if system, err := g.members.GroupMembership(g.systemShard); err == nil {
+		view := *g.view.Load()
+		for _, m := range committedMembers(system) {
+			recs := liveRecords(view, m.id, m.addr)
+			names := func(rec cluster.Member) bool { return slices.Contains(rec.Features, string(f)) }
+			if m.id != g.self.ReplicaID && len(recs) > 0 && !slices.ContainsFunc(recs, names) {
+				return true
+			}
+		}
+	}
+	stores := g.stores.Load()
+	if stores == nil {
+		return false
+	}
+	rec, _, err := readDecision(ctx, stores.kv, f)
+	return err == nil && rec.State == DecisionWithdrawn
+}
+
 // changeSignal returns the channel the next activation change closes.
 func (g *Gate) changeSignal() <-chan struct{} {
 	g.changeMu.Lock()

@@ -189,9 +189,11 @@ type TableService struct {
 	// see WithReclaimIndex.
 	reclaimIndex *tableReclaimIndex
 
-	// layoutActive reports whether tables are created in TableLayoutCurrent;
-	// nil means they always are: see WithTableLayoutGate.
-	layoutActive func() bool
+	// layoutGate decides whether tables are created in TableLayoutCurrent,
+	// and layoutWait bounds how long CreateTable waits for it: see
+	// WithTableLayoutGate.
+	layoutGate TableLayoutGate
+	layoutWait time.Duration
 }
 
 // tableReclaimIndex holds what a reclaim-publishing operation needs to
@@ -225,14 +227,32 @@ func WithReclaimIndex(systemTxn TransactionServicer, placement StorePlacement, o
 	}
 }
 
-// WithTableLayoutGate makes active decide which layout tables are created and
-// read in: TableLayoutCurrent once it reports true, TableLayoutNanoseconds
-// until then. A cluster passes the state of the feature
-// featuregate.SQLDateMicroseconds. A nil active, or no gate at all, is a
-// process that is its own whole cluster: the current layout from the start.
-func WithTableLayoutGate(active func() bool) TableServiceOption {
+// TableLayoutGate is the state of the cluster feature
+// featuregate.SQLDateMicroseconds, which decides the layout tables are
+// created and read in: TableLayoutCurrent once the feature is active,
+// TableLayoutNanoseconds until then. The zero value is a process that is its
+// own whole cluster: the current layout from the start.
+type TableLayoutGate struct {
+	// Active reports whether the feature is active; nil means it always is.
+	Active func() bool
+
+	// Await waits while the activation is pending and reports whether the
+	// feature is active: false means a member is known that cannot run it.
+	// When ctx ends first it returns an error that wraps the context's. Nil
+	// means there is nothing to wait for.
+	Await func(ctx context.Context) (bool, error)
+}
+
+// defaultTableLayoutWait bounds how long CreateTable waits for a pending
+// activation. A started cluster activates its features within a few refresh
+// intervals of the feature gate (featuregate.DefaultRefreshInterval).
+const defaultTableLayoutWait = 30 * time.Second
+
+// WithTableLayoutGate makes gate decide which layout tables are created and
+// read in. Without it the current layout is used from the start.
+func WithTableLayoutGate(gate TableLayoutGate) TableServiceOption {
 	return func(s *TableService) {
-		s.layoutActive = active
+		s.layoutGate = gate
 	}
 }
 
@@ -242,7 +262,7 @@ var _ TableServicer = (*TableService)(nil)
 // NewTableService creates a new TableServicer backed by the given KV read
 // interface, MVCC read interface, TransactionServicer, and SequenceServicer.
 func NewTableService(kv tableKVService, mvcc tableMVCCService, txn TransactionServicer, seq SequenceServicer, opts ...TableServiceOption) *TableService {
-	s := &TableService{kv: kv, mvcc: mvcc, txn: txn, seq: seq}
+	s := &TableService{kv: kv, mvcc: mvcc, txn: txn, seq: seq, layoutWait: defaultTableLayoutWait}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -256,8 +276,18 @@ func NewTableService(kv tableKVService, mvcc tableMVCCService, txn TransactionSe
 // statements for the same name can never both believe they created the
 // table. A losing PutIfAbsent leaves the just-allocated TableID unused,
 // which is an acceptable gap in the TableID sequence (see SequenceServicer).
+//
+// While the activation of the current layout is pending it waits, so that it
+// does not create a table every member refuses moments later. A wait that
+// passes its bound returns *feature.NotActiveError, which a client may retry;
+// one ended by ctx returns an error that wraps the context's. Neither stores
+// anything.
 func (s *TableService) CreateTable(ctx context.Context, req *CreateTableRequest) (*TableDef, error) {
 	if err := validateCreateTableRequest(req); err != nil {
+		return nil, err
+	}
+	layout, err := s.newTableLayout(ctx)
+	if err != nil {
 		return nil, err
 	}
 
@@ -269,11 +299,6 @@ func (s *TableService) CreateTable(ctx context.Context, req *CreateTableRequest)
 	indexes := append([]TableIndex(nil), req.Indexes...)
 	for i := range indexes {
 		indexes[i].Incarnation = uint64(i) + 1
-	}
-
-	layout := TableLayoutCurrent
-	if !s.currentLayoutActive() {
-		layout = TableLayoutNanoseconds
 	}
 
 	now := time.Now().UTC()

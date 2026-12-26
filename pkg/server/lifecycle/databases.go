@@ -15,7 +15,10 @@
 package lifecycle
 
 import (
+	"context"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -54,20 +57,35 @@ func (n *Node) DatabaseServices(name string, shardID uint64) *server.DatabaseSer
 	}
 }
 
-// SQLDateMicrosecondsActive returns the check service.WithTableLayoutGate
-// takes on host. A nil host, or a standalone node, which is its own whole
-// cluster, gets nil: SQL tables are created in the current layout from the
-// first start. A clustered node creates them in it once
+// featureAwaiter is the part of a gated host that waits for an activation
+// (raft.HostAdapter.AwaitFeature).
+type featureAwaiter interface {
+	AwaitFeature(ctx context.Context, f feature.Feature) (bool, error)
+}
+
+// sqlDateGate returns the gate service.WithTableLayoutGate takes on host. A
+// nil host, or a standalone node, which is its own whole cluster, gets the
+// zero gate: SQL tables are created in the current layout from the first
+// start. A clustered node creates them in it once
 // featuregate.SQLDateMicroseconds is active cluster-wide, because a member
-// that predates it refuses such a table. A clustered host that gates no
-// features cannot tell, so it keeps the previous release's layout.
-func SQLDateMicrosecondsActive(host service.Host) func() bool {
+// that predates it refuses such a table, and waits while the activation is
+// pending. A clustered host that gates no features cannot tell, so it keeps
+// the previous release's layout.
+func sqlDateGate(host service.Host) service.TableLayoutGate {
 	if host == nil || standaloneHost(host) {
-		return nil
+		return service.TableLayoutGate{}
 	}
 	gated, ok := host.(service.FeatureGatedHost)
 	if !ok {
-		return func() bool { return false }
+		return service.TableLayoutGate{Active: func() bool { return false }}
 	}
-	return func() bool { return gated.FeatureEnabled(0, featuregate.SQLDateMicroseconds) }
+	gate := service.TableLayoutGate{
+		Active: func() bool { return gated.FeatureEnabled(0, featuregate.SQLDateMicroseconds) },
+	}
+	if awaiter, ok := host.(featureAwaiter); ok {
+		gate.Await = func(ctx context.Context) (bool, error) {
+			return awaiter.AwaitFeature(ctx, featuregate.SQLDateMicroseconds)
+		}
+	}
+	return gate
 }
