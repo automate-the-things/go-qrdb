@@ -384,6 +384,10 @@ func (s *qrdbServiceServer) CreateRole(ctx context.Context, req *pb.CreateRoleRe
 		Name:        req.GetName(),
 		TenantID:    req.GetTenantId(),
 		Permissions: perms,
+		Attributes:  req.GetAttributes(),
+		DisplayName: req.GetDisplayName(),
+		Description: req.GetDescription(),
+		Metadata:    req.GetMetadata(),
 	})
 	if err != nil {
 		return nil, mapServiceError(err)
@@ -431,8 +435,12 @@ func (s *qrdbServiceServer) UpdateRole(ctx context.Context, req *pb.UpdateRolePr
 	}
 
 	updateReq := &role.UpdateRoleRequest{
-		ID:   req.GetId(),
-		Name: req.GetName(),
+		ID:          req.GetId(),
+		Name:        req.GetName(),
+		Attributes:  namedMap(req.GetHasAttributes(), req.GetAttributes()),
+		DisplayName: req.DisplayName,
+		Description: req.Description,
+		Metadata:    namedMap(req.GetHasMetadata(), req.GetMetadata()),
 	}
 	if len(req.GetPermissions()) > 0 {
 		perms := make([]permission.Permission, len(req.GetPermissions()))
@@ -1146,6 +1154,19 @@ func factorsToProto(factors []transport.FactorMetadata) []*pb.FactorMetadata {
 	return out
 }
 
+// namedMap is the domain form of a map field with a has_ flag: nil ("leave
+// alone") when the request does not name it, and never nil when it does, so
+// that an empty map clears.
+func namedMap(named bool, m map[string]string) map[string]string {
+	if !named {
+		return nil
+	}
+	if m == nil {
+		return map[string]string{}
+	}
+	return m
+}
+
 // roleToProto converts a role.Role to its protobuf representation.
 func roleToProto(r *role.Role) *pb.RoleResponse {
 	if r == nil {
@@ -1168,6 +1189,10 @@ func roleToProto(r *role.Role) *pb.RoleResponse {
 		CreatedAt:          r.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:          r.UpdatedAt.Format(time.RFC3339),
 		RetiredPermissions: retired,
+		Attributes:         r.Attributes,
+		DisplayName:        r.DisplayName,
+		Description:        r.Description,
+		Metadata:           r.Metadata,
 	}
 }
 
