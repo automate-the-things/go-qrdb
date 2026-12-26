@@ -50,7 +50,7 @@ export interface Enrollment {
 export interface EnrollFactorRequest {
     /** Auth factor type: pkcs11, piv, or fido2. */
     factorName: string;
-    /** User or custodian identifier being enrolled. */
+    /** User or custodian identifier being enrolled; sent as `user_id`, which the server requires. */
     subject: string;
     /** Optional tenant scope. */
     tenantId?: string;
@@ -144,7 +144,7 @@ export class AuthFactorClient {
                 headers: { 'Content-Type': 'application/json', ...this.headers },
                 body: JSON.stringify({
                     factor_name: req.factorName,
-                    subject: req.subject,
+                    user_id: req.subject,
                     tenant_id: req.tenantId,
                     method_params: req.methodParams,
                 }),
