@@ -16,8 +16,12 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 )
 
 // TableGenerationPinTTL is the longest a reader may use a table generation
@@ -151,7 +155,31 @@ func (s *TableService) checkLayout(def *TableDef, database, name string) error {
 // currentLayoutActive reports whether tables are created in
 // TableLayoutCurrent; see WithTableLayoutGate.
 func (s *TableService) currentLayoutActive() bool {
-	return s.layoutActive == nil || s.layoutActive()
+	return s.layoutGate.Active == nil || s.layoutGate.Active()
+}
+
+// newTableLayout returns the layout a new table is created in, waiting at
+// most s.layoutWait while the activation of the current one is pending.
+func (s *TableService) newTableLayout(ctx context.Context) (uint32, error) {
+	if s.currentLayoutActive() {
+		return TableLayoutCurrent, nil
+	}
+	if s.layoutGate.Await == nil {
+		return TableLayoutNanoseconds, nil
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, s.layoutWait)
+	defer cancel()
+	active, err := s.layoutGate.Await(waitCtx)
+	switch {
+	case err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded):
+		return 0, &feature.NotActiveError{Feature: featuregate.SQLDateMicroseconds}
+	case err != nil:
+		return 0, err
+	case active:
+		return TableLayoutCurrent, nil
+	default:
+		return TableLayoutNanoseconds, nil
+	}
 }
 
 // LegacyTableKeyPrefixes returns the prefixes a table written under the

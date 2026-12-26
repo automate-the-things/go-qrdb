@@ -67,11 +67,11 @@ type DatabaseServices struct {
 	// the one node that can reach it (go-qrdb#547).
 	Placement service.StorePlacement
 
-	// SQLDateMicroseconds reports whether SQL tables are created in the
-	// current table layout (service.WithTableLayoutGate); nil means they
-	// always are. The registry reads it from the default bundle only: the
+	// SQLDateMicroseconds decides whether SQL tables are created in the
+	// current table layout (service.WithTableLayoutGate); the zero value
+	// means they always are. The registry reads it from the default bundle only: the
 	// layout is the cluster's, not one database's.
-	SQLDateMicroseconds func() bool
+	SQLDateMicroseconds service.TableLayoutGate
 }
 
 // DatabaseServiceRegistry manages per-database service instances.

@@ -333,7 +333,7 @@ func TestRegistry_TableServiceFollowsTheDateGate(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, sys := newLockDataPlane(t, "system")
-			sys.SQLDateMicroseconds = tc.active
+			sys.SQLDateMicroseconds = service.TableLayoutGate{Active: tc.active}
 			dbReg := NewDatabaseServiceRegistry("system")
 			dbReg.Register("system", sys)
 			reg := newRESTRegistry(dbReg, nil, tenantid.System, WithSharedSQLDefaultDatabase("shop"))

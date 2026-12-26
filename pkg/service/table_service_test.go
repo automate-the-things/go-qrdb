@@ -19,16 +19,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
@@ -2899,7 +2903,7 @@ func newGatedTableService(active *atomic.Bool) (*TableService, *fakeCatalogStore
 	seq := NewSequenceService(store, store)
 	return NewTableService(store, store, store, seq,
 		WithReclaimIndex(store, StorePlacementShared, "node-1"),
-		WithTableLayoutGate(active.Load)), store
+		WithTableLayoutGate(TableLayoutGate{Active: active.Load})), store
 }
 
 // createIndexedUsers creates shop/users with the index layoutCheckedOps uses.
@@ -2932,6 +2936,60 @@ func TestTableService_LayoutGate_ServesBothSidesOfTheActivation(t *testing.T) {
 				require.NoError(t, op(svc))
 			})
 		}
+	}
+}
+
+// TestTableService_LayoutGate_CreateTableWaits proves what CREATE TABLE does
+// with each end of the wait for a pending activation: it creates the table in
+// the layout the wait names, or refuses with nothing stored.
+func TestTableService_LayoutGate_CreateTableWaits(t *testing.T) {
+	untilDone := func(ctx context.Context) (bool, error) {
+		<-ctx.Done()
+		return false, fmt.Errorf("not activated: %w", ctx.Err())
+	}
+	errGate := errors.New("gate refused")
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, cancelExpired := context.WithTimeout(context.Background(), time.Nanosecond)
+	defer cancelExpired()
+	for name, tc := range map[string]struct {
+		ctx    context.Context
+		await  func(ctx context.Context) (bool, error)
+		layout uint32
+		err    error
+		typed  bool
+	}{
+		"activated during the wait":    {ctx: context.Background(), await: func(context.Context) (bool, error) { return true, nil }, layout: TableLayoutCurrent},
+		"a member lacks the feature":   {ctx: context.Background(), await: func(context.Context) (bool, error) { return false, nil }, layout: TableLayoutNanoseconds},
+		"the bound passes":             {ctx: context.Background(), await: untilDone, typed: true},
+		"the caller cancels":           {ctx: cancelled, await: untilDone, err: context.Canceled},
+		"the caller's deadline passes": {ctx: expired, await: untilDone, err: context.DeadlineExceeded},
+		"the gate refuses":             {ctx: context.Background(), await: func(context.Context) (bool, error) { return false, errGate }, err: errGate},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newFakeCatalogStore()
+			svc := NewTableService(store, store, store, NewSequenceService(store, store),
+				WithTableLayoutGate(TableLayoutGate{Active: func() bool { return false }, Await: tc.await}))
+			assert.Equal(t, defaultTableLayoutWait, svc.layoutWait)
+			svc.layoutWait = 20 * time.Millisecond
+			def, err := svc.CreateTable(tenant.WithTenantID(tc.ctx, "acme"), &CreateTableRequest{
+				Database: "shop", Name: "users", Columns: testColumns(), PrimaryKey: []PKColumn{{Name: "id"}},
+			})
+			var notActive *feature.NotActiveError
+			assert.Equal(t, tc.typed, errors.As(err, &notActive))
+			if tc.layout != 0 {
+				require.NoError(t, err)
+				assert.Equal(t, tc.layout, def.Layout)
+				return
+			}
+			require.Error(t, err)
+			if tc.typed {
+				assert.Equal(t, featuregate.SQLDateMicroseconds, notActive.Feature)
+			} else {
+				require.ErrorIs(t, err, tc.err)
+			}
+			assert.Empty(t, store.keysWithPrefix(""), "a refused create stores nothing, not even a table ID")
+		})
 	}
 }
 

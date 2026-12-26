@@ -26,6 +26,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/catalog"
 )
@@ -93,7 +95,7 @@ func TestDateRange_AcrossTheFeatureActivation(t *testing.T) {
 	var active atomic.Bool
 	tables := service.NewTableService(h.store, h.store, h.txnSvc, h.seqSvc,
 		service.WithReclaimIndex(h.txnSvc, service.StorePlacementShared, "harness"),
-		service.WithTableLayoutGate(active.Load))
+		service.WithTableLayoutGate(service.TableLayoutGate{Active: active.Load}))
 	h.registry.(*fakeRelationalRegistry).tableSvcFn = func(string, string) (service.TableServicer, error) { return tables, nil }
 	prov := h.newDDLProvider("shop")
 	const create = "CREATE TABLE users (id INT PRIMARY KEY, at DATETIME(6), note VARCHAR(16), INDEX idx_at (at))"
@@ -130,4 +132,26 @@ func TestDateRange_AcrossTheFeatureActivation(t *testing.T) {
 	mustExecQuery(t, prov, "shop", "INSERT INTO users VALUES (2, '9999-12-31', 'b')")
 	_, rows = mustExecQuery(t, prov, "shop", "SELECT at FROM users WHERE at > '2262-12-31'")
 	assert.Equal(t, []string{"9999-12-31 00:00:00.000000"}, datesAsText(t, rows))
+}
+
+// TestCreateTable_PendingActivationIsRetryable proves the client is told to
+// send again a CREATE TABLE that waited in vain for the current table layout,
+// and that the typed cause survives for the transports that classify it.
+func TestCreateTable_PendingActivationIsRetryable(t *testing.T) {
+	h := newDDLHarness()
+	pending := &feature.NotActiveError{Feature: featuregate.SQLDateMicroseconds}
+	tables := service.NewTableService(h.store, h.store, h.txnSvc, h.seqSvc,
+		service.WithTableLayoutGate(service.TableLayoutGate{
+			Active: func() bool { return false },
+			Await:  func(context.Context) (bool, error) { return false, pending },
+		}))
+	h.registry.(*fakeRelationalRegistry).tableSvcFn = func(string, string) (service.TableServicer, error) { return tables, nil }
+
+	_, _, err := execQuery(h.newDDLProvider("shop"), "shop", "CREATE TABLE users (id INT PRIMARY KEY, at DATETIME(6))")
+	require.Error(t, err)
+	assert.Equal(t, 1213, sqle.CastSQLError(err).Num)
+	assert.Equal(t, "40001", sqle.CastSQLError(err).State)
+	var notActive *feature.NotActiveError
+	require.True(t, service.AsCause(err, &notActive), "cause of %v", err)
+	assert.Same(t, pending, notActive)
 }

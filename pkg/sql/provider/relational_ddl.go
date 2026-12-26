@@ -22,6 +22,7 @@ import (
 
 	sqle "github.com/dolthub/go-mysql-server/sql"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/catalog"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -116,10 +117,19 @@ func (d *Database) createTable(ctx *sqle.Context, name string, schema sqle.Prima
 // *errors.Error, not errors.Is: the bare service error made a repeated
 // CREATE TABLE IF NOT EXISTS fail. A plain CREATE TABLE still fails, with
 // the engine's own "table with name ... already exists" message.
+//
+// A create that waited in vain for the cluster to activate the current table
+// layout stored nothing and may be sent again, so it becomes
+// sql.ErrLockDeadlock, the engine's kind for a statement to retry (MySQL
+// error 1213, PostgreSQL SQLSTATE 40001).
 func engineCreateTableError(err error, name string) error {
 	var exists *service.TableAlreadyExistsError
 	if errors.As(err, &exists) {
 		return sqle.ErrTableAlreadyExists.Wrap(err, name)
+	}
+	var notActive *feature.NotActiveError
+	if errors.As(err, &notActive) {
+		return sqle.ErrLockDeadlock.Wrap(err, err.Error())
 	}
 	return err
 }
