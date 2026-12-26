@@ -2104,7 +2104,7 @@ func (c *ownKeyCluster) keyPlacedReplicas(p *placement.Placement) {
 	c.t.Helper()
 	for _, r := range p.Replicas {
 		n := c.node(r.NodeID)
-		if err := n.tenants.TenantBarrierSelfInit(context.Background(), p.TenantID, ownKeyStrategy, ""); err != nil {
+		if err := n.tenants.TenantBarrierSelfInit(context.Background(), p.TenantID, ownKeyStrategy, "", 1); err != nil {
 			c.t.Fatalf("%s: TenantBarrierSelfInit: %v", r.NodeID, err)
 		}
 	}

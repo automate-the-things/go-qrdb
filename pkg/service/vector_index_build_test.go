@@ -24,12 +24,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/logger"
-	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -97,21 +94,6 @@ func newBuildService(t *testing.T, indexType string, count uint64) (*vectorServi
 	return svc.(*vectorService), storage, scoped
 }
 
-// applyingRaftNode returns a Raft node that applies each proposal to storage
-// before it answers, as a committed entry is.
-func applyingRaftNode(t *testing.T, storage *buildStorage) *mockRaftNode {
-	t.Helper()
-	log, err := logger.New(logger.Default())
-	require.NoError(t, err)
-	fsm := statemachine.NewVectorConsensusFSMWithStorage(VectorShardID, 1, storage.MemoryVectorStorage, log)
-	t.Cleanup(func() { _ = fsm.Close(context.Background()) })
-	var index uint64 // guarded by the service's writeMu
-	return &mockRaftNode{syncProposeFn: func(ctx context.Context, _ uint64, data []byte) error {
-		index++
-		return fsm.Update(ctx, []sm.Entry{{Index: index, Cmd: data}}, make([]sm.Result, 1))
-	}}
-}
-
 func searchDocs(ctx context.Context, svc *vectorService, query []float32, k int) (*SearchSimilarResponse, error) {
 	return svc.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: "docs", QueryVector: query, K: k})
 }
@@ -174,7 +156,7 @@ func TestVectorIndexBuild_HoldsWritesMadeDuringTheScan(t *testing.T) {
 				}
 				svc, storage, scoped := newBuildService(t, indexType, seeded)
 				if mode == "raft" {
-					svc.raftNode = applyingRaftNode(t, storage)
+					svc.raftNode = newApplyingRaftNode(t, storage.MemoryVectorStorage)
 				}
 				finish := startPausedBuild(t, svc, storage, bySearch)
 
@@ -318,6 +300,7 @@ func TestVectorIndexBuild_RebuildFailsOnAVectorItCannotInsert(t *testing.T) {
 func TestVectorSearch_UnreachableNamespaceIsAnError(t *testing.T) {
 	ctx := context.Background()
 	svc, storage, _ := newBuildService(t, "flat", 0)
+	svc.SetTenantHomeResolver(prefixOnlyHomes{})
 	searches := map[string]func(ctx context.Context, namespace string) (int, error){
 		"similar": func(ctx context.Context, namespace string) (int, error) {
 			resp, err := svc.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: namespace, QueryVector: buildVector(1), K: 1})

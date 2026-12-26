@@ -1721,7 +1721,7 @@ type applyingRaftNode struct {
 	index uint64
 }
 
-func newApplyingRaftNode(t *testing.T, storage *mockVectorStorage) *applyingRaftNode {
+func newApplyingRaftNode(t *testing.T, storage vector.Storage) *applyingRaftNode {
 	t.Helper()
 	fsm := statemachine.NewVectorConsensusFSMWithStorage(VectorShardID, 1, storage, nil)
 	t.Cleanup(func() { require.NoError(t, fsm.Close(context.Background())) })
@@ -1941,6 +1941,7 @@ func TestVectorCountMetric_TenantTotalOnly(t *testing.T) {
 	reg := isolatedRegistry(t)
 	svc, err := NewVectorService(newMockVectorStorage(), newMockLogger())
 	require.NoError(t, err)
+	svc.(*vectorService).SetTenantHomeResolver(prefixOnlyHomes{})
 
 	ctx := tenant.WithTenantID(context.Background(), "tenant-x")
 	other := tenant.WithTenantID(context.Background(), "tenant-y")
