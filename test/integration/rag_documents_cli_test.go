@@ -1,8 +1,7 @@
 //go:build integration
 
-// rag_documents_cli_test.go drives `qrdb rag` against a three-node Raft
-// cluster whose RAG service has an embedding provider: a small server inside
-// the test that answers the OpenAI embeddings call with a vector computed
+// rag_documents_cli_test.go drives `qrdb rag` against daemons whose RAG
+// service has an embedding provider: a small server inside the test that answers the OpenAI embeddings call with a vector computed
 // from the text. It covers what the stored keys must keep apart
 // (docs/rag/engineering.md, "Persistence") and what a delete answers while
 // the store cannot be read.
@@ -59,18 +58,25 @@ func startEmbeddingServer(t *testing.T) string {
 	return srv.URL
 }
 
-// startRAGCluster starts a three-node cluster with every transport and the
-// test's embedding provider, and waits until every node stores RAG documents
-// under the keys of this release.
-func startRAGCluster(t *testing.T) [3]*multiProtoNode {
+// ragProviderYAML is the daemon configuration of an embedding provider served
+// by startEmbeddingServer, which makes a node build its RAG service.
+func ragProviderYAML(t *testing.T) string {
 	t.Helper()
-	yaml := fmt.Sprintf(`embedding:
+	return fmt.Sprintf(`embedding:
   default_provider: default
   providers:
     - name: default
       base_url: %s
       model: test-embedding
 `, startEmbeddingServer(t))
+}
+
+// startRAGCluster starts a three-node cluster with every transport and the
+// test's embedding provider, and waits until every node stores RAG documents
+// under the keys of this release.
+func startRAGCluster(t *testing.T) [3]*multiProtoNode {
+	t.Helper()
+	yaml := ragProviderYAML(t)
 	nodes, _ := startMultiProtocolClusterWithNodeConfig(t, 0, func(int) string { return yaml })
 	logs := make([]*nodeLog, len(nodes))
 	for i, node := range nodes {
@@ -80,10 +86,24 @@ func startRAGCluster(t *testing.T) [3]*multiProtoNode {
 	return nodes
 }
 
-// mustRAGJSON runs `qrdb rag args...` with JSON output and decodes it into out.
-func mustRAGJSON(t *testing.T, node *multiProtoNode, proto multiProtocol, out any, args ...string) {
+// ragDoc is one document of these tests. An empty database is the node's
+// default one.
+type ragDoc struct{ database, namespace, id, text string }
+
+// args returns the arguments of `qrdb rag args...` with JSON output in the
+// document's database.
+func (d ragDoc) args(args ...string) []string {
+	all := []string{"--output", "json"}
+	if d.database != "" {
+		all = append(all, "--database", d.database)
+	}
+	return append(append(all, "rag"), args...)
+}
+
+// run runs `qrdb rag args...` and decodes its answer into out.
+func (d ragDoc) run(t *testing.T, node *multiProtoNode, proto multiProtocol, out any, args ...string) {
 	t.Helper()
-	raw, err := runCLIProto(t, node, proto, append([]string{"--output", "json", "rag"}, args...)...)
+	raw, err := runCLIProto(t, node, proto, d.args(args...)...)
 	if err != nil {
 		t.Fatalf("[%s] rag %s: %v\n%s", proto.name, strings.Join(args, " "), err, raw)
 	}
@@ -92,13 +112,10 @@ func mustRAGJSON(t *testing.T, node *multiProtoNode, proto multiProtocol, out an
 	}
 }
 
-// ragDoc is one ingested document of these tests.
-type ragDoc struct{ namespace, id, text string }
-
 func (d ragDoc) ingest(t *testing.T, node *multiProtoNode, proto multiProtocol) {
 	t.Helper()
 	var resp transport.RAGIngestResponse
-	mustRAGJSON(t, node, proto, &resp, "ingest", "--namespace", d.namespace, "--id", d.id, "--text", d.text)
+	d.run(t, node, proto, &resp, "ingest", "--namespace", d.namespace, "--id", d.id, "--text", d.text)
 	if resp.DocumentID != d.id || resp.Namespace != d.namespace || resp.ChunkCount != 1 {
 		t.Fatalf("[%s] ingest of %q in %q answered %+v, want that document in one chunk", proto.name, d.id, d.namespace, resp)
 	}
@@ -109,14 +126,35 @@ func (d ragDoc) ingest(t *testing.T, node *multiProtoNode, proto multiProtocol) 
 func (d ragDoc) requireServed(t *testing.T, node *multiProtoNode, proto multiProtocol) {
 	t.Helper()
 	var docs []*transport.RAGDocumentInfo
-	mustRAGJSON(t, node, proto, &docs, "list", "--namespace", d.namespace)
+	d.run(t, node, proto, &docs, "list", "--namespace", d.namespace)
 	if len(docs) != 1 || docs[0].ID != d.id || docs[0].Namespace != d.namespace {
 		t.Fatalf("[%s] list of %q = %s, want only %q", proto.name, d.namespace, asJSON(t, docs), d.id)
 	}
 	var results []*transport.RAGQueryResult
-	mustRAGJSON(t, node, proto, &results, "query", d.text, "--namespace", d.namespace)
+	d.run(t, node, proto, &results, "query", d.text, "--namespace", d.namespace)
 	if len(results) != 1 || results[0].DocumentID != d.id || results[0].ChunkText != d.text {
 		t.Fatalf("[%s] query in %q = %s, want the text of %q", proto.name, d.namespace, asJSON(t, results), d.id)
+	}
+}
+
+// requireDeleted deletes the document, and asserts that a second delete finds
+// none.
+func (d ragDoc) requireDeleted(t *testing.T, node *multiProtoNode, proto multiProtocol) {
+	t.Helper()
+	var deleted transport.RAGDeleteDocumentResponse
+	d.run(t, node, proto, &deleted, "delete", "--namespace", d.namespace, "--id", d.id)
+	if deleted.ChunksRemoved != 1 {
+		t.Fatalf("[%s] delete of %q removed %d chunks, want 1", proto.name, d.id, deleted.ChunksRemoved)
+	}
+	d.requireNotFound(t, node, proto)
+}
+
+// requireNotFound asserts that a delete finds no such document.
+func (d ragDoc) requireNotFound(t *testing.T, node *multiProtoNode, proto multiProtocol) {
+	t.Helper()
+	out, err := runCLIProto(t, node, proto, d.args("delete", "--namespace", d.namespace, "--id", d.id)...)
+	if err == nil || !strings.Contains(out, "document not found") {
+		t.Fatalf("[%s] delete of the absent document %q = %v, %q, want document not found", proto.name, d.id, err, out)
 	}
 }
 
@@ -132,9 +170,9 @@ func asJSON(t *testing.T, v any) string {
 // TestRAG_CLI_Cluster_PerProtocol runs, over every transport of a three-node
 // cluster, two documents whose namespace and ID are the same text once joined
 // by a colon: each is listed, queried and deleted by itself. It then stops
-// two nodes: a delete on the node left cannot read the document record and
-// must report that failure over every transport, never that the document does
-// not exist. When the nodes are back the documents are still there.
+// two nodes: a delete on the node left fails over every transport and never
+// says that the document does not exist. When the nodes are back the document
+// record is still there, and deleting again finishes the delete.
 func TestRAG_CLI_Cluster_PerProtocol(t *testing.T) {
 	nodes := startRAGCluster(t)
 
@@ -148,17 +186,8 @@ func TestRAG_CLI_Cluster_PerProtocol(t *testing.T) {
 			first.requireServed(t, node, proto)
 			second.requireServed(t, node, proto)
 
-			var deleted transport.RAGDeleteDocumentResponse
-			mustRAGJSON(t, node, proto, &deleted, "delete", "--namespace", second.namespace, "--id", second.id)
-			if deleted.ChunksRemoved != 1 {
-				t.Fatalf("[%s] delete removed %d chunks, want 1", proto.name, deleted.ChunksRemoved)
-			}
+			second.requireDeleted(t, node, proto)
 			first.requireServed(t, node, proto)
-
-			out, err := runCLIProto(t, node, proto, "rag", "delete", "--namespace", second.namespace, "--id", second.id)
-			if err == nil || !strings.Contains(out, "document not found") {
-				t.Fatalf("[%s] second delete = %v, %q, want document not found", proto.name, err, out)
-			}
 		})
 	}
 	if t.Failed() {
@@ -172,20 +201,55 @@ func TestRAG_CLI_Cluster_PerProtocol(t *testing.T) {
 	nodes[2].stop(t)
 	for _, proto := range multiProtocols {
 		t.Run("delete without a quorum/"+proto.name, func(t *testing.T) {
-			out, err := runCLIProto(t, nodes[0], proto, "rag", "delete", "--namespace", kept.namespace, "--id", kept.id)
+			out, err := runCLIProto(t, nodes[0], proto, kept.args("delete", "--namespace", kept.namespace, "--id", kept.id)...)
 			if err == nil {
 				t.Fatalf("[%s] rag delete succeeded with two of three nodes stopped: %s", proto.name, out)
 			}
 			if strings.Contains(out, "not found") {
 				t.Fatalf("[%s] rag delete reports a missing document when the store cannot be read: %s", proto.name, out)
 			}
-			t.Logf("[%s] %s", proto.name, strings.TrimSpace(out))
 		})
 	}
 
 	nodes[1].startAgain(t, "[rag-node2-again] ")
 	nodes[2].startAgain(t, "[rag-node3-again] ")
+	kept.requireDeleted(t, nodes[0], multiProtocols[0])
+}
+
+// TestRAG_CLI_SealedDatabase_PerProtocol runs one delete three times over
+// every transport, in a database with a barrier of its own. While the
+// database is open the document is not found. While it is sealed the document
+// record cannot be read, and the same delete must report that failure and not
+// a missing document. Unsealed, it is not found again. Such a database keeps
+// its own store, which has no vectors, so no document can be ingested in it.
+func TestRAG_CLI_SealedDatabase_PerProtocol(t *testing.T) {
+	node := startMultiProtocolNodeWithConfig(t, "mvcc", ragProviderYAML(t))
+	const passphrase = "rag-sealed-database-passphrase"
+
 	for _, proto := range multiProtocols {
-		kept.requireServed(t, nodes[0], proto)
+		t.Run(proto.name, func(t *testing.T) {
+			doc := ragDoc{database: "ragsealed-" + proto.name, namespace: "docs", id: "a:b"}
+			mustRun := func(args ...string) {
+				t.Helper()
+				if out, err := runCLIProto(t, node, proto, args...); err != nil {
+					t.Fatalf("[%s] %s: %v\n%s", proto.name, strings.Join(args[:3], " "), err, out)
+				}
+			}
+			mustRun("database", "create", doc.database, "--data-dir", t.TempDir(), "--backend", "pebble",
+				"--barrier-enabled", "--barrier-strategy", "passphrase", "--barrier-passphrase", passphrase)
+			doc.requireNotFound(t, node, proto)
+
+			mustRun("database", "seal", doc.database)
+			out, err := runCLIProto(t, node, proto, doc.args("delete", "--namespace", doc.namespace, "--id", doc.id)...)
+			if err == nil {
+				t.Fatalf("[%s] rag delete in a sealed database succeeded: %s", proto.name, out)
+			}
+			if strings.Contains(out, "not found") || !strings.Contains(out, "rag delete failed for document "+doc.id) || !strings.Contains(out, "sealed") {
+				t.Fatalf("[%s] rag delete in a sealed database = %q, want the failed read of a sealed store", proto.name, out)
+			}
+
+			mustRun("database", "unseal", doc.database, "--secret", passphrase)
+			doc.requireNotFound(t, node, proto)
+		})
 	}
 }

@@ -246,9 +246,11 @@ corpus, not a migration.
   against a node with no embedding provider: flag validation and the
   not-configured refusal. `TestRAG_CLI_Cluster_PerProtocol` runs a
   three-node cluster with an embedding server inside the test: colon names
-  over every transport, and a delete without a quorum, which reports the
-  failed read and not a missing document. Ingest, query, list and delete against a configured
-  provider run in the Docker `test/integration/api` suite
+  over every transport, and a delete without a quorum, which fails and is
+  finished by deleting again. `TestRAG_CLI_SealedDatabase_PerProtocol`
+  deletes from a sealed database over every transport and asserts the sealed
+  refusal, not a missing document. Ingest, query, list and delete against a
+  configured provider also run in the Docker `test/integration/api` suite
   (`TestRAGIngestQueryE2E`, `TestRAGListDeleteDocumentE2E`).
 
 ## Observability
