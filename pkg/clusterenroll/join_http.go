@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package clusterenroll
 
@@ -132,6 +131,9 @@ func JoinCSRHTTP(ctx context.Context, opts *JoinHTTPClientOptions, csrDER []byte
 	if werr := joinWireVersionError(nil, resp); werr != nil {
 		return nil, &FetchError{Method: "join-http", Err: werr}
 	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, &FetchError{Method: "join-http", Err: errJoinRateLimited}
+	}
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, joinHTTPMaxResponseSize))
 	if err != nil {
@@ -242,9 +244,9 @@ func buildJoinHTTPClient(opts *JoinHTTPClientOptions) (*http.Client, error) {
 // *clusterkeys.WireVersionError.
 var errNoEnrolmentProtocol = errors.New("clusterenroll: the member selected no enrolment protocol")
 
-// errJoinRateLimited is the member's 429 to a joiner's release read: the
-// source is over the join route's per-source rate or locked out.
-var errJoinRateLimited = errors.New("clusterenroll: the member refused the release read: too many join attempts")
+// errJoinRateLimited is the member's 429 to a joiner's release read or join:
+// the source is over the join route's per-source rate or locked out.
+var errJoinRateLimited = errors.New("clusterenroll: the member refused the request: too many join attempts")
 
 func joinWireVersionError(err error, resp *http.Response) error {
 	werr := &clusterkeys.WireVersionError{
