@@ -65,6 +65,7 @@ type restServiceRegistry struct {
 	tenantSvc    tenant.TenantServicer
 	catalog      DatabaseCatalog
 	tenantHosts  *TenantHostRegistry
+	tenantHomes  *TenantHostRegistryHolder
 	raftBackend  *RaftBackendFactory
 	accountant   *quota.Accountant
 	systemTenant string
@@ -215,6 +216,14 @@ func WithSharedSQLDefaultDatabase(name string) RESTRegistryOption {
 func withTenantHostRegistry(reg *TenantHostRegistry) RESTRegistryOption {
 	return func(r *restServiceRegistry) {
 		r.tenantHosts = reg
+	}
+}
+
+// withTenantHomes sets the holder a standalone node's tenant homes are
+// attached to; without it they are read from the tenant host registry.
+func withTenantHomes(homes *TenantHostRegistryHolder) RESTRegistryOption {
+	return func(r *restServiceRegistry) {
+		r.tenantHomes = homes
 	}
 }
 
@@ -515,6 +524,7 @@ func (r *restServiceRegistry) resolveShared(tenantID, db string, info *tenant.Te
 	}
 	out := r.applyQuota(r.applyComposite(svcs, tenantID, db, fence), tenantID, info)
 	out.Placement = service.StorePlacementShared
+	out.home = r.homeOf(tenantID, db, info, fence)
 	return out, nil
 }
 
@@ -1257,6 +1267,9 @@ func (r *restServiceRegistry) LeaseService(tenantID, db string) (service.LeaseSe
 	if svcs.Lease == nil {
 		return nil, notImplemented("lease", "")
 	}
+	if svcs.home != nil {
+		return homeLeases{home: svcs.home, data: svcs.Lease}, nil
+	}
 	return svcs.Lease, nil
 }
 
@@ -1340,7 +1353,7 @@ func (r *restServiceRegistry) TableService(tenantID, db string) (service.TableSe
 	if svcs.KV == nil || svcs.MVCC == nil || svcs.Transaction == nil {
 		return nil, notImplemented("table", "")
 	}
-	seq := service.NewSequenceService(svcs.MVCC, svcs.Transaction)
+	seq := svcs.sequences()
 
 	// Reclaim-publishing DDL (TRUNCATE TABLE, DROP INDEX, DROP TABLE) writes its index
 	// entry through the SYSTEM store's own, un-namespaced transaction -- the
@@ -1365,7 +1378,7 @@ func (r *restServiceRegistry) SequenceService(tenantID, db string) (service.Sequ
 	if svcs.MVCC == nil || svcs.Transaction == nil {
 		return nil, notImplemented("sequence", "")
 	}
-	return service.NewSequenceService(svcs.MVCC, svcs.Transaction), nil
+	return svcs.sequences(), nil
 }
 
 // PrivilegeService returns the PrivilegeServicer for the given (tenant, db)
@@ -1428,10 +1441,19 @@ func (r *restServiceRegistry) LockService(tenantID, db string) (service.LockServ
 	if err != nil {
 		return nil, err
 	}
-	if svcs.Transaction == nil || svcs.Lease == nil || svcs.Watch == nil || svcs.MVCC == nil {
+	var data service.LockServicer
+	if svcs.Transaction != nil && svcs.Lease != nil && svcs.Watch != nil && svcs.MVCC != nil {
+		if data, err = service.NewLockService(svcs.Transaction, svcs.Lease, svcs.Watch, svcs.MVCC, nil); err != nil {
+			return nil, err
+		}
+	}
+	if svcs.home != nil {
+		return homeLocks{home: svcs.home, data: data}, nil
+	}
+	if data == nil {
 		return nil, notImplemented("lock", "")
 	}
-	return service.NewLockService(svcs.Transaction, svcs.Lease, svcs.Watch, svcs.MVCC, nil)
+	return data, nil
 }
 
 // CollectionService returns the CollectionServicer for the given (tenant, db)

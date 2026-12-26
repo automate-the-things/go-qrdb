@@ -165,7 +165,7 @@ func TestManager_ADropTakenOverLeavesTheRecordToTheNewClaim(t *testing.T) {
 		t.Fatalf("GetForTenant on B: %v", err)
 	}
 	spy.before = func() {
-		if err := b.claimDrop(ctx, dbB, "retry-on-b"); err != nil {
+		if _, err := b.claimDrop(ctx, dbB, "retry-on-b"); err != nil {
 			t.Errorf("claim on B: %v", err)
 		}
 	}
@@ -198,7 +198,7 @@ func TestManager_ARolledBackDropLeavesATakenOverFenceInPlace(t *testing.T) {
 		t.Fatalf("GetForTenant on B: %v", err)
 	}
 	spy.before = func() {
-		if err := b.claimDrop(ctx, dbB, "retry-on-b"); err != nil {
+		if _, err := b.claimDrop(ctx, dbB, "retry-on-b"); err != nil {
 			t.Errorf("claim on B: %v", err)
 		}
 	}
@@ -289,7 +289,7 @@ func TestManager_GetOwnedAppliesAFenceSetAndClearedThroughAnotherNode(t *testing
 	if _, err := b.GetForTenant(ctx, "orders"); err != nil {
 		t.Fatalf("GetForTenant on B: %v", err)
 	}
-	if err := a.claimDrop(ctx, dbA, "drop-on-a"); err != nil {
+	if _, err := a.claimDrop(ctx, dbA, "drop-on-a"); err != nil {
 		t.Fatalf("fence on A: %v", err)
 	}
 	var dropping *DroppingError
