@@ -44,6 +44,8 @@ import (
 var guardedOpcodes = map[byte]string{
 	protocol.OpCompareAndDelete: "protocol.OpCompareAndDelete",
 	protocol.OpCompareAndSwap:   "protocol.OpCompareAndSwap",
+
+	protocol.OpSwapErasingHistory: "protocol.OpSwapErasingHistory",
 }
 
 // Every state machine dispatches every guarded single-key opcode.
