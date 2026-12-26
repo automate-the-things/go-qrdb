@@ -129,7 +129,7 @@ func admitted[T any](ctx context.Context, s *admittedHomeStore, op func(HomeKVSt
 	}
 	defer release()
 	if s.homes.admission != nil {
-		if err := s.indexes.apply(home, gen); err != nil {
+		if err := s.indexes.apply(ctx, home, gen); err != nil {
 			return zero, err
 		}
 	}
@@ -161,6 +161,40 @@ type homeIndexDecls struct {
 	// each operation (registration is idempotent).
 	gen     uint64
 	applied int
+	// refused are the refusals no operation has reported yet.
+	refused []homeIndexRefusal
+}
+
+// homeIndexRefusal is the refusal of the declaration of the index named name.
+type homeIndexRefusal struct {
+	name string
+	err  *HomeIndexRefusedError
+}
+
+// ownIndexRefusalsKey is the context key of the index names whose refusals an
+// operation reports.
+type ownIndexRefusalsKey struct{}
+
+// withOwnIndexRefusals returns a context whose operations on an admitted home
+// store report only the refusals of the indexes named names, and leave every
+// other one for the next operation that names none, its declarer's.
+func withOwnIndexRefusals(ctx context.Context, names ...string) context.Context {
+	return context.WithValue(ctx, ownIndexRefusalsKey{}, names)
+}
+
+// takeRefused removes and returns the refusals an operation made under ctx
+// reports: all of them, or those withOwnIndexRefusals left to it.
+func (d *homeIndexDecls) takeRefused(ctx context.Context) []error {
+	own, marked := ctx.Value(ownIndexRefusalsKey{}).([]string)
+	var taken []error
+	d.refused = slices.DeleteFunc(d.refused, func(r homeIndexRefusal) bool {
+		if marked && !slices.Contains(own, r.name) {
+			return false
+		}
+		taken = append(taken, r.err)
+		return true
+	})
+	return taken
 }
 
 // declare records one registration.
@@ -178,33 +212,36 @@ func (d *homeIndexDecls) declare(entityType string, indexes []kvstore.EntityInde
 // apply registers on home, of generation gen (0 when unknown), in order,
 // the declarations it has not taken. A declaration the home refuses
 // permanently (permanentIndexRefusal) is dropped and reported once, to the
-// operation that applied it (HomeIndexRefusedError), since registering it
-// again cannot succeed: an unsupported definition, the index cap, or a
+// operation that applied it (HomeIndexRefusedError), or to a later one when
+// that operation reports only its own (withOwnIndexRefusals), since
+// registering it again cannot succeed: an unsupported definition, the index cap, or a
 // unique index over existing duplicates. The operations after it go on,
 // so one refused declaration does not hold up the tenant's unrelated
 // operations, including the delete that would clear a duplicate. Any other
 // failure -- the home's availability, a storage read or commit -- fails
 // the operation and keeps the declaration, and those after it, for the
 // next operation: a constraint is never dropped on a transient error.
-func (d *homeIndexDecls) apply(home HomeKVStore, gen uint64) error {
+func (d *homeIndexDecls) apply(ctx context.Context, home HomeKVStore, gen uint64) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if len(d.decls) == 0 {
 		d.gen, d.applied = 0, 0
-		return nil
+		return errors.Join(d.takeRefused(ctx)...)
 	}
 	if gen == 0 || gen != d.gen {
 		d.gen, d.applied = gen, 0
 	}
-	var refused []error
 	for d.applied < len(d.decls) {
 		decl := d.decls[d.applied]
 		if err := home.RegisterEntityIndexes(decl.entityType, decl.indexes); err != nil {
 			if !permanentIndexRefusal(err) {
-				return errors.Join(append(refused, err)...)
+				return errors.Join(append(d.takeRefused(ctx), err)...)
 			}
 			d.decls = slices.Delete(d.decls, d.applied, d.applied+1)
-			refused = append(refused, &HomeIndexRefusedError{EntityType: decl.entityType, Err: err})
+			d.refused = append(d.refused, homeIndexRefusal{
+				name: decl.indexes[0].ResolvedName(decl.entityType),
+				err:  &HomeIndexRefusedError{EntityType: decl.entityType, Err: err},
+			})
 			continue
 		}
 		d.applied++
@@ -212,7 +249,7 @@ func (d *homeIndexDecls) apply(home HomeKVStore, gen uint64) error {
 	if len(d.decls) == 0 {
 		d.gen, d.applied = 0, 0
 	}
-	return errors.Join(refused...)
+	return errors.Join(d.takeRefused(ctx)...)
 }
 
 // permanentIndexRefusal reports whether err is a refusal of an index
@@ -233,7 +270,8 @@ func permanentIndexRefusal(err error) bool {
 // HomeIndexRefusedError reports an index declaration on an admitted home
 // store that the home refused permanently when the declaration reached it.
 // The declaration is dropped: it is reported once, to the operation that
-// applied it. A home's store wraps a refusal in it to mark the refusal
+// applied it, or to a later one when that was an OpenDAO of another caller's.
+// A home's store wraps a refusal in it to mark the refusal
 // permanent (an index cap reached).
 type HomeIndexRefusedError struct {
 	EntityType string

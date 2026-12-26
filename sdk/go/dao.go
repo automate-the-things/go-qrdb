@@ -106,7 +106,9 @@ func NewDAOTransactional[E dao.Entity](store KVStore, entityType string, newEnti
 // resolved through resolver (Node.Services().StoreResolver) on every open. A
 // sealed or unreachable tenant is refused with ErrTenantStoreSealed and a
 // deleted one with TenantDeletedError; no other store ever answers for it.
-// The empty tenantID is the system tenant.
+// The empty tenantID is the system tenant. A resolver of your own must return a
+// store that implements AtomicKVStore: any other is refused with
+// ErrKVAtomicWriteUnsupported.
 //
 // The entity type's tagged indexes are registered once in that store, so
 // opening a DAO per request proposes nothing after the first. The records are

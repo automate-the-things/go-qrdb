@@ -6,4 +6,5 @@ Added:
   entity type's indexes are registered once in that store. The records are kept
   apart from the tenant's databases, count as tenant data when its isolation
   is changed, and are out of reach of a DAO kept from an earlier tenant of the
-  same id.
+  same id. A store that is not an `sdk.AtomicKVStore` is refused with
+  `sdk.ErrKVAtomicWriteUnsupported`.
