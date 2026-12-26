@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -29,25 +28,26 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// sqlEngineTables names every built-in engine table with the schema columns
-// it serves (OD-12 B, docs/databases/architecture.md). The daemon the
+// sqlEngineTables names every withdrawn engine table with the engine its
+// refusal names (OD-12, docs/databases/architecture.md). The daemon the
 // integration fixtures build carries qrdb_ts and qrdb_vector
-// (qrdbdharness.DefaultBuildTags), so all four are present on every node
-// these tests start.
+// (qrdbdharness.DefaultBuildTags), so the engines are compiled in on every
+// node these tests start and the tables are refused all the same.
 var sqlEngineTables = []struct {
-	name    string
-	columns []string
+	name   string
+	engine string
 }{
-	{"qrdb_ts_datapoints", []string{"metric", "timestamp", "value", "tags"}},
-	{"qrdb_ts_metrics", []string{"name", "tag_count", "point_count"}},
-	{"qrdb_vector_namespaces", []string{"name", "dimensions", "distance", "index_type"}},
-	{"qrdb_vector_vectors", []string{"id", "embedding", "metadata"}},
+	{"qrdb_ts_datapoints", "time-series"},
+	{"qrdb_ts_metrics", "time-series"},
+	{"qrdb_vector_namespaces", "vector"},
+	{"qrdb_vector_vectors", "vector"},
 }
 
 // TestSQLEngineTables_CLI_PerProtocol drives `qrdb sql query` on every CLI
-// transport against the four reserved engine tables: each answers zero rows
-// with its schema columns, SHOW TABLES lists them beside kv, and the old
-// unprefixed names are no longer tables at all.
+// transport against the four reserved engine tables: a query on one fails
+// with an error naming the table and its engine, never an empty result, SHOW
+// TABLES lists kv and none of them, and the old unprefixed names are not
+// tables at all.
 func TestSQLEngineTables_CLI_PerProtocol(t *testing.T) {
 	t.Parallel()
 	node := startMultiProtocolNode(t)
@@ -58,18 +58,12 @@ func TestSQLEngineTables_CLI_PerProtocol(t *testing.T) {
 			for _, tbl := range sqlEngineTables {
 				out, err := runCLIProto(t, node, proto, "sql", "query", "--output", "json",
 					"SELECT * FROM "+tbl.name)
-				if err != nil {
-					t.Fatalf("[%s] SELECT * FROM %s: %v\noutput: %s", proto.name, tbl.name, err, out)
+				if err == nil {
+					t.Fatalf("[%s] SELECT * FROM %s succeeded, want the withdrawn table refusal (output: %s)", proto.name, tbl.name, out)
 				}
-				var res sqlCLIQueryResult
-				if jerr := json.Unmarshal([]byte(out), &res); jerr != nil {
-					t.Fatalf("[%s] decode SELECT * FROM %s JSON: %v\noutput: %s", proto.name, tbl.name, jerr, out)
-				}
-				if res.RowCount != 0 {
-					t.Fatalf("[%s] SELECT * FROM %s rowCount = %d, want 0: %s", proto.name, tbl.name, res.RowCount, out)
-				}
-				if !slices.Equal(res.Columns, tbl.columns) {
-					t.Fatalf("[%s] SELECT * FROM %s columns = %v, want %v", proto.name, tbl.name, res.Columns, tbl.columns)
+				want := "table " + tbl.name + " is not served: the " + tbl.engine + " engine is not readable over SQL"
+				if !strings.Contains(out, want) {
+					t.Fatalf("[%s] SELECT * FROM %s = %q, want it to contain %q", proto.name, tbl.name, out, want)
 				}
 			}
 
@@ -87,9 +81,12 @@ func TestSQLEngineTables_CLI_PerProtocol(t *testing.T) {
 					listed[fmt.Sprint(v)] = true
 				}
 			}
-			for _, want := range []string{"kv", "qrdb_ts_datapoints", "qrdb_ts_metrics", "qrdb_vector_namespaces", "qrdb_vector_vectors"} {
-				if !listed[want] {
-					t.Fatalf("[%s] SHOW TABLES = %v, want it to list %s", proto.name, show.Rows, want)
+			if !listed["kv"] {
+				t.Fatalf("[%s] SHOW TABLES = %v, want it to list kv", proto.name, show.Rows)
+			}
+			for _, tbl := range sqlEngineTables {
+				if listed[tbl.name] {
+					t.Fatalf("[%s] SHOW TABLES = %v, want it not to list %s", proto.name, show.Rows, tbl.name)
 				}
 			}
 
@@ -109,26 +106,24 @@ func TestSQLEngineTables_CLI_PerProtocol(t *testing.T) {
 // TestSQLEngineTables_UserTablesNamedLikeEngineTables proves over the MySQL
 // and PostgreSQL wires that the old engine table names are ordinary user
 // table names now, and that the reserved qrdb_ names are refused for CREATE
-// TABLE and RENAME TABLE in any letter case while the engine tables keep
-// answering. Both wires share the node's default database, so each wire uses
+// TABLE and RENAME TABLE in any letter case and for a query. Both wires share the node's default database, so each wire uses
 // its own pair of user table names.
 func TestSQLEngineTables_UserTablesNamedLikeEngineTables(t *testing.T) {
 	_, mysqlPort, pgsqlPort, ca := startSingleNodeWithSQL(t)
 	certPath, keyPath := ca.boundAdminCert(t, t.TempDir())
 
-	// assertReserved asserts the reserved table name refusal arrives with
-	// the wire's standard code: over MySQL ER_WRONG_TABLE_NAME (1103,
-	// SQLSTATE 42000), over PostgreSQL SQLSTATE 42939 reserved_name. want
-	// is the code the call site's wire sends: the MySQL error number or
-	// the PostgreSQL SQLSTATE.
-	assertReserved := func(t *testing.T, wire, stmt, name, want string, err error) {
+	// assertRefused asserts a statement on a reserved table name is refused
+	// with the wire's standard code and a message holding phrase and name.
+	// want is the code the call site's wire sends: the MySQL error number
+	// (SQLSTATE 42000 in every case) or the PostgreSQL SQLSTATE.
+	assertRefused := func(t *testing.T, wire, stmt, phrase, name, want string, err error) {
 		t.Helper()
 		if err == nil {
-			t.Fatalf("[%s] %s succeeded, want the reserved table name refusal", wire, stmt)
+			t.Fatalf("[%s] %s succeeded, want it refused", wire, stmt)
 		}
 		msg := strings.ToLower(err.Error())
-		if !strings.Contains(msg, "reserved") || !strings.Contains(msg, name) {
-			t.Fatalf("[%s] %s error = %q, want it to name the reserved table %s", wire, stmt, err.Error(), name)
+		if !strings.Contains(msg, phrase) || !strings.Contains(msg, name) {
+			t.Fatalf("[%s] %s error = %q, want it to contain %q and name the table %s", wire, stmt, err.Error(), phrase, name)
 		}
 		var pgErr *pgconn.PgError
 		var myErr *gomysql.MySQLError
@@ -148,13 +143,24 @@ func TestSQLEngineTables_UserTablesNamedLikeEngineTables(t *testing.T) {
 		}
 	}
 
-	wantListed := []string{"metrics", "vectors", "datapoints", "namespaces",
-		"qrdb_ts_datapoints", "qrdb_ts_metrics", "qrdb_vector_namespaces", "qrdb_vector_vectors"}
+	// assertReserved is the refusal of a CREATE or RENAME: MySQL
+	// ER_WRONG_TABLE_NAME (1103), PostgreSQL 42939 reserved_name.
+	assertReserved := func(t *testing.T, wire, stmt, name, want string, err error) {
+		t.Helper()
+		assertRefused(t, wire, stmt, "reserved", name, want, err)
+	}
+
+	wantListed := []string{"kv", "metrics", "vectors", "datapoints", "namespaces"}
 	assertListed := func(t *testing.T, wire string, listed map[string]bool) {
 		t.Helper()
 		for _, want := range wantListed {
 			if !listed[want] {
 				t.Fatalf("[%s] SHOW TABLES = %v, want it to list %s", wire, listed, want)
+			}
+		}
+		for _, tbl := range sqlEngineTables {
+			if listed[tbl.name] {
+				t.Fatalf("[%s] SHOW TABLES = %v, want it not to list %s", wire, listed, tbl.name)
 			}
 		}
 	}
@@ -184,12 +190,11 @@ func TestSQLEngineTables_UserTablesNamedLikeEngineTables(t *testing.T) {
 		_, err = db.Exec("RENAME TABLE metrics TO qrdb_ts_datapoints")
 		assertReserved(t, "mysql", "RENAME TABLE metrics TO qrdb_ts_datapoints", "qrdb_ts_datapoints", "1103", err)
 
-		var count int
-		if err := db.QueryRow("SELECT COUNT(*) FROM qrdb_ts_metrics").Scan(&count); err != nil {
-			t.Fatalf("[mysql] SELECT COUNT(*) FROM qrdb_ts_metrics: %v", err)
-		}
-		if count != 0 {
-			t.Fatalf("[mysql] qrdb_ts_metrics count = %d, want 0", count)
+		for _, tbl := range sqlEngineTables {
+			var count int
+			stmt := "SELECT COUNT(*) FROM " + tbl.name
+			err := db.QueryRow(stmt).Scan(&count)
+			assertRefused(t, "mysql", stmt, "the "+tbl.engine+" engine is not readable over sql", tbl.name, "1235", err)
 		}
 	})
 
@@ -219,18 +224,17 @@ func TestSQLEngineTables_UserTablesNamedLikeEngineTables(t *testing.T) {
 		_, err = conn.Exec(ctx, "ALTER TABLE datapoints RENAME TO qrdb_ts_datapoints")
 		assertReserved(t, "pgsql", "ALTER TABLE datapoints RENAME TO qrdb_ts_datapoints", "qrdb_ts_datapoints", "42939", err)
 
-		var count int64
-		if err := conn.QueryRow(ctx, "SELECT COUNT(*) FROM qrdb_ts_metrics").Scan(&count); err != nil {
-			t.Fatalf("[pgsql] SELECT COUNT(*) FROM qrdb_ts_metrics: %v", err)
-		}
-		if count != 0 {
-			t.Fatalf("[pgsql] qrdb_ts_metrics count = %d, want 0", count)
+		for _, tbl := range sqlEngineTables {
+			var count int64
+			stmt := "SELECT COUNT(*) FROM " + tbl.name
+			err := conn.QueryRow(ctx, stmt).Scan(&count)
+			assertRefused(t, "pgsql", stmt, "the "+tbl.engine+" engine is not readable over sql", tbl.name, "0A000", err)
 		}
 	})
 
 	// Both wires share the node's default database, so SHOW TABLES over
-	// either wire lists every user table created above beside the engine
-	// tables. Both wires are read: MySQL, then PostgreSQL with pgx's
+	// either wire lists every user table created above and none of the
+	// engine tables. Both wires are read: MySQL, then PostgreSQL with pgx's
 	// default (extended) protocol and with the simple query protocol.
 	t.Run("show tables mysql", func(t *testing.T) {
 		db := waitForMySQL(t, ca, certPath, keyPath, mysqlPort, "admin")

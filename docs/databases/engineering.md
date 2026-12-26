@@ -1537,7 +1537,7 @@ CLI and the SDK types. A row that is not on all six is a parity defect.
 | MVCC, transactions, leases, watches, locks | served for every database on every node mode | no |
 | Capabilities report | MVCC, transaction, lease, watch, lock not raft-mode gated | no |
 | SQL `CREATE DATABASE` | backend from defaults | no |
-| SQL engine tables | every database exposes `qrdb_ts_datapoints`, `qrdb_ts_metrics`, `qrdb_vector_namespaces`, `qrdb_vector_vectors` | yes |
+| SQL engine tables | withdrawn: `qrdb_ts_datapoints`, `qrdb_ts_metrics`, `qrdb_vector_namespaces`, `qrdb_vector_vectors` are reserved names, not listed, and a statement on one is an error | yes |
 | Configuration | `database_defaults` added; `databases[0].backend` not node-wide | yes |
 | Admin | `qrdb admin migrate vectors` added | no |
 

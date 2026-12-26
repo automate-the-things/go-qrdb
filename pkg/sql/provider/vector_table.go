@@ -53,6 +53,8 @@ var _ sqle.Table = (*VectorsTable)(nil)
 // VectorsTable implements sql.Table for vector embeddings. It exposes
 // the vectors table schema for SQL queries against the QRDB vector
 // storage layer.
+//
+// No database serves it: the table is withdrawn (see withdrawnTableEngines).
 type VectorsTable struct{}
 
 // NewVectorsTable creates a new VectorsTable.
@@ -86,11 +88,10 @@ func (t *VectorsTable) Partitions(_ *sqle.Context) (sqle.PartitionIter, error) {
 	return sqle.PartitionsToPartitionIter(&vectorsPartition{}), nil
 }
 
-// PartitionRows returns an iterator over all rows in the given partition.
-// This is a stub that returns an empty result set; actual data access will
-// be wired when the Vector service is integrated.
+// PartitionRows refuses the read: the engine is not readable over SQL, and
+// an empty result would say it holds no data.
 func (t *VectorsTable) PartitionRows(_ *sqle.Context, _ sqle.Partition) (sqle.RowIter, error) {
-	return sqle.RowsToRowIter(), nil
+	return nil, withdrawnTableSQLError(vectorsTableName)
 }
 
 // vectorsPartition is a single-partition implementation for the

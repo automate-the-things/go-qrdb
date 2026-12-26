@@ -18,6 +18,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 
@@ -25,7 +26,6 @@ import (
 	"github.com/dolthub/vitess/go/mysql"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
-	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/entity"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
@@ -229,9 +229,7 @@ func WithRegistry(reg service.Registry) func(*Provider) {
 // outside a database.Manager context (the Wails SQL binding, the ad-hoc SQL
 // query service, and similar embedded contexts). Optional functional options
 // (e.g. WithReadOnly, WithPrescopedKV, WithRegistry) configure the served
-// tables' capabilities and namespace scoping. Every compiled-in engine's
-// tables are always exposed under reserved qrdb_ names (OD-12 B): there is
-// no per-database engine selector to scope them by.
+// tables' capabilities and namespace scoping.
 func NewProvider(dbName string, kvSvc service.KVServicer, opts ...func(*Provider)) *Provider {
 	p := &Provider{
 		dbName:    dbName,
@@ -622,13 +620,12 @@ func (p *Provider) DropDatabase(ctx *sqle.Context, name string) error {
 	return nil
 }
 
-// Database is a sql.Database backed by the QRDB KV service. Every
-// compiled-in engine's tables are exposed under reserved qrdb_ names
-// (OD-12 B: there is no per-database engine selector to scope them by, and
-// an engine that is not compiled in has no table). When collectionSvc is set, collection
-// names are dynamically resolved as additional SQL tables. When indexSvc is
-// set, KV and collection tables use secondary index acceleration for WHERE
-// clause evaluation.
+// Database is a sql.Database backed by the QRDB KV service. The time-series
+// and vector engines are not readable over SQL: their reserved qrdb_ names
+// are not listed and a lookup of one is refused (see withdrawnTableEngines).
+// When collectionSvc is set, collection names are dynamically resolved as
+// additional SQL tables. When indexSvc is set, KV and collection tables use
+// secondary index acceleration for WHERE clause evaluation.
 type Database struct {
 	name          string
 	kvSvc         service.KVServicer
@@ -657,74 +654,28 @@ func (d *Database) Name() string {
 	return d.name
 }
 
-// builtinTable is one table every database serves without a catalog entry:
-// the kv table, and the tables of each compiled-in engine.
-type builtinTable struct {
-	// name is the table's SQL name.
-	name string
-	// feature is the capability that compiles the table in; "" means the
-	// table is always present.
-	feature string
-}
-
-// builtinTables lists every built-in table, in alphabetical order. The
-// engine tables carry reserved qrdb_ names (OD-12 B) so that a user table,
-// entity or collection named metrics, vectors, datapoints or namespaces
-// keeps working, and each is served only when its engine is compiled in.
-var builtinTables = []builtinTable{
-	{name: tableName},
-	{name: datapointsTableName, feature: "timeSeries"},
-	{name: metricsTableName, feature: "timeSeries"},
-	{name: namespacesTableName, feature: "vector"},
-	{name: vectorsTableName, feature: "vector"},
-}
-
-// reservedTableNames are the engine table names no CREATE TABLE or RENAME
-// TABLE may take, whether or not the engine is compiled in.
-var reservedTableNames = []string{
-	datapointsTableName,
-	metricsTableName,
-	namespacesTableName,
-	vectorsTableName,
+// withdrawnTableEngines maps each reserved engine table name (OD-12) to the
+// engine it is reserved for. No engine is served over SQL yet, so whether or
+// not the engine is compiled in, the names are not listed, a lookup of one is
+// refused, and no CREATE TABLE or RENAME TABLE may take one.
+var withdrawnTableEngines = map[string]string{
+	datapointsTableName: "time-series",
+	metricsTableName:    "time-series",
+	namespacesTableName: "vector",
+	vectorsTableName:    "vector",
 }
 
 // isReservedTableName reports whether name, compared case-insensitively, is
 // one of the reserved engine table names.
 func isReservedTableName(name string) bool {
-	lower := strings.ToLower(name)
-	for _, t := range reservedTableNames {
-		if t == lower {
-			return true
-		}
-	}
-	return false
+	_, reserved := withdrawnTableEngines[strings.ToLower(name)]
+	return reserved
 }
 
-// servedBuiltinTableNames returns the names of the built-in tables this
-// binary serves, in alphabetical order: the kv table and the tables of every
-// compiled-in engine.
-func servedBuiltinTableNames() []string {
-	names := make([]string, 0, len(builtinTables))
-	for _, t := range builtinTables {
-		if t.feature == "" || capabilities.Has(t.feature) {
-			names = append(names, t.name)
-		}
-	}
-	return names
-}
-
-// hasTable reports whether the given table name is one of the database's
-// built-in tables: the kv table, or a compiled-in engine's table under its
-// reserved qrdb_ name (OD-12 B: every database exposes every compiled-in
-// engine's tables; there is no per-database engine selector to scope them
-// by, and an engine that is not compiled in has no table).
+// hasTable reports whether the given table name is the database's built-in
+// table: the kv table, which every database serves without a catalog entry.
 func (d *Database) hasTable(name string) bool {
-	for _, t := range builtinTables {
-		if t.name == name {
-			return t.feature == "" || capabilities.Has(t.feature)
-		}
-	}
-	return false
+	return name == tableName
 }
 
 // GetTableInsensitive returns the named table using case-insensitive
@@ -733,13 +684,14 @@ func (d *Database) hasTable(name string) bool {
 // tenant and d.name, using the same physical key prefix every other
 // protocol uses (see tenant.ComposeNamespace); or the empty string when
 // d.kvSvc is already scoped to the caller's namespace (prescopedKV). When
-// the database has an engine type set, only tables belonging to that engine
-// are accessible. When d.readOnly is set, every returned table has its
-// write-capability interfaces stripped (see readOnlyTable).
+// d.readOnly is set, every returned table has its write-capability
+// interfaces stripped (see readOnlyTable).
 //
 // Resolution order is the PostgreSQL system catalogue (PostgreSQL listener
-// only), then static engine tables, then DAO-registered entity types, then
-// the relational catalog (see relationalTable), then dynamic collections.
+// only), then the reserved engine names, whose lookup is refused with an
+// error naming the engine (see withdrawnTableEngines) whatever else holds
+// the name, then the kv table, then DAO-registered entity types, then the
+// relational catalog (see relationalTable), then dynamic collections.
 // Relational tables take precedence over collections so that a CREATE TABLE
 // deterministically shadows a legacy same-named collection rather than
 // silently continuing to serve the collection's inferred document schema.
@@ -760,25 +712,19 @@ func (d *Database) GetTableInsensitive(ctx *sqle.Context, name string) (sqle.Tab
 		}
 	}
 
-	// Check static engine tables first.
+	// A withdrawn engine table is an error, never an empty table or a plain
+	// not-found.
+	if isReservedTableName(lower) {
+		return nil, false, withdrawnTableSQLError(lower)
+	}
+
 	if d.hasTable(lower) {
-		switch lower {
-		case tableName:
-			kv, prefix, err := d.kvService(ctx)
-			if err != nil {
-				return nil, false, err
-			}
-			tbl := NewKVTable(kv, prefix, d.indexSvc)
-			return d.maybeReadOnly(tbl), true, nil
-		case datapointsTableName:
-			return NewDatapointsTable(), true, nil
-		case metricsTableName:
-			return NewMetricsTable(), true, nil
-		case namespacesTableName:
-			return NewNamespacesTable(), true, nil
-		case vectorsTableName:
-			return NewVectorsTable(), true, nil
+		kv, prefix, err := d.kvService(ctx)
+		if err != nil {
+			return nil, false, err
 		}
+		tbl := NewKVTable(kv, prefix, d.indexSvc)
+		return d.maybeReadOnly(tbl), true, nil
 	}
 
 	// Check the entity types this database serves.
@@ -948,12 +894,12 @@ func (d *Database) servedEntity(name string) *entity.Registration {
 	return folded
 }
 
-// GetTableNames returns available table names: the kv table and every
-// compiled-in engine's tables under their reserved qrdb_ names (OD-12 B:
-// there is no per-database engine selector to scope them by), plus every
-// entity, relational and collection table the database serves.
+// GetTableNames returns available table names: the kv table, plus every
+// entity, relational and collection table the database serves. A reserved
+// engine name is never listed, whatever holds it: its lookup is refused, and
+// information_schema fails as a whole on a listed name it cannot look up.
 func (d *Database) GetTableNames(ctx *sqle.Context) ([]string, error) {
-	tables := servedBuiltinTableNames()
+	tables := []string{tableName}
 
 	for _, reg := range d.servedEntities() {
 		tables = append(tables, reg.EntityType)
@@ -987,7 +933,7 @@ func (d *Database) GetTableNames(ctx *sqle.Context) ([]string, error) {
 		}
 	}
 
-	return tables, nil
+	return slices.DeleteFunc(tables, isReservedTableName), nil
 }
 
 // providerContext returns the context.Context a *sqle.Context carries, or
