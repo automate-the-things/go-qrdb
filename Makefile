@@ -2734,6 +2734,18 @@ deps-check:
 	eval "$${GOMODAUTH:-}"; \
 	$(GO) run ./scripts/depscheck -go $(GO) $(if $(DEPS_CHECK_BASE),-base $(DEPS_CHECK_BASE)) -vuln -govulncheck $(GOVULNCHECK) $(if $(DEPS_CHECK_VULN_TAGS),-vuln-tags $(DEPS_CHECK_VULN_TAGS)) $(DEPS_CHECK_MODULES)
 
+# Every resolved Go and npm dependency's licence is on docs/licence-allowlist, or is an exception
+# the owner approved there. LICENCE_RELEASED holds the modules whose packages ship: a build-test
+# exception does not cover a dependency they import under a tag set in LICENCE_TAGS.
+LICENCE_RELEASED ?= . sdk/go sdk/go/gorm/conformance
+LICENCE_TAGS     ?= $(subst $(space),$(comma),$(RELEASE_TAGS)) gormconformance
+LICENCE_NPM      ?= sdk/typescript/package-lock.json
+.PHONY: licence-check
+licence-check:
+	@$(stage-gomodauth) \
+	eval "$${GOMODAUTH:-}"; \
+	$(GO) run ./scripts/sbom $(LICENCE_RELEASED:%=-released %) $(LICENCE_TAGS:%=-tags %) $(LICENCE_NPM:%=-npm %) $(DEPS_CHECK_MODULES)
+
 .PHONY: deps-bump
 deps-bump:
 	@$(stage-gomodauth) \
