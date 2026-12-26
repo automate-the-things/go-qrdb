@@ -253,7 +253,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **lifecycle-principal** — lifecycle operations by one built-in service principal on a registered source's request; no role a person holds carries them; `manual` off by default — [#2860](../../issues/2860), [docs/plans/2860.md](docs/plans/2860.md) — open; slice 1 waits on nothing, slice 2 on `service-principals` slice `in-process-binding` and through it on go-qrdb's signed release ([#3139](../../issues/3139)), the rest on `holds` and `stored-configuration`
 - **fenced-writes** — key-value and vector writes carry a condition on a key and are refused, changing nothing, when it no longer holds; consumer go-quicbaas — [#2803](../../issues/2803), [docs/plans/2803.md](docs/plans/2803.md), [docs/rag/](docs/rag/), [docs/vectors/](docs/vectors/) — open
 - **role-attributes** — a role carries attributes, a display name, a description and metadata, on every transport and in `sdk/go`, with a read-back test; consumer go-quicbaas — [#2808](../../issues/2808), [docs/identity-rbac/](docs/identity-rbac/) — open
-- **writer-class** — tenant, role, role assignment and user records carry a writer-class record, and a write from another class is refused with a typed conflict; consumer go-quicbaas — [#2807](../../issues/2807), [docs/plans/2807.md](docs/plans/2807.md) — open
+- **writer-class** — tenant, role, role assignment and user records carry a writer-class record, and a write from another class is refused with a typed conflict; consumer go-quicbaas — [#2807](../../issues/2807), [docs/plans/2807.md](docs/plans/2807.md), [docs/identity-rbac/](docs/identity-rbac/) — open
 
 ## Future
 
