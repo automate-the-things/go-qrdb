@@ -105,6 +105,11 @@ type restServiceRegistry struct {
 	// compositeCollectionCache and Server.buildServiceRegistry.
 	collections *compositeCollectionCache
 
+	// homeCollectionCache is collections for the services built over barrier
+	// tenants' homes (homeCollections). It is separate because the shared
+	// store's service of the same database is cached under the same prefix.
+	homeCollectionCache *compositeCollectionCache
+
 	// clusterSeal refuses a tenant or database whose cluster seal record is
 	// sealed, and ends a watch when its barrier is sealed or this node is cut
 	// off. nil when the server enforces no cluster seals.
@@ -180,6 +185,8 @@ func newRESTRegistry(
 		systemTenant:   systemTenant,
 		dedicatedStore: newDedicatedStoreServiceCache(),
 		collections:    newCompositeCollectionCache(),
+
+		homeCollectionCache: newCompositeCollectionCache(),
 	}
 	for _, opt := range opts {
 		opt(r)
@@ -494,7 +501,8 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 // directly for a job published under service.StorePlacementShared, because
 // the existence check reads this NODE's catalog, which a node other than the
 // one that created the database does not hold -- while the shared store
-// itself is replicated and reachable from every node.
+// itself is replicated and reachable from every node. An isolated tenant's
+// database is in the tenant's home instead (databaseView).
 func (r *restServiceRegistry) resolveShared(tenantID, db string, info *tenant.TenantInfo, managed managedRecord) (*DatabaseServices, error) {
 	svcs := r.dbReg.GetOrDefault(db)
 	if svcs == nil {
@@ -513,7 +521,11 @@ func (r *restServiceRegistry) resolveShared(tenantID, db string, info *tenant.Te
 	if err != nil {
 		return nil, err
 	}
-	out := r.applyQuota(r.applyComposite(svcs, tenantID, db, fence), tenantID, info)
+	view, err := r.databaseView(svcs, tenantID, db, info, fence)
+	if err != nil {
+		return nil, err
+	}
+	out := r.applyQuota(view, tenantID, info)
 	out.Placement = service.StorePlacementShared
 	return out, nil
 }

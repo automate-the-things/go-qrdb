@@ -369,7 +369,48 @@ func (s *KeyspaceReclaimService) ReclaimDatabaseKeyspace(ctx context.Context, te
 	if err != nil || logKV == nil {
 		return err
 	}
-	return ownLogTombstone(unguarded, logKV, tenantID, db, claim)
+	if err := ownLogTombstone(unguarded, logKV, tenantID, db, claim); err != nil {
+		return err
+	}
+	return supersededDrop(s.reclaimHome(ctx, tenantID, ns, incarnation, stillFenced), tenantID, db)
+}
+
+// homeReclaimer is the optional StoreResolver capability of a node that keeps
+// a barrier tenant's databases in the tenant's home store.
+type homeReclaimer interface {
+	// HomeReclaimTarget returns the home's engines, held open until release
+	// is called; ok=false means the tenant has no home on this node, whose
+	// databases are then in the store ReclaimTarget answers.
+	HomeReclaimTarget(ctx context.Context, tenantID string) (target ReclaimTarget, release func(), ok bool, err error)
+}
+
+// reclaimHome deletes the database whose namespace is ns from the tenant's
+// home: its keys, indexes, vectors and the compaction record incarnation set.
+// ctx carries the drop's guard, which the home evaluates against its own
+// marker; stillFenced is the check the vectors, which no state machine
+// guards, are deleted under.
+// The home also holds the tenant's identity records, directly under
+// "<tenant>/"; the first segment of each has a ':', which no database name
+// can hold, so ns never covers one.
+func (s *KeyspaceReclaimService) reclaimHome(ctx context.Context, tenantID, ns, incarnation string, stillFenced func(context.Context) error) error {
+	homes, ok := s.resolver.(homeReclaimer)
+	if !ok {
+		return nil
+	}
+	target, release, ok, err := homes.HomeReclaimTarget(ctx, tenantID)
+	if err != nil {
+		return &ReclaimStoreUnavailableError{TenantID: tenantID, Err: err}
+	}
+	if !ok {
+		return nil
+	}
+	defer release()
+	if err := s.reclaim(ctx, target, NamespacedKeyPrefixes(ns), DatabaseIndexNamePrefixes(ns), ns, stillFenced); err != nil {
+		return err
+	}
+	return clearCompactionRecords(ctx, target.Compaction, func(scope string, st *compaction.State) bool {
+		return scope == ns && st.Incarnation == incarnation
+	})
 }
 
 // ownLogTombstone reports whether the (tenantID, db) log-only marker in kv

@@ -65,6 +65,43 @@ func TestEtcdServingGroup_FollowsStorePlacement(t *testing.T) {
 	}
 }
 
+// TestEtcdServingGroup_ReportsTheHomeGroup: a database in a raft home is served
+// by the home's group; a standalone home reports the system store's shard.
+func TestEtcdServingGroup_ReportsTheHomeGroup(t *testing.T) {
+	for name, raft := range map[string]bool{"standalone": false, "raft": true} {
+		t.Run(name, func(t *testing.T) {
+			n := newHomeNode(t, raft)
+			want := uint64(shard.ShardKV)
+			if raft {
+				want = n.home.ShardID
+			}
+			got, err := etcdServingGroup(n.registry(), homeTenant, "orders", 0)
+			if err != nil || got != want {
+				t.Errorf("etcdServingGroup = %d, %v; want %d", got, err, want)
+			}
+		})
+	}
+}
+
+// unplacedHome is a registry whose tenants' home group cannot be resolved.
+type unplacedHome struct {
+	placedRegistry
+	groupErr error
+}
+
+func (*unplacedHome) inHomeGroup(string) bool            { return true }
+func (r *unplacedHome) homeGroup(string) (uint64, error) { return 0, r.groupErr }
+
+// TestEtcdServingGroup_HomeGroupErrorIsReturned: a home group that cannot be
+// resolved is an error, never the system store's shard.
+func TestEtcdServingGroup_HomeGroupErrorIsReturned(t *testing.T) {
+	reg := &unplacedHome{placedRegistry{placement: service.StorePlacementShared}, ErrRaftDatabaseUnknown}
+	got, err := etcdServingGroup(reg, "acme", "orders", 1042)
+	if !errors.Is(err, ErrRaftDatabaseUnknown) || got != 0 {
+		t.Errorf("etcdServingGroup = %d, %v; want ErrRaftDatabaseUnknown", got, err)
+	}
+}
+
 func TestEtcdServingGroup_ResolveErrorIsReturned(t *testing.T) {
 	want := errors.New("tenant barrier sealed")
 	got, err := etcdServingGroup(&placedRegistry{err: want}, "acme", "orders", 1042)

@@ -637,6 +637,10 @@ type Node struct {
 	// which each standalone home's index service enforces as a Raft
 	// tenant's does; set by BuildServices.
 	homeMaxIndexes int
+	// homeLimits are the node's KV options and import, index and metric limits,
+	// which the databases served from a standalone home enforce as those of
+	// the shared store do; set by BuildServices.
+	homeLimits homeLimits
 	// homeStorage is the node's storage section, with which each standalone
 	// home opens; recorded through internal/homestorage before
 	// AttachLocalTenantHomes.
@@ -1073,16 +1077,22 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// An admin shard start passes the same seal gate as every other start
 	// on the node, so a node seal's pause never misses the shard.
 	n.Admin = service.NewAdminService(sealGatedAdminHost(infra.Host, infra.ShardPauser), adminOpts...)
-	n.Batch = service.NewBatchService(infra.Host, shard.ShardKV, service.WithImportSessionLimits(
-		infra.ImportSession.ResolvedMaxSessionBytes(),
-		infra.ImportSession.ResolvedMaxChunksPerSession(),
-		infra.ImportSession.ResolvedMaxSessionsPerTenant(),
-		infra.ImportSession.ResolvedSessionTTLSeconds(),
-	))
+	n.homeLimits = homeLimits{
+		kv:    infra.KVOptions,
+		index: []service.IndexServiceOption{service.WithMaxIndexes(infra.Index.MaxIndexes)},
+		batch: []service.BatchServiceOption{service.WithImportSessionLimits(
+			infra.ImportSession.ResolvedMaxSessionBytes(),
+			infra.ImportSession.ResolvedMaxChunksPerSession(),
+			infra.ImportSession.ResolvedMaxSessionsPerTenant(),
+			infra.ImportSession.ResolvedSessionTTLSeconds(),
+		)},
+		timeSeries: []service.TimeSeriesServiceOption{service.WithMaxMetrics(infra.TimeSeries.MaxMetrics)},
+	}
+	n.Batch = service.NewBatchService(infra.Host, shard.ShardKV, n.homeLimits.batch...)
 	n.Transaction = service.NewTransactionService(infra.Host, shard.ShardKV)
 	n.Lease = service.NewLeaseService(infra.Host, shard.ShardKV)
-	n.Index = service.NewIndexService(infra.Host, shard.ShardKV, service.WithMaxIndexes(infra.Index.MaxIndexes))
-	n.TimeSeries = service.NewTimeSeriesService(infra.Host, shard.ShardKV, service.WithMaxMetrics(infra.TimeSeries.MaxMetrics))
+	n.Index = service.NewIndexService(infra.Host, shard.ShardKV, n.homeLimits.index...)
+	n.TimeSeries = service.NewTimeSeriesService(infra.Host, shard.ShardKV, n.homeLimits.timeSeries...)
 	n.Watch = service.NewWatchService(infra.WatchHub)
 
 	lockSvc, err := service.NewLockService(n.Transaction, n.Lease, n.Watch, n.MVCC, log)
@@ -1433,6 +1443,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if gates, ok := infra.Host.(service.FeatureGatedHost); ok {
 		vectorOpts = append(vectorOpts, service.WithFeatureGates(gates))
 	}
+	n.homeLimits.vector = vectorOpts
 	vectorSvc, err := service.NewVectorService(
 		vectorStorage,
 		vectorLog,

@@ -37,9 +37,10 @@ const (
 	// or watch before the pool closes it.
 	defaultHomeIdle = 5 * time.Minute
 	// homeOwnFiles is how many files an open home holds outside the shared
-	// file cache (its log, manifest, lock, options and directories), the
-	// allowance Pebble itself makes per database.
-	homeOwnFiles = 10
+	// file cache (its log, manifest, lock, options and directories): the
+	// allowance Pebble itself makes per database, for the home's engine and
+	// for its vectors.
+	homeOwnFiles = 20
 	// minSharedHomeFiles is the least number of tables the shared file cache
 	// holds open, however small the open-file budget is.
 	minSharedHomeFiles = 64
