@@ -176,10 +176,10 @@ func (e *LeaderForwardError) Unwrap() error {
 }
 
 // UnsignedForwardRefusedError is returned when a request authenticated with a
-// holder certificate or a tenant-issued delegation must be forwarded to the
-// leader and this node cannot sign the on-behalf assertion for it. Without an assertion the leader would
-// authorize the request as this node, so it is not forwarded at all. Err is
-// the signing failure, or nil when the node has no signing identity.
+// holder certificate, a tenant-issued delegation or a service principal's
+// credential must be forwarded to the leader and this node cannot sign the
+// on-behalf assertion for it. Without an assertion the leader would authorize
+// the request as this node, so it is not forwarded at all. Err is the signing failure, or nil when the node has no signing identity.
 //
 // Error is a FIXED message: it is what the client receives, and the signer's
 // error describes this node's key material, not the request. The cause stays
@@ -191,7 +191,7 @@ type UnsignedForwardRefusedError struct {
 
 // Error returns the fixed client-facing message.
 func (e *UnsignedForwardRefusedError) Error() string {
-	return "rest: a holder or delegated request cannot be forwarded without a signed on-behalf assertion"
+	return "rest: a holder, delegated or service request cannot be forwarded without a signed on-behalf assertion"
 }
 
 // Unwrap returns the signing failure, if any.
