@@ -1378,7 +1378,9 @@ func TestStartShardWithBootstrap_MulticastMissingSecret(t *testing.T) {
 // newVersionCmd execution test
 // ---------------------------------------------------------------------------
 
-func TestNewVersionCmd_Execute(t *testing.T) {
+// runVersionCmd executes the version command and returns what it printed.
+func runVersionCmd(t *testing.T) string {
+	t.Helper()
 	// newVersionCmd uses fmt.Printf (writes to os.Stdout), so we
 	// capture stdout by temporarily redirecting it through a pipe.
 	origStdout := os.Stdout
@@ -1405,7 +1407,19 @@ func TestNewVersionCmd_Execute(t *testing.T) {
 	_, _ = buf.ReadFrom(r)
 	_ = r.Close()
 
-	output := buf.String()
+	return buf.String()
+}
+
+// withBuildTags makes the version command see tags as the binary's tag set.
+func withBuildTags(t *testing.T, tags ...string) {
+	t.Helper()
+	old := buildTags
+	buildTags = func() []string { return tags }
+	t.Cleanup(func() { buildTags = old })
+}
+
+func TestNewVersionCmd_Execute(t *testing.T) {
+	output := runVersionCmd(t)
 	if !strings.Contains(output, "QuicRaft DB v") {
 		t.Fatalf("output %q does not contain version header", output)
 	}
@@ -1414,6 +1428,28 @@ func TestNewVersionCmd_Execute(t *testing.T) {
 	}
 	if !strings.Contains(output, "built:") {
 		t.Fatalf("output %q does not contain build date", output)
+	}
+	// Unreplaced, the line is this test binary's own record.
+	want := strings.Join(release.BuildTags(), " ")
+	if want == "" {
+		want = "none"
+	}
+	if !strings.HasSuffix(output, "\n  tags:   "+want+"\n") {
+		t.Fatalf("output %q does not end with the tag set %q", output, want)
+	}
+}
+
+func TestNewVersionCmd_PrintsTheTagSet(t *testing.T) {
+	withBuildTags(t, "codec_json", "raft")
+	if output := runVersionCmd(t); !strings.HasSuffix(output, "\n  tags:   codec_json raft\n") {
+		t.Fatalf("output %q does not end with the tag set", output)
+	}
+}
+
+func TestNewVersionCmd_PrintsNoneWithoutTags(t *testing.T) {
+	withBuildTags(t)
+	if output := runVersionCmd(t); !strings.HasSuffix(output, "\n  tags:   none\n") {
+		t.Fatalf("output %q does not end with the tag set none", output)
 	}
 }
 
