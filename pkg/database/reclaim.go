@@ -40,6 +40,23 @@ import "context"
 // keyspace before it removes the catalog record precisely so that an
 // interrupted drop can be completed by re-issuing it, and that retry runs the
 // reclamation a second time over whatever the first one finished.
+//
+// Manager.DropClaimed passes two functions, each a func(context.Context)
+// error, in the context of its calls:
+//
+//   - under the key (*KeyspaceReclaimer)(nil), to FenceDatabaseKeyspace: the
+//     take of the claim. The implementation first makes sure that every store
+//     the drop writes to compares inside a write, and otherwise returns
+//     *tenant.ProvisionFenceUnavailableError with nothing written. It then
+//     calls the function before its first write, and again between reading a
+//     fence another drop stamped and replacing the bytes it read. An error is
+//     the end of the drop, and is returned.
+//   - under the key (*DatabaseLogReclaimer)(nil), to ReclaimDatabaseKeyspace:
+//     the reclamation of the database's logs, called last, with a context
+//     whose writes carry the guard of the drop's fence.
+//
+// An implementation that calls neither fails the drop, and the catalog record
+// stays.
 type KeyspaceReclaimer interface {
 	// ReclaimDatabaseKeyspace deletes every key, index-catalog entry and
 	// vector namespace the (tenantID, database) pair owns in the store
