@@ -59,9 +59,8 @@ func (r *roleAssignmentFixture) GetRole(_ context.Context, id string) (*role.Rol
 
 // userTenantFixture answers GetUser with a fixed record, so
 // AuthorizeRoleAssignmentWrite resolves its target tenant from the RECORD
-// rather than from the caller's ambient context — the round-2 fix under
-// test. Every other UserServicer method panics if called; this gate never
-// calls them.
+// rather than from the caller's ambient context. Every other UserServicer
+// method panics if called; this gate never calls them.
 type userTenantFixture struct {
 	user.UserServicer
 	u   *user.User
@@ -165,9 +164,8 @@ func TestAuthorizeRoleAssignmentWrite_UnauthenticatedIsRefused(t *testing.T) {
 	}
 }
 
-// TestAuthorizeRoleAssignmentWrite_TargetTenantComesFromTheRecord is the
-// round-2 regression test: the target tenant used for the permission check
-// and role validation must be the UPDATED USER's own tenant (read via
+// TestAuthorizeRoleAssignmentWrite_TargetTenantComesFromTheRecord:
+// the target tenant used for the permission check and role validation must be the UPDATED USER's own tenant (read via
 // GetUser), never the caller's ambient context tenant. A system-tenant
 // caller updating a tenant-A user must be authorized, and its RoleIDs
 // validated, against tenant A — not "system".
@@ -215,9 +213,8 @@ func TestAuthorizeRoleAssignmentWrite_AllowsWithPermissionAndNilRoleSvcWhenNoRef
 	}
 }
 
-// TestAuthorizeRoleAssignmentWrite_NilRoleSvcRefusesWhenReferencesPresent is
-// the round-2 regression test for "a nil role service disables mandatory
-// validation": whenever roleIDs or bindings is non-empty, a nil roleSvc must
+// TestAuthorizeRoleAssignmentWrite_NilRoleSvcRefusesWhenReferencesPresent:
+// a nil role service does not disable validation. Whenever roleIDs or bindings is non-empty, a nil roleSvc must
 // REFUSE the write, not silently skip validation.
 func TestAuthorizeRoleAssignmentWrite_NilRoleSvcRefusesWhenReferencesPresent(t *testing.T) {
 	mw := mwWithPerms(permission.RolesAssign)
@@ -264,11 +261,6 @@ func TestAuthorizeRoleAssignmentWrite_ValidatesRoleIDsPropagatesNotFound(t *test
 	}
 }
 
-// TestAuthorizeRoleAssignmentWrite_BindingsValidateAgainstTheirOwnTenant is
-// the item-4-adjacent guarantee for item 3: a RoleBinding is validated
-// against ITS OWN TenantID, not the target user's home tenant, because a
-// binding may legitimately name a tenant other than it (tenant-scoped
-// grants).
 // TestAuthorizeRoleAssignmentWrite_ForeignTenantBindingRefused: a RoleBinding
 // may name only the user's own tenant. A binding naming another is refused
 // with *user.RoleBindingTenantError whoever writes it -- a system-tenant
@@ -282,8 +274,8 @@ func TestAuthorizeRoleAssignmentWrite_ForeignTenantBindingRefused(t *testing.T) 
 		"r-acme":   {ID: "r-acme", TenantID: "acme"},
 		"r-globex": {ID: "r-globex", TenantID: "globex"},
 	}}
-	// A system caller is not in this table: the system-tenant lift was
-	// removed (owner ruling, 2026-10-01), so a system caller now fails
+	// A system caller is not in this table: roles:assign is self-scoped
+	// and the system tenant is no exception, so a system caller fails
 	// roles:assign authorization against "acme" before reaching the binding
 	// check at all, which is a *different*, already-covered scope denial
 	// (see TestAuthorizeRoleAssignmentWrite_TargetTenantComesFromTheRecord's
@@ -358,7 +350,7 @@ func selfCtx() context.Context {
 }
 
 // The tenant Admin assigns the built-in User role, whose crypto-use duty it
-// does not hold, to another principal: the duty split (go-qrdb#1278).
+// does not hold, to another principal: the duty split.
 func TestAuthorizeRoleAssignmentWrite_BuiltInRoleToAnotherPrincipalAllowed(t *testing.T) {
 	mw := mwWithPerms(permission.RolesAssign)
 	builtIn, _, roles := grantRuleFixture()
@@ -372,7 +364,7 @@ func TestAuthorizeRoleAssignmentWrite_BuiltInRoleToAnotherPrincipalAllowed(t *te
 }
 
 // No principal binds to itself a role carrying a permission it does not
-// hold, built-in or custom (go-qrdb#1278).
+// hold, built-in or custom: it would grant itself that permission.
 func TestAuthorizeRoleAssignmentWrite_SelfBindingBeyondHoldingsRefused(t *testing.T) {
 	mw := mwWithPerms(permission.RolesAssign)
 	builtIn, custom, roles := grantRuleFixture()
@@ -446,13 +438,6 @@ func TestAuthorizeRoleAssignmentWrite_AuthorizationPrecedesBindingCheck(t *testi
 	}
 }
 
-// TestAuthorizeRoleAssignmentWrite_BindingRequiresRolesAssignInItsOwnTenant
-// is the round-2 regression test for "roles:assign is checked only in the
-// user's tenant, but each binding can name another tenant": a caller who
-// holds roles:assign ONLY in the target user's own tenant ("acme") must
-// still be refused a binding that names a DIFFERENT tenant ("globex"),
-// because writing that binding is itself an act of granting a role WITHIN
-// globex, not acme.
 // ---------------------------------------------------------------------------
 // AuthorizeRoleAssignmentWriteOnCreate
 // ---------------------------------------------------------------------------
@@ -479,8 +464,7 @@ func TestAuthorizeRoleAssignmentWriteOnCreate_NilMiddlewareStillValidates(t *tes
 	}
 	// Bound to the same tenant CreateUser is creating in: EffectiveTenant's
 	// cross-tenant refusal applies to every identity, nil-middleware
-	// composition included (owner ruling, 2026-10-01), so the ctx must
-	// already name the target tenant for this test to reach the validation
+	// composition included, so the ctx must already name the target tenant for this test to reach the validation
 	// it actually means to exercise.
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 	for _, tt := range tests {
@@ -497,9 +481,9 @@ func TestAuthorizeRoleAssignmentWriteOnCreate_NoRoleIDsIsNoOp(t *testing.T) {
 	}
 }
 
-// TestAuthorizeRoleAssignmentWriteOnCreate_DeniesWithoutPermission is the
-// round-2 regression test for "CreateUser accepts RoleIDs without
-// roles:assign authorization or role existence/tenant validation".
+// TestAuthorizeRoleAssignmentWriteOnCreate_DeniesWithoutPermission:
+// a create that carries RoleIDs needs roles:assign, so a caller without it is
+// refused.
 func TestAuthorizeRoleAssignmentWriteOnCreate_DeniesWithoutPermission(t *testing.T) {
 	mw := mwWithPerms() // no permissions at all
 	ctx := roleAssignmentCtx("acme")
@@ -524,17 +508,11 @@ func TestAuthorizeRoleAssignmentWriteOnCreate_NilRoleSvcRefusesWhenRoleIDsPresen
 	}
 }
 
-// TestAuthorizeRoleAssignmentWriteOnCreate_UsesEffectiveTenant asserts the
-// target tenant is CreateUser's own EFFECTIVE tenant resolution
-// (tenant.EffectiveTenant), not the caller's ambient tenant taken at face
-// value: a system-tenant caller creating a user explicitly in tenant "acme"
-// must have its RoleIDs validated against "acme".
 // TestAuthorizeRoleAssignmentWriteOnCreate_UsesEffectiveTenant asserts a
 // system-tenant caller naming a DIFFERENT tenant than its own is refused by
-// tenant.EffectiveTenant before role validation ever runs -- the
-// system-tenant lift was removed (owner ruling, 2026-10-01), so this is now
-// symmetric with TestAuthorizeRoleAssignmentWriteOnCreate_CrossTenantRequestDenied's
-// non-system case rather than its opposite.
+// tenant.EffectiveTenant before role validation ever runs: the
+// system tenant is no exception, as in the non-system case of
+// TestAuthorizeRoleAssignmentWriteOnCreate_CrossTenantRequestDenied.
 func TestAuthorizeRoleAssignmentWriteOnCreate_UsesEffectiveTenant(t *testing.T) {
 	mw := mwWithPerms(permission.RolesAssign)
 	ctx := roleAssignmentCtx(tenantid.System)
@@ -630,8 +608,8 @@ func TestAuthorizeRoleUnassignment(t *testing.T) {
 	}
 }
 
-// TestGrantRule_TenantAgentCannotUnassignAdmin pins ruling 1876, item 436
-// (c) on the production AuthorizeRoleUnassignment, with the RBAC authorizer
+// TestGrantRule_TenantAgentCannotUnassignAdmin runs the production
+// AuthorizeRoleUnassignment with the RBAC authorizer
 // over acme's built-in role records and a real user store: a caller holding
 // tenant-agent and not Admin removes no built-in role, Admin and SO first,
 // from another account, from the tenant's first admin, or from itself, and

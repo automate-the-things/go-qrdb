@@ -30,7 +30,7 @@ import (
 // newLiveIdentityIndex builds an identity index over store that reads the
 // tenants' tombstones from it, as the daemon's index reads them from its
 // tenant service: an index without a reader refuses a deletable tenant's
-// claim (Codex round 3 on #2075, finding 3).
+// claim.
 func newLiveIdentityIndex(store kvstore.KVStore) (tenant.IdentityIndex, error) {
 	live, err := tenant.NewKVTenantService(store, nil)
 	if err != nil {
@@ -39,17 +39,15 @@ func newLiveIdentityIndex(store kvstore.KVStore) (tenant.IdentityIndex, error) {
 	return tenant.NewIdentityIndex(store, live)
 }
 
-// go-qrdb#555: CreateRole's identity claim and its three writes (primary
-// record, tenant index, name index) used to be four separate proposals. A
-// Raft leadership change between any two of them left whichever had already
-// committed in place and abandoned the rest, and nothing could repair that
-// afterward — completing or rolling back the remainder needs the very
-// leadership that was just lost. Every retry, including one from a freshly
-// elected leader, found the same partial state and refused identically,
-// forever.
+// CreateRole makes an identity claim and three writes (primary record, tenant
+// index, name index). As separate proposals, a Raft leadership change between
+// any two of them would leave the committed ones in place and abandon the rest,
+// and nothing could repair that afterward — completing or rolling back the
+// remainder needs the very leadership that was just lost. Every retry,
+// including one from a freshly elected leader, would find the same partial
+// state and refuse identically, forever.
 //
-// The fix (owner ruling) is not a repair path: it is closing the window so
-// the interrupted state can never be produced at all. WithAtomicIdentity
+// So the interrupted state must never be produced at all: WithAtomicIdentity
 // commits the claim and all three writes as ONE guarded batch — see
 // createRoleAtomic in store.go — so a failure anywhere in the sequence
 // leaves either everything or nothing.
@@ -72,8 +70,8 @@ func newAtomicTestStore(t *testing.T, kv *memKVStore) RoleServicer {
 
 // fenceReadFaultStore runs a teardown of the tenant between the create's
 // prepare and its batch (teardown, once), then lets the store evaluate the
-// batch's guards, so a refusal is the moved fence's and never the double's
-// (Codex round 5 on #2075). With failReads set it then fails every read of a
+// batch's guards, so a refusal is the moved fence's and never the double's.
+// With failReads set it then fails every read of a
 // teardown fence, as a store that lost its quorum after the refusal does.
 type fenceReadFaultStore struct {
 	*memKVStore
@@ -150,7 +148,7 @@ func TestCreateRole_Atomic_FenceMovedBetweenPrepareAndCommitRefuses(t *testing.T
 
 // A refused create whose teardown fence cannot be read returns the read
 // error, never a uniqueness conflict diagnosed over a refusal that may be
-// the teardown's (Codex round 3 on #2075).
+// the teardown's.
 func TestCreateRole_Atomic_FenceReadErrorIsReturned(t *testing.T) {
 	kv := &fenceReadFaultStore{memKVStore: newMemKVStore(), failReads: true}
 	svc := newFenceFaultRoleStore(t, kv, "acme")
@@ -243,16 +241,13 @@ func TestCreateRole_Atomic_Success(t *testing.T) {
 	assertRoleFullyIndexed(t, svc, want)
 }
 
-// TestCreateRole_Atomic_ConcurrentCreatesConverge is the deterministic
-// version of go-qrdb#555's actual failure: every node's first-boot attempt
-// races CreateRole for the SAME built-in role concurrently. Exactly one must
+// TestCreateRole_Atomic_ConcurrentCreatesConverge: every node's
+// first-boot attempt races CreateRole for the SAME built-in role concurrently. Exactly one must
 // win; every other call must observe a clean RoleIDExistsError rather than a
 // half-written record, and the winner's record must be fully indexed.
 //
-// This is the "rollback-vs-retry race... can no longer happen" case Codex's
-// review asked for: under the OLD design, a loser's "repair" could race a
-// winner's OWN deferred rollback. Under the atomic design there is no
-// rollback and no repair to race — only ONE PutAllIfUnchanged call ever
+// No loser's repair can race the winner's rollback, because the atomic create
+// has neither — only ONE PutAllIfUnchanged call ever
 // applies, full stop.
 func TestCreateRole_Atomic_ConcurrentCreatesConverge(t *testing.T) {
 	kv := newMemKVStore()
@@ -292,7 +287,7 @@ func TestCreateRole_Atomic_ConcurrentCreatesConverge(t *testing.T) {
 			// usually — but not deterministically — wins the race) or the
 			// atomic batch's own guard when the Get raced ahead of every
 			// commit. Either is a clean, typed refusal; neither is the
-			// corrupted or crashing state go-qrdb#555 evidenced.
+			// half-written state of an interrupted create.
 			var byName *RoleNameExistsError
 			var byID *RoleIDExistsError
 			if !errors.As(results[i], &byName) && !errors.As(results[i], &byID) {
@@ -307,9 +302,8 @@ func TestCreateRole_Atomic_ConcurrentCreatesConverge(t *testing.T) {
 	assertRoleFullyIndexed(t, svc, want)
 }
 
-// TestCreateRole_Atomic_DifferentIDsSameNameRefused reproduces the finding
-// go-qrdb#555's round-3 review raised: guarding on the identity claim key
-// ALONE lets two concurrent creates with DIFFERENT ids but the SAME
+// TestCreateRole_Atomic_DifferentIDsSameNameRefused: guarding on the
+// identity claim key ALONE would let two concurrent creates with DIFFERENT ids but the SAME
 // tenant/name each satisfy their own distinct claim guard and both commit,
 // so the last one silently overwrites the name index while both primary
 // records, tenant indexes, and claims remain — orphaned, unreachable by
@@ -362,7 +356,7 @@ func TestCreateRole_Atomic_DifferentIDsSameNameRefused(t *testing.T) {
 
 	// The name index must resolve to the WINNER's id, and the winner's own
 	// primary/tenant-index/claim records must all be present — no orphan
-	// left by a loser that raced past the (now-closed) claim-only guard.
+	// left by a loser that raced past a guard on the claim alone.
 	byName, err := svc.GetRoleByName(ctx, tenantid.System, name)
 	if err != nil {
 		t.Fatalf("GetRoleByName: %v", err)
@@ -377,11 +371,9 @@ func TestCreateRole_Atomic_DifferentIDsSameNameRefused(t *testing.T) {
 
 // TestCreateRole_Atomic_GuardFailureRefusesCleanly is the sequential version
 // of the concurrency test: a second create for the same built-in role, after
-// the first has already committed, is refused cleanly with a pre-existing,
-// UNCHANGED error type (Codex review finding: keep RoleIDExistsError's
-// contract unchanged) — the early name-uniqueness Get catches a sequential
-// repeat deterministically, so this is RoleNameExistsError here, exactly as
-// it was before go-qrdb#555. It does not attempt to interpret or repair the
+// the first has already committed, is refused cleanly with a typed
+// error — the early name-uniqueness Get catches a sequential
+// repeat deterministically, so this is RoleNameExistsError here. It does not attempt to interpret or repair the
 // existing record itself: that determination belongs to firstboot, not to
 // CreateRole; see pkg/firstboot's registerBuiltInRoles.
 func TestCreateRole_Atomic_GuardFailureRefusesCleanly(t *testing.T) {
@@ -427,11 +419,10 @@ func TestCreateRole_Atomic_GuardFailureRefusesCleanly(t *testing.T) {
 // TestCreateRole_Atomic_ReconcilesLostResponse_ContextAlreadyDone: the whole
 // point of that test is that reconcileAmbiguousCreate's read-back must
 // SURVIVE a canceled/expired ctx, and a Get that silently ignores
-// cancellation would make the test pass whether or not the fix is present.
+// cancellation would make the test pass whether or not the read-back survives.
 //
 // cancelOnAmbiguous, when set, is called the instant the ambiguousNext write
-// commits — modelling the realistic timing go-qrdb#555's round-3 review
-// found untested: the caller's context expires AT ABOUT THE SAME MOMENT the
+// commits — modelling the realistic timing: the caller's context expires AT ABOUT THE SAME MOMENT the
 // response is lost (a deadline is usually WHY it was lost), not before
 // CreateRole was ever called. The pre-checks and the PutAllIfAllUnchanged
 // call itself still run against a live ctx; only reconcileAmbiguousCreate's
@@ -490,9 +481,7 @@ func (f *faultyGuardedStore) PutAllIfAllUnchanged(ctx context.Context, guards []
 	return f.memKVStore.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
-// TestCreateRole_Atomic_FaultLeavesNeitherClaimNorRecord is the "fault
-// injected between claim and record is impossible, or leaves neither" case
-// Codex's review asked for. Because the claim and every write are a SINGLE
+// TestCreateRole_Atomic_FaultLeavesNeitherClaimNorRecord: because the claim and every write are a SINGLE
 // PutAllIfUnchanged call, a fault in that call has nothing to interrupt
 // BETWEEN claim and record — it can only fail the whole proposal, which
 // this double models directly. Nothing this call would have written exists
@@ -586,8 +575,7 @@ func TestCreateRole_Atomic_ReconcilesLostResponse(t *testing.T) {
 	assertRoleFullyIndexed(t, svc, want)
 }
 
-// TestCreateRole_Atomic_ReconcilesLostResponse_ContextAlreadyDone is the
-// go-qrdb#555 round-3 review's exact non-vacuousness complaint: a lost
+// TestCreateRole_Atomic_ReconcilesLostResponse_ContextAlreadyDone: a lost
 // response is very often lost BECAUSE the caller's context ran out — a
 // timeout or a cancellation is what "the response never arrived" usually
 // looks like from the caller's side, not an active background context as
@@ -637,8 +625,7 @@ func TestCreateRole_Atomic_ReconcilesLostResponse_ContextAlreadyDone(t *testing.
 	}
 }
 
-// TestCreateRole_Atomic_ReconcilesLostResponse_StaleReadCatchesUp is the
-// go-qrdb#555 round-4 review's finding #1 regression: cmd/qrdbd's boot-time
+// TestCreateRole_Atomic_ReconcilesLostResponse_StaleReadCatchesUp: cmd/qrdbd's boot-time
 // stores read via StaleRead, so a proposal that committed but lost its
 // response may not be LOCALLY visible for a brief window while apply
 // catches up. A single immediate read-back would see stale/absent values
@@ -817,9 +804,8 @@ func (s *lostLeaderHomeStore) CompareAndDelete(context.Context, string, []byte) 
 // CreateRole has no claim to fold its writes into. On a home store with a
 // guarded batch it still commits the name index, the primary record and the
 // tenant index as one batch: a leadership change between sequential writes
-// left a name claim and a primary with no tenant index that the failed
-// compensation could not remove, refusing the name forever (Codex round 5
-// on #2075, host_role_seeder.go:405).
+// would leave a name claim and a primary with no tenant index that the failed
+// compensation could not remove, refusing the name forever.
 func TestCreateRole_HomeTenantCommitsItsWritesAsOneBatch(t *testing.T) {
 	ctx := context.Background()
 	want := &Role{ID: "r-iso", Name: "iso-ops", TenantID: "iso"}
