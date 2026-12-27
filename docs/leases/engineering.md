@@ -1,6 +1,6 @@
 # Leases — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -85,6 +85,8 @@ func (lr *Lessor) Close()
 func (lr *Lessor) Has(id int64) bool
 func (lr *Lessor) LeaseOf(key []byte) int64
 func (lr *Lessor) Restore(r storage.Reader) error
+func (lr *Lessor) BeginBatch()                    // an apply batch that may not commit starts
+func (lr *Lessor) Resync(r storage.Reader) error  // rebuild after that batch failed
 func IsTableKey(k []byte) bool
 
 // The expiry sweep. A composition starts it; see Invariants.
@@ -235,7 +237,11 @@ are lease-backed.
   it.** `PebbleStateMachine.Open` and `RecoverFromSnapshot` call
   `Lessor.Restore`. The MVCC engine restores its lessor whenever it is
   constructed, which covers `MVCCStateMachine.Open`, its snapshot recovery, and
-  the standalone engine. A table that fails to decode or contradicts itself
+  the standalone engine. An apply that does not commit is undone in memory too:
+  the MVCC engine calls `Restore` again, and `PebbleStateMachine` calls
+  `BeginBatch` before an update and `Resync` after a failed one, which keeps the
+  deadline of every lease the batch did not change and puts back the deadline a
+  failed renewal had moved. A table that fails to decode or contradicts itself
   (a binding to a lease it does not hold, an ID above the sequence) is a
   `lease.CorruptTableError`, and the state machine refuses to open rather than
   guess which keys a lease owns.
@@ -492,8 +498,9 @@ generic `RequestError` for a 404, and REST never returns `LeaseExpiredError`,
 because the server answers 404 for both not-found and expired.
 
 **Non-goal for now:** telling not-found from expired on REST needs a wire
-change (a distinct status or body field); until then `sdk/go`'s lease monitor
-sees an external revoke over REST only at the lease's own expiry.
+change (a distinct status or body field). `sdk/go`'s lease monitor does not need
+it: it polls `LeaseTimeToLive`, whose 404 is typed on REST too, so it sees an
+external revoke at its next poll on every transport.
 
 ## Configuration
 

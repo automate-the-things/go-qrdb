@@ -1,6 +1,6 @@
 # Leases — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Problem
@@ -164,7 +164,7 @@ The measured effect on the renewal round trip is in
 | Piece | Package | Owner |
 |---|---|---|
 | Lease objects, TTL accounting, expiry sweep | `pkg/lease` | go-qrdb |
-| Key attachment and cascade delete | `pkg/service`, `pkg/mvcc` | go-qrdb |
+| Key attachment and cascade delete | `pkg/statemachine`, `pkg/store`, `pkg/engine` | go-qrdb |
 | Leader election that decides who sweeps | — | **go-quicraft** |
 | **Starting the sweeper** | `cmd/qrdbd`, `cmd/qrdb`, `pkg/server`, `pkg/server/lifecycle`, `sdk/go/node`, `sdk/go/standalone` | go-qrdb |
 | SDK surface | `sdk/go` (`Client.Lease()`) | go-qrdb |
