@@ -1175,6 +1175,9 @@ func (f databaseFence) apply(svcs *DatabaseServices, prefix string, wrapLease bo
 	if svcs.Index != nil {
 		idx := newNamespacedIndexService(svcs.Index, prefix)
 		idx.dbGuard = g
+		if prefix == "" {
+			idx.positionScope = dedicatedPositionScope(f.binding.Tenant, f.binding.Database, svcs.ShardID)
+		}
 		out.Index = idx
 	}
 	if svcs.Vector != nil {
