@@ -1,0 +1,227 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package holds keeps the replicated records that say "this source holds
+// this target, for this reason" (docs/SPEC.md, row holds). It stores them and
+// decides nothing: which kinds of target and which sources exist, and who may
+// act as a source, is not checked here.
+package holds
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/url"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+)
+
+// KeyPrefix is the prefix every hold record lives under, in the system
+// tenant's store. A record's key is
+// KeyPrefix + <kind> + "/" + <target> + "/" + <source>, each part escaped
+// (ID.Key).
+const KeyPrefix = kvstore.ReservedPrefixSystem + "holds/"
+
+// ID names one hold: the kind of target, the target and the source that holds
+// it. One source holds one target at most once, so the three are the record's
+// key.
+type ID struct {
+	// Kind is the kind of target, as the embedder names it.
+	Kind string `json:"kind"`
+	// Target is the held target's identifier within its kind.
+	Target string `json:"target"`
+	// Source is what placed the hold and may lift it.
+	Source string `json:"source"`
+}
+
+// Record is one hold.
+type Record struct {
+	ID
+	// Reason is the text of the reason the source gave. It is stored as
+	// given; nothing is checked of it here.
+	Reason string `json:"reason"`
+	// RequestedBy is who asked the source for the hold.
+	RequestedBy string `json:"requested_by"`
+	// PlacedAt is when the hold was placed.
+	PlacedAt time.Time `json:"placed_at"`
+}
+
+// Key returns the key of the hold's record. Each part is escaped, so a "/"
+// inside one cannot move the record under another kind, target or source. It
+// returns *InvalidFieldError for a part that is empty or is not UTF-8.
+func (id ID) Key() (string, error) {
+	prefix, err := TargetPrefix(id.Kind, id.Target)
+	if err != nil {
+		return "", err
+	}
+	if err := checkField("source", id.Source); err != nil {
+		return "", err
+	}
+	return prefix + url.PathEscape(id.Source), nil
+}
+
+// TargetPrefix returns the prefix of the records of every hold on target, and
+// of no other target's.
+func TargetPrefix(kind, target string) (string, error) {
+	if err := checkField("kind", kind); err != nil {
+		return "", err
+	}
+	if err := checkField("target", target); err != nil {
+		return "", err
+	}
+	return KeyPrefix + url.PathEscape(kind) + "/" + url.PathEscape(target) + "/", nil
+}
+
+// ParseKey returns the hold key names. It accepts only a key that ID.Key
+// returns, and refuses any other with *MalformedKeyError.
+func ParseKey(key string) (ID, error) {
+	rest, ok := strings.CutPrefix(key, KeyPrefix)
+	if !ok {
+		return ID{}, &MalformedKeyError{Key: key}
+	}
+	parts := strings.Split(rest, "/")
+	if len(parts) != 3 {
+		return ID{}, &MalformedKeyError{Key: key}
+	}
+	for i, part := range parts {
+		plain, err := url.PathUnescape(part)
+		if err != nil {
+			return ID{}, &MalformedKeyError{Key: key, Err: err}
+		}
+		parts[i] = plain
+	}
+	id := ID{Kind: parts[0], Target: parts[1], Source: parts[2]}
+	// A part has several escaped spellings and only one of them is a key.
+	canonical, err := id.Key()
+	if err != nil {
+		return ID{}, &MalformedKeyError{Key: key, Err: err}
+	}
+	if canonical != key {
+		return ID{}, &MalformedKeyError{Key: key}
+	}
+	return id, nil
+}
+
+// Encode returns the hold's key and stored value. It returns
+// *InvalidFieldError when a field other than the reason is missing.
+func (r Record) Encode() (key string, value []byte, err error) {
+	key, err = r.Key()
+	if err != nil {
+		return "", nil, err
+	}
+	if err := r.checkRequest(); err != nil {
+		return "", nil, err
+	}
+	r.PlacedAt = r.PlacedAt.UTC()
+	value, err = json.Marshal(r)
+	if err != nil {
+		return "", nil, &MalformedRecordError{Key: key, Err: err}
+	}
+	return key, value, nil
+}
+
+// Decode returns the hold stored as value under key. A value that is not
+// exactly one record, that carries a field this build does not know, or that
+// names another hold than its key does is refused with *MalformedRecordError:
+// a hold that cannot be read must not pass for no hold.
+func Decode(key string, value []byte) (Record, error) {
+	id, err := ParseKey(key)
+	if err != nil {
+		return Record{}, err
+	}
+	var r Record
+	dec := json.NewDecoder(bytes.NewReader(value))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&r); err != nil {
+		return Record{}, &MalformedRecordError{Key: key, Err: err}
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return Record{}, &MalformedRecordError{Key: key, Err: errTrailingData}
+	}
+	if r.ID != id {
+		return Record{}, &MalformedRecordError{Key: key, Err: errKeyMismatch}
+	}
+	if err := r.checkRequest(); err != nil {
+		return Record{}, &MalformedRecordError{Key: key, Err: err}
+	}
+	return r, nil
+}
+
+// checkRequest checks who asked and when.
+func (r Record) checkRequest() error {
+	if err := checkField("requested_by", r.RequestedBy); err != nil {
+		return err
+	}
+	if r.PlacedAt.IsZero() {
+		return &InvalidFieldError{Field: "placed_at"}
+	}
+	return nil
+}
+
+// checkField refuses an empty value, and one that is not UTF-8: JSON would
+// store it changed, and the record would no longer name what its key names.
+func checkField(name, value string) error {
+	if value == "" || !utf8.ValidString(value) {
+		return &InvalidFieldError{Field: name}
+	}
+	return nil
+}
+
+var (
+	errTrailingData = errors.New("data after the record")
+	errKeyMismatch  = errors.New("the record names another hold than its key")
+)
+
+// InvalidFieldError reports a field of a hold that is empty or is not UTF-8.
+type InvalidFieldError struct {
+	// Field is the field's stored name.
+	Field string
+}
+
+func (e *InvalidFieldError) Error() string {
+	return "holds: " + e.Field + " is empty or is not UTF-8 text"
+}
+
+// MalformedKeyError reports a key that no hold has.
+type MalformedKeyError struct {
+	Key string
+	// Err is the cause, or nil.
+	Err error
+}
+
+func (e *MalformedKeyError) Error() string {
+	msg := "holds: malformed key " + e.Key
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+func (e *MalformedKeyError) Unwrap() error { return e.Err }
+
+// MalformedRecordError reports a value that is not the record of its key.
+type MalformedRecordError struct {
+	Key string
+	Err error
+}
+
+func (e *MalformedRecordError) Error() string {
+	return "holds: malformed record " + e.Key + ": " + e.Err.Error()
+}
+
+func (e *MalformedRecordError) Unwrap() error { return e.Err }

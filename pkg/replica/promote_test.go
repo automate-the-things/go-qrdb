@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package replica
 
 import (
@@ -62,7 +75,7 @@ func shipCfg(src *memSource, store kvstore.KVStore, epoch int64) Config {
 // waitFenced waits until sh's Run has stopped on the fence.
 func waitFenced(t *testing.T, sh *Shipper) {
 	t.Helper()
-	waitFor(t, sh, 2*time.Second, "shipping stopped by the fence", func() bool {
+	waitFor(t, sh, progressWait, "shipping stopped by the fence", func() bool {
 		st := sh.Status()
 		return !st.Streaming && contains(st.LastError, "fenced")
 	})
@@ -77,7 +90,7 @@ func TestPromoteAfterNShippedChangesHoldsExactlyThoseAndIsWritable(t *testing.T)
 	for i := 0; i < n; i++ {
 		src.put(fmt.Sprintf("%sk%d", srcPrefix, i), fmt.Sprintf("v%d", i))
 	}
-	waitFor(t, sh, 2*time.Second, "n changes applied", func() bool { return sh.Status().AppliedRevision == n })
+	waitFor(t, sh, progressWait, "n changes applied", func() bool { return sh.Status().AppliedRevision == n })
 	want := src.snapshot(srcPrefix)
 
 	p, err := sh.Promote(ctx, 2)
@@ -144,7 +157,7 @@ func TestStaleEpochWriteIsRefusedAndReplicaUnchanged(t *testing.T) {
 	if err := oldWriter.Put(ctx, srcPrefix+"a", []byte("1")); err != nil {
 		t.Fatalf("write before promote: %v", err)
 	}
-	waitFor(t, sh, 2*time.Second, "shipped", func() bool { v, _ := store.Get(ctx, srcPrefix+"a"); return string(v) == "1" })
+	waitFor(t, sh, progressWait, "shipped", func() bool { v, _ := store.Get(ctx, srcPrefix+"a"); return string(v) == "1" })
 	if _, err := sh.Promote(ctx, 2); err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +258,7 @@ func TestPromoteEpochSurvivesRestart(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		src.put(fmt.Sprintf("%sk%d", srcPrefix, i), "v")
 	}
-	waitFor(t, sh, 2*time.Second, "applied", func() bool { return sh.Status().AppliedRevision == 3 })
+	waitFor(t, sh, progressWait, "applied", func() bool { return sh.Status().AppliedRevision == 3 })
 	if _, err := sh.Promote(ctx, 5); err != nil {
 		t.Fatal(err)
 	}
@@ -342,13 +355,13 @@ func TestPromoteRacingAnArrivingBatchAppliesNoneOfIt(t *testing.T) {
 	sh, stop := startShipper(t, shipCfg(src, store, 0))
 	defer func() { _ = stop() }()
 	src.put(srcPrefix+"a", "1")
-	waitFor(t, sh, 2*time.Second, "applied", func() bool { return sh.Status().AppliedRevision == 1 })
+	waitFor(t, sh, progressWait, "applied", func() bool { return sh.Status().AppliedRevision == 1 })
 
 	errc := make(chan error, 1)
 	go func() { _, err := sh.Promote(ctx, 1); errc <- err }()
 	<-store.entered // Promote holds the fence, storing the epoch
 	src.commit(op{srcPrefix + "b", []byte("2")}, op{srcPrefix + "c", []byte("3")})
-	waitFor(t, sh, 2*time.Second, "batch arrived", func() bool { return sh.Status().SourceRevision == 2 })
+	waitFor(t, sh, progressWait, "batch arrived", func() bool { return sh.Status().SourceRevision == 2 })
 	close(store.release)
 	if err := <-errc; err != nil {
 		t.Fatal(err)
@@ -372,11 +385,11 @@ func TestPlannedCutoverKeepsTheLastLiveTransactionWhole(t *testing.T) {
 	sh, stop := startShipper(t, shipCfg(src, store, 1))
 	defer func() { _ = stop() }()
 	src.put(srcPrefix+"a", "1")
-	waitFor(t, sh, 2*time.Second, "first write applied", func() bool { return sh.Status().AppliedRevision == 1 })
+	waitFor(t, sh, progressWait, "first write applied", func() bool { return sh.Status().AppliedRevision == 1 })
 
 	// The source's last transaction, live: several keys at one revision.
 	final := src.commit(op{srcPrefix + "b", []byte("2")}, op{srcPrefix + "c", []byte("3")}, op{srcPrefix + "d", []byte("4")})
-	waitFor(t, sh, 2*time.Second, "position persisted at the final revision", func() bool {
+	waitFor(t, sh, progressWait, "position persisted at the final revision", func() bool {
 		return sh.Status().ResumeRevision >= final
 	})
 	p, err := sh.Promote(ctx, 2)
@@ -403,11 +416,11 @@ func TestPromoteStoreFailureLeavesReplicaUnpromoted(t *testing.T) {
 			// Replayed, then persisted by the replay's Progress watermark.
 			sh, stop := startShipper(t, shipCfg(src, store, 0))
 			defer func() { _ = stop() }()
-			waitFor(t, sh, 2*time.Second, "persisted", func() bool { return sh.Status().ResumeRevision == 2 })
+			waitFor(t, sh, progressWait, "persisted", func() bool { return sh.Status().ResumeRevision == 2 })
 			// A live change is applied before its revision is persisted, so
 			// Promote has a position to write.
 			src.put(srcPrefix+"c", "3")
-			waitFor(t, sh, 2*time.Second, "applied", func() bool { return sh.Status().AppliedRevision == 3 })
+			waitFor(t, sh, progressWait, "applied", func() bool { return sh.Status().AppliedRevision == 3 })
 			store.mu.Lock()
 			store.failPutKey = func(k string) bool { return k == key }
 			store.mu.Unlock()
@@ -524,7 +537,7 @@ func TestFailbackDoesNotShipPromotedEpochIntoOldPrimary(t *testing.T) {
 	toB := fast(Config{Source: HubSource{Hub: srcA.hub, History: srcA}, Store: storeB, Epoch: 1})
 	shB, stopB := startShipper(t, toB)
 	srcA.put(srcPrefix+"a", "1")
-	waitFor(t, shB, 2*time.Second, "B applied A", func() bool { return shB.Status().AppliedRevision == 1 })
+	waitFor(t, shB, progressWait, "B applied A", func() bool { return shB.Status().AppliedRevision == 1 })
 	if _, err := shB.Promote(ctx, 2); err != nil {
 		t.Fatalf("promote B: %v", err)
 	}
@@ -536,7 +549,7 @@ func TestFailbackDoesNotShipPromotedEpochIntoOldPrimary(t *testing.T) {
 	// A restarts as a replica of B, default prefixes and keys.
 	toA := fast(Config{Source: HubSource{Hub: srcB.hub, History: srcB}, Store: storeA, Epoch: 2})
 	shA, stopA := startShipper(t, toA)
-	waitFor(t, shA, 2*time.Second, "A caught up with B", func() bool {
+	waitFor(t, shA, progressWait, "A caught up with B", func() bool {
 		v, err := storeA.Get(ctx, srcPrefix+"b")
 		return err == nil && string(v) == "2" && shA.Status().AppliedRevision == srcB.CurrentRevision()
 	})

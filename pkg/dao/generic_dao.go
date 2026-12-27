@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/entityindex"
 	entitypkg "github.com/jeremyhahn/go-qrdb/pkg/entity"
 	dberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
@@ -824,12 +825,10 @@ func (d *genericDAO[E]) prefixKey() string {
 // indexName constructs the storage index name for a field. When a database
 // namespace is configured, the name is "{database}.{entityType}.{fieldName}"
 // for per-database isolation; otherwise it uses the legacy
-// "{entityType}.{fieldName}" format for backward compatibility.
+// "{entityType}.{fieldName}" format for backward compatibility. The SQL entity
+// tables look the index up by the same rule (entityindex.Name).
 func (d *genericDAO[E]) indexName(fieldName string) string {
-	if d.database != "" {
-		return d.database + "." + d.entityType + "." + fieldName
-	}
-	return d.entityType + "." + fieldName
+	return entityindex.Name(d.database, d.entityType, fieldName)
 }
 
 // scanBound renders one side of an index range for the store, preserving an
