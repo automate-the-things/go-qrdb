@@ -1,6 +1,6 @@
 # Credentials — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-11-13
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -191,6 +191,8 @@ Describe returns the credential's state and never a value. `deleted_at`,
 | Retrieve under `manual` with nothing submitted | **blocks** until submitted or the context ends | same |
 | Barrier sealed under the `barrier` strategy, or the caller's tenant barrier sealed | 503 | `UNAVAILABLE` |
 | Caller's tenant has no dedicated barrier (`prefix` isolation) | 409 | `FAILED_PRECONDITION` — `NoTenantCredentialStoreError` |
+| Caller's tenant on a node with no tenant barrier registry, or whose tenant home stores are not attached yet | 501 | `UNIMPLEMENTED` — `CapabilityUnsupportedError` |
+| Credential store not bound yet | 503 | `UNAVAILABLE` — `ErrStoreUnavailable` |
 | Enumeration on a strategy that cannot | 501 | `UNIMPLEMENTED` — `ErrEnumerationNotSupported` |
 | Read or rotation of a soft-deleted credential | 409 | `FAILED_PRECONDITION` — `ErrCredentialDeleted` |
 | Read of a destroyed version | 404 | `NOT_FOUND` — `ErrVersionDestroyed` |
@@ -199,6 +201,8 @@ Describe returns the credential's state and never a value. `deleted_at`,
 | Soft delete, undelete, destroy or replace metadata before every cluster member supports it | 409 | `FAILED_PRECONDITION` — `ErrLifecycleInactive` |
 | Write that kept losing to concurrent writers of the same name | 409 | `ABORTED` — `ErrRotationMetaContended` |
 | Migration claim record that does not decode | 500 | `DATA_LOSS` — `ErrCorruptMigrationClaim` |
+| Stored data key wrapped by another strategy | 409 | `FAILED_PRECONDITION` — `ErrKeyWrapStrategyMismatch` |
+| Sealed value with no data key in the store, or that does not open | 500 | `DATA_LOSS` — `ErrDataKeyMissing`, `ErrSealedValueCorrupt` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
 
 **The blocking read is deliberate.** Returning an empty value would let a boot

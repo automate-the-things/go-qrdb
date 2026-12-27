@@ -1,6 +1,6 @@
 # Credentials and Secret Resolution — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-31
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -62,7 +62,7 @@ tenant with `ErrForTenantSystem`, a nil home store with `ErrNilStore` and a nil 
 old `credentials/` layout into the home store (`MigrateLegacy`, once per
 barrier; the service layer's `TenantStore` defers that migration to the
 store's first operation, below), and shares the parent's logger, audit logger,
-rotation value source and clock, so a tenant's scheduled rotations draw from
+key wrapper, rotation value source and clock, so a tenant's scheduled rotations draw from
 the same source as the system store's.
 `service.WithCredentialTenantBarriers(registry)` binds the
 `seal.BarrierRegistry` the tenant barriers come from. The node's lifecycle
@@ -237,7 +237,8 @@ Each backend declares a custody class, recorded with every version written:
 - `MoveCredential(ctx, name, to)` moves one credential to a service on another
   backend for the same tenant. A target that already holds the name returns
   `ErrMoveTargetExists`; a rotation in progress returns
-  `ErrRotationMetaContended`.
+  `ErrRotationMetaContended`; a source that changed during the move returns
+  `ErrMoveSourceChanged`.
 
 An unregistered name fails with `*UnknownBackendError`; a refused registration
 or a faulty backend fails with `*InvalidBackendError`.
@@ -490,10 +491,13 @@ every tenant the `seal.BarrierRegistry` lists (`ListTenants`), in tenant-ID
 order, each under that tenant's context, so a tenant's due policy rotates
 that tenant's credential and nothing else. A tenant whose barrier is sealed,
 or which was removed between the listing and the visit, is skipped; its
-policies fall due at the first check after it is unsealed. A tenant whose
+policies fall due at the first check after it is unsealed. A tenant with no
+dedicated barrier, or whose store cannot be served yet
+(`*CapabilityUnsupportedError`), is skipped too. A tenant whose
 sweep fails is reported as a `*CredentialTenantRotationError` naming it, and
 the sweep goes on to the next. In each store it walks the `barrier`
-strategy's credentials and, for each one whose enabled policy is due:
+strategy's credentials and, for each one that is not soft-deleted and whose
+enabled policy is due:
 
 1. claims the rotation with a `CompareAndSwap` on the metadata record (one Raft
    transaction on the system shard, so exactly one node wins) that records a claim
