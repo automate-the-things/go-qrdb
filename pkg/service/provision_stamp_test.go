@@ -264,7 +264,6 @@ func TestStampRecord_TakeOver(t *testing.T) {
 			requireStamp(successor)
 			require.ErrorIs(t, groupStamp(raw).takeOver(ctx, "acme", []byte(newerFence), func(context.Context) error { return taken }), taken)
 			requireStamp(successor)
-
 		})
 	}
 
