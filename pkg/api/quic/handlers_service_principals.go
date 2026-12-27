@@ -123,3 +123,21 @@ func (s *Server) handleServicePrincipalUnbindCredential(ctx context.Context, pay
 	}
 	return []byte{}, nil
 }
+
+// handleServicePrincipalBindRole serves "serviceprincipal.BindRole".
+func (s *Server) handleServicePrincipalBindRole(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.ServicePrincipalRoleRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	return marshalServicePrincipal(s.servicePrincipals.BindRole(ctx, req.GetId(), req.GetRoleId(), s.authMW.ServiceRoleBinding(s.roleSvc, req.GetId())))
+}
+
+// handleServicePrincipalUnbindRole serves "serviceprincipal.UnbindRole".
+func (s *Server) handleServicePrincipalUnbindRole(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.ServicePrincipalRoleRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	return marshalServicePrincipal(s.servicePrincipals.UnbindRole(ctx, req.GetId(), req.GetRoleId(), s.authMW.ServiceRoleUnbinding()))
+}

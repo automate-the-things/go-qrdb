@@ -510,6 +510,8 @@ func (s *Server) buildHandlers() {
 	s.handleIf(principalsOn, "serviceprincipal.BindCertificate", permission.ServicePrincipalsBindCredential, s.handleServicePrincipalBindCertificate)
 	s.handleIf(principalsOn, "serviceprincipal.CreateClientCredential", permission.ServicePrincipalsBindCredential, s.handleServicePrincipalCreateClientCredential)
 	s.handleIf(principalsOn, "serviceprincipal.UnbindCredential", permission.ServicePrincipalsUnbindCredential, s.handleServicePrincipalUnbindCredential)
+	s.handleIf(principalsOn, "serviceprincipal.BindRole", permission.RolesAssign, s.handleServicePrincipalBindRole)
+	s.handleIf(principalsOn, "serviceprincipal.UnbindRole", permission.RolesUnassign, s.handleServicePrincipalUnbindRole)
 
 	// Per-tenant barrier lifecycle and SO distribution. These carry the
 	// tenant-scoped (ScopeTenantOnly) permissions; the handler additionally
