@@ -60,7 +60,7 @@ A capability module registers itself into the shared server:
 ```go
 type ServiceModule interface {
 	Name() string
-	RegisterGRPC(reg grpc.ServiceRegistrar)   // gRPC and unix; MCP and QUIC derive from it
+	RegisterGRPC(reg grpc.ServiceRegistrar)   // gRPC and unix; REST, MCP and QUIC derive from it
 	RegisterHTTP(r *HTTPRegistrar)
 	RegisterMCP(m *mcpserver.MCPServer)
 	RegisterQUIC(reg grpc.ServiceRegistrar)   // optional additions on the native QUIC frame protocol
@@ -148,9 +148,9 @@ A module that needs this implements `SetTenantTargetAuthorizer`
 (`apimodule.TenantTargetAuthorizer`, a minimal interface
 `*middleware.AuthMiddleware` already satisfies). The server calls it exactly
 once, before any of the module's `Register*` hooks run — so the authorizer is
-in place before the module's handlers are reachable on any transport — and
-again with `nil` when the host's auth system is disabled, which a module
-must treat exactly as every built-in tenant route does: admit
+in place before the module's handlers are reachable on any transport. When the
+host's auth system is disabled that one call passes `nil`, which a module must
+treat exactly as every built-in tenant route does: admit
 unconditionally, never refuse. An embedded/Unix host that holds the `Node`
 directly, rather than registering a `ServiceModule`, reaches the identical
 capability through `sdk/go/node.Node.AuthMiddleware` / `Node.Authorizer`
