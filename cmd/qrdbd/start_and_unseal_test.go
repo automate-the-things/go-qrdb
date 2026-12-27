@@ -318,15 +318,14 @@ func TestRunStart_WithVolumePool_ThenSIGTERM(t *testing.T) {
 	// until runStart returns. Both halves matter: signalling at t=0 cancels
 	// startup before first boot and the test passes having covered nothing,
 	// and sleeping a fixed duration is a bet that loses under load. See
-	// signalAfterReady (go-qrdb#83).
+	// signalAfterReady.
 	serving := servingHook(t)
 	done := startDaemon(t, func(p daemonPorts) daemonLaunch {
 		dir := t.TempDir()
 		poolPath := filepath.Join(dir, "pool0")
 		// The pool's mount must exist and open cleanly: this test exercises
 		// the shutdown path for a VOLUME POOL THAT IS SERVING, not the
-		// default fail-loud boot behavior for one that failed to open (owner
-		// ruling 2026-10-06, see
+		// default fail-loud boot behavior for one that failed to open (see
 		// TestRunStart_VolumePoolConfigured_DefaultFailsLoud).
 		if err := os.MkdirAll(poolPath, 0o700); err != nil {
 			t.Fatalf("MkdirAll(poolPath): %v", err)
@@ -342,8 +341,7 @@ func TestRunStart_WithVolumePool_ThenSIGTERM(t *testing.T) {
 	if runErr := signalUntilReturn(t, done, syscall.SIGTERM); runErr != nil {
 		// A daemon that reached its listener and was then signalled shuts
 		// down cleanly and returns nil. Logging an error as "acceptable"
-		// here is what let a startup that never completed pass this test
-		// (go-qrdb#83, cause in go-qrdb#86).
+		// here would let a startup that never completed pass this test.
 		t.Fatalf("runStart returned an error after a clean shutdown: %v", runErr)
 	}
 
