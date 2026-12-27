@@ -938,6 +938,9 @@ var backupRules = []rule{
 	// build cannot read, never a tamper this build could safely decode.
 	as(&service.BackupEnvelopeVersionError{}, InvalidArgument),
 	as(&service.BackupManifestAlgorithmError{}, InvalidArgument),
+	// A tenant bundle names an algorithm this deployment does not allow, or
+	// the key-wrap provider an export names states none.
+	as(&service.TenantBundleAlgorithmError{}, InvalidArgument),
 	// The artifact is not in a restorable state; retrying the same restore
 	// will not change that.
 	as(&service.BackupChecksumMismatchError{}, FailedPrecondition),

@@ -139,6 +139,62 @@ validated and recorded in `BackupInfo`; shard data is stored uncompressed.
 The checksum provides **integrity**; authenticated encryption provides
 **authenticity**. Both are on by default.
 
+## Tenant bundle algorithms
+
+A tenant bundle, the file of one exported tenant, names every algorithm it was
+made with. The names are inside what the bundle's signature covers, so an
+import refuses a bundle with a changed name before it creates anything.
+
+| Algorithm of | Names | Chosen by |
+|---|---|---|
+| Signature, classical key | `ed25519`, `ecdsa-p256-sha256` | the signing-key file |
+| Signature, post-quantum key | `ml-dsa-44`, `ml-dsa-65`, `ml-dsa-87` | the signing-key file |
+| Key wrap | `AES-256-GCM` for the `"software"` provider; another provider's own name | the key-wrap provider |
+| Content encryption | `AES-256-GCM` | fixed |
+
+A key-wrap provider names its algorithm with a method
+`KeyWrapAlgorithm() string`. An export under a provider that has no such method,
+or that returns an empty name, is refused.
+
+**Signing-key file.** A signer is of the hybrid class by default: it has a
+classical key and an ML-DSA key, and each of them signs the bundle. The file
+holds one PKCS #8 `PRIVATE KEY` PEM block for each, the classical key first. An
+`Algorithm` header names the algorithm of the key in the block. A signer with
+one key alone says so in the header of its block, `Class: classical` or
+`Class: post-quantum`. Without a `Class` header a file is `hybrid`. An ML-DSA private key is in the seed-only form of PKCS #8.
+
+**Trust set.** Each trust file holds the public keys of one signer: the same
+blocks in the same order with the same headers, as PKIX `PUBLIC KEY` blocks. It
+says which algorithms that signer's bundles are accepted with:
+
+```text
+-----BEGIN PUBLIC KEY-----
+Algorithm: ed25519
+
+(base64)
+-----END PUBLIC KEY-----
+-----BEGIN PUBLIC KEY-----
+Algorithm: ml-dsa-65
+
+(base64)
+-----END PUBLIC KEY-----
+```
+
+A file is refused when the node starts if a header is missing or does not match
+its key, or if the keys do not match the class.
+
+An import accepts a bundle only when all of these hold:
+
+| Check | Refusal |
+|---|---|
+| The signer is in the trust set, and the signature of each of its keys verifies | `TenantBundleSignatureError` |
+| A trusted signer signed with exactly the algorithms its trust file names | `TenantBundleAlgorithmError` |
+| The content encryption is one this server has | `TenantBundleAlgorithmError` |
+| The key wrap is the one the bundle's key-wrap provider names on this server | `TenantBundleAlgorithmError` |
+
+`TenantBundleAlgorithmError` maps to 400 and `INVALID_ARGUMENT`. No refusal here
+unwraps the bundle's data key or creates the tenant.
+
 ## Status and error mapping
 
 | Condition | REST | gRPC / Unix |

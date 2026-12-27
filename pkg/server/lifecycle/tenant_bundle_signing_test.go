@@ -16,9 +16,11 @@ package lifecycle
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -55,26 +57,42 @@ const (
 	bundleKEKFile   = "export.kek"
 )
 
-// bundleKeyDir returns a key directory with a bundle signing key, its public
-// half as the trust set, and the key an export is wrapped under. It returns
-// the signing key's PKCS#8 bytes too.
+// bundleKeyDir returns a key directory with the two keys of a bundle signer,
+// their public halves as the trust set, and the key an export is wrapped
+// under. It returns the classical signing key's PKCS#8 bytes too.
 func bundleKeyDir(t *testing.T) (dir string, keyDER []byte) {
 	t.Helper()
 	dir = t.TempDir()
-	public, private, err := ed25519.GenerateKey(rand.Reader)
+	_, classical, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	keyDER, err = x509.MarshalPKCS8PrivateKey(private)
+	postQuantum, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
-		t.Fatalf("MarshalPKCS8PrivateKey: %v", err)
+		t.Fatalf("GenerateKey: %v", err)
 	}
-	publicDER, err := x509.MarshalPKIXPublicKey(public)
-	if err != nil {
-		t.Fatalf("MarshalPKIXPublicKey: %v", err)
+	var signing, trust []byte
+	for _, k := range []struct {
+		algorithm string
+		key       crypto.Signer
+	}{{"ed25519", classical}, {"ml-dsa-65", postQuantum}} {
+		headers := map[string]string{"Algorithm": k.algorithm}
+		private, err := x509.MarshalPKCS8PrivateKey(k.key)
+		if err != nil {
+			t.Fatalf("MarshalPKCS8PrivateKey: %v", err)
+		}
+		public, err := x509.MarshalPKIXPublicKey(k.key.Public())
+		if err != nil {
+			t.Fatalf("MarshalPKIXPublicKey: %v", err)
+		}
+		signing = append(signing, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Headers: headers, Bytes: private})...)
+		trust = append(trust, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Headers: headers, Bytes: public})...)
+		if keyDER == nil {
+			keyDER = private
+		}
 	}
-	writeBundleFile(t, dir, bundleKeyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}))
-	writeBundleFile(t, dir, bundleTrustFile, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: publicDER}))
+	writeBundleFile(t, dir, bundleKeyFile, signing)
+	writeBundleFile(t, dir, bundleTrustFile, trust)
 	writeBundleFile(t, dir, bundleKEKFile, bytes.Repeat([]byte{0x5A}, 32))
 	return dir, keyDER
 }
