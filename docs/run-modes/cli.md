@@ -1,6 +1,6 @@
 # Run Modes — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The run mode is a **server** property, selected on `qrdbd`. The `qrdb` client
@@ -33,7 +33,7 @@ Two more flags pick the state machine of a **raft** node:
 ## Reporting the effective mode — `qrdb admin capabilities`
 
 This is the authoritative runtime report and the first thing to check when a
-feature appears to be missing. It reports the sealed profile — build tags
+feature appears to be missing. It reports the effective profile — build tags
 intersected with the run mode intersected with config — including a `mode`
 field.
 

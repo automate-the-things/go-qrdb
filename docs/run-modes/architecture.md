@@ -247,13 +247,13 @@ There is deliberately **no `qrdb_raft` build tag**: raft code is always
 compiled and the mode selects it at runtime — a tag would bifurcate the
 release matrix for no gain.
 
-`pkg/capabilities` is the single runtime truth (implemented): at boot the
-composition root seals the effective profile (build tags ∩ mode ∩ config)
-via `capabilities.Seal(cfg.EffectiveCapabilities())`, and
-`admin capabilities` reports it faithfully, including a `mode` field. A
-`false` can therefore mean not-compiled, mode-gated, or config-disabled.
-Before sealing, `Get` reports the compile-time profile, for library
-embeddings.
+The effective profile (build tags ∩ mode ∩ config) comes from
+`cfg.EffectiveCapabilities()`, narrowed on a raft node to what its `sm_type`
+serves. The daemon seals it for the process with `capabilities.Seal`. An
+embedded node pins it to itself, because one process may host several nodes.
+`admin capabilities` reports it, including a `mode` field. A `false` can
+therefore mean not-compiled, mode-gated, or config-disabled. Before sealing,
+`Get` reports the compile-time profile, for library embeddings.
 
 ## The always-compiled CORE
 
