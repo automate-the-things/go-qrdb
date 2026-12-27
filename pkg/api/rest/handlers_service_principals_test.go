@@ -20,7 +20,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -32,8 +32,8 @@ type stubServicePrincipals struct{ serviceprincipal.Store }
 func newPrincipalServer(t *testing.T) *Server {
 	t.Helper()
 	store, err := serviceprincipal.NewRoutingStore(restPolicyStores{
-		"acme":   kvstore.NewMemoryKVStore(),
-		"globex": kvstore.NewMemoryKVStore(),
+		"acme":   kvstoretest.NewGuardedMemoryStore(),
+		"globex": kvstoretest.NewGuardedMemoryStore(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -86,8 +86,14 @@ func TestServicePrincipalRoutes_Lifecycle(t *testing.T) {
 	if rec := principalDo(t, s, "acme", http.MethodDelete, path, ""); rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
 	}
-	if rec := principalDo(t, s, "acme", http.MethodGet, path, ""); rec.Code != http.StatusNotFound {
-		t.Fatalf("get after delete: %d %s", rec.Code, rec.Body)
+	if got := decodePrincipal(t, principalDo(t, s, "acme", http.MethodGet, path, ""), http.StatusOK); !got.Deleted() || got.Name != "billing" {
+		t.Fatalf("get after delete = %+v, want the deleted one's name", got)
+	}
+	if rec := principalDo(t, s, "globex", http.MethodGet, path, ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("get of another tenant's deleted one: %d %s", rec.Code, rec.Body)
+	}
+	if rec := principalDo(t, s, "acme", http.MethodDelete, path, ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("second delete: %d %s", rec.Code, rec.Body)
 	}
 }
 
