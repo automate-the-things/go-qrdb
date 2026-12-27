@@ -1,6 +1,6 @@
 # Coordination — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -65,10 +65,12 @@ serves:
 qrdb admin capabilities --output json
 ```
 
-Read `mode`, `lease` and `watch` from the result. A standalone node serves every
-verb. A raft node serves every verb with `raft.sm_type` `pebble` (the default)
-or `mvcc`; other types report `watch` false. `lease.enabled: false` and
-`watch.enabled: false` also make the report read false. See
+Read `mode`, `mvcc`, `lease` and `watch` from the result. A standalone node
+serves every verb. A raft node serves every verb with `raft.sm_type: mvcc`. With
+any other type, the default `pebble` included, `mvcc` reads false and the node
+refuses `CompareAndSwap` and `AcquireLease`. `mvcc.enabled: false`,
+`lease.enabled: false` and `watch.enabled: false` also make the report read
+false. See
 [api.md](api.md) and [../run-modes/cli.md](../run-modes/cli.md).
 
 The CLI picks its transport from the global flags:
@@ -76,8 +78,9 @@ The CLI picks its transport from the global flags:
 - `--transport unix` is the default and uses the local socket.
 - `--server https://127.0.0.1:63002` selects REST. REST listens on the admin
   port, `63002` by default.
-- A bare `host:port` with no `--transport` selects gRPC. gRPC listens on `63003`
-  by default.
+- `--transport grpc --server 127.0.0.1:63003` or `--server
+  grpcs://127.0.0.1:63003` selects gRPC. gRPC listens on `63003` by default. A
+  bare `host:port` without `--transport` does not select it.
 
 For a first run with real commands, see
 [user.md](user.md#first-run-from-a-shell).

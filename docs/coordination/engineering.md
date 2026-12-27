@@ -1,6 +1,6 @@
 # Coordination — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -151,7 +151,9 @@ behaviour below is measured against:
 - On success the transaction's single success op is a put of `set` under `key`.
 - A precondition miss is `(false, nil)`. A transport or server failure is
   `(false, err)`.
-- Identical in both run modes.
+- Both forms compare the create revision, so the node must run the MVCC state
+  machine. Any other refuses the transaction with
+  `*transport.CapabilityUnsupportedError`. See *Availability* below.
 
 ### `AcquireLease`
 
@@ -410,7 +412,7 @@ supports lease checkpoints. See
 | `*LeaseExpiredBeforeBindError` | `AcquireLease` | the grant-to-bind round trips outlasted the TTL, and the sweep revoked the grant before the bind landed; the key was not bound | **no** — acquire again, with a TTL longer than a round trip |
 | `*transport.LeaseNotFoundError` | `Renew` | the server no longer has the lease; untyped over REST (`*transport.RequestError`, `StatusCode` 404) | **no** — ownership is lost; fence |
 | `*transport.WatcherLimitError` | `Watch`, `WatchStream.Err` | every `watch.max_watchers` slot on the node is held | node capacity; retry once another watch closes |
-| `*transport.CapabilityUnsupportedError` | any lease call; `Watch` or `WatchStream.Err` | the node does not serve the family; over MCP, also a transaction key that is not valid UTF-8 | deployment choice |
+| `*transport.CapabilityUnsupportedError` | `CompareAndSwap`, `AcquireLease`; any lease call; `Watch` or `WatchStream.Err` | the node keeps no revisions, or does not serve the family; over MCP, also a transaction key that is not valid UTF-8 | deployment choice |
 | `*transport.KeyNotFoundError` | never surfaced by `Get` | translated to `(nil, nil)` | n/a |
 | `*transport.WatchCanceledError` | `WatchStream.Err` | the server terminated the watch; reason carried verbatim | depends on the reason — see below |
 | `context.Canceled` / `context.DeadlineExceeded` | `WatchStream.Err` | the caller ended it | no |
@@ -433,16 +435,21 @@ compare-and-swap.
 ### Availability — how a caller discovers what it has
 
 A standalone node serves every verb on every storage backend: it composes the
-same MVCC engine over any storage (`pkg/server/lifecycle/local.go`). A raft node
-serves every verb with `raft.sm_type` `pebble` (the default) or `mvcc`; the
-other types serve no watch, and `regular` serves no leases either. Ask, do not
-probe:
+same MVCC engine over any storage (`pkg/server/lifecycle/local.go`). A `qrdbd`
+raft node serves every verb with `raft.sm_type: mvcc` only. The default `pebble`
+serves `Get`, `Put` and `Watch`; the other types serve `Get` and `Put`. All of
+them refuse the revision compare of `CompareAndSwap` and `AcquireLease`
+(`pebbleHandleTransaction` in `pkg/store/pebble.go`, `applyNativeTransaction` in
+`pkg/statemachine/native_txn.go`). A raft node embedded with `sdk/go/node` runs
+the MVCC state machine for `pebble` too. Ask, do not probe:
 
 ```go
 caps, err := client.Admin().Capabilities(ctx)
 // caps.Mode is "standalone" or "raft"
-// caps.Lease and caps.Watch are false where the state machine does not serve
-// them, or where the configuration sets lease.enabled or watch.enabled to false
+// caps.MVCC must be true for CompareAndSwap and AcquireLease
+// caps.MVCC, caps.Lease and caps.Watch are false where the state machine does
+// not serve them, or where the configuration sets mvcc.enabled, lease.enabled
+// or watch.enabled to false
 ```
 
 ## The `WatchStream` terminal contract
