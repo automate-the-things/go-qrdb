@@ -198,7 +198,7 @@ field, which is why the projection guards it rather than assuming.
 
 | SQL | Service call |
 |-----|--------------|
-| `SELECT * FROM <collection>` | `collectionSvc.ListDocuments` |
+| `SELECT * FROM <collection>` | `collectionSvc.ListDocuments`, one page of 10,000 documents: a full scan does not read the documents after the first 10,000 in key order, and reports no error |
 | `INSERT INTO <collection> (_id, …) VALUES (N, …)` | `collectionSvc.InsertDocument` with `_id = N` — a **claim** |
 | `INSERT INTO <collection> (…) VALUES (…)` | `collectionSvc.InsertDocument` with no `_id` — an **allocation** |
 | `UPDATE <collection> SET … WHERE _id = N` | `GetDocument(N)` compared with the row read, then `UpsertDocument` guarded by its revision |
@@ -252,19 +252,11 @@ retry on — exactly as a relational table's lost optimistic commit is.
 
 ## Index-Accelerated WHERE Clauses
 
-When a KV table has secondary indexes, the SQL analyzer automatically uses them to accelerate WHERE clauses.
+The query optimizer ([go-mysql-server](https://github.com/dolthub/go-mysql-server) Analyzer) examines the indexes a table reports through `GetIndexes` and selects the lowest-cost plan. A table reports an index over one of its columns as follows:
 
-```sql
--- If "email" is indexed:
-SELECT * FROM kv WHERE key LIKE 'user:%' AND value LIKE '%alice%';
--- Uses email index for user: prefix, then post-filters value
-
--- Range queries:
-SELECT * FROM kv WHERE key >= 'user:100' AND key <= 'user:200';
--- Uses key index (if available) for range scan
-```
-
-The query optimizer ([go-mysql-server](https://github.com/dolthub/go-mysql-server) Analyzer) examines the indexes a table reports through `GetIndexes` and selects the lowest-cost plan.
+- **Relational table:** the indexes declared in its own DDL (see [Secondary indexes on relational tables](#secondary-indexes-on-relational-tables)).
+- **Entity table:** the indexes of the entity's declared index fields, each over the column of its field.
+- **`kv` and collection tables:** every index `index.IndexServicer` lists, each over a column that has the **name of the index**. The indexed field name is not consulted. An index whose name is not the name of a column of the table is never chosen, and the query is a full scan.
 
 ### Creating indexes
 
@@ -278,7 +270,7 @@ qrdb index list
 qrdb index drop email_idx
 ```
 
-The same operations are available on every transport via `index.IndexServicer` (`CreateIndex`, `DropIndex`, `ListIndexes`). Once an index exists, the SQL layer discovers it automatically and the optimizer will use it — index *use* from SQL works; index *creation* from SQL does not.
+The same operations are available on every transport via `index.IndexServicer` (`CreateIndex`, `DropIndex`, `ListIndexes`). The SQL layer lists the indexes each time it plans a statement; the optimizer can use one under the rule above. The `email_idx` index of this example serves no SQL predicate, because no column has that name.
 
 **On user-defined relational tables (see "Relational Tables" below), index DDL is supported**: `CREATE INDEX`, `DROP INDEX`, and `ALTER TABLE ... RENAME INDEX` all work. `CREATE INDEX` on a non-empty table populates the index from existing rows (`sql.IndexBuildingTable`) rather than leaving it empty until the next write.
 
@@ -292,7 +284,7 @@ Beyond the fixed `kv` table, QRDB supports user-defined relational tables create
 
 Rows are stored with a **binary** row codec (`catalog.RowCodec`), not as JSON documents the way `entity_table.go` stores entities: JSON round-trips `int64` through `float64` (silent loss above 2^53) and cannot represent `DECIMAL` exactly. Primary keys are encoded with an **order-preserving** codec (`catalog.KeyCodec`), so a prefix scan of the table's data prefix returns rows in primary key order and a leading-prefix match on a composite key is a bounded scan rather than a full scan.
 
-`DATE`, `DATETIME` and `TIMESTAMP` values are stored as a signed 64-bit count of microseconds since the Unix epoch, in UTC: little-endian in a row, sign-flipped big-endian in a primary key or an index entry, so keys sort by date. Microseconds are the finest unit either wire protocol carries. Every value of the years 1000 to 9999 is read back as it was written. A value the codec cannot hold is refused with a typed error and nothing is stored. Rows carry format version 2; a row of any other format version is refused with `catalog.UnsupportedRowFormatError` and is never decoded. A table written by an earlier release is not migrated: it is dropped and created again (row `public-surface-stability`; company ruling 1872). Members write format version 2 only once every member advertises its cluster feature (row `rolling-upgrades`, clause (4)); until then every member writes the format of the previous release, so no member is handed a row it refuses.
+`DATE`, `DATETIME` and `TIMESTAMP` values are stored as a signed 64-bit count of nanoseconds since the Unix epoch, in UTC: little-endian in a row, sign-flipped big-endian in a primary key or an index entry, so keys sort by date. That count holds the dates from 1677-09-21 to 2262-04-11. A value outside that range is not refused, and it does not read back as it was written. Rows carry format version 1; a row of any other format version is refused with `catalog.UnsupportedRowFormatError` and is never decoded.
 
 ```sql
 CREATE TABLE users (
@@ -469,7 +461,7 @@ Secondary indexes — including **multi-column (composite)** and `UNIQUE` ones �
 
 ### Index acceleration on the KV, entity, and collection tables
 
-The KV, entity, and collection tables implement `sql.IndexAddressableTable` and `sql.IndexedTable`, so `WHERE` clauses on indexed fields are served by an index lookup or range scan instead of a full scan. Predicate-to-range translation lives in `pkg/sql/provider/range_translator.go`; both tables report `PreciseMatch() == true`, so go-mysql-server does not re-filter the returned rows.
+The KV, entity, and collection tables implement `sql.IndexAddressableTable` and `sql.IndexedTable`, so a `WHERE` clause on a column that has an index (see [Index-Accelerated WHERE Clauses](#index-accelerated-where-clauses)) is served by an index lookup or range scan instead of a full scan. Predicate-to-range translation lives in `pkg/sql/provider/range_translator.go`; all three report `PreciseMatch() == true`, so go-mysql-server does not re-filter the returned rows.
 
 ### Planner statistics
 
@@ -484,7 +476,7 @@ lists. An exact count on each of those calls would make a primary-key point
 
 | Property | Value |
 |---|---|
-| Unit | one generation of one table in one (tenant, database) store — `rowEstimateKey{scope, tableID, generation}` |
+| Unit | one generation of one table in one (tenant, database) store — `rowEstimateKey{store, tableID, generation}` |
 | Where it lives | one `rowEstimates` cache per `Provider`, shared by every table it serves (`pkg/sql/provider/row_estimate.go`) |
 | How it is counted | a keys-only, count-only range over the generation's data prefix, read **locally** — `MVCCKVServicer.RangeWithConsistency` at `consistency.Eventual` (a stale read of this node's state machine, no Raft round trip) |
 | First request | counts synchronously; a failed count fails the statement and caches nothing |
