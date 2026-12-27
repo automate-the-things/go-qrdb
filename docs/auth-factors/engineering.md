@@ -1,6 +1,6 @@
 # Authentication Factors and PINs — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -658,8 +658,9 @@ instance.
 
 ### `LastUsedAt` is detached with `context.WithoutCancel`
 
-`LoginResolver.Resolve` updates `LastUsedAt` in a goroutine so a returning
-login response cannot cancel it. The detached context is derived with
+`LoginResolver.MarkUsed` updates `LastUsedAt` in a goroutine so a returning
+login response cannot cancel it. `FinishLogin` calls it after it has issued the
+session. The detached context is derived with
 `context.WithoutCancel`, **not** `context.Background()`: the store is
 tenant-routed and reads the tenant off that context, so a background context
 would resolve the system tenant, look in the wrong store, and silently stop
@@ -785,8 +786,8 @@ accepted, and a corrupted record is an error rather than a re-initialization.
 ## Dual control
 
 The `qrdb` CLI enforces the PIN pair on `barrier init` and `barrier
-init-shamir`: an SO PIN source (`--so-pin-file`/`--so-pin-stdin`) requires a User PIN source and vice versa
-(FIPS 140-3 and PCI-DSS v4 dual control), refused with `*InvalidArgError`.
+init-shamir`: an SO PIN source (`--so-pin-file`/`--so-pin-stdin`) requires a User PIN source and vice versa,
+and a lone one is refused with `*InvalidArgError`.
 On `barrier init`, any PIN with `--barrier-strategy=none` is refused with
 `*PINsNotAllowedError` (`cmd/qrdb/errors.go`). Both checks run in the CLI
 before any request is sent — see
@@ -823,7 +824,7 @@ PIN lockout.
   seams -- that wrong SO PINs spent on a seal lock out a rekey on the same
   counter.
 - **Error tests** for every sentinel and typed error above.
-- **Conditional add** (`pkg/service/user_auth_factor_set_test.go`): the
+- **Conditional add** (`pkg/service/factor_service_test.go`): the
   condition holding and failing for each kind, both together, a version
   mismatch, invalid input, a non-atomic store refused, revoked and other
   users' factors not counting, rotated and pre-record factors counting, the
