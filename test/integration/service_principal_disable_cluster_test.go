@@ -87,9 +87,10 @@ var spdDialers = map[string]func(n *fwdNode, tlsCfg *tls.Config) (transport.Tran
 // spdSession is one caller's open connection to one member over one
 // transport, with a watch when it opened one.
 type spdSession struct {
-	where  string
-	client *sdk.Client
-	watch  <-chan transport.WatchResponse
+	protocol string
+	where    string
+	client   *sdk.Client
+	watch    <-chan transport.WatchResponse
 }
 
 // spdCaller is a caller with an open session on every member over every
@@ -234,7 +235,7 @@ func (c *spdCluster) open(t *testing.T, name string, cert tls.Certificate, watch
 	caller := &spdCaller{name: name, cert: cert}
 	for i := range c.nodes {
 		for protocol := range spdDialers {
-			s := &spdSession{where: fmt.Sprintf("member %d over %s", i+1, protocol)}
+			s := &spdSession{protocol: protocol, where: fmt.Sprintf("member %d over %s", i+1, protocol)}
 			awaitClusterCondition(t, spdSettle, name+"'s login on "+s.where, func() error {
 				var err error
 				s.client, err = c.login(t, i, protocol, cert)
@@ -269,10 +270,29 @@ func (c *spdCluster) openWatch(t *testing.T, client *sdk.Client, name string) <-
 	return ch
 }
 
+// renewRESTWatch opens the watch of a REST session anew. The REST listener
+// lets a response be written for 30 seconds, so a watch opened earlier than
+// that ends at its next write, whoever holds it, and proves nothing about its
+// caller.
+func (c *spdCluster) renewRESTWatch(t *testing.T, caller *spdCaller, s *spdSession) {
+	t.Helper()
+	if s.protocol == "rest" {
+		s.watch = c.openWatch(t, s.client, caller.name)
+	}
+}
+
+func (c *spdCluster) renewRESTWatches(t *testing.T, caller *spdCaller) {
+	t.Helper()
+	for _, s := range caller.sessions {
+		c.renewRESTWatch(t, caller, s)
+	}
+}
+
 // requireWatchesDeliver writes caller's watched key until every session's
 // watch has delivered an event.
 func (c *spdCluster) requireWatchesDeliver(t *testing.T, caller *spdCaller) {
 	t.Helper()
+	c.renewRESTWatches(t, caller)
 	for _, s := range caller.sessions {
 		// Events of the writes before are no answer to the ones below.
 		for drained := false; !drained; {
@@ -287,6 +307,7 @@ func (c *spdCluster) requireWatchesDeliver(t *testing.T, caller *spdCaller) {
 		}
 	}
 	for _, s := range caller.sessions {
+		c.renewRESTWatch(t, caller, s)
 		awaitClusterCondition(t, spdSettle, "event on "+s.where, func() error {
 			c.put(t, spdWatchedKey(caller.name))
 			select {
@@ -350,7 +371,8 @@ func (c *spdCluster) delegate(t *testing.T, what string, issuer *sdk.Client) *sp
 
 // requireRefused requires that every open session's next call and every new
 // login of caller is refused as unauthenticated, on every member, and that
-// every watch it had open ends. Nothing of the first two is waited for.
+// every watch it had open ends with that refusal. Nothing of the first two is
+// waited for.
 func (c *spdCluster) requireRefused(t *testing.T, caller *spdCaller) {
 	t.Helper()
 	refused := func(what string, err error) {
@@ -379,7 +401,12 @@ func (c *spdCluster) requireRefused(t *testing.T, caller *spdCaller) {
 			for {
 				select {
 				case resp, open := <-s.watch:
-					if !open || resp.Canceled {
+					if !open {
+						t.Errorf("%s: the watch on %s ended with no reason", caller.name, s.where)
+						return
+					}
+					if resp.Canceled {
+						refused("the watch on "+s.where, resp.Err())
 						return
 					}
 				case <-limit:
@@ -418,6 +445,7 @@ func TestServicePrincipalDisable_EndsItOnEveryMember(t *testing.T) {
 	made := c.delegate(t, "a delegation "+spdMaker+" made", makerSessions.sessions[0].client)
 
 	principals := c.admin.ServicePrincipals()
+	c.renewRESTWatches(t, makerSessions)
 	if _, err := principals.DisableServicePrincipal(spdContext(t), maker.ID); err != nil {
 		t.Fatalf("disable %s: %v", spdMaker, err)
 	}
@@ -426,6 +454,7 @@ func TestServicePrincipalDisable_EndsItOnEveryMember(t *testing.T) {
 	c.requireServed(t, held, "after "+spdMaker+" was disabled")
 	c.requireServed(t, holderSessions, "after "+spdMaker+" was disabled")
 
+	c.renewRESTWatches(t, holderSessions)
 	if _, err := principals.DisableServicePrincipal(spdContext(t), holder.ID); err != nil {
 		t.Fatalf("disable %s: %v", spdHolder, err)
 	}
@@ -433,6 +462,7 @@ func TestServicePrincipalDisable_EndsItOnEveryMember(t *testing.T) {
 	c.requireRefused(t, holderSessions)
 	c.requireServed(t, leaverSessions, "before its delete")
 
+	c.renewRESTWatches(t, leaverSessions)
 	if err := principals.DeleteServicePrincipal(spdContext(t), leaver.ID); err != nil {
 		t.Fatalf("delete %s: %v", spdLeaver, err)
 	}
