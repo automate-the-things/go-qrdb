@@ -104,7 +104,9 @@ func (e *ProvisioningReconcileError) Error() string {
 // before now, through undo (the service's UndoCreateTenant, the same undo a
 // failed bind runs, so the id is retired as for any undone create). It
 // returns the ids it undid; a failed undo is collected in
-// *ProvisioningReconcileError and the pass goes on.
+// *ProvisioningReconcileError and the pass goes on. A tenant that carries a
+// provision fence is such a failure: undo refuses it with
+// *ProvisionCleanupRefusedError and it is reported, not removed.
 func reconcileProvisioning(ctx context.Context, logger *slog.Logger, list func(context.Context) ([]TenantInfo, error), undo func(context.Context, string) error, now time.Time) ([]string, error) {
 	infos, err := list(ctx)
 	if err != nil {
