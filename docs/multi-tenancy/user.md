@@ -276,7 +276,7 @@ Per-tenant `shamir` is fully supported and follows the **share-holder model** of
 
 ### Choosing the mode at tenant creation
 
-The mode is selected on the create call. A system-managed tenant becomes self-managed only by enabling encryption (above); a self-managed tenant cannot become system-managed.
+The mode is selected on the create call. A system-managed tenant becomes self-managed only by [enabling encryption](../barrier-seal/cli.md#qrdb-barrier-enable-encryption); a self-managed tenant cannot become system-managed.
 
 - **REST** — `POST /v1/tenants` with the `barrier_auto_unseal` boolean. Every create names the first admin (`admin_username`) and carries exactly one of `admin_csr_pem` or `admin_cert_pem`:
 
