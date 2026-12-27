@@ -115,7 +115,7 @@ func builtinToolCatalogue() []serverTool {
 		dekTools(nil),
 		vlogTools(nil),
 		policyTools(nil),
-		servicePrincipalTools(nil),
+		servicePrincipalTools(nil, nil, nil),
 		credentialTools(nil),
 		tenantTools(nil, nil, nil, nil),
 		placementPolicyTools(nil, nil),

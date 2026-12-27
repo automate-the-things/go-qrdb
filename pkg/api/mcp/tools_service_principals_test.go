@@ -23,7 +23,9 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal/principaltest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -201,6 +203,61 @@ func TestServicePrincipalToolsRegisteredOnlyWithTheStore(t *testing.T) {
 		}
 		if with.mcpSrv.GetTool(n) == nil {
 			t.Errorf("%s not registered with WithServicePrincipals", n)
+		}
+	}
+}
+
+// TestManagedServicePrincipalTools runs the contract of a managed principal
+// over the tools.
+func TestManagedServicePrincipalTools(t *testing.T) {
+	store, roles := newTestPrincipalStore(t), authtest.BuiltInRoles(t, "acme")
+	call := func(ctx context.Context, h func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error), args map[string]any) (*serviceprincipal.ServicePrincipal, error) {
+		var p serviceprincipal.ServicePrincipal
+		if err := dekCall(t, ctx, h, args, &p); err != nil {
+			return nil, err
+		}
+		return &p, nil
+	}
+	code := func(want wire.Code) func(error) bool {
+		return func(err error) bool { return ServiceErrorCode(err) == want }
+	}
+	principaltest.CheckManaged(t, principaltest.ManagedVerbs{
+		Create: func(ctx context.Context, req *serviceprincipal.CreateRequest) (*serviceprincipal.ServicePrincipal, error) {
+			transports, err := json.Marshal(req.Transports)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return call(ctx, handleServicePrincipalCreate(store), map[string]any{
+				"name": req.Name, "tenant_id": req.TenantID, "managed": req.Managed, "transports": string(transports),
+			})
+		},
+		Bind: func(ctx context.Context, id, roleID string) (*serviceprincipal.ServicePrincipal, error) {
+			return call(ctx, handleServicePrincipalBindRole(store, roles, nil), map[string]any{"id": id, "role_id": roleID})
+		},
+		Unbind: func(ctx context.Context, id, roleID string) (*serviceprincipal.ServicePrincipal, error) {
+			return call(ctx, handleServicePrincipalUnbindRole(store, nil), map[string]any{"id": id, "role_id": roleID})
+		},
+		Denied: code(wire.CodePermissionDenied), NotFound: code(wire.CodeNotFound), Invalid: code(wire.CodeInvalidArgument),
+	}, "acme", "globex", role.SystemRoleID("acme", role.RoleNameUser))
+}
+
+// TestServicePrincipalToolsRefuseBadArguments answers a tool error for a list
+// that is none and for a role id left out.
+func TestServicePrincipalToolsRefuseBadArguments(t *testing.T) {
+	store := newTestPrincipalStore(t)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	for name, tc := range map[string]struct {
+		h    func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error)
+		args map[string]any
+		want string
+	}{
+		"transports": {handleServicePrincipalCreate(store), map[string]any{"name": "billing", "managed": true, "transports": "grpc"}, "transports"},
+		"bind":       {handleServicePrincipalBindRole(store, nil, nil), map[string]any{"id": "x"}, "role_id"},
+		"unbind":     {handleServicePrincipalUnbindRole(store, nil), map[string]any{"id": "x"}, "role_id"},
+	} {
+		res, err := tc.h(ctx, mcp.CallToolRequest{Params: mcp.CallToolParams{Arguments: tc.args}})
+		if err != nil || !res.IsError || !strings.Contains(res.Content[0].(mcp.TextContent).Text, tc.want) {
+			t.Errorf("%s = %+v, %v; want a tool error naming %s", name, res, err, tc.want)
 		}
 	}
 }
