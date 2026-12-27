@@ -13,6 +13,8 @@
 
 package audit
 
+import "strconv"
+
 // WriteError is returned when writing an audit entry to a backend fails.
 type WriteError struct {
 	Backend string
@@ -57,7 +59,7 @@ type ChainBrokenError struct {
 
 // Error returns a human-readable description of the chain break.
 func (e *ChainBrokenError) Error() string {
-	msg := "audit: chain broken at index " + itoa(e.Index)
+	msg := "audit: chain broken at index " + strconv.Itoa(e.Index)
 	if e.Path != "" {
 		msg += " of " + e.Path
 	}
@@ -133,7 +135,7 @@ type ConcurrentRotationError struct {
 // Error returns a human-readable description of the unstable read.
 func (e *ConcurrentRotationError) Error() string {
 	return "audit: could not verify " + e.Path + ": the trail rotated during each of " +
-		itoa(e.Attempts) + " attempts, so no consistent view was obtained. " +
+		strconv.Itoa(e.Attempts) + " attempts, so no consistent view was obtained. " +
 		"Nothing is known to be wrong with it; re-run the verification."
 }
 
@@ -196,27 +198,3 @@ func (e *RetentionError) Error() string { return "audit: retention failure: " + 
 
 // Unwrap returns the underlying error.
 func (e *RetentionError) Unwrap() error { return e.Err }
-
-// itoa converts an int to its decimal string representation without
-// importing strconv to keep the errors package lightweight.
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	var buf [20]byte
-	pos := len(buf)
-	for n > 0 {
-		pos--
-		buf[pos] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		pos--
-		buf[pos] = '-'
-	}
-	return string(buf[pos:])
-}

@@ -1507,7 +1507,6 @@
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/embedding.VoyageProvider.Models
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/embedding.VoyageProvider.Name
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/engine.NewVectorIndexManager
-.	exported	func	github.com/jeremyhahn/go-qrdb/pkg/engine.UpdateIndexes
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/engine.WithKVDatabase
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/engine.WithKVLogger
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/engine.WithKVVectorIndex
@@ -1936,12 +1935,10 @@
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/sql/mysql.WithLogger
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/sql/pgsql.WithLogger
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/sql/provider.RowTransactionTooLargeError.Error
-.	exported	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.DecodeUint32
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.DecodeUint64
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.DecodeVectorCommand
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.Default
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.Descriptors
-.	exported	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.EncodeUint32
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.EncodeUint64
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.EstimateVectorBytes
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.FastStateMachine.Close
@@ -1958,9 +1955,7 @@
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.NamespaceState.UpdateStorageBytes
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.NewBatchDeleteCommand
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.NewCreateNamespaceCommand
-.	exported	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.NewCreateNamespaceCommandWithMetric
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.NewCreateNamespaceCommandWithTenant
-.	exported	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.NewFastCreateFunc
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.NewGetIndexProgressCommand
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.NewGetNamespaceInfoCommand
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.NewGetStatsCommand
@@ -2446,12 +2441,9 @@ sdk/go	internal	func	github.com/jeremyhahn/go-qrdb/pkg/dao.Factory.resolvePartit
 #
 # KEEP: helpers called only from the exported FastStateMachine Lookup and storage methods.
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.FastStateMachine.clearStorage
-.	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.FastStateMachine.lookupIndex
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.FastStateMachine.lookupKey
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.FastStateMachine.lookupLease
-.	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.FastStateMachine.lookupMVCC
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.FastStateMachine.lookupPrefix
-.	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.FastStateMachine.lookupTimeSeries
 #
 # KEEP: helpers called only from the exported vector index, remote-GPU client and scalar-index APIs.
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/storage/vector/schema.decodeUint64

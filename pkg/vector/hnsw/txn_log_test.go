@@ -803,6 +803,58 @@ func TestRecovery(t *testing.T) {
 	})
 }
 
+// TestClearPersistedEntries_OnlyOwnTransaction checks that finishing one
+// transaction keeps the stored entries of every other pending transaction,
+// also of one whose ID starts with the finished ID.
+func TestClearPersistedEntries_OnlyOwnTransaction(t *testing.T) {
+	finishers := map[string]func(*IndexTransactionLog, string) error{
+		"commit":   (*IndexTransactionLog).Commit,
+		"rollback": (*IndexTransactionLog).Rollback,
+	}
+	for name, finish := range finishers {
+		t.Run(name, func(t *testing.T) {
+			store := newMockStorage()
+			log := NewIndexTransactionLog(store, "test")
+
+			others := []string{"tx10", "tx1-a", "tx1:a", "tx1:00000000000000000000", "tx"}
+			for _, id := range append([]string{"tx1"}, others...) {
+				if err := log.BeginTransaction(id); err != nil {
+					t.Fatalf("BeginTransaction(%q): %v", id, err)
+				}
+				for i := uint64(1); i <= 2; i++ {
+					entry := &IndexLogEntry{TxnID: id, Operation: OpInsert, VectorID: i, NewVector: []float32{float32(i)}}
+					if err := log.LogOperation(entry); err != nil {
+						t.Fatalf("LogOperation(%q): %v", id, err)
+					}
+				}
+			}
+
+			if err := finish(log, "tx1"); err != nil {
+				t.Fatalf("finish tx1: %v", err)
+			}
+
+			// A new log on the same storage sees only what is stored.
+			restarted := NewIndexTransactionLog(store, "test")
+			if err := restarted.Recover(); err != nil {
+				t.Fatalf("Recover: %v", err)
+			}
+			if _, err := restarted.GetPendingOps("tx1"); !errors.Is(err, ErrTxnNotFound) {
+				t.Errorf("GetPendingOps(tx1) error = %v, want ErrTxnNotFound", err)
+			}
+			for _, id := range others {
+				ops, err := restarted.GetPendingOps(id)
+				if err != nil {
+					t.Errorf("GetPendingOps(%q): %v", id, err)
+					continue
+				}
+				if len(ops) != 2 {
+					t.Errorf("GetPendingOps(%q) = %d operations, want 2", id, len(ops))
+				}
+			}
+		})
+	}
+}
+
 // TestPendingTransactionCount tests counting of pending transactions.
 func TestPendingTransactionCount(t *testing.T) {
 	t.Run("counts pending and prepared", func(t *testing.T) {

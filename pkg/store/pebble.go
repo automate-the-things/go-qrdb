@@ -4908,7 +4908,7 @@ func backfillPut(put func(key, value []byte) error, strict bool, key, value []by
 // duplicate under a unique index) and a scan failure must not fail the
 // create apply (that would stall consensus), so both are logged and the
 // index is left as complete as the backfill could make it -- mirroring
-// pkg/engine's BackfillIndex contract for the "mvcc"/engine-backed state
+// pkg/engine's backfillIndexComplete contract for the "mvcc"/engine-backed state
 // machines. A seal is different: it refuses the backfill outright, with
 // the seal's error, so the create publishes no index missing the entries
 // the seal cut off. The backfill re-checks adm, the create's admission,
