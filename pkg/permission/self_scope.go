@@ -65,6 +65,14 @@ func selfScopedPermissions() []Permission {
 		ABACPoliciesRead,
 		ABACPoliciesUpdate,
 
+		// service_principals. Each tenant manages its own service
+		// principals: the store acts on the caller's own tenant only.
+		ServicePrincipalsCreate,
+		ServicePrincipalsDelete,
+		ServicePrincipalsDisable,
+		ServicePrincipalsList,
+		ServicePrincipalsRead,
+
 		// acme_accounts
 		ACMEAccountsDisable,
 		ACMEAccountsList,
