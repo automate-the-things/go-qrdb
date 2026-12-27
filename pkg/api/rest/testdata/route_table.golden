@@ -39,7 +39,6 @@ GET /groups/{id}
 GET /health
 GET /index/list
 GET /index/query
-GET /index/scan
 GET /kv
 GET /kv/*
 GET /kv/range
@@ -160,6 +159,7 @@ POST /groups/members/add
 POST /groups/members/remove
 POST /index/create
 POST /index/drop
+POST /index/scan
 POST /invitations/redeem
 POST /kv/compact
 POST /kv/compare-and-delete

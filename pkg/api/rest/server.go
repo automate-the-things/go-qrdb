@@ -2543,7 +2543,7 @@ func (s *Server) registerRoutes() {
 	s.route(http.MethodPost, "/index/create", permission.IndexCreate, s.handleIndexCreate)
 	s.route(http.MethodPost, "/index/drop", permission.IndexDrop, s.handleIndexDrop)
 	s.route(http.MethodGet, "/index/query", permission.IndexQuery, s.handleIndexQuery)
-	s.route(http.MethodGet, "/index/scan", permission.IndexScan, s.handleIndexScan)
+	s.route(http.MethodPost, "/index/scan", permission.IndexScan, s.handleIndexScan)
 	s.route(http.MethodGet, "/index/list", permission.IndexList, s.handleIndexList)
 
 	// TimeSeries routes.
