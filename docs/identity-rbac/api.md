@@ -302,7 +302,8 @@ asks for up to 1000.
   `..`. It is unique in its tenant while the record exists.
 - **Disable** is final and answers the record; on a disabled record it changes
   nothing. A disabled service matches no `allow` of a policy; every `deny`
-  that names it still applies.
+  that names it still applies. It takes effect at once on every member: see
+  [What disable and delete end](#what-disable-and-delete-end).
 - **Delete** removes the record and its credentials for good. A later record
   of the same name has a new identifier.
 - **Each verb is audited** with the caller, as `service_principal.create`,
@@ -323,11 +324,28 @@ QUIC and MCP report the same error class as gRPC. On a cluster, create is
 refused until every member supports the record, and a new credential until every
 member supports credentials.
 
+### What disable and delete end
+
+Once the answer to a disable or a delete is given, every member refuses the
+service:
+
+| What | From then on |
+|---|---|
+| A new login, by certificate or client credential | 401, `UNAUTHENTICATED` |
+| The next call on a connection already open, on any transport | 401, `UNAUTHENTICATED` |
+| An open watch or stream | delivers nothing more and ends; one that carries no message ends within about a second |
+| An open MySQL, PostgreSQL or etcd connection | the next statement or request is refused. A cursor or portal the server is still filling ends within about 250 ms |
+| A delegation issued to the service, or made by it | 401, `*auth.DelegationRefusedError`, for good |
+
+Unbinding a credential does the same to the connections that logged in with it,
+and leaves the service's delegations. A member that cannot read the record
+refuses the call with 503, `UNAVAILABLE`: retry it. Other services and users keep their connections.
+
 ### A service's credentials
 
 A record holds up to 64 credentials, each `{"id", "kind", "createdAt"}` with
 the fields of its kind. A credential proves the one record it is bound to, and
-a disabled record proves nothing at a new login.
+a disabled record proves nothing.
 
 **A certificate** (`kind` `certificate`, with `name` and `issuer`) is a workload
 certificate with the SPIFFE ID `spiffe://<tenant>/svc/<name>`. Bind it with
@@ -668,11 +686,23 @@ The extension is `tp-delegation`, OID `1.3.6.1.4.1.29377.101.24`, marked
 
 ```
 DelegationGrant ::= SEQUENCE {
-    version    INTEGER (1),
+    version    INTEGER (1 | 2),
     tenant     UTF8String,
     principal  UTF8String,
-    scope      SEQUENCE SIZE (1..64) OF UTF8String }
+    scope      SEQUENCE SIZE (1..64) OF UTF8String,
+    holders    SEQUENCE OF Record,      -- version 2 only
+    maker      Record OPTIONAL }        -- version 2 only
+
+Record ::= SEQUENCE {
+    tenant     UTF8String,
+    id         UTF8String }
 ```
+
+Version 2 names [service principal records](#capability-matrix--service-principals):
+`holders` are the records of `principal`, `maker` is the service that made the
+delegation, absent when a user did. The server sets both; a request cannot. A
+delegation with neither is version 1. On a cluster, one that needs version 2 is
+refused until every member can read it.
 
 `principal` is `[a-z0-9][a-z0-9._-]*`, at most 64 bytes, and never a built-in
 role name. Each `scope` entry is a `resource:action` permission, with no
@@ -696,12 +726,14 @@ It never falls back to reading a delegation certificate as a user login.
 | Not the platform | the grant's tenant is the system tenant | 401 | `UNAUTHENTICATED` — `*auth.DelegationRefusedError` |
 | Tenant exists | the grant's tenant was never created, or was deleted | 401 | `UNAUTHENTICATED` — `*auth.CertificateTenantError` wrapping `*auth.UnknownTenantError` |
 | Tenant exists | the tenant record cannot be read | 503 | `UNAVAILABLE` — `*auth.TenantLookupError` |
+| Service records | a record the principal has, or the maker's, is disabled, or one the grant names is gone | 401 | `UNAUTHENTICATED` — `*auth.DelegationRefusedError` |
+| Service records | a record cannot be read | 503 | `UNAVAILABLE` — `*auth.ServiceLoginUnavailableError` |
 | Issuer | the leaf's direct issuer is not that tenant's own registered login CA | 401 | `UNAUTHENTICATED` — `*auth.DelegationRefusedError` |
 
 `DelegationRefusedError` matches `auth.ErrInvalidCertificate`, so QUIC and MCP
 classify it as they classify any unusable certificate. A revocation takes
 effect within `auth.revocation_cache_ttl`, exactly as for a user's
-certificate.
+certificate. The service records are read at every call and never cached.
 
 The identity it yields is subject `qrdb-service:<principal>` in the grant's
 tenant. Its permissions are the grant's `scope` intersected with the

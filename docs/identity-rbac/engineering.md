@@ -571,11 +571,26 @@ Invariants:
   record again, and refuses a credential removed or a principal disabled since.
 - **A read that fails is not a refusal.** It is
   `auth.ServiceLoginUnavailableError`, which a client may retry.
+- **Every call of a service asks its record again.** The identity a login
+  yields is held only while the record is active and holds the credential
+  (`AuthMiddleware.revalidate`, `pkg/auth/middleware/service_login.go`). The read is the one a
+  revocation check makes, linearizable and not cached, so disable and delete
+  need no message to the other members and no list of sessions.
+- **A stream is admitted per message** by `AuthMiddleware.HoldStream`, and a
+  watch by `service.NewAdmittedWatch`. A stream that carries nothing is asked
+  again when its admission lapses. That lapse, and the probe of
+  `pkg/sql/internal/sessionguard`, bound only how long an idle stream or a
+  server-side cursor stays open. They never decide whether a call is answered.
+- **A delegation names the records it rests on.** Such a grant is version 2,
+  and is refused at issue until every member advertises
+  `service-principal-delegations`.
 
 `sdk/go/conformance/service_principal_test.go` holds the six transports to one
 contract: the verbs, the policy, the second tenant's refusal and the audit.
 `service_principal_credential_test.go` beside it does so for the credentials,
-with real logins. A test of a caller takes its secret store from
+with real logins, and `service_principal_disable_test.go` for what a disable
+ends. `TestServicePrincipalDisable_EndsItOnEveryMember`
+(`make integration-test-identity-rbac`) shows it on three members. A test of a caller takes its secret store from
 `pkg/serviceprincipal/principaltest`.
 
 ## Stored ABAC policies
