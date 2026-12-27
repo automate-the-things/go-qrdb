@@ -365,7 +365,7 @@ func BuildTenantInfra(cfg TenantInfraConfig) (*TenantInfra, error) {
 				WithBarrierUnsealNotifier(cfg.BarrierReg),
 				WithSealRecords(cfg.ClusterSealer),
 				WithJoinObserver(ti.Raft),
-				WithPromoter(newRaftPromoter(cfg.Host)),
+				WithPromoter(newRaftPromoter(cfg.Host, cfg.FeatureGate)),
 			)
 		}
 	}

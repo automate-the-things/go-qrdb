@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
-	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -619,19 +618,11 @@ func addObserverReplica(
 	current *placement.Placement,
 	r placement.Replica,
 	selfNodeID string,
-	joinGate *cluster.JoinAttestationGate,
 ) (updated *placement.Placement, keyDeliveryErr error, placementFailed bool, err error) {
-	// With a join-attestation gate set, refuse before anything is
-	// persisted: the reconciler promotes a placed observer to a voter on
-	// its own (raftPromoter), outside any AdminService, and placement
-	// carries no attestation, so admitting the observer here would admit a
-	// voter around the gate.
-	if joinGate != nil {
-		return current, nil, false, joinGate.Admit(ctx, current.ShardID, r.ReplicaID, r.RaftAddr, "", nil)
-	}
-	// Refuse a replica on a node that cannot apply what the group uses
-	// before anything is persisted: a refused add leaves the placement as
-	// it was, so no reconciler starts a shard there.
+	// Refuse a replica on a node that cannot apply what the group uses, or
+	// that has no fresh attestation, before anything is persisted: a refused
+	// add leaves the placement as it was, so no reconciler starts a shard
+	// there and none promotes the observer later.
 	if _, aerr := admitReplica(raftHost, current.ShardID, r.RaftAddr); aerr != nil {
 		return current, nil, false, aerr
 	}
@@ -938,9 +929,6 @@ type DatabaseService struct {
 	dataRootResolver   TenantDataRootResolver
 	localNodeID        string
 	raftHost           RaftHost
-	// joinAttestation, when set, refuses placing a replica into a group
-	// (see addObserverReplica); nil admits as before.
-	joinAttestation *cluster.JoinAttestationGate
 	// logReclaimer deletes a dropped database's verifiable logs; nil
 	// without the verifiable-log service.
 	logReclaimer LogReclaimer
@@ -2066,18 +2054,6 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		cfg.Replicas = 0
 	}
 
-	// With a join-attestation gate set, a replica joins a group as a voter
-	// only with an attestation, and placement carries none: a dedicated-raft
-	// group of more than one replica would have its followers founded or
-	// invited around the gate. Refuse it here, before any quota reservation,
-	// placement or key distribution, so no reconciler starts a founder.
-	if s.joinAttestation != nil && cfg.Backend == database.BackendRaft && cfg.Replicas > 1 {
-		return nil, &cluster.JoinAttestationError{
-			Reason: cluster.JoinAttestationMissing,
-			Err:    fmt.Errorf("database %q: a %d-replica raft group is placed without join attestations; create it with one replica", cfg.Name, cfg.Replicas),
-		}
-	}
-
 	if s.quotaUsage != nil {
 		if err := s.countDatabases(ctx, tenantID, cfg.Backend == database.BackendRaft); err != nil {
 			return nil, err
@@ -2278,17 +2254,6 @@ func (s *DatabaseService) inviteReplicas(ctx context.Context, tenantID, name str
 	}
 	for _, replica := range plan.Replicas {
 		if replica.NodeID == s.localNodeID {
-			continue
-		}
-		// With a join-attestation gate set, a follower joins as a voter
-		// only with an attestation, and an invite carries none: refuse
-		// each one rather than add it around the gate.
-		if s.joinAttestation != nil {
-			s.logger.Warn("raft: follower invite refused: join attestation required",
-				slog.String("tenant", tenantID),
-				slog.String("database", name),
-				slog.String("follower_node", replica.NodeID),
-				slog.Any("error", s.joinAttestation.Admit(ctx, plan.ShardID, replica.ReplicaID, replica.RaftAddr, "", nil)))
 			continue
 		}
 		if addErr := s.raftHost.AddFollowerNode(ctx, plan.ShardID, replica.ReplicaID, replica.RaftAddr); addErr != nil {
@@ -3052,15 +3017,6 @@ func (s *DatabaseService) scaleUp(ctx context.Context, tenantID, name string, db
 		}
 	}
 
-	// With a join-attestation gate set, addObserverReplica refuses every
-	// replica this scale would add (placement carries no attestation):
-	// refuse with its refusal now, before the leader wait, the quota
-	// reservation and the placement plan, so a refused scale-up reserves
-	// nothing.
-	if s.joinAttestation != nil {
-		return nil, s.joinAttestation.Admit(ctx, p.ShardID, placement.MaxReplicaID(p)+1, "", "", nil)
-	}
-
 	// AddObserver below is hard-rejected by go-quicraft until the shard
 	// reports a known Raft leader. At RF=1 -- the common scale-up starting
 	// point -- the sole replica has not necessarily campaigned and won its
@@ -3113,7 +3069,7 @@ func (s *DatabaseService) scaleUp(ctx context.Context, tenantID, name string, db
 			loopErr = err
 			break
 		}
-		updated, kerr, _, err := addObserverReplica(ctx, s.raftHost, s.placementStore, s.keyDistributor, s.barrierLookup, current, r, s.localNodeID, s.joinAttestation)
+		updated, kerr, _, err := addObserverReplica(ctx, s.raftHost, s.placementStore, s.keyDistributor, s.barrierLookup, current, r, s.localNodeID)
 		current = updated
 		if kerr != nil {
 			s.logger.Warn("clusterkeys: key distribution failed for scale-up replica, follower will reconcile",

@@ -1315,7 +1315,7 @@ func (f *RaftBackendFactory) ListStarted() []StartedShard {
 	return out
 }
 
-// The reconciler's join-attestation gate reads a replica's durable record
+// Before it asks the join gate, the reconciler reads a replica's durable record
 // through the concrete factory (refusesFoundingAttach).
 var _ ReplicaRecordReader = (*RaftBackendFactory)(nil)
 

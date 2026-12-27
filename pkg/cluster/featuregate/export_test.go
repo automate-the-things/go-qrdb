@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/joinattest"
 )
 
 // Test hooks for featuregate_test, whose real-store tests import packages
@@ -54,6 +55,20 @@ func NewThreeNodeTestGate(t *testing.T, self uint64, dir string) *Gate {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = g.Close() })
+	return g
+}
+
+// NewAttestingTestGate is a gate started for release admission on that system
+// shard, which asks v about every replica it admits and takes evidence no
+// older than maxAge.
+func NewAttestingTestGate(t *testing.T, v joinattest.Verifier, maxAge time.Duration) *Gate {
+	t.Helper()
+	g, _, _ := startAdmissionGate(t)
+	attest, err := joinattest.New(v, maxAge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.attest = attest
 	return g
 }
 

@@ -18,6 +18,7 @@ import (
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -33,12 +34,15 @@ import (
 // host.go's requestConfigChange pre-registration comment).
 type raftPromoter struct {
 	host *quicraft.Host
+	gate *featuregate.Gate
 }
 
-// newRaftPromoter creates a raftPromoter over the shared host. host must be
-// non-nil.
-func newRaftPromoter(host *quicraft.Host) *raftPromoter {
-	return &raftPromoter{host: host}
+var _ service.ReplicaAdmitter = (*raftPromoter)(nil)
+
+// newRaftPromoter creates a raftPromoter over the shared host, which must be
+// non-nil, and the node's feature gate, nil when it has none.
+func newRaftPromoter(host *quicraft.Host, gate *featuregate.Gate) *raftPromoter {
+	return &raftPromoter{host: host, gate: gate}
 }
 
 // LeaderReplicaID returns shardID's current leader replica ID via the
@@ -73,17 +77,12 @@ func (p *raftPromoter) PromoteObserver(ctx context.Context, shardID, replicaID u
 	}
 }
 
-// CommittedVoter reads shardID's committed membership linearizably and
-// reports whether replicaID is a voter in it, with its committed Raft
-// address and identity.
-func (p *raftPromoter) CommittedVoter(ctx context.Context, shardID, replicaID uint64) (string, string, bool, error) {
-	m, err := p.host.SyncGetShardMembership(ctx, shardID)
-	if err != nil || m == nil {
-		return "", "", false, err
+// AdmitReplica asks the node's feature gate, which holds the join gate
+// (joinattest.Gate), whether a replica of shardID may run on the node at
+// raftAddr. A promoter without a gate admits it.
+func (p *raftPromoter) AdmitReplica(shardID uint64, raftAddr string) error {
+	if p.gate == nil {
+		return nil
 	}
-	addr, ok := m.Nodes[replicaID]
-	if !ok {
-		return "", "", false, nil
-	}
-	return addr, m.Identities[replicaID], true, nil
+	return p.gate.AdmitReplica(shardID, raftAddr)
 }
