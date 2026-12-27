@@ -1815,6 +1815,7 @@ func runStart(f *startFlags) (err error) {
 			return err
 		}
 		held = newHeldTrail(func(ctx context.Context) (audit.AuditLogger, error) {
+			restoredTrail.handOver()
 			return openComplianceAudit(ctx, f.dataDir, f.processHardening)
 		})
 		complianceAudit = held
