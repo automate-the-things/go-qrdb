@@ -546,18 +546,29 @@ tenant-only, so getting a new permission's scope wrong fails a test.
 
 Invariants:
 
-- **A name is claimed before the record is written**, by put-if-absent, and
-  released before the record is deleted. A store without
-  `kvstore.AtomicKVStore` is refused with `ErrStoreNotAtomic`.
-- **An identifier is generated and never chosen by the caller.**
+- **A record and its name are written and removed in one guarded batch**
+  (`PutAllIfAllUnchanged`). A store without `kvstore.AtomicKVStore` and
+  `kvstore.MultiGuardedBatchKVStore` is refused with `ErrStoreNotAtomic`.
+- **A delete writes a marker in the batch that removes the record**, so an
+  interrupted delete leaves the record or the marker. The marker, at
+  `__sys:service_principals/deleted/<tenant>/<id>`, holds the identifier, the
+  tenant, the name and the time of the delete, and is never removed.
+- **An identifier is generated, never chosen by the caller and never used
+  again**: the batch of a create requires that no record and no marker holds
+  it, and the create generates another when one does.
+- **The last deleted identifier of a free name is kept** at
+  `__sys:service_principal_idx/deleted/<tenant>/<name>`. The resolver answers it
+  as not active, so a `deny` that names it applies and an `allow` does not.
 - **A policy's `allow` needs an active record in the policy's tenant; its
   `deny` needs none.** A record that cannot be read refuses the call
   (`pkg/auth/abac/service_subject.go`).
 - **A create waits for the whole cluster**: it is refused until every member
-  advertises `featuregate.ServicePrincipalRecords`.
+  advertises `featuregate.ServicePrincipalRecords`. A delete waits likewise
+  for `featuregate.ServicePrincipalMarkers`.
 
 `sdk/go/conformance/service_principal_test.go` holds the six transports to one
-contract: the verbs, the policy, the second tenant's refusal and the audit.
+contract: the verbs, the policy, the read of a deleted identifier, the second
+tenant's refusal and the audit.
 
 ## Stored ABAC policies
 
