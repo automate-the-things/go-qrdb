@@ -228,7 +228,8 @@ func (c *restoreCounter) RestoreUnit(context.Context, service.BackupUnit, []byte
 // checks no permission itself, so the caller must be refused before it. An
 // officer without backup:restore is refused, and so is a tenant's officer who
 // holds it, for a backup holds every tenant's records; the system tenant's
-// officer who holds it reaches the node's units.
+// officer who holds it reaches the service, which refuses a full restore of a
+// standalone node that serves.
 func TestTransportBackup_RestoreBackup_UnauthorizedRestoresNothing(t *testing.T) {
 	const other = "acme"
 	roles := authtest.BuiltInRoles(t, tenantid.System, other)
@@ -266,8 +267,9 @@ func TestTransportBackup_RestoreBackup_UnauthorizedRestoresNothing(t *testing.T)
 		}
 	}
 	id := officer("restorer", tenantid.System, permission.BackupRestore)
-	if _, err := tr.RestoreBackup(ctxFor(id), &transport.RestoreRequest{BackupID: info.ID}); err != nil || units.restores != 3 {
-		t.Errorf("system officer with backup:restore: RestoreBackup = %v after %d restores; want its targets checked and two parts written", err, units.restores)
+	var online *service.BackupFullRestoreOnlineError
+	if _, err := tr.RestoreBackup(ctxFor(id), &transport.RestoreRequest{BackupID: info.ID}); !errors.As(err, &online) || units.restores != 0 {
+		t.Errorf("system officer with backup:restore: RestoreBackup = %v after %d restores; want it refused because the node serves", err, units.restores)
 	}
 }
 
