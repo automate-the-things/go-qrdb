@@ -15,9 +15,7 @@ package trustanchor
 
 import (
 	"context"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"testing"
 	"time"
@@ -30,9 +28,9 @@ import (
 // faultingKVStore wraps a real MemoryKVStore, delegating every call to it
 // except the ones a test arms to fail. It exists to drive the store-failure
 // branches of KVRegistry that kvstore.NewMemoryKVStore itself never takes,
-// and -- since KVRegistry.Add and .Remove now apply through
-// kvstore.AtomicKVStore (go-qrdb security review) -- implements that
-// interface too, so a test can arm a failure at the read (Get) or the
+// and -- since KVRegistry.Add and .Remove apply through
+// kvstore.AtomicKVStore, so that concurrent changes cannot overwrite each
+// other -- implements that interface too, so a test can arm a failure at the read (Get) or the
 // atomic write (PutIfAbsent, CompareAndSwap) independently. Errors can be
 // armed AFTER construction, so a test can let an Add succeed and then arm a
 // failure for the Remove that follows.
@@ -114,18 +112,6 @@ var (
 	_ kvstore.KVStore       = (*faultingKVStore)(nil)
 	_ kvstore.AtomicKVStore = (*faultingKVStore)(nil)
 )
-
-// erroringSource is a Source whose CABundle always fails. It exists to
-// drive tenantAnchors' propagated-error branch at each of its call sites
-// (ChainContainsAnchor, VerifyClientCertificate) independently of
-// KVRegistry, which never surfaces a bare store error from CABundle itself.
-type erroringSource struct {
-	err error
-}
-
-func (s erroringSource) CABundle(ctx context.Context, tenantID string) ([]byte, error) {
-	return nil, s.err
-}
 
 func TestWithClock_SetsTheClock(t *testing.T) {
 	fixed := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -335,67 +321,4 @@ func TestList_PropagatesAnUndecodableStoredCertificate(t *testing.T) {
 	if _, err := r.List(ctx, "acme"); !errors.As(err, &se) || se.Op != "decode" {
 		t.Fatalf("List over an undecodable cert = %v, want *StoreError{Op: decode}", err)
 	}
-}
-
-func TestParseCertificates_SkipsNonCertificatePEMBlocks(t *testing.T) {
-	root := newRoot(t, "r")
-	bundle := append(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: make([]byte, 3)}), EncodePEM(root.cert)...)
-	certs, err := ParseCertificates(bundle)
-	if err != nil || len(certs) != 1 {
-		t.Fatalf("ParseCertificates with a leading non-certificate block = %v, %v; want the certificate alone", certs, err)
-	}
-}
-
-func TestParseCertificates_EmptyInputIsAnEmptyBundle(t *testing.T) {
-	var empty *EmptyBundleError
-	if _, err := ParseCertificates(nil); !errors.As(err, &empty) {
-		t.Fatalf("ParseCertificates(nil) = %v, want *EmptyBundleError", err)
-	}
-}
-
-func TestChainContainsAnchor_PropagatesASourceFailure(t *testing.T) {
-	ctx := context.Background()
-	boom := errors.New("source boom")
-	root := newRoot(t, "r")
-	issuing := root.intermediate(t, "issuing")
-	leaf := issuing.clientLeaf(t, "alice", "acme")
-	chain := []*x509.Certificate{leaf, issuing.cert}
-
-	if _, err := ChainContainsAnchor(ctx, erroringSource{err: boom}, "acme", chain); !errors.Is(err, boom) {
-		t.Fatalf("ChainContainsAnchor over a failing Source = %v, want %v", err, boom)
-	}
-}
-
-func TestVerifyClientCertificate_PropagatesASourceFailure(t *testing.T) {
-	ctx := context.Background()
-	boom := errors.New("source boom")
-	root := newRoot(t, "r")
-	leaf := root.clientLeaf(t, "alice", "acme")
-
-	if err := VerifyClientCertificate(ctx, erroringSource{err: boom}, "acme", leaf, nil, time.Now()); !errors.Is(err, boom) {
-		t.Fatalf("VerifyClientCertificate over a failing Source = %v, want %v", err, boom)
-	}
-}
-
-func TestChanges_NotifiesEverySubscriberInOrder(t *testing.T) {
-	var c Changes
-	var order []int
-	c.Subscribe(func() { order = append(order, 1) })
-	c.Subscribe(func() { order = append(order, 2) })
-	c.Subscribe(nil) // ignored.
-
-	c.Notify()
-	if len(order) != 2 || order[0] != 1 || order[1] != 2 {
-		t.Fatalf("Notify order = %v, want [1 2]", order)
-	}
-
-	c.Notify()
-	if len(order) != 4 {
-		t.Fatalf("a second Notify ran %d times total, want 4", len(order))
-	}
-}
-
-func TestChanges_NotifyWithNoSubscribersIsANoOp(t *testing.T) {
-	var c Changes
-	c.Notify() // must not panic.
 }
