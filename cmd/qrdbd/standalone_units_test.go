@@ -241,3 +241,73 @@ func TestStandaloneUnits_BootRestorePreflightRefusesNonEmptyData(t *testing.T) {
 		})
 	}
 }
+
+// A storage path configured outside the data dir is checked before the boot
+// restore imports the trail, when the node's backend writes there.
+func TestBootRestoreAudit_ConfiguredStoragePaths(t *testing.T) {
+	backupDir, keyDir, trail := seedBootRestoreBackup(t)
+	storageIn := func(backend database.BackendType, walDir, provider, bucket string) qrdbconfig.StorageConfig {
+		return qrdbconfig.StorageConfig{Backend: string(backend), WALDir: walDir,
+			Objstore: qrdbconfig.ObjstoreConfig{Provider: provider, Settings: map[string]string{"path": bucket}}}
+	}
+	for _, tc := range []struct {
+		name, entry string
+		storage     func(dir string) qrdbconfig.StorageConfig
+		refused     bool
+	}{
+		{"pebble log", "000002.log", func(d string) qrdbconfig.StorageConfig { return storageIn("", d, "", "") }, true},
+		{"objstore log", "000002-001.log", func(d string) qrdbconfig.StorageConfig { return storageIn(database.BackendObjstore, d, "", "") }, true},
+		{"object", "lsm", func(d string) qrdbconfig.StorageConfig { return storageIn(database.BackendObjstore, "", "local", d) }, true},
+		{"object under the default provider", "lsm", func(d string) qrdbconfig.StorageConfig { return storageIn(database.BackendObjstore, "", "", d) }, true},
+		{"new file system", "lost+found", func(d string) qrdbconfig.StorageConfig { return storageIn(database.BackendObjstore, d, "local", d) }, false},
+		{"no log in the log directory", "notes.log", func(d string) qrdbconfig.StorageConfig { return storageIn(database.BackendPebble, d, "", "") }, false},
+		{"bucket the backend does not read", "lsm", func(d string) qrdbconfig.StorageConfig { return storageIn(database.BackendPebble, "", "local", d) }, false},
+		{"path a remote provider does not read", "lsm", func(d string) qrdbconfig.StorageConfig { return storageIn(database.BackendObjstore, "", "s3", d) }, false},
+		{"log directory the backend does not read", "000002.log", func(d string) qrdbconfig.StorageConfig { return storageIn(database.BackendFile, d, "", "") }, false},
+		{"paths that do not exist", "lsm", func(d string) qrdbconfig.StorageConfig {
+			return storageIn(database.BackendObjstore, filepath.Join(d, "none"), "", filepath.Join(d, "none"))
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, dataDir := t.TempDir(), t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, tc.entry), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f := &startFlags{dataDir: dataDir, backupDir: backupDir, backupKeyDir: keyDir, restoreBackupID: "boot", storageConfig: tc.storage(dir)}
+			err := bootRestoreAudit(context.Background(), f, audit.FailClosed)
+			got, rerr := os.ReadFile(complianceAuditPath(dataDir))
+			if !tc.refused {
+				if err != nil || rerr != nil || !bytes.Equal(got, trail) {
+					t.Fatalf("bootRestoreAudit = %v, trail %q, %v; want the trail restored", err, got, rerr)
+				}
+				return
+			}
+			var notEmpty *service.RestoreTargetNotEmptyError
+			if !errors.As(err, &notEmpty) || notEmpty.Unit != dir {
+				t.Fatalf("bootRestoreAudit = %v; want *service.RestoreTargetNotEmptyError naming %s", err, dir)
+			}
+			if !errors.Is(rerr, os.ErrNotExist) {
+				t.Fatalf("trail after the refusal = %q, %v; want none", got, rerr)
+			}
+		})
+	}
+}
+
+// A configured path that cannot be listed never counts as empty, and a
+// backend a standalone node does not have is refused.
+func TestCheckConfiguredStorePaths_Refusals(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{file, filepath.Join(file, "below")} {
+		var dde *DataDirError
+		if err := checkConfiguredStorePaths(&startFlags{storageConfig: qrdbconfig.StorageConfig{WALDir: path}}); !errors.As(err, &dde) || dde.Path != path {
+			t.Errorf("wal_dir %s: %v; want *DataDirError naming it", path, err)
+		}
+	}
+	var raft *StandaloneRaftBackendError
+	if err := checkConfiguredStorePaths(&startFlags{storageConfig: qrdbconfig.StorageConfig{Backend: "raft"}}); !errors.As(err, &raft) {
+		t.Errorf("backend raft: %v; want *StandaloneRaftBackendError", err)
+	}
+}
