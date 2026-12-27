@@ -1,6 +1,6 @@
 # Tenant DEK Keyring — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Encrypt your application's data under your tenant's own key without ever
@@ -131,4 +131,5 @@ named-key operations. See [api.md](api.md).
 `dek:encrypt` and `dek:decrypt` for applications (built-in User and Operator
 roles); `dek:rewrap` and `dek:status` for the built-in Admin and Operator
 roles; `dek:rotate` and `dek:retire` for the built-in Admin role only.
-`dek:create` is Admin only; `dek:list` is Admin and Operator. See [engineering.md](engineering.md#permissions).
+`dek:create`, `dek:disable`, `dek:destroy` and `dek:rewrap-key` are Admin only;
+`dek:list` is Admin and Operator. See [engineering.md](engineering.md#permissions).

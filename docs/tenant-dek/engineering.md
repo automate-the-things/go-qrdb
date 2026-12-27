@@ -1,13 +1,13 @@
 # Tenant DEK Keyring — Engineering
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Packages
 
 | Package | Role |
 |---|---|
-| `pkg/dek` | `Provider` and `NamedProvider`, the engine seam; `Keyring`, its software default: versions, named keys, the stored record, the AEAD, the KEK wrap/unwrap seam, typed errors. Depends on `pkg/kvstore`, `pkg/crypto/aesgcm`, `pkg/secure` and `pkg/keywrap`. |
+| `pkg/dek` | `Provider`, `NamedProvider` and `KeyRewrapper`, the engine seam; `Keyring`, its software default: versions, named keys, the stored record, the AEAD, the KEK wrap/unwrap seam, typed errors. Depends on `pkg/kvstore`, `pkg/crypto/aesgcm`, `pkg/secure` and `pkg/keywrap`. |
 | `pkg/service` | `DEKServicer` / `DEKService`: the one place tenant scoping is decided, shared by every transport. |
 | `pkg/api/dekwire` | Keyring results to wire shapes. |
 | `pkg/api/errclass` | The error classification every transport renders. |
@@ -95,8 +95,9 @@ takes or returns a key. `dek.NamedProvider` is the optional second interface
 on the same value: `CreateKey`, `KeyStatus`, `ListKeys`, `RotateKey`,
 `DisableKey`, `DestroyKey`, `EncryptKey` and `DecryptKey`. The service sends
 every named-key call to it; a provider without the interface is answered with
-`*dek.UnsupportedError`. `dek.Keyring` is the software default and satisfies
-both (compile-time asserted).
+`*dek.UnsupportedError`. `dek.KeyRewrapper` is the optional third, with the one
+method `RewrapKey`, and is answered the same way when absent. `dek.Keyring` is
+the software default and satisfies all three (compile-time asserted).
 
 A composer replaces the engine outright with `server.WithDEKProvider(p)` or
 `node.WithDEKProvider(p)`. `server.ResolveCryptoOptions` carries it into
@@ -221,6 +222,9 @@ Declared on the gRPC method option and registered for every transport:
 | `dek:status` | self | — | Admin, Operator |
 | `dek:create` | self | — | Admin |
 | `dek:list` | self | — | Admin, Operator |
+| `dek:disable` | self | — | Admin |
+| `dek:destroy` | self | — | Admin |
+| `dek:rewrap-key` | self | — | Admin |
 
 The crypto-use verbs are on the Security Officer deny-list (`dek:rewrap` by
 resource, the other two by verb).
