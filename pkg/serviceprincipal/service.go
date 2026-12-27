@@ -115,11 +115,17 @@ func NewSubjectResolver(store Store) abac.ServiceResolver {
 	return subjectResolver{store: store}
 }
 
-// ResolveService reads the record that holds name in tenantID. A name with no
-// record is the zero ServiceRecord; a read that fails is an error.
+// ResolveService reads the record that holds name in tenantID. A name whose
+// last holder was deleted is that holder's identifier, not active, so that a
+// deny naming the identifier still applies. Any other name with no record is
+// the zero ServiceRecord; a read that fails is an error.
 func (r subjectResolver) ResolveService(ctx context.Context, tenantID, name string) (abac.ServiceRecord, error) {
 	p, err := r.store.GetByName(tenant.WithTenantID(ctx, tenantid.Normalize(tenantID)), name)
 	if err != nil {
+		var deleted *DeletedError
+		if errors.As(err, &deleted) {
+			return abac.ServiceRecord{ID: deleted.ID}, nil
+		}
 		var notFound *NotFoundError
 		var invalid *ValidationError
 		if errors.As(err, &notFound) || errors.As(err, &invalid) {

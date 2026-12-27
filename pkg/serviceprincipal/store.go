@@ -32,6 +32,12 @@ const (
 	keyPrefixPrimary = "__sys:service_principals/id/"
 	// keyPrefixName holds a record's id under <tenant>/<name>.
 	keyPrefixName = "__sys:service_principal_idx/name/"
+	// keyPrefixMarker holds a deleted record's marker under <tenant>/<id>. It
+	// is never removed.
+	keyPrefixMarker = "__sys:service_principals/deleted/"
+	// keyPrefixDeletedName holds, under <tenant>/<name>, the id of the last
+	// principal of that name to be deleted.
+	keyPrefixDeletedName = "__sys:service_principal_idx/deleted/"
 
 	defaultPageSize = 50
 	maxPageSize     = 1000
@@ -43,17 +49,21 @@ const (
 // Store is the service principal store. Every operation reads and writes only
 // the tenant of ctx.
 type Store interface {
-	// Create claims the name in the tenant and writes an active record.
+	// Create claims the name in the tenant and writes an active record. Its
+	// identifier is one no principal has or had.
 	Create(ctx context.Context, req *CreateRequest) (*ServicePrincipal, error)
-	// Get reads a record by identifier.
+	// Get reads a record by identifier. A deleted principal's identifier
+	// answers with StateDeleted, its name and the time of the delete.
 	Get(ctx context.Context, id string) (*ServicePrincipal, error)
-	// GetByName reads the record that holds name.
+	// GetByName reads the record that holds name. A name whose last holder was
+	// deleted is a DeletedError.
 	GetByName(ctx context.Context, name string) (*ServicePrincipal, error)
-	// List reads one page of the tenant's records.
+	// List reads one page of the tenant's records. It holds no deleted one.
 	List(ctx context.Context, req *ListRequest) (*ListResponse, error)
 	// Disable sets StateDisabled; on a disabled record it changes nothing.
 	Disable(ctx context.Context, id string) (*ServicePrincipal, error)
-	// Delete removes the record for good and returns what it removed.
+	// Delete removes the record and its name for good, leaves a marker of it in
+	// the same atomic step, and returns what it removed.
 	Delete(ctx context.Context, id string) (*ServicePrincipal, error)
 }
 
@@ -61,7 +71,8 @@ type Store interface {
 type Option func(*options)
 
 type options struct {
-	gate func() error
+	gate       func() error
+	markerGate func() error
 }
 
 // WithFeatureGate refuses a create with active's error until it returns nil:
@@ -71,9 +82,33 @@ func WithFeatureGate(active func() error) Option {
 	return func(o *options) { o.gate = active }
 }
 
+// WithMarkerGate refuses a delete with active's error until it returns nil: a
+// clustered node writes a marker only once every member honours it. A nil
+// active leaves the store open.
+func WithMarkerGate(active func() error) Option {
+	return func(o *options) { o.markerGate = active }
+}
+
+// atomicStore is what the records need of a store: a swap of one record, and
+// a batch that writes and removes several keys in one step.
+type atomicStore interface {
+	kvstore.AtomicKVStore
+	kvstore.MultiGuardedBatchKVStore
+}
+
+// marker is what is kept of a deleted principal.
+type marker struct {
+	ID        string    `json:"id"`
+	TenantID  string    `json:"tenantId"`
+	Name      string    `json:"name"`
+	DeletedAt time.Time `json:"deletedAt"`
+}
+
 // kvStore keeps the records in the store the resolver names for a tenant.
 type kvStore struct {
 	resolve func(ctx context.Context, tenantID string) (kvstore.KVStore, error)
+	// newID generates an identifier.
+	newID func() string
 	options
 }
 
@@ -82,7 +117,7 @@ func NewStore(kv kvstore.KVStore, opts ...Option) (Store, error) {
 	if kv == nil {
 		return nil, &StoreError{Op: "new", Detail: "kvstore must not be nil"}
 	}
-	if _, ok := kv.(kvstore.AtomicKVStore); !ok {
+	if _, ok := kv.(atomicStore); !ok {
 		return nil, ErrStoreNotAtomic
 	}
 	return newStore(func(context.Context, string) (kvstore.KVStore, error) { return kv, nil }, opts), nil
@@ -98,7 +133,7 @@ func NewRoutingStore(resolver tenant.StoreResolver, opts ...Option) (Store, erro
 }
 
 func newStore(resolve func(context.Context, string) (kvstore.KVStore, error), opts []Option) *kvStore {
-	s := &kvStore{resolve: resolve}
+	s := &kvStore{resolve: resolve, newID: uuid.NewString}
 	for _, opt := range opts {
 		opt(&s.options)
 	}
@@ -107,7 +142,7 @@ func newStore(resolve func(context.Context, string) (kvstore.KVStore, error), op
 
 // open returns the caller's tenant and its store. A requested tenant other
 // than the caller's is refused.
-func (s *kvStore) open(ctx context.Context, requested, op string) (string, kvstore.AtomicKVStore, error) {
+func (s *kvStore) open(ctx context.Context, requested, op string) (string, atomicStore, error) {
 	effective, err := tenant.EffectiveTenant(ctx, requested, op+" service principal")
 	if err != nil {
 		return "", nil, err
@@ -116,7 +151,7 @@ func (s *kvStore) open(ctx context.Context, requested, op string) (string, kvsto
 	if err != nil {
 		return "", nil, &StoreError{Op: op, Detail: "resolve tenant store", Err: err}
 	}
-	atomicKV, ok := kv.(kvstore.AtomicKVStore)
+	atomicKV, ok := kv.(atomicStore)
 	if !ok {
 		return "", nil, ErrStoreNotAtomic
 	}
@@ -142,7 +177,6 @@ func (s *kvStore) Create(ctx context.Context, req *CreateRequest) (*ServicePrinc
 	}
 	now := time.Now().UTC()
 	p := &ServicePrincipal{
-		ID:        uuid.NewString(),
 		TenantID:  tenantID,
 		Kind:      KindService,
 		Name:      req.Name,
@@ -150,41 +184,45 @@ func (s *kvStore) Create(ctx context.Context, req *CreateRequest) (*ServicePrinc
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	data, err := json.Marshal(p)
-	if err != nil {
-		return nil, &StoreError{Op: op, Detail: "marshal", Err: err}
+	nameKey := nameKey(tenantID, p.Name)
+	for range writeAttempts {
+		p.ID = s.newID()
+		data, err := json.Marshal(p)
+		if err != nil {
+			return nil, &StoreError{Op: op, Detail: "marshal", Err: err}
+		}
+		recordKey := primaryKey(tenantID, p.ID)
+		written, err := kv.PutAllIfAllUnchanged(ctx,
+			[]kvstore.Guard{{Key: nameKey}, {Key: recordKey}, {Key: markerKey(tenantID, p.ID)}},
+			[]kvstore.KV{{Key: nameKey, Value: []byte(p.ID)}, {Key: recordKey, Value: data}})
+		if err != nil {
+			// The batch may have been applied before its answer was lost.
+			undoCreate(ctx, kv, p, data)
+			return nil, &StoreError{Op: op, Detail: "put record", Err: err}
+		}
+		if written {
+			return p, nil
+		}
+		holder, err := kv.Get(ctx, nameKey)
+		if err != nil {
+			return nil, &StoreError{Op: op, Detail: "name lookup", Err: err}
+		}
+		if holder != nil {
+			return nil, &NameTakenError{Name: p.Name, TenantID: tenantID}
+		}
+		// The name is free, so the identifier is or was another principal's.
 	}
-	nameKey, idBytes := nameKey(tenantID, p.Name), []byte(p.ID)
-	claimed, err := kv.PutIfAbsent(ctx, nameKey, idBytes)
-	if err != nil {
-		// The claim may have been applied before its answer was lost.
-		s.undoCreate(ctx, kv, p, data)
-		return nil, &StoreError{Op: op, Detail: "claim name", Err: err}
-	}
-	if !claimed {
-		return nil, &NameTakenError{Name: p.Name, TenantID: tenantID}
-	}
-	stored, err := kv.PutIfAbsent(ctx, primaryKey(tenantID, p.ID), data)
-	if err != nil {
-		s.undoCreate(ctx, kv, p, data)
-		return nil, &StoreError{Op: op, Detail: "put record", Err: err}
-	}
-	if !stored {
-		// The generated identifier is held: release only this name claim.
-		_, _ = kv.CompareAndDelete(context.WithoutCancel(ctx), nameKey, idBytes)
-		return nil, &ConflictError{ID: p.ID}
-	}
-	return p, nil
+	return nil, &ConflictError{ID: p.ID}
 }
 
-// undoCreate removes what a failed create may have written, matched by value,
-// the record before the name that guards it.
-func (s *kvStore) undoCreate(ctx context.Context, kv kvstore.AtomicKVStore, p *ServicePrincipal, data []byte) {
-	ctx = context.WithoutCancel(ctx)
-	if _, err := kv.CompareAndDelete(ctx, primaryKey(p.TenantID, p.ID), data); err != nil {
-		return
-	}
-	_, _ = kv.CompareAndDelete(ctx, nameKey(p.TenantID, p.Name), []byte(p.ID))
+// undoCreate removes what a create of unknown outcome may have written, the
+// record and its name together. It leaves no marker: the create failed, so it
+// gave its identifier to nobody.
+func undoCreate(ctx context.Context, kv atomicStore, p *ServicePrincipal, data []byte) {
+	nameKey, recordKey := nameKey(p.TenantID, p.Name), primaryKey(p.TenantID, p.ID)
+	_, _ = kv.PutAllIfAllUnchanged(context.WithoutCancel(ctx),
+		[]kvstore.Guard{{Key: nameKey, Value: []byte(p.ID)}, {Key: recordKey, Value: data}},
+		[]kvstore.KV{{Key: nameKey, Delete: true}, {Key: recordKey, Delete: true}})
 }
 
 func (s *kvStore) Get(ctx context.Context, id string) (*ServicePrincipal, error) {
@@ -192,8 +230,17 @@ func (s *kvStore) Get(ctx context.Context, id string) (*ServicePrincipal, error)
 	if err != nil {
 		return nil, err
 	}
-	p, _, err := read(ctx, kv, tenantID, id, "get")
-	return p, err
+	p, _, m, err := lookup(ctx, kv, tenantID, id, "get")
+	if err != nil {
+		return nil, err
+	}
+	if m != nil {
+		return &ServicePrincipal{
+			ID: m.ID, TenantID: m.TenantID, Kind: KindService, Name: m.Name,
+			State: StateDeleted, UpdatedAt: m.DeletedAt,
+		}, nil
+	}
+	return p, nil
 }
 
 func (s *kvStore) GetByName(ctx context.Context, name string) (*ServicePrincipal, error) {
@@ -210,7 +257,14 @@ func (s *kvStore) GetByName(ctx context.Context, name string) (*ServicePrincipal
 		return nil, &StoreError{Op: op, Detail: "name lookup", Err: err}
 	}
 	if id == nil {
-		return nil, &NotFoundError{Ref: name}
+		last, err := kv.Get(ctx, deletedNameKey(tenantID, name))
+		if err != nil {
+			return nil, &StoreError{Op: op, Detail: "deleted name lookup", Err: err}
+		}
+		if last == nil {
+			return nil, &NotFoundError{Ref: name}
+		}
+		return nil, &DeletedError{ID: string(last), Name: name}
 	}
 	p, _, err := read(ctx, kv, tenantID, string(id), op)
 	if err != nil {
@@ -303,12 +357,33 @@ func (s *kvStore) Delete(ctx context.Context, id string) (*ServicePrincipal, err
 		if err != nil {
 			return nil, err
 		}
-		// The name goes first: an interrupted delete leaves a record a retry
-		// finds, and never a name held by no record.
-		if _, err := kv.CompareAndDelete(ctx, nameKey(tenantID, p.Name), []byte(p.ID)); err != nil {
-			return nil, &StoreError{Op: op, Detail: "release name", Err: err}
+		holder, err := kv.Get(ctx, nameKey(tenantID, p.Name))
+		if err != nil {
+			return nil, &StoreError{Op: op, Detail: "name lookup", Err: err}
 		}
-		deleted, err := kv.CompareAndDelete(ctx, primaryKey(tenantID, id), base)
+		if s.markerGate != nil {
+			if err := s.markerGate(); err != nil {
+				return nil, err
+			}
+		}
+		m, err := json.Marshal(&marker{ID: p.ID, TenantID: tenantID, Name: p.Name, DeletedAt: time.Now().UTC()})
+		if err != nil {
+			return nil, &StoreError{Op: op, Detail: "marshal", Err: err}
+		}
+		writes := []kvstore.KV{
+			{Key: primaryKey(tenantID, id), Delete: true},
+			{Key: markerKey(tenantID, id), Value: m},
+		}
+		// A name that is not this record's stays with the record that holds it.
+		if string(holder) == p.ID {
+			writes = append(writes,
+				kvstore.KV{Key: nameKey(tenantID, p.Name), Delete: true},
+				kvstore.KV{Key: deletedNameKey(tenantID, p.Name), Value: []byte(p.ID)})
+		}
+		deleted, err := kv.PutAllIfAllUnchanged(ctx, []kvstore.Guard{
+			{Key: primaryKey(tenantID, id), Value: base},
+			{Key: nameKey(tenantID, p.Name), Value: holder},
+		}, writes)
 		if err != nil {
 			return nil, &StoreError{Op: op, Detail: "delete record", Err: err}
 		}
@@ -319,24 +394,50 @@ func (s *kvStore) Delete(ctx context.Context, id string) (*ServicePrincipal, err
 	return nil, &ConflictError{ID: id}
 }
 
-// read returns the tenant's record of id and the bytes it was decoded from.
+// read returns the tenant's record of id and the bytes it was decoded from. A
+// deleted one is a DeletedError.
 func read(ctx context.Context, kv kvstore.KVStore, tenantID, id, op string) (*ServicePrincipal, []byte, error) {
+	p, data, m, err := lookup(ctx, kv, tenantID, id, op)
+	if err == nil && m != nil {
+		err = &DeletedError{ID: m.ID, Name: m.Name}
+	}
+	return p, data, err
+}
+
+// lookup returns the tenant's record of id with the bytes it was decoded from,
+// or the marker of a deleted one. The record is read first: a delete replaces
+// it by the marker in one step, so an identifier in use or used is found.
+func lookup(ctx context.Context, kv kvstore.KVStore, tenantID, id, op string) (*ServicePrincipal, []byte, *marker, error) {
 	if id == "" {
-		return nil, nil, &ValidationError{Field: "id", Reason: "must not be empty"}
+		return nil, nil, nil, &ValidationError{Field: "id", Reason: "must not be empty"}
 	}
 	key := primaryKey(tenantID, id)
 	data, err := kv.Get(ctx, key)
 	if err != nil {
-		return nil, nil, &StoreError{Op: op, Detail: "record lookup", Err: err}
+		return nil, nil, nil, &StoreError{Op: op, Detail: "record lookup", Err: err}
+	}
+	if data != nil {
+		p, err := decode(data, tenantID, key, op)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return p, data, nil, nil
+	}
+	data, err = kv.Get(ctx, markerKey(tenantID, id))
+	if err != nil {
+		return nil, nil, nil, &StoreError{Op: op, Detail: "marker lookup", Err: err}
 	}
 	if data == nil {
-		return nil, nil, &NotFoundError{Ref: id}
+		return nil, nil, nil, &NotFoundError{Ref: id}
 	}
-	p, err := decode(data, tenantID, key, op)
-	if err != nil {
-		return nil, nil, err
+	var m marker
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, nil, nil, &StoreError{Op: op, Detail: "unmarshal marker", Err: err}
 	}
-	return p, data, nil
+	if m.TenantID != tenantID || m.ID != id {
+		return nil, nil, nil, &StoreError{Op: op, Detail: "marker does not match its key"}
+	}
+	return nil, nil, &m, nil
 }
 
 // decode refuses a value that is not the record its key names.
@@ -370,3 +471,9 @@ func validateName(name string) error {
 func primaryKey(tenantID, id string) string { return keyPrefixPrimary + tenantID + "/" + id }
 
 func nameKey(tenantID, name string) string { return keyPrefixName + tenantID + "/" + name }
+
+func markerKey(tenantID, id string) string { return keyPrefixMarker + tenantID + "/" + id }
+
+func deletedNameKey(tenantID, name string) string {
+	return keyPrefixDeletedName + tenantID + "/" + name
+}
