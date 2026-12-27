@@ -1,3 +1,5 @@
+//go:build !integration
+
 // Copyright (c) 2026 Automate The Things, LLC
 //
 // This file is part of go-qrdb.
