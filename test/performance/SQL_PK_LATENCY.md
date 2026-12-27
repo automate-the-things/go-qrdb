@@ -1,6 +1,6 @@
 # SQL primary-key point statements vs table size
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-13
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Measurements taken 2026-10-01; re-run the benchmark before citing them.
 
 **Date**: 2026-10-01
@@ -98,14 +98,17 @@ noise.
   `INSERT ... VALUES`, so it never asked for the row count.
 - **Pessimistic writes at 0 rows** dropped from about 11.5 ms to about 6 ms: a
   locking autocommit statement no longer grants and revokes a lease of its own
-  (two Raft proposals). What remains is the lock enqueue, the row's own
-  compare-and-swap and the release — three proposals — plus the lock-queue and
-  current reads. Why the release is not folded into the row's write is in
+  (two Raft proposals). In this run the lock enqueue, the row's own
+  compare-and-swap and the release remained — three proposals — plus the
+  lock-queue and current reads. The release now rides in the commit, which
+  leaves two; see "Atomic autocommit statements" below and
   `docs/row-locking/engineering.md`, "Cost of a locking statement".
-- **What is left that the shard still pays for size:** one background count per
-  table generation, per node, every ten seconds, off every statement's path. It
-  still holds go-quicraft's state-machine read lock while it runs, which
-  `Apply` waits behind; see `docs/sql/engineering.md`, "Known limits".
+- **What is left that the shard still pays for size:** at most one count per
+  table generation, per node, every ten seconds, and only while statements ask
+  for the estimate. The first count of a generation on a node runs inside the
+  statement that asks; later ones run in the background. A count still
+  holds go-quicraft's state-machine read lock while it runs, which `Apply` waits
+  behind; see `docs/sql/engineering.md`, "Known limits".
 
 ## Atomic autocommit statements
 
@@ -155,4 +158,6 @@ make bench-sqlpk SQLPK_ARGS="-ops 500 -modes pessimistic"
 ```
 
 `-sizes`, `-modes`, `-ops`, `-label`, `-work` and `-out` are the benchmark's
-flags; it prints the Markdown table above and writes the raw results as JSON.
+flags; it prints one Markdown table per run (p50 / p95 per mode, size and
+workload) and writes the percentiles as JSON, by default to
+`<label>-sqlpk.json` in the work directory.
