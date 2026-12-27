@@ -197,9 +197,12 @@ a whole standalone node, in this order:
 1. **The target is checked.** A data directory that holds a store, a tenant
    data root or an audit record is refused with
    `service.RestoreTargetNotEmptyError`, which names what it found, and is
-   left as it was. A path that cannot be read is refused too.
+   left as it was. So is a log in `storage.wal_dir`, or anything in the
+   directory of a local object store (`storage.objstore.settings.path`), when
+   the node's backend writes there. A path that cannot be read is refused too.
 2. **The audit trail is imported**, before the node opens its own on the file.
    Until the restore is complete the node holds its own audit records back.
+   It holds at most 4096; one more fails the start.
 3. **The system store is imported** into the empty store, before the engine is
    built: the engine reads its revision and its leases from the store once.
 4. **The node opens its trail** behind the backup's records and starts. The
@@ -211,7 +214,8 @@ The backup is verified before each of the two imports.
   `RestoreBackupError` with its phase, or `RestoreBackupVerifyError` for a
   backup that does not verify.
 - **A failed restore takes its audit trail back**, so the file is again absent
-  or empty. A failure before the system store is opened can be retried with
+  or empty. A trail that another process has open, or that holds more than
+  the import wrote, is left as it is. A failure before the system store is opened can be retried with
   the same command. After a later one the store's directory exists, and the
   retry is refused with its path: remove that directory first.
 - **A node that is sealed at boot is refused** (`RestoreBackupError`, phase

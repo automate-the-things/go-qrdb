@@ -19,8 +19,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -61,30 +63,77 @@ var bootRestoreStoreDirs = append(lifecycle.LocalStorageDirs(), "tenants")
 // volume that is not mounted. Only an entry that does not exist is empty.
 func checkBootRestoreTarget(dataDir string) error {
 	for _, name := range bootRestoreStoreDirs {
-		p := filepath.Join(dataDir, name)
-		if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return &DataDirError{Path: p, Err: err}
+		if err := checkStorePath(filepath.Join(dataDir, name), func(string) bool { return true }); err != nil {
+			return err
 		}
-		entries, err := os.ReadDir(p)
-		if err != nil {
-			return &DataDirError{Path: p, Err: err}
-		}
-		if len(entries) > 0 {
-			return &service.RestoreTargetNotEmptyError{Unit: p}
+	}
+	return nil
+}
+
+// walFileName is the name of a write-ahead log file of the pebble and
+// objstore backends: its number, and its index when the log moved.
+var walFileName = regexp.MustCompile(`^[0-9]+(-[0-9]+)?\.log$`)
+
+// checkConfiguredStorePaths extends checkBootRestoreTarget to the storage
+// paths the node's configuration may put outside --data-dir, which the node's
+// store would open together with the restored state: the write-ahead log
+// directory of the pebble and objstore backends (storage.wal_dir), which must
+// hold no log, and the local object store's directory
+// (storage.objstore.settings.path), which must hold nothing but the
+// lost+found of its own file system. It refuses as checkBootRestoreTarget
+// does. A setting the node's backend does not read is not checked.
+func checkConfiguredStorePaths(f *startFlags) error {
+	backend, err := standaloneNodeBackend(f)
+	if err != nil {
+		return err
+	}
+	if backend != database.BackendPebble && backend != database.BackendObjstore {
+		return nil
+	}
+	if err := checkStorePath(f.storageConfig.WALDir, walFileName.MatchString); err != nil {
+		return err
+	}
+	obj := f.storageConfig.Objstore
+	if backend != database.BackendObjstore || (obj.Provider != "" && obj.Provider != "local") {
+		return nil
+	}
+	return checkStorePath(obj.Settings["path"], func(name string) bool { return name != "lost+found" })
+}
+
+// checkStorePath refuses the directory at path when it has an entry whose
+// name holds reports as a store's. No path, and one that does not exist, are
+// empty.
+func checkStorePath(path string, holds func(name string) bool) error {
+	if path == "" {
+		return nil
+	}
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return &DataDirError{Path: path, Err: err}
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return &DataDirError{Path: path, Err: err}
+	}
+	for _, entry := range entries {
+		if holds(entry.Name()) {
+			return &service.RestoreTargetNotEmptyError{Unit: path}
 		}
 	}
 	return nil
 }
 
 // bootRestoreAudit is the first part of a standalone boot restore: it refuses
-// a data directory that holds data, then imports the backup's audit trail,
+// a data directory or a configured storage path that holds data, then imports the backup's audit trail,
 // before the node opens its own on it. The stores are not open yet, so the
 // units have none attached. The restore's own events have no trail to go to;
 // the system part, which verifies the backup again, records them.
 func bootRestoreAudit(ctx context.Context, f *startFlags, auditPolicy audit.FailurePolicy) error {
 	if err := checkBootRestoreTarget(f.dataDir); err != nil {
+		return err
+	}
+	if err := checkConfiguredStorePaths(f); err != nil {
 		return err
 	}
 	// No store is open yet, so there is only the fence to attach: a unit
