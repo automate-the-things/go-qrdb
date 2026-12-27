@@ -352,8 +352,12 @@ func TestCosigner_FailingSigner(t *testing.T) {
 	} {
 		w := cosignerFor(t, l, "witness.example.com", key)
 		var ce *CosignatureError
-		if _, err := w.Sign(note, nil, cosignTime); !errors.As(err, &ce) {
+		_, err := w.Sign(note, nil, cosignTime)
+		if !errors.As(err, &ce) {
 			t.Fatalf("%s: Sign = %v, want *CosignatureError", name, err)
+		}
+		if key.err != nil && !errors.Is(err, key.err) {
+			t.Fatalf("%s: Sign = %v, does not wrap the signer's error", name, err)
 		}
 		if _, _, ok := w.Last(); ok {
 			t.Fatalf("%s: the cosigner's state moved", name)

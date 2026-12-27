@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -557,7 +558,7 @@ func (c *Cosigner) Sign(note []byte, consistency [][]byte, now time.Time) ([]byt
 	msg := c.alg.message(c.name, timestamp, cp)
 	raw, err := c.key.Sign(rand.Reader, msg, crypto.Hash(0))
 	if err != nil {
-		return nil, &CosignatureError{Cosigner: c.name, Reason: "sign: " + err.Error()}
+		return nil, fmt.Errorf("%w: %w", &CosignatureError{Cosigner: c.name, Reason: "sign"}, err)
 	}
 	if !c.alg.verify(c.publicKey, msg, raw) {
 		return nil, &CosignatureError{Cosigner: c.name, Reason: "the key's signature does not verify"}
