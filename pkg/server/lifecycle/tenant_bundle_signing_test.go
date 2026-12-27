@@ -44,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
@@ -92,7 +93,7 @@ func bundleInfra(t *testing.T) Infra {
 	hub := watch.NewHub()
 	t.Cleanup(hub.Close)
 	stg := memory.NewStorage()
-	opts := []engine.MVCCOption{engine.WithMVCCWatchHub(hub)}
+	opts := []engine.MVCCOption{engine.WithMVCCWatchHub(hub), engine.WithMVCCLogs(vlog.NewChain())}
 	if ts, err := timeseries.New(stg); err == nil {
 		opts = append(opts, engine.WithMVCCTimeSeries(ts))
 	} else if !timeSeriesNotCompiled(err) {
@@ -262,14 +263,31 @@ func TestBuildServices_TenantBundleSigning_RaftTenantRefusedByName(t *testing.T)
 	if err := infra.BarrierRegistry.InitializeTenant(ctx, "vault", seal.Credentials{}); err != nil {
 		t.Fatalf("InitializeTenant: %v", err)
 	}
+	// The tenant's home is attached after BuildServices: until then it is
+	// unavailable, which is not "no home".
+	if _, err := store.Views.KVService("vault", "orders"); !errors.Is(err, tenant.ErrTenantHomeNotAttached) || !strings.Contains(err.Error(), `"vault"`) {
+		t.Fatalf("KVService before the attach = %v, want tenant.ErrTenantHomeNotAttached naming the tenant", err)
+	}
+	if kv, err := store.Home(ctx, "vault"); !errors.Is(err, tenant.ErrTenantHomeNotAttached) || kv != nil {
+		t.Fatalf("Home before the attach = %v, %v; want tenant.ErrTenantHomeNotAttached", kv, err)
+	}
+
+	n.homeBackend = database.BackendMemory
+	if !AttachLocalTenantHomes(n, infra.BarrierRegistry, nil) {
+		t.Fatal("AttachLocalTenantHomes = false, want true")
+	}
+	if _, err := n.dbManager.CreateForTenant(tenant.WithTenantID(ctx, "vault"), database.DatabaseConfig{Name: "orders"}); err != nil {
+		t.Fatalf("CreateForTenant: %v", err)
+	}
 	var unavailable *service.IsolationBackendUnavailableError
 	if _, err := store.Views.KVService("vault", "orders"); !errors.As(err, &unavailable) {
 		t.Fatalf("KVService of a raft tenant = %v, want *service.IsolationBackendUnavailableError", err)
 	}
-	// The tenant's home is attached after BuildServices: until then it is
-	// unavailable, which is not "no home".
-	if kv, err := store.Home(ctx, "vault"); err == nil || kv != nil {
-		t.Fatalf("Home before the attach = %v, %v; want an error", kv, err)
+	exported, err := bundleBackup(t, n).ExportTenant(ctx, store, service.ExportTenantOptions{
+		TenantID: "vault", TenantName: "vault", Isolation: tenant.IsolationRaft, KeyRef: bundleKEKFile,
+	})
+	if !errors.As(err, &unavailable) || exported != nil {
+		t.Fatalf("ExportTenant of a raft tenant = %v, %v; want *service.IsolationBackendUnavailableError", exported, err)
 	}
 }
 
