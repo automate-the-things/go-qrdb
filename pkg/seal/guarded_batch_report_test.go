@@ -80,6 +80,7 @@ func TestHasRootKey_ReportsTheRecord(t *testing.T) {
 // tenant KV store reports what the backend under it can do, so a barrier
 // over a backend without the batch says so before any write.
 func TestHasGuardedBatch_ReportsTheBackend(t *testing.T) {
+	parallelUnderFIPS(t)
 	cases := []struct {
 		name string
 		base StorageBackend
