@@ -1,6 +1,6 @@
 # Audit — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -201,7 +201,7 @@ boundary and the sink is healthy.**
 
 | Sink | Boundary | Returns |
 |---|---|---|
-| `ChainFileLogger` | appended, and fsynced when `syncPerWrite` (the default) | `*WriteError{Backend: <path>}` on marshal, write or fsync failure — **not** on rotation failure |
+| `ChainFileLogger` | appended, and fsynced when `syncPerWrite` (the default) | `*WriteError{Backend: <path>}` on a marshal, write or fsync failure, or when the file cannot be reopened or repaired after an earlier one — **not** on rotation failure |
 | `RingBuffer` | held in memory | always `nil` |
 | `SlogSink` | handed to the `slog` handler | always `nil` |
 | `NoopLogger` | deliberately discarded | always `nil` |
@@ -237,8 +237,9 @@ already put the record in the file; returning without advancing `prevDigest`
 would leave the next event linking to the pre-failure digest, and
 `VerifyChain` would report `ChainBrokenError` on honest, untampered data. The
 condition for advancing the chain is `n == len(line)` — a short write leaves a
-torn line, which is not a record, and both `initPrevDigest` and
-`verifyChainSegment` skip a line that will not unmarshal.
+torn line, which is not a record. The next append truncates it away
+(`stripTorn`), and both `initPrevDigest` and `verifyChainSegment` skip a line
+that will not unmarshal.
 
 Truncating back to the pre-write offset inside the failing `Emit` is rejected: a
 second I/O on a disk that just failed one, destroying a record that genuinely
@@ -331,7 +332,7 @@ one from `pkg/audit.Verify`'s own type assertion:
 | `*ConcurrentRotationError{Path, Attempts}` | **no finding** — the sink rotated under the walk and no consistent view was obtained |
 | `*VerificationCanceledError{Path, Err}` | **no finding** — the caller's context was canceled or its deadline exceeded before the walk finished; `Err` unwraps to `context.Canceled` / `context.DeadlineExceeded` |
 | `*VerificationBusyError{}` | **no finding** — a scan against this logger was already in flight; `ChainFileLogger.VerifyChainSet` admits only one at a time |
-| `*VerificationUnsupportedError{}` | **no finding** — `Verify`'s configured `AuditLogger` (or, for an aggregate, none of its children) implements `Verifier` |
+| `*VerificationUnsupportedError{}` | **no finding** — `Verify`'s configured `AuditLogger` does not implement `Verifier` (for an aggregate, none of its children does) |
 
 The first two are TAMPER VERDICTS, folded into `VerificationReport.Verified =
 false` by `Verify`, never returned as a Go error. The rest answer no question
@@ -389,8 +390,9 @@ measure the write path.
 
 ## Fail-closed on audit write failure
 
-`decisionLogger.Log` propagates the sink's error verbatim. **Three gates** act
-on a failed write, on **one** `audit.FailurePolicy` value:
+`decisionLogger.Log` propagates the sink's error verbatim. **Three gates** on
+the path of a request act on a failed write, on **one** `audit.FailurePolicy`
+value:
 
 | Gate | Where | Component | How the policy reaches it |
 |---|---|---|---|
@@ -462,7 +464,8 @@ qrdb_audit_rotation_failures_total                              # the file stopp
 The first two count authorization decisions. The third counts every **other**
 gating record that failed to write, labelled by the gate and by what the policy
 did — `so-auth`, `so-dual-factor`, `share-holder`, `trust-anchor`, `backup`,
-`cert-enrollment`, `tenant-status`, `tenant-onboarding`, `volume-move`. The fourth counts
+`cert-enrollment`, `tenant-status`, `tenant-onboarding`, `volume-move`,
+`enrollpolicy`. The fourth counts
 **post-hoc** records that failed to write, labelled by the subsystem whose
 trail now has the gap — `user`, `role`, `so-auth`, `credentials`,
 `share-holder`, `invitation`, `user_authfactor`, `cert`, `cert-enrollment`,
@@ -577,7 +580,8 @@ the same `audit.FailurePolicy`, which is why the posture type lives in
 - **A GATING record that could not be written refuses its operation** unless
   `auth.audit_failure_policy` says otherwise. That covers the authorization
   decision, the SO dual-factor route gate and the SO PIN verification, on one
-  policy value.
+  policy value. Two records ignore the setting and always refuse: a change of
+  a tenant's enrollment policy, and a volume move that drops encryption.
 - **A refusal caused by an audit failure is never re-emitted to the sink.**
   `EmitGated` writes exactly once whatever the posture; a second write would be
   a retry on a sink that just said no, and would double-count the gap the
@@ -606,16 +610,20 @@ through `NewDecisionLogger`: `Subject` becomes `actor`, `Result` becomes
 
 | Action | Resource format | Emitted by |
 |---|---|---|
-| `create` / `update` / `delete` / `enable` / `disable` / `add_cert_binding` / `remove_cert_binding` / `activate_with_cert_binding` / `activate_pending` / `record_auth` / `create_claim_leaked` / `create_rollback_incomplete` | `user:{id}` | user management (`pkg/user`) |
+| `create` / `update` / `delete` / `enable` / `disable` / `add_cert_binding` / `remove_cert_binding` / `activate_with_cert_binding` / `activate_pending` / `record_auth` / `create_claim_leaked` / `create_rollback_incomplete` / `pending_reaped` | `user:{id}` | user management (`pkg/user`) |
 | `create` / `update` / `delete` / `reconcile` / `repair_indexes` / `create_claim_leaked` | `role:{id}` | role management (`pkg/role`) |
-| `cert.issue` | `cert:{serial}` | every signature by a tenant's login CA (`CertEnrollmentService.SignCertificate`): CSR issuance for an existing account |
-| `cert.enroll` | `user:{id}` | a bring-your-own certificate bound to an existing account (`CertEnrollmentService.EnrollCertificate`) |
+| `cert.issue` | `cert` | a certificate signed from a CSR for an existing account (`CertEnrollmentService.SignCertificate`) |
+| `cert.enroll` | `cert` | a bring-your-own certificate bound to an existing account (`CertEnrollmentService.EnrollCertificate`), and the certificate bound when an invitation is redeemed or a registration completes (attribute `via`) |
+| `cert.delegate` / `cert.delegation.mint` / `cert.delegation_policy.put` / `cert.delegation_policy.delete` | `cert` | delegation certificates and the policies they are minted under (`pkg/service`) |
 | `cert.revoke` | `cert:{serial}` | every revocation (`DefaultCertProvider.RevokeCert`), deny-by-serial included |
 | `initialize` / `unseal` / `seal` / `quorum-complete` / `distribute` / `change_password` / `enable_encryption` / `import-sealed-blob` / `holder-record-conflict` | `barrier` | every barrier -- system, tenant, database -- through `seal.NewComplianceAuditLogger`; see [../barrier-seal/engineering.md](../barrier-seal/engineering.md#observability) |
 | `auth.authorize` | `{permission}` | the authorization middleware, every decision (`success` or `denied`) |
 | `holder-register` / `holder-claim` / `holder-quorum-submit` / `holder-rekey-start` / `holder-revoked` / `holder-unenrol` | `share-holder` | the share-holder engine (`pkg/ceremony`), every scope |
-| `auth.ceremony` | the method | the authorization middleware, for a ceremony call |
+| `auth.ceremony` | the method | the authorization middleware, for a refused ceremony call |
+| `auth.peer_attestation` | `{permission}` | the authorization middleware, for a peer attestation refusal |
+| the route's action, in lower case | the route's resource, in lower case | the SO dual-factor gate (`SOGate`) |
 | `set` / `rotate` / `verify` | `so-pin` | the security officer's PIN (`pkg/auth`) |
+| `delete` | `authfactor:{id}` | removal of a user's authentication factor (`pkg/service`) |
 | `user.invite` / `user.registered` | `user:{id}` | invitation and registration (`pkg/service`) |
 | `tenant.onboard` / `tenant.status_change` | `tenant` | tenant onboarding and status changes (`pkg/service`) |
 | `tenant_deleted` | `tenant:{id}` | tenant deletion (`pkg/tenant`) |
@@ -690,7 +698,7 @@ the operation has already been refused or completed when they are written.
 ## Configuration
 
 There is no `audit:` block. The single audit-related setting is the failure
-posture, and **one value governs every gate**:
+posture, and **one value governs every gate that has a posture**:
 
 ```yaml
 auth:
@@ -710,10 +718,14 @@ counters. Auditors of a FedRAMP / PCI DSS / HIPAA deployment should treat a node
 running `"fail-open"` as a node whose authorization trail is not complete for
 the duration.
 
+**Two records are fail-closed whatever the setting**: a change of a tenant's
+enrollment policy (`tenant.enrollment.set`) and a volume move that drops
+encryption (`volume_pool.move_encryption_drop`).
+
 **There is deliberately no second key**: an `auth.so_audit_failure_policy`
 would let a deployment record one of the two assertions and not the other. The
 daemon resolves the string once at boot and hands the resulting
-`audit.FailurePolicy` to every gate, among them
+`audit.FailurePolicy` to the gates, among them
 `middleware.WithAuditFailurePolicy` (through
 `wiring.AuthMiddlewareConfig.AuditFailurePolicy`),
 `rest.WithAuditFailurePolicy`, `auth.WithSOAuditFailurePolicy` and
