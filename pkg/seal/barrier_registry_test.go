@@ -752,7 +752,7 @@ func TestBarrierRegistry_ReconfigureTenantShamir_Success(t *testing.T) {
 	if strategy == nil {
 		t.Fatal("ShamirStrategy() = nil after ReconfigureTenantShamir, want the installed strategy")
 	}
-	status := tb.Barrier().Status()
+	status := mustStatus(t, tb.Barrier())
 	if status.ShamirThreshold != 2 || status.ShamirTotal != 3 {
 		t.Errorf("Status() = %+v, want ShamirThreshold=2 ShamirTotal=3", status)
 	}

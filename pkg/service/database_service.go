@@ -1703,9 +1703,10 @@ func (s *DatabaseService) sealOwnedDatabase(ctx context.Context, db *database.Da
 	}
 	if clusterseal.ActiveIn(s.sealer) {
 		// A database with no barrier of its own has no key to wipe and none
-		// to unseal with: a record sealing it could never be cleared.
-		if _, err := s.barrierMgr.BarrierStatus(db.Name(), db.TenantID()); err != nil {
-			return err
+		// to unseal with: a record sealing it could never be cleared. A
+		// barrier whose status cannot be read is still one to seal.
+		if s.barrierMgr.GetBarrier(db.Name(), db.TenantID()) == nil {
+			return seal.ErrTenantNotFound
 		}
 		_, err := s.sealer.Seal(ctx, s.databaseBarrier(ctx, db.Name()), clusterseal.PrincipalFrom(ctx))
 		return err

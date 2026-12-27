@@ -181,13 +181,13 @@ func NewCeremonyService(config *CeremonyConfig, barrier *seal.StorageBarrier, lo
 //     within Initialize; M-of-N, once CompleteClaimShare sees every
 //     officer's envelope claimed) -- true here means StateOperational,
 //     covering both paths uniformly.
-//   - barrier.Initialized, but ONLY under Shamir custody
+//   - the barrier's own initialization record, but ONLY under Shamir custody
 //     (barrier.Status().ShamirThreshold >= 2): M-of-N's InitializeShamir is
 //     the LAST barrier-related effect of an Initialize call that has
 //     ALREADY fully committed by the time it runs -- the SO/User PINs
 //     provisioned, every officer validated as a batch and enrolled
 //     (go-qrdb#560 review B3's pre-flight, plus its rollback of anything
-//     that still fails after it) -- so Initialized here safely means
+//     that still fails after it) -- so an initialized barrier here safely means
 //     "reached StateEnrolling", not "crashed mid-call". Single-admin's OWN
 //     Initialize brings the barrier up FIRST, before the admin credential
 //     is even issued, so Initialized alone cannot tell a completed
@@ -218,14 +218,12 @@ func restoreState(ctx context.Context, barrier *seal.StorageBarrier) CeremonySta
 	if operational {
 		return StateOperational
 	}
-	if status := barrier.Status(); status.ShamirThreshold >= 2 {
-		initialized, err := barrier.Initialized(ctx)
-		if err != nil {
-			return StateRestoreFailed
-		}
-		if initialized {
-			return StateEnrolling
-		}
+	status, err := barrier.Status()
+	if err != nil {
+		return StateRestoreFailed
+	}
+	if status.ShamirThreshold >= 2 && (status.Strategy != "" || !status.InitializedAt.IsZero()) {
+		return StateEnrolling
 	}
 	return StateAwaitingInit
 }

@@ -134,7 +134,7 @@ func TestAdoptMigratedRootKey_WaitsForRecoveryGeneration(t *testing.T) {
 		t.Fatalf("AdoptMigratedRootKey returned %v while a recovery generation held the slot", err)
 	case <-time.After(100 * time.Millisecond):
 	}
-	if got := src.Status().Strategy; got != StrategyNone {
+	if got := mustStatus(t, src).Strategy; got != StrategyNone {
 		release()
 		t.Fatalf("strategy = %q while the adoption waits, want none", got)
 	}
@@ -142,7 +142,7 @@ func TestAdoptMigratedRootKey_WaitsForRecoveryGeneration(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("AdoptMigratedRootKey after the slot is free: %v", err)
 	}
-	if got := src.Status().Strategy; got != StrategyPassphrase {
+	if got := mustStatus(t, src).Strategy; got != StrategyPassphrase {
 		t.Fatalf("strategy after the adoption = %q, want passphrase", got)
 	}
 }
