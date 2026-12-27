@@ -663,7 +663,7 @@ func TestPebbleStateMachine_TSSetRetention_InvalidPayload(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// PebbleStateMachine: GetHash with data (86.4% -> improve)
+// PebbleStateMachine: GetHash with data
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
