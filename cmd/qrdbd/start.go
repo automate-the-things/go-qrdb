@@ -2105,6 +2105,9 @@ func runStart(f *startFlags) (err error) {
 						_ = shutdownNode(nodeCloser)
 						return err
 					}
+					// What the node delivers from here on is recorded per
+					// destination: it goes to the trail's own destinations.
+					complianceAudit = held.sink()
 					if bootRestoreTrailOpened != nil {
 						bootRestoreTrailOpened()
 					}

@@ -15,9 +15,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -47,6 +49,8 @@ type plainTrail struct {
 	audit.AuditLogger
 	got []string
 }
+
+func (p *plainTrail) Close() error { return nil }
 
 func (p *plainTrail) Emit(_ context.Context, ev audit.AuditEvent) error {
 	p.got = append(p.got, ev.Action)
@@ -154,11 +158,120 @@ func TestHeldTrail_RefusesPastCapacity(t *testing.T) {
 	if appended {
 		t.Fatal("EmitOnce reported a refused record appended")
 	}
+	// An emitter whose policy is to go on without its record must not end in
+	// a node that serves on a trail that lacks it.
+	wantWriteError(t, held.openLive(ctx), errHeldTrailFull)
+	if got := len(ring.Snapshot()); got != 0 {
+		t.Fatalf("the trail of a refused boot took %d records", got)
+	}
+	wantDropped(t, held, heldTrailCapacity)
+}
+
+// wantDropped checks that Close reports n dropped records.
+func wantDropped(t *testing.T, held *heldTrail, n int) {
+	t.Helper()
+	err := held.Close()
+	wantWriteError(t, err, errHeldTrailDropped)
+	if want := fmt.Sprintf("%v: %d", errHeldTrailDropped, n); !strings.Contains(err.Error(), want) {
+		t.Fatalf("Close = %v; want %q", err, want)
+	}
+}
+
+// A held record is the trail's own: a nested value changed after the record
+// was taken does not reach the trail, and a number keeps its digits.
+func TestHeldTrail_OwnsNestedAttributes(t *testing.T) {
+	ctx := context.Background()
+	ring := audit.NewRingBuffer(2)
+	held := newHeldTrail(opening(ring))
+	nested, list := map[string]any{"role": "admin"}, []string{"a"}
+	ev := audit.AuditEvent{Action: "grant", Attributes: map[string]any{"nested": nested, "list": list, "n": uint64(1<<63 + 1)}}
+	if err := held.Emit(ctx, ev); err != nil {
+		t.Fatal(err)
+	}
+	nested["role"], list[0] = "none", "b"
+	var unsupported *json.UnsupportedTypeError
+	if err := held.Emit(ctx, audit.AuditEvent{Attributes: map[string]any{"c": make(chan int)}}); !errors.As(err, &unsupported) {
+		t.Fatalf("Emit of attributes no trail can record = %v; want *json.UnsupportedTypeError", err)
+	}
 	if err := held.openLive(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(ring.Snapshot()); got != heldTrailCapacity {
-		t.Fatalf("trail holds %d records, want %d", got, heldTrailCapacity)
+	got, err := json.Marshal(ring.Snapshot()[0].Attributes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"list":["a"],"n":9223372036854775809,"nested":{"role":"admin"}}`; string(got) != want {
+		t.Fatalf("trail holds %s, want %s", got, want)
+	}
+}
+
+// A keyed event the restored trail file holds does not go to the operational
+// log again, though the ring of the new process does not hold it.
+func TestHeldTrail_RestoredEventIsNotLoggedAgain(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	chain, err := audit.NewFileLoggerIn(dir, complianceAuditFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chain.Emit(ctx, claimEvent("restored")); err != nil {
+		t.Fatal(err)
+	}
+	if err := chain.Close(); err != nil {
+		t.Fatal(err)
+	}
+	plain := &plainTrail{}
+	held := newHeldTrail(func(context.Context) (audit.AuditLogger, error) {
+		chain, err := audit.NewFileLoggerIn(dir, complianceAuditFile)
+		if err != nil {
+			return nil, err
+		}
+		return audit.NewAggregateLogger(chain, audit.NewRingBuffer(8), plain), nil
+	})
+	if _, err := held.EmitOnce(ctx, claimEvent("restored"), "claim"); err != nil {
+		t.Fatal(err)
+	}
+	if err := held.openLive(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := held.EmitOnce(ctx, claimEvent("new"), "claim"); err != nil {
+		t.Fatal(err)
+	}
+	if len(plain.got) != 1 {
+		t.Errorf("the operational log took %v, want the new event only", plain.got)
+	}
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The node records on the trail the restore opened, whose destinations carry
+// the identifiers a boot without a restore gives them: a delivery recorded as
+// owed before the backup is still owed to a destination the node has.
+func TestHeldTrail_SinkKeepsTheDestinationIDs(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	open := func(context.Context) (audit.AuditLogger, error) { return audit.OpenTrailIn(dir, complianceAuditFile) }
+	plain, err := open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := audit.DestinationIDs(audit.Destinations(plain))
+	if err := plain.Close(); err != nil {
+		t.Fatal(err)
+	}
+	held := newHeldTrail(open)
+	if held.sink() != audit.AuditLogger(held) {
+		t.Fatal("the sink before the open is not the held trail")
+	}
+	if err := held.openLive(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := audit.DestinationIDs(audit.Destinations(held.sink())); !slices.Equal(got, want) {
+		t.Fatalf("destinations %v, want %v", got, want)
+	}
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -170,10 +283,9 @@ func TestHeldTrail_OpenFailures(t *testing.T) {
 
 	unopenable := newHeldTrail(func(context.Context) (audit.AuditLogger, error) { return nil, errOpen })
 	emitAll(t, unopenable, "unseal")
-	if err := unopenable.openLive(ctx); !errors.Is(err, errOpen) {
-		t.Fatalf("openLive = %v; want the open's error", err)
-	}
+	wantWriteError(t, unopenable.openLive(ctx), errOpen)
 	wantWriteError(t, unopenable.Emit(ctx, audit.AuditEvent{Action: "late"}), errHeldTrailClosed)
+	wantDropped(t, unopenable, 1)
 
 	trail := &refusingTrail{RingBuffer: audit.NewRingBuffer(8), refuse: "second", err: errEmit, closeErr: errClose}
 	refused := newHeldTrail(opening(trail))
@@ -185,6 +297,7 @@ func TestHeldTrail_OpenFailures(t *testing.T) {
 		t.Fatalf("the refused trail was closed %d times, want once", trail.closed)
 	}
 	wantWriteError(t, refused.Emit(ctx, audit.AuditEvent{Action: "late"}), errHeldTrailClosed)
+	wantDropped(t, refused, 2)
 }
 
 // A keyed event the restored trail already holds is not appended again, by
