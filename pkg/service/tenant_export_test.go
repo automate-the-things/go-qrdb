@@ -19,6 +19,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
@@ -31,8 +32,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
 
 // memTenantSource is an in-memory TenantDatabaseSource that counts every call
@@ -152,17 +155,32 @@ func tenantExportFixture() *memTenantSource {
 	}}
 }
 
+// newTestTenantBundleSigner returns a new signer of the default, hybrid class.
 func newTestTenantBundleSigner(t *testing.T) *TenantBundleSigner {
 	t.Helper()
-	_, key, err := ed25519.GenerateKey(rand.Reader)
+	_, classical, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	signer, err := newTenantBundleSigner(key)
+	postQuantum, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	signer, err := newTenantBundleSigner(classical, postQuantum)
 	if err != nil {
 		t.Fatalf("newTenantBundleSigner: %v", err)
 	}
 	return signer
+}
+
+// signTenantBundle signs b as it stands with signer.
+func signTenantBundle(t *testing.T, signer *TenantBundleSigner, b *TenantBundle) {
+	t.Helper()
+	b.SignerPublicKey = signer.PublicKey()
+	var err error
+	if b.Signature, err = signer.sign(buildTenantBundleSignedMessage(b)); err != nil {
+		t.Fatalf("sign: %v", err)
+	}
 }
 
 // newTenantExportService is a deployment that exports with signer and trusts
@@ -265,6 +283,8 @@ type recordingWrapProvider struct {
 }
 
 func (p *recordingWrapProvider) ProviderID() string { return "recording" }
+
+func (p *recordingWrapProvider) KeyWrapAlgorithm() string { return dek.Algorithm }
 
 func (p *recordingWrapProvider) Wrap(ctx context.Context, keyRef string, dek []byte) ([]byte, error) {
 	p.deks = append(p.deks, bytes.Clone(dek))
@@ -401,7 +421,7 @@ func TestTenantImport_RefusesChangedBundleFromTrustedSigner(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			data := mutateTenantBundle(t, res.Bundle, func(b *TenantBundle) {
 				tc.mutate(b)
-				b.Signature = signer.sign(buildTenantBundleSignedMessage(b))
+				signTenantBundle(t, signer, b)
 			})
 			dst := &memTenantTarget{}
 			_, err := svc.ImportTenant(t.Context(), dst, ImportTenantOptions{Bundle: data, Isolation: tenant.IsolationVolume})
@@ -676,6 +696,15 @@ func TestTenantImport_OutcomeOfAnUnfinishedImport(t *testing.T) {
 	}
 }
 
+// tenantBundleKeyForm encodes the public form of a signer with one key, der,
+// under the name algorithm.
+func tenantBundleKeyForm(algorithm string, der []byte) []byte {
+	var buf bytes.Buffer
+	writeLenPrefixed(&buf, []byte(algorithm))
+	writeLenPrefixed(&buf, der)
+	return buf.Bytes()
+}
+
 // TestTenantBundleSignature_Refusals covers every way a bundle's signature is
 // refused; none of them reaches the target.
 func TestTenantBundleSignature_Refusals(t *testing.T) {
@@ -693,6 +722,7 @@ func TestTenantBundleSignature_Refusals(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MarshalPKIXPublicKey: %v", err)
 	}
+	ecForm := tenantBundleKeyForm(string(vlog.SignatureEd25519), ecPub)
 	trusting := func(pub []byte) *BackupService {
 		return mustNewBackupService(t, nil, WithTenantBundleSigning(nil, [][]byte{pub})).(*BackupService)
 	}
@@ -716,7 +746,7 @@ func TestTenantBundleSignature_Refusals(t *testing.T) {
 		{"empty trust set", mustNewBackupService(t, nil, WithTenantBundleSigning(exporter, nil)).(*BackupService), trusted, tenantBundleUntrustedSigner},
 		{"no signing configured", mustNewBackupService(t, nil).(*BackupService), trusted, tenantBundleUntrustedSigner},
 		{"trusted entry is no key", trusting([]byte("junk")), signedAs([]byte("junk")), tenantBundleBadSignature},
-		{"trusted entry is another key type", trusting(ecPub), signedAs(ecPub), tenantBundleBadSignature},
+		{"trusted entry names another key type", trusting(ecForm), signedAs(ecForm), tenantBundleBadSignature},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dst := &memTenantTarget{}
@@ -739,23 +769,49 @@ func TestTenantBundleRefusals_Messages(t *testing.T) {
 	const forged = "a\nb"
 	boom := errors.New("store unavailable")
 	for want, err := range map[string]error{
-		"service: a tenant export needs a tenant id":                                                      &TenantExportEmptyTenantError{},
-		"service: a tenant export needs a key reference: a tenant bundle is never plaintext":              &TenantExportKeyRequiredError{},
-		"service: a tenant export needs a tenant bundle signing key in the server configuration":          &TenantExportSigningKeyRequiredError{},
-		"service: tenant acme is strictly isolated: its export must be sealed under the tenant's own key": &TenantExportStrictKeyError{TenantID: "acme"},
-		"service: export of tenant acme failed: store unavailable":                                        &TenantExportError{TenantID: "acme", Err: boom},
-		"service: export of tenant acme database orders failed: store unavailable":                        &TenantExportError{TenantID: "acme", Database: "orders", Err: boom},
-		"service: tenant bundle is malformed: trailing bytes":                                             &TenantBundleMalformedError{Reason: "trailing bytes"},
-		"service: tenant bundle format version 99 is not supported":                                       &TenantBundleVersionError{FormatVersion: 99},
-		`service: tenant bundle "a\nb" failed to authenticate`:                                            &TenantBundleTamperedError{BundleID: forged},
-		`service: tenant bundle "a\nb" failed to authenticate at database "a\nb"`:                         &TenantBundleTamperedError{BundleID: forged, Database: forged},
-		`service: tenant bundle "a\nb" refused: the bundle is not signed`:                                 &TenantBundleSignatureError{BundleID: forged, Reason: tenantBundleUnsigned},
-		`service: a tenant import needs an isolation rung (prefix, barrier, volume or raft), got "a\nb"`:  &TenantImportIsolationError{Isolation: forged},
+		"service: a tenant export needs a tenant id":                                                         &TenantExportEmptyTenantError{},
+		"service: a tenant export needs a key reference: a tenant bundle is never plaintext":                 &TenantExportKeyRequiredError{},
+		"service: a tenant export needs a tenant bundle signing key in the server configuration":             &TenantExportSigningKeyRequiredError{},
+		"service: tenant acme is strictly isolated: its export must be sealed under the tenant's own key":    &TenantExportStrictKeyError{TenantID: "acme"},
+		"service: export of tenant acme failed: store unavailable":                                           &TenantExportError{TenantID: "acme", Err: boom},
+		"service: export of tenant acme database orders failed: store unavailable":                           &TenantExportError{TenantID: "acme", Database: "orders", Err: boom},
+		"service: tenant bundle is malformed: trailing bytes":                                                &TenantBundleMalformedError{Reason: "trailing bytes"},
+		"service: tenant bundle format version 99 is not supported":                                          &TenantBundleVersionError{FormatVersion: 99},
+		`service: tenant bundle "a\nb" failed to authenticate`:                                               &TenantBundleTamperedError{BundleID: forged},
+		`service: tenant bundle "a\nb" failed to authenticate at database "a\nb"`:                            &TenantBundleTamperedError{BundleID: forged, Database: forged},
+		`service: tenant bundle "a\nb" refused: the bundle is not signed`:                                    &TenantBundleSignatureError{BundleID: forged, Reason: tenantBundleUnsigned},
+		`service: tenant bundle "a\nb" refused: the signature algorithm "a\nb" is not allowed`:               &TenantBundleAlgorithmError{BundleID: forged, Use: tenantBundleSignatureUse, Algorithm: forged},
+		"service: a tenant bundle names its key wrap algorithm, and the key-wrap provider does not name one": &TenantBundleAlgorithmError{Use: tenantBundleKeyWrapUse},
+		`service: a tenant import needs an isolation rung (prefix, barrier, volume or raft), got "a\nb"`:     &TenantImportIsolationError{Isolation: forged},
 	} {
 		if got := err.Error(); got != want {
 			t.Errorf("message = %q, want %q", got, want)
 		}
 	}
+}
+
+// tenantBundleKeyFiles returns signer's signing-key file and trust file. Each
+// block names its key's algorithm; class, unless empty, is the first block's
+// Class header.
+func tenantBundleKeyFiles(t *testing.T, signer *TenantBundleSigner, class string) (private, public []byte) {
+	t.Helper()
+	for i, key := range signer.keys {
+		name, _ := tenantBundleKeyAlgorithm(key.Public())
+		headers := map[string]string{"Algorithm": name}
+		if i == 0 && class != "" {
+			headers["Class"] = class
+		}
+		der, err := x509.MarshalPKCS8PrivateKey(key)
+		if err != nil {
+			t.Fatalf("MarshalPKCS8PrivateKey: %v", err)
+		}
+		private = append(private, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Headers: headers, Bytes: der})...)
+		if der, err = x509.MarshalPKIXPublicKey(key.Public()); err != nil {
+			t.Fatalf("MarshalPKIXPublicKey: %v", err)
+		}
+		public = append(public, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Headers: headers, Bytes: der})...)
+	}
+	return private, public
 }
 
 // TestLoadTenantBundleSigning reads the signing key and the trust set from the
@@ -769,32 +825,28 @@ func TestLoadTenantBundleSigning(t *testing.T) {
 			t.Fatalf("WriteFile: %v", err)
 		}
 	}
-	block := func(blockType string, der []byte, err error) []byte {
-		t.Helper()
-		if err != nil {
-			t.Fatalf("encode %s: %v", blockType, err)
-		}
-		return pem.EncodeToMemory(&pem.Block{Type: blockType, Bytes: der})
-	}
 	signer := newTestTenantBundleSigner(t)
-	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("GenerateKey: %v", err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(signer.key)
-	private := block("PRIVATE KEY", der, err)
-	public := block("PUBLIC KEY", signer.PublicKey(), nil)
+	private, public := tenantBundleKeyFiles(t, signer, "")
 	write("bundle.key", private)
 	write("peer.pub", public)
 	write("two.pub", append(bytes.Clone(public), public...))
-	write("junk.key", block("PRIVATE KEY", []byte("junk"), nil))
-	write("junk.pub", block("PUBLIC KEY", []byte("junk"), nil))
+	write("junk.key", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("junk")}))
+	write("junk.pub", pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte("junk")}))
+	ecKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
 	write("text", []byte("not a key"))
 	write("large", bytes.Repeat([]byte{'\n'}, tenantBundleKeyFileLimit+1))
-	der, err = x509.MarshalPKCS8PrivateKey(ecKey)
-	write("ec.key", block("PRIVATE KEY", der, err))
-	der, err = x509.MarshalPKIXPublicKey(ecKey.Public())
-	write("ec.pub", block("PUBLIC KEY", der, err))
+	der, err := x509.MarshalPKCS8PrivateKey(ecKey)
+	if err != nil {
+		t.Fatalf("MarshalPKCS8PrivateKey: %v", err)
+	}
+	write("ec.key", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	if der, err = x509.MarshalPKIXPublicKey(ecKey.Public()); err != nil {
+		t.Fatalf("MarshalPKIXPublicKey: %v", err)
+	}
+	write("ec.pub", pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
 		t.Fatalf("Mkdir: %v", err)
 	}
@@ -836,7 +888,7 @@ func TestLoadTenantBundleSigning(t *testing.T) {
 		"trust name empty":            {dir: dir, trust: []string{""}},
 		"trust absent":                {dir: dir, trust: []string{"peer.pub", "absent.pub"}},
 		"trust is a private key":      {dir: dir, trust: []string{"bundle.key"}},
-		"trust holds two keys":        {dir: dir, trust: []string{"two.pub"}},
+		"trust holds four keys":       {dir: dir, trust: []string{"two.pub"}},
 		"trust does not parse":        {dir: dir, trust: []string{"junk.pub"}},
 		"trust of another type":       {dir: dir, trust: []string{"ec.pub"}},
 	} {

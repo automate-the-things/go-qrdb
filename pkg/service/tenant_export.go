@@ -24,6 +24,7 @@ import (
 	"sort"
 	"strconv"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -37,13 +38,15 @@ import (
 // snapshot encrypted under the data key, bound to the bundle, the tenant and
 // the database name; and a manifest, sealed under the data key and bound to
 // every header field, that names each database and the SHA-256 digest of its
-// stored bytes. The exporting deployment signs the header and the sealed
-// manifest (tenant_bundle_signing.go). So no byte of an encoded bundle can
-// change without ImportTenant refusing it. A bundle is never plaintext, and
-// there is no option for one.
+// stored bytes. The header names the algorithm of the key wrap and of the
+// content encryption, and the signer's public form that of each signature. The
+// exporting deployment signs the header and the sealed manifest
+// (tenant_bundle_signing.go). So no byte of an encoded bundle can change
+// without ImportTenant refusing it. A bundle is never plaintext, and there is
+// no option for one.
 //
 // ImportTenant verifies the whole bundle (framing, format version, signature,
-// data key, manifest, the exact database set, every database's digest and
+// the algorithms it names, data key, manifest, the exact database set, every database's digest and
 // authentication tag) before it calls its target, so a refused bundle writes
 // nothing. It never removes anything: a restore that fails leaves the tenant
 // provisioning, with whatever was written, and is reported as
@@ -51,6 +54,10 @@ import (
 
 // tenantBundleFormatVersion is the encoded bundle's format version.
 const tenantBundleFormatVersion uint32 = 1
+
+// tenantBundleContentAlgorithm names the encryption of a bundle's databases
+// and manifest, the one newShardGCM returns.
+const tenantBundleContentAlgorithm = dek.Algorithm
 
 // tenantBundleMagic opens every encoded tenant bundle.
 const tenantBundleMagic = "QRDB-TENANT-BUNDLE"
@@ -190,15 +197,20 @@ type tenantBundleEntry struct {
 // TenantBundle is a decoded tenant bundle. Nothing in it is trusted until
 // ImportTenant has authenticated it.
 type TenantBundle struct {
-	FormatVersion  uint32
-	BundleID       string
-	TenantID       string
-	ProviderID     string
-	KeyRef         string
-	WrappedDEK     []byte
-	SealedManifest []byte
-	// SignerPublicKey is the exporting deployment's public key and Signature
-	// its signature over buildTenantBundleSignedMessage.
+	FormatVersion uint32
+	BundleID      string
+	TenantID      string
+	ProviderID    string
+	KeyRef        string
+	// keyWrapAlgorithm names what WrappedDEK is wrapped with, and
+	// contentAlgorithm what the manifest and the databases are sealed with.
+	keyWrapAlgorithm string
+	contentAlgorithm string
+	WrappedDEK       []byte
+	SealedManifest   []byte
+	// SignerPublicKey is the public form of the exporting deployment's signer,
+	// which names the algorithm of each of its keys, and Signature the
+	// signature of each key over buildTenantBundleSignedMessage.
 	SignerPublicKey []byte
 	Signature       []byte
 	Databases       []tenantBundleEntry
@@ -350,6 +362,8 @@ func buildTenantManifestAAD(b *TenantBundle) []byte {
 	writeLenPrefixed(&buf, []byte(b.TenantID))
 	writeLenPrefixed(&buf, []byte(b.ProviderID))
 	writeLenPrefixed(&buf, []byte(b.KeyRef))
+	writeLenPrefixed(&buf, []byte(b.keyWrapAlgorithm))
+	writeLenPrefixed(&buf, []byte(b.contentAlgorithm))
 	writeLenPrefixed(&buf, b.WrappedDEK)
 	return buf.Bytes()
 }
@@ -366,10 +380,63 @@ func buildTenantDatabaseAAD(bundleID, tenantID, database string, formatVersion u
 	return buf.Bytes()
 }
 
+// keyWrapAlgorithmNamer is implemented by a key-wrap provider that names the
+// algorithm it wraps a data key with.
+type keyWrapAlgorithmNamer interface {
+	KeyWrapAlgorithm() string
+}
+
+// keyWrapAlgorithmOf names the algorithm p wraps a data key with. It is empty
+// for a provider that does not name one.
+func keyWrapAlgorithmOf(p keywrap.Provider) string {
+	switch p := p.(type) {
+	case keyWrapAlgorithmNamer:
+		return p.KeyWrapAlgorithm()
+	case *keywrap.SoftwareProvider:
+		return dek.Algorithm
+	}
+	return ""
+}
+
+// tenantBundleEnvelope is the envelope a bundle is sealed in, with the name of
+// the algorithm its data key is wrapped with.
+type tenantBundleEnvelope struct {
+	*envelopeSetup
+	keyWrapAlgorithm string
+}
+
+// newTenantBundleEnvelope names the algorithm provider wrapped env's data key
+// with. It refuses a provider that does not name one.
+func newTenantBundleEnvelope(env *envelopeSetup, provider keywrap.Provider) (*tenantBundleEnvelope, error) {
+	name := keyWrapAlgorithmOf(provider)
+	if name == "" {
+		return nil, &TenantBundleAlgorithmError{Use: tenantBundleKeyWrapUse}
+	}
+	return &tenantBundleEnvelope{envelopeSetup: env, keyWrapAlgorithm: name}, nil
+}
+
+// checkTenantBundleAlgorithms refuses b when it names a content encryption
+// this build does not have, or a key wrap that is not the one its key-wrap
+// provider uses on this deployment. The provider is not asked to unwrap
+// anything.
+func (s *BackupService) checkTenantBundleAlgorithms(b *TenantBundle) error {
+	if b.contentAlgorithm != tenantBundleContentAlgorithm {
+		return &TenantBundleAlgorithmError{BundleID: b.BundleID, Use: tenantBundleContentUse, Algorithm: b.contentAlgorithm}
+	}
+	provider, err := keywrap.Lookup(s.keyWrapRegistry(), b.ProviderID)
+	if err != nil {
+		return wrapKeyWrapLookupError(err, b.BundleID)
+	}
+	if b.keyWrapAlgorithm == "" || b.keyWrapAlgorithm != keyWrapAlgorithmOf(provider) {
+		return &TenantBundleAlgorithmError{BundleID: b.BundleID, Use: tenantBundleKeyWrapUse, Algorithm: b.keyWrapAlgorithm}
+	}
+	return nil
+}
+
 // tenantKeyEnvelope wraps a fresh bundle data key under the tenant's own
 // key-encryption key, resolved through src. It refuses a tenant whose key
 // cannot be resolved, and a requested reference wantRef that is not that key's.
-func tenantKeyEnvelope(ctx context.Context, src tenantExportKeySource, tenantID, wantRef string) (*envelopeSetup, error) {
+func tenantKeyEnvelope(ctx context.Context, src tenantExportKeySource, tenantID, wantRef string) (*tenantBundleEnvelope, error) {
 	provider, keyRef, err := src.tenantExportKey(ctx, tenantID)
 	if err != nil || provider == nil || keyRef != wantRef {
 		return nil, &TenantExportStrictKeyError{TenantID: tenantID, Err: err}
@@ -387,19 +454,28 @@ func tenantKeyEnvelope(ctx context.Context, src tenantExportKeySource, tenantID,
 	if err != nil {
 		return nil, &BackupDecryptionFailedError{Err: err}
 	}
-	return &envelopeSetup{gcm: gcm, providerID: provider.ProviderID(), keyRef: keyRef, wrappedDEK: wrappedDEK}, nil
+	env := &envelopeSetup{gcm: gcm, providerID: provider.ProviderID(), keyRef: keyRef, wrappedDEK: wrappedDEK}
+	return newTenantBundleEnvelope(env, provider)
 }
 
 // tenantExportEnvelope returns the envelope an export is sealed in. A strict
 // tenant's is wrapped under the tenant's own key or refused; the caller's
 // provider is never consulted for it.
-func (s *BackupService) tenantExportEnvelope(ctx context.Context, src TenantDatabaseSource, opts ExportTenantOptions) (*envelopeSetup, error) {
+func (s *BackupService) tenantExportEnvelope(ctx context.Context, src TenantDatabaseSource, opts ExportTenantOptions) (*tenantBundleEnvelope, error) {
 	strict, err := src.TenantExportStrict(ctx, opts.TenantID)
 	if err != nil {
 		return nil, &TenantExportError{TenantID: opts.TenantID, Err: err}
 	}
 	if !strict {
-		return s.prepareEnvelope(ctx, BackupOptions{KeyProviderID: opts.KeyProviderID, KeyRef: opts.KeyRef})
+		env, err := s.prepareEnvelope(ctx, BackupOptions{KeyProviderID: opts.KeyProviderID, KeyRef: opts.KeyRef})
+		if err != nil {
+			return nil, err
+		}
+		provider, err := keywrap.Lookup(s.keyWrapRegistry(), env.providerID)
+		if err != nil {
+			return nil, wrapKeyWrapLookupError(err, "")
+		}
+		return newTenantBundleEnvelope(env, provider)
 	}
 	keySrc, ok := src.(tenantExportKeySource)
 	if !ok {
@@ -434,16 +510,18 @@ func (s *BackupService) ExportTenant(ctx context.Context, src TenantDatabaseSour
 	sort.Strings(names)
 
 	bundle := &TenantBundle{
-		FormatVersion: tenantBundleFormatVersion,
-		BundleID:      s.idGen(),
-		TenantID:      opts.TenantID,
-		ProviderID:    env.providerID,
-		KeyRef:        env.keyRef,
-		WrappedDEK:    env.wrappedDEK,
+		FormatVersion:    tenantBundleFormatVersion,
+		BundleID:         s.idGen(),
+		TenantID:         opts.TenantID,
+		ProviderID:       env.providerID,
+		KeyRef:           env.keyRef,
+		keyWrapAlgorithm: env.keyWrapAlgorithm,
+		contentAlgorithm: tenantBundleContentAlgorithm,
+		WrappedDEK:       env.wrappedDEK,
 	}
 	manifest := &tenantBundleManifest{
 		FormatVersion:   bundle.FormatVersion,
-		Algorithm:       manifestAlgorithm,
+		Algorithm:       bundle.contentAlgorithm,
 		BundleID:        bundle.BundleID,
 		TenantID:        opts.TenantID,
 		TenantName:      opts.TenantName,
@@ -480,7 +558,10 @@ func (s *BackupService) ExportTenant(ctx context.Context, src TenantDatabaseSour
 		return nil, &TenantExportError{TenantID: opts.TenantID, Err: err}
 	}
 	bundle.SignerPublicKey = s.bundleSigner.PublicKey()
-	bundle.Signature = s.bundleSigner.sign(buildTenantBundleSignedMessage(bundle))
+	bundle.Signature, err = s.bundleSigner.sign(buildTenantBundleSignedMessage(bundle))
+	if err != nil {
+		return nil, &TenantExportError{TenantID: opts.TenantID, Err: err}
+	}
 
 	encoded, err := EncodeTenantBundle(bundle)
 	if err != nil {
@@ -576,9 +657,10 @@ func (r *tenantRestoreRun) outcome(createErr error) error {
 	return &TenantImportIncompleteError{TenantID: r.manifest.TenantID, Database: r.database, Err: createErr}
 }
 
-// openTenantBundle authenticates b against the trust set, unwraps its data
-// key, opens the manifest, checks the exact database set, and verifies and
-// decrypts every database. Nothing is written.
+// openTenantBundle authenticates b against the trust set, refuses an algorithm
+// this deployment does not allow, unwraps its data key, opens the manifest,
+// checks the exact database set, and verifies and decrypts every database.
+// Nothing is written.
 func (s *BackupService) openTenantBundle(ctx context.Context, b *TenantBundle, keyRefOverride string) (*tenantBundleManifest, map[string][]byte, error) {
 	if b.FormatVersion != tenantBundleFormatVersion {
 		return nil, nil, &TenantBundleVersionError{FormatVersion: b.FormatVersion}
@@ -586,6 +668,9 @@ func (s *BackupService) openTenantBundle(ctx context.Context, b *TenantBundle, k
 	// The signer is checked first: a bundle from outside the trust set never
 	// reaches the key-wrap provider.
 	if err := s.checkTenantBundleSignature(b); err != nil {
+		return nil, nil, err
+	}
+	if err := s.checkTenantBundleAlgorithms(b); err != nil {
 		return nil, nil, err
 	}
 	gcm, err := s.resolveDEK(ctx, &backupEntry{
@@ -605,7 +690,7 @@ func (s *BackupService) openTenantBundle(ctx context.Context, b *TenantBundle, k
 	if err := json.Unmarshal(plain, &manifest); err != nil {
 		return nil, nil, tampered
 	}
-	if manifest.FormatVersion != b.FormatVersion || manifest.Algorithm != manifestAlgorithm ||
+	if manifest.FormatVersion != b.FormatVersion || manifest.Algorithm != b.contentAlgorithm ||
 		manifest.BundleID != b.BundleID || manifest.TenantID != b.TenantID ||
 		manifest.ProviderID != b.ProviderID || manifest.KeyRef != b.KeyRef ||
 		len(manifest.Databases) != len(b.Databases) {
@@ -631,9 +716,9 @@ func (s *BackupService) openTenantBundle(ctx context.Context, b *TenantBundle, k
 }
 
 // EncodeTenantBundle frames b as the magic, then length-prefixed fields
-// (format version, bundle ID, tenant ID, provider ID, key reference, wrapped
-// data key, sealed manifest, signer public key, signature, database count) and
-// each database's name and stored bytes. The framing is canonical: a bundle
+// (format version, bundle ID, tenant ID, provider ID, key reference, key-wrap
+// algorithm, content algorithm, wrapped data key, sealed manifest, signer
+// public key, signature, database count) and each database's name and stored bytes. The framing is canonical: a bundle
 // has one encoding, and DecodeTenantBundle refuses trailing bytes. A field over
 // the length prefix's limit is refused.
 func EncodeTenantBundle(b *TenantBundle) ([]byte, error) {
@@ -647,6 +732,8 @@ func EncodeTenantBundle(b *TenantBundle) ([]byte, error) {
 	writeLenPrefixed(&buf, []byte(b.TenantID))
 	writeLenPrefixed(&buf, []byte(b.ProviderID))
 	writeLenPrefixed(&buf, []byte(b.KeyRef))
+	writeLenPrefixed(&buf, []byte(b.keyWrapAlgorithm))
+	writeLenPrefixed(&buf, []byte(b.contentAlgorithm))
 	writeLenPrefixed(&buf, b.WrappedDEK)
 	writeLenPrefixed(&buf, b.SealedManifest)
 	writeLenPrefixed(&buf, b.SignerPublicKey)
@@ -673,6 +760,8 @@ func checkTenantBundleFields(b *TenantBundle) error {
 		{"tenant id", []byte(b.TenantID)},
 		{"provider id", []byte(b.ProviderID)},
 		{"key ref", []byte(b.KeyRef)},
+		{"key wrap algorithm", []byte(b.keyWrapAlgorithm)},
+		{"content algorithm", []byte(b.contentAlgorithm)},
 		{"wrapped key", b.WrappedDEK},
 		{"manifest", b.SealedManifest},
 		{"signer public key", b.SignerPublicKey},
@@ -741,15 +830,17 @@ func DecodeTenantBundle(data []byte) (*TenantBundle, error) {
 	}
 	r := &tenantBundleReader{data: framed}
 	b := &TenantBundle{
-		FormatVersion:   r.uint32Field("format version"),
-		BundleID:        string(r.field("bundle id")),
-		TenantID:        string(r.field("tenant id")),
-		ProviderID:      string(r.field("provider id")),
-		KeyRef:          string(r.field("key ref")),
-		WrappedDEK:      r.field("wrapped key"),
-		SealedManifest:  r.field("manifest"),
-		SignerPublicKey: r.field("signer public key"),
-		Signature:       r.field("signature"),
+		FormatVersion:    r.uint32Field("format version"),
+		BundleID:         string(r.field("bundle id")),
+		TenantID:         string(r.field("tenant id")),
+		ProviderID:       string(r.field("provider id")),
+		KeyRef:           string(r.field("key ref")),
+		keyWrapAlgorithm: string(r.field("key wrap algorithm")),
+		contentAlgorithm: string(r.field("content algorithm")),
+		WrappedDEK:       r.field("wrapped key"),
+		SealedManifest:   r.field("manifest"),
+		SignerPublicKey:  r.field("signer public key"),
+		Signature:        r.field("signature"),
 	}
 	count := r.uint32Field("database count")
 	if r.err != nil {

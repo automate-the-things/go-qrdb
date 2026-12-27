@@ -522,8 +522,12 @@ type Infra struct {
 	KeyDir string
 
 	// TenantBundleSigningKey names the key file a tenant export is signed
-	// with, a bare file name inside KeyDir: one PKCS #8 PEM block with an
-	// Ed25519 private key. It is set together with TenantBundleTrust.
+	// with, a bare file name inside KeyDir: a PKCS #8 PEM block with an
+	// Ed25519 or ECDSA P-256 private key, followed by one with an ML-DSA
+	// private key. An Algorithm header in each block names its key's
+	// algorithm. A file with one key alone states so in a Class header,
+	// "classical" or "post-quantum". It is set together with
+	// TenantBundleTrust.
 	// BuildServices refuses the node when only one of the two is set, or
 	// when a file one of them names cannot be loaded. With both empty the
 	// node refuses every tenant export and import.
@@ -531,7 +535,9 @@ type Infra struct {
 
 	// TenantBundleTrust names the public key files of the deployments whose
 	// tenant bundles this node imports, each a bare file name inside KeyDir
-	// with one PKIX PEM block. A node that imports its own bundles lists its
+	// with the PKIX PEM blocks of one signing key file's public keys, in the
+	// same order and with the same headers. The node accepts a deployment's
+	// bundles only with the algorithms its file names. A node that imports its own bundles lists its
 	// own public key too.
 	TenantBundleTrust []string
 
