@@ -2203,6 +2203,22 @@ func TestImportShard_RefusesAndSelects(t *testing.T) {
 			t.Errorf("%s: the store holds %d records", name, n)
 		}
 	}
+
+	for _, part := range []string{
+		databasesShardPart("default/k", "v", "second/k", "w"),
+		wholeShardPart("snap", "default/k", "v", "second/k", "w"),
+	} {
+		shard := &databaseShard{}
+		src := tenantSource("acme", memory.NewStorage())
+		src.Unit.Databases, src.Shard = []string{"default", "second"}, shard
+		selected := BackupUnit{Kind: BackupUnitTenant, TenantID: "acme", Databases: []string{"second"}}
+		if err := NewLocalUnitProvider(openFence(), fixedSources(src), "").RestoreUnit(context.Background(), selected, encodeUnitParts(nil, []byte(part), nil, nil)); err != nil {
+			t.Errorf("RestoreUnit of one database = %v", err)
+		}
+		if want := map[string]string{"second/k": "w"}; !maps.Equal(shard.kv, want) || shard.imported != "" {
+			t.Errorf("the shard holds %v and snapshot %q, want %v and none", shard.kv, shard.imported, want)
+		}
+	}
 }
 
 // Records of selected databases are never written or read without the shard's
