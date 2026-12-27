@@ -583,9 +583,12 @@ A move of a shared shard keeps the number of voters as it was:
 **Start the replica on the target.** Nothing starts a shared shard there by
 itself. The node running the move logs `rebalance: adding replica` with the
 shard and the new replica ID; start that replica on the target with the admin
-start-shard call and `join` set. The move gives up after 30 seconds in which
-the new replica makes no progress, or after 10 minutes in all. A move sent over
-REST also ends with its request, after 60 seconds.
+start-shard call and `join` set. Each wait for the new replica, in steps 2 and
+3, gives up after 30 seconds without progress, or after 10 minutes in all. A
+move sent over REST also ends with its request, after 60 seconds at most, and
+the server sends no answer after 30. A client that gives up sooner ends the move
+too: over REST and gRPC `qrdb` waits for `--timeout`, 10 seconds by default, so
+raise it for a move.
 
 The move runs on the shard's leader, and REST forwards the request there. When
 the source is the leader it hands leadership over first.
