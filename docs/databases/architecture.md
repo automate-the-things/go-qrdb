@@ -465,10 +465,12 @@ has to reclaim the keyspace. `DROP DATABASE` therefore reclaims, in this order:
    (platform) database runs this step too: the log service keeps its logs
    under the `system` tenant (`routingTenant`), and `DropDatabaseLogs` and
    `CheckDropDatabaseLogs` map its empty tenant there.
-3. Its barrier, if it had one.
+3. Its objects, if it keeps its data in object storage, and then its barrier,
+   if it had one.
 4. Its configuration directory, which for a database with a dedicated store
    also holds that store's files.
-5. Its catalog entry.
+5. Its catalog entry. The namespace of an object-storage database is released
+   at the provider after this; a release that fails is tried again later.
 
 **Fence first, dependents next, the record that makes the database
 resolvable last.** The dependents-before-record half is what makes a residue
@@ -575,7 +577,9 @@ daemon provisions its configured databases only after the data plane has
 attached the reclaimer. Boot provisioning (`Manager.Provision`) opens the configured name when the
 catalog already records it, from an earlier boot or another node. Otherwise
 it creates it with the empty incarnation, which every node provisioning the
-same configured name agrees on. It clears a tombstone to absent and refuses a
+same configured name agrees on; an object-storage database gets a fresh
+incarnation instead. A raft configuration is refused with
+`*database.ProvisionRaftError`. Provisioning clears a tombstone to absent and refuses a
 marker live under another incarnation, like a create.
 
 A failed drop is rolled back by the drop that holds the catalog record's drop
@@ -634,37 +638,37 @@ activation later happens, only its next write.
 
 The fence (`Database.Dropping`) is its own field, deliberately independent
 of `Database.Status`. Status answers its own question —
-was there an open backend for step 2 to close — undisturbed by the fence;
+was there an open backend for the drop to close — undisturbed by the fence;
 Close, and the boot-time barrier re-registration that also writes Status,
 would otherwise be able to silently clear the fence as a side effect of
 work that has nothing to do with a drop. It also means a database a crash
 left mid-drop reopens on restart as an ordinary `StatusOpen` (or
-`StatusSealed`) database with `Dropping` true: the retried `Drop`'s own
-step 2 still finds a backend to close, and the OWNING tenant's
+`StatusSealed`) database with `Dropping` true: the retried `Drop`
+still finds a backend to close, and the OWNING tenant's
 `DropForTenant` — which checks ownership directly against the catalog
 rather than through the fenced `Get`, precisely so this retry is possible —
 can still finish the job.
 
-With this order, the worst an interrupted drop leaves is a **fenced, empty
-database**: unresolvable to ordinary operations, but still in the catalog, so
-re-issuing the drop finishes it — the reclamation is idempotent, and an
+With this order, the worst an interrupted drop leaves is a **fenced database**
+with some, all or none of its data: unresolvable to ordinary operations, but
+still in the catalog, so re-issuing the drop finishes it — the reclamation is idempotent, and an
 already-empty keyspace is a success. A crash between the fence and the
 catalog removal is indistinguishable from an interrupted drop still in
 progress: the fence is persisted in the database's catalog record, so a
 restart reopens it fenced rather than silently resolvable again.
 
-A reclamation that fails **fails the whole drop**. The database, its catalog
-record and its data are left exactly as they were — the fence clears, and
-Status was never touched in the first place — because reporting a
-successful drop over data that is still in the store is worse than
-refusing, and a permanently fenced database from a failed attempt would
-turn one failure into an outage.
+A reclamation that fails **fails the whole drop**, because reporting a
+successful drop over data that is still in the store is worse than refusing.
+When the keyspace reclamation fails, the fence is rolled back and the
+database and its catalog record stay; keys already deleted are not restored.
+A failure in a later step — the logs, the objects, closing the backend, the
+directory — leaves the database fenced until the drop is issued again.
 
 **A dedicated-raft (`IsolationRaft`) database needs a second, REPLICATED
 fence, and has one.** Its existence and ownership are authoritative in the
-replicated placement table, not a node's database manager — a follower's local
-`database.Manager` entry may legitimately be absent even though the
-follower hosts a live replica (see `RaftBackendFactory`) — so a fence that
+replicated placement table, not a node's database manager — a replica
+is resolved through that table, not through `database.Manager` (see
+`RaftBackendFactory`) — so a fence that
 only lived in `database.Manager` would close the race solely on the node
 that issued the `Drop`. `DropForTenant` (and `Drop`, which shares the same
 logic) therefore commits a second fence, `placement.Placement.Dropping`,
@@ -706,8 +710,8 @@ before the write, which leaves a window between the check and the write.
 writes to that store directly; its drop closes and removes the whole store,
 so a late write has no keyspace to survive in, and the check before the
 write only turns a closed-store failure into `database.DroppingError`.
-Leases are global, not scoped to a database; attaching a lease to a key is
-a KV or MVCC write and is guarded.
+A lease ID is unique in the store, and a lease belongs to the database that
+granted it; attaching a lease to a key is a KV or MVCC write and is guarded.
 
 **The default database cannot be dropped.** Every tenant's unscoped requests
 resolve to it and the bootstrap records live in it, so every drop entry
@@ -723,8 +727,10 @@ through when it is updating an EXISTING entry — the fence
 membership change (`addObserverReplica`/`removeReplicaFromGroup`), and the
 reconciler's own observer-promotion writes all read-then-CAS against the
 exact snapshot they read, so a write that lands between that read and the
-CAS is retried against the fresh value instead of silently discarding it or
-being silently discarded itself. A replica removal confirms its snapshot
+CAS is neither silently discarded nor silently discards the other. The fence
+writes and `Store.RemoveReplica` read again and retry; a scale or a move step
+fails with `*placement.ConflictError`; a promotion waits for the reconciler's
+next pass. A replica removal confirms its snapshot
 with a CAS before evicting the replica from Raft, and records the eviction
 afterwards with `Store.RemoveReplica`, which applies to the entry as it then
 stands. A KV backend with no `AtomicKV` support
@@ -746,12 +752,11 @@ service the drop.** `DropForTenant` resolves the local record through
 returns the database while its own local fence is set, since resuming this
 very drop's claim is exactly the one caller that fence must never refuse --
 BEFORE it ever touches the replicated placement fence. A request that
-reaches a node with no local record at all (an ordinary, load-balanced
-client landing on a non-authoritative replica -- a dedicated-raft
-database's local `database.Manager` record exists only on the node that
-created it) is refused immediately, unless `Placement.DropCommitted` (see
-below) already proves an earlier attempt, on whichever node held the
-record, finished the local half. This closes the cross-node half of two-
+names a database the catalog holds no record of for the caller's tenant (the
+catalog is replicated, so a node opens a database another node created on
+first use) is refused immediately, unless `Placement.DropCommitted` (see
+below) already proves an earlier attempt, on whichever node ran it,
+finished the local half. This closes the cross-node half of two-
 `Drop`-attempts-racing outright: only the one node that can legitimately
 progress a drop is ever allowed to claim its fence in the first place.
 
@@ -782,18 +787,18 @@ discarded, so a later retry is never stranded believing a marker was set
 that never actually committed.
 
 **`Placement.DropCommitted` tells a legitimate retry-after-teardown apart
-from a request that reached a node with no local record.**
+from a request for a database with no catalog record.**
 `manager.DropForTenant` returning `NotFoundError` is otherwise ambiguous:
-it means either "an earlier attempt on this node already finished the local
-drop" (a legitimate retry that only needs to finish the placement teardown)
-or "this node never had the local record at all" (refused upfront, per
+it means either "an earlier attempt already removed the catalog record"
+(a legitimate retry that only needs to finish the placement teardown)
+or "there never was a record for this tenant" (refused upfront, per
 above). `DropCommitted`, set
 once — via `Store.MarkDropCommitted` — right before the placement entry is
 removed at the end of a successful drop, is the signal that tells them
 apart: only when it is already true does `DropForTenant` finish the
 placement teardown on a `NotFoundError`; otherwise the error is returned as
 the genuine failure it is, and the fenced placement entry survives for a
-retry against the node that actually holds the record. The same
+retry. The same
 `GetForTenantIgnoringFence` resolution also recovers Backend/Replicas/
 DedicatedWAL for a RESUMED drop (one whose local fence survived a restart),
 so the tenant's quota is still released correctly even though `GetForTenant`
