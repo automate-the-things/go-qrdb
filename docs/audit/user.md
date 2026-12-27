@@ -1,6 +1,6 @@
 # Audit — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Who did what, when, and whether it worked. Auditing is on by default.
@@ -37,8 +37,9 @@ auth:
 qrdb audit query --from 2026-08-01T00:00:00Z --limit 100 --output json
 ```
 
-Times are RFC3339. Without a range you get the most recent events up to the
-limit.
+Times are RFC3339. Events come back oldest first, so without a range you get
+the oldest events in the active file, up to the limit. Set `--from`, or page
+with `--cursor`, to reach recent ones.
 
 ## Common tasks
 
@@ -158,6 +159,7 @@ A Go program that gates audit access with the SDK's RBAC authorizer
 - `sdk.PermissionAuditQuery` (`audit:query`)
 - `sdk.PermissionAuditStream` (`audit:stream`)
 - `sdk.PermissionAuditDelete` (`audit:delete`)
+- `sdk.PermissionAuditVerify` (`audit:verify`)
 
 Each one has the same value as the permission the server checks.
 `audit:delete` names deleting audit events under retention administration.
