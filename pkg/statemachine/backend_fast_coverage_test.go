@@ -34,6 +34,10 @@ func TestFastBackend_Scan_CacheOnly(t *testing.T) {
 	_ = b.Put([]byte("other/x"), []byte("vx"))
 	b.wg.Wait()
 
+	// Take the keys out of the storage, so only the cache can answer.
+	_ = store.Delete([]byte("scan/a"))
+	_ = store.Delete([]byte("scan/b"))
+
 	m, err := b.Scan([]byte("scan/"), 0)
 	if err != nil {
 		t.Fatalf("Scan failed: %v", err)
@@ -103,6 +107,9 @@ func TestFastBackend_Scan_TombstonedKeysExcluded(t *testing.T) {
 	// Delete ts/a via cache tombstone.
 	_ = b.Delete([]byte("ts/a"))
 	b.wg.Wait()
+
+	// Put the key back in the storage, so only the tombstone can hide it.
+	_ = store.Set([]byte("ts/a"), []byte("va"))
 
 	m, err := b.Scan([]byte("ts/"), 0)
 	if err != nil {
