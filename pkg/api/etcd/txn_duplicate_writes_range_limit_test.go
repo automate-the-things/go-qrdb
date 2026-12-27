@@ -23,8 +23,9 @@ import (
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 )
 
-// Review findings #2484 of PR #2449.
-
+// TestTxn_RefusesTwoWritesOfOneKey checks that a transaction whose branch
+// writes one key twice is refused as a duplicate key and writes nothing, and
+// that writes of distinct keys are not.
 func TestTxn_RefusesTwoWritesOfOneKey(t *testing.T) {
 	s := newTxnStack(t)
 	s.put(t, "k", "v0")
@@ -57,6 +58,9 @@ func TestTxn_RefusesTwoWritesOfOneKey(t *testing.T) {
 	}
 }
 
+// TestTxn_RangeSortsAndBoundsBeforeTheLimit checks that a range inside a
+// transaction sorts and applies its revision bounds before its limit, as the
+// standalone Range does.
 func TestTxn_RangeSortsAndBoundsBeforeTheLimit(t *testing.T) {
 	s := newTxnStack(t)
 	s.put(t, "r/a", "1")
