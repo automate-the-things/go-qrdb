@@ -265,7 +265,11 @@ print the tags), then `scripts/ci-image.sh save` writes each image's
 `docker save` tar and its image ID, and the job uploads the tars as the
 artifacts `toolchain-image` and `it-image` (retention one day, compression
 level 1, a missing file an error) and outputs `toolchain_image`,
-`toolchain_id`, `it_image` and `it_id`. Every consumer downloads its artifact
+`toolchain_id`, `it_image` and `it_id`. The upload of `it-image` has a step
+time limit of 30 minutes, its second attempt one of 20, and each download of
+it one of 10; a transfer that
+fails or reaches its limit is tried once more, and a second failure fails the
+job (`test/buildgates/ci_it_image_upload_test.go`). Every consumer downloads its artifact
 to `$RUNNER_TEMP/<artifact>` and runs
 `scripts/ci-image.sh load "$RUNNER_TEMP/<artifact>" "$IMAGE" "$ID"` before its
 first stage of that image: the load refuses an image whose ID is not the one
