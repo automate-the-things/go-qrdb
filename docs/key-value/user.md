@@ -28,8 +28,8 @@ qrdb kv range hello          # table of key, value and revisions
 qrdb kv del hello            # prints OK
 ```
 
-Without `--server` the CLI uses the socket `/var/run/qrdbd/qrdbd.sock` when it
-exists, and otherwise gRPC on `localhost:63003`.
+Without `--server` the CLI uses the socket `/var/run/qrdbd/qrdbd.sock`. With
+`--transport grpc` and no `--server` it uses `localhost:63003`.
 
 `qrdb kv range <start>` with no end key returns the keys that begin with
 `start`.
@@ -299,9 +299,8 @@ not a fault. For `put-if-absent` the key is already held; for the compare verbs
 the stored value is no longer the one you expected. Read the key to see who
 holds it and what it says now. Retrying unchanged will answer `false` forever.
 
-**A client says it has no guarded verbs** — `client.KV().(transport.GuardedKVClient)`
-reporting false means the client is talking to a server that does not carry
-them, and a call made anyway returns an "unsupported capability" error rather
-than a wrong answer. Every transport carries them, so a false here means the
-server is older than the client. Upgrade the server, or fall back to a
-transaction.
+**A guarded verb returns an "unsupported capability" error** — the server is
+older than the client and does not carry the verb. Nothing was written. The type
+assertion `client.KV().(transport.GuardedKVClient)` does not show this: it looks
+at the client only, and every SDK transport passes it. Upgrade the server, or
+fall back to a transaction.

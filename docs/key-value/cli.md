@@ -1,6 +1,6 @@
 # Key-Value Store — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb kv`. Three top-level aliases exist for the most common
@@ -102,7 +102,7 @@ prefix lies inside one.
 ## `qrdb kv range <start> [end]`
 
 Return key-value pairs in the half-open interval `[start, end)`. With `end`
-omitted, returns all keys `>= start`.
+omitted, returns the keys that begin with `start`.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
@@ -110,7 +110,7 @@ omitted, returns all keys `>= start`.
 | `--limit` | int | unlimited | maximum keys returned |
 | `--revision` | int | current | query at a specific MVCC revision |
 | `--keys-only` | bool | false | omit values |
-| `--count-only` | bool | false | print only `Count: N` |
+| `--count-only` | bool | false | table output prints only `Count: N` |
 | `--sort-by` | string | — | `key`, `value`, `version`, `create`, `mod` |
 | `--sort-order` | string | — | `asc`, `desc` |
 
