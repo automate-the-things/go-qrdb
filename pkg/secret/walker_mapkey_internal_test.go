@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package secret
 
@@ -208,6 +207,40 @@ func TestCompareMapEntries_SameNameDistinctKeyTypesIgnoreValues(t *testing.T) {
 	after := compareMapEntries(mapEntry{key: ka, val: reflect.ValueOf("a")}, mapEntry{key: kb, val: reflect.ValueOf("z")})
 	if before == 0 || before != after {
 		t.Fatalf("order = %d with one pair of values and %d with them swapped, want one nonzero order", before, after)
+	}
+}
+
+// TestCompareMapKeys_SameNameDistinctShapesByShape pins that two distinct
+// same-named types of different shapes are ordered by their shape (field A
+// before field B), never by the address of their type descriptors.
+func TestCompareMapKeys_SameNameDistinctShapesByShape(t *testing.T) {
+	b := ifaceValue(func() any { type local struct{ B int }; return local{0} }())
+	a := ifaceValue(func() any { type local struct{ A int }; return local{9} }())
+	if got := compareMapKeys(a, b); got != -1 {
+		t.Fatalf("compareMapKeys(A, B) = %d, want -1", got)
+	}
+	short := ifaceValue(func() any { type local [1]int; return local{9} }())
+	long := ifaceValue(func() any { type local [2]int; return local{0, 0} }())
+	if got := compareMapKeys(long, short); got != 1 {
+		t.Fatalf("compareMapKeys([2]int, [1]int) = %d, want 1", got)
+	}
+}
+
+// TestCompareMapKeys_SameNameSameShapeByContent pins that keys of two distinct
+// same-named types of one shape are ordered by their contents whichever type
+// holds which content, and by type identity only when the contents are equal.
+func TestCompareMapKeys_SameNameSameShapeByContent(t *testing.T) {
+	mkA := func(s string) reflect.Value { type key string; return ifaceValue(key(s)) }
+	mkB := func(s string) reflect.Value { type key string; return ifaceValue(key(s)) }
+	if got := compareMapKeys(mkA("a"), mkB("b")); got != -1 {
+		t.Fatalf("compareMapKeys(A(a), B(b)) = %d, want -1", got)
+	}
+	if got := compareMapKeys(mkB("a"), mkA("b")); got != -1 {
+		t.Fatalf("compareMapKeys(B(a), A(b)) = %d, want -1", got)
+	}
+	ab := compareMapKeys(mkA("x"), mkB("x"))
+	if ab == 0 || compareMapKeys(mkB("x"), mkA("x")) != -ab {
+		t.Fatalf("equal contents of distinct types: order %d, want nonzero and antisymmetric", ab)
 	}
 }
 

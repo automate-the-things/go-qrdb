@@ -1,30 +1,36 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
 import (
+	"crypto/tls"
 	"errors"
 	"net"
+	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -41,7 +47,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 )
 
-var methodRulePolicy = ratelimit.Policy{RatePerSecond: 1, Burst: 1}
+// methodRulePolicy admits one call and does not measurably refill within a
+// test.
+var methodRulePolicy = ratelimit.Policy{RatePerSecond: 1.0 / 3600, Burst: 1}
 
 // startWithMethodRule starts a REST and gRPC node serving healthModule, with
 // one rate-limit rule naming method, and returns the server and Start's error.
@@ -115,10 +123,8 @@ func TestStart_MethodRuleRefusedOnListenerThatIgnoresIt(t *testing.T) {
 		flags protocolFlags
 		want  authmw.Transport
 	}{
-		{"rest", protocolFlags{rest: true, grpc: true}, authmw.TransportREST},
-		{"grpc", protocolFlags{grpc: true}, authmw.TransportGRPC},
+		{"quic beside rest and grpc", protocolFlags{rest: true, grpc: true, quic: true}, authmw.TransportQUIC},
 		{"quic", protocolFlags{quic: true}, authmw.TransportQUIC},
-		{"unix", protocolFlags{unix: true}, authmw.TransportUnix},
 		{"mcp", protocolFlags{mcp: true}, authmw.TransportMCP},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -128,6 +134,82 @@ func TestStart_MethodRuleRefusedOnListenerThatIgnoresIt(t *testing.T) {
 				t.Fatalf("Start = %T(%v), want *ratelimit.UnenforcedMethodRuleError naming %s on %s", err, err, healthpb.Health_Check_FullMethodName, tc.want)
 			}
 			requireNoListener(t, srv)
+		})
+	}
+}
+
+// TestStart_MethodRuleThrottlesRESTListener: a node whose REST listener is
+// the only one starts with a rule on a module method, and the second call
+// through the real listener is throttled (#2357).
+func TestStart_MethodRuleThrottlesRESTListener(t *testing.T) {
+	srv, _, err := startMethodRuleNode(t, testConfigFull(t, protocolFlags{rest: true}, ""), healthpb.Health_Check_FullMethodName, healthModule{})
+	if err != nil {
+		t.Fatalf("Start with a rule the REST listener enforces: %v", err)
+	}
+	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: testServerCAPool(t), ServerName: "localhost", MinVersion: tls.VersionTLS13,
+	}}}
+	t.Cleanup(hc.CloseIdleConnections)
+	check := func() (int, string) {
+		t.Helper()
+		resp, err := hc.Post("https://"+srv.RESTAddr()+healthpb.Health_Check_FullMethodName, "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatalf("POST %s: %v", healthpb.Health_Check_FullMethodName, err)
+		}
+		if err := resp.Body.Close(); err != nil {
+			t.Fatalf("close the response body: %v", err)
+		}
+		return resp.StatusCode, resp.Header.Get("Retry-After")
+	}
+	if code, _ := check(); code != http.StatusOK {
+		t.Fatalf("first call = %d, want 200", code)
+	}
+	// methodRulePolicy refills one call an hour, so the wait is an hour less the
+	// time since the first call.
+	code, retryAfter := check()
+	if seconds, err := strconv.Atoi(retryAfter); code != http.StatusTooManyRequests || err != nil || seconds > 3600 || seconds < 3540 {
+		t.Fatalf("second call = %d, Retry-After %q, want 429 and about 3600", code, retryAfter)
+	}
+}
+
+// TestMethodRule_ThrottlesOverListener: a node serving gRPC or Unix accepts a
+// rule on a module's method, and the second call through the real listener is
+// refused ResourceExhausted while the module's other method is still served.
+func TestMethodRule_ThrottlesOverListener(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		flags  protocolFlags
+		target func(*Server) string
+	}{
+		{"grpc", protocolFlags{grpc: true}, (*Server).GRPCAddr},
+		{"unix", protocolFlags{unix: true}, func(s *Server) string { return "unix:" + s.UnixAddr() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfigFull(t, tc.flags, filepath.Join(t.TempDir(), "qrdb.sock"))
+			srv, _, err := startMethodRuleNode(t, cfg, healthpb.Health_Check_FullMethodName, healthModule{})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			conn, err := grpc.NewClient(tc.target(srv), grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
+				RootCAs:    testServerCAPool(t),
+				ServerName: "localhost",
+				MinVersion: tls.VersionTLS13,
+			})))
+			if err != nil {
+				t.Fatalf("NewClient: %v", err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			client := healthpb.NewHealthClient(conn)
+
+			if _, err := client.Check(t.Context(), &healthpb.HealthCheckRequest{}); err != nil {
+				t.Fatalf("first call: %v", err)
+			}
+			if _, err := client.Check(t.Context(), &healthpb.HealthCheckRequest{}); status.Code(err) != codes.ResourceExhausted {
+				t.Fatalf("second call: err = %v, want ResourceExhausted", err)
+			}
+			if _, err := client.List(t.Context(), &healthpb.HealthListRequest{}); err != nil {
+				t.Fatalf("the module's method with no rule: %v", err)
+			}
 		})
 	}
 }

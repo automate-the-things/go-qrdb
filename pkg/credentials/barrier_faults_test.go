@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package credentials
 
@@ -246,9 +251,12 @@ func TestBarrierFault_RotateWriteFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, backend := newFaultBarrierService(t)
 			require.NoError(t, svc.StoreCredential(ctx, "k", []byte("v1")))
+			// The store wrote version 1's metadata record.
+			metaBefore, err := svc.store.Get(ctx, metaKey("k"))
+			require.NoError(t, err)
 			tc.fault(backend)
 
-			_, err := svc.RotateCredential(ctx, "k", RotateOptions{NewValue: []byte("v2"), GracePeriod: time.Hour})
+			_, err = svc.RotateCredential(ctx, "k", RotateOptions{NewValue: []byte("v2"), GracePeriod: time.Hour})
 			requireOperationError(t, err, tc.op)
 			assert.ErrorIs(t, err, errInjectedFault)
 
@@ -257,8 +265,9 @@ func TestBarrierFault_RotateWriteFailures(t *testing.T) {
 			assert.Equal(t, "v1", string(got), "a failed commit leaves the current value")
 			_, err = svc.store.Get(ctx, versionKey("k", 1))
 			assert.ErrorIs(t, err, seal.ErrSecretNotFound, "a failed commit retains no version")
-			_, err = svc.store.Get(ctx, metaKey("k"))
-			assert.ErrorIs(t, err, seal.ErrSecretNotFound, "a failed commit writes no metadata")
+			metaAfter, err := svc.store.Get(ctx, metaKey("k"))
+			require.NoError(t, err)
+			assert.Equal(t, string(metaBefore), string(metaAfter), "a failed commit writes no metadata")
 		})
 	}
 }

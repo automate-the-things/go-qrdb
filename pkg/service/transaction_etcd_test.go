@@ -1,22 +1,23 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service_test
 
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -24,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -57,6 +59,10 @@ func (h *engineHost) ProposeWithMode(ctx context.Context, shardID uint64, cmd []
 	return h.SyncPropose(ctx, shardID, cmd)
 }
 
+func (h *engineHost) SyncRead(ctx context.Context, _ uint64, query interface{}) (interface{}, error) {
+	return h.eng.Lookup(ctx, query)
+}
+
 func (h *engineHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
 	return !h.inactive && !h.off[f]
 }
@@ -74,6 +80,79 @@ func newEngineTxn(t *testing.T) (service.TransactionServicer, *engineHost) {
 	})
 	host := &engineHost{eng: eng}
 	return service.NewTransactionService(host, 1), host
+}
+
+// TestIndexService_Page_WalkEachEntryOnce walks an index over a real MVCC
+// engine in pages of 3, with a put and a delete between pages: every record
+// that stands throughout the walk comes back exactly once, in value then key
+// order (SPEC row index-paging). It is here, beside engineHost, because
+// pkg/engine imports pkg/service, so the internal index tests cannot use it.
+func TestIndexService_Page_WalkEachEntryOnce(t *testing.T) {
+	_, host := newEngineTxn(t)
+	svc := service.NewIndexService(host, 1)
+	ctx := context.Background()
+	propose := func(cmd []byte, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		if _, err := host.SyncPropose(ctx, 1, cmd); err != nil {
+			t.Fatalf("propose: %v", err)
+		}
+	}
+	putDoc := func(key, value string) {
+		t.Helper()
+		propose(protocol.EncodeMVCCPut([]byte(key), []byte(`{"n":"`+value+`"}`), 0))
+	}
+
+	if err := svc.CreateIndex(ctx, "by_n", "n", index.IndexConfig{CaseSensitive: true}); err != nil {
+		t.Fatalf("CreateIndex: %v", err)
+	}
+	// Ten records over three values, put in reverse of the walk's order.
+	standing := []string{"doc-0", "doc-3", "doc-6", "doc-9", "doc-1", "doc-4", "doc-7", "doc-2", "doc-5", "doc-8"}
+	for i := 9; i >= 0; i-- {
+		putDoc(fmt.Sprintf("doc-%d", i), fmt.Sprintf("v%d", i%3))
+	}
+	// Records the walk loses before it reaches them.
+	doomed := []string{"gone-0", "gone-1", "gone-2"}
+	for _, key := range doomed {
+		putDoc(key, "v9")
+	}
+
+	var got []string
+	var last index.PageEntry
+	req := index.IndexPageRequest{IndexName: "by_n", Limit: 3}
+	for pages := 0; ; pages++ {
+		if pages > 10 {
+			t.Fatal("the walk did not end")
+		}
+		page, err := svc.Page(ctx, req)
+		if err != nil {
+			t.Fatalf("page %d: %v", pages, err)
+		}
+		if len(page.Entries) > req.Limit {
+			t.Fatalf("page %d holds %d entries, over its limit of %d", pages, len(page.Entries), req.Limit)
+		}
+		for _, e := range page.Entries {
+			if e.Value < last.Value || (e.Value == last.Value && string(e.Key) <= string(last.Key)) {
+				t.Fatalf("(%s, %s) follows (%s, %s)", e.Value, e.Key, last.Value, last.Key)
+			}
+			last = e
+			got = append(got, string(e.Key))
+		}
+		if !page.More {
+			break
+		}
+		req.After = page.Position
+		// A put behind the position and a delete ahead of it.
+		putDoc(fmt.Sprintf("new-%d", pages), "a")
+		if pages < len(doomed) {
+			propose(protocol.EncodeMVCCDelete([]byte(doomed[pages])))
+		}
+	}
+	if !slices.Equal(got, standing) {
+		t.Fatalf("the walk returned %v, want %v", got, standing)
+	}
 }
 
 func put(key, value string) service.Op {
@@ -364,4 +443,101 @@ func TestTransaction_ReadOptions(t *testing.T) {
 			t.Fatalf("gate off: a read without options = %d kvs, want 2", len(got.Kvs))
 		}
 	})
+}
+
+// strictGateHost is an engineHost whose index-unique-strict feature is
+// active only once strict is set; every other feature is active. Its reads
+// go to the engine.
+type strictGateHost struct {
+	*engineHost
+	strict bool
+}
+
+func (h *strictGateHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return f != featuregate.IndexUniqueStrict || h.strict
+}
+
+func (h *strictGateHost) SyncRead(ctx context.Context, _ uint64, query interface{}) (interface{}, error) {
+	return h.eng.Lookup(ctx, query)
+}
+
+// newStrictGateIndexes builds an index service over a real MVCC engine with
+// index-unique-strict inactive, and seeds records through transactions.
+func newStrictGateIndexes(t *testing.T, records map[string]string) (service.IndexServicer, *strictGateHost) {
+	t.Helper()
+	txn, eh := newEngineTxn(t)
+	ops := make([]service.Op, 0, len(records))
+	for k, v := range records {
+		ops = append(ops, put(k, v))
+	}
+	mustTxn(t, txn, nil, ops, nil)
+	host := &strictGateHost{engineHost: eh}
+	return service.NewIndexService(host, 1), host
+}
+
+// A same-owner re-create with the API's default options (Unique false) of
+// a unique index a lenient create built is checked as a strict create once
+// index-unique-strict is enabled: the retained definition is unique, so a
+// duplicate the lenient build never read is refused (Codex round 11, PR
+// #2711).
+func TestIndexService_DefaultRecreateOfLenientUniqueIndexRefusesDuplicate(t *testing.T) {
+	svc, host := newStrictGateIndexes(t, map[string]string{
+		"user/1":     `{"email":"a@example.com"}`,
+		"\xffuser/9": `{"email":"a@example.com"}`,
+	})
+	ctx := context.Background()
+	if err := svc.CreateIndex(ctx, "by_email", "email", service.IndexConfig{Unique: true}); err != nil {
+		t.Fatalf("lenient unique create: %v", err)
+	}
+
+	host.strict = true
+	err := svc.CreateIndex(ctx, "by_email", "email", service.IndexConfig{})
+	if err == nil {
+		t.Fatal("default re-create over a duplicate succeeded, want the unique conflict refusal")
+	}
+	// The refusal leaves the lenient index as it was.
+	if got, want := queryKeys(t, svc, "a@example.com"), []string{"user/1"}; !slices.Equal(got, want) {
+		t.Fatalf("after the refused re-create, a@example.com = %q, want %q", got, want)
+	}
+}
+
+// The same default re-create without a duplicate rebuilds the index
+// strictly, so a record the lenient build never read is indexed.
+func TestIndexService_DefaultRecreateOfLenientUniqueIndexRepairsEntries(t *testing.T) {
+	svc, host := newStrictGateIndexes(t, map[string]string{
+		"user/1":     `{"email":"a@example.com"}`,
+		"\xffuser/9": `{"email":"z@example.com"}`,
+	})
+	ctx := context.Background()
+	if err := svc.CreateIndex(ctx, "by_email", "email", service.IndexConfig{Unique: true}); err != nil {
+		t.Fatalf("lenient unique create: %v", err)
+	}
+	if got := queryKeys(t, svc, "z@example.com"); len(got) != 0 {
+		t.Fatalf("lenient build indexed %v, want the 0xFF record left out", got)
+	}
+
+	host.strict = true
+	if err := svc.CreateIndex(ctx, "by_email", "email", service.IndexConfig{}); err != nil {
+		t.Fatalf("default re-create: %v", err)
+	}
+	if got, want := queryKeys(t, svc, "z@example.com"), []string{"\xffuser/9"}; !slices.Equal(got, want) {
+		t.Fatalf("after the default re-create, z@example.com = %q, want %q", got, want)
+	}
+	if got, want := queryKeys(t, svc, "a@example.com"), []string{"user/1"}; !slices.Equal(got, want) {
+		t.Fatalf("after the default re-create, a@example.com = %q, want %q", got, want)
+	}
+}
+
+func queryKeys(t *testing.T, svc service.IndexServicer, value string) []string {
+	t.Helper()
+	got, err := svc.Query(context.Background(), "by_email", []byte(value))
+	if err != nil {
+		t.Fatalf("Query %q: %v", value, err)
+	}
+	keys := make([]string, 0, len(got))
+	for _, k := range got {
+		keys = append(keys, string(k))
+	}
+	slices.Sort(keys)
+	return keys
 }

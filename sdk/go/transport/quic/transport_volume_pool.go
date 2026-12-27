@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package quic
 
@@ -36,7 +35,7 @@ func (t *Transport) ListPools(ctx context.Context) ([]transport.VolumePool, erro
 	}
 	respBytes, err := t.call(ctx, "volumepool.List", nil)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "ListPools", Err: err}
+		return nil, err
 	}
 	var resp pb.VolumePoolListResponse
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
@@ -60,7 +59,7 @@ func (t *Transport) GetPool(ctx context.Context, name string) (*transport.Volume
 	}
 	respBytes, err := t.call(ctx, "volumepool.Get", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "GetPool", Err: err}
+		return nil, err
 	}
 	var resp pb.VolumePoolDetail
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
@@ -87,7 +86,7 @@ func (t *Transport) CreatePool(ctx context.Context, req *transport.CreateVolumeP
 	}
 	respBytes, err := t.call(ctx, "volumepool.Create", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "CreatePool", Err: err}
+		return nil, err
 	}
 	var resp pb.VolumePool
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
@@ -122,7 +121,7 @@ func (t *Transport) UpdatePool(ctx context.Context, req *transport.UpdateVolumeP
 	}
 	respBytes, err := t.call(ctx, "volumepool.Update", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "UpdatePool", Err: err}
+		return nil, err
 	}
 	var resp pb.VolumePool
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
@@ -143,7 +142,7 @@ func (t *Transport) DeletePool(ctx context.Context, name string) error {
 		return &transport.RequestError{Method: "DeletePool", Err: err}
 	}
 	if _, err := t.call(ctx, "volumepool.Delete", payload); err != nil {
-		return &transport.RequestError{Method: "DeletePool", Err: err}
+		return err
 	}
 	return nil
 }
@@ -167,7 +166,7 @@ func (t *Transport) ListPoolTenants(ctx context.Context, req *transport.ListVolu
 	}
 	respBytes, err := t.call(ctx, "volumepool.ListTenants", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "ListPoolTenants", Err: err}
+		return nil, err
 	}
 	var resp pb.VolumePoolListTenantsResponse
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
@@ -215,7 +214,7 @@ func (t *Transport) volumeMoveCall(ctx context.Context, method, quicMethod strin
 	}
 	respBytes, err := t.call(ctx, quicMethod, payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: method, Err: err}
+		return nil, err
 	}
 	var m pb.VolumePoolMove
 	if err := proto.Unmarshal(respBytes, &m); err != nil {

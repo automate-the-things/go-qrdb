@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package buildgates
 
 import (
@@ -36,8 +49,10 @@ var integrationSpecializedBuilds = map[string]struct {
 	calls int
 	why   string
 }{
+	"entity_bridge_test.go":               {1, "qrdbd-bridgetest under DefaultBuildTags plus qrdb_bridgetest"},
 	"etcd_test.go":                        {1, "qrdbd under DefaultBuildTags plus qrdb_etcd"},
 	"objstore_credentials_cli_test.go":    {2, "qrdbd under DefaultBuildTags plus awss3 (storage engine)"},
+	"released_binary_helpers_test.go":     {1, "the released qrdbd test/integration/testdata/released pins, from its own module"},
 	"rolling_upgrade_helpers_test.go":     {2, "qrdbd at release N, and qrdbd-next under qrdb_upgrade_probe at release N+1"},
 	"rolling_upgrade_mixed_cli_test.go":   {1, "the key-delivery peer package at each release version"},
 	"rolling_upgrade_version_cli_test.go": {1, "qrdbd at a release version (-ldflags -X)"},

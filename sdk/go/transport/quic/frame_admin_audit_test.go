@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package quic
 
@@ -330,7 +329,8 @@ func TestFrameTransport_QueryAuditFramesTheTenantAndReplicatedFlag(t *testing.T)
 }
 
 // TestFrameTransport_QueryAuditReportsFailures proves a sender failure and an
-// undecodable page are RequestErrors naming QueryAudit.
+// undecodable page are RequestErrors: the first naming the wire method the
+// call failed on, the second naming QueryAudit.
 func TestFrameTransport_QueryAuditReportsFailures(t *testing.T) {
 	frames := newRecordingFrames()
 	frames.answers["audit.Query"] = []byte(`{not json`)
@@ -344,7 +344,7 @@ func TestFrameTransport_QueryAuditReportsFailures(t *testing.T) {
 		return 0, nil, failure{}
 	})
 	_, err = failing.QueryAudit(context.Background(), transport.AuditFilter{})
-	requireQUICRequestError(t, err, "QueryAudit")
+	requireQUICRequestError(t, err, "audit.Query")
 	if !errors.As(err, new(failure)) {
 		t.Fatalf("QueryAudit = %v; want the sender's failure", err)
 	}
@@ -392,7 +392,7 @@ func TestFrameTransport_VerifyReplicatedChainReportsFailures(t *testing.T) {
 		return 0, nil, failure{}
 	})
 	_, err = failing.VerifyReplicatedChain(ctx, "acme")
-	requireQUICRequestError(t, err, "VerifyReplicatedChain")
+	requireQUICRequestError(t, err, "audit.VerifyReplicatedChain")
 
 	frames := newRecordingFrames()
 	frames.answers["audit.VerifyReplicatedChain"] = []byte(`[`)

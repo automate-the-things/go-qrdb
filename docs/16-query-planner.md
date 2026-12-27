@@ -219,6 +219,8 @@ The query planner supports nine comparison operators:
 | BETWEEN (range) | `BETWEEN` | `Age BETWEEN ? AND ?` | IndexScan (cost 50) |
 | Prefix matching | `PREFIX` | `Name PREFIX ?` | IndexScan (cost 50), not on a numeric field |
 
+Every operator but `PREFIX` compares numbers by value, whatever their Go types: `Where("Age = ?", 30)` matches an `int64` field. The comparison is exact, so two integers above 2^53 that differ are never equal. `=`, `!=` and `IN` compare a number with a value that is not one as different.
+
 Only these nine operators are accepted. `Where` records an unrecognized operator as `*dao.UnsupportedOperatorError`, which the terminal method returns.
 
 ## 6. Security Model
@@ -227,7 +229,7 @@ Only these nine operators are accepted. `Where` records an unrecognized operator
 
 ### Field Validation
 
-The field name must be an exported field of the entity struct, or that field's `json` tag name (`validFieldMap`, `pkg/dao/query.go`). Any other name is `*dao.FieldNotFoundError`, so unexported fields cannot be queried.
+The field name must be an exported field of the entity struct, or that field's `json` tag name (`validFieldMap`, `pkg/dao/query.go`). `Where` resolves a JSON name to the Go field name, so both plan and match alike; when a JSON name equals another field's Go name, the Go name wins. Any other name is `*dao.FieldNotFoundError`, so unexported fields cannot be queried. `OrderBy`, `GroupBy` and the aggregation functions take the Go name only.
 
 ### Operator Whitelist
 
@@ -246,7 +248,7 @@ Values come only from the `?` arguments. The parser reads the field and the oper
 .Where("Email = '" + userInput + "'")
 ```
 
-`BETWEEN` takes two arguments; every other operator takes one. `IN` takes one slice argument, flattened into the membership set.
+`BETWEEN` takes two arguments; every other operator takes one. `IN` takes one slice argument of any element type, flattened into the membership set; a `[]byte` is one value.
 
 ### Predicate
 
@@ -302,9 +304,15 @@ The execution flow from application code through to results is:
 ```
 
 The planner does not consider ordering: `OrderBy` always sorts the full
-result in memory after filtering. If an index plan's store reports
+result in memory after filtering. Numbers sort by value, `time.Time` in time
+order, and every other type by its text; records with equal values keep their
+order. If an index plan's store reports
 `kvstore.ErrIndexUnsupported`, the query falls back to a full scan with
 every predicate as a post-filter.
+
+An index intersection reads the record keys each index selects and loads the
+records whose key every index returned. Records are matched by key, never by
+their contents.
 
 The planner **always** ensures:
 
@@ -388,12 +396,16 @@ type GroupResult struct {
 ```
 
 **Without `GroupBy`, every matching entity is one group**, so the result is
-`Groups[0]`.
+`Groups[0]`. When nothing matches, `Groups` is empty.
+
+Each function is computed on its own: any mix of functions and fields in one
+call returns, for each, the value it returns when asked alone.
 
 Execution is two-phase: the base query runs under the planner's chosen index,
-then matching entities stream through in-memory accumulators. **Memory is
-proportional to the number of groups, not the number of entities** — 10,000
-unread messages across 50 conversations allocates 50 accumulators.
+then matching entities stream through in-memory accumulators, one per function
+in each group. **Accumulator memory is proportional to the number of groups
+times the number of functions, not the number of entities** — `Count` and `Sum`
+over 10,000 unread messages across 50 conversations allocate 100 accumulators.
 
 Aggregation limitations:
 

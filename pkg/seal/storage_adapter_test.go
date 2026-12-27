@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -480,25 +485,5 @@ func TestStorageAdapter_PutAllIfAllUnchanged_PropagatesEngineFailures(t *testing
 	}
 	if _, err := writes.PutAllIfAllUnchanged(ctx, nil, []kvstore.KV{{Key: "k", Delete: true}}); err == nil {
 		t.Error("delete on a closed engine: err = nil, want a failure")
-	}
-}
-
-func TestGuardHolds(t *testing.T) {
-	cases := []struct {
-		name              string
-		expected, current []byte
-		want              bool
-	}{
-		{"absent wanted, absent", nil, nil, true},
-		{"absent wanted, present", nil, []byte{}, false},
-		{"empty wanted, absent", []byte{}, nil, false},
-		{"empty wanted, empty", []byte{}, []byte{}, true},
-		{"value wanted, equal", []byte("v"), []byte("v"), true},
-		{"value wanted, different", []byte("v"), []byte("w"), false},
-	}
-	for _, c := range cases {
-		if got := guardHolds(c.expected, c.current); got != c.want {
-			t.Errorf("%s: guardHolds = %v, want %v", c.name, got, c.want)
-		}
 	}
 }

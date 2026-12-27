@@ -52,6 +52,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import urllib.error
@@ -409,6 +410,53 @@ def replace_dirs(workdir):
 MARK = "@@ci-affected tags="
 
 
+STOP_GRACE = 30  # seconds a stopped listing gets to remove its container
+
+
+def last_lines(*texts):
+    """The last three lines the tool wrote, on one line."""
+    for t in texts:
+        lines = [l.strip() for l in (t or "").splitlines() if l.strip()]
+        if lines:
+            return " | ".join(lines[-3:])
+    return "it wrote nothing"
+
+
+def stop_group(p):
+    """End the listing's whole process group: TERM first, so that
+    in-toolchain-image.sh removes its container, then KILL. Returns the
+    output so far."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(p.pid, sig)
+        except ProcessLookupError:
+            pass
+        try:
+            return p.communicate(timeout=STOP_GRACE)
+        except subprocess.TimeoutExpired:
+            continue
+    return "", ""
+
+
+def run_listing(cmd, workdir, timeout):
+    """cmd's exit status and output; All when it does not start or does not
+    end in time, with what it wrote."""
+    try:
+        p = subprocess.Popen(cmd, cwd=workdir, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, start_new_session=True)
+    except OSError as e:
+        raise All(f"go list did not run: {e}")
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        out, err = stop_group(p)
+        raise All(f"the package listing did not end within {timeout} s; its last output: {last_lines(err, out)}")
+    except BaseException:
+        stop_group(p)
+        raise
+    return p.returncode, out, err
+
+
 def golist_runner(args):
     """run([tagstr, ...]) -> {tagstr: [package objects]}."""
     def run(tagsets):
@@ -420,16 +468,12 @@ def golist_runner(args):
         else:
             loop = "; ".join(f"echo '{MARK}{t}' && go list -e -json -tags '{t}' ./..." for t in tagsets)
             cmd = ["scripts/in-toolchain-image.sh", args.image, f"set -e; {loop}"]
-        try:
-            r = subprocess.run(cmd, cwd=args.workdir, capture_output=True, text=True, timeout=args.golist_timeout)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            raise All(f"go list did not run: {e}")
-        if r.returncode != 0:
-            tail = (r.stderr or "").strip().splitlines()[-3:]
-            raise All(f"go list exited {r.returncode}: {' | '.join(tail)}")
+        rc, stdout, stderr = run_listing(cmd, args.workdir, args.golist_timeout)
+        if rc != 0:
+            raise All(f"go list exited {rc}: {last_lines(stderr, stdout)}")
         out, cur, buf = {}, None, []
         try:
-            for line in r.stdout.splitlines(keepends=True):
+            for line in stdout.splitlines(keepends=True):
                 if line.startswith(MARK):
                     if cur is not None:
                         out[cur] = decode_stream("".join(buf))
@@ -651,6 +695,23 @@ ISSUE_TITLE = "ci: affected-package selection missed a failing test"
 UNIT_JOB = "Devcontainer image ["
 
 
+# Jobs asked for per page: the API answers 502 to a page of 100 on a large run.
+JOBS_PER_PAGE = 30
+
+
+def run_jobs(api, repo, run_id):
+    """Every job of one run, read page by page; a partial list is an error."""
+    jobs, page = [], 1
+    while True:
+        r = api.get(f"/repos/{repo}/actions/runs/{run_id}/jobs?per_page={JOBS_PER_PAGE}&page={page}")
+        jobs += r["jobs"]
+        if len(jobs) >= r["total_count"]:
+            return jobs
+        if len(r["jobs"]) < JOBS_PER_PAGE:
+            raise RuntimeError(f"run {run_id}: page {page} ends at {len(jobs)} of {r['total_count']} jobs")
+        page += 1
+
+
 def pr_selection(api, repo, pr, before):
     """The newest green pull_request run of a PR before `before`: its scope."""
     p = api.get(f"/repos/{repo}/pulls/{pr}")
@@ -659,7 +720,7 @@ def pr_selection(api, repo, pr, before):
     for run in sorted(runs.get("workflow_runs", []), key=lambda r: r["created_at"], reverse=True):
         if run["created_at"] > before:
             continue
-        jobs = api.get(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+        jobs = run_jobs(api, repo, run["id"])
         img = [j for j in jobs if j["name"].startswith(UNIT_JOB)]
         if not img:
             continue
@@ -675,8 +736,7 @@ def pr_selection(api, repo, pr, before):
 def run_failures(api, repo, run_id):
     """Packages the Devcontainer image job of one run reported failed."""
     failed = set()
-    jobs = api.get(f"/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")["jobs"]
-    for j in jobs:
+    for j in run_jobs(api, repo, run_id):
         if j["name"].startswith(UNIT_JOB) and j.get("conclusion") == "failure":
             failed |= failed_packages(api.get(f"/repos/{repo}/actions/jobs/{j['id']}/logs", raw=True))
     return failed
