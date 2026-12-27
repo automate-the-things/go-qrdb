@@ -1362,8 +1362,9 @@ type InitStatement struct {
 
 `SignerSPKI` is the whole key, not its hash: a hash cannot verify a
 signature, and the epoch-1 anchor is itself a thumbprint, so the key travels
-with the statement and is checked against the thumbprint. A later epoch also
-carries its `SignerCertificate`, whose SPKI must equal `SignerSPKI`.
+with the statement and is checked against the thumbprint. A later epoch, and an
+epoch 1 the platform signs, also carries its `SignerCertificate`, whose SPKI
+must equal `SignerSPKI`.
 
 **Signature.**
 
@@ -1376,6 +1377,9 @@ carries its `SignerCertificate`, whose SPKI must equal `SignerSPKI`.
   joiner:
   - epoch 1 against the pending first admin's SPKI, recorded at tenant create
     (for the node barrier, at first boot);
+  - epoch 1 of a tenant that chose platform custody against the CA that node
+    certificates chain to: the node that creates the tenant signs it with its own
+    key;
   - later epochs against a certificate chaining to the owner's CA, whose public
     certificate is pinned in the system tenant.
 - A statement the platform or a single compromised node writes, for example one
@@ -1460,9 +1464,11 @@ receives none of the tenant's entries.
   quorum once a majority of the serving set has. Until then, every request
   except status, init and unseal is refused with `TenantHomeUnavailableError`
   (503, retryable).
-- **Init returns before the admin exists.** Writing the first admin needs that
-  quorum, so the init response returns `initialized`, the bound SPKI and each
-  node's state. The CLI then waits for the group.
+- **Init can return before the admin exists.** Writing the first admin needs that
+  quorum. A Shamir init makes one attempt; any other init waits for the write
+  until the request's deadline, and the write then carries on in the node. An
+  init that answers without the admin sets `admin_pending`, and the CLI prints
+  what completes it.
 - **The leader writes the admin.** `CompletePendingTenantAdmin` runs on the
   group leader only, and is retried on every leadership change and every
   unseal.
