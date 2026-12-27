@@ -1056,9 +1056,13 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 // unit, then the tenants. It authenticates and decrypts every unit of the
 // backup, those outside the part too, and checks that every target of the
 // part is empty, before it writes anything. An import that fails stops the
-// restore: the result counts the units imported until then. It checks no
-// permission: the caller must have authorised a restore of the whole node.
+// restore: the result counts the units imported until then. A request that
+// reached a serving node is refused before the backup is looked up. It checks
+// no permission: the caller must have authorised a restore of the whole node.
 func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts RestoreOptions) (*RestoreResult, error) {
+	if opts.Online {
+		return nil, &BackupFullRestoreOnlineError{BackupID: opts.BackupID}
+	}
 	if len(opts.TargetShards) > 0 {
 		return nil, &BackupAddressingModeError{Field: "target_shards", Mode: BackupRunModeStandalone}
 	}
