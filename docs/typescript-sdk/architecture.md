@@ -1,6 +1,6 @@
 # TypeScript SDK — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Problem
@@ -29,7 +29,7 @@ The SDK is the `@qrdb/sdk` ESM package in `sdk/typescript/`. One interface,
 | `rest.ts` | `RestClient` |
 | `wails.ts` | `WailsClient` |
 | `errors.ts` | the error classes |
-| `transform.ts`, `group-wire.ts`, `user-factor-wire.ts` | conversion between wire and SDK shapes |
+| `transform.ts`, `group-wire.ts`, `role-reconcile-wire.ts`, `user-factor-wire.ts` | conversion between wire and SDK shapes |
 | `metrics.ts` | `parsePrometheusText` |
 | `pkcs12.ts` | PKCS#12 encoding in the browser |
 | `audit.ts`, `authfactor.ts` | the standalone `AuditClient` and `AuthFactorClient` |

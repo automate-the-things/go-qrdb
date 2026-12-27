@@ -1,6 +1,6 @@
 # TypeScript SDK — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Capability Matrix
@@ -36,7 +36,7 @@ documents them.
 | `connection` | `/health`, `/status` | — |
 | `admin` | `/health`, `/status`, `/peers`, `/metrics`, `/capabilities`, `/drain`, `/snapshot`, `/membership/*`, `/admin/*`, `/v1/cluster/join-*` | `AdminBinding` |
 | `kv` | `/kv`, `/kv/*` | `KVBinding` |
-| `mvcc` | `/kv/range`, `/kv/revision`, `/kv/compact`, `/kv/restore` | `MVCCBinding` |
+| `mvcc` | `/kv/{key}`, `/kv/range`, `/kv/revision`, `/kv/compact`, `/kv/restore` | `MVCCBinding` |
 | `transaction` | `/tx` | `TransactionBinding` |
 | `batch` | `/batch`, `/batch/import/*` | `BatchBinding` |
 | `watch` | `/watch` (server-sent events) | `WatchBinding` |
@@ -108,14 +108,11 @@ headers can carry a credential, so the base URL must be `https://`, as for
 | Call | Request |
 |---|---|
 | `AuditClient.query` | `GET /v1/audit/events` |
+| `AuthFactorClient.enrollFactor` | `POST /v1/authfactors/{factor_name}/enroll`; `subject` is sent as `user_id` |
 | `AuthFactorClient.challengeFactor` | `POST /v1/authfactors/{enrollment_id}/challenge` |
 | `AuthFactorClient.verifyFactor` | `POST /v1/authfactors/{challenge_id}/verify` |
 | `AuthFactorClient.listFactors` | `GET /v1/authfactors/list` |
 | `AuthFactorClient.revokeFactor` | `DELETE /v1/authfactors/{enrollment_id}` |
-
-`AuthFactorClient.enrollFactor` does not work: it omits the `user_id` the server
-requires, and the server answers 400. Use `client.authFactors` to manage a
-user's factors.
 
 ## Authentication
 
@@ -134,8 +131,7 @@ send its credentials across origins.
 `RestClient` refuses to send a secret unless its base URL is `https://`: the
 call fails with `ConfigError` and nothing is sent. It sends the request with
 `redirect: "error"`, so a redirect fails the call and the secret is never sent
-again. The Go SDK's `transport.GuardBarrierSecret` is less strict: it accepts a
-redirect to the same host.
+again.
 
 | Service | Always guarded | Guarded when the secret is given |
 |---|---|---|
