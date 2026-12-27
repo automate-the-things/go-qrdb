@@ -16,11 +16,18 @@ package lifecycle_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/delegation"
 	"github.com/jeremyhahn/go-qrdb/pkg/cakey"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
+	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
@@ -96,6 +103,53 @@ func TestBuildServices_InjectedCertProviderReplacesTheBuiltIn(t *testing.T) {
 	recs, err := node.CertProv.ListCerts(context.Background(), "acme")
 	if err != nil || len(recs) != 1 || recs[0].Username != "injected:acme" {
 		t.Fatalf("ListCerts = %+v, %v; want the injected provider's answer", recs, err)
+	}
+}
+
+// recordingCertProvider keeps the delegation it was last asked to sign.
+type recordingCertProvider struct {
+	injectedCertProvider
+	delegation *delegation.Grant
+}
+
+func (p *recordingCertProvider) IssueClientCert(_ context.Context, req *cert.IssueRequest) (*cert.IssuedCert, error) {
+	p.delegation = req.Delegation
+	return &cert.IssuedCert{}, nil
+}
+
+// TestBuildServices_DelegationNamesTheServicePrincipalRecord: the enrolment
+// service a node builds reads the node's own service principal records, so a
+// delegation it issues is void once its holder is disabled.
+func TestBuildServices_DelegationNamesTheServicePrincipalRecord(t *testing.T) {
+	prov := &recordingCertProvider{}
+	node, err := buildWithCertSeams(t, prov, nil)
+	if err != nil {
+		t.Fatalf("BuildServices: %v", err)
+	}
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	holder, err := node.ServicePrincipals.Store.Create(ctx, &serviceprincipal.CreateRequest{Name: "billing"})
+	if err != nil {
+		t.Fatalf("create the holder: %v", err)
+	}
+	_, csr, err := certtest.NewCSR("billing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &service.IssueDelegationRequest{TenantID: "acme", Principal: "billing",
+		Scope: []string{string(permission.KVGet)}, CSRPEM: csr}
+	if _, err := node.CertEnrollment.IssueDelegation(ctx, req); err != nil {
+		t.Fatalf("IssueDelegation: %v", err)
+	}
+	want := delegation.Record{Tenant: "acme", ID: holder.ID}
+	if prov.delegation == nil || !slices.Contains(prov.delegation.Holders, want) {
+		t.Fatalf("the delegation = %+v, want it to name %+v", prov.delegation, want)
+	}
+	if _, err := node.ServicePrincipals.Store.Disable(ctx, holder.ID); err != nil {
+		t.Fatalf("disable the holder: %v", err)
+	}
+	var denied *service.DelegationDeniedError
+	if _, err := node.CertEnrollment.IssueDelegation(ctx, req); !errors.As(err, &denied) {
+		t.Fatalf("IssueDelegation to a disabled holder = %v, want DelegationDeniedError", err)
 	}
 }
 
