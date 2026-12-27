@@ -41,7 +41,7 @@ import (
 )
 
 // TestRESTServiceRegistry_ObjstoreDatabaseServedFromItsStoreUnderEveryIsolation
-// pins #1600: a tenant's `backend: objstore` database is served from its own
+// checks that a tenant's `backend: objstore` database is served from its own
 // store whatever the tenant's isolation mode -- unset, prefix, barrier, raft
 // or volume -- so a write through the registry lands in the database's
 // provider and never in the node's shared store, and another tenant cannot
@@ -54,8 +54,8 @@ func TestRESTServiceRegistry_ObjstoreDatabaseServedFromItsStoreUnderEveryIsolati
 		tenant.IsolationRaft,
 		tenant.IsolationVolume,
 	}
-	// Ruling 1350: every isolation mode is served the same way for a
-	// standalone database and a raft one.
+	// Every isolation mode is served the same way for a standalone database
+	// and a raft one.
 	clusters := []struct {
 		name string
 		raft *database.DatabaseRaftConfig
@@ -131,7 +131,7 @@ func TestRESTServiceRegistry_ObjstoreDatabaseServedFromItsStoreUnderEveryIsolati
 					WithTenantServicer(tenants),
 				)
 
-				// OD-7: volume and raft isolation keep every database's
+				// Volume and raft isolation keep every database's
 				// data under the tenant root; an objstore database names
 				// its data elsewhere, so it is refused before provider I/O.
 				// The record stays droppable (below).
@@ -293,12 +293,12 @@ func writeObjstoreCredFile(t *testing.T, name, value string) string {
 	return path
 }
 
-// Slice 5 test 7 of docs/plans/1566.md, the ruling 1350 proof for the
-// per-database opener: two tenants each own an objstore database named
-// "blobs" on the same provider, each with its own credential files and
-// bucket. Served through the REST registry (resolveObjstoreDatabase) under
+// The per-database opener keeps tenants' credentials apart: two tenants each
+// own an objstore database named "blobs" on the same provider, each with its
+// own credential files and bucket. Served through the REST registry (resolveObjstoreDatabase) under
 // every isolation the head serves an objstore database in (volume and raft
-// isolation refuse it, OD-7), on a standalone node and on raft, every open of
+// isolation refuse it, since they keep every database's data under the tenant
+// root), on a standalone node and on raft, every open of
 // a tenant's bucket is given that tenant's handles and never another
 // tenant's, every handle is destroyed after its open, and each tenant's
 // writes land in its own bucket only.
