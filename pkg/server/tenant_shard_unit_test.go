@@ -432,6 +432,125 @@ func TestOpenEach_OpensInOrderAndStopsAtTheFirstFailure(t *testing.T) {
 	}
 }
 
+// A tenant the node does not hold is created again under a key of its own,
+// and the data restored into it is stored encrypted under that key.
+func TestStandaloneTenantHooks_RestoreOntoFreshTenant(t *testing.T) {
+	ctx := context.Background()
+	reg, hosts, svcs := shardUnitRegistry(t, "acme")
+	putAll(t, svcs["acme"], "v-", "k")
+	snap, err := NewTenantShardUnit(hosts, "acme").ExportSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("ExportSnapshot: %v", err)
+	}
+
+	hooks := StandaloneTenantHooks(reg, hosts)
+	hooks.Records = mapRecords{}
+	create := []service.BackupUnit{{Kind: service.BackupUnitTenant, TenantID: "fresh",
+		Record: []byte(`{"id":"fresh","isolation_type":"volume","barrier_auto_unseal":true}`)}}
+	srcs, err := TenantShardSources(ctx, hosts, nil, create, hooks)
+	if err != nil {
+		t.Fatalf("TenantShardSources(create fresh): %v", err)
+	}
+	if len(srcs) != 1 || !srcs[0].Created {
+		t.Fatalf("sources = %+v; want the created fresh tenant", srcs)
+	}
+	tb, err := reg.GetTenant("fresh")
+	if err != nil || tb.IsSealed() {
+		t.Fatalf("fresh barrier = %v; want registered and unsealed", err)
+	}
+	if err := srcs[0].Shard.ImportSnapshot(ctx, snap); err != nil {
+		t.Fatalf("ImportSnapshot onto the fresh tenant: %v", err)
+	}
+	dst, err := hosts.Services(ctx, "fresh")
+	if err != nil {
+		t.Fatalf("Services fresh: %v", err)
+	}
+	wantAll(t, dst, "v-", "k")
+
+	const secret = "home-plaintext"
+	if err := srcs[0].Store.Set([]byte("users/a"), []byte(secret)); err != nil {
+		t.Fatalf("home Set on the fresh tenant: %v", err)
+	}
+	if got, err := tb.Get(ctx, "users/a"); err != nil || string(got) != secret {
+		t.Fatalf("users/a through the fresh barrier = %q, %v; want %q", got, err, secret)
+	}
+	source, err := reg.GetTenant("acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	if err := tb.ScanStored(ctx, "users/", func(key string, stored []byte) error {
+		found = true
+		if bytes.Contains(stored, []byte(secret)) {
+			t.Errorf("%s is stored in plaintext", key)
+		}
+		if got, err := source.Decrypt(stored); err == nil {
+			t.Errorf("the source tenant's barrier decrypts %s to %q", key, got)
+		}
+		return nil
+	}); err != nil || !found {
+		t.Fatalf("ScanStored = %v, found %v; want the stored home record", err, found)
+	}
+}
+
+// A tenant is created only with the barrier posture its backed-up record
+// names. A record that names none, or one a restore cannot reproduce, is
+// refused and leaves no tenant behind.
+func TestStandaloneTenantHooks_CreateTakesBackedUpPosture(t *testing.T) {
+	ctx := context.Background()
+	reg, hosts, _ := shardUnitRegistry(t)
+	alloc := restoreAllocator(t, reg)
+	hooks := StandaloneTenantHooks(reg, hosts)
+	hooks.Records = mapRecords{}
+	restore := func(u service.BackupUnit) ([]service.StandaloneUnitSource, error) {
+		return TenantShardSources(ctx, hosts, nil, []service.BackupUnit{u}, hooks)
+	}
+
+	for name, tc := range map[string]struct {
+		record      string
+		selfManaged bool
+	}{
+		"self-managed":            {`{"id":"acme","isolation_type":"volume"}`, true},
+		"no record":               {``, false},
+		"undecodable record":      {`{"id":`, false},
+		"another tenant's record": {`{"id":"other","isolation_type":"volume","barrier_auto_unseal":true}`, false},
+		"prefix isolation":        {`{"id":"acme","isolation_type":"prefix","barrier_auto_unseal":true}`, false},
+		"no isolation type":       {`{"id":"acme","barrier_auto_unseal":true}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := restore(service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: "acme", Record: []byte(tc.record)})
+			var unknown *TenantPostureUnknownError
+			if !errors.As(err, &unknown) || unknown.TenantID != "acme" || unknown.SelfManaged != tc.selfManaged {
+				t.Fatalf("restore = %v; want TenantPostureUnknownError, self-managed %v", err, tc.selfManaged)
+			}
+			wantNoTenant(t, reg, alloc, "acme")
+		})
+	}
+
+	t.Run("a keyring", func(t *testing.T) {
+		u := acmeUnit(true)
+		u.Keyring = []byte("keyring")
+		if _, err := restore(u); !errors.Is(err, errTenantKeyringNotImported) {
+			t.Fatalf("restore of a unit with a keyring = %v; want it refused", err)
+		}
+		wantNoTenant(t, reg, alloc, "acme")
+	})
+
+	for _, isolation := range []string{"barrier", "volume", "raft"} {
+		t.Run(isolation, func(t *testing.T) {
+			id := "auto-" + isolation
+			srcs, err := restore(service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: id,
+				Record: []byte(`{"id":"` + id + `","isolation_type":"` + isolation + `","barrier_auto_unseal":true}`)})
+			if err != nil || len(srcs) != 1 || !srcs[0].Created {
+				t.Fatalf("restore = %+v, %v; want the tenant created", srcs, err)
+			}
+			if tb, err := reg.GetTenant(id); err != nil || tb.IsSealed() {
+				t.Fatalf("barrier = %v; want registered and unsealed", err)
+			}
+		})
+	}
+}
+
 // mapRecords is a tenant catalog in memory.
 type mapRecords map[string][]byte
 
