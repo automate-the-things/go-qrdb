@@ -383,7 +383,7 @@ Under `GODEBUG=fips140=only` or `fips140=on`, Noise NK is excluded: its X25519
 handshake is not a FIPS 140-3 approved key-agreement scheme.
 `--bootstrap-noise-key` on its own is refused at startup with an error that
 names FIPS and the P-256 flag that replaces it; given alongside another key or
-method, it is dropped with a WARN and the approved one is used. The first node's
+method, it is dropped with a WARN and the approved one is used. A serving member's
 `--bootstrap-noise-port` / `--bootstrap-noise-host` still apply: the listener
 opens and serves the P-256 suite only, publishing its P-256 public key. See
 [user.md](user.md#in-fips-140-3-mode-use-the-p-256-bootstrap-suite).
