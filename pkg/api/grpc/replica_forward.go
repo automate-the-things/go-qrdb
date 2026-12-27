@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -306,14 +307,7 @@ func (f *ReplicaForwarder) conn(ctx context.Context, endpoint string) (*grpc.Cli
 	cc, ok := f.conns[endpoint]
 	if !ok {
 		var err error
-		cc, err = grpc.NewClient(endpoint,
-			grpc.WithTransportCredentials(credentials.NewTLS(f.clientTLS)),
-			grpc.WithConnectParams(grpc.ConnectParams{Backoff: backoff.Config{
-				BaseDelay: replicaforward.ReconnectBaseDelay, Multiplier: replicaforward.ReconnectMultiplier,
-				Jitter: replicaforward.ReconnectJitter, MaxDelay: replicaforward.ReconnectMaxDelay,
-			}}),
-			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(service.MaxReplyBytes), grpc.MaxCallSendMsgSize(DefaultMaxMessageBytes)),
-		)
+		cc, err = grpc.NewClient(endpoint, f.dialOptions(credentials.NewTLS(f.clientTLS))...)
 		if err != nil {
 			f.mu.Unlock()
 			return nil, false
@@ -322,6 +316,83 @@ func (f *ReplicaForwarder) conn(ctx context.Context, endpoint string) (*grpc.Cli
 	}
 	f.mu.Unlock()
 	return cc, awaitReady(ctx, cc, f.cfg.ConnectTimeout())
+}
+
+// dialOptions are the options of a connection to a target, secured by creds.
+//
+// gRPC closes a connection attempt that outlasts its bound, and does not look
+// at the bound again before it reports the connection ready
+// (internal/transport.NewHTTP2Client): an attempt that completes just as the
+// bound passes is reported ready and is closed already, and the request sent
+// on it is lost. An attempt outlives the forward that started it, so its
+// bound can pass while a later forward waits on the same connection, whatever
+// the bound is. attemptCreds therefore ends an attempt at half its bound,
+// and then never reports it ready. MinConnectTimeout is the whole forward's
+// budget, so half of it is the connection budget (Config.ConnectTimeout); left
+// at zero, gRPC would bound an attempt by the reconnect delay alone and close
+// every handshake slower than that.
+func (f *ReplicaForwarder) dialOptions(creds credentials.TransportCredentials) []grpc.DialOption {
+	return []grpc.DialOption{
+		grpc.WithTransportCredentials(attemptCreds{creds}),
+		grpc.WithConnectParams(grpc.ConnectParams{
+			Backoff: backoff.Config{
+				BaseDelay: replicaforward.ReconnectBaseDelay, Multiplier: replicaforward.ReconnectMultiplier,
+				Jitter: replicaforward.ReconnectJitter, MaxDelay: replicaforward.ReconnectMaxDelay,
+			},
+			MinConnectTimeout: f.cfg.ForwardTimeout(),
+		}),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(service.MaxReplyBytes), grpc.MaxCallSendMsgSize(DefaultMaxMessageBytes)),
+	}
+}
+
+// errAttemptExpired fails a connection attempt that attemptCreds ended.
+var errAttemptExpired = errors.New("replicaforward: the connection attempt ran out of time")
+
+// attemptCreds ends a connection attempt whose handshake, or whose target's
+// first bytes after it, are not there by half the time gRPC gives the
+// attempt. An attempt it ended fails; one it did not end is ready with the
+// other half still to go before gRPC would close it.
+type attemptCreds struct {
+	credentials.TransportCredentials
+}
+
+func (c attemptCreds) Clone() credentials.TransportCredentials {
+	return attemptCreds{c.TransportCredentials.Clone()}
+}
+
+func (c attemptCreds) ClientHandshake(ctx context.Context, authority string, raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return c.TransportCredentials.ClientHandshake(ctx, authority, raw)
+	}
+	expire := time.AfterFunc(time.Until(deadline)/2, func() { _ = raw.Close() })
+	conn, info, err := c.TransportCredentials.ClientHandshake(ctx, authority, raw)
+	if err != nil {
+		expire.Stop()
+		return nil, nil, err
+	}
+	return &attemptConn{Conn: conn, expire: expire}, info, nil
+}
+
+// attemptConn is the connection of an attempt that expire ends. The attempt
+// is over at the first bytes read, the target's HTTP/2 preface. gRPC reads a
+// connection from one goroutine.
+type attemptConn struct {
+	net.Conn
+	expire *time.Timer
+	open   bool
+}
+
+func (c *attemptConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if c.open || (n == 0 && err == nil) {
+		return n, err
+	}
+	c.open = true
+	if !c.expire.Stop() {
+		return 0, errAttemptExpired
+	}
+	return n, err
 }
 
 // awaitReady waits until cc is ready, for at most wait. A connection in

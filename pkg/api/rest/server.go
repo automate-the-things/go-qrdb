@@ -31,6 +31,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -2092,13 +2093,29 @@ func (s *Server) publicIf(enabled bool, method, pattern string, h http.HandlerFu
 // publicVerb registers a built-in no-login verb under the REST route
 // publicverbs.Table gives it; the table, not this transport, decides which
 // built-in routes are public. A verb with a RateLimit dimension draws that
-// bucket by caller address before h runs (AuthMiddleware.LimitPublicHTTP).
+// bucket by caller address before h runs (AuthMiddleware.Admit), here rather
+// than in RESTMiddleware because the sealed-window and awaiting-admin gates
+// dispatch such a verb straight to the router.
 func (s *Server) publicVerb(enabled bool, v publicverbs.Verb, h http.HandlerFunc) {
 	method, pattern := publicverbs.RESTRoute(v)
 	if limit := publicverbs.Table[v].RateLimit; limit != "" {
 		serve := h
 		h = func(w http.ResponseWriter, r *http.Request) {
-			if !s.authMW.LimitPublicHTTP(w, r, limit) {
+			source, ok := auth.RemoteAddrFromContext(r.Context())
+			if !ok {
+				source = r.RemoteAddr
+			}
+			if err := s.authMW.Admit(r.Context(), authmw.Call{
+				Method:     method + " " + pattern,
+				Transport:  authmw.TransportREST,
+				Permission: limit,
+				Public:     true,
+				Source:     source,
+			}); err != nil {
+				if delay, limited := authmw.RetryAfter(err); limited {
+					w.Header().Set("Retry-After", strconv.FormatInt(authmw.RetryAfterSeconds(delay), 10))
+				}
+				authmw.WriteJSONError(w, authmw.HTTPStatus(err, http.StatusUnauthorized), err.Error())
 				return
 			}
 			serve(w, r)
@@ -3034,6 +3051,7 @@ func (s *Server) registerRoutes() {
 	s.routeIf(dekOn, http.MethodGet, "/v1/dek/keys", permission.DEKList, s.handleDEKListKeys)
 	s.routeIf(dekOn, http.MethodPost, "/v1/dek/keys/disable", permission.DEKDisable, s.handleDEKDisableKey)
 	s.routeIf(dekOn, http.MethodPost, "/v1/dek/keys/destroy", permission.DEKDestroy, s.handleDEKDestroyKey)
+	s.routeIf(dekOn, http.MethodPost, "/v1/dek/rewrap-key", permission.DEKRewrapKey, s.handleDEKRewrapKey)
 
 	// ABAC policy routes. Every route acts on the caller's own tenant.
 	policyOn := s.policySvc != nil

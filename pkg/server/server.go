@@ -624,7 +624,7 @@ func WithLeaderForwarding(resolver rest.LeaderAdminResolver) ServerOption {
 // The HTTP/3 socket is still bound by the server, on ln's host and port,
 // unless WithRESTPacketConn supplies it too.
 // WithVersion sets the build version the REST GET /status reports: the
-// value the server binary's --version flag prints.
+// value `qrdbd version` prints.
 func WithVersion(version string) ServerOption {
 	return func(o *serverOptions) {
 		o.version = version
@@ -2340,6 +2340,7 @@ func (s *Server) checkMethodRateLimitRules() error {
 // 6); until then a method rule on a node with that listener enabled is
 // refused at start rather than accepted and ignored (#2612).
 var methodRuleTransports = map[authmw.Transport]bool{
+	authmw.TransportREST: true,
 	authmw.TransportGRPC: true,
 	authmw.TransportUnix: true,
 }
