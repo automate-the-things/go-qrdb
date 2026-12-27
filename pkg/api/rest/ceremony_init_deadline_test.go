@@ -17,7 +17,10 @@
 package rest
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -34,9 +37,13 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
-// testWriteTimeout is the listener's WriteTimeout in these tests, standing in
-// for serverWriteTimeout.
+// testWriteTimeout is the write timeout a request is served under in these
+// tests, standing in for serverWriteTimeout.
 const testWriteTimeout = 200 * time.Millisecond
+
+// slowHandshake is how long the server holds every TLS handshake in these
+// tests: longer than testWriteTimeout, as on a loaded machine (#3148).
+const slowHandshake = 2 * testWriteTimeout
 
 // slowSealStrategy is a sealing strategy whose SealRootKey takes delay, or
 // until its context ends.
@@ -82,14 +89,44 @@ func newSlowSealWindowServer(t *testing.T, delay time.Duration) (*Server, *slowS
 }
 
 // serveShortWriteTimeout serves h over TLS, on HTTP/2 or HTTP/1.1, with
-// testWriteTimeout as its write and read timeouts: the listener sets both, and
-// a read timeout passing must not cut a running initialize short either.
+// testWriteTimeout as the write and read timeouts of every request: the real
+// listener sets both, and a read timeout passing must not cut a running
+// initialize short either.
+//
+// The timeouts are set on each request once it has arrived, by the
+// deadlines net/http itself sets for them, and not on the http.Server: there
+// they also limit the TLS handshake and the reading of the request, so a
+// loaded machine lost the connection before h ran (#3148). slowHandshake holds
+// every handshake past them to keep it so.
 func serveShortWriteTimeout(t *testing.T, h http.Handler, http2 bool) *httptest.Server {
 	t.Helper()
-	ts := httptest.NewUnstartedServer(h)
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// All but the last byte is read before the timeouts start: net/http
+		// ends HTTP/1.1's read timeout where the body ends, so one set
+		// after that would cancel the request, as the listener's never does.
+		body := make([]byte, r.ContentLength)
+		last := len(body) - 1
+		if _, err := io.ReadFull(r.Body, body[:last]); err != nil {
+			t.Errorf("read the request: %v", err)
+			return
+		}
+		rc, deadline := http.NewResponseController(w), time.Now().Add(testWriteTimeout)
+		if err := errors.Join(rc.SetReadDeadline(deadline), rc.SetWriteDeadline(deadline)); err != nil {
+			t.Errorf("set the request's timeouts: %v", err)
+			return
+		}
+		if _, err := io.ReadFull(r.Body, body[last:]); err != nil {
+			t.Errorf("read the end of the request: %v", err)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		h.ServeHTTP(w, r)
+	}))
 	ts.EnableHTTP2 = http2
-	ts.Config.ReadTimeout = testWriteTimeout
-	ts.Config.WriteTimeout = testWriteTimeout
+	ts.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		time.Sleep(slowHandshake)
+		return nil, nil
+	}}
 	ts.StartTLS()
 	t.Cleanup(ts.Close)
 	return ts
@@ -142,7 +179,7 @@ func TestHandleCeremonyInitialize_OutlastsWriteTimeout(t *testing.T) {
 func TestHandleCeremonyInitialize_BoundIsTypedAndRetryable(t *testing.T) {
 	s, strategy, barrier := newSlowSealWindowServer(t, time.Minute)
 	// The first request arrives with little of its bound left, still more
-	// than the listener's WriteTimeout.
+	// than testWriteTimeout.
 	var late atomic.Bool
 	late.Store(true)
 	h := requestStartMiddleware(func() time.Time {
