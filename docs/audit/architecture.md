@@ -1,6 +1,6 @@
 # Audit — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Compliance-grade audit logging: who did what, to which resource, with what
@@ -254,7 +254,7 @@ path that every authorization decision traverses.
 ## Event schema
 
 The event (`audit.AuditEvent`, `pkg/audit/audit_event.go`) carries: `Timestamp`
-(UTC), `Actor` (certificate CN, JWT `sub` or API key), `TenantID`, `Role` at the
+(UTC), `Actor` (the caller's Subject, see [api.md](api.md#event-schema)), `TenantID`, `Role` at the
 time of the event, `Resource`, `Action`, `Outcome` (`success`,
 `failure:<reason>`, `denied:<reason>`, `permitted`), `Attributes`, `ClientIP`, `RequestID`,
 and **`PrevHash`** — the hex SHA-256 digest of the previous event, empty for the

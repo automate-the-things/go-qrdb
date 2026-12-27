@@ -1,6 +1,6 @@
 # Audit — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb audit` — query and verify the compliance-grade audit
@@ -76,7 +76,7 @@ of the node-local verify's own `Genesis: false` case.
 | `--actor` | string | — | filter by actor identity |
 | `--action` | string | — | filter by action |
 | `--resource` | string | — | filter by resource |
-| `--outcome` | string | — | `success`, `permitted`, or a `failure`/`denied` **prefix** |
+| `--outcome` | string | — | an outcome **prefix**: `success`, `permitted`, `failure`, `denied` |
 | `--tenant-id` | string | — | your own tenant; any other is refused. Omitted, the query reads your own tenant |
 | `--limit` | int | server default **100**, max **1000** | maximum events |
 | `--cursor` | string | — | pagination cursor from a previous response |
@@ -96,8 +96,7 @@ qrdb audit query --outcome denied --from 2026-08-01T00:00:00Z --limit 1000
 qrdb audit query --resource barrier --output json
 ```
 
-`--outcome` matches `success` exactly, or a **prefix** of `failure` / `denied`
-— outcomes carry a reason (`denied:missing permission`), so prefix matching is
+`--outcome` matches by **prefix** — `failure` and `denied` outcomes carry a reason (`denied:missing permission`), so prefix matching is
 how you select a class of them.
 
 ## Paging through a large result

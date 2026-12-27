@@ -1,6 +1,6 @@
 # Audit — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.AuditService` — a dedicated service, separate from
@@ -53,9 +53,9 @@ own; `tenant.Confine` refuses any other tenant), and answers:
 | `head` / `low` | highest / lowest surviving sequence number |
 | `genesis` | whether `low` is 1 (the chain's true origin) rather than a retention-pruned tail |
 
-A non-2xx / non-OK response (REST 501, gRPC/Unix `Unimplemented`, QUIC
-`StatusUnimplemented`, MCP `UNIMPLEMENTED`) means no replicated audit sink is
-configured on this node at all. A 403 / `PERMISSION_DENIED` /
+A node with no replicated audit sink does not serve this verify: gRPC/Unix
+answer `Unimplemented`, QUIC `StatusUnimplemented`, REST 404 because the route
+is not registered, and MCP does not list the tool. A 403 / `PERMISSION_DENIED` /
 `StatusPermissionDenied` means the backend exists but the caller's tenant is
 not entitled. A successful response with `"verified": false` is the TAMPER
 VERDICT itself, exactly as for the node-local verify.
@@ -197,8 +197,10 @@ asserts the configured `AuditLogger` against it and returns
 `*VerificationUnsupportedError` when none of the composed sinks do.
 
 `Total: -1` is how a sink that keeps nothing says **"not answerable here"**, as
-distinct from `Total: 0`, which is a real empty result. An aggregate skips the
-former and returns the first genuine page.
+distinct from `Total: 0`, which is a real empty result. An aggregate returns
+the first page that holds events; when no sink has any, it returns the last
+sink's page, so an empty query of the node's trail reports `Total: -1`, the
+`SlogSink`'s answer.
 
 **The node's composition** is `audit.OpenTrailIn`, which returns
 `NewAggregateLogger(ChainFileLogger, RingBuffer, SlogSink)`, so `Query` is
@@ -216,7 +218,7 @@ are returned oldest first.
 |---|---|---|
 | Success | 200 | `OK` |
 | `limit` above 1000 | clamped to 1000 | clamped |
-| Malformed `from` / `to` | 400 | `INVALID_ARGUMENT` |
+| Malformed `from` / `to`, or a REST `limit` that is not an integer | 400 | `INVALID_ARGUMENT` |
 | No composed sink can answer | 200 with an empty result | `OK`, empty |
 | Missing `audit:query` | 403 | `PERMISSION_DENIED` |
 | `tenant_id` names a tenant other than the caller's — for every caller, the system tenant included | 403 | `PERMISSION_DENIED` |
@@ -225,7 +227,8 @@ are returned oldest first.
 | `replicated=true`, tenant's `AllowReplicatedAudit` entitlement off (query) | 200, `total: -1`, empty events | `OK`, `total: -1`, empty events |
 | `/v1/audit/replicated/verify`, tenant's `AllowReplicatedAudit` entitlement off | 403 | `PERMISSION_DENIED` |
 | Replicated chain's cluster feature gate not yet active on the tenant's shard | 503 | `UNAVAILABLE` |
-| Tenant names a dedicated-isolation (volume/raft) tenant not yet routable | 501 | `UNIMPLEMENTED` |
+| Replicated chain of a `volume` or `raft` tenant on a standalone node | 501 | `UNIMPLEMENTED` |
+| Replicated chain of an isolated tenant whose home group is absent on this node, or whose barrier is sealed | 503 | `UNAVAILABLE` |
 
 ## Versioning
 
