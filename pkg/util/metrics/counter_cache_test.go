@@ -19,14 +19,13 @@ import (
 	"testing"
 )
 
-// TestNewCounter_CacheHitWrongType exercises the type assertion failure path
-// inside NewCounter by manually injecting an incorrect type into the metric cache
-// for a key, then calling NewCounter with matching opts. This covers the second
-// type-assertion-fail branch, which registers a new counter.
+// TestNewCounter_CacheHitWrongType: when the metric cache holds a value of
+// another type under a counter's key, NewCounter registers a new counter
+// instead of returning the cached value.
 func TestNewCounter_CacheHitWrongType(t *testing.T) {
 	freshRegistry(t)
 
-	key := "counter:coverage:wrongtype:test_total"
+	key := "counter:cache:wrongtype:test_total"
 
 	// Inject a non-Counter value into the cache for this key.
 	metricCacheMu.Lock()
@@ -36,7 +35,7 @@ func TestNewCounter_CacheHitWrongType(t *testing.T) {
 	// NewCounter should see the cache hit but fail the type assertion,
 	// and fall through to register a new counter.
 	c := NewCounter(CounterOpts{
-		Namespace: "coverage",
+		Namespace: "cache",
 		Subsystem: "wrongtype",
 		Name:      "test_total",
 		Help:      "wrong type cache test",
