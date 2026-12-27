@@ -54,7 +54,7 @@ func openInotifyInstances(t *testing.T) int {
 
 // runStart releases its inotify watcher however it returns.
 //
-// The CertReloader is stopped on the clean-shutdown path, which is the only
+// The reloader is stopped on the clean-shutdown path, which is the only
 // path a passing test takes. Every OTHER return — a config error, a failed
 // subsystem, a signal during startup — left the watcher open for the lifetime
 // of the process, because Stop was reachable only from the bottom of the

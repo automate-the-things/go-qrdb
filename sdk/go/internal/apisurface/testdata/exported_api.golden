@@ -6092,6 +6092,17 @@ github.com/jeremyhahn/go-qrdb/sdk/go/backend.SimpleStateMachine	type = github.co
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.SimpleStateMachine.Close	method (*T)(_ context.Context) error
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.SimpleStateMachine.Lookup	method (*T)(_ context.Context, query interface{}) (interface{}, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.SimpleStateMachine.Update	method (*T)(_ context.Context, entries []github.com/jeremyhahn/go-quicraft/pkg/sm.Entry, results []github.com/jeremyhahn/go-quicraft/pkg/sm.Result) error
+github.com/jeremyhahn/go-qrdb/sdk/go/certreload.Error	type = github.com/jeremyhahn/go-qrdb/pkg/certreload.Error
+github.com/jeremyhahn/go-qrdb/sdk/go/certreload.Error.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go/certreload.Error.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/certreload.Error.Path	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/certreload.Error.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/certreload.New	var func(certPath string, keyPath string, logger *log/slog.Logger) (*github.com/jeremyhahn/go-qrdb/pkg/certreload.Reloader, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/certreload.Reloader	type = github.com/jeremyhahn/go-qrdb/pkg/certreload.Reloader
+github.com/jeremyhahn/go-qrdb/sdk/go/certreload.Reloader.GetCertificate	method (*T)(_ *crypto/tls.ClientHelloInfo) (*crypto/tls.Certificate, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/certreload.Reloader.GetClientCertificate	method (*T)(_ *crypto/tls.CertificateRequestInfo) (*crypto/tls.Certificate, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/certreload.Reloader.Reload	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/certreload.Reloader.Stop	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/cluster.BootstrapShard	var func(ctx context.Context, node github.com/jeremyhahn/go-qrdb/pkg/cluster.RaftNode, opts github.com/jeremyhahn/go-qrdb/pkg/cluster.Options, shardID uint64, createFn github.com/jeremyhahn/go-quicraft/pkg/sm.CreateFunc, shardCfg github.com/jeremyhahn/go-quicraft/pkg/config.Config) error
 github.com/jeremyhahn/go-qrdb/sdk/go/cluster.BuildDiscovery	var func(opts github.com/jeremyhahn/go-qrdb/pkg/cluster.Options) (github.com/jeremyhahn/go-qrdb/pkg/discovery.Method, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/cluster.DiscoveryBackend	type = github.com/jeremyhahn/go-qrdb/pkg/discovery.Method
