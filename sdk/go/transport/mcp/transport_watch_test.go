@@ -25,6 +25,7 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -699,5 +700,26 @@ func TestClassifyWatchPollError_WatcherLimitIsTerminal(t *testing.T) {
 	var wle *transport.WatcherLimitError
 	if err := (transport.WatchResponse{Canceled: true, CancelReason: reason}).Err(); !errors.As(err, &wle) {
 		t.Fatalf("terminal reason %q rebuilds as %T, want *transport.WatcherLimitError", reason, err)
+	}
+}
+
+
+// TestClassifyWatchPollError_UnauthenticatedIsTerminal: a caller the server no
+// longer accepts loses its watch; one the server could not decide about, or
+// refused for another reason, polls again.
+func TestClassifyWatchPollError_UnauthenticatedIsTerminal(t *testing.T) {
+	for code, want := range map[wire.Code]bool{
+		wire.CodeUnauthenticated:  true,
+		wire.CodeUnavailable:      false,
+		wire.CodeDeadlineExceeded: false,
+	} {
+		refusal := &transport.RequestError{Method: "qrdb_watch", StatusCode: int(code), Err: errors.New("refused")}
+		reason, terminal := classifyWatchPollError(refusal)
+		if terminal != want {
+			t.Errorf("code %d: terminal = %v, want %v", code, terminal, want)
+		}
+		if want && (transport.WatchResponse{Canceled: true, CancelReason: reason}).Err() == nil {
+			t.Errorf("code %d: the watch's end carries no error", code)
+		}
 	}
 }
