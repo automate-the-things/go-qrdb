@@ -10,8 +10,8 @@
 # 30 s apart: CI_PUBLISH_TRIES, CI_PUBLISH_WAIT) and then fails naming the
 # package; every failure path exits with its own message (cfg is no longer
 # a function local the EXIT trap outlives).
-# ci-image-cache.sh v6 (ci-template v1.85.0, Tenant Agent order, rulings 1894
-# and 1901): an image is built at most once per run. On github.com:
+# ci-image-cache.sh v6 (ci-template v1.85.0): an image is built at most
+# once per run. On github.com:
 #   resolve [toolchain|it]  read-only: prints the digest reference of main's
 #                           `<hash>-main` for this content hash, or exits 1;
 #                           no Docker daemon needed (preflight, and the
@@ -31,11 +31,11 @@
 # The ghcr.io tag is the CONTENT hash and the class `main`: `<hash>-main`,
 # where <hash> is `make -s <family>-hash` when the Makefile defines it, else
 # the tag of `make -s <family>-image`. Every event class reads that one tag;
-# only a push or dispatch on main writes it. trusted-firmware's local tag
-# carries its trust class (`<hash>-pr`), so v5 asked for `<hash>-pr-main`,
-# which nobody writes, and every job rebuilt.
-# ci-image-cache.sh v5 (ci-template v1.77, 2026-12-02, owner order 21:45Z via
-# the Tenant Agent): on github.com the cache is ghcr.io, under the repository:
+# only a push or dispatch on main writes it. A local tag may carry a
+# trust class (`<hash>-pr`); looked up as it is, it would ask for
+# `<hash>-pr-main`, which nobody writes, and every job would rebuild.
+# ci-image-cache.sh v5 (ci-template v1.77): on github.com the cache is
+# ghcr.io, under the repository:
 # ghcr.io/<owner>/<repo>/toolchain:<hash>-main (lower case). publish runs only
 # in toolchain-image.yml, on a push to main, and logs in with the workflow's
 # GITHUB_TOKEN (packages: write), passed as GHCR_TOKEN; no other credential.
@@ -45,20 +45,20 @@
 # A miss, an unreachable registry or no GHCR_TOKEN exits 1 and the job builds
 # the image itself (the first pull request that changes the toolchain inputs).
 # The token reaches docker and curl on stdin only, never a command line.
-# ci-image-cache.sh v4 (ruling 901, ci-template v1.45): publish runs
+# ci-image-cache.sh v4 (ci-template v1.45): publish runs
 # scripts/ci-image-history.sh on the toolchain image after the trivy scan and
 # before it logs in, and refuses the push when the image carries a private
 # address in its history or config: a published image leaves the LAN.
-# ci-image-cache.sh v3 (2026-11-16, owner ruling 742 (1), ci-template v1.42):
+# ci-image-cache.sh v3 (ci-template v1.42):
 # publish scans the toolchain image it built with `trivy image` before the
 # push and refuses the push on a fixed CRITICAL or HIGH finding, because
 # ci.yml no longer runs trivy image (scans.yml does, on a schedule). The scan
 # runs through scripts/in-toolchain-image.sh in the image itself, with the
 # caller's IN_IMAGE_NETWORK (bridge, for the database).
-# ci-image-cache.sh v2 (2026-11-08, Tenant Agent m2101 item 2): the
-# namespace comes only from CI_IMAGE_NAMESPACE, the repository Actions
+# ci-image-cache.sh v2: the namespace
+# comes only from CI_IMAGE_NAMESPACE, the repository Actions
 # variable; unset, the script stops.
-# ci-image-cache.sh v1 (ci-template v1.30, fix 1 of the 72-hour CI evaluation):
+# ci-image-cache.sh v1 (ci-template v1.30):
 # the toolchain image's registry cache. It ships beside ci.yml as
 # scripts/ci-image-cache.sh.
 #
@@ -78,16 +78,15 @@
 # host[:port] from GITHUB_SERVER_URL, as in go-qrdb's scripts/ci-registry.sh;
 # no address is written here. The namespace is CI_IMAGE_NAMESPACE, the
 # repository Actions variable (v2: no default here), public for anonymous
-# pull (ruling 217(4)); only the release
-# runner writes there (rulings 169 and 173). On github.com both commands do
-# nothing.
+# pull; only the release runner, which holds the credential, writes there.
+# On github.com both commands do nothing.
 #
 # pull exits 0 when the daemon holds the tag after it, and 1 otherwise; the
 # caller runs `scripts/ci-image-cache.sh pull || true`, so a miss, an
 # unreachable registry or a failed pull falls back to the local build, never to
 # a red job. A pulled image keeps its digest in the log.
 #
-# publish reads the release runner's credential contract (ruling 173):
+# publish reads the release runner's credential contract:
 # RELEASE_REGISTRY, which must be this forge's registry, RELEASE_REGISTRY_USER
 # and RELEASE_REGISTRY_TOKEN. No credential value is printed or put on a
 # command line: docker reads the token on stdin, into a private DOCKER_CONFIG
@@ -105,8 +104,8 @@ die() { echo "ci-image-cache: $*" >&2; exit 1; }
 # ghcr.io/<owner>/<repo>/toolchain:<hash>-main or .../ci-it:<hash>-main.
 # <hash> is the CONTENT hash alone: `make -s <family>-hash` when a tracked
 # Makefile or *.mk defines that target, else the tag of the local name. A
-# repository whose local tag carries more than the hash (trusted-firmware's
-# trust-class suffix, `<hash>-pr`) defines <family>-hash, so every event
+# repository whose local tag carries more than the hash (a trust-class
+# suffix, `<hash>-pr`) defines <family>-hash, so every event
 # class looks up the very tag main published, `<hash>-main`, and never
 # `<hash>-pr-main`.
 content_hash() {
@@ -145,7 +144,7 @@ ghcr_digest() {
 
 ghcr() {
   # cfg is script-level: the EXIT trap reads it after this function unwinds
-  # (v7; a local cfg ended every failure in `cfg: unbound variable`).
+  # (a local cfg would end every failure in `cfg: unbound variable`).
   local cmd=${1:-} fam=toolchain local_tag repo path hash tag ref digest want got try
   [ $# -gt 0 ] && shift
   case ${1:-} in toolchain|it) fam=$1; shift ;; esac
@@ -217,7 +216,7 @@ ghcr() {
         echo "ci-image-cache: loaded $local_tag ($got), built once in this run"
         exit 0
       fi
-      # #1856: the image this job takes is held by the run's own tag the
+      # The image this job takes is held by the run's own tag the
       # moment it takes it, so another job that retags $local_tag and
       # removes the image it named cannot take it away before the build
       # step's pin; the build step reuses what the run's tag holds. The tag is
@@ -320,8 +319,7 @@ ghcr() {
         || die "$local_tag carries a private address in its history or config; refusing the push"
       docker tag "$local_tag" "$ref"
       # v7: ghcr.io at times denies the push that creates a new package and
-      # takes the same push a minute later (go-quicraft, trusted-imx95 and
-      # trusted-firmware on their first ci-it publish): a bounded retry,
+      # takes the same push a minute later: a bounded retry,
       # then a failure that says what to check.
       try=1
       until DOCKER_CONFIG=$cfg docker push -q "$ref" >/dev/null; do

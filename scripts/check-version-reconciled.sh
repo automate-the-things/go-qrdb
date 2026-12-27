@@ -91,15 +91,11 @@ if [ -n "${TAG}" ]; then
 	# sdk/go/v0.10.0-alpha, sdk/go/gorm/conformance/v0.10.0-alpha. Take the LAST
 	# path component rather than stripping a known prefix.
 	#
-	# It used to strip the literal `sdk/go/`, which was correct while that was
-	# the only nested module. The lockstep set is DERIVED now
-	# (scripts/lockstep-modules.sh), so the set of prefixes is not fixed, and
-	# the Release Lockstep workflow triggers on `sdk/**/v*` — a deeper module's
-	# tag reached this check and was compared as `gorm/conformance/v0.10.0-alpha`
-	# against `0.10.0-alpha`, reporting DRIFT on a perfectly good release.
-	# Measured on PR #212: the widened trigger and this unwidened normaliser
-	# disagreed, which is the same publisher/auditor split this recipe has now
-	# hit on three different pairs.
+	# The lockstep set is DERIVED (scripts/lockstep-modules.sh), so the set of
+	# prefixes is not fixed, and the Release Lockstep workflow triggers on
+	# `sdk/**/v*`. Stripping the literal `sdk/go/` would compare a deeper
+	# module's tag as `gorm/conformance/v0.10.0-alpha` against `0.10.0-alpha`
+	# and report DRIFT on a perfectly good release.
 	TAG_VERSION=${TAG##*/}
 	case "${TAG_VERSION}" in
 	v*) ;;
@@ -115,7 +111,7 @@ if [ -n "${TAG}" ]; then
 		:
 	elif alpha_above "${TAG_VERSION}" "${VERSION}"; then
 		# An -alpha tag is cut from main whenever CI is green on it
-		# (release-versioning.md §1a, owner ruling 2015), and the release
+		# (release-versioning.md §1a), and the release
 		# takes its version from the tag, not from VERSION (§5). So an alpha
 		# tag may be ABOVE the VERSION its commit carries; it may never be
 		# below it or beside it (§3), and a release or rc tag still names

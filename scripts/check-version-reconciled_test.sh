@@ -22,7 +22,7 @@
 # the exit status and the diagnostic, so a future edit cannot silently stop
 # rejecting one of them.
 #
-# The first two fixtures are the drift that actually happened (go-qrdb#25):
+# The first two fixtures are the two ways a release drifts in practice:
 # VERSION left behind a release, and a release whose notes were never moved out
 # of [Unreleased].
 #
@@ -88,8 +88,7 @@ RELEASED='# Changelog
 ## [0.9.0-alpha] - 2026-08-20
 '
 
-# The exact go-qrdb#25 drift: two releases were tagged while VERSION stayed on
-# an older one.
+# A release was cut while VERSION stayed on an older one.
 assert "VERSION behind the CHANGELOG" 1 \
 	"VERSION is 0.9.0-alpha but the newest CHANGELOG release is 0.10.0-alpha" \
 	"$(fixture stale-version '0.9.0-alpha' "${RELEASED}")"
@@ -116,7 +115,7 @@ assert "tag disagrees with VERSION" 1 \
 	"$(fixture tag-skew '0.10.0-alpha' "${RELEASED}")" "v0.9.0-alpha"
 
 # An -alpha tag is cut from main without a VERSION bump (release-versioning.md
-# §1a, owner ruling 2015): it may be ABOVE VERSION, never below or beside it.
+# §1a): it may be ABOVE VERSION, never below or beside it.
 assert "an alpha tag above VERSION is accepted" 0 \
 	"tag v0.10.4-alpha is an -alpha cut above it" \
 	"$(fixture alpha-above '0.10.0-alpha' "${RELEASED}")" "v0.10.4-alpha"
@@ -153,11 +152,11 @@ assert "sdk tag disagrees with VERSION" 1 \
 	"tag sdk/go/v0.9.0-alpha names 0.9.0-alpha but VERSION is 0.10.0-alpha" \
 	"$(fixture sdk-tag-skew '0.10.0-alpha' "${RELEASED}")" "sdk/go/v0.9.0-alpha"
 
-# A DEEPER lockstep namespace. The set of nested modules is derived now
+# A DEEPER lockstep namespace. The set of nested modules is derived
 # (scripts/lockstep-modules.sh) and the Release Lockstep workflow triggers on
 # sdk/**/v*, so a tag with more than one path segment before the version reaches
-# this check. Stripping a literal `sdk/go/` compared `gorm/conformance/v...`
-# against the version and reported DRIFT on a perfectly good release.
+# this check. Stripping a literal `sdk/go/` would compare `gorm/conformance/v...`
+# against the version and report DRIFT on a perfectly good release.
 assert "a deeper module's tag reconciles" 0 \
 	"tag sdk/go/gorm/conformance/v0.10.0-alpha all name 0.10.0-alpha" \
 	"$(fixture deep-tag-ok '0.10.0-alpha' "${RELEASED}")" \
