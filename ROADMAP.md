@@ -208,6 +208,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **sdk-dek-provider-reexport** — sdk/go names for the tenant DEK provider seam, its results and its typed errors; consumer go-xkms — [#3294](../../issues/3294), [docs/tenant-dek/](docs/tenant-dek/) — open
 - **sdk-volume-pool-error-reexport** — sdk/go aliases for the refusal of an isolated tenant on a node with no volume pool; consumer go-xkms — [#3322](../../issues/3322), [docs/volume-pools/](docs/volume-pools/) — open
 - **vector-text-ids** — a vector is named by a text ID the caller chooses, beside the 64-bit number; consumer go-quicbaas — [#3560](../../issues/3560), [docs/vectors/](docs/vectors/) — open
+- **tenant-store-watch** — a change notice on the store the tenant resolver gives, so a layer above watches a tenant's own records without a poll; consumer go-quicbaas — [#3565](../../issues/3565), [docs/watch/](docs/watch/) — open
 - **vector-index-ivf-pq** — a namespace can be created with the index type `ivf_pq`; consumer go-quicbaas — [#3561](../../issues/3561), [docs/vectors/](docs/vectors/) — open
 - **sdk-rag-stored-keys** — sdk/go exports the keys and vector IDs a RAG document is stored under; consumer go-quicbaas — [#2802](../../issues/2802), [docs/rag/](docs/rag/) — open
 - **dek-named-lifecycle** — a tenant keeps named data-encryption keys beside its default keyring, on every transport, with a guarded rewrap; consumer go-xkms — [#2560](../../issues/2560) — open
