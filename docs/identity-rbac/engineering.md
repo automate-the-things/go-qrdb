@@ -542,6 +542,7 @@ tenant-only, so getting a new permission's scope wrong fails a test.
 | `serviceprincipal.NewSubjectResolver` | `pkg/serviceprincipal/service.go` | the `abac.ServiceResolver` the node's authorizer asks. It reads the store without the audit, because a policy check is not a read by its caller |
 | `serviceprincipal.LoginLookup` | `pkg/serviceprincipal/login.go` | the `auth.ServiceCredentials` the authenticators ask at each login. It reads the store without the audit; the login has its own `auth.authorize` record |
 | `auth.ServiceCredentialAuthenticator` | `pkg/auth/service_login.go` | the login by client credential. The login by certificate is `auth.MTLSAuthenticator` with `auth.WithServiceCredentials` |
+| `serviceprincipal.RoleAuthorizer` | `pkg/serviceprincipal/managed.go` | the check a role change runs on the record it commits over. The servers pass `AuthMiddleware.ServiceRoleBinding` and `ServiceRoleUnbinding`; the creator rule is the store's own and needs neither |
 | `lifecycle.BuildServicePrincipals` | `pkg/server/lifecycle/service_principals.go` | builds the store, the resolver and the login lookup for a node |
 | `server.WithServicePrincipals` | `pkg/server/server.go` | hands the store to the REST, gRPC, Unix, QUIC and MCP servers; the embedded transport takes it from `embedded.WithServicePrincipals` |
 | `transport.ServicePrincipalClient` | `sdk/go/transport/service_principal_types.go` | the SDK surface, `Client.ServicePrincipals()`, implemented by all six transports |
@@ -559,6 +560,13 @@ Invariants:
   advertises `featuregate.ServicePrincipalRecords`. A new credential waits for
   `service-principal-credentials` the same way: an older member would drop it at
   its next write of the record.
+- **A managed create and a role binding wait for `service-principal-managed`**:
+  an older member would admit the principal on every transport and drop its roles.
+- **The creator is compared by kind, tenant and identifier**, inside the write
+  that changes the roles. A caller with no account and no record has no such
+  identifier and creates no managed principal (`CreatorRequiredError`).
+- **The login's transport is the listener's, set by `middleware.WithTransport`.**
+  A listener that sets none admits no managed principal.
 - **A certificate's name and issuer are claimed before the binding is written**,
   and the claim alone proves nothing: a login needs the claim and the record's
   entry. An unbind and a delete release the claim first, so an interrupted one
@@ -575,7 +583,8 @@ Invariants:
 `sdk/go/conformance/service_principal_test.go` holds the six transports to one
 contract: the verbs, the policy, the second tenant's refusal and the audit.
 `service_principal_credential_test.go` beside it does so for the credentials,
-with real logins. A test of a caller takes its secret store from
+with real logins, and `service_principal_managed_test.go` for a managed one.
+A test of a caller takes its secret store from
 `pkg/serviceprincipal/principaltest`.
 
 ## Stored ABAC policies
