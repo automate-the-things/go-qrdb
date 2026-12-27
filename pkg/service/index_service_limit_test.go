@@ -601,12 +601,12 @@ func TestIndexService_CreateIndex_KeyOrderOff_FailedReadIsReturned(t *testing.T)
 	}
 }
 
-// structuralUnsupported is a refusal the engines' InvalidQueryError has the
+// structuralUnsupportedError is a refusal the engines' InvalidQueryError has the
 // shape of.
-type structuralUnsupported bool
+type structuralUnsupportedError bool
 
-func (structuralUnsupported) Error() string                { return "invalid query" }
-func (e structuralUnsupported) UnsupportedQueryType() bool { return bool(e) }
+func (structuralUnsupportedError) Error() string                { return "invalid query" }
+func (e structuralUnsupportedError) UnsupportedQueryType() bool { return bool(e) }
 
 // Both shapes a state machine refuses an unknown query in are recognised, and
 // no other error is.
@@ -615,8 +615,8 @@ func TestUnsupportedIndexQuery(t *testing.T) {
 		err  error
 		want bool
 	}{
-		{structuralUnsupported(true), true},
-		{structuralUnsupported(false), false},
+		{structuralUnsupportedError(true), true},
+		{structuralUnsupportedError(false), false},
 		{fmt.Errorf("read: %w", &statemachine.IncompleteDataError{Reason: "unsupported query type"}), true},
 		{&statemachine.IncompleteDataError{Reason: "short read"}, false},
 		{errors.New("unsupported query type"), false},
