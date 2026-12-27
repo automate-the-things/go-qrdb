@@ -1,7 +1,7 @@
 # Vector Database — User Guide
 
 > **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
-> Scope: go-qrdb · Last verified: 2026-12-23
+> Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 >
 > "Target" notes describe the vector half of the multi-model database program
@@ -90,7 +90,8 @@ qrdb vector batch-upsert --namespace docs --file vectors.json
 ```
 
 **Find neighbours of something already stored** — no need to fetch the vector
-and send it back.
+and send it back. The vector itself is not left out of the
+results.
 
 ```bash
 qrdb vector search-by-id --namespace docs --id 1 --k 5
@@ -110,20 +111,24 @@ qrdb vector search-metadata --namespace docs \
      --filters '{"source":"manual.pdf"}' --limit 50
 ```
 
-**Trade recall against latency on HNSW.** Higher `--ef-search` searches more of
-the graph: better recall, slower query.
+**Trade recall against latency on HNSW.** A higher `ef_search` index parameter
+(default 50) searches more of the graph: better recall, slower query. The search
+flag `--ef-search` has no effect.
 
 ```bash
-qrdb vector search --namespace docs --vector 0.1,0.2,0.3 --k 10 --ef-search 400
+qrdb vector namespace update --namespace docs --index-param ef_search=400
+qrdb vector rebuild-index --namespace docs
 ```
 
 **Drop weak matches.**
 
 ```bash
-qrdb vector search --namespace docs --vector 0.1,0.2,0.3 --k 10 --min-score 0.8
+qrdb vector search --namespace docs --vector 0.1,0.2,0.3 --k 10 --min-score 0.2
 ```
 
-`--min-score` filters results after the search; it does not make it faster.
+`--min-score` is a maximum distance: results farther away are dropped, and 0 or
+less is no bound. `SCORE` equals `DISTANCE`, so lower is closer. The flag filters
+results after the search; it does not make it faster.
 
 **Page through a namespace.** Follow the cursor.
 
@@ -195,7 +200,7 @@ rebuild completes, and the new index then holds the vectors you wrote and not
 the ones you deleted meanwhile. If the rebuild fails, `rebuild-progress` shows
 the error and the old index stays in use.
 
-**Check index health.**
+**Check index size and vector count.**
 
 ```bash
 qrdb vector index-stats --namespace docs --output json
@@ -258,12 +263,14 @@ name with `vector namespace list`. An existing namespace without vectors
 answers with an empty result.
 
 **Search results look poor.** In order of likelihood: the metric does not match
-your embeddings (normalized text embeddings want `cosine`); `--ef-search` is too
-low for an HNSW index; or the index needs a rebuild after heavy churn. Try a
-`flat` namespace on a sample to see what exact results look like.
+your embeddings (normalized text embeddings want `cosine`); the namespace's
+`ef_search` is too low for an HNSW index; or the index needs a rebuild after
+heavy churn. Try a `flat` namespace on a sample to see what exact results look
+like.
 
-**A search returns fewer than `k` results.** Either the namespace has fewer
-vectors than `k`, or `--min-score` filtered them out.
+**A search returns fewer than `k` results.** The namespace has fewer
+vectors than `k`, `--min-score` filtered them out, or `search-hybrid` found
+fewer matches among the `2k` nearest vectors it filters.
 
 **Searches got slower after mass deletion.** Deleted vectors still occupy index
 space until compaction. Run `vector compact` and poll the operation.
