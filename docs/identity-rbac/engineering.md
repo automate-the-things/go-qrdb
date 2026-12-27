@@ -538,7 +538,7 @@ tenant-only, so getting a new permission's scope wrong fails a test.
 | Symbol | Where | What |
 |---|---|---|
 | `serviceprincipal.Store` | `pkg/serviceprincipal/store.go` | the record's reads and writes, each in the tenant of the context. `NewRoutingStore` keeps each tenant's records in that tenant's own store; `NewStore` keeps them in one store, keyed by tenant |
-| `serviceprincipal.WithAudit` | `pkg/serviceprincipal/service.go` | the store the API serves: each completed verb is an audit event with the caller's identity |
+| `serviceprincipal.WithAudit` | `pkg/serviceprincipal/service.go` | the store the API serves: each completed verb is an audit event that names the caller by its subject, its tenant and, for a service, its record's identifier |
 | `serviceprincipal.NewSubjectResolver` | `pkg/serviceprincipal/service.go` | the `abac.ServiceResolver` the node's authorizer asks. It reads the store without the audit, because a policy check is not a read by its caller |
 | `lifecycle.BuildServicePrincipals` | `pkg/server/lifecycle/service_principals.go` | builds both forms for a node |
 | `server.WithServicePrincipals` | `pkg/server/server.go` | hands the store to the REST, gRPC, Unix, QUIC and MCP servers; the embedded transport takes it from `embedded.WithServicePrincipals` |
