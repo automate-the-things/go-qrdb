@@ -88,15 +88,17 @@ qrdb database drop scratch
 secondary index, sequence and vector namespace the database owns — not only
 the directory that holds its configuration. The name is released last, so:
 
-- **A drop that fails before its data is reclaimed has removed nothing.**
+- **A drop that fails before it starts to reclaim data has removed nothing.**
   Re-issue it.
-- **A drop that fails AFTER its data is reclaimed — closing its backend or
-  removing its directory — leaves the database fenced, not gone: emptied of
-  its data, still unresolvable to ordinary operations, still occupying its
-  name.** This is the only case in which a failed drop has changed
-  anything; re-issuing it finishes the remaining, already-idempotent steps.
-- **A drop interrupted part way leaves the database in place and emptier.**
-  Re-issue it; the second drop finishes the first.
+- **A drop that fails while it reclaims data, or is interrupted there, leaves
+  the database in place and possibly emptier.** Data is deleted in steps, and
+  a step already done is not undone. Re-issue it; the second drop finishes the
+  first.
+- **A drop that fails AFTER its data is reclaimed — removing its verifiable
+  logs or its objects, closing its backend or removing its directory — leaves
+  the database fenced, not gone: emptied of its data, still unresolvable to
+  ordinary operations, still occupying its name.** Re-issuing it finishes the
+  remaining steps.
 - **A name reused after a successful drop starts empty.** It inherits nothing
   from the database that held it.
 - **A write already on its way when the drop starts is refused, not lost into
@@ -122,6 +124,9 @@ or removing voting replicas without recreating it.
 ```bash
 qrdb database scale billing --replicas 5
 ```
+
+Only a tenant's database can be scaled: a call made as the system tenant is
+refused. So is a database that was not created with `--cluster-mode distributed`.
 
 ## Barrier verbs
 
