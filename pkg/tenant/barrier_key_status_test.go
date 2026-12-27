@@ -87,7 +87,7 @@ func (f keyStatusFixture) restart(t *testing.T) {
 }
 
 func (f keyStatusFixture) unseal() error {
-	return f.svc.TenantBarrierUnseal(f.ctx, "acme", []byte("unused"))
+	return f.svc.TenantBarrierUnseal(f.ctx, "acme", nil)
 }
 
 func (f keyStatusFixture) status(t *testing.T) *TenantBarrierStatus {

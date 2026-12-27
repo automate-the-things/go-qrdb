@@ -96,8 +96,10 @@ func (f providerUnsealFixture) restart(t *testing.T) {
 	f.provider.mu.Unlock()
 }
 
+// unseal is the owner's unseal, which takes no key: the statement names a key
+// reference.
 func (f providerUnsealFixture) unseal() error {
-	return f.svc.TenantBarrierUnseal(WithTenantID(context.Background(), "acme"), "acme", []byte("unused"))
+	return f.svc.TenantBarrierUnseal(WithTenantID(context.Background(), "acme"), "acme", nil)
 }
 
 func (f providerUnsealFixture) barrier(t *testing.T) *seal.TenantBarrier {
@@ -274,7 +276,7 @@ func TestTenantBarrierUnseal_AProviderFailureStaysSealed(t *testing.T) {
 func TestUnsealBarrier_RaftTenantWithoutAStatementIsRefused(t *testing.T) {
 	book := &bookDouble{}
 	svc, _, _ := newHookService(t, WithBarrierInitBook(book))
-	err := svc.unsealBarrier(context.Background(), &TenantInfo{ID: "acme", IsolationType: IsolationRaft}, seal.Credentials{})
+	err := svc.unsealBarrier(context.Background(), &TenantInfo{ID: "acme", IsolationType: IsolationRaft}, &unsealRequest{keySent: true})
 	var missing *InitStatementMissingError
 	if !errors.As(err, &missing) || missing.TenantID != "acme" {
 		t.Fatalf("unsealBarrier(raft, no statement) = %v, want *InitStatementMissingError", err)
@@ -394,7 +396,7 @@ func TestUnsealBarrier_ShamirStatementUsesTheRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTenant: %v", err)
 	}
-	if err := svc.unsealBarrier(ctx, info, seal.Credentials{}); err != nil {
+	if err := svc.unsealBarrier(ctx, info, &unsealRequest{keySent: true}); err != nil {
 		t.Fatalf("unsealBarrier: %v", err)
 	}
 	if len(provider.requests) != 0 {
