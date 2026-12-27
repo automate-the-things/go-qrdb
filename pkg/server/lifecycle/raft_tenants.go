@@ -220,6 +220,8 @@ func (c *RaftTenantCluster) ServerOptions() []server.ServerOption {
 //     created here, and trusted through CACertPool, the CA node certificates
 //     chain to, for that tenant alone (wirePlatformInit) -- so every node it
 //     is placed on initializes its own key under its own system barrier;
+//   - the delivery of a credential store's data key between the members that
+//     hold the store, over the same key plane (wireCredentialKeyDelivery);
 //   - DatabaseService's key distributor, so a dedicated raft database's
 //     owner-sealed tenant key reaches its replicas when it is placed;
 //   - RebalanceService's placement table, key deliverer and barrier lookup,
@@ -250,6 +252,9 @@ func ComposeRaftTenantCluster(c RaftTenantClusterConfig) *RaftTenantCluster {
 	wireBarrierNodes(c.Services)
 	if c.Host != nil {
 		wirePlatformInit(c.Services, c.CACertPool, c.Identity)
+	}
+	if c.Host != nil {
+		wireCredentialKeyDelivery(c.Services, out, c.Host)
 	}
 	if out.KeySender != nil {
 		if concrete, ok := c.Services.Database.(*service.DatabaseService); ok {

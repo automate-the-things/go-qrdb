@@ -236,46 +236,57 @@ func (s *Sender) SealFor(ctx context.Context, target placement.Replica, meta key
 // HPKE envelope to the replica's /v1/cluster/keydelivery endpoint.
 // The caller owns plaintext and must wipe it after Deliver returns.
 func (s *Sender) Deliver(ctx context.Context, target placement.Replica, meta keydelivery.Meta, plaintext []byte) error {
+	_, err := s.exchange(ctx, target, meta, plaintext)
+	return err
+}
+
+// exchange is Deliver returning the body the replica answered with, at most
+// maxEnvelopeBytes of it.
+func (s *Sender) exchange(ctx context.Context, target placement.Replica, meta keydelivery.Meta, plaintext []byte) ([]byte, error) {
 	adminURL := s.resolver.ResolveAdminURL(target.RaftAddr)
 	if adminURL == "" {
-		return ErrResolveURL
+		return nil, ErrResolveURL
 	}
 	env, err := s.SealFor(ctx, target, meta, plaintext)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	body, err := json.Marshal(env)
 	if err != nil {
-		return errors.Join(ErrDelivery, err)
+		return nil, errors.Join(ErrDelivery, err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		adminURL+"/v1/cluster/keydelivery", bytes.NewReader(body))
 	if err != nil {
-		return errors.Join(ErrDelivery, err)
+		return nil, errors.Join(ErrDelivery, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	resp, err := s.client.Do(req)
 	if err != nil {
 		if refusal := s.protocolRefusal(target.NodeID, err); refusal != nil {
-			return refusal
+			return nil, refusal
 		}
-		return errors.Join(ErrDelivery, err)
+		return nil, errors.Join(ErrDelivery, err)
 	}
 	defer resp.Body.Close()
 	// 409: the envelope's release is not adjacent (a release gap); 426: the
 	// connection negotiated no key-delivery wire version (a wire-version
 	// refusal, whatever the two releases are).
 	if resp.StatusCode == http.StatusConflict {
-		return deliveryConflict(resp.Body)
+		return nil, deliveryConflict(resp.Body)
 	}
 	if resp.StatusCode == http.StatusUpgradeRequired {
-		return s.wireVersionRefusal(target.NodeID, resp.Body)
+		return nil, s.wireVersionRefusal(target.NodeID, resp.Body)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return ErrDelivery
+		return nil, ErrDelivery
 	}
-	return nil
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxEnvelopeBytes))
+	if err != nil {
+		return nil, errors.Join(ErrDelivery, err)
+	}
+	return answer, nil
 }
 
 // maxRefusalBytes bounds the refusal body Deliver reads from a receiver.

@@ -115,6 +115,35 @@ func TestCredentialKeys_ReportASealedTenant(t *testing.T) {
 
 // The manual strategy keeps no data key; a servicer without the verbs
 // answers the same.
+// The key delivered to another member is that of the store named, and a store
+// that cannot be opened delivers none.
+func TestDataKeyForMember_OfTheStoreNamed(t *testing.T) {
+	f := newTenantCredentialFixture(t)
+	core := f.svc.(*CredentialService)
+	for _, ctx := range []context.Context{f.system, f.acme} {
+		require.NoError(t, f.svc.CredentialStore(ctx, "db", []byte("value")))
+	}
+	system, err := core.DataKeyForMember(f.system, "system", "node-2")
+	require.NoError(t, err)
+	require.Len(t, system, 32)
+	acme, err := core.DataKeyForMember(f.system, "acme", "node-2")
+	require.NoError(t, err)
+	require.Len(t, acme, 32)
+	assert.NotEqual(t, system, acme)
+
+	_, err = core.DataKeyForMember(f.system, "globex", "node-2")
+	require.ErrorIs(t, err, credentials.ErrDataKeyMissing)
+	_, err = core.DataKeyForMember(f.system, "nobody", "node-2")
+	require.ErrorIs(t, err, credentials.ErrNoTenantBarrier)
+
+	tb, err := f.registry.GetTenant("acme")
+	require.NoError(t, err)
+	require.NoError(t, tb.Seal())
+	_, err = core.DataKeyForMember(f.system, "acme", "node-2")
+	var sealed *BarrierSealedError
+	require.ErrorAs(t, err, &sealed)
+}
+
 func TestCredentialKeys_ManualStrategy(t *testing.T) {
 	manual, err := credentials.NewCredentialService(&credentials.Config{Strategy: credentials.StrategyManual}, nil, testLogger())
 	require.NoError(t, err)
