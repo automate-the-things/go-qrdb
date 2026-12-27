@@ -35,6 +35,7 @@ type MVCCClient interface {
 	Compact(ctx context.Context, revision int64) error
 	CurrentRevision(ctx context.Context) (int64, error)
 	RestoreToRevision(ctx context.Context, req *RestoreRevisionRequest) (*RestoreRevisionResult, error)
+	MovePrefix(ctx context.Context, req *MovePrefixRequest) (int64, error)
 }
 ```
 
@@ -224,19 +225,11 @@ the leader may answer that read from its lease is the shard's lease setting
 (`cmd/qrdbd/start.go`). So the three levels give the same guarantee at the same
 cost, and asking for `LeaseRead` does not turn a lease on.
 
-**Which shards have a lease:** the node's per-shard `raft` settings
-(`snapshot_entries`, `compaction_overhead`, `max_in_mem_log_size`, `lease_read`,
-`check_quorum`) apply to every shard the node starts: its system shard and each
-database's own shard, on the daemon and on an embedded node (`sdk/go/node`). One
-function turns the `raft` section into the per-shard part of the go-quicraft
-shard configuration, and the daemon, the embedded node and `RaftBackendFactory`
-all take it from there; the factory adds the shard's identity, directory and
-members. The Go names that carry the value inside go-qrdb are no public surface
-(row `public-surface-stability`) and need no row text.
+**Which shards have a lease:** the `raft` settings `snapshot_entries`,
+`compaction_overhead`, `max_in_mem_log_size`, `lease_read` and `check_quorum` do
+not reach every shard:
 
-**Not built yet:** today each of the three builds its own shard configuration.
-
-| Shard | Settings it takes today |
+| Shard | Settings it takes |
 |---|---|
 | system shard of `qrdbd`, and shards started through the admin service (`buildShardConfig`, `cmd/qrdbd/start.go`) | all five |
 | system shard of an embedded node (`sdk/go/node/node.go`) | `snapshot_entries`, `compaction_overhead`, `max_in_mem_log_size`; no lease |
