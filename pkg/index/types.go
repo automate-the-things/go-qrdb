@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package index
 
@@ -237,6 +236,25 @@ type IndexScanRequest struct {
 // IndexListRequest lists all registered index names.
 type IndexListRequest struct{}
 
+// IndexDefinitionRequest reads the owner and value type of the index named
+// IndexName, answered with an IndexDefinition, or *NotFoundError when no index
+// holds the name. A proposer reads it to decide, before proposing a create the
+// apply path cannot be told to refuse, whether that create would be refused for
+// its owner (CheckCreateOwner) or would change the index's value type.
+type IndexDefinitionRequest struct {
+	IndexName string
+}
+
+// IndexDefinition answers an IndexDefinitionRequest.
+type IndexDefinition struct {
+	// Owner is the owner the index is recorded under (the empty string is the
+	// explicit index API).
+	Owner string
+
+	// ValueType is the value type the index is built with.
+	ValueType IndexValueType
+}
+
 // CompoundIndexQueryRequest queries a compound index for entity keys
 // matching an exact set of field values.
 type CompoundIndexQueryRequest struct {
@@ -336,6 +354,13 @@ func NameRangeCollision[V any](name string, held map[string]V) (string, bool) {
 // range collision carries: it names both indexes.
 func NameRangeConflictMessage(name, other string) string {
 	return fmt.Sprintf("index %q shares its key range with index %q: an index name extended by ':' is refused beside the other", name, other)
+}
+
+// NameRangeReplaceMessage is the reason a create that would rebuild the held
+// index name is refused while the held index other shares its key range: the
+// rebuild clears that range, the entries of other in it included.
+func NameRangeReplaceMessage(name, other string) string {
+	return fmt.Sprintf("rebuilding index %q would clear entries of index %q, which shares its key range: drop both and create them under names that do not extend one another by ':'", name, other)
 }
 
 // CheckDropOwner decides a drop of an existing index recorded under owner

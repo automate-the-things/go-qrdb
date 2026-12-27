@@ -150,6 +150,9 @@ qrdb database unseal secure --secret "$SECRET"
 qrdb database update-protocol app --postgresql
 ```
 
+This sets MySQL and PostgreSQL together (here MySQL is off) and leaves the
+database's etcd setting alone; `qrdb database update-etcd` changes that one.
+
 **Make a database look like etcd.** The node must run in raft mode; a
 standalone node refuses the etcd protocol.
 
