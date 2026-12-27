@@ -127,8 +127,11 @@ func (s serviceSubject) allowedBy(policyTenant string) func(entries map[string]b
 // together with its own tenant, and the service's record is active. No other
 // selector admits it, not even one that matches everybody, and neither does a
 // policy of its own tenant or of the system tenant.
+//
+// A principal of the system tenant is never admitted: the platform's own
+// services reach a tenant's data only through a delegation that tenant issued.
 func (s serviceSubject) admittedBy(policy *CompiledPolicy) bool {
-	return s.uri != "" && s.record.ID != "" && s.record.Active &&
+	return s.uri != "" && !tenantid.IsSystem(s.tenantID) && s.record.ID != "" && s.record.Active &&
 		policy.SubjectMatcher != nil && policy.SubjectMatcher.Services[s.uri] &&
 		tenantid.Normalize(policy.Tenant) == s.target
 }

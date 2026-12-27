@@ -65,9 +65,10 @@ func TestCrossTenantService_Allow(t *testing.T) {
 		admitted bool
 	}{
 		{"named with its tenant by the target", allow("acme", homeBilling), home, true},
-		{"a system principal named with its tenant", allow("acme", "spiffe://system/svc/billing"), service("billing", ""), true},
 		{"its own tenant's principal named with its tenant", allow("acme", "spiffe://acme/svc/billing"), service("billing", "acme"), true},
 
+		{"a system principal named with its tenant", allow("acme", "spiffe://system/svc/billing"), service("billing", tenantid.System), false},
+		{"a principal of no tenant named as the system's", allow("acme", "spiffe://system/svc/billing"), service("billing", ""), false},
 		{"named by its own tenant", allow("home", homeBilling), home, false},
 		{"named by the system tenant", allow(tenantid.System, homeBilling), home, false},
 		{"a system principal named by the system tenant", allow(tenantid.System, "billing", "spiffe://system/svc/billing"), service("billing", tenantid.System), false},
