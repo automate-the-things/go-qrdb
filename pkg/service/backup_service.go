@@ -232,8 +232,11 @@ type backupManifestUnit struct {
 	TenantID string         `json:"tenant_id,omitempty"`
 	// Databases are the unit's databases at the capture's cut.
 	Databases []string `json:"databases,omitempty"`
-	Artifact  uint64   `json:"artifact"`
-	Digest    string   `json:"digest"` // hex-encoded SHA-256 of the stored (ciphertext) bytes
+	// SharedStore is BackupUnit.SharedStore: a restore gives the tenant the
+	// same place for its databases.
+	SharedStore bool   `json:"shared_store,omitempty"`
+	Artifact    uint64 `json:"artifact"`
+	Digest      string `json:"digest"` // hex-encoded SHA-256 of the stored (ciphertext) bytes
 	// WrappedDEK is the wrapped data key a tenant's unit is sealed under.
 	// It is empty for the system and audit units, which are sealed under
 	// the backup's own key.
