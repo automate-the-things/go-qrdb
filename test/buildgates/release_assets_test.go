@@ -383,15 +383,16 @@ func TestTheReleaseAssetCheckSeesEachWayDistCanDrift(t *testing.T) {
 }
 
 // fakeNpm stands in for npm in release-assets.sh sdk: pack builds dist/ under
-// the caller's umask, as the SDK's prepack does, and packs it keeping each
-// file's mode, as npm pack does.
+// the caller's umask, as the SDK's prepack does, and packs it with the licence
+// files the script copied in, keeping each file's mode, as npm pack does.
 const fakeNpm = `#!/bin/sh
 set -eu
 [ "$1" = pack ] || exit 0
 mkdir -p dist
 echo built >dist/index.js
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
-	--transform='s|^|package/|' -cf - dist/index.js | gzip -n >"$3/sdk.tgz"
+	--transform='s|^|package/|' -cf - \
+	dist/index.js LICENSE LICENSE-COMMERCIAL.md NOTICE | gzip -n >"$3/sdk.tgz"
 echo sdk.tgz
 `
 
