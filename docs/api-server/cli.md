@@ -1,6 +1,6 @@
 # Unified API Server — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 **No `qrdb` verb group.** The unified server is hosting infrastructure: it is
@@ -72,6 +72,8 @@ Every `qrdb` verb takes the root persistent flags:
 | `--output` | `table \| json \| yaml` | `table` |
 | `--timeout` | request timeout, a Go duration | `10s` |
 | `--database` | database the data-plane commands act on | the server's default database |
+| `--log-level` | `trace \| debug \| info \| warn \| error` | `info` |
+| `--log-file` | file the client log is written to | standard output |
 
 `rest` and `mcp` have no useful default address: give `--server`. A `--server`
 value without a scheme is an address for the transport in effect, so pass
