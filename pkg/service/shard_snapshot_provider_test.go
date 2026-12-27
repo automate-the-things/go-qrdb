@@ -786,6 +786,13 @@ func TestHostShardSnapshotProvider_RestoreShardOnline_StaleSnapshotRefusedStillR
 	}
 }
 
+// The refusal matches logdb.ErrSnapshotOutOfDate also when it carries no cause.
+func TestStaleSnapshotImportError_MatchesOutOfDateWithoutCause(t *testing.T) {
+	if err := (&StaleSnapshotImportError{ShardID: 5}); !errors.Is(err, logdb.ErrSnapshotOutOfDate) {
+		t.Fatalf("%v does not match logdb.ErrSnapshotOutOfDate", err)
+	}
+}
+
 // A stale import whose restart also fails may have left the shard down, so it
 // is the rollback error, not the refusal that promises an unchanged shard.
 func TestHostShardSnapshotProvider_RestoreShardOnline_StaleSnapshotRestartFails(t *testing.T) {
