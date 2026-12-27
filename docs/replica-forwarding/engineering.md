@@ -248,7 +248,8 @@ would react inside a rebalance MOVE's own steps and fail the MOVE.
    bound (`MinConnectTimeout`) is twice as long, because an attempt that
    completes just as that one passes is reported ready on a closed connection.
    A later forward waiting on the same channel is then served by the next
-   attempt. REST, MCP and QUIC make the unsent attempt again. A dead target therefore costs the
+   attempt. REST and MCP make the unsent attempt again; on QUIC the endpoint
+   repeats the handshake on a schedule of its own. A dead target therefore costs the
    connection budget before the next replica is tried, which still leaves the
    other half for the retry; the leader cache means only the first forward
    after a leader dies pays it.
@@ -324,9 +325,11 @@ every raft node publishes its member record under a lease.
   reconnected to and its answer relayed. gRPC also: a handshake slower than
   the first reconnect delay is waited out, not cut off, and not closed under
   the request; a forward waiting on an attempt an earlier forward started is
-  served when that attempt ends at its bound. QUIC also: a dead target's cached
-  connection closes within a keep-alive; concurrent first forwards share one
-  connection; a caller cancelled while opening its stream leaves the
+  served when that attempt ends at its bound. QUIC also: the
+  forwards to every target leave from one socket, made at the first; the
+  forwarder holds no connection beside the endpoint's; a dead target's
+  connection ends at the five-second idle bound; concurrent first forwards
+  share one handshake; a caller cancelled while opening its stream leaves the
   connection to the others.
 - The leader hop on gRPC, QUIC, MCP and embedded: an answer lost to a dropped
   connection or a passed deadline is that failure, sent once, with no
