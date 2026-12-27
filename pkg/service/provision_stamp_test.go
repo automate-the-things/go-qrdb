@@ -193,6 +193,102 @@ func TestProvisionStampService_StampDoesNotReplaceASuccessor(t *testing.T) {
 	}
 }
 
+// A create that lost its fence does not get its stamp back, and one that did
+// not lose it is stamped over by a later create.
+func TestProvisionStampService_OnlyACleanupReplacesACleanup(t *testing.T) {
+	const successor = `{"incarnation":"i","holder":"cleanup","claim":"3"}`
+	const released = `{"incarnation":"i","holder":"released","claim":"3"}`
+	ctx := context.Background()
+	kv := NewKVService(newLateApplyHost(groupMachines()["KVStateMachine"]()), 1)
+	stamps := NewProvisionStampService(kv)
+	require.NoError(t, stamps.Stamp(ctx, "acme", []byte(newerFence)))
+	var superseded *tenant.ProvisionSupersededError
+	require.ErrorAs(t, stamps.Stamp(ctx, "acme", []byte(olderFence)), &superseded)
+	assert.Equal(t, map[string]string{ProvisionStampKey("acme"): newerFence}, groupSnapshot(t, kv))
+
+	require.NoError(t, stamps.Stamp(ctx, "acme", []byte(successor)))
+	require.NoError(t, kv.Put(ctx, ProvisionStampKey("acme"), []byte(released)))
+	require.NoError(t, stamps.Stamp(ctx, "acme", []byte(olderFence)))
+	assert.Equal(t, map[string]string{ProvisionStampKey("acme"): olderFence}, groupSnapshot(t, kv))
+}
+
+// groupStamp is the stamp of "acme" in the group kv writes.
+func groupStamp(kv ReclaimKV) stampRecord {
+	return stampRecord{store: kv, read: func(ctx context.Context) ([]byte, error) {
+		value, _, err := readMarker(ctx, kv, ProvisionStampKey("acme"))
+		return value, err
+	}}
+}
+
+func TestStampRecord_TakeOver(t *testing.T) {
+	const lateImport = `{"incarnation":"i","holder":"import","claim":"9"}`
+	const successor = `{"incarnation":"i","holder":"cleanup","claim":"3"}`
+	ctx := context.Background()
+	stillHeld := func(context.Context) error { return nil }
+	taken := &tenant.ProvisionSupersededError{TenantID: "acme"}
+	for name, open := range groupMachines() {
+		t.Run(name, func(t *testing.T) {
+			host := newLateApplyHost(open())
+			raw, ok := NewKVService(host, 1).(*KVService)
+			require.True(t, ok)
+			stamps := NewProvisionStampService(raw)
+			requireStamp := func(want string) {
+				t.Helper()
+				assert.Equal(t, map[string]string{ProvisionStampKey("acme"): want}, groupSnapshot(t, raw))
+			}
+
+			// The import it was taken from stamps in between, first an
+			// unstamped group and then a stamped one.
+			for range 2 {
+				require.NoError(t, raw.Delete(ctx, ProvisionStampKey("acme")))
+				hooked := &hookedKV{KVService: raw}
+				hooked.hook = func() {
+					require.NoError(t, stamps.Stamp(ctx, "acme", []byte(olderFence)))
+					hooked.hook = func() { require.NoError(t, stamps.Stamp(ctx, "acme", []byte(lateImport))) }
+				}
+				require.NoError(t, groupStamp(hooked).takeOver(ctx, "acme", []byte(newerFence), stillHeld))
+				requireStamp(newerFence)
+			}
+			require.NoError(t, groupStamp(raw).takeOver(ctx, "acme", []byte(newerFence), func(context.Context) error {
+				t.Error("asked for a stamp that is there")
+				return nil
+			}))
+
+			// A cleanup that lost the fence replaces nothing, whether it asks
+			// after its successor stamped or its swap arrives after that.
+			host.hold(func(ended context.Context) {
+				require.ErrorIs(t, groupStamp(raw).takeOver(ended, "acme", []byte(lateImport), stillHeld), context.Canceled)
+			})
+			require.NoError(t, groupStamp(raw).takeOver(ctx, "acme", []byte(successor), stillHeld))
+			host.release(t)
+			requireStamp(successor)
+			require.ErrorIs(t, groupStamp(raw).takeOver(ctx, "acme", []byte(newerFence), func(context.Context) error { return taken }), taken)
+			requireStamp(successor)
+
+		})
+	}
+
+	t.Run("gives up with its context", func(t *testing.T) {
+		ended, cancel := context.WithCancel(ctx)
+		contended := groupStamp(NewKVService(newLateApplyHost(groupMachines()["KVStateMachine"]()), 1))
+		contended.store = losingStore{cancel}
+		require.ErrorIs(t, contended.takeOver(ended, "acme", []byte(newerFence), stillHeld), context.Canceled)
+	})
+}
+
+// losingStore loses every swap, and its caller gives up meanwhile.
+type losingStore struct{ giveUp func() }
+
+func (s losingStore) PutIfAbsent(context.Context, string, []byte) (bool, error) {
+	s.giveUp()
+	return false, nil
+}
+
+func (s losingStore) CompareAndSwap(context.Context, string, []byte, []byte) (bool, error) {
+	s.giveUp()
+	return false, nil
+}
+
 func TestProvisionStampService_RefusedWhenGuardsNotEnforced(t *testing.T) {
 	ctx := context.Background()
 	for name, open := range groupMachines() {
