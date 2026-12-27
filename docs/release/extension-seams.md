@@ -1,6 +1,6 @@
 # Extension seams
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Inventory of the seams a composer replaces; the options named here are the contract.
 
 An upstream composer (go-xkms with hardware-backed cryptography, go-quicbaas
@@ -33,7 +33,7 @@ or needs raw key bytes.
 | `lifecycle.Infra` | The dependency bag consumed by `BuildServices` and `BuildSealServicesOnly`. | `qrdbd` builds it directly; `sdk/go/node` builds it from its options. |
 | `sdk/go/node` `NodeOption`s | The embedder entry point. | Options the caller passes as server options come last and win over the node's own. |
 | Embedded transport | In-process calls with a caller identity. | The node-sanctioned service principal acts in the system tenant; inside a tenant only under a delegation the tenant issued or through the bounded ceremony context (see the scope note). |
-| `sdk/go` re-exports | The seam types an embedder implements (`sdk.CAKeyProvider`, `sdk.CAKeyProviderFactory`, `sdk.ClientCertProvider`, `sdk.VolumeKeyProvider`, `sdk.BarrierKeyProvider`, ...), the SDK constructors over them, and the typed failures a seam returns (`sdk.BarrierKeyRefusedError`, `sdk.BarrierKeyUnavailableError`, matched by `sdk.ErrBarrierKeyRefused` and `sdk.ErrBarrierKeyUnavailable`). | An embedder imports only `sdk/go/...`; every row below marked `Y` is reachable that way, and `test/buildgates/sdk_external_composer_test.go` builds an embedder in a module of its own to prove it. |
+| `sdk/go` re-exports | The seam types an embedder implements (`sdk.CAKeyProvider`, `sdk.CAKeyProviderFactory`, `sdk.ClientCertProvider`, `sdk.VolumeKeyProvider`, `sdk.BarrierKeyProvider`, ...), the SDK constructors over them, and the typed failures a seam returns (`sdk.BarrierKeyRefusedError`, `sdk.BarrierKeyUnavailableError`, matched by `sdk.ErrBarrierKeyRefused` and `sdk.ErrBarrierKeyUnavailable`). | `sdk/go/server` re-exports only part of the `pkg/server` options. `WithTrustAnchors`, `WithReplicatedAuditLogger`, `WithKeyWrapProvider`, `WithKeyWrapRegistry`, `WithKeyDir`, `WithCABootstrap` and `WithClusterJoin` are on `pkg/server` alone, and `keydelivery.NewDecrypter` on `pkg/keydelivery` alone. `test/buildgates/sdk_external_composer_test.go` builds an embedder in a module of its own over `sdk/go/...` for the CA key, login CA, volume key, barrier key, named-database DAO, SPIFFE, delegation, service principal and permission option seams. |
 
 ## Capability inventory
 
@@ -57,7 +57,7 @@ remains; a remaining gap is listed under [Open gaps](#open-gaps).
 | Seal strategy registry (system, tenant and database barriers) | `seal.StrategyRegistry` | `server.WithStrategyRegistry`, passed as a node server option; `Infra.StrategyRegistry` | Y | none. `sdk/go/node` overlays it on the system barrier's software strategies; `pkg/database` resolves per-database barriers through it, and `pkg/tenant` through the default `BarrierKeyProvider` over it (next row). |
 | Tenant barrier key (per node) | `seal.BarrierKeyProvider`: asked with a `BarrierKeyRequest` (barrier, node, strategy, opaque `KeyRef`, epoch), it returns the `SealingStrategy` plus the `CredentialKind` and `Custody` it declares | `server.WithBarrierKeyProvider`, passed as a node server option; `Infra.BarrierKeyProvider` | Y | none. An injected provider wins; otherwise `seal.NewBarrierKeyProvider` resolves over the `StrategyRegistry`. qrdb never parses a `KeyRef`. |
 | Database barrier | Resolves its mode through the `StrategyRegistry` first, then the built-in passphrase, empty and shamir modes; anything else is `UnsupportedBarrierStrategyError` | `server.WithStrategyRegistry` (forwarded to `database.WithBarrierStrategyRegistry`) | Y | none |
-| Seal store | `storage.Storage`, opened by the node under `<install-dir>/seal` | none, by design | node-local | see [The seal store](#the-seal-store) |
+| Seal store | `storage.Storage`, opened by the node under `<data-dir>/seal` | none, by design | node-local | see [The seal store](#the-seal-store) |
 | Tenant DEK engine | `dek.Provider`; `dek.Keyring` is the software default | `WithDEKProvider` | Y | none |
 | Tenant DEK keyring KEK (provider ID and key reference) | `dek.WithProviderID`, `dek.WithKeyRef` on the software `dek.Keyring` | `WithDEKProviderID`, `WithDEKKeyRef` on `pkg/server` and `sdk/go/node`, forwarded through `CryptoOptions` into `Infra.DEKProviderID` and `Infra.DEKKeyRef` in both boot paths | Y | none. Unset, the keyring wraps under the built-in `"software"` provider and the tenant ID. A `WithDEKProvider` device ignores both. |
 | Scheduled credential rotation values | `credentials.RotationValueSource` (`sdk.RotationValueSource`), called with the owning tenant bound on its context and the rotation's persisted operation identity, the same on every retry of that rotation, so the source must be idempotent per operation; go-qrdb generates no values, so with none every due rotation reports `ErrNoRotationValueSource` | `node.WithCredentialRotationValueSource`; `credentials.WithRotationValueSource` (`sdk.WithCredentialRotationValueSource`) | Y | none |
@@ -67,16 +67,26 @@ remains; a remaining gap is listed under [Open gaps](#open-gaps).
 | PIN backend | `pin.PINBackend` | `WithPINBackend` | Y | none |
 | Trust anchors | `trustanchor.Registry` | `WithTrustAnchors` | Y | none |
 | Peer attestation verifier | `auth.PeerAttestationVerifier` through `middleware.PeerAttestationGate` | `WithPeerAttestationGate` | Y | none |
+| Join attestation (a node must pass before it gets a replica) | `joinattest.Gate`, built with `sdk.NewJoinAttestationGate` | `node.WithJoinAttestation` | Y | none |
 | Extra authenticators | the auth chain (`auth.Authenticator` at an `auth.ChainPosition`) | `node.WithAuthenticators` | Y | none |
+| Authorization decision | `auth.Authorizer`, wrapped around the node's built RBAC and ABAC authorizer for every transport | `node.WithAuthorizerWrapper` | Y | none. A wrapper that returns nil fails the node's construction. |
+| Caller identity on `Client` calls | `embedded.ContextBinder` | `node.WithContextBinder` | Y | none. It runs once per call made through `Client`; the node's own internal clients are not bound. |
+| Login factor verification | `embedded.FactorVerifier` | `node.WithLoginFactorVerifier`, once per factor type | Y | none. The last verifier registered for a type wins. |
+| Login sessions | `embedded.SessionIssuer` | `node.WithSessionIssuer` | Y | none. go-qrdb keeps no session store: without an issuer a login returns no bearer token. |
+| Roles and metadata of a logged-in identity | `embedded.IdentityHydrator` | `node.WithIdentityHydrator` | Y | none. Without one the principal's own roles are used. |
+| Public registration | `service.RegistrationGate` | `WithRegistrationGate` on `pkg/server` and `sdk/go/node` | Y | none |
+| Credential data key wrap | `credentials.KeyWrapper` (`sdk.KeyWrapper`) | `node.WithCredentialKeyWrapper` | Y | none. A node restarted under a different strategy refuses credential reads with `credentials.ErrKeyWrapStrategyMismatch`. |
+| Service module on every transport | `apimodule.ServiceModule` | `server.WithModule` (re-exported by `sdk/go/server`) | Y | none |
 | Storage backend, standalone data plane | `storage.Storage` | `WithStorageFactory` | Y | none |
 | DAO store over embedder-owned storage or services | `sdk.KVStore`; `sdk.NewEmbeddedKVStore(storage.Storage)` runs the KV engine in process with indexes maintained on every write, `server.NewServiceKVStore` (package `sdk/go/server`, so the `sdk/go` root links no server package) adapts a `sdk.KVServicer` with its index and transaction servicers; entities declare compound indexes as `sdk.CompoundIndexDef` through `sdk.CompoundIndexRegisterer`, and the index request types are `sdk.IndexQueryRequest`, `sdk.IndexScanRequest`, `sdk.CompoundIndexQueryRequest`, `sdk.CompoundIndexScanRequest`; both stores offer guarded batches (`sdk.MultiGuardedBatchKVStore`) | `sdk.NewDAO` and `sdk.NewDAOTransactional` over either store | Y | none. The embedded store refuses a numeric, caller-named or foreign-prefix index, and any index on a nested entity type (one containing `/`, whose namespace the engine would compose twice), with `sdk.ErrKVIndexUnsupported`, so a DAO falls back to scans rather than query an index nobody built. Which store to use, and what each maintains: [../run-modes/user.md](../run-modes/user.md#store-go-entities-with-a-dao). |
 | Object-storage provider | the go-objstore backend behind an objstore store, by name, settings and credential files; go-objstore supplies the backends and go-qrdb designs none | `sdk/go/storage` `ObjStoreProviders`, `CheckObjStoreProvider`, `NewObjStoreStorage`, `RegisterObjStoreProvider` | Y, in process | none. Consumer: go-quicbaas, which reaches it through `sdk/go/storage` only, with no go-objstore import of its own; higher projects reach it through the go-quicbaas SDK. Refusals and design choices: [architecture.md](../storage-engines/architecture.md#consumers-outside-this-repo). |
+| Object storage of a named database, standalone | `database.ObjectStorageOpener`, `database.ObjectStorageSettingsValidator`; `objstoredb.Open` and `objstoredb.ValidateSettings` are the ones go-qrdb ships | `node.WithObjectStorage`, `node.WithObjectStorageValidator` | Y | none. Without them a database with an object-storage block of its own is refused with `database.ObjectStorageNotWiredError`. |
 | Storage backend, clustered replicas | `node.ReplicaStorageFactory` | `node.WithReplicaStorageFactory` | Y, `disk` and `fast` | none. The MVCC store and the state machines that carry their own storage refuse the option with `statemachine.ReplicaStorageNotApplicableError`. |
 | Backup sink | `service.BackupSink` | `WithBackupSink` | Y | none |
 | Audit sink | `audit.AuditLogger` | `WithAuditLogger` | Y | none |
 | Replicated audit chain | `service.OptInAuditLogger` | `WithReplicatedAuditLogger`; the node's own is forwarded to every network transport | Y | none |
 | Clock | `clock.Clock` | `WithClock` | Y | see [The clock](#the-clock) |
-| Rate limiter, auth middleware | `ratelimit.Limiter` | `WithRateLimiter` | Y | none |
+| Rate limiter, auth middleware | `ratelimit.Limiter` | `WithRateLimiter`, with `WithRateLimitPolicies` | Y | none. Without policies the limiter is ignored. |
 | Rate limiter, invitation redeem | `ratelimit.Limiter` | `WithInvitationRedeemLimiter` | Y | none |
 | Rate limiter, holder act | `ratelimit.Limiter` | `WithHolderActLimiter` | Y | none |
 | Login CA (client certificates) | `cert.CertProvider` (`sdk.ClientCertProvider`); `clienttrust.CertSource` (`sdk.ClientCertSource`) for the client-trust pool | `WithCertProvider` on `pkg/server` and `sdk/go/node`, forwarded into `Infra.CertProvider` in both boot paths | Y | none. It replaces the built-in login CA for every transport. A provider that is not also a `ClientCertSource` issues certificates no node trusts. |
@@ -90,7 +100,7 @@ remains; a remaining gap is listed under [Open gaps](#open-gaps).
 | Authorization of a service module's RPCs | the `(qrdb.v1.permission)` method option, `qrdb/v1/permission.proto` under `sdk/go/proto` | the module's own `.proto` imports it | Y | none |
 | Service identity (embedder in-process calls) | `node.WithServicePrincipal`, `Node.ServiceContext` | `sdk/go/node` | Y, system tenant | see the scope note |
 | Service identity inside a tenant (ceremony context) | `node.WithServicePrincipal`, `Node.TenantServiceContext` | `sdk/go/node` | Y, three operations: read a user, activate a pending user, record a login | refused in a strict-isolation tenant; see the scope note |
-| Service identity inside a tenant (tenant-issued delegation) | `sdk.DelegationGrant`, `sdk.DelegationFromCertificate`, `sdk.DelegationCheckLifetime`; issued by `CertClient.IssueDelegation` | `node.WithServicePrincipal` names the one principal a node accepts delegations for | Y | none. Only the tenant's own CA issues one; see the scope note. |
+| Service identity inside a tenant (tenant-issued delegation) | `sdk.DelegationGrant`, `sdk.DelegationFromCertificate`, `sdk.DelegationCheckLifetime`; issued by `CertClient.IssueDelegation` | `node.WithServicePrincipal` names the one principal a node accepts delegations for; `Node.DelegatedContext` acts under one in process | Y | none. Only the tenant's own CA issues one; see the scope note. |
 
 ## What the seams guarantee
 
@@ -104,8 +114,10 @@ remains; a remaining gap is listed under [Open gaps](#open-gaps).
   still registers a hardware KEK through `keywrap`. See
   [tenant-dek](../tenant-dek/architecture.md#key-wrapping).
 - **`service.BackupSink`** carries backup artifacts to durable storage. Without
-  one, an embedded node's backups live in process memory only; `qrdbd` defaults
-  to `<data-dir>/backups`.
+  one, backups go to the configured `backup.destination`; with neither they live
+  in process memory only. A node given both fails with
+  `BackupDestinationConflictError`. `qrdbd` takes `--backup-dir` or
+  `backup.destination`, and has no default directory.
 - **`ratelimit.Limiter`** replaces the invitation-redeem and holder-act token
   buckets. The redeem limiter is asked once per source address and once per
   tenant under distinct key prefixes. The caller closes any limiter it supplies.
@@ -153,7 +165,7 @@ enrolment stamps are records, not gates, and stay on the wall clock.
 The seal store holds the node's own seal state, including what the seal
 strategy sealed. Per-node seal keys are the one node-local state the
 architecture allows, so the store is opened by the node under
-`<install-dir>/seal` and is not injectable. The seam a composer uses to put the
+`<data-dir>/seal` and is not injectable. The seam a composer uses to put the
 **root key** behind a device is the seal strategy, not the store: the store
 holds only what the strategy sealed.
 
