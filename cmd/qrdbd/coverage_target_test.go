@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/internal/netport"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -111,6 +112,8 @@ func TestBuildQuotaReconciler_SystemTenantSkipped(t *testing.T) {
 // (and therefore unsealed) while the loop is running.
 func TestAwaitUnseal_SuccessPath(t *testing.T) {
 	dir := t.TempDir()
+	adminPort, err := netport.FreePortOn(testBindHost, netport.NetworkTCP, netport.NetworkUDP)
+	require.NoError(t, err)
 
 	f := &startFlags{
 		dataDir:      dir,
@@ -119,7 +122,9 @@ func TestAwaitUnseal_SuccessPath(t *testing.T) {
 			Strategy:    "",
 			RootKeyPath: "__sys:seal/root_key",
 		},
-		host: testBindHost,
+		host:       testBindHost,
+		adminPort:  adminPort,
+		enableREST: true,
 	}
 
 	sub, err := initSealSubsystem(f, context.Background(), nil)
@@ -145,9 +150,12 @@ func TestAwaitUnseal_SuccessPath(t *testing.T) {
 		ch <- callResult{nodeNonNil: n != nil, err: e}
 	}()
 
-	// Allow the sealed-window listener to start and the first ticker tick
-	// to confirm the barrier is sealed before we initialize it.
-	time.Sleep(400 * time.Millisecond)
+	// The barrier is initialized only once the sealed window is serving, so
+	// awaitUnseal is waiting on a sealed barrier when it opens. A window that
+	// returned early ends the wait too; the select below reports its error.
+	serving := sealedWindowServing(caPool(t, bundle), adminPort)
+	require.Eventually(t, func() bool { return len(ch) > 0 || serving() },
+		readinessTimeout, 10*time.Millisecond, "the sealed window never served")
 
 	// Initialize the barrier with a non-empty passphrase so
 	// DeferredSoftwareStrategy accepts the credentials.

@@ -103,7 +103,9 @@ func TestHelperProcess_ResetSignalHandlersRace(t *testing.T) {
 
 	// Give a SIGTERM already in flight when the loop above ended time to be
 	// delivered before this process exits cleanly, so a would-be crash
-	// cannot lose a race against os.Exit itself.
+	// cannot lose a race against os.Exit itself. The sleep stays because it
+	// shows that nothing happens: the crash it leaves room for would end the
+	// process, so there is no condition to wait on.
 	time.Sleep(100 * time.Millisecond)
 }
 
