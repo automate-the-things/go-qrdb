@@ -73,7 +73,10 @@ type ownerIntents struct {
 
 // registryIntents holds each live registry's ownerIntents, keyed by a weak
 // pointer to the registry; an entry goes when its registry does.
-var registryIntents sync.Map
+var registryIntents = struct {
+	mu   sync.Mutex
+	held map[weak.Pointer[seal.BarrierRegistry]]*ownerIntents
+}{held: make(map[weak.Pointer[seal.BarrierRegistry]]*ownerIntents)}
 
 // intentsOf returns the owner intents of registry's barriers. A node has more
 // than one tenant service over the same registry -- one serves while the node
@@ -81,11 +84,22 @@ var registryIntents sync.Map
 // barriers open, so a lock of each service's own would order nothing.
 func intentsOf(registry *seal.BarrierRegistry) *ownerIntents {
 	key := weak.Make(registry)
-	held, loaded := registryIntents.LoadOrStore(key, &ownerIntents{})
-	if !loaded {
-		runtime.AddCleanup(registry, func(k weak.Pointer[seal.BarrierRegistry]) { registryIntents.Delete(k) }, key)
+	registryIntents.mu.Lock()
+	defer registryIntents.mu.Unlock()
+	if o, ok := registryIntents.held[key]; ok {
+		return o
 	}
-	return held.(*ownerIntents)
+	o := &ownerIntents{}
+	registryIntents.held[key] = o
+	runtime.AddCleanup(registry, forgetIntents, key)
+	return o
+}
+
+// forgetIntents drops the entry of a registry that is gone.
+func forgetIntents(key weak.Pointer[seal.BarrierRegistry]) {
+	registryIntents.mu.Lock()
+	defer registryIntents.mu.Unlock()
+	delete(registryIntents.held, key)
 }
 
 // lock takes tenantID's owner lock and returns its release.
