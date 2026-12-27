@@ -2396,8 +2396,9 @@ func (v *vectorService) ImportTenantVectors(ctx context.Context, tenantID string
 			_, logical := unscopedNamespace(ns.key)
 			err = fmt.Errorf("vector namespace %q: build its index: %w", logical, err)
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shardRevertTimeout)
-			defer cancel()
-			if rerr := revert(rctx); rerr != nil {
+			rerr := revert(rctx)
+			cancel()
+			if rerr != nil {
 				err = errors.Join(err, fmt.Errorf("take the imported vectors back: %w", rerr))
 			}
 			return nil, err
