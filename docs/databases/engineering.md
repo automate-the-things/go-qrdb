@@ -518,7 +518,8 @@ Invariants:
   mode, barrier state, connection and replica count are all updatable; the
   backend is not.
 - **`--cluster-mode` and `--replicas` apply to `backend: raft` only.**
-  `cluster-mode` defaults to `local`, `replicas` to 1.
+  When the request leaves them out, the node's `database_defaults` apply;
+  without those, `cluster-mode` is `none` and `replicas` is 1.
 - **`ScaleDatabase` requires `TargetReplicas >= 1`** and works on
   dedicated-raft databases only. It adds or removes voting replicas in place —
   the database is not recreated.
@@ -1216,9 +1217,11 @@ See [../configuration/](../configuration/) and
 under `__sys:dbcatalog/<tenant>/<name>` (`database.CatalogKey`). The record
 holds the tenant, name, backend, protocols, data directory, mode, storage
 codec, replicas, the dedicated-WAL flag, the raft options with the issued
-shard ID, the barrier, connection and SQL settings, the incarnation, and the
-drop fence (`dropping`). The manager has no other record of a database, and
-no path falls back to a node's disk: with no catalog attached, every
+shard ID, the barrier, connection and SQL settings, the object-storage
+settings (`objstore`: credential file paths, never their contents), the owner
+node (`owner_node`), the incarnation, and the drop fence (`dropping`,
+`drop_claim`). The manager has no other record of a database, and no path falls
+back to a node's disk: with no catalog attached, every
 operation is refused with `*database.CatalogRequiredError`.
 
 The catalog is replicated with the tenant's store. The system tenant's and
@@ -1259,8 +1262,8 @@ without it.
   node takes over a fence an earlier drop left. The record is removed by a
   compare-and-delete of exactly the incarnation dropped under that claim: a
   drop whose claim was taken over fails with a `*database.DropError` wrapping
-  `*database.DropInProgressError`, one whose database was dropped and created
-  again meanwhile with one wrapping `*database.NotFoundError`, and neither
+  `*database.DropInProgressError`, one whose database was dropped, or dropped
+  and created again, meanwhile with `*database.DropSupersededError`, and neither
   removes the record it finds.
 - **Restart** opens what the catalog records: `Manager.OpenAll` opens every
   record in the system store, and `Manager.ListForTenant` opens an isolated
@@ -1277,7 +1280,9 @@ without it.
   release reads the record again first, under the claim a create holds from
   its catalog write to its open, and keeps the database when the record is
   its own or cannot be read: a create that finished after the list's read is
-  not released. Listing applies a drop fence set through another node, and
+  not released. Each node also watches the system store's records
+  (`lifecycle.StartCatalogWatch`) and applies a change without waiting for a
+  list. Listing applies a drop fence set through another node, and
   clears one that node rolled back, unless a drop of the database is in
   flight on this node.
 - **Resolution** reconciles the same way: `Manager.GetOwned`, which every
@@ -1293,9 +1298,9 @@ without it.
 
 Dedicated-raft databases additionally have a replicated placement record,
 which places their Raft group. A database with a
-`DataDir` owns that directory; one without shares the default store — and for a
-shared-store database the directory holds configuration only, which is why its
-teardown cannot be a directory removal.
+`DataDir` owns that directory; one without shares the default store. A
+shared-store database's keys are in that store, not in a directory of its own,
+which is why its teardown cannot be a directory removal.
 
 The seam that reclaims the keyspace is `database.KeyspaceReclaimer`,
 implemented by `service.KeyspaceReclaimService` and wired into the database
@@ -1311,8 +1316,8 @@ database's drop fence into that database's own shard.
 The drop fence is one key per database in the reserved `__sys:dropfence/`
 namespace. It holds the database's incarnation while the database is live, a
 tombstone after it is dropped, and the next incarnation once the name is
-created again, so a dropped database leaves exactly one small record behind
-in the store that held it. A database's incarnation is recorded in its
+created again, so a dropped database leaves one small record behind
+in the store that holds its marker. A database's incarnation is recorded in its
 catalog record (`incarnation`); a record with no incarnation reopens with an
 empty one.
 
@@ -1320,8 +1325,9 @@ empty one.
 refuses a second create of a recorded name before the marker is reached; a
 marker that still holds another live incarnation refuses the create with
 `*database.AlreadyExistsError` (`Elsewhere` set), and that database's handles
-keep writing. Boot-provisioned configured databases share the empty incarnation
-on every node, so their stale handles are refused by the tombstone only
+keep writing. Boot-provisioned configured databases, except those on object
+storage, share the empty incarnation on every node, so their stale handles are
+refused by the tombstone only
 while the name stays dropped.
 
 **The same service also implements `tenant.KeyspaceReclaimer`**, the
@@ -1346,21 +1352,17 @@ than a second record shape, a local binding is `Placement{RF:
 space (`shard.Claimer`) dedicated Raft groups draw from. `Placement.Backend`
 (empty means `BackendRaft`) and
 `Placement.IsLocalBinding()` (`Backend != "" && Backend != BackendRaft`) are
-all a caller needs: everything that resolves or forwards a
-placement — the leader cache, `replicaforward.Locator`, the non-owner
-refusal — is keyed on `ShardID`/`Replicas`/`LeaderReplicaID` alone and so
-serves a local binding identically to a one-replica Raft group, unmodified.
-`Placement.RefusalForNode` is the one place that builds the non-owner
-refusal from either shape; `RaftBackendFactory`'s resolution path and the
-reconciler both use it rather than each constructing `*NotAReplicaError`
-themselves.
+all a caller needs to tell the two apart. `Placement.RefusalForNode` builds the
+non-owner refusal from either shape, and `RaftBackendFactory`'s resolution path
+uses it. Creating a database writes no such placement: its owner is in the
+catalog record (below).
 
 `Store.ClaimPlacement(ctx, p)` is the cluster-wide, race-free "first write
 wins" create for a new entry (dedicated Raft group or local binding alike):
 built on `kvstore.AtomicKVStore.PutIfAbsent`, it returns `(claimed, existing,
 err)` and, on a lost race, returns the winner's own committed entry rather
-than overwriting it, so a database created on one node resolves to the same
-binding everywhere. It is unsupported (`*StoreError` wrapping
+than overwriting it. The tenant home placement is claimed through it. It is
+unsupported (`*StoreError` wrapping
 `*AtomicWriteUnsupportedError`) against a KV that does not implement
 `PutIfAbsent`.
 
@@ -1391,7 +1393,7 @@ cache for it (shard 0 names no group), and wraps every failure (owner not a
 member, member read failed, send error, no answer) as
 `*database.BindingOwnerUnavailableError{TenantID, Name, Owner, Err}`, which
 `errclass` maps to Unavailable. pgwire and the MySQL server have no
-forwarding layer; the refusal reaches the client through `errclass` as it is.
+forwarding layer, so a statement there fails with the refusal.
 
 ### No `engine` field
 
@@ -1557,8 +1559,8 @@ Breaking rows land in one MINOR release, recorded in the CHANGELOG.
 - `pkg/database`: `DatabaseBarrierManager` keeps its own `BarrierRegistry` over
   the system barrier, so a database name can never collide with a tenant id.
   It resolves a barrier mode through the `seal.StrategyRegistry` a composer
-  supplies (`WithBarrierStrategyRegistry`) before the built-in
-  `passphrase`/empty/`shamir` modes, so a hardware strategy registered once
+  supplies (`WithBarrierStrategyRegistry`) before the built-in `passphrase`
+  mode, which an empty mode means; `shamir` is never resolved there. So a hardware strategy registered once
   seals a database barrier as it seals a tenant barrier; a mode neither knows is
   `UnsupportedBarrierStrategyError`, on create (`EnsureBarrier`), on re-open
   (`RegisterBarrier`) and on `UpdateBarrier`.
@@ -1571,7 +1573,7 @@ Breaking rows land in one MINOR release, recorded in the CHANGELOG.
   (`ShamirCustodyNotConfiguredError`). A create registers the barrier
   uninitialized and marks the database `sealed`; `InitializeShamir` splits
   through the holder authority; a reopen re-installs it; drop destroys the
-  scope. `Holders(name)` answers `NotShamirBarrierError` for any database
+  scope. `Holders(dbName, tenantID)` answers `NotShamirBarrierError` for any database
   without one. `Manager.UpdateBarrier` refuses a strategy or M-of-N change, and
   `RecordShamirScheme` records the M-of-N a completed rekey produced on the
   `*Database` the service resolved and authorized for the caller's tenant,
@@ -1602,8 +1604,8 @@ Breaking rows land in one MINOR release, recorded in the CHANGELOG.
 - The web UI and the desktop app are in
   [qrdb-console](https://github.com/automate-the-things/qrdb-console).
 - Tests: `pkg/service/servicetest.NewShamirDatabase` is a real database service
-  with one Shamir database; every server transport drives a lifecycle through
-  its handlers with it, and `sdk/go/transport/internal/dbholdertest` runs the
+  with one Shamir database; the gRPC, QUIC and MCP handler tests drive a
+  lifecycle with it, the REST ones with a server of their own, and `sdk/go/transport/internal/dbholdertest` runs the
   same client-side suite through all six SDK transports.
 
 ## Test strategy
@@ -1689,15 +1691,17 @@ Breaking rows land in one MINOR release, recorded in the CHANGELOG.
 
 - `DatabaseInfo.Status` is the health signal per database; in the target design
   `DatabaseInfo.Binding` says where its data lives.
-- `DatabaseBarrierStatus` reports seal state, mode and share counts.
+- `DatabaseBarrierStatus` reports the seal state, the strategy, whether it is
+  hardware-backed, when the barrier was initialized, and the cluster seal state.
 - Create, drop, scale, seal, unseal, relocation start and finish, and vector
   import are audited through [../audit/](../audit/).
 
 ## Compaction policy
 
-A database's scheduled-compaction policy (`compaction.Policy` (`pkg/compaction`), the
-`compaction` block of `DatabaseConfig`, its catalog record and
-`DatabaseInfo`) is **off unless its owning tenant set one**, and is set only by
+A database's scheduled-compaction policy (`compaction.Policy`, `pkg/compaction`)
+is a replicated record in the database's own store, not part of `DatabaseConfig`
+or the catalog record. `DatabaseInfo` reports it as `compaction`, or sets
+`compaction_unavailable` when the store cannot be read. It is **off unless its owning tenant set one**, and is set only by
 `UpdateDatabaseCompaction` on any transport, which requires `mvcc:compact`
 (`ScopeSelfStrict`) and refuses -- as not found -- a database the caller's
 tenant does not own; the system tenant owns only its own databases
