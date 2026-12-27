@@ -670,7 +670,7 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 	}
 
 	cmd.Flags().StringVar(&f.configFile, "config", "", "Path to YAML configuration file")
-	cmd.Flags().StringVar(&f.mode, "mode", "raft", "Run mode: raft (default; single- or multi-node consensus) or standalone (no raft; the whole data plane on one node, without the cluster, backup, rebalance or etcd families)")
+	cmd.Flags().StringVar(&f.mode, "mode", "raft", "Run mode: raft (default; single- or multi-node consensus) or standalone (no raft; the whole data plane on one node, without the cluster, rebalance or etcd families)")
 	cmd.Flags().StringVar(&f.host, "host", qrdbconfig.DefaultServerHost, "Bind host for all API listeners ("+strings.Join(compiledProtocolListeners(), ", ")+"); maps to server.host / QRDB_SERVER_HOST")
 	cmd.Flags().StringVar(&f.listen, "listen", "0.0.0.0:63001", "Listen address (host:port)")
 	cmd.Flags().StringVar(&f.raftAddress, "raft-address", "127.0.0.1:63001", "Raft address visible to peers")
@@ -1568,6 +1568,16 @@ func runStart(f *startFlags) (err error) {
 	if err := lifecycle.ClaimRunMode(f.dataDir, f.mode); err != nil {
 		return err
 	}
+	if f.mode == capabilities.ModeStandalone {
+		// Before the audit trail and the stores open, so a second start on
+		// this directory reads and writes neither, and held until every one
+		// of them is closed again.
+		release, err := lockDataDir(f.dataDir)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 
 	// Resolve TLS: explicit files -> cached certs -> generate/bootstrap.
 	bundle, bootServers, err := resolveTLS(f, slog.Default())
@@ -2011,6 +2021,11 @@ func runStart(f *startFlags) (err error) {
 			// always persists, so the declared default -- Pebble -- is
 			// already correct there.
 			localBackend := database.BackendPebble
+			// units is what a standalone node's backup captures; nil in raft
+			// mode, whose backup captures shards. Each iteration has its own,
+			// so none holds the stores of a data plane that was torn down.
+			var units *server.StandaloneUnits
+			var unitProvider service.StandaloneUnitProvider
 			if standalone {
 				var berr error
 				localBackend, berr = standaloneNodeBackend(f)
@@ -2034,6 +2049,9 @@ func runStart(f *startFlags) (err error) {
 				svcHost = local
 				rnode = local
 				nodeCloser = localDataPlaneCloser{local: local, storage: stg}
+				units = server.NewStandaloneUnits(nil)
+				units.AttachSystem(stg, local)
+				unitProvider = units.Provider(complianceAuditPath(f.dataDir))
 				slog.Info("standalone mode: raft-free data plane composed",
 					slog.String("backend", string(localBackend)))
 			} else {
@@ -2235,6 +2253,7 @@ func runStart(f *startFlags) (err error) {
 				Profile:                   &profile,
 				WatchHub:                  watchHub,
 				BackupSink:                backupSink,
+				StandaloneUnits:           unitProvider,
 				DataDir:                   f.dataDir,
 				Backend:                   localBackend,
 				DatabaseManager:           dbManager,
@@ -2504,6 +2523,14 @@ func runStart(f *startFlags) (err error) {
 					ceremonySvc, svcNode.User, firstboot.UserCertBinder{Users: svcNode.User}, leader, awaitingAdminCredentialProbe)
 			}
 			tenantSvcInst := svcNode.Tenant
+			if units != nil {
+				// Before any listener serves the backup service. A tenant
+				// service that cannot list the recorded tenants attaches
+				// none, and every backup and restore is refused.
+				units.AttachDatabases(server.SystemDatabaseLister(dbSvc))
+				catalog, _ := tenantSvcInst.(server.TenantCatalogInventory)
+				units.AttachCatalog(catalog)
+			}
 
 			// Create a codec-free KV service for the auth middleware. System stores
 			// (user, role, audit) write raw JSON — they must NOT go through the
@@ -3314,7 +3341,7 @@ func runStart(f *startFlags) (err error) {
 				// bootstrapUserRoleStores). No additional CreateTenant call is
 				// needed here; first-boot is idempotent across daemon restarts.
 			}
-			if svcNode.Backup != nil && !standalone {
+			if svcNode.Backup != nil {
 				serverOpts = append(serverOpts, server.WithBackupService(svcNode.Backup))
 			}
 			if svcNode.Rebalance != nil && !standalone {

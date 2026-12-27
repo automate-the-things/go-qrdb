@@ -169,7 +169,8 @@ func TestValidateCapabilities_TagAbsentProtocol(t *testing.T) {
 // TestEffectiveCapabilities_StandaloneProfile is the guard test required
 // by the run-modes plan: a sealed standalone profile reports every
 // raft-only feature false and the core true. The coordination families --
-// MVCC, watch, lease, lock -- are served in both modes since go-qrdb#582.
+// MVCC, watch, lease, lock -- are served in both modes since go-qrdb#582,
+// and so is backup since go-qrdb#1777.
 func TestEffectiveCapabilities_StandaloneProfile(t *testing.T) {
 	caps := standaloneConfig().EffectiveCapabilities()
 
@@ -180,8 +181,7 @@ func TestEffectiveCapabilities_StandaloneProfile(t *testing.T) {
 		t.Error("core kv/batch/index must be true in every mode")
 	}
 	for name, v := range map[string]bool{
-		"cluster": caps.Cluster, "backup": caps.Backup,
-		"rebalance": caps.Rebalance, "etcd": caps.Etcd,
+		"cluster": caps.Cluster, "rebalance": caps.Rebalance, "etcd": caps.Etcd,
 	} {
 		if v {
 			t.Errorf("standalone profile: %s = true, want false (raft-only)", name)
@@ -189,6 +189,7 @@ func TestEffectiveCapabilities_StandaloneProfile(t *testing.T) {
 	}
 	for name, v := range map[string]bool{
 		"mvcc": caps.MVCC, "watch": caps.Watch, "lease": caps.Lease, "lock": caps.Lock,
+		"backup": caps.Backup,
 	} {
 		if !v {
 			t.Errorf("standalone profile: %s = false, want true (served in both modes)", name)
