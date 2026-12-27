@@ -16,6 +16,7 @@ package embedded
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -239,6 +240,9 @@ func TestAddObserverMember_NotSupported(t *testing.T) {
 	var unsupported *service.ClusterJoinRequestReviewUnsupportedError
 	if !errors.As(err, &unsupported) {
 		t.Fatalf("expected ClusterJoinRequestReviewUnsupportedError, got %T: %v", err, err)
+	}
+	if !strings.Contains(err.Error(), "adding an observer") {
+		t.Fatalf("refusal %q does not name adding an observer", err)
 	}
 }
 

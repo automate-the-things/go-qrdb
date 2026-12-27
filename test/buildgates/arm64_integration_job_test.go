@@ -194,7 +194,7 @@ func TestArm64IntegrationJob_CanFail(t *testing.T) {
 	cases := map[string]struct{ old, new string }{
 		"prebuilt image":   {`make integration-test-standalone INT_PROJECT="$INT_PROJECT"` + "\n", `make integration-test-standalone INT_PROJECT="$INT_PROJECT" IT_PREBUILT=1` + "\n"},
 		"another if":       {"    if: ${{ ((github.event_name != 'workflow_dispatch'", "    if: ${{ github.event_name == 'schedule' && ((github.event_name != 'workflow_dispatch'"},
-		"a second arm job": {"  integration-standalone:\n    name: Integration (standalone stack)\n    runs-on: ubuntu-latest", "  integration-standalone:\n    name: Integration (standalone stack)\n    runs-on: ubuntu-24.04-arm"},
+		"a second arm job": {"  integration-standalone:\n    name: Integration (standalone stack)\n    runs-on: ${{ github.event_name == 'merge_group' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}", "  integration-standalone:\n    name: Integration (standalone stack)\n    runs-on: ubuntu-24.04-arm"},
 		"required":         {"    needs: [preflight, row, toolchain,", "    needs: [" + arm64IntegrationJob + ", preflight, row, toolchain,"},
 		"suite disabled":   {"      - name: Integration tests (standalone stack, arm64)\n        run: |\n", "      - name: Integration tests (standalone stack, arm64)\n        if: ${{ false }}\n        run: |\n"},
 		"no suite":         {"make integration-test-standalone INT_PROJECT=\"$INT_PROJECT\"\n", "make integration-test-cluster INT_PROJECT=\"$INT_PROJECT\"\n"},

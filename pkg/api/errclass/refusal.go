@@ -56,7 +56,7 @@ var refusals = []refusalEncoder{
 	backendIsolationRefusal,
 	vlogRefusal,
 	vectorRefusal,
-	featureWithdrawRefusal,
+	featureGateRefusal,
 	placementPolicyRefusal,
 	indexPageRefusal,
 }
@@ -79,16 +79,20 @@ func indexPageRefusal(err error) (string, map[string]string, bool) {
 	return "", nil, false
 }
 
-// featureWithdrawRefusal names the feature a withdrawal was refused for --
-// one whose activation committed, or one the node does not gate -- so the
-// SDK rebuilds the typed *featuregate.WithdrawActivatedError and
-// *featuregate.UnknownFeatureError on every transport (go-qrdb#2124).
-func featureWithdrawRefusal(err error) (string, map[string]string, bool) {
+// featureGateRefusal names the feature a withdrawal was refused for -- one
+// whose activation committed, or one the node does not gate -- so the SDK
+// rebuilds the typed *featuregate.WithdrawActivatedError and
+// *featuregate.UnknownFeatureError on every transport (go-qrdb#2124), and
+// the activated feature a binary lacks (*featuregate.UnsupportedFeatureError).
+func featureGateRefusal(err error) (string, map[string]string, bool) {
 	if e, ok := errors.AsType[*featuregate.WithdrawActivatedError](err); ok {
 		return featuregate.ReasonWithdrawActivated, e.Metadata(), true
 	}
 	if e, ok := errors.AsType[*featuregate.UnknownFeatureError](err); ok {
 		return featuregate.ReasonUnknownFeature, e.Metadata(), true
+	}
+	if e, ok := errors.AsType[*featuregate.UnsupportedFeatureError](err); ok {
+		return featuregate.ReasonUnsupportedFeature, e.Metadata(), true
 	}
 	return "", nil, false
 }
@@ -182,7 +186,7 @@ func placementPolicyWire(err error) (interface {
 // A key provider's outcome is encoded from the outcome alone
 // (keyOutcomeEncoded): no reason or metadata comes from a cause it wraps.
 func Refusal(err error) (reason string, md map[string]string, ok bool) {
-	if err = keyOutcomeEncoded(err); err == nil {
+	if err = keyOutcomeEncoded(wireView(err)); err == nil {
 		return "", nil, false
 	}
 	for _, encode := range refusals {
@@ -340,7 +344,7 @@ func barrierKeyRefusal(err error) (string, map[string]string, bool) {
 // error anywhere in the chain is redacted all the same. Any other error is
 // sent as err.Error().
 func Message(err error) string {
-	return sanitizedKeyOutcome(err).Error()
+	return sanitizedKeyOutcome(wireView(err)).Error()
 }
 
 // sanitizedKeyOutcome returns, for an error whose outermost key provider outcome is a
