@@ -223,3 +223,120 @@ func restoreShardFromBackup(ctx context.Context, f *startFlags, host *quicraft.H
 	slog.Info("offline restore: complete", "backup_id", f.restoreBackupID, "shard_id", shardCfg.ShardID)
 	return nil
 }
+
+// restoreStandaloneFromBackup performs an OFFLINE, one-shot restore of part
+// of a standalone node from a durable backup, before any listener opens this
+// boot. units is the node's own unit set; it must reach the stores the node
+// goes on to serve from.
+//
+// The backup is verified first. RestoreBackup then authenticates every unit
+// and the audit trail, whatever part is asked for, and checks that every
+// target is empty, before the first write. A restore refused by either leaves
+// the node as it was.
+//
+// A failure is a *RestoreBackupError that names the phase:
+//
+//   - "open-backup-store": the backup repository cannot be opened.
+//   - "open-backup-service": the key-wrap configuration is refused.
+//   - "verify": the backup cannot be read or verified. A backup that is read
+//     and found invalid is a *RestoreBackupVerifyError instead.
+//   - "decrypt": the backup cannot be opened as a whole standalone node: its
+//     key is missing or wrong, its contents do not authenticate, or it is a
+//     raft or partial backup. Nothing was written.
+//   - "import": a target already holds data, or a write failed.
+//
+// A standalone backup is always encrypted, so --allow-plaintext-restore has
+// nothing to allow and is refused at the "decrypt" phase.
+func restoreStandaloneFromBackup(ctx context.Context, f *startFlags, units service.StandaloneUnitProvider, part service.RestorePart, complianceAudit audit.AuditLogger, auditPolicy audit.FailurePolicy) error {
+	fail := func(phase string, err error) error {
+		return &RestoreBackupError{Phase: phase, BackupID: f.restoreBackupID, Err: err}
+	}
+	if f.allowPlaintextRestore {
+		return fail("decrypt", &service.BackupAddressingModeError{Field: "allow_plaintext_restore", Mode: service.BackupRunModeStandalone})
+	}
+	backupStore, err := openBackupStore(f)
+	if err != nil {
+		return fail("open-backup-store", err)
+	}
+	if backupStore == nil {
+		return &RestoreBackupSourceRequiredError{}
+	}
+	defer func() { _ = backupStore.Close() }()
+
+	target := &restoreTargetUnits{StandaloneUnitProvider: units}
+	backupOpts := []service.BackupServiceOption{
+		service.WithStandaloneUnits(target),
+		service.WithBackupSink(backupsink.New(backupStore)),
+		service.WithKeyDir(f.backupKeyDir),
+		service.WithAuditLogger(complianceAudit),
+		service.WithAuditFailurePolicy(auditPolicy),
+	}
+	// An embedder's injected key-wrap provider is honored here as on the
+	// shard restore and the live service.
+	if keyWrapInjection.registry != nil {
+		backupOpts = append(backupOpts, service.WithKeyWrapRegistry(keyWrapInjection.registry))
+	}
+	if keyWrapInjection.provider != nil {
+		backupOpts = append(backupOpts, service.WithKeyWrapProvider(keyWrapInjection.provider))
+	}
+	backupSvc, err := service.NewBackupService(nil, backupOpts...)
+	if err != nil {
+		return fail("open-backup-service", err)
+	}
+	// This one-shot service is discarded on return: release its cached
+	// "software" key-wrap provider's *os.Root.
+	if bs, ok := backupSvc.(*service.BackupService); ok {
+		defer func() { _ = bs.Close() }()
+	}
+
+	slog.Info("offline standalone restore: verifying backup", "backup_id", f.restoreBackupID)
+	verifyResult, err := verifyStandaloneBackup(ctx, backupSvc, f.restoreBackupID, f.restoreDecryptionKeyRef)
+	if err != nil {
+		return fail("verify", err)
+	}
+	if !verifyResult.Valid {
+		return &RestoreBackupVerifyError{BackupID: f.restoreBackupID, Result: *verifyResult}
+	}
+
+	if _, err := backupSvc.RestoreBackup(ctx, service.RestoreOptions{
+		BackupID:         f.restoreBackupID,
+		DecryptionKeyRef: f.restoreDecryptionKeyRef,
+		Part:             part,
+	}); err != nil {
+		if !target.reached {
+			return fail("decrypt", err)
+		}
+		return fail("import", err)
+	}
+	slog.Info("offline standalone restore: part complete", "backup_id", f.restoreBackupID, "part", int(part))
+	return nil
+}
+
+// restoreTargetUnits is the unit set a boot restore imports into. It records
+// whether the restore got as far as the target: the backup service checks the
+// targets only once the whole backup is open and authenticated, so a failure
+// before that is the backup's, and one after it the target's.
+type restoreTargetUnits struct {
+	service.StandaloneUnitProvider
+	reached bool
+}
+
+// CheckRestoreTargets records that the backup is open, then checks.
+func (u *restoreTargetUnits) CheckRestoreTargets(ctx context.Context, units []service.BackupUnit, withAudit bool) error {
+	u.reached = true
+	return u.StandaloneUnitProvider.CheckRestoreTargets(ctx, units, withAudit)
+}
+
+// verifyStandaloneBackup verifies the backup id. A service that can verify
+// under a key reference does so under keyRef, the operator's override: the
+// reference recorded in the backup may name nothing on a recovery node. Any
+// other service verifies without it, and the restore still authenticates the
+// backup under keyRef before it writes.
+func verifyStandaloneBackup(ctx context.Context, backupSvc service.BackupServicer, id, keyRef string) (*service.VerifyResult, error) {
+	if v, ok := backupSvc.(interface {
+		VerifyBackupWithKeyRef(ctx context.Context, id, keyRef string) (*service.VerifyResult, error)
+	}); ok {
+		return v.VerifyBackupWithKeyRef(ctx, id, keyRef)
+	}
+	return backupSvc.VerifyBackup(ctx, id)
+}
