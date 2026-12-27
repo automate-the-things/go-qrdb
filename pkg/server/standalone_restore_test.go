@@ -83,6 +83,9 @@ func TestStandaloneTenantHooks_DiscardReleasesTheTenantFully(t *testing.T) {
 	if err := hooks.Discard(ctx, "acme"); err != nil {
 		t.Fatalf("Discard: %v", err)
 	}
+	if err := svc.KV.Put(ctx, "k", []byte("late")); err == nil {
+		t.Error("the discarded tenant's host still takes writes")
+	}
 	wantNoTenant(t, reg, alloc, "acme")
 	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("data root after Discard = %v; want it removed", err)
@@ -136,6 +139,40 @@ func TestStandaloneTenantHooks_FailedDiscardIsReportedAndRunsAgain(t *testing.T)
 		t.Fatalf("second Discard: %v", err)
 	}
 	wantNoTenant(t, reg, alloc, "acme")
+}
+
+// A tenant whose host does not stop keeps its barrier and its data, which the
+// host may still hold open, until a discard finds the host gone.
+func TestStandaloneTenantHooks_DiscardKeepsTheDataOfAHostThatDoesNotStop(t *testing.T) {
+	ctx := context.Background()
+	reg, hosts, _ := shardUnitRegistry(t, "acme")
+	hooks := StandaloneTenantHooks(reg, hosts)
+	root, err := reg.RequireInsideLocalPool(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Close reports the shard it no longer finds.
+	hosts.mu.Lock()
+	host := hosts.hosts["acme"]
+	hosts.mu.Unlock()
+	if err := host.host.StopShard(tenantHostShardID); err != nil {
+		t.Fatalf("StopShard: %v", err)
+	}
+
+	var hostErr *TenantHostError
+	if err := hooks.Discard(ctx, "acme"); !errors.As(err, &hostErr) || hostErr.Op != "stop-shard" {
+		t.Fatalf("Discard = %v; want the host's error", err)
+	}
+	if _, err := reg.GetTenant("acme"); err != nil {
+		t.Errorf("GetTenant after the failed Discard = %v; want the barrier kept", err)
+	}
+	if _, err := os.Stat(root); err != nil {
+		t.Errorf("data root after the failed Discard: %v", err)
+	}
+	if err := hooks.Discard(ctx, "acme"); err != nil {
+		t.Fatalf("second Discard: %v", err)
+	}
+	wantNoTenant(t, reg, restoreAllocator(t, reg), "acme")
 }
 
 // A barrier that does not initialize leaves nothing of the tenant behind,
