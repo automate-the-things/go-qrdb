@@ -83,8 +83,8 @@ func TestUpdateRole_UnchangedNamePutFails(t *testing.T) {
 	}
 }
 
-// TestListRoles_ScanFails verifies that ListRoles propagates a scan error.
-func TestListRoles_ScanFails(t *testing.T) {
+// TestListRoles_ScanFailureIsStoreError verifies that ListRoles propagates a scan error.
+func TestListRoles_ScanFailureIsStoreError(t *testing.T) {
 	fkv := &faultKVStore{
 		inner:   newMemKVStore(),
 		scanErr: errors.New("scan failed"),
