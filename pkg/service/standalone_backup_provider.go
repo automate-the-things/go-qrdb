@@ -764,11 +764,20 @@ func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, da
 	if err != nil {
 		return err
 	}
-	if _, creates := src.Catalog.(StandaloneUnitCatalogCreator); src.Created && len(parts.record) > 0 && !creates {
-		return restoreFault(unit, errNoRecordCreator)
+	if src.Created {
+		if len(parts.record) == 0 {
+			return restoreFault(unit, errNoRecord)
+		}
+		if _, creates := src.Catalog.(StandaloneUnitCatalogCreator); !creates {
+			return restoreFault(unit, errNoRecordCreator)
+		}
 	}
 	return p.loadUnit(ctx, unit, parts, created >= 0)
 }
+
+// errNoRecord refuses to create a tenant whose record the backup does not hold:
+// its data would be on the node, and no tenant to reach it through.
+var errNoRecord = errors.New("the backup holds no catalog record for the tenant to create")
 
 // errNoRecordCreator refuses a created tenant whose record could only be
 // written without learning whether another create won its ID.
