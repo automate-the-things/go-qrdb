@@ -87,13 +87,11 @@ content:
   as a path separator.
 - **A fixed, bounded set of shard directories.** `Delete` removes a key's
   record file but never prunes the (at most 65,536) shard directories that
-  can ever exist: `storage.Storage` carries no promise that `Set` and
-  `Delete` on DIFFERENT keys are serialized against each other, and the
-  `fast` state machine's write-through issues them from concurrent per-shard
-  workers, ordered only per key, so two keys that happen to hash into the
-  same shard directory can have their `Set` and `Delete` in flight at once.
-  Pruning on a point-in-time "is it empty" check would race a concurrent
-  `Set` hashing into that shard between the check and its own `MkdirAll`.
+  can ever exist. A batch commit applies its distinct keys concurrently, so
+  a write and a delete of two keys that happen to hash into the same shard
+  directory can be in flight at once. Pruning on a point-in-time "is it
+  empty" check would race the write between its own `MkdirAll` and the file
+  it then creates there.
   Keeping the fixed, small set of shard directories forever costs nothing
   measurable and removes that race entirely.
 - **List and the iterator pay for it in I/O, not correctness.** A key's
@@ -118,9 +116,10 @@ unmarked data.
 
 **Durability.** Every directory `MkdirAll` creates — the engine root and
 each of a key's two shard levels — has its PARENT fsynced immediately after
-creation, publishing the new directory entry; a record's temp-file,
-fsync, atomic-rename sequence. A
-concurrent `Set` that loses the race to create a shard directory a sibling
+creation, publishing the new directory entry. A record is written to a
+temporary file, fsynced, renamed over the old one, and its directory is
+fsynced. Within a batch commit, a
+concurrent write that loses the race to create a shard directory a sibling
 key just created, or that simply finds it already there, fsyncs the parent
 itself before proceeding rather than trust that the creator's own fsync has
 already landed — the two are unordered with respect to each other.
@@ -128,7 +127,8 @@ already landed — the two are unordered with respect to each other.
 **Several processes on one directory.** The engine may be opened on the same
 directory by more than one process — an application that loads a PKCS#11
 module and the daemon serving the same token, for example. Every mutation
-(`Set`, `Delete`, a batch commit, and the open-time recovery) holds an
+(`Set`, `Delete`, `DeleteRange`, `CompareAndSwap`, `Exclusive`, a batch
+commit, and the open-time recovery) holds an
 exclusive advisory operating-system lock, `flock(2)` on Unix and `LockFileEx`
 on Windows, taken on a permanent, empty file in the engine root
 (`.qrdb-file-lock`; like `lost+found`, it does not count as content when `New`
@@ -137,10 +137,12 @@ own, so a process that dies releases it. A mutex in the engine covers the other
 goroutines of the same process, since an OS lock belongs to the open file.
 `New` takes the lock around the format marker, journal replay and stray
 temp-file cleanup, so a second process opening the directory waits for a write
-in flight instead of deleting its temporary file or replaying its journal. The
+in flight instead of deleting its temporary file or replaying its journal. A
+process that dies during a batch commit leaves its journal behind; the next
+mutation in any process, or the next open, finishes that commit first. The
 format marker is checked first: a directory `New` refuses (a missing marker
 beside content, or another format version) is refused before its journal is
-replayed, so the refusal writes nothing.
+replayed, so the refusal changes no record.
 
 *Guarded writes.* `SaveIfAbsent`, `CompareAndSwap` and `CompareAndDelete` on a
 database whose backend is `file` read a key and then write it, and that pair
@@ -148,12 +150,17 @@ must be indivisible. The engine therefore implements the optional
 `storage.Exclusive` seam: `Exclusive(fn)` runs `fn` with the same lock held,
 handing it a read/write view that does not take the lock again, and the
 standalone backend runs each guarded verb inside it. Two processes racing a
-swap on one counter cannot both pass the compare.
+swap on one counter cannot both pass the compare. A guarded multi-key batch
+(`PutAllIfAllUnchanged`) is refused on this engine with
+`kvstore.GuardedBatchUnsupportedError`: the view `Exclusive` hands out has no
+batch.
 
-*Readers take no lock* and stay correct: a record is replaced by renaming a
-fully written temporary file over it, so a read sees the old record or the new
-one. `Snapshot` and iteration are consistent per record, not across a batch
-committing in another process. The lock is advisory
+*Readers take no operating-system lock* and stay correct: a record is replaced
+by renaming a fully written temporary file over it, so a read sees the old
+record or the new one. `Get` and `Exists` share the engine's mutex, so they wait
+for a batch committing in the same process. `List`, `Snapshot` and iteration do
+not: they are consistent per record, not across a batch committing at the same
+time, in this process or another. The lock is advisory
 and only binds processes using this engine; the directory must be on a local
 filesystem, because `flock` is not dependable over network filesystems. Sharing
 covers the `file` engine opened directly; a wrapper over the engine that does
