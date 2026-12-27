@@ -6781,6 +6781,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.File_qrdb_v1_permission_proto
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.Config
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.Accept	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.Authorize	field func(ctx context.Context, peer *github.com/jeremyhahn/go-qrdb/pkg/quiclink.Peer, chain []*crypto/x509.Certificate) error
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.IdleTimeout	field time.Duration
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.KeepAlive	field time.Duration
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.Logger	field *log/slog.Logger
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.MaxIncomingStreams	field int
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.PacketConn	field net.PacketConn
