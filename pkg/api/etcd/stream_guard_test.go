@@ -174,7 +174,6 @@ func TestStreamAuthorize_ReceivesWhileTheDatabaseServes(t *testing.T) {
 	}
 }
 
-
 // holdingAuthorizer refuses each stream it serves with err.
 type holdingAuthorizer struct {
 	recordingAuthorizer

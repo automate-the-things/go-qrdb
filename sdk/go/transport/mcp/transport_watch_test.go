@@ -703,7 +703,6 @@ func TestClassifyWatchPollError_WatcherLimitIsTerminal(t *testing.T) {
 	}
 }
 
-
 // TestClassifyWatchPollError_UnauthenticatedIsTerminal: a caller the server no
 // longer accepts loses its watch; one the server could not decide about, or
 // refused for another reason, polls again.
