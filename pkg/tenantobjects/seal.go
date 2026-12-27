@@ -22,6 +22,7 @@ import (
 	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/crypto/aesgcm"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 // A sealed stream is a header followed by one or more segments. Integers are
@@ -59,7 +60,7 @@ type contentKeySealer interface {
 	sealContentKey(ctx context.Context, tenantID, keyName string, contentKey, aad []byte) (keyID string, sealed []byte, err error)
 
 	// openContentKey opens what sealContentKey returned with keyID. The caller
-	// owns the key it returns and clears it after use.
+	// owns the key it returns and wipes it after use.
 	openContentKey(ctx context.Context, tenantID, keyID string, sealed, aad []byte) ([]byte, error)
 }
 
@@ -343,7 +344,7 @@ func (w *sealWriter) Close() error {
 		return err
 	}
 	w.closed = true
-	clear(w.segment.key)
+	secure.Wipe(w.segment.key)
 	return nil
 }
 
@@ -370,7 +371,7 @@ func (w *sealWriter) flush(last bool) error {
 // a byte is never completed.
 func (w *sealWriter) fail(err error) error {
 	w.err = err
-	clear(w.segment.key)
+	secure.Wipe(w.segment.key)
 	return err
 }
 
@@ -464,7 +465,7 @@ func (r *sealReader) Read(p []byte) (int, error) {
 // stop ends the reader: once plain is handed out, every call returns err.
 func (r *sealReader) stop(err error) {
 	r.err = err
-	clear(r.segment.key)
+	secure.Wipe(r.segment.key)
 }
 
 // openNext reads and opens one segment into plain.
