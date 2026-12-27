@@ -378,7 +378,7 @@ func (t *Transport) clusterIsolationPolicy(ctx context.Context, method, handler 
 
 	respBytes, err := t.call(ctx, handler, payload)
 	if err != nil {
-		return "", &transport.RequestError{Method: method, Err: err}
+		return "", err
 	}
 
 	var resp pb.ClusterIsolationPolicyResponse
