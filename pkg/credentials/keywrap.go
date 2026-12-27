@@ -496,6 +496,13 @@ func (ss *sealedStore) tryLoadDataKey(ctx context.Context, wrapper KeyWrapper, c
 		ss.keep(key, src == fromOwn)
 		return true, nil
 	}
+	if _, absent := wrapper.(absentKEK); absent && src == fromDelivery {
+		// The delivered key is wrapped like any other, so this read creates
+		// the key-wrap key the default strategy lacks.
+		if made, err := ss.keyWrapper(ctx, true); err == nil {
+			wrapper = made
+		}
+	}
 	stored, err := ss.replaceWrapping(ctx, wrapper, raw, rec, key)
 	switch {
 	case stored:
@@ -716,8 +723,8 @@ func (ss *sealedStore) keyWrapper(ctx context.Context, create bool) (KeyWrapper,
 	if ss.wrapper != nil {
 		return ss.wrapper, nil
 	}
-	// An existing key is loaded with Get alone, so a read never writes;
-	// only the write path creates the key.
+	// An existing key is loaded with Get alone. A read creates none, unless
+	// another member delivered the data key and it is to be wrapped here.
 	kek, err := ss.inner.Get(ctx, keyringKEKKey)
 	if errors.Is(err, seal.ErrSecretNotFound) {
 		if !create {
