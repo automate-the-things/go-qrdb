@@ -297,7 +297,8 @@ asks for up to 1000.
   identifier of another tenant's record is reported as not found.
 - **A name** is 1 to 253 letters, digits, `.`, `_` and `-`, and not `.` or
   `..`. It is unique in its tenant while the record exists.
-- **An identifier is never given out again**, after a delete either.
+- **An identifier is never given out again**, in any tenant and after a delete
+  either: it is the tenant's id, a `.` and a random part.
 - **Disable** is final and answers the record; on a disabled record it changes
   nothing. A disabled service matches no `allow` of a policy; every `deny`
   that names it still applies.

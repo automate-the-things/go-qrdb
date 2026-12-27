@@ -100,13 +100,13 @@ func TestDeletedIdentifierIsNeverGivenOutAgain(t *testing.T) {
 	ctx := in("acme")
 	repeat(s, "one", "one", "two")
 	mustCreate(t, s, ctx, "a")
-	mustDelete(t, s, "acme", "one")
-	if next := mustCreate(t, s, ctx, "a"); next.ID != "two" {
+	mustDelete(t, s, "acme", "acme.one")
+	if next := mustCreate(t, s, ctx, "a"); next.ID != "acme.two" {
 		t.Fatalf("create with a repeated identifier = %q, want the next one", next.ID)
 	}
 	// One held by a live record is passed over too.
 	repeat(s, "two", "three")
-	if next := mustCreate(t, s, ctx, "b"); next.ID != "three" {
+	if next := mustCreate(t, s, ctx, "b"); next.ID != "acme.three" {
 		t.Fatalf("create with a held identifier = %q, want the next one", next.ID)
 	}
 	// A generator that only repeats is refused and claims no name.
@@ -115,8 +115,17 @@ func TestDeletedIdentifierIsNeverGivenOutAgain(t *testing.T) {
 	wantAs[*ConflictError](t, "Create with only used identifiers", err)
 	_, err = s.GetByName(ctx, "c")
 	wantAs[*NotFoundError](t, "GetByName of a refused create", err)
-	if got, err := s.Get(ctx, "one"); err != nil || got.Name != "a" || !got.Deleted() {
+	if got, err := s.Get(ctx, "acme.one"); err != nil || got.Name != "a" || !got.Deleted() {
 		t.Fatalf("the marker after the creates = %+v, %v", got, err)
+	}
+	// Another tenant never gets it either, whatever its generator repeats and
+	// however its own identifier reads.
+	for _, tenantID := range []string{"other", "acme.one", "acm"} {
+		repeat(s, "one")
+		next := mustCreate(t, s, in(tenantID), "a")
+		if next.ID == "acme.one" || next.ID == "acme.two" {
+			t.Fatalf("tenant %s was given %q, an identifier of acme", tenantID, next.ID)
+		}
 	}
 }
 

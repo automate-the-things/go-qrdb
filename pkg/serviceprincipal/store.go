@@ -109,7 +109,8 @@ type marker struct {
 // kvStore keeps the records in the store the resolver names for a tenant.
 type kvStore struct {
 	resolve func(ctx context.Context, tenantID string) (kvstore.KVStore, error)
-	// newID generates an identifier.
+	// newID generates the part of an identifier after its tenant. It holds no
+	// '.', so an identifier names one tenant and no two tenants share one.
 	newID func() string
 	options
 }
@@ -188,7 +189,7 @@ func (s *kvStore) Create(ctx context.Context, req *CreateRequest) (*ServicePrinc
 	}
 	nameKey := nameKey(tenantID, p.Name)
 	for range writeAttempts {
-		p.ID = s.newID()
+		p.ID = tenantID + "." + s.newID()
 		data, err := json.Marshal(p)
 		if err != nil {
 			return nil, &StoreError{Op: op, Detail: "marshal", Err: err}
