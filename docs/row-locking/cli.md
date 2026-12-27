@@ -1,6 +1,6 @@
 # Row Locking — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Row locking has one configuration knob outside SQL — a database's concurrency
