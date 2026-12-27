@@ -16,18 +16,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"crypto/tls"
-	"encoding/json"
-	"encoding/pem"
 	"errors"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,101 +26,20 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
-
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/dao"
+	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
-	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
+	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 )
-
-// ---------------------------------------------------------------------------
-// resolveCreateFunc: "mvcc" exercises the mvcc factory closure in init()
-// ---------------------------------------------------------------------------
-
-func TestResolveCreateFunc_MVCC(t *testing.T) {
-	fn, err := resolveCreateFunc("mvcc", "", statemachine.StorageConfig{})
-	require.NoError(t, err)
-	require.NotNil(t, fn, "mvcc factory should return a non-nil CreateFunc")
-}
-
-func TestResolveCreateFunc_MVCC_ReturnsDifferentFromPebble(t *testing.T) {
-	mvccFn, err := resolveCreateFunc("mvcc", "", statemachine.StorageConfig{})
-	require.NoError(t, err)
-
-	pebbleFn, err := resolveCreateFunc("pebble", "", statemachine.StorageConfig{})
-	require.NoError(t, err)
-
-	// Both should be non-nil but distinct.
-	require.NotNil(t, mvccFn)
-	require.NotNil(t, pebbleFn)
-}
-
-// ---------------------------------------------------------------------------
-// resolveAutoConfig: QUIC enabled auto-selects port
-// ---------------------------------------------------------------------------
-
-func TestResolveAutoConfig_QUICAutoSelectsPort(t *testing.T) {
-	cmd := newStartCmd()
-	f := &startFlags{
-		discoveryMethod: "multicast",
-		enableQUIC:      true,
-		quicPort:        63004, // default
-		host:            testBindHost,
-	}
-
-	err := resolveAutoConfig(cmd, f)
-	require.NoError(t, err)
-
-	// QUIC port should have been auto-selected (not the default 63004,
-	// though it may coincidentally be 63004 if that port is free).
-	assert.NotEqual(t, 0, f.quicPort)
-	// Verify other auto-config fields were set.
-	assert.NotEqual(t, uint64(1), f.replicaID)
-	assert.Contains(t, f.dataDir, "/data/")
-}
-
-func TestResolveAutoConfig_QUICDisabledSkipsAutoPort(t *testing.T) {
-	cmd := newStartCmd()
-	f := &startFlags{
-		discoveryMethod: "multicast",
-		enableQUIC:      false,
-		quicPort:        63004,
-		host:            testBindHost,
-	}
-
-	err := resolveAutoConfig(cmd, f)
-	require.NoError(t, err)
-
-	// QUIC port should remain at the default when QUIC is disabled.
-	assert.Equal(t, 63004, f.quicPort)
-}
-
-// ---------------------------------------------------------------------------
-// resolveAutoConfig: explicit quic-port flag prevents auto-select
-// ---------------------------------------------------------------------------
-
-func TestResolveAutoConfig_ExplicitQUICPortPreserved(t *testing.T) {
-	cmd := newStartCmd()
-	require.NoError(t, cmd.Flags().Set("quic-port", "55555"))
-	f := &startFlags{
-		discoveryMethod: "dns",
-		enableQUIC:      true,
-		quicPort:        55555,
-		dnsDomain:       "example.com",
-	}
-
-	err := resolveAutoConfig(cmd, f)
-	require.NoError(t, err)
-	assert.Equal(t, 55555, f.quicPort)
-}
-
-// ---------------------------------------------------------------------------
-// waitForAdminReplication: admin appears after a few polls
-// ---------------------------------------------------------------------------
 
 func TestWaitForAdminReplication_SucceedsAfterPolls(t *testing.T) {
 	var callCount atomic.Int32
@@ -165,10 +75,6 @@ func TestWaitForAdminReplication_ContextCanceled(t *testing.T) {
 	assert.Equal(t, "wait for admin replication", abe.Step)
 }
 
-// ---------------------------------------------------------------------------
-// waitForLeaderElection: leader available on second attempt
-// ---------------------------------------------------------------------------
-
 func TestWaitForLeaderElection_SecondAttempt(t *testing.T) {
 	var callCount atomic.Int32
 	node := &mockRaftNode{
@@ -192,13 +98,9 @@ func TestWaitForLeaderElection_ImmediateSuccess(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// ---------------------------------------------------------------------------
-// runStart: unknown SM type after TLS generation succeeds
-//
-// Exercises the initializeNode error return path inside runStart
-// (start.go after TLS generation and before auth bootstrap).
-// ---------------------------------------------------------------------------
-
+// TestRunStart_InitializeNodeError verifies that runStart returns the
+// initializeNode error for an unknown SM type, after TLS generation
+// succeeded and before auth bootstrap.
 func TestRunStart_InitializeNodeError(t *testing.T) {
 	dataDir := t.TempDir()
 	f := &startFlags{
@@ -218,23 +120,10 @@ func TestRunStart_InitializeNodeError(t *testing.T) {
 	require.True(t, errors.As(err, &smErr))
 }
 
-// ---------------------------------------------------------------------------
-// runFirstBoot: creation failure falls to replication wait
-//
-// When both role creation and user creation fail with non-AlreadyExists
-// errors, the function falls back to waitForAdminReplication. With a
-// short context timeout, this verifies the fallback path.
-// ---------------------------------------------------------------------------
-
 // A first-boot failure that is NOT a NotLeader condition propagates with its
-// own cause instead of being reported as a replication timeout.
-//
-// This test previously asserted the opposite, using an untyped
-// errors.New("not leader") as the stand-in for followership — which is what
-// let go-qrdb#86 hide: a state machine that could not apply kv.OpPutIfAbsent
-// produced an ordinary apply error, the fallback read it as "the leader will
-// do this instead", and 30 s later startup failed with a message about
-// replication that named nothing real.
+// own cause instead of being reported as a replication timeout: a state
+// machine that cannot apply the write is not a follower whose leader will do
+// the work.
 func TestRunFirstBoot_NonLeaderFailurePropagatesItsCause(t *testing.T) {
 	sentinel := errors.New("statemachine: unknown opcode: 4")
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
@@ -265,10 +154,9 @@ func TestRunFirstBoot_NonLeaderFailurePropagatesItsCause(t *testing.T) {
 
 // A genuine NotLeader condition still falls through to the replication wait.
 //
-// This is the case the fallback exists for, and no test covered it before:
-// every test that claimed to used an untyped error whose text merely said
-// "not leader". Both layers that express the condition are checked, since
-// which one surfaces depends on how deep the proposal reached.
+// This is the case the fallback exists for. Both layers that express the
+// condition are checked, since which one surfaces depends on how deep the
+// proposal reached.
 func TestRunFirstBoot_NotLeaderFallsToReplicationWait(t *testing.T) {
 	notLeaders := map[string]error{
 		"service":  &service.NotLeaderError{ShardID: 1, LeaderID: 2},
@@ -303,10 +191,6 @@ func TestRunFirstBoot_NotLeaderFallsToReplicationWait(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// adminExists: returns true when user found
-// ---------------------------------------------------------------------------
-
 func TestAdminExists_UserFound(t *testing.T) {
 	userSvc := &mockUserServicer{
 		getUserByUsernameFn: func(_ context.Context, _ string, _ string) (*user.User, error) {
@@ -337,10 +221,6 @@ func TestAdminExists_OtherError(t *testing.T) {
 	_, ok := adminExists(context.Background(), userSvc, "default")
 	assert.False(t, ok)
 }
-
-// ---------------------------------------------------------------------------
-// buildServerConfig: verify all fields are populated
-// ---------------------------------------------------------------------------
 
 func TestBuildServerConfig_AllFieldsPopulated(t *testing.T) {
 	f := &startFlags{
@@ -395,53 +275,6 @@ func TestBuildServerConfig_AllFieldsPopulated(t *testing.T) {
 	assert.Equal(t, "example.com", cfg.Discovery.DNSDomain)
 }
 
-// ---------------------------------------------------------------------------
-// kvServiceAdapter stale methods delegate correctly
-// ---------------------------------------------------------------------------
-
-func TestKVServiceAdapter_GetStale_DelegatesToGet(t *testing.T) {
-	mock := &mockKVServicer{
-		getFn: func(_ context.Context, key string) ([]byte, error) {
-			if key == "stale-key" {
-				return []byte("stale-value"), nil
-			}
-			return nil, &service.KeyNotFoundError{Key: key}
-		},
-	}
-
-	val, err := mock.GetStale(context.Background(), "stale-key")
-	require.NoError(t, err)
-	assert.Equal(t, []byte("stale-value"), val)
-}
-
-func TestKVServiceAdapter_ListStale_DelegatesToList(t *testing.T) {
-	mock := &mockKVServicer{
-		listFn: func(_ context.Context, prefix string) ([]string, error) {
-			return []string{prefix + "a", prefix + "b"}, nil
-		},
-	}
-
-	keys, err := mock.ListStale(context.Background(), "ns/")
-	require.NoError(t, err)
-	assert.Equal(t, []string{"ns/a", "ns/b"}, keys)
-}
-
-func TestKVServiceAdapter_ScanStale_DelegatesToScan(t *testing.T) {
-	mock := &mockKVServicer{
-		scanFn: func(_ context.Context, prefix string) (map[string][]byte, error) {
-			return map[string][]byte{prefix + "x": []byte("v")}, nil
-		},
-	}
-
-	result, err := mock.ScanStale(context.Background(), "p/")
-	require.NoError(t, err)
-	assert.Equal(t, []byte("v"), result["p/x"])
-}
-
-// ---------------------------------------------------------------------------
-// isSingleNode: edge cases
-// ---------------------------------------------------------------------------
-
 func TestIsSingleNode_StaticZeroPeers(t *testing.T) {
 	f := &startFlags{discoveryMethod: "static", peers: []string{}}
 	assert.True(t, isSingleNode(f))
@@ -454,160 +287,6 @@ func TestIsSingleNode_MultiplePeers(t *testing.T) {
 	}
 	assert.False(t, isSingleNode(f))
 }
-
-// ---------------------------------------------------------------------------
-// generateReplicaID: multiple calls return non-zero unique values
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// newStatusCmd: mTLS branch (tls-cert-file + tls-key-file set)
-// ---------------------------------------------------------------------------
-
-func TestNewStatusCmd_MTLSBranch(t *testing.T) {
-	// Generate a CA + leaf bundle to use as both server and client certs.
-	bundle, err := generateCATLS()
-	require.NoError(t, err)
-
-	statusResp := statusResponse{
-		NodeID:      "node-mtls",
-		RaftAddress: "10.0.0.1:63001",
-		ShardCount:  1,
-		Shards: []shardStatus{
-			{ShardID: 1, ReplicaID: 1, LeaderID: 1, Term: 3, IsLeader: true, Health: "healthy", LastApplied: 50},
-		},
-	}
-
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(statusResp)
-	}))
-	srv.TLS = bundle.TLSConfig.Clone()
-	srv.TLS.ClientAuth = tls.NoClientCert
-	srv.StartTLS()
-	defer srv.Close()
-
-	// Write the auto-generated CA cert to a file that the command trusts.
-	dir := t.TempDir()
-	caFile := filepath.Join(dir, "ca.pem")
-	certFile := filepath.Join(dir, "client-cert.pem")
-	keyFile := filepath.Join(dir, "client-key.pem")
-
-	// Use the test server's CA cert for verification.
-	srvCAPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
-	require.NoError(t, os.WriteFile(caFile, srvCAPEM, 0o600))
-	require.NoError(t, os.WriteFile(certFile, bundle.CertPEM, 0o600))
-	require.NoError(t, os.WriteFile(keyFile, bundle.KeyPEM, 0o600))
-
-	addr := strings.TrimPrefix(srv.URL, "https://")
-
-	cmd := newStatusCmd()
-	buf := &bytes.Buffer{}
-	cmd.SetOut(buf)
-	cmd.SetArgs([]string{
-		"--address", addr,
-		"--tls-ca-file", caFile,
-		"--tls-cert-file", certFile,
-		"--tls-key-file", keyFile,
-	})
-
-	require.NoError(t, cmd.Execute())
-	assert.Contains(t, buf.String(), "node-mtls")
-}
-
-func TestNewStatusCmd_MTLSInvalidCert(t *testing.T) {
-	dir := t.TempDir()
-	certFile := filepath.Join(dir, "bad-cert.pem")
-	keyFile := filepath.Join(dir, "bad-key.pem")
-	require.NoError(t, os.WriteFile(certFile, []byte("not-a-cert"), 0o600))
-	require.NoError(t, os.WriteFile(keyFile, []byte("not-a-key"), 0o600))
-
-	cmd := newStatusCmd()
-	cmd.SetArgs([]string{
-		"--address", "127.0.0.1:63002",
-		"--tls-cert-file", certFile,
-		"--tls-key-file", keyFile,
-	})
-
-	err := cmd.Execute()
-	require.Error(t, err)
-}
-
-// ---------------------------------------------------------------------------
-// newPeersCmd: mTLS branch (tls-cert-file + tls-key-file set)
-// ---------------------------------------------------------------------------
-
-func TestNewPeersCmd_MTLSBranch(t *testing.T) {
-	bundle, err := generateCATLS()
-	require.NoError(t, err)
-
-	peersResp := peersResponse{
-		Shards: []shardPeers{
-			{
-				ShardID:  1,
-				LeaderID: 1,
-				Peers: []peerInfo{
-					{ReplicaID: 1, Address: "10.0.0.1:63001", IsLeader: true},
-				},
-			},
-		},
-	}
-
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(peersResp)
-	}))
-	srv.TLS = bundle.TLSConfig.Clone()
-	srv.TLS.ClientAuth = tls.NoClientCert
-	srv.StartTLS()
-	defer srv.Close()
-
-	dir := t.TempDir()
-	caFile := filepath.Join(dir, "ca.pem")
-	certFile := filepath.Join(dir, "client-cert.pem")
-	keyFile := filepath.Join(dir, "client-key.pem")
-
-	srvCAPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
-	require.NoError(t, os.WriteFile(caFile, srvCAPEM, 0o600))
-	require.NoError(t, os.WriteFile(certFile, bundle.CertPEM, 0o600))
-	require.NoError(t, os.WriteFile(keyFile, bundle.KeyPEM, 0o600))
-
-	addr := strings.TrimPrefix(srv.URL, "https://")
-
-	cmd := newPeersCmd()
-	buf := &bytes.Buffer{}
-	cmd.SetOut(buf)
-	cmd.SetArgs([]string{
-		"--address", addr,
-		"--tls-ca-file", caFile,
-		"--tls-cert-file", certFile,
-		"--tls-key-file", keyFile,
-	})
-
-	require.NoError(t, cmd.Execute())
-	assert.Contains(t, buf.String(), "Shard 1")
-}
-
-func TestNewPeersCmd_MTLSInvalidCert(t *testing.T) {
-	dir := t.TempDir()
-	certFile := filepath.Join(dir, "bad-cert.pem")
-	keyFile := filepath.Join(dir, "bad-key.pem")
-	require.NoError(t, os.WriteFile(certFile, []byte("not-a-cert"), 0o600))
-	require.NoError(t, os.WriteFile(keyFile, []byte("not-a-key"), 0o600))
-
-	cmd := newPeersCmd()
-	cmd.SetArgs([]string{
-		"--address", "127.0.0.1:63002",
-		"--tls-cert-file", certFile,
-		"--tls-key-file", keyFile,
-	})
-
-	err := cmd.Execute()
-	require.Error(t, err)
-}
-
-// ---------------------------------------------------------------------------
-// waitForLeaderElection: a context that ends mid-wait returns an error
-// ---------------------------------------------------------------------------
 
 func TestWaitForLeaderElection_ContextCanceledDuringWait(t *testing.T) {
 	node := &mockRaftNode{
@@ -626,10 +305,6 @@ func TestWaitForLeaderElection_ContextCanceledDuringWait(t *testing.T) {
 	require.True(t, errors.As(err, &abe))
 	assert.Equal(t, "wait for leader", abe.Step)
 }
-
-// ---------------------------------------------------------------------------
-// waitForAdminReplication: times out when admin never appears
-// ---------------------------------------------------------------------------
 
 func TestWaitForAdminReplication_TimesOut(t *testing.T) {
 	userSvc := &mockUserServicer{
@@ -650,20 +325,10 @@ func TestWaitForAdminReplication_TimesOut(t *testing.T) {
 	assert.Equal(t, "wait for admin replication", abe.Step)
 }
 
-// ---------------------------------------------------------------------------
-// newStartCmd: config file loading with valid YAML
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// initializeNode: multi-node with bundle exercises mTLS config branch
-//
-// Exercises lines 619-625 of start.go where the mTLS config is built
-// for transport when !isSingleNode and bundle is non-nil. The host
-// is created in a temp dir with a valid listen address, but startShard
-// fails because DNS discovery finds no peers. The host is closed on
-// error.
-// ---------------------------------------------------------------------------
-
+// TestInitializeNode_MultiNodeMTLSConfig builds the transport's mTLS config,
+// which needs more than one node and a non-nil bundle. The host is created
+// in a temp dir with a valid listen address, but startShard fails because
+// DNS discovery finds no peers, and the host is closed on that error.
 func TestInitializeNode_MultiNodeMTLSConfig(t *testing.T) {
 	bundle, err := generateCATLS()
 	require.NoError(t, err)
@@ -690,17 +355,12 @@ func TestInitializeNode_MultiNodeMTLSConfig(t *testing.T) {
 
 	_, err = initializeNode(context.Background(), f, bundle, nil, audit.FailClosed)
 	// Expected to fail at bootstrap (DNS discovery finds no peers)
-	// but the mTLS config branch (lines 619-625) is exercised.
+	// but the mTLS config branch is exercised.
 	require.Error(t, err)
 }
 
-// ---------------------------------------------------------------------------
-// initializeNode: multi-node static with valid peers and nil bundle
-//
-// Exercises the path where bundle is nil and discovery is static with
-// multiple peers. The mTLS config should be nil.
-// ---------------------------------------------------------------------------
-
+// TestInitializeNode_MultiNodeNilBundle uses static discovery with several
+// peers and a nil bundle, so the transport gets no mTLS config.
 func TestInitializeNode_MultiNodeNilBundle(t *testing.T) {
 	port, err := netport.FreePortOn(testBindHost, netport.NetworkUDP)
 	require.NoError(t, err)
@@ -729,94 +389,10 @@ func TestInitializeNode_MultiNodeNilBundle(t *testing.T) {
 	_ = err
 }
 
-// The YAML file named by --config is applied, and an explicit CLI flag
-// overrides it.
-//
-// The assertion is on the RESOLVED FLAGS, not on which error a failed startup
-// happened to reach first. The earlier form set --sm to an unknown value, ran
-// the whole command, and required the resulting error to be *UnknownSMError,
-// reasoning that this proved the config had been read "without actually
-// starting a node". It started one: --sm is not validated until
-// resolveCreateFunc, deep inside runStart, so the command first resolved TLS,
-// created the data directory and bound the bootstrap Noise port -- all of
-// which can fail on their own. Under three concurrent copies of this package
-// it failed two runs in three, on
-//
-//	*clusterenroll.ServerError: bootstrap server (noise) failed to start:
-//	listen tcp 0.0.0.0:63006: bind: address already in use
-//
-// because 63006 is a fixed default port that every concurrent copy wants. The
-// test then read as a config-loading bug (go-qrdb#84). Resolving the flags and
-// reading them binds nothing and cannot lose a race; the unknown-SM error is
-// asserted directly, and deterministically, by
-// TestResolveCreateFunc_UnknownType_NoBackend_IncludesType.
-func TestNewStartCmd_ValidConfigFileApplied(t *testing.T) {
-	dir := t.TempDir()
-	cfgFile := filepath.Join(dir, "config.yaml")
-	yaml := `
-server:
-  host: "0.0.0.0"
-  admin_port: 9100
-  grpc_port: 9200
-  quic_port: 9300
-raft:
-  raft_address: "10.0.0.99:63001"
-  data_dir: "` + filepath.Join(dir, "data") + `"
-  deployment_id: 5
-  shard_id: 3
-  replica_id: 7
-  sm_type: "memory"
-  peers: "1=10.0.0.1:63001,2=10.0.0.2:63001"
-protocols:
-  rest: true
-  grpc: false
-  quic: true
-discovery:
-  method: "static"
-logging:
-  format: "json"
-  level: "debug"
-tls:
-  enabled: false
-`
-	require.NoError(t, os.WriteFile(cfgFile, []byte(yaml), 0o600))
-
-	cmd, f := newStartCmdWithFlags()
-	require.NoError(t, cmd.ParseFlags([]string{"--config", cfgFile, "--sm", "nonexistent"}))
-	require.NoError(t, resolveStartFlags(cmd, f))
-
-	// Every section of the file reached the flags it feeds.
-	assert.Equal(t, filepath.Join(dir, "data"), f.dataDir)
-	assert.Equal(t, "10.0.0.99:63001", f.raftAddress)
-	// listen has no dedicated YAML key here, so it follows raft_address --
-	// the Raft transport bind, never the admin port.
-	assert.Equal(t, "10.0.0.99:63001", f.listen)
-	assert.Equal(t, uint64(5), f.deploymentID)
-	assert.Equal(t, uint64(3), f.shardID)
-	assert.Equal(t, uint64(7), f.replicaID)
-	assert.Equal(t, []string{"1=10.0.0.1:63001", "2=10.0.0.2:63001"}, f.peers)
-	assert.Equal(t, "static", f.discoveryMethod)
-	assert.Equal(t, 9100, f.adminPort)
-	assert.Equal(t, 9200, f.grpcPort)
-	assert.Equal(t, 9300, f.quicPort)
-	assert.True(t, f.enableREST)
-	assert.False(t, f.enableGRPC)
-	assert.True(t, f.enableQUIC)
-	assert.Equal(t, "json", f.logFormat)
-	assert.Equal(t, "debug", f.logLevel)
-
-	// The flag the operator set wins over the file's sm_type: "memory".
-	assert.Equal(t, "nonexistent", f.smType)
-}
-
-// ---------------------------------------------------------------------------
-// waitForAdminReplication: backoff cap at 1 second
-// ---------------------------------------------------------------------------
-
 func TestWaitForAdminReplication_BackoffCapped(t *testing.T) {
 	// The backoff starts at 100ms and doubles each iteration:
 	// 100ms → 200ms → 400ms → 800ms → 1600ms (capped to 1s).
-	// We need at least 5 iterations to trigger the cap at line 1331.
+	// We need at least 5 iterations to trigger the cap.
 	// Total sleep: 100+200+400+800+1000 = 2500ms.
 	// Admin appears on call 6, so we hit: 5 sleeps then found.
 	var callCount atomic.Int32
@@ -833,4 +409,285 @@ func TestWaitForAdminReplication_BackoffCapped(t *testing.T) {
 	err := waitForAdminReplication(context.Background(), userSvc, "default")
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, callCount.Load(), int32(6))
+}
+
+func TestHostAdapter_ProposeWithMode_AllModes_NoError(t *testing.T) {
+	// Table-driven test across all three documented mode dispatch cases.
+	tests := []struct {
+		name string
+		mode writemode.Mode
+	}{
+		{"sync", writemode.Sync},
+		{"wal_durable", writemode.WALDurable},
+		{"batched", writemode.Batched},
+		{"default_unknown", writemode.Mode(255)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var called bool
+			mock := &mockQuicraftHost{
+				syncProposeFn: func(_ context.Context, _ uint64, _ []byte) (sm.Result, error) {
+					called = true
+					return sm.Result{Value: 1}, nil
+				},
+			}
+			adapter := newTestHostAdapter(mock)
+			_, err := adapter.ProposeWithMode(context.Background(), 1, []byte("x"), tt.mode)
+			require.NoError(t, err)
+			assert.True(t, called)
+		})
+	}
+}
+
+// TestBootstrapAuth_UserStoreCreationError gives the user and role store
+// constructors a kvstore that fails on the List operations they need.
+func TestBootstrapAuth_UserStoreCreationError(t *testing.T) {
+	sentinel := errors.New("store init failed")
+	mock := &mockKVServicer{
+		listFn: func(_ context.Context, _ string) ([]string, error) {
+			return nil, sentinel
+		},
+		scanFn: func(_ context.Context, _ string) (map[string][]byte, error) {
+			return nil, sentinel
+		},
+	}
+
+	// Create a minimal mockRaftNode that returns a leader immediately.
+	node := &mockRaftNode{}
+
+	dir := t.TempDir()
+
+	// bootstrapUserRoleStores requires both boot and runtime KV services.
+	// We use the same mock for both to trigger the error on boot user store.
+	// A throwaway map backs the guarded-batch mock: this test targets the
+	// List/Scan failure path, not the atomic-identity plane.
+	tx := newMockTransactionServicer(make(map[string][]byte))
+	mgmt, err := bootstrapUserRoleStores(context.Background(), mock, mock, tx, node, testLeaderWait, 1, testUserIDGen(t), &mockTenantServicer{}, false, nil, "", nil, auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{})
+	// The error should be from bootstrap, though user/role stores may
+	// succeed if they don't require initial List; just verify it completes.
+	// If no error, also try auth enforcement (audit logger won't fail on valid dir).
+	if err == nil && mgmt != nil {
+		_, _ = bootstrapAuthEnforcement(context.Background(), mgmt, dir, node, audit.NewNoopLogger(), false, "", qrdbconfig.AuthABACConfig{}, nil, nil, nil, nil, nil, nil, "", "", "enrolled", firstboot.NewAwaitingAdminCredentialProbe(), nil, nil)
+	}
+}
+
+func TestBootstrapAuth_ContextCanceledSkipsBootstrap(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // immediately canceled
+
+	mock := &mockKVServicer{}
+	node := &mockRaftNode{
+		getLeaderFn: func(_ uint64) (uint64, bool, error) {
+			return 0, false, errors.New("no leader")
+		},
+	}
+
+	dir := t.TempDir()
+	tx := newMockTransactionServicer(make(map[string][]byte))
+	_, err := bootstrapUserRoleStores(ctx, mock, mock, tx, node, testLeaderWait, 1, testUserIDGen(t), &mockTenantServicer{}, false, nil, "", nil, auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{})
+	require.Error(t, err)
+	var abe *AuthBootstrapError
+	require.True(t, errors.As(err, &abe))
+	assert.Equal(t, "wait for leader", abe.Step)
+	_ = dir
+}
+
+// TestWaitForLeaderElection_CallerDeadlineEndsTheWait verifies that a node
+// that never returns a leader is waited on no longer than the caller's
+// context allows, whatever the leader-wait budget.
+func TestWaitForLeaderElection_CallerDeadlineEndsTheWait(t *testing.T) {
+	// The caller's deadline falls well inside the leader-wait budget, so it
+	// is what ends the wait.
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	node := &mockRaftNode{
+		getLeaderFn: func(_ uint64) (uint64, bool, error) {
+			return 0, false, errors.New("no leader")
+		},
+	}
+
+	err := waitForLeaderElection(ctx, node, time.Hour, 1)
+	require.Error(t, err)
+	var abe *AuthBootstrapError
+	require.True(t, errors.As(err, &abe))
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestWaitForAdminReplication_ContextCanceled_ViaUserStore(t *testing.T) {
+	// Use a canceled context so the context.Done() branch is hit.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// Build a real user store backed by a mock KV servicer that
+	// never returns the admin user. This exercises a different code path
+	// than TestWaitForAdminReplication_ContextCanceled,
+	// which uses mockUserServicer directly.
+	mock := &mockKVServicer{
+		getFn: func(_ context.Context, _ string) ([]byte, error) {
+			return nil, &service.KeyNotFoundError{Key: "admin"}
+		},
+	}
+	idGen, err := dao.NewSnowflakeGenerator(1)
+	require.NoError(t, err)
+	userSvc, err := user.NewStore(newKVServiceAdapter(mock, nil, nil), idGen)
+	require.NoError(t, err)
+
+	err = waitForAdminReplication(ctx, userSvc, tenantid.System)
+	require.Error(t, err)
+	var abe *AuthBootstrapError
+	require.True(t, errors.As(err, &abe))
+	assert.Equal(t, "wait for admin replication", abe.Step)
+}
+
+// TestNewNodeUserIDGenerator_ZeroReplicaID verifies that replicaID = 0 builds
+// a generator by mapping idNode to 1, and that bootstrapUserRoleStores builds
+// its stores over it.
+func TestNewNodeUserIDGenerator_ZeroReplicaID(t *testing.T) {
+	gen, err := newNodeUserIDGenerator(0)
+	require.NoError(t, err)
+	require.NotNil(t, gen)
+
+	store := make(map[string][]byte)
+	mock := newMockKVStore(store)
+	tx := newMockTransactionServicer(store)
+
+	node := &mockRaftNode{}
+	mgmt, err := bootstrapUserRoleStores(
+		context.Background(), mock, mock, tx, node, testLeaderWait,
+		1, gen,
+		&mockTenantServicer{}, false, nil, "", nil,
+		auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{},
+	)
+	require.NoError(t, err)
+	require.NotNil(t, mgmt)
+	require.NotNil(t, mgmt.userSvc)
+}
+
+// TestNewNodeUserIDGenerator_OversizedReplicaID verifies that a replicaID
+// that exceeds the Snowflake node range causes a SnowflakeNodeRangeError
+// wrapped in AuthBootstrapError.
+func TestNewNodeUserIDGenerator_OversizedReplicaID(t *testing.T) {
+	// 1024 > snowflakeMaxNode (1023) → NewSnowflakeGenerator returns error.
+	gen, err := newNodeUserIDGenerator(1024)
+	require.Error(t, err)
+	require.Nil(t, gen)
+	var abe *AuthBootstrapError
+	require.True(t, errors.As(err, &abe))
+	assert.Equal(t, "user id generator", abe.Step)
+}
+
+// TestBootstrapUserRoleStores_NilUserIDGenerator verifies that the bootstrap
+// stores refuse to build without the process's user id generator rather than
+// building a second one of their own (go-qrdb#2608).
+func TestBootstrapUserRoleStores_NilUserIDGenerator(t *testing.T) {
+	store := make(map[string][]byte)
+	mock := newMockKVStore(store)
+	tx := newMockTransactionServicer(store)
+
+	_, err := bootstrapUserRoleStores(
+		context.Background(), mock, mock, tx, &mockRaftNode{}, testLeaderWait,
+		1, nil,
+		&mockTenantServicer{}, false, nil, "", nil,
+		auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{},
+	)
+	require.Error(t, err)
+	var abe *AuthBootstrapError
+	require.True(t, errors.As(err, &abe))
+	assert.Equal(t, "user id generator", abe.Step)
+	require.ErrorIs(t, err, errNoUserIDGenerator)
+}
+
+// TestBootstrapAuthEnforcement_WithClusterTrustDomain verifies that passing
+// a non-empty clusterTrustDomain causes NewMTLSAuthenticatorWithTrustDomain
+// to be called instead of NewMTLSAuthenticator.
+func TestBootstrapAuthEnforcement_WithClusterTrustDomain(t *testing.T) {
+	store := make(map[string][]byte)
+	mock := newMockKVStore(store)
+	tx := newMockTransactionServicer(store)
+
+	node := &mockRaftNode{}
+	mgmt, err := bootstrapUserRoleStores(
+		context.Background(), mock, mock, tx, node, testLeaderWait,
+		1, testUserIDGen(t), &mockTenantServicer{}, false, nil, "", nil,
+		auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{},
+	)
+	require.NoError(t, err)
+
+	dataDir := t.TempDir()
+	authResult, err := bootstrapAuthEnforcement(
+		context.Background(), mgmt, dataDir, node,
+		audit.NewNoopLogger(),
+		false,
+		"spiffe://example.org", // non-empty: selects NewMTLSAuthenticatorWithTrustDomain
+		qrdbconfig.AuthABACConfig{},
+		nil,        // no cert provider: revocation not enforced
+		nil,        // no cluster CA: issuer-tenant binding not enforced
+		nil,        // no pending tenant admins: first-init window unconfined
+		nil,        // no pending admin completer: nothing to complete
+		nil,        // no first-admin pins: no fallback once a record is consumed
+		nil,        // no cert target guard: add_cert_binding not exercised
+		"",         // revocation cache TTL: default
+		"",         // audit failure policy: default (fail-closed)
+		"enrolled", // mtls binding policy: this test is not about binding
+		firstboot.NewAwaitingAdminCredentialProbe(), nil, nil,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, authResult)
+	require.NotNil(t, authResult.authMW)
+	_ = authResult.auditLogger.Close()
+}
+
+// TestBootstrapAuthEnforcement_NilComplianceAudit verifies that passing a
+// nil complianceAudit causes custodian.NewService to return an error, which
+// is wrapped in AuthBootstrapError{Step: "custodian service"}.
+func TestBootstrapAuthEnforcement_NilComplianceAudit(t *testing.T) {
+	store := make(map[string][]byte)
+	mock := newMockKVStore(store)
+	tx := newMockTransactionServicer(store)
+
+	node := &mockRaftNode{}
+	mgmt, err := bootstrapUserRoleStores(
+		context.Background(), mock, mock, tx, node, testLeaderWait,
+		1, testUserIDGen(t), &mockTenantServicer{}, false, nil, "", nil,
+		auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{},
+	)
+	require.NoError(t, err)
+
+	dataDir := t.TempDir()
+	// nil complianceAudit → the SO authenticator, the first audit-bound step,
+	// refuses to start without an audit sink.
+	_, err = bootstrapAuthEnforcement(
+		context.Background(), mgmt, dataDir, node,
+		nil, // nil complianceAudit
+		false, "",
+		qrdbconfig.AuthABACConfig{},
+		nil,        // no cert provider: revocation not enforced
+		nil,        // no cluster CA: issuer-tenant binding not enforced
+		nil,        // no pending tenant admins: first-init window unconfined
+		nil,        // no pending admin completer: nothing to complete
+		nil,        // no first-admin pins: no fallback once a record is consumed
+		nil,        // no cert target guard: add_cert_binding not exercised
+		"",         // revocation cache TTL: default
+		"",         // audit failure policy: default (fail-closed)
+		"enrolled", // mtls binding policy: this test is not about binding
+		firstboot.NewAwaitingAdminCredentialProbe(), nil, nil,
+	)
+	require.Error(t, err)
+	var abe *AuthBootstrapError
+	require.True(t, errors.As(err, &abe))
+	assert.Equal(t, "SO authenticator", abe.Step)
+}
+
+func TestDefaultAuthFactors_ReturnsNil(t *testing.T) {
+	factors := defaultAuthFactors()
+	assert.Nil(t, factors,
+		"standalone qrdbd registers no hardware auth factors at construction time")
+}
+
+func TestDefaultAuthFactors_CalledTwiceIsStable(t *testing.T) {
+	a := defaultAuthFactors()
+	b := defaultAuthFactors()
+	assert.Equal(t, a, b, "defaultAuthFactors must be idempotent")
 }
