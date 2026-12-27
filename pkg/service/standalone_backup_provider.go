@@ -21,17 +21,23 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // BackupRunMode is the run mode a backup was taken in. A backup of one mode
@@ -92,7 +98,7 @@ type BackupUnit struct {
 }
 
 // unitHoldings tells which parts a unit's data has.
-type unitHoldings struct{ store, shard, record bool }
+type unitHoldings struct{ store, shard, record, vectors bool }
 
 // Name is the unit's stable name: "system" or "tenant/<id>".
 func (u BackupUnit) Name() string {
@@ -135,6 +141,17 @@ type StandaloneUnitSource struct {
 	// store under their namespace prefixes, and their tenant's unit holds
 	// them. The unit captures no record under one. No prefix is empty.
 	Exclude [][]byte
+	// Vectors names the vector namespaces the unit's tenant holds in the
+	// node's vector store, which sits beside Store and Shard in a store of its
+	// own. A capture of the whole unit without a VectorPart to carry them is
+	// refused with BackupVectorStoreError, and so is a restore onto a unit that
+	// lists one, as not empty.
+	Vectors []string
+	// VectorPart, when set, carries the tenant's namespaces in the node's
+	// vector store as the unit's fourth part. A namespace belongs to the
+	// tenant, not to one database, so a capture of selected databases does not
+	// carry it.
+	VectorPart StandaloneVectorPart
 	// Shard, when set, is the unit's second part: an isolated tenant's
 	// databases live on that tenant's own in-process Raft host, and are
 	// captured through its snapshot export. A unit with a shard part is
@@ -424,6 +441,8 @@ type cutUnit struct {
 	shardPart []byte
 	// record is the unit's catalog record, nil when it has none.
 	record []byte
+	// vectorPart is the unit's vector part, empty when it has none.
+	vectorPart []byte
 }
 
 // cut opens a snapshot of every captured unit, pins its shard and opens the
@@ -466,6 +485,9 @@ func (p *LocalUnitProvider) cut(ctx context.Context, units []BackupUnit) (_ *cap
 		}
 	}()
 	if c.units, err = cutUnits(atCut, units); err != nil {
+		return nil, err
+	}
+	if err := exportVectorParts(ctx, c.units); err != nil {
 		return nil, err
 	}
 	for i := range c.units {
@@ -585,6 +607,9 @@ func cutUnits(srcs []StandaloneUnitSource, units []BackupUnit) ([]cutUnit, error
 			}
 		}
 		src.Unit.Databases = u.Databases
+		if err := refuseVectors(src); err != nil {
+			return nil, err
+		}
 		out = append(out, cutUnit{src: src, listed: listed})
 	}
 	return out, nil
@@ -635,7 +660,7 @@ func (c *captureCut) read(ctx context.Context) (*StandaloneCapture, error) {
 				return nil, fmt.Errorf("unit %s: %w", u.src.Unit.Name(), err)
 			}
 		}
-		out.Units = append(out.Units, StandaloneUnitCapture{Unit: u.src.Unit, Listed: u.listed, Data: encodeUnitParts(storePart, shardPart, u.record, nil)})
+		out.Units = append(out.Units, StandaloneUnitCapture{Unit: u.src.Unit, Listed: u.listed, Data: encodeUnitParts(storePart, shardPart, u.record, u.vectorPart)})
 	}
 	if c.offset > 0 {
 		out.Audit = make([]byte, c.offset)
@@ -803,12 +828,13 @@ func discardCreated(ctx context.Context, src StandaloneUnitSource, cause error) 
 }
 
 // unitParts is what a restore writes of a unit: its store's records, its
-// shard's snapshot, empty for a unit without a shard, and its catalog record,
-// empty for one without a record.
-type unitParts struct{ store, snapshot, record []byte }
+// shard's snapshot, empty for a unit without a shard, its catalog record,
+// empty for one without a record, and its vector namespaces, empty for one
+// that holds none.
+type unitParts struct{ store, snapshot, record, vectors []byte }
 
 func (u unitParts) holds() *unitHoldings {
-	return &unitHoldings{store: len(u.store) > 0, shard: len(u.snapshot) > 0, record: len(u.record) > 0}
+	return &unitHoldings{store: len(u.store) > 0, shard: len(u.snapshot) > 0, record: len(u.record) > 0, vectors: len(u.vectors) > 0}
 }
 
 // restoreParts splits data, one unit as Capture encoded it, and refuses data
@@ -818,14 +844,14 @@ func restoreParts(unit BackupUnit, data []byte) (unitParts, error) {
 	if err != nil {
 		return unitParts{}, restoreFault(unit, err)
 	}
-	if len(vectorPart) > 0 || (len(catalogPart) > 0 && unit.Kind != BackupUnitTenant) {
+	if len(catalogPart) > 0 && unit.Kind != BackupUnitTenant {
 		return unitParts{}, restoreFault(unit, errors.New("the backup holds a part the target unit does not have"))
 	}
 	snapshot, err := shardSnapshot(shardPart)
 	if err != nil {
 		return unitParts{}, restoreFault(unit, fmt.Errorf("read its shard part: %w", err))
 	}
-	return unitParts{store: storePart, snapshot: snapshot, record: catalogPart}, nil
+	return unitParts{store: storePart, snapshot: snapshot, record: catalogPart, vectors: vectorPart}, nil
 }
 
 // shardSnapshot returns the snapshot of a shard part as exportShard encoded
@@ -1076,7 +1102,8 @@ func restoreSource(srcs []StandaloneUnitSource, unit BackupUnit) (StandaloneUnit
 	}
 	if holds := unit.holds; holds != nil {
 		switch {
-		case holds.store && found[0].Store == nil, holds.shard && found[0].Shard == nil, holds.record && found[0].Catalog == nil:
+		case holds.store && found[0].Store == nil, holds.shard && found[0].Shard == nil, holds.record && found[0].Catalog == nil,
+			holds.vectors && found[0].VectorPart == nil:
 			return refuse("the backup holds a part the target unit does not have")
 		case !holds.shard && found[0].Shard != nil:
 			return refuse("the backup holds no part for the target unit's tenant shard")
@@ -1097,11 +1124,14 @@ func requireEmpty(ctx context.Context, src StandaloneUnitSource) error {
 	return nil
 }
 
-// unitEmpty reports whether src holds no record of the unit, in its shard or
-// in its store. A shard that cannot tell counts as one that holds records,
-// unless this restore created the tenant: it then holds what a new shard keeps
-// for itself.
+// unitEmpty reports whether src holds no record of the unit, in its shard, in
+// its store or in the node's vector store. A shard that cannot tell counts as
+// one that holds records, unless this restore created the tenant: it then
+// holds what a new shard keeps for itself.
 func unitEmpty(ctx context.Context, src StandaloneUnitSource) (bool, error) {
+	if len(src.Vectors) > 0 {
+		return false, nil
+	}
 	if src.Shard != nil {
 		empty := src.Created
 		if shard, tells := src.Shard.(StandaloneShardEmpty); tells {
@@ -1204,7 +1234,7 @@ func writeRecord(ctx context.Context, src StandaloneUnitSource, record []byte) e
 // takeBack removes the data importParts wrote into src once the fence was
 // released, also when ctx is cancelled. It takes the fence again, and leaves
 // what another write put there meanwhile.
-func (p *LocalUnitProvider) takeBack(ctx context.Context, src StandaloneUnitSource, undo *undoBatch) error {
+func (p *LocalUnitProvider) takeBack(ctx context.Context, src StandaloneUnitSource, undo importUndo) error {
 	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shardRevertTimeout)
 	defer cancel()
 	release, err := p.fence.Acquire(tctx)
@@ -1221,26 +1251,40 @@ func (p *LocalUnitProvider) takeBack(ctx context.Context, src StandaloneUnitSour
 		// A created tenant is removed with its shard.
 		errs = append(errs, errors.New("its shard cannot take an import back"))
 	}
-	if undo != nil {
-		if err := undo.revert(src.Store); err != nil {
+	if undo.vectors != nil {
+		if err := undo.vectors(tctx); err != nil {
+			errs = append(errs, fmt.Errorf("its vectors: %w", err))
+		}
+	}
+	if undo.records != nil {
+		if err := undo.records.revert(src.Store); err != nil {
 			errs = append(errs, fmt.Errorf("its records: %w", err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// importParts writes the store's records in one batch, then the shard's
-// snapshot, both or neither. It returns the target it wrote to, and what takes
-// the store's records back. A failure after the batch was committed
-// takes its records back, also when ctx is cancelled. It holds the
+// importUndo takes back what importParts wrote beside the shard. A part that
+// was not written has none.
+type importUndo struct {
+	records *undoBatch
+	vectors func(context.Context) error
+}
+
+// importParts writes the store's records in one batch, then the tenant's vector
+// namespaces, then the shard's snapshot, all or none. It returns the target it
+// wrote to, and what takes the records and the namespaces back. A failure takes
+// back what was written before it, also when ctx is cancelled. It holds the
 // write fence from the emptiness check to the last write or its undoing, so
 // no other write lands between them to be overwritten: one that starts
-// meanwhile waits, and lands after the restored records. Both parts go in
-// beneath the fenced writers. The caller holds p.serial.
-func (p *LocalUnitProvider) importParts(ctx context.Context, unit BackupUnit, parts unitParts, created bool) (src StandaloneUnitSource, undo *undoBatch, err error) {
+// meanwhile waits, and lands after the restored records. Every part goes in
+// beneath the fenced writers. A vector write does not wait on the fence: the
+// vector store refuses a namespace it holds, and an undoing leaves what other
+// writes put there. The caller holds p.serial.
+func (p *LocalUnitProvider) importParts(ctx context.Context, unit BackupUnit, parts unitParts, created bool) (src StandaloneUnitSource, undo importUndo, err error) {
 	release, err := p.fence.Acquire(ctx)
 	if err != nil {
-		return src, nil, restoreFault(unit, fmt.Errorf("acquire the restore's write fence: %w", err))
+		return src, undo, restoreFault(unit, fmt.Errorf("acquire the restore's write fence: %w", err))
 	}
 	defer release()
 	// A listing made before the fence may be stale: the tenant removed, or
@@ -1248,24 +1292,24 @@ func (p *LocalUnitProvider) importParts(ctx context.Context, unit BackupUnit, pa
 	// created whose records the system unit does not exclude yet.
 	srcs, err := p.sources(ctx, nil)
 	if err != nil {
-		return src, nil, restoreFault(unit, fmt.Errorf("list the node's backup units under the fence: %w", err))
+		return src, undo, restoreFault(unit, fmt.Errorf("list the node's backup units under the fence: %w", err))
 	}
 	if src, err = restoreSource(srcs, unit); err != nil {
-		return src, nil, err
+		return src, undo, err
 	}
 	// This listing created nothing, so it cannot tell.
 	src.Created = created
 	if err := requireEmpty(ctx, src); err != nil {
-		return src, nil, err
+		return src, undo, err
 	}
 	if src.Store != nil {
 		var werr error
-		if undo, werr = writeStorePart(ctx, src, parts.store); undo != nil {
+		if undo.records, werr = writeStorePart(ctx, src, parts.store); undo.records != nil {
 			defer func() {
 				if err == nil {
 					return
 				}
-				if uerr := undo.revert(src.Store); uerr != nil {
+				if uerr := undo.records.revert(src.Store); uerr != nil {
 					err = errors.Join(err, restoreFault(unit, fmt.Errorf("take its restored records back: %w", uerr)))
 				}
 			}()
@@ -1273,6 +1317,24 @@ func (p *LocalUnitProvider) importParts(ctx context.Context, unit BackupUnit, pa
 		if werr != nil {
 			return src, undo, restoreFault(unit, werr)
 		}
+	}
+	if len(parts.vectors) > 0 {
+		if undo.vectors, err = importVectorPart(ctx, src, parts.vectors); err != nil {
+			if held := new(NamespaceExistsError); errors.As(err, &held) {
+				return src, undo, errors.Join(&RestoreTargetNotEmptyError{Unit: unit.Name()}, err)
+			}
+			return src, undo, restoreFault(unit, err)
+		}
+		defer func() {
+			if err == nil {
+				return
+			}
+			vctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shardRevertTimeout)
+			defer cancel()
+			if uerr := undo.vectors(vctx); uerr != nil {
+				err = errors.Join(err, restoreFault(unit, fmt.Errorf("take its restored vectors back: %w", uerr)))
+			}
+		}()
 	}
 	if src.Shard != nil {
 		if err := importShard(ctx, src.Shard, parts.snapshot); err != nil {
@@ -1952,4 +2014,559 @@ func (s *BackupService) sealUnits(ctx context.Context, id string, opts BackupOpt
 		artifacts[unit.Artifact] = stored
 	}
 	return units, artifacts, nil
+}
+
+// refuseVectors refuses the capture of a whole unit whose tenant holds vector
+// namespaces no VectorPart carries: the backup would lack them without a word.
+func refuseVectors(src StandaloneUnitSource) error {
+	if len(src.Vectors) == 0 || len(src.Unit.Databases) > 0 || src.VectorPart != nil {
+		return nil
+	}
+	return &BackupCreateError{Err: &BackupVectorStoreError{Unit: src.Unit.Name(), Namespace: slices.Min(src.Vectors)}}
+}
+
+// BackupVectorStoreError refuses the capture of a whole unit whose tenant
+// holds a namespace in the node's vector store when the node gives nothing
+// that carries it. It is wrapped in a BackupCreateError.
+type BackupVectorStoreError struct {
+	Unit      string
+	Namespace string
+}
+
+func (e *BackupVectorStoreError) Error() string {
+	return fmt.Sprintf("backup: unit %s holds vector namespace %q in the node's vector store, which this node cannot carry in a backup; back up its databases by name instead", e.Unit, e.Namespace)
+}
+
+// StandaloneVectorPart carries the namespaces one unit's tenant holds in the
+// node's vector store. It checks no permission: the caller authorises access
+// to the unit first.
+type StandaloneVectorPart interface {
+	// Export returns the tenant's namespaces with all their vectors, or nil
+	// when it holds none. A capture calls it inside its write fence.
+	Export(ctx context.Context) ([]byte, error)
+	// Import writes an export back under the tenant. On error it leaves
+	// nothing of it; on success revert takes it back out.
+	Import(ctx context.Context, data []byte) (revert func(context.Context) error, err error)
+}
+
+// StandaloneTenantVectorPart is a StandaloneVectorPart over one tenant of a
+// TenantVectorPorter. A capture of several units needs it: a vector write
+// waits on no write fence, so parts exported one by one could hold a later
+// write to one unit without an earlier one to another.
+type StandaloneTenantVectorPart interface {
+	StandaloneVectorPart
+	// TenantVectors returns the part's porter and tenant.
+	TenantVectors() (TenantVectorPorter, string)
+}
+
+// TenantVectorPorter carries one tenant's namespaces in the node's vector
+// store in and out of a backup unit. It checks no permission: the caller
+// authorises access to the tenant first.
+type TenantVectorPorter interface {
+	// ExportTenantVectors returns every namespace tenantID holds, with its
+	// configuration and all of its vectors, or nil when it holds none, all
+	// read at one point of the store.
+	ExportTenantVectors(ctx context.Context, tenantID string) ([]byte, error)
+	// ImportTenantVectors writes an export back under tenantID and rebuilds
+	// each namespace's index. A namespace the target already holds refuses it
+	// with NamespaceExistsError. On error nothing of the import is left. On
+	// success revert takes the import back out, and leaves what other writes
+	// put there since.
+	ImportTenantVectors(ctx context.Context, tenantID string, data []byte) (revert func(context.Context) error, err error)
+}
+
+// TenantVectorsExporter is a TenantVectorPorter that exports several tenants
+// at one point of its store. It checks no permission: the caller authorises
+// access to every tenant first.
+type TenantVectorsExporter interface {
+	// ExportTenantsVectors returns ExportTenantVectors of each of tenantIDs,
+	// in order, all read at one point of the store.
+	ExportTenantsVectors(ctx context.Context, tenantIDs []string) ([][]byte, error)
+}
+
+var (
+	_ TenantVectorPorter    = (*vectorService)(nil)
+	_ TenantVectorsExporter = (*vectorService)(nil)
+)
+
+// exportVectorParts sets the vector part of each whole unit of units, all at
+// one point of the vector store. It refuses several parts that no one
+// TenantVectorsExporter exports, since they would be several points.
+func exportVectorParts(ctx context.Context, units []cutUnit) error {
+	var with []*cutUnit
+	for i := range units {
+		u := &units[i]
+		if u.src.VectorPart == nil || len(u.src.Unit.Databases) > 0 {
+			continue
+		}
+		if err := checkVectorPartTenant(u.src); err != nil {
+			return &BackupCreateError{Err: fmt.Errorf("unit %s: %w", u.src.Unit.Name(), err)}
+		}
+		with = append(with, u)
+	}
+	if len(with) == 0 {
+		return nil
+	}
+	if len(with) == 1 {
+		part, err := with[0].src.VectorPart.Export(ctx)
+		if err != nil {
+			return fmt.Errorf("unit %s: export its vectors: %w", with[0].src.Unit.Name(), err)
+		}
+		with[0].vectorPart = part
+		return nil
+	}
+	var exporter TenantVectorsExporter
+	tenants := make([]string, 0, len(with))
+	for _, u := range with {
+		own, tenantID := vectorPartExporter(u.src.VectorPart)
+		if own == nil || (exporter != nil && own != exporter) {
+			return &BackupCreateError{Err: fmt.Errorf("unit %s: its vectors cannot be exported at one point with the other units'", u.src.Unit.Name())}
+		}
+		exporter = own
+		tenants = append(tenants, tenantID)
+	}
+	parts, err := exporter.ExportTenantsVectors(ctx, tenants)
+	if err == nil && len(parts) != len(with) {
+		err = fmt.Errorf("the vector store gave %d parts for %d units", len(parts), len(with))
+	}
+	if err != nil {
+		return fmt.Errorf("export the units' vectors: %w", err)
+	}
+	for i, u := range with {
+		u.vectorPart = parts[i]
+	}
+	return nil
+}
+
+// vectorPartExporter returns the exporter part shares with the parts of other
+// tenants, and part's tenant. The exporter is nil when part has none, or one
+// that cannot be told from another.
+func vectorPartExporter(part StandaloneVectorPart) (TenantVectorsExporter, string) {
+	tenantPart, ok := part.(StandaloneTenantVectorPart)
+	if !ok {
+		return nil, ""
+	}
+	porter, tenantID := tenantPart.TenantVectors()
+	exporter, ok := porter.(TenantVectorsExporter)
+	if !ok || !reflect.ValueOf(exporter).Comparable() {
+		return nil, ""
+	}
+	return exporter, tenantID
+}
+
+// checkVectorPartTenant refuses a vector part bound to another tenant than its
+// unit's: the unit would carry, or be given, that tenant's vectors.
+func checkVectorPartTenant(src StandaloneUnitSource) error {
+	part, ok := src.VectorPart.(StandaloneTenantVectorPart)
+	if !ok {
+		return nil
+	}
+	want := src.Unit.TenantID
+	if src.Unit.Kind == BackupUnitSystem {
+		want = tenantid.System
+	}
+	if _, tenantID := part.TenantVectors(); tenantID != want {
+		return fmt.Errorf("its vector part is bound to tenant %q", tenantID)
+	}
+	return nil
+}
+
+// importVectorPart writes data into src's vector store, and returns what takes
+// it back.
+func importVectorPart(ctx context.Context, src StandaloneUnitSource, data []byte) (func(context.Context) error, error) {
+	if err := checkVectorPartTenant(src); err != nil {
+		return nil, err
+	}
+	revert, err := src.VectorPart.Import(ctx, data)
+	if err != nil {
+		return nil, fmt.Errorf("import its vectors: %w", err)
+	}
+	if revert == nil {
+		return nil, errors.New("its vectors are imported, but cannot be taken back")
+	}
+	return revert, nil
+}
+
+// vectorUnitNamespace is one namespace of a vector part: its stored
+// configuration under its logical name, and its vectors as stored.
+type vectorUnitNamespace struct {
+	Info    vector.NamespaceInfo  `json:"info"`
+	Vectors []*vector.VectorValue `json:"vectors"`
+}
+
+// vectorUnitBatch bounds the vectors one storage batch of an import writes or
+// takes back.
+const vectorUnitBatch = 1000
+
+// check refuses a namespace that a vector part cannot carry as it is, or that
+// no import could write. An export runs it too: a backup that cannot be
+// restored must fail when it is taken.
+func (ns *vectorUnitNamespace) check(tenantID string) error {
+	if ns.Info.Name == "" {
+		return errors.New("a vector namespace has no name")
+	}
+	if ns.Info.TenantID != "" && !tenantOwns(tenantID, ns.Info.TenantID) {
+		return fmt.Errorf("vector namespace %q names tenant %q as its owner", ns.Info.Name, ns.Info.TenantID)
+	}
+	if err := checkStoredGeometry(scopedNamespace(tenantID, ns.Info.Name), &ns.Info); err != nil {
+		return err
+	}
+	// JSON puts another character in the place of an invalid byte.
+	info := &ns.Info
+	if !validUTF8([]string{info.Name, info.DistanceMetric, info.IndexType, info.TenantID, info.OwnerUserID}, info.IndexConfig, info.Metadata, info.Labels) {
+		return fmt.Errorf("vector namespace %q holds text that is not UTF-8", ns.Info.Name)
+	}
+	seen := make(map[uint64]struct{}, len(ns.Vectors))
+	for _, vec := range ns.Vectors {
+		if vec == nil || vec.ID == 0 {
+			return fmt.Errorf("vector namespace %q holds a vector without an ID", ns.Info.Name)
+		}
+		if _, dup := seen[vec.ID]; dup {
+			return fmt.Errorf("vector namespace %q holds vector %d twice", ns.Info.Name, vec.ID)
+		}
+		seen[vec.ID] = struct{}{}
+		if !validUTF8(nil, vec.Metadata) {
+			return fmt.Errorf("vector namespace %q: vector %d holds metadata that is not UTF-8", ns.Info.Name, vec.ID)
+		}
+	}
+	return nil
+}
+
+// validUTF8 reports whether every text, and every key and value of maps, is
+// valid UTF-8.
+func validUTF8(texts []string, fields ...map[string]string) bool {
+	for _, field := range fields {
+		for key, value := range field {
+			texts = append(texts, key, value)
+		}
+	}
+	return !slices.ContainsFunc(texts, func(text string) bool { return !utf8.ValidString(text) })
+}
+
+// tenantOwns reports whether owner, as a stored namespace names it, is
+// tenantID. Both spellings of the system tenant are one tenant.
+func tenantOwns(tenantID, owner string) bool {
+	return tenantid.Normalize(tenantID) == tenantid.Normalize(owner)
+}
+
+// checkVectorTenant refuses a tenant ID whose namespaces cannot be told from
+// another tenant's. No ID at all is refused too, not taken for the system
+// tenant.
+func checkVectorTenant(tenantID string) error {
+	if tenantID == "" || strings.Contains(tenantID, namespaceSep) {
+		return fmt.Errorf("vector part: %q is not a tenant ID", tenantID)
+	}
+	return nil
+}
+
+// errVectorPartRaft refuses a vector part of a service whose store is written
+// through Raft: the part would pass by its log.
+var errVectorPartRaft = errors.New("vector part: the vector store is replicated through Raft")
+
+// admitVectorPart refuses an export or import the service cannot serve. The
+// caller holds v.mu.
+func (v *vectorService) admitVectorPart() error {
+	if v.closed {
+		return &VectorServiceClosedError{}
+	}
+	if v.raftNode != nil {
+		return errVectorPartRaft
+	}
+	return nil
+}
+
+// ExportTenantVectors implements TenantVectorPorter. It checks no permission:
+// the caller authorises access to the tenant first.
+func (v *vectorService) ExportTenantVectors(ctx context.Context, tenantID string) ([]byte, error) {
+	out, err := v.ExportTenantsVectors(ctx, []string{tenantID})
+	if err != nil {
+		return nil, err
+	}
+	return out[0], nil
+}
+
+// ExportTenantsVectors implements TenantVectorsExporter. It holds the
+// service's lifecycle lock exclusively, which every storage step of a vector
+// write takes shared, so all it reads is one point of the store. A stored
+// namespace whose owner cannot be told refuses every export, since it may
+// belong to a tenant exported. It checks no permission: the caller authorises
+// access to every tenant first.
+func (v *vectorService) ExportTenantsVectors(ctx context.Context, tenantIDs []string) ([][]byte, error) {
+	for _, tenantID := range tenantIDs {
+		if err := checkVectorTenant(tenantID); err != nil {
+			return nil, err
+		}
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err := v.admitVectorPart(); err != nil {
+		return nil, err
+	}
+	all, err := v.storage.ListNamespaces(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list vector namespaces: %w", err)
+	}
+	for _, info := range all {
+		owner, logical := unscopedNamespace(info.Name)
+		if scopedNamespace(owner, logical) != info.Name || (info.TenantID != "" && !tenantOwns(owner, info.TenantID)) {
+			return nil, fmt.Errorf("the owner of stored vector namespace %q (tenant %q) cannot be told", info.Name, info.TenantID)
+		}
+	}
+	out := make([][]byte, len(tenantIDs))
+	for i, tenantID := range tenantIDs {
+		if out[i], err = v.exportTenantLocked(ctx, tenantID, all); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// exportTenantLocked returns the vector part of tenantID out of all, the
+// store's namespaces. The caller holds v.mu exclusively.
+func (v *vectorService) exportTenantLocked(ctx context.Context, tenantID string, all []vector.NamespaceInfo) ([]byte, error) {
+	var out []vectorUnitNamespace
+	for _, info := range all {
+		owner, logical := unscopedNamespace(info.Name)
+		if !tenantOwns(tenantID, owner) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		vecs, err := v.storage.ScanNamespace(ctx, info.Name, nil)
+		if err != nil {
+			return nil, fmt.Errorf("read vector namespace %q: %w", logical, err)
+		}
+		ns := vectorUnitNamespace{Info: info, Vectors: vecs}
+		// The store counts these itself.
+		ns.Info.Name, ns.Info.VectorCount, ns.Info.StorageBytes = logical, 0, 0
+		if err := ns.check(tenantID); err != nil {
+			return nil, err
+		}
+		slices.SortFunc(ns.Vectors, func(a, b *vector.VectorValue) int { return cmp.Compare(a.ID, b.ID) })
+		out = append(out, ns)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	slices.SortFunc(out, func(a, b vectorUnitNamespace) int { return strings.Compare(a.Info.Name, b.Info.Name) })
+	data, err := json.Marshal(out)
+	if err != nil {
+		return nil, fmt.Errorf("encode vector part: %w", err)
+	}
+	return data, nil
+}
+
+// importedNamespace is a namespace an import wrote, under its storage key.
+type importedNamespace struct {
+	key     string
+	vectors []*vector.VectorValue
+	// info is the namespace as the store held it once it was complete, nil
+	// before that.
+	info *vector.NamespaceInfo
+}
+
+// ImportTenantVectors implements TenantVectorPorter. The namespaces go in
+// under the service's lifecycle lock held exclusively, so no request reaches
+// one half imported; their indexes are built after it. It checks no
+// permission: the caller authorises access to the tenant first, and has
+// authenticated data.
+func (v *vectorService) ImportTenantVectors(ctx context.Context, tenantID string, data []byte) (func(context.Context) error, error) {
+	if err := checkVectorTenant(tenantID); err != nil {
+		return nil, err
+	}
+	imported, err := v.importNamespaces(ctx, tenantID, data)
+	if err != nil {
+		return nil, err
+	}
+	revert := func(ctx context.Context) error {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		if err := v.admitVectorPart(); err != nil {
+			return err
+		}
+		return v.takeNamespacesBackLocked(ctx, imported)
+	}
+	for _, ns := range imported {
+		err := v.admit(func() error {
+			_, err := v.ensureHNSWIndex(ctx, ns.key)
+			return err
+		})
+		if err != nil {
+			_, logical := unscopedNamespace(ns.key)
+			err = fmt.Errorf("vector namespace %q: build its index: %w", logical, err)
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shardRevertTimeout)
+			defer cancel()
+			if rerr := revert(rctx); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("take the imported vectors back: %w", rerr))
+			}
+			return nil, err
+		}
+	}
+	return revert, nil
+}
+
+// importNamespaces writes every namespace of the vector part data under
+// tenantID, or none. It checks the whole part, and that the target holds none
+// of its namespaces, before the first write.
+func (v *vectorService) importNamespaces(ctx context.Context, tenantID string, data []byte) (imported []*importedNamespace, err error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err := v.admitVectorPart(); err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, nil
+	}
+	var nss []vectorUnitNamespace
+	if err := json.Unmarshal(data, &nss); err != nil {
+		return nil, fmt.Errorf("decode vector part: %w", err)
+	}
+	named := make(map[string]bool, len(nss))
+	for i := range nss {
+		ns := &nss[i]
+		if err := ns.check(tenantID); err != nil {
+			return nil, err
+		}
+		if named[ns.Info.Name] {
+			return nil, fmt.Errorf("the vector part holds namespace %q twice", ns.Info.Name)
+		}
+		named[ns.Info.Name] = true
+		_, err := v.storage.GetNamespaceInfo(ctx, scopedNamespace(tenantID, ns.Info.Name))
+		if err == nil {
+			return nil, &NamespaceExistsError{Namespace: ns.Info.Name}
+		}
+		if !errors.Is(err, vector.ErrNamespaceNotFound) {
+			return nil, fmt.Errorf("look for vector namespace %q: %w", ns.Info.Name, err)
+		}
+	}
+	defer func() {
+		if err == nil {
+			return
+		}
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shardRevertTimeout)
+		defer cancel()
+		if rerr := v.takeNamespacesBackLocked(rctx, imported); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("take the imported vectors back: %w", rerr))
+		}
+		imported = nil
+	}()
+	for i := range nss {
+		ns := &nss[i]
+		into := &importedNamespace{key: scopedNamespace(tenantID, ns.Info.Name), vectors: ns.Vectors}
+		info := ns.Info
+		info.Name, info.TenantID, info.VectorCount, info.StorageBytes = into.key, tenantID, 0, 0
+		cerr := v.storage.CreateNamespace(ctx, &info)
+		if errors.Is(cerr, vector.ErrNamespaceExists) {
+			return imported, &NamespaceExistsError{Namespace: ns.Info.Name}
+		}
+		// A create that failed may still have been applied.
+		imported = append(imported, into)
+		if cerr != nil {
+			return imported, fmt.Errorf("create vector namespace %q: %w", ns.Info.Name, cerr)
+		}
+		if err := v.fillNamespaceLocked(ctx, into); err != nil {
+			return imported, fmt.Errorf("write vector namespace %q: %w", ns.Info.Name, err)
+		}
+	}
+	return imported, nil
+}
+
+// fillNamespaceLocked writes ns's vectors into the namespace just created for
+// them. The caller holds v.mu exclusively.
+func (v *vectorService) fillNamespaceLocked(ctx context.Context, ns *importedNamespace) error {
+	for batch := range slices.Chunk(ns.vectors, vectorUnitBatch) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := v.storage.BatchUpsertVectors(ctx, ns.key, batch); err != nil {
+			return err
+		}
+	}
+	info, err := v.storage.GetNamespaceInfo(ctx, ns.key)
+	if err != nil {
+		return err
+	}
+	// The store may hand out the record it goes on to change.
+	held := *info
+	ns.info = &held
+	// An index left by a namespace of this name that is gone does not hold
+	// the imported vectors.
+	v.writeMu.Lock()
+	v.dropIndexLocked(ns.key)
+	v.writeMu.Unlock()
+	if v.metrics != nil {
+		v.metrics.namespacesCreated.Inc()
+		v.metrics.setCount(ns.key, float64(len(ns.vectors)))
+	}
+	return nil
+}
+
+// takeNamespacesBackLocked removes the vectors an import wrote, and each
+// namespace nothing else is left in. A vector or a namespace that another
+// write changed since stays. The caller holds v.mu exclusively.
+func (v *vectorService) takeNamespacesBackLocked(ctx context.Context, imported []*importedNamespace) error {
+	v.writeMu.Lock()
+	defer v.writeMu.Unlock()
+	var errs []error
+	for _, ns := range imported {
+		if err := v.takeNamespaceBackLocked(ctx, ns); err != nil && !errors.Is(err, vector.ErrNamespaceNotFound) {
+			_, logical := unscopedNamespace(ns.key)
+			errs = append(errs, fmt.Errorf("vector namespace %q: %w", logical, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// takeNamespaceBackLocked is takeNamespacesBackLocked of one namespace. The
+// caller holds v.mu exclusively and v.writeMu.
+func (v *vectorService) takeNamespaceBackLocked(ctx context.Context, ns *importedNamespace) error {
+	info, err := v.storage.GetNamespaceInfo(ctx, ns.key)
+	if err != nil {
+		return err
+	}
+	untouched := ns.info == nil || (info.CreatedAt == ns.info.CreatedAt && info.UpdatedAt == ns.info.UpdatedAt)
+	stored, err := v.storage.ScanNamespace(ctx, ns.key, nil)
+	if err != nil {
+		return err
+	}
+	wrote := make(map[uint64]*vector.VectorValue, len(ns.vectors))
+	for _, vec := range ns.vectors {
+		wrote[vec.ID] = vec
+	}
+	var ids []uint64
+	for _, vec := range stored {
+		if own := wrote[vec.ID]; own != nil && sameVector(own, vec) {
+			ids = append(ids, vec.ID)
+		}
+	}
+	// The index is built again from what stays.
+	v.dropIndexLocked(ns.key)
+	// The vectors go one by one, not with their namespace alone: a store may
+	// keep the metadata index of a namespace it deletes.
+	for batch := range slices.Chunk(ids, vectorUnitBatch) {
+		if err := v.storage.BatchDeleteVectors(ctx, ns.key, batch); err != nil {
+			return err
+		}
+	}
+	if left := len(stored) - len(ids); left > 0 || !untouched {
+		if v.metrics != nil {
+			v.metrics.setCount(ns.key, float64(left))
+		}
+		return nil
+	}
+	if err := v.storage.DeleteNamespace(ctx, ns.key); err != nil {
+		return err
+	}
+	if v.metrics != nil {
+		v.metrics.namespacesDeleted.Inc()
+		v.metrics.dropCount(ns.key)
+	}
+	return nil
+}
+
+// sameVector reports whether b is the write a of a vector.
+func sameVector(a, b *vector.VectorValue) bool {
+	return a.ID == b.ID && a.Version == b.Version && a.CreatedAt == b.CreatedAt && a.UpdatedAt == b.UpdatedAt &&
+		slices.Equal(a.Embedding, b.Embedding) && maps.Equal(a.Metadata, b.Metadata)
 }
