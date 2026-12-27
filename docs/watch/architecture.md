@@ -1,6 +1,6 @@
 # Watch — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Problem
@@ -23,7 +23,9 @@ replayed from a caller-named revision.
 - **A failure is reported on the stream.** A watch the server ends for a
   reason delivers a final response with `Canceled: true` and that reason. A
   channel that closes with no such response ended because the caller's context
-  ended or the server closed the stream cleanly as it stopped.
+  ended or the server closed the stream cleanly as it stopped. Two cases also
+  close it silently: over gRPC and Unix, a consumer that fell behind the
+  admission wrapper (see Cancellation); over QUIC, a connection that broke.
 
 ### Entity watch
 
@@ -175,12 +177,13 @@ comes from. A change to any of this is a SPEC row, not a doc edit.
 - **Start revision beyond the boundary** runs no historical scan; the watcher
   withholds live events below the start revision through its deliver floor
   (`pkg/watch/hub.go:Hub.startReplay`, `pkg/watch/watcher.go:watcher.advanceDeliverFloor`).
-- **Progress.** With `WithProgressNotify`, one `Progress` response carrying the
-  boundary follows the flushed replay (`pkg/watch/hub.go:Hub.startReplay`).
-  While the hub has history attached, the live watch then gets a `Progress`
-  response every 10 seconds in which its delivered revision has advanced
-  (`DefaultProgressInterval`). A `Progress` revision is never ahead of an
-  undelivered event, so it is a cursor safe to resume from.
+- **Progress.** With `WithProgressNotify`, one `Progress` response follows the
+  flushed replay (`pkg/watch/hub.go:Hub.startReplay`). It carries the boundary,
+  or the highest revision already queued on the watch when that is higher. Its
+  revision is never ahead of an undelivered event, so it is a cursor safe to
+  resume from. The hub's 10-second progress loop (`pkg/watch/hub.go:Hub.liveProgress`)
+  sends nothing on a server: it follows a revision that only `NotifyPut` and
+  `NotifyDelete` raise, and the MVCC engine publishes through `Hub.Publish`.
 
 ### Compaction during replay
 
@@ -192,7 +195,10 @@ would hide the gap (`pkg/watch/hub.go:Hub.startReplay`). A live-only watch is ne
 compaction: it reads no history.
 
 A snapshot recovery that replaces or detaches the history while a replay runs
-ends that watch with `ErrStartRevisionUnsupported`.
+ends that watch with `ErrStartRevisionUnsupported`. A recovery that changes the
+store's revision also ends every watch the etcd listener opened, with
+`CompactedError` or `watchrev.ErrRecovered`. Any other live watch continues, and
+is not sent the changes the recovery skipped (`pkg/watch/hub.go:Hub.AttachHistory`).
 
 ### Ordering and delivery
 
@@ -206,7 +212,9 @@ ends that watch with `ErrStartRevisionUnsupported`.
   `WithEventBufferSize` uses 4096 (`pkg/watch/watcher.go:defaultEventBufferSize`). Delivery never blocks the
   writer: when the buffer is full the watcher's error becomes
   `ErrWatcherOverflow` and the watcher is cancelled
-  (`pkg/watch/watcher.go:watcher.enqueue`). The consumer must re-read state
+  (`pkg/watch/watcher.go:watcher.enqueue`). The admission wrapper reads that
+  buffer as it fills, so on a server a slow consumer usually meets the wrapper's
+  own limit of 256 first (see Cancellation). The consumer must re-read state
   and open a new watch.
 - The node-wide cap on client watches (`watch.max_watchers`), when configured,
   is taken before registration; a refused slot fails `WatchPrefix` (`pkg/watch/hub.go:Hub.WatchPrefix`, via

@@ -1,6 +1,6 @@
 # Watch — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Prerequisites
@@ -95,6 +95,8 @@ a watch refused at open prints the reason on stderr and exits non-zero instead.
 A watch that reached `--timeout`, or that you stopped with Ctrl-C, exits zero
 with no message. So does one whose server closed the stream cleanly as it
 stopped, except over QUIC, which prints `watch canceled: server shutting down`.
+Over Unix and gRPC, a watch whose reader fell too far behind also ends with no
+message; start again from the last revision you processed.
 
 **You need guaranteed delivery over hours or days.** A watch replays only as far
 back as compaction retains. If you need durability beyond that window, record
