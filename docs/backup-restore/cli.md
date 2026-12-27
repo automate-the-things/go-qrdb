@@ -7,9 +7,10 @@ Command group: `qrdb backup` — create, list, get, verify, delete and restore
 backups. All verbs accept the root persistent flags documented in
 [../key-value/cli.md](../key-value/cli.md#global-flags).
 
-**Requires raft mode.** Shard backup and restore operate on shard snapshots; a
-standalone server runs without the backup service and refuses every verb (see
-[api.md](api.md) for the refusal on each transport).
+**Run modes.** On a raft server the verbs operate on shard snapshots. A
+standalone server backs up its own store and audit trail, always encrypted, so
+`create` needs `--encryption-key-file`; it refuses `restore` while it serves
+and is restored [at boot](engineering.md#standalone-restore-at-boot).
 
 ## `qrdb backup create`
 

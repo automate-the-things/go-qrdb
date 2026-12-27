@@ -141,7 +141,9 @@ type VerifyResult struct {
 - **Backups are full, never incremental.** Each capture is complete for the
   shards it names.
 - **A standalone node captures its own store, not shards.** Its backup is
-  always encrypted, and a node that is serving refuses a restore.
+  always encrypted, and a node that is serving refuses a restore. It is
+  restored at boot, whole and into an empty data directory
+  ([Standalone restore at boot](#standalone-restore-at-boot)).
 
 ## Permission model
 
@@ -187,6 +189,41 @@ tenant's key, so a strict tenant's groups have no backup yet. The offline
 `qrdbd start --restore-backup-id` flow runs before the tenant service exists
 and does not make this check.
 
+## Standalone restore at boot
+
+`qrdbd start --mode standalone --restore-backup-id <id>` restores a backup of
+a whole standalone node, in this order:
+
+1. **The target is checked.** A data directory that holds a store, a tenant
+   data root or an audit record is refused with
+   `service.RestoreTargetNotEmptyError`, which names what it found, and is
+   left as it was. A path that cannot be read is refused too.
+2. **The audit trail is imported**, before the node opens its own on the file.
+   Until the restore is complete the node holds its own audit records back.
+3. **The system store is imported** into the empty store, before the engine is
+   built: the engine reads its revision and its leases from the store once.
+4. **The node opens its trail** behind the backup's records and starts. The
+   member join listener and every API listener open only now.
+
+The backup is verified before each of the two imports.
+
+- **A failed restore ends the start.** A step that fails is
+  `RestoreBackupError` with its phase, or `RestoreBackupVerifyError` for a
+  backup that does not verify.
+- **A failed restore takes its audit trail back**, so the file is again absent
+  or empty. A failure before the system store is opened can be retried with
+  the same command. After a later one the store's directory exists, and the
+  retry is refused with its path: remove that directory first.
+- **A node that is sealed at boot is refused** (`RestoreBackupError`, phase
+  `unseal`). An operator unseals through a listener, and none opens before the
+  restore is complete. A node with `seal.enabled: true` is sealed on its first
+  boot, so restore with `seal.enabled: false`.
+- **The flag is for one start.** Drop `--restore-backup-id` once the restore
+  is complete: the directory now holds the restored data, so the next start
+  with the flag is refused.
+
+The embedded standalone node has no restore at boot yet.
+
 ## Error semantics
 
 | Error type | Condition | Fails closed? |
@@ -206,6 +243,8 @@ and does not make this check.
 | `BackupPlaintextRestoreNotAllowedError` | restoring a plaintext-stored backup without the caller's explicit `AllowPlaintext`/`allow_plaintext` opt-in | **yes** |
 | `BackupChecksumMismatchError` | `ValidateFirst` verification failed | **yes** — restore aborts |
 | `BackupRestoreError` | context cancelled, or verification failed | **yes** |
+| `BackupFullRestoreOnlineError` | a restore of a standalone node that is serving | **yes** |
+| `RestoreTargetNotEmptyError` | the target of a standalone restore holds data | **yes** |
 
 A failed *create* records `Status: failed` with `ErrorMessage` rather than
 disappearing, so a failed backup is visible in `list` instead of being an
@@ -280,6 +319,10 @@ path.
   (`*BackupPlaintextRestoreNotAllowedError`), checksum computation and
   mismatch detection, selective shard capture and restore, per-shard error
   reporting, and `ListBackups` ordering.
+- **Standalone restore at boot**: `cmd/qrdbd` starts one standalone daemon,
+  takes a backup over REST, restores it into a second daemon at boot and reads
+  the data back; further tests drive the order of the boot, each refusal, and
+  the retry after a failure.
 - **The encryption-required refusals are security tests.** They stop a
   backup being written in plaintext by omission.
 - **Conformance**: per-transport coverage of the three encryption scenarios
