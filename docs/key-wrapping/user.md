@@ -1,6 +1,6 @@
 # Key Wrapping — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 This is what actually protects an encrypted backup's contents: a
@@ -102,7 +102,7 @@ introduce, never undone for backups already taken.
 ## Restoring
 
 ```bash
-qrdb backup restore --id bkp-20261004-0300 --validate
+qrdb backup restore --id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 --validate
 ```
 
 No key flag needed: qrdb remembers which key file (and provider) a backup
@@ -112,7 +112,7 @@ you are restoring on a different machine than the one that created the
 backup (with its own, differently-populated `--backup-key-dir`):
 
 ```bash
-qrdb backup restore --id bkp-20261004-0300 \
+qrdb backup restore --id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 \
      --decryption-key-file backup.key --validate
 ```
 
@@ -122,13 +122,17 @@ path. A different key — even one that is a valid 32 bytes — is refused
 rather than silently producing garbage: qrdb reports a decryption failure,
 not "corrupted" or "invalid data".
 
-**Restore is all-or-nothing.** Every shard a restore targets is
+**Verification is all-or-nothing.** Every shard a restore targets is
 authenticated and decrypted BEFORE any of them is applied. A wrong key, a
 tampered shard, or a tampered backup header aborts the WHOLE restore with
 one typed refusal and leaves nothing changed — not some shards restored
 and others not. There is no partial state to clean up after a refused
 restore; fix the underlying problem (the right key file, an uncorrupted
 backup) and run the whole restore again.
+
+An import that fails after verification is a different case. Restore
+reports it per shard, the shards already imported stay restored, and
+`qrdb backup restore` exits non-zero.
 
 ### Disaster recovery: restoring before the daemon serves any traffic
 
@@ -141,7 +145,7 @@ does, through the same `--backup-key-dir`, and has its own override flag:
 
 ```bash
 qrdbd start --backup-dir /backups/dr --backup-key-dir /etc/qrdb/keys \
-     --restore-backup-id bkp-20261004-0300 \
+     --restore-backup-id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 \
      --restore-decryption-key-file backup.key \
      ...
 ```
@@ -201,7 +205,9 @@ SEPARATE directory, `--dek-key-dir`, since the keyring's key reference
 defaults to the tenant ID rather than an operator-chosen backup name), and
 the same `--key-provider`-equivalent composition seam for hardware/cloud
 KMS. Register a hardware provider once and both Backup and the DEK
-keyring resolve it — there is no second registration step.
+keyring can resolve it. The keyring still wraps new keys under `"software"`
+until the product built on qrdb names another provider for it
+(`server.WithDEKProviderID` or `node.WithDEKProviderID`).
 
 ```bash
 mkdir -p /etc/qrdb/dek-keys && chmod 700 /etc/qrdb/dek-keys

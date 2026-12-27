@@ -1,6 +1,6 @@
 # Key Wrapping — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -39,6 +39,8 @@ func (r *DefaultRegistry) ListAvailable() []string
 // other than a registry inspector actually wants.
 func Lookup(r Registry, id string) (Provider, error)
 func (r *DefaultRegistry) Lookup(id string) (Provider, error)
+
+const SoftwareProviderID = "software"
 
 type SoftwareProvider struct { /* unexported */ }
 
@@ -181,8 +183,10 @@ directory for `"software"`, never a path), never raw bytes.
 | `KeyAccessError` | `keyRef` is not a bare name, or does not resolve to a regular, exactly-32-byte file inside the configured directory | yes |
 | `KeyDirectoryError` | `NewSoftwareProvider`'s configured directory cannot be opened as an `*os.Root` | yes (construction-time) |
 | `ProviderClosedError` | `Wrap`/`Unwrap` called after this provider's own `Close` has already run | yes |
+| `ProviderRegisterError` | `Register` called with a nil factory or an empty ID | yes |
 | `ProviderAlreadyRegisteredError` | `Register` called with a duplicate ID | yes |
 | `ProviderNotRegisteredError` | `LookupFactory`/`Lookup` called with an unregistered ID | yes |
+| `WrapFailedError` | The AEAD could not be built from an otherwise valid key file (`Wrap` or `Unwrap`) | yes |
 | `UnwrapFailedError` | GCM authentication failed on `Unwrap` (wrong KEK or tampered `wrapped`) | **yes** |
 
 `pkg/service` (backup), additions:
@@ -285,8 +289,8 @@ format](architecture.md#envelope-format), not to be confused with the
 backup's own ordinary metadata record below) is stored SEPARATELY from
 `BackupInfo` (ID, timestamp, checksum, ...), wherever that metadata record
 already lives — the in-memory registry for a non-durable backup, or the
-configured `BackupSink` for a durable one. The envelope is read back only
-by `RestoreBackup`, `DecryptBackupShard`, and `VerifyBackup`;
+configured `BackupSink` for a durable one. The envelope is used only
+by `RestoreBackup` and `DecryptBackupShard`;
 `ListBackups`/`GetBackup` expose `KeyProviderID` alone
 (see [architecture.md](architecture.md#backup-integration) for why the
 wrapped DEK itself is not surfaced on the wire).
