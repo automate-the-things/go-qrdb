@@ -1320,6 +1320,22 @@ type CredentialLifecycleClient interface {
 	CredentialDescribe(ctx context.Context, req *CredentialDescribeRequest) (*CredentialDescribeResponse, error)
 }
 
+// CredentialKeyClient carries the verbs of the key that seals credentials at
+// rest. Both serve the system tenant alone.
+//
+// It is a separate interface for the reason CredentialLifecycleClient is. A
+// caller reaches it through Client.CredentialKeys.
+type CredentialKeyClient interface {
+	// RewrapCredentialKey wraps the data key of every credential store again
+	// for the member that serves the call, with the key wrapper that member
+	// was started with. The request carries no key and no wrapper.
+	RewrapCredentialKey(ctx context.Context) error
+
+	// CredentialKeyStatus returns the wrapper name and the time of every
+	// member's wrapping. No key material is returned.
+	CredentialKeyStatus(ctx context.Context) (*CredentialKeyStatusResponse, error)
+}
+
 // ---------------------------------------------------------------------------
 // Seal store operations
 // ---------------------------------------------------------------------------
@@ -1513,6 +1529,7 @@ type Client interface {
 	CollectionClient
 	CredentialClient
 	CredentialLifecycleClient
+	CredentialKeyClient
 	BackupClient
 	RebalanceClient
 	SealStoreClient

@@ -291,6 +291,8 @@ var expectedToolPerms = map[string]permission.Permission{
 	"qrdb_credential_destroy_versions":           permission.CredentialsDelete,
 	"qrdb_credential_set_metadata":               permission.CredentialsStore,
 	"qrdb_credential_describe":                   permission.CredentialsListVersions,
+	"qrdb_credential_rewrap_key":                 permission.CredentialsRewrapKey,
+	"qrdb_credential_key_status":                 permission.CredentialsKeyStatus,
 	"qrdb_credential_retrieve_version":           permission.CredentialsRetrieveVersion,
 	"qrdb_credential_list_versions":              permission.CredentialsListVersions,
 	"qrdb_credential_store":                      permission.CredentialsStore,

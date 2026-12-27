@@ -1546,6 +1546,20 @@ service QRDBService {
         option (qrdb.v1.permission) = "credentials:list_versions";
     }
 
+    // RewrapCredentialKey wraps the credential data key again for the member
+    // that serves the call, with the key wrapper that member runs with. It
+    // serves the system tenant alone.
+    rpc RewrapCredentialKey(RewrapCredentialKeyRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "credentials:rewrap_key";
+    }
+
+    // CredentialKeyStatus returns the wrapper name and the time of every
+    // member's wrapping of the credential data key. No key material is
+    // returned. It serves the system tenant alone.
+    rpc CredentialKeyStatus(CredentialKeyStatusRequest) returns (CredentialKeyStatusResponse) {
+        option (qrdb.v1.permission) = "credentials:key_status";
+    }
+
     // CredentialStore persists a credential value under the given name.
     rpc CredentialStore(CredentialStoreRequest) returns (google.protobuf.Empty) {
         option (qrdb.v1.permission) = "credentials:store";
@@ -6020,6 +6034,27 @@ message CredentialDescribeResponse {
     int64               deleted_at_unix_nano = 3;
     repeated uint64     destroyed            = 4;
     map<string, string> metadata             = 5;
+}
+
+// RewrapCredentialKeyRequest is empty: the member wraps the key with the
+// wrapper it was started with, and no key crosses the wire.
+message RewrapCredentialKeyRequest {}
+
+// CredentialKeyStatusRequest is empty.
+message CredentialKeyStatusRequest {}
+
+// CredentialKeyWrapping names one member's wrapping of the credential data
+// key. tenant_id is empty for the system store.
+message CredentialKeyWrapping {
+    uint64 replica_id           = 1;
+    string tenant_id            = 2;
+    string wrapper              = 3;
+    int64  created_at_unix_nano = 4;
+}
+
+// CredentialKeyStatusResponse lists the wrappings of every credential store.
+message CredentialKeyStatusResponse {
+    repeated CredentialKeyWrapping wrappings = 1;
 }
 
 // ===========================================================================
