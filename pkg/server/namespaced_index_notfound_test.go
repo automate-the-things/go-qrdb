@@ -192,6 +192,83 @@ func TestNamespacedIndex_Page(t *testing.T) {
 // TestNamespacedIndex_PageErrorsCarryNoNamespace pins that each page refusal
 // keeps its type through the wrapper and names indexes as the caller does, in
 // its fields and in its text.
+// dedicatedIndex is the index view of a database with a shard of its own,
+// over a store of its own, as the dedicated branch of resolve builds it. The
+// store holds the index by_n and the records k1 to k3.
+func dedicatedIndex(t *testing.T, tenantID, db string, shardID uint64) service.IndexServicer {
+	t.Helper()
+	p := newPageNamespaces(t)
+	fence, err := newDatabaseFence(tenantID, db, "", nil)
+	if err != nil {
+		t.Fatalf("newDatabaseFence: %v", err)
+	}
+	view := fence.apply(&DatabaseServices{ShardID: shardID, Index: service.NewIndexService(p.host, 1)}, "", false).Index
+	if err := view.CreateIndex(context.Background(), "by_n", "n", index.IndexConfig{CaseSensitive: true}); err != nil {
+		t.Fatalf("CreateIndex: %v", err)
+	}
+	for _, k := range []string{"k1", "k2", "k3"} {
+		p.put(k, "v")
+	}
+	return view
+}
+
+// TestDedicatedIndex_PagePositionBelongsToItsDatabase pins that a page
+// position of a dedicated database continues that database's walk and is
+// refused by every other one with an index of the same name: another name,
+// another tenant, and the same name created again on a new shard.
+func TestDedicatedIndex_PagePositionBelongsToItsDatabase(t *testing.T) {
+	ctx := context.Background()
+	orders := dedicatedIndex(t, "acme", "orders", 7)
+
+	var keys []string
+	var first []byte
+	req := index.IndexPageRequest{IndexName: "by_n", Limit: 1}
+	for more := true; more; {
+		if len(keys) > 3 {
+			t.Fatal("the walk did not end")
+		}
+		page, err := orders.Page(ctx, req)
+		if err != nil {
+			t.Fatalf("page after %v: %v", keys, err)
+		}
+		for _, e := range page.Entries {
+			keys = append(keys, string(e.Key))
+		}
+		if first == nil {
+			first = page.Position
+		}
+		req.After, more = page.Position, page.More
+	}
+	if !slices.Equal(keys, []string{"k1", "k2", "k3"}) {
+		t.Fatalf("pages = %v, want k1 k2 k3", keys)
+	}
+
+	others := map[string]service.IndexServicer{
+		"another database": dedicatedIndex(t, "acme", "billing", 8),
+		"another tenant":   dedicatedIndex(t, "globex", "orders", 9),
+		"created again":    dedicatedIndex(t, "acme", "orders", 10),
+	}
+	for name, other := range others {
+		_, err := other.Page(ctx, index.IndexPageRequest{IndexName: "by_n", After: first, Limit: 1})
+		var pos *index.InvalidPagePositionError
+		if !errors.As(err, &pos) || pos.IndexName != "by_n" {
+			t.Errorf("%s: got %T: %v, want *index.InvalidPagePositionError", name, err, err)
+		}
+	}
+
+	// A bad position hides neither a missing index nor a limit out of range.
+	_, err := orders.Page(ctx, index.IndexPageRequest{IndexName: "gone", After: []byte("x"), Limit: 1})
+	var inf *service.IndexNotFoundError
+	if !errors.As(err, &inf) || inf.Name != "gone" {
+		t.Errorf("missing index: got %T: %v", err, err)
+	}
+	_, err = orders.Page(ctx, index.IndexPageRequest{IndexName: "by_n", After: []byte("x")})
+	var le *index.PageLimitError
+	if !errors.As(err, &le) {
+		t.Errorf("limit: got %T: %v", err, err)
+	}
+}
+
 func TestNamespacedIndex_PageErrorsCarryNoNamespace(t *testing.T) {
 	p := newPageNamespaces(t)
 	ctx := context.Background()
