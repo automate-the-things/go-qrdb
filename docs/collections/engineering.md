@@ -1,6 +1,6 @@
 # Document Collections — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -313,9 +313,9 @@ and `__collection:{collection}` its data already has, with no migration. All of 
 - **A teardown reclaims one incarnation's keyspace and reports what it freed.**
   `DropCollection`, the sweeper and a failed create's unwind run the same
   teardown over a `dropping` record: `Scan` of the incarnation's document
-  prefix, then a `CompareAndDelete` of each scanned value in scan order — no
-  sort, no metadata re-read — checking its context before every delete, re-scanned
-  up to four passes if documents changed under it
+  prefix, then a `CompareAndDelete` of each scanned value in no particular
+  order — no sort, no metadata re-read — checking its context before every
+  delete, re-scanned up to four passes if documents changed under it
   (`CollectionDocumentsChangingError` inside `delete-document` after that). The
   compare is how it counts: it sums `DocumentBodyBytes` of exactly the
   documents its own deletes removed, and returns that sum even when a later
@@ -514,15 +514,15 @@ built over. Two pieces make that hold:
    resolving like `KVService` and `MVCCService`. Every transport uses it; none
    holds a process-wide servicer when a registry is configured.
 2. **The registry builds the collection service over the WRAPPED engines.** On
-   the shared-shard path the resolved bundle's `Collection` is constructed from
-   the `<tenant>/<database>/`-namespaced KV and index servicers, not copied from
+   the shared-shard path, and on a `volume` tenant's own Host, the resolved
+   bundle's `Collection` is constructed from the `<tenant>/<database>/`-namespaced KV and index servicers, not copied from
    the bundle the raw engines were bound into. The resulting physical key is
    `<tenant>/<database>/__col:{database}:{collection}#{incarnation}/{id}`.
 
 On a path that already reached a dedicated store — a `raft` tenant's
-per-database shard, a `volume` tenant's own Host, a database with its own
-barrier over its own store — the bundle's own collection service is returned
-unchanged, because that store already belongs to exactly one
+per-database shard, a database with its own barrier over its own store — the
+bundle's own collection service is used and not rebuilt, because that store
+already belongs to exactly one
 `(tenant, database)` pair.
 
 `IDStrategyIncrement` is affected the same way and is worth stating on its own:
