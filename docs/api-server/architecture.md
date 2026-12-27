@@ -416,29 +416,32 @@ the two never yield the same family twice.
 created once, on first use, and every Raft host in the process reports to it
 through a `database.RaftMetrics` wrapper: the WAL that `database.NewRaftWAL`
 opens (the path both `qrdbd start` and `sdk/go/node` boot through), the
-per-database Raft hosts the backend factory builds, and the per-tenant hosts.
+dedicated WAL the Raft backend factory opens for a database's shard, and the
+per-tenant hosts.
 The SDK runs several nodes in one test process; a collector per node would
 either collide on one registry or leave all but one unscraped. Two hosts can
 run replicas of the same shard ID, and go-quicraft deletes a shard's series on
 unregistration, so the wrapper reference-counts shard registrations and passes
 only the first and the last through.
 
-**Sync latency.** Every durable sync goes through a `pkg/syncwatch.Observer`,
-which records the duration and logs one warning when it crosses the slow-sync
-threshold. For the Raft WAL the observation point is qrdb's side of go-quicraft's
+**Sync latency.** The Raft WAL and the storage backends time their durable syncs
+through a `pkg/syncwatch.Observer`, which records the duration and logs one
+warning when it crosses the slow-sync threshold. The Pebble state machine in
+`pkg/store` commits an applied batch without an observer. For the Raft WAL the observation point is qrdb's side of go-quicraft's
 `MetricsCollector.ObserveFsyncLatency` — `RaftMetrics` records into
 `quicraft_logdb_fsync_latency_seconds` and then checks the threshold, naming
 the WAL directory — so go-quicraft is unchanged. For storage, the pebble
 backend and the pebble-backed vector store (`backend="pebble"`, naming its
 directory) time each write committed with `pebble.Sync` and the file backend each
 record, rename and directory fsync, into
-`qrdb_storage_sync_duration_seconds{backend}`; `database.openStorage` and the
-store's pebble wrappers name the database and directory on the observer. The
+`qrdb_storage_sync_duration_seconds{backend}`; `database.openStorage` names the
+database and directory on the observer, the store's pebble wrappers the
+directory. The
 observer reads an injected `clock.Clock`, so tests time a sync exactly without
 touching a disk.
 
-Neither `syncwatch` nor the collector reaches the lean standalone import graph:
-`syncwatch` names Prometheus only through `pkg/util/metrics`, and the collector
+Neither `syncwatch` nor the collector adds a forbidden import edge to the lean
+standalone build: `syncwatch` names Prometheus only through `pkg/util/metrics`, and the collector
 lives in `pkg/database`, which already carries the go-quicraft edge
 (`test/buildgates/lean_standalone_test.go`).
 
@@ -499,8 +502,9 @@ it is done with them — the SDK node in `Node.Close`, anyone else through
 `server.PreboundSockets(opts...)` — and by a `Start` that refuses to serve at
 all. `node.NewStandaloneNode` and `node.NewClusteredNode` likewise close the
 sockets when they return an error: the caller has handed them over, and no
-node exists whose `Close` would. `Start` refuses a pre-bound socket for a protocol that is disabled, and a
-listener that cannot take a deadline, with `*server.PreboundSocketError`.
+node exists whose `Close` would. `Start` refuses a pre-bound socket for a protocol that is disabled, a
+listener that cannot take a deadline, and a socket an earlier failed `Start`
+closed, with `*server.PreboundSocketError`.
 
 `qrdbd` is such a builder. One `qrdbd start` can run three servers on the same
 ports: the sealed-window listener, the node's own server once the barrier is
@@ -529,7 +533,7 @@ transport is bound by go-quicraft itself and advertised to peers, so
 `raft.raft_address` / `raft.listen_address` with port 0 on a multi-member node
 is refused with `*cluster.RaftPortZeroError` — wrapped in a `*node.ConfigError`
 by the SDK node, and returned directly by `qrdbd start` for `--raft-address` /
-`--listen`, before any directory is created. Without a pre-bound listener, a **zero** admin or gRPC
+`--listen`, before the Raft host is built. Without a pre-bound listener, a **zero** admin or gRPC
 port on the SDK node still selects the SDK node's fixed default (63001 / 63002), not a
 kernel-assigned port. Those SDK defaults differ from the daemon's configuration
 defaults (REST 63002, gRPC 63003, QUIC 63004, `config.DefaultConfig`): the SDK
@@ -547,8 +551,9 @@ One request, from the wire to the store and back:
    boundary. TLS, and the client certificate when mTLS is configured, ends at
    the listener.
 2. **Authentication** turns the presented credential into an identity: a
-   certificate, a bearer token, a cluster peer's on-behalf assertion or, for a
-   credential the host does not understand, a module's `ModuleAuthFallback`.
+   certificate, a bearer token, a cluster peer's on-behalf assertion or, on a
+   module's own REST routes, for a credential the host does not understand, the
+   module's `ModuleAuthFallback`.
    The tenant comes from that identity; the database comes from the request's
    database scope (`X-QRDB-Database` or its per-transport equivalent).
 3. **Authorization** looks up the permission the route, RPC or tool declared
@@ -562,7 +567,8 @@ One request, from the wire to the store and back:
 5. **The engine reaches Raft.** A write is proposed to the database's shard
    through go-quicraft and applied by each replica's state machine to its
    storage backend, where it is persisted; replication crosses the host
-   boundary over go-quicraft's QUIC transport. A request that reaches a node
+   boundary over go-quicraft's QUIC transport. A standalone node has no Raft:
+   its local engine applies the write directly. A request that reaches a node
    which cannot serve it is forwarded as
    [../replica-forwarding/](../replica-forwarding/) describes.
 6. **The result returns** along the same path and is encoded in the
@@ -658,7 +664,8 @@ for example [../key-value/architecture.md](../key-value/architecture.md#data-flo
   `node.WithContextBinder`, which binds the transport behind `Node.Client`)
   is the in-process counterpart of that listener. Every unary and streaming
   entry point opens with one helper, `Transport.admit`: the sealed-window gate,
-  then the binder. The context the binder returns is the one the auth
+  the admission of a tenant service ceremony caller, the binder, then that
+  admission again on the bound context. The context the binder returns is the one the auth
   middleware authorizes and the handler runs on; a binder error is returned
   unchanged and no handler is reached; a nil context is refused with
   `NilBoundContextError`. The bound context is marked with the binder that
