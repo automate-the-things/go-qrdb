@@ -1,6 +1,6 @@
 # Transactions and Batch — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Prerequisites
@@ -71,7 +71,8 @@ transport returns it; [api.md](api.md) gives each one's field. The default
 `revision`.
 
 **Load a CSV.** Pick which column is the key; by default the whole row is stored
-as JSON under it.
+as JSON under it. The first row names the columns; pass `--skip-header`, or that
+row is also stored as a record.
 
 ```bash
 qrdb batch import --file users.csv --key-field id --skip-header
@@ -87,7 +88,8 @@ qrdb batch import --file users.csv --key-field id \
 **Load into a specific database.**
 
 ```bash
-qrdb --database billing batch import --file invoices.csv --key-field invoice_id
+qrdb --database billing batch import --file invoices.csv \
+     --key-field invoice_id --skip-header
 ```
 
 **Refuse a partial load.** With `--transactional`, one bad row aborts the whole
@@ -108,15 +110,16 @@ jq -c '.[]' export.json | qrdb batch import --file - --format ndjson --key-field
 
 **`succeeded: false` and nothing changed.** That is the compare failing. Read
 back the key you compared on, decide whether to retry, and re-run. This is the
-normal way a compare-and-swap loop works. A compare on a key that does not
-exist also fails: create the key first, as in "First run".
+normal way a compare-and-swap loop works. A compare for a non-empty value also
+fails on a key that does not exist: create the key first, as in "First run".
+To require that a key is absent, compare `version` (`"target": 0`) equal to 0.
 
 **"unable to detect format".** `auto` looks at the extension and the first
-8 KB. Piping from stdin with no extension often defeats it — pass `--format`
-explicitly.
+8 KB. From stdin there is no extension, and only an archive or a JSON document
+of at most 8 KB is recognised — pass `--format` explicitly.
 
 **A large import is slow, times out, or stops with a quota error.**
-`batch import` sends your file as 3 MiB chunks rather than one big message (no
+`batch import` sends your file as chunks of up to 3 MiB rather than one big message (no
 transport accepts a message larger than `transport.max_message_bytes`, 4 MiB
 by default), and every chunk needs a round trip. Raise the global `--timeout`
 (10 s by default) for a big file. The server also caps one import session at

@@ -1,6 +1,6 @@
 # Transactions and Batch — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Command groups: `qrdb tx` and `qrdb batch`. Both accept the root persistent
@@ -74,16 +74,21 @@ KV store.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--file` | string | — | path to import, `-` for stdin |
+| `--file` | string | — | path to import, `-` for stdin; required |
 | `--format` | string | `auto` | `auto \| csv \| json \| ndjson \| yaml \| archive` |
-| `--key-field` | string | — | field to extract as the record key |
+| `--key-field` | string | — | field to extract as the record key; the server refuses an import without it |
 | `--value-mode` | string | `row` | `field` uses `--value-field`; `row` serializes the whole row as JSON |
 | `--value-field` | string | — | field name when `--value-mode=field` |
-| `--skip-header` | bool | false | skip the first row (CSV only) |
+| `--skip-header` | bool | false | do not import the header row as a record (CSV only) |
 | `--transactional` | bool | false | all-or-nothing: any row error rolls back the entire import |
 
 `auto` infers the format from the file extension and the first 8 KB of content.
-With `--file -` there is no file name, so only the content is used.
+With `--file -` there is no file name, so only the content is used. Content
+alone identifies an archive, or a JSON document of at most 8 KB; for anything
+else from stdin pass `--format`.
+
+The first CSV row always names the fields. Without `--skip-header` that row is
+also imported as a record of its own.
 
 Imports always land in the raw KV keyspace — there is no collection-targeted
 import. Use the global `--database` flag to scope the import to a named
@@ -92,9 +97,10 @@ already carries that database context on every request.
 
 **Size limits.** `qrdb batch import` drives a chunked import session underneath
 (`ImportBegin`, as many `ImportAppend` calls as the file needs, `ImportCommit`).
-It splits the file into chunks of 3 MiB, so no single call exceeds the
+It splits the file into chunks of 3 MiB (slightly less over `mcp`, which
+carries them as base64), so no single call exceeds the
 transport's pre-auth message cap (`transport.max_message_bytes`, default
-4 MiB). That holds identically on every `--transport`. The session itself is
+4 MiB). The session itself is
 bounded by the server's `import_session` settings: 64 MiB of staged bytes and
 16384 chunks per session by default. A larger file fails with an import
 session quota error. A `--transactional` import must also fit one Raft
@@ -103,7 +109,7 @@ chunk is a round trip, so raise the global `--timeout` (10 s by default) for a
 large file.
 
 ```bash
-qrdb batch import --file data.csv --key-field id --value-mode row
+qrdb batch import --file data.csv --key-field id --value-mode row --skip-header
 qrdb batch import --file - --format ndjson --key-field id \
      --value-mode field --value-field payload
 qrdb --database billing batch import --file invoices.csv \
