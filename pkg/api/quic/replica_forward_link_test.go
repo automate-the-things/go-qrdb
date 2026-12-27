@@ -15,7 +15,10 @@ package quic
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -108,5 +111,43 @@ func TestFrameForwarder_HoldsNoConnectionOfItsOwn(t *testing.T) {
 	var closed *quiclink.EndpointClosedError
 	if cause := context.Cause(second.Context()); !errors.As(cause, &closed) {
 		t.Fatalf("the connection ended with %v; want the endpoint's close", cause)
+	}
+}
+
+// TestFrameForwarder_ATargetOfAnotherCAIsSentNothing: a target whose
+// certificate does not chain to the forwarder's CA pool fails the handshake on
+// that check, and no request reaches it.
+func TestFrameForwarder_ATargetOfAnotherCAIsSentNothing(t *testing.T) {
+	b := startQUICTarget(t, replicaforwardtest.NewCA(t), "node-1", "raft-b")
+	f := newLinkForwarder(t, replicaforwardtest.NewCA(t), b)
+	f.cfg.Timeout = 8 * time.Second // half of it is spent repeating the handshake
+
+	_, err := f.stream(context.Background(), b.addr)
+	var unknown x509.UnknownAuthorityError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("stream error = %v; want the target's certificate refused", err)
+	}
+	if n := b.calls.Load(); n != 0 {
+		t.Fatalf("the target was sent %d requests; want none", n)
+	}
+}
+
+// TestFrameForwarder_PresentsAReloadedCertificate: a node whose certificate
+// comes from a callback, as one that reloads it does, presents what the
+// callback returns.
+func TestFrameForwarder_PresentsAReloadedCertificate(t *testing.T) {
+	ca := replicaforwardtest.NewCA(t)
+	b := startQUICTarget(t, ca, "node-1", "raft-b")
+	f := newLinkForwarder(t, ca, b)
+	var asked atomic.Int32
+	cert := &f.nodeTLS.Certificates[0]
+	f.nodeTLS.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		asked.Add(1)
+		return cert, nil
+	}
+
+	forwardPutTo(t, f, b)
+	if asked.Load() == 0 {
+		t.Fatal("the forwarder did not ask the callback for its certificate")
 	}
 }
