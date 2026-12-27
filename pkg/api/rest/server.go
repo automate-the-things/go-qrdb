@@ -70,6 +70,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
@@ -148,6 +149,7 @@ type Server struct {
 	credentialSvc     service.CredentialServicer
 	dekSvc            service.DEKServicer
 	policySvc         service.PolicyServicer
+	servicePrincipals serviceprincipal.Store
 	ceremonyCA        ceremony.CeremonyCA
 	userSvc           user.UserServicer
 	roleSvc           role.RoleServicer
@@ -804,6 +806,12 @@ func WithDEKService(svc service.DEKServicer) ServerOption {
 // /v1/abac/policies routes are not registered.
 func WithPolicyService(svc service.PolicyServicer) ServerOption {
 	return func(s *Server) { s.policySvc = svc }
+}
+
+// WithServicePrincipals sets the service principal store. Without it the
+// /service-principals routes are not registered.
+func WithServicePrincipals(store serviceprincipal.Store) ServerOption {
+	return func(s *Server) { s.servicePrincipals = store }
 }
 
 // WithCeremonyCA sets the CeremonyCA used by the ceremony initialization
@@ -3060,6 +3068,14 @@ func (s *Server) registerRoutes() {
 	s.routeIf(policyOn, http.MethodGet, "/v1/abac/policies/{name}", permission.ABACPoliciesRead, s.handleGetPolicy)
 	s.routeIf(policyOn, http.MethodPut, "/v1/abac/policies/{name}", permission.ABACPoliciesUpdate, s.handleUpdatePolicy)
 	s.routeIf(policyOn, http.MethodDelete, "/v1/abac/policies/{name}", permission.ABACPoliciesDelete, s.handleDeletePolicy)
+
+	// Service principal routes. Every route acts on the caller's own tenant.
+	principalsOn := s.servicePrincipals != nil
+	s.routeIf(principalsOn, http.MethodPost, "/service-principals", permission.ServicePrincipalsCreate, s.handleCreateServicePrincipal)
+	s.routeIf(principalsOn, http.MethodGet, "/service-principals/list", permission.ServicePrincipalsList, s.handleListServicePrincipals)
+	s.routeIf(principalsOn, http.MethodGet, "/service-principals/{id}", permission.ServicePrincipalsRead, s.handleGetServicePrincipal)
+	s.routeIf(principalsOn, http.MethodPost, "/service-principals/{id}/disable", permission.ServicePrincipalsDisable, s.handleDisableServicePrincipal)
+	s.routeIf(principalsOn, http.MethodDelete, "/service-principals/{id}", permission.ServicePrincipalsDelete, s.handleDeleteServicePrincipal)
 
 	// Audit event retrieval route.
 	s.routeIf(s.auditLogger != nil, http.MethodGet, "/v1/audit/events", permission.AuditQuery, s.handleAuditQuery)
