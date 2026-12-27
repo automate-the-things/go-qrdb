@@ -2074,7 +2074,7 @@ tag, because the job adds no tags; the reason is also on `skipIfFIPS` in
   writers racing a seal; `pkg/seal` (`barrier_quiesce_test.go`) proves a held
   lease blocks `Seal`, a new one is refused while sealing, the bound runs out
   with a `DrainTimeoutError` and the barrier still seals, and unseal reopens
-  the gate; `pkg/service` (`database_seal_drain_timeout_test.go`) proves a
+  the gate; `pkg/service` (`database_provisioning_test.go`) proves a
   database seal whose drain runs out still marks the database sealed and
   ends its streams with the `SealedError`; `pkg/storage/pebble` proves every write, flush and compaction
   takes the lease. `pkg/seal/encfs` (`quiesce_test.go`) runs it over a real
