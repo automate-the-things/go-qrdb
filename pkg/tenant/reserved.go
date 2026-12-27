@@ -186,6 +186,30 @@ func validateReservedTenantID(ctx context.Context, id string) error {
 	return reservedTenantIDReason(id)
 }
 
+// clusterTrustDomainStore is a tenant store that knows the SPIFFE trust
+// domain of the cluster it belongs to. The node that builds a tenant service
+// knows that domain and this package does not, so it travels with the store.
+type clusterTrustDomainStore interface {
+	ClusterTrustDomain() string
+}
+
+// validateNewTenantID is the whole ID check of the CREATE path, made before
+// the first store read: the reserved set, then ValidateTenantIDTrustDomain
+// against the cluster trust domain store names. A store that names none has
+// the ID checked as a name alone. An internal call is not compared with the
+// cluster trust domain, because it creates the system tenant, which every
+// cluster has whatever its trust domain is.
+func validateNewTenantID(ctx context.Context, store any, id string) error {
+	if err := validateReservedTenantID(ctx, id); err != nil {
+		return err
+	}
+	var clusterTrustDomain string
+	if s, ok := store.(clusterTrustDomainStore); ok && !isInternalCall(ctx) {
+		clusterTrustDomain = s.ClusterTrustDomain()
+	}
+	return ValidateTenantIDTrustDomain(id, clusterTrustDomain)
+}
+
 // validateDeletableTenantID rejects tenant ids that the platform reserves, on
 // the DELETE path, with NO internal-call bypass.
 //
