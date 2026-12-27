@@ -130,6 +130,7 @@ type Assignment struct {
 	Pool          string
 	Path          string // tenant-relative; one clean path component
 	ReservedBytes int64
+	Retiring      bool // tenant delete fenced the assignment: no move is admitted
 }
 
 // NodeReport is one node's health report: __sys:volumepool/nodes/{node}.
@@ -165,7 +166,8 @@ type Service interface {
 ```
 
 `PoolView` is a `Pool` plus `UsedBytes`, `TenantCount` and per-node health
-counts. `PoolDetail` is a `PoolView` plus one `NodeReportRow` per node.
+counts. `PoolDetail` is a `PoolView` plus one `NodeReportRow` per node whose
+report names the pool.
 
 The node-local step of the tenant move
 ([architecture.md](architecture.md#moving-a-tenant-between-pools))
@@ -193,8 +195,8 @@ The catalog half of a move's admit step, called by `MoveTenant`
   (`*MoveToUnencryptedPoolError` for a Lockable-to-non-Lockable move
   unless the request carries `AllowEncryptionDrop`; an admitted
   drop sets the journal's `EncryptionDropped`);
-- `MoveAdmitRequest{TenantID, ToPool, ReplicaNodes, AllowEncryptionDrop}`:
-  the admit input; the caller supplies every replica node; `MoveTenant` sets
+- `MoveAdmitRequest{TenantID, ToPool, ReplicaNodes, AllowEncryptionDrop,
+  AuditedFromPool}`: the admit input; the caller supplies every replica node; `MoveTenant` sets
   `AllowEncryptionDrop` only after the drop was audited, so `AdmitMove`
   re-checks the rule in its transaction and a pool change after
   `MoveTenant`'s read refuses rather than drops encryption unaudited;
@@ -217,6 +219,9 @@ The catalog half of a move's admit step, called by `MoveTenant`
 - `Catalog.GrantMoveStep` / `CompleteMoveStep` / `FailMoveStep`: the
   journal's step transitions, each one compare-and-swap on the journal
   (`*MoveJournalConflictError` after the bounded retries);
+- `Catalog.RecordMoveStep` / `RecordAbortStep` / `ReleaseMoveStep`: record a
+  finished copy or abort step but keep it granted (`Move.StepSettling`,
+  `Move.StepCopied`) until the node has settled it, then release it;
 - `Catalog.WaitMoveStep`: a copy step whose node is sealed or whose
   destination pool is unavailable (`*NodeSealedError`,
   `*PoolUnavailableError`) waits: the journal's `Error` names the reason
@@ -503,7 +508,7 @@ func (b *StorageBarrier) OnSealing(fn func(context.Context) error)
    (`*volume.PoolUnavailableError`, classified `Unavailable` on every
    transport), its data is never opened, and the rest of the node's pools
    and tenants are served. Each skipped pool is logged at
-   ERROR (not the ordinary open-failure WARN), reported in this node's
+   ERROR, reported in this node's
    health (`qrdb volume-pool get`) and exported as
    `qrdb_volume_pool_ready{pool}` = 0, so the degradation is never silent.
 7. **Removal stays inside the pool root.** Every directory removal — tenant
@@ -517,7 +522,7 @@ func (b *StorageBarrier) OnSealing(fn func(context.Context) error)
    lease-bound, so a composer starts `volume.Reporter` only over an engine
    for which `lifecycle.LocalEngineKeepsLeases` holds. A standalone node on
    the `file` or `objstore` backend composes the plain KV engine, which keeps
-   none: it publishes no report, and its pools show `no report` for it. A
+   none: it publishes no report, and its pools show no row for it. A
    clustered node always reports: every `DefaultReportInterval` while it
    names a pool, and once at start when it names none. That one report
    replaces what the node reported before a restart that dropped its pools.
@@ -539,9 +544,14 @@ Every error is typed. Each classification below is the row added to
 | `*volume.PoolInUseError{Pool, Tenants}` | delete while assigned | `FailedPrecondition` (409) |
 | `*volume.ProviderNotRegisteredError{Provider, Available}` | a pool names a provider this node lacks | `FailedPrecondition` (409) at create; a refusal on the node at boot |
 | `*volume.ProviderAlreadyRegisteredError{Provider}` | composition registers a name twice | startup failure; never on the wire |
+| `*volume.InvalidPoolRequestError{Reason}` | create with an empty name, or create or update with a negative capacity or an overcommit below 1.0 | `InvalidArgument` (400) |
+| `*volume.InvalidPageRequestError{Field, Reason}` | a tenant listing with a malformed page token or a negative page size | `InvalidArgument` (400) |
+| `*volume.AssignmentNotFoundError{TenantID}` | the tenant has no assignment | `NotFound` (404) |
+| `*volume.TenantAlreadyAssignedError{TenantID, CurrentPool, RequestedPool}` | a reservation for a tenant assigned to another pool | `FailedPrecondition` (409) |
+| `*volume.ReservationConflictError{Pool}` | a reservation lost every compare-and-swap attempt; retrying is safe | `Aborted` (409) |
 | `*volume.PoolCapacityExceededError{Pool, Requested, Available}` | a reservation would exceed capacity | `ResourceExhausted` (429) |
 | `*volume.PoolUnavailableError{Pool, NodeID, Err}` | this node cannot open or resolve the pool | `Unavailable` (503); listed as the tenant's refusal |
-| `*volume.InvalidAssignmentPathError{TenantID, Path}` | an assignment path is not one clean component | `Internal` (500): a corrupt record, never caller input |
+| `*volume.InvalidAssignmentPathError{TenantID, Path}` | an assignment path is not one clean component | `InvalidArgument` (400) |
 | `*quota.EntitlementError{Feature: "volume_pool:<name>"}` | the tenant is not entitled to the pool | `PermissionDenied` (403), the existing row |
 | `*tenant.PersistedDataRootError` | a record carries a path | the existing `FailedPrecondition` row |
 | `*seal.VolumeUnlockError{Pool, Err}` | a tracked `Lockable` volume's `Unlock` failed after unseal | not on the wire directly: surfaces as `PoolUnavailableError`/`pool_unavailable` through the pool's resolution |
@@ -827,28 +837,19 @@ Log events (structured, `slog`):
 
 | Event | Level |
 |---|---|
-| `volume: pool opened` (`pool`, `provider`, `root`) | INFO |
 | `volume pool: failed to open volume; pool will not be served on this node` (`pool`, `error`) -- `lifecycle.OpenConfiguredVolumes`, both boot modes; the default turns this into a fatal `*volume.OpenAtBootError` immediately after, the degraded-boot opt-in does not | ERROR |
-| `volume: tenant refused, pool unavailable` (`tenant`, `pool`) | ERROR |
-| `volume: reservation` (`tenant`, `pool`, `bytes`) | INFO |
 | `volume: unlocked` / `volume: unlock failed` (`pool`[, `error`]) | INFO / ERROR |
 | `volume: locked` / `volume: lock failed` (`pool`[, `error`]) | INFO / ERROR |
 
-Metrics:
+Metric:
 
-- `qrdb_volume_pool_size_bytes{pool}` *(not yet implemented)*
-- `qrdb_volume_pool_free_bytes{pool}` *(not yet implemented)*
-- `qrdb_volume_pool_reserved_bytes{pool}` *(not yet implemented)*
-- `qrdb_volume_pool_used_bytes{pool}` *(not yet implemented)*
-- `qrdb_volume_pool_tenants{pool}` *(not yet implemented)*
-- `qrdb_volume_pool_ready{pool}` (0/1, per node; `pkg/volume.RecordPoolHealth`) --
-  **shipped**: 1 only for `StateReady`; set at boot (once per configured
+- `qrdb_volume_pool_ready{pool}` (0/1, per node; `pkg/volume.RecordPoolHealth`):
+  1 only for `StateReady`; set at boot (once per configured
   pool, by `OpenConfiguredVolumes`) and refreshed on every later health
   check (`BuildNodeReport`), so a degraded boot's skipped pools, and any
   pool that later becomes unavailable or locks on re-seal, read 0 for as
   long as the condition lasts. Local to this node -- it needs no lease,
   unlike `NodeReport` (invariant 9).
-- `qrdb_volume_pool_locked{pool}` (0/1, per node; always 0 for a non-`Lockable` volume) *(not yet implemented)*
 
 Audit: every catalog change, assignment change and move transition is an
 audit record naming the operator identity (a move's start is

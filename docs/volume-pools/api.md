@@ -93,7 +93,7 @@ health.
   "usedBytes": 53687091200, "tenantCount": 3, "overcommit": 1.0,
   "nodes": { "ready": 3, "locked": 0, "unavailable": 0, "unmapped": 0 } }
 
-// VolumePoolDetail (inspect): a VolumePool plus one row per node
+// VolumePoolDetail (inspect): a VolumePool plus one row per node that reports it
 { "...": "...",
   "nodeReports": [
     { "nodeId": "node-1", "state": "ready",
@@ -113,10 +113,12 @@ health.
 // VolumePoolMove (the move-tenant, get-move and cancel-move answer)
 { "tenantId": "acme", "fromPool": "default", "toPool": "fast",
   "state": "copying", "nodesCopied": ["node-1"], "nodesPending": ["node-2"],
-  "stepNode": "node-2", "stepAttempts": 1, "error": "",
-  "reservedBytes": 214748364800, "nodesRetired": [],
-  "sourceReservedBytes": 214748364800, "tenantRecorded": false,
+  "stepNode": "node-2", "stepAttempts": 1,
+  "error": "move copy step waiting: node sealed",
+  "reservedBytes": 214748364800,
   "admittedAt": "<RFC 3339 time>", "updatedAt": "<RFC 3339 time>" }
+// empty fields are omitted; after the cut over the answer also carries
+// "nodesRetired", "sourceReservedBytes" and "tenantRecorded"
 // "encryptionDropped": true is present only on a move that drops encryption
 ```
 
@@ -148,8 +150,8 @@ The typed errors behind each row are listed in
 [engineering.md](engineering.md#error-semantics). The embedded transport
 returns them as is.
 
-A node with no volume service (no volume-pool allocator, for example a
-daemon started without `storage.volume_pools`) does not register the REST
+A node with no volume service (a daemon that runs with the seal subsystem
+disabled has none) does not register the REST
 volume-pool routes, nor `GET`/`DELETE /v1/tenants/{tenant}/volume-move`: they
 answer `404`, like every other service the node does not run.
 
