@@ -126,6 +126,7 @@ func requireAdoptedAndReopens(t *testing.T, src *StorageBarrier) {
 }
 
 func TestAdoptMigratedRootKey_LaterSourceRotateIsRefused(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := t.Context()
 	src, sib := newAdoptingPassphraseMigration(t)
 
@@ -136,6 +137,7 @@ func TestAdoptMigratedRootKey_LaterSourceRotateIsRefused(t *testing.T) {
 }
 
 func TestAdoptMigratedRootKey_SourceRotateInsideTheWindowIsRefused(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := t.Context()
 	src, sib := newAdoptingPassphraseMigration(t)
 
@@ -154,6 +156,7 @@ func TestAdoptMigratedRootKey_SourceRotateInsideTheWindowIsRefused(t *testing.T)
 // runs the whole adoption inline at that point. The persister must see the
 // adoption it waited behind and leave the migrated key on disk.
 func TestAdoptMigratedRootKey_PersisterCrossingTheAdoptionIsRefused(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := t.Context()
 	src, sib := newAdoptingPassphraseMigration(t)
 
