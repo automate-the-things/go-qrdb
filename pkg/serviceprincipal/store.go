@@ -16,11 +16,13 @@ package serviceprincipal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sort"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -38,6 +40,9 @@ const (
 	// keyPrefixDeletedName holds, under <tenant>/<name>, the id of the last
 	// principal of that name to be deleted.
 	keyPrefixDeletedName = "__sys:service_principal_idx/deleted/"
+	// keyPrefixOwed holds, under <tenant>/<id>, the audit event of a delete
+	// until the trail has it.
+	keyPrefixOwed = "__sys:service_principals/unaudited/"
 
 	defaultPageSize = 50
 	maxPageSize     = 1000
@@ -46,6 +51,9 @@ const (
 	writeAttempts = 8
 	// settleTimeout bounds the read that settles a write of unknown outcome.
 	settleTimeout = 5 * time.Second
+	// owedLease is how long an owed event is left to the caller that claimed
+	// it. It is longer than a delete and its event take.
+	owedLease = time.Minute
 )
 
 // Store is the service principal store. Every operation reads and writes only
@@ -104,6 +112,29 @@ type marker struct {
 	TenantID  string    `json:"tenantId"`
 	Name      string    `json:"name"`
 	DeletedAt time.Time `json:"deletedAt"`
+}
+
+// owedEvent is the audit event of a delete that the trail may not have yet.
+type owedEvent struct {
+	Event     audit.AuditEvent `json:"event"`
+	ClaimedAt time.Time        `json:"claimedAt"`
+}
+
+// owed is an owedEvent as this caller claimed it.
+type owed struct {
+	kv    atomicStore
+	key   string
+	value []byte
+	event audit.AuditEvent
+}
+
+// settle removes the event, which the trail has. One that another caller has
+// claimed since stays, for that caller to settle.
+func (o *owed) settle(ctx context.Context) error {
+	_, err := o.kv.PutAllIfAllUnchanged(ctx,
+		[]kvstore.Guard{{Key: o.key, Value: o.value}},
+		[]kvstore.KV{{Key: o.key, Delete: true}})
+	return err
 }
 
 // kvStore keeps the records in the store the resolver names for a tenant.
@@ -352,32 +383,52 @@ func (s *kvStore) Disable(ctx context.Context, id string) (*ServicePrincipal, er
 }
 
 func (s *kvStore) Delete(ctx context.Context, id string) (*ServicePrincipal, error) {
+	p, _, err := s.deleteOwing(ctx, id, nil)
+	return p, err
+}
+
+// deleteOwing deletes id and, in the same atomic step, keeps the audit event
+// that event makes of it. The caller owes the trail the event it returns. A nil
+// event keeps none.
+func (s *kvStore) deleteOwing(ctx context.Context, id string, event func(*ServicePrincipal) audit.AuditEvent) (*ServicePrincipal, *owed, error) {
 	const op = "delete"
 	tenantID, kv, err := s.open(ctx, "", op)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for range writeAttempts {
 		p, base, err := read(ctx, kv, tenantID, id, op)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		holder, err := kv.Get(ctx, nameKey(tenantID, p.Name))
 		if err != nil {
-			return nil, &StoreError{Op: op, Detail: "name lookup", Err: err}
+			return nil, nil, &StoreError{Op: op, Detail: "name lookup", Err: err}
 		}
 		if s.markerGate != nil {
 			if err := s.markerGate(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
-		m, err := json.Marshal(&marker{ID: p.ID, TenantID: tenantID, Name: p.Name, DeletedAt: time.Now().UTC()})
+		now := time.Now().UTC()
+		m, err := json.Marshal(&marker{ID: p.ID, TenantID: tenantID, Name: p.Name, DeletedAt: now})
 		if err != nil {
-			return nil, &StoreError{Op: op, Detail: "marshal", Err: err}
+			return nil, nil, &StoreError{Op: op, Detail: "marshal", Err: err}
 		}
 		writes := []kvstore.KV{
 			{Key: primaryKey(tenantID, id), Delete: true},
 			{Key: markerKey(tenantID, id), Value: m},
+		}
+		var debt *owed
+		if event != nil {
+			ev := event(p)
+			ev.Timestamp = now
+			value, err := json.Marshal(&owedEvent{Event: ev, ClaimedAt: now})
+			if err != nil {
+				return nil, nil, &StoreError{Op: op, Detail: "marshal event", Err: err}
+			}
+			debt = &owed{kv: kv, key: owedKey(tenantID, id), value: value, event: ev}
+			writes = append(writes, kvstore.KV{Key: debt.key, Value: value})
 		}
 		// A name that is not this record's stays with the record that holds it.
 		if string(holder) == p.ID {
@@ -390,13 +441,65 @@ func (s *kvStore) Delete(ctx context.Context, id string) (*ServicePrincipal, err
 			{Key: nameKey(tenantID, p.Name), Value: holder},
 		}, writes)
 		if err != nil {
-			return nil, &StoreError{Op: op, Detail: "delete record", Err: err}
+			// The batch may have been applied before its answer was lost. The
+			// marker tells, and its time tells whose delete it was.
+			_, found, serr := settled(ctx, kv, tenantID, id, op)
+			if serr != nil || found == nil {
+				return nil, nil, &StoreError{Op: op, Detail: "delete record", Err: err}
+			}
+			if !found.DeletedAt.Equal(now) {
+				return nil, nil, &DeletedError{ID: found.ID, Name: found.Name}
+			}
+			deleted = true
 		}
 		if deleted {
-			return p, nil
+			return p, debt, nil
 		}
 	}
-	return nil, &ConflictError{ID: id}
+	return nil, nil, &ConflictError{ID: id}
+}
+
+// overdue claims the caller's tenant's events that their deleter left behind.
+// An entry it cannot read stays and is part of the error.
+func (s *kvStore) overdue(ctx context.Context) ([]*owed, error) {
+	const op = "audit delete"
+	tenantID, kv, err := s.open(ctx, "", op)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	var late []*owed
+	var errs []error
+	err = kv.Scan(ctx, owedKey(tenantID, ""), func(key string, value []byte) error {
+		var e owedEvent
+		if err := json.Unmarshal(value, &e); err != nil {
+			errs = append(errs, &StoreError{Op: op, Detail: "unmarshal event", Err: err})
+		} else if now.Sub(e.ClaimedAt) >= owedLease {
+			late = append(late, &owed{kv: kv, key: key, value: append([]byte(nil), value...), event: e.Event})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, &StoreError{Op: op, Detail: "scan", Err: err}
+	}
+	var claimed []*owed
+	for _, o := range late {
+		next, err := json.Marshal(&owedEvent{Event: o.event, ClaimedAt: now})
+		if err != nil {
+			errs = append(errs, &StoreError{Op: op, Detail: "marshal event", Err: err})
+			continue
+		}
+		swapped, err := kv.CompareAndSwap(ctx, o.key, o.value, next)
+		if err != nil {
+			errs = append(errs, &StoreError{Op: op, Detail: "claim event", Err: err})
+			continue
+		}
+		if swapped {
+			o.value = next
+			claimed = append(claimed, o)
+		}
+	}
+	return claimed, errors.Join(errs...)
 }
 
 // read returns the tenant's record of id and the bytes it was decoded from. A
@@ -478,6 +581,8 @@ func primaryKey(tenantID, id string) string { return keyPrefixPrimary + tenantID
 func nameKey(tenantID, name string) string { return keyPrefixName + tenantID + "/" + name }
 
 func markerKey(tenantID, id string) string { return keyPrefixMarker + tenantID + "/" + id }
+
+func owedKey(tenantID, id string) string { return keyPrefixOwed + tenantID + "/" + id }
 
 func deletedNameKey(tenantID, name string) string {
 	return keyPrefixDeletedName + tenantID + "/" + name
