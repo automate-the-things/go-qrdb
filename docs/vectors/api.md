@@ -1,7 +1,7 @@
 # Vector Database — API
 
 > **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
-> Scope: go-qrdb · Last verified: 2026-12-23
+> Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 >
 > "Target" notes describe the vector half of the multi-model database program
@@ -62,7 +62,8 @@ never read as cosine. `index_type`: `hnsw` · `flat` ·
 and refuses any other name with 400. Both are immutable after
 creation. A `manhattan` namespace of any index type needs the
 `vector-manhattan` cluster feature; until it is active the create is refused
-with 409 (`FAILED_PRECONDITION` over gRPC).
+with 409 (`FAILED_PRECONDITION` over gRPC). The MCP tool has no defaults: it
+requires both `distance_metric` and `index_type`.
 
 Upsert:
 
@@ -86,20 +87,22 @@ Similarity search:
 
 ```json
 { "namespace": "docs", "query_vector": [0.1, 0.2, 0.3],
-  "k": 10, "min_score": 0.75, "ef_search": 200, "shard_id": 0 }
+  "k": 10, "min_score": 0.25, "shard_id": 0 }
 ```
 
-`ef_search` applies to HNSW indexes only. `min_score` is a lower bound on
-`score`; absent means no bound ([engineering.md](engineering.md), "Search
-modes"). gRPC
-and MCP name the query vector `vector`.
+`score` in a result equals `distance`: lower is closer. `min_score` is a maximum
+distance; absent, 0 or negative means no bound
+([engineering.md](engineering.md#search-modes)). The request also accepts
+`ef_search`, which has no effect; set the namespace's `ef_search` index
+parameter instead. gRPC and MCP name the query vector `vector`.
 
-Hybrid search adds `metadata_filter` (a JSON metadata filter object). Metadata search
-takes `filters` plus `limit`/`offset` and no vector.
+Hybrid search adds `metadata_filter` (a JSON metadata filter object). It filters
+the `2k` nearest vectors, so it can return fewer than `k` although more match.
+Its `min_score` works over REST, MCP and the embedded transport only. The MCP
+tool's `reranking_algorithm` has no effect.
 
-**Open, for the owner:** whether hybrid search ranks by weights and a reranking
-method (`vector_weight`, `metadata_weight`, `reranking_algorithm`), or the three
-options are removed.
+Search by ID takes `namespace`, `id` and `k`, and does not leave the source
+vector out of its results. Metadata search takes `filters` plus `limit`/`offset` and no vector.
 
 Asynchronous maintenance: `RebuildIndex` returns a job ID, `CompactNamespace`
 an operation ID; the corresponding progress calls take that handle and return
@@ -110,7 +113,9 @@ progress state.
 - **`ListVectors`** — cursor-based: `limit` plus an opaque `cursor`; follow the
   returned cursor until it is empty. A `limit` of 0 or less means 100; the
   largest page is 1000.
-- **`SearchByMetadata`** — offset-based: `limit` and `offset`.
+- **`SearchByMetadata`** — offset-based: `limit` and `offset`. A `limit` of 0 or
+  less means 100; the largest page is 1000. `total_count` counts the results in
+  the page, not all matches.
 - **Searches with `k`** are bounded by `k` and are not paginated.
 - **`ListNamespaces`** returns at most 100 namespaces of the caller over a
   network transport, which takes no limit or offset. The embedded transport
@@ -146,8 +151,10 @@ embedded transport returns the typed error itself.
 | Barrier sealed | 503 | `UNAVAILABLE` | `service.BarrierSealedError` |
 | Storage or index fault | 500 | `INTERNAL` | `service.VectorOperationError` |
 | Built without `qrdb_vector` | 404 (route not registered) | `UNIMPLEMENTED` | — |
+| Tenant storage quota exceeded (upsert, batch upsert, metadata update) | 429 | `RESOURCE_EXHAUSTED` | `quota.ExceededError` |
+| Write to a named database that is being dropped | 409 | `ABORTED` | `database.DroppingError` |
 | Target: namespace index still loading after a restart | 503 | `UNAVAILABLE` | `service.VectorIndexWarmingError`, retryable |
-| Target: write after the database's drop fence | as the drop-fence contract defines | as the drop-fence contract defines | the guard refusal |
+| Target: write proposed before the database's drop fence and applied after it | as the drop-fence contract defines | as the drop-fence contract defines | the guard refusal |
 
 ## Versioning
 
