@@ -1,6 +1,6 @@
 # Multi-Tenancy — Architecture
 
-> **Status: NORMATIVE** (the strict-isolation section is RULED and partly
+> **Status: NORMATIVE** (the strict-isolation section is partly
 > built; each part names what is not built) · Scope: go-qrdb · Last verified: 2026-10-26
 > Conflicts with this document are defects. Fix them here first.
 
@@ -29,7 +29,7 @@ and operational cost.
 | **`prefix`** (default until the SPEC row tenant-isolated-by-default removes the type) | Shared system shard | Shared Pebble | Shared system barrier | Logical key prefix only |
 | **`barrier`** | Shared system shard | Dedicated Pebble for IAM data, from the volume pool | Per-tenant DEK (IAM data) | Key prefix + a per-tenant cryptographic barrier over the tenant's IAM data |
 | **`volume`** | Per-tenant single-node, transport-less Raft host | Dedicated filesystem `DataRoot` from the pool | Per-tenant DEK over all data, WAL included | Everything the tenant's databases hold |
-| **`raft`** | Dedicated Raft group per database | State-machine data under the tenant's `DataRoot`; raft log in the shared host LogDB | Per-tenant DEK over the SM data | Each database is its own Raft shard |
+| **`raft`** | Dedicated Raft group per database | State-machine data under the tenant's `DataRoot`; raft log in the shared host LogDB, or a dedicated WAL per database on request | Per-tenant DEK over the SM data | Each database is its own Raft shard |
 
 Each rung in detail:
 
@@ -47,8 +47,9 @@ namespace in an independent backend allocated from the storage volume pool) over
 the tenant's IAM data. The tenant's KV data plane still rides the shared shard
 with key prefixing. Requires `storage.volume_pools` to be configured; without a
 pool, registering a barrier fails with `volume pool not configured on barrier
-registry`. See [seal/multi-tenant.md](../seal/multi-tenant.md) for the barrier
-lifecycle, officer enrollment, and seal strategy selection.
+registry`. See [Per-tenant barriers](#per-tenant-barriers) for key custody and
+[user.md](user.md#the-tenants-own-barrier) for the lifecycle and officer
+enrollment.
 
 ### `volume` — dedicated filesystem volume, full engines
 
@@ -66,7 +67,9 @@ Each of the tenant's databases runs as its own Raft shard, replicated across
 cluster nodes. The tenant gets a dedicated `DataRoot` from the pool and a
 per-tenant barrier; the shard's state-machine data is rooted under
 `{DataRoot}/databases/{db}` and encrypted under the tenant DEK on each node,
-while the raft log stays in the shared host LogDB. Requires the volume pool and
+while the raft log stays in the shared host LogDB under the system barrier,
+unless the database is created with a dedicated WAL under the tenant's
+barrier. Requires the volume pool and
 the seal subsystem.
 
 **Changing a tenant's isolation type after it holds data is rejected** with
@@ -132,14 +135,14 @@ leaves it. The exempt `system` tenant has no binder and is created `active`.
 When the binder fails, the caller's request is cancelled or times out, or
 the activation is refused, the admin's credentials and then the record are
 undone. That undo runs on a context detached from the caller's deadline and
-bounded on its own, and the id is retired as for any undone create. A node
+bounded on its own, and the id is released as for any undone create (see
+[Feature gate and upgrade](#feature-gate-and-upgrade)). A node
 crash inside the window leaves a `provisioning` record that no one can use.
 `ReconcileProvisioning` undoes it through the same `UndoCreateTenant` once
 it is older than `ProvisioningReconcileAge` (10 minutes). A younger record
 may belong to a create still in flight, so it is left alone. The reconcile
 runs at the start of `ReconcileDeletedTenants`, so at every node's boot and
-on every pass of that reconcile (ruling 1876, item 436, question 3 (b); see
-[docs/plans/1876.md](../plans/1876.md)).
+on every pass of that reconcile.
 
 What happens next depends on where the tenant keeps its identity records
 (`tenant.IAMBehindTenantBarrier`):
@@ -205,10 +208,9 @@ CLI share, so no transport can create a tenant another refuses.
 
 Every input that can be refused — the trust anchors, the CSR, the
 bring-your-own certificate's chain and identity — is judged **before** the
-tenant record is written. That ordering is not tidiness: a deleted tenant id is
-retired permanently (see [Deleting a tenant](#deleting-a-tenant)), so undoing a
-created tenant costs the caller its id. Refusing early means an ordinary
-mistake never costs an id.
+tenant record is written. An undone id cannot be used again until every node has
+cleaned it up (see [Feature gate and upgrade](#feature-gate-and-upgrade)).
+Refusing early means an ordinary mistake never costs that wait.
 
 Only a failure after the first write — an infrastructure failure — reaches the
 undo path: each write registered how to take itself back (remove the anchors,
@@ -347,7 +349,7 @@ nothing left to name it.
 
 ### What a tenant owns
 
-`service.TenantKeyPrefixes` is the declaration. Eight ranges, not one:
+`service.TenantKeyPrefixes` is the declaration. Nine ranges, not one:
 
 | Range | Why it is separate |
 |---|---|
@@ -359,6 +361,7 @@ nothing left to name it.
 | `__sys:collection-work/{tenant}/` | The collection work journal: one entry per collection in a transitional state, keyed by tenant OUTSIDE the namespace so the collection sweeper can find work without a database catalog. Removing the range means a deleted tenant's entries go with it instead of waiting for the sweeper. |
 | `__sys:cert_ca/{tenant}/` | The tenant's certificate-CA key records, keyed by tenant OUTSIDE the namespace under the CA key provider's own prefix. |
 | `__sys:cert_ca_pub/{tenant}/` | The tenant's certificate-CA public records, same reason. |
+| `__sys:cert_delegation_policy/{tenant}/` | The tenant's standing certificate delegation policies. Removing them stops a deleted tenant's policy from authorizing issuance. |
 
 Plus the secondary-index catalog and the vector namespaces, which are
 namespaces of their own rather than ranges of keys and are enumerated
@@ -506,9 +509,58 @@ include a tier is refused without consulting counters at all.
 ## Scoping
 
 The tenant comes from **the authenticated mTLS identity**, never from a request
-field. The database is selected separately by `X-QRDB-Database` (or its
-per-transport equivalent). Keyspace and vector namespaces are tenant-partitioned
-on top of that. Detail: [scoping.md](../scoping.md).
+field. The database is selected separately by `X-QRDB-Database`.
+
+### Tenant scope
+
+The request's tenant is the `TenantID` of the authenticated principal. The shared
+auth middleware binds it into the request context (`tenant.WithTenantID`) right
+after authentication, so every downstream service (KV, watch, lease, index,
+time-series and vector) operates within that tenant.
+
+| Aspect | Details |
+|--------|---------|
+| **Source** | The authenticated mTLS identity's `TenantID` (never a client header) |
+| **Default** | An identity with no tenant resolves to the structurally privileged `system` tenant |
+| **Scope** | All KV, watch, lease, index, time-series, and vector operations |
+| **"Is this system scope?"** | Use `tenantid.IsSystem(id string) bool` (or `rbac.IsSystemTenant(identity *auth.Identity) bool` for an `*auth.Identity`), the canonical predicate, re-exported through `sdk/go` as `IsSystemTenant` / `IdentityIsSystemTenant`. Never re-derive `id == "" \|\| id == tenantid.System` at a call site. |
+| **Cross-tenant** | Data operations have no per-request tenant selection: to use another tenant's data, authenticate as an identity in that tenant. For user and role records see [The isolation policy](#the-isolation-policy). |
+
+There is no `X-QRDB-Tenant` header: a client-supplied tenant is never read.
+
+### Database scope
+
+Specifies the database name within the tenant. If omitted, defaults to the
+implicit bootstrap database `system` (`tenant.DefaultDatabase`). Selecting `system`
+explicitly is equivalent to supplying no database scope.
+
+```
+X-QRDB-Database: user-data
+```
+
+| Aspect | Details |
+|--------|---------|
+| **Required** | No (defaults to the `system` database) |
+| **Source** | `X-QRDB-Database` header (gRPC: `x-qrdb-database` metadata), or the SDK scoped client |
+| **Example Values** | `users`, `analytics`, `logs` |
+| **Scope** | All KV, transaction, batch, and query operations |
+| **Invalid Database** | Returns `404 Not Found` |
+
+### Keyspace isolation
+
+Isolation holds regardless of the database selected:
+
+1. **Tenant and Database Prefix**: Keys are prefixed with `<tenant>/<database>/` (`tenant.ComposeNamespace`), e.g. `acme-corp/users/key`; an empty tenant or database falls back to `system`, so the bootstrap pair is `system/system/`
+2. **Vector Namespace Tenant-Partitioning**: Vector namespace names are scoped by the authenticated tenant ID
+   (e.g., tenant-a's `embeddings` namespace is stored separately from tenant-b's `embeddings`),
+   preventing namespace-name collision or cross-tenant access
+3. **Crypto Isolation** (optional): A tenant with dedicated isolation (`barrier`, `volume` or `raft`) has its own barrier, whose DEK encrypts that tenant's KV data.
+   Vector data is encrypted at rest under the node's seal barrier; its tenant isolation comes from the namespace partitioning in step 2, not a per-tenant vector DEK (see [../databases/architecture.md](../databases/architecture.md#current-state)).
+   A dedicated-isolation tenant also chooses how that barrier's key is managed (self-managed by default, or system-managed auto-unseal); see
+   [Tenant barrier key management](#tenant-barrier-key-management)
+
+Tenant and namespace names are validated to exclude control bytes (including the
+internal `\x1f` namespace-scoping separator), preventing key-injection attacks.
 
 ### Every data-plane surface resolves per `(tenant, database)`
 
@@ -707,6 +759,64 @@ home store (see [Strict tenant isolation](#strict-tenant-isolation--design)),
 which encrypts every value under the tenant DEK and refuses every index
 operation with `kvstore.ErrIndexUnsupported`; `pkg/dao` plans a full scan.
 
+## Per-tenant barriers
+
+Each tenant barrier has its own root key, DEK and `{tenantID}/` storage namespace. A tenant on the shared system barrier cannot change that barrier: enable-encryption is refused with `ErrSharedBarrierImmutable`. When the seal subsystem is not configured, the dedicated-barrier modes cannot be registered.
+
+A per-tenant cryptographic barrier (an `IsolationBarrier` tenant, or `POST /v1/tenants/{id}/barrier/init/begin` + `/init/complete` for any tenant) is backed by a dedicated per-tenant store allocated from a storage **volume pool**. The daemon must therefore have `storage.volume_pools` configured; without one, barrier registration fails with `seal.ErrPoolNotConfigured` (`volume pool not configured on barrier registry`), so creating an `IsolationBarrier` tenant fails.
+
+### Isolation guarantees
+
+- Each tenant has its own root key and a `<tenantID>/` storage namespace
+- DEKs are independently derived — no shared key material between tenants
+- A read or write through a sealed tenant barrier returns `ErrSealed`
+- System barrier and tenant barriers have independent lifecycles
+- **Vector data is barrier-encrypted at rest**: the vector PebbleDB store is wrapped by
+  the node's at-rest encryptor over the system `StorageBarrier` (`atrest.New`), so vectors,
+  metadata, and index data are encrypted at rest under that barrier's (per-node) DEK — the
+  same model as the KV/MVCC store, not a per-tenant vector DEK. Tenant *isolation* of vectors
+  comes from tenant-partitioned namespace keys (`tenant-a`'s `embeddings` is stored apart
+  from `tenant-b`'s).
+
+### Tenant barrier key management
+
+A dedicated-isolation tenant (`IsolationBarrier`, `IsolationVolume` or `IsolationRaft`) chooses **how its barrier's key is managed** at creation time. The choice is recorded on the tenant as `TenantInfo.BarrierAutoUnseal` and does not change the cryptography of the barrier itself — only *who holds the unseal authority*. The entitlement and the create call are in [user.md](user.md#choosing-the-mode-at-tenant-creation).
+
+| Mode | `barrier_auto_unseal` | Unseal authority | Lifecycle | Use case |
+|------|-----------------------|------------------|-----------|----------|
+| **Self-managed** (default) | `false` | The tenant admin (passphrase / Shamir / hardware strategy) | Created **sealed and uninitialized**; the tenant admin initializes and unseals it, and must re-unseal after every daemon restart | Strongest separation. The operator and the system hold no tenant key. |
+| **System-managed auto-unseal** (opt-in) | `true` | The **system barrier** (strategy id `system-barrier`) | Auto-initialized at create and auto-unsealed credential-free at every boot | Convenience for low-security tenants that must come up unattended. |
+
+#### Self-managed (default, strongest separation)
+
+When `barrier_auto_unseal` is `false` (the default), `CreateTenant` registers the per-tenant barrier but does **not** initialize it — the barrier comes up **sealed**. The tenant admin then drives the barrier lifecycle through the tenant-barrier API:
+
+1. **Initialize** — `POST /v1/tenants/{id}/barrier/init/begin` + `/init/complete` (`TenantBarrierInitWithStrategy`) with the chosen strategy (`passphrase` default, `none`, `shamir`, or an injected hardware strategy). See [engineering.md](engineering.md#tenant-barrier-strategy-resolution).
+2. **Unseal** — `POST /v1/tenants/{id}/barrier/unseal` (single key) or, for Shamir, the holder quorum (`POST /v1/tenants/{id}/barrier/quorum/submit`).
+
+After a daemon restart the barrier comes up sealed again and the tenant's data is unreachable until it is re-unsealed. This is the strongest posture: the infrastructure operator and the system barrier hold no copy of the tenant key, so they cannot read the tenant's data at rest.
+
+#### System-managed auto-unseal (opt-in convenience)
+
+When `barrier_auto_unseal` is `true`, the tenant root key is AEAD-wrapped under the **system barrier's** master key using the `system-barrier` sealing strategy (the single KEK/DEK custody model; see [architecture.md](architecture.md)). The barrier is **auto-initialized at create** and **auto-unsealed credential-free at boot** whenever the system barrier is unsealed (which it always is after the daemon's own unseal). No per-tenant credential is held or required.
+
+This trades separation for convenience: the system custodies the tenant key, so a system-tenant operator can reach the tenant's data, and the barrier survives an unattended restart. **It is not suitable for high-security tenants** — those should stay on the self-managed default.
+
+**Enable-encryption from auto-unseal:** A tenant on the `StrategySystemBarrier` strategy (auto-unseal) can enable encryption by migrating to a keyed strategy (passphrase/shamir). Like `StrategyNone`, it is a credential-free migration source: the system barrier holds the key, so no credential is loaded. The tenant barrier transitions from system-managed to self-managed at this point, and the tenant admin becomes responsible for the new credential.
+
+System-managed auto-unseal is gated by the `AllowSystemManagedBarrier` entitlement (feature id `system_managed_barrier`). A create request that sets `barrier_auto_unseal: true` for a tenant whose plan does not grant the entitlement is rejected with an `EntitlementError`; the self-managed default is always permitted.
+
+### Who can release the key
+
+The provider also declares `Custody`: who can release the key without the
+tenant present. When the tenant's strategy wraps under a key the tenant itself
+controls, the provider declares `owner`, and an operator with file-system
+access cannot unseal the barrier without that key. When the tenant opts into
+auto-unseal — `system-barrier`, or a key held on the node — the provider
+declares `platform`. That is the tenant's choice to make. The default provider
+reports `platform` for every registered strategy it cannot see into; only a
+composer that knows the key is the tenant's declares `owner`.
+
 ## Per-node-independent key design
 
 A tenant barrier sealed with `none`, `passphrase` or `shamir` has its own key
@@ -755,13 +865,13 @@ committed meanwhile is kept rather than refused.
 
 ## Strict tenant isolation — design
 
-> **Status: ruled, partially implemented.** The design decisions are listed
-> at the end under [Rulings](#rulings). It is the requirements contract for the
+> **Status: partially implemented.** The design decisions are listed
+> at the end under [Design decisions](#design-decisions). It is the requirements contract for the
 > work that builds it.
 
 **What is built.**
 
-- **Onboarding (S7)** for every tenant: the CSR-based first admin, the
+- **Onboarding** for every tenant: the CSR-based first admin, the
   pending-admin record and the trust-on-first-init restriction, as
   [Creating a tenant](#creating-a-tenant-onboarding-with-its-first-admin)
   describes, with the request fields `admin_username`, `admin_csr_pem` and
@@ -785,11 +895,14 @@ committed meanwhile is kept rather than refused.
   floor (`ClusterIsolationPolicy`: unset, `strict` or `operator-access`,
   tighten-only) and the per-tenant opt-in (`TenantIsolationPolicy`: inherit
   or `strict`), applied through `UpdateTenant`, which refuses a loosening
-  with `IsolationPolicyChangeError`. The policy governs isolated tenants only.
+  with `IsolationPolicyChangeError`. Its storage and create rules govern
+  isolated tenants only; its access refusals apply to every tenant.
   The cluster floor is configured with `tenant.isolation_policy`
   (`QRDB_TENANT_ISOLATION_POLICY`); no transport or CLI exposes a policy
-  get/set verb, and `tenant.ClusterIsolationPolicyReader` is consulted live by
-  `pkg/service/vector.go`'s `validateTenantCreate`.
+  get/set verb. The policy is read live by `pkg/service/vector.go`'s
+  `validateTenantCreate`, the cross-tenant read check
+  (`pkg/auth/middleware/tenant_admin.go`) and `Node.TenantServiceContext`
+  (`sdk/go/node/service_principal.go`).
 - **No system-tenant lift, under every policy.** The `ScopeSelf` case of
   `rbac.RBACAuthorizer.Authorize` and `tenant.EffectiveTenant` give a system-tenant identity
   no reach into another tenant's `ScopeSelf` data or IAM records. Platform
@@ -798,7 +911,7 @@ committed meanwhile is kept rather than refused.
   `tenants:update:cross` (`pkg/permission/cross_scope.go`), which
   `AuthMiddleware.AuthorizeTenantTarget` checks. A read-only view of another
   tenant's roles and users goes through `roles:read:cross`,
-  `roles:list:cross`, `users:read:cross` and `users:list:cross` (#1768), which
+  `roles:list:cross`, `users:read:cross` and `users:list:cross`, which
   `AuthMiddleware.AuthorizeCrossTenantRead` checks against the `system`
   tenant before it retargets the request to the named tenant. Only the system
   admin holds them, and they reach only a tenant whose effective isolation
@@ -816,7 +929,7 @@ committed meanwhile is kept rather than refused.
   create body and by the `tenantID` query parameter of `GET /users/list` and
   `GET /roles/list`. A create body or list query naming any other tenant,
   `default` included, is refused with `CrossTenantDeniedError` (403), as it
-  is for every ordinary tenant-scoped call (#2113). The one exception is an
+  is for every ordinary tenant-scoped call. The one exception is an
   authenticated system admin's `:cross` read or list described above, which
   `AuthMiddleware.AuthorizeCrossTenantRead` admits for an `operator-access`
   tenant; an auth-off request never takes that path.
@@ -858,11 +971,11 @@ The built home store differs from the design below in two ways:
 
 What remains is listed under
 [Remaining work](engineering.md#remaining-work) in engineering.md. Engineering
-detail and the phased plan:
-[engineering.md](engineering.md#strict-isolation--engineering-contract-ruled).
-API, CLI and user guide: [api.md](api.md#strict-isolation--ruled),
-[cli.md](cli.md#strict-isolation--ruled),
-[user.md](user.md#strict-isolation--ruled).
+detail:
+[engineering.md](engineering.md#strict-isolation--engineering-contract).
+API, CLI and user guide: [api.md](api.md#strict-isolation),
+[cli.md](cli.md#strict-isolation),
+[user.md](user.md#strict-isolation).
 
 ### Problem
 
@@ -994,7 +1107,7 @@ is in
 | Database catalog | home store, one record per database under `__sys:dbcatalog/{t}/` | home store |
 | Collection work journal, drop fence, reclaim index, locks, leases, sequences, row locks, index catalog, time series | system shard under `{t}/…` and `__sys:…/{t}/…` | the database's own store, per the databases binding design. Tenant-wide journals go to the home store. |
 | Tenant-scope encryption-migration records | `__sys:encmig/{t}/{db}` | home store |
-| Audit events about the tenant's identities and data | one node-local file shared by every tenant | a per-tenant, hash-chained trail replicated in the tenant's home group, under the tenant's key (S9). Platform events about the tenant go to the platform trail. |
+| Audit events about the tenant's identities and data | one node-local file shared by every tenant | a per-tenant, hash-chained trail replicated in the tenant's home group, under the tenant's key. Platform events about the tenant go to the platform trail. |
 | Identity-object usage counters (`CurrentUsers`, `CurrentRoles`, `CurrentCertificates`, `CurrentCollections`, `CurrentKeys`, `CurrentTSMetrics`) | on the tenant registry entry | home store; the home group enforces them against the plan's limits |
 | Vector namespace names in metric labels | `qrdb_vector_*{tenant, namespace}` | the namespace label is removed; a tenant's data names are not metric labels |
 
@@ -1007,11 +1120,11 @@ only by being added here with its reason, and the residue test enforces that.
 |---|---|---|
 | **Tenant registry entry** | `__sys:tenants/{id}` | Every node must place, route, admit or refuse a tenant before it is unsealed, and on nodes holding none of its keys. Quotas and entitlements are the platform's contract with the tenant, enforced on resources the platform owns. |
 | **Tombstone** | `__sys:tenants-deleted/{id}` | It is the permanent, replicated proof that an id is retired. Every node checks it to refuse re-creation and to reclaim its own disk. A store that dies with the tenant cannot hold it. |
-| **Placement** of the home group and of every database group | `__sys:placement/{tenant}/…` | Every node's reconciler needs it to start, stop and purge shards, including while the tenant is sealed. Databases are named by **opaque id**, never by name (S5). |
+| **Placement** of the home group and of every database group | `__sys:placement/{tenant}/…` | Every node's reconciler needs it to start, stop and purge shards, including while the tenant is sealed. Databases are named by **opaque id**, never by name; today the key carries the database name. |
 | **Volume-pool slot assignment** | `__sys:volumepool/assign/{id}` | Volume pools are a platform resource. The assignment must be agreed cluster-wide before the tenant has any store to hold it. |
 | **Cluster seal record** for the tenant scope | `__sys:cluster/seal/tenant/{t}` (cluster-wide sealing design) | Every serving node must learn from the replicated system that the tenant is sealed, including a node that cannot reach the tenant's own group. It holds no key material, and names its principal by an opaque reference. |
 | **Tenant CA certificate (public)** | `__sys:cert_ca_pub/{t}/certificate` (DER; the key is per tenant, under a `{t}/` segment, so tenant reclamation removes it by prefix) | A serving node verifies a client's chain before it reads anything else about the client. A public certificate discloses nothing the client does not already present. |
-| **Cluster isolation floor** | `__sys:cluster/isolation_policy` | Cluster-wide, and read on every authorization decision. |
+| **Cluster isolation floor** | `__sys:cluster/isolation_policy` | Cluster-wide, and read on each cross-tenant read of roles or users. |
 
 What the **tenant registry entry** holds:
 - id, display name, isolation type;
@@ -1030,9 +1143,9 @@ What the **tenant registry entry** holds:
   deleted by initialization (see
   [Bootstrapping and unsealing](#bootstrapping-and-unsealing)).
 
-Two fields are dropped from today's record. The replicated `DataRoot` goes,
-because it is one node's path and so is node-local state. The identity-object
-counters go too; they have moved to the home store.
+The record carries no data directory path: a path is one node's state. In the
+design the identity-object counters live in the home store; today they are on
+the registry entry.
 
 The following records are **node-level**, not system-tenant, and stay where
 they are:
@@ -1044,14 +1157,18 @@ they are:
 | Rate-limit buckets | node memory | Platform self-protection. Never persisted. |
 | Platform audit trail | hash-chained, replicated in the system shard (today the node-local file the audit feature still writes) | It records platform actions: tenant create and delete, plan changes, seal and unseal requests, policy changes, operator access and passthrough relays. A tenant's own events are in the tenant's trail. |
 
-**The policy governs isolated tenants only.** A tenant is **shared** (`prefix`: prefixed keys in the shared
+**The storage and create rules govern isolated tenants only.** A tenant is **shared** (`prefix`: prefixed keys in the shared
 store under the shared barrier; in raft mode, the shared group) or
 **isolated** (`barrier`, `volume`, or `raft` in raft mode only). A shared
 tenant has no key and no store of its own, so its records live in the system
-shard, and the strict policy has nothing to say about it. The consequences:
+shard, and the strict policy changes nothing about where they live. The
+consequences:
 
-- The floor and a tenant's own `strict` opt-in never refuse a shared tenant:
-  creating one, or asking for `strict` on one, succeeds under every floor.
+- Neither the floor nor a tenant's own `strict` opt-in stops a shared tenant
+  being created: creating one, or asking for `strict` on one, succeeds under
+  every floor.
+- The access refusals do apply to it: see "What the policy decides" under
+  [Strict tenant isolation](#strict-tenant-isolation--design).
 - Strict-only behaviour (the strict default for isolated tenants, the home
   moves) applies to isolated tenants, behind the cluster feature gate
   described in [Feature gate and upgrade](#feature-gate-and-upgrade).
@@ -1126,9 +1243,13 @@ type, an admin setting.
 >
 > **Not built:**
 >
-> - An owner-custody tenant still has its owner-sealed blob delivered to the
->   other serving nodes (`clusterkeys.Sender.DistributeTenantKey`,
->   `StorageBarrier.ImportSealedBlob`) until per-node init fan-out.
+> - Key transport is not removed for every strategy. Under `none`,
+>   `passphrase` and `shamir` every serving node makes its own key and no blob
+>   is shipped. An owner-custody tenant sealed with any other strategy still
+>   has its owner-sealed blob delivered to the other serving nodes
+>   (`clusterkeys.Sender.DistributeTenantKey`,
+>   `StorageBarrier.ImportSealedBlob`).
+> - Unseal and rekey are not fanned out: the CLI sends each to one node.
 > - Placement does not check the tenant's signed serving set before a node
 >   registers a shell.
 > - A node composed without a cluster identity (a single-node cluster run
@@ -1172,33 +1293,26 @@ the receiver writes through its own barrier. The tenant groups use the same
 path, with the tenant barrier in place of the node barrier. No ciphertext
 crosses a node boundary.
 
-**The Raft log of tenant groups — S4, ruled: under the tenant key from day
-one.**
-- **A strict tenant never has a log under a node key.** Every database group
-  of a strict tenant, and its home group, writes its Raft log to a
-  **dedicated WAL** under that node's tenant barrier from the first entry
-  (G1). Volume tenants already do this on their own host. `raft` and
-  `barrier` tenants use the existing dedicated-WAL mechanism: the multiplex
-  LogDB (`pkg/database/multiplex_logdb.go`) over go-quicraft's per-shard
-  barriers.
-- **No fallback (G2).** A shard whose dedicated WAL cannot be opened does not
-  start, and never falls back to the shared WAL; the refusal is
+**The Raft log of tenant groups.**
+- **The home group** of every isolated tenant writes its Raft log to a
+  dedicated WAL under the tenant barrier from the first entry. A `volume`
+  tenant's own host does the same for its databases.
+- **A `raft` tenant's database** writes its log to the host's shared WAL, under
+  the system barrier, unless it is created with a dedicated WAL. That needs
+  the `allow_dedicated_wal` entitlement and room in
+  `max_dedicated_wal_groups`. The design requires one for every database of a
+  strict tenant; that requirement is not built.
+- **No fallback.** A shard whose dedicated WAL cannot be opened does not
+  start, and never uses the shared WAL instead; the refusal is
   `database.TenantWALUnavailableError`.
-- **Every run mode (G3).** The multiplex is wired on single-node hosts and on
-  the SDK node, and under a system barrier whether it encrypts or is still in
-  plaintext mode (protection `none`), so the guarantee does not depend on how
-  a node is deployed or whether it has enabled encryption yet.
-- **Seal ordering (G4).** Sealing a tenant on a node stops and unregisters
-  the tenant's shards there before its barrier seals. A sealed WAL is
-  therefore never part of a commit.
-- **Recovery (G6).** A shard that failed is evicted from the host, and
-  restarted when the tenant is unsealed.
-- **Per-node keys (G10).** Each node's tenant WALs are keyed by that node's
-  own replica key (see above).
-- **Rotation (G7)** of a tenant WAL's key epochs is a later phase.
-- **G5 is a go-quicraft defect:** one sealed WAL fails a whole commit batch.
-  It is raised with go-quicraft. Until it is fixed, the G4 ordering is what
-  keeps a sealed WAL out of every batch.
+- **Every run mode.** The multiplex LogDB (`pkg/database/multiplex_logdb.go`)
+  is wired on every host that has a system barrier, one still in plaintext
+  mode included.
+- **Seal ordering.** Sealing a tenant on a node stops the tenant's shards
+  there before its barrier seals, because one sealed WAL fails a whole
+  go-quicraft commit batch. The shards restart when the tenant is unsealed.
+- **Not built:** rotation of a tenant WAL's key epochs.
+
 
 ### Identity routing without a global index
 
@@ -1368,7 +1482,7 @@ handlers on.
 
 A node outside a tenant's serving set holds none of the tenant's records and
 none of its keys, by design. It cannot authenticate the tenant's users and must
-not try. It relays (S6) the client's **still-encrypted**
+not try. It relays the client's **still-encrypted**
 connection to a serving node. It never redirects, and it never forwards an
 on-behalf assertion.
 
@@ -1437,8 +1551,10 @@ inside it. The design breaks the cycle in three places.
 > - **The init parameters are signed.** The client signs the init statement
 >   with the same `crypto.Signer` as the init proof, so every node verifies
 >   the parameters, not only the connection. The statement, its verification,
->   its guarded claim and its transport on every init are built; the
->   fan-out of a passphrase or Shamir init to every serving node is not.
+>   its guarded claim and its transport on every init are built. So is the
+>   CLI's fan-out of a passphrase init to every serving node. A `none` or
+>   Shamir init goes to one node: under `none` the others key themselves from
+>   the claimed statement, and under Shamir it arms them.
 > - **Shamir has no pending key.** A Shamir node holds no pending key: it
 >   generates its key when a share quorum, checked against the statement's
 >   unseal-key check value, first reaches it.
@@ -1452,8 +1568,8 @@ inside it. The design breaks the cycle in three places.
 > - **A node that missed a credential change** refuses the old credential, and
 >   catches up with the old and new credentials together.
 
-**1. Creation: the tenant's first admin is fixed by the requester's own CSR
-(S7). Built for every tenant, not only a strict one** (`admin_username` plus
+**1. Creation: the tenant's first admin is fixed by the requester's own CSR.
+Built for every tenant, not only a strict one** (`admin_username` plus
 `admin_csr_pem` or `admin_cert_pem`); see [Creating a tenant](#creating-a-tenant-onboarding-with-its-first-admin).
 What this design adds on top:
 
@@ -1496,9 +1612,12 @@ replica.**
     connection is still authenticated by the first admin's certificate issued
     at create, and the proof is required on top of it; the embedded
     transport, which is in process and has no connection, asks no proof.
-    Dropping the certificate, and the fan-out below, are not built.
-- **The client sends init to every node in the serving set.** No node relays
-  it to another; the SDK and CLI do this fan-out.
+    Dropping the certificate is not built.
+- **The client sends a passphrase init to every node in the serving set.** No
+  node relays the passphrase to another. Built in the CLI
+  (`qrdb tenant barrier-init`); an SDK caller sends the init to each node the
+  barrier status lists. A `none` or Shamir init goes to one node, and the
+  others act on the claimed statement.
   - **Passphrase:** each node generates its own random replica key and seals
     it under a KEK derived from the passphrase and its own salt.
   - **Shamir:** the first node generates the unseal key and splits it to the
@@ -1591,11 +1710,11 @@ form within its startup budget.
 
 ### The isolation policy
 
-**A cluster floor and a per-tenant setting (S1)** (`pkg/tenant/isolation_policy.go`).
+**A cluster floor and a per-tenant setting** (`pkg/tenant/isolation_policy.go`).
 
 | Setting | Where | Values | Who sets it |
 |---|---|---|---|
-| Cluster floor | `__sys:cluster/isolation_policy` | unset (read as `operator-access`), `operator-access`, `strict` | The config key `tenant.isolation_policy`, which each node applies at start through `TenantService.SetClusterIsolationPolicy`, after its feature gate starts and before first boot. A value the stored floor already holds is a no-op. A change is refused with `feature.NotActiveError` until `lifecycle.IsolationFloorFeatures()` (`guarded-writes`) are active cluster-wide, in FIPS mode as well. A node in FIPS 140 mode forces it to `strict` and does not start (`lifecycle.IsolationFloorUnconfirmedError`) if it cannot confirm `strict` within `lifecycle.IsolationFloorWait` (30 s). |
+| Cluster floor | `__sys:cluster/isolation_policy` | unset (read as `operator-access`), `operator-access`, `strict` | The config key `tenant.isolation_policy`, which each node applies at start through `TenantService.SetClusterIsolationPolicy`, after its feature gate starts and before first boot. A value the stored floor already holds is a no-op. A change is refused with `feature.NotActiveError` until `lifecycle.IsolationFloorFeatures()` (`guarded-writes`) are active cluster-wide, in FIPS mode as well. A node in FIPS 140 mode, standalone, Raft or embedded, forces it to `strict` and does not start (`lifecycle.IsolationFloorUnconfirmedError`) if it cannot confirm `strict` within `lifecycle.IsolationFloorWait` (30 s). |
 | Tenant policy | the tenant's registry entry (`isolation_policy`) | `inherit` (empty, the default) or `strict` | The Go API: `tenant.WithIsolationPolicy` at create, or a `TenantPatch.IsolationPolicy` on update. No transport or CLI verb sets it. |
 
 `tenant.EffectiveIsolationPolicy` is `strict` when either setting is `strict`.
@@ -1608,10 +1727,22 @@ lose it for data it already stores. An unset floor may become either value,
 whatever its policy, so tightening moves no record and is accepted at any
 time.
 
-**What the policy decides.** Under a `strict` floor the vector service
-refuses a namespace create from a caller acting as the system tenant
-(`service.WithClusterIsolationPolicyReader`). Nothing else reads the policy:
-authorization does not consult the effective policy.
+**What the policy decides.** These checks read it:
+
+- under a `strict` floor the vector service refuses a namespace create from a
+  caller acting as the system tenant
+  (`service.WithClusterIsolationPolicyReader`);
+- a cross-tenant read of a tenant's roles or users is refused unless the
+  target's effective policy is `operator-access`;
+- `Node.TenantServiceContext` refuses a tenant whose effective policy is
+  `strict`;
+- the backup service refuses to back up or restore a shard of an isolated
+  tenant whose effective policy is `strict`
+  (`service.BackupStrictTenantError`). A backup that names no shard leaves
+  that shard out.
+
+The role and user read and `Node.TenantServiceContext` look at the policy, not
+the isolation type, so a `strict` floor covers `prefix` tenants there too.
 
 **Built: the system tenant has no lift into another tenant's IAM records.**
 `tenant.EffectiveTenant` (`pkg/tenant/context.go`) refuses a requested tenant
@@ -1626,20 +1757,19 @@ field `tenant_id`; `GET /users/list` and `GET /roles/list` name it with the
 query parameter `tenantID` (a `tenant_id` query parameter is not read, so
 `/users/list?tenant_id=default` lists the system tenant's users). Naming
 any other tenant, `default` included, in either place is refused with
-`CrossTenantDeniedError` (403) (#2113). The one way across is the system admin's read-only
+`CrossTenantDeniedError` (403). The one way across is the system admin's read-only
 `roles:*:cross` and `users:*:cross` path described under
 [Strict tenant isolation](#strict-tenant-isolation--design).
 
 **Not built: the rest of the design.**
 
-- **`ScopeSelf` loses its system lift.** The system tenant would be confined
-  to its own tenant like every other, and `permission.ScopeSelfStrict` would
-  fold into `ScopeSelf`.
+- **One self scope.** `permission.ScopeSelfStrict` would fold into
+  `ScopeSelf`; the two already behave the same.
 - **The platform plane** stays the `ScopeCross` permissions, which act on
   system-tenant records (registry, placement, pools, membership, node
   barriers, the platform audit trail) and are unaffected by the policy. The
   one exception is the system admin's read-only `roles:read:cross`,
-  `roles:list:cross`, `users:read:cross` and `users:list:cross` (#1768),
+  `roles:list:cross`, `users:read:cross` and `users:list:cross`,
   which reach an `operator-access` tenant's roles and users and never a
   strict tenant's (strict is the default on every FIPS node).
 - **Tenant data is never reachable from outside the tenant**, under either
@@ -1648,7 +1778,7 @@ any other tenant, `default` included, in either place is refused with
   verb under every policy. A seal discloses nothing, and unseal stays with the
   tenant's own credential holders.
 
-### Backups of a strict tenant (S10)
+### Backups of a strict tenant
 
 - **The rule.** The platform takes a tenant's backup only if the archive it
   produces can be opened by the tenant's credential alone, **and** the
@@ -1676,7 +1806,7 @@ its seal monitor. This design depends on that record, and constrains it:
 - **Its unseal model is per node.** No key moves between nodes, and there is
   no common root key to deliver. Each node verifies the credential against its
   own verifier and unseals its own replica key. The CLI sends
-  `tenant barrier-init` to every serving node; unseal and rekey are sent to one
+  a passphrase `tenant barrier-init` to every serving node; unseal and rekey are sent to one
   node at a time.
 - **Rekey is per node.** There is no shared root key to rotate.
   - A credential change (a new passphrase or a new share set) re-wraps each
@@ -1690,7 +1820,7 @@ its seal monitor. This design depends on that record, and constrains it:
   gets the verifier, not a key, and unseals at the next fan-out. For a
   system-managed tenant, it generates its key on arrival.
 
-### Feature gates and upgrade
+### Feature gate and upgrade
 
 **`per-node-barrier-keys` (`featuregate.PerNodeBarrierKeys`)** is an
 activation-based cluster feature (`pkg/cluster/featuregate`), built like `cluster-seal`. It adds no Raft command:
@@ -1799,13 +1929,13 @@ acknowledgements are ordinary metadata writes.
 - **Deliver the tenant key at unseal time from the unsealing node.**
   Rejected: it is key transport, which per-node keys forbid.
 - **Redirect the client to a serving node.** Rejected in favour of
-  passthrough (S6). A redirect makes every client implement reconnection
+  passthrough. A redirect makes every client implement reconnection
   and exposes the serving set to any holder of a tenant certificate.
 - **On-behalf forwarding from a non-serving node.** Rejected. The serving node
   would trust another node's claim of proof of possession, so a compromised
   non-serving node could act as any user whose public certificate it had
   seen.
-- **An operator-held one-time bootstrap credential.** Rejected (S7). The
+- **An operator-held one-time bootstrap credential.** Rejected. The
   platform would hold, even briefly, a credential that creates the
   tenant's first admin.
 - **One global "strict" bit per permission.** Rejected: two tenancy mechanisms
@@ -1814,30 +1944,26 @@ acknowledgements are ordinary metadata writes.
   Rejected. Identity is tenant-wide, and a tenant with no database still has
   users.
 
-### Rulings
+### Design decisions
 
-| # | Question | Ruling |
-|---|---|---|
-| **S1** | Cluster-wide only, or per tenant? | **B.** The cluster sets a floor. A tenant may opt into `strict` under an `operator-access` floor. |
-| **S2** | May `strict` include `prefix` tenants? | The policy applies to isolated tenants only; a shared (`prefix`) tenant is never refused by the floor. |
-| **S3** | What becomes of `barrier` mode? | **A.** Barrier tenants get a home group. |
-| **S4** | Must a strict tenant's Raft log be under the tenant's key? | **Yes.** A strict tenant never has a node-key log. It uses the dedicated-WAL mechanism: mandatory, failing closed, in every run mode, sealed in order, evicted and restarted with its group, under per-node keys; key rotation is a later phase. |
-| **S5** | May database names appear in system records? | **B.** No. System records use opaque database ids. |
-| **S6** | How does a non-serving node reach the serving set? | **B.** Layer-4 passthrough of the still-encrypted connection. Never a redirect; never an on-behalf forward. |
-| **S7** | Where does a tenant's first admin come from? | **B.** From a CSR supplied at tenant create. No operator-held bootstrap credential. |
-| **S8** | May the platform delete a strict tenant? | **A.** Yes, audited. |
-| **S9** | Where does the tenant audit trail live? | **B.** In the tenant's home group, replicated, hash-chained, under the tenant's key: the replicated audit chain ([../audit/](../audit/), `audit.Chain`, `OpAuditAppend`). The platform trail is replicated the same way, in the system shard. No trail is node-local, because a node-local trail is lost with its node and no cluster backup restores it. |
-| **S10** | Who backs up a tenant's groups? | **B, else A.** A platform-made archive that only the tenant can open, if it can be built without platform read access; otherwise tenant-only backups. |
+| Question | Decision |
+|---|---|
+| Is the policy cluster-wide or per tenant? | The cluster sets a floor. A tenant may opt into `strict` under an `operator-access` floor. |
+| Does `strict` cover `prefix` tenants? | Not for storage or creation: those rules apply to isolated tenants only, and the floor never refuses a shared tenant's create. The cross-tenant read and `TenantServiceContext` refusals apply to every tenant. |
+| Do `barrier` tenants get a home group? | Yes. |
+| Must a strict tenant's Raft log be under the tenant's key? | Yes. Built for the home group; for a database it is an opt-in today. |
+| May database names appear in system records? | No: opaque database ids. Not built; placement is keyed by name. |
+| How does a non-serving node reach the serving set? | Layer-4 passthrough of the still-encrypted connection, never a redirect or an on-behalf forward. Not built. |
+| Where does a tenant's first admin come from? | A CSR or certificate supplied at tenant create. |
+| May the platform delete a strict tenant? | Yes, audited. |
+| Where does the tenant audit trail live? | In the tenant's home group, replicated and hash-chained under the tenant's key. Not built; see [Remaining work](engineering.md#remaining-work). |
+| Who backs up a tenant's groups? | A platform-made archive only the tenant can open, or tenant-only backups. Not built. |
 
-Standing rules that also apply:
-- **No backward-compatibility code.** Pre-release tenants are re-created, not
-  migrated. The one exception is the rolling-upgrades wire rule: a release
-  speaks exactly one previous release's wire, chosen by version negotiation and
-  deleted in the release after ([SPEC.md](../SPEC.md) Boundaries, owner
-  decision 231 (a)).
-- **Changes ship behind the cluster feature gate** (`pkg/cluster/featuregate`).
+Pre-release tenants are re-created, not migrated. Cluster-wide changes ship
+behind a cluster feature (`pkg/cluster/featuregate`).
 
 Open question: SNI as the passthrough routing input.
+
 
 ## Component boundaries
 
@@ -1916,10 +2042,9 @@ Open question: SNI as the passthrough routing input.
 
 ## Companion documents
 
-- [scoping.md](../scoping.md) — tenant and database scoping in detail.
-- [seal/multi-tenant.md](../seal/multi-tenant.md) — `BarrierRegistry`,
-  `TenantBarrier`, per-tenant DEK isolation and key-management modes.
-- [Strict tenant isolation](#strict-tenant-isolation--design) — the ruled
+- [engineering.md](engineering.md#tenant-barrier-registry) — `BarrierRegistry`,
+  `TenantBarrier` and seal strategy resolution.
+- [Strict tenant isolation](#strict-tenant-isolation--design) — the
   design that moves every non-required tenant record out of the system tenant.
-- [deployment-multi-node-raft.md](../deployment-multi-node-raft.md) — deploying
+- [deployment/user.md](../deployment/user.md#run-dedicated-raft-databases-across-nodes) — deploying
   multi-node IsolationRaft tenant clusters end to end.
