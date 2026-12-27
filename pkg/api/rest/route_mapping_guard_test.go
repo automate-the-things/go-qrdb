@@ -556,6 +556,8 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		{"POST", "/service-principals/{id}/certificates", permission.ServicePrincipalsBindCredential},
 		{"POST", "/service-principals/{id}/client-credentials", permission.ServicePrincipalsBindCredential},
 		{"DELETE", "/service-principals/{id}/credentials/{credentialId}", permission.ServicePrincipalsUnbindCredential},
+		{"PUT", "/service-principals/{id}/roles/{roleId}", permission.RolesAssign},
+		{"DELETE", "/service-principals/{id}/roles/{roleId}", permission.RolesUnassign},
 	}
 
 	for _, tc := range cases {

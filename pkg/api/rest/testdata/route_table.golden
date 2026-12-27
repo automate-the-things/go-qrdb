@@ -9,6 +9,7 @@ DELETE /kv/*
 DELETE /roles/{id}
 DELETE /service-principals/{id}
 DELETE /service-principals/{id}/credentials/{credentialId}
+DELETE /service-principals/{id}/roles/{roleId}
 DELETE /ts/series/{metric}
 DELETE /users/{id}
 DELETE /users/{id}/cert-bindings/{thumbprint}
@@ -331,6 +332,7 @@ PUT /groups/{id}
 PUT /kv
 PUT /kv/*
 PUT /roles/{id}
+PUT /service-principals/{id}/roles/{roleId}
 PUT /ts/series/{metric}/retention
 PUT /users/{id}
 PUT /v1/abac/policies/{name}

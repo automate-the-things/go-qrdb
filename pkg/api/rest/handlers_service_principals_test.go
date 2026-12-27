@@ -14,14 +14,18 @@
 package rest
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal/principaltest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -216,4 +220,47 @@ func TestServicePrincipalRoutes_AbsentWithoutTheStore(t *testing.T) {
 			t.Errorf("%s %s without a store: %d, want 404", r[0], r[1], rec.Code)
 		}
 	}
+}
+
+// statusError is a refused request.
+type statusError int
+
+func (e statusError) Error() string { return http.StatusText(int(e)) }
+
+// TestManagedServicePrincipalRoutes runs the contract of a managed principal
+// through the router.
+func TestManagedServicePrincipalRoutes(t *testing.T) {
+	s := newPrincipalServer(t)
+	s.roleSvc = authtest.BuiltInRoles(t, "acme")
+	call := func(ctx context.Context, method, path string, body any) (*serviceprincipal.ServicePrincipal, error) {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		s.dispatch(rec, httptest.NewRequest(method, path, strings.NewReader(string(raw))).WithContext(ctx))
+		if rec.Code >= http.StatusBadRequest {
+			return nil, statusError(rec.Code)
+		}
+		var p serviceprincipal.ServicePrincipal
+		if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+			t.Fatalf("decode %s: %v", rec.Body, err)
+		}
+		return &p, nil
+	}
+	is := func(want int) func(error) bool {
+		return func(err error) bool { return errors.Is(err, statusError(want)) }
+	}
+	principaltest.CheckManaged(t, principaltest.ManagedVerbs{
+		Create: func(ctx context.Context, req *serviceprincipal.CreateRequest) (*serviceprincipal.ServicePrincipal, error) {
+			return call(ctx, http.MethodPost, "/service-principals", req)
+		},
+		Bind: func(ctx context.Context, id, roleID string) (*serviceprincipal.ServicePrincipal, error) {
+			return call(ctx, http.MethodPut, "/service-principals/"+id+"/roles/"+roleID, nil)
+		},
+		Unbind: func(ctx context.Context, id, roleID string) (*serviceprincipal.ServicePrincipal, error) {
+			return call(ctx, http.MethodDelete, "/service-principals/"+id+"/roles/"+roleID, nil)
+		},
+		Denied: is(http.StatusForbidden), NotFound: is(http.StatusNotFound), Invalid: is(http.StatusBadRequest),
+	}, "acme", "globex", role.SystemRoleID("acme", role.RoleNameUser))
 }
