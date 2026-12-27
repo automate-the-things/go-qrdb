@@ -109,7 +109,7 @@ func TestManagedConnection_LoadState_Stored(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Additional error type coverage (distinct from _Message tests in other files)
+// ProfileNotFoundError, ProfileValidationError — Error() message
 // ---------------------------------------------------------------------------
 
 func TestProfileNotFoundError_Error(t *testing.T) {

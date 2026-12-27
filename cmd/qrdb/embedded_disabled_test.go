@@ -13,7 +13,7 @@
 
 //go:build !qrdb_embedded && !integration
 
-// coverage_gap_stub_test.go tests the stub implementations of
+// Tests of the stub implementations of
 // DatabaseInstanceRegistry and embedded connection when qrdb_embedded is NOT
 // compiled in. Under qrdb_embedded, the real registry is used and the stub
 // behaviour does not apply.
