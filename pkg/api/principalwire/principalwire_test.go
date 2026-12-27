@@ -30,6 +30,10 @@ func record() *serviceprincipal.ServicePrincipal {
 		State:     serviceprincipal.StateDisabled,
 		CreatedAt: time.Date(2026, 12, 26, 1, 2, 3, 4, time.UTC),
 		UpdatedAt: time.Date(2026, 12, 26, 5, 6, 7, 8, time.UTC),
+		Credentials: []serviceprincipal.Credential{
+			{ID: "c-1", Kind: serviceprincipal.CredentialCertificate, Name: "billing-1", Issuer: "a1", CreatedAt: time.Date(2026, 12, 26, 2, 0, 0, 1, time.UTC)},
+			{ID: "c-2", Kind: serviceprincipal.CredentialClient, SecretRef: "ref", CreatedAt: time.Date(2026, 12, 26, 3, 0, 0, 1, time.UTC)},
+		},
 	}
 }
 
@@ -49,10 +53,22 @@ func TestRecordRoundTrip(t *testing.T) {
 	}
 }
 
+func TestClientCredentialRoundTrip(t *testing.T) {
+	made := &serviceprincipal.ClientCredential{ServicePrincipal: record(), CredentialID: "c-2", ClientID: "client", Secret: "s"}
+	got, err := ClientCredentialFromProto(ClientCredentialToProto(made))
+	if err != nil || !reflect.DeepEqual(got, made) {
+		t.Fatalf("round trip = %+v, %v, want %+v", got, err, made)
+	}
+}
+
 func TestRequestsRoundTrip(t *testing.T) {
 	create := &serviceprincipal.CreateRequest{TenantID: "acme", Name: "billing"}
 	if got := CreateFromProto(CreateToProto(create)); !reflect.DeepEqual(got, create) {
 		t.Fatalf("create = %+v", got)
+	}
+	bind := &serviceprincipal.BindCertificateRequest{ID: "id-1", Name: "billing-1", Issuer: "a1"}
+	if got := BindFromProto(BindToProto(bind)); !reflect.DeepEqual(got, bind) {
+		t.Fatalf("bind = %+v", got)
 	}
 	list := &serviceprincipal.ListRequest{TenantID: "acme", Page: 2, PageSize: 7}
 	if got := ListFromProto(ListToProto(list)); !reflect.DeepEqual(got, list) {
@@ -81,12 +97,15 @@ func TestPageRoundTrip(t *testing.T) {
 }
 
 func TestBadTimestampIsRefused(t *testing.T) {
-	for _, field := range []string{"created_at", "updated_at"} {
+	for _, field := range []string{"created_at", "updated_at", "credentials.created_at"} {
 		m := ToProto(record())
-		if field == "created_at" {
+		switch field {
+		case "created_at":
 			m.CreatedAt = "yesterday"
-		} else {
+		case "updated_at":
 			m.UpdatedAt = ""
+		default:
+			m.Credentials[1].CreatedAt = "tomorrow"
 		}
 		_, err := FromProto(m)
 		var bad *TimestampError
@@ -95,6 +114,9 @@ func TestBadTimestampIsRefused(t *testing.T) {
 		}
 		if _, err := PageFromProto(&pb.ListServicePrincipalsResponse{ServicePrincipals: []*pb.ServicePrincipal{m}}); !errors.As(err, &bad) {
 			t.Fatalf("page with bad %s: %v", field, err)
+		}
+		if _, err := ClientCredentialFromProto(&pb.ServicePrincipalClientCredential{ServicePrincipal: m}); !errors.As(err, &bad) {
+			t.Fatalf("client credential with bad %s: %v", field, err)
 		}
 	}
 }
