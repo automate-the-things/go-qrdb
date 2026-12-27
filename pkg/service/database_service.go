@@ -1710,7 +1710,10 @@ func (s *DatabaseService) sealOwnedDatabase(ctx context.Context, db *database.Da
 		_, err := s.sealer.Seal(ctx, s.databaseBarrier(ctx, db.Name()), clusterseal.PrincipalFrom(ctx))
 		return err
 	}
-	err := s.sealDatabaseHere(db)
+	// Recorded on this node before the barrier is sealed: a node that opens
+	// the barrier by its key reference must not undo its owner's seal after a
+	// restart. A record that cannot be written leaves the database unsealed.
+	err := s.barrierMgr.SealOwned(ctx, db.Name(), db.TenantID(), func() error { return s.sealDatabaseHere(db) })
 	if err != nil && !isDrainTimeout(err) {
 		return err
 	}
@@ -1780,7 +1783,12 @@ func isDrainTimeout(err error) bool {
 // UnsealDatabase unseals the encryption barrier for the named database on
 // this node, owner only. When the database's cluster seal record says sealed,
 // the same call clears it; if the clear cannot be written the barrier is
-// sealed again and the call fails.
+// sealed again and the call fails. The owner's seal this node recorded is
+// cleared the same way (database.DatabaseBarrierManager.UnsealDatabase).
+//
+// A database whose barrier names a key reference takes no credentials: an
+// empty call asks the key provider again, and a key supplied is refused with
+// *database.ProviderBarrierKeyRefusedError.
 func (s *DatabaseService) UnsealDatabase(ctx context.Context, name string, creds seal.Credentials) error {
 	db, err := s.authorizeDatabaseTenant(ctx, name)
 	if err != nil {
@@ -1811,7 +1819,8 @@ func (s *DatabaseService) DatabaseBarrierStatus(ctx context.Context, name string
 		return nil, err
 	}
 	return &DatabaseBarrierStatusInfo{
-		BarrierStatus: st,
+		BarrierStatus: st.BarrierStatus,
+		KeyProvider:   st.KeyProvider,
 		ClusterSeal:   clusterseal.ReportOf(s.sealer, s.databaseBarrier(ctx, name)),
 	}, nil
 }
