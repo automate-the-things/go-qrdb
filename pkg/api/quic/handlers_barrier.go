@@ -57,8 +57,9 @@ func (s *Server) handleBarrierInitialize(ctx context.Context, payload []byte) ([
 	return nil, nil
 }
 
-// handleBarrierUnseal unseals the storage barrier with a secret credential
-// by delegating to the barrier service layer.
+// handleBarrierUnseal unseals the storage barrier with a secret credential,
+// then hands the optional backend PIN to the embedding program
+// (service.UnsealWithBackendPin).
 func (s *Server) handleBarrierUnseal(ctx context.Context, payload []byte) ([]byte, error) {
 	if s.barrierSvc == nil {
 		return nil, &ServiceNotConfiguredError{Service: "barrier"}
@@ -69,8 +70,9 @@ func (s *Server) handleBarrierUnseal(ctx context.Context, payload []byte) ([]byt
 		return nil, &UnmarshalError{Err: err}
 	}
 	defer secure.Wipe(req.GetSecret())
+	defer secure.Wipe(req.GetBackendPin())
 
-	if err := s.barrierSvc.BarrierUnseal(ctx, req.GetSecret()); err != nil {
+	if err := service.UnsealWithBackendPin(ctx, s.barrierSvc, req.GetSecret(), req.GetBackendPin()); err != nil {
 		return nil, err
 	}
 

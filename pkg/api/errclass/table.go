@@ -347,6 +347,10 @@ var dataPlaneRules = []rule{
 	// A seal-disabled node's barrier is protection none: a verb that would
 	// change it is refused for the node's configuration, not retried.
 	as(&service.SealDisabledError{}, FailedPrecondition),
+	// An unseal request's backend PIN: the node takes none, or the program
+	// refused it with the barrier open. Neither is retried as it stands.
+	as(&seal.BackendPinUnsupportedError{}, FailedPrecondition),
+	as(&seal.BackendPinRefusedError{}, FailedPrecondition),
 	// A tenant without a dedicated barrier keeps no credential store: a
 	// state of the tenant, not a missing node capability (go-qrdb#2081).
 	as(&service.NoTenantCredentialStoreError{}, FailedPrecondition),

@@ -15,6 +15,7 @@ package sdk
 
 import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clustermig"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -145,6 +146,17 @@ type SystemBarrierInitRefusedError = service.SystemBarrierInitRefusedError
 // and it reports unsealed, so a seal, unseal, initialize, rekey or holder
 // verb is refused (see service.SealDisabledError).
 type SealDisabledError = service.SealDisabledError
+
+// BackendPinUnsupportedError is returned by an unseal request that carries a
+// backend PIN on a node with no receiver for one (node.WithBackendPinReceiver);
+// the barrier was not touched (see seal.BackendPinUnsupportedError).
+type BackendPinUnsupportedError = seal.BackendPinUnsupportedError
+
+// BackendPinRefusedError is returned by an unseal request whose backend PIN
+// the program's receiver refused. The barrier is open. In process it wraps the
+// receiver's error; a remote client gets the type without it (see
+// seal.BackendPinRefusedError).
+type BackendPinRefusedError = seal.BackendPinRefusedError
 
 // UserAuthFactorServicer is the service-layer interface for per-user auth
 // factor management.

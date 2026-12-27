@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/secure"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -64,19 +65,32 @@ func (t *Transport) BarrierInitialize(ctx context.Context, req *transport.Barrie
 }
 
 // BarrierUnseal unseals the barrier using the master key by delegating
-// to the injected BarrierServicer.
+// to the injected BarrierServicer, then hands BackendPin, when the request
+// carries one, to the program's receiver. A request that carries one is
+// checked for seal:unseal first, on a sealed and on an open barrier alike.
 func (t *Transport) BarrierUnseal(ctx context.Context, req *transport.BarrierUnsealRequest) error {
+	defer req.WipePINs()
 	ctx, err := t.admit(ctx, "BarrierUnseal")
 	if err != nil {
+		return err
+	}
+	if err := transport.RefuseConsumedPINs("BarrierUnseal", req); err != nil {
 		return err
 	}
 	// BarrierUnseal is a sealed-window verb (pkg/api/sealedwindow.VerbBarrierUnseal): public on every transport's boot-time sealed listener, because an
 	// embedded node has no IAM store to authenticate against while sealed.
 	// It is gated by the unseal secret the barrier strategy verifies, not an RBAC permission.
+	// A backend PIN is not the unseal's own business, and an open barrier
+	// verifies no secret, so the caller of one is authorized.
+	if len(req.BackendPin) != 0 && t.authMW != nil {
+		if err := t.authMW.AuthorizeTenant(ctx, tenant.FromContext(ctx), permission.SealUnseal); err != nil {
+			return err
+		}
+	}
 	if t.barrierSvc == nil {
 		return &NilServiceError{Service: "BarrierServicer"}
 	}
-	return t.barrierSvc.BarrierUnseal(ctx, req.Secret)
+	return service.UnsealWithBackendPin(ctx, t.barrierSvc, req.Secret, req.BackendPin)
 }
 
 // BarrierChangePassphrase implements transport.BarrierClient. It is gated

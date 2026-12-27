@@ -77,13 +77,31 @@ func (r *BarrierInitializeRequest) WipePINs() {
 
 // BarrierUnsealRequest holds the secret used to unseal the barrier when
 // the barrier was initialized with a single-master-key strategy
-// (--barrier-strategy=software). PIN fields are intentionally absent —
-// unseal uses the strategy's passphrase directly and requires no PIN
-// authorization.
+// (--barrier-strategy=passphrase).
+//
+// BackendPin is optional: the PIN of the embedding program's own key backend.
+// It takes no part in the unseal. The node that is called hands it to the
+// program's receiver (node.WithBackendPinReceiver) once its barrier is open,
+// and never before. A node with no receiver refuses the request with
+// *seal.BackendPinUnsupportedError and stays sealed. A PIN the receiver
+// refuses is answered with *seal.BackendPinRefusedError and the barrier stays
+// open; the PIN is then given again with another unseal request, which on an
+// open barrier hands over the PIN and changes nothing else.
 //
 // Secret is caller-owned wipeable bytes; see BarrierInitializeRequest.
+// BackendPin is consumed like SOPin and UserPin there: the transport zeroes it
+// when the call returns.
 type BarrierUnsealRequest struct {
-	Secret []byte `json:"secret"`
+	Secret     []byte `json:"secret"`
+	BackendPin Secret `json:"backend_pin,omitempty"`
+}
+
+// WipePINs zeroes BackendPin. Every transport defers it at the top of
+// BarrierUnseal; it is a no-op on a nil request.
+func (r *BarrierUnsealRequest) WipePINs() {
+	if r != nil {
+		r.BackendPin.Wipe()
+	}
 }
 
 // BarrierChangePassphraseRequest changes the passphrase of the unsealed,

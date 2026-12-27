@@ -51,6 +51,7 @@ var refusals = []refusalEncoder{
 	lockRefusal,
 	serverWriteRefusal,
 	barrierKeyRefusal,
+	backendPinRefusal,
 	barrierRefusal,
 	adminCredentialRequiresCARefusal,
 	backendIsolationRefusal,
@@ -93,6 +94,19 @@ func featureGateRefusal(err error) (string, map[string]string, bool) {
 	}
 	if e, ok := errors.AsType[*featuregate.UnsupportedFeatureError](err); ok {
 		return featuregate.ReasonUnsupportedFeature, e.Metadata(), true
+	}
+	return "", nil, false
+}
+
+// backendPinRefusal names the two refusals of an unseal request's backend PIN,
+// so a remote client learns from the type whether the barrier is open. The
+// receiver's error is not on the wire (isWireLeaf).
+func backendPinRefusal(err error) (string, map[string]string, bool) {
+	if _, ok := errors.AsType[*seal.BackendPinUnsupportedError](err); ok {
+		return barrierkeywire.ReasonBackendPinUnsupported, nil, true
+	}
+	if _, ok := errors.AsType[*seal.BackendPinRefusedError](err); ok {
+		return barrierkeywire.ReasonBackendPinRefused, nil, true
 	}
 	return "", nil, false
 }

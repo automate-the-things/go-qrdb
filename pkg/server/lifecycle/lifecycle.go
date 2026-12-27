@@ -492,6 +492,11 @@ type Infra struct {
 	// bucket. BuildServices does not close an injected limiter.
 	HolderActLimiter ratelimit.Limiter
 
+	// BackendPinReceiver, when non-nil, is handed the backend PIN of an unseal
+	// request once the node barrier is open. Nil refuses a request that
+	// carries one with *seal.BackendPinUnsupportedError.
+	BackendPinReceiver func(ctx context.Context, pin []byte) error
+
 	// KeyWrapRegistry is the canonical name->factory lookup for key-wrap
 	// (KEK) providers the Backup service resolves BackupOptions.
 	// KeyProviderID through. qrdb provides a default registry holding only
@@ -2799,7 +2804,7 @@ func BuildSealServicesOnly(ctx context.Context, infra Infra) (*Node, error) {
 		return nil, err
 	}
 	n.Ceremony = service.NewCeremonyService(ceremonyCoreSvc)
-	n.Barrier = service.NewBarrierServiceWithCeremony(infra.SealBarrier, ceremonyCoreSvc)
+	n.Barrier = service.NewBarrierServiceWithCeremony(infra.SealBarrier, ceremonyCoreSvc, backendPinOpts(infra)...)
 
 	if infra.BarrierRegistry != nil {
 		tenantOpts := buildTenantServiceOpts(infra)
@@ -2926,9 +2931,18 @@ func databaseUnsealGate(sealer clusterseal.Sealer) func(name, tenantID string) b
 	}
 }
 
+// backendPinOpts returns the BarrierService options an unseal request's backend
+// PIN needs, in the sealed window and after it alike.
+func backendPinOpts(infra Infra) []service.BarrierServiceOption {
+	return []service.BarrierServiceOption{
+		service.WithBackendPinReceiver(infra.BackendPinReceiver),
+		service.WithBarrierAuditLogger(infra.AuditLogger),
+	}
+}
+
 // barrierServiceOpts returns the BarrierService options infra asks for.
 func (n *Node) barrierServiceOpts(infra Infra) []service.BarrierServiceOption {
-	var opts []service.BarrierServiceOption
+	opts := backendPinOpts(infra)
 	if infra.ClusterSealer != nil {
 		opts = append(opts, service.WithClusterSealer(infra.ClusterSealer))
 	}
