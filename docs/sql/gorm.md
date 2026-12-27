@@ -1,6 +1,6 @@
 # GORM
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 QRDB runs under [GORM](https://gorm.io) through the **stock**
@@ -151,7 +151,7 @@ To reach a running `qrdbd` over its MySQL wire port, use
 `gorm.io/driver/mysql`'s own `mysql.Open` with a go-sql-driver DSN and mTLS,
 not `qrdbgorm.Open`, which serves only the in-process schemes. It is the same
 dialector either way. QRDB's MySQL listener
-speaks MySQL, and its authentication is mTLS-only (CN maps to the username, OU
+speaks MySQL, and it authenticates by client certificate (CN maps to the username, OU
 to the tenant); see [architecture.md](architecture.md#trust-boundaries). The same applies to
 `gorm.io/driver/postgres` against the PostgreSQL listener.
 
