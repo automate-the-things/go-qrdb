@@ -73,10 +73,12 @@ The daemon selects the mode with `mode: standalone | raft` in YAML or
 - **Precedence is build tag > run mode > config.** Config narrows only. Asking
   config to enable what the mode forbids or the binary lacks is a **validation
   error**, not a silent no-op.
-- **`pkg/capabilities` is the single runtime truth.** At boot the composition
-  root seals the effective profile (build tags ∩ mode ∩ config) via
-  `capabilities.Seal(cfg.EffectiveCapabilities())`. `admin capabilities` reports
-  it faithfully, including a `mode` field.
+- **The effective profile is build tags ∩ mode ∩ config**
+  (`cfg.EffectiveCapabilities()`), narrowed on a raft node to what its `sm_type`
+  serves. The daemon seals it for the process with `capabilities.Seal`. An
+  embedded node (`sdk/go/node`) pins it to itself instead, because one process
+  may host several nodes. `admin capabilities` reports it, including a `mode`
+  field.
 - **A `false` from the capability registry is three-way ambiguous** by design:
   not compiled, mode-gated, or config-disabled. The `mode` field plus the build
   is what disambiguates.
