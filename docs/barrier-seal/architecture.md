@@ -33,7 +33,7 @@ go-xkms/pkg/seal/              Hardware strategies (TPM2, PKCS#11, AWS KMS, GCP 
                                registered into a qrdb StrategyRegistry at composition time
 ```
 
-- **go-quicraft** defines the barrier interfaces (`Barrier`, `SnapshotBarrier`, `EpochTracker`) and a minimal default implementation with AES-256-GCM, epoch rotation, deployment ID isolation, brute-force protection, and go-enclave locked-memory protection. It also owns the baseline software-shape strategies: `SoftwareStrategy` (passphrase-based) and `NoneStrategy` (no encryption).
+- **go-quicraft** defines the minimal `Barrier` with AES-256-GCM, epoch rotation, deployment ID isolation, brute-force protection, and go-enclave locked-memory protection. It also owns the baseline software-shape strategies: `SoftwareStrategy` (passphrase-based) and `NoneStrategy` (no encryption).
 - **go-qrdb** wraps go-quicraft's barrier in `StorageBarrier`, adding all database-layer features. The `pkg/dek/` package is the per-tenant data encryption keyring: versioned application keys stored in each tenant's own store, wrapped by the tenant's barrier — see [tenant-dek](../tenant-dek/architecture.md).
 - **go-xkms** ships hardware `SealingStrategy` implementations and registers them into a qrdb `StrategyRegistry` so qrdb can resolve `--barrier-strategy <name>` at init time without importing any HSM SDK.
 
@@ -59,7 +59,7 @@ Hardware strategies (`tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`,
 When several strategies are registered the caller must name one at
 initialization (`--barrier-strategy <name>`); qrdb returns
 `ErrNoStrategySpecified` if it cannot choose. With exactly one registered, that
-one is selected unconditionally.
+one is selected if it is available.
 
 ## What can change after initialization
 
@@ -114,7 +114,7 @@ mechanism and has no meaning for a single passphrase.
 
 ## The strategy registry
 
-`StrategyRegistry` decouples the daemon from concrete strategy implementations. The daemon reads `seal.strategy` from its configuration and `ResolveSystemStrategies` (`pkg/seal/system_strategy.go`) calls `LookupFactory` on the registry; the registry returns a `StrategyFactory` that constructs the strategy on demand. (`pkg/seal/strategy_registry.go:39-58`)
+`StrategyRegistry` decouples the daemon from concrete strategy implementations. The daemon reads `seal.strategy` from its configuration and `ResolveSystemStrategies` (`pkg/seal/system_strategy.go`) calls `LookupFactory` on the registry; the registry returns a `StrategyFactory` that constructs the strategy on demand. (`pkg/seal/strategy_registry.go`)
 
 ```go
 type StrategyRegistry interface {
@@ -131,7 +131,7 @@ Every strategy a factory returns keeps one error contract: `UnsealRootKey` repor
 
 ### Defaults — `NewDefaultStrategyRegistry`
 
-`NewDefaultStrategyRegistry()` (`pkg/seal/strategy_registry.go:88-98`) returns a registry pre-populated with the two software strategies qrdb owns outright:
+`NewDefaultStrategyRegistry()` (`pkg/seal/strategy_registry.go`) returns a registry pre-populated with the two software strategies qrdb owns outright:
 
 - `StrategyPassphrase` — built via `NewDeferredSoftwareStrategy()` so the passphrase can be supplied at Initialize/Unseal time rather than at construction.
 - `StrategyNone` — built via `NewNoneStrategy()`.
@@ -143,7 +143,7 @@ Every strategy a factory returns keeps one error contract: `UnsealRootKey` repor
 Higher layers add hardware strategies on top by handing qrdb's server constructor a registry through `WithStrategyRegistry`:
 
 ```go
-// pkg/server/server.go:1398-1400
+// pkg/server/server.go
 func WithStrategyRegistry(reg seal.StrategyRegistry) ServerOption {
     return func(o *serverOptions) { o.strategyRegistry = reg }
 }
