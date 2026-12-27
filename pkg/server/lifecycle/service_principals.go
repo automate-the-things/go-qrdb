@@ -37,8 +37,9 @@ type ServicePrincipals struct {
 // BuildServicePrincipals builds the service principal store: routed to each
 // tenant's own store through resolver, or, when resolver is nil, over shared
 // with its records keyed by tenant. A create on a clustered host waits for
-// featuregate.ServicePrincipalRecords and a new credential for
-// featuregate.ServicePrincipalCredentials. credentials is the node's
+// featuregate.ServicePrincipalRecords, a new credential for
+// featuregate.ServicePrincipalCredentials, and a managed principal and a role
+// binding for featuregate.ServicePrincipalManaged. credentials is the node's
 // credential service, which keeps the secrets of client credentials; without
 // one (nil) no client credential is made or accepted. A nil logger audits
 // nothing.
@@ -49,6 +50,9 @@ func BuildServicePrincipals(resolver tenant.StoreResolver, shared kvstore.KVStor
 	}
 	if gate := storedFormRequired(host, featuregate.ServicePrincipalCredentials); gate != nil {
 		opts = append(opts, serviceprincipal.WithCredentialGate(gate))
+	}
+	if gate := storedFormRequired(host, featuregate.ServicePrincipalManaged); gate != nil {
+		opts = append(opts, serviceprincipal.WithManagedGate(gate))
 	}
 	if secrets := service.NewReservedCredentials(credentials); secrets != nil {
 		opts = append(opts, serviceprincipal.WithSecretStore(secrets))

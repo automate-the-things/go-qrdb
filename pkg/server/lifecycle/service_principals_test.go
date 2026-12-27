@@ -18,9 +18,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -78,6 +80,38 @@ func TestBuildServicePrincipals_CredentialsWaitForTheirFeature(t *testing.T) {
 	}
 	if _, err := built.Store.CreateClientCredential(ctx, p.ID); !errors.Is(err, serviceprincipal.ErrNoSecretStore) {
 		t.Fatalf("CreateClientCredential without a credential service = %v, want ErrNoSecretStore", err)
+	}
+}
+
+// TestBuildServicePrincipals_ManagedWaitsForItsFeature: a member that does
+// not know a managed principal would accept it anywhere and drop its roles.
+func TestBuildServicePrincipals_ManagedWaitsForItsFeature(t *testing.T) {
+	ctx := auth.WithIdentity(tenant.WithTenantID(t.Context(), "acme"), &auth.Identity{Subject: "ann", TenantID: "acme", UserID: 7})
+	host := gatedHost{enabled: map[feature.Feature]bool{featuregate.ServicePrincipalRecords: true}}
+	built, err := BuildServicePrincipals(nil, kvstore.NewMemoryKVStore(), host, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := built.Store.Create(ctx, &serviceprincipal.CreateRequest{Name: "plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roleID := role.SystemRoleID("acme", role.RoleNameAdmin)
+	allow := func(context.Context, string, string, []string, []string) error { return nil }
+	managed := &serviceprincipal.CreateRequest{Name: "billing", Managed: true}
+	var notActive *feature.NotActiveError
+	if _, err := built.Store.Create(ctx, managed); !errors.As(err, &notActive) || notActive.Feature != featuregate.ServicePrincipalManaged {
+		t.Fatalf("Create managed before activation = %v, want NotActiveError(%s)", err, featuregate.ServicePrincipalManaged)
+	}
+	if _, err := built.Store.BindRole(ctx, plain.ID, roleID, allow); !errors.As(err, &notActive) || notActive.Feature != featuregate.ServicePrincipalManaged {
+		t.Fatalf("BindRole before activation = %v, want NotActiveError(%s)", err, featuregate.ServicePrincipalManaged)
+	}
+	host.enabled[featuregate.ServicePrincipalManaged] = true
+	if _, err := built.Store.Create(ctx, managed); err != nil {
+		t.Fatalf("Create managed after activation: %v", err)
+	}
+	if _, err := built.Store.BindRole(ctx, plain.ID, roleID, allow); err != nil {
+		t.Fatalf("BindRole after activation: %v", err)
 	}
 }
 

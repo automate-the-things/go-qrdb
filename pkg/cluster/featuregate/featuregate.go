@@ -455,10 +455,18 @@ const ServicePrincipalRecords feature.Feature = "service-principal-records"
 // member advertises this feature no credential is added.
 const ServicePrincipalCredentials feature.Feature = "service-principal-credentials"
 
+// ServicePrincipalManaged is a service principal's role bindings and what its
+// creator decided of it (pkg/serviceprincipal; go-qrdb#3011). A binary that
+// has the record but predates these accepts a managed principal on every
+// transport, lets a policy widen it, and drops both when it writes the record
+// back. Until every member advertises this feature no managed principal is
+// created and no role is bound to a service principal.
+const ServicePrincipalManaged feature.Feature = "service-principal-managed"
+
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package; the feature of a build
 // tag is appended by a file under that tag (data_features.go).
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, ServicePrincipalRecords, ServicePrincipalCredentials}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, ServicePrincipalRecords, ServicePrincipalCredentials, ServicePrincipalManaged}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {
