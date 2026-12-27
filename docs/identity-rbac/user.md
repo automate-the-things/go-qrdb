@@ -416,6 +416,23 @@ shows the server's error.
 `qrdb roles own-permissions`, run by the member, shows what they hold through
 their groups. Every verb: [cli.md](cli.md#groups).
 
+## Giving a service of your own a login
+
+A service that belongs to your tenant has a record, a **service principal**, and
+logs in with a credential bound to it:
+
+1. Create the record with the service's name.
+2. Bind a credential: a certificate your own CA issues to
+   `spiffe://<tenant>/svc/<name>`, or a client identifier and secret the server
+   makes. **The secret is shown once**; store it in the service's own secret
+   store at once.
+3. Write an ABAC policy that names the service. Without one it can log in and do
+   nothing.
+
+Unbind a credential to replace it, and disable the record to stop the service.
+Both apply at its next login. The calls and the limits:
+[api.md](api.md#a-services-credentials).
+
 ## Letting an application act inside your tenant
 
 Some applications embed qrdb and run their own **service principal** — for
