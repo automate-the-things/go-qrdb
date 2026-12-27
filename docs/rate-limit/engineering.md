@@ -1,6 +1,6 @@
 # Rate Limiting — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -25,7 +25,7 @@ func (r *Registry) Register(perm permission.Permission, policy Policy)
 func (r *Registry) Lookup(perm permission.Permission) (Policy, bool)
 func (r *Registry) Entries() map[permission.Permission]Policy
 
-// Per-method rules (enforced on gRPC and the Unix socket only; see Known gaps).
+// Per-method rules (enforced on REST, gRPC and the Unix socket; see Known gaps).
 func (r *Registry) RegisterMethod(fullMethod string, policy Policy)
 func (r *Registry) LookupMethod(fullMethod string) (Policy, bool)
 func (r *Registry) MethodEntries() map[string]Policy
@@ -56,6 +56,9 @@ func WithClock(c clock.Clock) TokenBucketOption
 func WithRateLimiter(l ratelimit.Limiter) Option
 func WithRateLimitPolicies(policies *ratelimit.Registry) Option
 
+func (m *AuthMiddleware) RateLimitPolicies() *ratelimit.Registry
+func (m *AuthMiddleware) CheckLoginRateLimit(ctx context.Context, tenantID, principal string, perm permission.Permission) error
+
 type RateLimitedError struct {
 	Permission permission.Permission
 	Method     string // set when the exhausted bucket is a method rule's
@@ -75,9 +78,9 @@ type AuthMiddlewareConfig struct {
 }
 ```
 
-`sdk/go` (an embedder consumes go-qrdb exclusively through `sdk/go`, so
-the `pkg/ratelimit` surface above, except `WithClock`, is re-exported, with
-the `RateLimit` prefix where the bare name would be ambiguous):
+`sdk/go` re-exports the types and constructors of `pkg/ratelimit`, except
+`WithClock` and the three method-rule errors, with the `RateLimit` prefix where
+the bare name would be ambiguous:
 
 ```go
 type RateLimitPolicy   = ratelimit.Policy
@@ -97,22 +100,27 @@ func WithRateLimitSweepInterval(interval time.Duration) TokenBucketOption
 ```go
 func WithRateLimitPolicies(policies *ratelimit.Registry) NodeOption
 func WithRateLimiter(l ratelimit.Limiter) NodeOption
+
+type UnknownMethodError = ratelimit.UnknownMethodError
+type BuiltinMethodRuleError = ratelimit.BuiltinMethodRuleError
+type UnenforcedMethodRuleError = ratelimit.UnenforcedMethodRuleError
 ```
 
-Both thread into the same `wiring.AuthMiddlewareConfig`
+Both options thread into the same `wiring.AuthMiddlewareConfig`
 `Node.wireClientAndServer` builds for `cmd/qrdbd` itself, so a Policy declared
 through the SDK is enforced identically on every transport the node's auth
 middleware fronts.
 
 ## Wiring
 
-`BuildAuthMiddleware` installs rate limiting **only** when
+`BuildAuthMiddleware` enforces declared policies **only** when
 `cfg.RateLimitPolicies` is non-nil. When it is set and `cfg.RateLimiter` is
 nil, `BuildAuthMiddleware` constructs the production
 `ratelimit.NewTokenBucketLimiter()`; supplying `cfg.RateLimiter` reuses an
 already-running instance (its own bucket set and reaper goroutine) instead of
-starting a second one. `cfg.RateLimiter` is ignored when
-`cfg.RateLimitPolicies` is nil.
+starting a second one. `cfg.PeerStanding.Registry`, whose open verbs carry limits
+of their own, installs the same limiter; with both registries nil,
+`cfg.RateLimiter` is ignored. The table shows `cfg.PeerStanding.Registry` nil.
 
 | `RateLimitPolicies` | `RateLimiter` | Result |
 |---|---|---|
@@ -142,9 +150,11 @@ own time. The caller that supplies a limiter closes it.
 (`openClientLimiter`; none when the section is unset) and hands the same
 instance to every listener through each package's `WithClientLimiter`
 option: `pkg/api/rest` and `pkg/api/mcp` wrap their handler in
-`Limiter.HTTP`, `pkg/api/grpc` and `pkg/api/unix` install its unary and
-stream interceptors ahead of auth, and `pkg/api/quic` calls `Admit` per
-request before the method authorizer. A nil `*Limiter` admits everything, so
+`Limiter.HTTP` (`Limiter.HTTPOnce` for gRPC-Web), `pkg/api/grpc`,
+`pkg/api/unix` and `pkg/api/etcd` install its unary and stream interceptors
+ahead of auth, `pkg/api/quic` calls `Admit` per request before the method
+authorizer, and `pkg/sql/mysql` and `pkg/sql/pgsql` charge the connection and
+each statement. A nil `*Limiter` admits everything, so
 each listener calls it unconditionally. `sdk/go/server` names the config
 (`ClientRateLimitConfig`) and the refusal (`ClientRateLimitedError`); it
 exports no constructor, so an embedder cannot build a second bucket set. The
@@ -166,6 +176,15 @@ attempt before it, not the timeout.
 permission each is charged against, by client address, before it is served:
 `health` against `admin:health`, `register` against `users:create`, and
 `invitation-redeem` against none (the service throttles it itself).
+
+### The embedded login ceremony
+
+The embedded transport's login runs before there is an identity, so it charges
+its buckets through `CheckLoginRateLimit`
+(`sdk/go/transport/embedded/login.go`). `BeginLogin` draws one bucket per tenant
+under the `Policy` for `permission.LoginBeginAttempt`. `FinishLogin` draws one
+per resolved account under the `Policy` for `permission.UserAuthFactorsLogin`.
+With no `Policy` for the permission, the step is not throttled.
 
 ## Enforcement point
 
@@ -193,9 +212,9 @@ when neither the method nor `perm` carries a `Policy` in the `Registry`.
   receiver's `Entries()` returns nil — both matching "rate limiting not
   configured," so a caller holding a possibly-nil `*Registry` needs no
   separate nil check before calling either method.
-- **`Registry.Register` panics** on an empty permission, a non-positive
-  `RatePerSecond` or `Burst`, or a duplicate registration for the same
-  permission. All three are construction-time bugs: an accidentally-invalid
+- **`Registry.Register` panics** on an empty permission, a `RatePerSecond` that
+  is not finite and positive, a non-positive `Burst`, or a duplicate registration for the same
+  permission. All are construction-time bugs: an accidentally-invalid
   or accidentally-overwritten `Policy` must fail loudly at startup, not
   silently change behavior for every caller of that permission from then on.
   `RegisterMethod` panics in the same cases, and also on a name that is not
@@ -208,8 +227,9 @@ when neither the method nor `perm` carries a `Policy` in the `Registry`.
   caller two buckets -- `""` and `tenantid.System` -- to alternate between and
   double its effective budget.
 - **`TokenBucketLimiter.Allow` is lock-free**: it never blocks on a mutex,
-  only retries its own compare-and-swap. A `Policy` with a non-positive
-  `RatePerSecond` or `Burst` is always refused (`allowed == false`,
+  only retries its own compare-and-swap. A `Policy` whose
+  `RatePerSecond` is not finite and positive, or whose `Burst` is not positive,
+  is always refused (`allowed == false`,
   `retryAfter == 0`) rather than dividing by zero or admitting unbounded
   traffic.
 - **The reaper only ever makes the next request more permissive, never
@@ -226,9 +246,9 @@ when neither the method nor `perm` carries a `Policy` in the `Registry`.
 | Transport | Mapping |
 |---|---|
 | REST | `mapHTTPAuthError` returns **429** for `*RateLimitedError`; `RESTMiddleware` sets the `Retry-After` header (RFC 9110 §10.2.3, delay-seconds, rounded up to at least 1) before writing the response |
-| gRPC / unix | `mapGRPCAuthError` returns `codes.ResourceExhausted`. The unix-socket listener registers the same `UnaryInterceptor`, so a caller over its unix-transport quota sees the identical code a TCP gRPC caller would. |
-| QUIC | `authmw.AuthFailureRateLimited` maps to `wire.StatusResourceExhausted` (`pkg/api/quic/auth.go`); the frame carries `RateLimitedError.Error()` verbatim. |
-| MCP | The tool-authorization middleware (`pkg/api/mcp/auth.go`) returns `RESOURCE_EXHAUSTED` (−32008) in the tool result's error envelope, alongside the error text. The code comes from `authmw.GRPCError`, the classifier REST and gRPC answer from, so each auth-failure class keeps its own code. `AuthFailureUnavailable` and `AuthFailureAuditUnavailable` both map to `Unavailable` on every transport: the pair exists for control flow inside `pkg/auth/middleware`, not for the wire. |
+| gRPC / unix | `mapGRPCAuthError` returns `codes.ResourceExhausted` with a RetryInfo detail. The unix-socket listener registers the same `UnaryInterceptor`, so a caller over its unix-transport quota sees the identical code a TCP gRPC caller would. |
+| QUIC | `authmw.AuthFailureRateLimited` maps to `wire.StatusResourceExhausted` (`pkg/api/quic/auth.go`); the frame carries the error text and the wait as RetryInfo. |
+| MCP | The tool-authorization middleware (`pkg/api/mcp/auth.go`) returns `RESOURCE_EXHAUSTED` (−32008) in the tool result's error envelope, with `retry_after_seconds`, alongside the error text. The code comes from `authmw.GRPCError`, the classifier REST and gRPC answer from, so each auth-failure class keeps its own code. `AuthFailureUnavailable` and `AuthFailureAuditUnavailable` both map to `Unavailable` on every transport: the pair exists for control flow inside `pkg/auth/middleware`, not for the wire. |
 | MySQL | The client-address refusal is an ERR packet with error 1226, `ER_USER_LIMIT_REACHED`, SQLSTATE `42000` (`pkg/sql/mysql/client_limit.go`), returned for the connection, from go-mysql-server's connection-authenticated hook, and for each statement. The message is `RateLimitedError.Error()`. |
 | PostgreSQL | A refused connection gets an ErrorResponse of severity `FATAL`, SQLSTATE `08004` (`sqlserver_rejected_establishment_of_sqlconnection`), written by an authentication strategy that runs ahead of the sealed-window gate and the password exchange; a refused statement (simple query, Parse, or Execute) gets one of severity `ERROR`, SQLSTATE `53400` (`configuration_limit_exceeded`), and the session stays open (`pkg/sql/pgsql/client_limit.go`). The connection refusal is written in the startup exchange because psql-wire v0.20.0 closes a connection whose session middleware returns an error without sending an ErrorResponse. |
 
@@ -290,22 +310,22 @@ when neither the method nor `perm` carries a `Policy` in the `Registry`.
   declared in Go code, at `Registry.Register` call sites, not read from
   `pkg/config` or a daemon flag. Only the
   client-address limit is configured from YAML.
-- **Per-method rules are enforced on gRPC and the Unix socket only.** `RegisterMethod`
+- **Per-method rules are not enforced on QUIC or MCP.** `RegisterMethod`
   records a rule, and the node checks every rule when it starts
   (`checkMethodRateLimitRules` in `pkg/server/server.go`). It refuses to
-  start with `*ratelimit.UnenforcedMethodRuleError` while the REST, QUIC or MCP
+  start with `*ratelimit.UnenforcedMethodRuleError` while the QUIC or MCP
   listener is enabled, because the table of listeners that enforce method rules
-  (`methodRuleTransports`) holds only gRPC and the Unix socket. It also refuses a rule on a method no
+  (`methodRuleTransports`) holds only REST, gRPC and the Unix socket. On REST a
+  rule applies to a route that serves the gRPC method it names; a hand-written
+  route matches no method rule. The node also refuses a rule on a method no
   module serves (`UnknownMethodError`) and a rule on a built-in operation
   (`BuiltinMethodRuleError`), and refuses every rule when request
   authentication is disabled. Throttle a built-in or a service method by
   declaring a `Policy` on its permission with `Register`.
-- **The default `TokenBucketLimiter` a `BuildAuthMiddleware` call constructs
-  is never explicitly closed.** `AuthMiddleware` has no `Close`/shutdown
-  lifecycle hook, so the reaper goroutine a default limiter starts
-  runs for the life of the process — acceptable for a daemon whose node
-  lifetime is the process lifetime, but an embedder that repeatedly
-  constructs and discards `AuthMiddleware` instances (for example, an
-  in-process test harness that stands up many short-lived nodes) should
-  supply its own `Limiter` via `RateLimiter` and own its `Close()` call,
-  rather than rely on the default.
+- **A direct `BuildAuthMiddleware` caller cannot close the default limiter.**
+  `AuthMiddleware` has no `Close`, so the reaper goroutine the default
+  `TokenBucketLimiter` starts on its first use runs for the life of the process.
+  A caller that builds and discards many `AuthMiddleware` instances should
+  supply its own `Limiter` via `RateLimiter` and close it. A node built with
+  `node.WithRateLimitPolicies` and no `node.WithRateLimiter` is not affected: it
+  builds the limiter itself and stops it when the node closes.
