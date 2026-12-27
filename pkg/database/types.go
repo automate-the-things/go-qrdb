@@ -804,6 +804,12 @@ type DatabaseMeta struct {
 	// record outside the tenant's catalog -- the placement table in the
 	// system store above all -- names the database by this id, never by
 	// its name.
+	//
+	// A database every node provisions at boot (Manager.Provision) is the
+	// exception: its id is its name, the same on every node and after a drop,
+	// and the stored record leaves it out. Such a database is never a raft
+	// one with a shard of its own, so it has no placement entry and no drop
+	// record that a reused id could confuse.
 	ID string `json:"id,omitempty"`
 
 	// Incarnation is the database's incarnation (see

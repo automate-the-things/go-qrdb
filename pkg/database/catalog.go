@@ -196,7 +196,7 @@ func (c *KVCatalog) Create(ctx context.Context, meta DatabaseMeta) error {
 	if meta.ID == "" {
 		return &DatabaseIDRequiredError{Name: meta.Name}
 	}
-	data, err := json.Marshal(meta)
+	data, err := encodeCatalogRecord(meta)
 	if err != nil {
 		return &CatalogWriteError{Key: key, Err: err}
 	}
@@ -243,7 +243,7 @@ func (c *KVCatalog) Update(ctx context.Context, tenantID, name, incarnation stri
 		if err := mutate(&recorded); err != nil {
 			return err
 		}
-		data, err := json.Marshal(recorded)
+		data, err := encodeCatalogRecord(recorded)
 		if err != nil {
 			return &CatalogWriteError{Key: key, Err: err}
 		}
@@ -357,14 +357,28 @@ func scanCatalog(ctx context.Context, store kvstore.KVStore, prefix string) ([]D
 	return metas, nil
 }
 
+// encodeCatalogRecord encodes meta as the catalog stores it. An id equal to
+// the database's name is left out: decodeCatalogRecord reads a record without
+// an id as having its name for one. Every node provisions such a database at
+// boot, so its record must carry no field that a node of an earlier release,
+// which refuses a field it does not know, could not read.
+func encodeCatalogRecord(meta DatabaseMeta) ([]byte, error) {
+	if meta.ID == meta.Name {
+		meta.ID = ""
+	}
+	return json.Marshal(meta)
+}
+
 // decodeCatalogRecord decodes the record stored under key. A field this
 // build does not know is refused rather than dropped, so a record written
 // by a newer node is not rewritten without it.
 //
-// A record written before database ids existed has no id. Its id is its
-// name: the placement table of that version keyed the database's entry by
-// its name (placement.decodePlacement reads such an entry's id as that name),
-// so both resolve to the same entry through an upgrade.
+// A record without an id has its name for its id. That is the record of a
+// database every node provisions (encodeCatalogRecord), and one written
+// before database ids existed: the placement table of that version keyed the
+// database's entry by its name (placement.decodePlacement reads such an
+// entry's id as that name), so both resolve to the same entry through an
+// upgrade.
 func decodeCatalogRecord(key string, data []byte) (DatabaseMeta, error) {
 	var meta DatabaseMeta
 	dec := json.NewDecoder(bytes.NewReader(data))
