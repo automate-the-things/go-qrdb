@@ -383,18 +383,18 @@ strings:
 | Rotate key | `rotateKey(req)` | `RotateKey` |
 | Expire bodies | `expireBodies(req)` | `ExpireBodies` |
 
-| Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded | Permission |
+| Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded (`Client.Vlog()`) | Permission |
 |---|---|---|---|---|---|---|
-| Create log | `POST /vlog/log` | `VlogCreate` | `vlog.Create` | `qrdb_vlog_create` | `CreateLog` | `vlog:create` |
-| List logs | `GET /vlog/logs` | `VlogList` | `vlog.List` | `qrdb_vlog_list` | `ListLogs` | `vlog:list` |
-| Append | `POST /vlog/append` | `VlogAppend` | `vlog.Append` | `qrdb_vlog_append` | `Append` | `vlog:append` |
-| Get entries | `GET /vlog/entries` | `VlogGet` | `vlog.Get` | `qrdb_vlog_get` | `GetEntries` | `vlog:get` |
-| Inclusion proof | `GET /vlog/proof/inclusion` | `VlogProveInclusion` | `vlog.ProveInclusion` | `qrdb_vlog_prove_inclusion` | `ProveInclusion` | `vlog:proof` |
-| Consistency proof | `GET /vlog/proof/consistency` | `VlogProveConsistency` | `vlog.ProveConsistency` | `qrdb_vlog_prove_consistency` | `ProveConsistency` | `vlog:proof` |
-| Head | `GET /vlog/head` | `VlogHead` | `vlog.Head` | `qrdb_vlog_head` | `Head` | `vlog:head` |
-| Sign head | `POST /vlog/head/sign` | `VlogSignHead` | `vlog.SignHead` | `qrdb_vlog_sign_head` | `SignHead` | `vlog:sign_head` |
-| Rotate key | `POST /vlog/key/rotate` | `VlogRotateKey` | `vlog.RotateKey` | `qrdb_vlog_rotate_key` | `RotateKey` | `vlog:sign_head` |
-| Expire bodies | `POST /vlog/expire` | `VlogExpireBodies` | `vlog.ExpireBodies` | `qrdb_vlog_expire_bodies` | `ExpireBodies` | `vlog:expire` |
+| Create log | `POST /vlog/log` | `VlogCreate` | `vlog.Create` | `qrdb_vlog_create` | `VlogCreate` | `vlog:create` |
+| List logs | `GET /vlog/logs` | `VlogList` | `vlog.List` | `qrdb_vlog_list` | `VlogList` | `vlog:list` |
+| Append | `POST /vlog/append` | `VlogAppend` | `vlog.Append` | `qrdb_vlog_append` | `VlogAppend` | `vlog:append` |
+| Get entries | `GET /vlog/entries` | `VlogGet` | `vlog.Get` | `qrdb_vlog_get` | `VlogGet` | `vlog:get` |
+| Inclusion proof | `GET /vlog/proof/inclusion` | `VlogProveInclusion` | `vlog.ProveInclusion` | `qrdb_vlog_prove_inclusion` | `VlogProveInclusion` | `vlog:proof` |
+| Consistency proof | `GET /vlog/proof/consistency` | `VlogProveConsistency` | `vlog.ProveConsistency` | `qrdb_vlog_prove_consistency` | `VlogProveConsistency` | `vlog:proof` |
+| Head | `GET /vlog/head` | `VlogHead` | `vlog.Head` | `qrdb_vlog_head` | `VlogHead` | `vlog:head` |
+| Sign head | `POST /vlog/head/sign` | `VlogSignHead` | `vlog.SignHead` | `qrdb_vlog_sign_head` | `VlogSignHead` | `vlog:sign_head` |
+| Rotate key | `POST /vlog/key/rotate` | `VlogRotateKey` | `vlog.RotateKey` | `qrdb_vlog_rotate_key` | `VlogRotateKey` | `vlog:sign_head` |
+| Expire bodies | `POST /vlog/expire` | `VlogExpireBodies` | `vlog.ExpireBodies` | `qrdb_vlog_expire_bodies` | `VlogExpireBodies` | `vlog:expire` |
 
 Rotating the head-signing key is a use of that key, like signing a head, so
 it is gated on `vlog:sign_head`: an Operator rotates, and an Admin is refused.
@@ -558,7 +558,7 @@ allow it `FailedPrecondition`.
 | Target: `backend: raft` on a standalone node | not yet mapped | `database.RaftBackendUnavailableError` (returned only by the resolver) |
 | Target: barrier on `backend: memory` | not yet mapped | `database.BarrierRequiresPersistentBackendError` (returned only by the resolver) |
 | Target: `data_dir` outside a volume/raft tenant's root | not yet mapped | `database.DataDirOutsideTenantRootError` (returned only by the resolver) |
-| A request to an `objstore` database this node does not serve: the node is sealed, or the node is clustered and the database has no owning node | 422 | `FAILED_PRECONDITION` — `database.SealedNodeBackendError` (sealed node) or `database.SingleWriterBackendError` (no owning node) |
+| A request to an `objstore` database this node does not serve: the node is sealed, or the node is clustered and the database has no owning node | 409 | `FAILED_PRECONDITION` — `database.SealedNodeBackendError` (sealed node) or `database.SingleWriterBackendError` (no owning node) |
 
 ## Pagination
 
