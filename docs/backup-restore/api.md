@@ -6,11 +6,9 @@
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
 gRPC wire over a UDS, so its methods match the gRPC column.
 
-**Raft mode only.** A standalone server is composed without the backup
-service: gRPC, Unix and QUIC answer `Unimplemented`; REST answers 501
-(`service not implemented: backup`) on `GET /v1/backups/list` and the
-`/v1/backups/{id}` routes, and does not register `POST /v1/backups` or
-`POST /v1/backups/restore`.
+**Run modes.** Both modes serve these calls under the same permissions. On a
+standalone server a backup is always encrypted, so Create must name a key,
+and Restore is refused while the server serves.
 
 ## Capability matrix
 
