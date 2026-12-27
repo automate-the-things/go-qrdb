@@ -1,6 +1,6 @@
 # Shamir Custody — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -177,8 +177,9 @@ revocation, a rekey the remaining holders complete. Every Shamir barrier is
 initialized through its holder authority -- a database's and a tenant's
 through `ScopedCeremonyService.InitializeShamir` (the tenant service's Shamir
 initialization included), the system barrier's through
-`CeremonyService.InitializeShamir` (the ceremony's initialization and
-`BarrierService.BarrierInitializeShamir` included) -- which marks the
+`CeremonyService.InitializeShamir` (the ceremony's initialization;
+`BarrierService.BarrierInitializeShamir` refuses on a node with a ceremony
+service, with `service.SystemBarrierInitRefusedError`) -- which marks the
 initialization in flight: the barrier reads the holder set twice -- to validate it, and after
 generating the key, once it already reads as initialized, to split it -- and
 a registration, an unenrolment or a second initialization between the two is
@@ -364,7 +365,7 @@ destroyed when the round:
 | Exit | Where |
 |---|---|
 | completes, or fails to reconstruct or to open the blob | `submitAgainst`, `finishRound` |
-| expires (`seal.share_ttl`, default 15m, `ErrShamirQuorumExpired`) | the round's expiry timer |
+| expires (`seal.share_ttl`, default 15m) | the round's expiry timer |
 | is replaced: its roster changed, its TTL lapsed before its timer fired, or an expired rekey round is reopened | `roundLocked`, `StartRekey` |
 | loses its share set: the domain is redistributed (rekey, revocation, recovery-key generation) or the recovery keys are deleted | `redistributeTo`, `DeleteRecoveryKeys` |
 | can no longer run: a quorum unseals the barrier, which ends every unseal and recovery round | `unsealFromRootKey` |
@@ -575,9 +576,8 @@ per domain may be open (`ErrQuorumRoundInProgress`).
 |---|---|
 | `ErrHolderVerifierNotConfigured` | no verifier installed; every submission refused |
 | `ErrHolderRosterMissing` | the domain has no roster-bearing blob |
-| `ErrQuorumRoundNotOpen` | a `rekey` submission with no rekey started |
+| `ErrQuorumRoundNotOpen` | a `rekey` submission with no rekey started, or after its round expired |
 | `ErrQuorumRoundInProgress` | a second rekey started on a domain |
-| `ErrShamirQuorumExpired` | the round's TTL elapsed |
 | `ErrUnsealKeyMismatch` | the reconstructed key did not open the blob |
 | `ErrShamirThresholdInvalid` | threshold < 2 or > total |
 | `ErrShamirUnsealRequiresQuorum` | a credential unseal of a Shamir barrier |

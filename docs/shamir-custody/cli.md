@@ -1,6 +1,6 @@
 # Shamir Custody — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Custody verbs live under `qrdb barrier` (`officer`, `quorum`, `rekey`,
@@ -12,7 +12,10 @@ barrier. The canonical barrier verbs are documented in
 
 All verbs accept the root persistent flags documented in
 [../key-value/cli.md](../key-value/cli.md#global-flags), and `--output json`
-or `--output yaml` where they print a result.
+or `--output yaml` where they print a result. Every verb that takes
+`--so-pin-file` or `--user-pin-file` also takes `--so-pin-stdin` or
+`--user-pin-stdin`, which reads the PIN from standard input. A PIN's two flags
+exclude each other.
 
 Private keys never leave the machine the CLI runs on. `claim` signs the claim
 nonce locally; `quorum submit` answers the `mtls` factor, opens the envelope

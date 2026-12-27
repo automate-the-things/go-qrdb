@@ -1,6 +1,6 @@
 # Shamir Custody — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 M-of-N custody of a barrier's key material by named **share holders**: who
@@ -117,7 +117,8 @@ Envelopes live **only in go-enclave protected memory**, with a time-to-live
 
 Each holder claims its own envelope, **once**, over a connection that presents
 its enrolled certificate: `claim/begin` issues a nonce (5-minute TTL), the
-holder signs it with the certificate key, and `claim/complete` returns the
+holder signs the share-claim message that carries it with the certificate
+key, and `claim/complete` returns the
 envelope and wipes the server's copy. The holder opens the envelope offline
 with its recipient private key. Nobody else — not the administrator, not the
 node operator — ever sees the share.
@@ -214,7 +215,7 @@ into the roster:
 | `any-enrolled` | any factor the holder enrolled |
 
 The `mtls` factor proves possession of the certificate key by signing the
-server's challenge nonce, so it works on every transport, including those with
+server's challenge message, which carries the nonce, so it works on every transport, including those with
 no TLS session. When the caller did arrive over a verified TLS session, the
 session's client certificate must also be the holder's enrolled certificate.
 
