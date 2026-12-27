@@ -24,7 +24,7 @@ import (
 // context must already contain TLS state injected via auth.WithTLSState.
 // Returns an enriched context with the authenticated identity on success.
 func (m *AuthMiddleware) AuthenticateQUIC(ctx context.Context) (context.Context, error) {
-	ctx, _, authnErr := m.authenticate(ctx)
+	ctx, _, authnErr := m.authenticate(WithTransport(ctx, TransportQUIC))
 	if authnErr != nil {
 		return ctx, authnErr
 	}

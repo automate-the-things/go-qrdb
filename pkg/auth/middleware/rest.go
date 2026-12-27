@@ -147,7 +147,7 @@ func (m *AuthMiddleware) RESTMiddleware(routes *RESTRouteRegistry, next http.Han
 		if hasOnBehalfAssertion(r) {
 			ctx, identity, authnErr = m.authenticateOnBehalf(ctx, w, r)
 		} else {
-			ctx, identity, authnErr = m.authenticate(ctx)
+			ctx, identity, authnErr = m.authenticate(WithTransport(ctx, TransportREST))
 		}
 		if authnErr != nil {
 			// A forward from a node across a release gap is refused with the
