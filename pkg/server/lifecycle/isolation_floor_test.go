@@ -316,6 +316,8 @@ func TestEnsureIsolationFloor_RequiredNeverContinuesInBackground(t *testing.T) {
 	require.ErrorAs(t, err, &unconfirmed)
 
 	_, after := svc.state()
+	// Not a wait for an event: the sleep is the period in which a retry left
+	// running (one a millisecond here) would show as another write.
 	time.Sleep(100 * time.Millisecond)
 	floor, later := svc.state()
 	require.Equal(t, after, later, "a write ran after the required call returned")

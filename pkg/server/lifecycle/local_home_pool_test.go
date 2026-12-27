@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/cockroachdb/pebble/v2"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -233,8 +234,9 @@ func TestHomePool_LeaseOrWatchKeepsOpen(t *testing.T) {
 			f.homes.pool.idle = time.Hour
 			f.homes.mu.Unlock()
 			end()
+			other := f.barrier(t, "other")
 			waitFor(t, "the other home to open", func() bool {
-				_, release, err := f.homes.OpenHome(ctx, f.barrier(t, "other"))
+				_, release, err := f.homes.OpenHome(ctx, other)
 				if err == nil {
 					release()
 				}
@@ -347,11 +349,7 @@ func TestHomePool_MemoryHomesAreOutside(t *testing.T) {
 // waitFor fails the test unless cond holds within ten seconds.
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); !cond(); time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-	}
+	require.Eventuallyf(t, cond, 10*time.Second, 5*time.Millisecond, "timed out waiting for %s", what)
 }
 
 // residentMB returns the memory this process holds after a collection, the
