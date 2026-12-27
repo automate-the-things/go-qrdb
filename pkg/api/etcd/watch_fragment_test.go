@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"google.golang.org/protobuf/proto"
 
@@ -85,21 +86,18 @@ func TestWatch_FragmentBoundsEncodedSize(t *testing.T) {
 		srv.forwardEvents(stream, 1, testWatch(w), nil, func(error) {})
 	}()
 
-	var sent []*pb.WatchResponse
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		sent = stream.getSent()
+	events := func(resps []*pb.WatchResponse) int {
 		total := 0
-		for _, r := range sent {
+		for _, r := range resps {
 			total += len(r.Events)
 		}
-		if total == n {
-			break
-		}
-		if total > n || time.Now().After(deadline) {
-			t.Fatalf("received %d events, want %d", total, n)
-		}
-		time.Sleep(10 * time.Millisecond)
+		return total
+	}
+	require.Eventually(t, func() bool { return events(stream.getSent()) >= n },
+		20*time.Second, 10*time.Millisecond, "the revision's %d events were not all sent", n)
+	sent := stream.getSent()
+	if total := events(sent); total != n {
+		t.Fatalf("received %d events, want %d", total, n)
 	}
 	cancel()
 	<-done

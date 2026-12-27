@@ -54,15 +54,21 @@ func createReq(key string, id int64, progress bool) *pb.WatchRequest {
 	}}
 }
 
-// waitFor polls cond until it holds or 5s pass.
+// waitFor checks cond every millisecond until it holds, and fails the test
+// after 5s. It checks on the calling goroutine, not through
+// require.Eventually, which starts one: a cond may count goroutines.
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
 	for !cond() {
-		if time.Now().After(deadline) {
+		select {
+		case <-tick.C:
+		case <-timeout.C:
 			t.Fatalf("%s: not reached after 5s", what)
 		}
-		time.Sleep(time.Millisecond)
 	}
 }
 

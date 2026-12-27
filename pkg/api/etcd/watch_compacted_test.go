@@ -172,6 +172,7 @@ func (s *overlapDetectingStream) Send(*pb.WatchResponse) error {
 	if s.inFlight.Add(1) > 1 {
 		s.overlap.Store(true)
 	}
+	// The sleep is the window itself, not a wait for something to happen.
 	time.Sleep(50 * time.Microsecond)
 	s.inFlight.Add(-1)
 	return nil
