@@ -449,6 +449,15 @@ type BackupService struct {
 	// changes after construction.
 	bundleSigner *TenantBundleSigner
 	bundleTrust  [][]byte
+
+	// transfer is the store the chunked transfer sessions export from and
+	// import into; mu guards it. sessions holds the open ones.
+	// transferMaxBytes and transferNow replace the bundle size cap and the
+	// clock when set.
+	transfer         tenantTransfer
+	sessions         tenantTransferSessions
+	transferMaxBytes int64
+	transferNow      func() time.Time
 }
 
 // Compile-time interface assertion.
@@ -794,7 +803,9 @@ func (s *BackupService) resolveSoftwareProvider() (keywrap.Provider, error) {
 	return provider, nil
 }
 
-// Close releases this service's cached "software" key-wrap provider (and
+// Close releases every chunked transfer session, with the bytes it holds, and
+// refuses new ones. It also releases this service's cached "software"
+// key-wrap provider (and
 // the *os.Root resolveSoftwareProvider opened on s.keyDir), when one was
 // ever constructed. Safe to call on a service that never resolved
 // "software" (a no-op) and safe to call more than once. Callers that
@@ -803,6 +814,7 @@ func (s *BackupService) resolveSoftwareProvider() (keywrap.Provider, error) {
 // -- should call this during shutdown so the confined key directory's
 // *os.Root does not outlive the service holding it.
 func (s *BackupService) Close() error {
+	s.closeTransfers()
 	s.softwareProviderMu.Lock()
 	provider := s.softwareProvider
 	s.softwareProvider = nil
