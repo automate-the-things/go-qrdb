@@ -764,6 +764,40 @@ func runBarrierInitWatcher(n *Node, serves func(context.Context, clusterseal.Bar
 	return nil
 }
 
+// startDatabaseUnsealer opens n's sealed databases whose barrier names a key
+// reference, now and on every poll until n's work stops: a restart, the node
+// barrier's unseal or a key provider that answers again needs no caller. A
+// standalone node starts it with its services. A clustered node starts it in
+// ComposeRaftTenantCluster, once its cluster sealer reads the seal records:
+// before that the sealer refuses nothing, and a database its owner sealed
+// cluster-wide would open. A second call does nothing.
+func startDatabaseUnsealer(n *Node) {
+	if n.dbManager == nil || !n.unsealsDatabases.CompareAndSwap(false, true) {
+		return
+	}
+	dbManager := n.dbManager
+	ctx, cancel := context.WithCancel(n.work.context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(barrierinit.DefaultPollInterval)
+		defer ticker.Stop()
+		for {
+			dbManager.UnsealUnattended(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	n.addCloser(func() error {
+		cancel()
+		<-done
+		return nil
+	})
+}
+
 // watcherDelivery is the tenant service's on-demand delivery through this
 // node's init watcher: a holder quorum request reaching a node whose watcher
 // has not yet polled the tenant's statement delivers it first.
