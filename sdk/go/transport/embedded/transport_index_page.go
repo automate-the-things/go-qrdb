@@ -46,16 +46,24 @@ func (t *Transport) IndexPage(ctx context.Context, req index.IndexPageRequest) (
 	return page, nil
 }
 
+// handleIndexPage dispatches an IndexPage request. resp is where the page
+// goes: a **index.Page, or an untyped nil to discard it. Any other
+// destination, a nil **index.Page included, is refused before the read, since
+// the caller would otherwise take a page it never received for an empty one.
 func handleIndexPage(ctx context.Context, t *Transport, req, resp any) error {
 	r, ok := req.(*index.IndexPageRequest)
 	if !ok || r == nil {
+		return &InvalidRequestError{Method: "IndexPage"}
+	}
+	out, ok := resp.(**index.Page)
+	if resp != nil && (!ok || out == nil) {
 		return &InvalidRequestError{Method: "IndexPage"}
 	}
 	result, err := t.IndexPage(ctx, *r)
 	if err != nil {
 		return err
 	}
-	if out, ok := resp.(**index.Page); ok {
+	if out != nil {
 		*out = result
 	}
 	return nil
