@@ -528,8 +528,9 @@ func TestRESTWatch_Closed(t *testing.T) {
 	rt, _, _ := newExtTransport(t)
 	_ = rt.Close()
 	_, err := rt.Watch(context.Background(), "k", transport.WatchOptions{})
-	if err == nil {
-		t.Fatal("expected error")
+	var closed *transport.ClosedError
+	if !errors.As(err, &closed) {
+		t.Fatalf("error = %T %v, want a ClosedError", err, err)
 	}
 }
 
@@ -537,7 +538,8 @@ func TestRESTWatchPrefix_Closed(t *testing.T) {
 	rt, _, _ := newExtTransport(t)
 	_ = rt.Close()
 	_, err := rt.WatchPrefix(context.Background(), "p", transport.WatchOptions{})
-	if err == nil {
-		t.Fatal("expected error")
+	var closed *transport.ClosedError
+	if !errors.As(err, &closed) {
+		t.Fatalf("error = %T %v, want a ClosedError", err, err)
 	}
 }

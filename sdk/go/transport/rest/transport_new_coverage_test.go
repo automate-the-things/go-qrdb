@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -437,16 +438,25 @@ func TestRESTExecuteRebalance_Success(t *testing.T) {
 
 func TestRESTExecuteRebalance_NilPlan(t *testing.T) {
 	rt, rs, _ := newExtTransport(t)
-	rs.handle(exactPath(http.MethodPost, "/v1/rebalance/execute"), func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, restRebalanceExecution{MovesCompleted: 0})
+	var body []byte
+	rs.handle(exactPath(http.MethodPost, "/v1/rebalance/execute"), func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		writeJSON(w, restRebalanceExecution{MovesCompleted: 2})
 	})
-	// planToWire handles nil gracefully by returning an empty plan.
+	// A nil plan is sent as an empty plan: an object that names no move.
 	result, err := rt.ExecuteRebalance(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("ExecuteRebalance with nil plan: %v", err)
 	}
-	if result.MovesCompleted != 0 {
-		t.Errorf("expected 0 moves, got %d", result.MovesCompleted)
+	var sent *restRebalancePlan
+	if err := json.Unmarshal(body, &sent); err != nil {
+		t.Fatalf("request body %q: %v", body, err)
+	}
+	if sent == nil || len(sent.Moves) != 0 || sent.EstimatedDurationMs != 0 || sent.CurrentImbalance != 0 {
+		t.Fatalf("request body = %s, want an empty plan", body)
+	}
+	if result.MovesCompleted != 2 {
+		t.Errorf("MovesCompleted = %d, want the server's 2", result.MovesCompleted)
 	}
 }
 
@@ -553,7 +563,7 @@ func TestRESTSealDatabase_ServerError(t *testing.T) {
 }
 
 func TestRESTUnsealDatabase_Success(t *testing.T) {
-	// The unseal secret is a barrier secret: it is sent only over TLS (#1043).
+	// The unseal secret is a barrier secret: it is sent only over TLS.
 	rs := &routerServer{}
 	srv := httptest.NewTLSServer(rs)
 	t.Cleanup(srv.Close)
@@ -753,12 +763,17 @@ func TestRESTListEmbeddingModels_Success(t *testing.T) {
 
 func TestRESTListEmbeddingModels_NoProvider(t *testing.T) {
 	rt, rs, _ := newExtTransport(t)
-	rs.handle(exactPath(http.MethodGet, "/v1/embedding/models"), func(w http.ResponseWriter, _ *http.Request) {
+	query := "handler not called"
+	rs.handle(exactPath(http.MethodGet, "/v1/embedding/models"), func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
 		writeJSON(w, transport.ListEmbeddingModelsResponse{})
 	})
 	_, err := rt.ListEmbeddingModels(context.Background(), "")
 	if err != nil {
 		t.Fatalf("ListEmbeddingModels (no provider): %v", err)
+	}
+	if query != "" {
+		t.Fatalf("query = %q, want none", query)
 	}
 }
 
@@ -873,7 +888,7 @@ func TestRESTAddCertBinding_ServerError(t *testing.T) {
 }
 
 // ===========================================================================
-// Auth: RemoveCertBinding — the withdrawal verb (go-qrdb#518)
+// Auth: RemoveCertBinding — the withdrawal verb
 // ===========================================================================
 
 func TestRESTRemoveCertBinding_Success(t *testing.T) {
@@ -940,8 +955,7 @@ func TestRESTGetJSONDecode_DecodeError(t *testing.T) {
 }
 
 // ===========================================================================
-// deleteNoContent (via DeleteBackup) success + error verified above.
-// Additional coverage: 4xx response triggers decodeErrorResponse.
+// deleteNoContent (via DeleteBackup): a 4xx answer is returned as an error.
 // ===========================================================================
 
 func TestRESTDeleteNoContent_4xxError(t *testing.T) {
