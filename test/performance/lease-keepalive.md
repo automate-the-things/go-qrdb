@@ -144,3 +144,36 @@ default 100 ms cadence, unpinned, with and without the disk-sync writer above:
 
 Figures are from a single development host and vary run to run; the test's
 assertion, that no renewal goes through the log, is the contract.
+
+## Over gRPC on a three-node cluster
+
+`test/performance/leasekeepalive` measures the whole client round trip instead.
+It starts three `qrdbd` nodes with static discovery and TLS, with authentication
+disabled, grants one lease on the leader and calls `LeaseKeepAlive` sequentially
+over gRPC while concurrent `Put` writers run:
+
+```
+make bench-leasekeepalive LEASEKEEPALIVE_ARGS="-ops 800 -writers 8 -label run1"
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-ops` | 500 | `LeaseKeepAlive` calls timed |
+| `-writers` | 8 | concurrent background `Put` callers |
+| `-work` | a fresh temporary directory | certificates and node data; the directory is removed at the end of the run |
+| `-label` | `run` | label recorded on the result |
+| `-out` | `<label>-leasekeepalive.json` in the current directory | JSON results file |
+
+Three runs of 800 calls with 8 writers, with etcd checkpoints, taken 2026-10-07
+on one host and interleaved with runs of another build (ms):
+
+| Run | p50 | p90 | p99 | max |
+|---|---|---|---|---|
+| 1 | 0.616 | 1.240 | 5.955 | 21.152 |
+| 2 | 0.650 | 1.255 | 3.010 | 24.103 |
+| 3 | 0.611 | 1.259 | 2.242 | 21.404 |
+
+This benchmark does not isolate a checkpoint stall: its writers keep the log
+syncing continuously, so a checkpoint's commit-to-apply window is lost in
+theirs. The single-replica test under the disk-sync writer above is where such
+a stall shows.
