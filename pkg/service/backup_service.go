@@ -212,6 +212,35 @@ type backupManifest struct {
 	BackupID      string                `json:"backup_id"`
 	Destination   string                `json:"destination"`
 	Shards        []backupManifestShard `json:"shards"` // sorted by ShardID
+
+	// RunMode is the run mode the backup was taken in. An empty one is a
+	// raft backup (see openManifest).
+	RunMode BackupRunMode `json:"run_mode,omitempty"`
+	// Units describes a standalone backup's artifacts, in artifact order.
+	Units []backupManifestUnit `json:"units,omitempty"`
+	// AuditOffset is the length of the audit trail at the capture's cut;
+	// zero when the node had no trail.
+	AuditOffset int64 `json:"audit_offset,omitempty"`
+	// WholeNode records that Units is every unit the node held at the cut.
+	WholeNode bool `json:"whole_node,omitempty"`
+}
+
+// backupManifestUnit names one unit of a standalone backup and the artifact
+// that holds it.
+type backupManifestUnit struct {
+	Kind     BackupUnitKind `json:"kind"`
+	TenantID string         `json:"tenant_id,omitempty"`
+	// Databases are the unit's databases at the capture's cut.
+	Databases []string `json:"databases,omitempty"`
+	// SharedStore is BackupUnit.SharedStore: a restore gives the tenant the
+	// same place for its databases.
+	SharedStore bool   `json:"shared_store,omitempty"`
+	Artifact    uint64 `json:"artifact"`
+	Digest      string `json:"digest"` // hex-encoded SHA-256 of the stored (ciphertext) bytes
+	// WrappedDEK is the wrapped data key a tenant's unit is sealed under.
+	// It is empty for the system and audit units, which are sealed under
+	// the backup's own key.
+	WrappedDEK []byte `json:"wrapped_dek,omitempty"`
 }
 
 // manifestAlgorithm is the sole algorithm backupManifest.Algorithm ever
@@ -219,11 +248,32 @@ type backupManifest struct {
 // shard-payload layers, matching envelopeFormatVersion's own doc comment.
 const manifestAlgorithm = "aes-256-gcm"
 
+// RestorePart names the part of a standalone backup a restore imports.
+type RestorePart int
+
+const (
+	// RestorePartAll is the audit trail and every unit.
+	RestorePartAll RestorePart = iota
+	// RestorePartAudit is the audit trail only.
+	RestorePartAudit
+	// RestorePartSystem is the system unit only.
+	RestorePartSystem
+	// RestorePartTenants is every tenant's unit, and nothing else.
+	RestorePartTenants
+)
+
 // RestoreOptions contains parameters for restoring a backup.
 type RestoreOptions struct {
 	BackupID      string
 	TargetShards  []uint64
 	ValidateFirst bool
+
+	// Part limits a standalone node's restore to one part of the backup, for
+	// a boot that can write each part only at its own point: the audit trail
+	// before it is opened, the system unit once the node is unsealed, the
+	// tenants once their stores exist. The zero value restores everything. A
+	// raft node refuses any other value.
+	Part RestorePart
 
 	// DecryptionKeyRef overrides the key reference stored in the backup's
 	// own envelope (BackupEnvelope.KeyRef) -- useful when restoring on a
@@ -375,10 +425,13 @@ type backupEntry struct {
 // for shard data access and an in-memory backup registry.
 type BackupService struct {
 	provider ShardSnapshotProvider
-	sink     BackupSink
-	mu       sync.RWMutex
-	backups  map[string]*backupEntry
-	idGen    func() string
+	// units is set on a standalone node, which backs up named units and has
+	// no shards; provider is then unused.
+	units   StandaloneUnitProvider
+	sink    BackupSink
+	mu      sync.RWMutex
+	backups map[string]*backupEntry
+	idGen   func() string
 
 	// keyWrap resolves the keywrap.Provider a backup's KeyProviderID names.
 	// Defaults to keywrap.NewDefaultRegistry() (pre-populated with
@@ -462,6 +515,14 @@ func WithIDGenerator(gen func() string) BackupServiceOption {
 func WithBackupSink(sink BackupSink) BackupServiceOption {
 	return func(s *BackupService) {
 		s.sink = sink
+	}
+}
+
+// WithStandaloneUnits makes the service back up a standalone node's units
+// in place of a raft node's shards.
+func WithStandaloneUnits(units StandaloneUnitProvider) BackupServiceOption {
+	return func(s *BackupService) {
+		s.units = units
 	}
 }
 
@@ -927,7 +988,20 @@ func openManifest(gcm cipher.AEAD, sealed, aad []byte, backupID string) (*backup
 	if err := json.Unmarshal(plain, &manifest); err != nil {
 		return nil, &BackupManifestInvalidError{BackupID: backupID}
 	}
+	if manifest.RunMode == "" {
+		// Only a raft node wrote manifests without a run mode.
+		manifest.RunMode = BackupRunModeRaft
+	}
 	return &manifest, nil
+}
+
+// requireRaftManifest refuses a manifest whose backup was not taken in raft
+// mode: its artifacts are units, not shard snapshots.
+func requireRaftManifest(manifest *backupManifest) error {
+	if manifest.RunMode != BackupRunModeRaft {
+		return &BackupRunModeMismatchError{BackupID: manifest.BackupID, BackupMode: manifest.RunMode, NodeMode: BackupRunModeRaft}
+	}
+	return nil
 }
 
 // buildManifestShards returns the sorted shard-digest list a backup's
@@ -1023,6 +1097,10 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 	}
 	if _, ok := validCompressions[compression]; !ok {
 		return nil, &BackupInvalidCompressionError{Compression: string(compression)}
+	}
+
+	if s.units != nil {
+		return s.createStandaloneBackup(ctx, opts, compression)
 	}
 
 	// A caller that names neither an encryption choice nor a key gets
@@ -1181,6 +1259,7 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 			BackupID:      id,
 			Destination:   opts.Destination,
 			Shards:        buildManifestShards(shardIDs, shardData),
+			RunMode:       BackupRunModeRaft,
 		}
 		manifestAAD := buildManifestAAD(id, opts.Destination, envelopeFormatVersion)
 		sealedManifest, sealErr := sealManifest(envSetup.gcm, manifest, manifestAAD)
@@ -1501,6 +1580,12 @@ func (s *BackupService) RestoreBackup(ctx context.Context, opts RestoreOptions) 
 	if opts.BackupID == "" {
 		return nil, &BackupEmptyIDError{}
 	}
+	if s.units != nil {
+		return s.restoreStandaloneBackup(ctx, opts)
+	}
+	if opts.Part != RestorePartAll {
+		return nil, &BackupAddressingModeError{Field: "part", Mode: BackupRunModeRaft}
+	}
 
 	entry, err := s.loadEntry(ctx, opts.BackupID)
 	if err != nil {
@@ -1581,6 +1666,9 @@ func (s *BackupService) RestoreBackup(ctx context.Context, opts RestoreOptions) 
 	if claimsEncrypted {
 		gcm, manifest, err = s.resolveManifest(ctx, entry, opts.DecryptionKeyRef)
 		if err != nil {
+			return nil, err
+		}
+		if err := requireRaftManifest(manifest); err != nil {
 			return nil, err
 		}
 		digests = manifestDigests(manifest)
@@ -1778,6 +1866,9 @@ func (s *BackupService) DecryptBackupShard(ctx context.Context, id string, shard
 
 	gcm, manifest, err := s.resolveManifest(ctx, entry, decryptionKeyRef)
 	if err != nil {
+		return nil, err
+	}
+	if err := requireRaftManifest(manifest); err != nil {
 		return nil, err
 	}
 	plaintext, err := s.verifyAndDecryptShard(entry, manifestDigests(manifest), gcm, shardID)
