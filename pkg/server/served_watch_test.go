@@ -344,3 +344,30 @@ func TestServedEntityEvents_EndWithTheInnerWatch(t *testing.T) {
 		t.Fatal("the inner entity watch's context is still live")
 	}
 }
+
+// An entity relay ends when the caller's context does, idle or with an event
+// waiting for a consumer that has gone, while its database still serves and
+// the inner channel stays open.
+func TestServedEntityEvents_EndWithTheCallersContext(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending=%v", pending), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			in := make(chan service.WatchEntityEvent, 1)
+			released := make(chan struct{})
+			out := servedEntityEvents(ctx, in, make(chan struct{}), func() { close(released) })
+			if pending {
+				in <- service.WatchEntityEvent{ID: "e1"}
+				drained(t, in)
+			}
+			cancel()
+			// Nothing reads out: only the context can end the relay.
+			select {
+			case <-released:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the relay outlived its caller's context")
+			}
+			ended(t, out)
+		})
+	}
+}
