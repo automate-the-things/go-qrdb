@@ -1,6 +1,6 @@
 # Document Collections — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -112,7 +112,7 @@ it is `repeated CollectionIndexDefinition indexes`.
 ```json
 { "name": "products", "database": "app",
   "id_strategy": "field_hash", "field_hash": "sku",
-  "schema": {}, "document_count": 421,
+  "schema": { "sku": "VARCHAR", "price": "DOUBLE" }, "document_count": 421,
   "indexes": [ { "field_name": "category" } ],
   "storage_codec": "json", "created_at": "2026-08-19T10:00:00Z",
   "state": "active", "state_since": "2026-08-19T10:00:00Z" }
@@ -182,6 +182,11 @@ unbounded result set. Request `page_size` and `page_token`; follow
 `next_page_token` until it is empty. `total_count` is the full size, not the
 page size.
 
+A `page_size` of 0 or less means 25; there is no maximum. The token is the
+offset of the next document. Documents are ordered by ID compared as text, so
+`10` comes before `2`. A stored document that cannot be decoded is left out of
+its page but still counts in `total_count`.
+
 `ListCollections` is not paginated — the number of collections in a database is
 bounded by an operator action.
 
@@ -212,6 +217,7 @@ bounded by an operator action.
 | `field_hash` strategy without `field_hash` or with `_id` as the field, or unknown strategy | 400 | `INVALID_ARGUMENT` |
 | Insert into a `field_hash` collection without the hash field and without `_id` | 400 | `INVALID_ARGUMENT` — `service.CollectionMissingFieldHashError` |
 | Malformed document JSON | 400 | `INVALID_ARGUMENT` |
+| `page_token` that is not a number | 400 | `INVALID_ARGUMENT` — `service.InvalidPageTokenError` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
 | Unknown tenant | 404 | `NOT_FOUND` — `service.TenantNotFoundError` |
 | Unknown database for this tenant | 404 | `NOT_FOUND` — `service.DatabaseNotFoundError` |
