@@ -14,10 +14,13 @@ storage:
   cache_size: 0        # block cache bytes; 0 = 512 MiB
   wal_dir: ""          # separate WAL directory; empty = data dir
   max_open_files: 0    # 0 = 2000
+  max_open_homes: 0    # standalone tenant homes open at once; 0 = 128
 ```
 
 `cache_size`, `wal_dir` and `max_open_files` apply to `pebble` and `objstore`,
-which both run the Pebble engine. The node keeps its store under
+which both run the Pebble engine. `max_open_homes` applies to every backend but
+`memory`: when every open home is in use, a request to another tenant fails
+until one is free. The node keeps its store under
 `raft.data_dir`, standalone included, which `qrdbd start --data-dir`
 overrides. With neither a configuration file nor the flag it is
 `./data/<replica-id>`. A data directory
@@ -88,8 +91,8 @@ configuration file:
 | `--sm-backend` | `raft.sm_backend` | `standard`, `concurrent`, `fast`, `disk` | none |
 | `--sm-storage` | `raft.sm_storage` | `pebble`, `file`, `memory` | `pebble` |
 
-`sm_storage` is read by the storage-generic state machines (`sm_type: disk` or
-`fast`), which keep their per-replica storage under
+`sm_storage` is read by the storage-generic state machines (`sm_type` or
+`sm_backend` set to `disk` or `fast`), which keep their per-replica storage under
 `<data-dir>/sm/shard-<S>-replica-<R>`. An embedder's
 `node.WithReplicaStorageFactory` opens that per-replica storage in place of
 `sm_storage`. Every other state machine carries its own storage and rejects a
