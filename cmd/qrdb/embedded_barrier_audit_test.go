@@ -29,7 +29,7 @@ import (
 func TestInitEmbeddedBarrier_AuditsBootMigration(t *testing.T) {
 	ctx := context.Background()
 	trail := &mockAuditLogger{}
-	b, _, cred, _, _, err := initEmbeddedBarrier(t.TempDir(), nil, trail)
+	b, _, cred, _, _, err := initEmbeddedBarrier(t.TempDir(), nil, trail, 0)
 	if err != nil {
 		t.Fatalf("initEmbeddedBarrier: %v", err)
 	}

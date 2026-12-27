@@ -55,10 +55,13 @@ import (
 // flow only from the operator and shares only through the officer claim
 // ceremony (INV-1).
 //
+// replicaID is the node's replica of the default shard, 0 on a standalone
+// node; the credential service keeps its data key wrapping under it.
+//
 // Returns the barrier, registry, credential service, ceremony data dir, and
 // any initialization error. On error all returned pointers are nil and the
 // caller should log a warning and proceed without seal services.
-func initEmbeddedBarrier(dataDir string, sealCfg *SealConfig, trail audit.AuditLogger) (
+func initEmbeddedBarrier(dataDir string, sealCfg *SealConfig, trail audit.AuditLogger, replicaID uint64) (
 	barrier *seal.StorageBarrier,
 	registry *seal.BarrierRegistry,
 	cred *credentials.CredentialService,
@@ -181,7 +184,8 @@ func initEmbeddedBarrier(dataDir string, sealCfg *SealConfig, trail audit.AuditL
 	// "Storage"); until then it fails closed.
 	credSvc, credErr := credentials.NewCredentialService(
 		&credentials.Config{Strategy: "barrier"}, nil, slog.Default(),
-		credentials.WithLegacyStore(b), credentials.WithAuditLogger(trail))
+		credentials.WithLegacyStore(b), credentials.WithAuditLogger(trail),
+		credentials.WithReplicaID(replicaID))
 	if credErr != nil {
 		_ = sealStore.Close()
 		return nil, nil, nil, "", nil, &EmbeddedBarrierError{Step: "credential", Err: credErr}
