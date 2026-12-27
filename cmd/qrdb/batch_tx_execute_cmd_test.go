@@ -21,6 +21,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -30,7 +31,7 @@ import (
 )
 
 // ===========================================================================
-// newBatchExecuteCmd — default output format and service error branches
+// batch execute
 // ===========================================================================
 
 // TestBatchExecuteCmd_YAMLOutputFormat exercises the default switch case
@@ -99,8 +100,76 @@ func TestBatchExecuteCmd_ServiceError(t *testing.T) {
 	}
 }
 
+// TestBatchExecuteCmd_StdinSuccess exercises the stdin read path ("-").
+func TestBatchExecuteCmd_StdinSuccess(t *testing.T) {
+	root := newTestRootCmdWithOpts(newMockKVService(), newMockAdminService(),
+		embedded.WithBatchService(&mockBatchService{}))
+
+	batchReq := transport.BatchRequest{
+		Ops: []transport.Op{
+			{Type: transport.OpPut, Key: []byte("k1"), Value: []byte("v1")},
+		},
+	}
+	data, err := json.Marshal(batchReq)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	oldStdin := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() {
+		os.Stdin = oldStdin
+		_ = r.Close()
+	})
+
+	if _, writeErr := w.Write(data); writeErr != nil {
+		t.Fatalf("write to pipe: %v", writeErr)
+	}
+	_ = w.Close()
+
+	out, cmdErr := executeCommand(root, "batch", "execute", "--file", "-")
+	if cmdErr != nil {
+		t.Fatalf("expected no error from stdin batch, got: %v\noutput: %s", cmdErr, out)
+	}
+	if !strings.Contains(out, "succeeded=true") {
+		t.Fatalf("expected succeeded=true in output, got: %q", out)
+	}
+}
+
+// TestBatchExecuteCmd_StdinInvalidJSON verifies malformed stdin JSON returns
+// an error.
+func TestBatchExecuteCmd_StdinInvalidJSON(t *testing.T) {
+	root := newTestRootCmdWithOpts(newMockKVService(), newMockAdminService(),
+		embedded.WithBatchService(&mockBatchService{}))
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	oldStdin := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() {
+		os.Stdin = oldStdin
+		_ = r.Close()
+	})
+
+	if _, writeErr := w.Write([]byte("{invalid json")); writeErr != nil {
+		t.Fatalf("write to pipe: %v", writeErr)
+	}
+	_ = w.Close()
+
+	_, cmdErr := executeCommand(root, "batch", "execute", "--file", "-")
+	if cmdErr == nil {
+		t.Fatal("expected error from stdin batch with invalid JSON")
+	}
+}
+
 // ===========================================================================
-// newTxExecuteCmd — default output format and service error branches
+// tx execute
 // ===========================================================================
 
 // TestTxExecuteCmd_YAMLOutputFormat exercises the default switch case
@@ -166,6 +235,67 @@ func TestTxExecuteCmd_ServiceError(t *testing.T) {
 	_, cmdErr := executeCommand(root, "tx", "execute", "--file", f.Name())
 	if cmdErr == nil {
 		t.Fatal("expected error from tx execute when service fails")
+	}
+}
+
+// TestTxExecuteCmd_StdinSuccess exercises the stdin read path ("-").
+func TestTxExecuteCmd_StdinSuccess(t *testing.T) {
+	root := newTestRootCmdWithOpts(newMockKVService(), newMockAdminService(),
+		embedded.WithTransactionService(&mockTransactionService{}))
+
+	txReq := transport.TransactionRequest{
+		SuccessOps: []transport.Op{
+			{Type: transport.OpPut, Key: []byte("k"), Value: []byte("v")},
+		},
+	}
+	data, _ := json.Marshal(txReq)
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	oldStdin := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() {
+		os.Stdin = oldStdin
+		_ = r.Close()
+	})
+
+	if _, writeErr := w.Write(data); writeErr != nil {
+		t.Fatalf("write to pipe: %v", writeErr)
+	}
+	_ = w.Close()
+
+	out, cmdErr := executeCommand(root, "tx", "execute", "--file", "-")
+	if cmdErr != nil {
+		t.Fatalf("expected no error from stdin tx, got: %v\noutput: %s", cmdErr, out)
+	}
+}
+
+// TestTxExecuteCmd_StdinInvalidJSON verifies malformed stdin JSON returns
+// an error.
+func TestTxExecuteCmd_StdinInvalidJSON(t *testing.T) {
+	root := newTestRootCmdWithOpts(newMockKVService(), newMockAdminService(),
+		embedded.WithTransactionService(&mockTransactionService{}))
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	oldStdin := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() {
+		os.Stdin = oldStdin
+		_ = r.Close()
+	})
+
+	if _, writeErr := w.Write([]byte("{bad json!!")); writeErr != nil {
+		t.Fatalf("write to pipe: %v", writeErr)
+	}
+	_ = w.Close()
+
+	if _, cmdErr := executeCommand(root, "tx", "execute", "--file", "-"); cmdErr == nil {
+		t.Fatal("expected error from stdin tx with invalid JSON")
 	}
 }
 

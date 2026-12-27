@@ -13,8 +13,8 @@
 
 //go:build !integration
 
-// init_coverage_test.go covers the runInit success path branches via a mock
-// ceremony service that returns a successful CeremonyInitializeResponse.
+// Tests of runInit's success path, over a mock ceremony service that returns a
+// successful CeremonyInitializeResponse.
 package main
 
 import (
@@ -71,7 +71,7 @@ func newTestRootCmdInit() *cobra.Command {
 }
 
 // ---------------------------------------------------------------------------
-// runInit – success path coverage (json/yaml/table output)
+// runInit – success path (json/yaml/table output)
 // ---------------------------------------------------------------------------
 
 func TestRunInit_SuccessPath_Table(t *testing.T) {
