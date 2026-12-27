@@ -605,8 +605,10 @@ the group's current members, has advertised support (see
 [../clustering/architecture.md](../clustering/architecture.md), "Cluster
 feature gate"). Until then a write that carries only the drop fence is
 proposed unguarded, and the fence is the check made when the database is
-resolved, before the write, with its check-then-write window; a write with
-any other guard is refused. Activation is permanent once it happens, and
+resolved, before the write, with its check-then-write window. A shared-store
+write or audit append is proposed without its isolation guard as well, because
+an isolation tightening is refused until then; a write with any other guard is
+refused. Activation is permanent once it happens, and
 from then on a node whose binary lacks an activated feature refuses to
 start. A standalone node, and a single-node or transportless group, has one
 binary and uses guarded writes from the start.

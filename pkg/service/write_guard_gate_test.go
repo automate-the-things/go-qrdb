@@ -16,6 +16,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -188,5 +189,89 @@ func TestPropose_FullySupportingGroupStillWithholdsOpGuardedBeforeActivation(t *
 	}
 	if len(*cmds) != 1 || (*cmds)[0][0] == protocol.OpGuarded {
 		t.Fatalf("proposed %x, want the unguarded command: nothing is activated cluster-wide yet", *cmds)
+	}
+}
+
+// guardedCheck returns a guarded write check that answers guard and err, and
+// the number of times it ran.
+func guardedCheck(guard WriteGuard, err error) (func(context.Context) (WriteGuard, error), *int) {
+	runs := new(int)
+	return func(context.Context) (WriteGuard, error) {
+		*runs++
+		return guard, err
+	}, runs
+}
+
+// While the feature is off a guarded write check still runs, and the guard it
+// returns is left off the command, alone and beside a drop fence.
+func TestPropose_FeatureOffLeavesACheckedGuardOff(t *testing.T) {
+	want, _ := kv.EncodePut([]byte("k"), []byte("v"))
+	for name, base := range map[string]context.Context{
+		"alone":             context.Background(),
+		"beside drop fence": WithWriteGuard(context.Background(), mustDropFenceGuard(t, "acme", "orders")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			inner, cmds := recordingHost(sm.Result{})
+			host := &gatedHost{mockHost: inner, enabled: map[uint64]bool{}}
+			check, runs := guardedCheck(mustConditionGuard(t, "epoch", "1"), nil)
+			if err := NewKVService(host, 1).Put(WithGuardedWriteCheck(base, check), "k", []byte("v")); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			if *runs != 1 {
+				t.Errorf("check ran %d times, want 1", *runs)
+			}
+			if len(*cmds) != 1 || !bytes.Equal((*cmds)[0], want) {
+				t.Fatalf("proposed %x, want the unguarded put %x", *cmds, want)
+			}
+		})
+	}
+}
+
+// A check that refuses stops the write whether or not the feature is on.
+func TestPropose_CheckRefusalStopsTheWriteInAnyGroup(t *testing.T) {
+	for name, enabled := range map[string]bool{"feature off": false, "feature on": true} {
+		t.Run(name, func(t *testing.T) {
+			inner, cmds := recordingHost(sm.Result{})
+			host := &gatedHost{mockHost: inner, enabled: map[uint64]bool{1: enabled}}
+			refusal := errors.New("isolation tightening in progress")
+			check, _ := guardedCheck(WriteGuard{}, refusal)
+			err := NewKVService(host, 1).Put(WithGuardedWriteCheck(context.Background(), check), "k", []byte("v"))
+			if !errors.Is(err, refusal) {
+				t.Fatalf("Put = %v, want %v", err, refusal)
+			}
+			if len(*cmds) != 0 {
+				t.Fatalf("proposed %x after the check refused", *cmds)
+			}
+		})
+	}
+}
+
+// A check beside a condition does not weaken the condition: the write is
+// still refused while the feature is off.
+func TestPropose_FeatureOffRefusesAConditionBesideACheck(t *testing.T) {
+	inner, cmds := recordingHost(sm.Result{})
+	host := &gatedHost{mockHost: inner, enabled: map[uint64]bool{}}
+	check, _ := guardedCheck(mustConditionGuard(t, "epoch", "1"), nil)
+	ctx := WithGuardedWriteCheck(WithWriteGuard(context.Background(), mustConditionGuard(t, "writer", "1")), check)
+	err := NewKVService(host, 1).Put(ctx, "k", []byte("v"))
+	var inactive *featuregate.NotActivatedError
+	if !errors.As(err, &inactive) {
+		t.Fatalf("Put = %v (%T), want *featuregate.NotActivatedError", err, err)
+	}
+	if len(*cmds) != 0 {
+		t.Fatalf("proposed %x, want nothing", *cmds)
+	}
+}
+
+// Once the feature is on, the command carries the guard a check returned.
+func TestPropose_FeatureOnCarriesACheckedGuard(t *testing.T) {
+	inner, cmds := recordingHost(sm.Result{})
+	host := &gatedHost{mockHost: inner, enabled: map[uint64]bool{1: true}}
+	check, _ := guardedCheck(mustConditionGuard(t, "epoch", "1"), nil)
+	if err := NewKVService(host, 1).Put(WithGuardedWriteCheck(context.Background(), check), "k", []byte("v")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if len(*cmds) != 1 || (*cmds)[0][0] != protocol.OpGuarded {
+		t.Fatalf("proposed %x, want one OpGuarded command", *cmds)
 	}
 }

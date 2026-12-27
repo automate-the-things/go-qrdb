@@ -713,7 +713,11 @@ func TestSystemShardAuditResolver_ReleaseWaitsForInFlightAppend(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() { done <- logger.Emit(ctx, audit.AuditEvent{TenantID: "widgets", Action: "delete"}) }()
-	<-proposing
+	select {
+	case <-proposing:
+	case err := <-done:
+		t.Fatalf("Emit returned %v before it proposed the append", err)
+	}
 
 	lookup.tightening = true
 	var refused *tenant.SystemAuditRouteError

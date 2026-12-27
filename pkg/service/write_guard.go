@@ -55,9 +55,10 @@ import (
 // implements FeatureGatedHost. Until its feature gate enables
 // featuregate.GuardedWrites for the group, a write whose guard cannot be
 // enforced is refused with *featuregate.NotActivatedError and nothing is
-// proposed. The one exception is a guard that is only a drop fence
-// (DropFenceGuard): its command is proposed unguarded, and the check made
-// when the database is resolved, before the write, is then the only one. A
+// proposed. Two guards are left off the command instead, because a check made
+// before the write stands on its own until then: a guard that is only a drop
+// fence (DropFenceGuard), checked when the database is resolved, and the guard
+// a WithGuardedWriteCheck check returns, whose check ran at propose time. A
 // Host that does not implement FeatureGatedHost -- standalone,
 // transportless, or a test double -- has every replica running this binary.
 //
@@ -315,9 +316,15 @@ type guardedWriteCheckKey struct{}
 // reads the values the write depends on, and the guard it returns compares
 // them, in the write's own Raft command, on every replica. It is for a
 // policy a concurrent change records in the log before it acts, such as a
-// tenant's isolation epoch. Like every guard it is enforced only once
-// featuregate.GuardedWrites is on (guardCommand). A nil check returns ctx
-// unchanged.
+// tenant's isolation epoch.
+//
+// Until featuregate.GuardedWrites is on, check still runs and still refuses,
+// but the guard it returns is left off the command (guardCommand). So it may
+// back only a change that is itself refused until the feature is on, as an
+// isolation tightening is: then no such change can race the write, and
+// refusing the write would stop every write to a shared store during a
+// rolling upgrade. A condition that must hold regardless belongs in
+// WithWriteGuard. A nil check returns ctx unchanged.
 func WithGuardedWriteCheck(ctx context.Context, check func(context.Context) (WriteGuard, error)) context.Context {
 	if check == nil {
 		return ctx
@@ -386,13 +393,15 @@ func containsFrame(frames [][]byte, f []byte) bool {
 // returns cmd unchanged when ctx carries no guard. While host's feature gate
 // has not enabled guarded writes for the group, a replica that cannot apply
 // OpGuarded would refuse it while its peers apply it, so no guard is sent: a
-// drop fence is left off the command (see WriteGuard.fenceOnly), and a write
-// with any other guard is refused.
+// drop fence (see WriteGuard.fenceOnly) and the guard of a guarded write check
+// (see WithGuardedWriteCheck) are left off the command, and a write whose
+// context carries any other guard is refused.
 func guardCommand(ctx context.Context, host Host, shardID uint64, cmd []byte) ([]byte, error) {
 	if err := CheckWrite(ctx); err != nil {
 		return nil, err
 	}
-	g := WriteGuardFrom(ctx)
+	own := WriteGuardFrom(ctx)
+	g := own
 	checks, _ := ctx.Value(guardedWriteCheckKey{}).([]func(context.Context) (WriteGuard, error))
 	for _, check := range checks {
 		checked, err := check(ctx)
@@ -405,7 +414,7 @@ func guardCommand(ctx context.Context, host Host, shardID uint64, cmd []byte) ([
 		return cmd, nil
 	}
 	if gated, ok := host.(FeatureGatedHost); ok && !gated.FeatureEnabled(shardID, featuregate.GuardedWrites) {
-		if g.fenceOnly {
+		if own.IsZero() || own.fenceOnly {
 			return cmd, nil
 		}
 		return nil, markNotStored(&featuregate.NotActivatedError{

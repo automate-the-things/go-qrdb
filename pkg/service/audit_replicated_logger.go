@@ -269,12 +269,16 @@ func (l *ReplicatedLogger) holdAuditAppend(ctx context.Context, target string) (
 }
 
 // auditGuardContext carries guard, and the resolver's naming of its
-// refusal, on the context an append for target proposes with.
+// refusal, on the context an append for target proposes with. The guard backs
+// a check already made against a tightening, which is refused until
+// featuregate.GuardedWrites is on, so it is carried as a guarded write check
+// (WithGuardedWriteCheck): until then the append is proposed without it
+// rather than refused.
 func (l *ReplicatedLogger) auditGuardContext(ctx context.Context, target string, guard WriteGuard) context.Context {
 	if guard.IsZero() {
 		return ctx
 	}
-	ctx = WithWriteGuard(ctx, guard)
+	ctx = WithGuardedWriteCheck(ctx, func(context.Context) (WriteGuard, error) { return guard, nil })
 	if mapper, ok := l.resolver.(auditGuardRefusalMapper); ok {
 		ctx = WithGuardRefusal(ctx, func(ctx context.Context, e *WriteGuardRefusedError) error {
 			return mapper.auditGuardRefusal(ctx, target, e)

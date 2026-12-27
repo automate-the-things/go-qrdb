@@ -365,8 +365,9 @@ const maxAuditRouteHoldAttempts = 3
 // read before the strict check, so an append that applies after a
 // tightening wrote its epoch is refused on every replica, and one that
 // applied before is on the chain the tightening's probe reads. A home route
-// or the system tenant gets the zero guard. Guards are enforced only once
-// featuregate.GuardedWrites is on (docs/audit/architecture.md).
+// or the system tenant gets the zero guard. The guard is enforced only once
+// featuregate.GuardedWrites is on; until then the append is proposed without
+// it, and a tightening is refused (docs/multi-tenancy/architecture.md).
 func (r *SystemShardAuditResolver) HoldAuditAppend(ctx context.Context, tenantID string) (Host, uint64, func(), WriteGuard, error) {
 	routed := tenantid.Normalize(tenantID)
 	for range maxAuditRouteHoldAttempts {
