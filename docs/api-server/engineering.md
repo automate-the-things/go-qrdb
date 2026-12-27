@@ -420,8 +420,8 @@ request.
   refusals above. Fully static routes, and routes whose first segment is
   already dynamic, claim no subtree.
 - **A module's first static path segment must not collide with the web UI's
-  paths.** The embedded web UI is the router's fallback: it answers every path
-  no route matches. A module prefix that overlaps a path the web UI serves
+  paths.** In a `webui` build the embedded web UI is the router's fallback: it
+  answers every path no route matches. A module prefix that overlaps a path the web UI serves
   (its asset directories, its client-side routes) turns those paths into
   module-owned 404s. Keep module routes under a prefix of their own — `/v1/<module>/…` —
   and never under a web-UI top-level path.
