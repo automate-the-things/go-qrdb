@@ -111,6 +111,11 @@ func (e *PolicyEvaluator) Evaluate(ctx context.Context, req *CheckRequest) (*Che
 // the given tenants' policies, in the order given. The decorator uses this
 // to evaluate the TARGET tenant's policies plus the reserved system
 // tenant's platform-wide policies.
+//
+// The first tenant is the one the request acts in. A service principal of
+// another tenant is allowed only by a policy of that first tenant that names
+// it together with its own tenant (SubjectSelector.Services); every deny
+// applies to it as to anyone.
 func (e *PolicyEvaluator) EvaluateTenants(ctx context.Context, req *CheckRequest, tenantIDs []string) (*CheckResponse, error) {
 	startTime := time.Now()
 
@@ -124,7 +129,11 @@ func (e *PolicyEvaluator) EvaluateTenants(ctx context.Context, req *CheckRequest
 	}
 
 	policies := e.applicablePolicies(tenantIDs)
-	service, err := e.resolveService(ctx, policies, &req.Subject)
+	target := req.Subject.TenantID
+	if len(tenantIDs) > 0 {
+		target = tenantIDs[0]
+	}
+	service, err := e.resolveService(ctx, policies, &req.Subject, target)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +172,11 @@ func (e *PolicyEvaluator) EvaluateTenants(ctx context.Context, req *CheckRequest
 
 	// Pass 2: allow rules; first match wins.
 	for _, policy := range policies {
-		if !e.matchesSubject(policy.SubjectMatcher, &req.Subject, service.allowedBy(policy.Tenant)) {
+		if service.foreign {
+			if !service.admittedBy(policy) {
+				continue
+			}
+		} else if !e.matchesSubject(policy.SubjectMatcher, &req.Subject, service.allowedBy(policy.Tenant)) {
 			continue
 		}
 		evalCtx := baseCtx

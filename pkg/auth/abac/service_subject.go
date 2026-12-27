@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -50,18 +51,33 @@ type serviceSubject struct {
 	subjectID string
 	name      string
 	tenantID  string
-	record    ServiceRecord
+	// uri is the SPIFFE ID that names the principal together with its own
+	// tenant, spiffe://<tenant>/svc/<name>. It is empty when the two make
+	// none, and then no policy of another tenant can name the principal.
+	uri    string
+	record ServiceRecord
+	// foreign is true for a service principal acting in a tenant that is not
+	// its own, target.
+	foreign bool
+	target  string
 }
 
 // resolveService reads the subject's record, once, and only for a service
-// when one of policies names services.
-func (e *PolicyEvaluator) resolveService(ctx context.Context, policies []*CompiledPolicy, subject *Subject) (serviceSubject, error) {
-	svc := serviceSubject{subjectID: subject.ID, tenantID: tenantid.Normalize(subject.TenantID)}
+// when one of policies names services. The record is the one in the subject's
+// own tenant, whichever tenant the request acts in.
+func (e *PolicyEvaluator) resolveService(ctx context.Context, policies []*CompiledPolicy, subject *Subject, target string) (serviceSubject, error) {
+	svc := serviceSubject{
+		subjectID: subject.ID,
+		tenantID:  tenantid.Normalize(subject.TenantID),
+		target:    tenantid.Normalize(target),
+	}
+	svc.foreign = isForeignService(subject, target)
 	name, isService := strings.CutPrefix(subject.ID, auth.ServicePrincipalSubjectPrefix)
 	if !isService || name == "" {
 		return svc, nil
 	}
 	svc.name = name
+	svc.uri = spiffe.ID{TrustDomain: svc.tenantID, Kind: spiffe.KindService, Name: name}.String()
 	if e.services == nil {
 		return svc, nil
 	}
@@ -79,11 +95,21 @@ func (e *PolicyEvaluator) resolveService(ctx context.Context, policies []*Compil
 	return svc, nil
 }
 
+// isForeignService reports whether subject is, or claims to be, a service
+// principal of a tenant other than target. It is auth.IsServicePrincipal read
+// from a policy subject, whose attributes are the identity's metadata.
+func isForeignService(subject *Subject, target string) bool {
+	_, marked := subject.Attributes[auth.ServicePrincipalMetadataKey]
+	return (marked || strings.HasPrefix(subject.ID, auth.ServicePrincipalSubjectPrefix)) &&
+		tenantid.Normalize(subject.TenantID) != tenantid.Normalize(target)
+}
+
 // denied reports whether a deny's service entries name the subject. The state
 // of the record does not matter.
 func (s serviceSubject) denied(entries map[string]bool) bool {
 	return entries[s.subjectID] ||
 		(s.name != "" && entries[s.name]) ||
+		(s.uri != "" && entries[s.uri]) ||
 		(s.record.ID != "" && entries[s.record.ID])
 }
 
@@ -94,4 +120,15 @@ func (s serviceSubject) allowedBy(policyTenant string) func(entries map[string]b
 		return s.name != "" && s.record.ID != "" && s.record.Active &&
 			tenantid.Normalize(policyTenant) == s.tenantID && s.denied(entries)
 	}
+}
+
+// admittedBy reports whether policy may allow a foreign service anything: it
+// is a policy of the target tenant whose service entries name the service
+// together with its own tenant, and the service's record is active. No other
+// selector admits it, not even one that matches everybody, and neither does a
+// policy of its own tenant or of the system tenant.
+func (s serviceSubject) admittedBy(policy *CompiledPolicy) bool {
+	return s.uri != "" && s.record.ID != "" && s.record.Active &&
+		policy.SubjectMatcher != nil && policy.SubjectMatcher.Services[s.uri] &&
+		tenantid.Normalize(policy.Tenant) == s.target
 }
