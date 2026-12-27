@@ -209,7 +209,8 @@ func (m *AuthMiddleware) isRegisteredPublicGRPCMethod(fullMethod string) bool {
 }
 
 // StreamInterceptorOn is UnaryInterceptorOn for streaming RPCs. A stream is
-// admitted once, when it opens. The enriched context with the caller's
+// admitted once, when it opens; one a service principal opened is admitted
+// again as it goes on (HoldStream). The enriched context with the caller's
 // identity is propagated to the stream via a wrapped ServerStream.
 func StreamInterceptorOn(m *AuthMiddleware, transport Transport, publicPolicy PublicGRPCPolicy) grpc.StreamServerInterceptor {
 	return func(
@@ -242,7 +243,7 @@ func StreamInterceptorOn(m *AuthMiddleware, transport Transport, publicPolicy Pu
 		if err := m.Admit(ctx, call); err != nil {
 			return mapGRPCAuthError(err)
 		}
-		return handler(srv, &wrappedStream{ServerStream: ss, ctx: ctx})
+		return m.ServeHeld(srv, &wrappedStream{ServerStream: ss, ctx: ctx}, handler)
 	}
 }
 
