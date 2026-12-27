@@ -629,16 +629,17 @@ Configures TLS for all network listeners (REST, gRPC, Raft).
 
 | Field            | Type     | Default   | Required | CLI Flag          | Description                                       |
 |------------------|----------|-----------|----------|-------------------|----------------------------------------------------|
-| `enabled`        | bool     | `true`    | no       | N/A               | Must be `true` when `protocols.mysql` or `protocols.postgresql` is on; `false` does not turn TLS off |
+| `enabled`        | bool     | `true`    | no       | N/A               | Enable TLS for all listeners                       |
 | `ca_file`        | string   | `""`      | no       | `--tls-ca-file`   | Path to CA certificate PEM file                     |
 | `cert_file`      | string   | `""`      | no       | `--tls-cert-file` | Path to TLS certificate PEM file                    |
 | `key_file`       | string   | `""`      | no       | `--tls-key-file`  | Path to TLS private key PEM file                    |
 | `client_auth`    | string   | `""`      | no       | `--tls-client-auth` | Client certificate requirement; see below        |
-| `additional_cas` | []string | `[]`      | no       | N/A               | Accepted, but `qrdbd` does not load these files    |
+| `additional_cas` | []string | `[]`      | no       | N/A               | Extra CA PEM files layered onto the client-CA pool  |
 
-The top-level `mtls.client_ca_files` key (a list of PEM file paths) is accepted
-too, but `qrdbd` does not load these files either. The CA in `ca_file` is the
-operator-supplied CA that verifies client certificates.
+Client CAs used only to verify client certificates go under the top-level
+`mtls.client_ca_files` key (a list of PEM file paths). They are merged into the
+server listeners' client-CA pool and do not change the trust chain that
+authenticates the server.
 
 TLS material comes from `resolveTLS` (`cmd/qrdbd/bootstrap.go`), an ordered
 fallback driven by what is set:
