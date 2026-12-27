@@ -1,6 +1,6 @@
 # Time Series — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -52,9 +52,17 @@ An `interval_ns` of zero puts every point in one bucket stamped `0`. When
 percentile field.
 
 `TSRichQueryRequest` takes `aggregation` (an `AggFunc`), `interval_ns`,
-`group_by` (tag keys), `limit` and `percentile` (0 to 100). The response carries
-`points`, an optional `aggregated_value`, and `grouped_results` when
-`group_by` is set.
+`group_by` (tag keys), `limit` and `percentile` (0 to 100, read only when
+`aggregation` is percentile). What the response carries depends on the request:
+
+| Request | Response |
+|---|---|
+| no `aggregation` | `points` holds the raw points, bounded by `limit`; `group_by` and `interval_ns` are ignored |
+| `aggregation` only | `aggregated_value` over the range; `points` holds the raw points |
+| `aggregation` and `interval_ns` | `points` holds one point per bucket |
+| `aggregation` and `group_by` | `grouped_results` holds, per group, an `aggregated_value`, or bucketed `points` when `interval_ns` is set; `points` holds the raw points. The order of the groups is not fixed |
+
+`limit` is not applied when `aggregation` is set.
 
 **`AggFunc` values** (`sdk/go/transport`, `pkg/timeseries`):
 
@@ -90,7 +98,9 @@ point. The REST `PUT /ts/series/{metric}/retention` handler rejects a
 `TSDeleteRequest`: `metric`, optional `tags`, optional `start_ns`/`end_ns`.
 **With no range, the whole series is deleted.**
 
-`TSListMetricsRequest`: optional `prefix` and `limit` (REST default 100).
+`TSListMetricsRequest`: optional `prefix` and `limit`. REST and MCP
+use 100 when `limit` is absent or zero; on the other transports zero is
+unlimited.
 
 ### Wire forms per transport
 
@@ -104,8 +114,14 @@ The field names and encodings differ by transport:
 | REST | `timestamp` | object in a body; `host=web-01,region=eu` in the `tags` query parameter, which has no escape | `start_ns`, `end_ns` | name: `avg`, `sum`, `min`, `max`, `count`, `percentile` |
 | MCP | `timestamp` | JSON object in a string | `start`, `end` | name: `avg`, `sum`, `min`, `max`, `count`, `percentile`, `first`, `last` (`func` on `qrdb_ts_aggregate`, `aggregation` elsewhere) |
 
+The gRPC enum has no none, first or last. A gRPC or Unix rich query therefore
+always aggregates, with `AGG_AVG` when no function is given; use `TSQuery` for
+raw points. `TSGetRetention` there reports a stored none, first or last as
+`AGG_AVG`.
+
 `GET /ts/query`, `GET /ts/aggregate` and `GET /ts/metrics` take their
-fields as query parameters. The `tags` parameter has no escape, so the Go
+fields as query parameters. On REST `consistency` is always a query parameter,
+also on `POST /ts/query-rich`. The `tags` parameter has no escape, so the Go
 SDK's REST transport refuses, with a `RequestError`, a tag the server would
 read back as a different one: a comma in the key or the value, an equals sign
 in the key, an empty key, or white space around either. `qrdb_ts_set_retention_policy` takes
@@ -121,8 +137,8 @@ included.
 
 ## Pagination
 
-`TSQuery`, `TSRichQuery` and `TSListMetrics` bound their result with `limit`;
-there is no cursor or page token. A query over a wide range with no limit
+`TSQuery`, `TSListMetrics` and a `TSRichQuery` with no aggregation bound their
+result with `limit`; there is no cursor or page token. A query over a wide range with no limit
 returns everything in the range and should be treated as an unbounded read.
 Aggregate results are bounded by the bucket count.
 
@@ -131,9 +147,9 @@ Aggregate results are bounded by the bucket count.
 | Condition | REST | gRPC / Unix |
 |---|---|---|
 | Success | 200 (`POST /ts/write-point` returns 204) | `OK` |
-| `end_ns < start_ns` | 400 | `INVALID_ARGUMENT` |
+| Query, aggregate or rich query with `end_ns < start_ns` | 500 | `INTERNAL` |
 | Unknown aggregation function | 400 | `INVALID_ARGUMENT` |
-| Rich query `percentile` outside 0 to 100 | 400 | `INVALID_ARGUMENT` |
+| Percentile rich query with `percentile` outside 0 to 100 | 500 | `INTERNAL` |
 | Retention with `duration_ns <= 0` (REST) | 400 | `INVALID_ARGUMENT` |
 | Unknown metric on query | 200 with an empty result | `OK` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
@@ -142,6 +158,7 @@ Aggregate results are bounded by the bucket count.
 | Write reaching a state machine with no time-series store | 501 | `UNIMPLEMENTED` — `service.CapabilityUnsupportedError` |
 | Point refused by the store on its merits (empty metric, zero timestamp, bad batch point) | 400 | `INVALID_ARGUMENT` — `service.CommandRejectedError` |
 | Write, batch or narrow write that would create a metric when the shard already holds `timeseries.max_metrics` metrics | 429 | `RESOURCE_EXHAUSTED` — `service.MetricLimitError`; the whole batch is refused, a write to a metric that exists never is, and deleting a whole series frees its slot |
+| Write past the tenant's storage quota | 429 | `RESOURCE_EXHAUSTED` — `quota.ExceededError` |
 | Time-series store closed on this replica | 503 | `UNAVAILABLE` — `service.SubsystemClosedError` |
 | Time-series store failed during apply | 500 | `INTERNAL` — `service.ApplyFaultError` |
 
