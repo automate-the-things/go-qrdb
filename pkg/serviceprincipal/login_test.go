@@ -15,6 +15,7 @@ package serviceprincipal
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -50,10 +51,10 @@ func TestLoginByCertificate(t *testing.T) {
 	bound := mustBind(t, s, ctx, p.ID, issuerA, "worker").Credentials[0]
 
 	want := auth.ServiceLogin{TenantID: "acme", PrincipalID: p.ID, CredentialID: bound.ID, Name: "billing"}
-	if got, err := look.ServiceByCertificate(t.Context(), "acme", issuerA, "worker"); err != nil || got != want {
+	if got, err := look.ServiceByCertificate(t.Context(), "acme", issuerA, "worker"); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("bound certificate = %+v, %v; want %+v", got, err, want)
 	}
-	if got, err := look.ServiceByCredential(t.Context(), "acme", p.ID, bound.ID); err != nil || got != want {
+	if got, err := look.ServiceByCredential(t.Context(), "acme", p.ID, bound.ID); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("held credential = %+v, %v; want %+v", got, err, want)
 	}
 	for what, c := range map[string][3]string{
@@ -113,7 +114,7 @@ func TestLoginByClientCredential(t *testing.T) {
 	}
 
 	want := auth.ServiceLogin{TenantID: "acme", PrincipalID: p.ID, CredentialID: c.CredentialID, Name: "billing"}
-	if got, err := login(c.ClientID, c.Secret); err != nil || got != want {
+	if got, err := login(c.ClientID, c.Secret); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("login = %+v, %v; want %+v", got, err, want)
 	}
 	for what, in := range map[string][2]string{

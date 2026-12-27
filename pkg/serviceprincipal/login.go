@@ -138,5 +138,9 @@ func admit(p *ServicePrincipal, c *Credential, reason string) (auth.ServiceLogin
 	if p.State != StateActive {
 		return auth.ServiceLogin{}, &auth.ServiceLoginRefusedError{Reason: refusedDisabled}
 	}
-	return auth.ServiceLogin{TenantID: p.TenantID, PrincipalID: p.ID, CredentialID: c.ID, Name: p.Name}, nil
+	login := auth.ServiceLogin{TenantID: p.TenantID, PrincipalID: p.ID, CredentialID: c.ID, Name: p.Name, RoleIDs: p.RoleIDs}
+	if p.Management != nil {
+		login.Managed, login.Transports = true, p.Management.Transports
+	}
+	return login, nil
 }

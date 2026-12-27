@@ -109,6 +109,74 @@ func TestServiceSubjects(t *testing.T) {
 	}
 }
 
+// answeredLogin answers every login with itself.
+type answeredLogin struct {
+	auth.ServiceCredentials
+	login auth.ServiceLogin
+}
+
+func (a answeredLogin) ServiceByCredential(context.Context, string, string, string) (auth.ServiceLogin, error) {
+	return a.login, nil
+}
+
+// A policy narrows a managed service principal and never widens it, however
+// it selects it.
+func TestManagedServiceIsOnlyNarrowed(t *testing.T) {
+	const roleID = "role-1"
+	login := func(managed bool) *auth.Identity {
+		id, err := auth.ForwardedServiceLogin(context.Background(), answeredLogin{login: auth.ServiceLogin{
+			TenantID: "acme", PrincipalID: "id-billing", CredentialID: "c", Name: "billing", Managed: managed,
+		}}, "acme", "id-billing", "c")
+		if err != nil {
+			t.Fatal(err)
+		}
+		id.Roles = []string{roleID}
+		return id
+	}
+	named := auth.NewServicePrincipal("billing", "acme", nil)
+	named.Roles = []string{roleID}
+	record := func(managed bool) stubServices {
+		return stubServices{records: map[string]ServiceRecord{"acme/billing": {ID: "id-billing", Active: true, Managed: managed}}}
+	}
+	for how, sel := range map[string]SubjectSelector{
+		"name":          {Services: []string{"billing"}},
+		"role":          {Roles: []string{roleID}},
+		"any":           {Any: true},
+		"authenticated": {Authenticated: true},
+	} {
+		decide := func(effect Effect, inner error, services ServiceResolver, id *auth.Identity, action string) error {
+			t.Helper()
+			p := servicePolicy("acme", effect)
+			p.Spec.Subjects = sel
+			authz, err := Decorate(answering{inner}, WithPolicies([]*Policy{p}), WithServiceResolver(services))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return authz.Authorize(tenant.WithTenantID(context.Background(), "acme"), id, "kv", action)
+		}
+		if err := decide(EffectAllow, errInner, record(false), login(false), "read"); err != nil {
+			t.Errorf("%s: an allow for an unmanaged service = %v, want it to apply", how, err)
+		}
+		for what, err := range map[string]error{
+			"by its login":  decide(EffectAllow, errInner, record(true), login(true), "read"),
+			"by its record": decide(EffectAllow, errInner, record(true), named, "read"),
+			// The login alone marks it: no service entry is needed to read the record.
+			"without a resolver": decide(EffectAllow, errInner, nil, login(true), "read"),
+		} {
+			if !errors.Is(err, errInner) {
+				t.Errorf("%s: an allow for a managed service %s = %v, want the roles' refusal", how, what, err)
+			}
+		}
+		if err := decide(EffectAllow, nil, record(true), login(true), "read"); err != nil {
+			t.Errorf("%s: what its roles give a managed service = %v", how, err)
+		}
+		var denied *PolicyDeniedError
+		if err := decide(EffectDeny, nil, record(true), login(true), "read"); !errors.As(err, &denied) {
+			t.Errorf("%s: a deny for a managed service = %v, want PolicyDeniedError", how, err)
+		}
+	}
+}
+
 func TestServiceSubjects_NoResolver(t *testing.T) {
 	id := auth.NewServicePrincipal("billing", "acme", nil)
 	ctx := tenant.WithTenantID(context.Background(), "acme")

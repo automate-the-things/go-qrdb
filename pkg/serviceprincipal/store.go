@@ -61,6 +61,12 @@ type Store interface {
 	CreateClientCredential(ctx context.Context, id string) (*ClientCredential, error)
 	// Unbind removes a credential of the record for good.
 	Unbind(ctx context.Context, id, credentialID string) (*ServicePrincipal, error)
+	// BindRole binds a role of the tenant to the record, when authorize
+	// admits it. Only its creator binds one to a managed principal. A role
+	// already bound is not an error.
+	BindRole(ctx context.Context, id, roleID string, authorize RoleAuthorizer) (*ServicePrincipal, error)
+	// UnbindRole removes a bound role, under the same two checks.
+	UnbindRole(ctx context.Context, id, roleID string, authorize RoleAuthorizer) (*ServicePrincipal, error)
 	// Delete removes the record and its credentials for good and returns
 	// what it removed.
 	Delete(ctx context.Context, id string) (*ServicePrincipal, error)
@@ -72,6 +78,7 @@ type Option func(*options)
 type options struct {
 	gate           func() error
 	credentialGate func() error
+	managedGate    func() error
 	secrets        SecretStore
 }
 
@@ -151,15 +158,20 @@ func (s *kvStore) Create(ctx context.Context, req *CreateRequest) (*ServicePrinc
 			return nil, err
 		}
 	}
+	management, err := s.management(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
 	p := &ServicePrincipal{
-		ID:        uuid.NewString(),
-		TenantID:  tenantID,
-		Kind:      KindService,
-		Name:      req.Name,
-		State:     StateActive,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:         uuid.NewString(),
+		TenantID:   tenantID,
+		Kind:       KindService,
+		Name:       req.Name,
+		State:      StateActive,
+		Management: management,
+		CreatedAt:  now,
+		UpdatedAt:  now,
 	}
 	data, err := json.Marshal(p)
 	if err != nil {

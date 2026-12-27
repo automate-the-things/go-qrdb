@@ -28,6 +28,8 @@ type ServiceRecord struct {
 	ID string
 	// Active is false for a disabled principal.
 	Active bool
+	// Managed marks a principal that a policy only narrows.
+	Managed bool
 }
 
 // ServiceResolver finds the record of the service principal name in tenantID.
@@ -54,7 +56,8 @@ type serviceSubject struct {
 }
 
 // resolveService reads the subject's record, once, and only for a service
-// when one of policies names services.
+// when one of policies names services, or when no login told whether the
+// service is managed.
 func (e *PolicyEvaluator) resolveService(ctx context.Context, policies []*CompiledPolicy, subject *Subject) (serviceSubject, error) {
 	svc := serviceSubject{subjectID: subject.ID, tenantID: tenantid.Normalize(subject.TenantID)}
 	name, isService := strings.CutPrefix(subject.ID, auth.ServicePrincipalSubjectPrefix)
@@ -66,7 +69,7 @@ func (e *PolicyEvaluator) resolveService(ctx context.Context, policies []*Compil
 		return svc, nil
 	}
 	for _, policy := range policies {
-		if policy.SubjectMatcher == nil || len(policy.SubjectMatcher.Services) == 0 {
+		if subject.serviceLogin && (policy.SubjectMatcher == nil || len(policy.SubjectMatcher.Services) == 0) {
 			continue
 		}
 		record, err := e.services.ResolveService(ctx, svc.tenantID, name)

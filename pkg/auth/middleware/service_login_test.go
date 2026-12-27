@@ -16,6 +16,7 @@ package middleware
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -38,7 +39,7 @@ func svcServices() *authtest.Services {
 func requireServiceCaller(t *testing.T, id *auth.Identity) {
 	t.Helper()
 	got, ok := auth.ServiceLoginOf(id)
-	if !ok || got != svcLogin || id.Subject != auth.ServicePrincipalSubjectPrefix+svcLogin.Name || id.TenantID != "acme" {
+	if !ok || !reflect.DeepEqual(got, svcLogin) || id.Subject != auth.ServicePrincipalSubjectPrefix+svcLogin.Name || id.TenantID != "acme" {
 		t.Fatalf("identity = %+v, want the service principal in acme", id)
 	}
 	if len(id.Roles) != 0 || len(id.Groups) != 0 || len(id.RoleBindings) != 0 || len(id.Attributes) != 0 ||

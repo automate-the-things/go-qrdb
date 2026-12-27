@@ -26,6 +26,38 @@ var ErrStoreNotAtomic = errors.New("serviceprincipal: store must implement kvsto
 // keeps a client credential's secret.
 var ErrNoSecretStore = errors.New("serviceprincipal: no credential store holds client credentials here")
 
+// ErrNoRoleAuthorizer is returned when a role binding reaches the store with
+// nothing to decide whether its caller may make it.
+var ErrNoRoleAuthorizer = errors.New("serviceprincipal: nothing decides who may bind a role here")
+
+// ManagedError is returned when anyone but its creator changes the roles of a
+// managed service principal.
+type ManagedError struct {
+	ID string
+}
+
+func (e *ManagedError) Error() string {
+	return "serviceprincipal: only the creator of " + strconv.Quote(e.ID) + " changes its roles"
+}
+
+// CreatorRequiredError is returned when the creator of a managed service
+// principal is neither a user account nor a service principal's login.
+type CreatorRequiredError struct{}
+
+func (e *CreatorRequiredError) Error() string {
+	return "serviceprincipal: a managed service principal is created by a user account or a service principal"
+}
+
+// RoleNotBoundError is returned when the principal does not hold the role.
+type RoleNotBoundError struct {
+	RoleID      string
+	PrincipalID string
+}
+
+func (e *RoleNotBoundError) Error() string {
+	return "serviceprincipal: " + strconv.Quote(e.PrincipalID) + " does not hold role " + strconv.Quote(e.RoleID)
+}
+
 // CertificateBoundError is returned when a service principal of the tenant is
 // already bound to the certificate of this name and issuer.
 type CertificateBoundError struct {

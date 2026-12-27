@@ -161,6 +161,12 @@ func (e *PolicyEvaluator) EvaluateTenants(ctx context.Context, req *CheckRequest
 		}
 	}
 
+	// A policy only narrows a managed service principal: with no deny, its
+	// role bindings decide.
+	if req.Subject.NarrowOnly || service.record.Managed {
+		policies = nil
+	}
+
 	// Pass 2: allow rules; first match wins.
 	for _, policy := range policies {
 		if !e.matchesSubject(policy.SubjectMatcher, &req.Subject, service.allowedBy(policy.Tenant)) {

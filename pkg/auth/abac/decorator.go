@@ -220,6 +220,9 @@ func (d *Decorator) Authorize(ctx context.Context, identity *auth.Identity, reso
 		subject.Groups = identity.Groups
 		subject.Attributes = stringMapToAttributes(identity.Metadata)
 		subject.UserAttributes = stringMapToAttributes(identity.Attributes)
+		if login, ok := auth.ServiceLoginOf(identity); ok {
+			subject.NarrowOnly, subject.serviceLogin = login.Managed, true
+		}
 	}
 
 	req := &CheckRequest{

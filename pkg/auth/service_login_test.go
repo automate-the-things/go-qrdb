@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -88,7 +89,7 @@ func requireBilling(t *testing.T, id *Identity, err error) {
 	if err != nil {
 		t.Fatalf("login refused: %v", err)
 	}
-	if got, ok := ServiceLoginOf(id); !ok || got != billingLogin {
+	if got, ok := ServiceLoginOf(id); !ok || !reflect.DeepEqual(got, billingLogin) {
 		t.Fatalf("ServiceLoginOf = %+v, %v", got, ok)
 	}
 	if id.Subject != ServicePrincipalSubjectPrefix+"billing" || id.TenantID != "acme" || id.UserID != 0 {
