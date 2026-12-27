@@ -221,6 +221,12 @@ full scans over a store that was only briefly unavailable.
 | `seal.tenantBarrierKVStore` | no — refuses | Stores only ciphertext under the tenant's barrier, so nothing beneath it can read a field value to index. See below |
 | `lifecycle.NewKVStoreAdapter` (volume-pool cursor) | no — refuses | Built without an `IndexServicer`; its record is a single cluster-wide scalar with nothing to index |
 | `standalone.serverKVAdapter` | no — refuses | Wraps a bare `KVServicer` with no index subsystem behind it |
+| SDK `Client.KVStore()` | **yes** | Sends each definition to the server through `transport.IndexClient`. Refuses a key prefix outside the index name's namespace |
+| `sdk.NewEmbeddedKVStore` | **yes**, text only | Runs `KVEngine` in process. Refuses a numeric definition, an entity type containing `/`, a key prefix other than `{entityType}/`, and an index name other than `{entityType}.{field}` |
+
+The table is about single-field indexes. Only `sdk.NewEmbeddedKVStore` builds
+compound indexes; every other store here refuses a compound definition with
+`ErrIndexUnsupported`, and the DAO plans without it.
 
 **Open range bounds cross every transport.** `transport.IndexClient.IndexScan`
 takes each bound as a `*string`, `nil` for an open side, so the
@@ -405,8 +411,7 @@ create by a different owner is refused before the value type is compared.
 |---|---|---|
 | CompoundIndexLookup, non-unique | 3 | 3 / N |
 | CompoundIndexLookup, unique | 1 | 1 |
-| CompoundIndexScan, non-unique | 20 | 20 / N |
-| CompoundIndexScan, unique | 20 | 20 |
+| CompoundIndexScan, unique or not | 20 | 20 / N |
 | Single-field IndexLookup, non-unique | 10 | n/a |
 | Single-field IndexLookup, unique | 1 | n/a |
 | Single-field IndexLookup for `IN`, unique or not | 10 | n/a |
