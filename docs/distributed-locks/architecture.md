@@ -1,6 +1,6 @@
 # Distributed Locks — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Problem
@@ -68,7 +68,11 @@ one. During a rolling upgrade, until the `lock-create-revision-token` cluster
 feature is active, a second compare-and-swap on the acquire's own revision also
 stores the token in the record's `fencing_token` field for older nodes, which
 read it there ([engineering.md](engineering.md#rolling-upgrade-lock-create-revision-token)).
-If the CAS fails, read the record: held by another holder, revoke the
+When the transaction returns an error, its outcome may be unknown: if a re-read
+finds the key bound to the lease this attempt granted, the write committed and
+`TryLock` returns the lock rather than revoking the lease. If the CAS fails, read
+the record. A record released in between is retried with the same lease, until the
+context ends. Held by another holder, revoke the
 new lease and return `LockHeldError` immediately. A reentrant re-acquisition by the
 same holder revokes the new lease and increments `AcquireCount` on the existing
 one, as a CAS on the `ModRevision` it read; the update moves the key's
@@ -96,6 +100,11 @@ That is what releases a crashed holder's lock without anyone intervening.
 Lock records live under the internal prefix `__sys:lock/`, so application keys
 can never collide with lock storage and locks never appear in ordinary KV
 enumeration.
+
+`lock.RecordKey(key)` returns the storage key of a lock's record. An application
+that writes through a transaction on the same store can fence that write on the
+lock: a compare that the record's create revision equals the holder's token fails
+once the lock was released or taken by another holder.
 
 The stored key is `__sys:lock/{key}` with the key supplied by the caller, and
 it carries **no tenant segment**. That is deliberate and is not what separates
@@ -131,7 +140,8 @@ service built over the `<tenant>/<database>/`-namespaced engines, so the
 physical record is at `<tenant>/<database>/__sys:lock/{key}` and the blocking
 watch, the lease and the CAS all address that same namespaced key.
 
-A lock servicer shared across tenants under `prefix` isolation would make two
+A lock servicer shared across tenants under `prefix` or `barrier` isolation,
+which both separate tenants by key namespace, would make two
 tenants locking the same name take the same lock: one tenant's `deploy` would
 block every other's, and `List`, `Status` and `LockHeldError` would disclose
 foreign lock names and holder IDs. The fencing token does not prevent that; it
@@ -192,7 +202,3 @@ rather than serving a lock nothing could expire.
   acquirer retries on release, it does not hold a position in a queue.
 - **No deadlock detection.** Ordering lock acquisition consistently is the
   caller's responsibility.
-
-## Companion documents
-
-- [../18-distributed-locking.md](../18-distributed-locking.md) — the distributed-locking reference in detail.
