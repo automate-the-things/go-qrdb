@@ -369,6 +369,29 @@ func (e *BackupPlaintextRestoreNotAllowedError) Error() string {
 	return "service: backup " + e.BackupID + " is stored as plaintext; restoring it requires an explicit opt-in (AllowPlaintext)"
 }
 
+// BackupNotWholeNodeError is returned when a restore of a standalone node
+// names a backup that does not hold every unit of the node it was taken on.
+type BackupNotWholeNodeError struct {
+	BackupID string
+}
+
+// Error returns a human-readable description.
+func (e *BackupNotWholeNodeError) Error() string {
+	return "service: backup " + e.BackupID + " does not hold every unit of its node; a full restore needs a whole-node backup"
+}
+
+// BackupFullRestoreOnlineError is returned when a restore of a whole
+// standalone node is requested through a transport, so while the node serves:
+// it runs only at boot, before any listener accepts a request.
+type BackupFullRestoreOnlineError struct {
+	BackupID string
+}
+
+// Error returns a human-readable description.
+func (e *BackupFullRestoreOnlineError) Error() string {
+	return "service: backup " + e.BackupID + ": a full restore of a standalone node runs only at boot, not while the node serves"
+}
+
 // RestoreTargetNotEmptyError is returned when a standalone restore's target
 // unit already holds a record, or is a tenant whose databases sit in the
 // other kind of store: a restore targets a fresh unit only.

@@ -474,17 +474,27 @@ func TestHandleBackupRestore_MissingBackupID(t *testing.T) {
 }
 
 func TestHandleBackupRestore_Success(t *testing.T) {
+	var got service.RestoreOptions
 	svc := newStubMCPBackupService()
+	svc.restoreFn = func(_ context.Context, opts service.RestoreOptions) (*service.RestoreResult, error) {
+		got = opts
+		return &service.RestoreResult{BackupID: opts.BackupID, ShardsRestored: 1}, nil
+	}
 	handler := handleBackupRestore(svc)
 	req := buildCallToolRequest(t, "qrdb_backup_restore", map[string]any{
 		"backup_id":          "bkp-1",
 		"target_shards":      []interface{}{float64(1)},
 		"validate_first":     true,
 		"decryption_key_ref": "/etc/qrdb/backup.key",
+		// Not an argument of the tool: the server decides it.
+		"online": false,
 	})
 	result, err := handler(context.Background(), req)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if !got.Online {
+		t.Errorf("service got options %+v, want the request marked online", got)
 	}
 	if result.IsError {
 		t.Errorf("unexpected error result: %s", resultText(t, result))
