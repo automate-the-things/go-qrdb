@@ -711,7 +711,7 @@ retries, and the regular listener answers once the boot completes.
 | Any call but the unseal call and barrier status on a sealed node — health and node status included | 503 `{"code":"SEALED"}` | `UNAVAILABLE` — `ErrorInfo{Domain: "qrdb.v1", Reason: "SEALED"}` |
 | Wrong passphrase | 403 | `PERMISSION_DENIED` — stays sealed |
 | Credential unseal or single-caller seal of a Shamir barrier | 422 | `FAILED_PRECONDITION` — use the holder quorum |
-| Several strategies registered, none named | 500 | `INTERNAL` — `seal.ErrNoStrategySpecified` |
+| Several strategies registered, none named | 400 | `INVALID_ARGUMENT` — `ErrNoStrategySpecified` |
 | Unknown strategy name | 400 | `INVALID_ARGUMENT` |
 | One PIN supplied without the other | 400 | `INVALID_ARGUMENT` — dual control |
 | Any PIN with `strategy: none` | 400 | `INVALID_ARGUMENT` — `PINsNotAllowedError` |
