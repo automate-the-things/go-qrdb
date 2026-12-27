@@ -37,8 +37,9 @@ import (
 // The harness is built from the PRODUCTION resolver over the PRODUCTION
 // in-memory store and the production tenant service. That one
 // tenant's factors are out of another's reach is a property of what
-// tenant.NewStoreResolver hands back for a given tenant, so a stub resolver here would be a test of the stub: it would
-// pass whether or not the confinement it models exists.
+// tenant.NewStoreResolver hands back for a given tenant, so a stub resolver
+// here would be a test of the stub: it would pass whether or not the
+// confinement it models exists.
 // ---------------------------------------------------------------------------
 
 // factorTenantHarness is a routed user auth-factor service over a real
@@ -391,8 +392,8 @@ func TestNewRoutingUserAuthFactorServiceRequiresResolver(t *testing.T) {
 // per-tenant service: it reads NO tenant from its context, by design, because
 // the tenant is the store it was built over. Over one shared store it
 // therefore resolves another tenant's factor, and this test is here so a
-// future change that wires the bare
-// service onto a shared store has to delete a test that says why not to.
+// future change that wires the bare service onto a shared store has to delete
+// a test that says why not to.
 func TestUnroutedFactorServiceIsOneTenantsStore(t *testing.T) {
 	svc, err := NewUserAuthFactorService(UserAuthFactorServiceConfig{KV: newAFMockKV()})
 	if err != nil {
