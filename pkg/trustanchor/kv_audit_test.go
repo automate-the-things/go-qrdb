@@ -31,7 +31,7 @@ func findAnchorEvent(evs []audit.AuditEvent, action string) *audit.AuditEvent {
 	return nil
 }
 
-// TestKVRegistry_Add_EmitsTrustAnchorAdd pins the owner ruling: Add emits
+// TestKVRegistry_Add_EmitsTrustAnchorAdd checks that Add emits
 // trust_anchor.add on the compliance trail, keyed by the AFFECTED tenant.
 func TestKVRegistry_Add_EmitsTrustAnchorAdd(t *testing.T) {
 	ctx := context.Background()

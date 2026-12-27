@@ -41,7 +41,7 @@ type fakeKVStore struct {
 
 // PutAllIfAllUnchanged applies writes only while every guard holds (a nil
 // Value meaning absent), all under the store's lock: the guarded batch the
-// identity index takes a claim and its per-tenant entry with (go-qrdb#1787).
+// identity index takes a claim and its per-tenant entry with.
 func (s *fakeKVStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -256,8 +256,8 @@ type fakeResolver struct {
 
 // InHome makes this resolver a tenant.HomeLocator and answers what Resolve
 // does: a tenant routed to its home store (tenants) takes no identity claim;
-// a prefixed tenant and every other tenant claims in the shared store
-// (go-qrdb#1787). A sealed tenant fails as Resolve fails.
+// a prefixed tenant and every other tenant claims in the shared store.
+// A sealed tenant fails as Resolve fails.
 func (r *fakeResolver) InHome(_ context.Context, tenantID string) (bool, error) {
 	if r.sealed[tenantID] {
 		return false, tenant.ErrTenantSealed
@@ -549,12 +549,10 @@ func TestRoutingUserService_GetUserByEmail(t *testing.T) {
 	}
 }
 
-// A system-tenant caller MAY target another tenant: the request tenant is
-// honored and the record lands in that tenant's store.
-// A system-tenant caller may NOT target another tenant: the system-tenant
-// lift was removed (owner ruling, 2026-10-01). This is now symmetric with the
-// non-system case TestRoutingUserService_AllRequestTenantMethodsReconciled
-// already covers.
+// A system-tenant caller may not target another tenant: the request is refused
+// and nothing reaches that tenant's store. The same holds for a caller of any
+// other tenant, which TestRoutingUserService_AllRequestTenantMethodsReconciled
+// checks.
 func TestRoutingUserService_SystemCallerMayNotTargetTenant(t *testing.T) {
 	svc, _, storeB := crossTenantSetup(t)
 	sctx := tenant.WithTenantID(context.Background(), tenantid.System)
@@ -577,7 +575,7 @@ func TestRoutingUserService_SystemCallerMayNotTargetTenant(t *testing.T) {
 }
 
 // TestRoutingUserService_SystemCallerActsInItsOwnTenant pins the path an
-// auth-off client takes (#2113): the request runs as the system tenant, so a
+// auth-off client takes: the request runs as the system tenant, so a
 // create that omits TenantID, or names "system", lands in the system tenant
 // and is listed and read back with no tenant filter. Naming any other tenant
 // ("default" included) is refused, as
@@ -737,16 +735,11 @@ func TestRouting_StoreForKV_Caching(t *testing.T) {
 	}
 }
 
-// The regression this branch had to close. Confining each tenant to its own
-// keyspace (#41) broke every operation that names a user by its globally
-// unique id: `users delete <id>` issued by the admin routed to the SYSTEM
-// store, where a tenant's user does not live, and returned "user not found"
-// across all five transports. The identity index makes the by-id route
-// deliberate instead of accidental.
-//
-// The caller here carries NO tenant in context — exactly the admin CLI's
-// situation — and every by-id method must still reach the tenant that holds
-// the record.
+// Each tenant's users live in its own keyspace, and an operation such as
+// `users delete <id>` names a user by its globally unique id alone. The
+// identity index says which tenant holds that id, so every by-id method must
+// reach the store that has the record rather than answer "user not found"
+// from another one.
 func TestRoutingUserService_ByIDReachesTheTenantThatHoldsIt(t *testing.T) {
 	resolver := &fakeResolver{
 		shared:  newFakeKVStore(),
@@ -757,12 +750,9 @@ func TestRoutingUserService_ByIDReachesTheTenantThatHoldsIt(t *testing.T) {
 		t.Fatalf("NewRoutingService: %v", err)
 	}
 
-	// The identity is acme's own (the admin CLI's by-id calls below carry no
-	// explicit tenant, but the AUTHENTICATED caller is still acme's own
-	// admin, exactly as mTLS binds it in production); this is what the #41
-	// fix guards -- by-id routing via the identity index, not a
-	// system-tenant reach into another tenant (removed, owner ruling
-	// 2026-10-01).
+	// The caller is acme's own admin, bound to acme as mTLS binds it in
+	// production, and the by-id calls below name no tenant. A system caller
+	// has no such reach into another tenant.
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 	created, err := svc.CreateUser(ctx, &CreateUserRequest{WithoutEmailLoginKey: true, Username: "dana", TenantID: "acme"})
 	if err != nil {
@@ -812,7 +802,7 @@ func TestRoutingUserService_ByIDReachesTheTenantThatHoldsIt(t *testing.T) {
 		t.Fatalf("EnableUser by id: %v", err)
 	}
 	if err := svc.DeleteUser(ctx, created.ID); err != nil {
-		t.Fatalf("DeleteUser by id: %v — this is the exact CLI failure", err)
+		t.Fatalf("DeleteUser by id: %v — the by-id route did not reach the tenant holding the record", err)
 	}
 
 	// Deleting the user removes its index entry, so the id cannot keep
@@ -1033,8 +1023,8 @@ func (f *faultStore) Put(ctx context.Context, k string, v []byte) error {
 }
 
 // PutIfAbsent honours failPut too. A test that says "the write of this key
-// fails" is describing the OUTCOME, not the verb, and the user store now claims
-// its username/email index entries with PutIfAbsent rather than Put (#190). If
+// fails" is describing the OUTCOME, not the verb, and the user store claims
+// its username/email index entries with PutIfAbsent rather than Put. If
 // the injection point did not follow the verb, the fault would silently stop
 // firing and the rollback assertions below would pass without ever exercising a
 // failure.
@@ -1334,12 +1324,11 @@ func TestRoutingUserService_NonComparableStoreDoesNotPanic(t *testing.T) {
 	}
 }
 
-// TestRoutingUserService_SystemTenantGetsAtomicIdentityWhenCapable is the
-// go-qrdb#555 round-3 review's finding #1 regression: routingUserService
-// must offer WithAtomicIdentity to the SYSTEM tenant's own resolved store
-// when that store is capable, matching cmd/qrdbd's daemon composition
-// instead of leaving every embedded/SDK composer on the old claim-then-write
-// sequence. Proven by injecting a fault into PutAllIfAllUnchanged: the
+// TestRoutingUserService_SystemTenantGetsAtomicIdentityWhenCapable checks
+// that routingUserService offers WithAtomicIdentity to the SYSTEM tenant's own
+// resolved store when that store is capable, matching cmd/qrdbd's daemon
+// composition, so an embedded/SDK composer does not fall back to the
+// claim-then-write sequence. Proven by injecting a fault into PutAllIfAllUnchanged: the
 // sequential path never calls it at all, so the fault firing is direct
 // evidence the atomic path was actually taken.
 func TestRoutingUserService_SystemTenantGetsAtomicIdentityWhenCapable(t *testing.T) {
@@ -1414,8 +1403,8 @@ func (rejectingGuardedStore) PutAllIfAllUnchanged(context.Context, []kvstore.Gua
 	return false, &kvstore.GuardedBatchUnsupportedError{Err: errors.New("service: statemachine: mvcc not configured")}
 }
 
-// TestRoutingUserService_SystemTenantProbeFailsStaysSequential is the
-// go-qrdb#555 round-4 review's finding #2 regression: a system-tenant store
+// TestRoutingUserService_SystemTenantProbeFailsStaysSequential checks the
+// fallback for a store whose type promises more than it does: a system-tenant store
 // that satisfies kvstore.MultiGuardedBatchKVStore's TYPE but genuinely
 // rejects transactions must be probed, not trusted, and the create must
 // still SUCCEED via the sequential fallback rather than hard-failing on the
@@ -1564,12 +1553,11 @@ func TestRoutingUserService_ReadsNeverProbe(t *testing.T) {
 	}
 }
 
-// TestRoutingUserService_PromoteToSystemUser_RoutesByID is the round-2
-// regression test: routingUserService (the production servicer
-// pkg/firstboot's OPTIONAL systemPromoter type assertion must match) has to
-// implement PromoteToSystemUser itself, routing by id exactly as GetUser
-// does, rather than leaving the assertion to fail silently against the
-// production servicer the way it did before this method existed.
+// TestRoutingUserService_PromoteToSystemUser_RoutesByID checks that
+// routingUserService implements PromoteToSystemUser itself, routing by id
+// exactly as GetUser does. It is the production servicer pkg/firstboot's
+// OPTIONAL systemPromoter type assertion must match; without the method that
+// assertion would fail silently.
 func TestRoutingUserService_PromoteToSystemUser_RoutesByID(t *testing.T) {
 	shared := newMemKVStore()
 	resolver := &fakeResolver{shared: shared}
