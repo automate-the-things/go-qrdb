@@ -18,7 +18,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/delegation"
@@ -44,7 +43,7 @@ func TestDelegated_NextCallAfterARecordIsDisabled(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			services := &authtest.Services{Records: []authtest.Record{holder, maker}}
-			m := dlgMiddleware(t, d.NewAuthenticator(auth.WithServiceCredentials(services)), WithAuditLogger(audit.NewRingBuffer(16)))
+			m := dlgMiddleware(t, d.NewAuthenticator(auth.WithServiceCredentials(services)), WithAuditLogger(&mockAuditLogger{}))
 			call := func() error {
 				ctx, id, err := m.Authenticate(d.Context(context.Background()))
 				if err != nil {
