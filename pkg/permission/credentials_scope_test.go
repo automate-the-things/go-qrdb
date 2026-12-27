@@ -53,3 +53,19 @@ func TestCredentialsPermissions_DeclaredInSelfScopedList(t *testing.T) {
 		}
 	}
 }
+
+// The data-key verbs act on the node's wrapper and on every tenant's store,
+// so only the system tenant exercises them, and no built-in role below Owner
+// holds them.
+func TestCredentialKeyPermissions_AreCrossScope(t *testing.T) {
+	for _, p := range []Permission{CredentialsRewrapKey, CredentialsKeyStatus} {
+		if got := mustScope(t, p); got != ScopeCross {
+			t.Errorf("LookupScope(%q) = %v, want %v", p, got, ScopeCross)
+		}
+		for _, r := range []string{RoleSO, RoleAdmin, RoleOperator} {
+			if HasRoleGrant(r, p) {
+				t.Errorf("%s holds %q", r, p)
+			}
+		}
+	}
+}

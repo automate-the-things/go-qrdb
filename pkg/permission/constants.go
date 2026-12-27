@@ -979,6 +979,11 @@ const (
 	// the current value (sensitive: returns secret material).
 	CredentialsStore    Permission = "credentials:store"
 	CredentialsRetrieve Permission = "credentials:retrieve"
+	// CredentialsRewrapKey replaces this node's wrapping of every credential
+	// store's data key; CredentialsKeyStatus reads which wrapper made each
+	// member's and when. Both are for the system tenant alone.
+	CredentialsRewrapKey Permission = "credentials:rewrap_key"
+	CredentialsKeyStatus Permission = "credentials:key_status"
 )
 
 // Cluster shard-control permissions. Starting/stopping shards and reading
@@ -1440,6 +1445,7 @@ var categories = []Category{
 			CredentialsSubmit, CredentialsStrategy, CredentialsList, CredentialsDelete,
 			CredentialsRotate, CredentialsGCExpired, CredentialsRetrieveVersion, CredentialsListVersions,
 			CredentialsStore, CredentialsRetrieve,
+			CredentialsRewrapKey, CredentialsKeyStatus,
 		},
 	},
 	{

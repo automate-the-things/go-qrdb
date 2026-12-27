@@ -1347,6 +1347,8 @@ var credentialRules = []rule{
 	is(credentials.ErrLifecycleInactive, FailedPrecondition),
 	// The configured key-wrap strategy does not match the stored data key.
 	is(credentials.ErrKeyWrapStrategyMismatch, FailedPrecondition),
+	// This member has no wrapping of the data key that it can open yet.
+	is(credentials.ErrDataKeyUnavailable, FailedPrecondition),
 	is(credentials.ErrDataKeyMissing, DataLoss),
 	is(credentials.ErrSealedValueCorrupt, DataLoss),
 	// Expired and never-existed are one documented answer: the version the
