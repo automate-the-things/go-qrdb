@@ -1,6 +1,6 @@
 # Watch — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -46,7 +46,7 @@ cursor.
 |---|---|---|---|
 | `start_revision` | int64 | 0 | replay from this revision, then continue live (REST query parameter `start-revision`) |
 | `prev_kv` | bool | false | include the previous value in each event (REST query parameter `prev-kv`) |
-| `progress_notify` | bool | false | emit an eventless response after the replay completes, and then every 10 seconds in which the watch has advanced, whose `revision` is a cursor safe to resume from; not accepted on REST or MCP |
+| `progress_notify` | bool | false | emit one eventless response after a start-revision replay completes, whose `revision` is a cursor safe to resume from; not accepted on REST or MCP |
 
 REST selects the key with the `key` query parameter on `GET /watch`; adding
 `prefix=true` makes `key` a prefix. It answers with Server-Sent Events.
@@ -111,7 +111,7 @@ database was sealed or dropped also closes with no terminal event.
 | Condition | REST | gRPC / Unix | Stream behavior |
 |---|---|---|---|
 | Stream opened | 200 | `OK` | events follow |
-| No watch service on the node (`watch.enabled: false`) | 501 | `UNIMPLEMENTED` | refused at open; the SDK error classifies to `CapabilityUnsupportedError` |
+| No watch service on the node (`watch.enabled: false`) | 501 | `UNIMPLEMENTED` | refused at open; the SDK error classifies to `CapabilityUnsupportedError`, except on embedded, which returns `embedded.NilServiceError` |
 | Missing permission | 403 | `PERMISSION_DENIED` | refused at open |
 | Barrier sealed | 503 | `UNAVAILABLE` | refused at open |
 | Every `watch.max_watchers` slot held | 429 | `RESOURCE_EXHAUSTED` | refused at open; the SDK error classifies to `WatcherLimitError` |
@@ -120,9 +120,10 @@ database was sealed or dropped also closes with no terminal event.
 | Store cannot replay (`raft.sm_type` is not `mvcc`) | 501 | `UNIMPLEMENTED` | refused at open; the SDK error classifies to `WatchStartRevisionUnsupportedError` |
 | Compaction outruns an in-progress replay | terminal frame | `OUT_OF_RANGE` | the stream ends; reason classifies to `WatchCompactedError` |
 | Consumer falls `watch.buffer_size` responses behind | terminal frame | error status | the stream ends with the overflow reason |
+| Consumer leaves more than 256 responses waiting in the admission wrapper | terminal frame | `CANCELLED` | the stream ends with "watch consumer fell behind"; the gRPC and Unix SDK clients close the channel with no terminal response |
 | Database sealed or dropped, or tenant suspended, while the watch is open | terminal frame | error status | the stream ends with the refusal as its reason |
 | Server closes the stream cleanly as it stops | stream closes | `OK` | no terminal response, except on QUIC, whose reason is `server shutting down` |
-| Connection breaks | — | `UNAVAILABLE` | the SDK delivers a terminal response carrying the read error |
+| Connection breaks | — | `UNAVAILABLE` | on REST, gRPC and Unix the SDK delivers a terminal response carrying the read error; on QUIC the channel closes with none; the MCP client keeps polling |
 
 A start revision the store cannot serve is validated **before** the stream
 opens, so it is answered with a status rather than in-band: the compacted-away
@@ -134,10 +135,11 @@ On REST and embedded the refusal is the error `Watch` returns. On gRPC, Unix,
 QUIC and MCP the SDK returns its channel before the server has answered, so the
 refusal arrives as the stream's first and only response, with `canceled: true`.
 
-A failure **after** the stream opens reaches an SDK caller as a terminal
-response on every transport. On the wire, REST sends a last frame with
-`canceled` set, because its status line is already sent; gRPC, Unix and QUIC end
-the stream with an error status.
+A failure the server reports **after** the stream opens reaches an SDK caller as
+a terminal response, except a gRPC or Unix stream that ends with `CANCELLED` or
+`DEADLINE_EXCEEDED`: those clients close the channel silently. On the wire, REST
+sends a last frame with `canceled` set, because its status line is already sent;
+gRPC, Unix and QUIC end the stream with an error status.
 
 Either arrival yields the same typed SDK error, so a caller writes one
 `errors.As` and it holds on every transport: the open error is classified by

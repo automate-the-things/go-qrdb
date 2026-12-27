@@ -1,6 +1,6 @@
 # Watch — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 One verb: `qrdb watch`. It accepts the root persistent flags documented in
@@ -46,8 +46,9 @@ that cannot replay, a permission failure — depends on the transport:
 | Unix (the default), gRPC, QUIC, MCP | prints `watch canceled: <reason>` on stdout and exits zero |
 
 A watch the server ends after it opened prints `watch canceled: <reason>` on
-stdout and exits zero on every transport. A script must read the output, not the
-exit code, to notice either.
+stdout and exits zero. A script must read the output, not the exit code, to
+notice either. Over Unix and gRPC, a watch ended because its consumer fell
+behind also exits zero, but prints nothing.
 
 **Output.** With the default `--output`, one line per event:
 `<PUT|DELETE> <key> <value>`, followed by the previous key and value when

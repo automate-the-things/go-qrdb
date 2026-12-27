@@ -1,6 +1,6 @@
 # Watch — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -60,8 +60,12 @@ Typed errors: `WatchCanceledError`, `WatchCompactedError`,
   over it terminates rather than blocking forever.
 - **Cancelling a watch releases every goroutine behind it.** A consumer ends a
   watch by cancelling the context it opened it with, and *each* goroutine
-  forwarding responses along the chain selects on that context for *every*
-  channel operation, including the send. It has to: a consumer that has stopped
+  forwarding responses along the chain selects, for *every* channel operation
+  including the send, on that context or on the stop channel its watcher's
+  `Close` closes. One relay does not: the entity relay that ends a stream when
+  its database stops serving (`pkg/server/served_watch.go:servedEntityEvents`)
+  waits on its send until the consumer reads or the database stops serving.
+  The others have to: a consumer that has stopped
   reading is the normal way a watch ends, so a bare send on a handover channel
   parks permanently the first time a cancel races a delivery — one goroutine per
   cancelled watch, silently, in proportion to watch churn. Buffering the channel
@@ -104,13 +108,18 @@ Typed errors: `WatchCanceledError`, `WatchCompactedError`,
   terminal response in the goroutine that forwards the watcher. So an abnormal
   termination — a watcher dropped for overflow, a compaction racing an
   in-progress replay — reaches every SDK consumer carrying `Canceled: true` and
-  a reason.
+  a reason. The exception is a gRPC or Unix stream that ends with `CANCELLED` or
+  `DEADLINE_EXCEEDED`: the client takes it for a local shutdown and closes the
+  channel silently. The admission wrapper's "watch consumer fell behind" is
+  `CANCELLED`.
 
-  A channel that closes with no terminal response had no reason recorded: the
-  caller's context ended, or the server closed the stream cleanly as it stopped.
+  Otherwise a channel that closes with no terminal response had no reason
+  recorded: the caller's context ended, or the server closed the stream cleanly
+  as it stopped.
   QUIC reports a server stop as a terminal response, with the reason
   `server shutting down`. On REST, gRPC and Unix a connection that breaks is a
-  terminal response carrying the read error.
+  terminal response carrying the read error; on QUIC the channel closes with
+  none, and the MCP client keeps polling.
 
   The reason text carries the watcher error's own message on every transport,
   which is what lets `WatchResponse.Err()` classify the same hub-side condition
@@ -156,7 +165,7 @@ maximum instead of reaching zero.
 | `WatchCompactedError` | the requested start revision has been compacted away | re-read current state, then watch live |
 | `WatchStartRevisionUnsupportedError` | the store keeps no revision history (a raft node whose `raft.sm_type` is not `mvcc`) | drop `StartRevision` and watch live |
 | `WatcherLimitError` | every `watch.max_watchers` slot on the node is held | retry once another watch closes; the refusal is the node's capacity, not the request's |
-| `CapabilityUnsupportedError` | the serving node has no watch service configured | watch through a node that serves it, or not at all |
+| `CapabilityUnsupportedError` | the serving node has no watch service configured; embedded returns `embedded.NilServiceError` instead | watch through a node that serves it, or not at all |
 | `WatchCanceledError` | any other cancellation, reason carried verbatim | inspect the reason |
 
 **A refused start revision is validated at open**, before any watcher exists.
@@ -208,8 +217,8 @@ beyond the current one.
 
 | Key | Default | Effect |
 |---|---|---|
-| `watch.enabled` | `true` | `false` removes the watch service from the node; a watch is refused with `CapabilityUnsupportedError` |
-| `watch.buffer_size` | 1024 | every watcher's event buffer, in responses; a consumer that falls this far behind is evicted and its stream ends with the overflow reason. 1024 is the server configuration default; the `pkg/watch` package default is 4096, and a value of `0` uses that package default. A negative value is rejected |
+| `watch.enabled` | `true` | `false` removes the watch service from the node; a watch is refused with `CapabilityUnsupportedError`, or `embedded.NilServiceError` on embedded |
+| `watch.buffer_size` | 1024 | every watcher's event buffer, in responses; a consumer that falls this far behind is evicted and its stream ends with the overflow reason. 1024 is the server configuration default; the `pkg/watch` package default is 4096, and a value of `0` uses that package default. A negative value is rejected. Where tenant admission is wired, a consumer that leaves more than 256 responses waiting is ended first, with "watch consumer fell behind"; this limit is not configurable |
 | `watch.max_watchers` | 0 (unlimited) | client watches open at once on the node, across every database and tenant; one past it is refused with `WatcherLimitError`. A negative value is rejected |
 
 Only a watch a client opens takes a `watch.max_watchers` slot, on every
@@ -241,8 +250,6 @@ nothing survives a restart, and a consumer reconnecting must re-establish and
   `make integration-test-cluster`.
 - **Fault injection**: the store interface is injected, so a compaction racing a
   replay is provoked directly rather than timed.
-- **No `time.Sleep` in tests** — synchronization uses channels and waitgroups,
-  per the repo rule.
 - **The MCP poll loop is driven, not timed.** MCP is request/response, so
   `sdk/go/transport/mcp` implements `Watch`/`WatchPrefix` by polling the
   `qrdb_watch` tool. Every delay that loop waits on goes through a package-level
@@ -279,10 +286,8 @@ answer different questions:
   *target*, not a delivery guarantee.
 - **`Progress`** — opt-in via `WithProgressNotify`. It is emitted once a
   start-revision replay has fully drained, including any live event staged
-  during it, and then every 10 seconds (`DefaultProgressInterval`) in which the
-  watch's delivered revision has advanced. The hub needs revision history
-  attached. Its `Revision` is safe to treat as "everything through this revision
-  has been delivered." The `qrdb_watch` tool handler opts in for a
+  during it. A live-only watch gets none. Its `Revision` is safe to treat as
+  "everything through this revision has been delivered." The `qrdb_watch` tool handler opts in for a
   start-revision watch; gRPC, Unix, QUIC and embedded callers opt in with
   `WatchOptions.ProgressNotify`.
 
@@ -291,8 +296,9 @@ events.
 
 ## Observability
 
-No watch-specific log events, metrics or audit records. A cancellation's reason
-reaches the caller in the terminal response, not a server log.
+No watch-specific metrics or audit records. The only watch-specific log events
+are the REST handler's debug lines for a frame it could not encode or write. A
+cancellation's reason reaches the caller in the terminal response, not a server log.
 
 ## Integration testing
 
