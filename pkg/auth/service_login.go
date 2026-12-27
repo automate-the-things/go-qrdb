@@ -122,6 +122,15 @@ func ServiceLoginOf(id *Identity) (ServiceLogin, bool) {
 	return *id.service, true
 }
 
+// ServiceHeld reports whether id is a service principal's, by its own login or
+// by a delegation, so that it stops being good, on a connection already open
+// too, once a record it rests on is disabled or deleted.
+func ServiceHeld(id *Identity) bool {
+	_, login := ServiceLoginOf(id)
+	_, delegated := DelegationOf(id)
+	return login || delegated
+}
+
 // serviceIdentity turns a ServiceCredentials answer about tenantID into the
 // identity it proves.
 func serviceIdentity(tenantID string, login ServiceLogin, err error) (*Identity, error) {

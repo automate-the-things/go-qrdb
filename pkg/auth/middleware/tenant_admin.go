@@ -105,7 +105,7 @@ func (m *AuthMiddleware) FilterTenantList(ctx context.Context, tenants []tenant.
 	if caller == nil {
 		return nil, auth.ErrUnauthenticated
 	}
-	if err := m.revalidateDelegation(ctx, caller); err != nil {
+	if err := m.revalidate(ctx, caller); err != nil {
 		return nil, err
 	}
 	err := m.decide(tenant.WithTenantID(ctx, tenantid.System), caller, permission.TenantsListCross)
@@ -181,7 +181,7 @@ func (m *AuthMiddleware) AuthorizeCrossTenantRead(ctx context.Context, targetTen
 			Op:                perm.String(),
 		}
 	}
-	if err := m.revalidateDelegation(ctx, identity); err != nil {
+	if err := m.revalidate(ctx, identity); err != nil {
 		if auditErr := m.auditCrossRead(ctx, identity, cross, target, err); auditErr != nil {
 			return nil, auditErr
 		}
