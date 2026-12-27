@@ -1126,6 +1126,11 @@ type AdminService struct {
 	// host registry exists, so it is read atomically.
 	tenantReplicaHosts atomic.Pointer[tenantReplicaHostsBox]
 
+	// credentialKeys holds the credential stores a removed member's
+	// wrappings go from (SetCredentialKeys). It is bound late, after the
+	// credential service exists, so it is read atomically.
+	credentialKeys atomic.Pointer[CredentialService]
+
 	// leaderWaitTimeout and leaderWaitInterval bound awaitShardLeader, the
 	// wait every membership change makes for a known leader before it
 	// proposes.
@@ -1582,10 +1587,22 @@ func (s *AdminService) requestAddObserver(ctx context.Context, stop <-chan struc
 // RemoveMember removes a replica from the specified shard. The request is
 // proposed through Raft and completes when the membership change is
 // committed.
+//
+// Removing a member from the system shard also removes its wrapping of every
+// credential store's data key (removeCredentialMember).
 func (s *AdminService) RemoveMember(ctx context.Context, shardID, replicaID uint64) error {
 	if err := s.awaitShardLeader(ctx, "remove", shardID); err != nil {
 		return err
 	}
+	remove := func() error { return s.requestRemove(ctx, shardID, replicaID) }
+	if creds := s.credentialKeys.Load(); creds != nil && shardID == shard.ShardKV {
+		return s.removeCredentialMember(ctx, creds, replicaID, remove)
+	}
+	return remove()
+}
+
+// requestRemove proposes the removal and waits until it is committed.
+func (s *AdminService) requestRemove(ctx context.Context, shardID, replicaID uint64) error {
 	rs, err := s.host.RequestRemoveNode(ctx, shardID, replicaID, 0)
 	if err != nil {
 		return s.translateMembershipError("remove", err)
