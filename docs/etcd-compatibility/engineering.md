@@ -1,6 +1,6 @@
 # etcd Compatibility — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 > **Build-tag gated: `qrdb_etcd`** (`WITH_QRDB_ETCD=1`, on by default). Disable
@@ -34,8 +34,8 @@ refuse the same three before anything is recorded.
 **The listener refuses to start, rather than fail the first request, unless:**
 
 - The node has TLS and its authentication configured.
-- The node must run in mode `raft`: the etcd listener is a raft-only surface
-  (`capabilities.Etcd`), and a standalone node's listener refuses to start.
+- The node runs in mode `raft`: the etcd listener is a raft-only surface
+  (`capabilities.Etcd`).
 - `raft.sm_type` is `mvcc`; any other state machine, the default `pebble`
   included, keeps no revision history.
 - `listen_addr` can be bound.
@@ -78,9 +78,9 @@ bounds, and builds the etcd response header.
 - **A listener serves exactly one database.** `startEtcd` resolves the
   database's MVCC, transaction, watch and lease services through the
   per-(tenant, database) service registry for the database's owning tenant; it
-  is never handed the raw shard. A transaction, watch or lease service the
-  database does not serve is left unregistered; any other resolution error
-  refuses the start.
+  is never handed the raw shard. A watch or lease service the database does not
+  serve is left unregistered; any other resolution error, a missing
+  transaction service included, refuses the start.
 - **Every RPC is authenticated and authorized.** `etcd.RequestAuthorizer` runs
   as a unary and a stream interceptor: the node's authenticator chain, a
   refusal for a caller from another tenant (the system tenant included), the RPC's permission
@@ -198,6 +198,7 @@ drive the behaviour `kube-apiserver` depends on with the upstream etcd client:
 | Of several clients racing a compare-and-swap on one key, exactly one wins and calls `Compact`; compacted and future revisions are then refused | `TestEtcd_CompactionCycleRace` | three, through one node's listener |
 | A watch from a compacted revision ends with etcd's compacted error | `TestEtcd_WatchCompacted` | one |
 | `Status` reports the new leader after a leadership transfer | `TestEtcd_StatusLeaderAfterTransfer` | three |
+| KV and lease calls succeed or answer `UNAVAILABLE` while the leader changes | `TestEtcd_LeaderChangeAnswersUnavailable` | three, through one node's listener |
 
 Not tested through the listener: the API server's own storage and integration
 tests, etcd's robustness tests, and linearizability under leader kills. The
