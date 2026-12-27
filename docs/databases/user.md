@@ -347,9 +347,9 @@ encrypted by the tenant's barrier.
 
 **`qrdb database drop` failed and the database is still there.** That is the
 intended behaviour: a drop that cannot reclaim the database's data does not
-report success and does not remove anything. Fix what it reported — most often
-a store or a per-tenant volume that is unreachable, or a sealed barrier — and
-run the same command again.
+report success and keeps the database's name. Part of the data may already be
+deleted. Fix what it reported — most often a store or a per-tenant volume that
+is unreachable, or a sealed barrier — and run the same command again.
 
 **A write failed with "database is being dropped".** The database was dropped
 while the write was on its way, and the write was refused so it could not
