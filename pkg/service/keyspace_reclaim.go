@@ -1231,16 +1231,25 @@ func (s *undoStamper) Guard(ctx context.Context, tenantID string) (context.Conte
 }
 
 // Release swaps claim for released in the stamps of the tenant's home, or in
-// those that outlive the tenant. Two records may be of one store, and a swap
-// whose outcome was unknown may have landed, so a stamp that already holds
-// released is done. A stamp with any other value is a successor's and stays.
+// those that outlive the tenant. The swap is guarded like every other write of
+// the undo. Two records may be of one store, and a swap whose outcome was
+// unknown may have landed, so a stamp that already holds released is done. A
+// stamp with any other value is a successor's and stays.
 func (s *undoStamper) Release(ctx context.Context, tenantID string, claim, released []byte, home bool) error {
 	stamps := s.groups[:len(s.groups)-len(s.home)]
 	if home {
 		stamps = s.home
 	}
+	guard, err := ProvisionStampGuard(tenantID, claim)
+	if err != nil {
+		return err
+	}
+	guarded := WithWriteGuard(ctx, guard)
 	for _, stamp := range stamps {
-		swapped, err := stamp.store.CompareAndSwap(ctx, ProvisionStampKey(tenantID), claim, released)
+		swapped, err := stamp.store.CompareAndSwap(guarded, ProvisionStampKey(tenantID), claim, released)
+		if refused, ok := errors.AsType[*WriteGuardRefusedError](err); ok && refused.Key == ProvisionStampKey(tenantID) {
+			swapped, err = false, nil
+		}
 		if err != nil {
 			return err
 		}
