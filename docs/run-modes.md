@@ -44,8 +44,7 @@ Serves **standard database operations**:
 
 Plus the **always-on security core** (below). What needs a cluster — etcd
 compatibility, cluster membership, rebalance, shard backup/restore — is
-refused with a typed error. The etcd refusal names the remedy:
-`requires mode: raft`.
+refused with a typed error whose text names the remedy: `requires mode: raft`.
 [run-modes/architecture.md](run-modes/architecture.md) has the design.
 [run-modes/benchmark.md](run-modes/benchmark.md) measures standalone against
 a one-replica raft group on the same binary, flags and disk.
@@ -140,12 +139,11 @@ mode: raft   # "standalone" | "raft"; absent = raft
   naming the tag (`Config.ValidateCapabilities`, called by composition
   roots — a separate gate so pure-config validation stays
   build-independent).
-- The daemon serves `mode: standalone` natively: the data-plane families —
-  transactions, MVCC, watch, lease, lock — are wired in **both** modes. The
-  etcd listener is refused with the `requires mode: raft` hint. The backup and
-  rebalance services are not passed in this mode, so their calls answer each
-  transport's not-configured error (REST `501 Not Implemented`). Membership
-  and snapshot calls fail with `*backend.ClusterOperationError`.
+- The daemon serves `mode: standalone` natively: the cluster-shaped endpoint
+  families answer REST 501 / gRPC and QUIC Unimplemented with the
+  `requires mode: raft` hint on every transport, and the data-plane
+  families — transactions, MVCC, watch, lease, lock — are wired in **both**
+  modes.
 
 ## Transactions in both modes
 
