@@ -1529,8 +1529,8 @@ event body is stored once, in the audit table.
   served again once it is unsealed, and reclaimed on drop. A legacy raft barrier record is refused
   with `database.BarrierOffDataPathError`.
 - **The signing key.** The software signer's `k/<version>` record is one of
-  the log's records, so the barrier of its group seals it at rest; there is no
-  second key layer. A caller that wants entries
+  the log's records, so the barrier of its group seals it at rest. In a
+  barrier-enabled database its PKCS#8 is sealed under the database's key too. A caller that wants entries
   the platform cannot read encrypts them with `DEKService` before appending; the
   leaf then commits to the ciphertext, which is the caller's choice and the
   standard shape for a confidential transparency log.
@@ -1624,8 +1624,10 @@ permissions on its own tenant (`--database system --log audit`).
 #### Engine
 
 `pkg/vlog` addresses every log by a `vlog.LogID` (tenant, database, log). The
-mutations are `vlog.Chain` methods called in apply: `Create`, `AppendEntries`,
-`Checkpoint` (the apply half of sign-head) and `ExpireBodies`. The reads take a
+mutations are `vlog.Chain` methods called in apply: `Create`, `CreateWithKey`,
+`CreateWithSealedKey`, `AppendEntries`, `AppendSealed`, `Checkpoint` (the apply
+half of sign-head), `RotateKey`, `RotateSealedKey`, `ExpireBodies`,
+`DropDatabase`, and `AppendAudit` and `AppendAuditOnce` for the audit instance. The reads take a
 `storage.Reader`: `ReadHead` (a `vlog.Head`: the current size and root, the
 lowest unexpired index and the latest checkpoint), `Get`, `Inclusion`,
 `Consistency`, `ReadCheckpoint` and `List` (the logs in one database); the state machines answer them as
@@ -1645,6 +1647,7 @@ type LogService interface {
 	ProveConsistency(ctx context.Context, req *ConsistencyRequest) (*ConsistencyResponse, error)
 	Head(ctx context.Context, req *HeadRequest) (*HeadResponse, error)
 	SignHead(ctx context.Context, req *SignHeadRequest) (*SignHeadResponse, error)
+	RotateKey(ctx context.Context, req *RotateKeyRequest) (*RotateKeyResponse, error)
 	ExpireBodies(ctx context.Context, req *ExpireBodiesRequest) (*ExpireBodiesResponse, error)
 }
 ```
@@ -1668,6 +1671,7 @@ The six client transports, in one capability matrix in the feature folder's
 | Consistency proof | `GET /vlog/proof/consistency` | `VlogProveConsistency` | `vlog.ProveConsistency` | `qrdb_vlog_prove_consistency` | `ProveConsistency` | `vlog:proof` |
 | Head | `GET /vlog/head` | `VlogHead` | `vlog.Head` | `qrdb_vlog_head` | `Head` | `vlog:head` |
 | Sign head | `POST /vlog/head/sign` | `VlogSignHead` | `vlog.SignHead` | `qrdb_vlog_sign_head` | `SignHead` | `vlog:sign_head` |
+| Rotate key | `POST /vlog/key/rotate` | `VlogRotateKey` | `vlog.RotateKey` | `qrdb_vlog_rotate_key` | `RotateKey` | `vlog:sign_head` |
 | Expire bodies | `POST /vlog/expire` | `VlogExpireBodies` | `vlog.ExpireBodies` | `qrdb_vlog_expire_bodies` | `ExpireBodies` | `vlog:expire` |
 
 REST is `pkg/api/rest`, gRPC adds the methods to
@@ -1798,13 +1802,13 @@ kept for its record.
 - **The upgrade.** A chain written by `OpAuditAppend`, then extended through the
   audit instance: `Verify` still verifies, and leaf 0 carries the pre-upgrade
   `PrevHash`.
-- **Integration, per feature.** A new `INTTEST_verifiable_log` entry in
-  `test/integration/features.mk` (and the feature folder the coverage gate
-  requires), for `make integration-test-verifiable-log`; the existing
-  `make integration-test-audit` re-run for the audit instance.
+- **Integration, per feature.** The `INTTEST_databases` entry in
+  `test/integration/features.mk` lists the `vlog_*_cli_test.go` files, for
+  `make integration-test-databases`; `make integration-test-audit` covers the
+  audit instance.
 - **CLI end to end on every transport.** Each `qrdb vlog` command, table-driven
   over REST, gRPC, QUIC, MCP, Unix socket and embedded, asserting the output —
-  entries, proof hashes, a checkpoint that `--verify` accepts — in standalone and
+  entries, proof hashes, a checkpoint that `vlog.VerifyCheckpoint` accepts — in standalone and
   on a three-node Raft cluster, including a tenant admin creating a log and a
   second tenant refused.
 
