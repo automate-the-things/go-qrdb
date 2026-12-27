@@ -1,6 +1,6 @@
 # Deploying Multi-Node IsolationRaft Clusters
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 <!--
@@ -131,9 +131,10 @@ qrdb database create payments \
 
 The database is created in the calling tenant (`acme`, from the caller's
 identity). The replication factor is clamped to `min(requested, cluster_size)`,
-so a request for `--replicas 5` on a 3-node cluster places 3 replicas. If you
-request more than `max_replicas_per_group` or the aggregate
-`max_total_replicas` budget, the operation fails.
+so a request for `--replicas 5` on a 3-node cluster places 3 replicas. The
+create fails when the clamped factor exceeds `max_replicas_per_group` or the
+aggregate `max_total_replicas` budget, or when fewer healthy nodes than the
+factor exist.
 
 ### REST API
 
@@ -153,32 +154,14 @@ curl -X POST https://localhost:63002/v1/databases \
 `dedicatedWal: true` opts the group into a per-tenant-KEY WAL (its raft log
 encrypted under the tenant's own barrier instead of the shared system barrier).
 It is gated by the `allow_dedicated_wal` entitlement and the
-`max_dedicated_wal_groups` quota; when not opted-in or quota-exhausted the group
-uses the shared, system-key-encrypted WAL. Omit the field for the default.
+`max_dedicated_wal_groups` quota: an opt-in without the entitlement or over the
+quota fails the create. Omit the field for the default: the group uses the
+shared, system-key-encrypted WAL.
 
 ### Web UI
 
-The admin web UI exposes these operations directly:
-
-- **Create database wizard** (raft mode): a **Replication Factor (Replicas)**
-  input and a **Dedicated WAL** toggle (raft-only) — the toggle sends
-  `dedicatedWal` on create.
-- **Tenant detail → Quotas**: `Max Replicas / Group`, `Max Total Replicas`, and
-  `Max Dedicated WAL Groups` fields.
-- **Tenant detail → Entitlements**: `Allow dedicated Raft`, `Allow volume
-  storage`, `Allow system-managed barrier`, and `Allow dedicated WAL` toggles,
-  plus the allowed isolation modes.
-- **Admin → Topology** (raft clusters): the placement/replica-distribution view
-  — per node, its raft address, shard count, and the per-shard replica/leader
-  layout (backed by `GET /admin/topology`).
-
-The cluster surfaces above (the **Cluster** and **Topology** nav entries, and
-the wizard's Replication Factor / Dedicated WAL controls) appear automatically
-when the UI is connected to a multi-node cluster. In browser/web mode the UI has
-no pre-recorded topology, so it probes `GET /admin/topology` on connect and
-treats the server as a Raft cluster when more than one distinct node is reported;
-a single-node server presents the standalone UI. (Desktop profiles record the
-standalone/clustered choice at setup time.)
+The web and desktop UI is a separate project, in the
+[qrdb-console repository](https://github.com/automate-the-things/qrdb-console).
 
 ### What happens
 
@@ -195,10 +178,10 @@ standalone/clustered choice at setup time.)
    [Secure key delivery](#secure-key-delivery)). Delivery is best-effort: a
    failed delivery does not fail the create.
 4. **Replica start**: Each node's `TenantShardReconciler` watches the
-   placement table (polling every 5 seconds when no watch is available), sees
-   the new entry, and calls `Attach` to start the local replica (if the
-   barrier is unsealed). A new replica joins as an observer and is promoted to
-   a voter once it has caught up.
+   placement table and also reconciles every 5 seconds. It sees the new entry
+   and calls `Attach` to start the local replica (if the barrier is unsealed).
+   The first replicas of a database start as voters. A replica added later
+   joins as an observer and is promoted to a voter once it has caught up.
 
 ---
 
@@ -217,7 +200,7 @@ standalone/clustered choice at setup time.)
    - If the barrier is sealed (self-managed mode), defer and wait for the
      tenant to unseal it on this node
      (`qrdb tenant barrier-unseal --id acme --key <base64>`).
-5. After reconciliation, the node begins serving traffic. Sealed replicas are
+5. The node serves traffic without waiting for the reconciler. Sealed replicas are
    reachable but return `qrdb/seal: tenant barrier is sealed` until unsealed.
 
 ### Leader restart
@@ -278,7 +261,7 @@ Each node initialises an isolated tenant's barrier with its own key (see
 [barrier-seal/architecture.md](barrier-seal/architecture.md#per-node-barrier-keys)).
 Only for an injected (hardware) seal strategy does a node send anything: the
 tenant's owner-sealed portable blob, delivered to each replica node when the
-database is created. No plaintext root key is sent. The delivery uses:
+database is created, and to a node that gains a replica later. No plaintext root key is sent. The delivery uses:
 
 - **Transport**: Authenticated mTLS HTTPS on the admin control plane
   (`POST /v1/cluster/keydelivery`; the sender fetches the recipient's key from
@@ -304,7 +287,8 @@ the node's Raft address. This is mandatory. The key-delivery sender verifies
 that the recipient certificate has this SAN and that it matches the target node
 before sending the key.
 
-See [bootstrap.md](bootstrap.md) for how to generate SPIFFE-SAN node certificates.
+See [clustering/user.md](clustering/user.md#adding-a-node-member-side-csr-join)
+for how a node gets this certificate.
 
 ### At the receiving node
 
@@ -329,9 +313,10 @@ dedicated-raft databases, each move:
 
 1. **Add**: The destination node is added to the group as an observer; its
    reconciler starts the replica, which catches up via Raft.
-2. **Promote**: Once caught up, the observer is promoted to a voter.
-3. **Remove**: The source node is removed from the group and its replica is
-   stopped.
+2. **Remove**: The source node is removed from the group and its replica is
+   stopped. The move does not wait for the new replica to catch up.
+3. **Promote**: Once caught up, the observer is promoted to a voter by the
+   reconciler.
 
 See [clustering/user.md](clustering/user.md#rebalancing) for reading the
 report and the plan.
@@ -364,8 +349,8 @@ qrdb admin topology
 qrdb admin replica-states
 ```
 
-`topology` shows the full cluster topology as seen from this node
-(`GET /admin/topology`). `replica-states` shows the applied index and state-machine hash of every
+`topology` lists the shards this node runs, each with its leader and the nodes
+of its group (`GET /admin/topology`). `replica-states` shows the applied index and state-machine hash of every
 replica on this node.
 
 ### One database's placement
@@ -374,7 +359,9 @@ replica on this node.
 qrdb database info payments
 ```
 
-Shows the database's details, including its shard ID and replicas.
+Shows the database's details, including its shard ID and replica count. To see
+which nodes hold the replicas, find the shard ID in `qrdb admin topology` on a
+node that runs one.
 
 ### Rebalance load report
 
@@ -401,13 +388,15 @@ Shows the per-node load distribution and identifies cluster hotspots.
    ```bash
    qrdb tenant barrier-unseal --id acme --key <base64>
    ```
+   The holders of a Shamir barrier use `qrdb tenant barrier-quorum submit`.
 2. Check the node logs for reconciler errors:
    ```bash
    journalctl -u qrdbd | grep -i "placement reconciler"
    ```
-3. Verify the placement entry:
+3. Get the shard ID, then check on this node whether the shard runs:
    ```bash
    qrdb database info payments
+   qrdb admin topology
    ```
 
 **Resolution**: If the barrier is not unsealed, unseal it first. If the
@@ -442,9 +431,11 @@ is best-effort.
 **Symptom**: Different nodes report different placements for the same database.
 
 **Diagnosis**: This should not happen if the replicated placement table (in
-the system KV) is consistent. Run on each node:
+the system KV) is consistent. Get the shard ID, then compare the shard's nodes
+on each node that runs it:
 ```bash
 qrdb database info payments
+qrdb admin topology
 ```
 
 **Resolution**: If you see inconsistency, check the system KV consistency
@@ -458,7 +449,7 @@ placement entries from all nodes.
 **What happens**:
 1. All nodes boot with their system barriers sealed.
 2. Operator unseals the system barrier on each node; there is no cluster
-   auto-unseal.
+   auto-unseal. A barrier with strategy `none` is unsealed by its own node.
 3. A node waits for its system shard's leader before it serves.
 4. On each unsealed node, the system-managed tenant barriers auto-unseal (they
    are wrapped under the system barrier).
@@ -473,8 +464,8 @@ each node (more operational burden, higher security).
 
 - [multi-tenancy/architecture.md](multi-tenancy/architecture.md) — Isolation
   modes, quotas, entitlements
-- [bootstrap.md](bootstrap.md) — TLS setup, SPIFFE URIs, initial cluster
-  formation
+- [bootstrap.md](bootstrap.md) — Barrier protections, startup sequence, first
+  boot
 - [seal/multi-tenant.md](seal/multi-tenant.md) — Barrier lifecycle, key
   management
 - [clustering/user.md](clustering/user.md) — Membership, drain, rebalancing
