@@ -1443,6 +1443,11 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	// 3. Remove barrier if it was enabled.
 	if db.BarrierEnabled() && m.barrierMgr != nil {
 		_ = m.barrierMgr.RemoveBarrier(name, db.TenantID())
+		// The record of its owner's seal goes with it, or it would keep a
+		// later database of this name sealed.
+		if err := m.barrierMgr.forgetOwnerSeal(ctx, name, db.TenantID()); err != nil {
+			return &DropError{Name: name, Err: err}
+		}
 	}
 
 	// 4. A dedicated store's data, then the durable catalog record. The
@@ -1864,7 +1869,11 @@ func (m *Manager) updateBarrier(db *Database, barrier *DatabaseBarrierConfig) er
 		if err := barrierDataPathError(cfg); err != nil {
 			return err
 		}
-		if !m.barrierModeSupported(barrier.Mode) {
+		if err := checkBarrierKeyRef(name, db.TenantID(), barrier); err != nil {
+			return err
+		}
+		// A key reference's strategy is the key provider's to know.
+		if barrier.KeyRef == "" && !m.barrierModeSupported(barrier.Mode) {
 			return &UnsupportedBarrierStrategyError{Mode: barrier.Mode}
 		}
 		if !activeNow {
@@ -1875,6 +1884,9 @@ func (m *Manager) updateBarrier(db *Database, barrier *DatabaseBarrierConfig) er
 		// write. Only bookkeeping that leaves both unchanged is performed.
 		if barrierMode(barrier) != barrierMode(cfg.Barrier) {
 			return &BarrierMigrationNotSupportedError{Name: name, Direction: "change the strategy of"}
+		}
+		if barrier.KeyRef != cfg.Barrier.KeyRef {
+			return &BarrierMigrationNotSupportedError{Name: name, Direction: "change the key reference of"}
 		}
 		if isShamir(barrier) && (barrier.SharesRequired != cfg.Barrier.SharesRequired || barrier.SharesTotal != cfg.Barrier.SharesTotal) {
 			return &BarrierMigrationNotSupportedError{Name: name, Direction: "change the M-of-N of"}
@@ -2154,8 +2166,9 @@ func sortInfos(infos []DatabaseInfo) {
 // barrier encryption sealed. The mark is what refuses a database whose store
 // does not refuse by itself, and it holds until the database's owner -- or,
 // for a Shamir barrier, its holder quorum -- unseals it: no database barrier
-// is system-managed today, so the node's own unseal reopens none. Every
-// database is marked even when a barrier fails to seal; the first error is
+// is system-managed today, so the node's own unseal reopens none. A barrier
+// with a key reference is opened by UnsealUnattended once the node barrier is
+// open again. Every database is marked even when a barrier fails to seal; the first error is
 // returned.
 func (m *Manager) SealBarrierDatabases() error {
 	var err error
@@ -2170,6 +2183,49 @@ func (m *Manager) SealBarrierDatabases() error {
 		return true
 	})
 	return err
+}
+
+// unattendedLimit is how many databases UnsealUnattended asks the key provider
+// for at once, and unattendedTimeout how long it waits for one.
+const (
+	unattendedLimit   = 8
+	unattendedTimeout = 30 * time.Second
+)
+
+// UnsealUnattended opens, through the key provider and with no caller, every
+// sealed database whose barrier configuration names a key reference, and
+// marks it open. The node calls it at start and on each poll. A database its
+// owner or a cluster seal keeps sealed is left alone, as is one that waits
+// after a failure; a failure leaves that database sealed, is logged, and holds
+// up no other.
+func (m *Manager) UnsealUnattended(ctx context.Context) {
+	bm := m.BarrierManager()
+	if bm == nil {
+		return
+	}
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, unattendedLimit)
+	m.databases.Range(func(_, value any) bool {
+		db := mustDatabase(value)
+		cfg := db.Config()
+		if !db.BarrierEnabled() || cfg.Barrier == nil || cfg.Barrier.KeyRef == "" || db.Status() != StatusSealed {
+			return true
+		}
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			ctx, cancel := context.WithTimeout(ctx, unattendedTimeout)
+			defer cancel()
+			err := bm.unsealUnattended(ctx, db.Name(), db.TenantID(),
+				func() { db.SetStatus(StatusOpen) }, func() { db.SetStatus(StatusSealed) })
+			if err != nil {
+				m.logger.Warn("database barrier stays sealed: its unattended unseal failed",
+					slog.String("tenant", db.TenantID()), slog.String("name", db.Name()), slog.Any("error", err))
+			}
+		})
+		return ctx.Err() == nil
+	})
+	wg.Wait()
 }
 
 // Close shuts down all open databases and the backend factory. It first

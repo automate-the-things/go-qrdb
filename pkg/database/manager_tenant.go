@@ -250,6 +250,10 @@ func (m *Manager) release(ctx context.Context, cat Catalog, key dbKey, db *Datab
 	}
 	if db.BarrierEnabled() && m.barrierMgr != nil {
 		_ = m.barrierMgr.RemoveBarrier(key.name, key.tenant)
+		if err := m.barrierMgr.forgetOwnerSeal(ctx, key.name, key.tenant); err != nil {
+			m.logger.Warn("owner-seal record of a released database was not removed",
+				slog.String("name", key.name), slog.String("error", err.Error()))
+		}
 	}
 	if err := os.RemoveAll(m.dbDir(key.tenant, key.name)); err != nil {
 		m.logger.Warn("released database directory was not removed",

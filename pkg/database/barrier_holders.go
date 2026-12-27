@@ -169,7 +169,20 @@ func (m *DatabaseBarrierManager) SubmitHolderShare(ctx context.Context, dbName, 
 		}
 		return nil, &NotShamirBarrierError{Name: dbName}
 	}
-	return m.registry.SubmitTenantHolderShare(ctx, key, sub, sealFn)
+	out, err := m.registry.SubmitTenantHolderShare(ctx, key, sub, sealFn)
+	if err != nil || !out.Complete || out.Op != seal.OpUnseal {
+		return out, err
+	}
+	// The holders' quorum is the owner's authority: its unseal ends the
+	// owner's seal, unless another seal has closed the barrier since.
+	defer m.owners.lock(key)()
+	if st, serr := m.registry.TenantStatus(key); serr != nil || st.Sealed {
+		return out, nil
+	}
+	if err := m.clearOwnerSeal(ctx, key); err != nil {
+		return nil, &BarrierUnsealError{Name: dbName, Err: err}
+	}
+	return out, nil
 }
 
 // InitializeShamir initializes the Shamir barrier of tenantID's dbName: it
