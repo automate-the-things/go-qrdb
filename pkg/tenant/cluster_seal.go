@@ -47,29 +47,44 @@ func enforceTenantOwner(ctx context.Context, targetTenantID, op string) error {
 	}
 }
 
-// clearClusterSeal ends a cluster seal of tenantID's barrier after this node
-// has unsealed it. If the clear record cannot be written the barrier is
-// sealed again here, so this node never serves a tenant whose record still
-// says sealed.
+// clearClusterSeal ends the seal of tenantID's barrier after this node has
+// unsealed it on an authorized request: the cluster seal record, where
+// cluster-seal is active, and this node's owner-seal record. If either cannot
+// be cleared the barrier is sealed again here, so this node never serves a
+// tenant whose record still says sealed. The owner lock is held.
 func (s *TenantService) clearClusterSeal(ctx context.Context, tenantID string) error {
-	b := clusterseal.TenantBarrier(tenantID)
-	if !clusterseal.ActiveIn(s.sealer) {
-		return nil
-	}
-	if _, err := s.sealer.Clear(ctx, b, clusterseal.PrincipalFrom(ctx)); err != nil {
-		if serr := s.registry.SealTenant(tenantID); serr != nil {
-			s.logger.Error("tenant barrier could not be sealed again after a failed cluster unseal",
-				slog.String("tenant_id", tenantID), slog.Any("error", serr))
+	if clusterseal.ActiveIn(s.sealer) {
+		if _, err := s.sealer.Clear(ctx, clusterseal.TenantBarrier(tenantID), clusterseal.PrincipalFrom(ctx)); err != nil {
+			return s.sealAgain(tenantID, "clear-cluster-seal", err)
 		}
-		return &BarrierError{TenantID: tenantID, Op: "clear-cluster-seal", Err: err}
 	}
+	if err := s.removeOwnerSeal(ctx, tenantID); err != nil {
+		return s.sealAgain(tenantID, "clear-owner-seal", err)
+	}
+	s.unattended.retryNow(tenantID)
 	return nil
 }
 
-// sealTenant seals tenantID's barrier: cluster-wide through the sealer when
-// active, on this node only otherwise.
+// sealAgain seals tenantID's barrier after an unseal whose seal record op
+// could not clear, and returns that failure.
+func (s *TenantService) sealAgain(tenantID, op string, cause error) error {
+	if err := s.registry.SealTenant(tenantID); err != nil {
+		s.logger.Error("tenant barrier could not be sealed again after a failed unseal",
+			slog.String("tenant_id", tenantID), slog.String("op", op), slog.Any("error", err))
+	}
+	return &BarrierError{TenantID: tenantID, Op: op, Err: cause}
+}
+
+// sealTenant seals tenantID's barrier for its owner: cluster-wide through the
+// sealer when active, on this node only otherwise. A node-local seal is
+// recorded first (owner_seal.go), so a restart does not undo it: a record that
+// cannot be written leaves the barrier unsealed. The owner lock is held.
 func (s *TenantService) sealTenant(ctx context.Context, tenantID string) error {
+	s.ownerIntents.sealed(tenantID)
 	if !clusterseal.ActiveIn(s.sealer) {
+		if err := s.recordOwnerSeal(ctx, tenantID); err != nil {
+			return err
+		}
 		if err := s.registry.SealTenant(tenantID); err != nil {
 			return err
 		}
