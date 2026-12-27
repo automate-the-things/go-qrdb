@@ -1,6 +1,6 @@
 # Initialization Ceremony — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The ceremony is how a brand-new system gets its PINs, a CA, a barrier and, for
@@ -82,11 +82,11 @@ qrdb ceremony sign-csr --csr-file dave.csr --username dave \
      --role custodian --so-pin-file "$SO_PIN_FILE"
 ```
 
-The certificate is issued as `CN=dave`, `OU=[system, <holder profile>]` with no
-Subject Alternative Name: `--username` is the identity, and the CSR contributes
-only its key. Whatever Subject or SANs the CSR asks for are ignored, so this
-step cannot mint a login in another tenant. Neither holder role's certificate
-ever logs in as a user.
+The certificate is issued as `CN=dave`, `OU=[system, <holder profile>]` with one
+Subject Alternative Name, the URI `spiffe://system/user/dave`: `--username` is
+the identity, and the CSR contributes only its key. Whatever Subject or SANs the
+CSR asks for are ignored, so this step cannot mint a login in another tenant.
+Neither holder role's certificate ever logs in as a user.
 
 A login certificate for a user-facing account (admin, operator, user,
 auditor) is a SEPARATE path: the tenant Admin issues it through the certs
@@ -113,9 +113,9 @@ them as a holder and rekey.
 ## From Go
 
 A fresh node starts in `awaiting_init` and serves the ceremony on its sealed
-listener without client authentication. The program below connects over REST,
-reads the state and runs a single-admin ceremony. It selects the generated
-admin credential, so it is suitable for evaluation only.
+listener without client authentication. The program below connects over REST and
+runs a single-admin ceremony. It selects the generated admin credential, so it
+is suitable for evaluation only.
 
 ```go
 package main
@@ -159,17 +159,12 @@ func main() {
 		log.Fatal(err)
 	}
 
-	st, err := client.Ceremony().CeremonyStatus(ctx)
-	if err != nil {
-		log.Fatal(err)
-	}
-	fmt.Println("state:", st.State) // awaiting_init on a fresh node
-
 	resp, err := client.Ceremony().CeremonyInitialize(ctx, &transport.CeremonyInitializeRequest{
 		SOPin:         transport.Secret("so-pin-value"),
 		UserPin:       transport.Secret("user-pin-value"),
 		Threshold:     1, // below 2: single-admin mode
 		AdminGenerate: true,
+		Secret:        []byte("barrier-passphrase"), // omit for a "none" barrier
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -205,7 +200,18 @@ for _, h := range initResp.Holders {
 
 // Each holder, over a connection presenting its own certificate:
 begin, err := holderClient.Barrier().ShareClaimBegin(ctx, &transport.ShareClaimBeginRequest{Username: "alice"})
-// ... sign the raw nonce bytes with alice's key ...
+if err != nil {
+    return err
+}
+nonce, err := hex.DecodeString(begin.NonceHex)
+if err != nil {
+    return err
+}
+// aliceKey is the crypto.Signer behind alice's certificate.
+sig, err := sdk.SignShareClaim(aliceKey, sdk.SystemClaimLabel, "alice", nonce)
+if err != nil {
+    return err
+}
 env, err := holderClient.Barrier().ShareClaimComplete(ctx, &transport.ShareClaimCompleteRequest{
     Username: "alice", NonceHex: begin.NonceHex, Signature: sig,
 })
@@ -216,7 +222,7 @@ env, err := holderClient.Barrier().ShareClaimComplete(ctx, &transport.ShareClaim
 **"M-of-N requires at least one officer".** You asked for `--threshold >= 2`
 without naming any holders. Pass `--officers` and `--custodians`.
 
-**"--shares must equal the number of --officers plus --custodians".** The key
+**"--shares: must equal the number of --officers plus --custodians".** The key
 is split to exactly the holders you name.
 
 **The server restarted before everyone claimed.** Unclaimed envelopes live

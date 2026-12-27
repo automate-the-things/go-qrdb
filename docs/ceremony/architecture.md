@@ -1,6 +1,6 @@
 # Initialization Ceremony — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The ceremony is the barrier's custody bootstrap and the home of the share
@@ -39,7 +39,8 @@ awaiting_init  --Initialize()-->  enrolling  --every holder claimed-->  operatio
 
 1. provisions the SO and User PINs through the `pin.PINBackend` (or verifies
    them, when barrier initialization already established them);
-2. issues the server TLS certificate from the ceremony CA;
+2. issues the server TLS certificate from the ceremony CA (a node with
+   operator-supplied TLS and no CA key keeps its own server certificate);
 3. with `threshold >= 2`, enrols each named holder (Security Officer or
    custodian, from a CSR) through the same `register` path the holder routes
    use, then asks the barrier to initialize Shamir custody at
@@ -178,13 +179,13 @@ store, not in-process — see [../firstboot/architecture.md](../firstboot/archit
 | Bootstrap admin certificate ISSUANCE (not binding) | `pkg/ceremony` | `CeremonyService.Initialize` / `CeremonyService.ReissueAdminCredential` |
 | System tenant + built-in roles + platform admin user + admin cert BINDING | `pkg/firstboot` | `firstboot.Initialize` |
 
-Daemon startup runs them in order: ceremony (PINs → barrier → CA cert, holder certs,
-shares, admin cert ISSUED) then firstboot (system tenant → built-in roles →
-admin user → admin cert BOUND). **Both are idempotent and safe to re-run on
-cluster nodes** — leader writes propagate via Raft and follower runs are
-no-ops. Re-running the admin-credential step specifically (`qrdb init` again,
-on an already-initialized ceremony) is the retry path for a crash between
-issuance and binding; see
+`qrdb init`, or an SDK `CeremonyInitialize` call, runs the ceremony (PINs, barrier,
+TLS certificate, admin cert ISSUED, holder certs, shares). The daemon runs
+firstboot (system tenant → built-in roles → admin user → admin cert BOUND).
+**Firstboot is idempotent; the ceremony is not**: a second
+`CeremonyService.Initialize` is refused with `ErrAlreadyInitialized`. Re-running
+`qrdb init` on an already-initialized ceremony repeats only the admin-credential
+step, the retry path for a crash between issuance and binding; see
 [../firstboot/architecture.md](../firstboot/architecture.md).
 
 ## Alternatives rejected
