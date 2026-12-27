@@ -15,9 +15,13 @@ package tenant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"runtime"
+	"sync"
 	"time"
+	"weak"
 )
 
 // ProvisioningReconcileAge is how long a tenant record may stay
@@ -26,6 +30,10 @@ import (
 // than it belongs to a create that never finished (the node stopped between
 // the commit and the bind). A younger record may be a create still in
 // flight and is left alone.
+//
+// A create that holds a provision fence may take longer, so its age does not
+// tell. It counts as abandoned once a reconciler has itself seen its fence
+// and its beat stand still for this long.
 const ProvisioningReconcileAge = 10 * time.Minute
 
 // initialStatus is the status CreateTenant commits a new record in: a create
@@ -138,18 +146,140 @@ func reconcileProvisioning(ctx context.Context, logger *slog.Logger, list func(c
 	return undone, nil
 }
 
+// provisionSighting is what a reconcile pass saw of a tenant's fenced create,
+// and when a pass of this node first saw exactly that. since carries this
+// node's monotonic clock: no time another node wrote is compared.
+type provisionSighting struct {
+	fence, beat string
+	since       time.Time
+}
+
+// provisionWatch remembers, by tenant id, the provisionSighting of every
+// fenced create the reconcile passes of one tenant service are waiting for.
+type provisionWatch struct{ seen sync.Map }
+
+// provisionWatches holds each tenant service's provisionWatch under a weak
+// pointer to the service, so that it does not keep the service alive.
+var provisionWatches sync.Map
+
+// provisionWatchOf returns the provisionWatch of svc, the same one for each
+// pass. It goes when svc does.
+func provisionWatchOf[S any](svc *S) *provisionWatch {
+	key := weak.Make(svc)
+	watch, known := provisionWatches.LoadOrStore(key, &provisionWatch{})
+	if !known {
+		runtime.AddCleanup(svc, func(key weak.Pointer[S]) { provisionWatches.Delete(key) }, key)
+	}
+	return watch.(*provisionWatch)
+}
+
+// tenants lists the tenants through list and forgets every create that is no
+// longer provisioning. A list that fails forgets them all: while the store
+// does not answer, a live create cannot advance its beat either.
+func (w *provisionWatch) tenants(ctx context.Context, list func(context.Context) ([]TenantInfo, error)) ([]TenantInfo, error) {
+	infos, err := list(ctx)
+	if err != nil {
+		w.seen.Clear()
+		return nil, err
+	}
+	provisioning := make(map[any]bool)
+	for i := range infos {
+		if infos[i].Status == StatusProvisioning {
+			provisioning[infos[i].ID] = true
+		}
+	}
+	w.seen.Range(func(id, _ any) bool {
+		if !provisioning[id] {
+			w.seen.Delete(id)
+		}
+		return true
+	})
+	return infos, nil
+}
+
+// abandoned returns the exact bytes of tenantID's provision fence when a
+// create holds it and this node has seen both the fence and the beat
+// unchanged for ProvisioningReconcileAge, else nil. A read that fails starts
+// the wait again, for the reason tenants gives.
+func (w *provisionWatch) abandoned(ctx context.Context, read tombstoneReader, tenantID string) ([]byte, error) {
+	data, err := readProvisionFence(ctx, read, tenantID)
+	if err != nil {
+		w.seen.Delete(tenantID)
+		return nil, err
+	}
+	var fence provisionFence
+	if data != nil {
+		if err := json.Unmarshal(data, &fence); err != nil {
+			return nil, &StoreError{Op: "provision-fence-unmarshal", Err: err}
+		}
+	}
+	if fence.Holder != provisionHolderImport {
+		w.seen.Delete(tenantID)
+		return nil, nil
+	}
+	beat, err := read(ctx, provisionBeatKey(tenantID))
+	if err != nil && !isAbsent(err) {
+		w.seen.Delete(tenantID)
+		return nil, newStoreError("provision-beat-get", err)
+	}
+	now := provisionSighting{fence: string(data), beat: string(beat), since: time.Now()}
+	if last, ok := w.seen.Load(tenantID); ok {
+		last := last.(provisionSighting)
+		if last.fence == now.fence && last.beat == now.beat {
+			if now.since.Sub(last.since) < ProvisioningReconcileAge {
+				return nil, nil
+			}
+			return data, nil
+		}
+	}
+	w.seen.Store(tenantID, now)
+	return nil, nil
+}
+
+// reconcile is reconcileProvisioning with an eye on the creates undo refuses
+// because they hold a provision fence. One that is abandoned loses its fence
+// to a cleanup claim, from exactly the bytes that were seen standing still:
+// whatever that create still sends is refused from then on, and a create
+// that activated or was taken over in between keeps what it has. The tenant
+// is left as it is and reported as refused either way.
+func (w *provisionWatch) reconcile(ctx context.Context, logger *slog.Logger, store any, read tombstoneReader, list func(context.Context) ([]TenantInfo, error), undo func(context.Context, string) error) ([]string, error) {
+	watched := func(ctx context.Context) ([]TenantInfo, error) { return w.tenants(ctx, list) }
+	claiming := func(ctx context.Context, tenantID string) error {
+		err := undo(ctx, tenantID)
+		if _, fenced := errors.AsType[*ProvisionCleanupRefusedError](err); !fenced {
+			return err
+		}
+		judged, jerr := w.abandoned(ctx, read, tenantID)
+		if jerr != nil || judged == nil {
+			return errors.Join(err, jerr)
+		}
+		if _, terr := takeOverProvision(ctx, store, read, tenantID, judged); terr != nil {
+			return errors.Join(err, terr)
+		}
+		w.seen.Delete(tenantID)
+		logger.Warn("tenant reconcile: took the provision fence of an abandoned create; nothing of the tenant was removed",
+			slog.String("tenant_id", tenantID))
+		return err
+	}
+	return reconcileProvisioning(ctx, logger, watched, claiming, time.Now().UTC())
+}
+
 // ReconcileProvisioning undoes every create whose first admin was never
 // bound: a record still StatusProvisioning ProvisioningReconcileAge after
 // its creation. It runs at the start of ReconcileDeletedTenants, so at boot
 // and on every pass of that reconcile. It returns the ids it undid.
+//
+// A create that holds a provision fence is not undone. Once this service has
+// seen it make no progress for ProvisioningReconcileAge it takes the fence
+// over, which ends the create and removes nothing.
 func (s *TenantService) ReconcileProvisioning(ctx context.Context) ([]string, error) {
-	return reconcileProvisioning(ctx, s.logger, s.ListTenants, s.UndoCreateTenant, time.Now().UTC())
+	return provisionWatchOf(s).reconcile(ctx, s.logger, s.store, s.store.Get, s.ListTenants, s.UndoCreateTenant)
 }
 
 // ReconcileProvisioning undoes every create whose first admin was never
 // bound. See TenantService.ReconcileProvisioning.
 func (s *kvTenantService) ReconcileProvisioning(ctx context.Context) ([]string, error) {
-	return reconcileProvisioning(ctx, s.logger, s.ListTenants, s.UndoCreateTenant, time.Now().UTC())
+	return provisionWatchOf(s).reconcile(ctx, s.logger, s.store, s.store.Get, s.ListTenants, s.UndoCreateTenant)
 }
 
 // reconcileProvisioningFirst runs ReconcileProvisioning ahead of the residue
