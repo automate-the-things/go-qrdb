@@ -21,6 +21,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/holderconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/sealconv"
 )
 
@@ -81,5 +82,6 @@ func (t *Transport) DatabaseBarrierStatus(ctx context.Context, name string) (*tr
 		HardwareBacked: resp.GetHardwareBacked(),
 		InitializedAt:  time.Unix(resp.GetInitializedAtUnix(), 0),
 		ClusterSeal:    sealconv.FromProto(resp.GetClusterSeal()),
+		KeyProvider:    holderconv.TenantBarrierKeyProviderFromPB(resp.GetKeyProvider()),
 	}, nil
 }

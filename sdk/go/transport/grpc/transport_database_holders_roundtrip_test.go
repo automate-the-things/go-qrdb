@@ -22,6 +22,8 @@ import (
 
 	grpcpkg "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/dbholdertest"
 )
 
@@ -31,12 +33,24 @@ import (
 // its claim is refused.
 func TestGRPCRoundTrip_DatabaseHolders(t *testing.T) {
 	fx := dbholdertest.NewFixture(t)
-	// A holder's quorum submission carries a barrier secret: it is sent only
-	// over TLS. The client presents no certificate, so the claim refusals
-	// below are the server's answer to a caller without the holder's.
+	// The client presents no certificate, so the claim refusals below are the
+	// server's answer to a caller without the holder's.
+	dbholdertest.Run(t, databaseRoundTrip(t, fx.Service), fx, dbholdertest.ClaimRefusedWithStatus(int(codes.Unauthenticated)))
+}
+
+// TestGRPCRoundTrip_DatabaseKeyProvider runs the suite of a database whose
+// key a key provider releases through the SDK gRPC client.
+func TestGRPCRoundTrip_DatabaseKeyProvider(t *testing.T) {
+	dbholdertest.RunKeyProvider(t, int(codes.InvalidArgument), databaseRoundTrip)
+}
+
+// databaseRoundTrip serves svc with the real QRDBService handlers and returns
+// the SDK client of that server. A barrier secret is sent only over TLS.
+func databaseRoundTrip(t *testing.T, svc service.DatabaseServicer) transport.DatabaseClient {
+	t.Helper()
 	tt := newAnonymousTestTLS(t)
 	srv := googlegrpc.NewServer(tt.serverOptions()...)
-	grpcpkg.RegisterService(srv, nil, nil, grpcpkg.WithRegisterDatabaseService(fx.Service))
+	grpcpkg.RegisterService(srv, nil, nil, grpcpkg.WithRegisterDatabaseService(svc))
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -48,6 +62,5 @@ func TestGRPCRoundTrip_DatabaseHolders(t *testing.T) {
 		t.Fatalf("grpc.NewClient: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	tr := &Transport{config: tt.config(lis.Addr().String()), conn: conn, client: pb.NewQRDBServiceClient(conn)}
-	dbholdertest.Run(t, tr, fx, dbholdertest.ClaimRefusedWithStatus(int(codes.Unauthenticated)))
+	return &Transport{config: tt.config(lis.Addr().String()), conn: conn, client: pb.NewQRDBServiceClient(conn)}
 }

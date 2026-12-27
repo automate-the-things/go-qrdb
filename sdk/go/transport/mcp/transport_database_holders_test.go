@@ -17,6 +17,8 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/dbholdertest"
 )
 
@@ -29,4 +31,14 @@ func TestMCPInProcess_DatabaseHolders(t *testing.T) {
 	tr, cleanup := connectDatabaseInProcess(t, fx.Service)
 	t.Cleanup(cleanup)
 	dbholdertest.Run(t, tr, fx, dbholdertest.ClaimRefusedWithStatus(int(wire.CodeUnauthenticated)))
+}
+
+// TestMCPInProcess_DatabaseKeyProvider runs the suite of a database whose key
+// a key provider releases through the SDK MCP client.
+func TestMCPInProcess_DatabaseKeyProvider(t *testing.T) {
+	dbholdertest.RunKeyProvider(t, int(wire.CodeInvalidArgument), func(t *testing.T, svc service.DatabaseServicer) transport.DatabaseClient {
+		tr, cleanup := connectDatabaseInProcess(t, svc)
+		t.Cleanup(cleanup)
+		return tr
+	})
 }

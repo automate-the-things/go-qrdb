@@ -68,6 +68,7 @@ func (s *Server) handleDatabaseCreate(ctx context.Context, payload []byte) ([]by
 			Mode:           req.Barrier.Mode,
 			SharesRequired: req.Barrier.SharesRequired,
 			SharesTotal:    req.Barrier.SharesTotal,
+			KeyRef:         req.Barrier.KeyRef,
 		}
 		var err error
 		if creds, err = seal.CredentialsFor(ctx, []byte(req.Barrier.Secret)); err != nil {
@@ -422,6 +423,7 @@ type databaseCreateBarrierConfig struct {
 	Mode           string `json:"mode,omitempty"`
 	SharesRequired int    `json:"sharesRequired,omitempty"`
 	SharesTotal    int    `json:"sharesTotal,omitempty"`
+	KeyRef         string `json:"keyRef,omitempty"`
 	Secret         string `json:"secret,omitempty"`
 }
 

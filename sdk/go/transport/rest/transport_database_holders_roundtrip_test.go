@@ -18,6 +18,8 @@ import (
 	"testing"
 
 	restserver "github.com/jeremyhahn/go-qrdb/pkg/api/rest"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/dbholdertest"
 )
 
@@ -27,14 +29,27 @@ import (
 // claim is refused.
 func TestRESTRoundTrip_DatabaseHolders(t *testing.T) {
 	fx := dbholdertest.NewFixture(t)
+	dbholdertest.Run(t, databaseRoundTrip(t, fx.Service), fx, dbholdertest.ClaimRefusedWithStatus(http.StatusUnauthorized))
+}
+
+// TestRESTRoundTrip_DatabaseKeyProvider runs the suite of a database whose
+// key a key provider releases through the SDK REST client.
+func TestRESTRoundTrip_DatabaseKeyProvider(t *testing.T) {
+	dbholdertest.RunKeyProvider(t, http.StatusBadRequest, databaseRoundTrip)
+}
+
+// databaseRoundTrip serves svc with the real REST server and returns the SDK
+// client of that server.
+func databaseRoundTrip(t *testing.T, svc service.DatabaseServicer) transport.DatabaseClient {
+	t.Helper()
 	serverTLS, roots := generateRoundTripTLSConfig(t)
 	srv := restserver.NewServer(nil, roundTripAdminStub{}, "127.0.0.1:0",
-		restserver.WithDatabaseService(fx.Service),
+		restserver.WithDatabaseService(svc),
 		restserver.WithTLS(serverTLS),
 	)
 	if err := srv.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	t.Cleanup(srv.Stop)
-	dbholdertest.Run(t, newRoundTripClient(t, "https://"+srv.Addr(), roots), fx, dbholdertest.ClaimRefusedWithStatus(http.StatusUnauthorized))
+	return newRoundTripClient(t, "https://"+srv.Addr(), roots)
 }

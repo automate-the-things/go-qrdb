@@ -81,6 +81,7 @@ func TestDatabaseCreateCmd_BarrierFlagsRegistered(t *testing.T) {
 		"barrier-enabled",
 		"barrier-strategy",
 		"barrier-passphrase",
+		"barrier-key-ref",
 		"barrier-shamir-threshold",
 		"barrier-shamir-total",
 	} {

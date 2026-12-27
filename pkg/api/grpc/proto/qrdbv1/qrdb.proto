@@ -4488,6 +4488,12 @@ message DatabaseBarrierConfig {
     // secret is the barrier passphrase/credential for the initial
     // Initialize call. Create-time only; never echoed back.
     string secret = 5;
+    // key_ref is mode's reference to the owner's own key, which the node's
+    // barrier key provider resolves (an HSM label, a KMS key or key-policy
+    // URI). It is no secret and is kept with the configuration. A barrier with
+    // one takes no secret, here or at an unseal; "shamir" and the built-in
+    // modes refuse it.
+    string key_ref = 6;
 }
 
 // DatabaseConnectionConfig holds remote connection settings.
@@ -6444,6 +6450,10 @@ message DatabaseBarrierStatusResponse {
     int64  initialized_at_unix = 4;
     // cluster_seal is the database barrier's cluster seal state.
     ClusterSealState cluster_seal = 5;
+    // key_provider is the outcome of the answering node's last request to the
+    // barrier key provider, for a barrier that names a key reference. Absent
+    // for any other barrier, and until the node has asked.
+    TenantBarrierKeyProvider key_provider = 6;
 }
 
 // ===========================================================================

@@ -228,6 +228,10 @@ type DatabaseBarrierConfig struct {
 	SharesRequired int    `json:"sharesRequired,omitempty"`
 	SharesTotal    int    `json:"sharesTotal,omitempty"`
 
+	// KeyRef is the mode's reference to the database's key, for a mode whose
+	// key a key provider releases. Such a barrier takes no Secret.
+	KeyRef string `json:"keyRef,omitempty"`
+
 	// Secret carries the barrier passphrase for the initial Initialize call
 	// when Enabled is set on a CreateDatabaseRequest. It is never persisted
 	// (the DatabaseBarrierConfig in the server's database catalog record has
@@ -417,4 +421,9 @@ type DatabaseBarrierStatus struct {
 
 	// ClusterSeal is the database barrier's cluster seal state.
 	ClusterSeal *ClusterSeal `json:"cluster_seal,omitempty"`
+
+	// KeyProvider is how the last request to the barrier's key provider
+	// ended on the answering node. Nil for a barrier that names no key
+	// reference, and before the first attempt.
+	KeyProvider *TenantBarrierKeyProvider `json:"key_provider,omitempty"`
 }

@@ -12,9 +12,9 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package dbholdertest is the client-side conformance suite of a database
-// barrier's Shamir custody (docs/databases). Every SDK transport runs it
-// against a real database service, so the six clients are held to one
-// behaviour and cannot drift.
+// barrier's custody (docs/databases): its Shamir share holders, and a key a
+// key provider releases. Every SDK transport runs it against a real database
+// service, so the six clients are held to one behaviour and cannot drift.
 //
 // It is imported by tests only; a production import of it is a defect.
 package dbholdertest
@@ -65,21 +65,24 @@ var ClaimInProcess = Claim{}
 // status, and the suite then claims through the service directly. Any other
 // failure -- an unrouted call, say -- does not count as the refusal.
 func ClaimRefusedWithStatus(status int) Claim {
-	return Claim{refused: func(err error) bool {
-		// Every *transport.RequestError in the chain is checked, not only the
-		// outermost: a transport may wrap the one carrying the status.
-		for err != nil {
-			var re *transport.RequestError
-			if !errors.As(err, &re) {
-				return false
-			}
-			if re.StatusCode == status {
-				return true
-			}
-			err = re.Unwrap()
+	return Claim{refused: func(err error) bool { return hasStatus(err, status) }}
+}
+
+// hasStatus reports whether err carries status. Every *transport.RequestError
+// in the chain is checked, not only the outermost: a transport may wrap the
+// one carrying the status.
+func hasStatus(err error, status int) bool {
+	for err != nil {
+		var re *transport.RequestError
+		if !errors.As(err, &re) {
+			return false
 		}
-		return false
-	}}
+		if re.StatusCode == status {
+			return true
+		}
+		err = re.Unwrap()
+	}
+	return false
 }
 
 // Run drives fx's database through c: enrolment of two holders, the refusal
