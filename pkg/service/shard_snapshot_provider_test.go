@@ -1367,13 +1367,13 @@ func (s *pinnedShard) PinExport(_ context.Context, snapshot bool) (StandaloneSha
 	if s.pinErr != nil || s.noPin {
 		return nil, s.pinErr
 	}
-	if !snapshot {
-		return nil, errors.New("a whole capture was pinned without its snapshot")
-	}
 	s.pins++
 	s.open++
 	pin := &shardPin{memShard: s.memShard, s: s}
 	pin.kv = maps.Clone(s.kv)
+	if !snapshot {
+		pin.exportErr = errors.New("the shard was pinned without its snapshot")
+	}
 	if s.blindPin {
 		return struct{ StandaloneShardPin }{pin}, nil
 	}
@@ -1457,7 +1457,7 @@ func TestLocalUnitProvider_CaptureFaults(t *testing.T) {
 			sources: func(acme, beta StandaloneUnitSource) unitSources {
 				return listedInTurn(new(int), []StandaloneUnitSource{acme, beta}, []StandaloneUnitSource{beta})
 			},
-			units: []BackupUnit{acme}, text: "holds no unit tenant/acme",
+			units: []BackupUnit{acme}, text: "backup unit tenant/acme not found",
 		},
 		"node lists no unit": {
 			sources: func(_, _ StandaloneUnitSource) unitSources { return fixedSources() },
@@ -1472,15 +1472,15 @@ func TestLocalUnitProvider_CaptureFaults(t *testing.T) {
 			text:    "unit tenant/bare has no store",
 		},
 		"empty request":    {units: []BackupUnit{}, text: "no unit to capture"},
-		"unknown unit":     {units: []BackupUnit{acme, {Kind: BackupUnitTenant, TenantID: "nobody"}}, text: "holds no unit tenant/nobody"},
+		"unknown unit":     {units: []BackupUnit{acme, {Kind: BackupUnitTenant, TenantID: "nobody"}}, text: "backup unit tenant/nobody not found"},
 		"requested twice":  {units: []BackupUnit{acme, acme}, text: "unit tenant/acme is requested twice"},
-		"unknown database": {units: acmeDB("default", "lost"), text: `unit tenant/acme holds no database "lost"`},
+		"unknown database": {units: acmeDB("default", "lost"), text: "backup unit tenant/acme/lost not found"},
 		"unplaced database": {
 			sources: func(acme, _ StandaloneUnitSource) unitSources {
 				acme.DatabasePrefix = nil
 				return fixedSources(acme)
 			},
-			audit: trailFile, units: acmeDB("default"), text: "no key prefixes to select databases by",
+			audit: trailFile, units: acmeDB("default"), text: "unit tenant/acme: its databases cannot be selected by key",
 		},
 		"fence":          {fenceErr: errCaptureFault, want: errCaptureFault, text: "write fence"},
 		"store snapshot": {second: snapStore{snapErr: errCaptureFault}, want: errCaptureFault, text: "unit tenant/beta: open its snapshot"},
@@ -1536,9 +1536,41 @@ func TestLocalUnitProvider_CaptureFaults(t *testing.T) {
 			},
 			want: errCaptureFault, text: "unit tenant/beta: export its shard",
 		},
-		"databases of a shard": {
-			shard: &pinnedShard{memShard: memShard{snapshot: "s"}},
-			units: acmeDB("default"), text: "captured whole, not by database",
+		"databases of a shard without keys": {
+			sources: func(acme, _ StandaloneUnitSource) unitSources {
+				acme.Shard = struct{ StandaloneShardUnit }{&memShard{snapshot: "s"}}
+				return fixedSources(acme)
+			},
+			units: acmeDB("default"), text: "unit tenant/acme: its databases cannot be selected by key",
+		},
+		"selected databases of a shard": {
+			shard: &pinnedShard{memShard: memShard{readErr: errCaptureFault}}, units: acmeDB("default"),
+			want: errCaptureFault, text: "unit tenant/acme: read its shard's databases",
+		},
+		"selected databases of a pin that cannot read by key": {
+			shard: &pinnedShard{blindPin: true}, units: acmeDB("default"),
+			text: "unit tenant/acme: its pinned shard cannot read its databases by key",
+		},
+		"selected database of another unit": {
+			sources: func(acme, _ StandaloneUnitSource) unitSources {
+				acme.Exclude = [][]byte{[]byte("default/")}
+				return fixedSources(acme)
+			},
+			units: acmeDB("default"), text: "a selected database belongs to another unit",
+		},
+		"dedicated database of a whole unit": {
+			sources: func(acme, _ StandaloneUnitSource) unitSources {
+				acme.Dedicated = []string{"ledger"}
+				return fixedSources(acme)
+			},
+			text: `unit tenant/acme: database "ledger" is served from a dedicated local store`,
+		},
+		"dedicated database selected": {
+			sources: func(acme, _ StandaloneUnitSource) unitSources {
+				acme.Unit.Databases, acme.Dedicated = []string{"default", "ledger"}, []string{"ledger"}
+				return fixedSources(acme)
+			},
+			units: acmeDB("default", "ledger"), text: `database "ledger" is served from a dedicated local store`,
 		},
 		"audit trail under a file": {
 			audit: func(t *testing.T) string { return filepath.Join(trailFile(t), "audit.trail") },
@@ -1899,8 +1931,247 @@ func TestStandaloneBackup_ShardUnitEmptyIsExistence(t *testing.T) {
 	}
 }
 
+// databaseShard is a tenant shard part that is read and written by key.
+type databaseShard struct {
+	memShard
+	writeErr error
+	// wrote is what the last WriteKeys left behind, imported the last
+	// snapshot written.
+	wrote    []string
+	imported string
+	reverts  int
+}
+
+func (s *databaseShard) ImportSnapshot(_ context.Context, data []byte) error {
+	s.imported = string(data)
+	return nil
+}
+
+func (s *databaseShard) WriteKeys(_ context.Context, kvs []ShardKeyValue) error {
+	if s.kv == nil {
+		s.kv = map[string]string{}
+	}
+	s.wrote = nil
+	for _, kv := range kvs {
+		s.kv[string(kv.Key)] = string(kv.Value)
+		s.wrote = append(s.wrote, string(kv.Key))
+		if s.writeErr != nil {
+			return s.writeErr // a part of the write stays behind
+		}
+	}
+	return nil
+}
+
+func (s *databaseShard) RevertImport(context.Context) error {
+	s.reverts++
+	for _, key := range s.wrote {
+		delete(s.kv, key)
+	}
+	return nil
+}
+
+func (s *databaseShard) ScopeEmpty(context.Context) (bool, error) { return len(s.kv) == 0, nil }
+
+// databasesShardPart is the shard part of a backup of selected databases.
+func databasesShardPart(kv ...string) string {
+	return shardDatabasesMarker + string(storeRecords(kv...))
+}
+
+// TestSelectsDatabases_NeedsPrefixesAndADatabaseAwareShard: a unit's databases
+// can be selected when their keys are known, and its shard reads by key.
+func TestSelectsDatabases_NeedsPrefixesAndADatabaseAwareShard(t *testing.T) {
+	for name, tc := range map[string]struct {
+		src  StandaloneUnitSource
+		want bool
+	}{
+		"no prefixes":          {StandaloneUnitSource{}, false},
+		"shard, no prefixes":   {StandaloneUnitSource{Shard: &databaseShard{}}, false},
+		"store only":           {StandaloneUnitSource{DatabasePrefix: dbPrefix}, true},
+		"whole-unit shard":     {StandaloneUnitSource{DatabasePrefix: dbPrefix, Shard: struct{ StandaloneShardUnit }{&memShard{}}}, false},
+		"database-aware shard": {StandaloneUnitSource{DatabasePrefix: dbPrefix, Shard: &databaseShard{}}, true},
+	} {
+		if got := selectsDatabases(tc.src); got != tc.want {
+			t.Errorf("selectsDatabases(%s) = %v; want %v", name, got, tc.want)
+		}
+	}
+}
+
+// TestStandaloneSelection_ExcludesOtherUnitsAndRefusesDedicated: a selection
+// takes the selected database's records but not those of another unit under it,
+// and never one that lies in another unit or in a dedicated store.
+func TestStandaloneSelection_ExcludesOtherUnitsAndRefusesDedicated(t *testing.T) {
+	ctx := context.Background()
+	src := StandaloneUnitSource{
+		Unit:           BackupUnit{Kind: BackupUnitSystem, Databases: []string{"orders"}},
+		Store:          storeWith(t, "orders/a", "orders/tenant-x/a", "users/a", "idx/orders/a"),
+		DatabasePrefix: dbPrefix,
+		Exclude:        [][]byte{[]byte("orders/tenant-x/")},
+	}
+	dump, err := dumpUnit(ctx, src.Store, src)
+	if err != nil {
+		t.Fatalf("dumpUnit: %v", err)
+	}
+	if got, want := dumpedKeys(t, dump, src.Store), []string{"idx/orders/a", "orders/a"}; !slices.Equal(got, want) {
+		t.Errorf("the selection holds %q, want %q", got, want)
+	}
+
+	inside := src
+	inside.Exclude = [][]byte{[]byte("ord")}
+	if _, err := dumpUnit(ctx, src.Store, inside); err == nil || !strings.Contains(err.Error(), "belongs to another unit") {
+		t.Errorf("dumpUnit of another unit's database = %v, want it refused", err)
+	}
+	if empty, err := scopeEmpty(ctx, inside); err == nil || empty {
+		t.Errorf("scopeEmpty of another unit's database = %v, %v; want it refused", empty, err)
+	}
+
+	src.Dedicated = []string{"vault", "ledger"}
+	if err := refuseDedicated(src); err != nil {
+		t.Errorf("refuseDedicated outside the selection = %v", err)
+	}
+	for _, dbs := range [][]string{nil, {"orders", "ledger"}} {
+		src.Unit.Databases = dbs
+		var ded *BackupDedicatedStoreError
+		if err := refuseDedicated(src); !errors.As(err, &ded) || *ded != (BackupDedicatedStoreError{Unit: "system", Database: "ledger"}) {
+			t.Errorf("refuseDedicated of %q = %v, want ledger refused", dbs, err)
+		}
+	}
+	if !slices.Equal(src.Dedicated, []string{"vault", "ledger"}) {
+		t.Errorf("refuseDedicated reordered the node's list: %q", src.Dedicated)
+	}
+}
+
+// TestRestoreUnit_Selection: a restore of selected databases writes their
+// records only, needs only them to be empty, and takes them back when the
+// shard fails.
+func TestRestoreUnit_Selection(t *testing.T) {
+	store := storeRecords("default/a", "1", "home/x", "h", "second/b", "2")
+	whole := wholeShardPart("snap", "default/k", "v", "idx/default/i", "x", "second/k", "w")
+	acme := func(dbs ...string) BackupUnit {
+		return BackupUnit{Kind: BackupUnitTenant, TenantID: "acme", Databases: dbs}
+	}
+	secondOnly := map[string]string{"second/old": "o"}
+	for name, tc := range map[string]struct {
+		unit      BackupUnit
+		part      string
+		shard     *databaseShard
+		held      []string // keys the target's store holds before
+		change    func(*StandaloneUnitSource)
+		wantStore []string // keys the restore adds
+		wantShard map[string]string
+		imported  string
+		reverts   int
+		is        func(error) bool
+		text      string
+	}{
+		"one database of a whole part": {
+			unit: acme("default"), part: whole, shard: &databaseShard{memShard: memShard{kv: maps.Clone(secondOnly)}}, held: []string{"home/y", "second/y"},
+			wantStore: []string{"default/a"}, wantShard: map[string]string{"second/old": "o", "default/k": "v", "idx/default/i": "x"},
+		},
+		"one database of a databases part": {
+			unit: acme("second"), part: databasesShardPart("default/k", "v", "second/k", "w"), shard: &databaseShard{},
+			wantStore: []string{"second/b"}, wantShard: map[string]string{"second/k": "w"},
+		},
+		"databases part into the whole unit": {
+			unit: acme(), part: databasesShardPart("default/k", "v", "second/k", "w"), shard: &databaseShard{},
+			wantStore: []string{"default/a", "home/x", "second/b"}, wantShard: map[string]string{"default/k": "v", "second/k": "w"},
+		},
+		"databases without a key": {
+			unit: acme("default"), part: databasesShardPart(), shard: &databaseShard{}, wantStore: []string{"default/a"},
+		},
+		"whole part into the whole unit": {
+			unit: acme(), part: whole, shard: &databaseShard{}, wantStore: []string{"default/a", "home/x", "second/b"}, imported: "snap",
+		},
+		"dropped database": {
+			unit: acme("default"), part: whole, shard: &databaseShard{},
+			change:    func(src *StandaloneUnitSource) { src.Unit.Databases = nil },
+			wantStore: []string{"default/a"}, wantShard: map[string]string{"default/k": "v", "idx/default/i": "x"},
+		},
+		"database outside a dedicated store": {
+			unit: acme("default"), part: whole, shard: &databaseShard{},
+			change:    func(src *StandaloneUnitSource) { src.Dedicated = []string{"second"} },
+			wantStore: []string{"default/a"}, wantShard: map[string]string{"default/k": "v", "idx/default/i": "x"},
+		},
+		"whole part without keys": {
+			unit: acme("default"), part: wholeShardPart("snap"), shard: &databaseShard{}, is: hasError[*BackupRestoreError], text: "only the whole unit can be restored",
+		},
+		"truncated databases part": {
+			unit: acme("default"), part: databasesShardPart("default/k"), shard: &databaseShard{}, is: hasError[*BackupRestoreError], text: "read a record's value",
+		},
+		"database held in the store": {
+			unit: acme("default"), part: whole, shard: &databaseShard{}, held: []string{"idx/default/z"}, is: hasError[*RestoreTargetNotEmptyError], text: "tenant/acme is not empty",
+		},
+		"database held in the shard": {
+			unit: acme("second"), part: whole, shard: &databaseShard{memShard: memShard{kv: maps.Clone(secondOnly)}},
+			wantShard: secondOnly, is: hasError[*RestoreTargetNotEmptyError], text: "tenant/acme is not empty",
+		},
+		"unreadable shard": {
+			unit: acme("default"), part: whole, shard: &databaseShard{memShard: memShard{kv: maps.Clone(secondOnly), readErr: errCaptureFault}},
+			wantShard: secondOnly, is: func(err error) bool { return errors.Is(err, errCaptureFault) }, text: "check that it is empty: its shard's databases",
+		},
+		"failed write": {
+			unit: acme("default"), part: whole, shard: &databaseShard{writeErr: errCaptureFault}, reverts: 1,
+			is: func(err error) bool { return errors.Is(err, errCaptureFault) }, text: "import its shard",
+		},
+		"dedicated database selected": {
+			unit: acme("default"), part: whole, shard: &databaseShard{},
+			change: func(src *StandaloneUnitSource) { src.Dedicated = []string{"default"} }, is: hasError[*BackupDedicatedStoreError], text: "dedicated local store",
+		},
+		"dedicated database of the whole unit": {
+			unit: acme(), part: whole, shard: &databaseShard{},
+			change: func(src *StandaloneUnitSource) { src.Dedicated = []string{"default"} }, is: hasError[*BackupDedicatedStoreError], text: "dedicated local store",
+		},
+		"no prefixes": {
+			unit: acme("default"), part: whole, shard: &databaseShard{},
+			change: func(src *StandaloneUnitSource) { src.DatabasePrefix = nil }, is: hasError[*BackupRestoreError], text: "cannot be selected by key",
+		},
+		"database without a prefix": {
+			unit: acme("default"), part: whole, shard: &databaseShard{},
+			change: func(src *StandaloneUnitSource) { src.DatabasePrefix = func(string) [][]byte { return nil } }, is: hasError[*BackupRestoreError], text: `database "default" has no key prefix`,
+		},
+		"shard that is only read by key": {
+			unit: acme("default"), part: whole, shard: &databaseShard{},
+			change: func(src *StandaloneUnitSource) { src.Shard = &memShard{} }, is: hasError[*BackupRestoreError], text: "cannot be written by database",
+		},
+		"databases part for a shard that takes a snapshot": {
+			unit: acme(), part: databasesShardPart("default/k", "v"), shard: &databaseShard{},
+			change: func(src *StandaloneUnitSource) { src.Shard = &targetShard{} }, is: hasError[*BackupRestoreError], text: "cannot be written by database",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := storeWith(t, tc.held...)
+			want := dumpStore(t, st)
+			for r := bytes.NewReader(store); r.Len() > 0; {
+				key, kerr := readUvarintBytes(r)
+				val, verr := readUvarintBytes(r)
+				if err := errors.Join(kerr, verr); err != nil {
+					t.Fatal(err)
+				}
+				if slices.Contains(tc.wantStore, string(key)) {
+					want[string(key)] = string(val)
+				}
+			}
+			src := tenantSource("acme", st)
+			src.Unit.Databases, src.Shard = []string{"default", "second"}, tc.shard
+			if tc.change != nil {
+				tc.change(&src)
+			}
+			err := NewLocalUnitProvider(openFence(), fixedSources(src), "").RestoreUnit(context.Background(), tc.unit, encodeUnitParts(store, []byte(tc.part), nil, nil))
+			if tc.is == nil && err != nil || tc.is != nil && (!tc.is(err) || !strings.Contains(err.Error(), tc.text)) {
+				t.Errorf("RestoreUnit = %v (%T), want an error with %q", err, err, tc.text)
+			}
+			if got := dumpStore(t, st); !maps.Equal(got, want) {
+				t.Errorf("the store holds %v, want %v", got, want)
+			}
+			if !maps.Equal(tc.shard.kv, tc.wantShard) || tc.shard.imported != tc.imported || tc.shard.reverts != tc.reverts {
+				t.Errorf("the shard holds %v and snapshot %q after %d reverts, want %v, %q and %d", tc.shard.kv, tc.shard.imported, tc.shard.reverts, tc.wantShard, tc.imported, tc.reverts)
+			}
+		})
+	}
+}
+
 // TestImportShard_RefusesAndSelects: a shard part that does not read whole is
-// refused before the shard is written; one that does gives its snapshot.
+// refused before the shard is written; one that does gives its snapshot, or
+// the records of the databases selected.
 func TestImportShard_RefusesAndSelects(t *testing.T) {
 	acme := BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}
 	for name, tc := range map[string]struct {
@@ -1908,7 +2179,7 @@ func TestImportShard_RefusesAndSelects(t *testing.T) {
 		want string
 		text string
 	}{
-		"unframed":           {part: "snap", text: "does not start as a whole shard part"},
+		"unframed":           {part: "snap", text: "does not start as a shard part"},
 		"no database record": {part: wholeShardPart("snap"), want: "snap"},
 		"database records":   {part: wholeShardPart("snap", "default/k", "v"), want: "snap"},
 		"no part":            {text: "holds no part for the target unit's tenant shard"},
@@ -1931,6 +2202,25 @@ func TestImportShard_RefusesAndSelects(t *testing.T) {
 		if n := len(dumpStore(t, src.Store)); (n == 1) != (tc.text == "") {
 			t.Errorf("%s: the store holds %d records", name, n)
 		}
+	}
+}
+
+// Records of selected databases are never written or read without the shard's
+// keys and the databases' prefixes.
+func TestShardRecords_RefusesAShardWithoutKeys(t *testing.T) {
+	src := tenantSource("acme", memory.NewStorage())
+	src.Shard = &memShard{}
+	if err := writeShardRecords(context.Background(), src, nil); !errors.Is(err, errNoShardWriter) {
+		t.Errorf("writeShardRecords into a shard that is only read = %v, want it refused", err)
+	}
+	shard := &databaseShard{}
+	src.Shard, src.DatabasePrefix = shard, nil
+	if err := writeShardRecords(context.Background(), src, storeRecords("default/k", "v")); err == nil || shard.kv != nil {
+		t.Errorf("writeShardRecords without prefixes = %v, and wrote %v", err, shard.kv)
+	}
+	src.Shard = struct{ StandaloneShardUnit }{shard}
+	if _, err := exportShard(context.Background(), src, nil); !errors.Is(err, errNotByDatabase) {
+		t.Errorf("exportShard of selected databases = %v, want it refused", err)
 	}
 }
 
@@ -2525,6 +2815,18 @@ func TestStandaloneBackup_RunModeMismatchBothWays(t *testing.T) {
 		t.Errorf("raft restore of a part = %v, want the part refused", err)
 	}
 
+	for field, names := range map[string][2][]string{"tenants": {{"acme"}, {"default"}}, "databases": {nil, {"default"}}} {
+		want := BackupAddressingModeError{field, BackupRunModeRaft}
+		if _, err := raft.RestoreBackup(ctx, RestoreOptions{BackupID: rInfo.ID, Tenants: names[0], Databases: names[1]}); !errors.As(err, &mode) || *mode != want {
+			t.Errorf("raft restore of %s = %v, want them refused", field, err)
+		}
+		opts := standaloneOpts(t)
+		opts.Tenants, opts.Databases = names[0], names[1]
+		if info, err := raft.CreateBackup(ctx, opts); info != nil || !errors.As(err, &mode) || *mode != want {
+			t.Errorf("raft backup of %s = %v, %v; want them refused", field, info, err)
+		}
+	}
+
 	// A plaintext backup has no manifest to name its mode; only a raft node
 	// writes one, and the caller's opt-in to plaintext does not change that.
 	plain, err := raft.CreateBackup(ctx, BackupOptions{Destination: "local", Encryption: EncryptionNone})
@@ -2577,6 +2879,24 @@ func TestStandaloneBackup_Refusals(t *testing.T) {
 		t.Errorf("ListBackups = %v, %v; want no refused backup recorded", list, err)
 	}
 
+	// What the node does not hold is named, and no backup is recorded.
+	svc = newStandaloneService(t, newStandaloneNode(t, "acme").provider())
+	for unit, names := range map[string][2][]string{
+		"tenant/nobody":    {{"acme", "nobody"}, nil},
+		"tenant/system":    {{"system"}, nil},
+		"tenant/acme/lost": {{"acme"}, {"default", "lost"}},
+		"system/lost":      {nil, {"default", "lost"}},
+	} {
+		info, err := svc.CreateBackup(ctx, BackupOptions{Destination: "local", KeyRef: key, Tenants: names[0], Databases: names[1]})
+		var missing *BackupUnitNotFoundError
+		if info != nil || !errors.As(err, &missing) || missing.Unit != unit || err.Error() != "service: backup unit "+unit+" not found" {
+			t.Errorf("CreateBackup of %q = %+v, %v; want %s not found", names, info, err, unit)
+		}
+	}
+	if list, err := svc.ListBackups(ctx); err != nil || len(list) != 0 {
+		t.Errorf("ListBackups = %v, %v; want no refused backup recorded", list, err)
+	}
+
 	if got, want := (&BackupAddressingModeError{Field: "shard_ids", Mode: BackupRunModeStandalone}).Error(), "service: shard_ids is not accepted in mode standalone"; got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
@@ -2594,11 +2914,19 @@ func TestStandaloneBackup_CreateFaults(t *testing.T) {
 		return WithKeyWrapProvider(&failingWrap{failFrom: failFrom})
 	}
 	for name, tc := range map[string]struct {
-		units StandaloneUnitProvider
-		opts  []BackupServiceOption
-		want  error
-		says  string
+		units   StandaloneUnitProvider
+		opts    []BackupServiceOption
+		tenants []string
+		want    error
+		says    string
 	}{
+		"the units to select from cannot be listed": {
+			units: captureFunc(func(context.Context, []BackupUnit) (*StandaloneCapture, error) {
+				t.Error("a selection was captured without the node's units")
+				return nil, nil
+			}),
+			tenants: []string{"acme"}, want: errCaptureFault,
+		},
 		"the units cannot be listed": {
 			units: NewLocalUnitProvider(BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil }),
 				func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) { return nil, errCaptureFault }, ""),
@@ -2624,6 +2952,7 @@ func TestStandaloneBackup_CreateFaults(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			svc := newStandaloneService(t, tc.units, tc.opts...)
 			opts := standaloneOpts(t)
+			opts.Tenants = tc.tenants
 			if svc.keyWrapExtra != nil {
 				opts.KeyProviderID = svc.keyWrapExtra.ProviderID()
 			}
@@ -2648,6 +2977,21 @@ func TestStandaloneBackup_CreateFaults(t *testing.T) {
 				t.Errorf("the record = %+v, want a failed backup without data", entry)
 			}
 		})
+	}
+
+	// A database in a store of its own fails the backup that covers it.
+	src := tenantSource("acme", storeWith(t, "default/k"))
+	src.Dedicated = []string{"ledger"}
+	system := StandaloneUnitSource{Unit: BackupUnit{Kind: BackupUnitSystem}, Store: storeWith(t, "sys")}
+	svc := newStandaloneService(t, NewLocalUnitProvider(openFence(), fixedSources(src, system), ""))
+	info, err := svc.CreateBackup(context.Background(), standaloneOpts(t))
+	if !hasError[*BackupCreateError](err) || !hasError[*BackupDedicatedStoreError](err) || info == nil || info.Status != BackupStatusFailed {
+		t.Errorf("CreateBackup over a dedicated store = %+v, %v; want a failed backup", info, err)
+	}
+	opts := standaloneOpts(t)
+	opts.Tenants, opts.Databases = []string{"acme"}, []string{"default"}
+	if _, err := svc.CreateBackup(context.Background(), opts); err != nil {
+		t.Errorf("CreateBackup beside a dedicated store: %v", err)
 	}
 }
 
@@ -3047,7 +3391,6 @@ func TestLocalUnitProvider_RestoreTargetFaults(t *testing.T) {
 		"requested twice": {acme, system, acme},
 		"cannot be":       {acme, {Kind: "volume"}},
 		"names no tenant": {{Kind: BackupUnitTenant}},
-		"not by database": {{Kind: BackupUnitSystem, Databases: []string{"default"}}},
 	} {
 		if err := p.CheckRestoreTargets(ctx, units, false); err == nil || !strings.Contains(err.Error(), text) {
 			t.Errorf("CheckRestoreTargets(%v) = %v, want an error with %q", units, err, text)
@@ -3228,6 +3571,67 @@ func TestStandaloneBackup_FullAndSelectiveRestore(t *testing.T) {
 	if got := fresh.state(t); !maps.Equal(got, want) {
 		t.Errorf("the node restored with the named key holds %v, want %v", got, want)
 	}
+
+	// A selection of the whole backup, or of a backup of just that selection,
+	// writes what it names and nothing else, beside whatever the node holds.
+	q := func(kv ...string) string {
+		m := map[string]string{}
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return fmt.Sprintf("%q", m)
+	}
+	for name, tc := range map[string]struct {
+		tenants, databases []string
+		part               RestorePart
+		restored           int
+		want               map[string]string
+	}{
+		"a tenant": {tenants: []string{"acme", "acme"}, restored: 1, want: map[string]string{
+			"system": q("default/mine", "m"), "tenant/acme": q("default/a1", "acme"),
+		}},
+		"both tenants": {tenants: []string{"globex", "acme"}, part: RestorePartTenants, restored: 2, want: map[string]string{
+			"system": q("default/mine", "m"), "tenant/acme": q("default/a1", "acme"), "tenant/globex": q("default/g1", "globex"),
+		}},
+		"a tenant's database": {tenants: []string{"acme"}, databases: []string{"default"}, restored: 1, want: map[string]string{
+			"system": q("default/mine", "m"), "tenant/acme": q("default/a1", "acme"),
+		}},
+		"a system database": {databases: []string{"second", "second"}, restored: 1, want: map[string]string{
+			"system": q("default/mine", "m", "second/s2", "sys2"),
+		}},
+	} {
+		tc.want["audit"] = "own\n"
+		opts := standaloneOpts(t)
+		opts.Tenants, opts.Databases = tc.tenants, tc.databases
+		node, whole, wholeID := backedUpNode(t)
+		partial := newMapSink()
+		info, err := node.restorer(t, partial).CreateBackup(ctx, opts)
+		if err != nil {
+			t.Fatalf("%s: CreateBackup: %v", name, err)
+		}
+		if info.ShardCount != tc.restored || info.Status != BackupStatusComplete {
+			t.Errorf("%s: the backup is %+v, want the %d units selected and no trail", name, info, tc.restored)
+		}
+		for from, backup := range map[string]struct {
+			sink *mapSink
+			id   string
+		}{"whole backup": {whole, wholeID}, "backup of it": {partial, info.ID}} {
+			dst := newStandaloneNode(t)
+			dst.put(t, "default/mine", "m", dst.system)
+			dst.writeTrailFile(t, "own\n")
+			svc, req := dst.restorer(t, backup.sink), RestoreOptions{BackupID: backup.id, Tenants: tc.tenants, Databases: tc.databases, Part: tc.part}
+			res, err := svc.RestoreBackup(ctx, req)
+			if err != nil || res.ShardsRestored != tc.restored {
+				t.Errorf("%s from the %s: RestoreBackup = %+v, %v; want %d units", name, from, res, err, tc.restored)
+			}
+			if _, err := svc.RestoreBackup(ctx, req); !hasError[*RestoreTargetNotEmptyError](err) {
+				t.Errorf("%s from the %s: a second RestoreBackup = %v, want the target not empty", name, from, err)
+			}
+			if got := dst.state(t); !maps.Equal(got, tc.want) {
+				t.Errorf("%s from the %s: the node holds %v, want %v", name, from, got, tc.want)
+			}
+		}
+	}
 }
 
 // Each part of a restore writes that part only, and looks at no other: the
@@ -3391,6 +3795,29 @@ func TestStandaloneBackup_RestoreFaults(t *testing.T) {
 		},
 		"envelope removed": {tamper: func(m *mapSink) { m.envs[id] = nil }, opts: RestoreOptions{AllowPlaintext: true}, is: hasError[*BackupMetadataMismatchError]},
 		"selected units":   {tamper: edit(func(m *backupManifest) { m.WholeNode = false }), is: hasError[*BackupNotWholeNodeError]},
+		"selected units with a trail": {
+			tamper: edit(func(m *backupManifest) { m.WholeNode = false }), opts: RestoreOptions{Tenants: []string{"acme"}}, is: hasError[*BackupManifestInvalidError],
+		},
+		"selected units with a trail's length": {
+			tamper: edit(func(m *backupManifest) { m.WholeNode, m.Units = false, m.Units[:2] }), opts: RestoreOptions{Tenants: []string{"acme"}}, is: hasError[*BackupManifestInvalidError],
+		},
+		"no unit": {
+			tamper: edit(func(m *backupManifest) { m.WholeNode, m.Units, m.AuditOffset = false, nil, 0 }), opts: RestoreOptions{Tenants: []string{"acme"}}, is: hasError[*BackupManifestInvalidError],
+		},
+		"unknown tenant": {opts: RestoreOptions{Tenants: []string{"acme", "nobody"}}, is: func(err error) bool {
+			var missing *BackupUnitNotFoundError
+			return errors.As(err, &missing) && missing.Unit == "tenant/nobody"
+		}},
+		"unknown database": {opts: RestoreOptions{Tenants: []string{"acme"}, Databases: []string{"second"}}, is: func(err error) bool {
+			var missing *BackupUnitNotFoundError
+			return errors.As(err, &missing) && missing.Unit == "tenant/acme/second"
+		}},
+		"part without the selected units": {opts: RestoreOptions{Tenants: []string{"acme"}, Part: RestorePartSystem}, is: func(err error) bool {
+			return hasError[*BackupRestoreError](err) && strings.Contains(err.Error(), "holds none of the selected units")
+		}},
+		"selected unit changed": {
+			tamper: func(m *mapSink) { m.shards[id][1][0] ^= 0xff }, opts: RestoreOptions{Tenants: []string{"acme"}}, is: hasError[*BackupVerificationFailedError],
+		},
 		"no system unit":   {tamper: edit(func(m *backupManifest) { m.Units = m.Units[1:] }), is: hasError[*BackupManifestInvalidError]},
 		"unit named twice": {tamper: edit(func(m *backupManifest) { m.Units = append(m.Units, m.Units[1]) }), is: hasError[*BackupManifestInvalidError]},
 		"unknown kind":     {tamper: edit(func(m *backupManifest) { m.Units[1].Kind = "volume" }), is: hasError[*BackupManifestInvalidError]},

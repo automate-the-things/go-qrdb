@@ -92,7 +92,12 @@ type BackupUnit struct {
 }
 
 // unitHoldings tells which parts a unit's data has.
-type unitHoldings struct{ store, shard, record bool }
+type unitHoldings struct {
+	store, shard, record bool
+	// byKey tells that the shard part holds selected databases' keys, and no
+	// snapshot.
+	byKey bool
+}
 
 // Name is the unit's stable name: "system" or "tenant/<id>".
 func (u BackupUnit) Name() string {
@@ -130,6 +135,11 @@ type StandaloneUnitSource struct {
 	// (StandaloneShardDatabases). It gives at least one prefix, none of them
 	// empty, for each database of the unit.
 	DatabasePrefix func(database string) [][]byte
+	// Dedicated lists the databases of Unit served from a dedicated local
+	// store of their own, not from Store or Shard. No part carries them, so a
+	// capture or a restore that covers one is refused with
+	// *BackupDedicatedStoreError.
+	Dedicated []string
 	// Exclude lists the key prefixes inside Store that another unit
 	// carries: the databases of barrier-isolated tenants share the system
 	// store under their namespace prefixes, and their tenant's unit holds
@@ -137,8 +147,8 @@ type StandaloneUnitSource struct {
 	Exclude [][]byte
 	// Shard, when set, is the unit's second part: an isolated tenant's
 	// databases live on that tenant's own in-process Raft host, and are
-	// captured through its snapshot export. A unit with a shard part is
-	// captured whole.
+	// captured through its snapshot export, or by key for a selection of them
+	// (StandaloneShardDatabases).
 	Shard StandaloneShardUnit
 	// Catalog, when set, is where a tenant unit's catalog record is kept.
 	Catalog StandaloneUnitCatalog
@@ -203,8 +213,9 @@ type StandaloneShardUnit interface {
 }
 
 // StandaloneShardRevert is a shard part that can take an import back.
-// RevertImport deletes the records the last ImportSnapshot wrote, one that
-// failed included, and no other: a key another write has replaced since stays.
+// RevertImport deletes the records the last ImportSnapshot or WriteKeys
+// (StandaloneShardDatabaseWriter) wrote, one that failed included, and no
+// other: a key another write has replaced since stays.
 // A restore calls it when it fails, with a
 // context the request's cancellation does not reach. It checks no permission:
 // the caller must have authorised the restore it takes back.
@@ -241,10 +252,22 @@ type StandaloneShardPin interface {
 }
 
 // StandaloneShardDatabases is a shard part whose databases can be read by
-// key, beside its snapshot, which cannot be taken apart.
+// key, beside its snapshot, which cannot be taken apart. It checks no
+// permission: the caller must authorise access to the databases.
 type StandaloneShardDatabases interface {
 	// ReadPrefixes returns every key under any of prefixes, with its value.
 	ReadPrefixes(ctx context.Context, prefixes [][]byte) ([]ShardKeyValue, error)
+}
+
+// StandaloneShardDatabaseWriter is a shard part a restore can also write
+// selected databases into. It checks no permission: the caller must authorise
+// access to the databases.
+type StandaloneShardDatabaseWriter interface {
+	StandaloneShardDatabases
+	// WriteKeys writes kvs through the shard's state machine, all of them or
+	// nothing. A shard that can be left with a part of a failed write
+	// implements StandaloneShardRevert.
+	WriteKeys(ctx context.Context, kvs []ShardKeyValue) error
 }
 
 // ShardKeyValue is one key of a shard's keyspace and its value.
@@ -276,14 +299,19 @@ type StandaloneUnitProvider interface {
 	// Units lists every unit the node holds, system first, tenants sorted.
 	Units(ctx context.Context) ([]BackupUnit, error)
 	// Capture takes one consistent point across the named units, or across
-	// every unit the node holds when units is nil. The capture holds the
+	// every unit the node holds when units is nil. A unit that names Databases
+	// is captured with those only. A unit or database the node does not hold is
+	// refused with *BackupUnitNotFoundError, and a database in a dedicated
+	// store with *BackupDedicatedStoreError. The capture holds the
 	// units' records as plaintext and checks no permission: the caller must
 	// authorise access to every unit it names, and to all of the node's
 	// units when it names none.
 	Capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error)
 	// RestoreUnit imports data, one unit as Capture encoded it, into the
 	// node's unit of the same name, all of it or nothing. A target that
-	// holds a record is refused with *RestoreTargetNotEmptyError. It checks
+	// holds a record is refused with *RestoreTargetNotEmptyError. A unit that
+	// names Databases gets the records of those only, and only they must be
+	// empty; the caller has checked that data was captured with them. It checks
 	// no permission: the caller must authorise access to the unit, and must
 	// have authenticated data.
 	RestoreUnit(ctx context.Context, unit BackupUnit, data []byte) error
@@ -520,7 +548,8 @@ func (u *cutUnit) cutShard(ctx context.Context) error {
 		u.shardPart = part
 		return err
 	}
-	pin, err := pinner.PinExport(ctx, true)
+	// The databases of a selection are read by key, without the snapshot.
+	pin, err := pinner.PinExport(ctx, len(u.src.Unit.Databases) == 0)
 	if err != nil {
 		return fmt.Errorf("pin its shard: %w", err)
 	}
@@ -569,23 +598,99 @@ func cutUnits(srcs []StandaloneUnitSource, units []BackupUnit) ([]cutUnit, error
 		name := u.Name()
 		src, ok := byName[name]
 		if !ok {
-			return nil, &BackupCreateError{Err: fmt.Errorf("the node holds no unit %s", name)}
+			return nil, &BackupUnitNotFoundError{Unit: name}
 		}
 		if taken[name] {
 			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s is requested twice", name)}
 		}
 		taken[name] = true
-		if len(u.Databases) > 0 && src.Shard != nil {
-			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s is on a tenant shard, which is captured whole, not by database", name)}
-		}
 		listed := src.Unit.Databases
+		src.Unit.Databases = u.Databases
+		if err := refuseDedicated(src); err != nil {
+			return nil, &BackupCreateError{Err: err}
+		}
 		for _, db := range u.Databases {
 			if !slices.Contains(listed, db) {
-				return nil, &BackupCreateError{Err: fmt.Errorf("unit %s holds no database %q", name, db)}
+				return nil, &BackupUnitNotFoundError{Unit: name + "/" + db}
 			}
 		}
-		src.Unit.Databases = u.Databases
+		if len(u.Databases) > 0 && !selectsDatabases(src) {
+			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s: %w", name, errNotByDatabase)}
+		}
 		out = append(out, cutUnit{src: src, listed: listed})
+	}
+	return out, nil
+}
+
+// errNotByDatabase refuses a selection of databases of a unit that cannot be
+// taken apart.
+var errNotByDatabase = errors.New("its databases cannot be selected by key, only the whole unit")
+
+// selectsDatabases reports whether src's databases can be selected by key: in
+// its store, and in its shard when it has one.
+func selectsDatabases(src StandaloneUnitSource) bool {
+	if src.DatabasePrefix == nil {
+		return false
+	}
+	_, byKey := src.Shard.(StandaloneShardDatabases)
+	return src.Shard == nil || byKey
+}
+
+// refuseDedicated refuses a scope of src that covers a database in a dedicated
+// store: the backup or the restored unit would lack it without a word.
+func refuseDedicated(src StandaloneUnitSource) error {
+	for _, db := range slices.Sorted(slices.Values(src.Dedicated)) {
+		if len(src.Unit.Databases) == 0 || slices.Contains(src.Unit.Databases, db) {
+			return &BackupDedicatedStoreError{Unit: src.Unit.Name(), Database: db}
+		}
+	}
+	return nil
+}
+
+// selectUnits picks what tenants and databases name out of all: every unit
+// when both are empty, the named tenants, or the named databases of them, or
+// of the system unit when no tenant is named. A unit it returns lists the
+// databases selected, and none when it is whole. A name all does not hold is
+// refused with *BackupUnitNotFoundError.
+func selectUnits(all []BackupUnit, tenants, databases []string) ([]BackupUnit, error) {
+	var names []string
+	switch {
+	case len(tenants) > 0:
+		for _, id := range tenants {
+			names = append(names, BackupUnit{Kind: BackupUnitTenant, TenantID: id}.Name())
+		}
+	case len(databases) > 0:
+		names = []string{BackupUnit{Kind: BackupUnitSystem}.Name()}
+	default:
+		for _, u := range all {
+			names = append(names, u.Name())
+		}
+	}
+	var dbs []string
+	for _, db := range databases {
+		if !slices.Contains(dbs, db) {
+			dbs = append(dbs, db)
+		}
+	}
+	out := make([]BackupUnit, 0, len(names))
+	taken := make(map[string]bool, len(names))
+	for _, name := range names {
+		if taken[name] {
+			continue
+		}
+		taken[name] = true
+		i := slices.IndexFunc(all, func(u BackupUnit) bool { return u.Name() == name })
+		if i < 0 {
+			return nil, &BackupUnitNotFoundError{Unit: name}
+		}
+		unit := all[i]
+		for _, db := range dbs {
+			if !slices.Contains(unit.Databases, db) {
+				return nil, &BackupUnitNotFoundError{Unit: name + "/" + db}
+			}
+		}
+		unit.Databases = slices.Clone(dbs)
+		out = append(out, unit)
 	}
 	return out, nil
 }
@@ -651,10 +756,31 @@ func (c *captureCut) read(ctx context.Context) (*StandaloneCapture, error) {
 // encodes them, none when the shard does not give them.
 const shardWholeMarker = "qrdb-shard-whole/1\x00"
 
+// shardDatabasesMarker opens a shard part that holds selected databases only:
+// the marker, then their keys and values as readShardRecords encodes them, and
+// no snapshot.
+const shardDatabasesMarker = "qrdb-shard-databases/1\x00"
+
 // exportShard captures src's whole shard: its snapshot, and beside it the
 // keys of the databases in listed when the shard gives them. The snapshot
-// cannot be taken apart, so a restore of one database reads its keys.
+// cannot be taken apart, so a restore of one database reads its keys. Of a
+// unit that names Databases it captures the keys of those only.
 func exportShard(ctx context.Context, src StandaloneUnitSource, listed []string) ([]byte, error) {
+	if len(src.Unit.Databases) > 0 {
+		dbs, byKey := src.Shard.(StandaloneShardDatabases)
+		if !byKey {
+			return nil, errNotByDatabase
+		}
+		prefixes, err := unitPrefixes(src)
+		if err != nil {
+			return nil, err
+		}
+		records, err := readShardRecords(ctx, dbs, prefixes)
+		if err != nil {
+			return nil, fmt.Errorf("read its shard's databases: %w", err)
+		}
+		return append([]byte(shardDatabasesMarker), records...), nil
+	}
 	snapshot, err := src.Shard.ExportSnapshot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("export its shard: %w", err)
@@ -727,7 +853,9 @@ func (c *captureCut) close() error {
 }
 
 // RestoreUnit imports data into the target unit under the write fence, all
-// of it or nothing, and refuses a target that holds any record. A tenant the
+// of it or nothing, and refuses a target that holds any record. With Databases
+// named it imports those only, and refuses a target that holds a record of
+// them; the caller has checked that data was captured with them. A tenant the
 // node does not hold is created by its sources, and removed again when the
 // restore fails. It checks no permission: the caller must authorise access to
 // the unit, and must have authenticated data.
@@ -803,12 +931,17 @@ func discardCreated(ctx context.Context, src StandaloneUnitSource, cause error) 
 }
 
 // unitParts is what a restore writes of a unit: its store's records, its
-// shard's snapshot, empty for a unit without a shard, and its catalog record,
-// empty for one without a record.
-type unitParts struct{ store, snapshot, record []byte }
+// shard part, and its catalog record, empty for one without a record.
+type unitParts struct {
+	store, record []byte
+	// shard tells that the unit has a shard part: snapshot, empty in a backup
+	// of selected databases, and keys, its databases' keys and values.
+	shard          bool
+	snapshot, keys []byte
+}
 
 func (u unitParts) holds() *unitHoldings {
-	return &unitHoldings{store: len(u.store) > 0, shard: len(u.snapshot) > 0, record: len(u.record) > 0}
+	return &unitHoldings{store: len(u.store) > 0, shard: u.shard, record: len(u.record) > 0, byKey: u.shard && len(u.snapshot) == 0}
 }
 
 // restoreParts splits data, one unit as Capture encoded it, and refuses data
@@ -821,40 +954,65 @@ func restoreParts(unit BackupUnit, data []byte) (unitParts, error) {
 	if len(vectorPart) > 0 || (len(catalogPart) > 0 && unit.Kind != BackupUnitTenant) {
 		return unitParts{}, restoreFault(unit, errors.New("the backup holds a part the target unit does not have"))
 	}
-	snapshot, err := shardSnapshot(shardPart)
+	snapshot, keys, err := shardSnapshot(shardPart)
 	if err != nil {
 		return unitParts{}, restoreFault(unit, fmt.Errorf("read its shard part: %w", err))
 	}
-	return unitParts{store: storePart, snapshot: snapshot, record: catalogPart}, nil
+	if len(unit.Databases) > 0 && len(snapshot) > 0 && len(keys) == 0 {
+		// Whether the databases are empty, or the shard could not give their
+		// keys, the part does not tell.
+		return unitParts{}, restoreFault(unit, errors.New("the backup holds its shard's snapshot without a database's key: only the whole unit can be restored"))
+	}
+	return unitParts{store: storePart, shard: len(shardPart) > 0, snapshot: snapshot, keys: keys, record: catalogPart}, nil
 }
 
 // shardSnapshot returns the snapshot of a shard part as exportShard encoded
-// it, nil for an empty part. The databases' keys beside the snapshot are only
-// checked: the snapshot holds them too.
-func shardSnapshot(part []byte) ([]byte, error) {
+// it, and the databases' keys and values beside it, which are in the snapshot
+// too. A part of selected databases has no snapshot, and an empty part neither.
+func shardSnapshot(part []byte) (snapshot, keys []byte, err error) {
 	if len(part) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
-	rest, whole := bytes.CutPrefix(part, []byte(shardWholeMarker))
-	if !whole {
-		return nil, errors.New("it does not start as a whole shard part")
+	keys, selected := bytes.CutPrefix(part, []byte(shardDatabasesMarker))
+	if !selected {
+		rest, whole := bytes.CutPrefix(part, []byte(shardWholeMarker))
+		if !whole {
+			return nil, nil, errors.New("it does not start as a shard part")
+		}
+		r := bytes.NewReader(rest)
+		if snapshot, err = readUvarintBytes(r); err != nil {
+			return nil, nil, fmt.Errorf("read its snapshot: %w", err)
+		}
+		if len(snapshot) == 0 {
+			return nil, nil, errors.New("its snapshot is empty")
+		}
+		keys = rest[len(rest)-r.Len():]
 	}
-	r := bytes.NewReader(rest)
-	snapshot, err := readUvarintBytes(r)
-	if err != nil {
-		return nil, fmt.Errorf("read its snapshot: %w", err)
+	// No prefix keeps no record: this only checks that they read whole.
+	if _, err := shardRecords(keys, nil); err != nil {
+		return nil, nil, err
 	}
-	if len(snapshot) == 0 {
-		return nil, errors.New("its snapshot is empty")
-	}
-	for r.Len() > 0 {
-		for _, field := range []string{"key", "value"} {
-			if _, err := readUvarintBytes(r); err != nil {
-				return nil, fmt.Errorf("read a record's %s: %w", field, err)
-			}
+	return snapshot, keys, nil
+}
+
+// shardRecords decodes the records under prefixes out of what readShardRecords
+// encoded.
+func shardRecords(data []byte, prefixes [][]byte) ([]ShardKeyValue, error) {
+	var out []ShardKeyValue
+	for r := bytes.NewReader(data); r.Len() > 0; {
+		key, err := readUvarintBytes(r)
+		if err != nil {
+			return nil, fmt.Errorf("read a record's key: %w", err)
+		}
+		val, err := readUvarintBytes(r)
+		if err != nil {
+			return nil, fmt.Errorf("read a record's value: %w", err)
+		}
+		if hasAnyKeyPrefix(key, prefixes) {
+			out = append(out, ShardKeyValue{Key: key, Value: val})
 		}
 	}
-	return snapshot, nil
+	return out, nil
 }
 
 // RestoreAudit writes data as the node's audit trail, and refuses a trail
@@ -1033,23 +1191,23 @@ func restoreFault(unit BackupUnit, err error) error {
 }
 
 // checkRestoreUnit refuses a unit no restore can address: the audit trail or
-// an unknown kind, a tenant without an ID, and a selection of databases,
-// since a unit is restored whole.
+// an unknown kind, and a tenant without an ID.
 func checkRestoreUnit(unit BackupUnit) error {
 	switch {
 	case unit.Kind != BackupUnitSystem && unit.Kind != BackupUnitTenant:
 		return restoreFault(unit, fmt.Errorf("a unit of kind %q cannot be restored", unit.Kind))
 	case unit.Kind == BackupUnitTenant && unit.TenantID == "":
 		return restoreFault(unit, errors.New("it names no tenant"))
-	case len(unit.Databases) > 0:
-		return restoreFault(unit, errors.New("a unit is restored whole, not by database"))
 	}
 	return nil
 }
 
-// restoreSource picks the target of unit's restore out of the node's srcs. A
-// target whose store or scope is not known is refused, and one that does not
-// have the parts the unit's data holds, when unit says which.
+// restoreSource picks the target of unit's restore out of the node's srcs, with
+// the databases unit selects as its scope. A target whose store or scope is not
+// known is refused, one that covers a database in a dedicated store, and one
+// that does not have the parts the unit's data holds, when unit says which. A
+// selected database the target does not list is not refused: a restore brings
+// a dropped one back.
 func restoreSource(srcs []StandaloneUnitSource, unit BackupUnit) (StandaloneUnitSource, error) {
 	var found []StandaloneUnitSource
 	for _, src := range srcs {
@@ -1074,6 +1232,14 @@ func restoreSource(srcs []StandaloneUnitSource, unit BackupUnit) (StandaloneUnit
 		// captured from a tenant whose databases sat elsewhere does not fit.
 		return StandaloneUnitSource{}, &RestoreTargetNotEmptyError{Unit: unit.Name()}
 	}
+	src := found[0]
+	src.Unit.Databases = unit.Databases
+	if err := refuseDedicated(src); err != nil {
+		return StandaloneUnitSource{}, restoreFault(unit, err)
+	}
+	if len(unit.Databases) > 0 && !selectsDatabases(src) {
+		return StandaloneUnitSource{}, restoreFault(unit, errNotByDatabase)
+	}
 	if holds := unit.holds; holds != nil {
 		switch {
 		case holds.store && found[0].Store == nil, holds.shard && found[0].Shard == nil, holds.record && found[0].Catalog == nil:
@@ -1081,9 +1247,17 @@ func restoreSource(srcs []StandaloneUnitSource, unit BackupUnit) (StandaloneUnit
 		case !holds.shard && found[0].Shard != nil:
 			return refuse("the backup holds no part for the target unit's tenant shard")
 		}
+		_, writes := src.Shard.(StandaloneShardDatabaseWriter)
+		if holds.shard && (holds.byKey || len(unit.Databases) > 0) && !writes {
+			return StandaloneUnitSource{}, restoreFault(unit, errNoShardWriter)
+		}
 	}
-	return found[0], nil
+	return src, nil
 }
+
+// errNoShardWriter refuses selected databases for a shard that only takes a
+// whole snapshot.
+var errNoShardWriter = errors.New("the target unit's tenant shard cannot be written by database")
 
 // requireEmpty refuses a target that holds a record of its own.
 func requireEmpty(ctx context.Context, src StandaloneUnitSource) error {
@@ -1100,7 +1274,7 @@ func requireEmpty(ctx context.Context, src StandaloneUnitSource) error {
 // unitEmpty reports whether src holds no record of the unit, in its shard or
 // in its store. A shard that cannot tell counts as one that holds records,
 // unless this restore created the tenant: it then holds what a new shard keeps
-// for itself.
+// for itself. When databases are selected, only their records count.
 func unitEmpty(ctx context.Context, src StandaloneUnitSource) (bool, error) {
 	if src.Shard != nil {
 		empty := src.Created
@@ -1109,6 +1283,17 @@ func unitEmpty(ctx context.Context, src StandaloneUnitSource) (bool, error) {
 			if empty, err = shard.ScopeEmpty(ctx); err != nil {
 				return false, fmt.Errorf("its shard: %w", err)
 			}
+		}
+		if dbs, byKey := src.Shard.(StandaloneShardDatabases); !empty && byKey && len(src.Unit.Databases) > 0 {
+			prefixes, err := unitPrefixes(src)
+			if err != nil {
+				return false, err
+			}
+			kvs, err := dbs.ReadPrefixes(ctx, prefixes)
+			if err != nil {
+				return false, fmt.Errorf("its shard's databases: %w", err)
+			}
+			empty = len(kvs) == 0
 		}
 		if !empty {
 			return false, nil
@@ -1121,9 +1306,24 @@ func unitEmpty(ctx context.Context, src StandaloneUnitSource) (bool, error) {
 }
 
 // scopeEmpty reports whether src's store holds no record of the unit, in any
-// database. Records another unit carries (Exclude) do not count.
-func scopeEmpty(ctx context.Context, src StandaloneUnitSource) (empty bool, err error) {
-	it := src.Store.NewIterator(&storage.IteratorOptions{OnlyKeys: true})
+// database, or in those selected. Records another unit carries (Exclude) do not
+// count.
+func scopeEmpty(ctx context.Context, src StandaloneUnitSource) (bool, error) {
+	prefixes, err := storeSelection(src)
+	if err != nil {
+		return false, err
+	}
+	for _, prefix := range prefixes {
+		if empty, err := prefixEmpty(ctx, src, prefix); err != nil || !empty {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// prefixEmpty is scopeEmpty of the keys under prefix.
+func prefixEmpty(ctx context.Context, src StandaloneUnitSource, prefix []byte) (empty bool, err error) {
+	it := src.Store.NewIterator(&storage.IteratorOptions{LowerBound: prefix, UpperBound: prefixUpper(prefix), OnlyKeys: true})
 	defer func() { err = errors.Join(err, it.Close()) }()
 	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
 		if err := ctx.Err(); err != nil {
@@ -1275,7 +1475,7 @@ func (p *LocalUnitProvider) importParts(ctx context.Context, unit BackupUnit, pa
 		}
 	}
 	if src.Shard != nil {
-		if err := importShard(ctx, src.Shard, parts.snapshot); err != nil {
+		if err := importShard(ctx, src, parts); err != nil {
 			return src, undo, restoreFault(unit, err)
 		}
 	}
@@ -1305,15 +1505,41 @@ func writeStorePart(ctx context.Context, src StandaloneUnitSource, part []byte) 
 // fence, waits for a shard to take its import back.
 const shardRevertTimeout = time.Minute
 
-// importShard loads snapshot into shard. A shard that can be left with a part
-// of an import that failed takes it back, also when ctx is cancelled.
-func importShard(ctx context.Context, shard StandaloneShardUnit, snapshot []byte) error {
-	err := shard.ImportSnapshot(ctx, snapshot)
+// writeShardRecords writes the records of keys under src's scope into its
+// shard: those of the databases selected, or all of a backup that holds
+// selected databases only.
+func writeShardRecords(ctx context.Context, src StandaloneUnitSource, keys []byte) error {
+	writer, ok := src.Shard.(StandaloneShardDatabaseWriter)
+	if !ok {
+		return errNoShardWriter
+	}
+	prefixes, err := unitPrefixes(src)
+	if err != nil {
+		return err
+	}
+	kvs, err := shardRecords(keys, prefixes)
+	if err != nil || len(kvs) == 0 {
+		return err
+	}
+	return writer.WriteKeys(ctx, kvs)
+}
+
+// importShard loads a unit's shard part into src's shard: its snapshot, or the
+// keys of the databases selected by the restore or by the backup. A shard that
+// can be left with a part of an import that failed takes it back, also when
+// ctx is cancelled.
+func importShard(ctx context.Context, src StandaloneUnitSource, parts unitParts) error {
+	var err error
+	if len(src.Unit.Databases) > 0 || len(parts.snapshot) == 0 {
+		err = writeShardRecords(ctx, src, parts.keys)
+	} else {
+		err = src.Shard.ImportSnapshot(ctx, parts.snapshot)
+	}
 	if err == nil {
 		return nil
 	}
 	err = fmt.Errorf("import its shard: %w", err)
-	reverter, ok := shard.(StandaloneShardRevert)
+	reverter, ok := src.Shard.(StandaloneShardRevert)
 	if !ok {
 		return err
 	}
@@ -1438,10 +1664,15 @@ func (u *undoBatch) revert(st storage.Storage) (err error) {
 	return b.Commit()
 }
 
-// stageStorePart writes every record of a whole unit's store part into
-// batch. A record under a prefix another unit carries (Exclude) is refused:
-// it would land in that unit, and leaving it out would lose it unnoticed.
+// stageStorePart writes every record of a unit's store part into batch, or
+// those of the selected databases. One of them under a prefix another unit
+// carries (Exclude) is refused: it would land in that unit, and leaving it out
+// would lose it unnoticed.
 func stageStorePart(ctx context.Context, src StandaloneUnitSource, batch storage.Batch, part []byte) error {
+	prefixes, err := storeSelection(src)
+	if err != nil {
+		return err
+	}
 	for r := bytes.NewReader(part); r.Len() > 0; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1454,6 +1685,9 @@ func stageStorePart(ctx context.Context, src StandaloneUnitSource, batch storage
 		if err != nil {
 			return fmt.Errorf("read a record's value: %w", err)
 		}
+		if !hasAnyKeyPrefix(key, prefixes) {
+			continue
+		}
 		if hasAnyKeyPrefix(key, src.Exclude) {
 			return errors.New("the backup holds a record that belongs to another unit of the node")
 		}
@@ -1462,6 +1696,22 @@ func stageStorePart(ctx context.Context, src StandaloneUnitSource, batch storage
 		}
 	}
 	return nil
+}
+
+// storeSelection is unitPrefixes of src's store. It refuses a selected
+// database that lies in another unit (Exclude): it would be captured, or
+// restored, as an empty one.
+func storeSelection(src StandaloneUnitSource) ([][]byte, error) {
+	prefixes, err := unitPrefixes(src)
+	if err != nil || len(src.Unit.Databases) == 0 {
+		return prefixes, err
+	}
+	for _, prefix := range prefixes {
+		if hasAnyKeyPrefix(prefix, src.Exclude) {
+			return nil, fmt.Errorf("unit %s: a selected database belongs to another unit of the node", src.Unit.Name())
+		}
+	}
+	return prefixes, nil
 }
 
 // unitPrefixes returns the key prefixes a unit's scope covers, in key order
@@ -1513,7 +1763,7 @@ func dumpUnit(ctx context.Context, r storage.Reader, src StandaloneUnitSource) (
 			return nil, fmt.Errorf("unit %s: an empty excluded key prefix leaves out every record", src.Unit.Name())
 		}
 	}
-	prefixes, err := unitPrefixes(src)
+	prefixes, err := storeSelection(src)
 	if err != nil {
 		return nil, err
 	}
@@ -1610,11 +1860,13 @@ func sortUnits(units []BackupUnit) {
 	})
 }
 
-// createStandaloneBackup backs up every unit the node holds at one
-// consistent point. Each tenant's unit is sealed under a data key of its
+// createStandaloneBackup backs up every unit the node holds, or those opts
+// selects, at one consistent point. A backup of a selection holds no audit
+// trail: the trail tells of the whole node. Each tenant's unit is sealed under a data key of its
 // own; the system unit, the audit trail and the manifest are sealed under
 // the backup's. Like Capture it checks no permission: the caller must have
-// authorised a backup of the whole node.
+// authorised a backup of the whole node, or of every unit and database opts
+// names.
 func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupOptions, compression CompressionType) (*BackupInfo, error) {
 	if len(opts.ShardIDs) > 0 {
 		return nil, &BackupAddressingModeError{Field: "shard_ids", Mode: BackupRunModeStandalone}
@@ -1653,9 +1905,23 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 		return &info, &BackupCreateError{Err: err}
 	}
 
-	capture, err := s.units.Capture(ctx, nil)
+	selective := len(opts.Tenants)+len(opts.Databases) > 0
+	var selected []BackupUnit // nil captures the whole node
+	if selective {
+		all, err := s.units.Units(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		if selected, err = selectUnits(all, opts.Tenants, opts.Databases); err != nil {
+			return nil, err
+		}
+	}
+	capture, err := s.units.Capture(ctx, selected)
 	if err != nil {
 		return fail(err)
+	}
+	if selective {
+		capture.Audit, capture.AuditOffset = nil, 0
 	}
 	units, artifacts, err := s.sealUnits(ctx, id, opts, env, capture)
 	if err != nil {
@@ -1684,7 +1950,7 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 		RunMode:       BackupRunModeStandalone,
 		Units:         units,
 		AuditOffset:   capture.AuditOffset,
-		WholeNode:     true,
+		WholeNode:     !selective,
 	}, buildManifestAAD(id, opts.Destination, envelopeFormatVersion))
 	if err != nil {
 		return fail(fmt.Errorf("seal the manifest: %w", err))
@@ -1714,11 +1980,13 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 
 // restoreStandaloneBackup is RestoreBackup on a standalone node: it imports
 // opts.Part of a whole-node backup, the audit trail first, then the system
-// unit, then the tenants. It authenticates and decrypts every unit of the
-// backup, those outside the part too, and checks that every target of the
+// unit, then the tenants, or the units and databases opts selects, without the
+// trail. It authenticates and decrypts every unit of the
+// backup, those outside the part too, or every one it selects, and checks that every target of the
 // part is empty, before it writes anything. An import that fails stops the
 // restore: the result counts the units imported until then. It checks no
-// permission: the caller must have authorised a restore of the whole node.
+// permission: the caller must have authorised a restore of the whole node, or
+// of every unit and database opts names.
 func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts RestoreOptions) (*RestoreResult, error) {
 	if len(opts.TargetShards) > 0 {
 		return nil, &BackupAddressingModeError{Field: "target_shards", Mode: BackupRunModeStandalone}
@@ -1749,7 +2017,7 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 	for _, u := range units {
 		targets = append(targets, u.Unit)
 	}
-	withAudit := opts.Part == RestorePartAll || opts.Part == RestorePartAudit
+	withAudit := len(opts.Tenants)+len(opts.Databases) == 0 && (opts.Part == RestorePartAll || opts.Part == RestorePartAudit)
 	if err := s.units.CheckRestoreTargets(ctx, targets, withAudit); err != nil {
 		return nil, err
 	}
@@ -1771,9 +2039,9 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 }
 
 // openStandaloneUnits authenticates and decrypts every unit of the
-// whole-node backup entry. It returns the units of opts.Part in the order
-// they are imported, and the audit trail, nil when the backup has none. A
-// unit of the part whose data a restore could not write whole is refused.
+// whole-node backup entry, or of any backup those opts selects. It returns the
+// units of opts.Part in the order they are imported, and the audit trail, nil
+// when the backup has none or units are selected. A unit of the part whose data a restore could not write whole is refused.
 func (s *BackupService) openStandaloneUnits(ctx context.Context, entry *backupEntry, opts RestoreOptions) ([]StandaloneUnitCapture, []byte, error) {
 	id := entry.info.ID
 	if err := checkEncryptionConsistency(entry); err != nil {
@@ -1790,17 +2058,31 @@ func (s *BackupService) openStandaloneUnits(ctx context.Context, entry *backupEn
 	if manifest.RunMode != BackupRunModeStandalone {
 		return nil, nil, &BackupRunModeMismatchError{BackupID: id, BackupMode: manifest.RunMode, NodeMode: BackupRunModeStandalone}
 	}
-	if !manifest.WholeNode {
+	selective := len(opts.Tenants)+len(opts.Databases) > 0
+	if !selective && !manifest.WholeNode {
 		return nil, nil, &BackupNotWholeNodeError{BackupID: id}
 	}
 	if err := checkWholeNodeUnits(manifest); err != nil {
 		return nil, nil, err
 	}
+	held := make([]BackupUnit, 0, len(manifest.Units))
+	for _, mu := range manifest.Units {
+		if mu.Kind != backupUnitAudit {
+			held = append(held, BackupUnit{Kind: mu.Kind, TenantID: mu.TenantID, Databases: mu.Databases, SharedStore: mu.SharedStore})
+		}
+	}
+	units, err := selectUnits(held, opts.Tenants, opts.Databases)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	var trail []byte
 	data := make(map[string][]byte, len(manifest.Units))
-	units := make([]BackupUnit, 0, len(manifest.Units))
 	for _, mu := range manifest.Units {
+		name := BackupUnit{Kind: mu.Kind, TenantID: mu.TenantID}.Name()
+		if selective && !slices.ContainsFunc(units, func(u BackupUnit) bool { return u.Name() == name }) {
+			continue
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, nil, &BackupRestoreError{BackupID: id, Err: err}
 		}
@@ -1812,14 +2094,15 @@ func (s *BackupService) openStandaloneUnits(ctx context.Context, entry *backupEn
 			trail = plain
 			continue
 		}
-		unit := BackupUnit{Kind: mu.Kind, TenantID: mu.TenantID, SharedStore: mu.SharedStore}
-		units = append(units, unit)
-		data[unit.Name()] = plain
+		data[name] = plain
 	}
-	if int64(len(trail)) != manifest.AuditOffset {
+	if !selective && int64(len(trail)) != manifest.AuditOffset {
 		return nil, nil, &BackupManifestInvalidError{BackupID: id}
 	}
 	units = unitsOfPart(units, opts.Part)
+	if selective && len(units) == 0 {
+		return nil, nil, &BackupRestoreError{BackupID: id, Err: fmt.Errorf("restore part %d holds none of the selected units", opts.Part)}
+	}
 	sortUnits(units)
 	out := make([]StandaloneUnitCapture, 0, len(units))
 	for _, u := range units {
@@ -1867,7 +2150,8 @@ func (s *BackupService) openStandaloneUnit(ctx context.Context, entry *backupEnt
 
 // checkWholeNodeUnits refuses a manifest whose units are not those of a
 // whole node: the system unit, and at most one of each tenant and of the
-// audit trail.
+// audit trail. One of selected units needs no system unit, but a unit, and has
+// no audit trail.
 func checkWholeNodeUnits(manifest *backupManifest) error {
 	named := make(map[string]bool, len(manifest.Units))
 	for _, mu := range manifest.Units {
@@ -1877,7 +2161,11 @@ func checkWholeNodeUnits(manifest *backupManifest) error {
 		}
 		named[unit.Name()] = true
 	}
-	if !named[BackupUnit{Kind: BackupUnitSystem}.Name()] {
+	complete := named[BackupUnit{Kind: BackupUnitSystem}.Name()]
+	if !manifest.WholeNode {
+		complete = len(named) > 0 && !named[BackupUnit{Kind: backupUnitAudit}.Name()] && manifest.AuditOffset == 0
+	}
+	if !complete {
 		return &BackupManifestInvalidError{BackupID: manifest.BackupID}
 	}
 	return nil
@@ -1934,7 +2222,11 @@ func (s *BackupService) sealUnits(ctx context.Context, id string, opts BackupOpt
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		unit := backupManifestUnit{Kind: uc.Unit.Kind, TenantID: uc.Unit.TenantID, Databases: uc.Listed, SharedStore: uc.Unit.SharedStore, Artifact: uint64(i)}
+		held := uc.Listed
+		if len(uc.Unit.Databases) > 0 {
+			held = uc.Unit.Databases // the backup holds the selected databases only
+		}
+		unit := backupManifestUnit{Kind: uc.Unit.Kind, TenantID: uc.Unit.TenantID, Databases: held, SharedStore: uc.Unit.SharedStore, Artifact: uint64(i)}
 		key := env
 		if uc.Unit.Kind == BackupUnitTenant {
 			var err error
