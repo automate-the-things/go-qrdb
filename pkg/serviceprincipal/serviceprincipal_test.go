@@ -16,6 +16,7 @@ package serviceprincipal
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -125,7 +126,7 @@ func TestLifecycle(t *testing.T) {
 	wantAs[*NameTakenError](t, "second create", err)
 
 	got, err := s.Get(ctx, p.ID)
-	if err != nil || *got != *p {
+	if err != nil || !reflect.DeepEqual(got, p) {
 		t.Fatalf("Get = %+v, %v, want %+v", got, err, p)
 	}
 	off, err := s.Disable(ctx, p.ID)
@@ -133,7 +134,7 @@ func TestLifecycle(t *testing.T) {
 		t.Fatalf("Disable = %+v, %v", off, err)
 	}
 	again, err := s.Disable(ctx, p.ID)
-	if err != nil || *again != *off {
+	if err != nil || !reflect.DeepEqual(again, off) {
 		t.Fatalf("second Disable = %+v, %v, want no change", again, err)
 	}
 	if got, err := s.GetByName(ctx, "billing"); err != nil || got.State != StateDisabled {
