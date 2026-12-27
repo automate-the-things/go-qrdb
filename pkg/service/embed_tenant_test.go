@@ -26,10 +26,9 @@ import (
 )
 
 // TestEmbeddingService_Cache_TenantIsolated proves, over the production
-// embedding.Cache, that the cached flag is no cross-tenant oracle (#2014,
-// ruling 1350): text tenant A embedded is a miss for tenant B, which goes to
-// the provider, and A's own repeat is still a hit. The embedding cache is
-// node-local and the service is built the same way standalone and in a raft
+// embedding.Cache, that the cached flag is no cross-tenant oracle: text
+// tenant A embedded is a miss for tenant B, which goes to the provider, and
+// A's own repeat is still a hit. The embedding cache is node-local and the service is built the same way standalone and in a raft
 // cluster (pkg/server/lifecycle/embedding_rag.go), so this one path covers
 // both modes.
 func TestEmbeddingService_Cache_TenantIsolated(t *testing.T) {
@@ -76,7 +75,7 @@ func TestEmbeddingService_Cache_TenantIsolated(t *testing.T) {
 }
 
 // TestEmbeddingService_Cache_ProviderIsolated proves two providers serving the
-// same model name get separate cache entries (#2095): the second provider's
+// same model name get separate cache entries: the second provider's
 // first embed is a miss served by that provider, not the first provider's
 // vector. A request naming the default provider shares the entry of one naming
 // none.
