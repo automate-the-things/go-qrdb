@@ -173,3 +173,32 @@ func TestStreamAuthorize_ReceivesWhileTheDatabaseServes(t *testing.T) {
 		})
 	}
 }
+
+
+// holdingAuthorizer refuses each stream it serves with err.
+type holdingAuthorizer struct {
+	recordingAuthorizer
+	err error
+}
+
+func (h *holdingAuthorizer) ServeStream(srv any, ss grpc.ServerStream, handler grpc.StreamHandler) error {
+	if err := handler(srv, ss); err != nil {
+		return err
+	}
+	return h.err
+}
+
+// A StreamHolder serves the stream, so its refusal ends it.
+func TestStreamAuthorize_HolderEndsTheStream(t *testing.T) {
+	holder := &holdingAuthorizer{err: status.Error(codes.Unauthenticated, "disabled")}
+	s := NewServer("db", ":0", WithRequestAuthorizer(holder))
+	ran := false
+	err := s.streamAuthorize(nil, &chattyStream{fakeStream: fakeStream{ctx: context.Background()}},
+		&grpc.StreamServerInfo{FullMethod: "/etcdserverpb.Watch/Watch"}, func(any, grpc.ServerStream) error {
+			ran = true
+			return nil
+		})
+	if !ran || status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("handler ran = %v, stream ended with %v, want the holder's refusal", ran, err)
+	}
+}
