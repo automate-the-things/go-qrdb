@@ -1182,7 +1182,6 @@ func TestBuildNodeSealSubsystem_Refusals(t *testing.T) {
 // A node with no volume registry starts no reporter; a reporter that cannot
 // be constructed or started is logged and not recorded on the node.
 func TestStartVolumeReporter_Refusals(t *testing.T) {
-	ctx := context.Background()
 	svcNode := newBareStandaloneNode(t).svcNode.Load()
 	registry, err := newVolumeRegistry()
 	if err != nil {
@@ -1190,7 +1189,7 @@ func TestStartVolumeReporter_Refusals(t *testing.T) {
 	}
 
 	bare := &Node{}
-	bare.startVolumeReporter(ctx, svcNode, "node-1")
+	bare.startVolumeReporter(svcNode, "node-1")
 	if bare.volumeReporter != nil {
 		t.Fatal("a node with no volume registry recorded a reporter")
 	}
@@ -1211,7 +1210,7 @@ func TestStartVolumeReporter_Refusals(t *testing.T) {
 				t.Cleanup(cleanup)
 				n.barrier.Store(barrier)
 			}
-			n.startVolumeReporter(ctx, svcNode, tc.nodeID)
+			n.startVolumeReporter(svcNode, tc.nodeID)
 			if n.volumeReporter != nil {
 				t.Fatal("a refused reporter was recorded on the node")
 			}

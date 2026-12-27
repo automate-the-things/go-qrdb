@@ -41,7 +41,7 @@ func (t *Transport) GetShardStats(ctx context.Context, shardID uint64) (*transpo
 
 	respBytes, err := t.call(ctx, "rebalance.GetShardStats", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "GetShardStats", Err: err}
+		return nil, err
 	}
 
 	var resp pb.ShardStats
@@ -75,7 +75,7 @@ func (t *Transport) CreateRebalancePlan(ctx context.Context, req *transport.Reba
 
 	respBytes, err := t.call(ctx, "rebalance.CreatePlan", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "CreateRebalancePlan", Err: err}
+		return nil, err
 	}
 
 	var resp pb.RebalancePlan
@@ -99,7 +99,7 @@ func (t *Transport) ExecuteRebalance(ctx context.Context, plan *transport.Rebala
 
 	respBytes, err := t.call(ctx, "rebalance.Execute", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "ExecuteRebalance", Err: err}
+		return nil, err
 	}
 
 	var resp pb.RebalanceExecutionResponse
@@ -118,7 +118,7 @@ func (t *Transport) GetImbalanceReport(ctx context.Context) (*transport.Imbalanc
 
 	respBytes, err := t.call(ctx, "rebalance.GetImbalanceReport", nil)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "GetImbalanceReport", Err: err}
+		return nil, err
 	}
 
 	var resp pb.ImbalanceReport

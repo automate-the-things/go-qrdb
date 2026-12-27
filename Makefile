@@ -2226,9 +2226,11 @@ test-public-releasable:
 	@./scripts/check-public-releasable_test.sh
 
 # Every `uses:` in every workflow resolves to a 40-hex commit.
+# The whole package runs for over 30 minutes on a loaded runner. 50m, and the 30m of
+# test-it-prebuild-trace after it, fit in the 90 minutes of CI's lint-gates job.
 .PHONY: check-action-pins
 check-action-pins:
-	$(GOTEST) ./test/buildgates/...
+	$(GOTEST) -timeout=50m ./test/buildgates/...
 
 # Gate over the features.mk mapping of docs folders to integration tests.
 .PHONY: check-integration-feature-coverage
