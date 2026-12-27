@@ -901,17 +901,24 @@ func printTenantBarrierStatus(status *transport.TenantBarrierStatusResponse) err
 		for _, n := range status.Nodes {
 			_, _ = fmt.Fprintf(outputWriter, "Node:        %s\n", n.Node)
 		}
-		if kp := status.KeyProvider; kp != nil {
-			_, _ = fmt.Fprintf(outputWriter, "Provider:    %s\n", kp.Outcome)
-			if kp.Custody != "" {
-				_, _ = fmt.Fprintf(outputWriter, "Custody:     %s\n", kp.Custody)
-			}
-			if !kp.AttemptedAt.IsZero() {
-				_, _ = fmt.Fprintf(outputWriter, "Attempted:   %s\n", kp.AttemptedAt.UTC().Format(time.RFC3339))
-			}
-		}
+		printKeyProvider(status.KeyProvider, "Provider:    ", "Custody:     ", "Attempted:   ")
 		printClusterSeal(status.ClusterSeal)
 		return nil
+	}
+}
+
+// printKeyProvider writes how the last request to a barrier's key provider
+// ended, each line under its label; nothing when none was made.
+func printKeyProvider(kp *transport.TenantBarrierKeyProvider, outcome, custody, attempted string) {
+	if kp == nil {
+		return
+	}
+	_, _ = fmt.Fprintf(outputWriter, "%s%s\n", outcome, kp.Outcome)
+	if kp.Custody != "" {
+		_, _ = fmt.Fprintf(outputWriter, "%s%s\n", custody, kp.Custody)
+	}
+	if !kp.AttemptedAt.IsZero() {
+		_, _ = fmt.Fprintf(outputWriter, "%s%s\n", attempted, kp.AttemptedAt.UTC().Format(time.RFC3339))
 	}
 }
 

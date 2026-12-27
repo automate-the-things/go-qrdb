@@ -76,6 +76,7 @@ func newDatabaseCreateCmd() *cobra.Command {
 		barrierEnabled         bool
 		barrierStrategy        string
 		barrierPassphrase      string
+		barrierKeyRef          string
 		barrierShamirThreshold int
 		barrierShamirTotal     int
 	)
@@ -100,7 +101,8 @@ func newDatabaseCreateCmd() *cobra.Command {
 	applyEtcd := addDatabaseCreateEtcdFlags(cmd)
 
 	cmd.Flags().BoolVar(&barrierEnabled, "barrier-enabled", false, "Enable a per-database encryption barrier (requires a dedicated store)")
-	cmd.Flags().StringVar(&barrierStrategy, "barrier-strategy", "passphrase", "Barrier sealing strategy (passphrase, shamir)")
+	cmd.Flags().StringVar(&barrierStrategy, "barrier-strategy", "passphrase", "Barrier sealing strategy: passphrase, shamir, or one the node's key provider honors")
+	cmd.Flags().StringVar(&barrierKeyRef, "barrier-key-ref", "", "The strategy's reference to the database's key, for a strategy whose key a key provider releases; enables the barrier, which takes no passphrase")
 	cmd.Flags().StringVar(&barrierPassphrase, "barrier-passphrase", "", "Passphrase used to initialize the barrier (barrier-strategy=passphrase)")
 	cmd.Flags().IntVar(&barrierShamirThreshold, "barrier-shamir-threshold", 0, "Shamir quorum threshold (barrier-strategy=shamir)")
 	cmd.Flags().IntVar(&barrierShamirTotal, "barrier-shamir-total", 0, "Shamir total share count (barrier-strategy=shamir)")
@@ -126,13 +128,14 @@ func newDatabaseCreateCmd() *cobra.Command {
 
 		applyEtcd(&req)
 
-		if barrierEnabled {
+		if barrierEnabled || barrierKeyRef != "" {
 			req.Barrier = &transport.DatabaseBarrierConfig{
 				Enabled:        true,
 				Mode:           barrierStrategy,
 				SharesRequired: barrierShamirThreshold,
 				SharesTotal:    barrierShamirTotal,
 				Secret:         barrierPassphrase,
+				KeyRef:         barrierKeyRef,
 			}
 		}
 
@@ -548,7 +551,9 @@ func newDatabaseUnsealCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "unseal <name>",
 		Short: "Unseal a database's encryption barrier",
-		Args:  cobra.ExactArgs(1),
+		Long: "Unseal a database's encryption barrier with --secret. A barrier that names a key " +
+			"reference takes no secret: without one its key provider is asked for the key.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := client.Database().UnsealDatabase(cmd.Context(), args[0], secret); err != nil {
 				return err
@@ -583,6 +588,7 @@ func newDatabaseBarrierStatusCmd() *cobra.Command {
 				if !st.InitializedAt.IsZero() {
 					_, _ = fmt.Fprintf(outputWriter, "initialized_at:  %s\n", st.InitializedAt.UTC().Format("2006-01-02T15:04:05Z07:00"))
 				}
+				printKeyProvider(st.KeyProvider, "key_provider:    ", "custody:         ", "attempted_at:    ")
 				printClusterSeal(st.ClusterSeal)
 				return nil
 			}

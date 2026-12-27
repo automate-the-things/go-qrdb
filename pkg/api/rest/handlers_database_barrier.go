@@ -19,6 +19,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // unsealDatabaseRequest is the JSON payload for POST /v1/databases/{name}/unseal.
@@ -29,11 +30,12 @@ type unsealDatabaseRequest struct {
 // databaseBarrierStatusResponse is the JSON representation of a database
 // barrier's status.
 type databaseBarrierStatusResponse struct {
-	Sealed         bool                `json:"sealed"`
-	Strategy       string              `json:"strategy"`
-	HardwareBacked bool                `json:"hardware_backed"`
-	InitializedAt  string              `json:"initialized_at,omitempty"`
-	ClusterSeal    *clusterseal.Report `json:"cluster_seal"`
+	Sealed         bool                             `json:"sealed"`
+	Strategy       string                           `json:"strategy"`
+	HardwareBacked bool                             `json:"hardware_backed"`
+	InitializedAt  string                           `json:"initialized_at,omitempty"`
+	ClusterSeal    *clusterseal.Report              `json:"cluster_seal"`
+	KeyProvider    *tenant.BarrierKeyProviderStatus `json:"key_provider,omitempty"`
 }
 
 // handleSealDatabase handles POST /v1/databases/{name}/seal -- seals the
@@ -47,8 +49,9 @@ func (s *Server) handleSealDatabase(w http.ResponseWriter, r *http.Request, name
 }
 
 // handleUnsealDatabase handles POST /v1/databases/{name}/unseal -- unseals the
-// database's encryption barrier with the supplied secret. Returns 204 No
-// Content on success.
+// database's encryption barrier with the supplied secret. A barrier that names
+// a key reference takes none: an empty request asks its key provider. Returns
+// 204 No Content on success.
 func (s *Server) handleUnsealDatabase(w http.ResponseWriter, r *http.Request, name string) {
 	var req unsealDatabaseRequest
 	if r.ContentLength != 0 {
@@ -83,6 +86,7 @@ func (s *Server) handleDatabaseBarrierStatus(w http.ResponseWriter, r *http.Requ
 		Strategy:       string(st.Strategy),
 		HardwareBacked: st.HardwareBacked,
 		ClusterSeal:    clusterSealOrInactive(st.ClusterSeal),
+		KeyProvider:    st.KeyProvider,
 	}
 	if !st.InitializedAt.IsZero() {
 		resp.InitializedAt = st.InitializedAt.UTC().Format("2006-01-02T15:04:05Z07:00")

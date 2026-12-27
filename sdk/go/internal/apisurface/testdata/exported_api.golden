@@ -1895,12 +1895,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBackend.Put	method(ctx context.Cont
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBackend.Range	method(ctx context.Context, start []byte, end []byte, limit int) ([]github.com/jeremyhahn/go-qrdb/pkg/database.KeyValue, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierConfig	type = github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseBarrierConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierConfig.Enabled	field bool `yaml:"enabled"        json:"enabled"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierConfig.KeyRef	field string `yaml:"keyRef" json:"keyRef,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierConfig.Mode	field string `yaml:"mode"           json:"mode,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierConfig.SharesRequired	field int `yaml:"sharesRequired" json:"sharesRequired,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierConfig.SharesTotal	field int `yaml:"sharesTotal"    json:"sharesTotal,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierConfig.Validate	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierManager	type = github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseBarrierManager
-github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierManager.BarrierStatus	method (*T)(dbName string, tenantID string) (*github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierStatus, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierManager.BarrierStatus	method (*T)(dbName string, tenantID string) (*github.com/jeremyhahn/go-qrdb/pkg/database.BarrierStatus, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierManager.EnsureBarrier	method (*T)(ctx context.Context, dbName string, tenantID string, cfg *github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseBarrierConfig, storage github.com/jeremyhahn/go-qrdb/pkg/seal.StorageBackend, creds github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials) error
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierManager.GetBarrier	method (*T)(dbName string, tenantID string) github.com/jeremyhahn/go-qrdb/pkg/database.BarrierEncryptor
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierManager.Holders	method (*T)(dbName string, tenantID string) (*github.com/jeremyhahn/go-qrdb/pkg/ceremony.ScopedCeremonyService, *github.com/jeremyhahn/go-qrdb/pkg/seal.StorageBarrier, error)
@@ -1912,6 +1913,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierManager.RequiresQuorum	metho
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierManager.SealAll	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierManager.SealAuthorized	method (*T)(dbName string, tenantID string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierManager.SealDatabase	method (*T)(dbName string, tenantID string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierManager.SealOwned	method (*T)(ctx context.Context, dbName string, tenantID string, sealFn func() error) error
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierManager.SetHolderDeps	method (*T)(deps github.com/jeremyhahn/go-qrdb/pkg/ceremony.HolderDeps)
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierManager.SetUnsealGate	method (*T)(refuses func(dbName string, tenantID string) bool)
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseBarrierManager.SubmitHolderShare	method (*T)(ctx context.Context, dbName string, tenantID string, sub *github.com/jeremyhahn/go-qrdb/pkg/seal.HolderSubmission, sealFn func() error) (*github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumOutcome, error)
@@ -3673,6 +3675,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SetLogReclaimer	method (*T)(r githu
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SetShardIDClaimer	method (*T)(c github.com/jeremyhahn/go-qrdb/pkg/database.ShardIDClaimer)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.TenantDatabases	method (*T)(ctx context.Context, tenantID string) ([]string, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.TenantRecords	method (*T)(ctx context.Context, tenantID string) ([]github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseMeta, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.Manager.UnsealUnattended	method (*T)(ctx context.Context)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.UpdateBarrier	method (*T)(name string, barrier *github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseBarrierConfig) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.UpdateBarrierForTenant	method (*T)(ctx context.Context, name string, barrier *github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseBarrierConfig) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.UpdateConnection	method (*T)(name string, conn *github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseConnectionConfig) error
@@ -9531,6 +9534,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.DaemonStatus.PID	field int `json:
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.DaemonStatus.Running	field bool `json:"running"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseBarrierConfig	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseBarrierConfig.Enabled	field bool `json:"enabled"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseBarrierConfig.KeyRef	field string `json:"keyRef,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseBarrierConfig.Mode	field string `json:"mode,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseBarrierConfig.Secret	field string `json:"secret,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseBarrierConfig.SharesRequired	field int `json:"sharesRequired,omitempty"`
@@ -9544,6 +9548,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseBarrierStatus	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseBarrierStatus.ClusterSeal	field *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ClusterSeal `json:"cluster_seal,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseBarrierStatus.HardwareBacked	field bool `json:"hardware_backed"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseBarrierStatus.InitializedAt	field time.Time `json:"initialized_at"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseBarrierStatus.KeyProvider	field *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierKeyProvider `json:"key_provider,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseBarrierStatus.Sealed	field bool `json:"sealed"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseBarrierStatus.Strategy	field string `json:"strategy"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseClient	type interface

@@ -19,6 +19,8 @@ import (
 	"google.golang.org/grpc/codes"
 
 	unixserver "github.com/jeremyhahn/go-qrdb/pkg/api/unix"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/dbholdertest"
 )
 
@@ -31,4 +33,14 @@ func TestUnixRoundTrip_DatabaseHolders(t *testing.T) {
 	tr, cleanup := startAuthServer(t, unixserver.WithDatabaseService(fx.Service))
 	t.Cleanup(cleanup)
 	dbholdertest.Run(t, tr, fx, dbholdertest.ClaimRefusedWithStatus(int(codes.Unauthenticated)))
+}
+
+// TestUnixRoundTrip_DatabaseKeyProvider runs the suite of a database whose
+// key a key provider releases through the SDK Unix client.
+func TestUnixRoundTrip_DatabaseKeyProvider(t *testing.T) {
+	dbholdertest.RunKeyProvider(t, int(codes.InvalidArgument), func(t *testing.T, svc service.DatabaseServicer) transport.DatabaseClient {
+		tr, cleanup := startAuthServer(t, unixserver.WithDatabaseService(svc))
+		t.Cleanup(cleanup)
+		return tr
+	})
 }

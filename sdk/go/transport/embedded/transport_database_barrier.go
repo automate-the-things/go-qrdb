@@ -78,5 +78,6 @@ func (t *Transport) DatabaseBarrierStatus(ctx context.Context, name string) (*tr
 		HardwareBacked: st.HardwareBacked,
 		InitializedAt:  st.InitializedAt,
 		ClusterSeal:    sealconv.FromReport(st.ClusterSeal),
+		KeyProvider:    barrierKeyProviderFromTenant(st.KeyProvider),
 	}, nil
 }

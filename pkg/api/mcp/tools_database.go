@@ -157,6 +157,9 @@ func toolDatabaseCreate() mcp.Tool {
 		mcp.WithNumber("barrier_shares_total",
 			mcp.Description("Shamir total share count (N) when barrier_mode is \"shamir\"."),
 		),
+		mcp.WithString("barrier_key_ref",
+			mcp.Description("The barrier mode's reference to the database's key, for a mode whose key a key provider releases. Such a barrier takes no barrier_secret; the reference is refused with \"passphrase\", \"shamir\" or any other built-in mode."),
+		),
 		withSecretArg("barrier_secret", "Barrier passphrase/credential for the initial Initialize call. Never persisted or echoed back."),
 		mcp.WithString("sql_concurrency",
 			mcp.Description("The database's SQL concurrency mode: \"optimistic\" (the default) or \"pessimistic\"."),
@@ -227,6 +230,7 @@ func handleDatabaseCreate(dbSvc service.DatabaseServicer) mcpserver.ToolHandlerF
 				Mode:           mcp.ParseString(req, "barrier_mode", ""),
 				SharesRequired: mcp.ParseInt(req, "barrier_shares_required", 0),
 				SharesTotal:    mcp.ParseInt(req, "barrier_shares_total", 0),
+				KeyRef:         mcp.ParseString(req, "barrier_key_ref", ""),
 			}
 			secret, err := secretArg(req, "barrier_secret")
 			if err != nil {
@@ -532,6 +536,9 @@ func toolDatabaseUpdateBarrier() mcp.Tool {
 		mcp.WithNumber("shares_total",
 			mcp.Description("Shamir total share count (N) when mode is \"shamir\"."),
 		),
+		mcp.WithString("key_ref",
+			mcp.Description("The key reference the barrier was created with, for a barrier that names one. It cannot be changed."),
+		),
 	)
 }
 
@@ -549,6 +556,7 @@ func handleDatabaseUpdateBarrier(dbSvc service.DatabaseServicer) mcpserver.ToolH
 			Mode:           mcp.ParseString(req, "mode", ""),
 			SharesRequired: mcp.ParseInt(req, "shares_required", 0),
 			SharesTotal:    mcp.ParseInt(req, "shares_total", 0),
+			KeyRef:         mcp.ParseString(req, "key_ref", ""),
 		}
 
 		info, err := dbSvc.UpdateBarrierForTenant(ctx, name, barrierCfg)
@@ -788,7 +796,7 @@ var createDatabaseKnownArgs = func() map[string]struct{} {
 		"name", "backend", "data_dir", "mode", "replicas", "mysql", "postgresql",
 		"etcd", "etcd_listen_addr", "etcd_advertise_urls",
 		"barrier_enabled", "barrier_mode", "barrier_shares_required", "barrier_shares_total",
-		"barrier_secret", "barrier_secret" + secretB64Suffix,
+		"barrier_key_ref", "barrier_secret", "barrier_secret" + secretB64Suffix,
 		"sql_concurrency",
 	}, raftArgNames(createRaftArgs)...)
 	known := make(map[string]struct{}, len(names))

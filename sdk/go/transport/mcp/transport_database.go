@@ -74,6 +74,9 @@ func (t *Transport) CreateDatabase(ctx context.Context, req transport.CreateData
 		if req.Barrier.SharesTotal != 0 {
 			args["barrier_shares_total"] = req.Barrier.SharesTotal
 		}
+		if req.Barrier.KeyRef != "" {
+			args["barrier_key_ref"] = req.Barrier.KeyRef
+		}
 		if req.Barrier.Secret != "" {
 			putStringSecret(args, "barrier_secret", req.Barrier.Secret)
 		}
@@ -299,6 +302,9 @@ func (t *Transport) UpdateDatabaseBarrier(ctx context.Context, req transport.Upd
 	}
 	if b.SharesTotal != 0 {
 		args["shares_total"] = b.SharesTotal
+	}
+	if b.KeyRef != "" {
+		args["key_ref"] = b.KeyRef
 	}
 
 	text, err := t.callTool(ctx, "qrdb_database_update_barrier", args)

@@ -284,6 +284,7 @@ func databaseBarrierStatusToProto(st *service.DatabaseBarrierStatusInfo) *pb.Dat
 		HardwareBacked:    st.HardwareBacked,
 		InitializedAtUnix: st.InitializedAt.Unix(),
 		ClusterSeal:       ClusterSealToProto(st.ClusterSeal),
+		KeyProvider:       tenantBarrierKeyProviderToProto(st.KeyProvider),
 	}
 }
 
@@ -413,6 +414,7 @@ func protoBarrierConfigToDomain(b *pb.DatabaseBarrierConfig) *database.DatabaseB
 		Mode:           b.GetMode(),
 		SharesRequired: int(b.GetSharesRequired()),
 		SharesTotal:    int(b.GetSharesTotal()),
+		KeyRef:         b.GetKeyRef(),
 	}
 }
 
