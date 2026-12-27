@@ -580,7 +580,7 @@ func TestNewNodeUserIDGenerator_OversizedReplicaID(t *testing.T) {
 
 // TestBootstrapUserRoleStores_NilUserIDGenerator verifies that the bootstrap
 // stores refuse to build without the process's user id generator rather than
-// building a second one of their own (go-qrdb#2608).
+// building a second one of their own.
 func TestBootstrapUserRoleStores_NilUserIDGenerator(t *testing.T) {
 	store := make(map[string][]byte)
 	mock := newMockKVStore(store)

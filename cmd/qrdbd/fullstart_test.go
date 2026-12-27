@@ -35,7 +35,6 @@ import (
 
 // ---------------------------------------------------------------------------
 // runStart: sealConfig.Enabled + initSealSubsystem failure
-// (covers line 874-876 of runStart)
 // ---------------------------------------------------------------------------
 
 func TestRunStart_SealConfig_ShamirInvalidParams_ReturnsError(t *testing.T) {
@@ -75,12 +74,11 @@ func TestRunStart_SealConfig_ShamirInvalidParams_ReturnsError(t *testing.T) {
 // runStart: volume pool wired into startup
 //
 // Exercises openConfiguredVolumes in runStart by setting
-// storageConfig.VolumePools. Owner ruling 2026-10-06 flipped the DEFAULT:
-// a pool that fails to open now fails qrdbd start outright (see
+// storageConfig.VolumePools. By default a pool that fails to open fails
+// qrdbd start outright (see
 // TestRunStart_VolumePoolConfigured_DefaultFailsLoud below); the behavior
-// this test exercises -- a pool that fails to open never aborts boot,
-// invariant 6's old default -- is now opt-in via
-// storageConfig.AllowDegradedVolumeBoot (--allow-degraded-volume-boot). With
+// this test exercises -- a pool that fails to open never aborts boot -- is
+// opt-in via storageConfig.AllowDegradedVolumeBoot (--allow-degraded-volume-boot). With
 // it set, the SM still fails at initializeNode (unknown type) regardless of
 // whether the configured pool opened.
 // ---------------------------------------------------------------------------
@@ -115,8 +113,8 @@ func TestRunStart_VolumePoolConfigured_DegradedBootFailsAtSM(t *testing.T) {
 		"should fail with UnknownSMError, got %T: %v", err, err)
 }
 
-// TestRunStart_VolumePoolConfigured_DefaultFailsLoud proves the owner's
-// 2026-10-06 ruling's default: the SAME unopenable pool as above, but
+// TestRunStart_VolumePoolConfigured_DefaultFailsLoud proves the
+// default: the SAME unopenable pool as above, but
 // WITHOUT --allow-degraded-volume-boot, fails qrdbd start outright with a
 // typed *volume.OpenAtBootError naming the pool and the reason -- startup
 // never reaches SM resolution, so UnknownSMError must NOT be the error.
@@ -270,7 +268,7 @@ func TestInitSealSubsystem_SealStore_ClosedAfterError(t *testing.T) {
 }
 
 // TestInitSealSubsystem_SealPebbleDirectoryLocked verifies that
-// initSealSubsystem returns *SealStorageError (seal_subsystem.go:97-99) when
+// initSealSubsystem returns *SealStorageError when
 // pebblestore.New fails because the seal directory is already held by another
 // PebbleStorage instance in the same process. Pebble's vfs.Lock maintains an
 // in-process lockedFiles map; a second attempt to lock the same path returns
@@ -292,8 +290,7 @@ func TestInitSealSubsystem_SealPebbleDirectoryLocked(t *testing.T) {
 	}
 
 	// Second pebble.Open on the same sealDir must fail ("lock held by current
-	// process"), causing initSealSubsystem to return *SealStorageError at
-	// seal_subsystem.go:97-99.
+	// process"), causing initSealSubsystem to return *SealStorageError.
 	_, err = initSealSubsystem(f, context.Background(), nil)
 	require.Error(t, err, "initSealSubsystem must fail when seal directory is locked")
 	var storErr *SealStorageError
@@ -359,10 +356,8 @@ func TestInitSealSubsystem_LegacyDataDir_ReturnsError(t *testing.T) {
 	require.Error(t, err)
 
 	// A pre-encfs data dir is an operator-actionable refusal, not a generic
-	// barrier failure. This used to assert SealBarrierError, which is what the
-	// daemon returned: an operator saw "seal barrier initialization failed"
-	// with no directory and no statement of the cause, for a condition with no
-	// in-place upgrade path (go-qrdb#243).
+	// barrier failure: there is no in-place upgrade path, so the error has to
+	// name the directory and state the cause.
 	//
 	// Both halves are asserted, because a wrapper that kept the sentinel
 	// matchable while dropping the directory would still satisfy errors.Is.
