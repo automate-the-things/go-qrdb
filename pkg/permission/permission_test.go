@@ -645,7 +645,9 @@ func TestAll_TotalCount(t *testing.T) {
 	//   (ScopeSelf; row dek-named-lifecycle, #2560) = 440 total.
 	// + 4 users:read, users:write, roles:read and roles:write tenant-qualified
 	//   (row strict-tenant-isolation, #1565) = 444 total.
-	const expectedTotal = 444
+	// + 1 dek:rewrap-key, the guarded replacement of a key's wrapping
+	//   (ScopeSelf; row dek-named-lifecycle, #2560) = 445 total.
+	const expectedTotal = 445
 	all := All()
 	if len(all) != expectedTotal {
 		t.Fatalf("All() count: got %d, want %d", len(all), expectedTotal)
