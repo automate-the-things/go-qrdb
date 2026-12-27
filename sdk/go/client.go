@@ -240,6 +240,20 @@ func (c *Client) CredentialLifecycle() (transport.CredentialLifecycleClient, err
 	return lc, nil
 }
 
+// CredentialKeys returns the CredentialKeyClient for the rewrap and the status
+// of the key that seals credentials at rest. Both serve the system tenant
+// alone. For a transport that does not carry them it returns a
+// *transport.CapabilityUnsupportedError, as CredentialLifecycle does.
+func (c *Client) CredentialKeys() (transport.CredentialKeyClient, error) {
+	kc, ok := c.transport.(transport.CredentialKeyClient)
+	if !ok {
+		return nil, &transport.CapabilityUnsupportedError{
+			Message: fmt.Sprintf("credential keys: transport %T does not carry them", c.transport),
+		}
+	}
+	return kc, nil
+}
+
 // ABACPolicies returns an ABACPolicyClient for the tenant's stored ABAC
 // policy documents: create, get, list, update and delete.
 func (c *Client) ABACPolicies() transport.ABACPolicyClient {

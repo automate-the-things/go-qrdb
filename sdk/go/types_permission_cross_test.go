@@ -110,6 +110,8 @@ var sdkCrossScopePermissions = []sdk.Permission{
 	sdk.PermissionBackupVerify,
 	sdk.PermissionSealOfficerRevoke,
 	sdk.PermissionSealStoreManage,
+	sdk.PermissionCredentialsRewrapKey,
+	sdk.PermissionCredentialsKeyStatus,
 }
 
 // TestSDK_CrossScopePermissions_AreTheCanonicalOnes pins the re-exports to
@@ -184,6 +186,8 @@ func TestSDK_CrossScopePermissions_AreTheCanonicalOnes(t *testing.T) {
 		sdk.PermissionBackupVerify:                permission.BackupVerify,
 		sdk.PermissionSealOfficerRevoke:           permission.SealOfficerRevoke,
 		sdk.PermissionSealStoreManage:             permission.SealStoreManage,
+		sdk.PermissionCredentialsRewrapKey:        permission.CredentialsRewrapKey,
+		sdk.PermissionCredentialsKeyStatus:        permission.CredentialsKeyStatus,
 	}
 	if len(pairs) != len(sdkCrossScopePermissions) {
 		t.Fatalf("%d distinct re-exports, want %d: two SDK names share a value", len(pairs), len(sdkCrossScopePermissions))

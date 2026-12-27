@@ -581,6 +581,8 @@ func TestCredentialTools_Registration(t *testing.T) {
 		"qrdb_credential_destroy_versions",
 		"qrdb_credential_set_metadata",
 		"qrdb_credential_describe",
+		"qrdb_credential_rewrap_key",
+		"qrdb_credential_key_status",
 	}
 
 	if len(tools) != len(expectedNames) {
@@ -626,6 +628,8 @@ func TestServer_WithCredentialService(t *testing.T) {
 		"qrdb_credential_destroy_versions",
 		"qrdb_credential_set_metadata",
 		"qrdb_credential_describe",
+		"qrdb_credential_rewrap_key",
+		"qrdb_credential_key_status",
 	} {
 		if _, ok := registeredTools[name]; !ok {
 			t.Errorf("%s not registered", name)

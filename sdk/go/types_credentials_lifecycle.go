@@ -40,6 +40,12 @@ type (
 	CredentialDescribeResponse       = transport.CredentialDescribeResponse
 )
 
+// Response types of the credential data-key verbs.
+type (
+	CredentialKeyWrapping       = transport.CredentialKeyWrapping
+	CredentialKeyStatusResponse = transport.CredentialKeyStatusResponse
+)
+
 // NewSoftwareKeyWrapper returns the software key-wrap strategy over a
 // 32-byte key-encryption key.
 var NewSoftwareKeyWrapper = credentials.NewSoftwareKeyWrapper
