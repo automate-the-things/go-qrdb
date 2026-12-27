@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"runtime"
 	"slices"
@@ -24,6 +25,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
 // tombstoneMinter builds the tombstone a teardown's fence writes:
@@ -95,12 +99,23 @@ func WithTenantUndoGate(required func() error) TenantServiceOption {
 // fence writing an undone tombstone instead of a retired one. While the
 // tenant-undo feature is not active it is DeleteTenant. Both refuse a tenant
 // that carries a provision fence with *ProvisionCleanupRefusedError and
-// remove nothing.
+// remove nothing, unless ctx carries the stamper of the cleanup that took the
+// fence over; see fencedUndo.
 func (s *TenantService) UndoCreateTenant(ctx context.Context, tenantID string) error {
 	if !s.undoActive() {
 		return s.DeleteTenant(ctx, tenantID)
 	}
-	if err := s.deleteTenant(ctx, tenantID, newUndoneTombstone); err != nil {
+	undo, err := newFencedUndo(ctx, tenantID, s.store, s.store.Get, &s.teardownSeams, s.logger)
+	if err != nil {
+		return err
+	}
+	if undo != nil {
+		undo.fenceMoves, undo.removeLocal = s.fenceMoves, s.removeUndoneLocal
+		err = undo.run(ctx, &s.undoAckHolds, s)
+	} else {
+		err = s.deleteTenant(ctx, tenantID, newUndoneTombstone)
+	}
+	if err != nil {
 		return err
 	}
 	// This node acknowledges its own cleanup now rather than at its next
@@ -118,7 +133,16 @@ func (s *kvTenantService) UndoCreateTenant(ctx context.Context, tenantID string)
 	if !s.undoActive() {
 		return s.DeleteTenant(ctx, tenantID)
 	}
-	if err := s.deleteTenant(ctx, tenantID, newUndoneTombstone); err != nil {
+	undo, err := newFencedUndo(ctx, tenantID, s.store, s.store.Get, &s.teardownSeams, s.logger)
+	if err != nil {
+		return err
+	}
+	if undo != nil {
+		err = undo.run(ctx, &s.undoAckHolds, s)
+	} else {
+		err = s.deleteTenant(ctx, tenantID, newUndoneTombstone)
+	}
+	if err != nil {
 		return err
 	}
 	// The teardown above already reclaimed what this service holds; see
@@ -128,6 +152,230 @@ func (s *kvTenantService) UndoCreateTenant(ctx context.Context, tenantID string)
 			slog.String("tenant_id", tenantID), slog.String("error", err.Error()))
 	}
 	return nil
+}
+
+// fencedUndo undoes a create that still has its provision fence, for the
+// cleanup that took the fence over and stamped its claim. The cleanup may
+// itself be replaced at any moment, so no step reads the claim and then
+// writes: the batches of the metadata store compare the fence, and every
+// write to another store compares the stamp there. What a node removes of its
+// own, where nothing is sent, is removed under the lock its creation takes
+// (lockInit), after the fence was read again under that lock.
+//
+// Every step can be repeated, so a cleanup that starts anew under its own
+// claim finishes what the one before it left.
+type fencedUndo struct {
+	id      string
+	store   any
+	read    tombstoneReader
+	stamper provisionUndoStamper
+	seams   *teardownSeams
+	logger  *slog.Logger
+
+	// claim is the exact bytes of the cleanup's fence.
+	claim []byte
+
+	// fenceMoves refuses a tenant whose volume is moving and keeps a move
+	// from starting. Nil on a service whose tenants have no volume.
+	fenceMoves func(ctx context.Context, tenantID string) error
+
+	// removeLocal removes the tenant's home, runtime and barrier. Nil on a
+	// service that has none. Its ctx carries the stamp's compare.
+	removeLocal func(ctx context.Context, u *fencedUndo) error
+}
+
+// newFencedUndo returns the undo of tenantID under the claim that ctx's
+// stamper stamped, or nil when ctx carries no such claim.
+func newFencedUndo(ctx context.Context, tenantID string, store any, read tombstoneReader, seams *teardownSeams, logger *slog.Logger) (*fencedUndo, error) {
+	stamper, ok := ctx.Value((*ProvisionStamper)(nil)).(provisionUndoStamper)
+	if !ok {
+		return nil, nil
+	}
+	_, stamp, err := stamper.Guard(ctx, tenantID)
+	if err != nil || len(stamp.Value) == 0 {
+		return nil, err
+	}
+	return &fencedUndo{
+		id: tenantID, store: store, read: read, stamper: stamper, seams: seams, logger: logger, claim: stamp.Value,
+	}, nil
+}
+
+// run undoes the create. It removes nothing before the tenant's record is
+// gone; a failure after that is *TeardownError, and the tenant keeps its
+// fence, so its id stays taken until a cleanup has run to the end.
+func (u *fencedUndo) run(ctx context.Context, holds *undoAckHolds, r UndoReconciler) error {
+	if u.id == "" {
+		return ErrEmptyTenantID
+	}
+	if err := validateDeletableTenantID(u.id); err != nil {
+		return err
+	}
+	defer holdTeardown(ctx, holds, r, u.logger, u.id)()
+
+	if err := u.retire(ctx); err != nil {
+		return err
+	}
+	guarded, stamp, err := u.stamper.Guard(ctx, u.id)
+	if err != nil {
+		return &TeardownError{TenantID: u.id, Err: err}
+	}
+	released, err := releasedProvision(u.claim)
+	if err != nil {
+		return &TeardownError{TenantID: u.id, Err: err}
+	}
+	if err := u.step(ctx, func() error { return u.seams.revokeCredentials(guarded, u.id) }); err != nil {
+		return err
+	}
+	// The home's stamps go first: once the home is retired nothing reaches
+	// them.
+	if err := u.step(ctx, func() error { return u.stamper.Release(ctx, u.id, u.claim, released, true) }); err != nil {
+		return err
+	}
+	if u.removeLocal != nil {
+		if err := u.removeLocal(guarded, u); err != nil {
+			return err
+		}
+	}
+	for _, step := range []func() error{
+		func() error { return u.seams.reclaim(guarded, u.id) },
+		func() error { return u.seams.releaseIdentitiesUnder(guarded, u.id, stamp) },
+		func() error { return u.stamper.Release(ctx, u.id, u.claim, released, false) },
+		func() error { return relinquishProvision(ctx, u.store, u.read, u.id, u.claim) },
+	} {
+		if err := u.step(ctx, step); err != nil {
+			return err
+		}
+	}
+	u.logger.Info("tenant create undone", slog.String("tenant_id", u.id))
+	return nil
+}
+
+// held returns *ProvisionSupersededError once the fence is not the claim's
+// any more.
+func (u *fencedUndo) held(ctx context.Context) error {
+	return requireProvisionFence(ctx, u.read, u.id, u.claim)
+}
+
+// step runs one step of the teardown while the claim is held. The error of a
+// step that failed because another cleanup took over is
+// *ProvisionSupersededError, whatever the refused store called it.
+func (u *fencedUndo) step(ctx context.Context, do func() error) error {
+	err := u.held(ctx)
+	if err == nil {
+		if err = do(); err == nil {
+			return nil
+		}
+		var superseded *ProvisionSupersededError
+		if errors.As(u.held(ctx), &superseded) {
+			err = superseded
+		}
+	}
+	if torn, ok := errors.AsType[*TeardownError](err); ok {
+		return torn
+	}
+	return &TeardownError{TenantID: u.id, Err: err}
+}
+
+// retire replaces the tenant's record with an undone tombstone, in one batch
+// that compares the claim and the record it read. A tenant whose record is
+// gone and whose tombstone is undone was retired by a cleanup before this
+// one. Databases that remain refuse the undo, and so does a catalog that
+// cannot be listed: a create under a fence has restored databases, so an
+// unreadable catalog never means there are none.
+func (u *fencedUndo) retire(ctx context.Context) error {
+	batch, err := provisionBatch(u.store, u.id)
+	if err != nil {
+		return err
+	}
+	for range maxTenantUpdateAttempts {
+		if err := u.held(ctx); err != nil {
+			return err
+		}
+		record, err := u.read(ctx, metadataPrefix+u.id)
+		if err != nil && !isAbsent(err) {
+			return newStoreError("get", err)
+		}
+		tomb, stored, err := undoneTombstone(ctx, u.read, u.id)
+		if err != nil {
+			return err
+		}
+		if record == nil {
+			if tomb == nil {
+				return ErrTenantNotFound
+			}
+			return nil
+		}
+		if err := u.seams.refuseIfDatabasesRemain(ctx, u.id); err != nil {
+			return err
+		}
+		if u.fenceMoves != nil {
+			if err := u.fenceMoves(ctx, u.id); err != nil {
+				return err
+			}
+		}
+		var info TenantInfo
+		if json.Unmarshal(record, &info) != nil {
+			info = TenantInfo{ID: u.id}
+		}
+		undone, err := json.Marshal(newUndoneTombstone(&info, time.Now().UTC()))
+		if err != nil {
+			return &StoreError{Op: "marshal-tombstone", Err: err}
+		}
+		retired, err := batch.PutAllIfAllUnchanged(ctx,
+			[]kvstore.Guard{
+				{Key: provisionFenceKey(u.id), Value: u.claim},
+				{Key: metadataPrefix + u.id, Value: record},
+				{Key: tombstoneKey(u.id), Value: stored},
+			},
+			[]kvstore.KV{
+				{Key: tombstoneKey(u.id), Value: undone},
+				{Key: metadataPrefix + u.id, Delete: true},
+			})
+		if err != nil {
+			return &StoreError{Op: "put", Err: err}
+		}
+		if retired {
+			u.logger.Info("tenant retired", slog.String("tenant_id", u.id))
+			return nil
+		}
+	}
+	return &ConcurrentUpdateError{TenantID: u.id, Attempts: maxTenantUpdateAttempts}
+}
+
+// removeUndoneLocal is steps 4a and 4b of finishTeardown for a fencedUndo.
+// The init lock is held until the last removal returned: whatever opens the
+// tenant's barrier on this node takes it, so a removal that runs late finds
+// the fence changed and leaves what a successor opened.
+func (s *TenantService) removeUndoneLocal(ctx context.Context, u *fencedUndo) error {
+	defer s.lockInit(u.id)()
+	if s.homes != nil {
+		if err := u.step(ctx, func() error {
+			if err := s.homes.RetireTenantHome(ctx, u.id); err != nil {
+				return &RuntimeStopError{TenantID: u.id, Op: "retire-home", Err: err}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	if closer := s.TenantRuntimeCloser(); closer != nil {
+		if err := u.step(ctx, func() error {
+			if err := closer.CloseTenantRuntime(ctx, u.id); err != nil {
+				return &RuntimeStopError{TenantID: u.id, Op: "close-runtime", Err: err}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return u.step(ctx, func() error {
+		s.keyAttempts.forget(u.id)
+		if err := s.registry.DestroyTenant(ctx, u.id); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
+			return &BarrierError{TenantID: u.id, Op: "destroy", Err: err}
+		}
+		s.tenantCeremonies.Delete(u.id)
+		return nil
+	})
 }
 
 // undoneAckPrefix is the keyspace of the per-node cleanup acknowledgements of

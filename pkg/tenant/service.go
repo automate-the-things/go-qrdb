@@ -1871,6 +1871,11 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 			// the same call. Steps 1 to 3 are already done, and steps 4 and 5
 			// are exactly the steps whose failure leaves this state.
 			if _, tombstoned, tErr := s.deletedAt(ctx, tenantID); tErr == nil && tombstoned {
+				// The undo of a create that still has its fence is resumed
+				// only by the cleanup that holds it; see fencedUndo.
+				if err := refuseFencedCleanup(ctx, s.store.Get, tenantID); err != nil {
+					return err
+				}
 				return s.finishTeardown(ctx, tenantID)
 			}
 		}
@@ -2063,40 +2068,6 @@ func (s *TenantService) finishTeardown(ctx context.Context, tenantID string) err
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
 	s.logger.Info("tenant deleted", slog.String("tenant_id", tenantID))
-	return nil
-}
-
-// refuseIfDatabasesRemain returns *TenantHasDatabasesError when the tenant
-// still owns databases.
-//
-// With no DatabaseLister wired the check cannot be evaluated and the deletion
-// proceeds; see WithDatabaseLister for why that is not a fail-open. An
-// enumeration that FAILS is a different matter and aborts the deletion:
-// "I could not find out" is not the same answer as "none".
-func (s *TenantService) refuseIfDatabasesRemain(ctx context.Context, tenantID string) error {
-	if s.databases == nil {
-		return nil
-	}
-	names, err := s.databases.TenantDatabases(ctx, tenantID)
-	if err != nil {
-		return &DatabaseListError{TenantID: tenantID, Err: err}
-	}
-	if len(names) == 0 {
-		return nil
-	}
-	return &TenantHasDatabasesError{TenantID: tenantID, Databases: names}
-}
-
-// reclaim runs the configured KeyspaceReclaimer over the tenant, wrapping a
-// failure so the caller can tell a reclamation failure (id already retired,
-// re-issue to resume) from a refusal (nothing changed).
-func (s *TenantService) reclaim(ctx context.Context, tenantID string) error {
-	if s.reclaimer == nil {
-		return nil
-	}
-	if err := s.reclaimer.ReclaimTenantKeyspace(ctx, tenantID); err != nil {
-		return &KeyspaceReclaimError{TenantID: tenantID, Err: err}
-	}
 	return nil
 }
 

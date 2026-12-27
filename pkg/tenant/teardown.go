@@ -14,9 +14,12 @@
 package tenant
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
 // ---------------------------------------------------------------------------
@@ -184,6 +187,111 @@ func WithDatabaseLister(l DatabaseLister) TenantServiceOption {
 // TeardownWiring.
 func WithKeyspaceReclaimer(r KeyspaceReclaimer) TenantServiceOption {
 	return func(s *TenantService) { s.SetKeyspaceReclaimer(r) }
+}
+
+// refuseIfDatabasesRemain returns *TenantHasDatabasesError when the tenant
+// still owns databases.
+//
+// With no DatabaseLister wired the check cannot be evaluated and the deletion
+// proceeds; see WithDatabaseLister for why that is not a fail-open. An
+// enumeration that FAILS is a different matter and aborts the deletion:
+// "I could not find out" is not the same answer as "none".
+func (t *teardownSeams) refuseIfDatabasesRemain(ctx context.Context, tenantID string) error {
+	if t.databases == nil {
+		return nil
+	}
+	names, err := t.databases.TenantDatabases(ctx, tenantID)
+	if err != nil {
+		return &DatabaseListError{TenantID: tenantID, Err: err}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return &TenantHasDatabasesError{TenantID: tenantID, Databases: names}
+}
+
+// reclaim runs the configured KeyspaceReclaimer over the tenant, wrapping a
+// failure so the caller can tell a reclamation failure (id already retired,
+// re-issue to resume) from a refusal (nothing changed).
+func (t *teardownSeams) reclaim(ctx context.Context, tenantID string) error {
+	if t.reclaimer == nil {
+		return nil
+	}
+	if err := t.reclaimer.ReclaimTenantKeyspace(ctx, tenantID); err != nil {
+		return &KeyspaceReclaimError{TenantID: tenantID, Err: err}
+	}
+	return nil
+}
+
+// releaseIdentitiesUnder is releaseIdentities for the undo of a fenced
+// create: no claim or entry goes once stamp does not hold. The claims are in
+// the system tenant's store. An index that resolves that store writes it
+// through proposals, which carry ctx's compare. An index over a store of its
+// own writes it directly, so each of its writes is a batch compared with
+// stamp.
+func (t *teardownSeams) releaseIdentitiesUnder(ctx context.Context, tenantID string, stamp kvstore.Guard) error {
+	index, ok := t.identities.(*kvIdentityIndex)
+	if !ok || index.home != nil || index.noHome {
+		return t.releaseIdentities(ctx, tenantID)
+	}
+	stamped := *index
+	stamped.store = func(ctx context.Context) (kvstore.KVStore, error) {
+		store, err := index.store(ctx)
+		if err != nil {
+			return nil, err
+		}
+		batch, err := provisionBatch(store, tenantID)
+		if err != nil {
+			return nil, err
+		}
+		atomic, ok := store.(kvstore.AtomicKVStore)
+		if !ok {
+			return nil, ErrIdentityStoreNotAtomic
+		}
+		return &stampedStore{AtomicKVStore: atomic, batch: batch, tenantID: tenantID, stamp: stamp}, nil
+	}
+	return (&teardownSeams{identities: &stamped}).releaseIdentities(ctx, tenantID)
+}
+
+// stampedStore makes the two writes of an identity release, Put and
+// CompareAndDelete, only while the store holds stamp.
+type stampedStore struct {
+	kvstore.AtomicKVStore
+	batch    provisionBatcher
+	tenantID string
+	stamp    kvstore.Guard
+}
+
+// Put implements kvstore.KVStore.
+func (s *stampedStore) Put(ctx context.Context, key string, value []byte) error {
+	applied, err := s.batch.PutAllIfAllUnchanged(ctx, []kvstore.Guard{s.stamp}, []kvstore.KV{{Key: key, Value: value}})
+	if err != nil {
+		return err
+	}
+	if !applied {
+		return &ProvisionSupersededError{TenantID: s.tenantID}
+	}
+	return nil
+}
+
+// CompareAndDelete implements kvstore.AtomicKVStore.
+func (s *stampedStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	deleted, err := s.batch.PutAllIfAllUnchanged(ctx,
+		[]kvstore.Guard{s.stamp, {Key: key, Value: expected}},
+		[]kvstore.KV{{Key: key, Delete: true}})
+	if err != nil || deleted {
+		return deleted, err
+	}
+	// Which of the two did not hold: a changed key is an answer, a changed
+	// stamp ends the release.
+	stamp, err := s.Get(ctx, s.stamp.Key)
+	if err != nil && !isAbsent(err) {
+		return false, err
+	}
+	if !bytes.Equal(stamp, s.stamp.Value) {
+		return false, &ProvisionSupersededError{TenantID: s.tenantID}
+	}
+	return false, nil
 }
 
 // undoWithoutHome reports whether the bottom-up refusal's listing failure

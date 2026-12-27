@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -331,7 +332,7 @@ func (s *KeyspaceReclaimService) ReclaimDatabaseKeyspace(ctx context.Context, te
 	}
 	// The log marker is read under no write guard: it is a read.
 	unguarded := ctx
-	var held *heldDropFence
+	var held reclaimFence
 	if markerKV != nil {
 		guard, err := dropFencedGuard(tenantID, db, claim)
 		if err != nil {
@@ -383,6 +384,18 @@ func (s *KeyspaceReclaimService) ReclaimDatabaseKeyspace(ctx context.Context, te
 		return supersededDrop(logs(ctx), tenantID, db)
 	}
 	return nil
+}
+
+// reclaimFence is the record in the store being reclaimed that says the
+// reclamation is still its caller's to run.
+type reclaimFence interface {
+	// check returns the caller's superseded error unless the record still
+	// holds what the caller wrote. It is for what no guarded write reaches.
+	check(ctx context.Context) error
+
+	// deleteLocal deletes the keys listed under prefix from local, each batch
+	// comparing the record.
+	deleteLocal(ctx context.Context, local *BackendKVService, prefix string, keys []string) error
 }
 
 // heldDropFence is a database's fence marker holding the tombstone of the
@@ -1088,16 +1101,161 @@ func (s *KeyspaceReclaimService) logFenceKV(ctx context.Context, tenantID, db, i
 // It is idempotent. A keyspace that is already empty is the success case, not
 // a not-found error, which is what lets a re-issued delete finish an
 // interrupted one.
+//
+// A ctx whose write guard compares the tenant's provision stamp
+// (ProvisionStampGuard) is that of the undo of a fenced create: every delete
+// is then compared with the stamp where it is applied, and once another
+// cleanup has stamped the store the call returns
+// *tenant.ProvisionSupersededError. A store that cannot compare is refused
+// with *tenant.ProvisionFenceUnavailableError before anything is deleted.
 func (s *KeyspaceReclaimService) ReclaimTenantKeyspace(ctx context.Context, tenantID string) error {
 	prefixes := TenantKeyPrefixes(tenantID)
 	if len(prefixes) == 0 {
 		return &ReclaimScopeError{TenantID: tenantID}
 	}
+	var held reclaimFence
+	if claim := stampedClaim(ctx, tenantID); claim != nil {
+		if engine, ok := s.system.KV.(fencedEngine); !ok || !engine.comparesInWrite() {
+			return &tenant.ProvisionFenceUnavailableError{TenantID: tenantID}
+		}
+		held = &heldProvisionStamp{kv: s.system.KV, tenantID: tenantID, claim: claim}
+	}
 	if err := s.reclaim(ctx, s.system, prefixes,
-		TenantIndexNamePrefixes(tenantID), tenant.IdentityNamespace(tenantID), nil); err != nil {
+		TenantIndexNamePrefixes(tenantID), tenant.IdentityNamespace(tenantID), held); err != nil {
+		return supersededProvision(err, tenantID)
+	}
+	return supersededProvision(clearCompactionRecords(ctx, s.system.Compaction,
+		func(_ string, st *compaction.State) bool { return st.Tenant == tenantID }), tenantID)
+}
+
+// stampedClaim returns the provision fence ctx's write guard compares
+// tenantID's provision stamp with, nil when it compares none.
+func stampedClaim(ctx context.Context, tenantID string) []byte {
+	key := []byte(ProvisionStampKey(tenantID))
+	for _, frame := range WriteGuardFrom(ctx).compares {
+		c, _, err := protocol.DecodeCompare(frame)
+		if err == nil && bytes.Equal(c.Key, key) && c.Target == byte(CompareValue) && c.Result == byte(CompareEqual) {
+			return c.Value
+		}
+	}
+	return nil
+}
+
+// supersededProvision returns err, the failure of a write made under
+// tenantID's provision stamp, as *tenant.ProvisionSupersededError when the
+// write was refused because the stamp changed.
+func supersededProvision(err error, tenantID string) error {
+	if refused, ok := errors.AsType[*WriteGuardRefusedError](err); ok && refused.Key == ProvisionStampKey(tenantID) {
+		return &tenant.ProvisionSupersededError{TenantID: tenantID}
+	}
+	return err
+}
+
+// heldProvisionStamp is a tenant's provision stamp holding the claim of the
+// cleanup that undoes its create.
+type heldProvisionStamp struct {
+	kv       ReclaimKV
+	tenantID string
+	claim    []byte
+}
+
+// check implements reclaimFence.
+func (f *heldProvisionStamp) check(ctx context.Context) error {
+	current, _, err := readMarker(ctx, f.kv, ProvisionStampKey(f.tenantID))
+	if err != nil {
 		return err
 	}
-	return clearCompactionRecords(ctx, s.system.Compaction, func(_ string, st *compaction.State) bool { return st.Tenant == tenantID })
+	if !bytes.Equal(current, f.claim) {
+		return &tenant.ProvisionSupersededError{TenantID: f.tenantID}
+	}
+	return nil
+}
+
+// deleteLocal implements reclaimFence.
+func (f *heldProvisionStamp) deleteLocal(ctx context.Context, local *BackendKVService, prefix string, keys []string) error {
+	guard := kvstore.Guard{Key: ProvisionStampKey(f.tenantID), Value: f.claim}
+	return deleteLocalGuarded(ctx, local, guard, prefix, keys, &tenant.ProvisionSupersededError{TenantID: f.tenantID})
+}
+
+// undoStamper is the cleanupStamper of a cleanup that goes on to undo the
+// create: tenant.UndoCreateTenant finds in it the claim that was stamped, the
+// compare its writes carry, and the release of the stamps.
+type undoStamper struct {
+	cleanupStamper
+
+	// home are the stamps that go with the tenant's home; the other groups
+	// outlive the tenant.
+	home []stampRecord
+
+	// claim is what was last stamped, nil before the first stamp.
+	claim []byte
+}
+
+// newUndoStamper returns the undoStamper of tenantID for the stores c cleans
+// up. A store that enforces no compare is refused.
+func newUndoStamper(ctx context.Context, c *ProvisionCleanup, tenantID string) (*undoStamper, error) {
+	lasting, err := c.Store.systemStamps(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	groups, err := c.groupStamps(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return &undoStamper{
+		cleanupStamper: cleanupStamper{groups: groups, catalog: c.Store.Catalog},
+		home:           groups[len(lasting):],
+	}, nil
+}
+
+// Stamp implements tenant.ProvisionStamper.
+func (s *undoStamper) Stamp(ctx context.Context, tenantID string, fence []byte, held func(context.Context) error) error {
+	if err := s.cleanupStamper.Stamp(ctx, tenantID, fence, held); err != nil {
+		return err
+	}
+	s.claim = fence
+	return nil
+}
+
+// Guard returns ctx with the compare of the claimed stamp on every proposal,
+// and the same compare as a guard. Both are empty before the first stamp.
+func (s *undoStamper) Guard(ctx context.Context, tenantID string) (context.Context, kvstore.Guard, error) {
+	if s.claim == nil {
+		return ctx, kvstore.Guard{}, nil
+	}
+	guard, err := ProvisionStampGuard(tenantID, s.claim)
+	if err != nil {
+		return nil, kvstore.Guard{}, err
+	}
+	return WithWriteGuard(ctx, guard), kvstore.Guard{Key: ProvisionStampKey(tenantID), Value: s.claim}, nil
+}
+
+// Release swaps claim for released in the stamps of the tenant's home, or in
+// those that outlive the tenant. Two records may be of one store, and a swap
+// whose outcome was unknown may have landed, so a stamp that already holds
+// released is done. A stamp with any other value is a successor's and stays.
+func (s *undoStamper) Release(ctx context.Context, tenantID string, claim, released []byte, home bool) error {
+	stamps := s.groups[:len(s.groups)-len(s.home)]
+	if home {
+		stamps = s.home
+	}
+	for _, stamp := range stamps {
+		swapped, err := stamp.store.CompareAndSwap(ctx, ProvisionStampKey(tenantID), claim, released)
+		if err != nil {
+			return err
+		}
+		if swapped {
+			continue
+		}
+		current, err := stamp.read(ctx)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(current, released) {
+			return &tenant.ProvisionSupersededError{TenantID: tenantID}
+		}
+	}
+	return nil
 }
 
 // clearCompactionRecords clears every record in store's compaction table that
@@ -1153,10 +1311,10 @@ func (s *KeyspaceReclaimService) namespacedTarget(ctx context.Context, tenantID 
 // reclaim deletes every key under keyPrefixes, drops every secondary index
 // named under indexPrefixes, and -- when vectorNS is non-empty -- deletes
 // every vector namespace under it, all from one store. held, when set, is the
-// fence of the drop: it is compared with every batch of keys a local engine
+// fence of the drop or of the cleanup: it is compared with every batch of keys a local engine
 // deletes, and checked under the vector namespace's reclamation lock before
 // any vector namespace is deleted.
-func (s *KeyspaceReclaimService) reclaim(ctx context.Context, t ReclaimTarget, keyPrefixes, indexPrefixes []string, vectorNS string, held *heldDropFence) error {
+func (s *KeyspaceReclaimService) reclaim(ctx context.Context, t ReclaimTarget, keyPrefixes, indexPrefixes []string, vectorNS string, held reclaimFence) error {
 	var fenced func(context.Context) error
 	if held != nil {
 		fenced = held.check
@@ -1186,11 +1344,11 @@ func (s *KeyspaceReclaimService) reclaim(ctx context.Context, t ReclaimTarget, k
 //
 // A local engine has no state machine to evaluate a write guard. When it has
 // a guarded batch and held is set, its keys go in batches of the same size,
-// each comparing the drop's fence marker inside the batch.
+// each comparing held's record inside the batch.
 //
 // A prefix that matches nothing is success, which is what makes a re-issued
 // drop able to finish an interrupted one.
-func reclaimKeys(ctx context.Context, t ReclaimTarget, prefixes []string, held *heldDropFence) error {
+func reclaimKeys(ctx context.Context, t ReclaimTarget, prefixes []string, held reclaimFence) error {
 	if t.KV == nil || len(prefixes) == 0 {
 		return nil
 	}
@@ -1235,13 +1393,20 @@ func reclaimKeys(ctx context.Context, t ReclaimTarget, prefixes []string, held *
 // that apply only while the marker holds the drop's tombstone.
 func (f *heldDropFence) deleteLocal(ctx context.Context, local *BackendKVService, prefix string, keys []string) error {
 	guard := kvstore.Guard{Key: DropFenceKey(f.tenantID, f.db), Value: f.tombstone}
+	return deleteLocalGuarded(ctx, local, guard, prefix, keys, &database.DropSupersededError{Name: f.db, TenantID: f.tenantID})
+}
+
+// deleteLocalGuarded deletes the keys listed under prefix from local, in
+// batches that apply only while guard holds, and returns superseded once one
+// did not.
+func deleteLocalGuarded(ctx context.Context, local *BackendKVService, guard kvstore.Guard, prefix string, keys []string, superseded error) error {
 	for chunk := range slices.Chunk(keys, reclaimRangeDeleteChunkSize) {
 		applied, err := local.deleteGuarded(ctx, guard, chunk)
 		if err != nil {
 			return &ReclaimPrefixError{Prefix: prefix, Op: "delete", Err: err}
 		}
 		if !applied {
-			return &database.DropSupersededError{Name: f.db, TenantID: f.tenantID}
+			return superseded
 		}
 	}
 	return nil

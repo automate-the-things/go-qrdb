@@ -343,6 +343,9 @@ func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, min
 		// is gone but the id is tombstoned, so resume rather than reporting
 		// not-found. Mirrors TenantService.DeleteTenant.
 		if _, tombstoned, tErr := s.deletedAt(ctx, tenantID); tErr == nil && tombstoned {
+			if err := refuseFencedCleanup(ctx, s.store.Get, tenantID); err != nil {
+				return err
+			}
 			return s.finishTeardown(ctx, tenantID)
 		}
 		return ErrTenantNotFound
@@ -424,18 +427,6 @@ func (s *kvTenantService) finishTeardown(ctx context.Context, tenantID string) e
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
 	s.logger.Info("tenant deleted", slog.String("tenant_id", tenantID))
-	return nil
-}
-
-// reclaim runs the configured KeyspaceReclaimer over the tenant. See
-// TenantService.reclaim.
-func (s *kvTenantService) reclaim(ctx context.Context, tenantID string) error {
-	if s.reclaimer == nil {
-		return nil
-	}
-	if err := s.reclaimer.ReclaimTenantKeyspace(ctx, tenantID); err != nil {
-		return &KeyspaceReclaimError{TenantID: tenantID, Err: err}
-	}
 	return nil
 }
 
