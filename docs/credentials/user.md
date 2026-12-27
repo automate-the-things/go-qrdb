@@ -177,6 +177,20 @@ readable: run it again. Both commands need a caller of the system tenant with
 `credentials:rewrap_key` and `credentials:key_status`, which no built-in role
 below Owner holds.
 
+**Add or remove a member.** A new member needs no step of its own: at its first
+credential call it gets the data key from another member, encrypted to it, and
+wraps it with its own key wrapper. (With no key wrapper configured, its
+wrapping appears once it first stores a credential.) `qrdb admin member remove` on the system
+shard removes the member's wrappings of every store, and `qrdb credential
+key-status` then no longer lists its replica. Two cases need you:
+
+- The command reports that key wrappings were not removed, for example because
+  a tenant is sealed. The member is gone; unseal the tenant and run the same
+  command again.
+- The leader refuses to remove itself because it holds the only wrapping of a
+  store. Read a credential of that store on another member, or make another
+  member the leader, and run the command again.
+
 ## Credentials in a tenant
 
 Every tenant has its own credential store. Sign in as a principal of the tenant
@@ -243,8 +257,10 @@ barrier unsealed. See [../barrier-seal/user.md](../barrier-seal/user.md).
 **A credential call fails with "cannot open the credential data key" or "wrapped
 by another key-wrap strategy".** The node was started with another key wrapper
 than the one that wrapped its data key. Start it with the old one in
-`node.WithPreviousCredentialKeyWrapper`. The node never makes a second data
-key in its place.
+`node.WithPreviousCredentialKeyWrapper`. In a cluster the first message also
+means that no other member could hand this node the key: check that another
+member is up and unsealed and that the nodes reach each other's admin address.
+The next call asks again. The node never makes a second data key in its place.
 
 **A tenant's credential call fails with "no dedicated barrier".** The tenant is
 on `prefix` isolation, on the shared system barrier. Credentials need a tenant
