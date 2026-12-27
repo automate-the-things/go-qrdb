@@ -154,7 +154,8 @@ service, as the embedded transport can; `false` means it refuses every
 transaction.
 
 `encodeTxnOp` maps a transaction branch's `OpPut` and `OpDelete` to their write
-opcodes and its `OpGet` and `OpRange` to `OpMVCCRange`. `encodeServiceOp` maps
+opcodes and its `OpGet` and `OpRange` to `OpMVCCRange` (a get carries no range
+end, value or lease). `encodeServiceOp` maps
 the writes of a batch. Any unmapped value fails closed with `UnsupportedTransactionOpError`
 before anything is proposed, rather than defaulting to a write that would
 corrupt the key.
