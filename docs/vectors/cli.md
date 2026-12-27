@@ -1,7 +1,7 @@
 # Vector Database — CLI
 
 > **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
-> Scope: go-qrdb · Last verified: 2026-12-27
+> Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 >
 > "Target" notes describe the vector half of the multi-model database program
@@ -171,19 +171,18 @@ qrdb vector batch-delete --namespace docs --ids 1,2,3
 | `--namespace` | string | namespace name (required) |
 | `--vector` | string | comma-separated float query vector (required) |
 | `--k` | int | number of nearest neighbours (required) |
-| `--min-score` | float | maximum distance: a result farther away is dropped; 0 or less is no bound |
-| `--ef-search` | int | accepted, no effect; set the namespace's `ef_search` index parameter |
+| `--min-score` | float | minimum similarity threshold |
+| `--ef-search` | int | HNSW `ef` parameter (HNSW indexes only) |
 | `--consistency` | string | `default \| leader \| any` |
 | `--shard-id` | uint64 | target shard |
 
 ```bash
 qrdb vector search --namespace docs --vector 0.1,0.2,0.3 --k 10
 qrdb vector search --namespace docs --vector 0.1,0.2,0.3 --k 10 \
-     --min-score 0.25
+     --min-score 0.75 --ef-search 200
 ```
 
-The table columns are `ID`, `SCORE`, `DISTANCE` and `RANK`. `SCORE` equals
-`DISTANCE`: lower is closer.
+The table columns are `ID`, `SCORE`, `DISTANCE` and `RANK`.
 
 ### `qrdb vector search-by-id` — k-NN from an existing vector
 
@@ -194,8 +193,7 @@ Flags: `--namespace` (required), `--id` (required), `--k` (required),
 qrdb vector search-by-id --namespace docs --id 1 --k 5
 ```
 
-Use this instead of fetching a vector and passing it back to `search`. The
-vector itself is not left out of the results, so ask for one more than you need.
+Use this instead of fetching a vector and passing it back to `search`.
 
 ### `qrdb vector search-metadata` — metadata filters only
 
@@ -218,12 +216,8 @@ Flags: `--namespace` (required), `--vector` (required), `--k` (required),
 
 ```bash
 qrdb vector search-hybrid --namespace docs --vector 0.1,0.2,0.3 --k 10 \
-     --filters '{"source":"manual.pdf"}' --min-score 0.3
+     --filters '{"source":"manual.pdf"}' --min-score 0.7
 ```
-
-The filter runs over the `2k` nearest vectors, so the result can hold fewer than
-`--k` although more vectors match. `--min-score` has no effect here over
-the gRPC, Unix and QUIC transports, and `--ef-search` has none on any.
 
 ## Index maintenance
 

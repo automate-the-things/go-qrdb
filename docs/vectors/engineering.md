@@ -1,7 +1,7 @@
 # Vector Database — Engineering Contract
 
 > **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
-> Scope: go-qrdb · Last verified: 2026-12-27
+> Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 >
 > Sections headed **Target** are the vector half of the multi-model database
@@ -225,8 +225,8 @@ text.
   walks the namespace the same way, 1,000 IDs a page, so no vector repeats or
   is skipped when the namespace is larger than a page.
 - **Search targets exactly one namespace.** There is no cross-namespace search.
-- **`ef_search`, the namespace index parameter, applies to HNSW only** and trades
-  recall against latency; `flat` ignores it.
+- **`ef_search` applies to HNSW only** and trades recall against latency; it is
+  ignored by `flat` and has no meaning for it.
 - **Shard ID selects nothing** (measured). Namespaces live in one node-local
   store; see [architecture.md](architecture.md) "Current state". Target:
   removed.
@@ -265,32 +265,24 @@ text.
 | `SearchSimilar` | query vector + `k` | index traversal |
 | `SearchByID` | existing vector ID + `k` | one fetch, then index traversal — avoids shipping the vector twice |
 | `SearchByMetadata` | filter JSON + `limit`/`offset` | metadata scan, no vector maths |
-| `HybridSearch` | query vector + filter JSON + `k` | index traversal for `2k` candidates, then the filter; it can return fewer than `k` although more vectors match |
+| `HybridSearch` | query vector + filter JSON + `k` | traversal with filtering |
 
-`Distance` is the value the index computes for the namespace's metric, and
-`Score` holds the same value. Lower is closer, and results come nearest first:
+`min_score` is a post-filter: a result whose `Score` is below it is dropped. It
+reduces results; it does not make the search cheaper. An absent `min_score` is
+no bound; 0 and negative values are bounds like any other. `Distance` is the
+value the index computes for the namespace's metric. `Score` is the
+similarity, higher is more similar, and results are ordered by it, best first:
 
-| Metric | `Distance` and `Score` |
+| Metric | `Score` |
 |---|---|
-| `cosine` | 1 minus the cosine similarity |
-| `dot_product` | the dot product, negated |
-| `euclidean` | the L2 distance |
-| `manhattan` | the L1 distance |
+| `cosine` | the cosine similarity: 1 minus `Distance` |
+| `dot_product` | the dot product: `Distance` negated |
+| `euclidean`, `manhattan` | 1 / (1 + `Distance`): 1 for an identical vector, falling toward 0 as the distance grows |
 
-`min_score` is, despite its name, a **maximum distance**: a result whose
-`Distance` is above it is dropped. An absent, 0 or negative `min_score` is no
-bound. It is applied after the index traversal, so it reduces results and does
-not make the search cheaper. `SearchSimilar` takes it on every transport.
-`HybridSearch` takes it over REST, MCP and the embedded transport; the gRPC,
-Unix and QUIC handlers do not pass it on. No network transport takes it for
-`SearchByID`.
-
-A request's `ef_search` has no effect: the service does not hand it to the
-index. The namespace's `ef_search` index parameter (default 50) sets the search
-width; see "Namespace update".
-
-`SearchByID` leaves the source vector out of its results only when `ExcludeSelf`
-is set, and no network transport carries that option.
+`min_score` and `ef_search` are options of `SearchSimilar`, `SearchByID` and
+`HybridSearch` on every transport. `ef_search` applies to that request only, on
+an `hnsw` index; absent or 0 keeps the namespace's value. An option a transport
+accepts reaches the service or is refused with a typed error.
 
 ## Error semantics
 

@@ -1,7 +1,7 @@
 # Vector Database — Architecture
 
 > **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
-> Scope: go-qrdb · Last verified: 2026-12-27
+> Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 >
 > "Target design" sections are the vector half of the multi-model database
@@ -63,6 +63,9 @@ node closes it before the vector storage beneath it.
   (`vector:search_similar`, `vector:search_by_id`,
   `vector:search_by_metadata`, `vector:hybrid_search`). Collapsing them would
   make "may run metadata queries" and "may run k-NN" the same grant.
+- **Synchronous index rebuild.** Rejected: a rebuild on a large namespace is a
+  long operation; blocking a request on it turns an ordinary client timeout into
+  an abandoned rebuild with no handle to check on.
 - **Mutable namespace geometry.** Rejected: changing dimension, metric or index
   type invalidates the existing index. Namespaces are created with their
   geometry and it is fixed.
