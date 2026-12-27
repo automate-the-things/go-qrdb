@@ -168,14 +168,21 @@ holds, and record it in `{DataDir}/enrollment-role`:
 | Role | Meaning | Enrollment listener |
 |---|---|---|
 | `first-node` | generated the cluster CA; peers enroll against it | started on **every** boot |
-| `single-node` | generated its own CA, has no peers | never |
-| `joined` | fetched the CA from an existing cluster | never |
+| `single-node` | generated its own CA, has no peers | not started by the role |
+| `joined` | fetched the CA from an existing cluster | not started by the role |
+
+The role decides only what `clusterenroll` itself starts. `qrdbd` also starts
+an anchor listener (`clusterenroll.StartAnchorAdvertiser`) on every other
+unsealed node that holds the self-managed cluster CA certificate, whatever its
+role; it starts none on operator-supplied certificates. `sdk/go/node` runs only
+the listener `Resolve` returns.
 
 **The role is recorded because it cannot be recovered from the material.** A
 data directory left by a first node whose listener started and served, and one
 left by a first node whose listener failed to start, are identical file for
 file: both hold
-`[ca-key.pem ca.pem enrollment-role node-cert.pem node-key.pem noise-key.hex]`.
+`[ca-key.pem ca.pem enrollment-role node-cert.pem node-key.pem noise-key.hex p256-key.hex]`
+(no `noise-key.hex` in FIPS 140-3 mode).
 So no ordering of generate/persist/start lets a later boot tell them apart;
 once the process exits the two leave the same bytes. The role is written
 **before** the CA material for the same reason: material present with no role
@@ -260,8 +267,10 @@ restart that is exactly when a leader elected a moment earlier still refuses
 such reads until it commits an entry in its own term
 (`quicraft.ErrReadIndexNotReady`). The read is therefore retried, with
 bounded backoff for up to 30 seconds, on that error as on a not-leader
-answer (`lifecycle.AwaitClusterCACertificate`); every other error fails the
-boot at once. It is a startup read (see Invariants): each attempt is bounded on
+answer (`lifecycle.AwaitClusterCACertificate`). A node that held no local CA
+key waits through `lifecycle.AwaitReplicatedClusterCACertificate`, which also
+retries while the certificate is still replicating to it. Every other error
+fails the boot at once. It is a startup read (see Invariants): each attempt is bounded on
 its own, so a readback that never returns fails the boot with a logged
 `*server.StartupReadError` instead of hanging it.
 
@@ -376,8 +385,9 @@ without saying so is its own defect.
 
 **An `Advertiser` means "this node advertises enrollment", not "a Noise listener
 is running."** `cmd/qrdbd` registers the `/v1/ca/bootstrap` endpoint — which is
-what SPKI, DANE and direct HTTPS all fetch — on exactly the condition that
-produced a non-`nil` advertiser. Gating that endpoint on the Noise suite instead
+what SPKI, DANE and direct HTTPS all fetch — on every node that holds the
+self-managed cluster CA certificate (`servesAnchor`), in FIPS mode too. Gating
+that endpoint on the Noise suite instead
 would leave a FIPS first node unreachable by *every* method rather than by one,
 silently, which is the shape [Enrollment role](architecture.md#enrollment-role) exists to keep
 out of this package. Ask `Advertiser.NoiseEnabled()` when you need to know about
@@ -439,6 +449,7 @@ lower-level `client.NewMembershipStore()` / `client.NewMembershipReconfigurer()`
 // feature.Feature is the string type declared in pkg/feature.
 const GuardedWrites feature.Feature = "guarded-writes"
 const ClusterShardIDs feature.Feature = "cluster-shard-ids"
+// ... one constant per feature; Supported lists the ones this binary has.
 func Supported() []feature.Feature
 func SupportedNames() []string
 
@@ -461,10 +472,12 @@ func CheckActivated(ctx context.Context, kv ActivationKV) error
 func HostMembership(h ShardMembershipReader) MembershipSource
 ```
 
-- The only emission point of a gated command is `service.guardCommand`. It
-  asks a Host implementing `service.FeatureGatedHost` whether
-  `GuardedWrites` is enabled for the shard; `raftbackend.HostAdapter`
-  implements it from `raftbackend.WithFeatureGate(gate)`. Without a gate, an
+- A gated command is proposed only after its emission point has asked a Host
+  implementing `service.FeatureGatedHost` whether the feature is enabled for
+  the shard. For `GuardedWrites` that point is `service.guardCommand`; each
+  other feature is checked by the service that proposes its command.
+  `raftbackend.HostAdapter` implements the interface from
+  `raftbackend.WithFeatureGate(gate)`. Without a gate, an
   adapter over a host with no transport answers enabled and one over a host
   with a transport answers **not** enabled -- a forgotten gate costs
   atomicity, never divergence. `raftbackend.NewFeatureGate` returns the gate
@@ -495,11 +508,13 @@ func HostMembership(h ShardMembershipReader) MembershipSource
   refuses every data-plane call with the refusal. A `qrdbd` node with no gate still runs `featuregate.CheckActivated`
   at startup.
 - **Admission** is `service.ReplicaAdmitter` (`AdmitReplica`), implemented by
-  `raftbackend.HostAdapter` and `qrdbd`'s raft host adapter from the gate.
+  `raftbackend.HostAdapter` and by the replica host in `pkg/server/lifecycle`
+  (`replicaHost`) from the gate.
   `AdminService.AddMember` (every transport's member add, and dynamic
-  membership's reconfigurer) asks it before `RequestAddNode`;
+  membership's reconfigurer) asks it before
+  `RequestAddNodeWithIdentity`;
   `addObserverReplica` (scale-up and rebalance) asks it before the placement
-  compare-and-swap; the raft host adapter asks again in `AddFollowerNode` and
+  compare-and-swap; the replica host asks again in `AddFollowerNode` and
   `AddObserver`; the placement scheduler drops refused candidates
   (`placement.WithReplicaFilter`, wired in `lifecycle.BuildServices`). A refusal
   is REST 409 and gRPC/QUIC `FailedPrecondition`.
@@ -514,12 +529,12 @@ func HostMembership(h ShardMembershipReader) MembershipSource
   witness), whose release is on record; any other address is refused with
   `UnannouncedCandidateError` before its features are judged, so a node that
   never enrolled cannot join a data shard unannounced. The returned `ConfigBinding` (`ConfigChangeID`,
-  `Required`, `Candidate`, `ReleaseDigest`) is passed by
+  `Required`, `Candidate`, `CandidateReleases`, `ReleaseDigest`) is passed by
   `AdminService.AddMember`/`AddObserverMember` as the add's
   `configChangeIndex` and run through `Gate.ProposeBound`, which holds one
   per-node lock from the `CheckConfigBinding` recheck until the add commits or
   is refused; `ErrStaleConfigChange` or `*StaleConfigurationError` re-admits
-  once. go-quicraft v1.0.0-rc.2 compares `configChangeIndex` in
+  once. go-quicraft compares `configChangeIndex` in
   `Host.requestConfigChange` before queuing and again on the leader's Raft
   worker before it appends the change (`handleLeaderPropose`), both with
   `*StaleConfigChangeError`. It does not check index 0 unless the host sets
@@ -575,7 +590,7 @@ func HostMembership(h ShardMembershipReader) MembershipSource
   is recorded with `PutIfAbsent` -- only the node whose claim created the record
   logs "activated", the others log "observed" -- and a failed write is retried
   on the next refresh, never assumed.
-- **Adopting applied activations.** `ActivationKV` has two reads: `ListAll`
+- **Adopting applied activations.** `ActivationKV` lists keys two ways: `ListAll`
   (linearizable) and `ListStale` (the local replica's applied state); neither
   may filter reserved keys, and `service.KVServicer` satisfies both for the
   `__sys:` prefix. `Start` and `CheckActivated` use `ListAll`, so the
@@ -699,7 +714,7 @@ presents the identical CSR and finds it approved.
 distinct-interface pattern. `AdminService` implements it over go-quicraft's
 `Host.StateMachineHash(shardID)`, which returns the state machine's
 `sm.Hasher` value together with its applied index, and lists the local
-replicas from `GetNodeHostInfo(SkipLogInfo)`. The host reaches the service
+replicas from `NodeHostInfo` with `SkipLogInfo` set. The host reaches the service
 through a capability interface, `service.StateMachineHasher`, that
 `*raft.HostAdapter` satisfies by embedding `*quicraft.Host`, pinned by a
 compile-time assertion in `pkg/service`'s tests — the standalone `backend.LocalBackend` does not, which is
@@ -1088,7 +1103,7 @@ type ImbalanceReport struct {
   rounds measured in time, not in a count of polls.** Before its first Raft
   write -- the auth bootstrap and first boot,
   the cluster-CA path, and database provisioning -- `qrdbd` waits until the
-  system shard knows its leader (`awaitLeader` in `cmd/qrdbd`, which calls
+  system shard knows its leader (`server.AwaitShardLeader`, which repeats
   `server.WaitForShardLeader`: the leader phase of `WaitForShardServing` on its
   own) in rounds of `leaderWaitBudget`: `leaderWaitElections` (120) election
   timeouts, where the election timeout is `ElectionRTT` × `RTTMillisecond` of
@@ -1160,7 +1175,8 @@ type ImbalanceReport struct {
 - **The membership store shares one lessor and watch hub with the SDK
   `Lease()`/`Watch()` surface** — one source of truth, two consumers.
 - **The `Cluster()` facade adds no wire RPCs.** Everything it does is a
-  composition of `Peers`, `GetShardState`, `AddMember` and `RemoveMember`.
+  composition of `Peers`, `GetShardState`, `AddMember`, `RemoveMember`,
+  `PromoteMember` and `TransferLeadership`.
 - **Rebalance `plan` with `DryRun` produces the plan without executing it**;
   `execute` takes a plan as input, so plan and apply are separable.
 
@@ -1208,7 +1224,7 @@ database's owning tenant.
 | A malformed supplied identity | `*cluster.MemberIdentityFormatError`; `INVALID_ARGUMENT` / REST 400 | **yes** |
 | A shard opened or reopened whose leader is elected but never commits in its term within 15s | `*server.ShardReadWaitError` (wraps `server.ErrShardNotReadReady`); the host is not handed out. `qrdbd` refuses to start with `*SystemShardServingError` | **yes** |
 | `qrdbd`'s system shard knows no leader within a round of `leaderWaitBudget` (120 election timeouts) | `*server.ShardLeaderWaitError` (wraps `server.ErrTenantShardNoLeader`), naming the shard, the budget, the time spent and whether the poller was starved, is logged and the next round begins; the wait ends only with the boot context, and a signal returns the context's error as the `wait for leader` step of `*AuthBootstrapError` or `*DatabaseProvisionError` | **yes** |
-| A proposal, a linearizable/follower read, or a committed-membership read (`SyncGetShardMembership`, which admitting a member starts with and which resolves a new member's identity) on a node that knows no leader for the shard (mid-election, or not yet reached by the new leader) | Held by the Raft host adapter (`throughElection` for a proposal, `readThroughLeaderChange` for a read, both in `pkg/backend/raft/leader_wait.go`): it polls `GetLeaderID` with backoff (10 ms doubling to 250 ms) and re-runs the request once a leader is known. At 10 s or the caller's deadline it returns `*raft.LeaderWaitError` wrapping the last `*quicraft.NotLeaderError`, which the service layer's translations (`translateProposeError`, `translateReadError`) still find with `errors.As` and map to `*service.NotLeaderError`: `UNAVAILABLE` / REST 503 `NOT_LEADER` (a membership read's wraps into `*cluster.MembershipReadError`, the member-identity `UNAVAILABLE` refusal). A proposal refused naming a leader, and every other error, is returned at once; a read refused naming a leader, a committed-membership read included, is reissued (the stranded-read row below) | **yes** (retry) |
+| A proposal, a linearizable/follower read, or a committed-membership read (`SyncGetShardMembership`, which admitting a member starts with and which resolves a new member's identity) on a node that knows no leader for the shard (mid-election, or not yet reached by the new leader) | Held by the Raft host adapter (`throughElection` for a proposal, `readThroughLeaderChange` for a read, both in `pkg/backend/raft/leader_wait.go`): it polls `LeaderID` with backoff (10 ms doubling to 250 ms) and re-runs the request once a leader is known. At 10 s or the caller's deadline it returns `*raft.LeaderWaitError` wrapping the last `*quicraft.NotLeaderError`, which the service layer's translations (`translateProposeError`, `translateReadError`) still find with `errors.As` and map to `*service.NotLeaderError`: `UNAVAILABLE` / REST 503 `NOT_LEADER` (a membership read's wraps into `*cluster.MembershipReadError`, the member-identity `UNAVAILABLE` refusal). A proposal refused naming a leader, and every other error, is returned at once; a read refused naming a leader, a committed-membership read included, is reissued (the stranded-read row below) | **yes** (retry) |
 | A leader steps down with a proposal or membership change already in its log | go-quicraft fails the request with `*quicraft.MaybeAppliedError` around a `*quicraft.NotLeaderError` naming no leader. `throughElection` returns it at once without proposing again, and `translateProposeError` / `translateMembershipError` keep it a `ProposeError` / `MembershipError` (outcome unknown, not `ErrNotStored`), so it is neither forwarded nor un-accounted; errclass answers it `UNAVAILABLE` / REST 503 | **yes** (idempotent retry) |
 | A linearizable/follower read in flight when leadership changes hands | go-quicraft fails every request the change strands (`failLeaderChangeRequests`) with a `*quicraft.NotLeaderError` naming the new leader. A `ReadIndex` is otherwise refused only while no leader is known, so for a read that refusal means "stranded", never "served elsewhere": the adapter reissues it (`readThroughLeaderChange`) within the same 10 s bound, and go-quicraft forwards the reissued `ReadIndex` to the new leader. A read has no effect to repeat; a stranded proposal may still commit through the old leader's log and is never reissued | **yes** (reissue) |
 | A linearizable/follower read or a committed-membership read reaching a leader that has not yet committed an entry in its term (just elected; its no-op is in flight) | go-quicraft refuses the `ReadIndex` with the retryable `quicraft.ErrReadIndexNotReady`. The adapter holds the read through it (`readThroughLeaderChange`, `firstCommitPending`) within the same 10 s bound and the caller's deadline, as etcd holds a linearizable read until the new leader's first commit; at the bound it returns `*raft.LeaderWaitError` ("leader had not committed in its term") wrapping the sentinel, still `UNAVAILABLE` / REST 503. A proposal is not held for it | **yes** (retry) |
@@ -1366,12 +1382,12 @@ suite is not served there — the listener still opens, for the P-256 suite — 
   `isolation_raft_scale_test.go`, `cluster_test.go`, `drain_test.go`,
   `cluster_enable_encryption_test.go` — run under
   `make integration-test-<feature>` for the feature `test/integration/features.mk`
-  maps each file to. **Those tests run in CI** in the `integration-features` job
-  (`.github/workflows/ci.yml`), whose six shard legs each run a list of
-  features (`clustering`, `multi-tenancy` and `barrier-seal` among them), required by the `ci-gate` job in CI's full
-  tier, so cluster behaviour is
-  exercised on every push to `main`, every dispatch on `main`, and every
-  non-draft pull request that is not docs-only.
+  maps each file to. **Those tests run in CI** (`.github/workflows/ci.yml`). The
+  `integration-cluster` job runs `clustering` and `cluster-verification`,
+  including on every non-draft pull request that is not docs-only or web-only.
+  The `integration-features` job runs the other features, `multi-tenancy` and
+  `barrier-seal` among them; on a pull request it runs only with the `ci:full`
+  label.
 
 ## Observability
 
