@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build !integration && !qrdbd_webui
+//go:build !integration && !webui
 
 package main
 
@@ -23,6 +23,6 @@ import (
 
 func TestWebUIHandler_ReturnsNil(t *testing.T) {
 	h := webUIHandler()
-	// The !qrdbd_webui build returns nil by definition.
+	// The !webui build returns nil by definition.
 	assert.Nil(t, h, "webUIHandler must return nil when web UI is not embedded")
 }
