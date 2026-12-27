@@ -47,10 +47,27 @@ type homeAuditResolver struct {
 	groups    *logGroups
 }
 
-var _ service.AuditShardResolver = (*homeAuditResolver)(nil)
+var (
+	_ service.AuditShardResolver  = (*homeAuditResolver)(nil)
+	_ service.AuditAppendResolver = (*homeAuditResolver)(nil)
+)
 
 // ResolveAuditShard implements service.AuditShardResolver.
 func (r *homeAuditResolver) ResolveAuditShard(ctx context.Context, tenantID string) (service.Host, uint64, error) {
+	return r.resolve(ctx, tenantID, (*service.SystemShardAuditResolver).ResolveAuditShard)
+}
+
+// ResolveAuditAppend implements service.AuditAppendResolver. It names the
+// group ResolveAuditShard does, except that on a standalone node a strict
+// barrier tenant is refused with *tenant.SystemAuditRouteError: its trail
+// would be appended under the node key.
+func (r *homeAuditResolver) ResolveAuditAppend(ctx context.Context, tenantID string) (service.Host, uint64, error) {
+	return r.resolve(ctx, tenantID, (*service.SystemShardAuditResolver).ResolveAuditAppend)
+}
+
+// resolve routes tenantID, answering an isolated tenant of a standalone node
+// through standalone.
+func (r *homeAuditResolver) resolve(ctx context.Context, tenantID string, standalone func(*service.SystemShardAuditResolver, context.Context, string) (service.Host, uint64, error)) (service.Host, uint64, error) {
 	routed := tenantid.Normalize(tenantID)
 	if tenantid.IsSystem(routed) {
 		return r.host, r.shardID, nil
@@ -65,7 +82,7 @@ func (r *homeAuditResolver) ResolveAuditShard(ctx context.Context, tenantID stri
 	switch info.EffectiveIsolationType() {
 	case tenant.IsolationBarrier, tenant.IsolationVolume, tenant.IsolationRaft:
 		if r.groups.standalone() {
-			return service.NewSystemShardAuditResolver(r.host, r.shardID, r.isolation).ResolveAuditShard(ctx, routed)
+			return standalone(service.NewSystemShardAuditResolver(r.host, r.shardID, r.isolation), ctx, routed)
 		}
 		return r.homeGroup(ctx, routed)
 	default:

@@ -135,3 +135,40 @@ func TestHomeAuditResolver_FailsClosedWithoutAHome(t *testing.T) {
 		})
 	})
 }
+
+// strictIsolation answers every lookup with a tenant whose own policy is
+// strict.
+type strictIsolation struct{ fakeIsolation }
+
+func (s strictIsolation) GetTenant(ctx context.Context, id string) (*tenant.TenantInfo, error) {
+	info, err := s.fakeIsolation.GetTenant(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	info.IsolationPolicy = tenant.TenantIsolationPolicyStrict
+	return info, nil
+}
+
+// TestHomeAuditResolver_StandaloneStrictAppendRefused: on a standalone node a
+// strict barrier tenant's trail is read from the system shard and never
+// appended there, where the node key would seal it. A tenant that is not
+// strict appends.
+func TestHomeAuditResolver_StandaloneStrictAppendRefused(t *testing.T) {
+	ctx := context.Background()
+	lookup := fakeIsolation{"vault": tenant.IsolationBarrier}
+	r := newTestAuditResolver(lookup)
+	r.groups.attachLocal(&seal.BarrierRegistry{}, nil)
+	if _, shardID, err := r.ResolveAuditAppend(ctx, "vault"); err != nil || shardID != auditSystemShard {
+		t.Fatalf("ResolveAuditAppend(vault) = %d, %v; want the system shard", shardID, err)
+	}
+
+	r.isolation = strictIsolation{lookup}
+	host, shardID, err := r.ResolveAuditAppend(ctx, "vault")
+	var refused *tenant.SystemAuditRouteError
+	if !errors.As(err, &refused) || refused.TenantID != "vault" || host != nil || shardID != 0 {
+		t.Fatalf("ResolveAuditAppend(strict vault) = %v, %d, %v; want *tenant.SystemAuditRouteError naming no shard", host, shardID, err)
+	}
+	if _, shardID, err := r.ResolveAuditShard(ctx, "vault"); err != nil || shardID != auditSystemShard {
+		t.Fatalf("ResolveAuditShard(strict vault) = %d, %v; want the system shard", shardID, err)
+	}
+}

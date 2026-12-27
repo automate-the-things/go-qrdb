@@ -341,8 +341,9 @@ that cannot be opened stops the start. No composer is left without one.
 
 The barriers record on the same trail, not a second one: the system barrier,
 every tenant barrier and every database barrier, through the adapter
-`seal.NewComplianceAuditLogger`, keyed by the owning tenant and naming the
-barrier. A Shamir unseal therefore leaves the holders' submissions and the
+`seal.NewComplianceAuditLogger`, naming the barrier. The system barrier's and
+every tenant barrier's records are platform events, keyed by the system
+tenant; a database barrier's are keyed by the database's tenant. A Shamir unseal therefore leaves the holders' submissions and the
 barrier's `quorum-complete` and `unseal` side by side. **Each event has one
 emitter:** a submission and a rekey opening are the holder engine's records,
 and the barrier emits no copy. The list is in
@@ -448,6 +449,23 @@ tenant:
   and `vlog:proof` on its own tenant reads the instance as `--database system
   --log audit`: its head, its entries (each a marshaled audit event) and
   inclusion and consistency proofs that verify against the head.
+- **Append-once onboarding events** (`featuregate.AuditAppendOnce`). An
+  onboarding event carrying the append-once marker is appended once per
+  identity (request id and timestamp, `vlog.Chain.AppendOnce`), its
+  once-record written beside it. An unmarked proposal is appended as before
+  activation, the event, head and tree records and nothing else, so a
+  rolling upgrade leaves the same raw state on every replica. Only marked
+  appends write once-records; an unmarked one consults them read-only
+  (`vlog.Chain.HasOnce`) and appends nothing when a marked append of the
+  same identity has applied, so a pre-activation unmarked proposal that
+  applies after its marked retry leaves one event (before activation no
+  once-record exists, so its apply and replay are unchanged). In the other
+  order, a marked append first looks up an earlier event of its identity in
+  the tenant's event records (`vlog.Chain.RecordOnceIfPresent`, reading
+  through the apply batch) and, finding one, records its once-record and
+  appends nothing, so an unmarked proposal and its marked retry leave one
+  event in either apply order, on live and restored replicas; unmarked
+  commands still write nothing new ([../multi-tenancy/architecture.md](../multi-tenancy/architecture.md)).
 - Both state-machine families (`pkg/store.PebbleStateMachine`,
   `pkg/engine.MVCCEngine`) dispatch the opcode to `Chain`, restore it on open
   and on snapshot recovery, and resync it after a failed apply, as the lease
@@ -497,6 +515,13 @@ What proposes `OpAuditAppend`, and how a caller reads back what it proposed:
   binds `service.SystemShardAuditResolver`, which keeps a barrier tenant's
   trail in the system shard and refuses a volume or raft tenant with
   `*service.DedicatedTenantAuditNotSupportedError`.
+  On a standalone node a barrier tenant whose effective isolation policy is
+  strict gets no append in the system shard, which is under the node key: the
+  append is refused with `*tenant.SystemAuditRouteError`; reads stay allowed.
+  Tightening a barrier tenant to strict (its policy or the cluster floor) is
+  refused with the same error while the tenant has a chain on the system
+  shard, and always on a standalone node; the probe is
+  `service.SystemShardAuditResolver.SystemAuditRoute`.
 - `service.ReplicatedLogger` — the `audit.AuditLogger` that actually encodes
   and proposes `protocol.OpAuditAppend` from an ordinary `Emit` call (and
   answers `Query`/`VerifyTenantChain` by reading back through

@@ -45,6 +45,11 @@ func (s *qrdbServiceServer) CreateUser(ctx context.Context, req *pb.CreateUserRe
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
 	}
 
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersWriteTenant)
+	if oerr != nil {
+		return nil, oerr
+	}
+
 	if len(req.GetRoleIds()) > 0 {
 		if err := s.authMW.AuthorizeRoleAssignmentWriteOnCreate(ctx, s.roleSvc, req.GetTenantId(), req.GetRoleIds()); err != nil {
 			return nil, mapServiceError(err)
@@ -76,6 +81,11 @@ func (s *qrdbServiceServer) GetUser(ctx context.Context, req *pb.GetUserRequest)
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
 	}
 
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersReadTenant)
+	if oerr != nil {
+		return nil, oerr
+	}
+
 	u, err := s.userSvc.GetUser(ctx, req.GetId())
 	if err != nil {
 		return nil, mapServiceError(err)
@@ -88,6 +98,11 @@ func (s *qrdbServiceServer) GetUser(ctx context.Context, req *pb.GetUserRequest)
 func (s *qrdbServiceServer) GetUserByUsername(ctx context.Context, req *pb.GetUserByUsernameRequest) (*pb.UserResponse, error) {
 	if s.userSvc == nil {
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
+	}
+
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersReadTenant)
+	if oerr != nil {
+		return nil, oerr
 	}
 
 	ctx, cerr := s.crossTenantRead(ctx, req.GetTenantId(), permission.UsersRead)
@@ -110,6 +125,11 @@ func (s *qrdbServiceServer) GetUserByEmail(ctx context.Context, req *pb.GetUserB
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
 	}
 
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersReadTenant)
+	if oerr != nil {
+		return nil, oerr
+	}
+
 	ctx, cerr := s.crossTenantRead(ctx, req.GetTenantId(), permission.UsersRead)
 	if cerr != nil {
 		return nil, cerr
@@ -127,6 +147,10 @@ func (s *qrdbServiceServer) GetUserByCertThumbprint(ctx context.Context, req *pb
 	if s.userSvc == nil {
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
 	}
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersReadTenant)
+	if oerr != nil {
+		return nil, oerr
+	}
 
 	u, err := s.userSvc.UserByCertThumbprint(ctx, req.GetThumbprint())
 	if err != nil {
@@ -140,6 +164,11 @@ func (s *qrdbServiceServer) GetUserByCertThumbprint(ctx context.Context, req *pb
 func (s *qrdbServiceServer) AddCertBinding(ctx context.Context, req *pb.AddCertBindingRequest) (*pb.UserResponse, error) {
 	if s.userSvc == nil {
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
+	}
+
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersWriteTenant)
+	if oerr != nil {
+		return nil, oerr
 	}
 
 	// Binding a thumbprint binds a key: the certificate target rule applies.
@@ -164,6 +193,13 @@ func (s *qrdbServiceServer) ActivateWithCertBinding(ctx context.Context, req *pb
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
 	}
 
+	// A qualified activation acts in the named tenant, admitted as the
+	// platform operator's access to that tenant's identity records.
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersWriteTenant)
+	if oerr != nil {
+		return nil, oerr
+	}
+
 	if err := s.authMW.AuthorizeCertBindingTarget(ctx, s.userSvc, req.GetUserId()); err != nil {
 		return nil, mapServiceError(err)
 	}
@@ -181,6 +217,11 @@ func (s *qrdbServiceServer) RemoveCertBinding(ctx context.Context, req *pb.Remov
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
 	}
 
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersWriteTenant)
+	if oerr != nil {
+		return nil, oerr
+	}
+
 	u, err := s.userSvc.RemoveCertBinding(ctx, req.GetUserId(), req.GetThumbprint())
 	if err != nil {
 		return nil, mapServiceError(err)
@@ -193,6 +234,11 @@ func (s *qrdbServiceServer) RemoveCertBinding(ctx context.Context, req *pb.Remov
 func (s *qrdbServiceServer) UpdateUser(ctx context.Context, req *pb.UpdateUserProtoRequest) (*pb.UserResponse, error) {
 	if s.userSvc == nil {
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
+	}
+
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersWriteTenant)
+	if oerr != nil {
+		return nil, oerr
 	}
 
 	updateReq := &user.UpdateUserRequest{
@@ -251,6 +297,11 @@ func (s *qrdbServiceServer) DeleteUser(ctx context.Context, req *pb.DeleteUserRe
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
 	}
 
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersWriteTenant)
+	if oerr != nil {
+		return nil, oerr
+	}
+
 	if err := s.userSvc.DeleteUser(ctx, req.GetId()); err != nil {
 		return nil, mapServiceError(err)
 	}
@@ -264,6 +315,10 @@ func (s *qrdbServiceServer) ListUsers(ctx context.Context, req *pb.ListUsersRequ
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
 	}
 
+	ctx, err := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersReadTenant)
+	if err != nil {
+		return nil, err
+	}
 	ctx, cerr := s.crossTenantRead(ctx, req.GetTenantId(), permission.UsersList)
 	if cerr != nil {
 		return nil, cerr
@@ -297,6 +352,11 @@ func (s *qrdbServiceServer) EnableUser(ctx context.Context, req *pb.EnableUserRe
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
 	}
 
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersWriteTenant)
+	if oerr != nil {
+		return nil, oerr
+	}
+
 	if err := s.userSvc.EnableUser(ctx, req.GetId()); err != nil {
 		return nil, mapServiceError(err)
 	}
@@ -313,6 +373,11 @@ func (s *qrdbServiceServer) ActivatePending(ctx context.Context, req *pb.Activat
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
 	}
 
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersWriteTenant)
+	if oerr != nil {
+		return nil, oerr
+	}
+
 	u, err := user.ActivatePendingOn(ctx, s.userSvc, req.GetUserId())
 	if err != nil {
 		return nil, mapServiceError(err)
@@ -325,6 +390,11 @@ func (s *qrdbServiceServer) ActivatePending(ctx context.Context, req *pb.Activat
 func (s *qrdbServiceServer) DisableUser(ctx context.Context, req *pb.DisableUserRequest) (*emptypb.Empty, error) {
 	if s.userSvc == nil {
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
+	}
+
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersWriteTenant)
+	if oerr != nil {
+		return nil, oerr
 	}
 
 	if err := s.userSvc.DisableUser(ctx, req.GetId()); err != nil {
@@ -340,6 +410,11 @@ func (s *qrdbServiceServer) SuspendUser(ctx context.Context, req *pb.SuspendUser
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
 	}
 
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersWriteTenant)
+	if oerr != nil {
+		return nil, oerr
+	}
+
 	if err := s.userSvc.SuspendUser(ctx, req.GetId()); err != nil {
 		return nil, mapServiceError(err)
 	}
@@ -351,6 +426,11 @@ func (s *qrdbServiceServer) SuspendUser(ctx context.Context, req *pb.SuspendUser
 func (s *qrdbServiceServer) UnsuspendUser(ctx context.Context, req *pb.UnsuspendUserRequest) (*emptypb.Empty, error) {
 	if s.userSvc == nil {
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
+	}
+
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.UsersWriteTenant)
+	if oerr != nil {
+		return nil, oerr
 	}
 
 	if err := s.userSvc.UnsuspendUser(ctx, req.GetId()); err != nil {
@@ -368,6 +448,11 @@ func (s *qrdbServiceServer) UnsuspendUser(ctx context.Context, req *pb.Unsuspend
 func (s *qrdbServiceServer) CreateRole(ctx context.Context, req *pb.CreateRoleRequest) (*pb.RoleResponse, error) {
 	if s.roleSvc == nil {
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "role"})
+	}
+
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.RolesWriteTenant)
+	if oerr != nil {
+		return nil, oerr
 	}
 
 	perms := make([]permission.Permission, len(req.GetPermissions()))
@@ -398,6 +483,11 @@ func (s *qrdbServiceServer) GetRole(ctx context.Context, req *pb.GetRoleRequest)
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "role"})
 	}
 
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.RolesReadTenant)
+	if oerr != nil {
+		return nil, oerr
+	}
+
 	r, err := s.roleSvc.GetRole(ctx, req.GetId())
 	if err != nil {
 		return nil, mapServiceError(err)
@@ -410,6 +500,11 @@ func (s *qrdbServiceServer) GetRole(ctx context.Context, req *pb.GetRoleRequest)
 func (s *qrdbServiceServer) GetRoleByName(ctx context.Context, req *pb.GetRoleByNameRequest) (*pb.RoleResponse, error) {
 	if s.roleSvc == nil {
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "role"})
+	}
+
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.RolesReadTenant)
+	if oerr != nil {
+		return nil, oerr
 	}
 
 	ctx, cerr := s.crossTenantRead(ctx, req.GetTenantId(), permission.RolesRead)
@@ -428,6 +523,11 @@ func (s *qrdbServiceServer) GetRoleByName(ctx context.Context, req *pb.GetRoleBy
 func (s *qrdbServiceServer) UpdateRole(ctx context.Context, req *pb.UpdateRoleProtoRequest) (*pb.RoleResponse, error) {
 	if s.roleSvc == nil {
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "role"})
+	}
+
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.RolesWriteTenant)
+	if oerr != nil {
+		return nil, oerr
 	}
 
 	updateReq := &role.UpdateRoleRequest{
@@ -456,6 +556,11 @@ func (s *qrdbServiceServer) DeleteRole(ctx context.Context, req *pb.DeleteRoleRe
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "role"})
 	}
 
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.RolesWriteTenant)
+	if oerr != nil {
+		return nil, oerr
+	}
+
 	if err := s.roleSvc.DeleteRole(ctx, req.GetId()); err != nil {
 		return nil, mapServiceError(err)
 	}
@@ -469,6 +574,10 @@ func (s *qrdbServiceServer) ListRoles(ctx context.Context, req *pb.ListRolesRequ
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "role"})
 	}
 
+	ctx, err := s.operatorTenantContext(ctx, req.GetTenantId(), permission.RolesReadTenant)
+	if err != nil {
+		return nil, err
+	}
 	ctx, cerr := s.crossTenantRead(ctx, req.GetTenantId(), permission.RolesList)
 	if cerr != nil {
 		return nil, cerr
@@ -517,6 +626,11 @@ func (s *qrdbServiceServer) AssignRole(ctx context.Context, req *pb.AssignRoleRe
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
 	}
 
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.RolesWriteTenant)
+	if oerr != nil {
+		return nil, oerr
+	}
+
 	// The same gate every role-assignment write passes: roles:assign in the
 	// user's tenant, and the role must exist there.
 	if err := s.authMW.AuthorizeRoleAssignment(ctx, s.userSvc, s.roleSvc, req.GetUserId(), req.GetRoleId()); err != nil {
@@ -555,6 +669,11 @@ func (s *qrdbServiceServer) UnassignRole(ctx context.Context, req *pb.UnassignRo
 	}
 	if s.userSvc == nil {
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "user"})
+	}
+
+	ctx, oerr := s.operatorTenantContext(ctx, req.GetTenantId(), permission.RolesWriteTenant)
+	if oerr != nil {
+		return nil, oerr
 	}
 
 	if err := s.authMW.AuthorizeRoleUnassignment(ctx, s.userSvc, req.GetUserId(), req.GetRoleId()); err != nil {
@@ -746,7 +865,7 @@ func (s *qrdbServiceServer) ReconcileBuiltInRolesAllTenants(ctx context.Context,
 	if err := s.authMW.AuthorizeSOExclusive(ctx, "", "reconcile built-in roles in every tenant"); err != nil {
 		return nil, mapServiceError(err)
 	}
-	report, err := role.ReconcileAllTenants(ctx, s.roleSvc, s.tenantSvc)
+	report, err := role.ReconcileAllTenants(ctx, s.roleSvc, s.tenantSvc, s.authMW.OperatorAccessGate(permission.RolesReconcileAll))
 	if err != nil {
 		return nil, mapServiceError(err)
 	}
