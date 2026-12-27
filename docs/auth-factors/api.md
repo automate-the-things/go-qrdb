@@ -1,6 +1,6 @@
 # Authentication Factors and PINs — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Two distinct gRPC services, because there are two distinct factor models:
@@ -23,7 +23,9 @@ The Unix socket transport serves the same gRPC wire over a UDS.
 | Relabel | `PUT /v1/users/factors/{id}/label` | `Relabel` | `userauthfactor.Relabel` | `qrdb_user_authfactor_relabel` | `Client.UserAuthFactors().RelabelAuthFactor` | `user_authfactors:relabel` |
 | Login | `POST /v1/users/factors/login` | `Login` | `userauthfactor.Login` | `qrdb_user_authfactor_login` | `Client.UserAuthFactors().LoginAuthFactor` | `user_authfactors:login` |
 
-The rotate route carries the factor in the request body, not the path.
+The rotate route carries the factor in the request body, not the path. On REST,
+`List` takes the user as the `user_id` query parameter, and `Remove` takes
+`?force=true` to allow removing the last active factor.
 
 ### Delete — undoing an add
 
@@ -160,6 +162,18 @@ the challenge it verifies comes from `challenge_id` in the request body.
 | List | `GET /v1/authfactors/list` | `ListFactors` | `authfactor.List` | `qrdb_authfactor_list` | `Client.AuthFactors().ListFactors` | `authfactor:list` |
 | Revoke | `DELETE /v1/authfactors/{factor}` | `RevokeFactor` | `authfactor.Revoke` | `qrdb_authfactor_revoke` | `Client.AuthFactors().RevokeFactor` | `authfactor:revoke` |
 
+REST bodies:
+
+| Verb | Request | Response |
+|---|---|---|
+| Enroll | `user_id` (required), `tenant_id`, `method_params` | `201` with `enrollment_id`, `factor_name`, `user_id`, `tenant_id`, `metadata`, `enrolled_at` |
+| Challenge | none | `challenge_id`, `enrollment_id`, `nonce` (base64), `expires_at`, `method_data` |
+| Verify | `challenge_id` (required), `value` (base64), `factor_name`, `metadata` | `{ "status": "verified" }` |
+| List | query parameter `subject` | `enrollments`, `total` |
+
+gRPC and Unix name the enrolled party `subject` in `EnrollFactorRequest`, where
+REST says `user_id`.
+
 ### The challenge id is opaque, and carries its own storage location
 
 The `challenge_id` `Challenge` returns is `{bucket}.{factorChallengeID}`:
@@ -280,7 +294,7 @@ not an object with its own CRUD surface.
 
 ## Schemas
 
-Factor add / rotate:
+Factor add, the `Add` request body:
 
 ```json
 { "user_id": 42, "type": "fido2", "label": "yubikey-5",
@@ -307,7 +321,22 @@ The `Add` response is `{ "factor": { … }, "factor_set_version": 4 }`, with
 `factor_set_version` omitted after an unconditional add; the
 `List` response is `{ "factors": [ … ], "total": N, "factor_set_version": V }`.
 
-Login resolves a `(method, lookup key)` tuple to a user:
+The `Rotate` body names the factor to replace and carries the new one in the
+same shape as an add, without the two conditions. The response is
+`{ "new_factor": { … } }`:
+
+```json
+{ "old_factor_id": "<factor-id>",
+  "new_factor": { "type": "mtls", "label": "laptop",
+                  "credential": "<base64>" } }
+```
+
+`Remove` answers `{ "status": "revoked" }`. `Get` and `Relabel` answer
+`{ "factor": { … } }`; the `Relabel` body is `{ "label": "…" }`.
+
+Login resolves a `(method, lookup key)` tuple to a user. The body is
+`{ "type": "mtls", "lookup_key": "<base64>" }`, and the response carries
+`user_id`, `username`, `email`, `tenant_id`, `roles`, `active` and `factor`:
 
 | Method | Lookup key |
 |---|---|
@@ -398,7 +427,11 @@ call is routed to rather than anything in the request:
 
 | Condition | REST | gRPC / Unix |
 |---|---|---|
-| Success | 200 | `OK` |
+| Success | 200; 201 for the ceremony `Enroll` | `OK` |
+| The credential, or its SubjectPublicKeyInfo, is already enrolled in the tenant | 409 | `ALREADY_EXISTS` — `auth.ErrFactorAlreadyExists` |
+| Ceremony `Verify` after the challenge expired | 410 | `FAILED_PRECONDITION` — `*authfactors.ChallengeExpiredError` |
+| Ceremony `Verify` with a response the factor rejects | 401 | `UNAUTHENTICATED` — `*authfactors.VerificationFailedError` |
+| The factor's hardware is unreachable | 503 | `UNAVAILABLE` — `*authfactors.HardwareUnavailableError` |
 | Factor not found, including one held by another tenant | 404 | `NOT_FOUND` |
 | Enrolling a factor for a user in a tenant the caller may not reach | 403 | `PERMISSION_DENIED` — `*tenant.CrossTenantDeniedError` |
 | The caller's tenant is sealed | 503 | `UNAVAILABLE` — `tenant.ErrTenantSealed` |
@@ -432,4 +465,5 @@ every SO PIN check with `*pin.SOPINLockedError{RetryAfter}` (unwraps to
 
 ## Versioning
 
-Factor REST paths are under `/v1/`. Nothing here is deprecated.
+Factor REST paths are under `/v1/`. A node composed without one of the two
+services answers its REST paths with `501`. Nothing here is deprecated.
