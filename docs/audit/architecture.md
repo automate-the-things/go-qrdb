@@ -94,7 +94,7 @@ suppress the trail in the healthy ones.
 
 **A gating decision is not made unless its audit record persisted.**
 
-There are **two gates**, and they run on **one posture**:
+A request passes **two gates**, and they run on **one posture**:
 
 | Gate | What it asserts | Component |
 |---|---|---|
