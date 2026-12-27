@@ -1,6 +1,6 @@
 # Transactions and Batch — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -75,7 +75,7 @@ RPC `PutAllIfAllUnchanged` does, gated by `transaction:execute` (`rpc
 Transaction`'s proto option, and the same permission on REST, QUIC and MCP's
 route tables and the etcd shim). A caller holding `kv:put`/`kv:delete` but
 not `transaction:execute` is refused with `PermissionDenied`. The built-in
-`Operator` role holds both; a narrower, hand-authored role needs
+`operator` role holds both; a narrower, hand-authored role needs
 `transaction:execute` added.
 
 ### Types
@@ -148,9 +148,14 @@ type BatchResponse struct {
 }
 ```
 
-`encodeServiceOp` maps `OpPut` and `OpDelete` to their write opcodes and
-`OpGet` and `OpRange` to `OpMVCCRange` (a get carries no range end, value or
-lease). Any unmapped value fails closed with `UnsupportedTransactionOpError`
+`transport.TransactionServiceReporter` (`HasTransactionService() bool`) is
+implemented by a `TransactionClient` that can be built without a transaction
+service, as the embedded transport can; `false` means it refuses every
+transaction.
+
+`encodeTxnOp` maps a transaction branch's `OpPut` and `OpDelete` to their write
+opcodes and its `OpGet` and `OpRange` to `OpMVCCRange`. `encodeServiceOp` maps
+the writes of a batch. Any unmapped value fails closed with `UnsupportedTransactionOpError`
 before anything is proposed, rather than defaulting to a write that would
 corrupt the key.
 
@@ -184,7 +189,11 @@ op, a write's answer empty. `buildTransactionResponse` decodes it into
 `TransactionResponse.Responses`, one `OpResponse` per op with `Kvs` (full MVCC
 metadata: create and mod revision, version, lease) and `Count`; a malformed
 result is a `TransactionResultError`, and one whose answer count is not the
-executed branch's op count wraps a `TransactionResultShapeError`. Every transport already
+executed branch's op count wraps a `TransactionResultShapeError`. Once the
+cluster feature `etcd-txn` (`featuregate.EtcdTxn`) is active, a transaction
+with a delete is proposed in an extended format
+(`protocol.CmdFlagTxnExtended`), and its result is the one
+`protocol.EncodeTxnResult` writes; `buildTransactionResponse` decodes both. Every transport already
 carries `Kvs` and `Count` through unchanged.
 
 `BatchResponse.Revision` is the single MVCC revision every op in the batch
@@ -289,8 +298,8 @@ hardcodes `"target": 3` is asking for `CompareValue`. The REST `POST /tx` and
   `TestGuardedPlaneConformsOnEverySMType` holds every type to the default's
   answers.
 - **`--transactional` import is all-or-nothing.** Any row error rolls back the
-  entire import. Without it, rows are applied independently and `ImportResult`
-  reports per-row failures.
+  entire import. Without it, the valid rows commit in proposals of at most
+  8 MiB each and `ImportResult` reports per-row failures.
 - **Imports always target the raw KV keyspace.** There is no collection-targeted
   import path.
 - **Every call in the session lifecycle is bounded by the universal
@@ -310,20 +319,20 @@ hardcodes `"target": 3` is asking for `CompareValue`. The REST `POST /tx` and
   and refuse a mismatch on EITHER dimension independently — same tenant,
   different identity is refused; same identity shape, different tenant is
   refused. A session ID grants no authority of its own.
-- **`ImportCommit` applies all staged chunks as one atomic unit** — the
-  combined bytes feed one parse-and-apply path, with the `--transactional`
-  and per-row semantics above. A failure partway through commit
-  (a chunk whose concatenation cannot be parsed, a proposal that is
-  refused) applies nothing: the staged chunks and the session survive a
-  failed commit so the caller can inspect and retry, and are released only
-  on success, on `ImportAbort`, or on lease expiry.
+- **`ImportCommit` parses all staged chunks as one file** — the combined
+  bytes feed one parse-and-apply path. Content that cannot be parsed applies
+  nothing. Only a `--transactional` commit is one atomic unit: without it, a
+  proposal whose outcome is unknown fails the call while the proposals before
+  it stay applied. The staged chunks and the session survive a failed commit
+  so the caller can inspect and retry, and are released only on success, on
+  `ImportAbort`, or on lease expiry.
 - **An abandoned session is reclaimed by lease expiry, not a background
   sweep of its own.** The session's lease is the only liveness mechanism;
   there is no separate timer, cron, or GC pass for import sessions.
 
 ## Error semantics
 
-Typed errors throughout; `fmt.Errorf` is not used.
+Errors are typed.
 
 | Condition | Behavior | Fails closed? |
 |---|---|---|
@@ -336,8 +345,11 @@ Typed errors throughout; `fmt.Errorf` is not used.
 | Lease-bearing op on a `pkg/statemachine` `sm_type` (`memory`, `standard`, `concurrent`, `fast`, `disk`, `highperf`) | the key is bound to the lease in the same commit; a lease the state machine does not hold refuses the whole transaction or batch with lease-not-found, nothing written | **yes** |
 | Lease-bearing op on the `regular` `sm_type` | whole transaction or batch refused as an unsupported capability, nothing written | **yes** |
 | A chunk, or any other single call, exceeds the transport's pre-auth cap | refused before parsing, before authentication on every transport | **yes** |
-| `ImportBegin`'s format cannot be inferred and none given | refused | **yes** |
-| `--transactional` commit, any row fails | whole import rolled back, `ImportResult.Failed > 0` | **yes** |
+| `ImportBegin` with no key field, an unknown format or an invalid value mode | refused, no session created | **yes** |
+| `ImportBegin` before the cluster feature `import-staging` (`featuregate.ImportStaging`) is active | refused (`feature.NotActiveError`) | **yes** |
+| No format given and none can be detected | `ImportCommit` refused (`*ImportParseError`), nothing written, session kept | **yes** |
+| More than 1,000,000 rows, an archive of more than 10,000 entries, or one that expands past 400 MiB | `ImportCommit` refused (`*ImportTooManyRowsError`, `*ImportTooManyEntriesError`, `*ImportArchiveExpandedTooLargeError`), nothing written | **yes** |
+| `--transactional` commit, any row fails | nothing written; the call fails with `*ImportTransactionAbortedError` and returns no `ImportResult` | **yes** |
 | `ImportAppend`'s `seq` is not `lastSeq+1` and not an identical replay of `lastSeq` | refused (`*ImportSequenceError`), nothing staged | **yes** |
 | `ImportAppend`/`ImportCommit`/`ImportAbort` naming an unknown or expired session | refused (`*ImportSessionNotFoundError`) | **yes** |
 | `ImportAppend`/`ImportCommit`/`ImportAbort` from a different (tenant, identity) than `ImportBegin` recorded | refused (`*ImportSessionOwnerError`) | **yes** |
