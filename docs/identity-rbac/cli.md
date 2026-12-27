@@ -1,10 +1,11 @@
 # Identity and RBAC — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Four command groups: `qrdb users`, `qrdb roles`, `qrdb groups` and
-`qrdb abac policy`.
+Four command groups, `qrdb users`, `qrdb roles`, `qrdb groups` and
+`qrdb abac policy`, plus `qrdb enroll`, `qrdb register` and
+`qrdb tenant registration`.
 Authentication factors are
 [../auth-factors/cli.md](../auth-factors/cli.md); certificate issuance is
 [../certificate-authority/cli.md](../certificate-authority/cli.md).
@@ -122,6 +123,45 @@ A token is single-use: a second `qrdb enroll` with the same token gets the
 same opaque refusal an unknown or expired token gets, by design (see
 [user.md](user.md#inviting-somebody-instead)).
 
+### `qrdb register`
+
+Creates your own account in a tenant whose registration mode is `open`
+([user.md](user.md#letting-people-register-themselves)). Like `qrdb enroll` it is a top-level
+command that needs no credential, on every transport. The account gets the
+tenant's built-in `user` role and nothing more.
+
+| Flag | Type | Meaning |
+|---|---|---|
+| `--tenant-id` | string | the tenant to register in (required) |
+| `--username` | string | the account's username (required) |
+| `--email` | string | optional email address |
+| `--name` | string | optional display name |
+| `--csr` | string | submit an existing CSR instead of generating a key here |
+| `--cert` | string | bring your own certificate over the CSR's key, leaf first |
+| `--chain` | string | optional PEM intermediates for `--cert` |
+| `--out` | string | output directory for `cert.pem` (and `key.pem` when the key is generated here); required without `--csr` |
+
+```bash
+qrdb register --server https://db.example.com --tenant-id acme \
+  --username alice --out ./alice
+```
+
+An `invite_only`, unknown or inactive tenant refuses with one and the same
+error. A tenant that holds registrations for approval answers with a pending
+account and no certificate.
+
+### `qrdb tenant registration set <tenant-id> <mode>` / `get <tenant-id>`
+
+`set` takes `invite_only`, `open` or `inherit` (follow the node default,
+`auth.registration_mode`) and needs `tenants:set_registration`; `get` needs
+`tenants:read`. Both print the tenant's own mode and the effective one. The
+system tenant refuses `open`. No flags.
+
+```bash
+qrdb tenant registration set acme open
+qrdb tenant registration get acme
+```
+
 ### `qrdb users cert-binding add|list|remove`
 
 Enrols, lists and withdraws the mTLS certificate bindings of a user — the
@@ -147,23 +187,23 @@ and the thumbprint after `--`, which ends option parsing (POSIX Utility Syntax
 Guideline 10); doing so always is safe, and scripts should.
 
 ```bash
-qrdb users cert-binding add 1f2e... --cert alice.pem
-qrdb users cert-binding add 1f2e... --not-after 2030-01-02T03:04:05Z -- -mfgDIAA4OnmhPXEgQ0d46rNYBLntyNnLUbId3NJ_eg
-qrdb users cert-binding list 1f2e...
-qrdb users cert-binding remove 1f2e... -- 3q2-7w...   # enrol the replacement first
+qrdb users cert-binding add 42 --cert alice.pem
+qrdb users cert-binding add 42 --not-after 2030-01-02T03:04:05Z -- -mfgDIAA4OnmhPXEgQ0d46rNYBLntyNnLUbId3NJ_eg
+qrdb users cert-binding list 42
+qrdb users cert-binding remove 42 -- 3q2-7w...   # enrol the replacement first
 ```
 
 ### `qrdb users get <id>` / `delete <id>` / `enable <id>` / `disable <id>` / `suspend <id>` / `unsuspend <id>`
 
-All take the user **ID**, no flags.
+All take the numeric user **ID**, no flags.
 
 ```bash
-qrdb users get 1f2e...
-qrdb users disable 1f2e...     # blocks authentication, keeps the record
-qrdb users enable 1f2e...
-qrdb users suspend 1f2e...     # administrative hold, refuses even existing tokens
-qrdb users unsuspend 1f2e...
-qrdb users delete 1f2e...      # refused for built-in (System) users
+qrdb users get 42
+qrdb users disable 42     # blocks authentication, keeps the record
+qrdb users enable 42
+qrdb users suspend 42     # administrative hold, refuses even existing tokens
+qrdb users unsuspend 42
+qrdb users delete 42      # refused for built-in (System) users
 ```
 
 `disable` is the reversible option; prefer it over `delete` for an account you
@@ -289,7 +329,7 @@ refused with 403 `SO role required`, and an account holding both `so` and
 ```bash
 qrdb roles get 7a1b...
 qrdb roles get-by-name operator --tenant-id system
-qrdb roles delete 7a1b...        # refused for the five built-in roles
+qrdb roles delete 7a1b...        # refused for a built-in role
 ```
 
 `get-by-name` takes `--tenant-id`, defaulting to the system tenant. **It is how
@@ -321,8 +361,8 @@ Flags: `--tenant-id`, `--page`, `--page-size`.
 
 ```bash
 ROLE=$(qrdb roles get-by-name operator --output json | jq -r .id)
-qrdb roles assign --user 1f2e... --role "$ROLE"
-qrdb roles unassign --user 1f2e... --role "$ROLE"
+qrdb roles assign --user 42 --role "$ROLE"
+qrdb roles unassign --user 42 --role "$ROLE"
 ```
 
 **Both flags take IDs, not names.** This is the most common mistake in this
@@ -367,7 +407,7 @@ vocabulary — anything not in it will be refused by `roles create`.
 |------|---------|---------|
 | `--detail` | `false` | List the catalog through `client.Permissions()` (`ListPermissionCatalog`): every permission with its resource, action and scope, sorted by name. The table has `NAME`, `RESOURCE`, `ACTION` and `SCOPE` columns; `--output json`/`yaml` answers `{"permissions": [{"name", "resource", "action", "scope"}]}`. Needs `permissions:list`. |
 
-Without `--detail` the output is unchanged.
+Without `--detail` the output is the permission names grouped by category.
 
 ```bash
 qrdb roles permissions --output json
@@ -489,9 +529,6 @@ holds the group's roles in addition to its own, from its next request on.
 Group names are unique within a tenant. A group carries only roles of its own
 tenant, and only users of that tenant can be members.
 
-The desktop app manages the same groups under Admin > Groups: list, create,
-edit the description and roles, add and remove members, and delete.
-
 ### `qrdb groups create`
 
 | Flag | Type | Meaning |
@@ -532,9 +569,9 @@ Lists the members: user ID, username and tenant.
 ```bash
 ROLE=$(qrdb roles get-by-name operator --output json | jq -r .id)
 GROUP=$(qrdb groups create --name ops --roles "$ROLE" --output json | jq -r .id)
-qrdb groups add-member --user 1f2e... --group "$GROUP"
+qrdb groups add-member --user 42 --group "$GROUP"
 qrdb groups members "$GROUP"
-qrdb groups remove-member --user 1f2e... --group "$GROUP"
+qrdb groups remove-member --user 42 --group "$GROUP"
 ```
 
 The guards are the role guards. Giving a group roles (`create`, `update
@@ -548,10 +585,10 @@ which stays with the Security Officer, as `roles:delete` does.
 ## ABAC policies
 
 `qrdb abac policy` manages the stored ABAC policy documents of the caller's
-own tenant (the document format is [the ABAC reference](../auth/abac.md)).
+own tenant (the document format is [the policy schema](user.md#policy-schema)).
 Every verb acts on that tenant and works on every transport the root
 `--transport` flag selects. A stored policy does **not** feed the ABAC
-evaluator yet: these verbs store and return documents, and an authorization
+evaluator: these verbs store and return documents, and an authorization
 decision does not change when one is created, updated or deleted.
 
 One flag is shared by every verb:
@@ -645,7 +682,8 @@ refused with "a built-in role cannot be assigned (unassigned) by a
 tenant-agent without the Admin role"; `qrdb roles assign` of the `system`
 tenant's `tenant-agent` id is refused with "the tenant-agent role is
 assignable only within a non-system tenant" (see
-[../auth/roles.md](../auth/roles.md#the-tenant-agent-role-not-a-fips-role)).
+[architecture.md](architecture.md#built-in-roles)). The permissions of each role
+are in [api.md](api.md#built-in-role-grants).
 Their identifiers are deterministic,
 so they are the same on every node. Their permissions are fixed too — the one
 supported way to change them is `qrdb roles reconcile`, which converges them
