@@ -223,6 +223,8 @@ self-managed default and is **entitlement-gated**. `volume_pool` (optional)
 names the volume pool a `volume` or `raft` tenant is placed on; empty uses the
 tenant's default pool, the first of its allowed pools. A tenant's location is a
 volume pool resolved on each node; no request or response names a directory.
+`placement_policy` (optional) carries the tenant's first signed placement
+policy; see [serving-set placement](../serving-set-placement/api.md#with-a-tenants-create).
 
 The first admin:
 
