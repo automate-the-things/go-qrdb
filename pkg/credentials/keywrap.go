@@ -15,15 +15,19 @@ package credentials
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/crypto/aesgcm"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -77,6 +81,10 @@ var (
 	// ErrKeyWrapStrategyMismatch reports a store whose data key was wrapped
 	// by another key-wrap strategy than the one configured.
 	ErrKeyWrapStrategyMismatch = errors.New("credentials: data key was wrapped by another key-wrap strategy")
+	// ErrDataKeyUnavailable reports a member that holds no wrapping of the
+	// data key it can open and could not get the key from another member.
+	// It never makes a second data key instead.
+	ErrDataKeyUnavailable = errors.New("credentials: this member cannot open the credential data key")
 	// ErrDataKeyMissing reports a sealed value in a store with no data key.
 	ErrDataKeyMissing = errors.New("credentials: sealed credential value but no data key")
 	// ErrSealedValueCorrupt reports a sealed value that does not open.
@@ -88,8 +96,8 @@ var (
 // default; go-xkms hardware strategies (TPM 2.0, PKCS#11, cloud KMS)
 // implement the same interface and are passed with WithKeyWrapper.
 //
-// Every node serving one replicated store must be given a KeyWrapper that
-// unwraps the same data key.
+// Every member keeps its own wrapping of the data key, made by its own
+// KeyWrapper, so the members' wrappers need not share a key.
 type KeyWrapper interface {
 	// Name identifies the strategy. It is recorded beside the wrapped key,
 	// so a store is never opened with another strategy's wrapper.
@@ -105,6 +113,20 @@ type KeyWrapper interface {
 // kept in the store.
 func WithKeyWrapper(w KeyWrapper) Option {
 	return func(s *CredentialService) { s.keyWrapper = w }
+}
+
+// WithPreviousKeyWrapper names the key-wrap strategy this node used before
+// the one WithKeyWrapper names. A wrapping of this node that only the
+// previous strategy opens is replaced with one the current strategy made. A
+// nil w, the default, names none.
+func WithPreviousKeyWrapper(w KeyWrapper) Option {
+	return func(s *CredentialService) { s.previousWrapper = w }
+}
+
+// WithReplicaID names the replica whose wrapping of the data key this node
+// keeps. The default, 0, suits a node that has no replica ID.
+func WithReplicaID(id uint64) Option {
+	return func(s *CredentialService) { s.replicaID = id }
 }
 
 // softwareKeyWrapper wraps the data key with AES-256-GCM under a 32-byte
@@ -159,10 +181,60 @@ func openAEAD(key, sealed, aad []byte) ([]byte, error) {
 	return out, nil
 }
 
-// keyringRecord is the stored form of the wrapped data key.
+// keyringRecord is the stored form of the data key: one wrapping for each
+// replica, sorted by replica.
 type keyringRecord struct {
-	Strategy string `json:"strategy"`
-	Wrapped  []byte `json:"wrapped"`
+	Wrappings []keyWrapping `json:"wrappings"`
+}
+
+// keyWrapping is the data key as one replica's wrapper wrapped it.
+type keyWrapping struct {
+	Replica   uint64    `json:"replica"`
+	Wrapper   string    `json:"wrapper"`
+	Wrapped   []byte    `json:"wrapped"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// find returns replica's wrapping, or nil when it has none.
+func (r *keyringRecord) find(replica uint64) *keyWrapping {
+	for i := range r.Wrappings {
+		if r.Wrappings[i].Replica == replica {
+			return &r.Wrappings[i]
+		}
+	}
+	return nil
+}
+
+// wipe zeroes the record's wrapped keys.
+func (r *keyringRecord) wipe() {
+	for i := range r.Wrappings {
+		secure.Wipe(r.Wrappings[i].Wrapped)
+	}
+}
+
+// with returns the record with w in place of its replica's wrapping.
+func (r *keyringRecord) with(w keyWrapping) *keyringRecord {
+	out := &keyringRecord{Wrappings: []keyWrapping{w}}
+	for _, have := range r.Wrappings {
+		if have.Replica != w.Replica {
+			out.Wrappings = append(out.Wrappings, have)
+		}
+	}
+	slices.SortFunc(out.Wrappings, func(a, b keyWrapping) int { return cmp.Compare(a.Replica, b.Replica) })
+	return out
+}
+
+// CredentialKeyWrapping describes one member's wrapping of a credential
+// store's data key. It carries no key material.
+type CredentialKeyWrapping struct {
+	// ReplicaID is the member that keeps the wrapping.
+	ReplicaID uint64
+	// TenantID is the tenant whose store the data key seals.
+	TenantID string
+	// Wrapper is the name of the KeyWrapper that made the wrapping.
+	Wrapper string
+	// CreatedAt is when the wrapping was made.
+	CreatedAt time.Time
 }
 
 // sealedKey reports whether key holds a credential value: the current
@@ -189,6 +261,13 @@ func isSealed(raw []byte) bool { return bytes.HasPrefix(raw, []byte(sealedMagic)
 type sealedStore struct {
 	inner   Store
 	wrapper KeyWrapper // nil: the software strategy with a stored KEK
+	// previous is the strategy this node used before wrapper, or nil.
+	previous KeyWrapper
+	// replica is the member whose wrapping this store reads and writes.
+	replica uint64
+	// deliver asks another member for the data key when this one has no
+	// wrapping it can open; nil when no member can be asked.
+	deliver func(ctx context.Context) ([]byte, error)
 	// active reports whether the sealed format may be written; nil means
 	// always. Until it reports true, values are written in plaintext.
 	active func() bool
@@ -196,6 +275,9 @@ type sealedStore struct {
 	mu sync.Mutex
 	// key is the unwrapped data key; nil until loaded.
 	key []byte
+	// wrapped reports that the loaded key came from, or is stored in, this
+	// replica's own wrapping by wrapper.
+	wrapped bool
 	// legacy is the loaded format record's set of legacy magic keys; nil
 	// until loaded.
 	legacy map[string]bool
@@ -209,7 +291,10 @@ func (s *CredentialService) sealStore(st Store) Store {
 	if _, ok := st.(*sealedStore); ok {
 		return st
 	}
-	return &sealedStore{inner: st, wrapper: s.keyWrapper, active: s.sealedFormatActive}
+	return &sealedStore{
+		inner: st, wrapper: s.keyWrapper, previous: s.previousWrapper,
+		replica: s.replicaID, active: s.sealedFormatActive,
+	}
 }
 
 // sealedFormatGate holds the check that says whether the sealed value format
@@ -221,8 +306,8 @@ type sealedFormatGate struct {
 
 // SetSealedFormatGate sets the check that says whether every member of the
 // cluster reads the sealed value format. Until it reports true, credential
-// values are written in the plaintext format an older binary reads; reads
-// accept both formats at all times. A nil check, the default, writes the
+// values are written in the plaintext format an older binary reads, or, on a
+// service with a KeyWrapper, refused with ErrLifecycleInactive; reads accept both formats at all times. A nil check, the default, writes the
 // sealed format at once, which suits a standalone node. The server sets it
 // on a clustered node to the activation of featuregate.CredentialSealedValues.
 func (s *CredentialService) SetSealedFormatGate(active func() bool) {
@@ -253,60 +338,195 @@ func unsealedStore(st Store) Store {
 // HasGuardedBatch reports the wrapped store's capability.
 func (ss *sealedStore) HasGuardedBatch() bool { return kvstore.HasGuardedBatch(ss.inner) }
 
-// dataKey returns the data key, loading the wrapped key or, when
-// create is set and the store has none, creating it.
+// dataKey returns the data key, loading it from the store's wrappings or,
+// when create is set and the store has none, creating it. create also gives
+// this replica a wrapping of its own when it has none its wrapper opens.
 func (ss *sealedStore) dataKey(ctx context.Context, create bool) ([]byte, error) {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
-	if ss.key != nil {
+	if ss.key != nil && (ss.wrapped || !create) {
 		return ss.key, nil
 	}
+	return ss.loadDataKey(ctx, create, false)
+}
+
+// rewrap replaces this replica's wrapping with one its wrapper makes now.
+// A store with no data key has nothing to replace.
+func (ss *sealedStore) rewrap(ctx context.Context) (replaced bool, err error) {
+	return ss.renew(ctx, true)
+}
+
+// renew gives this replica a wrapping its wrapper opens, and with force a
+// new one even when it has one. It creates no data key.
+func (ss *sealedStore) renew(ctx context.Context, force bool) (bool, error) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	raw, rec, err := ss.readKeyring(ctx)
+	if errors.Is(err, errNoDataKey) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	secure.Wipe(raw)
+	rec.wipe()
+	_, err = ss.loadDataKey(ctx, true, force)
+	return err == nil, err
+}
+
+// loadDataKey is dataKey and renew with mu held.
+func (ss *sealedStore) loadDataKey(ctx context.Context, create, force bool) ([]byte, error) {
 	wrapper, err := ss.keyWrapper(ctx, create)
 	if err != nil {
 		return nil, err
 	}
 	for range rotationMetaRetries {
-		raw, err := ss.inner.Get(ctx, keyringDataKey)
-		if err == nil {
-			key, err := openDataKey(ctx, wrapper, raw)
-			if err != nil {
-				return nil, err
-			}
-			ss.key = key
-			return key, nil
-		}
-		if !errors.Is(err, seal.ErrSecretNotFound) {
-			return nil, &OperationError{Op: "read data key", Cause: err}
-		}
-		if !create {
-			return nil, errNoDataKey
-		}
-		if err := ss.recordFormat(ctx); err != nil {
+		done, err := ss.tryLoadDataKey(ctx, wrapper, create, force)
+		if err != nil {
 			return nil, err
 		}
-		key := make([]byte, dataKeySize)
-		if _, err := rand.Read(key); err != nil {
-			return nil, err
-		}
-		wrapped, err := wrapper.WrapKey(ctx, key)
-		secure.Wipe(key)
-		if err != nil {
-			return nil, &OperationError{Op: "wrap data key", Cause: err}
-		}
-		rec, err := json.Marshal(keyringRecord{Strategy: wrapper.Name(), Wrapped: wrapped})
-		if err != nil {
-			return nil, &OperationError{Op: "encode data key", Cause: err}
-		}
-		// Another node may create the key first; then its key is read.
-		if _, err := ss.inner.PutIfAbsent(ctx, keyringDataKey, rec); err != nil {
-			return nil, &OperationError{Op: "write data key", Cause: err}
+		if done {
+			return ss.key, nil
 		}
 	}
 	return nil, &OperationError{Op: "load data key", Cause: ErrRotationMetaContended}
 }
 
-// openDataKey decodes a stored keyring record and unwraps its data key with
-// wrapper. raw and the record's wrapped key are wiped on every return.
+// tryLoadDataKey is one attempt of loadDataKey. It reports false when the
+// keyring record has to be read again.
+func (ss *sealedStore) tryLoadDataKey(ctx context.Context, wrapper KeyWrapper, create, force bool) (bool, error) {
+	raw, rec, err := ss.readKeyring(ctx)
+	if errors.Is(err, errNoDataKey) && create && ss.key == nil {
+		return false, ss.createDataKey(ctx, wrapper)
+	}
+	if err != nil {
+		return false, err
+	}
+	defer secure.Wipe(raw)
+	defer rec.wipe()
+	key, src, err := ss.openKeyring(ctx, wrapper, rec)
+	if err != nil {
+		return false, err
+	}
+	if !force && (src == fromOwn || (!create && src != fromPrevious)) {
+		ss.keep(key, src == fromOwn)
+		return true, nil
+	}
+	stored, err := ss.replaceWrapping(ctx, wrapper, raw, rec, key)
+	switch {
+	case stored:
+		ss.keep(key, true)
+		return true, nil
+	case !create:
+		// A read needs the key alone; the next write, or a rewrap,
+		// replaces the wrapping.
+		ss.keep(key, false)
+		return true, nil
+	default:
+		secure.Wipe(key)
+		return false, err
+	}
+}
+
+// keep makes key the loaded data key. A key loaded before stays: an
+// operation that got it from dataKey may still be using it.
+func (ss *sealedStore) keep(key []byte, wrapped bool) {
+	if ss.key == nil {
+		ss.key = key
+	} else {
+		secure.Wipe(key)
+	}
+	ss.wrapped = wrapped
+}
+
+// readKeyring returns the stored keyring record and its bytes, or
+// errNoDataKey when the store has none.
+func (ss *sealedStore) readKeyring(ctx context.Context) ([]byte, *keyringRecord, error) {
+	raw, err := ss.inner.Get(ctx, keyringDataKey)
+	if errors.Is(err, seal.ErrSecretNotFound) {
+		return nil, nil, errNoDataKey
+	}
+	if err != nil {
+		return nil, nil, &OperationError{Op: "read data key", Cause: err}
+	}
+	var rec keyringRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		secure.Wipe(raw)
+		return nil, nil, &OperationError{Op: "decode data key", Cause: err}
+	}
+	return raw, &rec, nil
+}
+
+// createDataKey writes a new data key, wrapped for this replica, unless the
+// store has one by then: another member may create it first, and then that
+// key is the store's.
+func (ss *sealedStore) createDataKey(ctx context.Context, wrapper KeyWrapper) error {
+	if err := ss.recordFormat(ctx); err != nil {
+		return err
+	}
+	key := make([]byte, dataKeySize)
+	defer secure.Wipe(key)
+	if _, err := rand.Read(key); err != nil {
+		return err
+	}
+	w, err := ss.wrap(ctx, wrapper, key)
+	if err != nil {
+		return err
+	}
+	rec, err := json.Marshal((&keyringRecord{}).with(w))
+	if err != nil {
+		return &OperationError{Op: "encode data key", Cause: err}
+	}
+	if _, err := ss.inner.PutIfAbsent(ctx, keyringDataKey, rec); err != nil {
+		return &OperationError{Op: "write data key", Cause: err}
+	}
+	return nil
+}
+
+// wrap returns key wrapped by wrapper as this replica's wrapping, made now.
+func (ss *sealedStore) wrap(ctx context.Context, wrapper KeyWrapper, key []byte) (keyWrapping, error) {
+	wrapped, err := wrapper.WrapKey(ctx, key)
+	if err != nil {
+		return keyWrapping{}, &OperationError{Op: "wrap data key", Cause: err}
+	}
+	return keyWrapping{
+		Replica: ss.replica, Wrapper: wrapper.Name(), Wrapped: wrapped, CreatedAt: time.Now().UTC(),
+	}, nil
+}
+
+// replaceWrapping stores a new wrapping of key for this replica in one write
+// guarded on raw, the record rec was read from. The new wrapping is opened
+// and compared with key before the write, so the old one is given up only
+// for one that opens. It reports false when the record changed meanwhile.
+func (ss *sealedStore) replaceWrapping(ctx context.Context, wrapper KeyWrapper, raw []byte, rec *keyringRecord, key []byte) (bool, error) {
+	w, err := ss.wrap(ctx, wrapper, key)
+	if err != nil {
+		return false, err
+	}
+	back, err := unwrapDataKey(ctx, wrapper, &w)
+	if err != nil {
+		return false, err
+	}
+	same := subtle.ConstantTimeCompare(back, key) == 1
+	secure.Wipe(back)
+	if !same {
+		return false, &OperationError{Op: "read back data key", Cause: errWrappingDiffers}
+	}
+	next, err := json.Marshal(rec.with(w))
+	if err != nil {
+		return false, &OperationError{Op: "encode data key", Cause: err}
+	}
+	ok, err := ss.inner.CompareAndSwap(ctx, keyringDataKey, raw, next)
+	if err != nil {
+		return false, &OperationError{Op: "write data key", Cause: err}
+	}
+	return ok, nil
+}
+
+// errWrappingDiffers reports a wrapper whose wrapping opens to another key
+// than the one it was given.
+var errWrappingDiffers = errors.New("the new wrapping opens to another key")
+
 // errNoDataKey reports a store that has no data key yet.
 var errNoDataKey = fmt.Errorf("%w: the store has none", ErrDataKeyMissing)
 
@@ -321,18 +541,66 @@ func (absentKEK) WrapKey(context.Context, []byte) ([]byte, error) { return nil, 
 
 func (absentKEK) UnwrapKey(context.Context, []byte) ([]byte, error) { return nil, ErrDataKeyMissing }
 
-func openDataKey(ctx context.Context, wrapper KeyWrapper, raw []byte) ([]byte, error) {
-	var rec keyringRecord
-	err := json.Unmarshal(raw, &rec)
-	secure.Wipe(raw)
-	if err != nil {
-		return nil, &OperationError{Op: "decode data key", Cause: err}
+// keySource says where openKeyring got the data key.
+type keySource int
+
+const (
+	// fromOwn is this replica's wrapping, opened by the current wrapper.
+	fromOwn keySource = iota
+	// fromPrevious is this replica's wrapping, opened by the previous one.
+	fromPrevious
+	// fromMember is another member's wrapping, or its delivery.
+	fromMember
+)
+
+// openKeyring returns the data key rec holds and where it came from. This
+// replica's own wrapping comes first. Another member's opens only when both
+// were given one key, as with the default strategy, whose key-wrap key is in
+// the store. With neither, the key is asked of another member.
+func (ss *sealedStore) openKeyring(ctx context.Context, wrapper KeyWrapper, rec *keyringRecord) ([]byte, keySource, error) {
+	cause := errNoWrapping
+	if own := rec.find(ss.replica); own != nil {
+		key, err := unwrapDataKey(ctx, wrapper, own)
+		if err == nil {
+			return key, fromOwn, nil
+		}
+		cause = err
+		if ss.previous != nil {
+			key, err := unwrapDataKey(ctx, ss.previous, own)
+			if err == nil {
+				return key, fromPrevious, nil
+			}
+			cause = errors.Join(cause, err)
+		}
 	}
-	defer secure.Wipe(rec.Wrapped)
-	if rec.Strategy != wrapper.Name() {
-		return nil, fmt.Errorf("%w: stored %q, configured %q", ErrKeyWrapStrategyMismatch, rec.Strategy, wrapper.Name())
+	for i := range rec.Wrappings {
+		w := &rec.Wrappings[i]
+		if w.Replica == ss.replica || w.Wrapper != wrapper.Name() {
+			continue
+		}
+		if key, err := unwrapDataKey(ctx, wrapper, w); err == nil {
+			return key, fromMember, nil
+		}
 	}
-	key, err := wrapper.UnwrapKey(ctx, rec.Wrapped)
+	if ss.deliver != nil {
+		key, err := ss.deliver(ctx)
+		if err == nil {
+			return key, fromMember, nil
+		}
+		cause = errors.Join(cause, err)
+	}
+	return nil, fromMember, fmt.Errorf("%w: replica %d: %w", ErrDataKeyUnavailable, ss.replica, cause)
+}
+
+// errNoWrapping reports a member the keyring record holds no wrapping for.
+var errNoWrapping = errors.New("the store holds no wrapping for it")
+
+// unwrapDataKey opens w with wrapper.
+func unwrapDataKey(ctx context.Context, wrapper KeyWrapper, w *keyWrapping) ([]byte, error) {
+	if w.Wrapper != wrapper.Name() {
+		return nil, fmt.Errorf("%w: stored %q, configured %q", ErrKeyWrapStrategyMismatch, w.Wrapper, wrapper.Name())
+	}
+	key, err := wrapper.UnwrapKey(ctx, w.Wrapped)
 	if err != nil {
 		return nil, &OperationError{Op: "unwrap data key", Cause: err}
 	}
@@ -387,7 +655,13 @@ func sealedAAD(key string) []byte { return []byte(sealedAADPrefix + key) }
 // seal returns value sealed for key, or value itself when key holds no
 // credential value.
 func (ss *sealedStore) seal(ctx context.Context, key string, value []byte) ([]byte, error) {
-	if !sealedKey(key) || value == nil || (ss.active != nil && !ss.active()) {
+	if !sealedKey(key) || value == nil {
+		return value, nil
+	}
+	if ss.active != nil && !ss.active() {
+		if ss.wrapper != nil {
+			return nil, fmt.Errorf("%w: a node with a key wrapper writes no plaintext credential value", ErrLifecycleInactive)
+		}
 		return value, nil
 	}
 	dk, err := ss.dataKey(ctx, true)
@@ -655,4 +929,102 @@ func (ss *sealedStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstor
 		sealed[i].Value = v
 	}
 	return ss.inner.PutAllIfAllUnchanged(ctx, held, sealed)
+}
+
+// boundKeyring returns the bound store's sealing decorator.
+func (s *CredentialService) boundKeyring() (*sealedStore, error) {
+	st, err := s.store.current()
+	if err != nil {
+		return nil, err
+	}
+	ss, ok := st.(*sealedStore)
+	if !ok {
+		return nil, ErrStoreUnavailable
+	}
+	return ss, nil
+}
+
+// RewrapCredentialKey replaces this node's wrapping of the store's data key
+// with one its KeyWrapper makes now, in one guarded write. The new wrapping
+// is opened and compared before the write, so an interrupted call leaves
+// the old one in place. A store with no data key is left as it is. The
+// manual strategy keeps no data key: ErrStrategyNotSupported.
+func (s *CredentialService) RewrapCredentialKey(ctx context.Context) error {
+	if s.strategy != StrategyBarrier {
+		return ErrStrategyNotSupported
+	}
+	release, err := s.ensureMigrated(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	ss, err := s.boundKeyring()
+	if err != nil {
+		return err
+	}
+	replaced, err := ss.rewrap(ctx)
+	if err != nil {
+		return err
+	}
+	if replaced {
+		s.emitAudit(ctx, "rewrap_key", "", map[string]any{"replica": s.replicaID, "store_tenant": s.tenantID()})
+	}
+	return nil
+}
+
+// CredentialKeyStatus returns each member's wrapping of the store's data
+// key, sorted by replica, without key material. It is empty while the store
+// has no data key.
+func (s *CredentialService) CredentialKeyStatus(ctx context.Context) ([]CredentialKeyWrapping, error) {
+	if s.strategy != StrategyBarrier {
+		return nil, ErrStrategyNotSupported
+	}
+	release, err := s.ensureMigrated(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	ss, err := s.boundKeyring()
+	if err != nil {
+		return nil, err
+	}
+	raw, rec, err := ss.readKeyring(ctx)
+	if errors.Is(err, errNoDataKey) {
+		return []CredentialKeyWrapping{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer secure.Wipe(raw)
+	defer rec.wipe()
+	out := make([]CredentialKeyWrapping, 0, len(rec.Wrappings))
+	for _, w := range rec.Wrappings {
+		out = append(out, CredentialKeyWrapping{
+			ReplicaID: w.Replica, TenantID: s.tenantID(), Wrapper: w.Wrapper, CreatedAt: w.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+// replacePreviousWrapping replaces a wrapping of this node that only the
+// previous strategy opens, once the store is bound. A failure is logged:
+// the first use of the data key tries again.
+func (s *CredentialService) replacePreviousWrapping(ctx context.Context) {
+	if s.previousWrapper == nil || s.strategy != StrategyBarrier {
+		return
+	}
+	if err := s.admitMu.RLockContext(ctx); err != nil {
+		return
+	}
+	defer s.admitMu.RUnlock()
+	ss, err := s.boundKeyring()
+	if err == nil {
+		rctx, cancel := s.migrationContext(ctx)
+		defer cancel()
+		_, err = ss.renew(rctx, false)
+	}
+	if err != nil {
+		s.logger.Error("credential data key was not wrapped again by the new key wrapper",
+			slog.String("error", err.Error()))
+	}
 }
