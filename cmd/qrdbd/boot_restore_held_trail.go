@@ -14,10 +14,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"sync"
 	"time"
 
@@ -28,11 +29,12 @@ import (
 // before its compliance trail opens. The boot window records the sealed
 // window's holder operations and the restore's own events: a handful. A
 // boot that records more than this refuses the next record rather than
-// dropping an earlier one.
+// dropping an earlier one, and does not start.
 const heldTrailCapacity = 4096
 
-// heldTrailID is the trail's stable destination identifier, the same before
-// and after the trail opens: per-destination delivery state is keyed by it.
+// heldTrailID names the held trail itself, in its errors and as a
+// destination. Per-destination delivery state is never keyed by it: the node
+// delivers to the destinations of the trail it opens (sink).
 const heldTrailID = "boot-restore-trail"
 
 var (
@@ -71,6 +73,12 @@ type heldTrail struct {
 	held   []heldRecord
 	live   audit.AuditLogger
 	closed bool
+	// refused counts the records refused at capacity. The emitter may go on
+	// without its record, so the open fails on them.
+	refused int
+	// dropped counts the held records a failed open did not append, until
+	// Close reports them.
+	dropped int
 }
 
 // The node keeps the held trail as its audit sink for the life of the
@@ -90,7 +98,9 @@ func newHeldTrail(open func(context.Context) (audit.AuditLogger, error)) *heldTr
 // openLive opens the real trail, appends the held records to it in the
 // order they were emitted, and forwards every later record to it. A trail
 // that cannot be opened, or that refuses a record, fails the boot: the
-// opened trail is closed, and every later record is refused.
+// opened trail is closed, and every later record is refused. So does a
+// record refused at capacity, whatever its emitter made of the refusal: the
+// trail would lack it.
 func (t *heldTrail) openLive(ctx context.Context) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -100,10 +110,12 @@ func (t *heldTrail) openLive(ctx context.Context) error {
 	if t.live != nil {
 		return nil
 	}
+	if t.refused > 0 {
+		return t.failOpen(0, fmt.Errorf("%w: %d refused", errHeldTrailFull, t.refused))
+	}
 	live, err := t.open(ctx)
 	if err != nil {
-		t.closed, t.held = true, nil
-		return err
+		return t.failOpen(0, fmt.Errorf("open the trail: %w", err))
 	}
 	for i, rec := range t.held {
 		if rec.onceAttr != "" {
@@ -113,12 +125,32 @@ func (t *heldTrail) openLive(ctx context.Context) error {
 		}
 		if err != nil {
 			err = fmt.Errorf("held record %d of %d: %w", i+1, len(t.held), err)
-			t.closed, t.held = true, nil
-			return &audit.WriteError{Backend: heldTrailID, Err: errors.Join(err, live.Close())}
+			return t.failOpen(i, errors.Join(err, live.Close()))
 		}
 	}
 	t.held, t.live = nil, live
 	return nil
+}
+
+// failOpen refuses every later record after an open that failed with err,
+// and keeps the count of the held records it did not append for Close. The
+// caller holds t.mu.
+func (t *heldTrail) failOpen(appended int, err error) error {
+	t.dropped = len(t.held) - appended
+	t.closed, t.held = true, nil
+	return &audit.WriteError{Backend: heldTrailID, Err: err}
+}
+
+// sink returns the trail the node records on: the one openLive opened, so
+// that its destinations are named as on a boot without a restore, or t while
+// that is not open.
+func (t *heldTrail) sink() audit.AuditLogger {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.live == nil {
+		return t
+	}
+	return t.live
 }
 
 // opened returns the open trail, or nil while records are held. A closed
@@ -152,15 +184,39 @@ func (t *heldTrail) emitHeld(ev audit.AuditEvent, onceAttr string) (live audit.A
 		}
 	}
 	if len(t.held) >= heldTrailCapacity {
+		t.refused++
 		return nil, false, &audit.WriteError{Backend: heldTrailID, Err: errHeldTrailFull}
 	}
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	}
-	// The caller may reuse its attributes once Emit returns.
-	ev.Attributes = maps.Clone(ev.Attributes)
+	// The caller may reuse its attributes, and what they refer to, once Emit
+	// returns.
+	if ev.Attributes, err = ownedAttributes(ev.Attributes); err != nil {
+		return nil, false, &audit.WriteError{Backend: heldTrailID, Err: err}
+	}
 	t.held = append(t.held, heldRecord{event: ev, onceAttr: onceAttr})
 	return nil, true, nil
+}
+
+// ownedAttributes returns attrs in the form the trail file records them,
+// which shares no value with attrs. A number keeps its digits. Attributes the
+// file could not record are an error now, not when the trail opens.
+func ownedAttributes(attrs map[string]any) (map[string]any, error) {
+	if attrs == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(attrs)
+	if err != nil {
+		return nil, fmt.Errorf("encode the attributes: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var owned map[string]any
+	if err := dec.Decode(&owned); err != nil {
+		return nil, fmt.Errorf("decode the attributes: %w", err)
+	}
+	return owned, nil
 }
 
 // Emit holds ev until the trail opens, or appends it to the open trail.
@@ -184,9 +240,10 @@ func (t *heldTrail) EmitOnce(ctx context.Context, ev audit.AuditEvent, attr stri
 
 // emitOnce appends ev once to every trail live writes to. The node's trail
 // is an aggregate, which cannot append idempotently itself, so each of its
-// destinations is asked. One that cannot (the operational log) takes ev
-// unless every destination that can already held it. Every destination is
-// tried; the errors are joined.
+// destinations is asked. One that cannot (the operational log) took ev when
+// the first of the others did, so it takes ev only when none of them held it
+// already: the ring of a new process is empty while the trail file holds what
+// was restored. Every destination is tried; the errors are joined.
 func emitOnce(ctx context.Context, live audit.AuditLogger, ev audit.AuditEvent, attr string) (bool, error) {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
@@ -195,6 +252,7 @@ func emitOnce(ctx context.Context, live audit.AuditLogger, ev audit.AuditEvent, 
 		plain    []audit.AuditLogger
 		errs     []error
 		keyed    bool
+		present  bool
 		appended bool
 	)
 	for _, trail := range audit.Destinations(live) {
@@ -207,12 +265,15 @@ func emitOnce(ctx context.Context, live audit.AuditLogger, ev audit.AuditEvent, 
 		added, err := once.EmitOnce(ctx, ev, attr)
 		errs = append(errs, err)
 		appended = appended || added
+		present = present || (err == nil && !added)
 	}
 	if keyed && !appended {
 		return false, errors.Join(errs...)
 	}
-	for _, trail := range plain {
-		errs = append(errs, trail.Emit(ctx, ev))
+	if !present {
+		for _, trail := range plain {
+			errs = append(errs, trail.Emit(ctx, ev))
+		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return false, err
@@ -276,13 +337,14 @@ func (t *heldTrail) VerifyChainSet(ctx context.Context) (*audit.ChainVerificatio
 // DestinationID names the trail.
 func (t *heldTrail) DestinationID() string { return heldTrailID }
 
-// Close closes the open trail. Records still held belong to a boot restore
-// that never completed: they are dropped, and Close reports how many.
+// Close closes the open trail. Records still held, or that a failed open did
+// not append, belong to a boot restore that never completed: they are
+// dropped, and Close reports how many, once.
 func (t *heldTrail) Close() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	live, dropped := t.live, len(t.held)
-	t.closed, t.held, t.live = true, nil, nil
+	live, dropped := t.live, len(t.held)+t.dropped
+	t.closed, t.held, t.live, t.dropped = true, nil, nil, 0
 	if live != nil {
 		return live.Close()
 	}
