@@ -1960,7 +1960,9 @@ func loadTenantBundleSigning(infra Infra) (*service.TenantBundleSigner, [][]byte
 //
 // Its views refuse a volume- or raft-isolated tenant with
 // *service.IsolationBackendUnavailableError: the stores that hold such a
-// tenant's databases are composed after BuildServices. It has no key for a
+// tenant's databases are composed after BuildServices. Before the tenant's
+// home is attached the refusal is tenant.ErrTenantHomeNotAttached. The store
+// has no key for a
 // strictly isolated tenant, whose export is refused with
 // *service.TenantExportStrictKeyError.
 //
