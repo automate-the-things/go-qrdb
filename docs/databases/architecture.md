@@ -912,8 +912,11 @@ store instead of walking it (see "Drop under a binding").
   pair, on every engine, whichever store serves the database — not by the
   store, because most stores are shared and cannot tell one sealed database
   from the rest. A database opened from disk with a barrier starts sealed.
-  Sealing is a node's own state, not replicated: a database sealed on one node
-  of a cluster is still served by any node on which it is unsealed.
+  Once the cluster has activated `cluster-seal`, a seal is a replicated record:
+  every node holding the barrier seals it and every node refuses the database.
+  Before that, a database sealed on one node is still served by any node on
+  which it is unsealed. An unseal clears the record, but opens the barrier only
+  on the node that ran it.
 - **Secrets set on a database are write-only.** A Raft discovery secret
   (static or multicast shared secret, bootstrap token) goes in with a request
   and never comes out: every transport reports only that it is set. The
@@ -941,7 +944,7 @@ policies, rekey and revocation that serve the system and tenant barriers.
   barrier, each under its own enrolment.
 - **Holder identity.** Enrolment has the ceremony CA issue the holder's
   certificate as `CN=<username>`, `OU=[<database's tenant>, <profile>]`, with
-  no SAN; the CSR contributes only its public key. A holder certificate
+  one SAN, the URI `spiffe://<database's tenant>/user/<username>`; the CSR contributes only its public key. A holder certificate
   authenticates with no roles, as for every other scope.
 - **Lifecycle.** A database is created with `barrier: {enabled: true, mode:
   "shamir", sharesRequired: M, sharesTotal: N}` and no secret. It then has a
@@ -985,9 +988,10 @@ policies, rekey and revocation that serve the system and tenant barriers.
   therefore cannot create one; the storage binding (target design) allows it,
   as it does the passphrase barrier.
 - **Where it lives.** The database barrier's wrapped key and holder roster
-  live with the barrier's metadata in the database's dedicated store, beside
-  the passphrase barrier's: a Shamir database barrier needs a dedicated store
-  exactly as a passphrase one does. Holder records live under the database's
+  live in the barrier's metadata store, as a passphrase barrier's key does.
+  That store is in the database's configuration directory, apart from the
+  dedicated store that holds the data. A Shamir database barrier needs a
+  dedicated store exactly as a passphrase one does. Holder records live under the database's
   barrier (encrypted at rest once it is initialized). After a restart the
   database opens sealed and its holders' authority is re-installed; a quorum
   unseals it.
