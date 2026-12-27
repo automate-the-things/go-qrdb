@@ -57,9 +57,10 @@ func billingPolicy(tenantID string) *abac.Policy {
 		Kind:       abac.PolicyKind,
 		Metadata:   abac.PolicyMetadata{Name: "billing", Tenant: tenantID},
 		Spec: abac.PolicySpec{
-			Subjects: abac.SubjectSelector{Services: []string{principalName}},
+			Subjects: abac.SubjectSelector{Services: []string{principalName, principalPayroll, principalReports}},
 			Rules: []abac.Rule{
 				{Name: "read", Effect: abac.EffectAllow, Actions: []string{"get"}, Resources: []string{"kv"}},
+				{Name: "watch", Effect: abac.EffectAllow, Actions: []string{"watch"}, Resources: []string{"watch"}},
 				{Name: "no-delete", Effect: abac.EffectDeny, Actions: []string{"delete"}, Resources: []string{"kv"}},
 			},
 		},
