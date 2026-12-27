@@ -114,3 +114,73 @@ func TestRewrapCredentialKey_CancelledWhileTheStoreIsBusy(t *testing.T) {
 	svc.replacePreviousWrapping(ended)
 	assert.Equal(t, before, readRecord(t, mem))
 }
+
+// A member that reads no key-wrap key, or is asked by a call that has ended,
+// delivers nothing and removes nothing.
+func TestDataKeyForMember_FaultsDeliverNothing(t *testing.T) {
+	ctx := context.Background()
+	f := newKeyringFaultStore()
+	svc := keyringService(t, f, 1)
+	require.NoError(t, svc.StoreCredential(ctx, "db", []byte("v1")))
+	before := readRecord(t, f)
+
+	f.failGet[keyringKEKKey] = true
+	key, err := svc.DataKeyForMember(ctx, "two")
+	opErr(t, err, "read key-wrap key")
+	assert.Nil(t, key)
+	f.failGet[keyringKEKKey] = false
+
+	svc.admitMu.Lock()
+	defer svc.admitMu.Unlock()
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	key, err = svc.DataKeyForMember(ended, "two")
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, key)
+	_, err = svc.RemoveKeyWrapping(ended, 1)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, before, readRecord(t, f))
+}
+
+// sealOnlyWrapper wraps, but opens nothing it wrapped.
+type sealOnlyWrapper struct{ KeyWrapper }
+
+func (sealOnlyWrapper) UnwrapKey(context.Context, []byte) ([]byte, error) {
+	return nil, errKeyringFault
+}
+
+// A delivered key whose new wrapping does not open is not written, and the
+// store stays readable for the member that holds it.
+func TestKeyring_DeliveredKeyIsNotKeptUnderAWrappingThatDoesNotOpen(t *testing.T) {
+	ctx := context.Background()
+	mem := seal.NewMemoryBackend()
+	one := keyringService(t, mem, 1, WithKeyWrapper(namedWrapper(t, "tpm", 1)))
+	require.NoError(t, one.StoreCredential(ctx, "db", []byte("v1")))
+	before := readRecord(t, mem)
+
+	two := keyringService(t, mem, 2, WithKeyWrapper(sealOnlyWrapper{namedWrapper(t, "hsm", 2)}))
+	two.SetDataKeyDeliverer(func(ctx context.Context, _ string) ([]byte, error) {
+		return one.DataKeyForMember(ctx, "two")
+	})
+	require.ErrorIs(t, two.StoreCredential(ctx, "api", []byte("v2")), errKeyringFault)
+	assert.Equal(t, before, readRecord(t, mem))
+	requireCredential(t, one, "db", "v1")
+}
+
+// When neither the current wrapper nor the previous one opens this member's
+// wrapping, the error names both causes.
+func TestKeyring_PreviousWrapperOpensNothingEither(t *testing.T) {
+	ctx := context.Background()
+	mem := seal.NewMemoryBackend()
+	key := credentialPrefix + "db"
+	require.NoError(t, (&sealedStore{inner: mem, wrapper: namedWrapper(t, "tpm", 1), replica: 1}).Put(ctx, key, []byte("v")))
+
+	ss := &sealedStore{
+		inner: mem, replica: 1,
+		wrapper: namedWrapper(t, "hsm", 2), previous: sealOnlyWrapper{namedWrapper(t, "tpm", 1)},
+	}
+	_, err := ss.Get(ctx, key)
+	require.ErrorIs(t, err, ErrDataKeyUnavailable)
+	require.ErrorIs(t, err, ErrKeyWrapStrategyMismatch)
+	require.ErrorIs(t, err, errKeyringFault)
+}
