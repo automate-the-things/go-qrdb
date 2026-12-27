@@ -33,10 +33,10 @@ import (
 )
 
 // =============================================================================
-// Mock HNSW Index for coverage tests
+// HNSW index stub: each method calls its hook, or returns a zero value
 // =============================================================================
 
-type coverageMockHNSWIndex struct {
+type stubHNSWIndex struct {
 	insertFn   func(id uint64, vec []float32) error
 	deleteFn   func(id uint64) error
 	searchFn   func(query []float32, k int) ([]*interfaces.HNSWSearchResult, error)
@@ -44,35 +44,35 @@ type coverageMockHNSWIndex struct {
 	getStatsFn func() *interfaces.HNSWStats
 }
 
-func (m *coverageMockHNSWIndex) Insert(id uint64, vec []float32) error {
+func (m *stubHNSWIndex) Insert(id uint64, vec []float32) error {
 	if m.insertFn != nil {
 		return m.insertFn(id, vec)
 	}
 	return nil
 }
 
-func (m *coverageMockHNSWIndex) Delete(id uint64) error {
+func (m *stubHNSWIndex) Delete(id uint64) error {
 	if m.deleteFn != nil {
 		return m.deleteFn(id)
 	}
 	return nil
 }
 
-func (m *coverageMockHNSWIndex) Search(query []float32, k int) ([]*interfaces.HNSWSearchResult, error) {
+func (m *stubHNSWIndex) Search(query []float32, k int) ([]*interfaces.HNSWSearchResult, error) {
 	if m.searchFn != nil {
 		return m.searchFn(query, k)
 	}
 	return nil, nil
 }
 
-func (m *coverageMockHNSWIndex) Count() int64 {
+func (m *stubHNSWIndex) Count() int64 {
 	if m.countFn != nil {
 		return m.countFn()
 	}
 	return 0
 }
 
-func (m *coverageMockHNSWIndex) GetStats() *interfaces.HNSWStats {
+func (m *stubHNSWIndex) GetStats() *interfaces.HNSWStats {
 	if m.getStatsFn != nil {
 		return m.getStatsFn()
 	}
@@ -1007,7 +1007,7 @@ func TestVectorGetIndexStats_WithHNSWIndex(t *testing.T) {
 	svc, _ := newCoverageVecSvc(t, "stats-ns", 128, 0)
 
 	// Inject a mock HNSW index into the service
-	mockIndex := &coverageMockHNSWIndex{
+	mockIndex := &stubHNSWIndex{
 		countFn: func() int64 { return 500 },
 		getStatsFn: func() *interfaces.HNSWStats {
 			return &interfaces.HNSWStats{
@@ -1085,7 +1085,7 @@ func TestVectorGetIndexStats_NilStats(t *testing.T) {
 	svc, _ := newCoverageVecSvc(t, "stats-ns", 128, 0)
 
 	// Index that returns nil stats
-	mockIndex := &coverageMockHNSWIndex{
+	mockIndex := &stubHNSWIndex{
 		countFn:    func() int64 { return 10 },
 		getStatsFn: func() *interfaces.HNSWStats { return nil },
 	}
@@ -1108,7 +1108,7 @@ func TestVectorGetIndexStats_ZeroNodeCountStats(t *testing.T) {
 	svc, _ := newCoverageVecSvc(t, "stats-ns", 128, 0)
 
 	// Index that returns stats with zero node count
-	mockIndex := &coverageMockHNSWIndex{
+	mockIndex := &stubHNSWIndex{
 		countFn: func() int64 { return 0 },
 		getStatsFn: func() *interfaces.HNSWStats {
 			return &interfaces.HNSWStats{
@@ -1137,7 +1137,7 @@ func TestVectorGetIndexStats_MaxLayerZero(t *testing.T) {
 	svc, _ := newCoverageVecSvc(t, "stats-ns", 64, 0)
 
 	// Stats with MaxLayer=0 should use maxLayers=1 in the calculation
-	mockIndex := &coverageMockHNSWIndex{
+	mockIndex := &stubHNSWIndex{
 		countFn: func() int64 { return 100 },
 		getStatsFn: func() *interfaces.HNSWStats {
 			return &interfaces.HNSWStats{
@@ -1178,7 +1178,7 @@ func TestVectorGetIndexStats_MaxLayerZero(t *testing.T) {
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // =============================================================================
-// GAP 2b: EnsureNamespace idempotency tests
+// EnsureNamespace idempotency tests
 // =============================================================================
 
 // TestVectorStoreAdapter_EnsureNamespace_Idempotent verifies that calling
@@ -1262,7 +1262,7 @@ func TestVectorStoreAdapter_EnsureNamespace_DefaultMetric(t *testing.T) {
 }
 
 // =============================================================================
-// GAP 3: WithEncryptor no-op test
+// WithEncryptor no-op test
 // =============================================================================
 
 // TestWithEncryptor_NilBarrierIsNoOp verifies that
@@ -1292,8 +1292,8 @@ func TestWithEncryptor_NilBarrierIsNoOp(t *testing.T) {
 
 // TestVectorService_BatchDeleteVectors_RemovesFromLiveIndex verifies that a
 // successful BatchDeleteVectors removes every deleted ID from the live HNSW
-// index, so SearchSimilar no longer returns it (Codex P1 on #1608). It needs
-// the real HNSW index, hence the qrdb_vector build tag.
+// index, so SearchSimilar no longer returns it. It needs the real HNSW
+// index, hence the qrdb_vector build tag.
 func TestVectorService_BatchDeleteVectors_RemovesFromLiveIndex(t *testing.T) {
 	const ns = "bdv-index-ns"
 	svc, _ := newFullVecSvc(t, ns, 3)
@@ -1365,7 +1365,7 @@ func TestVectorService_BatchDeleteVectors_RemovesFromLiveIndex(t *testing.T) {
 // verifies that an upsert of an ID racing a batch delete of it is applied to
 // the live HNSW index after the delete's index removal, in the order storage
 // took the writes: storage keeps the upserted vector, so SearchSimilar must
-// return it (Codex round 1 P1 on #1606).
+// return it.
 func TestVectorService_BatchDeleteVectors_ConcurrentUpsertKeepsIndexEntry(t *testing.T) {
 	const ns = "bdv-race-ns"
 	svc, store := newFullVecSvc(t, ns, 3)
@@ -1440,7 +1440,8 @@ func TestVectorService_BatchDeleteVectors_ConcurrentUpsertKeepsIndexEntry(t *tes
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// The rebuild half of vector_close_test.go. It is tagged because of what a
+// The rebuild half of the Close tests, whose compaction half is in
+// vector_construction_test.go. It is tagged because of what a
 // rebuild does, not because of what it compiles against: without
 // qrdb_vector, hnsw.NewHNSWIndex is the stub that returns ErrNotCompiled, so
 // a rebuild fails before it scans storage and never reaches the gate these
