@@ -13,7 +13,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// RAG coverage-uplift tests for the QUIC SDK transport. These tests require
+// RAG tests for the QUIC SDK transport. These tests require
 // the qrdb_vector build tag because they reference RAG types and methods that
 // are only compiled under that tag.
 

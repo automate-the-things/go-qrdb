@@ -11,12 +11,9 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Second coverage-uplift file for the QUIC SDK transport. Targets the
-// remaining sub-91% functions by adding unmarshal-error paths, extra
-// closed-path guards, and success paths for methods at ~66-88% coverage:
-// CeremonyCustodian closed paths, CredentialStore/Retrieve, call/callContext
-// paths, TSRichQuery, role-resolve error paths, quicCustodianToInfo nil/ts
-// paths.
+// Tests of the QUIC SDK transport against a fake wire server: a server error or
+// an undecodable response reaches the caller as a typed error, a closed
+// transport refuses the call, and credentials and custodians arrive intact.
 
 package quic
 
@@ -24,23 +21,33 @@ import (
 	"context"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // ---------------------------------------------------------------------------
-// CredentialStore / CredentialRetrieve success paths (62.5% / 66.7%)
-// Already have closed from transport_closed_test.go; add success+error paths.
+// CredentialStore / CredentialRetrieve: the value makes the round trip, a server error is returned.
 // ---------------------------------------------------------------------------
 
 func TestE2E_CredentialStore_Success(t *testing.T) {
+	got := make(chan []byte, 1)
 	srv, tr := startE2EServer(t)
-	srv.SetResponder("credential.Store", func(_ []byte) (uint16, []byte) {
+	srv.SetResponder("credential.Store", func(payload []byte) (uint16, []byte) {
+		got <- payload
 		return wire.StatusOK, nil
 	})
 	if err := tr.CredentialStore(context.Background(), "key", []byte("val")); err != nil {
 		t.Fatalf("CredentialStore: %v", err)
+	}
+	var req pb.CredentialStoreRequest
+	if err := proto.Unmarshal(<-got, &req); err != nil {
+		t.Fatalf("decode the request the server received: %v", err)
+	}
+	if req.GetName() != "key" || string(req.GetValue()) != "val" {
+		t.Fatalf("server received %v, want key with value val", &req)
 	}
 }
 
@@ -49,9 +56,8 @@ func TestE2E_CredentialStore_RPCError(t *testing.T) {
 	srv.SetResponder("credential.Store", func(_ []byte) (uint16, []byte) {
 		return wire.StatusError, []byte("store failed")
 	})
-	if err := tr.CredentialStore(context.Background(), "key", []byte("val")); err == nil {
-		t.Fatal("expected error")
-	}
+	err := tr.CredentialStore(context.Background(), "key", []byte("val"))
+	assertQuicRPCError(t, err, "credential.Store", "store failed")
 }
 
 func TestE2E_CredentialRetrieve_Success(t *testing.T) {
@@ -94,7 +100,7 @@ func TestE2E_CredentialRetrieve_UnmarshalError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// GetRoleByName / ResolvePermissions (75.0%) — RPCError paths
+// GetRoleByName / ResolvePermissions: a server error is returned
 // ---------------------------------------------------------------------------
 
 func TestE2E_GetRoleByName_RPCError(t *testing.T) {
@@ -116,7 +122,7 @@ func TestE2E_ResolvePermissions_RPCError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// TSRichQuery — additional RPC-error path (covers the 77.3% remaining branch)
+// TSRichQuery: a server error is returned
 // ---------------------------------------------------------------------------
 
 func TestE2E_TSRichQuery_RPCError2(t *testing.T) {
@@ -129,9 +135,7 @@ func TestE2E_TSRichQuery_RPCError2(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Backup unmarshal-error paths for GetBackup/VerifyBackup
-// (transport_backup.go shows 83.3% for those two, meaning the unmarshal branch
-// is not covered)
+// GetBackup / VerifyBackup: an undecodable response is an error
 // ---------------------------------------------------------------------------
 
 func TestE2E_Backup_GetBackup_UnmarshalError(t *testing.T) {
@@ -224,10 +228,7 @@ func TestE2E_Embedding_ListModels_UnmarshalError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Additional closed-path guards for methods at 88.9% coverage
-// (those methods have 2 uncovered statements: the closed return)
-// Note: most are already covered in transport_closed_test.go; these cover
-// the remainder that aren't included there.
+// A closed transport refuses these calls with ClosedError.
 // ---------------------------------------------------------------------------
 
 func TestQUICExtraClosed_Auth(t *testing.T) {
@@ -299,7 +300,7 @@ func TestQUICExtraClosed_DatabaseBarrier(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// GetUserByCertThumbprint / AddCertBinding unmarshal-error paths (83.3%)
+// GetUserByCertThumbprint / AddCertBinding: an undecodable response is an error
 // ---------------------------------------------------------------------------
 
 func TestE2E_Auth_GetUserByCertThumbprint_UnmarshalError(t *testing.T) {
@@ -340,18 +341,12 @@ func TestQUIC_CallContext_WithTimeout(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// AuthFactor unmarshal-error paths (VerifyFactor, ListFactors, RevokeFactor at 85-86%)
+// VerifyFactor, ListFactors, RevokeFactor: server errors and undecodable
+// responses are returned as errors
 // ---------------------------------------------------------------------------
 
-// The responder method names below are "authfactor.*", which is what
-// transport_authfactor.go actually calls. They read "factor.*" until
-// go-qrdb#124, so the responder never matched: the fake server fell through to
-// its unregistered-method default and these tests were exercising the
-// StatusUnimplemented path while claiming to exercise StatusError. That passed
-// only because both statuses mapped to *transport.RequestError. Giving
-// StatusUnimplemented its own typed error surfaced the mismatch, so the fix is
-// to make the tests call what they say they call rather than to loosen the
-// assertion.
+// The responders are registered under the "authfactor.*" names the transport
+// calls; any other name would exercise the server's unimplemented answer.
 
 func TestE2E_AuthFactor_VerifyFactor_RPCError(t *testing.T) {
 	srv, tr := startE2EServer(t)
@@ -385,7 +380,5 @@ func TestE2E_AuthFactor_RevokeFactor_RPCError(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// DeleteBackup unmarshal-error path (87.5%) — the proto.Marshal error branch
-// is hard to hit; test the call error path separately by using a slow server.
-// Instead add closed path test that wasn't covered before.
+// DeleteBackup: a closed transport refuses the call
 // ---------------------------------------------------------------------------
