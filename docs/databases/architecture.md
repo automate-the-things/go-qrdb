@@ -1,7 +1,23 @@
 # Databases — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE for shipped behaviour; APPROVED, not yet implemented, for the target design** ·
+> Scope: go-qrdb · Last verified: 2026-10-26
 > Conflicts with this document are defects. Fix them here first.
+>
+> This document has two layers, and each section says which layer it is in.
+>
+> - **Current state** sections describe the code as shipped.
+> - **Target design** sections are the requirements contract for the
+>   multi-model database program: every database supports every engine on the
+>   storage backend it chose, for every tenant isolation mode. Of the design,
+>   rule 3 below (the `engine` field's removal) has shipped, and so has
+>   owner-node forwarding for non-replicated backends.
+>   `database.ResolveBinding` (`pkg/database/binding.go`) with its typed
+>   refusals is written, and its one production caller
+>   (`NewObjstoreTenantEncryptor` in `pkg/server/lifecycle`) uses it to pick the
+>   encryptor scope only. The data plane does not resolve through it yet, so
+>   the rest of the target design is not implemented. Every design question,
+>   with its options and the decision, is in "Decisions" at the end.
 
 ## Problem
 
@@ -17,16 +33,26 @@ lives under, for every kind of data it holds.
 
 ## Rules this design implements
 
-- **Vector and time series work the same way as every other engine** and are
-  tenant scoped: they live in the database's storage binding, under the
-  tenant's encryptor and data root.
-- Custodian and secret-material handling is unaffected by this design.
-- **The database drop fence ships behind a cluster feature gate**, and so does
-  every new Raft command this program adds (the vector commands and the
-  time-series retention command). A node proposes a gated command only once the
-  gate reports that every member of the group applies it; until then the
-  capability that needs it is refused with a typed error rather than proposed
-  into a group that would reject it.
+1. **Databases are multi-model.** Every database supports every engine — plain
+   KV, MVCC and transactions, SQL/relational, collections, secondary indexes,
+   vector, time series, leases and watches — on its chosen backend.
+2. **The storage backend is a database-level option, and nothing hardcodes
+   it.** memory, file, pebble, raft and objstore are all per-database choices,
+   honoured by every engine. No node flag, no SQL statement and no boot path
+   substitutes its own backend for the one the database recorded.
+3. **The `engine` field is removed** from the database configuration, the
+   persisted metadata and every API. **Shipped.**
+4. **Vector and time series work the same way as every other engine** and are
+   tenant scoped: they live in the database's storage binding, under the
+   tenant's encryptor and data root.
+5. Custodian and secret-material handling is unaffected by this design.
+6. **The database drop fence ships behind a cluster feature gate**, and so does
+   every new Raft command this program adds (the vector commands and the
+   time-series retention command). A node proposes a gated command only once the
+   gate reports that every member of the group applies it; until then the
+   capability that needs it is refused with a typed error rather than proposed
+   into a group that would reject it.
+7. **Every design question is decided**, in "Decisions" below.
 
 ## Current state
 
@@ -139,21 +165,69 @@ Supporting facts:
 
 ## Target design — shape chosen
 
+A **database** is a first-class, independently configured, multi-model
+container inside a tenant. It records one storage choice, and every engine it
+serves is built over that choice.
+
+```
+tenant  (isolation mode: prefix | barrier | volume | raft)
+  └── database  (backend, raft options, data dir, barrier, protocols)
+        └── storage binding  — one per database, resolved from the above
+              ├── KV · MVCC · transactions · batch · sequences
+              ├── SQL / relational catalog and rows
+              ├── collections · secondary indexes
+              ├── vector namespaces and their ANN indexes
+              ├── time series points, metric index, retention
+              ├── leases · watches · locks (derived)
+              └── optional MySQL / PostgreSQL / etcd wire protocols
+```
+
 ### The storage binding
 
-A **storage binding** is the placement of one `(tenant, database)`.
-`database.ResolveBinding` (`pkg/database/binding.go`) computes it from the
-database's record, the tenant's record and the node's defaults, without I/O.
-The data plane does not resolve through it: its one caller,
-`NewObjstoreTenantEncryptor` in `pkg/server/lifecycle`, uses it to pick the
-encryptor scope of an objstore database.
+A **storage binding** is the resolved, concrete placement of one
+`(tenant, database)`. It is computed from three inputs and nothing else:
+
+1. the database's own record — `backend`, `raft` options, `replicas`,
+   `data_dir`, `barrier`;
+2. the owning tenant's record — isolation mode, data root, barrier;
+3. the node's **defaults**, consulted only for a field the database record
+   left empty at creation, and then written into the record, so the record is
+   complete and the default is never consulted again for that database.
 
 A binding has exactly two kinds:
 
-| Kind | Backends | Replicated |
-|---|---|---|
-| **local** | `memory`, `file`, `pebble`, `objstore` | no |
-| **raft** | `raft` | yes |
+| Kind | Backends | Host that applies writes | Replicated |
+|---|---|---|---|
+| **local** | `memory`, `file`, `pebble`, `objstore` | an engine-direct local host over the database's own store — the same host type standalone nodes use today | no |
+| **raft** | `raft` | the database's Raft group; its state machine is the same engine over its own state storage | yes |
+
+**Both kinds run the same engine over the same storage interface through the
+same apply path.** A write is a command proposed to the binding's host; the
+host applies it through the engine's apply batch, whether that host is a Raft
+group or the local engine-direct host. This is what makes "every engine on
+every backend" one implementation rather than five: an engine that is correct
+over `storage.Storage` inside the apply batch is correct on every backend, and
+replication is the host's property, not the engine's.
+
+The service bundle — KV, MVCC, batch, transactions, leases, watches, indexes,
+time series, vector, collections, and the SQL services derived from them — is
+built by **one** builder over the binding's host. There is no second, partial
+bundle for any kind of database.
+
+### Resolution model
+
+```
+ResolveBinding(database record, tenant record, node defaults) → Binding | typed refusal
+Materialize(Binding) → open store + host + watch hub + lease driver
+Build(host) → the full service bundle, cached per (tenant, database, generation)
+```
+
+`ResolveBinding` is a pure function: no I/O, table-testable over every cell of
+the matrix below. `Materialize` opens or attaches the store and host exactly
+once per binding per node. A request resolves `(tenant, database)` to its
+binding and is served by that binding's bundle. The composite
+`<tenant>/<db>/` key prefix is not part of the data plane of any
+database that has its own store.
 
 ### Tenant isolation × backend composition
 
@@ -260,8 +334,10 @@ Node configuration keeps only what is genuinely a property of the node:
 | `storage.volume_pools` | where volume and raft tenants' data roots are allocated |
 | Raft tuning, data directory root, listeners | unchanged |
 
-Each entry of the `databases:` boot list is provisioned with its own backend,
-like any API create.
+Removed as node-level overrides: `databases[0].backend` applied to the whole
+node (a standalone node's store is `storage.backend` alone), the hardcoded backend in SQL `CREATE DATABASE`, and `--sql-database`
+deriving its backend from `--sm`. The `databases:` boot list stays; each entry
+is provisioned with its own backend like any API create.
 
 ### Drop under a binding
 
@@ -311,10 +387,25 @@ store only.
 
 ## Target design — alternatives rejected
 
+- **Keep the tenant isolation mode as the thing that decides the store, and
+  treat the database backend as advisory.** Rejected by rule 2: a recorded setting that does not decide anything is a
+  setting operators rely on and cannot see is ignored.
+- **Per-engine stores inside one database** (a vector store beside a KV store
+  beside a time-series store). Rejected: a write that touches two engines —
+  a document and its embedding, a row and its secondary index entry — could no
+  longer be one atomic apply, and each extra store needs its own snapshot,
+  backup, barrier and drop.
 - **A node-local vector store, replicated later.** Rejected: that is the
   current state, and it is why vector data has neither
   replication nor tenant encryption. Vector is an engine of the binding from
   the start.
+- **An engine-type field that turns engines on per database.** Rejected by
+  rules 1 and 3. Build tags still decide which engines a binary
+  carries; a database never decides it.
+- **Emulating atomic batches on object storage by ordering writes.** Rejected:
+  the storage interface promises an all-or-nothing batch, and every engine
+  depends on it. The objstore backend has a commit journal, as the file
+  backend has.
 
 ## Component boundaries
 
@@ -337,7 +428,9 @@ Every data-plane request resolves `(tenant, database)` server side and looks the
 pair up in `service.Registry`, which returns the servicer bound to that
 database's backend, shard and barrier. This is the single point where a
 database becomes a concrete set of services, and it is why a database's
-configuration cannot leak into another's request path. The in-process (embedded) transport
+configuration cannot leak into another's request path. In the target design it
+is also the single point where the binding is chosen, and every servicer it
+returns is built over that binding. The in-process (embedded) transport
 resolves every operation that names a database — a collection call, a SQL
 query — through the same registry whenever the embedding composition
 configures one; with none configured, it serves the same single service set
@@ -779,6 +872,10 @@ listing sees an empty result for the time-series prefixes and reports a
 successful drop over data it never touched. The distinction is carried by a
 separately named verb rather than a flag, so a filtered implementation cannot
 satisfy the teardown's contract by accident.
+
+In the target design every database has its own store, the tag index and every
+other shape above belongs to exactly one database, and a drop destroys the
+store instead of walking it (see "Drop under a binding").
 
 ## Trust boundaries
 
@@ -1726,8 +1823,8 @@ own SPECs:
   changing it means a new database and a data migration. Replicas, cluster mode,
   protocols, barrier state and connection settings remain updatable.
 - **No implicit database creation.** A request naming an unknown database fails.
-- **No per-database engine selection.** A database records no engine; build
-  tags decide which engines a binary carries.
+- **No per-database engine selection.** Every compiled-in engine is available
+  in every database (target design; rule 1).
 
 ## Decisions
 
@@ -1794,6 +1891,12 @@ Where the authoritative record of a database lives.
 
 Every tenant can address the default database (`system`) and the SQL default
 database without creating them; both are prefixes in the shared system shard.
+- A: provision both as real databases at tenant creation, with the node defaults.
+- B: keep them on the control-plane store under the `<tenant>/<db>/` prefix, as
+  the one remaining shared binding.
+- C: remove them; a non-system tenant's request without a database is refused.
+- **Chosen: A.** B keeps a second resolution path alive for two names;
+  C breaks every client that relies on the default.
 
 ### Encryption when a database has its own barrier
 
@@ -1824,7 +1927,7 @@ refusal `BACKEND_ISOLATION_CONFLICT`.
   for prefix and barrier tenants.
 - C: encrypt key names deterministically. This destroys key ordering, so range
   scans — and therefore MVCC, SQL and time series — stop working on those
-  backends. Not viable.
+  backends. Not viable under rule 1.
 - **Chosen: B.**
 
 ### State machine of a database's Raft group
@@ -1836,6 +1939,50 @@ refusal `BACKEND_ISOLATION_CONFLICT`.
 - B: a per-database `sm_type`, which requires every state-machine family to
   implement every engine, vector and time series included.
 - **Chosen: A.**
+
+### Remote-mode databases
+
+`database.ModeRemote` is accepted, validated and
+persisted, and never constructed; the data goes to a local store.
+- A: remove remote mode, the `connection` block and the update-connection verb
+  on all six transports.
+- B: implement a full multi-model proxy over the SDK client, every engine.
+- C: keep a KV-only proxy and refuse other engines — contradicts rule 1.
+- **Chosen: A.** A database that proxies to another node is a client
+  configuration, which the SDK already provides. Not yet shipped: remote mode,
+  the `connection` block and the update-connection verb still exist.
+
+### Relocating existing shared-shard data
+
+Databases whose data is in
+the shared system shard (or a volume tenant's shared shard) move to their own
+bindings.
+- A: automatic, online, per database, run by the control-plane leader on first
+  boot of the new version. Each database is fenced for the duration of its copy
+  (writes are refused with a retryable unavailable error), copied with its
+  prefix stripped into its new binding, switched in the catalog, and its old
+  keyspace reclaimed. The legacy resolution path exists only while relocation
+  jobs are pending and is deleted in the following minor release.
+- B: an operator-run `qrdb database relocate <name>` verb; unrelocated databases
+  keep resolving to the shared shard until it is run.
+- C: refuse; the new version does not open pre-binding data, and operators
+  export with the previous version and import into the new one.
+- **Chosen: A.**
+
+### Migrating the node-local vector stores
+
+In a multi-node cluster each node's vector store
+holds only the writes that node served, so the stores disagree.
+- A: import every node's store; last writer wins by vector version and update
+  time; deletes are not propagated.
+- B: import from one designated node only.
+- C: an operator import command, run per node, with
+  `--on-conflict fail | newest | skip` defaulting to `fail`, reporting every
+  conflict.
+- **Chosen: none of them.** No release ships migration code for an earlier
+  layout: the node-local vector stores are deleted outright, and an operator who
+  needs the data re-ingests it through the vector API, as from any other data
+  source. No import command is built.
 
 ### SQL virtual tables for the engines
 
@@ -1863,6 +2010,14 @@ flag and the protobuf field number is reserved either way.
 - **Chosen: A.** A script creating an `engine: timeseries` database
   should learn that the field means nothing.
 
+### The vector `shard_id` request field
+
+The binding decides the shard.
+- A: remove it from all twenty vector requests on all six transports.
+- B: keep it and refuse any non-zero value with a typed error.
+- **Chosen: A** — a breaking change, carried by a MINOR bump. Not yet shipped:
+  the twenty vector requests in `qrdb.proto` still carry `shard_id`.
+
 ### Choosing a backend from SQL `CREATE DATABASE`
 
 - A: node defaults only; non-default backends are created through the API or CLI.
@@ -1880,3 +2035,5 @@ flag and the protobuf field number is reserved either way.
   proposes a feature-gated `protocol.OpTSApplyRetention` command per metric per
   tick; see
   [../time-series/architecture.md#retention-enforcement](../time-series/architecture.md#retention-enforcement).
+  Downsampling, and applying it through the database's binding, wait on the
+  storage binding.
