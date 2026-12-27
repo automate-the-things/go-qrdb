@@ -163,7 +163,7 @@ func (c *principalCell) requireServiceCalls(t *testing.T, when string, wantRead 
 	}
 }
 
-// requireAudited holds the log to one completed record of each verb tenantID's
+// requireAudited holds the log to a completed record of each call tenantID's
 // caller made on the principal id.
 func (c *principalCell) requireAudited(t *testing.T, tenantID, id string) {
 	t.Helper()
@@ -176,12 +176,14 @@ func (c *principalCell) requireAudited(t *testing.T, tenantID, id string) {
 			got[ev.Action]++
 		}
 	}
-	for _, action := range []string{
-		"service_principal.create", "service_principal.read", "service_principal.list",
-		"service_principal.disable", "service_principal.delete",
+	for action, want := range map[string]int{
+		// One read of the record and one of its deleted identifier; one list
+		// before the delete and one after it.
+		"service_principal.create": 1, "service_principal.read": 2, "service_principal.list": 2,
+		"service_principal.disable": 1, "service_principal.delete": 1,
 	} {
-		if got[action] != 1 {
-			t.Errorf("%d audit records of %s by %s, want 1 (all: %v)", got[action], action, tenantID, got)
+		if got[action] != want {
+			t.Errorf("%d audit records of %s by %s, want %d (all: %v)", got[action], action, tenantID, want, got)
 		}
 	}
 }
@@ -241,13 +243,40 @@ func TestServicePrincipals_OnEveryTransport(t *testing.T) {
 			if err := client.DeleteServicePrincipal(ctx, created.ID); err != nil {
 				t.Fatalf("delete: %v", err)
 			}
-			if got, err := client.GetServicePrincipal(ctx, created.ID); err == nil {
-				t.Errorf("get after delete = %+v", got)
-			}
 			c.requireServiceCalls(t, "after the delete", false)
+			c.requireDeleted(t, created.ID)
 
 			c.requireAudited(t, principalOwner, created.ID)
 		})
+	}
+}
+
+// requireDeleted reads tenant-a's deleted principal id: it resolves to its
+// name in its own tenant and nowhere else, no list holds it, no verb changes
+// it, and a new principal of the name gets another identifier.
+func (c *principalCell) requireDeleted(t *testing.T, id string) {
+	t.Helper()
+	client, ctx := c.principals(t, principalOwner)
+	got, err := client.GetServicePrincipal(ctx, id)
+	if err != nil || !got.Deleted() || got.Active() || got.ID != id || got.Name != principalName || got.TenantID != principalOwner || got.UpdatedAt.IsZero() {
+		t.Errorf("get after delete = %+v, %v, want the name in state deleted", got, err)
+	}
+	if page, err := client.ListServicePrincipals(ctx, &transport.ListServicePrincipalsRequest{}); err != nil || page.Total != 0 {
+		t.Errorf("list after delete = %+v, %v, want none", page, err)
+	}
+	if _, err := client.DisableServicePrincipal(ctx, id); err == nil {
+		t.Error("disable of a deleted principal succeeded")
+	}
+	if err := client.DeleteServicePrincipal(ctx, id); err == nil {
+		t.Error("second delete succeeded")
+	}
+	other, otherCtx := c.principals(t, principalOther)
+	if got, err := other.GetServicePrincipal(otherCtx, id); err == nil {
+		t.Errorf("%s resolves %s's deleted principal: %+v", principalOther, principalOwner, got)
+	}
+	next, err := client.CreateServicePrincipal(ctx, &transport.CreateServicePrincipalRequest{Name: principalName})
+	if err != nil || next.ID == id || !next.Active() {
+		t.Errorf("create of the deleted one's name = %+v, %v, want a new identifier", next, err)
 	}
 }
 
