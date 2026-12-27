@@ -1,6 +1,6 @@
 # Time Series — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
 > Conflicts with this document are defects. Fix them here first.
 
 > **Build-tag gated: `qrdb_ts`** (`WITH_QRDB_TS=1`, the default; `WITH_QRDB_TS=0`
@@ -208,9 +208,9 @@ it as a number. REST and MCP take names and gRPC has its own enum
 |---|---|---|
 | Built without `qrdb_ts` | capability absent; CLI verb group absent; every transport answers unimplemented (REST 501, gRPC `UNIMPLEMENTED`) | **yes** |
 | Unknown metric on query | empty result (a metric is created by writing to it) | n/a |
-| Read with `end_ns < start_ns` | `*timeseries.InvalidTimeRangeError`, answered as an internal error (500 / `INTERNAL`) | **yes** |
+| `end_ns < start_ns` | invalid-argument | **yes** |
 | Unknown aggregation function | invalid-argument | **yes** |
-| Percentile rich query with `percentile` outside 0 to 100 | `*timeseries.ValidationError`, answered as an internal error (500 / `INTERNAL`) | **yes** |
+| Rich query `percentile` outside 0 to 100 | invalid-argument | **yes** |
 | Retention policy with `duration_ns <= 0` (REST) | invalid-argument | **yes** |
 | Missing `timeseries:*` permission | permission denied | **yes** |
 | Barrier sealed | refused | **yes** |
@@ -228,24 +228,30 @@ Build flag: `WITH_QRDB_TS=1` (the default).
 
 ## Persistence
 
-- Points: composite keys `ts:<metric>:<timestamp>:<tag hash>`
-  (`buildDataPointKey`, `pkg/timeseries/storage.go`). The timestamp is 8 bytes,
-  big-endian; the tag hash is the 64-bit FNV-1a hash of the sorted tags, in 16
-  hexadecimal digits, and zero for a point with no tags. The value holds the
-  metric, the value, the timestamp and the tags.
+- Points: composite keys under `ts:`, built by the compound key encoder
+  (`index.EncodeCompoundValue`, `pkg/index/encoding.go`), the one the SQL key
+  codec uses: the metric as a string member, the timestamp as a `Fixed64`
+  member, then every tag in key order as two string members, key and value.
   A string member ends with its own end mark, so a metric's time range is a
   contiguous seek and the range of `disk` holds no key of `disk:0`.
-- The key holds a hash of the tag set, not the tag set itself. Two points of
-  one metric and timestamp whose tag sets hash alike share a key, and the later
-  write replaces the earlier. `:` and `;` are accepted in a metric, a tag key
-  and a tag value.
+- Two different tag sets never share a key: the key holds the tag set itself,
+  not a hash of it. `:` and `;` are ordinary characters in a metric, a tag key
+  and a tag value; none is refused.
 - A point key is held to `protocol.MaxClientKeyLength`; a longer one is
   refused with `KeyTooLongError`.
-- Indexes: `idx:metric:<metric>` and `idx:tag:<key>:<value>`.
-- Retention policies: `retention:<metric>`, a 17-byte value: duration and
-  resolution as 8 bytes each, little-endian, then the `AggFunc` byte.
+- Tag indexes: `idx:metric:` and `idx:tag:`. An `idx:tag:` key is the tag key
+  and the tag value as two string members of the same encoder.
+- Retention policies: `retention:`.
+- Rolling upgrade: write, delete and retention commands use this layout only
+  once every member of the group advertises its cluster feature (row
+  `rolling-upgrades`, clause (4)); until then every replica applies the layout
+  of the previous release, and reads build keys in the layout the group is in.
 - **Compatibility**: the key layout and the `AggFunc` numbering are both
-  on-disk/on-wire format.
+  on-disk/on-wire format. A release reads and writes only its own key layout.
+  Points stored in the layout of an earlier release are not migrated: they are
+  not returned by a query or an aggregate and not removed by a delete or by
+  retention, and they go when their database is dropped (row
+  `public-surface-stability`; company ruling 1872).
 
 ## The time-series engine over the storage interface
 
@@ -333,7 +339,7 @@ Shipped:
    `MaxRetentionDeletesPerApply` points
    (`pkg/timeseries.TestStorage_ApplyRetention_BoundsDeletesPerCall`).
 
-Not tested:
+Not yet tested:
 
 5. **Placement.** On a barrier, volume or raft tenant's database the `ts:` keys
    are found by exact key in that database's own store and not in any other,
@@ -341,10 +347,12 @@ Not tested:
 6. **Deterministic sweep.** Three replicas apply the same
    `protocol.OpTSApplyRetention` and hold byte-identical `ts:` ranges
    afterwards, with their clocks deliberately skewed.
-7. **Bounded entries across commands.** A metric with more expired points than
+7. **Downsampling.** A policy with a resolution replaces expired points by one
+   point per bucket whose value is the policy's aggregation of the bucket.
+8. **Bounded entries across commands.** A metric with more expired points than
    one entry's bound is fully swept across several commands, and no entry
    exceeds the bound.
-8. **The drop fence.** A sweep proposed before the database's drop fence and
+9. **The drop fence.** A sweep proposed before the database's drop fence and
    applied after it is refused.
 
 ## Test strategy

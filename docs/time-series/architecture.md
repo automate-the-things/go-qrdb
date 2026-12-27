@@ -1,6 +1,6 @@
 # Time Series — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
 > Conflicts with this document are defects. Fix them here first.
 
 > **Build-tag gated.** Available only in builds carrying `qrdb_ts`
@@ -25,10 +25,8 @@ metric name  +  tag set  +  timestamp (ns)  ->  float64 value
 ```
 
 Keys are composite so a time range for a metric is a contiguous seek rather than
-a scan-and-filter. A tag filter is applied to the points of that range: a
-tag-filtered query reads every point of the metric in the range. Metric names
-and tags are also indexed (`idx:metric:`, `idx:tag:`); `TSListMetrics` reads the
-metric index, and no query reads the tag index.
+a scan-and-filter. Tags are indexed separately (`idx:metric:`, `idx:tag:`) so
+tag-filtered queries do not degrade to a full metric scan.
 
 Three query surfaces, in increasing power:
 
@@ -66,7 +64,7 @@ Timestamps are **nanoseconds** throughout, on every field and every flag.
 ## Storage and the internal namespace
 
 Time-series data lives under reserved prefixes — `ts:` for points,
-`idx:metric:` for the metric index, `idx:tag:` for the tag index, `retention:` for policies.
+`idx:metric:` and `idx:tag:` for the tag indexes, `retention:` for policies.
 All four are inside the internal-key guard, so they never appear in user KV
 enumeration and cannot be restored by `kv restore`. The time-series subsystem
 reads them through its own engine, not through KV enumeration, which is why they
@@ -79,6 +77,9 @@ Retention is **per metric**, not global, and carries three fields:
 - `duration_ns` — how long points are kept.
 - `resolution_ns` — the downsampled resolution, optional.
 - `aggregation` — which function produces the downsampled value.
+
+That triple is what makes retention a downsampling policy rather than a delete
+policy: a metric can keep a year at hourly resolution instead of keeping nothing.
 
 **The `duration_ns` half is enforced; `resolution_ns` downsampling
 is not.** A metric with no policy, or a policy whose `duration_ns` is zero
@@ -103,10 +104,11 @@ enforcement" below.
 - **Per database by metric prefix.** In a shared store a database's series are
   distinguished by a `<tenant>/<db>/` prefix on the metric name. The tag index
   (`idx:tag:`) carries no metric, so no database owns it and a database drop
-  cannot reclaim it. A database on a dedicated Raft shard keeps its series in
-  that shard, with no prefix.
+  cannot reclaim it.
 
 ## Time series in the database's storage
+
+**Shipped.**
 
 - **Over the storage interface.** `pkg/timeseries` reads through
   `storage.Reader` and writes into the apply `storage.Batch`. It does not
@@ -117,8 +119,15 @@ enforcement" below.
   correct and slower.
 - **Retention deletion**, described in "Retention enforcement" below.
 
-**Not built.**
+**Not yet built.**
 
+- **The per-database raft binding.** Time series is not yet stored in a
+  [storage binding](../databases/architecture.md#the-storage-binding) of the
+  database's own, proposed to the database's Raft group under its drop fence.
+  In such a store metric names would carry no `<tenant>/<db>/` prefix, the tag
+  index would belong to the database, and a drop would destroy both; the key
+  layout (`ts:`, `idx:metric:`, `idx:tag:`, `retention:`) and the `AggFunc`
+  numbering stay as they are.
 - **Downsampling** to `resolution_ns`.
 - **A per-command, engine-level drop fence** on the retention command.
 

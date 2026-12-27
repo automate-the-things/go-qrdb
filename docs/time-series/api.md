@@ -147,9 +147,9 @@ Aggregate results are bounded by the bucket count.
 | Condition | REST | gRPC / Unix |
 |---|---|---|
 | Success | 200 (`POST /ts/write-point` returns 204) | `OK` |
-| Query, aggregate or rich query with `end_ns < start_ns` | 500 | `INTERNAL` |
+| `end_ns < start_ns` | 400 | `INVALID_ARGUMENT` |
 | Unknown aggregation function | 400 | `INVALID_ARGUMENT` |
-| Percentile rich query with `percentile` outside 0 to 100 | 500 | `INTERNAL` |
+| Rich query `percentile` outside 0 to 100 | 400 | `INVALID_ARGUMENT` |
 | Retention with `duration_ns <= 0` (REST) | 400 | `INVALID_ARGUMENT` |
 | Unknown metric on query | 200 with an empty result | `OK` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
