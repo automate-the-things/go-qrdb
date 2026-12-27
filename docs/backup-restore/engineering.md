@@ -1,6 +1,6 @@
 # Backup and Restore — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -96,6 +96,9 @@ type VerifyResult struct {
 	Errors           []string `json:"errors,omitempty"`
 }
 ```
+
+`Client.Backup()` in `sdk/go` returns the `BackupClient`, or nil when the active
+transport does not implement it.
 
 The service behind it is `service.BackupServicer`, implemented by
 `service.BackupService` (`service.NewBackupService`). Its composition options
@@ -202,7 +205,7 @@ the status codes. The types are in `pkg/service` unless noted.
 | `BackupVerificationFailedError` | a target shard failed verification; wraps `BackupShardIntegrityError` or `BackupShardNotFoundError` |
 | `BackupPlaintextRestoreNotAllowedError` | plaintext backup, no `AllowPlaintext` |
 | `BackupRestoreError` | the context was cancelled, or the checksum check could not run |
-| `ShardSnapshotError`, `ShardSnapshotTimeoutError`, `BackupUnsupportedError` | the raft host could not snapshot, export or import the shard |
+| `ShardSnapshotError`, `ShardSnapshotTimeoutError`, `BackupUnsupportedError` | the raft host could not snapshot, export, import, stop or restart the shard; after a failed restart **the shard may be down** |
 
 These reach a caller only as text in `RestoreResult.Errors`:
 
@@ -262,8 +265,8 @@ or `service.WithKeyDir` when embedded.
 ## Persistence
 
 A backup is its `BackupInfo` (ID, timestamp, size, shard count, status,
-checksum, destination, compression, encryption, metadata), the stored bytes of
-each captured shard, and, unless it is an `EncryptionNone` backup, a
+checksum, destination, compression, encryption, key provider ID, metadata), the
+stored bytes of each captured shard, and, unless it is an `EncryptionNone` backup, a
 `BackupEnvelope`: the format version, provider ID, key reference, wrapped DEK,
 and a manifest sealed under the DEK that records the algorithm, backup ID,
 destination and the SHA-256 digest of each shard's stored bytes. `Checksum` is

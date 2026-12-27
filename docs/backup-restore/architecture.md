@@ -1,6 +1,6 @@
 # Backup and Restore — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Problem
@@ -23,7 +23,8 @@ restore  →  (optional checksum check)  →  authenticate and decrypt every
             target shard  →  import shard by shard
 ```
 
-A backup covers the shards loaded on the node that serves the request. It is
+A backup covers the shards loaded on the node that serves the request, except a
+strict tenant's (see [engineering.md](engineering.md#strict-tenants)). It is
 not a cluster-wide capture. `Compression` is validated and recorded; no
 compression is applied.
 
