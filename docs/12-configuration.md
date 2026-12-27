@@ -1623,7 +1623,7 @@ to a node that does, as the caller.
    names no field in the `Config` schema fails the load as
    `*UnknownFieldError`, naming the key's full path (e.g.
    `databases[2].protocol`) and, where known, the file and line.
-1. `DefaultConfig()` initializes all fields with production-ready defaults.
+1. `DefaultConfig()` initializes all fields with their defaults.
 2. The YAML file (given with `--config`) overlays the defaults. Only fields
    present in the file override them.
 3. `QRDB_`-prefixed environment variables override both, with nested keys
