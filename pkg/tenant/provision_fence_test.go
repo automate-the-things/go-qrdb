@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -779,6 +780,346 @@ func TestProvisionFence_LateActivation(t *testing.T) {
 			})
 		}
 	}
+}
+
+// takeOver takes the fence of "acme" over from the judged bytes, through the
+// store the service under test uses.
+func (h *fenceHarness) takeOver(t *testing.T, judged string) (string, error) {
+	t.Helper()
+	store, read := h.store(t)
+	claim, err := takeOverProvision(context.Background(), store, read, "acme", []byte(judged))
+	return string(claim), err
+}
+
+// store is the metadata store of the service under test.
+func (h *fenceHarness) store(t *testing.T) (any, tombstoneReader) {
+	t.Helper()
+	switch svc := h.svc.(type) {
+	case *TenantService:
+		return svc.store, svc.store.Get
+	case *kvTenantService:
+		return svc.store, svc.store.Get
+	}
+	t.Fatalf("no metadata store in %T", h.svc)
+	return nil, nil
+}
+
+// requireClaim asserts that claim is stored and is a cleanup's, of the same
+// create as the fence it was taken from.
+func (h *fenceHarness) requireClaim(t *testing.T, claim, taken string) {
+	t.Helper()
+	require.Equal(t, claim, h.get(t, provisionFenceKey("acme")))
+	var before, after provisionFence
+	require.NoError(t, json.Unmarshal([]byte(taken), &before))
+	require.NoError(t, json.Unmarshal([]byte(claim), &after))
+	assert.Equal(t, provisionHolderCleanup, after.Holder)
+	assert.Equal(t, before.Incarnation, after.Incarnation)
+	assert.NotEmpty(t, after.Claim)
+	assert.NotEqual(t, before.Claim, after.Claim)
+}
+
+func requireProvisionSuperseded(t *testing.T, err error) {
+	t.Helper()
+	var superseded *ProvisionSupersededError
+	require.ErrorAs(t, err, &superseded)
+	assert.Equal(t, "acme", superseded.TenantID)
+}
+
+// An activation and a takeover compare the same bytes of the fence, so
+// exactly one of them commits, whichever comes first.
+func TestProvisionFence_ActivationAndTakeoverExclude(t *testing.T) {
+	t.Run("takeover first", func(t *testing.T) {
+		eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
+			var before map[string]string
+			_, err := h.create(context.Background(), func(context.Context, *TenantInfo) error {
+				judged := h.get(t, provisionFenceKey("acme"))
+				claim, err := h.takeOver(t, judged)
+				require.NoError(t, err)
+				h.requireClaim(t, claim, judged)
+				before = h.snapshot(t)
+				return nil
+			})
+			requireProvisionSuperseded(t, err)
+			requireCleanupRefused(t, err)
+			assert.Equal(t, before, h.snapshot(t), "a superseded create wrote")
+			assert.Equal(t, StatusProvisioning, h.status(t))
+		})
+	})
+
+	t.Run("activation first", func(t *testing.T) {
+		eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
+			var judged string
+			_, err := h.create(context.Background(), func(context.Context, *TenantInfo) error {
+				judged = h.get(t, provisionFenceKey("acme"))
+				return nil
+			})
+			require.NoError(t, err)
+			before := h.snapshot(t)
+			_, err = h.takeOver(t, judged)
+			requireProvisionSuperseded(t, err)
+			assert.Equal(t, before, h.snapshot(t), "a takeover of a finished create wrote")
+			assert.Equal(t, StatusActive, h.status(t))
+		})
+	})
+
+	t.Run("at the same time", func(t *testing.T) {
+		for _, fx := range fenceHarnesses {
+			t.Run(fx.name, func(t *testing.T) {
+				for range 10 {
+					h := fx.new(t)
+					var judged, claim string
+					var takeErr error
+					var taker sync.WaitGroup
+					_, err := h.create(context.Background(), func(context.Context, *TenantInfo) error {
+						judged = h.get(t, provisionFenceKey("acme"))
+						// Neither batch is committed before both are at the store.
+						var both sync.WaitGroup
+						both.Add(2)
+						var arrived atomic.Int32
+						h.hooks.setBefore(func(writes []kvstore.KV) error {
+							if writesKey(writes, provisionFenceKey("acme")) && arrived.Add(1) <= 2 {
+								both.Done()
+								both.Wait()
+							}
+							return nil
+						})
+						taker.Go(func() { claim, takeErr = h.takeOver(t, judged) })
+						return nil
+					})
+					taker.Wait()
+					if err == nil {
+						requireProvisionSuperseded(t, takeErr)
+						assert.Equal(t, StatusActive, h.status(t))
+						assert.Empty(t, h.get(t, provisionFenceKey("acme")))
+						continue
+					}
+					requireProvisionSuperseded(t, err)
+					require.NoError(t, takeErr)
+					h.requireClaim(t, claim, judged)
+					assert.Equal(t, StatusProvisioning, h.status(t))
+				}
+			})
+		}
+	})
+}
+
+func TestProvisionFence_TakeoverFromStaleBytesIsRefused(t *testing.T) {
+	t.Run("judged before another takeover", func(t *testing.T) {
+		eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
+			crashBeforeBind(t, h.svc, "acme", h.isolation, WithProvisionFence())
+			imported := h.get(t, provisionFenceKey("acme"))
+			first, err := h.takeOver(t, imported)
+			require.NoError(t, err)
+			h.requireClaim(t, first, imported)
+
+			before := h.snapshot(t)
+			_, err = h.takeOver(t, imported)
+			requireProvisionSuperseded(t, err)
+			assert.Equal(t, before, h.snapshot(t))
+
+			// A cleanup takes over from another cleanup the same way.
+			second, err := h.takeOver(t, first)
+			require.NoError(t, err)
+			h.requireClaim(t, second, first)
+			_, err = h.takeOver(t, first)
+			requireProvisionSuperseded(t, err)
+			h.requireClaim(t, second, first)
+		})
+	})
+
+	t.Run("arriving after another takeover", func(t *testing.T) {
+		engine, err := pebblestore.New(pebblestore.DefaultConfig(t.TempDir()))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = engine.Close() })
+		inner, ok := seal.NewStorageAdapter(engine).(*seal.StorageAdapter)
+		require.True(t, ok)
+		late := kvstoretest.NewLateStore(inner)
+		h := &fenceHarness{svc: undoneService(t, lateBackend{late}, "node-a"), raw: inner, isolation: IsolationPrefix}
+		crashBeforeBind(t, h.svc, "acme", h.isolation, WithProvisionFence())
+		judged := h.get(t, provisionFenceKey("acme"))
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		held := late.Hold()
+		go func() {
+			<-held
+			cancel()
+		}()
+		store := lateBackend{late}
+		_, err = takeOverProvision(ctx, store, store.Get, "acme", []byte(judged))
+		require.ErrorIs(t, err, context.Canceled)
+
+		successor := lateBackend{kvstoretest.NewLateStore(inner)}
+		claim, err := takeOverProvision(context.Background(), successor, successor.Get, "acme", []byte(judged))
+		require.NoError(t, err)
+		assert.Equal(t, []kvstoretest.LateOutcome{{Applied: false}}, late.Release())
+		h.requireClaim(t, string(claim), judged)
+	})
+}
+
+func TestProvisionFence_TakeoverComparesTheRecord(t *testing.T) {
+	setup := func(t *testing.T, h *fenceHarness) string {
+		crashBeforeBind(t, h.svc, "acme", h.isolation, WithProvisionFence())
+		return h.get(t, provisionFenceKey("acme"))
+	}
+
+	t.Run("changed once", func(t *testing.T) {
+		eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
+			judged := setup(t, h)
+			tries := 0
+			h.hooks.before = func([]kvstore.KV) error {
+				if tries++; tries == 1 {
+					h.put(t, MetadataKey("acme"), h.get(t, MetadataKey("acme"))+" ")
+				}
+				return nil
+			}
+			claim, err := h.takeOver(t, judged)
+			require.NoError(t, err)
+			assert.Equal(t, 2, tries)
+			h.requireClaim(t, claim, judged)
+		})
+	})
+
+	t.Run("changed every time", func(t *testing.T) {
+		eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
+			judged := setup(t, h)
+			h.hooks.before = func([]kvstore.KV) error {
+				h.put(t, MetadataKey("acme"), h.get(t, MetadataKey("acme"))+" ")
+				return nil
+			}
+			_, err := h.takeOver(t, judged)
+			var concurrent *ConcurrentUpdateError
+			require.ErrorAs(t, err, &concurrent)
+			assert.Equal(t, judged, h.get(t, provisionFenceKey("acme")))
+		})
+	})
+
+	t.Run("absent", func(t *testing.T) {
+		eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
+			judged := setup(t, h)
+			require.NoError(t, h.raw.Delete(context.Background(), MetadataKey("acme")))
+			claim, err := h.takeOver(t, judged)
+			require.NoError(t, err)
+			h.requireClaim(t, claim, judged)
+			assert.Empty(t, h.get(t, MetadataKey("acme")))
+		})
+	})
+}
+
+func TestProvisionFence_TakeoverThatCannotCompareIsRefused(t *testing.T) {
+	const fence = `{"incarnation":"i","holder":"import","claim":"1"}`
+	ctx := context.Background()
+	backend, kv := seal.NewMemoryBackend(), kvstoretest.NewGuardedMemoryStore()
+	for name, c := range map[string]struct {
+		raw   rawStore
+		store any
+	}{
+		"no batch":            {backend, unfencedBackend{backend}},
+		"batch not available": {kv, noBatchStore{kv}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := &fenceHarness{raw: c.raw}
+			h.put(t, provisionFenceKey("acme"), fence)
+			before := h.snapshot(t)
+			_, err := takeOverProvision(ctx, c.store, c.raw.Get, "acme", []byte(fence))
+			var unavailable *ProvisionFenceUnavailableError
+			require.ErrorAs(t, err, &unavailable)
+			assert.Equal(t, "acme", unavailable.TenantID)
+			assert.Equal(t, before, h.snapshot(t))
+		})
+	}
+}
+
+func TestProvisionFence_FailedTakeoverChangesNothing(t *testing.T) {
+	eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
+		crashBeforeBind(t, h.svc, "acme", h.isolation, WithProvisionFence())
+		judged := h.get(t, provisionFenceKey("acme"))
+		before := h.snapshot(t)
+		var store *StoreError
+
+		_, err := h.takeOver(t, "not a fence")
+		require.ErrorAs(t, err, &store)
+
+		h.hooks.read = func(string) error { return errTestStore }
+		_, err = h.takeOver(t, judged)
+		require.ErrorIs(t, err, errTestStore)
+		h.hooks.read = nil
+
+		h.hooks.before = func([]kvstore.KV) error { return errTestStore }
+		_, err = h.takeOver(t, judged)
+		require.ErrorAs(t, err, &store)
+		require.ErrorIs(t, err, errTestStore)
+		h.hooks.before = nil
+		assert.Equal(t, before, h.snapshot(t))
+	})
+}
+
+// stamperFunc is a ProvisionStamper.
+type stamperFunc func(ctx context.Context, tenantID string, fence []byte, held func(context.Context) error) error
+
+func (f stamperFunc) Stamp(ctx context.Context, tenantID string, fence []byte, held func(context.Context) error) error {
+	return f(ctx, tenantID, fence, held)
+}
+
+// The question whether a cleanup is refused takes the fence over for the
+// cleanup that asks it with its stamper, and only for that one.
+func TestProvisionCleanupRefused_ClaimsForACleanup(t *testing.T) {
+	ask := func(h *fenceHarness, stamper ProvisionStamper) error {
+		ctx := context.Background()
+		if stamper != nil {
+			ctx = context.WithValue(ctx, (*ProvisionStamper)(nil), stamper)
+		}
+		return h.svc.(interface {
+			ProvisionCleanupRefused(ctx context.Context, tenantID string) error
+		}).ProvisionCleanupRefused(ctx, "acme")
+	}
+	eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
+		unasked := stamperFunc(func(context.Context, string, []byte, func(context.Context) error) error {
+			t.Error("a tenant without a claim was stamped")
+			return nil
+		})
+		require.NoError(t, ask(h, unasked), "no tenant")
+
+		crashBeforeBind(t, h.svc, "acme", h.isolation, WithProvisionFence())
+		imported := h.get(t, provisionFenceKey("acme"))
+		before := h.snapshot(t)
+		requireCleanupRefused(t, ask(h, nil))
+		assert.Equal(t, before, h.snapshot(t), "a question took the fence")
+
+		h.hooks.read = func(string) error { return errTestStore }
+		require.ErrorIs(t, ask(h, unasked), errTestStore)
+		h.hooks.read = nil
+		h.hooks.before = func([]kvstore.KV) error { return errTestStore }
+		require.ErrorIs(t, ask(h, unasked), errTestStore)
+		h.hooks.before = nil
+		assert.Equal(t, before, h.snapshot(t))
+
+		var stamped string
+		requireCleanupRefused(t, ask(h, stamperFunc(func(ctx context.Context, tenantID string, fence []byte, held func(context.Context) error) error {
+			assert.Equal(t, "acme", tenantID)
+			stamped = string(fence)
+			require.NoError(t, held(ctx))
+			h.hooks.read = func(string) error { return errTestStore }
+			require.ErrorIs(t, held(ctx), errTestStore)
+			h.hooks.read = nil
+			return nil
+		})))
+		h.requireClaim(t, stamped, imported)
+		before[provisionFenceKey("acme")] = stamped
+		assert.Equal(t, before, h.snapshot(t), "a claim changed more than the fence")
+
+		// A second cleanup takes over while the first stamps.
+		requireProvisionSuperseded(t, ask(h, stamperFunc(func(ctx context.Context, _ string, fence []byte, held func(context.Context) error) error {
+			_, err := h.takeOver(t, string(fence))
+			require.NoError(t, err)
+			return held(ctx)
+		})))
+
+		require.ErrorIs(t, ask(h, stamperFunc(func(context.Context, string, []byte, func(context.Context) error) error {
+			return errTestStore
+		})), errTestStore)
+		assert.Equal(t, StatusProvisioning, h.status(t))
+	})
 }
 
 func TestProvisionFence_ErrorsNameTheirSubject(t *testing.T) {
