@@ -18,7 +18,7 @@ inspected, verified and restored — whole or shard by shard.
 
 ```
 create   →  capture shard snapshots  →  encrypt  →  backup sink
-verify   →  recompute SHA-256        →  compare with the stored checksum
+verify   →  recompute SHA-256        →  open the sealed manifest  →  check every artifact against it
 restore  →  (optionally verify)      →  decrypt  →  apply to shards
 ```
 
