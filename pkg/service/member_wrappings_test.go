@@ -220,7 +220,6 @@ func TestRemoveMember_ARefusedRemovalKeepsTheWrappings(t *testing.T) {
 	lookup := errors.New("shard stopped")
 	m.host.getLeaderIDFn = func(uint64) (uint64, bool, error) {
 		if calls++; calls > 2 { // RemoveMember has seen the leader
-
 			return 0, false, lookup
 		}
 		return 1, true, nil
