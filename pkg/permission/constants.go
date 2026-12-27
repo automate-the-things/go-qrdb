@@ -369,7 +369,7 @@ const (
 // Service principal management permissions
 //
 // A service principal (pkg/serviceprincipal) is the tenant's record of a
-// service that calls qrdb. All five are ScopeSelf (self_scope.go), and the
+// service that calls qrdb. All seven are ScopeSelf (self_scope.go), and the
 // store acts on the caller's own tenant only.
 // ---------------------------------------------------------------------------
 
@@ -384,6 +384,13 @@ const (
 	ServicePrincipalsDisable Permission = "service_principals:disable"
 	// ServicePrincipalsDelete grants access to delete a service principal.
 	ServicePrincipalsDelete Permission = "service_principals:delete"
+	// ServicePrincipalsBindCredential grants access to bind a certificate to
+	// a service principal and to create a client credential for one. Whoever
+	// holds it can make a credential that acts as the service.
+	ServicePrincipalsBindCredential Permission = "service_principals:bind_credential"
+	// ServicePrincipalsUnbindCredential grants access to remove a credential
+	// from a service principal.
+	ServicePrincipalsUnbindCredential Permission = "service_principals:unbind_credential"
 )
 
 // ---------------------------------------------------------------------------
@@ -1279,6 +1286,7 @@ var categories = []Category{
 		Permissions: []Permission{
 			ServicePrincipalsCreate, ServicePrincipalsRead, ServicePrincipalsList,
 			ServicePrincipalsDisable, ServicePrincipalsDelete,
+			ServicePrincipalsBindCredential, ServicePrincipalsUnbindCredential,
 		},
 	},
 	{

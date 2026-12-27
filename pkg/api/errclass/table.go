@@ -351,6 +351,9 @@ var dataPlaneRules = []rule{
 	// A tenant without a dedicated barrier keeps no credential store: a
 	// state of the tenant, not a missing node capability (go-qrdb#2081).
 	as(&service.NoTenantCredentialStoreError{}, FailedPrecondition),
+	// The secret of a service principal's client credential is out of reach
+	// of the credential verbs, whatever permission the caller holds on them.
+	as(&service.ReservedCredentialNameError{}, PermissionDenied),
 	// A request the protocol cannot encode was never proposed (go-qrdb#52).
 	as(&service.EncodeRequestError{}, InvalidArgument),
 	// A guard that could not be built or applied to a command -- a compare
@@ -1084,7 +1087,10 @@ var identityRules = []rule{
 	as(&role.ValidationError{}, InvalidArgument),
 	// Service principals map like users.
 	as(&serviceprincipal.NotFoundError{}, NotFound),
+	as(&serviceprincipal.CredentialNotFoundError{}, NotFound),
 	as(&serviceprincipal.NameTakenError{}, AlreadyExists),
+	as(&serviceprincipal.CertificateBoundError{}, AlreadyExists),
+	is(serviceprincipal.ErrNoSecretStore, FailedPrecondition),
 	as(&serviceprincipal.ValidationError{}, InvalidArgument),
 	as(&serviceprincipal.ConflictError{}, Aborted),
 	// IAM groups map like their role equivalents.

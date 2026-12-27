@@ -646,7 +646,10 @@ func TestAll_TotalCount(t *testing.T) {
 	// + 5 service_principals perms (create, read, list, disable, delete),
 	//   granted like their users:* counterparts (ScopeSelf; row
 	//   service-principals, #3011) = 446 total.
-	const expectedTotal = 446
+	// + 2 service_principals:bind_credential and
+	//   service_principals:unbind_credential, granted like the five above
+	//   (ScopeSelf; row service-principals, #3011) = 448 total.
+	const expectedTotal = 448
 	all := All()
 	if len(all) != expectedTotal {
 		t.Fatalf("All() count: got %d, want %d", len(all), expectedTotal)
