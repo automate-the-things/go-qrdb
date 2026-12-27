@@ -1,6 +1,6 @@
 # TypeScript SDK — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported Surface
@@ -21,7 +21,7 @@ with one entry point: `dist/index.js`, typed by `dist/index.d.ts`.
 | `isABACPolicyEnabled` | reports whether an ABAC policy is enabled |
 | `snakeToCamelKey`, `camelToSnakeKey`, `deepSnakeToCamel`, `deepCamelToSnake` | key-case conversion |
 | the error classes | see [Error Semantics](#error-semantics) |
-| the service interfaces, request types and response types | types only |
+| the service interfaces, request types and response types | types only. Not exported: `DatabaseProtocolInfo`, `TenantRefusal`, and every `volumePools` type except `VolumePoolMove` |
 
 `Client` has these services. [api.md](api.md#services) maps each to its REST
 path and Wails binding.
@@ -46,8 +46,9 @@ database.
 - `timeSeries`, `vector` and `rag` are typed `| null`, but both clients always
   return a service. If the server lacks the feature, the call fails.
 - `RestClient` converts response keys from snake_case to camelCase. Collection
-  responses, ABAC policies, time-series tag names, and metadata, attribute and
-  filter maps keep their keys.
+  responses, SQL results, ABAC policies, time-series tag names, the keys in
+  `kv.scan` and `index.scan` results, and metadata, attribute and filter maps
+  keep their keys.
 - `databaseScoped("")` and `databaseScoped("system")` both select the default
   database, `system`.
 - `RestClient` scopes only `kv`, `mvcc`, `transaction`, `batch`, `watch`,
@@ -56,6 +57,9 @@ database.
 - A client scoped by `RestClient` keeps the base URL and connection state it
   was created with. A later `connect` on the parent does not move it. Scoping
   to the client's own database returns the same client, not a copy.
+- `RestClient` `watch` returns its handle before the server answers. If the
+  server refuses the watch, neither the call nor the handle's callbacks report
+  it; the `TransportError` is an unhandled promise rejection.
 - `RestClient` `batch.importContent` uploads in 1 MiB chunks and aborts the
   import session if a chunk or the commit fails.
 
