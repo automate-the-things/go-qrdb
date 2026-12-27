@@ -519,7 +519,8 @@ Invariants:
   backend is not.
 - **`--cluster-mode` and `--replicas` apply to `backend: raft` only.**
   When the request leaves them out, the node's `database_defaults` apply;
-  without those, `cluster-mode` is `none` and `replicas` is 1.
+  without those, `cluster-mode` is `none` (`local` for a tenant with raft
+  isolation) and `replicas` is 1.
 - **`ScaleDatabase` requires `TargetReplicas >= 1`** and works on
   dedicated-raft databases only. It adds or removes voting replicas in place —
   the database is not recreated.
