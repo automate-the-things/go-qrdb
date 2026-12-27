@@ -328,6 +328,9 @@ func TestCredentialKey_UnaskedAndUnserved(t *testing.T) {
 	c.urls["b:9000"] = srv.URL
 	err = c.sender(t, ca, "a").Deliver(context.Background(), c.p.Replicas[1], requestMeta(c.p, 1), make([]byte, 32))
 	require.ErrorIs(t, err, clusterkeys.ErrDelivery)
+	// Placed and admitted, a key pushed as an answer is still not imported.
+	err = c.sender(t, ca, "a").Deliver(context.Background(), c.p.Replicas[1], unasked, make([]byte, 64))
+	require.ErrorIs(t, err, clusterkeys.ErrDelivery)
 }
 
 func TestAskCredentialKey_MembersUnreadable(t *testing.T) {
